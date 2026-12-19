@@ -56,10 +56,11 @@ use redextape_core::value::Value;
 use redextape_core::{RunError, run, run_in, run_with};
 use redextape_test_support::{arb_expr_below, panic_message};
 
-use redextape_core::tm::cleanup::{cleanup, cleanup_without_copies};
+use redextape_core::tm::cleanup::{cleanup, cleanup_with};
 use redextape_core::tm::{
-    Instr, Lowered, Program, Reg, RxmForm, lower_program_as, lower_program_mapped, reg_label, run_tm_described_program,
-    run_tm_described_program_as, run_tm_described_program_at_as,
+    Instr, Lowered, OptConfig, OptLevel, OptPass, Program, Reg, RxmForm, lower_program_as, lower_program_mapped,
+    lower_program_with, reg_label, run_tm_described_program, run_tm_described_program_as,
+    run_tm_described_program_at_as, run_tm_described_program_with,
 };
 use std::collections::BTreeSet;
 
@@ -5097,6 +5098,193 @@ fn optimized_agrees_on_every_demo_list() {
     assert_eq!(decode_rxm_ty_opaque(&outcome, &Ty::Nat), Some(Value::Nat(8)), "{src}");
 }
 
+/// `O1`, each pass alone over `O0` and each pass left out of `O2` agree with the reference on rxm over
+/// every swept program, as `optimized_agrees_on_every_demo_list` holds `O2` to, and `live-frames` alone
+/// does on the binary TM. A run may stop short only where the program as built does. Neither `O1` nor any
+/// of its passes alone adds an instruction, nor they or `tco` alone a register; `cse` alone finds nothing
+/// as built, where each operand is lowered into a register of its own, and `cycle-copies` finds nothing
+/// without `tco`. `O2` with and without `live-frames` lower to the same rxm program: the copy check reads
+/// the frames, but no swept program's copies fit one layout's machine and not the other's.
+#[test]
+fn every_pass_alone_and_left_out_agrees_with_the_reference() {
+    // `(name, config, whether it may add an instruction, whether it may use more registers)`
+    let mut configs = vec![(String::from("O1"), OptConfig::for_level(OptLevel::O1), false, false)];
+    for pass in OptPass::ALL {
+        let mut alone = OptConfig::default();
+        alone.enable(pass);
+        let mut left_out = OptConfig::for_level(OptLevel::O2);
+        left_out.disable(pass);
+        let o2 = pass.level() == OptLevel::O2;
+        // `live-frames` alone rewrites no rxm, so it lowers as built; it runs on the binary TM below.
+        if pass != OptPass::LiveFrames {
+            configs.push((format!("{} alone", pass.name()), alone, o2, o2 && pass != OptPass::Tco));
+        }
+        configs.push((format!("O2 without {}", pass.name()), left_out, true, true));
+    }
+    let mut full_bank = OptConfig::for_level(OptLevel::O2);
+    full_bank.disable(OptPass::LiveFrames);
+    // Each finds nothing alone: `cse` needs `copy-prop`'s forwarded operands, `cycle-copies` copies for `tco`.
+    let noops = [OptPass::Cse, OptPass::CycleCopies].map(|pass| {
+        let mut alone = OptConfig::default();
+        alone.enable(pass);
+        (pass, alone)
+    });
+    let mut live_frames = OptConfig::default();
+    live_frames.enable(OptPass::LiveFrames);
+    let (mut rxm_runs, mut tm_runs) = (0, 0);
+    for program in swept_programs() {
+        let src = &program.src;
+        let reference = run_with(program.language, program.options, src);
+        let want = match reference {
+            Ok(ref v) => Ok(v.observable()),
+            Err(RunError::Runtime(ref e)) => Err(e.message.clone()),
+            Err(RunError::Static(_)) => continue,
+        };
+        let prog = parsed_with(program.language, program.options, src, &reference);
+        let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in {src:?}: {e:?}"));
+        let core = desugar(&prog);
+        let built = lower_program(&core);
+        if let Ok(built) = &built {
+            for (pass, alone) in noops {
+                assert_eq!(&lower_program_with(&core, alone).unwrap(), built, "{} alone: {src}", pass.name());
+            }
+        }
+        assert_eq!(
+            lower_program_with(&core, OptConfig::for_level(OptLevel::O2)).ok(),
+            lower_program_with(&core, full_bank).ok(),
+            "O2 with and without live-frames lower differently: {src}"
+        );
+        let built_caps = || built.as_ref().is_ok_and(|b| run_rxm(b, RXM_CAPS) == RxmRun::HitCap);
+        for (name, config, may_grow, may_widen) in &configs {
+            let lowered = match (&built, lower_program_with(&core, *config)) {
+                (_, Ok(lowered)) => lowered,
+                (Err(b), Err(o)) => {
+                    assert_eq!(&o, b, "{name}: refused with another error than as built: {src}");
+                    continue;
+                }
+                (Ok(_), Err(o)) => panic!("{name}: lowers as built and not under the config, {o:?}: {src}"),
+            };
+            if let Ok(built) = &built {
+                assert!(*may_grow || lowered.code.len() <= built.code.len(), "{name} adds instructions: {src}");
+                let slots = |p: &Program| redextape_core::tm::n_slots_of(p);
+                assert!(*may_widen || slots(&lowered) <= slots(built), "{name} uses more registers: {src}");
+            }
+            match run_rxm(&lowered, RXM_CAPS) {
+                RxmRun::Ran(outcome) => {
+                    let got = decode_rxm_ty_opaque(&outcome, &ty);
+                    assert_eq!(got.as_ref(), want.as_ref().ok(), "{name} on rxm vs reference for: {src}");
+                }
+                RxmRun::Fault(why) => assert_eq!(Err(&why), want.as_ref(), "{name}'s fault vs reference for: {src}"),
+                RxmRun::HitCap => {
+                    assert!(built_caps(), "{name} caps on rxm where the program as built does not: {src}")
+                }
+            }
+            rxm_runs += 1;
+        }
+        let Ok(built) = &built else { continue };
+        if !built.code.iter().any(|i| matches!(i, Instr::Call(_))) {
+            continue;
+        }
+        let caps = if want.is_ok() { TM_DEFAULT_CAPS } else { TmCaps { steps: 20_000, cells: 20_000 } };
+        let kind = EncodingKind::Binary;
+        let live = run_tm_described_program_with(built, live_frames, kind, ty.clone(), caps);
+        if let Ok(DescribedRun { run: TmRun::Ran { tapes }, header, .. }) = &live {
+            let got = decode_tape_ty_opaque(tapes, &ty, &*header.encoding());
+            assert_eq!(got.as_ref(), want.as_ref().ok(), "live-frames alone on the binary TM vs reference for: {src}");
+        } else {
+            let full = run_tm_described_program(built, kind, ty.clone(), caps);
+            assert!(
+                !matches!(&full, Ok(d) if matches!(d.run, TmRun::Ran { .. })),
+                "live-frames alone stops short on the binary TM where full-bank frames run: {src}"
+            );
+        }
+        tm_runs += 1;
+    }
+    eprintln!("{rxm_runs} rxm runs over {} configs, {tm_runs} binary TM runs with live-frames alone", configs.len());
+    assert!(rxm_runs > 10_000 && tm_runs > 100, "{rxm_runs} rxm runs, {tm_runs} TM runs");
+}
+
+/// `O1`, `O2`, each pass alone over `O0` and each pass left out of `O2` agree with the reference on both TMs
+/// over every swept program, each machine laid out with its config's frames, as
+/// `every_pass_alone_and_left_out_agrees_with_the_reference` holds them to on rxm. A run may stop short only
+/// where the program as built stops short too. `O1`, each `O1` pass alone, `O2` with its live-`Loc` frames
+/// and `O2` without `live-frames` take no more steps than as built: the program as built is held to one step
+/// fewer than the config's run took, each at its own fitted width, and must not end.
+#[test]
+#[ignore = "slow tier: every pass config on both TMs over every swept program"]
+fn every_pass_alone_and_left_out_agrees_on_the_tms() {
+    // `(name, config, whether it may take more steps than as built)`
+    let mut configs = vec![
+        (String::from("O1"), OptConfig::for_level(OptLevel::O1), false),
+        (String::from("O2"), OptConfig::for_level(OptLevel::O2), false),
+    ];
+    for pass in OptPass::ALL {
+        let mut alone = OptConfig::default();
+        alone.enable(pass);
+        let mut left_out = OptConfig::for_level(OptLevel::O2);
+        left_out.disable(pass);
+        configs.push((format!("{} alone", pass.name()), alone, pass.level() == OptLevel::O2));
+        configs.push((format!("O2 without {}", pass.name()), left_out, pass != OptPass::LiveFrames));
+    }
+    let ends = |run: &Result<DescribedRun, TmRun>| matches!(run, Ok(d) if matches!(d.run, TmRun::Ran { .. }));
+    let (mut runs, mut held) = (0, 0);
+    for program in swept_programs() {
+        let src = &program.src;
+        let reference = run_with(program.language, program.options, src);
+        let want = match reference {
+            Ok(ref v) => Ok(v.observable()),
+            Err(RunError::Runtime(ref e)) => Err(e.message.clone()),
+            Err(RunError::Static(_)) => continue,
+        };
+        let prog = parsed_with(program.language, program.options, src, &reference);
+        let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in {src:?}: {e:?}"));
+        let core = desugar(&prog);
+        let built = lower_program(&core).ok();
+        // A faulting program's machine spins on the fault, so it gets 20,000 steps.
+        let caps = if want.is_ok() { TM_DEFAULT_CAPS } else { TmCaps { steps: 20_000, cells: 20_000 } };
+        // Each machine once: configs that lower to the same program in the same frames share a run.
+        let mut seen: Vec<(Program, bool, EncodingKind, Result<DescribedRun, TmRun>)> = Vec::new();
+        for (name, config, may_slow) in &configs {
+            let Ok(lowered) = lower_program_with(&core, *config) else { continue };
+            let live = config.is_enabled(OptPass::LiveFrames);
+            for kind in [EncodingKind::Unary, EncodingKind::Binary] {
+                let known = seen.iter().position(|(p, l, k, _)| *p == lowered && *l == live && *k == kind);
+                let at = known.unwrap_or_else(|| {
+                    let run = run_tm_described_program_with(&lowered, *config, kind, ty.clone(), caps);
+                    seen.push((lowered.clone(), live, kind, run));
+                    seen.len() - 1
+                });
+                let run = &seen[at].3;
+                runs += usize::from(known.is_none());
+                if let Ok(DescribedRun { run: TmRun::Ran { tapes }, header, .. }) = run {
+                    let got = decode_tape_ty_opaque(tapes, &ty, &*header.encoding());
+                    assert_eq!(got.as_ref(), want.as_ref().ok(), "{name} on the {kind:?} TM vs reference for: {src}");
+                }
+                let Some(built) = &built else { continue };
+                match run {
+                    Ok(d) if ends(run) && want.is_ok() && !may_slow && lowered != *built => {
+                        let caps = TmCaps { steps: d.steps - 1, ..TM_DEFAULT_CAPS };
+                        let before = run_tm_described_program(built, kind, ty.clone(), caps);
+                        assert!(
+                            !ends(&before),
+                            "{name}: the {kind:?} TM as built ends in fewer than {} steps: {src}",
+                            d.steps
+                        );
+                        held += 1;
+                    }
+                    _ if ends(run) => {}
+                    _ => {
+                        let before = run_tm_described_program(built, kind, ty.clone(), caps);
+                        assert!(!ends(&before), "{name} stops short on the {kind:?} TM where as built it ends: {src}");
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("{runs} TM runs over {} configs, {held} held to the steps as built", configs.len());
+    assert!(runs > 10_000 && held > 1_000, "{runs} TM runs, {held} held");
+}
+
 /// `SWEPT` names every `&[&str]` constant in this file, each once, so a list added later is swept too,
 /// save `MUTUAL_TAIL_CALL_DEMOS`, which runs past the stack cap and so only where its own test runs it.
 #[test]
@@ -5430,15 +5618,18 @@ fn rxm_steps(prog: &Program) -> Option<u64> {
     matches!(cursor.status(), Some(RxmStatus::Halted | RxmStatus::Faulted(_))).then(|| cursor.steps_taken())
 }
 
-/// `cleanup` costs no steps on any leg wherever the program as built gets to its end. Measured over
+/// The cleanup costs no steps on any leg wherever the program as built gets to its end. Measured over
 /// every swept program, not proved: the TM's cost of an instruction depends on its registers. A TM run
 /// as built is held to one step fewer than the cleaned run took, each at its own fitted width, so a
-/// cleanup that widens the field is seen, and must not end.
+/// cleanup that widens the field is seen, and must not end. Both run with full-bank frames, so the
+/// cleanup is `O2`'s without `live-frames`, whose copies are held to those frames.
 #[test]
 fn optimized_never_takes_more_steps() {
+    let mut full_bank = OptConfig::for_level(OptLevel::O2);
+    full_bank.disable(OptPass::LiveFrames);
     for program in swept_programs() {
         let Some(built) = swept_lowering(&program) else { continue };
-        let cleaned = cleanup(built.clone()).program;
+        let cleaned = cleanup_with(built.clone(), full_bank).program;
         let src = &program.src;
         if let Some(before) = rxm_steps(&built.program) {
             let after = rxm_steps(&cleaned).unwrap_or_else(|| panic!("the cleaned program caps on rxm: {src}"));
@@ -5468,43 +5659,53 @@ fn optimized_never_takes_more_steps() {
 }
 
 /// Copying a cycle costs no step on any leg: over every swept program a copy changes, the cleanup with
-/// copies takes no more rxm steps than without, and no more on either TM, with full-bank or live-`Loc`
-/// frames, each program at its own fitted width. A copy holds no call, since a copied call is a new call
-/// site, which the TMs pay for.
+/// `cycle-copies` takes no more rxm steps than without, and no more on either TM, at `O2` with live-`Loc`
+/// frames and without `live-frames` with full-bank ones, each program at its own fitted width. A copy holds
+/// no call, since a copied call is a new call site, which the TMs pay for.
 #[test]
 fn copies_cost_no_step_on_any_leg() {
+    let mut full_bank = OptConfig::for_level(OptLevel::O2);
+    full_bank.disable(OptPass::LiveFrames);
     let mut copied = 0;
     for program in swept_programs() {
         let Some(built) = swept_lowering(&program) else { continue };
-        let with = cleanup(built.clone()).program;
-        let without = cleanup_without_copies(built).program;
-        if with == without {
-            continue;
-        }
-        copied += 1;
         let src = &program.src;
-        if let Some(before) = rxm_steps(&without) {
-            let after = rxm_steps(&with).unwrap_or_else(|| panic!("the copies cap on rxm: {src}"));
-            assert!(after <= before, "rxm: {after} steps with copies, {before} without: {src}");
-        }
         let reference = run_with(program.language, program.options, src);
-        let Ok(_) = reference else { continue };
-        let ty = result_type(&parsed_with(program.language, program.options, src, &reference)).unwrap();
-        // `AsBuilt` lays the machine out with full-bank frames, `Optimized` with live-`Loc` ones.
-        for (kind, form) in [EncodingKind::Unary, EncodingKind::Binary]
-            .into_iter()
-            .flat_map(|kind| [RxmForm::AsBuilt, RxmForm::Optimized].map(|form| (kind, form)))
-        {
-            let steps =
-                |prog: &Program| match run_tm_described_program_as(prog, form, kind, ty.clone(), TM_DEFAULT_CAPS) {
+        let mut changed = false;
+        for config in [OptConfig::for_level(OptLevel::O2), full_bank] {
+            let mut no_copies = config;
+            no_copies.disable(OptPass::CycleCopies);
+            let with = cleanup_with(built.clone(), config).program;
+            let without = cleanup_with(built.clone(), no_copies).program;
+            if with == without {
+                continue;
+            }
+            changed = true;
+            if let Some(before) = rxm_steps(&without) {
+                let after = rxm_steps(&with).unwrap_or_else(|| panic!("the copies cap on rxm: {src}"));
+                assert!(after <= before, "rxm: {after} steps with copies, {before} without: {src}");
+            }
+            let Ok(_) = reference else { continue };
+            let ty = result_type(&parsed_with(program.language, program.options, src, &reference)).unwrap();
+            for kind in [EncodingKind::Unary, EncodingKind::Binary] {
+                let steps = |prog: &Program| match run_tm_described_program_with(
+                    prog,
+                    config,
+                    kind,
+                    ty.clone(),
+                    TM_DEFAULT_CAPS,
+                ) {
                     Ok(d) if matches!(d.run, TmRun::Ran { .. }) => Some(d.steps),
                     _ => None,
                 };
-            if let Some(before) = steps(&without) {
-                let after = steps(&with).unwrap_or_else(|| panic!("{kind:?} {form:?}: the copies do not end: {src}"));
-                assert!(after <= before, "{kind:?} {form:?}: {after} steps with copies, {before} without: {src}");
+                if let Some(before) = steps(&without) {
+                    let after =
+                        steps(&with).unwrap_or_else(|| panic!("{kind:?} {config:?}: the copies do not end: {src}"));
+                    assert!(after <= before, "{kind:?} {config:?}: {after} steps with copies, {before} without: {src}");
+                }
             }
         }
+        copied += usize::from(changed);
     }
     assert!(copied > 0, "no swept program copies a cycle");
 }

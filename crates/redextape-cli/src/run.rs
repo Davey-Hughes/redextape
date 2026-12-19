@@ -8,10 +8,11 @@
 
 use crate::form::{Form, source_language};
 use crate::input::Input;
+use crate::opt::OptRequest;
 use crate::report;
 use redextape_core::RunError;
 use redextape_core::language::{Language, Options, ParseFor};
-use redextape_core::tm::RxmForm;
+use redextape_core::tm::OptConfig;
 
 /// Which evaluator runs a `.rxt` program. A `.tm` file is already a machine and takes none of these.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
@@ -42,8 +43,8 @@ pub enum Outcome {
 
 /// Run `input` on `backend` and print the value to `out`. `None` is an omitted `--backend`, which
 /// runs a `.rxt` program on `Backend::Reference`; any `Some` on a `.tm` or `.rxm` file is refused.
-/// `optimize` runs `Backend::Tm` from the optimized rxm program, and is refused with any other backend
-/// and on a `.tm` or `.rxm` file.
+/// `opt` is the rxm optimization `Backend::Tm` runs with; any flag that asked for it is refused with any
+/// other backend and on a `.tm` or `.rxm` file.
 ///
 /// # Errors
 ///
@@ -53,7 +54,7 @@ pub enum Outcome {
 pub fn run(
     input: &Input,
     backend: Option<Backend>,
-    optimize: bool,
+    opt: OptRequest,
     options: Options,
     out: &mut impl std::io::Write,
     err: &mut impl std::io::Write,
@@ -118,28 +119,25 @@ pub fn run(
         writeln!(err, "error: `--backend` does not apply to {noun}")?;
         return Ok(Outcome::ToolFailed);
     }
-    if optimize {
+    if let Some(flag) = opt.first_flag {
         let refusal = match (form, backend) {
-            (Form::Tm, _) => Some("`--optimize` does not apply to a `.tm` file, which is already a machine"),
-            (Form::Rxm, _) => Some("`--optimize` does not apply to a `.rxm` file, which is already a program"),
+            (Form::Tm, _) => Some("does not apply to a `.tm` file, which is already a machine"),
+            (Form::Rxm, _) => Some("does not apply to a `.rxm` file, which is already a program"),
             (Form::Rxt, Some(Backend::Tm)) => None,
-            (Form::Rxt, None | Some(Backend::Reference | Backend::Lambda)) => {
-                Some("`--optimize` applies to `--backend tm` only")
-            }
+            (Form::Rxt, None | Some(Backend::Reference | Backend::Lambda)) => Some("applies to `--backend tm` only"),
         };
         if let Some(refusal) = refusal {
-            writeln!(err, "error: {refusal}")?;
+            writeln!(err, "error: `{flag}` {refusal}")?;
             return Ok(Outcome::ToolFailed);
         }
     }
-    let form_asked = if optimize { RxmForm::Optimized } else { RxmForm::AsBuilt };
     match form {
         Form::Tm => run_artifact_text(&src, &label, out, err, color),
         Form::Rxm => run_rxm_artifact(&src, &label, out, err, color),
         Form::Rxt => match backend.unwrap_or_default() {
             Backend::Reference => run_reference(language, options, &src, &label, out, err, color),
             Backend::Lambda => run_lambda_backend(language, options, &src, &label, out, err, color),
-            Backend::Tm => run_tm_backend(language, options, form_asked, &src, &label, out, err, color),
+            Backend::Tm => run_tm_backend(language, options, opt.config, &src, &label, out, err, color),
         },
     }
 }
@@ -715,7 +713,7 @@ fn print_lambda_value(
 fn run_tm_backend(
     language: Language,
     options: Options,
-    form: RxmForm,
+    opt: OptConfig,
     src: &str,
     label: &str,
     out: &mut impl std::io::Write,
@@ -726,17 +724,17 @@ fn run_tm_backend(
         return Ok(Outcome::ProgramFailed);
     };
     let enc = redextape_core::tm::Unary::default();
-    // One lowering, in the form asked for, then the same fitting search `run_tm_fitted` runs.
-    let prog = match redextape_core::tm::lower_program_as(&core, form) {
+    // One lowering, with the passes asked for, then the same fitting search `run_tm_fitted` runs.
+    let prog = match redextape_core::tm::lower_program_with(&core, opt) {
         Ok(prog) => prog,
         Err(e) => {
             writeln!(err, "error: this program has no TM lowering: {e}")?;
             return Ok(Outcome::ToolFailed);
         }
     };
-    let outcome = redextape_core::tm::run_tm_described_program_as(
+    let outcome = redextape_core::tm::run_tm_described_program_with(
         &prog,
-        form,
+        opt,
         redextape_core::tm::EncodingKind::Unary,
         ty.clone(),
         redextape_core::tm::TM_DEFAULT_CAPS,
@@ -900,7 +898,9 @@ mod tests {
         let p = dir.join(filename);
         std::fs::write(&p, src).unwrap();
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let outcome = run(&Input::from_arg(&p), backend, false, Options::default(), &mut out, &mut err, false).unwrap();
+        let outcome =
+            run(&Input::from_arg(&p), backend, OptRequest::default(), Options::default(), &mut out, &mut err, false)
+                .unwrap();
         (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap(), outcome)
     }
 
@@ -1291,7 +1291,7 @@ mod tests {
         let outcome = run(
             &Input::from_arg(&dir.join("nope.rxlambda")),
             None,
-            false,
+            OptRequest::default(),
             Options::default(),
             &mut out,
             &mut err,

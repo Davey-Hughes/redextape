@@ -134,7 +134,7 @@ has the four designs that were dropped.
 
 `src/tm/` lowers Core to rxm and rxm to a multi-tape Turing machine. Functions used as values are
 defunctionalized. Numbers are stored in fixed-width fields in one of two encodings, `Unary` or
-`Binary`. The opt-in optimized form that `RxmForm::Optimized` and `--optimize` ask for first turns
+`Binary`. The opt-in optimized form that `RxmForm::Optimized`, `-O 2` and `--optimize` ask for first turns
 each call of a known closure into a direct call (`known_closures.rs`) and copies small
 non-recursive functions into their calls (`inline.rs`) before defunctionalization, then runs a
 cleanup pass (`cleanup.rs`) over rxm: copies forwarded, constants, identities and branches on known
@@ -146,9 +146,9 @@ calls between its functions become jumps, and each function a call still enters 
 of the whole cycle. A cycle is copied only when its bodies hold no other call, since a copied call
 would be a new call site and the TMs pay for each site, and a cycle whose copies would pass
 `MAX_CLEANUP_INSTRS` keeps its calls. If the copies take the program past `MAX_CLEANUP_LIVE`, or
-past what `lower_tm` builds (its `*`, `/` and `%` counts, or its state ceiling, with full-bank or
-live-`Loc` frames, at a width the program without copies builds at), no cycle in the program is
-copied.
+past what `lower_tm` builds (its `*`, `/` and `%` counts, or its state ceiling, in the frames the
+machine will be laid out with, at a width the program without copies builds at), no cycle in the
+program is copied.
 
 The optimized form's machines also use live-`Loc` frames (`FrameMode::LiveLocs` in `lower_tm.rs`).
 As built, a `Call` pushes its return tag and then every local, and `Ret` restores them all before it
@@ -156,6 +156,15 @@ reads the tag; a live-`Loc` frame holds only the locals the caller reads after t
 tag on top, so `Ret` reads the tag first and restores just that call site's locals. A program the
 liveness analysis declines, or whose per-site restores pass the state ceiling, keeps full-bank
 frames.
+
+Each of those rewrites, the cycle copies apart from the tail calls they serve, and the live-`Loc`
+frames, is an `OptPass` (`tm/opt.rs`), which an `OptConfig` turns on or off.
+`lower_program_mapped_with` runs the Core passes a config turns on and then `cleanup::cleanup_with`,
+which runs its rxm ones in the order above; `OptConfig::frame_mode` picks the frames. `OptLevel::O0`
+runs none and is the program as built, `O1` runs the cleanup passes that stay within a function and
+never add an instruction, and `O2`, which is `RxmForm::Optimized`, runs every pass. A pass turned off
+stays off: what a tail call's jump leaves unreachable is removed only under `dce`, and `tco` renames
+each function's locals apart only for `reg-share`.
 
 The `.tm` text form describes itself: its header records the initial tapes, so a foreign simulator can
 run the file knowing nothing about this project. Three reductions rewrite a finished machine, to

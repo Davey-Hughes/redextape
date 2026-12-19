@@ -1,0 +1,5 @@
+error: the argument '--optimize' cannot be used with '--opt-level <LEVEL>'
+
+Usage: redextape run --backend <BACKEND> --optimize <PATH>
+
+For more information, try '--help'.

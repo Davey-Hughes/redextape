@@ -59255,3 +59255,152 @@ restored and compared equal:
 
 - **The web app has no optimized switch**, so it still shows full-bank frames.
 - **Call sites with the same live set each build their own restore**, rather than sharing one.
+
+#### `-O0`, `-O1` AND `-O2` CHOOSE HOW MUCH OF THE OPTIMIZER RUNS, AND `--opt`/`--no-opt` TOGGLE ONE PASS (2026-12-19 UTC, lane `opt-levels-and-pass-flags`, on `main` at `e00a0b34` (#332))
+
+`--optimize` was all or nothing. `OptLevel` (`O0`, `O1`, `O2`), `OptPass` and `OptConfig` in `tm/opt.rs` now name the
+eleven passes of the optimized form: `copy-prop`, `const-fold`, `cse`, `jump-thread`, `dce` and `reg-share` at `O1`,
+and `known-closures`, `inline`, `tco`, `cycle-copies` and `live-frames` added at `O2`. `lower_program_mapped_with`
+and `cleanup::cleanup_with` run the ones a config turns on, `OptConfig::frame_mode` picks the machine's `Call` frames,
+and `run` and `emit` take `-O`, `--opt` and `--no-opt`. `RxmForm::AsBuilt` is `O0` and `RxmForm::Optimized` is `O2`.
+
+##### WHAT A PERSON SEES
+
+Measured on this branch: instructions, rxm steps, and unary and binary TM steps at the fitted width, at `-O0`, `-O1`
+and `-O2`.
+
+| Program | Instructions | rxm steps | Unary TM steps | Binary TM steps |
+| --- | --- | --- | --- | --- |
+| `go(3, 1, 2)` | 32 / 26 / 26 | 74 / 59 / 56 | 161,085 / 45,531 / 35,307 | 49,159 / 15,860 / 11,569 |
+| `ap(\|x\| x + 1, 2)` | 33 / 27 / 2 | 31 / 25 / 2 | 6,348 / 2,467 / 22 | 6,716 / 2,654 / 13 |
+| `fib(7)` | 26 / 23 / 23 | 553 / 472 / 472 | 447,542 / 117,708 / 83,069 | 155,450 / 46,791 / 32,598 |
+| `map-fold.rxml` | 186 / 131 / 45 | 842 / 609 / 100 | capped / 1,056,521 / 27,851 | capped / 344,436 / 11,728 |
+
+`fib(7)` differs between `-O1` and `-O2` only on the machines: `inline` keeps a recursive function's calls, and
+`live-frames` makes them cheaper. Over the 856 swept programs that all three levels finish on rxm, 72,840 rxm steps as
+built became 53,334 at `-O1` and 37,546 at `-O2`, 40,409 instructions became 30,568 and 22,013, and 16,578 registers
+5,617 and 4,611. Each pass alone over `-O0`, and `-O2` without it, over the same programs, as (rxm steps,
+instructions, registers):
+
+| Pass | Alone | `-O2` without it |
+| --- | --- | --- |
+| `copy-prop` | 72,840, 40,409, 16,578 | 38,264, 22,460, 4,654 |
+| `const-fold` | 72,816, 40,385, 16,578 | 38,793, 23,484, 5,170 |
+| `cse` | 72,840, 40,409, 16,578 | 37,548, 22,015, 4,611 |
+| `jump-thread` | 72,135, 40,408, 16,578 | 38,098, 22,439, 4,674 |
+| `dce` | 70,159, 39,030, 16,537 | 42,397, 25,531, 5,261 |
+| `reg-share` | 58,399, 33,850, 5,885 | 38,219, 22,290, 12,953 |
+| `known-closures` | 59,587, 34,913, 14,211 | 47,972, 26,446, 4,992 |
+| `inline` | 67,275, 35,800, 16,341 | 42,751, 26,226, 5,283 |
+| `tco` | 72,037, 40,409, 16,578 | 38,042, 21,950, 4,611 |
+| `cycle-copies` | 72,840, 40,409, 16,578 | 37,586, 21,821, 4,611 |
+| `live-frames` | 72,840, 40,409, 16,578 | 37,546, 22,013, 4,611 |
+
+`copy-prop` alone rewrites operands and removes nothing, so its sums are the program's as built; `cse` and
+`cycle-copies` alone find nothing, and `live-frames` alone changes only the machine.
+
+- `-O 0|1|2`, `-O0`, `-O1`, `-O2` and `--opt-level` are one flag, and the last one typed is the level. `--opt PASS`
+  and `--no-opt PASS` repeat and apply left to right over it: `-O2 --no-opt tco --opt tco` keeps `tco`,
+  `-O2 --opt tco --no-opt tco` drops it. `-O 3` and an unknown pass exit `2` from `clap`.
+- `--optimize` is `-O 2` and exits `2` with `-O`; `--opt` and `--no-opt` go on top of it.
+- Any of the four flags, a typed `-O 0` included, exits `2` where `--optimize` does, naming `--optimize` or
+  `--opt-level` when one was typed and otherwise the first `--opt` or `--no-opt`: "`--opt-level` applies to
+  `--backend tm` only". The seven `--optimize` transcripts are unchanged.
+
+##### DECISIONS
+
+- **`O1` is the passes that stay within a function and never add an instruction or a register**, each alone and
+  together, over every swept program, and on both TMs they take no more steps than as built. `tco` joins functions, so
+  it is `O2`'s, with `known-closures`, `inline`, `cycle-copies` and `live-frames`.
+- **Cycle copies are a pass of their own**, `cycle-copies`, in place of `cleanup_without_copies`. `tco` alone still
+  turns a cycle with one way in into jumps, and copies one with several only under `cycle-copies`, which alone finds
+  nothing.
+- **Copies are held to the frames the config lays the machine out with.** `O2` drops copies its live-`Loc` machine
+  could not build, and `O2` without `live-frames` those its full-bank machine could not: with 270 locals held, the
+  binary machine with copies passes the state ceiling in live-`Loc` frames and not in full-bank ones. So `-O2`'s
+  program builds in live-`Loc` frames, falling back to full-bank ones past the ceiling, wherever the program without
+  copies does, and `-O2 --no-opt live-frames`'s builds in full-bank frames wherever that one does; an `-O2` program
+  run in full-bank frames is not held to build. Over every swept program both take no more steps than as built on
+  either TM, each at its own fitted width, which only the slow tier's sweep checks; the fast tier's
+  `optimized_never_takes_more_steps` holds the cleanup without Core passes in full-bank frames.
+- **`tco` renames each function's `Loc`s apart only under `reg-share`**, the one pass that gains from it. Renamed
+  without it, they stayed spread out: binary TM registers and unary steps, as built, then `tco` alone before and after:
+
+  | Example | Registers | Unary steps |
+  | --- | --- | --- |
+  | `map-fold.rxt` | 19, 66 → 19 | 266,863, 2,120,184 → 236,747 |
+  | `shapes.rxt` | 30, 69 → 30 | 630,767, 3,138,671 → 630,767 |
+  | `count-passing.rxt` | 20, 51 → 20 | 136,334, 640,366 → 122,620 |
+
+  `-O2` without `reg-share` went from 24, 38 and 25 registers to 13, 29 and 16, and `-O2` is unchanged.
+- **`cse` finds nothing without `copy-prop`.** As built, `lower_rxm` lowers each operand into a register of its own, so
+  no two operations share registers until copies are forwarded: `cse` alone leaves every swept program as built, and
+  its toggle over `-O0` is checked on top of `copy-prop`. `--opt cse` alone stays a no-op, documented: each flag does
+  what it names, and `-O1` turns both on.
+- **`live-frames` is a pass, though alone it changes only the machine.** A config that rewrites nothing returns
+  `lower_program_mapped`'s program itself, so `-O0 --opt live-frames` keeps the rxm as built and lays the machine out
+  with live-`Loc` frames. With `tco` and `cycle-copies` it can change the rxm too, by keeping copies only one frame
+  layout's machine builds; on every swept program `-O2` and `-O2 --no-opt live-frames` lower to the same rxm, which
+  the fast sweep pins. The run and emit paths take an `OptConfig` through `run_tm_described_program_with` and
+  `run_tm_described_program_at_with`; the `_as` twins are wrappers over them.
+- **`tco` without `dce` leaves what it strands in place**, so `-O0 --opt tco` removes nothing it was not asked to and,
+  with no tail call, changes nothing. Both TMs and native code run every such program as rxm does.
+- **The last threading removes what is dead only under `dce`.** Sharing registers can leave a jump to the next
+  instruction, which the threading drops; without the gate, `dce` would run there unasked.
+- **`O0` and `O2` are the as-built and optimized programs before this lane**, byte for byte: every swept program's
+  lowering in both forms, dumped at `5d9c4e8c` and on this branch, compared equal (2,004,058 bytes each).
+- **`--opt` and `--no-opt` are one hand-written `clap::Args`** that sorts by clap's own argument index, since two
+  derived `Vec`s would lose the order.
+- **No config key.**
+
+##### THE SWEEPS
+
+`every_pass_alone_and_left_out_agrees_with_the_reference` runs `O1`, each pass alone and `-O2` without each pass on rxm
+over every swept program, and `live-frames` alone on the binary TM, and checks `-O2` and `-O2 --no-opt live-frames`
+lower to the same rxm, in about 34 s. The slow tier's
+`every_pass_alone_and_left_out_agrees_on_the_tms` runs those configs and `-O2` on both TMs, 19,540 machines with 8,772
+held to the steps as built (`O1`, its passes alone, `-O2` and `-O2` without `live-frames`), in about 150 s in release.
+
+##### THE SABOTAGES
+
+Duet's six, each applied alone to a saved copy, failed as listed, and was restored and compared equal:
+
+- `--opt` sorted before `--no-opt`: `opt_and_no_opt_apply_left_to_right` and the roundtrip `go.0` check.
+- `-O` given a default: plain `run p.rxt` exits `2`, failing 21 of 103 transcripts, first `roundtrip.toml`.
+- No `conflicts_with = "optimize"`: `run_optimize_with_opt_level` runs.
+- `tco`'s clean-up not gated on `dce`: `-O0 --opt tco` deletes `let dead = 99`.
+- `O1` with `tco`: `go`'s rxm steps are 56 at both `O1` and `O2`.
+- `known_closures` always run: `ap`'s rxm steps are 14 at both `O1` and `O2`.
+
+Re-run at intake on `9f168201`, each restored and compared equal:
+
+- The pass flags left unsorted: `opt_and_no_opt_apply_left_to_right`, `the_first_flag_is_the_one_a_refusal_names` and
+  `opt_levels_and_pass_flags_shape_the_emitted_rxm`.
+- `tco`'s `remove_dead` not gated on `dce`: `the_toggled_passes_do_what_they_name`, "`has_99`" over `-O0 --opt tco`.
+- `tco` at `O1`: `each_level_adds_passes_to_the_one_below` and `o1_and_o2_have_distinct_step_counts` (`go`: O0 74,
+  O1 56, O2 56).
+- `known_closures` always run: `every_pass_toggle_changes_output_on_over_o0_and_off_under_o2`, "known-closures off
+  under O2 changes nothing" in the recursive `ap`.
+
+After the rebase onto #332 and the review fixes, each restored and compared equal:
+
+- `cycle-copies` ignored, copies made under `tco` alone: the toggle test, "cycle-copies over {"tco"} changes nothing"
+  on `is_even`/`is_odd`, and `copies_cost_no_step_on_any_leg`, "no swept program copies a cycle".
+- The copy guard checking full-bank frames for every config: `copies_are_held_to_the_frames_the_config_picks` and two
+  more cleanup tests.
+- `Loc`s renamed apart without `reg-share`: `tco_alone_renames_nothing` and the sweep, "tco alone uses more registers"
+  on `a(3)` calling `b`.
+- The last threading's `remove_dead` not gated on `dce`: `the_last_threading_removes_nothing_without_dce`.
+- `inline` run ungated on the higher-order path: the toggle test, "inline off under O2 changes nothing".
+- No `overrides_with` on `-O`: `the_last_level_wins` meets clap's argument conflict.
+- Shared registers moved 40 indices up: the slow TM sweep, "O1: the Unary TM as built ends in fewer than 82352 steps".
+- Copies made only for live-`Loc` frames: the fast sweep, "O2 with and without live-frames lower differently" on
+  `is_even`/`is_odd`.
+- Every `Loc` moved 40 indices up under `live-frames` only: the slow TM sweep, "O2: the Unary TM as built ends in fewer
+  than 367947 steps" on `go(3, 1, 2)`.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **`--opt cse` and `--opt cycle-copies` alone are accepted and change nothing.**
+- **The LLVM oracle has no per-pass sweep;** what `tco` strands without `dce` is checked natively on Cranelift only.
+- **The web app has no optimization switch.**

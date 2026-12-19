@@ -35,7 +35,47 @@ Options:
           Reduce the machine before writing it, through a comma-separated list of `fold`, `single-tape` and `two-symbol`, in that order and each at most once. The reduced machine is run and its value checked against the program's before anything is written, and the file it writes still runs under `redextape run`. `--lang tm` only: passing it with any other target is an error rather than a silent no-op
 
       --optimize
-          Compile the optimized rxm program: the same value and the same first fault as the program as built, usually in far fewer steps. The file does not say it was optimized. `--lang tm` and `--lang rxm` only: passing it with `--lang lambda` is an error
+          Compile the optimized rxm program: the same value and the same first fault as the program as built, usually in far fewer steps. The file does not say it was optimized. `--lang tm` and `--lang rxm` only: passing it with `--lang lambda` is an error. The same as `-O 2`
+
+  -O, --opt-level <LEVEL>
+          How much of the optimizer to run: `0` the program as built, `1` the passes that never add an instruction, `2` every pass. Every level keeps the value and the first fault. `--lang tm` and `--lang rxm` only, like `--optimize`, which it cannot be passed with
+
+          Possible values:
+          - 0: The program as built
+          - 1: The passes that rewrite within a function and never add an instruction: copy-prop, const-fold, cse, jump-thread, dce and reg-share
+          - 2: Every pass: those of `-O 1`, known-closures, inline, tco, cycle-copies and live-frames
+
+      --opt <PASS>
+          Run this optimizer pass on top of the level, `-O 0` when none is given, wherever `-O` applies. Repeatable; `--opt` and `--no-opt` apply left to right, so the last one naming a pass wins
+
+          Possible values:
+          - copy-prop:      Forward copies within a block
+          - const-fold:     Fold constants and identities, and drop a branch never taken
+          - cse:            Reuse a pure computation already made; it finds repeats only once copy-prop has run
+          - jump-thread:    Send a jump on to where its chain of jumps ends
+          - dce:            Remove unreachable instructions and writes nothing reads
+          - reg-share:      Share a function's registers where their values never meet
+          - known-closures: Call a known closure directly
+          - inline:         Copy small functions into their calls
+          - tco:            Turn calls in tail position into jumps
+          - cycle-copies:   Copy a cycle of tail calls for each function a call enters; it finds nothing without tco
+          - live-frames:    Save only the registers a call site reads after it returns, in the machine's call frames
+
+      --no-opt <PASS>
+          Leave this optimizer pass out of the level, wherever `-O` applies. Repeatable, in order with `--opt`
+
+          Possible values:
+          - copy-prop:      Forward copies within a block
+          - const-fold:     Fold constants and identities, and drop a branch never taken
+          - cse:            Reuse a pure computation already made; it finds repeats only once copy-prop has run
+          - jump-thread:    Send a jump on to where its chain of jumps ends
+          - dce:            Remove unreachable instructions and writes nothing reads
+          - reg-share:      Share a function's registers where their values never meet
+          - known-closures: Call a known closure directly
+          - inline:         Copy small functions into their calls
+          - tco:            Turn calls in tail position into jumps
+          - cycle-copies:   Copy a cycle of tail calls for each function a call enters; it finds nothing without tco
+          - live-frames:    Save only the registers a call site reads after it returns, in the machine's call frames
 
   -o, --out <OUT>
           Write here instead of standard output

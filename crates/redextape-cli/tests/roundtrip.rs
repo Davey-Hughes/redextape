@@ -662,3 +662,82 @@ fn map_fold_runs_to_its_answer_optimized_through_run_and_every_emitted_file() {
         }
     }
 }
+
+/// `-O`, `--opt` and `--no-opt` reach the emitted rxm: `-O 0` is the program as built and `-O 2` the
+/// `--optimize` one, byte for byte, and the pass flags apply left to right on top of the level.
+#[test]
+fn opt_levels_and_pass_flags_shape_the_emitted_rxm() {
+    let dir = redextape_test_support::ScratchDir::new("roundtrip-opt-levels").unwrap();
+    let go = dir.join("go.rxt");
+    std::fs::write(&go, "fn go(n, a, b) { if n == 0 { a * 10 + b } else { go(n - 1, b, a) } } go(3, 1, 2)\n").unwrap();
+    let dead = dir.join("dead.rxt");
+    std::fs::write(&dead, "let dead = 42; 7\n").unwrap();
+    let emit = |path: &std::path::Path, flags: &[&str]| {
+        let mut args = vec!["emit", path.to_str().unwrap(), "--lang", "rxm"];
+        args.extend(flags);
+        let (code, out, err) = redextape(&args);
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{args:?}");
+        out
+    };
+    for path in [&go, &dead] {
+        assert_eq!(emit(path, &["-O0"]), emit(path, &[]), "{}", path.display());
+        assert_eq!(emit(path, &["-O2"]), emit(path, &["--optimize"]), "{}", path.display());
+    }
+    // The self call is `go`'s second `call\tgo.0`, after the root's.
+    let calls = |text: &str| text.matches("call\tgo.0").count();
+    let o2 = emit(&go, &["-O2"]);
+    assert_eq!(emit(&go, &["-O2", "--no-opt", "tco", "--opt", "tco"]), o2);
+    assert_eq!(calls(&o2), 1);
+    let tco_off = emit(&go, &["-O2", "--opt", "tco", "--no-opt", "tco"]);
+    assert_ne!(tco_off, o2);
+    assert_eq!(calls(&tco_off), 2);
+
+    assert!(emit(&dead, &["-O0"]).contains("#42"));
+    assert!(!emit(&dead, &["-O0", "--opt", "dce"]).contains("#42"));
+}
+
+/// `-O 2` runs `map-fold.rxml` to its answer, and a `.tm` emitted at `-O 1` runs back to the same one.
+#[test]
+fn map_fold_runs_at_opt_level_2_and_round_trips_a_tm_emitted_at_opt_level_1() {
+    let example = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/src/examples/map-fold.rxml");
+    let (code, out, err) = redextape(&["run", "--backend", "tm", "-O2", example]);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "9\n", ""));
+    let dir = redextape_test_support::ScratchDir::new("roundtrip-opt-level-1").unwrap();
+    let art = dir.join("out.tm");
+    let (code, _, err) = redextape(&["emit", example, "--lang", "tm", "-O1", "-o", art.to_str().unwrap()]);
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    let (code, out, err) = redextape(&["run", art.to_str().unwrap()]);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "9\n", ""));
+}
+
+/// `--opt live-frames` changes the machine `emit --lang tm` writes and not the rxm program: over `-O 0` the
+/// rxm is the program as built, and the `.tm` it writes runs back to the same answer `run` gives.
+#[test]
+fn live_frames_changes_the_machine_and_leaves_the_rxm_as_built() {
+    let dir = redextape_test_support::ScratchDir::new("roundtrip-live-frames").unwrap();
+    let fib = dir.join("fib.rxt");
+    std::fs::write(&fib, "fn fib(n) { if n <= 1 { n } else { fib(n - 1) + fib(n - 2) } } fib(7)\n").unwrap();
+    let emit = |lang: &str, flags: &[&str]| {
+        let mut args = vec!["emit", fib.to_str().unwrap(), "--lang", lang];
+        if lang == "tm" {
+            args.extend(["--encoding", "binary"]);
+        }
+        args.extend(flags);
+        let (code, out, err) = redextape(&args);
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{args:?}");
+        out
+    };
+    assert_eq!(emit("rxm", &["--opt", "live-frames"]), emit("rxm", &[]));
+    let live = emit("tm", &["--opt", "live-frames"]);
+    assert_ne!(live, emit("tm", &[]));
+    assert_ne!(emit("tm", &["-O2", "--no-opt", "live-frames"]), emit("tm", &["-O2"]));
+    let art = dir.join("live.tm");
+    std::fs::write(&art, &live).unwrap();
+    for args in [
+        vec!["run", art.to_str().unwrap()],
+        vec!["run", fib.to_str().unwrap(), "--backend", "tm", "--opt", "live-frames"],
+    ] {
+        let (code, out, err) = redextape(&args);
+        assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "13\n", ""), "{args:?}");
+    }
+}

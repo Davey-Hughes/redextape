@@ -54,13 +54,40 @@ machine:
 
 `--backend` is an error on a `.tm` or `.rxm` file, which is already compiled.
 
-`--optimize` calls known closures directly, copies small non-recursive functions into their calls and
-cleans up the rxm program before building the machine, whose calls then save only the locals read after
-they return, or every local where that machine would be too large: the same answer and the same first
-fault, usually in far fewer steps, so a program that hits the step limit or is refused as built may
-finish. It applies to `--backend tm` only and exits `2` without it, with any other backend, or on a
-`.tm` or `.rxm` file (where `--backend` is refused first).
-There is no config key.
+`-O 0|1|2`, also written `-O0` or `--opt-level 0`, chooses how much of the optimizer runs before the
+machine is built. Every level gives the same answer and the same first fault; a higher one usually takes
+far fewer steps, so a program that hits the step limit or is refused as built may finish.
+
+| Level | Passes |
+|---|---|
+| `-O 0` (the default) | none: the program as built |
+| `-O 1` | `copy-prop`, `const-fold`, `cse`, `jump-thread`, `dce` and `reg-share`, which rewrite within a function and never add an instruction |
+| `-O 2` | those of `-O 1`, and `known-closures`, `inline`, `tco`, `cycle-copies` and `live-frames` |
+
+| Pass | What it does |
+|---|---|
+| `copy-prop` | forwards copies within a block |
+| `const-fold` | folds constants and identities, and drops a branch never taken |
+| `cse` | reuses a pure computation already made in the block. As built, each operand has a register of its own, so it finds nothing without `copy-prop` |
+| `jump-thread` | sends a jump on to where its chain of jumps ends, and drops a jump to the next instruction |
+| `dce` | removes unreachable instructions and writes nothing reads |
+| `reg-share` | shares a function's registers where their values never meet |
+| `known-closures` | calls a known closure directly |
+| `inline` | copies small non-recursive functions into their calls |
+| `tco` | turns calls in tail position into jumps. What a jump leaves unreachable stays unless `dce` runs too |
+| `cycle-copies` | gives each function a call enters in a cycle of tail calls its own copy of the cycle, so `tco` turns the cycle's calls into jumps. It finds nothing without `tco`, and makes no copy the machine could not build |
+| `live-frames` | makes the machine's calls save only the registers read after they return, or every one where that machine would be too large. The rxm program changes only where `cycle-copies` makes copies one layout of frames builds and the other does not |
+
+`--opt PASS` turns one pass on and `--no-opt PASS` turns one off, on top of the level, or of `-O 0` without
+one. Both repeat and apply left to right, so the last one naming a pass wins: `-O2 --no-opt tco --opt tco`
+runs `tco`, and `-O2 --opt tco --no-opt tco` does not. `-O` repeats too, and the last one is the level:
+`--opt` and `--no-opt` apply on top of it wherever they come, so `-O2 --no-opt dce -O1` is `-O1` without
+`dce`. `--optimize` is `-O 2` and exits `2` with `-O`; `--opt` and `--no-opt` go with either.
+
+These flags, `-O 0` included, apply to `--backend tm` only, and exit `2` without it, with any other
+backend, or on a `.tm` or `.rxm` file (where `--backend` is refused first). The error names `--optimize`
+or `--opt-level` when one was typed, and otherwise the first `--opt` or `--no-opt`. There is no config
+key.
 
 ## `emit`
 
@@ -76,13 +103,11 @@ Output goes to standard output unless `-o` names a file.
 | `rxm` | the register machine listing, with a `result` header | yes |
 | `lambda` | the λ-term | no: a bare term carries no type to decode its answer by |
 
-`--optimize` calls known closures directly, copies small non-recursive functions into their calls and
-cleans up the rxm program instead of writing it as built, for `--lang rxm` or `--lang tm`, alongside
-`--encoding`, `--field-width` and `--reduce`; a machine's calls then save only the locals read after
-they return, or every local where that machine would be too large. It gives the same answer and the same
-first fault, usually in far fewer steps, and a program refused as built can sometimes lower optimized.
-The file doesn't say it was optimized, and `run` reads it like any other. With `--lang lambda` it exits
-`2`.
+`-O`, `--opt`, `--no-opt` and `--optimize` choose the passes as they do for `run`, for `--lang rxm` or
+`--lang tm`, alongside `--encoding`, `--field-width` and `--reduce`. The program gives the same answer and
+the same first fault, usually in far fewer steps, and one refused as built can sometimes lower at `-O 2`.
+The file doesn't say how it was optimized, and `run` reads it like any other. Uppercase `-O` is the level
+and lowercase `-o` the output file. With `--lang lambda` these flags, `-O 0` included, exit `2`.
 
 These flags apply to `--lang tm` only, and are an error with any other target:
 

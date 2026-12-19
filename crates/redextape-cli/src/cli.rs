@@ -77,9 +77,25 @@ pub enum Command {
         ml_currying: Option<crate::form::CurryingArg>,
         /// Run the optimized rxm program: the same value and the same first fault as the program as
         /// built, usually in far fewer steps. `--backend tm` only: an error with any other backend or
-        /// on a `.tm` or `.rxm` file.
+        /// on a `.tm` or `.rxm` file. The same as `-O 2`.
         #[arg(long)]
         optimize: bool,
+        /// How much of the optimizer to run: `0` the program as built, `1` the passes that never add an
+        /// instruction, `2` every pass. Every level keeps the value and the first fault. `--backend tm`
+        /// only, like `--optimize`, which it cannot be passed with.
+        // An `Option` with no `default_value_t`, as `backend` is: a typed `-O 0` must be refused off
+        // target, and a default would make it indistinguishable from an omitted flag.
+        #[arg(
+            short = 'O',
+            long = "opt-level",
+            value_enum,
+            value_name = "LEVEL",
+            conflicts_with = "optimize",
+            overrides_with = "opt_level"
+        )]
+        opt_level: Option<crate::opt::OptLevelArg>,
+        #[command(flatten)]
+        pass_overrides: crate::opt::PassOverrides,
     },
     /// Compile a program to a backend text form.
     Emit {
@@ -111,9 +127,25 @@ pub enum Command {
         reduce: Option<String>,
         /// Compile the optimized rxm program: the same value and the same first fault as the program as
         /// built, usually in far fewer steps. The file does not say it was optimized. `--lang tm` and
-        /// `--lang rxm` only: passing it with `--lang lambda` is an error.
+        /// `--lang rxm` only: passing it with `--lang lambda` is an error. The same as `-O 2`.
         #[arg(long)]
         optimize: bool,
+        /// How much of the optimizer to run: `0` the program as built, `1` the passes that never add an
+        /// instruction, `2` every pass. Every level keeps the value and the first fault. `--lang tm` and
+        /// `--lang rxm` only, like `--optimize`, which it cannot be passed with.
+        // An `Option` with no `default_value_t`, as `encoding` is: a typed `-O 0` must be refused with
+        // `--lang lambda`, and a default would make it indistinguishable from an omitted flag.
+        #[arg(
+            short = 'O',
+            long = "opt-level",
+            value_enum,
+            value_name = "LEVEL",
+            conflicts_with = "optimize",
+            overrides_with = "opt_level"
+        )]
+        opt_level: Option<crate::opt::OptLevelArg>,
+        #[command(flatten)]
+        pass_overrides: crate::opt::PassOverrides,
         /// Write here instead of standard output.
         #[arg(short = 'o', long)]
         out: Option<PathBuf>,

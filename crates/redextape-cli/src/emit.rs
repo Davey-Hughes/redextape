@@ -8,8 +8,9 @@
 
 use crate::form::Form;
 use crate::input::{Input, write_atomic};
+use crate::opt::OptRequest;
 use crate::report;
-use redextape_core::tm::{EncodingKind, ReduceError, RxmForm, StageKind};
+use redextape_core::tm::{EncodingKind, OptConfig, ReduceError, StageKind};
 use std::path::Path;
 
 /// Which text form to write.
@@ -115,8 +116,9 @@ pub struct Options<'a> {
     pub field_width: Option<usize>,
     /// `--reduce`'s list as typed, or `None` when it was not passed. It has no config key.
     pub reduce: Option<&'a str>,
-    /// `--optimize`: compile the optimized rxm program. It has no config key.
-    pub optimize: bool,
+    /// `-O`, `--opt`, `--no-opt` and `--optimize`, resolved: the passes the rxm program is compiled
+    /// with, and the flag that asked, which `--lang lambda` refuses. It has no config key.
+    pub opt: OptRequest,
     /// `[emit]` from `redextape.toml`, or `Defaults::default()` under `--no-config`.
     pub defaults: Defaults,
     /// How the source is parsed: `--ml-currying` over `[ml] currying`, resolved by `form::source_options`.
@@ -182,11 +184,13 @@ pub fn run(
             return Ok(Outcome::ToolFailed);
         }
     }
-    if lang == Lang::Lambda && opts.optimize {
-        writeln!(err, "error: `--optimize` applies to `--lang tm` and `--lang rxm` only")?;
+    if lang == Lang::Lambda
+        && let Some(flag) = opts.opt.first_flag
+    {
+        writeln!(err, "error: `{flag}` applies to `--lang tm` and `--lang rxm` only")?;
         return Ok(Outcome::ToolFailed);
     }
-    let form = if opts.optimize { RxmForm::Optimized } else { RxmForm::AsBuilt };
+    let opt = opts.opt.config;
     // AFTER the guard, never before. See the comment above and design §7.
     let encoding = opts.encoding.unwrap_or(opts.defaults.encoding);
     let width = Width::resolve(opts.field_width, opts.defaults.field_width);
@@ -229,11 +233,12 @@ pub fn run(
     };
     let core = redextape_core::desugar::desugar(&program);
     let text = match lang {
-        Lang::Tm => match emit_tm(language, &core, form, ty, encoding, width, stages.as_deref(), program.curried, err)?
-        {
-            Some(t) => t,
-            None => return Ok(Outcome::ToolFailed),
-        },
+        Lang::Tm => {
+            match emit_tm(language, &core, opt, ty, encoding, width, stages.as_deref(), program.curried, err)? {
+                Some(t) => t,
+                None => return Ok(Outcome::ToolFailed),
+            }
+        }
         Lang::Lambda => match redextape_core::lambda::lower(&core) {
             Ok(term) => format!("{}\n", redextape_core::lambda::print_lambda(&term)),
             Err(e) => {
@@ -241,7 +246,7 @@ pub fn run(
                 return Ok(Outcome::ToolFailed);
             }
         },
-        // `lower_program_as`, not bare `lower_rxm`: it defunctionalises a higher-order program `lower_rxm`
+        // `lower_program_with`, not bare `lower_rxm`: it defunctionalizes a higher-order program `lower_rxm`
         // refuses, the same lowering `emit --lang tm` and `run --backend tm` build their machines
         // from, so a program those accept emits as rxm too.
         Lang::Rxm => {
@@ -253,7 +258,7 @@ pub fn run(
                 write_undecodable_result(language, err, "rxm", "an rxm file's", &redextape_core::ty::ground(ty))?;
                 return Ok(Outcome::ToolFailed);
             };
-            match redextape_core::tm::lower_program_as(&core, form) {
+            match redextape_core::tm::lower_program_with(&core, opt) {
                 Ok(prog) => format!("{RXM_PREAMBLE}{}", redextape_core::tm::print_rxm_with(&prog, &header)),
                 Err(e) => {
                     writeln!(err, "error: this program has no rxm lowering: {e}")?;
@@ -300,7 +305,7 @@ fn write_undecodable_result(
     }
 }
 
-/// `run_tm_described_program_as` rather than `lower_tm`, because only it produces a `TmHeader` — and a `.tm`
+/// `run_tm_described_program_with` rather than `lower_tm`, because only it produces a `TmHeader` — and a `.tm`
 /// file without one records the transition function and the start state but not the initial tapes,
 /// which is exactly what `run` needs to execute it. The cost is that it SIMULATES, under
 /// `TM_DEFAULT_CAPS`.
@@ -317,7 +322,7 @@ fn write_undecodable_result(
 fn emit_tm(
     language: redextape_core::language::Language,
     core: &redextape_core::core::Core,
-    form: RxmForm,
+    opt: OptConfig,
     ty: redextape_core::ty::Ty,
     encoding: EncodingArg,
     width: Width,
@@ -343,7 +348,7 @@ fn emit_tm(
     // `AutoFit` is the fitting search. A pin skips the search, which can refuse a program the search
     // would have accepted — the whole reason to ask for it, and the reason `Width` carries where the
     // pin came from rather than just its value.
-    let prog = match redextape_core::tm::lower_program_as(core, form) {
+    let prog = match redextape_core::tm::lower_program_with(core, opt) {
         Ok(prog) => prog,
         // The same sentence `run --backend tm`, `--lang lambda` and `--lang rxm` use for this exact
         // condition: nothing was built here, so header construction is not what went wrong.
@@ -354,9 +359,9 @@ fn emit_tm(
     };
     let caps = redextape_core::tm::TM_DEFAULT_CAPS;
     let described = match width {
-        Width::AutoFit => redextape_core::tm::run_tm_described_program_as(&prog, form, encoding.into(), ty, caps),
+        Width::AutoFit => redextape_core::tm::run_tm_described_program_with(&prog, opt, encoding.into(), ty, caps),
         Width::Flag(n) | Width::Config(n) => {
-            redextape_core::tm::run_tm_described_program_at_as(&prog, form, encoding.into(), ty, caps, n)
+            redextape_core::tm::run_tm_described_program_at_with(&prog, opt, encoding.into(), ty, caps, n)
         }
     };
     match described {
@@ -368,7 +373,7 @@ fn emit_tm(
             writeln!(err, "error: {}", crate::run::tm_too_large(&prog))?;
             Ok(None)
         }
-        // Not reachable as `run_tm_described_program_as` is written — an outcome from a run that started
+        // Not reachable as `run_tm_described_program_with` is written — an outcome from a run that started
         // comes back as `Ok`, and the program was lowered above — and spelled out rather than caught by
         // a `_`, so a sixth `TmRun` variant fails to compile here instead of silently landing on this
         // message.
@@ -653,7 +658,7 @@ mod tests {
                 encoding,
                 field_width: None,
                 reduce: None,
-                optimize: false,
+                opt: OptRequest::default(),
                 defaults: Defaults::default(),
                 source: redextape_core::language::Options::default(),
             },
@@ -687,7 +692,7 @@ mod tests {
             encoding: None,
             field_width: Some(4),
             reduce: None,
-            optimize: false,
+            opt: OptRequest::default(),
             defaults: Defaults::default(),
             source: redextape_core::language::Options::default(),
         };
@@ -709,7 +714,7 @@ mod tests {
             encoding: None,
             field_width: None,
             reduce: None,
-            optimize: false,
+            opt: OptRequest::default(),
             defaults: Defaults { encoding: EncodingArg::Unary, field_width: 4 },
             source: redextape_core::language::Options::default(),
         };
@@ -908,7 +913,7 @@ mod tests {
             encoding: None,
             field_width: None,
             reduce: Some(list),
-            optimize: false,
+            opt: OptRequest::default(),
             defaults: Defaults::default(),
             source: redextape_core::language::Options::default(),
         }

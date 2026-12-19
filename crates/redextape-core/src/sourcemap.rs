@@ -388,7 +388,8 @@ mod tests {
         let mnemonic = |i: &crate::tm::Instr| print_instr(i).split('\t').next().unwrap_or_default().to_owned();
         for src in [FACT, MAP, FOLDS, CSE, TAIL_JUMP, CYCLE] {
             let (core, map) = map_of(src);
-            let built = crate::tm::lower_optimized_core(&core).expect("the sample lowers");
+            let o2 = crate::tm::OptConfig::for_level(crate::tm::OptLevel::O2);
+            let built = crate::tm::lower_optimized_core(&core, o2).expect("the sample lowers");
             let optimized = crate::tm::lower_program_mapped_as(&core, crate::tm::RxmForm::Optimized).unwrap();
             let owned = owners(&optimized);
             assert_eq!(owned.len(), optimized.program.code.len(), "{src}");

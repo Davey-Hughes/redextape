@@ -25,7 +25,7 @@ use crate::tm::lower_tm::{
     FrameMode, div_count_unrepresentable, live_frames_fit, lower_tm_guarded, mul_count_unrepresentable,
 };
 use crate::tm::rxm::{Instr, Program, Reg, label_reg, reg_label};
-use crate::tm::{EncodingKind, Lowered};
+use crate::tm::{EncodingKind, Lowered, OptConfig, OptLevel, OptPass};
 
 /// The most instructions a program may have for the pass to touch it.
 pub const MAX_CLEANUP_INSTRS: usize = 100_000;
@@ -38,28 +38,27 @@ pub const MAX_CLEANUP_LIVE: usize = 10_000_000;
 const MAX_ROUNDS: usize = 8;
 
 /// `lowered` with its program cleaned up, or `lowered` itself when the pass declines it. `origins` loses
-/// the same indices as `program.code`; `synthetic` is left alone.
+/// the same indices as `program.code`; `synthetic` is left alone. Every pass `OptLevel::O2` runs.
 #[must_use]
 pub fn cleanup(lowered: Lowered) -> Lowered {
-    cleanup_as(lowered, true)
+    cleanup_with(lowered, OptConfig::for_level(OptLevel::O2))
 }
 
-/// `cleanup` with no cycle of tail calls copied. It exists for the oracles' check that copies never cost
-/// a step on any leg; a setting per pass will take its place.
-#[doc(hidden)]
+/// `cleanup`, running only the rewrites `config` turns on, in `cleanup`'s order: rounds of `copy-prop`,
+/// `const-fold`, `cse`, `jump-thread` and `dce`, then `tco` with `cycle-copies`, `reg-share`, and
+/// `jump-thread` once more. With none on, `lowered` comes back as it is, unexamined.
 #[must_use]
-pub fn cleanup_without_copies(lowered: Lowered) -> Lowered {
-    cleanup_as(lowered, false)
-}
-
-fn cleanup_as(lowered: Lowered, copies: bool) -> Lowered {
-    match cleaned(&lowered.program, &lowered.origins, copies) {
+pub fn cleanup_with(lowered: Lowered, config: OptConfig) -> Lowered {
+    if !config.any_cleanup() {
+        return lowered;
+    }
+    match cleaned(&lowered.program, &lowered.origins, config) {
         Some((program, origins)) => Lowered { program, origins, synthetic: lowered.synthetic },
         None => lowered,
     }
 }
 
-fn cleaned(program: &Program, origins: &[NodeId], copies: bool) -> Option<(Program, Vec<NodeId>)> {
+fn cleaned(program: &Program, origins: &[NodeId], config: OptConfig) -> Option<(Program, Vec<NodeId>)> {
     if program.code.len() > MAX_CLEANUP_INSTRS || origins.len() != program.code.len() {
         return None;
     }
@@ -68,85 +67,95 @@ fn cleaned(program: &Program, origins: &[NodeId], copies: bool) -> Option<(Progr
     if !program.validate().is_empty() {
         return None;
     }
-    for _ in 0..MAX_ROUNDS {
-        let shape = Shape::of(&work)?;
-        let forwarded = forward_copies(&mut work, &shape);
-        let folded = fold_constants(&mut work, &shape);
-        // Forwarding and folding rewrite in place, but folding can also drop a branch never taken,
-        // which moves every later instruction, so then CSE needs the blocks found afresh.
-        let shape = if folded { Shape::of(&work)? } else { shape };
-        let merged = eliminate_common_subexprs(&mut work, &shape);
-        let threaded = thread_jumps(&mut work);
-        let removed = remove_dead(&mut work)?;
-        if !forwarded && !folded && !merged && !threaded && !removed {
-            break;
+    let on = |pass| config.is_enabled(pass);
+    let (copy_prop, const_fold, cse, jump_thread, dce) =
+        (on(OptPass::CopyProp), on(OptPass::ConstFold), on(OptPass::Cse), on(OptPass::JumpThread), on(OptPass::Dce));
+    if copy_prop || const_fold || cse || jump_thread || dce {
+        for _ in 0..MAX_ROUNDS {
+            let shape = Shape::of(&work)?;
+            let forwarded = copy_prop && forward_copies(&mut work, &shape);
+            let folded = const_fold && fold_constants(&mut work, &shape);
+            // Forwarding and folding rewrite in place, but folding can also drop a branch never taken,
+            // which moves every later instruction, so then CSE needs the blocks found afresh.
+            let shape = if folded { Shape::of(&work)? } else { shape };
+            let merged = cse && eliminate_common_subexprs(&mut work, &shape);
+            let threaded = jump_thread && thread_jumps(&mut work);
+            let removed = dce && remove_dead(&mut work)?;
+            if !forwarded && !folded && !merged && !threaded && !removed {
+                break;
+            }
         }
     }
     // Copies can take the program past `MAX_CLEANUP_LIVE`, which the checks after them would refuse, or
-    // past what the TMs build; the cleanup then finishes without any copy rather than giving the whole
-    // program back or a program the TMs refuse.
-    let without = finished(work.clone(), false);
-    if copies
-        && let Some(with) = finished(work, true)
-        && without.as_ref().is_none_or(|(w, _)| *w == with.0 || tms_still_build(&with.0, w))
+    // past what the TMs build with the frames `config` picks; the cleanup then finishes without any copy
+    // rather than giving the whole program back or a program the TMs refuse.
+    let without = finished(work.clone(), config, false);
+    if on(OptPass::Tco)
+        && on(OptPass::CycleCopies)
+        && let Some(with) = finished(work, config, true)
+        && without.as_ref().is_none_or(|(w, _)| *w == with.0 || tms_still_build(&with.0, w, config.frame_mode()))
     {
         return Some(with);
     }
     without
 }
 
-/// Whether every TM the program `without` copies builds, `with` builds too: no more `Mul`s, `Div`s and
-/// `Mod`s than `lower_tm` takes, and, by `states_still_fit`, no more states. A copy repeats its cycle's
-/// instructions, so each bound can fall to it.
-fn tms_still_build(with: &Program, without: &Program) -> bool {
+/// Whether every TM the program `without` copies builds in `mode`'s frames, `with` builds too: no more
+/// `Mul`s, `Div`s and `Mod`s than `lower_tm` takes, and, by `states_still_fit`, no more states. A copy
+/// repeats its cycle's instructions, so each bound can fall to it.
+fn tms_still_build(with: &Program, without: &Program, mode: FrameMode) -> bool {
     let counted = |p: &Program| !mul_count_unrepresentable(p) && !div_count_unrepresentable(p);
     if !counted(with) {
         return !counted(without);
     }
     // `Binary`, whose machines grow with the width and so are the likelier to refuse, is last in `ALL`.
-    EncodingKind::ALL.iter().rev().all(|&kind| states_still_fit(with, without, kind))
+    EncodingKind::ALL.iter().rev().all(|&kind| states_still_fit(with, without, kind, mode))
 }
 
-/// Whether `kind`'s machine for `with` builds at every width the fitted search tries where `without`'s does,
-/// with full-bank frames and with live-`Loc` ones, which fall back to full-bank frames past the ceiling and so
-/// build wherever those do: `--optimize` lowers with live-`Loc` frames, `run_tm_described_program` with
-/// full-bank ones. A machine's states never fall as the field widens: a gadget walks a field or shifts it in a
-/// chain of a state a cell, and a literal too wide for the field is a jump to the one overflow state. So
-/// `without` failing at the narrowest width fails at all, `with` building at the widest builds at all, and
-/// otherwise `with` need only build at the widest width `without` builds at.
-fn states_still_fit(with: &Program, without: &Program, kind: EncodingKind) -> bool {
+/// Whether `kind`'s machine for `with` builds in `mode`'s frames at every width the fitted search tries where
+/// `without`'s does. Live-`Loc` frames fall back to full-bank ones past the ceiling, so a live-`Loc` machine
+/// builds wherever the full-bank one does. A machine's states never fall as the field widens: a gadget walks
+/// a field or shifts it in a chain of a state a cell, and a literal too wide for the field is a jump to the
+/// one overflow state. So `without` failing at the narrowest width fails at all, `with` building at the
+/// widest builds at all, and otherwise `with` need only build at the widest width `without` builds at.
+fn states_still_fit(with: &Program, without: &Program, kind: EncodingKind, mode: FrameMode) -> bool {
     let widths: Vec<usize> =
         std::iter::successors(Some(MIN_FIELD_WIDTH), |w| (w * 2 <= MAX_FIELD_WIDTH).then_some(w * 2)).collect();
     // Each machine is built once, keyed by program (`without` 0, `with` 1), width and whether it is the
     // live-`Loc` one, so live-`Loc` frames cost a build only where the full-bank machine does not fit.
     let mut fits: HashMap<(usize, usize, bool), bool> = HashMap::new();
-    let mut builds = |p: usize, width: usize, mode: FrameMode| {
+    let mut builds = |p: usize, width: usize| {
         let prog = [without, with][p];
         let enc = kind.at(width);
         let full = *fits.entry((p, width, false)).or_insert_with(|| lower_tm_guarded(prog, &*enc).is_some());
         full || mode == FrameMode::LiveLocs
             && *fits.entry((p, width, true)).or_insert_with(|| live_frames_fit(prog, &*enc))
     };
-    [FrameMode::FullBank, FrameMode::LiveLocs].into_iter().all(|mode| {
-        if !builds(0, MIN_FIELD_WIDTH, mode) || builds(1, MAX_FIELD_WIDTH, mode) {
-            return true;
-        }
-        let widest = widths.iter().rev().copied().find(|&w| w == MIN_FIELD_WIDTH || builds(0, w, mode));
-        widest.is_some_and(|w| w < MAX_FIELD_WIDTH && builds(1, w, mode))
-    })
+    if !builds(0, MIN_FIELD_WIDTH) || builds(1, MAX_FIELD_WIDTH) {
+        return true;
+    }
+    let widest = widths.iter().rev().copied().find(|&w| w == MIN_FIELD_WIDTH || builds(0, w));
+    widest.is_some_and(|w| w < MAX_FIELD_WIDTH && builds(1, w))
 }
 
-/// The rewrites after the rounds, on `work`: tail calls, with copies of cycles where `copies` says
-/// so, then register sharing and a last threading.
-fn finished(mut work: Work, copies: bool) -> Option<(Program, Vec<NodeId>)> {
-    let shape = Shape::of(&work)?;
-    if jump_tail_calls(&mut work, &shape, copies)? {
-        remove_dead(&mut work)?;
+/// The rewrites after the rounds `config` turns on, on `work`: tail calls, with copies of cycles where
+/// `copies` says so, then register sharing and a last threading.
+fn finished(mut work: Work, config: OptConfig, copies: bool) -> Option<(Program, Vec<NodeId>)> {
+    let (dce, jump_thread) = (config.is_enabled(OptPass::Dce), config.is_enabled(OptPass::JumpThread));
+    // What a tail call's jump strands is unreachable, which every later step reads as owned by no
+    // function, so it is removed only under `dce`: a pass turned off stays off.
+    if config.is_enabled(OptPass::Tco) {
+        let shape = Shape::of(&work)?;
+        if jump_tail_calls(&mut work, &shape, copies, config.is_enabled(OptPass::RegShare))? && dce {
+            remove_dead(&mut work)?;
+        }
     }
-    share_registers(&mut work)?;
+    if config.is_enabled(OptPass::RegShare) {
+        share_registers(&mut work)?;
+    }
     // Sharing turns some `mov`s into `mov r, r` and drops them, which can leave a `jmp` to the next
     // instruction.
-    if thread_jumps(&mut work) {
+    if jump_thread && thread_jumps(&mut work) && dce {
         remove_dead(&mut work)?;
     }
     // The rewrites keep every property the check asks for; checking the result again turns a slip
@@ -905,10 +914,13 @@ fn tail_calls(work: &Work, shape: &Shape) -> Vec<TailCall> {
 /// Turn tail calls into jumps, so a chain of them runs in one frame. Only `Arg`s are live at an entry,
 /// so the frame a tail call would save holds nothing the jump can lose, and the callee's `ret` returns
 /// to the caller's caller just as the caller's would have. Both rewrites leave the functions' bodies
-/// disjoint, as the native backends need. `Some(true)` if anything changed; `None` if a rewrite left a
-/// program the pass cannot read.
-fn jump_tail_calls(work: &mut Work, shape: &Shape, copies: bool) -> Option<bool> {
-    rename_locs_apart(work, shape);
+/// disjoint, as the native backends need. `rename` first renames each function's `Loc`s apart, which only
+/// `share_registers` gains from: without it, apart they take more registers. `Some(true)` if anything
+/// changed; `None` if a rewrite left a program the pass cannot read.
+fn jump_tail_calls(work: &mut Work, shape: &Shape, copies: bool, rename: bool) -> Option<bool> {
+    if rename {
+        rename_locs_apart(work, shape);
+    }
     let absorbed = absorb_single_entry_tail_calls(work, shape);
     let turned = if absorbed {
         let shape = Shape::of(work)?;
@@ -1334,6 +1346,32 @@ mod tests {
         Lowered { program: Program { code, labels }, origins, synthetic: BTreeSet::new() }
     }
 
+    /// The passes `cleanup_with` runs, in `OptPass::ALL`'s order.
+    fn cleanup_passes() -> Vec<OptPass> {
+        let alone = |pass| {
+            let mut config = OptConfig::default();
+            config.enable(pass);
+            config
+        };
+        OptPass::ALL.into_iter().filter(|p| alone(*p).any_cleanup()).collect()
+    }
+
+    /// The combination of `cleanup_passes` whose bits `bits` sets.
+    fn cleanup_config(bits: u32) -> OptConfig {
+        let mut config = OptConfig::default();
+        for (k, pass) in cleanup_passes().into_iter().enumerate() {
+            if bits & (1 << k) != 0 {
+                config.enable(pass);
+            }
+        }
+        config
+    }
+
+    /// Every combination of `cleanup_passes`, none first and all last.
+    fn every_config() -> Vec<OptConfig> {
+        (0..1u32 << cleanup_passes().len()).map(cleanup_config).collect()
+    }
+
     /// The pass would drop `li r9, 9` from any of these programs it took.
     fn dead() -> Instr {
         Instr::Li(Reg::Loc(9), 9)
@@ -1363,9 +1401,11 @@ mod tests {
             ("one instruction past the limit", past(MAX_CLEANUP_INSTRS + 1)),
         ];
         for (what, input) in cases {
-            let out = cleanup(input.clone());
-            assert_eq!(out.program, input.program, "{what}");
-            assert_eq!(out.origins, input.origins, "{what}");
+            for config in every_config() {
+                let out = cleanup_with(input.clone(), config);
+                assert_eq!(out.program, input.program, "{what} under {config:?}");
+                assert_eq!(out.origins, input.origins, "{what} under {config:?}");
+            }
         }
         let at_the_limit = past(MAX_CLEANUP_INSTRS);
         assert_eq!(cleanup(at_the_limit).program.code, vec![Li(rr, 1), Halt], "the limit itself is cleaned");
@@ -1429,16 +1469,20 @@ mod tests {
     proptest! {
         #![proptest_config(ProptestConfig { cases: 2000, ..ProptestConfig::default() })]
 
-        /// Any program at all is cleaned without a panic, and what comes back still validates where the
-        /// input did, with one origin per instruction.
+        /// Any program at all is cleaned without a panic, under every pass and under a combination of
+        /// passes drawn with it, and what comes back still validates where the input did, with one origin
+        /// per instruction.
         #[test]
-        fn any_program_is_cleaned_without_a_panic(program in arb_program()) {
+        fn any_program_is_cleaned_without_a_panic(program in arb_program(), bits in 0u32..1 << 8) {
             let input = lowered(program.code, &[]);
             let input = Lowered { program: Program { labels: program.labels, ..input.program }, ..input };
-            let out = cleanup(input.clone());
-            prop_assert_eq!(out.origins.len(), out.program.code.len());
-            if input.program.validate().is_empty() {
-                prop_assert!(out.program.validate().is_empty());
+            prop_assert_eq!(cleanup_passes().len(), 8);
+            for config in [OptConfig::for_level(OptLevel::O2), cleanup_config(bits)] {
+                let out = cleanup_with(input.clone(), config);
+                prop_assert_eq!(out.origins.len(), out.program.code.len());
+                if input.program.validate().is_empty() {
+                    prop_assert!(out.program.validate().is_empty(), "{:?}", config);
+                }
             }
         }
     }
@@ -1845,7 +1889,8 @@ mod tests {
     fn copies_past_the_live_frame_state_ceiling_are_dropped() {
         let (code, labels) = frames_against_copies(300, 6_000);
         let unary = EncodingKind::Unary.at(MIN_FIELD_WIDTH);
-        let (copied, _) = finished(work(code.clone(), &labels), true).expect("the copies are made");
+        let (copied, _) = finished(work(code.clone(), &labels), OptConfig::for_level(OptLevel::O2), true)
+            .expect("the copies are made");
         assert_eq!(count(&copied, |i| matches!(i, Instr::Call(_))), 3, "copied, both tail calls are jumps");
         let live = |p: &Program| lower_tm_guarded_with(p, &*unary, FrameMode::LiveLocs).is_some();
         assert!(!live(&copied), "copied, the live-`Loc` machine passes the ceiling");
@@ -1856,19 +1901,45 @@ mod tests {
         assert_eq!(result_of(&out), 306);
     }
 
-    /// The state bound still holds copies to full-bank frames where live-`Loc` ones fit: with 200 locals
-    /// held, the full-bank unary machine builds without copies and passes `MAX_MACHINE_STATES` with them,
-    /// while the live-`Loc` one builds either way.
+    /// The state bound holds copies to the frames they are checked in: with 200 locals held, the full-bank
+    /// unary machine builds without copies and passes `MAX_MACHINE_STATES` with them, while the live-`Loc`
+    /// one builds either way.
     #[test]
-    fn copies_past_the_full_bank_state_ceiling_fail_the_bound_though_live_frames_fit() {
+    fn copies_past_the_full_bank_state_ceiling_fail_the_bound_only_in_full_bank_frames() {
         let (code, labels) = frames_against_copies(200, 5_500);
         let unary = EncodingKind::Unary.at(MIN_FIELD_WIDTH);
-        let (with, _) = finished(work(code.clone(), &labels), true).expect("the copies are made");
-        let (without, _) = finished(work(code, &labels), false).expect("the cleanup finishes");
+        let (with, _) = finished(work(code.clone(), &labels), OptConfig::for_level(OptLevel::O2), true)
+            .expect("the copies are made");
+        let (without, _) =
+            finished(work(code, &labels), OptConfig::for_level(OptLevel::O2), false).expect("the cleanup finishes");
         assert!(lower_tm_guarded(&without, &*unary).is_some(), "without copies, the full-bank machine is built");
         assert!(lower_tm_guarded(&with, &*unary).is_none(), "copied, the full-bank machine passes the ceiling");
         assert!(lower_tm_guarded_with(&with, &*unary, FrameMode::LiveLocs).is_some(), "copied, the live one fits");
-        assert!(!states_still_fit(&with, &without, EncodingKind::Unary));
+        assert!(!states_still_fit(&with, &without, EncodingKind::Unary, FrameMode::FullBank));
+        assert!(states_still_fit(&with, &without, EncodingKind::Unary, FrameMode::LiveLocs));
+    }
+
+    /// A config keeps copies its own frames build: with 270 locals held and 800 doublings a member, the copies
+    /// take the binary machine past `MAX_MACHINE_STATES` with live-`Loc` frames at a width it builds at
+    /// without them, and not with full-bank ones. So `O2` drops them, and `O2` without `live-frames` keeps
+    /// them.
+    #[test]
+    fn copies_are_held_to_the_frames_the_config_picks() {
+        let (code, labels) = frames_against_copies(270, 800);
+        let o2 = OptConfig::for_level(OptLevel::O2);
+        let (with, _) = finished(work(code.clone(), &labels), o2, true).expect("the copies are made");
+        let (without, _) = finished(work(code.clone(), &labels), o2, false).expect("the cleanup finishes");
+        assert!(!states_still_fit(&with, &without, EncodingKind::Binary, FrameMode::LiveLocs));
+        assert!(states_still_fit(&with, &without, EncodingKind::Binary, FrameMode::FullBank));
+        let calls = |config: OptConfig| {
+            let out = cleanup_with(lowered(code.clone(), &labels), config).program;
+            assert_eq!(result_of(&out), 276, "{config:?}");
+            count(&out, |i| matches!(i, Instr::Call(_)))
+        };
+        assert_eq!(calls(o2), 5, "no copy, so both tail calls stay calls");
+        let mut full_bank = o2;
+        full_bank.disable(OptPass::LiveFrames);
+        assert_eq!(calls(full_bank), 3, "copied, both tail calls are jumps");
     }
 
     /// Copies that would have a TM refuse a program it builds without them are dropped: two functions
@@ -1900,7 +1971,8 @@ mod tests {
         code.extend(member("g_done", 2, "f"));
         let labels = [("f", f), ("f_done", g - 2), ("g", g), ("g_done", code.len() - 2)];
         let wide = EncodingKind::Binary.at(MAX_FIELD_WIDTH);
-        let (copied, _) = finished(work(code.clone(), &labels), true).expect("the copies are made");
+        let (copied, _) = finished(work(code.clone(), &labels), OptConfig::for_level(OptLevel::O2), true)
+            .expect("the copies are made");
         assert_eq!(count(&copied, |i| matches!(i, Call(_))), 2, "copied, both tail calls are jumps");
         assert!(lower_tm_guarded(&copied, &*wide).is_none(), "copied, the machine passes the ceiling");
         let out = cleanup(lowered(code, &labels)).program;

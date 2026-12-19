@@ -86,7 +86,10 @@ use redextape_core::value::Value;
 use redextape_core::{RunError, run, run_in, run_with};
 use redextape_native::{NativeRun, OptLevel, jit, run_native};
 
-use redextape_core::tm::{Instr, Program, Reg, RxmForm, lower_program_as};
+use redextape_core::tm::{
+    Instr, OptConfig as RxmConfig, OptLevel as RxmLevel, OptPass as RxmPass, Program, Reg, RxmForm, lower_program_as,
+    lower_program_with,
+};
 use redextape_test_support::{arb_expr_below, arb_expr_over};
 
 mod common;
@@ -2749,9 +2752,8 @@ const OPTIMIZED: &[(&str, &[&str], Read)] = &[
     ("C_EVERYDAY_FAULT_DEMOS", C_EVERYDAY_FAULT_DEMOS, Read::C),
 ];
 
-/// The optimized program of every entry of `OPTIMIZED` that lowers, rxML in both modes, with its text
-/// and whether it differs from the as-built lowering.
-fn optimized_programs() -> Vec<(String, Program, bool)> {
+/// The Core of every entry of `OPTIMIZED`, rxML in both modes, with its text.
+fn optimized_cores() -> Vec<(String, Core)> {
     let mut out = Vec::new();
     for &(_, entries, read) in OPTIMIZED {
         for entry in entries {
@@ -2769,12 +2771,21 @@ fn optimized_programs() -> Vec<(String, Program, bool)> {
             for options in modes {
                 let (prog, ds) = language.parse_with(&src, redextape_core::language::ParseFor::Run, options);
                 assert!(ds.is_empty(), "parse errors for `{src}`: {ds:?}");
-                let core = desugar(&prog.unwrap());
-                if let Ok(optimized) = lower_program_as(&core, RxmForm::Optimized) {
-                    let changed = lower_program(&core).as_ref() != Ok(&optimized);
-                    out.push((src.clone(), optimized, changed));
-                }
+                out.push((src.clone(), desugar(&prog.unwrap())));
             }
+        }
+    }
+    out
+}
+
+/// The optimized program of every entry of `OPTIMIZED` that lowers, rxML in both modes, with its text
+/// and whether it differs from the as-built lowering.
+fn optimized_programs() -> Vec<(String, Program, bool)> {
+    let mut out = Vec::new();
+    for (src, core) in optimized_cores() {
+        if let Ok(optimized) = lower_program_as(&core, RxmForm::Optimized) {
+            let changed = lower_program(&core).as_ref() != Ok(&optimized);
+            out.push((src, optimized, changed));
         }
     }
     out
@@ -2831,6 +2842,29 @@ fn optimized_native_matches_rxm() {
         assert_ends_alike(&native, &prog, &src);
     }
     assert!(changed > 50, "only {changed} programs changed optimized");
+}
+
+/// A tail call's jump leaves its return path unreachable, and only `dce` removes it, so `tco` alone and
+/// `O2` without `dce` keep instructions no function owns; native code still ends every program as rxm
+/// does.
+#[test]
+fn tail_calls_without_dce_match_rxm_natively() {
+    let mut tco_alone = RxmConfig::default();
+    tco_alone.enable(RxmPass::Tco);
+    let mut no_dce = RxmConfig::for_level(RxmLevel::O2);
+    no_dce.disable(RxmPass::Dce);
+    let mut jumped = 0;
+    for (src, core) in optimized_cores() {
+        let Ok(built) = lower_program(&core) else { continue };
+        for config in [tco_alone, no_dce] {
+            let prog = lower_program_with(&core, config).unwrap();
+            let calls = |p: &Program| p.code.iter().filter(|i| matches!(i, Instr::Call(_))).count();
+            jumped += usize::from(config == tco_alone && calls(&prog) < calls(&built));
+            let native = jit::compile_and_run(&prog, DEFAULT_CAPS, OptLevel::default());
+            assert_ends_alike(&native, &prog, &src);
+        }
+    }
+    assert!(jumped > 20, "tco alone turned a call in only {jumped} programs");
 }
 
 /// A sum past `u64::MAX` folds, optimized, to an `li` of `u64::MAX`, the word native and `run_rxm` both

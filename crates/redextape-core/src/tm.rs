@@ -15,6 +15,7 @@ pub mod lower_rxm;
 pub mod lower_tm;
 pub mod machine;
 pub mod one_way;
+mod opt;
 pub mod reduced_file;
 pub mod reduction;
 pub mod rxm;
@@ -48,6 +49,7 @@ pub use lower_tm::{
     n_slots_of,
 };
 pub use machine::{BLANK, Machine, Move, Rule, State, StateId, Symbol};
+pub use opt::{OptConfig, OptLevel, OptPass};
 pub use reduced_file::{ReduceError, RunFailure, decode_reduced, is_overflow_guard, reduce, run_caps, value_of_run};
 pub use rxm::{
     Caps, DEFAULT_CAPS, DecodeFailure, Instr, Program, Reg, RxmHeader, RxmOutcome, RxmRun, decode_rxm_reason,
@@ -202,33 +204,66 @@ pub enum RxmForm {
     Optimized,
 }
 
-/// `lower_program_mapped`, in the form asked for.
+impl RxmForm {
+    /// The level whose passes this form runs: none as built, every one optimized.
+    const fn level(self) -> OptLevel {
+        match self {
+            RxmForm::AsBuilt => OptLevel::O0,
+            RxmForm::Optimized => OptLevel::O2,
+        }
+    }
+}
+
+/// `lower_program_mapped`, in the form asked for: `AsBuilt` is `OptLevel::O0` and `Optimized` is
+/// `OptLevel::O2`.
 ///
 /// # Errors
 ///
 /// As `lower_program_mapped`.
 pub fn lower_program_mapped_as(core: &Core, form: RxmForm) -> Result<Lowered, LowerError> {
-    match form {
-        RxmForm::AsBuilt => lower_program_mapped(core),
-        RxmForm::Optimized => lower_optimized_core(core).map(cleanup::cleanup),
-    }
+    lower_program_mapped_with(core, OptConfig::for_level(form.level()))
 }
 
-/// `RxmForm::Optimized`'s lowering before `cleanup`: the Core passes, then `lower_rxm` or `defunc`.
+/// `lower_program_mapped`, running the passes `config` turns on: the Core ones in
+/// `lower_optimized_core`, then `cleanup::cleanup_with`. A config that rewrites nothing returns
+/// `lower_program_mapped`'s answer itself, so `live-frames` alone leaves the program as built.
 ///
-/// A first-order program has its small calls inlined (`inline::rewrite`) when the result still lowers
-/// first order. A higher-order one has its known closures called directly (`known_closures::rewrite`),
-/// then its small calls inlined; each rewrite that does not lower is dropped in turn, down to the program
-/// as built. Every instruction's origin is mapped back through each rewrite to the source node it copies.
+/// # Errors
+///
+/// As `lower_program_mapped`.
+pub fn lower_program_mapped_with(core: &Core, config: OptConfig) -> Result<Lowered, LowerError> {
+    if !config.rewrites_rxm() {
+        return lower_program_mapped(core);
+    }
+    lower_optimized_core(core, config).map(|lowered| cleanup::cleanup_with(lowered, config))
+}
+
+/// `lower_program_mapped_with`'s program, for a caller that needs no origins.
+///
+/// # Errors
+///
+/// As `lower_program_mapped`.
+pub fn lower_program_with(core: &Core, config: OptConfig) -> Result<Program, LowerError> {
+    lower_program_mapped_with(core, config).map(|l| l.program)
+}
+
+/// The lowering before `cleanup`: the Core passes `config` turns on, then `lower_rxm` or `defunc`.
+///
+/// Under `inline`, a first-order program has its small calls inlined (`inline::rewrite`) when the result
+/// still lowers first order. Under `known-closures`, a higher-order one has its known closures called
+/// directly (`known_closures::rewrite`), then, under `inline`, its small calls inlined; each rewrite that
+/// does not lower is dropped in turn, down to the program as built. Every instruction's origin is mapped
+/// back through each rewrite to the source node it copies.
 ///
 /// # Errors
 ///
 /// As `lower_program_mapped` on `core`: a rewrite that does not lower is dropped, so a program refused in
 /// every form is refused as built.
-pub(crate) fn lower_optimized_core(core: &Core) -> Result<Lowered, LowerError> {
+pub(crate) fn lower_optimized_core(core: &Core, config: OptConfig) -> Result<Lowered, LowerError> {
+    let inline = |core: &Core| if config.is_enabled(OptPass::Inline) { inline::rewrite(core) } else { None };
     match lower_rxm_mapped(core) {
         Ok((program, origins)) => {
-            let inlined = inline::rewrite(core).and_then(|inl| {
+            let inlined = inline(core).and_then(|inl| {
                 let (program, origins) = lower_rxm_mapped(&inl.core).ok()?;
                 Some(through(Lowered { program, origins, synthetic: BTreeSet::new() }, &[&inl.origin]))
             });
@@ -238,13 +273,14 @@ pub(crate) fn lower_optimized_core(core: &Core) -> Result<Lowered, LowerError> {
         Err(e @ LowerError::TooDeep { .. }) => return Err(e),
     }
     let inlined = |core: &Core, before: &[&BTreeMap<NodeId, NodeId>]| {
-        let inl = inline::rewrite(core)?;
+        let inl = inline(core)?;
         let lowered = lower_program_mapped(&inl.core).ok()?;
         let mut maps = vec![&inl.origin];
         maps.extend_from_slice(before);
         Some(through(lowered, &maps))
     };
-    let Some(kc) = known_closures::rewrite(core) else {
+    let known = if config.is_enabled(OptPass::KnownClosures) { known_closures::rewrite(core) } else { None };
+    let Some(kc) = known else {
         return inlined(core, &[]).map_or_else(|| lower_program_mapped(core), Ok);
     };
     if let Some(lowered) = inlined(&kc.core, &[&kc.origin]) {
@@ -267,15 +303,6 @@ fn through(mut lowered: Lowered, maps: &[&BTreeMap<NodeId, NodeId>]) -> Lowered 
         }
     }
     lowered
-}
-
-/// The `Call` frames a machine for `form`'s program is laid out with: the as-built program keeps
-/// full-bank frames, and the optimized one saves only the `Loc`s each call site reads after it returns.
-fn frame_mode(form: RxmForm) -> FrameMode {
-    match form {
-        RxmForm::AsBuilt => FrameMode::FullBank,
-        RxmForm::Optimized => FrameMode::LiveLocs,
-    }
 }
 
 /// `lower_program_mapped_as`'s program, for a caller that needs no origins.
@@ -532,13 +559,6 @@ pub fn run_tm_described_program(
 /// # Errors
 ///
 /// As `run_tm_described_program`.
-//
-// `result: Ty` is taken by value even though the loop below only ever `.clone()`s it. Narrowing it
-// to `&Ty` spreads the lint to `run_tm_described` rather than silencing it. Probing the width with
-// a bare `attempt` and building the `DescribedRun` once afterwards compiles clean, but runs the TM
-// simulation twice at the winning width, where this shape runs it once per width plus a `Ty::clone`.
-// The clone is the cheaper of the two, so the allow is a cost trade: re-measure before reopening it.
-#[allow(clippy::needless_pass_by_value)]
 pub fn run_tm_described_program_as(
     prog: &Program,
     form: RxmForm,
@@ -546,8 +566,31 @@ pub fn run_tm_described_program_as(
     result: Ty,
     caps: TmCaps,
 ) -> Result<DescribedRun, TmRun> {
+    run_tm_described_program_with(prog, OptConfig::for_level(form.level()), kind, result, caps)
+}
+
+/// `run_tm_described_program` over a program `lower_program_with` lowered under `config`, laid out with
+/// the `Call` frames `OptConfig::frame_mode` picks.
+///
+/// # Errors
+///
+/// As `run_tm_described_program`.
+//
+// `result: Ty` is taken by value even though the loop below only ever `.clone()`s it. Narrowing it
+// to `&Ty` spreads the lint to `run_tm_described` rather than silencing it. Probing the width with
+// a bare `attempt` and building the `DescribedRun` once afterwards compiles clean, but runs the TM
+// simulation twice at the winning width, where this shape runs it once per width plus a `Ty::clone`.
+// The clone is the cheaper of the two, so the allow is a cost trade: re-measure before reopening it.
+#[allow(clippy::needless_pass_by_value)]
+pub fn run_tm_described_program_with(
+    prog: &Program,
+    config: OptConfig,
+    kind: EncodingKind,
+    result: Ty,
+    caps: TmCaps,
+) -> Result<DescribedRun, TmRun> {
     let n_slots = sized(prog)?.n_slots();
-    let mode = frame_mode(form);
+    let mode = config.frame_mode();
     search_width(
         |w| describe_at(prog, mode, n_slots, kind, result.clone(), caps, w),
         |d| matches!(d.run, TmRun::Overflow),
@@ -627,9 +670,26 @@ pub fn run_tm_described_program_at_as(
     caps: TmCaps,
     width: usize,
 ) -> Result<DescribedRun, TmRun> {
+    run_tm_described_program_at_with(prog, OptConfig::for_level(form.level()), kind, result, caps, width)
+}
+
+/// `run_tm_described_program_at` over a program lowered under `config`, laid out with the `Call` frames
+/// `run_tm_described_program_with` lays it out with.
+///
+/// # Errors
+///
+/// As `run_tm_described_program_at`.
+pub fn run_tm_described_program_at_with(
+    prog: &Program,
+    config: OptConfig,
+    kind: EncodingKind,
+    result: Ty,
+    caps: TmCaps,
+    width: usize,
+) -> Result<DescribedRun, TmRun> {
     in_field_range(width)?;
     let n_slots = sized(prog)?.n_slots();
-    describe_at(prog, frame_mode(form), n_slots, kind, result, caps, width).ok_or(TmRun::TooLarge)
+    describe_at(prog, config.frame_mode(), n_slots, kind, result, caps, width).ok_or(TmRun::TooLarge)
 }
 
 /// `Err(TmRun::TooLarge)` for a width outside `PINNED_FIELD_WIDTHS`: the search keeps to its own ladder by
@@ -1244,5 +1304,289 @@ mod rxm_form_tests {
             assert_eq!((got.origins, got.synthetic), (want.origins, want.synthetic), "{src}");
             assert_eq!(lower_program_as(&core, RxmForm::AsBuilt).unwrap(), want.program, "{src}");
         }
+    }
+}
+
+#[cfg(test)]
+mod opt_config_tests {
+    use super::*;
+    use crate::tm::rxm::{DEFAULT_CAPS, RxmRun, run_rxm};
+    use crate::tm::test_fixtures::core_of;
+
+    const GO: &str = "fn go(n, a, b) { if n == 0 { a * 10 + b } else { go(n - 1, b, a) } } go(3, 1, 2)";
+    const AP: &str = "fn ap(g, x) { g(x) } ap(|x| x + 1, 2)";
+    const AP_DEEP: &str = "fn ap(g, x, n) { if n > 0 { ap(g, x, n - 1) } else { g(x) } } ap(|x| x + 1, 2, 1)";
+    const EVEN_ODD: &str = "fn is_even(n) { if n == 0 { true } else { is_odd(n - 1) } } \
+                            fn is_odd(n) { if n == 0 { false } else { is_even(n - 1) } } is_even(4) && is_odd(5)";
+    const FIB: &str = "fn fib(n) { if n <= 1 { n } else { fib(n - 1) + fib(n - 2) } } fib(7)";
+
+    fn with(level: OptLevel, edit: impl FnOnce(&mut OptConfig)) -> OptConfig {
+        let mut config = OptConfig::for_level(level);
+        edit(&mut config);
+        config
+    }
+
+    fn lowered(src: &str, config: OptConfig) -> Lowered {
+        lower_program_mapped_with(&core_of(src), config).unwrap()
+    }
+
+    /// The number `prog` halts with. The heap is left out: a closure `known-closures` never builds
+    /// leaves a cell less behind, and every program here answers a number.
+    fn value(prog: &Program) -> u64 {
+        match run_rxm(prog, DEFAULT_CAPS) {
+            RxmRun::Ran(outcome) => outcome.result,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn rxm_steps(src: &str, level: OptLevel) -> u64 {
+        let prog = lowered(src, OptConfig::for_level(level)).program;
+        let mut cursor = crate::trace::RxmCursor::new(&prog, DEFAULT_CAPS);
+        for _ in cursor.by_ref() {}
+        cursor.steps_taken()
+    }
+
+    /// The steps the binary machine for `src` under `config` takes, laid out with `config`'s frames.
+    fn tm_steps(src: &str, config: OptConfig) -> u64 {
+        let prog = lowered(src, config).program;
+        let d = run_tm_described_program_with(&prog, config, EncodingKind::Binary, Ty::Nat, TM_DEFAULT_CAPS).unwrap();
+        assert!(matches!(d.run, TmRun::Ran { .. }), "{src} under {config:?}: {:?}", d.run);
+        d.steps
+    }
+
+    /// The calls `go`'s own body makes to `go`: those before the root's code, which the program's
+    /// first instruction jumps to.
+    fn self_calls_of_go(prog: &Program) -> usize {
+        let at = |name: &str| prog.labels.iter().find(|(l, _)| l == name).map(|(_, i)| *i);
+        let go = prog.labels.iter().find(|(l, _)| l.starts_with("go")).map(|(l, _)| l.clone()).unwrap();
+        let Some(Instr::Jmp(skip)) = prog.code.first() else { panic!("no jump over the functions") };
+        let root = at(skip).unwrap();
+        prog.code[..root].iter().filter(|i| matches!(i, Instr::Call(l) if *l == go)).count()
+    }
+
+    /// `O0`, every pass turned off, and `live-frames` alone each lower to the program as built.
+    #[test]
+    fn configs_that_rewrite_nothing_match_as_built_byte_for_byte() {
+        let first_order = "fn go(n, a) { if n == 0 { a } else { go(n - 1, a + 2) } } go(4, 1)";
+        let none = with(OptLevel::O2, |c| OptPass::ALL.into_iter().for_each(|p| c.disable(p)));
+        assert_eq!(none, OptConfig::default());
+        let frames_only = with(OptLevel::O0, |c| c.enable(OptPass::LiveFrames));
+        let frames_left = with(OptLevel::O2, |c| {
+            OptPass::ALL.into_iter().filter(|p| *p != OptPass::LiveFrames).for_each(|p| c.disable(p))
+        });
+        assert_eq!(frames_left, frames_only);
+        for src in [first_order, AP, FIB] {
+            let want = lower_program_mapped(&core_of(src)).unwrap();
+            for config in [OptConfig::for_level(OptLevel::O0), none, frames_only] {
+                let got = lowered(src, config);
+                assert_eq!(
+                    (&got.program, &got.origins, &got.synthetic),
+                    (&want.program, &want.origins, &want.synthetic),
+                    "{src} under {config:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn o2_is_rxm_form_optimized() {
+        for src in [GO, AP, FIB, "1 + 2 * 3", "let x = 1; let y = x; y + 2", "head(nil)"] {
+            let core = core_of(src);
+            let got = lower_program_mapped_with(&core, OptConfig::for_level(OptLevel::O2)).unwrap();
+            let want = lower_program_mapped_as(&core, RxmForm::Optimized).unwrap();
+            assert_eq!(
+                (got.program, got.origins, got.synthetic),
+                (want.program, want.origins, want.synthetic),
+                "{src}"
+            );
+        }
+        assert_eq!(OptConfig::for_level(RxmForm::Optimized.level()).frame_mode(), FrameMode::LiveLocs);
+        assert_eq!(OptConfig::for_level(RxmForm::AsBuilt.level()).frame_mode(), FrameMode::FullBank);
+    }
+
+    /// Each pass, turned on over `O0` and off under `O2`, changes the program and keeps the value;
+    /// `cse` changes it over `copy-prop` and `cycle-copies` over `tco`, and `live-frames` changes the
+    /// machine's steps and leaves the program alone. Every case is checked before any fails, so one run names every pass that does
+    /// nothing.
+    #[test]
+    fn every_pass_toggle_changes_output_on_over_o0_and_off_under_o2() {
+        // `(pass, over O0, under O2)`. Under `O2`, `inline` and `const-fold` fold a call with known
+        // arguments away, so the programs there recurse once first to keep their parameters unknown.
+        let cases: [(OptPass, &[&str], &[&str]); 10] = [
+            (
+                OptPass::CopyProp,
+                &["let x = 1; let y = x; y + 2"],
+                &["fn f(a, n) { if n > 0 { f(a, n - 1) } else { let y = a; a + y } } f(3, 1)"],
+            ),
+            (OptPass::ConstFold, &["1 + 2 * 3"], &["1 + 2 * 3"]),
+            (
+                OptPass::Cse,
+                &["fn f(a, b) { (a + b) * (b + a) } f(3, 4)"],
+                &["fn f(a, b) { if a > 2 { f(a - 1, b) } else { (a + b) * (b + a) } } f(3, 1)"],
+            ),
+            (
+                OptPass::JumpThread,
+                &["if true { if false { 1 } else { 7 } } else { 9 }"],
+                &[
+                    "fn f(n, k) { if k > 0 { f(n, k - 1) } else { if n > 1 { if n > 2 { 1 } else { 2 } } else { 3 } } } f(5, 1)",
+                ],
+            ),
+            (OptPass::Dce, &["let dead = 42; 7"], &["let dead = 42; 7"]),
+            (
+                OptPass::RegShare,
+                &["fn f(x) { let a = x + 1; let b = a + 2; b } f(3)"],
+                &[
+                    "fn f(x, n) { if n > 0 { f(x, n - 1) } else { let a = x + 1; let b = a * a; let c = b + 2; c * c } } f(3, 1)",
+                ],
+            ),
+            (OptPass::KnownClosures, &[AP], &[AP_DEEP]),
+            // Each second program is higher order, so it lowers through `defunc`.
+            (
+                OptPass::Inline,
+                &["fn sq(x) { x * x } sq(3)", "fn sq(x) { x * x } fn ap(g, v) { g(v) } ap(|x| x + 1, sq(3))"],
+                &[
+                    "fn sq(x) { x * x } sq(3)",
+                    "fn sq(x) { x * x } fn ap(g, v, n) { if n > 0 { ap(g, v, n - 1) } else { g(v) } } ap(|x| x + 1, sq(3), 1)",
+                ],
+            ),
+            (OptPass::Tco, &[GO], &[GO]),
+            (OptPass::CycleCopies, &[EVEN_ODD], &[EVEN_ODD]),
+        ];
+        let mut failed = Vec::new();
+        for (pass, over_o0, under_o2) in cases {
+            // As built, each operand is lowered into a register of its own, so `cse` meets a repeat on the
+            // same registers only once `copy-prop` has forwarded them; `cycle-copies` copies only for `tco`.
+            let needs = match pass {
+                OptPass::Cse => Some(OptPass::CopyProp),
+                OptPass::CycleCopies => Some(OptPass::Tco),
+                _ => None,
+            };
+            let below = with(OptLevel::O0, |c| needs.into_iter().for_each(|p| c.enable(p)));
+            for &src in over_o0 {
+                if needs.is_some() {
+                    let alone = lowered(src, with(OptLevel::O0, |c| c.enable(pass))).program;
+                    assert_eq!(alone, lowered(src, OptConfig::default()).program, "{} alone in `{src}`", pass.name());
+                }
+                let o0 = lowered(src, below).program;
+                let mut over = below;
+                over.enable(pass);
+                let on = lowered(src, over).program;
+                if on == o0 {
+                    failed.push(format!("{} over {below:?} changes nothing in `{src}`", pass.name()));
+                }
+                assert_eq!(value(&on), value(&o0), "{} over {below:?} in `{src}`", pass.name());
+            }
+            for &src in under_o2 {
+                let o2 = lowered(src, OptConfig::for_level(OptLevel::O2)).program;
+                let off = lowered(src, with(OptLevel::O2, |c| c.disable(pass))).program;
+                if off == o2 {
+                    failed.push(format!("{} off under O2 changes nothing in `{src}`", pass.name()));
+                }
+                let want = value(&lowered(src, OptConfig::default()).program);
+                assert_eq!(value(&o2), want, "`{src}` under O2");
+                assert_eq!(value(&off), want, "{} off under O2 in `{src}`", pass.name());
+            }
+        }
+        assert_eq!(cases.len() + 1, OptPass::ALL.len(), "a case per pass, and `live-frames` below");
+
+        let frames = |config: OptConfig| (lowered(FIB, config).program, tm_steps(FIB, config));
+        let pairs = [
+            ("over O0", OptConfig::default(), with(OptLevel::O0, |c| c.enable(OptPass::LiveFrames))),
+            ("under O2", with(OptLevel::O2, |c| c.disable(OptPass::LiveFrames)), OptConfig::for_level(OptLevel::O2)),
+        ];
+        for (what, full, live) in pairs {
+            let ((full_prog, full_steps), (live_prog, live_steps)) = (frames(full), frames(live));
+            assert_eq!(live_prog, full_prog, "live-frames {what} leaves the program alone");
+            if live_steps >= full_steps {
+                failed.push(format!("live-frames {what}: {live_steps} steps against {full_steps}"));
+            }
+        }
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    /// What each probe's pass leaves behind: the `Loc`s `reg-share` saves, the `$apply` `known-closures`
+    /// removes, and the self calls `tco` turns into jumps, which strand the return path unreachable.
+    #[test]
+    fn the_toggled_passes_do_what_they_name() {
+        let reg_share = "fn f(x) { let a = x + 1; let b = a + 2; b } f(3)";
+        let slots = |config: OptConfig| n_slots_of(&lowered(reg_share, config).program);
+        assert!(slots(with(OptLevel::O0, |c| c.enable(OptPass::RegShare))) < slots(OptConfig::default()));
+
+        // Under `O2`, `inline` copies `AP`'s `ap` into the root, which then calls the closure itself.
+        let applies = |src: &str, config: OptConfig| {
+            lowered(src, config).program.labels.iter().any(|(l, _)| l.contains("$apply"))
+        };
+        assert!(applies(AP, OptConfig::default()));
+        assert!(!applies(AP, with(OptLevel::O0, |c| c.enable(OptPass::KnownClosures))));
+        assert!(applies(AP_DEEP, with(OptLevel::O2, |c| c.disable(OptPass::KnownClosures))));
+        assert!(!applies(AP_DEEP, OptConfig::for_level(OptLevel::O2)));
+
+        let self_calls = |config: OptConfig| self_calls_of_go(&lowered(GO, config).program);
+        assert_eq!(self_calls(with(OptLevel::O0, |c| c.enable(OptPass::Tco))), 0);
+        assert!(self_calls(OptConfig::default()) > 0);
+        assert!(self_calls(with(OptLevel::O2, |c| c.disable(OptPass::Tco))) > 0);
+        assert_eq!(self_calls(OptConfig::for_level(OptLevel::O2)), 0);
+
+        // A jump with `dce` off strands the call's return path, unreachable; the machines still run it.
+        for config in [with(OptLevel::O0, |c| c.enable(OptPass::Tco)), with(OptLevel::O2, |c| c.disable(OptPass::Dce))]
+        {
+            let prog = lowered(GO, config).program;
+            for kind in [EncodingKind::Unary, EncodingKind::Binary] {
+                let d = run_tm_described_program_with(&prog, config, kind, Ty::Nat, TM_DEFAULT_CAPS).unwrap();
+                assert!(matches!(d.run, TmRun::Ran { .. }), "{config:?} on {kind:?}: {:?}", d.run);
+            }
+        }
+
+        // `tco` alone removes nothing: `dce` is off, so the dead `li` stays.
+        let with_dead =
+            "fn go(n, a, b) { let dead = 99; if n == 0 { a * 10 + b } else { go(n - 1, b, a) } } go(3, 1, 2)";
+        let has_99 =
+            |config: OptConfig| lowered(with_dead, config).program.code.iter().any(|i| matches!(i, Instr::Li(_, 99)));
+        assert!(has_99(with(OptLevel::O0, |c| c.enable(OptPass::Tco))));
+        assert!(!has_99(with(OptLevel::O0, |c| {
+            c.enable(OptPass::Tco);
+            c.enable(OptPass::Dce);
+        })));
+    }
+
+    /// Sharing registers can leave a jump to the next instruction, which the last threading drops; what is
+    /// dead after it is removed only under `dce`, so without it the dead `li` stays.
+    #[test]
+    fn the_last_threading_removes_nothing_without_dce() {
+        let src = "let dead = 42; let a = 3; let b = if a == 3 { let t = a; t } else { a }; b";
+        let has_42 =
+            |config: OptConfig| lowered(src, config).program.code.iter().any(|i| matches!(i, Instr::Li(_, 42)));
+        let shared =
+            with(OptLevel::O0, |c| [OptPass::JumpThread, OptPass::RegShare].into_iter().for_each(|p| c.enable(p)));
+        assert!(has_42(shared));
+        assert!(!has_42(with(OptLevel::O0, |c| {
+            *c = shared;
+            c.enable(OptPass::Dce);
+        })));
+    }
+
+    /// `tco` alone leaves a program with no tail call as built, and takes it no more registers.
+    #[test]
+    fn tco_alone_renames_nothing() {
+        let tco = with(OptLevel::O0, |c| c.enable(OptPass::Tco));
+        let no_tail_call = "fn a(x) { x + 1 } fn b(y) { a(y) * 2 } b(3)";
+        assert_eq!(lowered(no_tail_call, tco).program, lowered(no_tail_call, OptConfig::default()).program);
+        for src in [GO, EVEN_ODD] {
+            assert!(
+                n_slots_of(&lowered(src, tco).program) <= n_slots_of(&lowered(src, OptConfig::default()).program),
+                "{src}"
+            );
+        }
+    }
+
+    #[test]
+    fn o1_and_o2_have_distinct_step_counts() {
+        for src in [GO, AP] {
+            let [o0, o1, o2] = [OptLevel::O0, OptLevel::O1, OptLevel::O2].map(|level| rxm_steps(src, level));
+            assert!(o2 < o1 && o1 < o0, "`{src}`: O0 {o0}, O1 {o1}, O2 {o2}");
+        }
+        let go_calls = |level| self_calls_of_go(&lowered(GO, OptConfig::for_level(level)).program);
+        assert!(go_calls(OptLevel::O1) > 0);
+        assert_eq!(go_calls(OptLevel::O2), 0);
     }
 }
