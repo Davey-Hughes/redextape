@@ -1725,6 +1725,51 @@ const CONST_FOLD_FAULT_DEMOS: &[&str] = &[
     "fn r(x) { if x > 0 { r(x - 1) } else { x % 0 } } r(2)",
 ];
 
+/// A copy of `three_way_oracle.rs`'s `TAIL_CALL_CSE_DEMOS`, kept equal to it by that file's
+/// `tail_call_cse_demos_stay_synced_with_every_copy`.
+const TAIL_CALL_CSE_DEMOS: &[&str] = &[
+    "fn f(a, b) { (a + b) * (b + a) } f(3, 4)",
+    "fn f(a, b) { let x = a - b; let y = b - a; x * 10 + y } f(7, 2)",
+    "fn f(a, b) { let mut x = a; x = x + b; let y = x + b; y } f(3, 4)",
+    "fn f(xs) { if is_empty(xs) { 1 } else if is_empty(xs) { 2 } else { head(xs) } } f([5])",
+    "fn bump(x) { let a = x + 1; let b = x + 1; a + b } fn step(n) { bump(n * 2) } step(3)",
+    "fn is_even(n) { if n == 0 { true } else { is_odd(n - 1) } } \
+     fn is_odd(n) { if n == 0 { false } else { is_even(n - 1) } } is_even(4) && is_odd(5)",
+    "fn r0(n) { if n == 0 { 0 } else { r1(n - 1) } } fn r1(n) { if n == 0 { 1 } else { r2(n - 1) } } \
+     fn r2(n) { if n == 0 { 2 } else { r0(n - 1) } } r0(7) * 100 + r1(7) * 10 + r2(7)",
+    "fn f(a) { g(a, a + 1) } fn g(x, y) { x * 10 + y } f(3)",
+    "fn box_pair(x) { let mut a = x; let mut b = x; a = a + 1; a * 10 + b } box_pair(4)",
+    "fn f(a, b) { if a > 2 { f(a - 1, b) } else { (a + b) * (b + a) } } f(3, 1)",
+    "fn f(a, b) { if a > 6 { f(a - 1, b) } else { let x = a - b; let y = b - a; x * 10 + y } } f(7, 2)",
+    "fn f(xs, n) { if n > 0 { f(xs, n - 1) } else { let a = is_empty(xs); let b = is_empty(xs); \
+     if a { 1 } else if b { 2 } else { 3 } } } f([5], 1)",
+    "fn bump(x) { if x > 9 { bump(x - 1) } else { let a = x + 1; let b = x + 1; a + b } } \
+     fn step(n) { if n > 3 { step(n - 1) } else { bump(n * 2) } } step(4)",
+    "fn f(a) { if a > 3 { f(a - 1) } else { g(a, a + 1) } } fn g(x, y) { if x > 9 { g(x - 1, y) } else { x * 10 + y } } f(4)",
+    "fn f(x, y) { if x > 5 { f(x - 1, y) } else { let a = x > y; let b = x < y; let c = x >= y; let d = x <= y; \
+     (if a { 1 } else { 0 }) + (if b { 2 } else { 0 }) + (if c { 4 } else { 0 }) + (if d { 8 } else { 0 }) } } f(6, 9)",
+    "fn r0(n) { if n == 0 { 0 } else { r1(n - 1) } } fn r1(n) { if n == 0 { 1 } else { r2(n - 1) } } \
+     fn r2(n) { if n == 0 { 2 } else { r3(n - 1) } } fn r3(n) { if n == 0 { 3 } else { r4(n - 1) } } \
+     fn r4(n) { if n == 0 { 4 } else { r0(n - 1) } } r0(0) + r4(0) + r4(0) + r4(0) + r4(0)",
+    "fn a(n, x) { if n == 0 { x / 2 + x / 3 + x % 4 + x / 5 + x % 6 + x / 7 } else { b(n - 1, x) } } \
+     fn b(n, x) { if n == 0 { x % 2 + x / 4 + x % 5 + x / 6 + x % 7 } else { a(n - 1, x) } } a(1, 30) + b(1, 30)",
+    "fn a(n, x) { if n == 0 { x * 2 + x * 3 + x * 4 + x * 5 + x * 6 + x * 7 + x * 8 + x * 9 + x * 10 } \
+     else { b(n - 1, x) } } fn b(n, x) { if n == 0 { x * 2 + x * 3 + x * 4 + x * 5 + x * 6 + x * 7 + x * 8 + x * 9 } \
+     else { a(n - 1, x) } } a(1, 1) + b(1, 0)",
+    "fn h(x) { if x > 9 { h(x - 1) } else { x } } fn a(n) { if n == 0 { 0 } else { b(n - 1) } } \
+     fn b(n) { if n == 0 { h(1) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) } else { a(n - 1) } } a(0) + b(0)",
+    "fn h(x) { if x > 9 { h(x - 1) } else { x } } fn a(n) { if n == 0 { 0 } else { b(n - 1) } } \
+     fn b(n) { if n == 0 { h(1) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + \
+     h(0) + h(0) + h(0) } else { a(n - 1) } } a(0) + b(0) + b(0) + b(0)",
+];
+
+/// A copy of `three_way_oracle.rs`'s `TAIL_CALL_CSE_FAULT_DEMOS`.
+const TAIL_CALL_CSE_FAULT_DEMOS: &[&str] = &[
+    "fn f(a, b) { let x = a / b; let y = a / b; x + y } f(1, 0)",
+    "fn a(n, xs) { if n == 0 { head(xs) } else { b(n - 1, xs) } } \
+     fn b(n, xs) { if n == 0 { 1 / n } else { a(n - 1, xs) } } a(2, [5]) + b(1, nil) + 7 / 0",
+];
+
 /// How an optimized list's entries are read.
 #[derive(Clone, Copy)]
 enum Read {
@@ -1742,6 +1787,8 @@ const OPTIMIZED: &[(&str, &[&str], Read)] = &[
     ("OPTIMIZE_FAULT_DEMOS", OPTIMIZE_FAULT_DEMOS, Read::Rxt),
     ("CONST_FOLD_DEMOS", CONST_FOLD_DEMOS, Read::Rxt),
     ("CONST_FOLD_FAULT_DEMOS", CONST_FOLD_FAULT_DEMOS, Read::Rxt),
+    ("TAIL_CALL_CSE_DEMOS", TAIL_CALL_CSE_DEMOS, Read::Rxt),
+    ("TAIL_CALL_CSE_FAULT_DEMOS", TAIL_CALL_CSE_FAULT_DEMOS, Read::Rxt),
     ("EXAMPLE_DEMOS", EXAMPLE_DEMOS, Read::RxtStem),
     ("CASES", CASES, Read::Rxt),
     ("FOR_RANGE_DEMOS", FOR_RANGE_DEMOS, Read::Rxt),
@@ -1892,7 +1939,8 @@ fn optimized_programs() -> Vec<(String, Program, bool)> {
     out
 }
 
-/// `OPTIMIZED` names every `&[&str]` constant in this file.
+/// `OPTIMIZED` names every `&[&str]` constant in this file, save `MUTUAL_TAIL_CALL_DEMOS`, which runs past the
+/// stack cap and so only where its own test runs it.
 #[test]
 fn every_list_is_run_optimized() {
     let own = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/llvm_oracle.rs")).unwrap();
@@ -1901,6 +1949,7 @@ fn every_list_is_run_optimized() {
         .filter_map(|line| line.strip_prefix("const "))
         .filter_map(|rest| rest.split_once(": &[&str]"))
         .map(|(name, _)| name)
+        .filter(|&name| name != "MUTUAL_TAIL_CALL_DEMOS")
         .collect();
     declared.sort_unstable();
     let mut run: Vec<&str> = OPTIMIZED.iter().map(|row| row.0).collect();
@@ -1975,6 +2024,50 @@ fn optimized_self_tail_calls_run_past_the_stack_cap_on_llvm() {
             assert!(matches!(run(&spin, form), NativeRun::HitCap), "{opt:?} {form:?}");
         }
     }
+}
+
+/// Functions that tail-call each other no longer grow the stack, so a run past the stack cap ends
+/// optimized at every level, whether the cycle has one way in or is called at two of its functions; a
+/// cycle that never ends caps in both forms.
+#[test]
+fn optimized_mutual_tail_calls_run_past_the_stack_cap_on_llvm() {
+    for (src, form, want) in mutual_tail_call_cases() {
+        let prog = lower_program_as(&core_of(src), form).unwrap();
+        for opt in OPT_LEVELS {
+            let got = redextape_native::llvm::compile_and_run(&prog, DEFAULT_CAPS, opt);
+            match want {
+                Some(want) => {
+                    let NativeRun::Ran(outcome) = got else { panic!("{src} ({form:?}) at {opt:?} gave {got:?}") };
+                    let value = decode_rxm_ty_opaque(&outcome, &Ty::Bool);
+                    assert_eq!(value, Some(Value::Bool(want)), "{src} ({form:?}) at {opt:?}");
+                }
+                None => assert!(matches!(got, NativeRun::HitCap), "{src} ({form:?}) at {opt:?} gave {got:?}"),
+            }
+        }
+    }
+}
+
+/// A copy of `three_way_oracle.rs`'s `MUTUAL_TAIL_CALL_DEMOS`, kept equal to it by that file's
+/// `tail_call_cse_demos_stay_synced_with_every_copy`.
+const MUTUAL_TAIL_CALL_DEMOS: &[&str] = &[
+    "fn is_even(n) { if n == 0 { true } else { is_odd(n - 1) } } \
+     fn is_odd(n) { if n == 0 { false } else { is_even(n - 1) } } is_even(150000)",
+    "fn is_even(n) { if n == 0 { true } else { is_odd(n - 1) } } \
+     fn is_odd(n) { if n == 0 { false } else { is_even(n - 1) } } is_even(150000) && is_odd(150001)",
+    "fn a(n) { b(n) } fn b(n) { a(n) } a(0)",
+];
+
+/// The programs of `three_way_oracle.rs`'s `optimized_mutual_tail_calls_run_past_the_stack_cap_on_rxm`,
+/// each in each form with the `bool` it gives, `None` where it caps.
+fn mutual_tail_call_cases() -> Vec<(&'static str, RxmForm, Option<bool>)> {
+    let mut out = Vec::new();
+    for (k, &src) in MUTUAL_TAIL_CALL_DEMOS.iter().enumerate() {
+        // The last never ends.
+        let ends = k + 1 < MUTUAL_TAIL_CALL_DEMOS.len();
+        out.push((src, RxmForm::AsBuilt, None));
+        out.push((src, RxmForm::Optimized, ends.then_some(true)));
+    }
+    out
 }
 
 /// Copies of `three_way_oracle.rs`'s four known-closure lists, kept equal to them by that file's

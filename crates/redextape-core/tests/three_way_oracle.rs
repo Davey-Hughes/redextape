@@ -56,10 +56,9 @@ use redextape_core::value::Value;
 use redextape_core::{RunError, run, run_in, run_with};
 use redextape_test_support::{arb_expr_below, panic_message};
 
-use redextape_core::tm::cleanup::cleanup;
+use redextape_core::tm::cleanup::{cleanup, cleanup_without_copies};
 use redextape_core::tm::{
     Instr, Lowered, Program, Reg, RxmForm, lower_program_as, lower_program_mapped, reg_label, run_tm_described_program,
-    run_tm_described_program_at,
 };
 use std::collections::BTreeSet;
 
@@ -4800,6 +4799,8 @@ const SWEPT: &[(&str, &[&str], Read)] = &[
     ("OPTIMIZE_FAULT_DEMOS", OPTIMIZE_FAULT_DEMOS, Read::Rxt),
     ("CONST_FOLD_DEMOS", CONST_FOLD_DEMOS, Read::Rxt),
     ("CONST_FOLD_FAULT_DEMOS", CONST_FOLD_FAULT_DEMOS, Read::Rxt),
+    ("TAIL_CALL_CSE_DEMOS", TAIL_CALL_CSE_DEMOS, Read::Rxt),
+    ("TAIL_CALL_CSE_FAULT_DEMOS", TAIL_CALL_CSE_FAULT_DEMOS, Read::Rxt),
     ("FIRST_ORDER_DEMOS", FIRST_ORDER_DEMOS, Read::Rxt),
     ("FUNCTION_RESULT_DEMOS", FUNCTION_RESULT_DEMOS, Read::Rxt),
     ("TUPLE_DEMOS", TUPLE_DEMOS, Read::Rxt),
@@ -5094,7 +5095,8 @@ fn optimized_agrees_on_every_demo_list() {
     assert_eq!(decode_rxm_ty_opaque(&outcome, &Ty::Nat), Some(Value::Nat(8)), "{src}");
 }
 
-/// `SWEPT` names every `&[&str]` constant in this file, each once, so a list added later is swept too.
+/// `SWEPT` names every `&[&str]` constant in this file, each once, so a list added later is swept too,
+/// save `MUTUAL_TAIL_CALL_DEMOS`, which runs past the stack cap and so only where its own test runs it.
 #[test]
 fn every_demo_list_is_swept() {
     let own = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/three_way_oracle.rs")).unwrap();
@@ -5103,6 +5105,7 @@ fn every_demo_list_is_swept() {
         .filter_map(|line| line.strip_prefix("const "))
         .filter_map(|rest| rest.split_once(": &[&str]"))
         .map(|(name, _)| name)
+        .filter(|&name| name != "MUTUAL_TAIL_CALL_DEMOS")
         .collect();
     declared.sort_unstable();
     let mut swept: Vec<&str> = SWEPT.iter().map(|row| row.0).collect();
@@ -5242,6 +5245,173 @@ fn const_fold_demos_stay_synced_with_every_copy() {
     ]);
 }
 
+/// Programs for the tail-call and common-subexpression rewrites: a sum written both ways round, `a - b`
+/// beside `b - a`, `x + b` after `x = x + b`, a repeated `is_empty`, a helper only one function
+/// tail-calls, cycles of two and three functions each also called from outside, a tail call passing more
+/// arguments than its caller took, and mutable locals beside an addition. Inlined and folded, most become
+/// one `li`, so five repeat in recursive functions, `is_empty` twice in one block; then `>`, `<`, `>=` and
+/// `<=` of one pair in one block, a five-function cycle entered four times at its last member, two cycles
+/// whose copies would hold more `/` and `%` or `*` than the TMs take, and two whose bodies call `h`, which
+/// no copy may repeat. The native oracles copy this list.
+const TAIL_CALL_CSE_DEMOS: &[&str] = &[
+    "fn f(a, b) { (a + b) * (b + a) } f(3, 4)",
+    "fn f(a, b) { let x = a - b; let y = b - a; x * 10 + y } f(7, 2)",
+    "fn f(a, b) { let mut x = a; x = x + b; let y = x + b; y } f(3, 4)",
+    "fn f(xs) { if is_empty(xs) { 1 } else if is_empty(xs) { 2 } else { head(xs) } } f([5])",
+    "fn bump(x) { let a = x + 1; let b = x + 1; a + b } fn step(n) { bump(n * 2) } step(3)",
+    "fn is_even(n) { if n == 0 { true } else { is_odd(n - 1) } } \
+     fn is_odd(n) { if n == 0 { false } else { is_even(n - 1) } } is_even(4) && is_odd(5)",
+    "fn r0(n) { if n == 0 { 0 } else { r1(n - 1) } } fn r1(n) { if n == 0 { 1 } else { r2(n - 1) } } \
+     fn r2(n) { if n == 0 { 2 } else { r0(n - 1) } } r0(7) * 100 + r1(7) * 10 + r2(7)",
+    "fn f(a) { g(a, a + 1) } fn g(x, y) { x * 10 + y } f(3)",
+    "fn box_pair(x) { let mut a = x; let mut b = x; a = a + 1; a * 10 + b } box_pair(4)",
+    "fn f(a, b) { if a > 2 { f(a - 1, b) } else { (a + b) * (b + a) } } f(3, 1)",
+    "fn f(a, b) { if a > 6 { f(a - 1, b) } else { let x = a - b; let y = b - a; x * 10 + y } } f(7, 2)",
+    "fn f(xs, n) { if n > 0 { f(xs, n - 1) } else { let a = is_empty(xs); let b = is_empty(xs); \
+     if a { 1 } else if b { 2 } else { 3 } } } f([5], 1)",
+    "fn bump(x) { if x > 9 { bump(x - 1) } else { let a = x + 1; let b = x + 1; a + b } } \
+     fn step(n) { if n > 3 { step(n - 1) } else { bump(n * 2) } } step(4)",
+    "fn f(a) { if a > 3 { f(a - 1) } else { g(a, a + 1) } } fn g(x, y) { if x > 9 { g(x - 1, y) } else { x * 10 + y } } f(4)",
+    "fn f(x, y) { if x > 5 { f(x - 1, y) } else { let a = x > y; let b = x < y; let c = x >= y; let d = x <= y; \
+     (if a { 1 } else { 0 }) + (if b { 2 } else { 0 }) + (if c { 4 } else { 0 }) + (if d { 8 } else { 0 }) } } f(6, 9)",
+    "fn r0(n) { if n == 0 { 0 } else { r1(n - 1) } } fn r1(n) { if n == 0 { 1 } else { r2(n - 1) } } \
+     fn r2(n) { if n == 0 { 2 } else { r3(n - 1) } } fn r3(n) { if n == 0 { 3 } else { r4(n - 1) } } \
+     fn r4(n) { if n == 0 { 4 } else { r0(n - 1) } } r0(0) + r4(0) + r4(0) + r4(0) + r4(0)",
+    "fn a(n, x) { if n == 0 { x / 2 + x / 3 + x % 4 + x / 5 + x % 6 + x / 7 } else { b(n - 1, x) } } \
+     fn b(n, x) { if n == 0 { x % 2 + x / 4 + x % 5 + x / 6 + x % 7 } else { a(n - 1, x) } } a(1, 30) + b(1, 30)",
+    "fn a(n, x) { if n == 0 { x * 2 + x * 3 + x * 4 + x * 5 + x * 6 + x * 7 + x * 8 + x * 9 + x * 10 } \
+     else { b(n - 1, x) } } fn b(n, x) { if n == 0 { x * 2 + x * 3 + x * 4 + x * 5 + x * 6 + x * 7 + x * 8 + x * 9 } \
+     else { a(n - 1, x) } } a(1, 1) + b(1, 0)",
+    "fn h(x) { if x > 9 { h(x - 1) } else { x } } fn a(n) { if n == 0 { 0 } else { b(n - 1) } } \
+     fn b(n) { if n == 0 { h(1) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) } else { a(n - 1) } } a(0) + b(0)",
+    "fn h(x) { if x > 9 { h(x - 1) } else { x } } fn a(n) { if n == 0 { 0 } else { b(n - 1) } } \
+     fn b(n) { if n == 0 { h(1) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + \
+     h(0) + h(0) + h(0) } else { a(n - 1) } } a(0) + b(0) + b(0) + b(0)",
+];
+
+/// A division repeated on the same registers, which faults at the first, as the reference does, and a
+/// `head(nil)` inside the copy of a cycle that `b(1, nil)` enters, ahead of a `7 / 0`. The native
+/// oracles copy this list too.
+const TAIL_CALL_CSE_FAULT_DEMOS: &[&str] = &[
+    "fn f(a, b) { let x = a / b; let y = a / b; x + y } f(1, 0)",
+    "fn a(n, xs) { if n == 0 { head(xs) } else { b(n - 1, xs) } } \
+     fn b(n, xs) { if n == 0 { 1 / n } else { a(n - 1, xs) } } a(2, [5]) + b(1, nil) + 7 / 0",
+];
+
+#[test]
+fn tail_call_cse_demos_run_to_their_values() {
+    let nat = Value::Nat;
+    let want = [
+        nat(49),
+        nat(50),
+        nat(11),
+        nat(5),
+        nat(14),
+        Value::Bool(true),
+        nat(120),
+        nat(34),
+        nat(54),
+        nat(9),
+        nat(40),
+        nat(3),
+        nat(14),
+        nat(34),
+        nat(10),
+        nat(16),
+        nat(51),
+        nat(44),
+        nat(1),
+        nat(3),
+    ];
+    assert_eq!(TAIL_CALL_CSE_DEMOS.len(), want.len());
+    for (k, (src, want)) in TAIL_CALL_CSE_DEMOS.iter().zip(want).enumerate() {
+        assert_eq!(run(src).ok(), Some(want.clone()), "{src}");
+        // 120 is wider than the unary leg's fitted field, and the sixteen calls of `h` run the unary leg
+        // past the three-way caps.
+        if want == nat(120) {
+            assert_unary_stops(src, |t| matches!(t, TmRun::Overflow), "Overflow");
+        } else if k + 1 == TAIL_CALL_CSE_DEMOS.len() {
+            assert_unary_stops(src, |t| matches!(t, TmRun::HitCap), "HitCap");
+        } else {
+            assert_three_way(src);
+        }
+    }
+    let faults = ["division by zero", "empty list"];
+    assert_eq!(TAIL_CALL_CSE_FAULT_DEMOS.len(), faults.len());
+    for (src, fault) in TAIL_CALL_CSE_FAULT_DEMOS.iter().zip(faults) {
+        let reference = run(src);
+        let Err(RunError::Runtime(e)) = &reference else { panic!("{src} gave {reference:?}") };
+        assert!(e.message.contains(fault), "{src}: {}", e.message);
+        let core = desugar(&parsed(Language::Redextape, src, &reference));
+        for form in [RxmForm::AsBuilt, RxmForm::Optimized] {
+            let got = run_rxm(&lower_program_as(&core, form).unwrap(), RXM_CAPS);
+            assert_eq!(got, RxmRun::Fault(e.message.clone()), "{src} ({form:?})");
+        }
+    }
+    // The `head(nil)` faults in the copy, which starts at the first label named after another.
+    let optimized = lower_program_as(&core_of(TAIL_CALL_CSE_FAULT_DEMOS[1]), RxmForm::Optimized).unwrap();
+    let names: BTreeSet<&str> = optimized.labels.iter().map(|(l, _)| l.as_str()).collect();
+    let named_after =
+        |l: &str| l.rsplit_once('.').is_some_and(|(stem, k)| names.contains(stem) && k.parse::<u32>().is_ok());
+    let copy = optimized.labels.iter().filter(|(l, _)| named_after(l)).map(|(_, at)| *at).min().expect("a copy");
+    let mut cursor = RxmCursor::new(&optimized, RXM_CAPS);
+    for _ in cursor.by_ref() {}
+    assert!(matches!(cursor.status(), Some(RxmStatus::Faulted(_))), "{:?}", cursor.status());
+    assert!(cursor.pc() >= copy, "faulted at {} ahead of the copy at {copy}", cursor.pc());
+}
+
+/// Functions that tail-call each other no longer grow the stack, so a run past `RXM_CAPS`' stack ends
+/// optimized, whether the cycle has one way in or is called at two of its functions; a cycle that never
+/// ends caps in both forms. `redextape-native`'s oracles run the same three natively.
+#[test]
+fn optimized_mutual_tail_calls_run_past_the_stack_cap_on_rxm() {
+    for (src, form, want) in mutual_tail_call_cases() {
+        let core = core_of(src);
+        let got = run_rxm(&lower_program_as(&core, form).unwrap(), RXM_CAPS);
+        match want {
+            Some(want) => {
+                let RxmRun::Ran(outcome) = got else { panic!("{src} ({form:?}) gave {got:?}") };
+                assert_eq!(decode_rxm_ty_opaque(&outcome, &Ty::Bool), Some(Value::Bool(want)), "{src} ({form:?})");
+            }
+            None => assert_eq!(got, RxmRun::HitCap, "{src} ({form:?})"),
+        }
+    }
+}
+
+/// Two functions that tail-call each other past the stack cap, entered at one of them and at both, and two
+/// that tail-call each other forever. `redextape-native/tests/native_oracle.rs` and `llvm_oracle.rs` copy
+/// this list; see `tail_call_cse_demos_stay_synced_with_every_copy`.
+const MUTUAL_TAIL_CALL_DEMOS: &[&str] = &[
+    "fn is_even(n) { if n == 0 { true } else { is_odd(n - 1) } } \
+     fn is_odd(n) { if n == 0 { false } else { is_even(n - 1) } } is_even(150000)",
+    "fn is_even(n) { if n == 0 { true } else { is_odd(n - 1) } } \
+     fn is_odd(n) { if n == 0 { false } else { is_even(n - 1) } } is_even(150000) && is_odd(150001)",
+    "fn a(n) { b(n) } fn b(n) { a(n) } a(0)",
+];
+
+/// `optimized_mutual_tail_calls_run_past_the_stack_cap_on_rxm`'s programs, each in each form with the
+/// `bool` it gives, `None` where it caps.
+fn mutual_tail_call_cases() -> Vec<(&'static str, RxmForm, Option<bool>)> {
+    let mut out = Vec::new();
+    for (k, &src) in MUTUAL_TAIL_CALL_DEMOS.iter().enumerate() {
+        // The last never ends.
+        let ends = k + 1 < MUTUAL_TAIL_CALL_DEMOS.len();
+        out.push((src, RxmForm::AsBuilt, None));
+        out.push((src, RxmForm::Optimized, ends.then_some(true)));
+    }
+    out
+}
+
+/// The native oracles copy the tail-call, CSE and mutual tail-call lists.
+#[test]
+fn tail_call_cse_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[
+        ("TAIL_CALL_CSE_DEMOS", TAIL_CALL_CSE_DEMOS.len()),
+        ("TAIL_CALL_CSE_FAULT_DEMOS", TAIL_CALL_CSE_FAULT_DEMOS.len()),
+        ("MUTUAL_TAIL_CALL_DEMOS", MUTUAL_TAIL_CALL_DEMOS.len()),
+    ]);
+}
+
 /// A swept program's lowering as built, or `None` where it has none or does not parse.
 fn swept_lowering(program: &Swept) -> Option<Lowered> {
     let (prog, ds) = program.language.parse_with(&program.src, ParseFor::Run, program.options);
@@ -5260,7 +5430,8 @@ fn rxm_steps(prog: &Program) -> Option<u64> {
 
 /// `cleanup` costs no steps on any leg wherever the program as built gets to its end. Measured over
 /// every swept program, not proved: the TM's cost of an instruction depends on its registers. A TM run
-/// as built is held to one step fewer than the cleaned run took, at its width, and must not end.
+/// as built is held to one step fewer than the cleaned run took, each at its own fitted width, so a
+/// cleanup that widens the field is seen, and must not end.
 #[test]
 fn optimized_never_takes_more_steps() {
     for program in swept_programs() {
@@ -5281,7 +5452,7 @@ fn optimized_never_takes_more_steps() {
             let (before, why) = match &after {
                 Ok(d) if ends(&after) => {
                     let caps = TmCaps { steps: d.steps - 1, ..TM_DEFAULT_CAPS };
-                    let before = run_tm_described_program_at(&built.program, kind, ty.clone(), caps, d.header.width);
+                    let before = run_tm_described_program(&built.program, kind, ty.clone(), caps);
                     (before, format!("ends in fewer than the {} steps cleaned", d.steps))
                 }
                 _ => (
@@ -5290,6 +5461,63 @@ fn optimized_never_takes_more_steps() {
                 ),
             };
             assert!(!ends(&before), "{kind:?}: the program as built {why}: {src}");
+        }
+    }
+}
+
+/// Copying a cycle costs no step on any leg: over every swept program a copy changes, the cleanup with
+/// copies takes no more rxm steps than without, and no more on either TM, each program at its own fitted
+/// width. A copy holds no call, since a copied call is a new call site, which the TMs pay for.
+#[test]
+fn copies_cost_no_step_on_any_leg() {
+    let mut copied = 0;
+    for program in swept_programs() {
+        let Some(built) = swept_lowering(&program) else { continue };
+        let with = cleanup(built.clone()).program;
+        let without = cleanup_without_copies(built).program;
+        if with == without {
+            continue;
+        }
+        copied += 1;
+        let src = &program.src;
+        if let Some(before) = rxm_steps(&without) {
+            let after = rxm_steps(&with).unwrap_or_else(|| panic!("the copies cap on rxm: {src}"));
+            assert!(after <= before, "rxm: {after} steps with copies, {before} without: {src}");
+        }
+        let reference = run_with(program.language, program.options, src);
+        let Ok(_) = reference else { continue };
+        let ty = result_type(&parsed_with(program.language, program.options, src, &reference)).unwrap();
+        for kind in [EncodingKind::Unary, EncodingKind::Binary] {
+            let steps = |prog: &Program| match run_tm_described_program(prog, kind, ty.clone(), TM_DEFAULT_CAPS) {
+                Ok(d) if matches!(d.run, TmRun::Ran { .. }) => Some(d.steps),
+                _ => None,
+            };
+            if let Some(before) = steps(&without) {
+                let after = steps(&with).unwrap_or_else(|| panic!("{kind:?}: the copies do not end: {src}"));
+                assert!(after <= before, "{kind:?}: {after} steps with copies, {before} without: {src}");
+            }
+        }
+    }
+    assert!(copied > 0, "no swept program copies a cycle");
+}
+
+/// A TM's states never fall as the field widens, which lets `cleanup` check its copies at one width: over
+/// the tail-call and constant-folding demos optimized, each encoding at each width the fitted search tries
+/// builds at least the states it built at the width before, and once a width is refused so is every wider.
+#[test]
+fn tm_states_never_fall_as_the_width_grows() {
+    use redextape_core::tm::build::{MAX_FIELD_WIDTH, MIN_FIELD_WIDTH};
+    use redextape_core::tm::lower_tm::lower_tm_guarded;
+    let widths: Vec<usize> =
+        std::iter::successors(Some(MIN_FIELD_WIDTH), |w| (w * 2 <= MAX_FIELD_WIDTH).then_some(w * 2)).collect();
+    for src in TAIL_CALL_CSE_DEMOS.iter().chain(CONST_FOLD_DEMOS) {
+        let prog = lower_program_as(&core_of(src), RxmForm::Optimized).unwrap();
+        for &kind in EncodingKind::ALL {
+            let states: Vec<usize> = widths
+                .iter()
+                .map(|&w| lower_tm_guarded(&prog, &*kind.at(w)).map_or(usize::MAX, |(m, _)| m.states.len()))
+                .collect();
+            assert!(states.windows(2).all(|p| p[0] <= p[1]), "{kind:?} {states:?}: {src}");
         }
     }
 }
@@ -5388,15 +5616,20 @@ fn optimized_reads_no_unwritten_register() {
 /// The instructions that can fault, reachable from the entry through jumps and calls, each with its
 /// origin and in program order, with registers left out since the pass renames them.
 fn faulting_in_order(lowered: &Lowered) -> Vec<(String, redextape_core::core::NodeId)> {
+    faulting_from(lowered, 0, true)
+}
+
+/// `faulting_in_order` from `entry`, through the functions it calls only where `calls` says so.
+fn faulting_from(lowered: &Lowered, entry: usize, calls: bool) -> Vec<(String, redextape_core::core::NodeId)> {
     let prog = &lowered.program;
     let mut reached = vec![false; prog.code.len()];
-    let mut work = vec![0];
+    let mut work = vec![entry];
     while let Some(i) = work.pop() {
         if std::mem::replace(&mut reached[i], true) {
             continue;
         }
         work.extend(successors(prog, i));
-        if let Instr::Call(l) = &prog.code[i] {
+        if calls && let Instr::Call(l) = &prog.code[i] {
             work.push(prog.label_index(l).unwrap());
         }
     }
@@ -5435,17 +5668,31 @@ fn rxm_fault(lowered: &Lowered) -> Option<(String, redextape_core::core::NodeId)
 
 /// `cleanup` keeps the reachable instructions that can fault in their order with their origins, and
 /// drops one only where no run reaches it or, a `div` or `mod` by a known divisor other than 0, it
-/// cannot fault. A run that faults as built faults cleaned with the same text, raised by an
-/// instruction of the same construct, so the first fault is the same one.
+/// cannot fault. A cycle of tail calls copied for each way in holds its faulting instructions once a
+/// copy, so where the pass made copies each function's own are compared, which a copy keeps in the
+/// cycle's order; elsewhere the whole program's, through its calls. A run that faults as built faults
+/// cleaned with the same text, raised by an instruction of the same construct.
 #[test]
 fn optimized_keeps_faulting_instructions_in_order() {
-    let (mut compared, mut faulted) = (0, 0);
+    let (mut compared, mut faulted, mut copied_and_faulting) = (0, 0, 0);
     for program in swept_programs() {
         let Some(built) = swept_lowering(&program) else { continue };
         let cleaned = cleanup(built.clone());
         let before = faulting_in_order(&built);
-        let after = faulting_in_order(&cleaned);
-        assert!(is_subsequence(&after, &before), "{}:\n  cleaned {after:?}\n  as built {before:?}", program.src);
+        // Only a copy brings a label the program as built lacks.
+        let copied = cleaned.program.labels.iter().any(|(l, _)| built.program.label_index(l).is_none());
+        let mut entries = vec![0];
+        if copied {
+            let code = &cleaned.program.code;
+            entries.extend(
+                code.iter().filter_map(|i| if let Instr::Call(l) = i { cleaned.program.label_index(l) } else { None }),
+            );
+            copied_and_faulting += usize::from(!before.is_empty());
+        }
+        for entry in entries {
+            let after = faulting_from(&cleaned, entry, !copied);
+            assert!(is_subsequence(&after, &before), "{}:\n  cleaned {after:?}\n  as built {before:?}", program.src);
+        }
         compared += usize::from(!before.is_empty());
         if let Some(fault) = rxm_fault(&built) {
             assert_eq!(rxm_fault(&cleaned), Some(fault), "{}", program.src);
@@ -5454,6 +5701,7 @@ fn optimized_keeps_faulting_instructions_in_order() {
     }
     assert!(compared > 50, "only {compared} swept programs can fault");
     assert!(faulted > 30, "only {faulted} swept programs fault on rxm");
+    assert!(copied_and_faulting > 0, "no swept program with a copied cycle can fault");
 }
 
 proptest! {

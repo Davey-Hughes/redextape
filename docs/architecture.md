@@ -138,8 +138,16 @@ defunctionalized. Numbers are stored in fixed-width fields in one of two encodin
 each call of a known closure into a direct call (`known_closures.rs`) and copies small
 non-recursive functions into their calls (`inline.rs`) before defunctionalization, then runs a
 cleanup pass (`cleanup.rs`) over rxm: copies forwarded, constants, identities and branches on known
-values folded, jumps threaded, dead code removed, self tail calls turned into jumps and registers
-shared, keeping the same value and the same first fault.
+values folded and repeated pure computations reused within a block, jumps threaded, dead code
+removed, tail calls turned into jumps and registers shared, keeping the same value and the same first
+fault. A tail call becomes a jump to the caller's own entry, or to a callee whose every way in is a
+tail call reached from one externally called function. In every other cycle of tail calls the tail
+calls between its functions become jumps, and each function a call still enters gets its own copy
+of the whole cycle. A cycle is copied only when its bodies hold no other call, since a copied call
+would be a new call site and the TMs pay for each site, and a cycle whose copies would pass
+`MAX_CLEANUP_INSTRS` keeps its calls. If the copies take the program past `MAX_CLEANUP_LIVE`, or
+past what `lower_tm` builds (its `*`, `/` and `%` counts, or its state ceiling at a width the program
+without copies builds at), no cycle in the program is copied.
 
 The `.tm` text form describes itself: its header records the initial tapes, so a foreign simulator can
 run the file knowing nothing about this project. Three reductions rewrite a finished machine, to

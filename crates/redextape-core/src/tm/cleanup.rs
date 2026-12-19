@@ -1,13 +1,16 @@
 //! The optimized form of a lowered rxm program: the same value and the same first fault, usually in
 //! fewer steps. See `docs/superpowers/specs/2026-12-16-rxm-cleanup-design.md`.
 //!
-//! Six rewrites, each within one function (index 0, or a `call` target): copies forwarded within a
-//! block, constants and identities folded within a block, jumps threaded, dead and unreachable
-//! instructions removed, a function's self call in tail position turned into a jump to its own entry,
-//! and its `Loc`s shared where their values never meet. An instruction that can fault is never moved,
-//! and is removed only where no run reaches it or, a `div` or `mod` by a known divisor other than 0,
-//! where it cannot fault, so the first fault stays the first. Constant folding is described in
-//! `docs/superpowers/specs/2026-12-17-rxm-constant-folding-design.md`.
+//! Seven rewrites. Within one function (index 0, or a `call` target): copies forwarded, constants and
+//! identities folded and a pure computation already made reused from the register holding it, each
+//! within a block; jumps threaded; dead and unreachable instructions removed; and `Loc`s shared where
+//! their values never meet. Across functions: a call in tail position turned into a jump, to the
+//! caller's own entry, to a callee only that function's tail calls reach, or between the functions of a
+//! cycle of tail calls, of which each function a call enters gets a copy of its own.
+//!
+//! An instruction that can fault is never moved, and is removed only where no run reaches it or, a
+//! `div` or `mod` by a known divisor other than 0, where it cannot fault, so the first fault stays the
+//! first. Constant folding is described in `docs/superpowers/specs/2026-12-17-rxm-constant-folding-design.md`.
 //!
 //! A program the pass cannot prove it understands comes back unchanged: one `validate` refuses, whose
 //! functions share instructions, run past the end or `halt` outside the first, or that reads anything but
@@ -17,8 +20,10 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::core::{BinOp, NodeId};
-use crate::tm::Lowered;
+use crate::tm::build::{MAX_FIELD_WIDTH, MIN_FIELD_WIDTH};
+use crate::tm::lower_tm::{div_count_unrepresentable, lower_tm_guarded, mul_count_unrepresentable};
 use crate::tm::rxm::{Instr, Program, Reg, label_reg, reg_label};
+use crate::tm::{EncodingKind, Lowered};
 
 /// The most instructions a program may have for the pass to touch it.
 pub const MAX_CLEANUP_INSTRS: usize = 100_000;
@@ -26,21 +31,33 @@ pub const MAX_CLEANUP_INSTRS: usize = 100_000;
 /// The most live registers, summed over instructions, the liveness analysis may hold.
 pub const MAX_CLEANUP_LIVE: usize = 10_000_000;
 
-/// Rounds of copy forwarding, constant folding, jump threading and dead code removal. Any round leaves a
-/// correct program, so the cap only bounds the work.
+/// Rounds of copy forwarding, constant folding, common subexpression elimination, jump threading and
+/// dead code removal. Any round leaves a correct program, so the cap only bounds the work.
 const MAX_ROUNDS: usize = 8;
 
 /// `lowered` with its program cleaned up, or `lowered` itself when the pass declines it. `origins` loses
 /// the same indices as `program.code`; `synthetic` is left alone.
 #[must_use]
 pub fn cleanup(lowered: Lowered) -> Lowered {
-    match cleaned(&lowered.program, &lowered.origins) {
+    cleanup_as(lowered, true)
+}
+
+/// `cleanup` with no cycle of tail calls copied. It exists for the oracles' check that copies never cost
+/// a step on any leg; a setting per pass will take its place.
+#[doc(hidden)]
+#[must_use]
+pub fn cleanup_without_copies(lowered: Lowered) -> Lowered {
+    cleanup_as(lowered, false)
+}
+
+fn cleanup_as(lowered: Lowered, copies: bool) -> Lowered {
+    match cleaned(&lowered.program, &lowered.origins, copies) {
         Some((program, origins)) => Lowered { program, origins, synthetic: lowered.synthetic },
         None => lowered,
     }
 }
 
-fn cleaned(program: &Program, origins: &[NodeId]) -> Option<(Program, Vec<NodeId>)> {
+fn cleaned(program: &Program, origins: &[NodeId], copies: bool) -> Option<(Program, Vec<NodeId>)> {
     if program.code.len() > MAX_CLEANUP_INSTRS || origins.len() != program.code.len() {
         return None;
     }
@@ -53,14 +70,59 @@ fn cleaned(program: &Program, origins: &[NodeId]) -> Option<(Program, Vec<NodeId
         let shape = Shape::of(&work)?;
         let forwarded = forward_copies(&mut work, &shape);
         let folded = fold_constants(&mut work, &shape);
+        // Forwarding and folding rewrite in place, but folding can also drop a branch never taken,
+        // which moves every later instruction, so then CSE needs the blocks found afresh.
+        let shape = if folded { Shape::of(&work)? } else { shape };
+        let merged = eliminate_common_subexprs(&mut work, &shape);
         let threaded = thread_jumps(&mut work);
         let removed = remove_dead(&mut work)?;
-        if !forwarded && !folded && !threaded && !removed {
+        if !forwarded && !folded && !merged && !threaded && !removed {
             break;
         }
     }
+    // Copies can take the program past `MAX_CLEANUP_LIVE`, which the checks after them would refuse, or
+    // past what the TMs build; the cleanup then finishes without any copy rather than giving the whole
+    // program back or a program the TMs refuse.
+    let without = finished(work.clone(), false);
+    if copies
+        && let Some(with) = finished(work, true)
+        && without.as_ref().is_none_or(|(w, _)| *w == with.0 || tms_still_build(&with.0, w))
+    {
+        return Some(with);
+    }
+    without
+}
+
+/// Whether every TM the program `without` copies builds, `with` builds too: no more `Mul`s, `Div`s and
+/// `Mod`s than `lower_tm` takes, and at every width the fitted search tries, no more states. A copy
+/// repeats its cycle's instructions, so each bound can fall to it. A machine's states never fall as the
+/// field widens: a gadget walks a field or shifts it in a chain of a state a cell, and a literal too wide
+/// for the field is a jump to the one overflow state, not a chain of its own. So `without` failing at the
+/// narrowest width fails at all, `with` building at the widest builds at all, and otherwise `with` need
+/// only build at the widest width `without` builds at.
+fn tms_still_build(with: &Program, without: &Program) -> bool {
+    let counted = |p: &Program| !mul_count_unrepresentable(p) && !div_count_unrepresentable(p);
+    if !counted(with) {
+        return !counted(without);
+    }
+    let widths: Vec<usize> =
+        std::iter::successors(Some(MIN_FIELD_WIDTH), |w| (w * 2 <= MAX_FIELD_WIDTH).then_some(w * 2)).collect();
+    // `Binary`, whose machines grow with the width and so are the likelier to refuse, is last in `ALL`.
+    EncodingKind::ALL.iter().rev().all(|kind| {
+        let builds = |p: &Program, width: usize| lower_tm_guarded(p, &*kind.at(width)).is_some();
+        if !builds(without, MIN_FIELD_WIDTH) || builds(with, MAX_FIELD_WIDTH) {
+            return true;
+        }
+        let widest = widths.iter().rev().copied().find(|&w| w == MIN_FIELD_WIDTH || builds(without, w));
+        widest.is_some_and(|w| w < MAX_FIELD_WIDTH && builds(with, w))
+    })
+}
+
+/// The rewrites after the rounds, on `work`: tail calls, with copies of cycles where `copies` says
+/// so, then register sharing and a last threading.
+fn finished(mut work: Work, copies: bool) -> Option<(Program, Vec<NodeId>)> {
     let shape = Shape::of(&work)?;
-    if jump_self_tail_calls(&mut work, &shape) {
+    if jump_tail_calls(&mut work, &shape, copies)? {
         remove_dead(&mut work)?;
     }
     share_registers(&mut work)?;
@@ -77,6 +139,7 @@ fn cleaned(program: &Program, origins: &[NodeId]) -> Option<(Program, Vec<NodeId
 }
 
 /// A program being rewritten, with each instruction's origin beside it.
+#[derive(Clone)]
 struct Work {
     code: Vec<Instr>,
     origins: Vec<NodeId>,
@@ -547,6 +610,93 @@ fn folded_bin(op: BinOp, d: Reg, a: Reg, b: Reg, va: Option<u64>, vb: Option<u64
     }
 }
 
+/// A pure computation as common subexpression elimination compares them: its operator and operands, with
+/// the operands of a commutative operator in `reg_label` order and `>`/`>=` read as `<`/`<=` turned round.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pure {
+    Bin(BinOp, Reg, Reg),
+    IsEmpty(Reg),
+}
+
+impl Pure {
+    /// `i`'s computation and destination, when `i` is one CSE may merge: a `Bin` that cannot fault, or an
+    /// `is_empty`. Anything that faults, allocates, calls or only moves a value is left alone, so no
+    /// fault moves and no heap cell is shared.
+    fn of(i: &Instr) -> Option<(Pure, Reg)> {
+        match *i {
+            Instr::Bin(op, rd, ra, rb) => {
+                let (op, a, b) = match op {
+                    BinOp::Div | BinOp::Mod => return None,
+                    BinOp::Add | BinOp::Mul | BinOp::Eq | BinOp::Ne => {
+                        if reg_label(rb) < reg_label(ra) {
+                            (op, rb, ra)
+                        } else {
+                            (op, ra, rb)
+                        }
+                    }
+                    BinOp::Gt => (BinOp::Lt, rb, ra),
+                    BinOp::Ge => (BinOp::Le, rb, ra),
+                    BinOp::Sub | BinOp::Lt | BinOp::Le => (op, ra, rb),
+                };
+                Some((Pure::Bin(op, a, b), rd))
+            }
+            Instr::IsEmpty(rd, rl) => Some((Pure::IsEmpty(rl), rd)),
+            _ => None,
+        }
+    }
+
+    fn operands(self) -> [Option<Reg>; 2] {
+        match self {
+            Pure::Bin(_, a, b) => [Some(a), Some(b)],
+            Pure::IsEmpty(a) => [Some(a), None],
+        }
+    }
+}
+
+/// Within each block, turn a pure computation whose value a register still holds into a `mov` from that
+/// register; the next round forwards the copy and removes it. A remembered value is forgotten once its
+/// operands or its holder are written, and a `call`, which leaves `rr` and every `Arg` changed, forgets
+/// any that names one. A value is never remembered in an `Arg`, since a later read of it would raise its
+/// function's native arity, nor in a register the computation overwrote one of its own operands with.
+/// `true` if anything changed.
+fn eliminate_common_subexprs(work: &mut Work, shape: &Shape) -> bool {
+    let leader = block_leaders(work, shape);
+    let mut changed = false;
+    // `(p, r)`: `r` holds the value of `p`.
+    let mut known: Vec<(Pure, Reg)> = Vec::new();
+    for (i, instr) in work.code.iter_mut().enumerate() {
+        if leader[i] {
+            known.clear();
+        }
+        let pure = Pure::of(instr);
+        let mut replaced = false;
+        if let Some((p, rd)) = pure
+            && let Some(&(_, held)) = known.iter().find(|(q, _)| *q == p)
+        {
+            *instr = Instr::Mov(rd, held);
+            replaced = true;
+            changed = true;
+        }
+        if let Instr::Call(_) = instr {
+            let clobbered = |r: Reg| matches!(r, Reg::Rr | Reg::Arg(_));
+            known.retain(|(p, held)| !clobbered(*held) && !p.operands().into_iter().flatten().any(clobbered));
+        } else if let Some(w) = writes(instr) {
+            known.retain(|(p, held)| *held != w && !p.operands().contains(&Some(w)));
+        }
+        if let Some((p, rd)) = pure
+            && !replaced
+            && !matches!(rd, Reg::Arg(_))
+            && !p.operands().contains(&Some(rd))
+        {
+            known.push((p, rd));
+        }
+        if matches!(instr, Instr::Jmp(_) | Instr::Ret | Instr::Halt | Instr::Fail(_)) {
+            known.clear();
+        }
+    }
+    changed
+}
+
 /// Send each `jmp` and branch whose target is a `jmp` on to where that chain ends, and drop a `jmp` or
 /// branch to the next instruction. No jump is retargeted into a chain that comes back on itself, so a
 /// loop that never ends still runs through a jump. A branch on an `Arg` stays, since its read sets an
@@ -630,38 +780,376 @@ fn remove_dead(work: &mut Work) -> Option<bool> {
     Some(any)
 }
 
-/// Turn each `call` of a function's own entry that returns straight after, through `jmp`s, into a `jmp`
-/// to that entry. Only `Arg`s are live at an entry, so the frame the call would save holds nothing
-/// the jump can lose. `true` if any call was turned.
-fn jump_self_tail_calls(work: &mut Work, shape: &Shape) -> bool {
-    let index: HashMap<&str, usize> = work.labels.iter().map(|(n, i)| (n.as_str(), *i)).collect();
-    let mut turned = Vec::new();
+/// What reaches a function through tail calls: no externally called function, exactly one, or several.
+/// A function is externally called when some `call` of it is not in tail position, or sits in a
+/// function the entry never calls.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Roots {
+    None,
+    One(usize),
+    Many,
+}
+
+impl Roots {
+    fn join(self, other: Roots) -> Roots {
+        match (self, other) {
+            (Roots::None, x) | (x, Roots::None) => x,
+            (Roots::One(a), Roots::One(b)) if a == b => self,
+            _ => Roots::Many,
+        }
+    }
+}
+
+/// A `call` that returns straight after, through `jmp`s: at `at`, in function `from`, of function `to`,
+/// both positions in `Shape::functions` and neither the first.
+struct TailCall {
+    at: usize,
+    from: usize,
+    to: usize,
+}
+
+/// The position in `shape.functions` of the function `label` is the entry of.
+fn function_of(shape: &Shape, index: &HashMap<String, usize>, label: &str) -> Option<usize> {
+    index.get(label).and_then(|entry| shape.functions.binary_search(entry).ok())
+}
+
+/// Each label's index, the first of a name winning as in `Shape::of`.
+fn label_index(labels: &[(String, usize)]) -> HashMap<String, usize> {
+    let mut index = HashMap::new();
+    for (name, at) in labels {
+        index.entry(name.clone()).or_insert(*at);
+    }
+    index
+}
+
+/// Every reachable `call` in tail position between two functions other than the first.
+fn tail_calls(work: &Work, shape: &Shape) -> Vec<TailCall> {
+    let index = label_index(&work.labels);
+    let mut out = Vec::new();
     for (i, instr) in work.code.iter().enumerate() {
-        let (Instr::Call(l), Some(f)) = (instr, shape.owner[i]) else { continue };
-        if index.get(l.as_str()) != shape.functions.get(f) {
+        let (Instr::Call(l), Some(from)) = (instr, shape.owner[i]) else { continue };
+        let Some(to) = function_of(shape, &index, l) else { continue };
+        if from == 0 || to == 0 {
             continue;
         }
         let mut next = i + 1;
         for _ in 0..work.code.len() {
             match work.code.get(next) {
-                Some(Instr::Jmp(to)) => match index.get(to.as_str()) {
+                Some(Instr::Jmp(t)) => match index.get(t.as_str()) {
                     Some(&t) => next = t,
                     None => break,
                 },
                 Some(Instr::Ret) => {
-                    turned.push(i);
+                    out.push(TailCall { at: i, from, to });
                     break;
                 }
                 _ => break,
             }
         }
     }
-    for &i in &turned {
-        if let Some(Instr::Call(l)) = work.code.get(i) {
-            work.code[i] = Instr::Jmp(l.clone());
+    out
+}
+
+/// Turn tail calls into jumps, so a chain of them runs in one frame. Only `Arg`s are live at an entry,
+/// so the frame a tail call would save holds nothing the jump can lose, and the callee's `ret` returns
+/// to the caller's caller just as the caller's would have. Both rewrites leave the functions' bodies
+/// disjoint, as the native backends need. `Some(true)` if anything changed; `None` if a rewrite left a
+/// program the pass cannot read.
+fn jump_tail_calls(work: &mut Work, shape: &Shape, copies: bool) -> Option<bool> {
+    rename_locs_apart(work, shape);
+    let absorbed = absorb_single_entry_tail_calls(work, shape);
+    let turned = if absorbed {
+        let shape = Shape::of(work)?;
+        copy_tail_call_cycles(work, &shape, copies)
+    } else {
+        copy_tail_call_cycles(work, shape, copies)
+    };
+    Some(absorbed || turned)
+}
+
+/// Give each function's `Loc`s indices no other function uses, consecutive and in their old order. A
+/// body that `jump_tail_calls` joins to another then keeps its registers apart from the other's, where
+/// one name in both would be one register to `share_registers`, live in both and colored worse. Each
+/// function's `Loc`s are its own, so this only renames, and coloring a function on its own gives
+/// what it gave before, since it reads indices only for their order.
+fn rename_locs_apart(work: &mut Work, shape: &Shape) {
+    let mut locs: Vec<BTreeSet<u32>> = vec![BTreeSet::new(); shape.functions.len()];
+    for (i, instr) in work.code.iter().enumerate() {
+        let Some(f) = shape.owner[i] else { continue };
+        locs[f].extend(reads(instr).into_iter().chain(writes(instr)).filter_map(|r| match r {
+            Reg::Loc(n) => Some(n),
+            _ => None,
+        }));
+    }
+    // At most three registers an instruction and `MAX_CLEANUP_INSTRS` instructions, so the indices stay
+    // far below `u32::MAX`.
+    let mut next = 0u32;
+    let fresh: Vec<HashMap<u32, u32>> = locs
+        .iter()
+        .map(|own| {
+            own.iter()
+                .map(|&n| {
+                    next += 1;
+                    (n, next - 1)
+                })
+                .collect()
+        })
+        .collect();
+    for (i, instr) in work.code.iter_mut().enumerate() {
+        let Some(f) = shape.owner[i] else { continue };
+        for r in regs_mut(instr) {
+            if let Reg::Loc(n) = r
+                && let Some(&to) = fresh[f].get(n)
+            {
+                *n = to;
+            }
         }
     }
-    !turned.is_empty()
+}
+
+/// The first rewrite of `jump_tail_calls`: a tail call becomes a `jmp` to its callee when it is a self
+/// call, or when every tail call into the callee comes, through other tail calls, from one externally
+/// called function the caller is reached from too. The callee's body then joins that function's, with
+/// no other way in. `true` if any call was turned.
+fn absorb_single_entry_tail_calls(work: &mut Work, shape: &Shape) -> bool {
+    let n = shape.functions.len();
+    let index = label_index(&work.labels);
+    // The functions the entry calls, directly or not. A call in any other is counted as external, so
+    // a function only such a call reaches is never joined into a body something else also enters.
+    let mut callees: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (i, instr) in work.code.iter().enumerate() {
+        if let (Instr::Call(l), Some(f)) = (instr, shape.owner[i])
+            && let Some(g) = function_of(shape, &index, l)
+        {
+            callees[f].push(g);
+        }
+    }
+    let mut called = vec![false; n];
+    let mut stack = vec![0];
+    while let Some(f) = stack.pop() {
+        if !std::mem::replace(&mut called[f], true) {
+            stack.extend(callees[f].iter().copied());
+        }
+    }
+    let sites: Vec<TailCall> = tail_calls(work, shape).into_iter().filter(|s| called[s.from]).collect();
+    let in_tail: HashSet<usize> = sites.iter().map(|s| s.at).collect();
+    let mut roots = vec![Roots::None; n];
+    for (i, instr) in work.code.iter().enumerate() {
+        if let Instr::Call(l) = instr
+            && !in_tail.contains(&i)
+            && let Some(g) = function_of(shape, &index, l)
+        {
+            roots[g] = roots[g].join(Roots::One(g));
+        }
+    }
+    let mut out: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for s in &sites {
+        out[s.from].push(s.to);
+    }
+    // Each function's roots change at most twice, so the work list empties.
+    let mut pending: Vec<usize> = (0..n).filter(|&f| roots[f] != Roots::None).collect();
+    while let Some(f) = pending.pop() {
+        for &g in &out[f] {
+            let joined = roots[g].join(roots[f]);
+            if joined != roots[g] {
+                roots[g] = joined;
+                pending.push(g);
+            }
+        }
+    }
+    let mut turned = false;
+    for s in &sites {
+        let single = matches!(roots[s.to], Roots::One(_)) && roots[s.from] == roots[s.to];
+        if (s.from == s.to || single)
+            && let Some(Instr::Call(l)) = work.code.get(s.at)
+        {
+            work.code[s.at] = Instr::Jmp(l.clone());
+            turned = true;
+        }
+    }
+    turned
+}
+
+/// The second rewrite of `jump_tail_calls`, for each cycle of tail calls the first left: its tail calls
+/// between members become `jmp`s, and each member a `call` still enters gets a copy of the whole cycle
+/// as a function of its own; a cycle no call enters is left with no way in. A cycle that needs copies is
+/// left as it is where `copies` is false, where its bodies hold another call, or where its copies would
+/// pass `MAX_CLEANUP_INSTRS`, shared out in `tail_call_cycles`' order. A copied call would be a new
+/// call site, and on the TMs a call costs more the later its site, and enough sites widen the binary
+/// field. `true` if any cycle changed.
+fn copy_tail_call_cycles(work: &mut Work, shape: &Shape, copies: bool) -> bool {
+    let sites: Vec<TailCall> = tail_calls(work, shape).into_iter().filter(|s| s.from != s.to).collect();
+    let n = shape.functions.len();
+    let (cycles, cycle_of) = tail_call_cycles(&sites, n);
+    let within = |s: &TailCall| cycle_of[s.from].is_some() && cycle_of[s.from] == cycle_of[s.to];
+    let jumps: HashSet<usize> = sites.iter().filter(|s| within(s)).map(|s| s.at).collect();
+    let index = label_index(&work.labels);
+    let mut entered = vec![false; n];
+    for (i, instr) in work.code.iter().enumerate() {
+        if let (Instr::Call(l), Some(_)) = (instr, shape.owner[i])
+            && !jumps.contains(&i)
+            && let Some(g) = function_of(shape, &index, l)
+        {
+            entered[g] = true;
+        }
+    }
+    // Each turned cycle's entered members, the first keeping the cycle's own bodies.
+    let mut room = MAX_CLEANUP_INSTRS.saturating_sub(work.code.len());
+    let mut turned = vec![false; cycles.len()];
+    let mut ways_in: Vec<Vec<usize>> = Vec::new();
+    for (c, members) in cycles.iter().enumerate() {
+        let ins: Vec<usize> = members.iter().copied().filter(|&f| entered[f]).collect();
+        let owned = |i: usize| shape.owner[i].is_some_and(|f| members.binary_search(&f).is_ok());
+        let body = (0..shape.owner.len()).filter(|&i| owned(i)).count();
+        let calls_out =
+            (0..shape.owner.len()).any(|i| owned(i) && matches!(work.code[i], Instr::Call(_)) && !jumps.contains(&i));
+        let cost = ins.len().saturating_sub(1).saturating_mul(body);
+        if ins.len() > 1 && (!copies || calls_out) || cost > room {
+            ways_in.push(Vec::new());
+            continue;
+        }
+        room -= cost;
+        turned[c] = true;
+        ways_in.push(ins);
+    }
+    if !turned.contains(&true) {
+        return false;
+    }
+    for s in sites.iter().filter(|s| within(s)) {
+        if cycle_of[s.from].is_some_and(|c| turned[c])
+            && let Some(Instr::Call(l)) = work.code.get(s.at)
+        {
+            work.code[s.at] = Instr::Jmp(l.clone());
+        }
+    }
+    // Every label that names its instruction, the first of a name winning as in `Shape::of`.
+    let originals: Vec<(String, usize)> =
+        work.labels.iter().filter(|(name, at)| index.get(name) == Some(at)).cloned().collect();
+    let named_at = |at: usize| originals.iter().find(|(_, i)| *i == at).map(|(name, _)| name.clone());
+    let mut taken: HashSet<String> = work.labels.iter().map(|(name, _)| name.clone()).collect();
+    // `entry[f]`: the label a call of member `f` names from now on.
+    let mut entry: Vec<Option<String>> = vec![None; n];
+    for (members, ins) in cycles.iter().zip(&ways_in) {
+        let Some((&first, rest)) = ins.split_first() else { continue };
+        entry[first] = named_at(shape.functions[first]);
+        let body: Vec<usize> = (0..shape.owner.len())
+            .filter(|&i| shape.owner[i].is_some_and(|f| members.binary_search(&f).is_ok()))
+            .collect();
+        for &f in rest {
+            let base = work.code.len();
+            let moved: HashMap<usize, usize> = body.iter().enumerate().map(|(k, &i)| (i, base + k)).collect();
+            let mut renamed: HashMap<String, String> = HashMap::new();
+            for (name, at) in &originals {
+                let Some(&to) = moved.get(at) else { continue };
+                // Of the first `taken.len() + 1` names, at least one is free.
+                let Some(fresh) = (0..=taken.len()).map(|k| format!("{name}.{k}")).find(|l| !taken.contains(l)) else {
+                    continue;
+                };
+                taken.insert(fresh.clone());
+                work.labels.push((fresh.clone(), to));
+                renamed.insert(name.clone(), fresh);
+            }
+            for &i in &body {
+                let mut instr = work.code[i].clone();
+                if let Instr::Jz(_, l) | Instr::Jmp(l) = &mut instr
+                    && let Some(to) = renamed.get(l.as_str())
+                {
+                    to.clone_into(l);
+                }
+                work.code.push(instr);
+                work.origins.push(work.origins[i]);
+            }
+            entry[f] = named_at(shape.functions[f]).and_then(|name| renamed.get(&name).cloned());
+        }
+    }
+    for instr in &mut work.code {
+        if let Instr::Call(l) = instr
+            && let Some(to) = function_of(shape, &index, l).and_then(|g| entry[g].clone())
+        {
+            *l = to;
+        }
+    }
+    true
+}
+
+/// The cycles of `sites`, tail calls between distinct functions, in the order Tarjan's algorithm completes
+/// them from the functions in program order, so a program always gets the same copies; each with its
+/// members in order of entry, and the cycle each of the `n` functions is in.
+fn tail_call_cycles(sites: &[TailCall], n: usize) -> (Vec<Vec<usize>>, Vec<Option<usize>>) {
+    let mut out: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for s in sites {
+        out[s.from].push(s.to);
+    }
+    let mut cycle_of = vec![None; n];
+    let mut cycles: Vec<Vec<usize>> = Vec::new();
+    for mut members in strongly_connected(&out) {
+        if members.len() < 2 {
+            continue;
+        }
+        members.sort_unstable();
+        for &f in &members {
+            cycle_of[f] = Some(cycles.len());
+        }
+        cycles.push(members);
+    }
+    (cycles, cycle_of)
+}
+
+/// The strongly connected components of the graph whose edges from `v` are `out[v]`, by Tarjan's
+/// algorithm with an explicit stack, so a long chain of functions cannot overflow the native one.
+fn strongly_connected(out: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    let n = out.len();
+    let mut order = vec![usize::MAX; n];
+    let mut low = vec![0; n];
+    let mut on_stack = vec![false; n];
+    let mut stack = Vec::new();
+    let mut next = 0;
+    let mut components = Vec::new();
+    for root in 0..n {
+        if order[root] != usize::MAX {
+            continue;
+        }
+        order[root] = next;
+        low[root] = next;
+        next += 1;
+        stack.push(root);
+        on_stack[root] = true;
+        // `(v, k)`: `v` is being visited and `out[v][k]` is its next edge.
+        let mut visiting = vec![(root, 0)];
+        while let Some(top) = visiting.last_mut() {
+            let (v, k) = *top;
+            top.1 += 1;
+            if let Some(&w) = out[v].get(k) {
+                if order[w] == usize::MAX {
+                    order[w] = next;
+                    low[w] = next;
+                    next += 1;
+                    stack.push(w);
+                    on_stack[w] = true;
+                    visiting.push((w, 0));
+                } else if on_stack[w] {
+                    low[v] = low[v].min(order[w]);
+                }
+                continue;
+            }
+            visiting.pop();
+            if let Some(&(u, _)) = visiting.last() {
+                low[u] = low[u].min(low[v]);
+            }
+            if low[v] == order[v] {
+                let mut component = Vec::new();
+                while let Some(w) = stack.pop() {
+                    on_stack[w] = false;
+                    component.push(w);
+                    if w == v {
+                        break;
+                    }
+                }
+                components.push(component);
+            }
+        }
+    }
+    components
 }
 
 /// Recolour each function's `Loc`s: join the two sides of a `mov` that never interfere, then give each
@@ -1034,9 +1522,275 @@ mod tests {
                 "let i = 3; let mut s = 0; for i in 0..i { s = s + i; } s + i * 10",
                 [33, 35450, 5900],
             ),
+            // `List.rev`'s tail call of its helper becomes a jump, and the helper's loop keeps its own
+            // registers rather than sharing names with `List.rev`'s.
+            (Language::Ml, "let main = List.rev [1; 2; 3]", [109, 39926, 20813]),
+            // Two functions that tail-call each other, each called from `$main`, each with a copy of the
+            // pair.
+            (
+                Language::Redextape,
+                "fn is_even(n) { if n == 0 { true } else { is_odd(n - 1) } } \
+                 fn is_odd(n) { if n == 0 { false } else { is_even(n - 1) } } is_even(4) && is_odd(5)",
+                [96, 12044, 7822],
+            ),
         ];
         let got: Vec<[u64; 3]> = cases.iter().map(|(language, src, _)| steps(*language, src)).collect();
         let want: Vec<[u64; 3]> = cases.iter().map(|case| case.2).collect();
         assert_eq!(got, want);
+    }
+
+    /// `prog`'s result word on rxm.
+    fn result_of(prog: &Program) -> u64 {
+        match run_rxm(prog, DEFAULT_CAPS) {
+            crate::tm::rxm::RxmRun::Ran(outcome) => outcome.result,
+            other => panic!("ran to {other:?}"),
+        }
+    }
+
+    /// How many of `prog`'s instructions `which` picks.
+    fn count(prog: &Program, which: impl Fn(&Instr) -> bool) -> usize {
+        prog.code.iter().filter(|i| which(i)).count()
+    }
+
+    /// The instructions reached from `entry` through jumps and branches, calls falling through.
+    fn body(prog: &Program, entry: usize) -> BTreeSet<usize> {
+        let mut seen = BTreeSet::new();
+        let mut stack = vec![entry];
+        while let Some(i) = stack.pop() {
+            if !seen.insert(i) {
+                continue;
+            }
+            let at = |l: &String| prog.label_index(l).unwrap();
+            match &prog.code[i] {
+                Instr::Jz(_, l) => stack.extend([i + 1, at(l)]),
+                Instr::Jmp(l) => stack.push(at(l)),
+                Instr::Ret | Instr::Halt | Instr::Fail(_) => {}
+                _ => stack.push(i + 1),
+            }
+        }
+        seen
+    }
+
+    /// The bodies of the entry and of every `call` target share no instruction, as the native backends
+    /// need.
+    fn assert_disjoint(prog: &Program) {
+        let mut entries: BTreeSet<usize> = BTreeSet::from([0]);
+        entries
+            .extend(prog.code.iter().filter_map(|i| if let Instr::Call(l) = i { prog.label_index(l) } else { None }));
+        let mut claimed = BTreeSet::new();
+        for entry in entries {
+            let b = body(prog, entry);
+            assert!(b.is_disjoint(&claimed), "the body at {entry} overlaps another");
+            claimed.extend(b);
+        }
+    }
+
+    #[test]
+    fn cse_eliminates_duplicate_pure_ops_and_keeps_side_effects() {
+        use Instr::{Bin, Box, Call, Cons, Halt, Li, Mov, Nil, Ret};
+        let sum_squared = cleaned_source("fn f(a, b) { (a + b) * (b + a) } f(3, 4)");
+        assert_eq!(count(&sum_squared, |i| matches!(i, Bin(BinOp::Add, ..))), 1, "`a + b` and `b + a` are one sum");
+        assert_eq!(result_of(&sum_squared), 49);
+        let halves = cleaned_source("fn f(a, b) { a / b + a / b } f(6, 2)");
+        assert_eq!(count(&halves, |i| matches!(i, Bin(BinOp::Div, ..))), 2, "a `div` can fault");
+        assert_eq!(result_of(&halves), 6);
+        let turned = cleaned_source(
+            "fn f(x, y) { let a = x > y; let b = y < x; if a { if b { 1 } else { 2 } } else { 3 } } f(3, 2)",
+        );
+        assert_eq!(count(&turned, |i| matches!(i, Bin(BinOp::Gt | BinOp::Lt, ..))), 1, "`x > y` is `y < x`");
+        assert_eq!(result_of(&turned), 1);
+        let empties = cleaned_source(
+            "fn f(xs) { let a = is_empty(xs); let b = is_empty(xs); if a { 1 } else if b { 2 } else { 3 } } f([5])",
+        );
+        assert_eq!(count(&empties, |i| matches!(i, Instr::IsEmpty(..))), 1, "one `is_empty` of `xs`");
+        assert_eq!(result_of(&empties), 3);
+        let (r0, r1, r2, r3) = (Reg::Loc(0), Reg::Loc(1), Reg::Loc(2), Reg::Loc(3));
+        // A sum written over its own operand is not remembered: the `x + b` after `x = x + b` reads the
+        // new `x`. The lowering never builds such an `add`; another program may. The operands are
+        // copies of `Arg`s, which no fold knows, so both sums stay to be compared.
+        let (a0, a1) = (Reg::Arg(0), Reg::Arg(1));
+        let grown = vec![
+            Li(a0, 3),
+            Li(a1, 4),
+            Call("f".into()),
+            Halt,
+            Mov(r0, a0),
+            Mov(r1, a1),
+            Bin(BinOp::Add, r0, r0, r1),
+            Bin(BinOp::Add, r2, r0, r1),
+            Mov(Reg::Rr, r2),
+            Ret,
+        ];
+        let grown = cleanup(lowered(grown, &[("f", 4)])).program;
+        assert_eq!(count(&grown, |i| matches!(i, Bin(BinOp::Add, ..))), 2, "the second sum reads the new `x`");
+        assert_eq!(result_of(&grown), 11);
+        // Two cells made from the same values are still two cells, so their pointers differ.
+        let cells = vec![Nil(r0), Li(r1, 1), Cons(r2, r1, r0), Cons(r3, r1, r0), Bin(BinOp::Eq, Reg::Rr, r2, r3), Halt];
+        let cells = cleanup(lowered(cells, &[])).program;
+        assert_eq!(count(&cells, |i| matches!(i, Cons(..))), 2, "a `cons` allocates");
+        assert_eq!(result_of(&cells), 0);
+        let boxes = vec![Li(r1, 5), Box(r2, r1), Box(r3, r1), Bin(BinOp::Eq, Reg::Rr, r2, r3), Halt];
+        let boxes = cleanup(lowered(boxes, &[])).program;
+        assert_eq!(count(&boxes, |i| matches!(i, Box(..))), 2, "a `box` allocates");
+        assert_eq!(result_of(&boxes), 0);
+    }
+
+    #[test]
+    fn cross_function_tail_calls_eliminate_frames() {
+        let parity = "fn is_even(n) { if n == 0 { true } else { is_odd(n - 1) } } \
+                      fn is_odd(n) { if n == 0 { false } else { is_even(n - 1) } } ";
+        let call = |i: &Instr| matches!(i, Instr::Call(_));
+        let calls_of = |prog: &Program, name: &str| count(prog, |i| matches!(i, Instr::Call(l) if l.starts_with(name)));
+        // One entry: `is_odd` is only ever reached from `is_even`, so it joins `is_even`'s body.
+        let single = cleaned_source(&format!("{parity}is_even(4)"));
+        assert_eq!(count(&single, call), 1, "only `$main` calls");
+        assert_eq!(calls_of(&single, "is_even"), 1);
+        assert_eq!(calls_of(&single, "is_odd"), 0);
+        assert_eq!(result_of(&single), 1);
+        assert_disjoint(&single);
+        // Two entries: each gets a copy of the cycle as a function of its own, and neither copy calls.
+        let double = cleaned_source(&format!("{parity}is_even(4) && is_odd(5)"));
+        assert_eq!(count(&double, call), 2);
+        for instr in &double.code {
+            if let Instr::Call(l) = instr {
+                let entry = double.label_index(l).unwrap();
+                assert!(
+                    body(&double, entry).iter().all(|&i| !call(&double.code[i])),
+                    "the copy at {entry} calls nothing"
+                );
+            }
+        }
+        assert_eq!(result_of(&double), 1);
+        assert_disjoint(&double);
+        // A helper with two callers and no cycle stays a function of its own.
+        let shared = cleaned_source("fn g(n) { n + 1 } fn f(n) { g(n * 2) } f(3) + g(1)");
+        assert_eq!(calls_of(&shared, "g"), 2, "`f`'s tail call of `g` stays a call");
+        assert_eq!(result_of(&shared), 9);
+        assert_disjoint(&shared);
+    }
+
+    /// A cycle whose copies would take the program past `MAX_CLEANUP_INSTRS` keeps its calls: two
+    /// functions that tail-call each other, both called from the entry, each with a body over a third of
+    /// the cap, which the copy of `n` each passes on in `a1` keeps live. The pass still runs: the dead
+    /// `li` goes.
+    #[test]
+    fn a_cycle_too_big_to_copy_keeps_its_calls() {
+        use Instr::{Bin, Call, Halt, Jz, Li, Mov, Ret};
+        let (a0, a1, r0, r1, rr) = (Reg::Arg(0), Reg::Arg(1), Reg::Loc(0), Reg::Loc(1), Reg::Rr);
+        // `f(n) = if n == 0 { 1 } else { g(n - 1) }`, and `g` the same with 2 and `f`, each doubling a
+        // copy of `n` a third of the cap's times first.
+        let member = |done: &str, value: u64, callee: &str| {
+            let mut body = vec![Jz(a0, done.into()), Mov(r0, a0)];
+            body.extend(std::iter::repeat_n(Bin(BinOp::Add, r0, r0, r0), MAX_CLEANUP_INSTRS / 3));
+            body.extend([Mov(a1, r0), Li(r1, 1), Bin(BinOp::Sub, a0, a0, r1), Call(callee.into()), Ret]);
+            body.extend([Li(rr, value), Ret]);
+            body
+        };
+        let mut code = vec![
+            Li(Reg::Loc(2), 9),
+            Li(a0, 1),
+            Call("f".into()),
+            Mov(r0, rr),
+            Li(a0, 1),
+            Call("g".into()),
+            Bin(BinOp::Add, rr, r0, rr),
+            Halt,
+        ];
+        let f = code.len();
+        code.extend(member("f_done", 1, "g"));
+        let g = code.len();
+        code.extend(member("g_done", 2, "f"));
+        let labels = [("f", f), ("f_done", g - 2), ("g", g), ("g_done", code.len() - 2)];
+        let input = lowered(code, &labels);
+        assert!(input.program.code.len() < MAX_CLEANUP_INSTRS);
+        assert_eq!(result_of(&input.program), 3);
+        let out = cleanup(input).program;
+        assert_eq!(count(&out, |i| matches!(i, Call(_))), 4, "no copy, so both tail calls stay calls");
+        assert!(!out.code.iter().any(|i| matches!(i, Li(_, 9))), "the pass ran");
+        assert_eq!(result_of(&out), 3);
+        assert_disjoint(&out);
+    }
+
+    /// Copies that would take the program past `MAX_CLEANUP_LIVE` are not made, and the rest of the
+    /// cleanup still runs: two functions that tail-call each other, both called from the entry, each
+    /// keeping 200 registers live across a third of the cap's worth of instructions over them. Copied, the
+    /// cycle would hold four such bodies.
+    #[test]
+    fn copies_past_the_liveness_cap_are_dropped_for_the_rest_of_the_cleanup() {
+        use Instr::{Bin, Call, Halt, Jz, Li, Mov, Ret};
+        let (a0, a1, rr) = (Reg::Arg(0), Reg::Arg(1), Reg::Rr);
+        let held = 200u32;
+        let acc = Reg::Loc(held + 1);
+        let member = |done: &str, value: u64, callee: &str| {
+            let mut body = vec![Jz(a0, done.into())];
+            body.extend((1..=held).map(|k| Li(Reg::Loc(k), u64::from(k))));
+            body.push(Mov(acc, a0));
+            body.extend(std::iter::repeat_n(Bin(BinOp::Add, acc, acc, acc), MAX_CLEANUP_LIVE / 600));
+            body.extend((1..=held).map(|k| Bin(BinOp::Add, acc, acc, Reg::Loc(k))));
+            body.extend([Mov(a1, acc), Li(Reg::Loc(0), 1), Bin(BinOp::Sub, a0, a0, Reg::Loc(0)), Call(callee.into())]);
+            body.extend([Ret, Li(rr, value), Ret]);
+            body
+        };
+        let (r0, dead) = (Reg::Loc(0), Reg::Loc(1));
+        let mut code = vec![
+            Li(dead, 9999),
+            Li(a0, 1),
+            Call("f".into()),
+            Mov(r0, rr),
+            Li(a0, 1),
+            Call("g".into()),
+            Bin(BinOp::Add, rr, r0, rr),
+            Halt,
+        ];
+        let f = code.len();
+        code.extend(member("f_done", 1, "g"));
+        let g = code.len();
+        code.extend(member("g_done", 2, "f"));
+        let labels = [("f", f), ("f_done", g - 2), ("g", g), ("g_done", code.len() - 2)];
+        let input = lowered(code, &labels);
+        assert!(2 * input.program.code.len() < MAX_CLEANUP_INSTRS, "the copies would fit the instruction cap");
+        assert_eq!(result_of(&input.program), 3);
+        let out = cleanup(input).program;
+        assert_eq!(count(&out, |i| matches!(i, Call(_))), 4, "no copy, so both tail calls stay calls");
+        assert!(!out.code.iter().any(|i| matches!(i, Li(_, 9999))), "the rest of the cleanup ran");
+        assert_eq!(result_of(&out), 3);
+    }
+
+    /// Copies that would have a TM refuse a program it builds without them are dropped: two functions
+    /// that tail-call each other, both called from the entry, whose copies would take the binary machine at
+    /// the widest field past `MAX_MACHINE_STATES`.
+    #[test]
+    fn copies_past_the_tm_state_ceiling_are_dropped() {
+        use Instr::{Bin, Call, Halt, Jz, Li, Mov, Ret};
+        let (a0, a1, r0, r1, rr) = (Reg::Arg(0), Reg::Arg(1), Reg::Loc(0), Reg::Loc(1), Reg::Rr);
+        let member = |done: &str, value: u64, callee: &str| {
+            let mut body = vec![Jz(a0, done.into()), Mov(r0, a0)];
+            body.extend(std::iter::repeat_n(Bin(BinOp::Add, r0, r0, r0), 2_000));
+            body.extend([Mov(a1, r0), Li(r1, 1), Bin(BinOp::Sub, a0, a0, r1), Call(callee.into()), Ret]);
+            body.extend([Li(rr, value), Ret]);
+            body
+        };
+        let mut code = vec![
+            Li(a0, 1),
+            Call("f".into()),
+            Mov(r0, rr),
+            Li(a0, 1),
+            Call("g".into()),
+            Bin(BinOp::Add, rr, r0, rr),
+            Halt,
+        ];
+        let f = code.len();
+        code.extend(member("f_done", 1, "g"));
+        let g = code.len();
+        code.extend(member("g_done", 2, "f"));
+        let labels = [("f", f), ("f_done", g - 2), ("g", g), ("g_done", code.len() - 2)];
+        let wide = EncodingKind::Binary.at(MAX_FIELD_WIDTH);
+        let (copied, _) = finished(work(code.clone(), &labels), true).expect("the copies are made");
+        assert_eq!(count(&copied, |i| matches!(i, Call(_))), 2, "copied, both tail calls are jumps");
+        assert!(lower_tm_guarded(&copied, &*wide).is_none(), "copied, the machine passes the ceiling");
+        let out = cleanup(lowered(code, &labels)).program;
+        assert_eq!(count(&out, |i| matches!(i, Call(_))), 4, "no copy, so both tail calls stay calls");
+        assert!(lower_tm_guarded(&out, &*wide).is_some(), "the machine without copies is built");
+        assert_eq!(result_of(&out), 3);
     }
 }

@@ -58879,3 +58879,145 @@ through `expr`.
 ##### WHAT THIS DID NOT CLOSE
 
 - **No record patterns, `mutable` fields, a field name shared by two record types, or `M.x`.**
+
+#### OPTIMIZED rxm TURNS TAIL CALLS BETWEEN FUNCTIONS INTO JUMPS AND REUSES PURE COMPUTATIONS (2026-12-18 UTC, lane `rxm-tail-calls-and-cse`, on `main` at `ce55a8a4` (#327))
+
+Before this lane `tm::cleanup` turned only a function's self tail call into a jump, and `(a + b) * (b + a)` computed
+`a + b` twice. Each round now runs `eliminate_common_subexprs` after constant folding: within a block, a pure
+computation already made (a `Bin` that cannot fault, or `is_empty`) becomes a `mov` from the register that holds
+it, with `+`, `*`, `==` and `!=` read in either order and `>` and `>=` as `<` and `<=` turned round; the next
+round forwards the copy and removes it. After the rounds, `jump_tail_calls` replaces `jump_self_tail_calls`: a tail
+call also becomes a jump to a callee whose every way in is a tail call reached from one externally called function,
+and in every other cycle of tail calls the calls between its functions become jumps and each function a call still
+enters gets its own copy of the whole cycle, where its bodies hold no other call. Each function's `Loc`s are renamed
+apart first, and function bodies stay disjoint, as `redextape-native`'s partition needs. `RxmForm::AsBuilt` is
+unchanged.
+
+##### WHAT A PERSON SEES
+
+Measured on this branch against main's cleanup at `ce55a8a4`, `known_closures` and `inline` running in both.
+
+- `fn is_even(n) { … is_odd(n - 1) } fn is_odd(n) { … is_even(n - 1) } is_even(150000)` caps as built and gives
+  `true` optimized on rxm, Cranelift and LLVM; so does `is_even(150000) && is_odd(150001)`, whose cycle is entered at
+  both functions. `fn a(n) { b(n) } fn b(n) { a(n) } a(0)` caps in both forms.
+- `is_even(4) && is_odd(5)` goes from 33 instructions and 105 rxm steps to 55 and 96, and from 16,002 unary and
+  10,832 binary steps to 12,044 and 7,822. The three-function cycle `r0(7) * 100 + r1(7) * 10 + r2(7)` goes from 51
+  instructions, 228 rxm and 43,165 binary steps to 117, 207 and 31,124.
+- A five-function cycle entered four times at its last member, `… r0(0) + r4(0) + r4(0) + r4(0) + r4(0)`, takes 66
+  rxm steps as built, 58 before this lane and 58 with it, and 20,885 unary and 8,412 binary steps where it took 20,935
+  and 8,577; it grows from 78 instructions to 133.
+- A cycle whose body calls `h` eight times, `fn a(n) { … b(n - 1) } fn b(n) { … h(1) + h(0) + … }`, is not copied:
+  it takes 105 rxm, 20,220 unary and 9,144 binary steps either way, where copies took 20,356 and 16,018. With sixteen
+  calls and `b` called three times, copies took 105,560 unary and 87,091 binary steps for 103,752 and 80,887.
+- Two cycles whose copies would hold 22 `/` and `%` and 34 `*`, past the 20 and 32 the TMs take, are not copied:
+  `… x / 2 + x / 3 + x % 4 … a(1, 30) + b(1, 30)` runs to 51 on both TMs as built, where copied it was `TooLarge` on
+  both.
+- In a recursive function, which `inline` never copies, `(a + b) * (b + a)` runs one `add` (26 rxm steps to 25), and
+  a tail call that passes more arguments than its caller took, `g(a, a + 1)`, becomes a jump (32 rxm steps to 31,
+  33,899 unary to 30,548).
+- Across the 848 swept programs, optimized rxm has 21,858 instructions where it had 21,710 and runs 36,893 rxm steps
+  where it ran 37,054. The 747 that end on both TMs take 17,565,413 unary and 6,367,414 binary steps where they took
+  17,683,883 and 6,424,641. 43 programs change and none takes more steps on any leg. 26 shrink, by 44 instructions in
+  all, and five grow, by 192, each through a copied cycle: `is_even(4) && is_odd(5)` 33 to 55, the three-function
+  cycle 51 to 117, the five-function one 78 to 133, the copied-fault demo 47 to 74 and `ROOT_FN_DEMOS`' `even`/`odd`
+  40 to 62. The cleanup alone, over the program as built, changes 181, the most grown being
+  `f(add) + h(inc, 5) + ap1(f, add) + ap2(h, inc, 5)`, 106 to 245.
+- `optimized_step_goldens`' five cases do not move. Two new ones pin `List.rev [1; 2; 3]`, whose helper is joined,
+  at `[109, 39926, 20813]` and `is_even(4) && is_odd(5)`, whose cycle is copied, at `[96, 12044, 7822]`.
+
+##### DECISIONS
+
+- **A cycle entered at more than one function is copied per entry** (Davey, 2026-12-18, reversing the duet README's
+  "always merge SCCs"). The first design fused the cycle into one `$tco.<n>` function behind a dispatcher on a tag
+  `Arg`: every call into it paid a tag `li` and up to two dispatch instructions a member, against one `ret` saved
+  per tail call inside, so a cycle that ran few tail calls got slower. The five-function cycle above took 100 rxm
+  steps, where as built it takes 66, and 38,249 unary where the cleanup before this lane took 20,935; four more swept
+  programs took more rxm steps.
+- **A cycle is copied only when its bodies hold no call but its own tail calls.** A call in a copied body is a new
+  call site past the others, and on the TMs a call costs more the later its site: unary pushes and erases that many
+  marks, binary's return dispatch tests each site in turn, and enough sites widen the binary field. The two `h`
+  cycles above took more TM steps copied. Restricted, a copy adds no call site, so a call into it runs the
+  instructions it ran before less one `ret` per tail call; `copies_cost_no_step_on_any_leg` measures each swept
+  program with and without copies on every leg at its own fitted width, and `optimized_never_takes_more_steps` now
+  runs the program as built at its own width too. Against copying every cycle, over the sweep before the two count
+  demos, the restriction keeps 161 of the 177 rxm steps saved and 118,470 of the 124,990 unary, and saves 57,227
+  binary steps where unrestricted copies saved 50,482.
+- **Copies stay within the cleanup's caps and what the TMs build.** A cycle whose copies would pass
+  `MAX_CLEANUP_INSTRS` keeps its calls, the budget going to cycles in the order Tarjan's algorithm completes them.
+  Copies that take the program past `MAX_CLEANUP_LIVE`, or past `lower_tm`'s `MAX_MUL_INSTRS` or `MAX_DIV_INSTRS`, or
+  past `MAX_MACHINE_STATES` at a width the fitted search tries where the program without copies builds, are all
+  dropped: the cleanup finishes without any copy, so every cycle in the program keeps its calls. The states are
+  counted by building the machine. A machine's states never fall as the field widens, so the program without copies is
+  built at the narrowest width and the copied one at the widest, and only where the first builds and the second does
+  not is the widest width the first builds at sought, from the top down. No swept program comes near the ceiling (the
+  largest copied one builds 50,610 binary states at 64 cells), but a cycle of a few thousand `add`s entered twice
+  would pass it, which `copies_past_the_tm_state_ceiling_are_dropped` builds. One no call enters loses its calls and
+  goes with the dead code.
+- **Each function's `Loc`s are renamed apart before the tail-call rewrites.** Every function numbers its registers
+  from 0, so a joined body shared names with its caller's and register sharing colored the two worse than apart:
+  `List.rev [1; 2; 3]` all at once took 57 rxm steps for 54 under the cleanup alone, and `tri 3` through
+  `List.fold_left` 25,149 unary steps for 22,236 optimized. Renamed, a function colored alone comes out as before.
+- **CSE is local to a block** and never merges `div` or `mod`, which can fault, or `cons`, `box`, `box_get` and
+  `call`. A remembered value is forgotten when its holder or an operand is written; a `call` forgets any that names
+  `rr` or an `Arg`. It is never remembered in an `Arg`, which would raise a native arity, nor in a register that
+  overwrote its own operand.
+- **The two extra test cases stay** (Davey, 2026-12-18): `TAIL_CALL_CSE_FAULT_DEMOS`, and the hand-built `add x, x, b`
+  case, whose operands now come from `Arg`s, since folding turned its constants' sums into `li`s.
+- **Five demos repeat in recursive functions.** `inline` runs first, so five of the nine task demos optimize to one
+  `li`, the `is_empty` and helper ones keep neither test nor tail call, and reading `-` as commutative passed every
+  oracle. The sum, the difference, two `is_empty`s in one block, the exclusive tail helper and the wider tail call now
+  also run where their parameters stay unknown.
+- **Two checks compare what copies allow.** Where the pass made copies, the fault-order check compares each function's
+  faulting instructions, since a copy holds the cycle's again; the source-map check holds the program before the
+  copies to being shorter than as built, and each copied instruction to repeating one of it with the same owner. A
+  `head(nil)` inside the copy that `b(1, nil)` enters faults first, ahead of a `7 / 0`, as the reference does.
+
+##### THE SABOTAGES
+
+Duet's five, each applied alone to a saved copy, failed as listed, and was restored and compared equal; the fifth
+tested the fusion this lane dropped.
+
+- `div` merged: `cse_eliminates_duplicate_pure_ops_and_keeps_side_effects` ("a `div` can fault", 1 for 2). The
+  fault-order check still passes, since dropping a fault leaves a subsequence, and the run faults at the first `div`.
+- `-` read as commutative: `optimized_agrees_on_every_demo_list` gives 55 for 50.
+- A sum remembered in its own operand: the hand-built `add x, x, b` case keeps one `add` for two.
+- Every tail call turned into a `jmp`: the pass's own check returns the shared-helper demo as built, and the two-entry
+  cycle caps on rxm and natively.
+- A label at a fused call moved past its tag `li`: the fused-call test gave 2010 for 1010.
+
+Re-run at intake on this branch, each restored and compared equal:
+
+- `div` merged: only `cse_eliminates_duplicate_pure_ops_and_keeps_side_effects` fails, 1 for 2.
+- `-` read as commutative: with only the nine task demos, all 19 `optimized_*`, `tail_call_cse*` and cleanup tests
+  passed; with the recursive ones `optimized_agrees_on_every_demo_list` gives 44 for 40.
+- A sum remembered in its own operand: `cse_eliminates_duplicate_pure_ops_and_keeps_side_effects`, "the second sum
+  reads the new `x`", 1 for 2.
+- No renaming of `Loc`s: `optimized_step_goldens` gives `[109, 40062, 20853]` for `[109, 39926, 20813]` on `List.rev`.
+- `is_empty` left out of CSE: `cse_eliminates_duplicate_pure_ops_and_keeps_side_effects` counts two for one.
+- `>` read as `<` with its operands as written: the same test counts two comparisons for one, and
+  `optimized_agrees_on_every_demo_list` gives 8 for 10; `>=` read that way gives 2 for 10.
+- No budget on copies: `a_cycle_too_big_to_copy_keeps_its_calls` counts 2 calls for 4.
+- The cycle's own bodies kept for its last entered member instead of its first: the copied-fault demo faults at
+  instruction 6, ahead of the copy at 47, which `tail_call_cse_demos_run_to_their_values` refuses.
+- Cycles copied with calls in their bodies: `copies_cost_no_step_on_any_leg` gives 20,356 unary steps for 20,220 on
+  the eight-call `h` cycle.
+- No retry without copies past the liveness cap:
+  `copies_past_the_liveness_cap_are_dropped_for_the_rest_of_the_cleanup` gets the program back as built.
+- No TM check after copying: `copies_cost_no_step_on_any_leg` finds the division cycle's copies "do not end" on the
+  unary TM, and `optimized_never_takes_more_steps` and `copies_past_the_tm_state_ceiling_are_dropped` fail too.
+- The count checks kept and the state check dropped: `copies_past_the_tm_state_ceiling_are_dropped` counts 2 calls
+  for 4.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **CSE does not cross blocks, nor compare constants by value**, so `if is_empty(xs) { … } else if is_empty(xs) { … }`
+  keeps both tests and `x + 1` twice, each `1` its own `li`, stays two sums.
+- A tail call to a function that is not in a cycle and has another way in stays a `call`.
+- **A cycle entered at several functions whose bodies call anything else keeps its calls**, so `ev`/`od` over `==`
+  on lists and the rxML `go`/`ap` program still grow the stack.
+- A cycle is copied once per function a call enters, so a large cycle entered at many of its functions grows the
+  program by that much, up to the caps.
+- **The guard checks the machines `lower_tm` builds, not their reductions.** With `--reduce`, a program can still
+  refuse with copies where it reduces without them: measured in review, two members of 85 additions each, with
+  `emit --lang tm --optimize --encoding binary --reduce fold`, fold to 737,332 states without copies and pass the
+  ceiling with them. The program as built refuses that reduction too, its base machine having 636,141 states.

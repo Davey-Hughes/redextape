@@ -344,6 +344,17 @@ mod tests {
     /// form folds into an instruction of another kind.
     const FOLDS: &str = "fn f(x) { if is_empty(nil) { x * 1 + (2 + 3) } else { head(nil) } } f(4)";
 
+    /// A sum written both ways round in a recursive function, which `inline` leaves, so CSE merges it.
+    const CSE: &str = "fn f(a, b) { if a > 2 { f(a - 1, b) } else { (a + b) * (b + a) } } f(3, 1)";
+
+    /// A tail call into a helper only `f` calls, which becomes a jump into the helper's body.
+    const TAIL_JUMP: &str = "fn f(a) { if a > 3 { f(a - 1) } else { g(a, a + 1) } } \
+                             fn g(x, y) { if x > 9 { g(x - 1, y) } else { x * 10 + y } } f(4)";
+
+    /// Two functions that tail-call each other, each called from `$main`, so each gets a copy of the pair.
+    const CYCLE: &str = "fn is_even(n) { if n == 0 { true } else { is_odd(n - 1) } } \
+                         fn is_odd(n) { if n == 0 { false } else { is_even(n - 1) } } is_even(4) && is_odd(5)";
+
     /// The rxm half describes the program `tm::lower_program` returns, one owner per instruction, and the TM
     /// half's listing is that same program: on `FACT`, which lowers first-order, and on `MAP`, which lowers
     /// through `defunc`. Tests and examples pair a map with a program they lowered apart from it, so both
@@ -366,23 +377,36 @@ mod tests {
     }
 
     /// The optimized program keeps each instruction's construct: every instruction it holds is one the
-    /// program before the cleanup pass holds with the same owner, a self tail call's `jmp` standing for
-    /// its `call`, a folded branch's `jmp` for its `jz`, and a folded `bin`, `isempty` or `mov`'s `li` or
-    /// `mov` for it. Read through `owners`, since the `SourceMap` describes the program as built. In
-    /// `FACT` every instruction still has an owner with source.
+    /// program before the cleanup pass holds with the same owner, a tail call's `jmp` standing for its
+    /// `call`, a folded branch's `jmp` for its `jz`, and a folded or merged `bin`, `isempty` or `mov`'s `li`
+    /// or `mov` for it. Read through `owners`, since the `SourceMap` describes the program as built. A
+    /// cycle copied for each way in comes out longer by its copies, which follow the rest under labels the
+    /// pass named; the rest is shorter than as built, and each copied instruction repeats one of it with
+    /// the same owner. In `FACT` every instruction still has an owner with source.
     #[test]
     fn optimized_instructions_keep_their_constructs() {
         let mnemonic = |i: &crate::tm::Instr| print_instr(i).split('\t').next().unwrap_or_default().to_owned();
-        for src in [FACT, MAP, FOLDS] {
+        for src in [FACT, MAP, FOLDS, CSE, TAIL_JUMP, CYCLE] {
             let (core, map) = map_of(src);
             let built = crate::tm::lower_optimized_core(&core).expect("the sample lowers");
             let optimized = crate::tm::lower_program_mapped_as(&core, crate::tm::RxmForm::Optimized).unwrap();
             let owned = owners(&optimized);
             assert_eq!(owned.len(), optimized.program.code.len(), "{src}");
-            assert!(optimized.program.code.len() < built.program.code.len(), "{src}: nothing was removed");
+            let labels = &optimized.program.labels;
+            let copies = labels.iter().filter(|(l, _)| built.program.label_index(l).is_none()).map(|(_, at)| *at).min();
+            let copies = copies.unwrap_or(owned.len());
+            assert!(copies < built.program.code.len(), "{src}: nothing was removed");
+            assert_eq!(copies < owned.len(), src == CYCLE, "{src}: only the cycle is copied");
             let pairs: BTreeSet<(String, Option<NodeId>)> =
                 built.program.code.iter().map(mnemonic).zip(owners(&built)).collect();
+            let before_copies: BTreeSet<(String, Option<NodeId>)> =
+                optimized.program.code[..copies].iter().map(mnemonic).zip(owned[..copies].iter().copied()).collect();
             for (i, (instr, owner)) in optimized.program.code.iter().zip(&owned).enumerate() {
+                let shown = print_instr(instr);
+                if i >= copies {
+                    let repeated = before_copies.contains(&(mnemonic(instr), *owner));
+                    assert!(repeated, "{src}: copied instruction {i} {shown:?} with owner {owner:?} repeats none");
+                }
                 // What each kind of instruction the pass writes can stand for.
                 let stands_for: &[&str] = match instr {
                     crate::tm::Instr::Jmp(_) => &["call", "jz"],
@@ -394,7 +418,7 @@ mod tests {
                 };
                 let kept = pairs.contains(&(mnemonic(instr), *owner))
                     || stands_for.iter().any(|m| pairs.contains(&((*m).to_owned(), *owner)));
-                assert!(kept, "{src}: optimized instruction {i} `{}` with owner {owner:?}", print_instr(instr));
+                assert!(kept, "{src}: optimized instruction {i} {shown:?} with owner {owner:?}");
                 if src == FACT {
                     let node = owner.unwrap_or_else(|| panic!("instruction {i} has no owner"));
                     assert!(map.source_span(node).is_some(), "instruction {i}'s owner {node} has no source");
