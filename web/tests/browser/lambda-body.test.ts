@@ -1,13 +1,13 @@
 import { computeAccessibleName } from 'dom-accessibility-api'
 import { afterEach, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
-import { LANES, LINE_HEIGHT, NARROW_LANES } from '../../src/lambda-body'
+import { LANES, type LambdaBody, LINE_HEIGHT, NARROW_LANES } from '../../src/lambda-body'
 import { codeLines, type LayoutOptions, type Line, outlineLines } from '../../src/lambda-layout'
 import { Tree } from '../../src/lambda-tree'
 import type { LambdaState } from '../../src/types'
 import { spanBytes } from '../node/span-bytes'
 import { wireOf } from '../node/tree-fixture'
-import { barPieces, barRows, drawsEdge, frames, keyOnBody, stripWidth, wordEdges } from './harness'
+import { barPieces, barRows, drawsEdge, everyFrame, frames, keyOnBody, stripWidth, until, wordEdges } from './harness'
 import { mountLambdaBody } from './lambda-body-fixture'
 
 const opts = (width: number): LayoutOptions => ({ width, vars: 'names', open: () => true })
@@ -29,6 +29,43 @@ const long = (n: number) => `f ${Array.from({ length: n }, (_, i) => `a${i}`).jo
 afterEach(() => {
   for (const el of document.querySelectorAll('.lambda-body-fixture')) el.remove()
 })
+
+/**
+ * How a body's rows stand before a stale tree is drawn on them. Only rows that already had a style start a transition of
+ * their own: rows the flat text hid, a body put back on the page and a body's first draw start from `@starting-style`.
+ */
+const STALE_STARTS = [
+  {
+    start: 'a tree drawn',
+    prepare: async (body: LambdaBody, t: Tree) => {
+      body.showTree(t, codeLines(t, opts(80)), false, [], false)
+      await frames()
+    },
+  },
+  {
+    start: 'flat text over a tree',
+    prepare: async (body: LambdaBody, t: Tree) => {
+      body.showTree(t, codeLines(t, opts(80)), false, [], false)
+      await frames()
+      body.showText(null, 'no tree yet')
+      await frames()
+    },
+  },
+  { start: 'no draw at all', prepare: async () => {} },
+  {
+    start: 'a body put back on the page',
+    prepare: async (body: LambdaBody, t: Tree) => {
+      body.showTree(t, codeLines(t, opts(80)), false, [], false)
+      await frames()
+      const host = body.el.parentElement as HTMLElement
+      body.el.remove()
+      await frames()
+      host.append(body.el)
+    },
+  },
+] as const
+/** `STALE_STARTS` as rows of `[start, prepare]`, so a test's name carries the start without quotes. */
+const STALE_ROWS = STALE_STARTS.map((s) => [s.start, s.prepare] as const)
 
 /** At width 20, nine rows; node 5, `f a0 … a4`, starts at row 2’s second token and ends on row 7. */
 const TALL = 'g x (f a0 a1 a2 a3 a4 a5)'
@@ -204,6 +241,45 @@ describe('LambdaBody', () => {
     expect(body.el.dataset.stale).toBeUndefined()
     expect(body.el.hasAttribute('aria-busy')).toBe(false)
   })
+
+  it.each(STALE_ROWS)(
+    'paints no dim for a stale tree that its own step’s tree replaces a frame later, after %s',
+    async (_start, prepare) => {
+      // Each step of play draws the last tree as stale, and that step's tree comes back a frame or so later.
+      const { body } = mount()
+      const last = new Tree(wireOf('x', { step: 4 }))
+      const next = new Tree(wireOf('y', { step: 5 }))
+      const rowsBox = body.el.querySelector('.term-rows') as HTMLElement
+      await prepare(body, last)
+      const painted = everyFrame(() => ({
+        stale: body.el.dataset.stale === 'true',
+        opacity: getComputedStyle(rowsBox).opacity,
+      }))
+      body.showTree(last, codeLines(last, opts(80)), false, [], true)
+      await frames()
+      body.showTree(next, codeLines(next, opts(80)), false, [], false)
+      await frames()
+      painted.stop()
+      // A FRAME PAINTED THE STALE TREE: with none, the opacities below would pass whatever the stylesheet does.
+      expect(painted.seen.some((p) => p.stale)).toBe(true)
+      expect(painted.seen.filter((p) => p.opacity !== '1')).toEqual([])
+    },
+  )
+
+  it.each(STALE_ROWS)(
+    'dims a stale tree once its wait has lasted, and lifts the dim at once, after %s',
+    async (_start, prepare) => {
+      const { body } = mount()
+      const t = new Tree(wireOf('x', { step: 4 }))
+      const rowsBox = body.el.querySelector('.term-rows') as HTMLElement
+      await prepare(body, t)
+      body.showTree(t, codeLines(t, opts(80)), false, [], true)
+      expect(getComputedStyle(rowsBox).opacity).toBe('1')
+      await until(() => getComputedStyle(rowsBox).opacity === '0.7', 'the stale tree dimmed')
+      body.showTree(t, codeLines(t, opts(80)), false, [], false)
+      expect(getComputedStyle(rowsBox).opacity).toBe('1')
+    },
+  )
 
   it('falls back to the frame’s flat text, with a note when there is one', () => {
     const { body } = mount()

@@ -1252,9 +1252,21 @@ button.view-title[aria-expanded="true"] {
   clip-path: inset(50%);
   white-space: nowrap;
 }
-/* A tree for another step, shown until this step's arrives — dimmed, and `aria-busy` says why. */
+/* A tree for another step, shown until this step's arrives — dimmed, and `aria-busy` says why. THE DIM WAITS OUT THE
+   TRANSITION'S DELAY: each step of play shows the last tree as stale until its own comes back, a frame or so later, and
+   a dim painted for that frame and lifted at the next flashes the whole term at every step. The transition is only on
+   the way in, so the dim lifts at once. It is not motion, so a reduced-motion rule must leave it, or the flash comes
+   back. */
 .term[data-stale] .term-rows {
   opacity: 0.7;
+  transition: opacity 0s 200ms;
+}
+/* A BOX WITH NO STYLE BEFORE THIS ONE STARTS NO TRANSITION, and would take the dim at once: rows the flat text hid, a
+   view put back on the page, a body's first draw. This is the style such a box starts from. */
+@starting-style {
+  .term[data-stale] .term-rows {
+    opacity: 1;
+  }
 }
 /* THE TERM MAP (Plan 7 part 4 spec §6): one canvas, as wide as the view and a fixed height; its colours come
    from the palette tokens it reads at draw time (`term-map.ts`). The height is set here only: the map reads it. */
