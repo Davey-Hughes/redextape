@@ -27,6 +27,9 @@ pub struct Block {
 
 /// One parameter of a `fn` or a lambda: its name, and the span of that name in the source.
 ///
+/// A parameter written as a pattern, `(a, b)` or `Point { x, y }`, keeps that pattern in
+/// `pattern`; `name` is then a fresh `$arg` name user code cannot bind, and `span` is the pattern's.
+///
 /// A pair rather than `Vec<String>` beside `Vec<Span>`, because two parallel vectors carry a
 /// length invariant nothing enforces — the parser writes both and the printer reads one, so a
 /// desync produces wrong spans rather than a failure. Navigation needs the span; nothing else does.
@@ -36,9 +39,13 @@ pub struct Block {
 pub struct Param {
     pub name: String,
     pub span: Span,
-    /// The parameter's written type, `x: T`, or `None` when it has none. A `let (a, b)` name and a
-    /// `for` variable are `Param`s that never have one.
+    /// The parameter's written type, `x: T`, or `None` when it has none. A `for` variable over a
+    /// range is a `Param` that never has one.
     pub ty: Option<TypeExpr>,
+    /// The pattern a `fn` or closure parameter was written as, when it is not a plain name or a lone `_`:
+    /// a tuple pattern or a struct pattern. Always irrefutable, which typeck checks. `None` for a plain
+    /// name, and for every `Param` that is not a parameter (a record field, an assignment path).
+    pub pattern: Option<Box<Pattern>>,
 }
 
 /// A written type, as an annotation spells it. Front-end neutral: rxC's `list<nat>` and rxML's
@@ -152,11 +159,11 @@ pub enum Stmt {
         span: Span,
     },
     Expr(Expr),
-    /// `let (p, q, ...) = value;` — two or more patterns matched against the parts of a tuple. Each
-    /// part is a `Pattern`, so `let (a, (b, c)) = t;` takes `t`'s second part apart too; a part that
-    /// can fail to match is a type error. There is no `mut` form.
-    LetTuple {
-        parts: Vec<Pattern>,
+    /// `let (p, q, ...) = value;` or `let Point { x, .. } = value;`: a tuple or struct pattern matched
+    /// against `value`. Nested patterns take parts apart too, as in `let (a, (b, c)) = t;`; a pattern
+    /// that can fail to match is a type error. There is no `mut` form and no written type.
+    LetPat {
+        pattern: Pattern,
         value: Expr,
         span: Span,
     },
@@ -179,10 +186,11 @@ pub enum Stmt {
         body: Block,
         span: Span,
     },
-    /// `for var in list { body }`: `var` takes each element of `list`, evaluated once, in order.
-    /// `desugar` lowers it to a `while` over a hidden rest-of-list.
+    /// `for pattern in list { body }`: `pattern` takes each element of `list`, evaluated once, in
+    /// order. The pattern is irrefutable: a name, `_`, or a tuple or struct pattern. `desugar` lowers
+    /// it to a `while` over a hidden rest-of-list.
     ForEach {
-        var: Param,
+        pattern: Pattern,
         list: Box<Expr>,
         body: Block,
         span: Span,
@@ -466,7 +474,7 @@ pub struct MatchArm {
     pub span: Span,
 }
 
-/// A pattern: what a `Match` arm or a `LetTuple` part tests a value against, and the names it binds.
+/// A pattern: what a `Match` arm or a `LetPat` tests a value against, and the names it binds.
 ///
 /// Holds no `Expr`, so it stays outside the iterative `Drop` worklist: its nesting is bounded by the
 /// parser's `MAX_PARSE_DEPTH`, which every nested pattern counts against.
@@ -498,6 +506,15 @@ pub enum PatternKind {
     /// Two or more alternatives; the value matches when any one does. Every alternative binds the
     /// same names at the same types.
     Or(Vec<Pattern>),
+    /// `Name { x, y: p, .. }`: the value is a record of the struct type `name`, and each written field
+    /// matches its pattern, in any order. `rest` is the span of a final `..`, which leaves the fields not
+    /// written unmatched; without it every field is written. `Empty {}` names a struct with none.
+    Record {
+        name: String,
+        name_span: Span,
+        fields: Vec<FieldPat>,
+        rest: Option<Span>,
+    },
     /// `Type::Variant`, or `Type::Variant(p, …)` with a pattern per field: the value is that variant, and
     /// its fields match the patterns. Each component of the path keeps its own span, as an expression
     /// path's does. `fields` is `None` when no parentheses follow the path.
@@ -513,6 +530,16 @@ pub enum PatternKind {
         name: String,
         value: u64,
     },
+}
+
+/// One field of a struct pattern, `x: p`, or the shorthand `x`, which binds the field to the name `x`:
+/// `pattern` is then that `PatternKind::Binding`, with the name's own span.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldPat {
+    pub name: String,
+    pub name_span: Span,
+    pub pattern: Pattern,
+    pub shorthand: bool,
 }
 
 /// What follows the items of a list pattern that does not stop at them: `..`, or `name @ ..`, which
@@ -549,6 +576,11 @@ impl Pattern {
             PatternKind::Tuple(parts) | PatternKind::Or(parts) | PatternKind::Variant { fields: Some(parts), .. } => {
                 for p in parts {
                     p.collect_bindings(out);
+                }
+            }
+            PatternKind::Record { fields, .. } => {
+                for f in fields {
+                    f.pattern.collect_bindings(out);
                 }
             }
             PatternKind::List { items, tail } => {
@@ -726,7 +758,7 @@ fn take_block_children(b: &mut Block, work: &mut Vec<DropItem>) {
 /// Move every owned `Expr`/`Block` child of `s` into `work`, leaving trivial leaves behind.
 fn take_stmt_children(s: &mut Stmt, work: &mut Vec<DropItem>) {
     match s {
-        Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::LetTuple { value, .. } => {
+        Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::LetPat { value, .. } => {
             work.push(DropItem::E(std::mem::replace(value, leaf_expr())));
         }
         Stmt::Fn { body, .. } => {
@@ -832,7 +864,7 @@ impl Stmt {
     pub fn span(&self) -> Span {
         match self {
             Stmt::Let { span, .. }
-            | Stmt::LetTuple { span, .. }
+            | Stmt::LetPat { span, .. }
             | Stmt::Fn { span, .. }
             | Stmt::Assign { span, .. }
             | Stmt::While { span, .. }

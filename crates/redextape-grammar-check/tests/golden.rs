@@ -124,6 +124,11 @@ const TM_ENUM_FILE: &str = "tapes 1\nstart s\nversion 1\nencoding unary\nwidth 4
 const RECORD_PROGRAM: &str =
     "struct P<T> { x: Option<T> }\nenum Option<T> { None, Some(T) }\nP { x: Option::Some(3) }\n";
 const RECORD_CLOSURE_HEAD: &str = "struct P { x: Nat }\nmatch || P { x: 1 } { _ => 0 }\n";
+/// Struct patterns as a parameter, a `let`, a `for` element and `match` arms, with a shorthand field, a
+/// renamed one and a rest, so the golden holds a field name, a struct name and a binding inside a pattern.
+const STRUCT_PATTERN_PROGRAM: &str = "struct Point { x: Nat, y: Nat }\nfn norm(Point { x, y }: Point) -> Nat { x * y }\n\
+let Point { x: a, .. } = Point { x: 3, y: 4 };\nlet mut s = 0;\nfor (i, _) in [(1, 2)] { s += i; }\n\
+match (Point { x: 0, y: a }) { Point { x: 0, y } => y + s, Point { .. } => norm(Point { x: a, y: 1 }) }\n";
 const TM_RECORD_FILE: &str = "tapes 1\nstart s\nversion 1\nencoding unary\nwidth 4\nslots 1\nresult P<Nat>\nenum Option<T> { None, Some(T) }\nstruct P<T> { x: Option<T> }\n\nstate s: accept\n";
 
 /// The rxC fixture: `PROGRAM`'s comment, function, parameter, operator and call, as C writes them,
@@ -277,6 +282,12 @@ fn fixtures() -> Vec<Fixture> {
             name: "a struct literal in a closure body inside a match head",
             grammar: &MINI,
             src: RECORD_CLOSURE_HEAD.to_string(),
+        },
+        Fixture {
+            language_id: "redextape",
+            name: "struct patterns in a parameter, a let, a for and match arms",
+            grammar: &MINI,
+            src: STRUCT_PATTERN_PROGRAM.to_string(),
         },
         Fixture {
             language_id: "redextape_c",
@@ -653,6 +664,9 @@ fn every_fixture_agrees_with_its_own_authority() {
     }
     if let Err(why) = mini::compare(RECORD_CLOSURE_HEAD) {
         panic!("the closure head fixture diverges from classify_source:\n{why}");
+    }
+    if let Err(why) = mini::compare(STRUCT_PATTERN_PROGRAM) {
+        panic!("the struct pattern fixture diverges from classify_source:\n{why}");
     }
     if let Err(why) = c::compare(C_PROGRAM) {
         panic!("the rxC fixture diverges from the C classifier:\n{why}");

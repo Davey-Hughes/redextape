@@ -3,18 +3,20 @@
 //!
 //! The checker reads no types. A constructor names its own signature: `true` and `false` make up
 //! `Bool`, a tuple of `n` parts is the only constructor of its type, `[]` and a cons make up a list,
-//! and an `enum`'s variants, in declaration order, make up that `enum`. Nat, Char and String literals
+//! and an `enum`'s variants, in declaration order, make up that `enum`; a `struct` is the only
+//! constructor of its type, with its fields in declaration order. Nat, Char and String literals
 //! have infinite signatures, so a column of them is complete only with a `_`. Typeck reports what
 //! `check` found only once a `match`'s arms typed cleanly, so a reported column holds constructors of
 //! one type; before then a column may mix types, and the result is dropped.
 //!
-//! What a variant pattern names comes from `Sums`, the program's accepted declarations, which every
-//! caller builds the same way. An arm whose path names no declared variant, or gives it the wrong
-//! number of fields, is typeck's to refuse: until it is fixed the arm covers nothing and is never
+//! What a variant or struct pattern names comes from `Sums`, the program's accepted declarations,
+//! which every caller builds the same way. An arm whose path names no declared variant, or gives it the
+//! wrong number of fields, or a struct pattern that names no declared struct or misnames its fields, is
+//! typeck's to refuse: until it is fixed the arm covers nothing and is never
 //! reported unreachable, wherever coverage is asked, on an editor's half-written buffer too.
 //!
-//! Recursion here is per pattern node, so `lower` refuses an arm of more than `MAX_PATTERN_NODES`
-//! nodes, and usefulness stops past `MAX_USEFULNESS_DEPTH` levels, since arms nesting deep in
+//! Recursion here is per pattern node, so `check` and `check_pattern` refuse a pattern of more than
+//! `MAX_PATTERN_NODES` nodes, and usefulness stops past `MAX_USEFULNESS_DEPTH` levels, since arms nesting deep in
 //! different parts add up, and after `MAX_USEFULNESS_STEPS` steps: 64 parts of `true | false` would
 //! otherwise be 2^64 rows.
 
@@ -24,8 +26,9 @@ use std::sync::Arc;
 use crate::ast::{MatchArm, Pattern, PatternKind, Program, Stmt};
 
 /// The most checker nodes one arm may lower to. Each literal, binding, `_`, tuple, list item, list end,
-/// variant and alternative group is a node; a list item and a variant's field are two each (the cell
-/// that holds it and itself), so each level of nesting costs at least two.
+/// variant, struct and alternative group is a node; a list item and a variant's or struct's field are two
+/// each (the cell that holds it and itself), so each level of nesting costs at least two. A field a
+/// struct pattern's `..` leaves out lowers to a `_` in its cell, two more.
 pub const MAX_PATTERN_NODES: usize = 256;
 
 /// A variant and its fields must fit even when every field is a single wildcard.
@@ -57,25 +60,47 @@ impl PartialEq for SumSig {
 
 impl Eq for SumSig {}
 
-/// The `enum`s a program declares, by name: what a variant pattern's path refers to, for every
-/// coverage question and for desugar's tags, so they all agree on one table.
+/// A declared `struct` as the checker sees it: its name and its fields' names, in declaration order,
+/// which is the order a witness writes them and each field's slot in Core.
+#[derive(Debug)]
+pub struct RecordSig {
+    pub name: String,
+    pub fields: Vec<String>,
+}
+
+/// One program declares one type of a name, so the name is the type's identity.
+impl PartialEq for RecordSig {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+
+impl Eq for RecordSig {}
+
+/// The `enum`s and `struct`s a program declares, by name: what a variant pattern's path and a struct
+/// pattern's name refer to, for every coverage question and for desugar's tags and slots, so they all
+/// agree on one table.
 #[derive(Clone, Debug, Default)]
-pub struct Sums(HashMap<String, Arc<SumSig>>);
+pub struct Sums {
+    sums: HashMap<String, Arc<SumSig>>,
+    records: HashMap<String, Arc<RecordSig>>,
+}
 
 impl Sums {
-    /// The program's top-level `enum`s, as `typeck::declare` accepts them: not a built-in or header
-    /// type's name, not a name declared before (a `struct`'s included), with at least one variant, and
-    /// each variant at its first declaration. A refused declaration declares nothing here either. The
-    /// library's types the program does not declare at its top level come first, as in `declare`.
+    /// The program's top-level `enum`s and `struct`s, as `typeck::declare` accepts them: not a built-in
+    /// or header type's name, not a name declared before, an `enum` with at least one variant, and each
+    /// variant or field at its first declaration. A refused declaration declares nothing here either.
+    /// The library's types the program does not declare at its top level come first, as in `declare`.
     #[must_use]
     pub fn of(program: &Program) -> Sums {
         let mut sums = HashMap::new();
+        let mut records = HashMap::new();
         let mut declared: Vec<&str> = Vec::new();
         let library = crate::library::types_for(program).map(|t| &t.stmt);
         for stmt in library.chain(&program.block.stmts) {
-            let (name, variants) = match stmt {
-                Stmt::SumType { name, variants, .. } => (name, Some(variants)),
-                Stmt::RecordType { name, .. } => (name, None),
+            let (name, variants, fields) = match stmt {
+                Stmt::SumType { name, variants, .. } => (name, Some(variants), None),
+                Stmt::RecordType { name, fields, .. } => (name, None, Some(fields)),
                 _ => continue,
             };
             let refused = crate::prelude::BUILTIN_TYPES.iter().any(|(b, _)| b == name)
@@ -86,6 +111,15 @@ impl Sums {
                 continue;
             }
             declared.push(name);
+            if let Some(fields) = fields {
+                let mut sig = RecordSig { name: name.clone(), fields: Vec::new() };
+                for f in fields {
+                    if !sig.fields.contains(&f.name) {
+                        sig.fields.push(f.name.clone());
+                    }
+                }
+                records.insert(name.clone(), Arc::new(sig));
+            }
             let Some(variants) = variants else { continue };
             let mut sig = SumSig { name: name.clone(), variants: Vec::new() };
             for v in variants {
@@ -95,19 +129,25 @@ impl Sums {
             }
             sums.insert(name.clone(), Arc::new(sig));
         }
-        Sums(sums)
+        Sums { sums, records }
     }
 
     /// The declared `enum` named `ty`.
     #[must_use]
     pub fn get(&self, ty: &str) -> Option<&Arc<SumSig>> {
-        self.0.get(ty)
+        self.sums.get(ty)
+    }
+
+    /// The declared `struct` named `ty`.
+    #[must_use]
+    pub fn record(&self, ty: &str) -> Option<&Arc<RecordSig>> {
+        self.records.get(ty)
     }
 
     /// `ty::variant` as a constructor, with its field count, or `None` when no declaration answers it.
     #[must_use]
     pub fn variant(&self, ty: &str, variant: &str) -> Option<(Ctor, usize)> {
-        let sum = self.0.get(ty)?;
+        let sum = self.sums.get(ty)?;
         let index = sum.variants.iter().position(|(n, _)| n == variant)?;
         Some((Ctor::Variant(Arc::clone(sum), index), sum.variants[index].1))
     }
@@ -128,6 +168,8 @@ pub enum Ctor {
     Cons,
     /// The variant at this index of a declared `enum`.
     Variant(Arc<SumSig>, usize),
+    /// A value of a declared `struct`, its fields in declaration order.
+    Record(Arc<RecordSig>),
 }
 
 impl Ctor {
@@ -139,6 +181,7 @@ impl Ctor {
             Ctor::Tuple(n) => *n,
             Ctor::Cons => 2,
             Ctor::Variant(sum, i) => sum.variants[*i].1,
+            Ctor::Record(rec) => rec.fields.len(),
         }
     }
 
@@ -151,6 +194,7 @@ impl Ctor {
             Ctor::Tuple(n) => Some(vec![Ctor::Tuple(*n)]),
             Ctor::Nil | Ctor::Cons => Some(vec![Ctor::Nil, Ctor::Cons]),
             Ctor::Variant(sum, _) => Some((0..sum.variants.len()).map(|i| Ctor::Variant(Arc::clone(sum), i)).collect()),
+            Ctor::Record(rec) => Some(vec![Ctor::Record(Arc::clone(rec))]),
             Ctor::Nat(_) | Ctor::Char(_) | Ctor::Str(_) => None,
         }
     }
@@ -212,8 +256,9 @@ pub(crate) fn check_arms(arms: &[MatchArm], sums: &Sums) -> Result<Report, Limit
 }
 
 /// How many checker nodes `p` lowers to, saturating. Recursion is bounded by the parser's depth limit,
-/// which counts each nested pattern; a list's items are iterated.
-fn nodes(p: &Pattern) -> usize {
+/// which counts each nested pattern; a list's items are iterated. Only `sums` knows how many fields a
+/// struct pattern's `..` leaves out.
+fn nodes(p: &Pattern, sums: &Sums) -> usize {
     match &p.kind {
         PatternKind::Wildcard
         | PatternKind::Binding(_)
@@ -223,16 +268,27 @@ fn nodes(p: &Pattern) -> usize {
         | PatternKind::Char(_)
         | PatternKind::Str(_)
         | PatternKind::Variant { fields: None, .. } => 1,
-        PatternKind::Tuple(parts) => parts.iter().fold(1usize, |n, q| n.saturating_add(nodes(q))),
+        PatternKind::Tuple(parts) => parts.iter().fold(1usize, |n, q| n.saturating_add(nodes(q, sums))),
         PatternKind::List { items, .. } | PatternKind::Variant { fields: Some(items), .. } => {
-            items.iter().fold(1usize, |n, q| n.saturating_add(1).saturating_add(nodes(q)))
+            items.iter().fold(1usize, |n, q| n.saturating_add(1).saturating_add(nodes(q, sums)))
         }
-        PatternKind::Or(alternatives) => alternatives.iter().fold(1usize, |n, q| n.saturating_add(nodes(q))),
+        PatternKind::Or(alternatives) => alternatives.iter().fold(1usize, |n, q| n.saturating_add(nodes(q, sums))),
+        PatternKind::Record { name, fields, rest, .. } => {
+            let left_out = match (rest, sums.record(name)) {
+                (Some(_), Some(rec)) => rec.fields.len().saturating_sub(fields.len()),
+                _ => 0,
+            };
+            let start = left_out.saturating_mul(2).saturating_add(1);
+            fields.iter().fold(start, |n, f| n.saturating_add(1).saturating_add(nodes(&f.pattern, sums)))
+        }
     }
 }
 
 /// `p` as the checker's `Pat`. A list `[a, b]` is `Cons(a, Cons(b, Nil))`, and `[a, ..]` ends in `Wild`.
-/// `None` when a variant path in it names nothing `sums` declares or gives the wrong number of fields.
+/// A struct pattern takes its fields in declaration order, a `_` for each one a `..` leaves out.
+/// `None` when a variant path in it names nothing `sums` declares or gives the wrong number of fields,
+/// or a struct pattern names no declared struct, names a field it lacks or twice, or leaves one out
+/// without `..`.
 #[must_use]
 pub fn lower(p: &Pattern, sums: &Sums) -> Option<Pat> {
     let all = |ps: &[Pattern]| ps.iter().map(|q| lower(q, sums)).collect::<Option<Vec<_>>>();
@@ -257,6 +313,22 @@ pub fn lower(p: &Pattern, sums: &Sums) -> Option<Pat> {
             }
             Pat::Ctor(ctor, fields)
         }
+        PatternKind::Record { name, fields, rest, .. } => {
+            let rec = sums.record(name)?;
+            let mut ordered: Vec<Option<Pat>> = vec![None; rec.fields.len()];
+            for f in fields {
+                let slot = ordered.get_mut(rec.fields.iter().position(|n| *n == f.name)?)?;
+                if slot.is_some() {
+                    return None;
+                }
+                *slot = Some(lower(&f.pattern, sums)?);
+            }
+            let ordered = ordered
+                .into_iter()
+                .map(|f| f.or_else(|| rest.is_some().then_some(Pat::Wild)))
+                .collect::<Option<Vec<_>>>()?;
+            Pat::Ctor(Ctor::Record(Arc::clone(rec)), ordered)
+        }
     })
 }
 
@@ -271,7 +343,7 @@ pub fn lower(p: &Pattern, sums: &Sums) -> Option<Pat> {
 pub fn check(arms: &[(&Pattern, bool)], sums: &Sums) -> Result<Report, Limit> {
     let mut lowered = Vec::with_capacity(arms.len());
     for (i, (p, guarded)) in arms.iter().enumerate() {
-        if nodes(p) > MAX_PATTERN_NODES {
+        if nodes(p, sums) > MAX_PATTERN_NODES {
             return Err(Limit::TooLarge(i));
         }
         lowered.push((lower(p, sums), *guarded));
@@ -291,22 +363,21 @@ pub fn check(arms: &[(&Pattern, bool)], sums: &Sums) -> Result<Report, Limit> {
     Ok(report)
 }
 
-/// Check a `let`'s tuple of parts: the first value they miss, as a pattern its language spells, if any.
+/// Check one pattern that must match every value, a `let`'s, a `for`'s or a parameter's: the first
+/// value it misses, as a pattern its language spells, if any.
 ///
 /// # Errors
 ///
-/// `Limit::TooLarge(0)` when the parts have more than `MAX_PATTERN_NODES` nodes between them, and
+/// `Limit::TooLarge(0)` when the pattern has more than `MAX_PATTERN_NODES` nodes, and
 /// `Limit::TooComplex` when the check or its witness exceeds a budget.
-pub fn check_let(parts: &[Pattern], sums: &Sums) -> Result<Option<Pat>, Limit> {
-    let total = parts.iter().fold(1usize, |n, p| n.saturating_add(nodes(p)));
-    if total > MAX_PATTERN_NODES {
+pub fn check_pattern(p: &Pattern, sums: &Sums) -> Result<Option<Pat>, Limit> {
+    if nodes(p, sums) > MAX_PATTERN_NODES {
         return Err(Limit::TooLarge(0));
     }
-    // A part `lower` refuses is typeck's to report; the `let` has no other miss to name.
-    let Some(parts) = parts.iter().map(|p| lower(p, sums)).collect::<Option<Vec<_>>>() else { return Ok(None) };
-    let tuple = Pat::Ctor(Ctor::Tuple(parts.len()), parts);
+    // A pattern `lower` refuses is typeck's to report; there is no other miss to name.
+    let Some(p) = lower(p, sums) else { return Ok(None) };
     let mut checker = Checker { steps: 0, depth: 0, witness: false };
-    checker.missing_pattern(&[vec![&tuple]])
+    checker.missing_pattern(&[vec![&p]])
 }
 
 /// Count the whole assembled witness by the same rules as a written pattern. The list's extra
@@ -316,7 +387,7 @@ fn check_witness_size(witness: &Pat) -> Result<(), Limit> {
     let mut pending = vec![witness];
     while let Some(pat) = pending.pop() {
         let (parts, cells): (&[Pat], usize) = match pat {
-            Pat::Ctor(Ctor::Variant(..), fields) => (fields, fields.len()),
+            Pat::Ctor(Ctor::Variant(..) | Ctor::Record(_), fields) => (fields, fields.len()),
             Pat::Ctor(_, fields) | Pat::Or(fields) => (fields, 0),
             Pat::Wild => (&[], 0),
         };
@@ -625,6 +696,23 @@ fn write(out: &mut String, p: &Pat) {
                     write_fields(out, fields);
                 }
             }
+            Ctor::Record(rec) => {
+                out.push_str(&rec.name);
+                if fields.is_empty() {
+                    out.push_str(" {}");
+                    return;
+                }
+                out.push_str(" { ");
+                for (i, (name, f)) in rec.fields.iter().zip(fields).enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    out.push_str(name);
+                    out.push_str(": ");
+                    write(out, f);
+                }
+                out.push_str(" }");
+            }
             Ctor::Nil | Ctor::Cons => {
                 out.push('[');
                 let mut cur = p;
@@ -734,11 +822,14 @@ mod tests {
         let (program, ds) = crate::parser::parse("let (a, 0) = (1, 2); a");
         assert!(ds.is_empty());
         let program = program.expect("parses");
-        let Stmt::LetTuple { parts, .. } = &program.block.stmts[0] else { panic!() };
-        assert_eq!(check_let(parts, &Sums::default()).map(|w| w.as_ref().map(show)), Ok(Some("(_, 1)".to_string())));
+        let Stmt::LetPat { pattern, .. } = &program.block.stmts[0] else { panic!() };
+        assert_eq!(
+            check_pattern(pattern, &Sums::default()).map(|w| w.as_ref().map(show)),
+            Ok(Some("(_, 1)".to_string()))
+        );
         let program = crate::parser::parse("let (a, (b, c)) = t; a").0.expect("parses");
-        let Stmt::LetTuple { parts, .. } = &program.block.stmts[0] else { panic!() };
-        assert_eq!(check_let(parts, &Sums::default()), Ok(None));
+        let Stmt::LetPat { pattern, .. } = &program.block.stmts[0] else { panic!() };
+        assert_eq!(check_pattern(pattern, &Sums::default()), Ok(None));
     }
 
     #[test]
@@ -769,8 +860,8 @@ mod tests {
         let over = format!("match ({}, 1) {{ ({}, _) => 1 }}", list_of(127), list_of(127));
         let at_cap_arms = arms_of(&at_cap);
         let over_arms = arms_of(&over);
-        assert_eq!(nodes(&at_cap_arms[0].0), MAX_PATTERN_NODES);
-        assert_eq!(nodes(&over_arms[0].0), MAX_PATTERN_NODES + 1);
+        assert_eq!(nodes(&at_cap_arms[0].0, &Sums::default()), MAX_PATTERN_NODES);
+        assert_eq!(nodes(&over_arms[0].0, &Sums::default()), MAX_PATTERN_NODES + 1);
         let worker = std::thread::Builder::new()
             .stack_size(512 * 1024)
             .spawn(move || {

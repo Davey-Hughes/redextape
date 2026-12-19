@@ -614,7 +614,7 @@ impl Parser<'_> {
                 self.expect(Tok::Semi, "`;`")?;
             }
         }
-        Ok(Param { name: self.text(name.span).to_string(), span: name.span, ty: Some(ty) })
+        Ok(Param { name: self.text(name.span).to_string(), span: name.span, ty: Some(ty), pattern: None })
     }
 
     /// Refuse a function, parameter or local named as an enumerator is: C keeps one namespace for them.
@@ -706,7 +706,7 @@ impl Parser<'_> {
             if let Some(b) = self.eat(Tok::LBracket) {
                 return Err(unsupported_hint(b.span, "an array", string_hint(&ty)));
             }
-            params.push(Param { name: self.text(name.span).to_string(), span: name.span, ty: Some(ty) });
+            params.push(Param { name: self.text(name.span).to_string(), span: name.span, ty: Some(ty), pattern: None });
             if self.eat(Tok::Comma).is_none() {
                 return Ok(params);
             }
@@ -1163,7 +1163,7 @@ impl Parser<'_> {
                 return Err(Diagnostic::error(member.span, "field path nested too deeply"));
             }
             depth += 1;
-            path.push(Param { name: self.text(member.span).to_string(), span: member.span, ty: None });
+            path.push(Param { name: self.text(member.span).to_string(), span: member.span, ty: None, pattern: None });
         }
         Ok(path)
     }

@@ -237,6 +237,18 @@ fn write_pattern(out: &mut String, p: &Pat, tight: bool) {
             out.push('"');
         }
         other @ Pat::Ctor(Ctor::Nat(_) | Ctor::Bool(_), _) => out.push_str(&crate::pattern::show(other)),
+        // rxML writes no record pattern, so no witness of its own holds one; one is spelled as a
+        // record literal is, `{ x = _; y = _ }`.
+        Pat::Ctor(Ctor::Record(rec), fields) => {
+            out.push('{');
+            for (i, (name, f)) in rec.fields.iter().zip(fields).enumerate() {
+                out.push_str(if i > 0 { "; " } else { " " });
+                out.push_str(name);
+                out.push_str(" = ");
+                write_pattern(out, f, false);
+            }
+            out.push_str(if fields.is_empty() { "}" } else { " }" });
+        }
     }
 }
 

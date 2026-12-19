@@ -179,7 +179,7 @@ pub fn has_exit(b: &Block) -> bool {
         if let Some((b, looped)) = blocks.pop() {
             for s in &b.stmts {
                 match s {
-                    Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } | Stmt::Assign { value, .. } => {
+                    Stmt::Let { value, .. } | Stmt::LetPat { value, .. } | Stmt::Assign { value, .. } => {
                         work.push((value, looped));
                     }
                     Stmt::While { cond, body, .. } => {
@@ -334,7 +334,7 @@ pub(crate) fn clause_values(clauses: [Option<&Stmt>; 2]) -> impl Iterator<Item =
 
 fn stmt<'a>(s: &'a Stmt, cx: Ctx, work: &mut Vec<Work<'a>>) {
     match s {
-        Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } | Stmt::Assign { value, .. } => {
+        Stmt::Let { value, .. } | Stmt::LetPat { value, .. } | Stmt::Assign { value, .. } => {
             work.push(Work::E(value, cx.value()));
         }
         Stmt::Fn { body, .. } => work.push(Work::B(body, cx.body())),

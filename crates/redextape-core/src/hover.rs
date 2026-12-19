@@ -215,15 +215,16 @@ fn walk(program: &Program, offset: usize) -> Walked {
                     exprs.push(value);
                 }
                 Stmt::Assign { value, .. } | Stmt::Expr(value) => exprs.push(value),
-                Stmt::LetTuple { parts, value, .. } => {
+                Stmt::LetPat { pattern, value, .. } => {
                     exprs.push(value);
-                    for part in parts {
-                        pattern_literal(part, offset, &mut out);
-                    }
+                    pattern_literal(pattern, offset, &mut out);
                 }
                 Stmt::Fn { name_span, body, params, ret, .. } => {
                     for p in params {
                         record_type_names(&mut out, p.ty.as_ref());
+                        if let Some(pattern) = &p.pattern {
+                            pattern_literal(pattern, offset, &mut out);
+                        }
                     }
                     record_type_names(&mut out, ret.as_ref());
                     let head = fn_head(program.language, stmt, &out.enums);
@@ -258,7 +259,8 @@ fn walk(program: &Program, offset: usize) -> Walked {
                     exprs.push(end);
                     blocks.push(body);
                 }
-                Stmt::ForEach { list, body, .. } => {
+                Stmt::ForEach { pattern, list, body, .. } => {
+                    pattern_literal(pattern, offset, &mut out);
                     exprs.push(list);
                     blocks.push(body);
                 }
@@ -319,6 +321,9 @@ fn walk(program: &Program, offset: usize) -> Walked {
                 Expr::Lambda { params, body, .. } => {
                     for p in params {
                         record_type_names(&mut out, p.ty.as_ref());
+                        if let Some(pattern) = &p.pattern {
+                            pattern_literal(pattern, offset, &mut out);
+                        }
                     }
                     exprs.push(body);
                 }
@@ -430,6 +435,11 @@ fn pattern_literal(pattern: &Pattern, offset: usize, out: &mut Walked) {
             }
             PatternKind::Tuple(subpatterns) | PatternKind::Or(subpatterns) => {
                 pats.extend(subpatterns);
+                continue;
+            }
+            // The type and its labels hover through the binder's references, as a record literal's do.
+            PatternKind::Record { fields, .. } => {
+                pats.extend(fields.iter().map(|f| &f.pattern));
                 continue;
             }
             PatternKind::List { items, .. } => {

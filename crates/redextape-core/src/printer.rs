@@ -520,81 +520,9 @@ impl<'a> Printer<'a> {
         self.out.push('}');
     }
 
-    /// A pattern, inline. Nested patterns recurse here, bounded by `MAX_PARSE_DEPTH` as the parser
-    /// counts each nesting level against it.
+    /// A pattern, inline, as `pattern` writes it.
     fn pattern(&mut self, p: &Pattern) {
-        match &p.kind {
-            PatternKind::Wildcard => self.out.push('_'),
-            PatternKind::Binding(name) | PatternKind::NatConst { name, .. } => self.out.push_str(name),
-            PatternKind::Nat(value) => self.out.push_str(&value.to_string()),
-            PatternKind::Bool(value) => self.out.push_str(if *value { "true" } else { "false" }),
-            PatternKind::Char(value) => {
-                self.out.push('\'');
-                crate::escape::write_code(&mut self.out, u64::from(*value), '\'');
-                self.out.push('\'');
-            }
-            PatternKind::Str(chars) => {
-                self.out.push('"');
-                for (c, _) in chars {
-                    crate::escape::write_code(&mut self.out, u64::from(*c), '"');
-                }
-                self.out.push('"');
-            }
-            PatternKind::Tuple(parts) => self.pattern_parts('(', ')', parts),
-            PatternKind::List { items, tail } => {
-                self.out.push('[');
-                for (i, item) in items.iter().enumerate() {
-                    if i > 0 {
-                        self.out.push_str(", ");
-                    }
-                    self.pattern(item);
-                }
-                if let Some(rest) = tail {
-                    if !items.is_empty() {
-                        self.out.push_str(", ");
-                    }
-                    if let Some(binding) = &rest.binding {
-                        self.out.push_str(&binding.name);
-                        self.out.push_str(" @ ");
-                    }
-                    self.out.push_str("..");
-                }
-                self.out.push(']');
-            }
-            PatternKind::Variant { ty, variant, fields, .. } => {
-                self.out.push_str(ty);
-                self.out.push_str("::");
-                self.out.push_str(variant);
-                if let Some(fields) = fields {
-                    self.pattern_parts('(', ')', fields);
-                }
-            }
-            PatternKind::Or(alternatives) => {
-                for (i, alt) in alternatives.iter().enumerate() {
-                    if i > 0 {
-                        self.out.push_str(" | ");
-                    }
-                    // `(a | b) | c` keeps its parens, so the printed pattern parses to the tree printed.
-                    if matches!(alt.kind, PatternKind::Or(_)) {
-                        self.pattern_parts('(', ')', std::slice::from_ref(alt));
-                    } else {
-                        self.pattern(alt);
-                    }
-                }
-            }
-        }
-    }
-
-    /// Patterns between `open` and `close`, `", "`-separated, inline.
-    fn pattern_parts(&mut self, open: char, close: char, parts: &[Pattern]) {
-        self.out.push(open);
-        for (i, part) in parts.iter().enumerate() {
-            if i > 0 {
-                self.out.push_str(", ");
-            }
-            self.pattern(part);
-        }
-        self.out.push(close);
+        pattern(&mut self.out, p);
     }
 
     /// `start..end` or `start..=end`, unspaced as rustfmt prints a range. Each bound prints at `||`'s
@@ -1334,12 +1262,16 @@ impl Printer<'_> {
                 self.expr_prec(value, 0);
                 self.out.push(';');
             }
-            Stmt::LetTuple { parts, value, span } => {
+            Stmt::LetPat { pattern, value, span } => {
                 self.out.push_str("let ");
-                // Names and `_`s alone break as a tuple's parts do, so they go through `bracketed` as
-                // the variables they spell. Neither paren is in the AST: the region runs from the first
-                // `(` after `let` to past the first `)` after the last name. Any other pattern prints
-                // inline, as an arm's does.
+                // A tuple of names and `_`s alone breaks as a tuple's parts do, so they go through
+                // `bracketed` as the variables they spell. The region runs from the first `(` after `let`
+                // to past the first `)` after the last name. Any other pattern prints inline, as an
+                // arm's does.
+                let parts = match &pattern.kind {
+                    PatternKind::Tuple(parts) => parts.as_slice(),
+                    _ => &[],
+                };
                 let names: Option<Vec<Expr>> = parts
                     .iter()
                     .map(|p| match &p.kind {
@@ -1348,12 +1280,12 @@ impl Printer<'_> {
                         _ => None,
                     })
                     .collect();
-                if let Some(names) = names {
+                if let Some(names) = names.filter(|_| !parts.is_empty()) {
                     let open = self.open_paren_after(span.start);
                     let close = names.last().map_or(open, |p| self.close_paren_after(p.span().end));
                     self.bracketed('(', ')', &names, Span::new(open, close));
                 } else {
-                    self.pattern_parts('(', ')', parts);
+                    self.pattern(pattern);
                 }
                 self.out.push_str(" = ");
                 self.expr_prec(value, 0);
@@ -1401,9 +1333,9 @@ impl Printer<'_> {
                 self.out.push(' ');
                 self.braced(body);
             }
-            Stmt::ForEach { var, list, body, .. } => {
+            Stmt::ForEach { pattern, list, body, .. } => {
                 self.out.push_str("for ");
-                self.out.push_str(&var.name);
+                self.pattern(pattern);
                 self.out.push_str(" in ");
                 self.head(list);
                 self.out.push(' ');
@@ -1644,13 +1576,110 @@ fn type_expr(out: &mut String, ty: &TypeExpr) {
     }
 }
 
+/// A pattern, inline. Nested patterns recurse here, bounded by `MAX_PARSE_DEPTH` as the parser
+/// counts each nesting level against it.
+fn pattern(out: &mut String, p: &Pattern) {
+    match &p.kind {
+        PatternKind::Wildcard => out.push('_'),
+        PatternKind::Binding(name) | PatternKind::NatConst { name, .. } => out.push_str(name),
+        PatternKind::Nat(value) => out.push_str(&value.to_string()),
+        PatternKind::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
+        PatternKind::Char(value) => {
+            out.push('\'');
+            crate::escape::write_code(out, u64::from(*value), '\'');
+            out.push('\'');
+        }
+        PatternKind::Str(chars) => {
+            out.push('"');
+            for (c, _) in chars {
+                crate::escape::write_code(out, u64::from(*c), '"');
+            }
+            out.push('"');
+        }
+        PatternKind::Tuple(parts) => pattern_parts(out, '(', ')', parts),
+        PatternKind::List { items, tail } => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                pattern(out, item);
+            }
+            if let Some(rest) = tail {
+                if !items.is_empty() {
+                    out.push_str(", ");
+                }
+                if let Some(binding) = &rest.binding {
+                    out.push_str(&binding.name);
+                    out.push_str(" @ ");
+                }
+                out.push_str("..");
+            }
+            out.push(']');
+        }
+        // A label that names the field it binds prints once, as it was written.
+        PatternKind::Record { name, fields, rest, .. } => {
+            out.push_str(name);
+            out.push_str(" {");
+            for (i, f) in fields.iter().enumerate() {
+                out.push_str(if i > 0 { ", " } else { " " });
+                out.push_str(&f.name);
+                if !f.shorthand {
+                    out.push_str(": ");
+                    pattern(out, &f.pattern);
+                }
+            }
+            if rest.is_some() {
+                out.push_str(if fields.is_empty() { " .." } else { ", .." });
+            }
+            out.push_str(if fields.is_empty() && rest.is_none() { "}" } else { " }" });
+        }
+        PatternKind::Variant { ty, variant, fields, .. } => {
+            out.push_str(ty);
+            out.push_str("::");
+            out.push_str(variant);
+            if let Some(fields) = fields {
+                pattern_parts(out, '(', ')', fields);
+            }
+        }
+        PatternKind::Or(alternatives) => {
+            for (i, alt) in alternatives.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(" | ");
+                }
+                // `(a | b) | c` keeps its parens, so the printed pattern parses to the tree printed.
+                if matches!(alt.kind, PatternKind::Or(_)) {
+                    pattern_parts(out, '(', ')', std::slice::from_ref(alt));
+                } else {
+                    pattern(out, alt);
+                }
+            }
+        }
+    }
+}
+
+/// Patterns between `open` and `close`, `", "`-separated, inline.
+fn pattern_parts(out: &mut String, open: char, close: char, parts: &[Pattern]) {
+    out.push(open);
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        pattern(out, part);
+    }
+    out.push(close);
+}
+
 /// Parameters as a `fn` or a closure writes them: `x: T, y`.
 fn param_list(out: &mut String, params: &[Param]) {
     for (i, p) in params.iter().enumerate() {
         if i > 0 {
             out.push_str(", ");
         }
-        out.push_str(&p.name);
+        match &p.pattern {
+            Some(written) => pattern(out, written),
+            None => out.push_str(&p.name),
+        }
         if let Some(ty) = &p.ty {
             out.push_str(": ");
             type_expr(out, ty);
@@ -1956,6 +1985,78 @@ mod tests {
         assert_eq!(p("xs.map(|x| x + 1)"), "xs.map(|x| x + 1)");
         assert_eq!(p("|x, y| x + y"), "|x, y| x + y");
         assert_eq!(p("|| 1"), "|| 1");
+    }
+
+    /// The tree `src` parses to, printed with every span blanked, so two spellings of one program compare
+    /// equal.
+    fn unspanned(src: &str) -> String {
+        let (program, diags) = parse(src);
+        assert!(diags.is_empty(), "must parse: {src}: {diags:?}");
+        let tree = format!("{:?}", program.expect("parses"));
+        let mut out = String::with_capacity(tree.len());
+        let mut rest = tree.as_str();
+        while let Some(at) = rest.find("Span { start: ") {
+            out.push_str(&rest[..at]);
+            out.push('_');
+            let after = &rest[at..];
+            rest = &after[after.find('}').expect("a span closes") + 1..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// Struct, `let`, `for` and parameter patterns, each written on one line as a person might type it.
+    const STRUCT_PATTERN_SOURCES: [&str; 9] = [
+        "struct Point { x: Nat, y: Nat } match (Point { x: 1, y: 2 }) { Point { x: 0, y: b } => b, Point { x, .. } => x }",
+        "struct Point { x: Nat, y: Nat } match (Point { x: 1, y: 2 }) { Point { .. } => 0 }",
+        "struct Empty {} match (Empty {}) { Empty {} => 42 }",
+        "struct Point { x: Nat, y: Nat } let Point { x, y } = Point { x: 1, y: 2 }; x + y",
+        "let mut s = 0; for (a, b) in [(1, 2)] { s += a * b; } s",
+        "struct Point { x: Nat, y: Nat } fn norm(Point { x, y }: Point) -> Nat { x * x + y * y } norm(Point { x: 3, y: 4 })",
+        "struct Point { x: Nat, y: Nat } let f = |Point { x, y }| x + y; f(Point { x: 1, y: 2 })",
+        "fn pick((a, b), a) { a + b } pick((1, 2), 5)",
+        "struct Point { x: Nat, y: Nat } let mut s = 0; for Point { x: a, .. } in [Point { x: 1, y: 2 }] { s += a; } s",
+    ];
+
+    #[test]
+    fn struct_patterns_print_as_written_and_print_again_unchanged() {
+        for src in STRUCT_PATTERN_SOURCES {
+            let once = f(src);
+            assert_eq!(f(&once), once, "{src}");
+            assert_eq!(unspanned(&once), unspanned(src), "the printed tree is the written one: {src}");
+        }
+    }
+
+    /// Sabotage: printing every field as `name: pattern` spells `Point { x, y }` as `Point { x: x, y: y }`.
+    #[test]
+    fn a_shorthand_field_prints_as_its_name_alone() {
+        assert_eq!(
+            f("struct Point{x:Nat,y:Nat} let Point{x,y}=Point{x:1,y:2}; x"),
+            "struct Point {\n    x: Nat,\n    y: Nat,\n}\nlet Point { x, y } = Point { x: 1, y: 2 };\nx\n"
+        );
+    }
+
+    #[test]
+    fn a_struct_pattern_prints_its_renames_rest_and_empty_braces() {
+        assert_eq!(
+            p("match p { Point { x: a, y: (b, _) } => a, Point { x, .. } => x, Point { .. } => 0, E {} => 1 }"),
+            "match p {\n    Point { x: a, y: (b, _) } => a,\n    Point { x, .. } => x,\n    Point { .. } => 0,\n    E {} => 1,\n}"
+        );
+    }
+
+    #[test]
+    fn a_pattern_parameter_prints_with_its_annotation() {
+        assert_eq!(
+            f("fn norm( Point {x,y} :Point)->Nat{x*x+y*y} 0"),
+            "fn norm(Point { x, y }: Point) -> Nat {\n    x * x + y * y\n}\n0\n"
+        );
+        assert_eq!(p("|Point{x,y}|x+y"), "|Point { x, y }| x + y");
+        assert_eq!(p("|(a,b),c|a+b+c"), "|(a, b), c| a + b + c");
+    }
+
+    #[test]
+    fn a_for_loop_prints_its_tuple_pattern() {
+        assert_eq!(f("for(a,b)in xs{f(a,b);} 0"), "for (a, b) in xs {\n    f(a, b);\n}\n0\n");
     }
 
     #[test]

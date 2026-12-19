@@ -428,22 +428,22 @@ impl Parser<'_> {
     /// annotation.
     fn let_tuple(&mut self, kw: Span) -> PResult<Stmt> {
         let pattern = self.atom_pattern()?;
-        let PatternKind::Tuple(parts) = pattern.kind else {
+        if !matches!(pattern.kind, PatternKind::Tuple(_)) {
             return Err(Diagnostic::error(pattern.span, "only a name or a tuple pattern can stand here"));
-        };
+        }
         if self.is(TokenKind::Colon) {
             return Err(Diagnostic::error(self.peek().span, "a pattern cannot be annotated"));
         }
         self.expect(TokenKind::Eq, "`=`")?;
         let (value, value_span) = self.spanned_expr()?;
-        Ok(Stmt::LetTuple { parts, value, span: kw.merge(value_span) })
+        Ok(Stmt::LetPat { pattern, value, span: kw.merge(value_span) })
     }
 
     /// A fresh hidden parameter at `span`, `$arg{n}`, which no source can name.
     fn hidden_param(&mut self, span: Span, ty: Option<TypeExpr>) -> Param {
         let name = format!("$arg{}", self.hidden);
         self.hidden += 1;
-        Param { name, span, ty }
+        Param { name, span, ty, pattern: None }
     }
 
     /// `x`, `_`, `(x)`, `(x : t)`, a tuple of patterns `(a, b)` or `((a, b) : t)`, with the depth of its
@@ -453,7 +453,10 @@ impl Parser<'_> {
         match t.kind {
             TokenKind::Ident => {
                 self.bump();
-                Ok((Written::Name(Param { name: self.text(t.span).to_string(), span: t.span, ty: None }), 1))
+                Ok((
+                    Written::Name(Param { name: self.text(t.span).to_string(), span: t.span, ty: None, pattern: None }),
+                    1,
+                ))
             }
             TokenKind::Underscore => {
                 self.bump();
@@ -477,7 +480,7 @@ impl Parser<'_> {
                     (first, None, 1)
                 };
                 let written = match pattern.kind {
-                    PatternKind::Binding(name) => Written::Name(Param { name, span: pattern.span, ty }),
+                    PatternKind::Binding(name) => Written::Name(Param { name, span: pattern.span, ty, pattern: None }),
                     PatternKind::Wildcard => Written::Name(self.hidden_param(pattern.span, ty)),
                     PatternKind::Tuple(_) => Written::Pattern { param: self.hidden_param(pattern.span, ty), pattern },
                     _ => return Err(not_a_parameter(pattern.span)),

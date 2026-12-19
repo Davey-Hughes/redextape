@@ -706,3 +706,127 @@ while let [Option::Some(x), r @ ..] = q { q = r; }
       (assignment
         (identifier)
         (identifier)))))
+
+================================================================================
+struct patterns in a match, shorthand, renamed, nested and with a rest
+================================================================================
+
+match p {
+    Point { x: 0, y } => y,
+    Point { x, .. } => x,
+    Wrap { inner: Point { .. }, } => 1,
+    Empty {} => 0,
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (match_expression
+    (identifier)
+    (match_arm
+      (struct_pattern
+        (type_identifier)
+        (field_pattern
+          (identifier)
+          (number))
+        (field_pattern
+          (identifier)))
+      (identifier))
+    (match_arm
+      (struct_pattern
+        (type_identifier)
+        (field_pattern
+          (identifier))
+        (rest_pattern))
+      (identifier))
+    (match_arm
+      (struct_pattern
+        (type_identifier)
+        (field_pattern
+          (identifier)
+          (struct_pattern
+            (type_identifier)
+            (rest_pattern))))
+      (number))
+    (match_arm
+      (struct_pattern
+        (type_identifier))
+      (number))))
+
+================================================================================
+let, for and parameter patterns
+================================================================================
+
+let Point { x, y } = p;
+for (a, Point { x: b, .. }) in pairs { s += a * b; }
+fn norm(Point { x, y }: Point) -> Nat { x * y }
+pairs.map(|(a, b)| a + b);
+pts.map(|Point { x, .. }| x)
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_statement
+    (struct_pattern
+      (type_identifier)
+      (field_pattern
+        (identifier))
+      (field_pattern
+        (identifier)))
+    (identifier))
+  (for_statement
+    (tuple_pattern
+      (identifier)
+      (struct_pattern
+        (type_identifier)
+        (field_pattern
+          (identifier)
+          (identifier))
+        (rest_pattern)))
+    (identifier)
+    (block
+      (assignment
+        (identifier)
+        (binary_expression
+          (identifier)
+          (identifier)))))
+  (function_definition
+    (identifier)
+    (parameters
+      (struct_pattern
+        (type_identifier)
+        (field_pattern
+          (identifier))
+        (field_pattern
+          (identifier)))
+      (type_identifier))
+    (type_identifier)
+    (block
+      (binary_expression
+        (identifier)
+        (identifier))))
+  (expression_statement
+    (method_call
+      (identifier)
+      (identifier)
+      (arguments
+        (closure
+          (parameters
+            (tuple_pattern
+              (identifier)
+              (identifier)))
+          (binary_expression
+            (identifier)
+            (identifier))))))
+  (method_call
+    (identifier)
+    (identifier)
+    (arguments
+      (closure
+        (parameters
+          (struct_pattern
+            (type_identifier)
+            (field_pattern
+              (identifier))
+            (rest_pattern)))
+        (identifier)))))

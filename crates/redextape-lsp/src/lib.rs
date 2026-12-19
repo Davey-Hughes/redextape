@@ -1848,6 +1848,136 @@ state q1: accept
         assert_eq!(roots[0]["selectionRange"]["start"]["line"], 0);
     }
 
+    /// Struct patterns in a parameter, a `let` and two `match` arms. Line 4's `x: 0` and `x: a` name the
+    /// field `x`, the second binding `a`; every bare field name there is a shorthand that binds it.
+    const STRUCT_PATTERN_RXT: &str = "\
+struct Point { x: Nat, y: Nat }
+fn norm(Point { x, y }: Point) -> Nat { x * x + y * y }
+fn f(p: Point) -> Nat {
+    let Point { x, y } = p;
+    x + y + match p { Point { x: 0, y } => y, Point { x: a, y } => a + y }
+}
+f(Point { x: 3, y: 4 }) + norm(Point { x: 0, y: 2 })
+";
+
+    fn open_struct_patterns(server: &mut Server) -> &'static str {
+        let uri = "file:///p.rxt";
+        init_hierarchical(server);
+        let out = did_open(server, uri, "redextape", STRUCT_PATTERN_RXT);
+        assert_eq!(published(&out).diagnostics, Vec::new());
+        uri
+    }
+
+    fn references_with_declaration(server: &mut Server, uri: &str, line: u64, character: u64) -> Vec<(u64, u64, u64)> {
+        let out = server.handle(request(
+            5,
+            "textDocument/references",
+            &json!({
+                "textDocument": {"uri": uri},
+                "position": {"line": line, "character": character},
+                "context": {"includeDeclaration": true}
+            }),
+        ));
+        ranges(&success_value(&out))
+    }
+
+    /// The struct's name in each pattern is a mention of its declaration, as it is in a literal.
+    #[test]
+    fn a_struct_pattern_names_its_struct() {
+        let mut server = Server::new();
+        let uri = open_struct_patterns(&mut server);
+        let point = [
+            (0, 7, 12),
+            (1, 8, 13),
+            (1, 24, 29),
+            (2, 8, 13),
+            (3, 8, 13),
+            (4, 22, 27),
+            (4, 46, 51),
+            (6, 2, 7),
+            (6, 31, 36),
+        ];
+        for (line, character) in [(0, 8), (3, 9), (4, 47)] {
+            assert_eq!(
+                references_with_declaration(&mut server, uri, line, character),
+                point,
+                "from {line}:{character}"
+            );
+            let v = ask_at(&mut server, "textDocument/definition", uri, line, character);
+            assert_eq!(v["range"]["start"], json!({"line": 0, "character": 7}), "from {line}:{character}");
+        }
+    }
+
+    /// Sabotage: with no mention recorded for a field written `x: pattern`, definition on that `x`
+    /// answers `null`.
+    #[test]
+    fn a_renamed_field_in_a_struct_pattern_names_the_field() {
+        let mut server = Server::new();
+        let uri = open_struct_patterns(&mut server);
+        for character in [30, 54] {
+            let v = ask_at(&mut server, "textDocument/definition", uri, 4, character);
+            assert_eq!(
+                (v["range"]["start"].clone(), v["range"]["end"].clone()),
+                (json!({"line": 0, "character": 15}), json!({"line": 0, "character": 16})),
+                "`x` at 4:{character} is the field `x`"
+            );
+        }
+        let field = [(0, 15, 16), (4, 30, 31), (4, 54, 55), (6, 10, 11), (6, 39, 40)];
+        assert_eq!(references_with_declaration(&mut server, uri, 0, 15), field);
+    }
+
+    /// A shorthand field binds a variable, which the body's mentions go to.
+    #[test]
+    fn a_shorthand_field_and_a_renamed_one_bind_what_the_body_reads() {
+        let mut server = Server::new();
+        let uri = open_struct_patterns(&mut server);
+        assert_eq!(references_with_declaration(&mut server, uri, 3, 16), [(3, 16, 17), (4, 4, 5)], "the `let`'s `x`");
+        assert_eq!(references_with_declaration(&mut server, uri, 1, 16), [(1, 16, 17), (1, 40, 41), (1, 44, 45)]);
+        let v = ask_at(&mut server, "textDocument/definition", uri, 4, 67);
+        assert_eq!(v["range"]["start"], json!({"line": 4, "character": 57}), "`a` goes to the `a` its arm binds");
+    }
+
+    #[test]
+    fn a_fn_with_a_pattern_parameter_hovers_with_its_head_as_written() {
+        let mut server = Server::new();
+        let uri = open_struct_patterns(&mut server);
+        let v = ask_at(&mut server, "textDocument/hover", uri, 6, 27);
+        assert_eq!(v["contents"]["value"], json!("fn norm(Point { x, y }: Point) -> Nat\n1 parameter"));
+    }
+
+    #[test]
+    fn a_literal_in_a_struct_pattern_hovers() {
+        let mut server = Server::new();
+        let uri = open_struct_patterns(&mut server);
+        let v = ask_at(&mut server, "textDocument/hover", uri, 4, 33);
+        assert!(v["contents"].to_string().contains("Nat"), "{v}");
+        assert_eq!(v["range"]["start"], json!({"line": 4, "character": 33}));
+    }
+
+    /// A struct `let`'s names reach the outline under the `fn` that holds it, nested as a tuple `let`'s
+    /// are (see `variant_patterns_leave_the_outline_as_it_was`): `y` under `x`.
+    #[test]
+    fn a_struct_let_patterns_names_reach_the_outline() {
+        fn names(symbols: &serde_json::Value) -> String {
+            let parts: Vec<String> = symbols
+                .as_array()
+                .expect("an array")
+                .iter()
+                .map(|s| match s.get("children") {
+                    Some(c) if c.as_array().is_some_and(|c| !c.is_empty()) => {
+                        format!("{}[{}]", s["name"].as_str().unwrap_or("?"), names(c))
+                    }
+                    _ => s["name"].as_str().unwrap_or("?").to_string(),
+                })
+                .collect();
+            parts.join(" ")
+        }
+        let mut server = Server::new();
+        let uri = open_struct_patterns(&mut server);
+        let out = server.handle(request(6, "textDocument/documentSymbol", &json!({"textDocument": {"uri": uri}})));
+        assert_eq!(names(&success_value(&out)), "Point[x y] norm f[x[y]]");
+    }
+
     /// The binder walks into `return`'s value: `x` there goes to its `let`.
     #[test]
     fn definition_reaches_a_name_in_a_returns_value() {

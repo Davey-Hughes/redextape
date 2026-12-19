@@ -76,7 +76,8 @@ let first = |p: (Nat, Nat)| p.0;
 ### Variables and functions
 
 `let` names a value and `let mut` names one you can change. `+=`, `-=`, `*=`, `/=` and `%=` change a
-variable in place. A function's parameters can be changed without `mut`.
+variable in place. A function's parameters can be changed without `mut`. A parameter can also be a
+tuple or struct pattern, like `|(a, b)| a + b`, and the names a pattern binds can't be changed.
 
 ```rust
 let (a, b) = (3, 4);
@@ -94,7 +95,8 @@ above the code that uses it. A closure can't call itself.
 ### Control flow
 
 `if` is an expression when it has an `else`, and a statement when it doesn't. `while` loops on a
-condition, and `for` goes over a list or a range. `break` and `continue` work in both loops.
+condition, and `for` goes over a list or a range. A list loop can take each item apart with a pattern,
+like `for (a, b) in pairs`, while a range loop binds one name. `break` and `continue` work in both loops.
 
 ```rust
 let mut total = 0;
@@ -180,9 +182,10 @@ fn score(xs) {
 // => (1, 40, 24)
 ```
 
-A pattern can be a literal, a name, `_`, a tuple, a list, an enum variant, or several of these
-nested. `..` stands for the rest of a list and has to come last. The compiler rejects a `match` that
-misses a case and names a value it misses. It warns about an arm that can never be taken.
+A pattern can be a literal, a name, `_`, a tuple, a list, an enum variant, a struct, or several of
+these nested. `..` stands for the rest of a list or for the fields a struct pattern leaves out, and
+has to come last. The compiler rejects a `match` that misses a case and names a value it misses. It
+warns about an arm that can never be taken.
 
 `if let` and `while let` test one pattern. Put parentheses around a `&&` or `||` on the right of the
 `=`.
@@ -243,8 +246,28 @@ p.y += 10;
 ```
 
 `Point { x, ..p }` copies `p` with `x` changed. Assigning to a field needs a `let mut` variable or a
-parameter, and works through nested fields. Structs can take type parameters. Struct patterns aren't
-supported yet.
+parameter, and works through nested fields. Structs can take type parameters.
+
+A struct pattern takes a struct apart in a `match`, `if let`, `while let`, `let`, `for` or a
+parameter. `x` binds the field `x`, `x: pattern` matches it against a pattern, and a final `..` stands
+for the fields left out. Without `..`, the pattern names every field. A `let`, `for` or parameter
+pattern has to match every value of its type.
+
+```rust
+struct Point { x: Nat, y: Nat }
+
+fn norm2(Point { x, y }: Point) -> Nat { x * x + y * y }
+
+let Point { x: a, .. } = Point { x: 3, y: 4 };
+let on_axis = match (Point { x: 0, y: 5 }) {
+    Point { x: 0, y: v } | Point { x: v, y: 0 } => v,
+    _ => 0,
+};
+(norm2(Point { x: 3, y: 4 }), a, on_axis)
+// => (25, 3, 5)
+```
+
+A struct literal right after `match`, `if`, `while` or `for` needs parentheses, as above.
 
 `p.f(1)` is a method call, so to call a function kept in a field, write `(p.f)(1)`.
 

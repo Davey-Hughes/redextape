@@ -88,12 +88,13 @@ module.exports = grammar({
       $.enum_declaration,
     ),
 
-    // A tuple pattern takes no `mut`: `parse_let_tuple` refuses `let mut (a, b)`.
+    // A tuple or struct pattern takes no `mut`: `parse_let_tuple` refuses `let mut (a, b)` and
+    // `parse_let_struct` `let mut Point { x, y }`.
     let_statement: $ => seq(
       'let',
       choice(
         seq(optional('mut'), field('name', $.identifier), optional(seq(':', field('type', $._type)))),
-        field('pattern', $.tuple_pattern),
+        field('pattern', choice($.tuple_pattern, $.struct_pattern)),
       ),
       '=',
       field('value', $._expression),
@@ -127,6 +128,32 @@ module.exports = grammar({
       $.list_pattern,
       $.parenthesized_pattern,
       $.variant_pattern,
+      $.struct_pattern,
+    ),
+
+    // `Name { field, field: pattern, .. }`, as `record_pattern_fields` reads it: a trailing comma may
+    // follow a field, and `..` comes last. The name takes `struct_expression`'s capture. A name with
+    // `@` before the `..` is a list's rest, which this grammar, wider, also takes here.
+    struct_pattern: $ => seq(
+      field('name', alias($.identifier, $.type_identifier)),
+      '{',
+      optional(choice(
+        seq($.field_pattern, repeat(seq(',', $.field_pattern)), optional(seq(',', optional($.rest_pattern)))),
+        $.rest_pattern,
+      )),
+      '}',
+    ),
+
+    // `name`, which binds the field's value to its own name, or `name: pattern`.
+    field_pattern: $ => seq(field('name', $.identifier), optional(seq(':', field('pattern', $._pattern)))),
+
+    // A parameter's pattern, as `parse_param` reads one: no top-level `|`, which in a closure's list is
+    // the `|` that closes it.
+    _param_pattern: $ => choice(
+      $.identifier,
+      $.tuple_pattern,
+      $.parenthesized_pattern,
+      $.struct_pattern,
     ),
 
     // `Type::Variant`, or `Type::Variant(p, …)` with at least one field and a trailing comma allowed, as
@@ -205,10 +232,11 @@ module.exports = grammar({
     // one, which only widens what it accepts.
     let_condition: $ => seq('let', field('pattern', $._pattern), '=', field('value', $._head_expression)),
 
-    // A range head counts directly; other expressions supply a list to walk.
+    // A range head counts directly and binds one name; other expressions supply a list to walk, each
+    // item bound by a pattern with no top-level `|`, as `parse_for` reads it.
     for_statement: $ => seq(
       'for',
-      field('variable', $.identifier),
+      field('variable', $._pattern_atom),
       'in',
       field('list', $._head_expression),
       field('body', $.block),
@@ -253,10 +281,11 @@ module.exports = grammar({
 
     block: $ => seq('{', repeat($._statement), optional($._expression), '}'),
 
-    // `fn` and closure parameters alike, each with an optional `: T`, as `parse_param_list` reads both.
+    // `fn` and closure parameters alike, each a name or a pattern with an optional `: T`, as
+    // `parse_param_list` reads both.
     parameters: $ => seq($._parameter, repeat(seq(',', $._parameter)), optional(',')),
 
-    _parameter: $ => seq(field('parameter', $.identifier), optional(seq(':', field('type', $._type)))),
+    _parameter: $ => seq(field('parameter', $._param_pattern), optional(seq(':', field('type', $._type)))),
 
     arguments: $ => seq($._expression, repeat(seq(',', $._expression)), optional(',')),
 

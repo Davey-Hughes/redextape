@@ -47,7 +47,7 @@ fn stmt<'a>(
             *mutable |= assigned.contains(name_span);
             exprs.push(value);
         }
-        Stmt::Assign { value, .. } | Stmt::LetTuple { value, .. } | Stmt::Expr(value) => exprs.push(value),
+        Stmt::Assign { value, .. } | Stmt::LetPat { value, .. } | Stmt::Expr(value) => exprs.push(value),
         Stmt::Fn { body, .. } => blocks.push(body),
         Stmt::While { cond, body, .. } => {
             exprs.push(cond);

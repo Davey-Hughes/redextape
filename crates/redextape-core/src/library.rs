@@ -866,7 +866,13 @@ impl<'a> Body<'a> {
     }
 
     fn bind_params(&mut self, scope: usize, params: &'a [Param]) -> usize {
-        params.iter().fold(scope, |s, p| self.bind(s, p.name.as_str()))
+        params.iter().fold(scope, |s, p| {
+            let s = self.bind(s, p.name.as_str());
+            match &p.pattern {
+                Some(pattern) => self.bind_pattern(s, pattern),
+                None => s,
+            }
+        })
     }
 
     fn bind_pattern(&mut self, scope: usize, pattern: &'a Pattern) -> usize {
@@ -878,6 +884,11 @@ impl<'a> Body<'a> {
                     work.extend(fields.iter().flatten());
                 }
                 PatternKind::Tuple(parts) | PatternKind::Or(parts) => work.extend(parts),
+                // Library code declares no struct, so it has none to take apart.
+                PatternKind::Record { fields, .. } => {
+                    self.refuse("a struct pattern");
+                    work.extend(fields.iter().map(|f| &f.pattern));
+                }
                 PatternKind::List { items, .. } => work.extend(items),
                 PatternKind::Wildcard
                 | PatternKind::Binding(_)
@@ -1044,11 +1055,9 @@ fn check_body<'a>(
                             work.push(Work::E(value, cur));
                             cur = b.bind(cur, name.as_str());
                         }
-                        Stmt::LetTuple { parts, value, .. } => {
+                        Stmt::LetPat { pattern, value, .. } => {
                             work.push(Work::E(value, cur));
-                            for part in parts {
-                                cur = b.bind_pattern(cur, part);
-                            }
+                            cur = b.bind_pattern(cur, pattern);
                         }
                         Stmt::Assign { target, value, .. } => {
                             b.refer(cur, target);
@@ -1065,9 +1074,9 @@ fn check_body<'a>(
                             let inner = b.bind(cur, var.name.as_str());
                             work.push(Work::B(body, inner));
                         }
-                        Stmt::ForEach { var, list, body, .. } => {
+                        Stmt::ForEach { pattern, list, body, .. } => {
                             work.push(Work::E(list, cur));
-                            let inner = b.bind(cur, var.name.as_str());
+                            let inner = b.bind_pattern(cur, pattern);
                             work.push(Work::B(body, inner));
                         }
                         Stmt::Error { .. } => b.refuse("an unparsed statement"),

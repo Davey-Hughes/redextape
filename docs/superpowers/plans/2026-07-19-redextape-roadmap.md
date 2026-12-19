@@ -58582,3 +58582,85 @@ Re-run at intake on this branch, each restored and compared equal:
 
 - No folding across blocks or calls, and none of `head`, `tail`, `box_get` or heap reads.
 - `0 / x`, `x / x`, `0 % x` and `x % x` still run, since each can fault.
+
+#### `.rxt` GETS STRUCT PATTERNS, AND PATTERNS IN `let`, `for` AND PARAMETERS (2026-12-18 UTC, lane `rxt-struct-patterns`, on `main` at `9fc80633` (#324))
+
+Before this lane no pattern could name a struct (`docs/language.md` said struct patterns weren't supported yet),
+a `let` took only a name or a tuple, a `for` only a name, and a parameter only a name. None of it needs a new Core
+form or a new backend rule: a record is an untagged list of cells, so a struct pattern reads each field it names
+with `$tail`s and a `$head` and tests no tag. A `let`, `for` or parameter pattern must cover its type and lowers
+through the same plan as a match arm, with no test; a parameter with a pattern takes a hidden name, `$arg{n}`.
+`Stmt::LetTuple` became `Stmt::LetPat`, `Stmt::ForEach` holds a `Pattern`, and `Param` gained `pattern`.
+
+##### WHAT A PERSON SEES
+
+- `Point { x, y }`, `Point { x: a, y: b }`, `Point { x, .. }`, `Point { .. }` and `Empty {}` match in `match`,
+  `if let`, `while let`, `let`, `for`, `fn` and closure parameters, and inside other patterns. A trailing comma
+  may follow a field but not `..`.
+- `struct Flags { a: Bool, b: Bool }` matched only by `Flags { a: true, .. }` reports
+  `` non-exhaustive match: `Flags { a: false, b: _ }` is not covered ``; a `_` after three arms that cover it is
+  unreachable.
+- An unknown struct, an unknown or repeated field, a missing field without `..`, and a refutable `let`, `for`
+  or parameter pattern are refused with a message that points at the part written.
+- A struct pattern costs the checker a node, a cell per field it writes and two per field its `..` leaves out,
+  as a variant's fields do, so one past 256 nodes is "pattern too large to check" in a `let`, a parameter, a
+  `for` head and a `match` alike.
+- `fn pick((a, b), a) { a + b } pick((1, 2), 5)` is `7`: a later plain parameter rebinds a name an earlier
+  pattern bound. A plain parameter is mutable and a name bound by a pattern is not.
+- `|(a, b)| a + b` and `|Point { x, y }| x + y` read their `|` as the end of the list.
+- The formatter prints a shorthand field once, and prints every struct pattern again unchanged.
+- In the editor, the struct's name and a renamed field go to their declarations, a shorthand field is the name
+  it binds, hover on `norm` shows `fn norm(Point { x, y }: Point) -> Nat`, and a struct `let`'s names reach the
+  outline.
+- `STRUCT_PATTERN_DEMOS` (13 programs, two of them a `match` that a later field decides) agree on the reference,
+  λ, rxm, both TMs, clif and LLVM, and every leg but λ agrees again on the optimized program;
+  `STRUCT_PATTERN_WIDE_DEMOS` holds the `zip` loop, whose 140 overflows the unary field and agrees everywhere
+  else. Each of the four `STRUCT_PATTERN_FAULT_DEMOS` hides a `1 / 0` in a value a pattern takes apart and never
+  reads, and ends as its rewrite without the pattern does on every leg: the reference, rxm, clif and LLVM fault
+  with "division by zero", λ gives the value and both TMs stop at the cap, as on `main`.
+
+##### WHAT IT MEASURED
+
+- As built, `let Point { x, y } = p; x * 10 + y` is 17 rxm instructions where `p.x * 10 + p.y` is 14: the
+  pattern binds `p` to `$match{n}` and moves each field out once. Optimized, both are 12.
+- `tests/struct_patterns.rs` holds 48 tests. The tree-sitter grammar is 531 lines, `tree-sitter test` runs 56
+  cases and `mini::CORPUS` 34 programs; `capture-golden.json` gains the new fixture's 128 lines and no other
+  line moves.
+
+##### DECISIONS
+
+- **A struct literal after `match`, `if`, `while` or `for` is in parentheses**, as before this lane, so the
+  demo reads `match (Empty {}) { Empty {} => 42 }`.
+- **A lone `_` as a `for` head or a parameter still names its value `_`**, so `for _ in [1 / 0] { s += _; }`
+  and `fn f(_) { _ } f(3)` run as they did; inside a pattern `_` binds nothing.
+- **A range loop's head stays one name**, since it counts in one variable.
+- **A struct `let`'s later names nest under its first in the outline**, as a tuple `let`'s already do.
+- **No hover on a variable**, which `.rxt` has never shown.
+
+##### THE SABOTAGES
+
+Five, each failing a test, then restored from a saved copy and compared equal:
+
+- `Ctor::Record`'s `signature()` gives `None`: 19 of the 41 `struct_patterns` tests fail, and
+  `three_arms_cover_every_struct` reports `_` as not covered.
+- `parse_param` reads a full pattern: four closure tests fail, the `|` that closes the list read as an
+  or-pattern.
+- No rebinding of a later plain parameter: `pick((1, 2), 5)` gives `3` for `7`.
+- Every struct-pattern field printed as `name: pattern`: `let Point { x, y }` prints as `let Point { x: x, y: y }`.
+- No reference for a renamed field: definition on `x` in `Point { x: a, y }` finds nothing.
+
+Re-run at intake on this branch at `843bfd57`, the first and third failed as above: 19 of its 41 failed, and
+`a_later_plain_parameter_rebinds_a_name_an_earlier_pattern_bound` gave `"3"` for `"7"`. Three more at intake:
+
+- `Plan::test` reading every refutable field at slot 0: the two later-field demos give 2 for 1 and 0 for 11. Every
+  leg shares desugar and agrees on the wrong value, so only their pinned values in `tests/struct_patterns.rs`
+  fail.
+- `lower` refusing a struct pattern whose fields and nodes pass 256, as it did before the cap counted them: the
+  63-field and `..` patterns under the cap run unchecked, and their two tests fail.
+- The fields a `..` leaves out not counted: 32 written fields of a 64-field struct pass the cap, and
+  `the_fields_a_rest_leaves_out_count_toward_the_node_cap` fails.
+
+##### WHAT THIS DID NOT CLOSE
+
+- Hover on a variable, `mut` bindings inside a pattern, a type on a `let` pattern, and rxML record patterns.
+- `grammar.js`'s `struct_pattern` takes `name @ ..` as a struct's rest, which the parser refuses.

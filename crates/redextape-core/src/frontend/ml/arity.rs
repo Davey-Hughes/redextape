@@ -89,12 +89,10 @@ impl Resolver {
                 i += 1;
                 continue;
             }
-            if let Stmt::LetTuple { parts, value, .. } = &mut stmts[i] {
+            if let Stmt::LetPat { pattern, value, .. } = &mut stmts[i] {
                 self.expr(value)?;
-                for part in parts.iter() {
-                    for (name, _) in part.bindings() {
-                        self.shadow(name);
-                    }
+                for (name, _) in pattern.bindings() {
+                    self.shadow(name);
                 }
                 i += 1;
                 continue;
@@ -271,7 +269,7 @@ impl Resolver {
         for _ in 0..missing {
             let name = self.mint();
             passed.push(Expr::Var { name: name.clone(), span });
-            params.push(Param { name, span, ty: None });
+            params.push(Param { name, span, ty: None, pattern: None });
         }
         let body = Expr::Call { callee: Box::new(h), args: passed, span };
         let lambda = Expr::Lambda { params, body: Box::new(body), span };

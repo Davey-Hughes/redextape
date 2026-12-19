@@ -373,6 +373,8 @@ fn llvm_faults_and_caps_match() {
         .chain(ENUM_FAULT_DEMOS)
         .chain(RECORD_FAULT_DEMOS)
         .chain(MATCH_ENUM_FAULT_DEMOS)
+        .chain(STRUCT_PATTERN_FAULT_DEMOS)
+        .chain(STRUCT_PATTERN_FAULT_REWRITES)
     {
         let core = core_of(src);
         assert!(matches!(run(src), Err(RunError::Runtime(_))), "the reference must fault on `{src}`");
@@ -1013,6 +1015,53 @@ fn reference_cranelift_llvm_agree_on_match_enums() {
     }
 }
 
+/// Struct, tuple and parameter patterns. A copy of `redextape-core`'s `three_way_oracle.rs`
+/// `STRUCT_PATTERN_DEMOS`, kept equal to it by that file's `struct_pattern_demos_stay_synced_with_every_copy`.
+const STRUCT_PATTERN_DEMOS: &[&str] = &[
+    "struct Point { x: Nat, y: Nat } let p = Point { x: 3, y: 4 }; match p { Point { x: 0, y } => y, Point { x, y } => x * 10 + y }",
+    "struct Point { x: Nat, y: Nat } let Point { y, .. } = Point { x: 1, y: 9 }; y",
+    "struct Empty {} match (Empty {}) { Empty {} => 42 }",
+    "struct Box<T> { value: T } let b = Box { value: Option::Some(5) }; if let Box { value: Option::Some(n) } = b { n + 1 } else { 0 }",
+    "struct Pair<A, B> { left: A, right: B } let mut p = Pair { left: 3, right: 0 }; while let Pair { left: n, right: acc } = p { if n == 0 { break; } p = Pair { left: n - 1, right: acc + n }; } p.right",
+    "struct Point { x: Nat, y: Nat } let mut s = 0; for Point { x, y } in [Point { x: 1, y: 2 }, Point { x: 3, y: 4 }] { s += x * y; } s",
+    "struct Point { x: Nat, y: Nat } fn norm2(Point { x, y }: Point) -> Nat { x * x + y * y } norm2(Point { x: 3, y: 4 })",
+    "fn pick((a, b), a) { a + b } pick((1, 2), 5)",
+    "struct Point { x: Nat, y: Nat } [Point { x: 1, y: 2 }, Point { x: 3, y: 4 }].map(|Point { x, y }| x + y)",
+    "[1, 2, 3].zip([4, 5, 6]).map(|(a, b)| a + b)",
+    "struct Point { x: Nat, y: Nat } let p = Point { x: 0, y: 5 }; match p { Point { x: 0, y: v } | Point { x: v, y: 0 } => v, _ => 99 }",
+    "struct P { x: Nat, y: Nat } match (P { x: 5, y: 0 }) { P { y: 0, .. } => 1, _ => 2 }",
+    "struct S { a: Nat, b: Nat, c: Nat, d: Nat } let s = S { a: 1, b: 2, c: 3, d: 4 }; match s { S { d: 9, .. } => 50, S { c: 3, a, .. } => a + 10, _ => 0 }",
+];
+
+/// A copy of `three_way_oracle.rs`'s `STRUCT_PATTERN_WIDE_DEMOS`. Only the unary TM refuses it, so both
+/// native backends run it.
+const STRUCT_PATTERN_WIDE_DEMOS: &[&str] =
+    &["let mut s = 0; for (a, b) in [1, 2, 3].zip([10, 20, 30]) { s += a * b; } s"];
+
+/// Copies of `three_way_oracle.rs`'s `STRUCT_PATTERN_FAULT_DEMOS` and `STRUCT_PATTERN_FAULT_REWRITES`: each
+/// faults on the reference, and Cranelift and LLVM at every opt level must fault with its text, the pattern form and its rewrite alike.
+const STRUCT_PATTERN_FAULT_DEMOS: &[&str] = &[
+    "fn f((a, b), c) { a } f((1, 1 / 0), head([]))",
+    "struct P { x: Nat, y: Nat } let P { x, .. } = P { x: 1, y: 1 / 0 }; x",
+    "struct P { x: Nat, y: Nat } let mut s = 0; for P { x, .. } in [P { x: 1, y: 1 / 0 }] { s += x; } s",
+    "[(1, 1 / 0)].map(|(a, b)| a)",
+];
+
+/// See `STRUCT_PATTERN_FAULT_DEMOS`.
+const STRUCT_PATTERN_FAULT_REWRITES: &[&str] = &[
+    "fn f(p: (Nat, Nat), c) { p.0 } f((1, 1 / 0), head([]))",
+    "struct P { x: Nat, y: Nat } let p = P { x: 1, y: 1 / 0 }; p.x",
+    "struct P { x: Nat, y: Nat } let mut s = 0; for p in [P { x: 1, y: 1 / 0 }] { s += p.x; } s",
+    "[(1, 1 / 0)].map(|p| p.0)",
+];
+
+#[test]
+fn reference_cranelift_llvm_agree_on_struct_patterns() {
+    for src in STRUCT_PATTERN_DEMOS.iter().chain(STRUCT_PATTERN_WIDE_DEMOS) {
+        assert_cross_backend_agree(src);
+    }
+}
+
 /// Structs, field reads and field assignment. A copy of `redextape-core`'s `three_way_oracle.rs`
 /// `RECORD_DEMOS`, kept equal to it by that file's `record_demos_stay_synced_with_every_copy`.
 const RECORD_DEMOS: &[&str] = &[
@@ -1613,6 +1662,10 @@ const OPTIMIZED: &[(&str, &[&str], Read)] = &[
     ("MATCH_ENUM_WIDE_DEMOS", MATCH_ENUM_WIDE_DEMOS, Read::Rxt),
     ("MATCH_ENUM_UNARY_CAPPED_DEMOS", MATCH_ENUM_UNARY_CAPPED_DEMOS, Read::Rxt),
     ("MATCH_ENUM_FAULT_DEMOS", MATCH_ENUM_FAULT_DEMOS, Read::Rxt),
+    ("STRUCT_PATTERN_DEMOS", STRUCT_PATTERN_DEMOS, Read::Rxt),
+    ("STRUCT_PATTERN_WIDE_DEMOS", STRUCT_PATTERN_WIDE_DEMOS, Read::Rxt),
+    ("STRUCT_PATTERN_FAULT_DEMOS", STRUCT_PATTERN_FAULT_DEMOS, Read::Rxt),
+    ("STRUCT_PATTERN_FAULT_REWRITES", STRUCT_PATTERN_FAULT_REWRITES, Read::Rxt),
     ("RECORD_DEMOS", RECORD_DEMOS, Read::Rxt),
     ("RECORD_FAULT_DEMOS", RECORD_FAULT_DEMOS, Read::Rxt),
     ("C_DEMOS", C_DEMOS, Read::C),

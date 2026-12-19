@@ -1474,9 +1474,11 @@ impl<'a> Infer<'a> {
         let body_mark = env.mark();
         let types_mark = env.types.len();
         env.types.extend(sig.declared.iter().map(|(_, name, v)| (name.clone(), Ty::Var(*v))));
-        // Parameters are assignable within their own function, even without `let mut`.
+        // Parameters are assignable within their own function, even without `let mut`; the names a
+        // patterned parameter binds are not, as a `let (a, b)`'s are not. A later parameter's names hide
+        // an earlier one's.
         for (p, pt) in params.iter().zip(&sig.param_tys) {
-            env.insert(p.name.clone(), Scheme::mono(pt.clone()), true);
+            self.bind_param(env, p, pt);
         }
         let was_dead = std::mem::take(&mut self.dead);
         self.returns.push((sig.ret.clone(), ReturnSite::None));
@@ -2053,31 +2055,13 @@ impl<'a> Infer<'a> {
                 env.insert(name.clone(), scheme, *mutable);
             }
             // `let (a, b) = e` binds each name as `let a = e.0; let b = e.1;` would, generalised the
-            // same way, and refuses a name twice in one pattern. A part may be any pattern, so the
-            // tuple of parts must also cover every value of its type: `let (a, 0) = t;` is refused.
-            Stmt::LetTuple { parts, value, .. } => {
+            // same way, and refuses a name twice in one pattern; `let P { x, y } = e` as `let x = e.x;
+            // let y = e.y;` would. A part may be any pattern, so the pattern must also cover every value
+            // of its type: `let (a, 0) = t;` is refused.
+            Stmt::LetPat { pattern, value, .. } => {
                 let vt = self.infer_expr(env, value);
                 self.require_value(&vt, value.span());
-                let before = self.diags.len();
-                let part_tys: Vec<Ty> = parts.iter().map(|_| self.fresh()).collect();
-                self.unify(&Ty::Tuple(part_tys.clone()), &vt, value.span());
-                let mut names = Vec::new();
-                for (part, ty) in parts.iter().zip(&part_tys) {
-                    self.infer_pattern(part, ty, &mut names);
-                }
-                if self.diags.len() == before
-                    && let (Some(first), Some(last)) = (parts.first(), parts.last())
-                {
-                    let at = first.span.merge(last.span);
-                    match pattern::check_let(parts, &self.decls.sums) {
-                        Ok(None) => {}
-                        Ok(Some(witness)) => {
-                            let witness = self.language.pattern_text(&witness);
-                            self.error(at, format!("refutable pattern in `let`: `{witness}` is not covered"));
-                        }
-                        Err(limit) => self.error(at, limit.message()),
-                    }
-                }
+                let names = self.infer_irrefutable(pattern, &vt, value.span(), "`let`");
                 for (name, ty, _) in names {
                     let scheme = self.generalize(&env.stack, &ty, EqDefault::Nat);
                     env.insert(name, scheme, false);
@@ -2116,14 +2100,17 @@ impl<'a> Infer<'a> {
                 inner.insert(var.name.clone(), Scheme::mono(Ty::Nat), false);
                 self.infer_block(&inner, body);
             }
-            // The list is checked as `For`'s bounds are, before the variable exists, and unified with
-            // `List<t>` before the body is checked, so a use such as `p.0` meets a known `t`.
-            Stmt::ForEach { var, list, body, .. } => {
+            // The list is checked as `For`'s bounds are, before the variables exist, and unified with
+            // `List<t>` before the body is checked, so a use such as `p.0` meets a known `t`. The
+            // pattern must cover every element, as a `let`'s must cover its value.
+            Stmt::ForEach { pattern, list, body, .. } => {
                 let lt = self.infer_expr(env, list);
                 let elem = self.fresh();
                 self.unify(&Ty::List(Box::new(elem.clone())), &lt, list.span());
                 let mut inner = clone_env(env);
-                inner.insert(var.name.clone(), Scheme::mono(elem), false);
+                for (name, ty, _) in self.infer_irrefutable(pattern, &elem, list.span(), "`for`") {
+                    inner.insert(name, Scheme::mono(ty), false);
+                }
                 self.infer_block(&inner, body);
             }
             // The condition is a `Bool`, refused at its own span as an `if`'s is.
@@ -2413,8 +2400,10 @@ impl<'a> Infer<'a> {
                 }
                 let mut env2 = clone_env(env);
                 for (p, pt) in params.iter().zip(&param_tys) {
-                    self.note_binding(&p.name, pt, p.span);
-                    env2.insert(p.name.clone(), Scheme::mono(pt.clone()), true);
+                    if p.pattern.is_none() {
+                        self.note_binding(&p.name, pt, p.span);
+                    }
+                    self.bind_param(&mut env2, p, pt);
                 }
                 // The result is made before the body, so a `return` in it has a type to give its value.
                 let result = self.fresh();
@@ -2773,6 +2762,7 @@ impl<'a> Infer<'a> {
                     self.infer_pattern(field, &ty, names);
                 }
             }
+            PatternKind::Record { .. } => self.infer_record_pattern(p, expected, names),
             PatternKind::Nat(_) | PatternKind::NatConst { .. } => self.unify(expected, &Ty::Nat, p.span),
             PatternKind::Bool(_) => self.unify(expected, &Ty::Bool, p.span),
             PatternKind::Char(_) => self.unify(expected, &Ty::Char, p.span),
@@ -2867,6 +2857,125 @@ impl<'a> Infer<'a> {
                 self.error(*variant_span, format!("`{ty}` has no variant `{variant}`"));
                 Vec::new()
             }
+        }
+    }
+
+    /// A struct pattern's fields, each checked against its declared type. Kept out of `infer_pattern` so
+    /// that a deep chain of other patterns does not pay for this arm's locals in every frame.
+    #[inline(never)]
+    fn infer_record_pattern(&mut self, p: &Pattern, expected: &Ty, names: &mut Vec<(String, Ty, Span)>) {
+        let PatternKind::Record { fields, .. } = &p.kind else { return };
+        let field_tys = self.record_field_types(p, expected);
+        // A field the struct gives no type still binds its names, so a body reads them unrefused.
+        for (field, ty) in fields.iter().zip(field_tys) {
+            let ty = ty.unwrap_or_else(|| self.fresh());
+            self.infer_pattern(&field.pattern, &ty, names);
+        }
+    }
+
+    /// The type of each field the struct pattern `p` writes, in its order, its value unified with
+    /// `expected`; `None` for a field the struct lacks or the pattern gives twice, and for every field
+    /// when the name is no struct. Each field the struct has and the pattern leaves out without `..` is
+    /// reported missing. Kept out of `infer_pattern` as `variant_field_types` is.
+    #[inline(never)]
+    fn record_field_types(&mut self, p: &Pattern, expected: &Ty) -> Vec<Option<Ty>> {
+        let PatternKind::Record { name, name_span, fields, rest } = &p.kind else {
+            return Vec::new();
+        };
+        let body = match self.decls.defs.get(name).map(|d| (d.params.len(), &d.kind)) {
+            Some((arity, TyDefKind::Record(body))) => {
+                let body = body.clone();
+                let args: Vec<Ty> = (0..arity).map(|_| self.fresh()).collect();
+                self.unify(expected, &Ty::Named(name.clone(), args.clone()), p.span);
+                body.into_iter().map(|(name, ty)| (name, subst_params(&ty, &args))).collect::<Vec<_>>()
+            }
+            Some((_, TyDefKind::Sum(_))) => {
+                self.error(*name_span, format!("`{name}` is not a record type"));
+                return vec![None; fields.len()];
+            }
+            None if BUILTIN_TYPES.iter().any(|(n, _)| n == name) => {
+                self.error(*name_span, format!("`{name}` is not a record type"));
+                return vec![None; fields.len()];
+            }
+            None => {
+                self.error(*name_span, format!("unknown type `{name}`"));
+                return vec![None; fields.len()];
+            }
+        };
+        let mut given: Vec<&str> = Vec::with_capacity(fields.len());
+        let mut tys = Vec::with_capacity(fields.len());
+        for field in fields {
+            if given.contains(&field.name.as_str()) {
+                self.error(field.name_span, format!("field `{}` is given twice", field.name));
+                tys.push(None);
+                continue;
+            }
+            given.push(&field.name);
+            let ty = body.iter().find(|(n, _)| *n == field.name).map(|(_, ty)| ty.clone());
+            if ty.is_none() {
+                let shown = self.record_name(name);
+                self.error(field.name_span, format!("`{shown}` has no field `{}`", field.name));
+            }
+            tys.push(ty);
+        }
+        if rest.is_none() {
+            for (field, _) in &body {
+                if !given.contains(&field.as_str()) {
+                    let shown = self.record_name(name);
+                    self.error(*name_span, format!("missing field `{field}` in `{shown}`"));
+                }
+            }
+        }
+        tys
+    }
+
+    /// Type `p`, a pattern that must match every value of `ty` (a `let`'s, a `for`'s or a parameter's),
+    /// and answer the names it binds. Once it types cleanly its coverage is checked, a miss reported as
+    /// refutable in `what`. A tuple pattern takes its shape at `at`, the value's span, as a tuple a `let`
+    /// takes apart always has.
+    fn infer_irrefutable(&mut self, p: &Pattern, ty: &Ty, at: Span, what: &str) -> Vec<(String, Ty, Span)> {
+        let before = self.diags.len();
+        let mut names = Vec::new();
+        match &p.kind {
+            PatternKind::Tuple(parts) => {
+                let part_tys: Vec<Ty> = parts.iter().map(|_| self.fresh()).collect();
+                self.unify(&Ty::Tuple(part_tys.clone()), ty, at);
+                for (part, ty) in parts.iter().zip(&part_tys) {
+                    self.infer_pattern(part, ty, &mut names);
+                }
+            }
+            _ => self.infer_pattern(p, ty, &mut names),
+        }
+        if self.diags.len() == before {
+            // A tuple's miss is reported over its parts, inside the parentheses.
+            let at = match &p.kind {
+                PatternKind::Tuple(parts) => match (parts.first(), parts.last()) {
+                    (Some(first), Some(last)) => first.span.merge(last.span),
+                    _ => p.span,
+                },
+                _ => p.span,
+            };
+            match pattern::check_pattern(p, &self.decls.sums) {
+                Ok(None) => {}
+                Ok(Some(witness)) => {
+                    let witness = self.language.pattern_text(&witness);
+                    self.error(at, format!("refutable pattern in {what}: `{witness}` is not covered"));
+                }
+                Err(limit) => self.error(at, limit.message()),
+            }
+        }
+        names
+    }
+
+    /// Bind one `fn` or closure parameter of type `ty` in `env`: a plain name assignable, as a parameter
+    /// is, and each name a patterned parameter binds not, as a `let (a, b)`'s are not.
+    fn bind_param(&mut self, env: &mut TyEnv, p: &Param, ty: &Ty) {
+        let Some(pattern) = &p.pattern else {
+            env.insert(p.name.clone(), Scheme::mono(ty.clone()), true);
+            return;
+        };
+        for (name, ty, _) in self.infer_irrefutable(pattern, ty, pattern.span, "parameter") {
+            env.insert(name, Scheme::mono(ty), false);
         }
     }
 

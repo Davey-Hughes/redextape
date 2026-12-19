@@ -13,7 +13,7 @@ unsafe extern "C" {
 /// `&&`, `||`, `!`, the `||` closure, closure bars run together into one `||`, type annotations,
 /// an `if` without `else`, `break`, `continue`, `return`, `match` with its patterns, ranges as values,
 /// and enum declarations with the paths that name their variants, and structs with field access and assignment,
-/// variant patterns, `if let` and `while let`.
+/// variant patterns, `if let` and `while let`, and struct patterns in a `match`, a `let`, a `for` and parameters.
 pub const CORPUS: &[(&str, &str)] = &[
     ("empty", ""),
     ("tail expression only", "1 + 2 * 3"),
@@ -84,6 +84,13 @@ pub const CORPUS: &[(&str, &str)] = &[
         "enum Option<T> { None, Some(T) }\nfn f(o, a, b) {\n    match o {\n        Option::Some(Option::None | Option::Some(_),) => 1,\n        \
          Option::None => 0,\n    }\n}\nlet mut q = [Option::Some(1)]; // a queue\nwhile let [Option::Some(x), r @ ..] = q { q = r; }\n\
          if let true = (1 > 0 && 2 > 1) { 1 } else if 1 > 2 { 2 } else if let Option::Some(y) = Option::Some(3) { y } else { 0 }",
+    ),
+    (
+        "struct patterns in a match, a let, a for and parameters",
+        "struct Point { x: Nat, y: Nat }\nstruct Empty {}\nfn norm(Point { x, y }: Point, (a, _): (Nat, Nat)) -> Nat { x * y + a }\n\
+         let Point { x: p, .. } = Point { x: 3, y: 4 };\nlet mut s = 0;\nfor Point { x, y: q, } in [Point { x: 1, y: 2 }] { s += x + q; }\n\
+         let f = |Point { x, y }, (i, j)| x + y + i + j;\n\
+         match (Point { x: 0, y: p }) {\n    Point { x: 0, y } | Point { x: y, y: 0 } => y,\n    Point { .. } => match (Empty {}) { Empty {} => s },\n}",
     ),
 ];
 

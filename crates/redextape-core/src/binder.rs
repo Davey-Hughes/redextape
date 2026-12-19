@@ -203,8 +203,30 @@ impl<'a> Binder<'a> {
             if !p.name.starts_with('$') {
                 inner = self.bind(inner, p.name.as_str(), p.span, DefKind::Param, None);
             }
+            if let Some(pattern) = &p.pattern {
+                inner = self.bind_pattern(inner, pattern, DefKind::Param, None);
+            }
         }
         inner
+    }
+
+    /// The names an irrefutable pattern binds, on `scope`, and the paths and enumerators it mentions.
+    /// Every name binds at its first occurrence; a later one, in another alternative of an or-pattern,
+    /// mentions that first one, as a `match` arm's does.
+    fn bind_pattern(&mut self, scope: usize, pattern: &'a Pattern, kind: DefKind, extent: Option<Span>) -> usize {
+        self.pattern_paths(pattern);
+        self.pattern_nat_consts(pattern);
+        let mut cur = scope;
+        let mut bound: Vec<&str> = Vec::new();
+        for (name, name_span) in pattern.bindings() {
+            if bound.contains(&name) {
+                self.note(cur, name, name_span);
+            } else {
+                bound.push(name);
+                cur = self.bind(cur, name, name_span, kind, extent);
+            }
+        }
+        cur
     }
 
     /// Bind a declaration's `<T, U>` in the type namespace, without extent, as `typeck`'s
@@ -332,6 +354,22 @@ impl<'a> Binder<'a> {
                     self.path(ty, *ty_span, variant, *variant_span);
                     work.extend(fields.iter().flatten());
                 }
+                // The type is found by name and each written label through it, as a record literal's
+                // are. A shorthand label is the name it binds, so it is that binding's definition and
+                // nothing else: one span holds one occurrence.
+                PatternKind::Record { name, name_span, fields, .. } => {
+                    if let Some(&def) = self.records.get(name.as_str()) {
+                        self.events.push(Ev::Ref { name, span: *name_span, def: Some(def) });
+                    }
+                    for f in fields {
+                        if !f.shorthand
+                            && let Some(&def) = self.fields.get(&(name.as_str(), f.name.as_str()))
+                        {
+                            self.events.push(Ev::Ref { name: &f.name, span: f.name_span, def: Some(def) });
+                        }
+                        work.push(&f.pattern);
+                    }
+                }
                 PatternKind::Tuple(parts) | PatternKind::Or(parts) => work.extend(parts),
                 PatternKind::List { items, .. } => work.extend(items),
                 PatternKind::Wildcard
@@ -402,6 +440,7 @@ impl<'a> Binder<'a> {
             match &p.kind {
                 PatternKind::NatConst { name, .. } => self.note_nat_const(name, p.span),
                 PatternKind::Variant { fields, .. } => work.extend(fields.iter().flatten()),
+                PatternKind::Record { fields, .. } => work.extend(fields.iter().map(|f| &f.pattern)),
                 PatternKind::Tuple(parts) | PatternKind::Or(parts) => work.extend(parts),
                 PatternKind::List { items, .. } => work.extend(items),
                 PatternKind::Wildcard
@@ -578,23 +617,10 @@ impl<'a> Binder<'a> {
                     cur = self.clause(stmt, cur, work);
                     i += 1;
                 }
-                Stmt::LetTuple { parts, value, span } => {
-                    // Every name binds at its first occurrence, all against the scope the value saw.
-                    // A later occurrence, in another alternative of an or-pattern, mentions that
-                    // first one, as a `match` arm's does.
+                // Every name binds against the scope the value saw.
+                Stmt::LetPat { pattern, value, span } => {
                     work.push(Work::E(value, cur));
-                    let mut bound: Vec<&str> = Vec::new();
-                    for part in parts {
-                        self.pattern_paths(part);
-                        for (name, name_span) in part.bindings() {
-                            if bound.contains(&name) {
-                                self.note(cur, name, name_span);
-                            } else {
-                                bound.push(name);
-                                cur = self.bind(cur, name, name_span, DefKind::Let, Some(*span));
-                            }
-                        }
-                    }
+                    cur = self.bind_pattern(cur, pattern, DefKind::Let, Some(*span));
                     i += 1;
                 }
                 Stmt::While { cond, body, .. } => {
@@ -627,9 +653,9 @@ impl<'a> Binder<'a> {
                     i += 1;
                 }
                 // As `For`, the list standing for the bounds.
-                Stmt::ForEach { var, list, body, .. } => {
+                Stmt::ForEach { pattern, list, body, .. } => {
                     work.push(Work::E(list, cur));
-                    let inner = self.params(cur, std::slice::from_ref(var));
+                    let inner = self.bind_pattern(cur, pattern, DefKind::Param, None);
                     work.push(Work::B(body, inner));
                     i += 1;
                 }

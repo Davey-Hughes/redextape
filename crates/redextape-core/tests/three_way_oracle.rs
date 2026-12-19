@@ -3205,6 +3205,138 @@ fn match_enum_demos_stay_synced_with_every_copy() {
     ]);
 }
 
+/// Struct patterns in a `match` (literal field, shorthand, `..`, an empty struct, an or-pattern binding
+/// one name at two fields), in `if let` and `while let` on generic structs, in `let`, as a `for` element
+/// and as `fn` and closure parameters, with a tuple parameter whose name a later plain parameter rebinds,
+/// and two matches a field past the first decides, so a test that reads the wrong slot picks another arm.
+/// A record is an untagged cell list, so every pattern lowers to `$head`/`$tail` reads and `if`s and no
+/// backend gains a node. `native_oracle.rs` and `llvm_oracle.rs` copy this list and the one below
+/// (`struct_pattern_demos_stay_synced_with_every_copy`); `tests/struct_patterns.rs` pins the values.
+const STRUCT_PATTERN_DEMOS: &[&str] = &[
+    "struct Point { x: Nat, y: Nat } let p = Point { x: 3, y: 4 }; match p { Point { x: 0, y } => y, Point { x, y } => x * 10 + y }",
+    "struct Point { x: Nat, y: Nat } let Point { y, .. } = Point { x: 1, y: 9 }; y",
+    "struct Empty {} match (Empty {}) { Empty {} => 42 }",
+    "struct Box<T> { value: T } let b = Box { value: Option::Some(5) }; if let Box { value: Option::Some(n) } = b { n + 1 } else { 0 }",
+    "struct Pair<A, B> { left: A, right: B } let mut p = Pair { left: 3, right: 0 }; while let Pair { left: n, right: acc } = p { if n == 0 { break; } p = Pair { left: n - 1, right: acc + n }; } p.right",
+    "struct Point { x: Nat, y: Nat } let mut s = 0; for Point { x, y } in [Point { x: 1, y: 2 }, Point { x: 3, y: 4 }] { s += x * y; } s",
+    "struct Point { x: Nat, y: Nat } fn norm2(Point { x, y }: Point) -> Nat { x * x + y * y } norm2(Point { x: 3, y: 4 })",
+    "fn pick((a, b), a) { a + b } pick((1, 2), 5)",
+    "struct Point { x: Nat, y: Nat } [Point { x: 1, y: 2 }, Point { x: 3, y: 4 }].map(|Point { x, y }| x + y)",
+    "[1, 2, 3].zip([4, 5, 6]).map(|(a, b)| a + b)",
+    "struct Point { x: Nat, y: Nat } let p = Point { x: 0, y: 5 }; match p { Point { x: 0, y: v } | Point { x: v, y: 0 } => v, _ => 99 }",
+    "struct P { x: Nat, y: Nat } match (P { x: 5, y: 0 }) { P { y: 0, .. } => 1, _ => 2 }",
+    "struct S { a: Nat, b: Nat, c: Nat, d: Nat } let s = S { a: 1, b: 2, c: 3, d: 4 }; match s { S { d: 9, .. } => 50, S { c: 3, a, .. } => a + 10, _ => 0 }",
+];
+
+/// A tuple pattern as a `for` element over a `zip`: its 140 is too wide for the fitted unary field, so
+/// the unary leg refuses with `Overflow` while every other leg runs it. Copied with
+/// `STRUCT_PATTERN_DEMOS`.
+const STRUCT_PATTERN_WIDE_DEMOS: &[&str] =
+    &["let mut s = 0; for (a, b) in [1, 2, 3].zip([10, 20, 30]) { s += a * b; } s"];
+
+#[test]
+fn three_way_oracle_on_struct_patterns() {
+    for src in STRUCT_PATTERN_DEMOS {
+        assert_three_way(src);
+    }
+}
+
+#[test]
+fn struct_pattern_demos_read_back_from_their_files() {
+    read_back_from_files(STRUCT_PATTERN_DEMOS);
+}
+
+/// Each faults on the reference with "division by zero" inside a value the new form takes apart and never
+/// reads: a parameter pattern, a struct `let`'s `..`, a `for` element and a closure parameter.
+/// `STRUCT_PATTERN_FAULT_REWRITES` writes each without it, as `main` already ran it, and
+/// `struct_pattern_faults_end_as_their_rewrites_do` keeps every leg's outcome the same for the two, whatever
+/// each leg makes of an unread fault. Copied with `STRUCT_PATTERN_DEMOS`.
+const STRUCT_PATTERN_FAULT_DEMOS: &[&str] = &[
+    "fn f((a, b), c) { a } f((1, 1 / 0), head([]))",
+    "struct P { x: Nat, y: Nat } let P { x, .. } = P { x: 1, y: 1 / 0 }; x",
+    "struct P { x: Nat, y: Nat } let mut s = 0; for P { x, .. } in [P { x: 1, y: 1 / 0 }] { s += x; } s",
+    "[(1, 1 / 0)].map(|(a, b)| a)",
+];
+
+/// `STRUCT_PATTERN_FAULT_DEMOS`, in order, each with a name and a tuple part or field read where its pattern
+/// stood, so no rewrite goes through the pattern lowering a defect there would move.
+const STRUCT_PATTERN_FAULT_REWRITES: &[&str] = &[
+    "fn f(p: (Nat, Nat), c) { p.0 } f((1, 1 / 0), head([]))",
+    "struct P { x: Nat, y: Nat } let p = P { x: 1, y: 1 / 0 }; p.x",
+    "struct P { x: Nat, y: Nat } let mut s = 0; for p in [P { x: 1, y: 1 / 0 }] { s += p.x; } s",
+    "[(1, 1 / 0)].map(|p| p.0)",
+];
+
+/// What `src` comes to on the reference, λ, rxm and both TMs, each as text two programs of one type can
+/// compare: a value decoded by type, a fault's message, or which way a leg stopped short.
+fn leg_outcomes(src: &str) -> [String; 5] {
+    let reference = run(src);
+    let prog = parsed(Language::Redextape, src, &reference);
+    let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in {src:?}: {e:?}"));
+    let core = desugar(&prog);
+    let stopped = |how: &dyn std::fmt::Debug| format!("stopped {how:?}");
+    let reference = match reference {
+        Ok(v) => format!("value {:?}", v.observable()),
+        Err(RunError::Runtime(e)) => format!("fault {}", e.message),
+        Err(e) => panic!("{src} is refused: {e:?}"),
+    };
+    let lambda = match run_lambda(&core, 20_000) {
+        LambdaRun::Reduced(nf) => format!("value {:?}", decode_lambda_ty_opaque(&nf, &ty)),
+        other => stopped(&std::mem::discriminant(&other)),
+    };
+    let rxm = match lower_program(&core).map(|program| run_rxm(&program, RXM_CAPS)) {
+        Ok(RxmRun::Ran(outcome)) => format!("value {:?}", decode_rxm_ty_opaque(&outcome, &ty)),
+        Ok(RxmRun::Fault(why)) => format!("fault {why}"),
+        Ok(other) => stopped(&other),
+        Err(_) => "refused".to_string(),
+    };
+    let caps = TmCaps { steps: 20_000, cells: 20_000 };
+    let unary = match run_tm_fitted(&core, &Unary::default(), caps).0 {
+        TmRun::Ran { tapes } => format!("value {:?}", decode_tape_ty_opaque(&tapes, &ty, &Unary::default())),
+        other => stopped(&std::mem::discriminant(&other)),
+    };
+    let binary = match run_tm_fitted(&core, &Binary::default(), caps) {
+        (TmRun::Ran { tapes }, width) => {
+            let encoding = Binary::at(width.expect("Binary::field_width() is always Some"));
+            format!("value {:?}", decode_tape_ty_opaque(&tapes, &ty, &encoding))
+        }
+        (other, _) => stopped(&std::mem::discriminant(&other)),
+    };
+    [reference, lambda, rxm, unary, binary]
+}
+
+/// The new forms add no fault behaviour of their own: on every leg each `STRUCT_PATTERN_FAULT_DEMOS` program
+/// ends as its rewrite does.
+#[test]
+fn struct_pattern_faults_end_as_their_rewrites_do() {
+    assert_eq!(STRUCT_PATTERN_FAULT_DEMOS.len(), STRUCT_PATTERN_FAULT_REWRITES.len());
+    for (pattern, rewrite) in STRUCT_PATTERN_FAULT_DEMOS.iter().zip(STRUCT_PATTERN_FAULT_REWRITES) {
+        let legs = leg_outcomes(pattern);
+        assert_eq!(legs[0], "fault division by zero", "{pattern}");
+        assert_eq!(legs, leg_outcomes(rewrite), "{pattern} against {rewrite}");
+    }
+}
+
+#[test]
+fn struct_pattern_wide_demos_overflow_only_the_unary_leg() {
+    for src in STRUCT_PATTERN_WIDE_DEMOS {
+        assert_unary_stops(src, |t| matches!(t, TmRun::Overflow), "Overflow");
+    }
+}
+
+/// `redextape-native/tests/native_oracle.rs` and `redextape-native/tests/llvm_oracle.rs` copy the four
+/// struct-pattern lists, for the reason `first_order_demos_stay_synced_across_every_copy` gives.
+/// `git grep -l 'const STRUCT_PATTERN_DEMOS' -- crates` finds every copy.
+#[test]
+fn struct_pattern_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[
+        ("STRUCT_PATTERN_DEMOS", STRUCT_PATTERN_DEMOS.len()),
+        ("STRUCT_PATTERN_WIDE_DEMOS", STRUCT_PATTERN_WIDE_DEMOS.len()),
+        ("STRUCT_PATTERN_FAULT_DEMOS", STRUCT_PATTERN_FAULT_DEMOS.len()),
+        ("STRUCT_PATTERN_FAULT_REWRITES", STRUCT_PATTERN_FAULT_REWRITES.len()),
+    ]);
+}
+
 /// **THE SAME TASK GIVES THE SAME VALUE IN EVERY LANGUAGE.** Each example under `web/src/examples` written
 /// in the rxC or rxML front-end runs to the value its redextape twin, the `.rxt` of the same stem,
 /// runs to. The pairs are read from the directory, so a new example is covered without being listed, and
@@ -4460,6 +4592,10 @@ const SWEPT: &[(&str, &[&str], Read)] = &[
     ("MATCH_ENUM_WIDE_DEMOS", MATCH_ENUM_WIDE_DEMOS, Read::Rxt),
     ("MATCH_ENUM_UNARY_CAPPED_DEMOS", MATCH_ENUM_UNARY_CAPPED_DEMOS, Read::Rxt),
     ("MATCH_ENUM_FAULT_DEMOS", MATCH_ENUM_FAULT_DEMOS, Read::Rxt),
+    ("STRUCT_PATTERN_DEMOS", STRUCT_PATTERN_DEMOS, Read::Rxt),
+    ("STRUCT_PATTERN_WIDE_DEMOS", STRUCT_PATTERN_WIDE_DEMOS, Read::Rxt),
+    ("STRUCT_PATTERN_FAULT_DEMOS", STRUCT_PATTERN_FAULT_DEMOS, Read::Rxt),
+    ("STRUCT_PATTERN_FAULT_REWRITES", STRUCT_PATTERN_FAULT_REWRITES, Read::Rxt),
     ("EXAMPLE_DEMOS", EXAMPLE_DEMOS, Read::RxtStem),
     ("C_DEMOS", C_DEMOS, Read::C),
     ("C_LAMBDA_CAPPED_DEMOS", C_LAMBDA_CAPPED_DEMOS, Read::C),

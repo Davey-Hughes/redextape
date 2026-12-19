@@ -14,7 +14,7 @@
 //! first, and `check` never sees it. `check` is `pub`: a caller that skips that gate and hands it an
 //! unchecked tree loses this guarantee and can recurse without bound.
 
-use crate::ast::{Block, Expr, IfLetElse, MatchForm, Pattern, Program, Stmt, fn_run_at};
+use crate::ast::{Block, Expr, IfLetElse, MatchForm, Param, Pattern, Program, Stmt, fn_run_at};
 use crate::diagnostic::Diagnostic;
 use crate::pattern::Sums;
 use crate::span::Span;
@@ -111,9 +111,7 @@ impl Lints {
         for f in fns {
             if let Stmt::Fn { params, body, .. } = f {
                 let mark = self.scope.len();
-                for p in params {
-                    self.push_param(p.name.as_str());
-                }
+                self.push_params(params);
                 self.block(body);
                 self.close(mark);
             }
@@ -169,11 +167,9 @@ impl Lints {
             }
             // Each name its own binding, warned at its own span: the statement's span would put
             // two names' warnings on the same squiggle. Never mutable — the parser refuses `mut`.
-            Stmt::LetTuple { parts, value, .. } => {
+            Stmt::LetPat { pattern, value, .. } => {
                 self.expr(value);
-                for part in parts {
-                    self.push_pattern(part);
-                }
+                self.push_pattern(pattern);
             }
             // An assignment is not a READ. `let mut x = 1; x = 2;` never reads `x`, and both rules
             // should say so independently — this is the behaviour rustc has for the same shapes. A
@@ -216,16 +212,10 @@ impl Lints {
                 self.close(mark);
             }
             // As `For`, the list standing for the bounds.
-            Stmt::ForEach { var, list, body, .. } => {
+            Stmt::ForEach { pattern, list, body, .. } => {
                 self.expr(list);
                 let mark = self.scope.len();
-                self.scope.push(Local {
-                    name: var.name.clone(),
-                    span: var.span,
-                    used: false,
-                    assigned: false,
-                    mutable: Some(false),
-                });
+                self.push_pattern(pattern);
                 self.block(body);
                 self.close(mark);
             }
@@ -260,6 +250,17 @@ impl Lints {
             }
             pushed.push(name);
             self.scope.push(Local { name: name.to_string(), span, used: false, assigned: false, mutable: Some(false) });
+        }
+    }
+
+    /// Each parameter and each name a parameter's pattern binds, in written order. A name bound in a
+    /// parameter's pattern is a parameter too: it shadows but is never reported.
+    fn push_params(&mut self, params: &[Param]) {
+        for p in params {
+            self.push_param(p.name.as_str());
+            for (name, _) in p.pattern.iter().flat_map(|pattern| pattern.bindings()) {
+                self.push_param(name);
+            }
         }
     }
 
@@ -313,9 +314,7 @@ impl Lints {
             Expr::Block { block, .. } => self.block(block),
             Expr::Lambda { params, body, .. } => {
                 let mark = self.scope.len();
-                for p in params {
-                    self.push_param(p.name.as_str());
-                }
+                self.push_params(params);
                 self.expr(body);
                 self.close(mark);
             }

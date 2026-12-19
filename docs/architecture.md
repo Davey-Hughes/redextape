@@ -86,9 +86,11 @@ Desugaring leaves the backends little to know about:
 - **Strings.** `+` and `+=` on `String`s call a root `$cat0`, and an ordering of `String`s compares a
   root `$cmp0`'s 0, 1 or 2 (less, equal, greater) with 1.
 - **`match`.** Arms are checked for missing and unreachable cases (`pattern.rs`), then lowered to `let`
-  and `if`.
+  and `if`. A `let`, `for` or parameter pattern must cover its type and lowers the same way, with no
+  test.
 - **Enums and structs.** A constructor lowers to a pair of a zero-based tag and a list of fields, and a
-  struct to a list of fields in declaration order. Result types carry the reachable declarations, so
+  struct to a list of fields in declaration order, so a struct pattern reads each field it names with
+  `$tail`s and a `$head` and tests no tag. Result types carry the reachable declarations, so
   decoders can recover names when reading compiled `.tm` and `.rxm` files.
 - **The library.** List, `Option`, string and number methods and ranges are written in redextape
   (`src/library/*.rxt`). `library/option.rxt` also declares `enum Option<T>` (`library::types`),
@@ -272,8 +274,8 @@ pattern, `(a, b)`, `_` or `((a, b) : t)`, becomes a fresh `$argN` parameter and 
 it around the body (`lower::patterned`), so it is checked for exhaustiveness as a `match` is; a later
 plain parameter that reuses a name a pattern bound is renamed and rebound inside that `match`, so the
 later one wins. `function arms` is a `fun` of one such parameter matched at once, and
-`let rec f = function …` gives `f` that parameter. `let (a, b) = e` is `Stmt::LetTuple`. The binder
-records no `$` name, so navigation sees only what the source writes.
+`let rec f = function …` gives `f` that parameter. `let (a, b) = e` is a `Stmt::LetPat` holding a
+tuple pattern. The binder records no `$` name, so navigation sees only what the source writes.
 
 `fst` and `snd` are not prelude names: where nothing binds them, typeck gives each the type
 `'a * 'b -> 'a` (or `'b`) and records a `TypedSite::PairPart`, which desugar lowers to a lambda over

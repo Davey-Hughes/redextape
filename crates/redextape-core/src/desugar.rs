@@ -61,7 +61,7 @@
 //! around the whole program under their `$` names.
 
 use crate::ast::{
-    self, Block, Expr, FieldInit, MatchArm, MatchForm, Param, Pattern, PatternKind, Program, Stmt, fn_run_at,
+    self, Block, Expr, FieldInit, FieldPat, MatchArm, MatchForm, Param, Pattern, PatternKind, Program, Stmt, fn_run_at,
 };
 use crate::core::{BinOp, Core, NodeGen, NodeId};
 use crate::library::{self, Library};
@@ -416,22 +416,14 @@ fn lower_items_at(
         acc = match stmt {
             Stmt::Let { .. } | Stmt::Assign { .. } => lower_clause_at(g, stmt, acc, spans),
             // `let (a, b) = e; rest` is `let $match{n} = e; let a = $head($match{n}); let b =
-            // $head($tail($match{n})); rest`, the binding half of a `match` arm: a spine position read
-            // twice is bound to `$part{n}` first, so a pattern of `n` names costs `n - 1` `$tail`s, not
-            // `O(n^2)`. Each name's `let`, its `$head` and the step before it take the part's span; the
-            // `$match{n}` binding takes the statement's.
-            Stmt::LetTuple { parts, value, span } => {
+            // $head($tail($match{n})); rest`, the binding half of a `match` arm; a struct pattern reads its
+            // fields' cells the same way. The `$match{n}` binding takes the statement's span.
+            Stmt::LetPat { pattern, value, span } => {
                 let id = g.fresh();
                 spans.push((id, *span));
                 let root = format!("$match{id}");
                 let value = Box::new(lower_expr_at(g, value, spans));
-                let mut plan = Plan::default();
-                let mut binds = Vec::new();
-                plan.bind_parts(parts, ROOT, &mut binds);
-                let mut emit = Emit::new(g, spans, &plan, &root);
-                let mut steps = Vec::new();
-                emit.binds(&binds, &mut steps);
-                let body = emit.fold(steps, acc);
+                let body = lower_irrefutable_pat_at(g, pattern, &root, acc, spans);
                 Core::Let { id, name: root, mutable: false, value, body: Box::new(body) }
             }
             // Unreachable: the branch above consumes every `Stmt::Fn` as part of a run. Routing a
@@ -474,8 +466,8 @@ fn lower_items_at(
                 &mut flags,
                 spans,
             ),
-            Stmt::ForEach { var, list, body, span } => {
-                lower_for_each_at(g, ForEachParts { var, list, body, span: *span }, item_cx, acc, &mut flags, spans)
+            Stmt::ForEach { pattern, list, body, span } => {
+                lower_for_each_at(g, ForEachParts { pattern, list, body, span: *span }, item_cx, acc, &mut flags, spans)
             }
             // The only turn leaves the function, so its result or return flag belongs to this
             // block's continuation. Neither the test nor the step needs to run.
@@ -959,7 +951,7 @@ struct ForParts<'a> {
 
 #[derive(Clone, Copy)]
 struct ForEachParts<'a> {
-    var: &'a Param,
+    pattern: &'a Pattern,
     list: &'a Expr,
     body: &'a Block,
     span: Span,
@@ -1192,7 +1184,7 @@ fn lower_for_each_at(
         let arg = var_at(g, rest, s, spans);
         Core::Apply(at(g, spans, s), Box::new(callee), vec![arg])
     }
-    let ForEachParts { var, list, body, span } = f;
+    let ForEachParts { pattern, list, body, span } = f;
     let while_id = at(g, spans, span);
     let rest_name = format!("$rest{while_id}");
     let range = list.span();
@@ -1209,12 +1201,18 @@ fn lower_for_each_at(
     let next = call(g, spans, "$tail", &rest_name, range);
     let step = Core::Assign(at(g, spans, range), rest_name.clone(), Box::new(next));
     let parts = LoopParts { id: while_id, span, test, body, step: Some((step, range)), guard_step: false };
-    let each = |g: &mut Lower<'_>, spans: &mut Vec<(NodeId, Span)>, iter: Core| Core::Let {
-        id: at(g, spans, var.span),
-        name: var.name.clone(),
-        mutable: false,
-        value: Box::new(call(g, spans, "$head", &rest_name, var.span)),
-        body: Box::new(iter),
+    // A name (the parser reads a bare `_` as the name `_`) binds the item itself; any other pattern binds
+    // it to `$match{n}` and reads its names from there, as a `let` pattern does.
+    let each = |g: &mut Lower<'_>, spans: &mut Vec<(NodeId, Span)>, iter: Core| {
+        let id = at(g, spans, pattern.span);
+        let value = Box::new(call(g, spans, "$head", &rest_name, pattern.span));
+        if let PatternKind::Binding(name) = &pattern.kind {
+            Core::Let { id, name: name.clone(), mutable: false, value, body: Box::new(iter) }
+        } else {
+            let root = format!("$match{id}");
+            let body = lower_irrefutable_pat_at(g, pattern, &root, iter, spans);
+            Core::Let { id, name: root, mutable: false, value, body: Box::new(body) }
+        }
     };
     let loop_ = loop_at(g, parts, each, inner, log, spans);
     let with_rest = Core::Let {
@@ -1225,6 +1223,75 @@ fn lower_for_each_at(
         body: Box::new(loop_),
     };
     Core::Seq(at(g, spans, span), Box::new(with_rest), Box::new(acc))
+}
+
+/// `body` under the names irrefutable `pattern` binds, each read from the value `root` names: a part
+/// read twice is bound to `$part{n}` first, so a pattern of `n` names costs `n - 1` `$tail`s, not
+/// `O(n^2)`. Each name's `let`, its `$head` and the step before it take its sub-pattern's span.
+fn lower_irrefutable_pat_at(
+    g: &mut Lower<'_>,
+    pattern: &Pattern,
+    root: &str,
+    body: Core,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Core {
+    let mut plan = Plan::default();
+    let mut binds = Vec::new();
+    plan.binds(pattern, ROOT, &mut binds);
+    let mut emit = Emit::new(g, spans, &plan, root);
+    let mut steps = Vec::new();
+    emit.binds(&binds, &mut steps);
+    emit.fold(steps, body)
+}
+
+/// A function's parameter names and its lowered body, the names a parameter written as a pattern binds
+/// read from its `$arg{n}` around the body, in written order. A plain parameter after a pattern that
+/// binds its name is renamed to `$param{n}` and bound to its own name after that pattern's names, so the
+/// later one wins, as `typeck` binds them. Each `let` takes its parameter's span.
+fn params_at(
+    g: &mut Lower<'_>,
+    params: &[Param],
+    lower_body: impl FnOnce(&mut Lower<'_>, &mut Vec<(NodeId, Span)>) -> Core,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> (Vec<String>, Core) {
+    enum Wrap<'p> {
+        Match(&'p Param, &'p Pattern),
+        Rebind(&'p Param, String),
+    }
+    let mut names = Vec::with_capacity(params.len());
+    let mut wraps = Vec::new();
+    let mut bound: BTreeSet<&str> = BTreeSet::new();
+    for p in params {
+        if let Some(pattern) = &p.pattern {
+            bound.extend(pattern.bindings().into_iter().map(|(name, _)| name));
+            names.push(p.name.clone());
+            wraps.push(Wrap::Match(p, pattern));
+        } else if bound.contains(p.name.as_str()) {
+            let hidden = format!("$param{}", mint(g, p.span, spans));
+            names.push(hidden.clone());
+            wraps.push(Wrap::Rebind(p, hidden));
+        } else {
+            names.push(p.name.clone());
+        }
+    }
+    let mut body = lower_body(g, spans);
+    for wrap in wraps.into_iter().rev() {
+        body = match wrap {
+            Wrap::Match(p, pattern) => lower_irrefutable_pat_at(g, pattern, &p.name, body, spans),
+            // A plain parameter is mutable, and so is the name that stands for it.
+            Wrap::Rebind(p, hidden) => {
+                let value = Box::new(var_at(g, &hidden, p.span, spans));
+                Core::Let {
+                    id: mint(g, p.span, spans),
+                    name: p.name.clone(),
+                    mutable: true,
+                    value,
+                    body: Box::new(body),
+                }
+            }
+        };
+    }
+    (names, body)
 }
 
 /// `target op= value` onto `acc`: `let $rhs{n} = value; target = target op $rhs{n}`, so `value` runs
@@ -1301,11 +1368,9 @@ fn lower_fn_run_at(g: &mut Lower<'_>, run: &[Stmt], acc: Core, spans: &mut Vec<(
                     // `lam_id` is read before `body` is lowered, so `lam_id` precedes every id minted
                     // inside `body`.
                     let lam_id = g.fresh();
-                    let lam = Core::Lambda(
-                        lam_id,
-                        params.iter().map(|p| p.name.clone()).collect(),
-                        Box::new(lower_fn_body_at(g, lam_id, body, *span, spans)),
-                    );
+                    let (names, body) =
+                        params_at(g, params, |g, spans| lower_fn_body_at(g, lam_id, body, *span, spans), spans);
+                    let lam = Core::Lambda(lam_id, names, Box::new(body));
                     spans.push((lam_id, *span));
                     let id = g.fresh();
                     spans.push((id, *span));
@@ -1338,11 +1403,9 @@ fn lower_fn_run_at(g: &mut Lower<'_>, run: &[Stmt], acc: Core, spans: &mut Vec<(
                 for i in group {
                     if let Some(Stmt::Fn { name, params, body, span, .. }) = run.get(*i) {
                         let lam_id = g.fresh();
-                        let lam = Core::Lambda(
-                            lam_id,
-                            params.iter().map(|p| p.name.clone()).collect(),
-                            Box::new(lower_fn_body_at(g, lam_id, body, *span, spans)),
-                        );
+                        let (names, body) =
+                            params_at(g, params, |g, spans| lower_fn_body_at(g, lam_id, body, *span, spans), spans);
+                        let lam = Core::Lambda(lam_id, names, Box::new(body));
                         spans.push((lam_id, *span));
                         bindings.push((name.clone(), lam));
                     }
@@ -1450,6 +1513,24 @@ fn bind<'a>(chain: &mut Vec<Shadow<'a>>, scope: usize, members: Option<&BTreeSet
     }
 }
 
+/// Extend `scope` with each parameter's name and, for one written as a pattern, the names it binds, in
+/// the order the parameters are written: a later one shadows an earlier one, as `typeck` binds them.
+fn bind_params<'a>(
+    chain: &mut Vec<Shadow<'a>>,
+    scope: usize,
+    members: Option<&BTreeSet<&str>>,
+    params: &'a [Param],
+) -> usize {
+    let mut cur = scope;
+    for p in params {
+        cur = bind(chain, cur, members, p.name.as_str());
+        for (name, _) in p.pattern.iter().flat_map(|pattern| pattern.bindings()) {
+            cur = bind(chain, cur, members, name);
+        }
+    }
+    cur
+}
+
 #[derive(Default)]
 pub(crate) struct ScopeRefs<'a> {
     pub(crate) values: BTreeSet<&'a str>,
@@ -1484,10 +1565,7 @@ fn free_member_refs<'a>(members: Option<&BTreeSet<&str>>, params: &'a [Param], r
         return out;
     }
     let mut chain: Vec<Shadow<'a>> = Vec::new();
-    let mut scope = NO_SHADOW;
-    for p in params {
-        scope = bind(&mut chain, scope, members, p.name.as_str());
-    }
+    let scope = bind_params(&mut chain, NO_SHADOW, members, params);
     // Parameters exist only for a function dependency walk, whose root is its body.
     let mut work = vec![match root {
         Work::B(stmts, tail, _) => Work::B(stmts, tail, scope),
@@ -1531,8 +1609,8 @@ fn free_member_refs<'a>(members: Option<&BTreeSet<&str>>, params: &'a [Param], r
                         if members.is_none() {
                             work.extend(p.ty.as_ref().map(Work::Type));
                         }
-                        inner = bind(&mut chain, inner, members, p.name.as_str());
                     }
+                    inner = bind_params(&mut chain, inner, members, params);
                     work.push(Work::E(body, inner));
                 }
                 Expr::Call { callee, args, .. } => {
@@ -1597,12 +1675,10 @@ fn free_member_refs<'a>(members: Option<&BTreeSet<&str>>, params: &'a [Param], r
                             cur = bind(&mut chain, cur, members, name.as_str());
                             i += 1;
                         }
-                        Stmt::LetTuple { parts, value, .. } => {
+                        Stmt::LetPat { pattern, value, .. } => {
                             work.push(Work::E(value, cur));
-                            for part in parts {
-                                for (name, _) in part.bindings() {
-                                    cur = bind(&mut chain, cur, members, name);
-                                }
+                            for (name, _) in pattern.bindings() {
+                                cur = bind(&mut chain, cur, members, name);
                             }
                             i += 1;
                         }
@@ -1625,8 +1701,8 @@ fn free_member_refs<'a>(members: Option<&BTreeSet<&str>>, params: &'a [Param], r
                                         if members.is_none() {
                                             work.extend(p.ty.as_ref().map(Work::Type));
                                         }
-                                        inner = bind(&mut chain, inner, members, p.name.as_str());
                                     }
+                                    inner = bind_params(&mut chain, inner, members, params);
                                     work.push(Work::block(body, inner));
                                 }
                             }
@@ -1664,9 +1740,12 @@ fn free_member_refs<'a>(members: Option<&BTreeSet<&str>>, params: &'a [Param], r
                             i += 1;
                         }
                         // As `For`, the list standing for the bounds.
-                        Stmt::ForEach { var, list, body, .. } => {
+                        Stmt::ForEach { pattern, list, body, .. } => {
                             work.push(Work::E(list, cur));
-                            let inner = bind(&mut chain, cur, members, var.name.as_str());
+                            let mut inner = cur;
+                            for (name, _) in pattern.bindings() {
+                                inner = bind(&mut chain, inner, members, name);
+                            }
                             work.push(Work::block(body, inner));
                             i += 1;
                         }
@@ -2178,10 +2257,17 @@ fn lower_expr_at(g: &mut Lower<'_>, expr: &Expr, spans: &mut Vec<(NodeId, Span)>
             // `id` is read before `body` is lowered, so `id` precedes every id minted inside `body`.
             let id = g.fresh();
             spans.push((id, *span));
-            let mut log = Flags::new();
-            let inner = lower_ctl_expr_at(g, body, Cx::body(id), &mut log, spans);
-            let inner = Box::new(with_return_at(g, id, inner, &log, *span, spans));
-            Core::Lambda(id, params.iter().map(|p| p.name.clone()).collect(), inner)
+            let (names, inner) = params_at(
+                g,
+                params,
+                |g, spans| {
+                    let mut log = Flags::new();
+                    let inner = lower_ctl_expr_at(g, body, Cx::body(id), &mut log, spans);
+                    with_return_at(g, id, inner, &log, *span, spans)
+                },
+                spans,
+            );
+            Core::Lambda(id, names, Box::new(inner))
         }
         Expr::Qualified { ty, variant, span, .. } => match variant_of(ty, variant) {
             Some((tag, fields)) => path_at(g, tag, fields, *span, spans),
@@ -3367,12 +3453,24 @@ fn refutable(p: &Pattern) -> bool {
         | PatternKind::Char(_)
         | PatternKind::Str(_) => true,
         PatternKind::Tuple(parts) => parts.iter().any(refutable),
+        PatternKind::Record { fields, .. } => fields.iter().any(|f| refutable(&f.pattern)),
         PatternKind::List { items, tail } => tail.is_none() || !items.is_empty(),
         PatternKind::Or(alternatives) => alternatives.iter().all(refutable),
         PatternKind::Variant { ty, fields, .. } => {
             !single_variant(ty) || fields.as_deref().unwrap_or_default().iter().any(refutable)
         }
     }
+}
+
+/// A record pattern's written fields, each with its place in the declaration, in declaration order. A
+/// record's value is its fields' cells in that order with no tag, so field `k` is the `$head` after `k`
+/// `$tail`s. A field the declaration lacks, which only an ill-typed pattern writes, is left out.
+fn record_slots<'a>(name: &str, fields: &'a [FieldPat]) -> Vec<(usize, &'a Pattern)> {
+    let declared = with_sums(|sums| sums.record(name).map(|rec| rec.fields.clone())).unwrap_or_default();
+    let mut slots: Vec<(usize, &Pattern)> =
+        fields.iter().filter_map(|f| declared.iter().position(|d| *d == f.name).map(|k| (k, &f.pattern))).collect();
+    slots.sort_by_key(|&(k, _)| k);
+    slots
 }
 
 /// Does `p` bind a name?
@@ -3425,6 +3523,22 @@ impl<'a> Plan<'a> {
                     if refutable(part) {
                         let head = self.child(cur, "$head", part.span);
                         self.test(part, head, out);
+                    }
+                }
+            }
+            PatternKind::Record { name, fields, .. } => {
+                let slots = record_slots(name, fields);
+                let Some(last) = slots.iter().rposition(|(_, field)| refutable(field)) else { return };
+                let mut cur = at;
+                let mut place = 0;
+                for &(k, field) in slots.iter().take(last + 1) {
+                    while place < k {
+                        cur = self.child(cur, "$tail", field.span);
+                        place += 1;
+                    }
+                    if refutable(field) {
+                        let head = self.child(cur, "$head", field.span);
+                        self.test(field, head, out);
                     }
                 }
             }
@@ -3497,6 +3611,22 @@ impl<'a> Plan<'a> {
             | PatternKind::Char(_)
             | PatternKind::Str(_) => {}
             PatternKind::Tuple(parts) => self.bind_parts(parts, at, out),
+            PatternKind::Record { name, fields, .. } => {
+                let slots = record_slots(name, fields);
+                let Some(last) = slots.iter().rposition(|(_, field)| binds_any(field)) else { return };
+                let mut cur = at;
+                let mut place = 0;
+                for &(k, field) in slots.iter().take(last + 1) {
+                    while place < k {
+                        cur = self.child(cur, "$tail", field.span);
+                        place += 1;
+                    }
+                    if binds_any(field) {
+                        let head = self.child(cur, "$head", field.span);
+                        self.binds(field, head, out);
+                    }
+                }
+            }
             PatternKind::Variant { fields, .. } => {
                 let fields = fields.as_deref().unwrap_or_default();
                 let Some(last) = fields.iter().rposition(binds_any) else { return };
