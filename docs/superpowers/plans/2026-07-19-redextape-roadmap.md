@@ -59085,3 +59085,71 @@ copy made and dropped at every level. The tables for what lowering builds and th
 
 - A nest of `let`s over blocks with no exit still lints in about twice `fcf9a10a`'s time (0.062 s against 0.030 s
   above); this lane did not trace why.
+
+#### FIELD CHAINS PAY FOR THEIR RECEIVER'S HEIGHT IN REDEXTAPE AND rxC (2026-12-19 UTC, branch `parser-chain-depth`, on `main` at `e1333357` (#329))
+
+#327 charged each rxML field read a parse level on top of its receiver's height. redextape's projections and field
+reads and rxC's member reads still charged from the depth their atom began at and gave the levels back when the
+chain ended, so chains under parentheses, `((t.0…).0…).0…`, each fitting alone, built a spine tens of thousands of
+reads deep inside `MAX_TOKENS`; in redextape, chains in a call's or method's arguments, `g(g(t.0…).0…)`, did the
+same, because the reads after a call never counted its arguments. Both parsers now keep `height`, the deepest
+`depth` reached since the innermost chain began reading its receiver. Every place that raises `depth` goes through
+`descend`, which raises `height` too, and redextape's pattern frames and assignment paths, which count levels
+without moving `depth`, raise it through `reach`. A chain charges its reads from its receiver's height, gives them
+back when it ends, and folds its height into the enclosing one, as rxML's `atom` does. A redextape call's or
+method's arguments are read from the depth the chain began at, and the reads after it stand on the higher of the
+chain so far and the arguments' height.
+
+##### WHAT A PERSON SEES
+
+- A nest of chains under parentheses, call arguments or method arguments, each chain fitting alone at its level
+  (296 levels and 44,252 reads under parentheses), is refused at the read that crosses the limit: redextape with
+  "field chain nested too deeply" for `.x` and "projection chain nested too deeply" for `.0`, rxC (parentheses
+  only) with "expression nested too deeply". `redextape fmt` exits 2, `run` and `lint` exit 1.
+- Two chains side by side, `[t.0…, t.0…]` or `g(p.x…, p.x…)`, each still take the whole budget, as one deep
+  argument does after more calls of the same shape, `t.m(D).m(D).m(D)`, and a chain on a shallow receiver,
+  `((t.0).0).0`, runs as before.
+- A chain on a receiver that is itself deep fits fewer reads than before: the receiver's height now counts, and with
+  it a deep pattern or assignment path inside the receiver.
+
+##### WHAT IT MEASURED
+
+- On `ce55a8a4`, the paren nests: the debug CLI's `redextape fmt` overflowed its stack on both redextape nests
+  (exit 134), and the release CLI formatted them (exit 0). `run` and `lint` stopped at typeck's own depth guard,
+  "expression nested too deeply" (exit 1), in redextape and rxC; rxC has no formatter. The whole-branch review's
+  call and method nests, up to 290 levels and 43,935 reads, also overflowed the debug `fmt` (exit 134) on this
+  branch's first fix. After this branch every one is refused in the parser, debug and release alike (`fmt` exit 2).
+- The deepest group that fits in one argument stays 297 in `t.m(D)`, `t.m(D).m(D).m(D)`, `g(D)` and
+  `g(D)(D)(D)`, as on `ce55a8a4`; in `t.0.m(D)` it goes from 296 to 297, the arguments no longer standing on the
+  read before them. A hundred-deep pattern or assignment path in a receiver leaves its chain 196 reads where one level
+  leaves 295.
+
+##### DECISIONS
+
+- **A call or method costs no level of its own.** The printer walks their spines iteratively. Its arguments stand
+  beside the chain, read from the depth the chain began at, so `x.m(D).m(D)…` does not pile its `D`s up, and the
+  reads after it count on top of them.
+- **rxC and rxML have no such gap.** An rxC call is a primary, so its arguments are inside the height its member reads
+  start from, and an rxML field read applies to an atom. rxML needed nothing else: its only charged-and-given-back
+  construct is the field chain #327 fixed, its types count their own depth, and its operator chains are walked
+  iteratively.
+- **rxC's assignment paths raise no mark**: no rxC expression holds a statement, so a path is never inside a
+  receiver.
+- **rxC keeps "expression nested too deeply"** for a member chain, the message it gave before.
+
+##### THE SABOTAGES
+
+Each alone, then restored from a saved copy and compared equal:
+
+- redextape's chain charged from the atom's start depth again: the paren nest of `.0` parses, and the deep-pattern
+  receiver leaves 298 reads, as the shallow one does.
+- rxC's chain charged from the primary's start depth again: the nest draws no refusal where the test expects one.
+- Arguments read from the chain's current depth: `t.m(D).m(D).m(D)` fits a shallower `D` than `t.m(D)`.
+- The reads after a call not raised to its arguments' height: the nest of `.0` under `g(` parses.
+- No mark for pattern frames: a hundred-deep pattern leaves 296 reads, as one level does.
+- No mark for assignment paths: a hundred-long path leaves 295 reads, as one does.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **Uncharged spines** (calls, method chains, rxML's curried application and operator chains) stay bounded only by
+  the iterative walks over them and typeck's `MAX_TYPE_DEPTH`.

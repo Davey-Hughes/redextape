@@ -78,6 +78,7 @@ fn parse_as(src: &str, library: bool) -> Parsed {
         pos: 0,
         depth: 0,
         depth_limit: MAX_PARSE_DEPTH,
+        height: 0,
         diags: Vec::new(),
         recorded: 0,
         tags: HashMap::new(),
@@ -105,6 +106,9 @@ struct Parser<'a> {
     pos: usize,
     depth: u32,
     depth_limit: u32,
+    /// The deepest `depth` reached since the innermost member chain began reading its receiver, which is
+    /// where that receiver's tree ends: see `postfix`.
+    height: u32,
     diags: Vec<Diagnostic>,
     recorded: usize,
     /// Each tag the top level declares and what declares it, the first declaration's when two do.
@@ -775,7 +779,7 @@ impl Parser<'_> {
     /// `nat`, `char`, `bool` or `list<T>`. A reserved type word, or `string`, is refused and read as a type
     /// left to inference, so the declaration it starts still binds its name for navigation.
     fn ty(&mut self) -> PResult<TypeExpr> {
-        self.depth += 1;
+        self.descend();
         let r = self.ty_inner();
         self.depth -= 1;
         let ty = r?;
@@ -882,7 +886,7 @@ impl Parser<'_> {
     /// `{ statements }`, with no tail: a C block has no value.
     fn block(&mut self) -> PResult<Block> {
         let open = self.expect(Tok::LBrace, "`{`")?;
-        self.depth += 1;
+        self.descend();
         if self.depth > self.depth_limit {
             self.depth -= 1;
             return Err(Diagnostic::error(open.span, "block nested too deeply"));
@@ -930,7 +934,7 @@ impl Parser<'_> {
             return self.block();
         }
         let at = self.peek().span;
-        self.depth += 1;
+        self.descend();
         if self.depth > self.depth_limit {
             self.depth -= 1;
             return Err(Diagnostic::error(at, "block nested too deeply"));
@@ -1214,7 +1218,7 @@ impl Parser<'_> {
         let scrutinee = self.expr_without_comma()?;
         self.expect(Tok::RParen, "`)`")?;
         let open = self.expect(Tok::LBrace, "`{`")?;
-        self.depth += 1;
+        self.descend();
         if self.depth > self.depth_limit {
             self.depth -= 1;
             return Err(Diagnostic::error(open.span, "block nested too deeply"));
@@ -1427,7 +1431,7 @@ impl Parser<'_> {
     // Expressions, loosest first: `?:`, `||`, `&&`, `== !=`, `< <= > >=`, `+ -`, `* / %`, then prefix `!`.
 
     fn expr(&mut self) -> PResult<Expr> {
-        self.depth += 1;
+        self.descend();
         let r = if self.depth > self.depth_limit {
             Err(Diagnostic::error(self.peek().span, "expression nested too deeply"))
         } else {
@@ -1447,7 +1451,7 @@ impl Parser<'_> {
     /// second value is read by `expr`, so a chain groups to the right.
     fn conditional(&mut self, cond: Expr) -> PResult<Expr> {
         self.bump();
-        self.depth += 1;
+        self.descend();
         let r = if self.depth > self.depth_limit {
             Err(Diagnostic::error(self.peek().span, "expression nested too deeply"))
         } else {
@@ -1531,7 +1535,7 @@ impl Parser<'_> {
         match t.kind {
             Tok::Bang => {
                 self.bump();
-                self.depth += 1;
+                self.descend();
                 let r = if self.depth > self.depth_limit {
                     Err(Diagnostic::error(self.peek().span, "expression nested too deeply"))
                 } else {
@@ -1554,16 +1558,37 @@ impl Parser<'_> {
         }
     }
 
+    /// One level deeper. Every tree level a recursive pass descends into inside an expression costs a parse
+    /// level here, so `height` rises with it. An assignment path is counted apart: it is a statement, and no
+    /// rxC expression holds one.
+    fn descend(&mut self) {
+        self.depth += 1;
+        self.height = self.height.max(self.depth);
+    }
+
     /// A primary and the members read from it, `e.a.b`, each counted against the nesting cap as the
-    /// type checker walks them.
+    /// type checker walks them, **ON TOP OF THE PRIMARY'S HEIGHT**: every tree level a recursive pass
+    /// descends into costs a parse level while it is parsed, so `height` after the primary is where its
+    /// tree ends, and charged from there `((p.a…).a…).a…` cannot stack chains that each fit into a
+    /// spine past the cap. The levels are given back when the chain ends, and its height folds into the
+    /// enclosing one.
     fn postfix(&mut self) -> PResult<Expr> {
+        let (depth, height) = (self.depth, self.height);
+        self.height = depth;
+        let r = self.postfix_inner();
+        self.depth = depth;
+        self.height = height.max(self.height);
+        r
+    }
+
+    fn postfix_inner(&mut self) -> PResult<Expr> {
         let mut e = self.primary()?;
-        let depth = self.depth;
-        let r = loop {
+        self.depth = self.height;
+        loop {
             if self.eat(Tok::Dot).is_none() {
                 break Ok(e);
             }
-            self.depth += 1;
+            self.descend();
             if self.depth > self.depth_limit {
                 break Err(Diagnostic::error(self.peek().span, "expression nested too deeply"));
             }
@@ -1581,9 +1606,7 @@ impl Parser<'_> {
             if let Some(call) = self.eat(Tok::LParen) {
                 break Err(Diagnostic::error(call.span, "only a named function can be called"));
             }
-        };
-        self.depth = depth;
-        r
+        }
     }
 
     /// A value for a variable, member or list item of written type `ty`: where `ty` holds a struct, a
@@ -1594,7 +1617,7 @@ impl Parser<'_> {
     }
 
     fn init_typed(&mut self, ty: &TypeExpr) -> PResult<Expr> {
-        self.depth += 1;
+        self.descend();
         let r = match &ty.kind {
             TypeExprKind::Named { name, args, .. } if name == "List" && args.len() == 1 => {
                 let open_at = self.pos;
@@ -2142,5 +2165,49 @@ mod tests {
         assert!(parsed.program.is_none());
         assert!(parsed.diags[0].message.starts_with("program too large"), "{:?}", parsed.diags[0]);
         assert_eq!(Language::C.parse(&src, ParseFor::Nav).0, None, "navigation refuses it too");
+    }
+
+    /// A member chain is charged from its receiver's height, so chains under parentheses,
+    /// `((p.x…).x…).x…`, add up rather than each fitting alone: every chain of the nest fits at its own
+    /// paren level, the whole is a spine past twenty thousand reads, and it is refused at the second read
+    /// of the chain around the innermost, which fills the cap. Two chains side by side each still get the
+    /// whole budget.
+    #[test]
+    fn chains_under_parentheses_count_their_receivers_height() {
+        let src = |body: &str| {
+            format!(
+                "struct r {{ nat x; }};\nnat g(nat a, nat b) {{ return a; }}\nnat f(struct r p) {{ return {body}; }}\nnat main() {{ return 0; }}"
+            )
+        };
+        let parses = |body: &str| super::parse(&src(body)).diags.is_empty();
+        let budget = |body: &dyn Fn(usize) -> String| {
+            let (mut lo, mut hi) = (0, crate::parser::MAX_PARSE_DEPTH as usize);
+            while lo < hi {
+                let mid = (lo + hi).div_ceil(2);
+                if parses(&body(mid)) { lo = mid } else { hi = mid - 1 }
+            }
+            lo
+        };
+        let chain = |k: usize| format!("p{}", ".x".repeat(k));
+        let alone = budget(&|k| format!("g({}, 0)", chain(k)));
+        assert_eq!(budget(&|k| format!("g({}, {})", chain(k), chain(k))), alone, "side by side");
+        let at_level = |j: usize| budget(&|k| format!("{}{}{}", "(".repeat(j), chain(k), ")".repeat(j)));
+        let reads: Vec<usize> = (0..).map(at_level).take_while(|&b| b >= 3).map(|b| b - 1).collect();
+        let n = reads.len() - 1;
+        let mut body = format!("{}{}", "(".repeat(n), chain(reads[n]));
+        for k in reads[..n].iter().rev() {
+            body.push(')');
+            body.push_str(&".x".repeat(*k));
+        }
+        assert!(reads.iter().sum::<usize>() > 20_000, "the nest is {} reads", reads.iter().sum::<usize>());
+        let nest = src(&body);
+        let crossing = nest.find(&body).expect("the body") + body.find(')').expect("a closing parenthesis") + 4;
+        assert_eq!(&nest[crossing..=crossing], "x");
+        let diags = super::parse(&nest).diags;
+        let at: Vec<_> =
+            diags.iter().filter(|d| d.message == "expression nested too deeply").map(|d| d.span.start).collect();
+        assert_eq!(at, [crossing], "{diags:?}");
+        let shallow = "struct b { nat v; };\nstruct a { struct b w; };\nnat main() { struct a x = {.w = {.v = 7}}; return ((x.w).v); }";
+        assert_eq!(value(shallow), Value::Nat(7));
     }
 }

@@ -255,7 +255,8 @@ turn.
 
 **Depth limits.** Switches and contextual struct initializers use a lower parser depth limit because
 they add parser frames and AST levels. Member reads and assignment targets count each member against
-the enclosing depth limit, including targets in `for` clauses.
+the enclosing depth limit, including targets in `for` clauses; a read's members count on top of the
+deepest level its receiver reached, so chains under parentheses add up.
 
 ### rxML
 

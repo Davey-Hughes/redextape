@@ -126,6 +126,7 @@ fn parse_inner(src: &str) -> (Parsed<'_>, Vec<Diagnostic>, Completeness) {
         pos: 0,
         depth: 0,
         depth_limit: MAX_PARSE_DEPTH,
+        height: 0,
         diags: Vec::new(),
         recovered: 0,
         open_if_end: usize::MAX,
@@ -190,6 +191,9 @@ struct Parser<'a> {
     pos: usize,
     depth: u32,
     depth_limit: u32,
+    /// The deepest `depth` reached since the innermost postfix chain began reading its receiver, which is
+    /// where that receiver's tree ends: see `parse_postfix`.
+    height: u32,
     /// Diagnostics recovery recorded rather than propagated through `PResult`.
     diags: Vec<Diagnostic>,
     /// How many times recovery fired. `parse_full` answers `None` when this is non-zero, which is
@@ -856,6 +860,7 @@ impl Parser<'_> {
             if self.depth + u32::try_from(path.len()).unwrap_or(u32::MAX) >= self.depth_limit {
                 return Err(Diagnostic::error(seg.span, "field path nested too deeply"));
             }
+            self.reach(self.depth + u32::try_from(path.len() + 1).unwrap_or(u32::MAX));
             path.push(Param { name: self.text(seg.span), span: seg.span, ty: None, pattern: None });
         }
         // The caller saw `=` or a compound token here, so the `expect` only ever passes.
@@ -919,7 +924,7 @@ impl Parser<'_> {
     /// wrapper/inner split: the check wraps `parse_braced_block_inner` so every nesting level is
     /// counted and every return path (`Ok` and `?`-propagated `Err`) decrements `self.depth`.
     fn parse_braced_block(&mut self) -> PResult<Block> {
-        self.depth += 1;
+        self.descend();
         if self.depth > self.depth_limit {
             self.depth -= 1;
             return Err(Diagnostic::error(self.peek().span, "block nested too deeply"));
@@ -978,7 +983,7 @@ impl Parser<'_> {
     /// guard lives. The check wraps `parse_binary_inner` so every nesting level is counted and every
     /// return path (`Ok` and `?`-propagated `Err`) decrements `self.depth`.
     fn parse_binary(&mut self, min_bp: u8, allow_lazy_ops: bool) -> PResult<Expr> {
-        self.depth += 1;
+        self.descend();
         if self.depth > self.depth_limit {
             self.depth -= 1;
             return Err(Diagnostic::error(self.peek().span, "expression nested too deeply"));
@@ -1015,7 +1020,7 @@ impl Parser<'_> {
         if self.peek().kind != TokenKind::Bang {
             return self.parse_postfix();
         }
-        self.depth += 1;
+        self.descend();
         if self.depth > self.depth_limit {
             self.depth -= 1;
             return Err(Diagnostic::error(self.peek().span, "expression nested too deeply"));
@@ -1034,29 +1039,49 @@ impl Parser<'_> {
         Ok(Expr::Not { operand: Box::new(operand), span })
     }
 
+    /// One level deeper. Every tree level a recursive pass descends into costs a parse level here or in
+    /// `reach`, so `height` rises with it.
+    fn descend(&mut self) {
+        self.depth += 1;
+        self.reach(self.depth);
+    }
+
+    /// A tree level at `level`, counted without moving `depth`, as a pattern or an assignment path is.
+    fn reach(&mut self, level: u32) {
+        self.height = self.height.max(level);
+    }
+
     /// Atoms followed by any run of call `(...)`, method `.m(...)` and projection `.k` postfixes.
     ///
-    /// **EACH PROJECTION COSTS ONE LEVEL OF `MAX_PARSE_DEPTH`**, given back when the chain ends.
-    /// Calls and methods do not: the printer walks their spines iteratively (`postfix_chain`), but a
-    /// projection prints, typechecks and desugars by recursing into its receiver, so an unbounded
-    /// `t.0.0.0...` would overflow the stack where `t.f().f()...` does not.
+    /// **EACH PROJECTION OR FIELD READ COSTS ONE LEVEL OF `MAX_PARSE_DEPTH`, ON TOP OF ITS RECEIVER'S
+    /// HEIGHT.** A projection prints, typechecks and desugars by recursing into its receiver, and every
+    /// tree level a recursive pass descends into costs a parse level while it is parsed, so `height`
+    /// after the atom is where the receiver's tree ends. Charged from there, `((t.0…).0…).0…` cannot
+    /// stack chains that each fit into a spine past the limit; the levels are given back when the chain
+    /// ends, and its height folds into the enclosing one.
     fn parse_postfix(&mut self) -> PResult<Expr> {
-        let saved = self.depth;
+        let (depth, height) = (self.depth, self.height);
+        self.height = depth;
         let r = self.parse_postfix_inner();
-        self.depth = saved;
+        self.depth = depth;
+        self.height = height.max(self.height);
         r
     }
 
     fn parse_postfix_inner(&mut self) -> PResult<Expr> {
+        let start = self.depth;
         let mut e = self.parse_atom()?;
         if self.pos == self.open_if_end {
             return Ok(e);
         }
+        self.depth = self.height;
         loop {
             match self.peek().kind {
+                // Calls and methods cost no level of their own: the printer walks their spines iteratively
+                // (`postfix_chain`). Their arguments are read by `arguments`.
                 TokenKind::LParen => {
                     self.bump();
-                    let args = self.allowing_struct(|p| p.parse_expr_list(TokenKind::RParen))?;
+                    let args = self.arguments(start)?;
                     let close = self.expect(TokenKind::RParen, "`)`")?;
                     let span = e.span().merge(close.span);
                     e = Expr::Call { callee: Box::new(e), args, span };
@@ -1065,7 +1090,7 @@ impl Parser<'_> {
                     self.bump();
                     let index_tok = self.bump();
                     let TokenKind::Nat(index) = index_tok.kind else { unreachable!("checked by the guard") };
-                    self.depth += 1;
+                    self.descend();
                     if self.depth > self.depth_limit {
                         return Err(Diagnostic::error(index_tok.span, "projection chain nested too deeply"));
                     }
@@ -1078,7 +1103,7 @@ impl Parser<'_> {
                     let name = self.text(name_tok.span);
                     if self.peek().kind != TokenKind::LParen {
                         // A field read recurses into its receiver as a projection does, so costs a level.
-                        self.depth += 1;
+                        self.descend();
                         if self.depth > self.depth_limit {
                             return Err(Diagnostic::error(name_tok.span, "field chain nested too deeply"));
                         }
@@ -1087,7 +1112,7 @@ impl Parser<'_> {
                         continue;
                     }
                     self.bump();
-                    let args = self.allowing_struct(|p| p.parse_expr_list(TokenKind::RParen))?;
+                    let args = self.arguments(start)?;
                     let close = self.expect(TokenKind::RParen, "`)`")?;
                     let span = e.span().merge(close.span);
                     e = Expr::Method { recv: Box::new(e), name, name_span: name_tok.span, args, span };
@@ -1096,6 +1121,18 @@ impl Parser<'_> {
             }
         }
         Ok(e)
+    }
+
+    /// A call's or method's arguments, read from `start`, the depth the chain began at: they hang off one
+    /// node of the chain beside its receiver, not on top of it, so `x.m(D).m(D)…` does not stack its `D`s.
+    /// The reads after the call stand on the higher of the chain so far and the arguments' height.
+    fn arguments(&mut self, start: u32) -> PResult<Vec<Expr>> {
+        let (depth, height) = (self.depth, self.height);
+        (self.depth, self.height) = (start, start);
+        let args = self.allowing_struct(|p| p.parse_expr_list(TokenKind::RParen));
+        let reach = self.height;
+        (self.depth, self.height) = (depth.max(reach), height.max(reach));
+        args
     }
 
     fn parse_expr_list(&mut self, close: TokenKind) -> PResult<Vec<Expr>> {
@@ -1392,7 +1429,7 @@ impl Parser<'_> {
     /// so a type nested in a type nested in a closure all counts against one limit. A function type's
     /// result is a whole type, so it runs to whatever cannot continue one: `,` `)` `>` `|` `=` `{`.
     fn parse_type(&mut self) -> PResult<TypeExpr> {
-        self.depth += 1;
+        self.descend();
         if self.depth > self.depth_limit {
             self.depth -= 1;
             return Err(Diagnostic::error(self.peek().span, "type nested too deeply"));
@@ -1564,7 +1601,7 @@ impl Parser<'_> {
     /// on nested `if`s bounded only by that limit, and `redextape fmt` reaches the printer without
     /// typeck's guard.
     fn parse_else_if(&mut self) -> PResult<Expr> {
-        self.depth += 1;
+        self.descend();
         if self.depth > self.depth_limit {
             self.depth -= 1;
             return Err(Diagnostic::error(self.peek().span, "expression nested too deeply"));
@@ -1693,6 +1730,7 @@ impl Parser<'_> {
                 if self.depth as usize + frames.len() >= self.depth_limit as usize {
                     return Err(Diagnostic::error(token.span, "pattern nested too deeply"));
                 }
+                self.reach(self.depth + u32::try_from(frames.len() + 1).unwrap_or(u32::MAX));
                 if matches!(token.kind, TokenKind::LParen | TokenKind::LBracket) {
                     frames.push(PatternFrame {
                         open: self.bump(),
@@ -2253,6 +2291,103 @@ mod tests {
         let formatted = crate::format(&src).expect("formats");
         assert_eq!(crate::format(&formatted).as_deref(), Ok(formatted.as_str()));
         assert!(!crate::typeck::typecheck(&prog.unwrap()).is_empty(), "a projection on a Nat is a type error");
+    }
+
+    /// A chain is charged from its receiver's height, and the reads after a call or method from its
+    /// arguments', so chains nested under groups or arguments, `((t.0…).0…).0…`, add up rather than each
+    /// fitting alone: every chain of the nest fits at its own level, the whole is a spine past twenty
+    /// thousand reads, and it is refused at the second read of the chain around the innermost, which fills
+    /// the limit. Two chains side by side each still get the whole budget.
+    #[test]
+    fn chains_under_parentheses_count_their_receivers_height() {
+        for (program, read, message, shallow, value) in [
+            (
+                "fn f(t: (Nat, Nat)) -> Nat { BODY }\n0",
+                ".0",
+                "projection chain nested too deeply",
+                "let t = (((1, 2), 3), 4); ((t.0).0).0",
+                1,
+            ),
+            (
+                "struct R { x: R }\nfn f(t: R) -> R { BODY }\n0",
+                ".x",
+                "field chain nested too deeply",
+                "struct B { b: Nat } struct A { a: B } let v = A { a: B { b: 7 } }; (v.a).b",
+                7,
+            ),
+        ] {
+            let src = |body: &str| program.replace("BODY", body);
+            let parses = |body: &str| parse(&src(body)).1.is_empty();
+            // The most reads a chain of `body(k)` takes.
+            let budget = |body: &dyn Fn(usize) -> String| {
+                let (mut lo, mut hi) = (0, MAX_PARSE_DEPTH as usize);
+                while lo < hi {
+                    let mid = (lo + hi).div_ceil(2);
+                    if parses(&body(mid)) { lo = mid } else { hi = mid - 1 }
+                }
+                lo
+            };
+            let chain = |k: usize| format!("t{}", read.repeat(k));
+            let alone = budget(&|k| format!("[{}]", chain(k)));
+            assert_eq!(budget(&|k| format!("[{}, {}]", chain(k), chain(k))), alone, "{read} side by side");
+            // Under a group, a call's argument and a method's argument alike: `((t.0…).0…)`, `g(g(t.0…).0…)`
+            // and `t.m(t.m(t.0…).0…)`.
+            for open in ["(", "g(", "t.m("] {
+                let at_level = |j: usize| budget(&|k| format!("{}{}{}", open.repeat(j), chain(k), ")".repeat(j)));
+                let reads: Vec<usize> = (0..).map(at_level).take_while(|&b| b >= 3).map(|b| b - 1).collect();
+                let n = reads.len() - 1;
+                let mut body = format!("{}{}", open.repeat(n), chain(reads[n]));
+                for k in reads[..n].iter().rev() {
+                    body.push(')');
+                    body.push_str(&read.repeat(*k));
+                }
+                let total: usize = reads.iter().sum();
+                assert!(total > 20_000, "{read} under {open}: the nest is {total} reads");
+                let nest = src(&body);
+                let crossing = nest.find(&body).expect("the body") + body.find(')').expect("a closing parenthesis") + 4;
+                assert_eq!(&nest[crossing..=crossing], &read[1..]);
+                let (prog, diags) = parse(&nest);
+                assert!(prog.is_none(), "{read} under {open}");
+                let at: Vec<_> = diags.iter().filter(|d| d.message == message).map(|d| d.span.start).collect();
+                assert_eq!(at, [crossing], "{read} under {open}: {diags:?}");
+            }
+            assert_eq!(crate::run(shallow).ok(), Some(crate::value::Value::Nat(value)), "{shallow}");
+        }
+    }
+
+    /// A call's or method's arguments stand beside the chain, not on it: one deep argument fits as deep
+    /// after two more calls of the same shape as alone, `t.m(D).m(D).m(D)` and `g(D)(D)(D)`.
+    #[test]
+    fn arguments_stand_beside_the_chain_they_are_given_to() {
+        let parses = |body: &str| parse(&format!("fn f(t: (Nat, Nat)) -> Nat {{ {body} }}\n0")).1.is_empty();
+        let deepest = |shape: &dyn Fn(&str) -> String| {
+            let group = |k: usize| format!("{}t{}", "(".repeat(k), ")".repeat(k));
+            (1..).take_while(|&k| parses(&shape(&group(k)))).last().expect("one group fits")
+        };
+        let method = deepest(&|d| format!("t.m({d})"));
+        assert_eq!(deepest(&|d| format!("t.m({d}).m({d}).m({d})")), method);
+        let call = deepest(&|d| format!("g({d})"));
+        assert_eq!(deepest(&|d| format!("g({d})({d})({d})")), call);
+    }
+
+    /// A receiver's height counts the patterns and assignment paths inside it, which cost levels without
+    /// moving `depth`: a hundred-deep pattern or path in the receiver leaves its chain a hundred fewer reads.
+    #[test]
+    fn a_receivers_patterns_and_assignment_paths_count_toward_its_height() {
+        let reads = |receiver: &dyn Fn(usize) -> String, depth: usize| {
+            let fits = |k: usize| {
+                parse(&format!("fn f(t: (Nat, Nat)) -> Nat {{ {}{} }}\n0", receiver(depth), ".0".repeat(k)))
+                    .1
+                    .is_empty()
+            };
+            (0..).take_while(|&k| fits(k)).last().expect("no read fits")
+        };
+        let pattern = |p: usize| format!("(match t {{ {}y{} => t }})", "(".repeat(p), ")".repeat(p));
+        let path = |p: usize| format!("({{ let mut q = t; q{} = t; q }})", ".x".repeat(p));
+        for (what, receiver) in [("pattern", &pattern as &dyn Fn(usize) -> String), ("path", &path)] {
+            let (shallow, deep) = (reads(receiver, 1), reads(receiver, 100));
+            assert!(shallow >= deep + 99, "a {what} 100 deep leaves {deep} reads, 1 deep {shallow}");
+        }
     }
 
     #[test]
