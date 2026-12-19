@@ -8,9 +8,23 @@
 
 use crate::core::BinOp;
 use crate::tm::build::{Builder, MAX_MACHINE_STATES, RuleSpec, Slot};
+use crate::tm::cleanup;
 use crate::tm::encoding::{Encoding, stack_is_empty};
 use crate::tm::machine::{Machine, StateId};
 use crate::tm::rxm::{Instr, Program, Reg};
+
+/// What a `Call` frame saves of the `Loc` bank.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FrameMode {
+    /// The return tag at the frame's bottom and every `Loc` above it, so `Ret` restores one fixed-height
+    /// frame before it reads the tag. The as-built layout.
+    #[default]
+    FullBank,
+    /// Only the `Loc`s live after each call site, below a tag on top, so `Ret` reads the tag first and
+    /// restores just what that site's continuation reads. Falls back to `FullBank` where the liveness
+    /// analysis declines the program or the per-site restores pass `MAX_MACHINE_STATES`.
+    LiveLocs,
+}
 
 /// Upper bound on the register-field count a program may lay out on the REG tape. Mirrors
 /// `rxm.rs`'s `MAX_REGISTERS`: it keeps `init_reg`'s allocation bounded and every gadget's seek
@@ -157,8 +171,8 @@ impl SlotMap {
         1u32.saturating_add(self.n_loc).saturating_add(self.n_arg).saturating_add(u32::from(self.spare))
     }
 
-    /// The `Loc` bank size — the fields a `Call` frame saves/restores (slots `1..=n_loc`).
-    /// `push_frame`/`pop_frame_restore` unroll over this compile-time count.
+    /// The `Loc` bank size (slots `1..=n_loc`): the fields a full-bank `Call` frame saves and restores,
+    /// which `push_frame`/`pop_frame_restore` unroll over. A live-`Loc` frame saves some of them.
     pub(crate) fn n_loc(&self) -> u32 {
         self.n_loc
     }
@@ -228,7 +242,13 @@ fn refused(b: Builder, halt: StateId, overflow: StateId) -> (Machine, Vec<Option
 /// clearer, only longer.
 #[allow(clippy::many_single_char_names)]
 #[allow(clippy::too_many_lines, reason = "one arm per `Instr` variant")]
-fn lower_tm_all(prog: &Program, enc: &dyn Encoding) -> (Machine, Vec<Option<usize>>, StateId, bool) {
+fn lower_tm_all(
+    prog: &Program,
+    enc: &dyn Encoding,
+    mode: FrameMode,
+    // Under `FrameMode::LiveLocs`, whether a machine past the ceiling is built again with full-bank frames.
+    retry: bool,
+) -> (Machine, Vec<Option<usize>>, StateId, bool) {
     let sm = SlotMap::of(prog);
     let mut b = Builder::new();
     let n = prog.code.len();
@@ -272,7 +292,7 @@ fn lower_tm_all(prog: &Program, enc: &dyn Encoding) -> (Machine, Vec<Option<usiz
     // Successor entry for a (possibly past-the-end) instruction index.
     let succ = |k: usize| if k < n { pc[k] } else { halt };
 
-    // The `Loc` bank size: how many fields each `Call` frame saves/restores (slots `1..=n_loc`).
+    // The `Loc` bank size: how many fields a full-bank `Call` frame saves and restores (slots `1..=n_loc`).
     let n_loc = sm.n_loc();
     // Call sites in instruction order: `call_sites[c]` is the instruction index of call site `c`.
     // A `Call` pushes its ordinal `c` as the frame's return-tag; `Ret` reads it back to resume at
@@ -295,6 +315,14 @@ fn lower_tm_all(prog: &Program, enc: &dyn Encoding) -> (Machine, Vec<Option<usiz
     if frame_bank_unrepresentable(prog, &sm) {
         return refused(b, halt, overflow);
     }
+    // Under `FrameMode::LiveLocs`, each call site's live `Loc`s as REG slots, or `None` for full-bank
+    // frames: when the mode asks for them, when the analysis declines the program, or when no site
+    // saves fewer than the whole bank, where per-site restores would only repeat the shared one.
+    let live: Option<Vec<Vec<Slot>>> = (mode == FrameMode::LiveLocs && !call_sites.is_empty() && n_loc > 0)
+        .then(|| cleanup::live_locs_at_calls(prog))
+        .flatten()
+        .filter(|sites| sites.iter().any(|locs| locs.len() < n_loc as usize))
+        .map(|sites| sites.iter().map(|locs| locs.iter().map(|&k| sm.slot(Reg::Loc(k))).collect()).collect());
 
     let has_ret = prog.code.iter().any(|i| matches!(i, Instr::Ret));
     // One shared `Ret` handler (every `Ret` routes here). Built lazily, matching what the program can
@@ -302,16 +330,44 @@ fn lower_tm_all(prog: &Program, enc: &dyn Encoding) -> (Machine, Vec<Option<usiz
     //   - no `Ret` at all: no arm ever routes here — `halt` is an unused placeholder, and no frame
     //     gadgets are built.
     //   - `Ret`s but no `Call`s: a `Ret` always sees an empty stack, so build only the empty-stack
-    //     check (both branches halt — the non-empty branch is unreachable at runtime). Skips the
-    //     O(n_loc^2) `pop_frame_restore`/`dispatch_tag` chain entirely.
-    //   - `Call`s present: build the full handler — an empty stack halts defensively; otherwise
-    //     restore the caller's `Loc` bank, then walk the return-tag through the finite dispatch chain
-    //     to resume at the originating `Call`'s continuation.
+    //     check (both branches halt; the non-empty one is unreachable), and no frame gadget.
+    //   - `Call`s present: an empty stack halts defensively. Full-bank frames restore the caller's whole
+    //     `Loc` bank, then dispatch on the tag below it; live-`Loc` frames dispatch on the tag on top
+    //     first, then restore only the `Loc`s that call site saved. Either resumes at the originating
+    //     `Call`'s continuation.
     let ret_entry = if !has_ret {
         halt
     } else if call_sites.is_empty() {
         let re = b.state("ret");
         stack_is_empty(&mut b, re, halt, halt);
+        re
+    } else if let Some(live) = &live {
+        // Live-`Loc` frames carry the tag on top: dispatch on it first, then restore only the fields
+        // that site's frame saved. A site that saved none resumes straight from the dispatch.
+        let re = b.state("ret");
+        let dispatch_start = b.state("ret.disp");
+        stack_is_empty(&mut b, re, halt, dispatch_start);
+        let mut ret_exits = Vec::with_capacity(call_sites.len());
+        for (c, (&site, slots)) in call_sites.iter().zip(live).enumerate() {
+            if slots.is_empty() {
+                ret_exits.push(succ(site + 1));
+                continue;
+            }
+            let rs = b.state(format!("ret.r{c}"));
+            enc.pop_frame_slots(&mut b, rs, succ(site + 1), slots);
+            if b.overflowed() {
+                return if retry {
+                    lower_tm_all(prog, enc, FrameMode::FullBank, true)
+                } else {
+                    refused(b, halt, overflow)
+                };
+            }
+            ret_exits.push(rs);
+        }
+        enc.dispatch_tag(&mut b, dispatch_start, &ret_exits);
+        if b.overflowed() {
+            return if retry { lower_tm_all(prog, enc, FrameMode::FullBank, true) } else { refused(b, halt, overflow) };
+        }
         re
     } else {
         let re = b.state("ret");
@@ -379,12 +435,15 @@ fn lower_tm_all(prog: &Program, enc: &dyn Encoding) -> (Machine, Vec<Option<usiz
                 enc.jz(&mut b, pc[i], t, fall, sm.slot(*r));
             }
             Instr::Call(l) => {
-                // Push a frame tagged with this call's ordinal (saving the `Loc` bank), then jump to
-                // the target's entry (an unknown label defensively halts, matching `Jmp`/`Jz`).
+                // Push a frame tagged with this call's ordinal (the whole `Loc` bank, or this site's live
+                // `Loc`s), then jump to the target's entry (an unknown label halts, as `Jmp`/`Jz` do).
                 let c = call_ordinal[i];
                 let target = prog.label_index(l).map_or(halt, succ);
                 let after = b.state(format!("call{i}.j"));
-                enc.push_frame(&mut b, pc[i], after, n_loc, c as u64);
+                match live.as_ref().and_then(|sites| sites.get(c)) {
+                    Some(slots) => enc.push_frame_slots(&mut b, pc[i], after, slots, c as u64),
+                    None => enc.push_frame(&mut b, pc[i], after, n_loc, c as u64),
+                }
                 b.add_rule(after, RuleSpec::new(), target);
             }
             // Every `Ret` funnels into the one shared handler built above.
@@ -417,6 +476,11 @@ fn lower_tm_all(prog: &Program, enc: &dyn Encoding) -> (Machine, Vec<Option<usiz
         // that `Builder::state` hands back past the ceiling, growing the machine's rule count without
         // growing its state count.
         if b.overflowed() {
+            // Per-site restores can pass the ceiling where one shared restore fits, so live-`Loc` frames
+            // never refuse a program full-bank frames admit, unless the caller asked for them alone.
+            if live.is_some() && retry {
+                return lower_tm_all(prog, enc, FrameMode::FullBank, true);
+            }
             return refused(b, halt, overflow);
         }
     }
@@ -444,7 +508,17 @@ fn lower_tm_all(prog: &Program, enc: &dyn Encoding) -> (Machine, Vec<Option<usiz
 /// is what makes the state ceiling's refusal impossible to leave unhandled there.
 #[must_use]
 pub fn lower_tm_mapped(prog: &Program, enc: &dyn Encoding) -> Option<(Machine, Vec<Option<usize>>)> {
-    let (m, origins, _, was_refused) = lower_tm_all(prog, enc);
+    lower_tm_mapped_with(prog, enc, FrameMode::FullBank)
+}
+
+/// `lower_tm_mapped` with the `Call` frames `mode` asks for.
+#[must_use]
+pub fn lower_tm_mapped_with(
+    prog: &Program,
+    enc: &dyn Encoding,
+    mode: FrameMode,
+) -> Option<(Machine, Vec<Option<usize>>)> {
+    let (m, origins, _, was_refused) = lower_tm_all(prog, enc, mode, true);
     if was_refused { None } else { Some((m, origins)) }
 }
 
@@ -466,8 +540,22 @@ pub fn lower_tm_mapped(prog: &Program, enc: &dyn Encoding) -> Option<(Machine, V
 /// which a side-table field would break for a reason unrelated to what the machine computes.
 #[must_use]
 pub fn lower_tm_guarded(prog: &Program, enc: &dyn Encoding) -> Option<(Machine, StateId)> {
-    let (m, _, overflow, refused) = lower_tm_all(prog, enc);
+    lower_tm_guarded_with(prog, enc, FrameMode::FullBank)
+}
+
+/// `lower_tm_guarded` with the `Call` frames `mode` asks for.
+#[must_use]
+pub fn lower_tm_guarded_with(prog: &Program, enc: &dyn Encoding, mode: FrameMode) -> Option<(Machine, StateId)> {
+    let (m, _, overflow, refused) = lower_tm_all(prog, enc, mode, true);
     if refused { None } else { Some((m, overflow)) }
+}
+
+/// Whether `prog`'s live-`Loc` machine fits under `MAX_MACHINE_STATES` as laid out, without the full-bank retry
+/// `lower_tm_guarded_with` makes past the ceiling, for a caller that has built the full-bank machine already.
+/// Where live-`Loc` frames do not apply, that machine is the full-bank one.
+#[must_use]
+pub(crate) fn live_frames_fit(prog: &Program, enc: &dyn Encoding) -> bool {
+    !lower_tm_all(prog, enc, FrameMode::LiveLocs, false).3
 }
 
 /// The number of REG-bank fields `prog` needs — the argument `Encoding::init_reg` expects. Public
@@ -505,7 +593,13 @@ pub fn n_slots_of(prog: &Program) -> u32 {
 /// `prog` established elsewhere) and so have no use for the `Option`.
 #[must_use]
 pub fn lower_tm(prog: &Program, enc: &dyn Encoding) -> Machine {
-    lower_tm_all(prog, enc).0
+    lower_tm_with(prog, enc, FrameMode::FullBank)
+}
+
+/// `lower_tm` with the `Call` frames `mode` asks for.
+#[must_use]
+pub fn lower_tm_with(prog: &Program, enc: &dyn Encoding, mode: FrameMode) -> Machine {
+    lower_tm_all(prog, enc, mode, true).0
 }
 
 #[cfg(test)]
@@ -1161,5 +1255,237 @@ mod tests {
             run_tm_fitted(&get, &Unary::default(), TmCaps { steps: 50_000, cells: 50_000 }).0,
             TmRun::HitCap
         ));
+    }
+
+    // ---- Live-`Loc` frames (`FrameMode::LiveLocs`) ----
+
+    /// Run `prog` lowered under `mode` at `enc`'s width: the status, the decoded `Rr`, and whether
+    /// STACK still holds a mark.
+    fn run_in(prog: &Program, enc: &dyn Encoding, mode: FrameMode) -> (Status, Option<u64>, bool) {
+        use crate::tm::build::STACK;
+        let m = lower_tm_with(prog, enc, mode);
+        assert!(m.validate().is_empty(), "invalid machine: {:?}", m.validate());
+        let mut init = vec![Vec::new(); TAPES];
+        init[REG] = enc.init_reg(n_slots_of(prog));
+        init[WORK] = enc.init_work();
+        let (tapes, _, status, _) = simulate_final(&m, &init, CAPS);
+        let stacked = tapes[STACK].snapshot().0.iter().any(|&c| c != crate::tm::machine::BLANK);
+        (status, enc.decode_nat(&tapes[REG].snapshot().0, 0), stacked)
+    }
+
+    /// `src`'s optimized program, as `--optimize` lowers it.
+    fn optimized(language: crate::language::Language, src: &str) -> Program {
+        let (prog, ds) = language.parse(src, crate::language::ParseFor::Run);
+        assert!(ds.is_empty(), "parse errors: {ds:?}");
+        crate::tm::lower_program_mapped_as(&desugar(&prog.unwrap()), crate::tm::RxmForm::Optimized)
+            .expect("lowers")
+            .program
+    }
+
+    /// A program liveness declines lowers to the full-bank machine, so it still runs and still agrees.
+    ///
+    /// The second program is the one the entry check exists for: `g` reads `r0` without writing it,
+    /// so `call g` reads `r0` though a `Call` uses only `Arg`s, and a frame for `call f` that trusted
+    /// liveness would save nothing and hand `g` the `1` that `f` left behind instead of `7`.
+    #[test]
+    fn live_loc_frames_fall_back_on_malformed_programs() {
+        use Instr::{Call, Halt, Li, Mov, Ret};
+        let (rr, r0) = (Reg::Rr, Reg::Loc(0));
+        let reads_callers_loc =
+            Program { code: vec![Li(r0, 7), Call("f".into()), Halt, Mov(rr, r0), Ret], labels: vec![("f".into(), 3)] };
+        let reads_a_restored_loc = Program {
+            code: vec![Li(r0, 7), Call("f".into()), Call("g".into()), Halt, Li(r0, 1), Ret, Mov(rr, r0), Ret],
+            labels: vec![("f".into(), 4), ("g".into(), 6)],
+        };
+        for prog in [&reads_callers_loc, &reads_a_restored_loc] {
+            for enc in [&Unary::default() as &dyn Encoding, &Binary::default()] {
+                assert_eq!(run_in(prog, enc, FrameMode::LiveLocs), (Status::Halted, Some(7), false), "{prog:?}");
+                assert_eq!(lower_tm_with(prog, enc, FrameMode::LiveLocs), lower_tm(prog, enc), "{prog:?}");
+            }
+            assert_eq!(cleanup::live_locs_at_calls(prog), None, "liveness must decline {prog:?}");
+        }
+
+        // The shapes `cleanup` leaves alone, each lowered under live-`Loc` frames without a panic and
+        // to the very machine full-bank frames build.
+        let dead = || Li(Reg::Loc(9), 9);
+        let past = |n: usize| {
+            let mut code = vec![Li(rr, 1)];
+            code.extend(std::iter::repeat_n(dead(), n - 2));
+            code.push(Halt);
+            Program { code, labels: vec![] }
+        };
+        let program = |code: Vec<Instr>, labels: &[(&str, usize)]| Program {
+            code,
+            labels: labels.iter().map(|(l, i)| ((*l).to_owned(), *i)).collect(),
+        };
+        let cases = [
+            program(vec![dead(), Call("f".into()), Halt, Ret], &[("f", 9)]),
+            program(vec![Li(Reg::Loc(1), 1), Call("f".into()), Halt, Ret], &[("f", 3), ("f", 3)]),
+            program(vec![Call("f".into()), Halt, Li(Reg::Loc(1_000_000), 1), Ret], &[("f", 2)]),
+            program(vec![Li(Reg::Loc(1), 1), Call("f".into()), Mov(rr, Reg::Loc(1)), Halt, Li(rr, 1)], &[("f", 4)]),
+            program(
+                vec![Li(Reg::Loc(1), 1), Call("f".into()), Call("g".into()), Mov(rr, Reg::Loc(1)), Halt, dead(), Ret],
+                &[("f", 5), ("g", 6)],
+            ),
+            program(vec![Li(Reg::Loc(1), 1), Call("f".into()), Mov(rr, Reg::Loc(1)), Halt, Halt], &[("f", 4)]),
+            program(
+                vec![Li(Reg::Loc(1), 1), Call("f".into()), Mov(rr, Reg::Loc(1)), Halt, Mov(rr, Reg::Loc(3)), Ret],
+                &[("f", 4)],
+            ),
+            past(cleanup::MAX_CLEANUP_INSTRS + 1),
+        ];
+        for prog in &cases {
+            assert_eq!(cleanup::live_locs_at_calls(prog), None, "liveness must decline {:?}", prog.labels);
+            for enc in [&Unary::default() as &dyn Encoding, &Binary::default()] {
+                assert_eq!(lower_tm_with(prog, enc, FrameMode::LiveLocs), lower_tm(prog, enc), "{:?}", prog.labels);
+            }
+        }
+    }
+
+    /// A program whose per-site restores pass `MAX_MACHINE_STATES`, where the one shared restore
+    /// fits, is built with full-bank frames rather than refused.
+    ///
+    /// Four call sites that each keep all but one of `locs` locals: full-bank frames build four saves
+    /// and one restore, live-`Loc` frames four saves and four restores. At 300 locals both fit and the
+    /// machines differ; at 340 only full-bank frames fit, so live-`Loc` frames come back as them.
+    #[test]
+    fn live_loc_frames_fallback_on_state_ceiling() {
+        let calls_keeping_all_but_one = |locs: u32| {
+            let mut code: Vec<Instr> = (0..locs).map(|k| Instr::Li(Reg::Loc(k), 1)).collect();
+            code.extend(std::iter::repeat_n(Instr::Call("f".into()), 4));
+            // Every local but the last is read after the calls, so no frame saves the whole bank.
+            code.extend((1..locs - 1).map(|k| Instr::Bin(BinOp::Add, Reg::Loc(0), Reg::Loc(0), Reg::Loc(k))));
+            code.extend([Instr::Mov(Reg::Rr, Reg::Loc(0)), Instr::Halt, Instr::Li(Reg::Rr, 0), Instr::Ret]);
+            let f = code.len() - 2;
+            let prog = Program { code, labels: vec![("f".into(), f)] };
+            let live = cleanup::live_locs_at_calls(&prog).expect("liveness takes the program");
+            assert!(live.iter().all(|locs_at| locs_at.len() == locs as usize - 1), "{locs} locals");
+            prog
+        };
+        let enc = Unary::default();
+
+        let fits = calls_keeping_all_but_one(300);
+        let live = lower_tm_guarded_with(&fits, &enc, FrameMode::LiveLocs).expect("fits under the ceiling");
+        assert_ne!(Some(&live), lower_tm_guarded(&fits, &enc).as_ref(), "at 300 locals the frames are live-`Loc`");
+
+        let over = calls_keeping_all_but_one(340);
+        let full = lower_tm_guarded(&over, &enc).expect("full-bank frames fit under the ceiling");
+        assert_eq!(lower_tm_guarded_with(&over, &enc, FrameMode::LiveLocs), Some(full));
+    }
+
+    /// What live-`Loc` frames make three optimized programs cost on each encoding at its fitted
+    /// width, against full-bank frames on the same program: a move here is a change in what they do.
+    #[test]
+    fn live_loc_frame_step_goldens() {
+        use crate::language::Language;
+        use crate::tm::{
+            EncodingKind, RxmForm, TM_DEFAULT_CAPS, run_tm_described_program, run_tm_described_program_as,
+        };
+        let map_fold =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/src/examples/map-fold.rxml"))
+                .unwrap();
+        // Steps as [full-bank unary, live unary, full-bank binary, live binary]. The last program's `f`
+        // is recursive, so `inline` keeps its calls; its 234 does not fit the widest unary field, so its
+        // unary pair counts two overflowing runs.
+        let cases = [
+            (Language::Ml, map_fold.as_str(), [39379, 27851, 16187, 11728]),
+            (
+                Language::Redextape,
+                "fn fib(n) { if n <= 1 { n } else { fib(n - 1) + fib(n - 2) } } fib(7)",
+                [117_708, 83069, 46791, 32598],
+            ),
+            (
+                Language::Redextape,
+                "fn f(x) { if x > 9 { f(x - 1) } else { x + 1 } } \
+                 let a = f(1); let b = f(2); let c = f(3); a * 100 + b * 10 + c",
+                [26159, 17901, 8007, 6188],
+            ),
+        ];
+        let mut got = Vec::new();
+        for (language, src, _) in &cases {
+            let (ast, _) = language.parse(src, crate::language::ParseFor::Run);
+            let ty = crate::typeck::result_type(&ast.unwrap()).unwrap();
+            let prog = optimized(*language, src);
+            let mut row = [0; 4];
+            for (j, kind) in [EncodingKind::Unary, EncodingKind::Binary].into_iter().enumerate() {
+                let full = run_tm_described_program(&prog, kind, ty.clone(), TM_DEFAULT_CAPS).unwrap();
+                let live =
+                    run_tm_described_program_as(&prog, RxmForm::Optimized, kind, ty.clone(), TM_DEFAULT_CAPS).unwrap();
+                assert_eq!(live.header.width, full.header.width, "{src}");
+                let ran = |run: &crate::tm::TmRun| matches!(run, crate::tm::TmRun::Ran { .. });
+                let overflows = kind == EncodingKind::Unary && src.contains("a * 100");
+                assert_eq!((ran(&full.run), ran(&live.run)), (!overflows, !overflows), "{src} on {kind:?}");
+                assert!(
+                    live.steps < full.steps,
+                    "{src} on {kind:?}: {} live against {} full-bank",
+                    live.steps,
+                    full.steps
+                );
+                row[2 * j] = full.steps;
+                row[2 * j + 1] = live.steps;
+            }
+            got.push(row);
+        }
+        let want: Vec<[u64; 4]> = cases.iter().map(|case| case.2).collect();
+        assert_eq!(got, want);
+    }
+
+    /// Live-`Loc` frames bill the `Call` side to its instruction and the shared `Ret` side, its
+    /// empty-stack check, dispatch and every per-site restore, to scaffolding: a `ret` is its entry alone.
+    #[test]
+    fn live_loc_frames_bill_ret_restores_to_scaffolding() {
+        let prog = optimized(
+            crate::language::Language::Redextape,
+            "fn leaf(n) { if n > 30 { leaf(n - 1) } else { n * 2 } } fn work(n) { if n > 4 { work(n - 1) } else { \
+             let a = n + 1; let b = a + 2; let c = b + 3; let r = leaf(c); r + a } } work(4)",
+        );
+        // Each encoding's names for a frame save and a per-site restore.
+        for (enc, save, restore) in
+            [(&Unary::default() as &dyn Encoding, "pfs", "rfs"), (&Binary::default(), "bpfs", "bprs")]
+        {
+            let (m, origins) = lower_tm_mapped_with(&prog, enc, FrameMode::LiveLocs).expect("not refused");
+            assert_ne!(
+                (m.clone(), origins.clone()),
+                lower_tm_mapped(&prog, enc).unwrap(),
+                "live-`Loc` frames must be used"
+            );
+            let named = |prefix: &str| -> Vec<usize> {
+                m.states.iter().enumerate().filter(|(_, s)| s.name.starts_with(prefix)).map(|(s, _)| s).collect()
+            };
+            for i in 0..prog.code.len() {
+                let entry: Vec<usize> =
+                    m.states.iter().enumerate().filter(|(_, s)| s.name == format!("pc{i}")).map(|(s, _)| s).collect();
+                assert_eq!(entry.len(), 1, "pc{i}");
+                assert_eq!(origins[entry[0]], Some(i), "pc{i}");
+            }
+            // A `Call`'s save chain is named for its entry state, `pc{i}`.
+            for (i, _) in prog.code.iter().enumerate().filter(|(_, instr)| matches!(instr, Instr::Call(_))) {
+                let entry = m.states.iter().position(|s| s.name == format!("pc{i}")).unwrap();
+                let saves = named(&format!("{save}{entry}."));
+                assert!(!saves.is_empty(), "call {i} builds a frame save");
+                for s in saves {
+                    assert_eq!(origins[s], Some(i), "`{}` saves call {i}'s frame", m.states[s].name);
+                }
+            }
+            // The per-site restores, and the dispatch and site entries ahead of them.
+            let restores = named(restore);
+            assert!(!restores.is_empty(), "some site restores a local");
+            for s in restores {
+                assert_eq!(origins[s], None, "`{}` is scaffolding", m.states[s].name);
+            }
+            let ret = named("ret");
+            assert!(ret.iter().any(|&s| m.states[s].name == "ret.disp"));
+            assert!(ret.iter().any(|&s| m.states[s].name.starts_with("ret.r")), "some site restores a local");
+            for s in ret {
+                assert_eq!(origins[s], None, "`{}` is scaffolding", m.states[s].name);
+            }
+            let rets: Vec<usize> = (0..prog.code.len()).filter(|&i| matches!(prog.code[i], Instr::Ret)).collect();
+            assert!(!rets.is_empty(), "the program returns");
+            for i in rets {
+                let billed: Vec<&str> =
+                    (0..m.states.len()).filter(|&s| origins[s] == Some(i)).map(|s| m.states[s].name.as_str()).collect();
+                assert_eq!(billed, [format!("pc{i}")], "the states billed to `ret` at {i}");
+            }
+        }
     }
 }

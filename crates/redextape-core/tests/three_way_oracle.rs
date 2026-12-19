@@ -59,6 +59,7 @@ use redextape_test_support::{arb_expr_below, panic_message};
 use redextape_core::tm::cleanup::{cleanup, cleanup_without_copies};
 use redextape_core::tm::{
     Instr, Lowered, Program, Reg, RxmForm, lower_program_as, lower_program_mapped, reg_label, run_tm_described_program,
+    run_tm_described_program_as, run_tm_described_program_at_as,
 };
 use std::collections::BTreeSet;
 
@@ -4801,6 +4802,7 @@ const SWEPT: &[(&str, &[&str], Read)] = &[
     ("CONST_FOLD_FAULT_DEMOS", CONST_FOLD_FAULT_DEMOS, Read::Rxt),
     ("TAIL_CALL_CSE_DEMOS", TAIL_CALL_CSE_DEMOS, Read::Rxt),
     ("TAIL_CALL_CSE_FAULT_DEMOS", TAIL_CALL_CSE_FAULT_DEMOS, Read::Rxt),
+    ("LIVE_LOC_FRAME_DEMOS", LIVE_LOC_FRAME_DEMOS, Read::Rxt),
     ("FIRST_ORDER_DEMOS", FIRST_ORDER_DEMOS, Read::Rxt),
     ("FUNCTION_RESULT_DEMOS", FUNCTION_RESULT_DEMOS, Read::Rxt),
     ("TUPLE_DEMOS", TUPLE_DEMOS, Read::Rxt),
@@ -5015,7 +5017,7 @@ fn optimized_legs(language: Language, options: Options, src: &str) -> [Came; 3] 
     let caps = if want.is_ok() { TM_DEFAULT_CAPS } else { TmCaps { steps: 20_000, cells: 20_000 } };
     let mut legs = [rxm, Came::Capped, Came::Capped];
     for (leg, kind) in legs.iter_mut().skip(1).zip([EncodingKind::Unary, EncodingKind::Binary]) {
-        let run = run_tm_described_program(&optimized, kind, ty.clone(), caps);
+        let run = run_tm_described_program_as(&optimized, RxmForm::Optimized, kind, ty.clone(), caps);
         *leg = match &run {
             Ok(d) => match &d.run {
                 TmRun::Ran { tapes } => {
@@ -5148,7 +5150,7 @@ fn optimize_demos_keep_their_values_and_faults() {
         let optimized = lower_program_as(&core, RxmForm::Optimized).unwrap();
         assert_eq!(run_rxm(&optimized, RXM_CAPS), RxmRun::Fault(message.to_owned()), "{src}");
         for kind in [EncodingKind::Unary, EncodingKind::Binary] {
-            let run = run_tm_described_program(&optimized, kind, Ty::Nat, caps).unwrap().run;
+            let run = run_tm_described_program_as(&optimized, RxmForm::Optimized, kind, Ty::Nat, caps).unwrap().run;
             assert!(matches!(run, TmRun::HitCap), "{src} on the {kind:?} TM: {run:?}");
         }
         let LambdaRun::Reduced(nf) = run_lambda(&core, MAX_REDUCTION_STEPS) else { panic!("λ gave no value: {src}") };
@@ -5466,8 +5468,9 @@ fn optimized_never_takes_more_steps() {
 }
 
 /// Copying a cycle costs no step on any leg: over every swept program a copy changes, the cleanup with
-/// copies takes no more rxm steps than without, and no more on either TM, each program at its own fitted
-/// width. A copy holds no call, since a copied call is a new call site, which the TMs pay for.
+/// copies takes no more rxm steps than without, and no more on either TM, with full-bank or live-`Loc`
+/// frames, each program at its own fitted width. A copy holds no call, since a copied call is a new call
+/// site, which the TMs pay for.
 #[test]
 fn copies_cost_no_step_on_any_leg() {
     let mut copied = 0;
@@ -5487,14 +5490,19 @@ fn copies_cost_no_step_on_any_leg() {
         let reference = run_with(program.language, program.options, src);
         let Ok(_) = reference else { continue };
         let ty = result_type(&parsed_with(program.language, program.options, src, &reference)).unwrap();
-        for kind in [EncodingKind::Unary, EncodingKind::Binary] {
-            let steps = |prog: &Program| match run_tm_described_program(prog, kind, ty.clone(), TM_DEFAULT_CAPS) {
-                Ok(d) if matches!(d.run, TmRun::Ran { .. }) => Some(d.steps),
-                _ => None,
-            };
+        // `AsBuilt` lays the machine out with full-bank frames, `Optimized` with live-`Loc` ones.
+        for (kind, form) in [EncodingKind::Unary, EncodingKind::Binary]
+            .into_iter()
+            .flat_map(|kind| [RxmForm::AsBuilt, RxmForm::Optimized].map(|form| (kind, form)))
+        {
+            let steps =
+                |prog: &Program| match run_tm_described_program_as(prog, form, kind, ty.clone(), TM_DEFAULT_CAPS) {
+                    Ok(d) if matches!(d.run, TmRun::Ran { .. }) => Some(d.steps),
+                    _ => None,
+                };
             if let Some(before) = steps(&without) {
-                let after = steps(&with).unwrap_or_else(|| panic!("{kind:?}: the copies do not end: {src}"));
-                assert!(after <= before, "{kind:?}: {after} steps with copies, {before} without: {src}");
+                let after = steps(&with).unwrap_or_else(|| panic!("{kind:?} {form:?}: the copies do not end: {src}"));
+                assert!(after <= before, "{kind:?} {form:?}: {after} steps with copies, {before} without: {src}");
             }
         }
     }
@@ -5502,22 +5510,25 @@ fn copies_cost_no_step_on_any_leg() {
 }
 
 /// A TM's states never fall as the field widens, which lets `cleanup` check its copies at one width: over
-/// the tail-call and constant-folding demos optimized, each encoding at each width the fitted search tries
-/// builds at least the states it built at the width before, and once a width is refused so is every wider.
+/// the tail-call and constant-folding demos optimized, each encoding in each frame layout at each width the
+/// fitted search tries builds at least the states it built at the width before, and once a width is refused
+/// so is every wider.
 #[test]
 fn tm_states_never_fall_as_the_width_grows() {
     use redextape_core::tm::build::{MAX_FIELD_WIDTH, MIN_FIELD_WIDTH};
-    use redextape_core::tm::lower_tm::lower_tm_guarded;
+    use redextape_core::tm::lower_tm::{FrameMode, lower_tm_guarded_with};
     let widths: Vec<usize> =
         std::iter::successors(Some(MIN_FIELD_WIDTH), |w| (w * 2 <= MAX_FIELD_WIDTH).then_some(w * 2)).collect();
     for src in TAIL_CALL_CSE_DEMOS.iter().chain(CONST_FOLD_DEMOS) {
         let prog = lower_program_as(&core_of(src), RxmForm::Optimized).unwrap();
-        for &kind in EncodingKind::ALL {
+        for (&kind, mode) in
+            EncodingKind::ALL.iter().flat_map(|k| [FrameMode::FullBank, FrameMode::LiveLocs].map(|m| (k, m)))
+        {
             let states: Vec<usize> = widths
                 .iter()
-                .map(|&w| lower_tm_guarded(&prog, &*kind.at(w)).map_or(usize::MAX, |(m, _)| m.states.len()))
+                .map(|&w| lower_tm_guarded_with(&prog, &*kind.at(w), mode).map_or(usize::MAX, |(m, _)| m.states.len()))
                 .collect();
-            assert!(states.windows(2).all(|p| p[0] <= p[1]), "{kind:?} {states:?}: {src}");
+            assert!(states.windows(2).all(|p| p[0] <= p[1]), "{kind:?} {mode:?} {states:?}: {src}");
         }
     }
 }
@@ -5858,6 +5869,110 @@ fn known_closures_never_take_more_steps() {
         }
     }
     assert!(compared > 50, "only {compared} programs changed");
+}
+
+/// Programs whose call sites keep few of their function's locals live, so live-`Loc` frames save part
+/// of the bank: a call nothing reads after; one keeping only `a`; `fib`, keeping `n` then the first
+/// result; three calls keeping `{}`, `{a}` and `{a, b}`, whose 234 the widest unary field cannot hold;
+/// and calls nested in an argument. `inline` leaves no call in the first, second and fourth, so the
+/// last three repeat them in recursive functions, which keep their calls. Run as built below and
+/// optimized by `optimized_agrees_on_every_demo_list`. `native_oracle.rs`, `llvm_oracle.rs` and
+/// `tm_heap_stack_shape.rs` copy it; see `live_loc_frame_demos_stay_synced_with_every_copy`.
+const LIVE_LOC_FRAME_DEMOS: &[&str] = &[
+    "fn f(x) { x + 1 } fn g(a, b, c) { let t = a + b + c; f(t) } g(1, 2, 3)",
+    "fn leaf(n) { n * 2 } fn work(n) { let a = n + 1; let b = a + 2; let c = b + 3; let r = leaf(c); r + a } work(4)",
+    "fn fib(n) { if n <= 1 { n } else { fib(n - 1) + fib(n - 2) } } fib(7)",
+    "fn f(x) { x + 1 } let a = f(1); let b = f(2); let c = f(3); a * 100 + b * 10 + c",
+    "fn id(x) { x } fn deep(n) { if n == 0 { 0 } else { let k = n + 1; id(deep(n - 1) + k) } } deep(5)",
+    "fn f(x) { if x > 9 { f(x - 1) } else { x + 1 } } \
+     fn g(a, b, c) { if a > 1 { g(a - 1, b, c) } else { let t = a + b + c; f(t) + 1 } } g(1, 2, 3)",
+    "fn leaf(n) { if n > 30 { leaf(n - 1) } else { n * 2 } } \
+     fn work(n) { if n > 4 { work(n - 1) } else { \
+     let a = n + 1; let b = a + 2; let c = b + 3; let r = leaf(c); r + a } } work(4)",
+    "fn f(x) { if x > 9 { f(x - 1) } else { x + 1 } } let a = f(1); let b = f(2); let c = f(3); a * 100 + b * 10 + c",
+];
+
+/// Every leg agrees on each live-`Loc` demo, except that a value the widest unary field cannot hold
+/// stops the unary leg with `Overflow`.
+#[test]
+fn three_way_oracle_on_live_loc_frames() {
+    let want = [7, 25, 13, 234, 20, 8, 25, 234];
+    assert_eq!(LIVE_LOC_FRAME_DEMOS.len(), want.len());
+    for (src, want) in LIVE_LOC_FRAME_DEMOS.iter().zip(want) {
+        assert_eq!(run(src).ok(), Some(Value::Nat(want)), "{src}");
+        if want < MAX_FIELD_WIDTH as u64 {
+            assert_three_way(src);
+        } else {
+            assert_unary_stops(src, |t| matches!(t, TmRun::Overflow), "Overflow");
+        }
+    }
+}
+
+#[test]
+fn live_loc_frame_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[("LIVE_LOC_FRAME_DEMOS", LIVE_LOC_FRAME_DEMOS.len())]);
+    let shape = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tm_heap_stack_shape.rs")).unwrap();
+    assert_eq!(
+        extract_str_array(&shape, "LIVE_LOC_FRAME_DEMOS"),
+        LIVE_LOC_FRAME_DEMOS,
+        "tm_heap_stack_shape.rs's LIVE_LOC_FRAME_DEMOS has drifted from this file's"
+    );
+}
+
+/// Live-`Loc` frames take no more steps than full-bank frames on either TM, wherever a program runs to a
+/// value with full-bank frames, at the width full-bank frames fit: both the cleaned program as built and
+/// the optimized one, whose `inline` leaves other calls. Measured over every swept program: a frame
+/// that saves fewer fields does less work, but each field's cost depends on its slot.
+#[test]
+fn live_loc_frames_never_take_more_steps() {
+    // For the cleaned then the optimized program: the runs compared, those that took fewer steps, and
+    // the total steps over the compared runs, `[full-bank, live]` for unary then binary.
+    let mut tally = [(0, 0, [[0u64; 2]; 2]); 2];
+    for program in swept_programs() {
+        let Some(built) = swept_lowering(&program) else { continue };
+        let src = &program.src;
+        let reference = run_with(program.language, program.options, src);
+        let Ok(_) = reference else { continue };
+        let ty = result_type(&parsed_with(program.language, program.options, src, &reference)).unwrap();
+        let (ast, _) = program.language.parse_with(src, ParseFor::Run, program.options);
+        let optimized = lower_program_as(&desugar(&ast.unwrap()), RxmForm::Optimized).unwrap();
+        for ((compared, fewer, totals), prog) in tally.iter_mut().zip([cleanup(built).program, optimized]) {
+            for (total, kind) in totals.iter_mut().zip([EncodingKind::Unary, EncodingKind::Binary]) {
+                let Ok(full @ DescribedRun { run: TmRun::Ran { .. }, .. }) =
+                    run_tm_described_program(&prog, kind, ty.clone(), TM_DEFAULT_CAPS)
+                else {
+                    continue;
+                };
+                let caps = TmCaps { steps: full.steps, ..TM_DEFAULT_CAPS };
+                let live = run_tm_described_program_at_as(
+                    &prog,
+                    RxmForm::Optimized,
+                    kind,
+                    ty.clone(),
+                    caps,
+                    full.header.width,
+                )
+                .unwrap_or_else(|e| panic!("{kind:?}: {src}: {e:?}"));
+                assert!(
+                    matches!(live.run, TmRun::Ran { .. }),
+                    "{kind:?}: live-`Loc` frames take more than the {} steps full-bank frames do: {src}",
+                    full.steps
+                );
+                *compared += 1;
+                if live.steps < full.steps {
+                    *fewer += 1;
+                }
+                *total = [total[0] + full.steps, total[1] + live.steps];
+            }
+        }
+    }
+    for (form, (compared, fewer, totals)) in ["cleaned", "optimized"].into_iter().zip(tally) {
+        eprintln!(
+            "{form}: {fewer} of {compared} runs took fewer steps; [full-bank, live] unary {:?}, binary {:?}",
+            totals[0], totals[1]
+        );
+        assert!(fewer > 100, "{form}: only {fewer} of {compared} runs took fewer steps");
+    }
 }
 
 /// A typed program nesting `ap`, `map`, `compose` and `adder`, with `let`s that reuse a name. Values

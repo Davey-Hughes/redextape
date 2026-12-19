@@ -31,9 +31,10 @@ use redextape_core::desugar::desugar;
 use redextape_core::parser::parse;
 use redextape_core::run;
 use redextape_core::tm::{
-    AT, BLANK, Binary, Encoding, HEAP, MARK, SEP, STACK, TM_DEFAULT_CAPS, TmRun, Unary, decode_tape_reason,
-    run_tm_fitted,
+    AT, BLANK, Binary, Encoding, EncodingKind, HEAP, Instr, MARK, RxmForm, SEP, STACK, TM_DEFAULT_CAPS, TmRun, Unary,
+    decode_tape_reason, lower_program_mapped_as, run_tm_described_program, run_tm_described_program_as, run_tm_fitted,
 };
+use redextape_core::typeck::result_type;
 
 mod common;
 // `encodings`: EVERY encoding. `run_tm_fitted` is used everywhere below, decoding at its width, but NOT because
@@ -41,7 +42,7 @@ mod common;
 // would decode a fitted tape correctly too — `a_tape_decodes_the_same_at_every_reader_width`
 // (`redextape-core/src/tm.rs`) pins exactly that. The fitted form is kept because it keeps `at_width` on
 // this file's executed path.
-use common::{encodings, heap_tape_is_well_formed, stack_is_empty};
+use common::{assert_delimiter_safe, encodings, heap_tape_is_well_formed, stack_is_empty};
 
 /// Programs spanning both tapes: list construction and access (HEAP), calls and recursion (STACK),
 /// higher-order dispatch (both), and mutable capture.
@@ -123,6 +124,86 @@ fn deep_recursion_leaves_no_stack_residue() {
             check(src, name, enc.as_ref());
         }
     }
+}
+
+/// A copy of `three_way_oracle.rs`'s `LIVE_LOC_FRAME_DEMOS`, kept equal to it by that file's
+/// `live_loc_frame_demos_stay_synced_with_every_copy`.
+const LIVE_LOC_FRAME_DEMOS: &[&str] = &[
+    "fn f(x) { x + 1 } fn g(a, b, c) { let t = a + b + c; f(t) } g(1, 2, 3)",
+    "fn leaf(n) { n * 2 } fn work(n) { let a = n + 1; let b = a + 2; let c = b + 3; let r = leaf(c); r + a } work(4)",
+    "fn fib(n) { if n <= 1 { n } else { fib(n - 1) + fib(n - 2) } } fib(7)",
+    "fn f(x) { x + 1 } let a = f(1); let b = f(2); let c = f(3); a * 100 + b * 10 + c",
+    "fn id(x) { x } fn deep(n) { if n == 0 { 0 } else { let k = n + 1; id(deep(n - 1) + k) } } deep(5)",
+    "fn f(x) { if x > 9 { f(x - 1) } else { x + 1 } } \
+     fn g(a, b, c) { if a > 1 { g(a - 1, b, c) } else { let t = a + b + c; f(t) + 1 } } g(1, 2, 3)",
+    "fn leaf(n) { if n > 30 { leaf(n - 1) } else { n * 2 } } \
+     fn work(n) { if n > 4 { work(n - 1) } else { \
+     let a = n + 1; let b = a + 2; let c = b + 3; let r = leaf(c); r + a } } work(4)",
+    "fn f(x) { if x > 9 { f(x - 1) } else { x + 1 } } let a = f(1); let b = f(2); let c = f(3); a * 100 + b * 10 + c",
+];
+
+/// Live-`Loc` frames, which save each call site's own locals under its return tag, pop every frame
+/// they push and leave HEAP well formed, on the live-`Loc` demos and this file's recursive programs,
+/// optimized as `--optimize` runs them; and no rule of those machines can write over a REG, BOX or
+/// WORK delimiter. Here rather than beside `lower_tm`, because the tape checkers live in `common`.
+#[test]
+fn live_loc_frames_leave_stack_empty_and_tapes_well_formed() {
+    let recursive = [
+        "fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(8)",
+        "fn is_even(n){ if n == 0 { true } else { is_odd(n - 1) } } fn is_odd(n){ if n == 0 { false } else { is_even(n - 1) } } is_even(7)",
+        "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } fn add1(x) { x + 1 } [3, 1, 2].map(add1)",
+    ];
+    let (mut ran, mut live, mut calling) = (0, 0, 0);
+    for src in LIVE_LOC_FRAME_DEMOS.iter().chain(&recursive) {
+        let (prog, ds) = parse(src);
+        assert!(ds.is_empty(), "parse errors in `{src}`: {ds:?}");
+        let prog = prog.unwrap();
+        let ty = result_type(&prog).unwrap();
+        let expected = run(src).expect("reference runs");
+        let optimized = lower_program_mapped_as(&desugar(&prog), RxmForm::Optimized).unwrap().program;
+        // A demo that keeps a call once optimized must use live-`Loc` frames.
+        let must = LIVE_LOC_FRAME_DEMOS.contains(src) && optimized.code.iter().any(|i| matches!(i, Instr::Call(_)));
+        calling += usize::from(must);
+        for &kind in EncodingKind::ALL {
+            let d = run_tm_described_program_as(&optimized, RxmForm::Optimized, kind, ty.clone(), TM_DEFAULT_CAPS)
+                .unwrap_or_else(|e| panic!("`{src}` ({kind:?}): {e:?}"));
+            let full = run_tm_described_program(&optimized, kind, ty.clone(), TM_DEFAULT_CAPS).unwrap();
+            if d.machine != full.machine {
+                live += 1;
+            } else {
+                assert!(!must, "`{src}` ({kind:?}) keeps a call but not live-`Loc` frames");
+            }
+            let fitted = kind.at(d.header.width);
+            assert_delimiter_safe(&d.machine, fitted.as_ref(), &format!("`{src}` ({kind:?})"));
+            let TmRun::Ran { tapes } = d.run else {
+                // Only a value too wide for the widest unary field stops short, as it does with full-bank frames.
+                assert!(
+                    matches!((&d.run, &full.run), (TmRun::Overflow, TmRun::Overflow)),
+                    "`{src}` ({kind:?}): {:?}",
+                    d.run
+                );
+                continue;
+            };
+            assert_eq!(
+                decode_tape_reason(&tapes, &expected, fitted.as_ref()).ok(),
+                Some(expected.clone()),
+                "`{src}` ({kind:?}) decoded wrong"
+            );
+            if let Err(why) = heap_tape_is_well_formed(&tapes[HEAP].snapshot().0, fitted.as_ref()) {
+                panic!("`{src}` ({kind:?}): {why}");
+            }
+            if let Err(why) = stack_is_empty(&tapes[STACK].snapshot().0) {
+                panic!("`{src}` ({kind:?}): {why}");
+            }
+            ran += 1;
+        }
+    }
+    // Non-vacuity: `fib`, `deep` and the three recursive repeats keep a call once optimized, and all but
+    // the two unary 234s run to a value.
+    let all = 2 * (LIVE_LOC_FRAME_DEMOS.len() + recursive.len());
+    assert_eq!(ran, all - 2, "runs to a value");
+    assert_eq!(calling, 5, "demos that keep a call once optimized");
+    assert!(live >= 2 * calling, "only {live} of {all} machines use live-`Loc` frames");
 }
 
 // ================================================================================================

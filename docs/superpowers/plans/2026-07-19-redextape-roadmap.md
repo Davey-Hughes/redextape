@@ -59153,3 +59153,105 @@ Each alone, then restored from a saved copy and compared equal:
 
 - **Uncharged spines** (calls, method chains, rxML's curried application and operator chains) stay bounded only by
   the iterative walks over them and typeck's `MAX_TYPE_DEPTH`.
+
+#### OPTIMIZED TM SAVES ONLY LIVE `Loc` REGISTERS PER CALL SITE (2026-12-19 UTC, lane `tm-live-loc-frames`, on `main` at `1054ef56` (#331))
+
+As built, every `Call` copied the whole `Loc` bank to STACK and every `Ret` copied it back, because `Ret`'s one shared
+restore ran before `dispatch_tag` and so needed a fixed frame height. Under `RxmForm::Optimized` (the CLI's
+`--optimize` for `run --backend tm` and `emit --lang tm`) each call site now saves only the `Loc`s live after it,
+below its return tag: `Ret` dispatches on the tag first, then restores that site's own fields. The liveness is
+`tm::cleanup`'s, through `live_locs_at_calls`. `RxmForm::AsBuilt` lowers byte for byte as before, and no as-built
+golden, step count or snapshot moved.
+
+##### WHAT IT MEASURED
+
+Measured on this branch, with `known_closures`, `inline` and the folding, CSE and tail-call cleanup, copies of cycles
+included, in the optimized form. TM steps for the optimized program at its fitted width, full-bank frames and then live-`Loc` frames:
+
+| Example | Unary | Binary | Unary states |
+| --- | --- | --- | --- |
+| `map-fold.rxt` | 27,709 → 21,277 | 12,271 → 9,613 | 1,379 → 1,049 |
+| `shapes.rxt` | 63,325 → 43,501 | 29,892 → 22,506 | 2,324 → 1,825 |
+| `map-fold.rxml` | 39,379 → 27,851 | 16,187 → 11,728 | 1,802 → 1,302 |
+
+`closure.rxt` takes 220 unary and 21 binary steps either way.
+
+Over every swept demo list, at the width full-bank frames fit, the optimized programs took fewer steps in 789 of 1,517
+runs and more in none: 17,744,262 unary steps became 14,431,077, and 9,820,225 binary steps became 8,667,614. The
+cleaned programs as built, which keep the calls `inline` removes, took fewer in 1,173 of 1,517: 27,957,682 unary steps
+became 22,995,419, and 14,081,244 binary steps became 12,368,484.
+
+Six swept programs have a cycle of tail calls that `cleanup` copies. Every one of their machines, with the copies and
+without, has fewer states with live-`Loc` frames, and the copies still take no more TM steps, though they save fewer:
+`is_even(4) && is_odd(5)` takes 16,002 unary steps without copies and 12,044 with them under full-bank frames, and
+11,312 and 11,222 under live-`Loc` frames.
+
+The copy bound's two layouts cost the most where the full-bank machine refuses. On lane 5's generated cycles, two
+entries into `m` functions of 400 additions each, the release-built `cleanup` took 300 ms with copies before and
+316 ms after for `m` = 2, 1.46 s and 1.21 s for 10 (no copies either way), and 850 ms and 1.13 s for 40, medians of
+three runs back to back.
+
+`live_loc_frame_step_goldens` pins [full U, live U, full B, live B]; none moved from the earlier stack:
+
+- `map-fold.rxml`: [39379, 27851, 16187, 11728]
+- `fib(7)`: [117708, 83069, 46791, 32598]
+- a recursive `f` called three times, `a * 100 + b * 10 + c`: [26159, 17901, 8007, 6188]. Its unary runs overflow under
+  both layouts, because 234 does not fit the widest unary field.
+
+##### DECISIONS
+
+- **Live-`Loc` frames are used only where they save something.** A program with no call, no `Loc`, or no call site
+  that saves fewer than all its `Loc`s keeps full-bank frames, as does one that liveness declines.
+- **A program that only fits with full-bank frames gets them.** Per-site restores can pass `MAX_MACHINE_STATES` where
+  one shared restore fits; the lowering then retries with full-bank frames rather than refusing.
+- **Liveness declines a program whose callee reads a `Loc` it never wrote.** `call f; call g` where `g` reads the
+  `Loc` that `f` clobbers gives 7 with full-bank frames; trusting `Call`'s `Arg`-only uses would save nothing and give 1.
+- **`run_tm_described_program` and `run_tm_described_program_at` keep full-bank frames;** the optimized form goes
+  through the new `_as` twins, so the web app and every existing caller are unchanged.
+- **Three demos repeat in recursive functions.** Optimized, the first, second and fourth `LIVE_LOC_FRAME_DEMOS` keep
+  no call, since `inline` copies their functions into the calls. Their repeats guard a self tail call that never runs,
+  so `inline` leaves the function alone; the step goldens and the billing test use them.
+- **The step sweep covers the optimized program too.** `live_loc_frames_never_take_more_steps` compared only the
+  cleaned program as built; it now also compares the one `--optimize` lowers, where `inline` has removed other calls.
+- **Copies are checked under both layouts.** `copies_cost_no_step_on_any_leg` runs each TM with full-bank and with
+  live-`Loc` frames.
+- **The copy bound checks both frame layouts.** `cleanup`'s `states_still_fit` asks, for each encoding, that the
+  copies build at every width where the program without them builds, with full-bank frames and with live-`Loc` ones:
+  `--optimize` lowers with live-`Loc` frames, and the optimization-levels lane's `--no-opt live-frames` will lower
+  the same cleaned program with full-bank ones. Checked with full-bank frames alone, as before, copies got through
+  that take the live-`Loc` machine past `MAX_MACHINE_STATES` where it builds the program without them:
+  `copies_past_the_live_frame_state_ceiling_are_dropped` holds 300 locals in one function and copies a two-function
+  cycle of 6,000 doublings, and kept 3 calls for 5 under the old bound. Each machine is built once, and a live-`Loc`
+  one only where the full-bank one does not fit, through `live_frames_fit`, which skips the full-bank retry.
+
+##### THE SABOTAGES
+
+Duet's six, each a single edit run alone, then restored from a saved copy and compared byte for byte:
+
+| Broken | Failed |
+| --- | --- |
+| binary slots pushed before the tag's width check | `push_frame_slots_routes_a_tag_that_does_not_fit_to_the_guard`: something was pushed |
+| the only-`Arg`s-live-at-entry check skipped | `live_loc_frames_fall_back_on_malformed_programs`: live frames built for a program liveness must decline |
+| one live `Loc` left out of a restore | `live_loc_frames_leave_stack_empty_and_tapes_well_formed`: `work(4)` gives 22 for 25 |
+| the tag pushed before the slots | `optimized_agrees_on_every_demo_list`: `a * 10 + b` gives 16 for 26 |
+| binary slots popped in forward order | `optimized_agrees_on_every_demo_list`: `a * 100 + b * 10 + c` gives 324 for 234 |
+| no full-bank retry past the state ceiling | `live_loc_frames_fallback_on_state_ceiling`: refused where full-bank frames fit |
+
+Re-run at intake on this branch, where `work(4)` and `a * 100 + b * 10 + c` optimize to one `li` each, every one
+restored and compared equal:
+
+- One live `Loc` left out of a restore: the same test, on `fib(7)` unary, 2 for 13.
+- The unary tag pushed before the slots: `optimized_agrees_on_every_demo_list` on the five-function cycle
+  `r0(0) + r4(0) + r4(0) + r4(0) + r4(0)` of `TAIL_CALL_CSE_DEMOS`, 5 for 16.
+- Binary slots popped in forward order: `optimized_agrees_on_every_demo_list` on the recursive repeat of
+  `a * 100 + b * 10 + c`, 324 for 234.
+- The tag dispatch built under the first `ret`, so its states bill to that instruction:
+  `live_loc_frames_bill_ret_restores_to_scaffolding`, which bills `pc11` and four `dt38.*` states to the `ret` at 11.
+- The copy bound on full-bank frames alone: `copies_past_the_live_frame_state_ceiling_are_dropped`, 3 calls for 5.
+- The copy bound on live-`Loc` frames alone: `copies_past_the_full_bank_state_ceiling_fail_the_bound_though_live_frames_fit`,
+  where the bound passes copies the full-bank machine refuses.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **The web app has no optimized switch**, so it still shows full-bank frames.
+- **Call sites with the same live set each build their own restore**, rather than sharing one.

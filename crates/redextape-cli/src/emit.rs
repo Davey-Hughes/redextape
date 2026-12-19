@@ -300,7 +300,7 @@ fn write_undecodable_result(
     }
 }
 
-/// `run_tm_described_program` rather than `lower_tm`, because only it produces a `TmHeader` — and a `.tm`
+/// `run_tm_described_program_as` rather than `lower_tm`, because only it produces a `TmHeader` — and a `.tm`
 /// file without one records the transition function and the start state but not the initial tapes,
 /// which is exactly what `run` needs to execute it. The cost is that it SIMULATES, under
 /// `TM_DEFAULT_CAPS`.
@@ -354,9 +354,9 @@ fn emit_tm(
     };
     let caps = redextape_core::tm::TM_DEFAULT_CAPS;
     let described = match width {
-        Width::AutoFit => redextape_core::tm::run_tm_described_program(&prog, encoding.into(), ty, caps),
+        Width::AutoFit => redextape_core::tm::run_tm_described_program_as(&prog, form, encoding.into(), ty, caps),
         Width::Flag(n) | Width::Config(n) => {
-            redextape_core::tm::run_tm_described_program_at(&prog, encoding.into(), ty, caps, n)
+            redextape_core::tm::run_tm_described_program_at_as(&prog, form, encoding.into(), ty, caps, n)
         }
     };
     match described {
@@ -368,7 +368,7 @@ fn emit_tm(
             writeln!(err, "error: {}", crate::run::tm_too_large(&prog))?;
             Ok(None)
         }
-        // Not reachable as `run_tm_described_program` is written — an outcome from a run that started
+        // Not reachable as `run_tm_described_program_as` is written — an outcome from a run that started
         // comes back as `Ok`, and the program was lowered above — and spelled out rather than caught by
         // a `_`, so a sixth `TmRun` variant fails to compile here instead of silently landing on this
         // message.

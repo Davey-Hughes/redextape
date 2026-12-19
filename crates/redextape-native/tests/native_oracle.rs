@@ -2627,6 +2627,7 @@ const OPTIMIZED: &[(&str, &[&str], Read)] = &[
     ("CONST_FOLD_FAULT_DEMOS", CONST_FOLD_FAULT_DEMOS, Read::Rxt),
     ("TAIL_CALL_CSE_DEMOS", TAIL_CALL_CSE_DEMOS, Read::Rxt),
     ("TAIL_CALL_CSE_FAULT_DEMOS", TAIL_CALL_CSE_FAULT_DEMOS, Read::Rxt),
+    ("LIVE_LOC_FRAME_DEMOS", LIVE_LOC_FRAME_DEMOS, Read::Rxt),
     ("FIRST_ORDER_DEMOS", FIRST_ORDER_DEMOS, Read::Rxt),
     ("LAMBDA_LIMITATION_DEMOS", LAMBDA_LIMITATION_DEMOS, Read::Rxt),
     ("BEYOND_FIELD_WIDTH_DEMOS", BEYOND_FIELD_WIDTH_DEMOS, Read::Rxt),
@@ -2901,6 +2902,30 @@ fn mutual_tail_call_cases() -> Vec<(&'static str, RxmForm, Option<bool>)> {
         out.push((src, RxmForm::Optimized, ends.then_some(true)));
     }
     out
+}
+
+/// A copy of `three_way_oracle.rs`'s `LIVE_LOC_FRAME_DEMOS`, kept equal to it by that file's
+/// `live_loc_frame_demos_stay_synced_with_every_copy`: programs whose call sites keep few locals live
+/// across the call, run as built here and optimized by `optimized_native_matches_rxm`.
+const LIVE_LOC_FRAME_DEMOS: &[&str] = &[
+    "fn f(x) { x + 1 } fn g(a, b, c) { let t = a + b + c; f(t) } g(1, 2, 3)",
+    "fn leaf(n) { n * 2 } fn work(n) { let a = n + 1; let b = a + 2; let c = b + 3; let r = leaf(c); r + a } work(4)",
+    "fn fib(n) { if n <= 1 { n } else { fib(n - 1) + fib(n - 2) } } fib(7)",
+    "fn f(x) { x + 1 } let a = f(1); let b = f(2); let c = f(3); a * 100 + b * 10 + c",
+    "fn id(x) { x } fn deep(n) { if n == 0 { 0 } else { let k = n + 1; id(deep(n - 1) + k) } } deep(5)",
+    "fn f(x) { if x > 9 { f(x - 1) } else { x + 1 } } \
+     fn g(a, b, c) { if a > 1 { g(a - 1, b, c) } else { let t = a + b + c; f(t) + 1 } } g(1, 2, 3)",
+    "fn leaf(n) { if n > 30 { leaf(n - 1) } else { n * 2 } } \
+     fn work(n) { if n > 4 { work(n - 1) } else { \
+     let a = n + 1; let b = a + 2; let c = b + 3; let r = leaf(c); r + a } } work(4)",
+    "fn f(x) { if x > 9 { f(x - 1) } else { x + 1 } } let a = f(1); let b = f(2); let c = f(3); a * 100 + b * 10 + c",
+];
+
+#[test]
+fn native_matches_rxm_interp_on_live_loc_frames() {
+    for src in LIVE_LOC_FRAME_DEMOS {
+        assert_native_matches_rxm(src);
+    }
 }
 
 /// Copies of `three_way_oracle.rs`'s four known-closure lists, kept equal to them by that file's

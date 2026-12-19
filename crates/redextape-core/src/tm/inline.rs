@@ -2,8 +2,8 @@
 //! `RxmForm::Optimized` runs after `known_closures` and before `defunc` and `lower_rxm`. See
 //! `docs/superpowers/specs/2026-12-17-core-inline-direct-calls-design.md`.
 //!
-//! On the TMs every `call` saves and restores the whole `Loc` bank and every `ret` restores it, and rxm
-//! moves each argument into an `Arg` on the way in. A call this pass replaces with the callee's body does
+//! On the TMs every `call` saves the `Loc`s its caller reads afterwards and every `ret` restores them, and
+//! rxm moves each argument into an `Arg` on the way in. A call this pass replaces with the callee's body does
 //! neither, and the body then sits where `cleanup` can forward copies through it.
 //!
 //! **What is a callee.** A `fn` (`LetRec`) or an immutable `let` bound to a lambda whose body does not

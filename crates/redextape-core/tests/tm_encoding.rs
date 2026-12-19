@@ -148,6 +148,12 @@ impl Encoding for Unbounded {
     fn dispatch_tag(&self, b: &mut Builder, entry: StateId, exits: &[StateId]) {
         self.0.dispatch_tag(b, entry, exits);
     }
+    fn push_frame_slots(&self, b: &mut Builder, entry: StateId, exit: StateId, slots: &[Slot], tag: u64) {
+        self.0.push_frame_slots(b, entry, exit, slots, tag);
+    }
+    fn pop_frame_slots(&self, b: &mut Builder, entry: StateId, exit: StateId, slots: &[Slot]) {
+        self.0.pop_frame_slots(b, entry, exit, slots);
+    }
     fn cons(&self, b: &mut Builder, entry: StateId, exit: StateId, rh: Slot, rt: Slot, rd: Slot) {
         self.0.cons(b, entry, exit, rh, rt, rd);
     }

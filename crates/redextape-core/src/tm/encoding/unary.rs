@@ -1075,6 +1075,30 @@ impl Encoding for Unary {
         b.add_rule(cur, RuleSpec::new(), exit);
     }
 
+    fn push_frame_slots(&self, b: &mut Builder, entry: StateId, exit: StateId, slots: &[Slot], tag: u64) {
+        let base = format!("pfs{entry}"); // `entry` uniquifies derived state names across call sites
+        let mut cur = entry;
+        // The saved fields first, in `slots` order, so the last of them sits just below the tag.
+        for (k, &slot) in slots.iter().enumerate() {
+            let after_copy = copy_field_to_work(b, cur, slot, &format!("{base}.c{k}"));
+            cur = stack_push_work(b, after_copy, &format!("{base}.s{k}"));
+        }
+        // The tag last, on top, where `dispatch_tag` reads it before anything is restored.
+        let top = stack_push_literal(b, cur, tag, &format!("{base}.tag"));
+        b.add_rule(top, RuleSpec::new(), exit);
+    }
+
+    fn pop_frame_slots(&self, b: &mut Builder, entry: StateId, exit: StateId, slots: &[Slot]) {
+        let base = format!("rfs{entry}");
+        let mut cur = entry;
+        // The top field is the last one `push_frame_slots` saved.
+        for (k, &slot) in slots.iter().enumerate().rev() {
+            let after_pop = stack_pop_work(b, cur, &format!("{base}.p{k}")); // WORK <- the saved field
+            cur = append_work_to_field(b, after_pop, slot, &format!("{base}.w{k}")); // REG slot <- WORK
+        }
+        b.add_rule(cur, RuleSpec::new(), exit);
+    }
+
     fn dispatch_tag(&self, b: &mut Builder, entry: StateId, exits: &[StateId]) {
         // Defensive: nothing to route to. Leave `entry` rule-less so the machine just halts there
         // (well-formed programs always have >= 1 call site, so this arm never fires in practice).
@@ -1560,6 +1584,100 @@ mod tests {
         assert_eq!(enc.decode_nat(&reg, 2), Some(2), "Loc1 restored");
         // The tag field (0 marks) remains as the top STACK field; only the Loc fields were popped.
         assert_eq!(stack_field(&tapes[STACK].snapshot().0, 0), Some(0), "tag remains on top");
+    }
+
+    /// Seed REG slots 1..=3 with `[4, 2, 3]` from `s1` and return the state that follows.
+    fn seed_four_two_three(enc: &Unary, b: &mut Builder, s1: StateId) -> StateId {
+        let s2 = b.state("seed2");
+        let s3 = b.state("seed3");
+        let done = b.state("seeded");
+        enc.write_literal(b, s1, s2, 4, 1);
+        enc.write_literal(b, s2, s3, 2, 2);
+        enc.write_literal(b, s3, done, 3, 3);
+        done
+    }
+
+    #[test]
+    fn push_frame_slots_saves_the_slots_in_order_then_the_tag_on_top() {
+        // REG = [Rr, 4, 2, 3]; save slots [1, 3] under tag 1. STACK, bottom up: [4][3][tag=1].
+        let enc = Unary::default();
+        let mut b = Builder::new();
+        let halt = b.accept("halt");
+        let s1 = b.state("s1");
+        let pf = seed_four_two_three(&enc, &mut b, s1);
+        enc.push_frame_slots(&mut b, pf, halt, &[1, 3], 1);
+        let tapes = run_to_halt(&enc, b, s1, 4);
+        let st = tapes[STACK].snapshot().0;
+        assert_eq!(stack_field(&st, 0), Some(4), "slot 1 at the frame bottom");
+        assert_eq!(stack_field(&st, 1), Some(3), "slot 3 above it");
+        assert_eq!(stack_field(&st, 2), Some(1), "the tag on top");
+        assert_eq!(st.iter().filter(|&&c| c == SEP).count(), 3, "three fields: slot 2 is not saved");
+        let reg = tapes[REG].snapshot().0;
+        assert_eq!((1..=3).map(|s| enc.decode_nat(&reg, s)).collect::<Vec<_>>(), [Some(4), Some(2), Some(3)]);
+    }
+
+    #[test]
+    fn dispatch_then_pop_frame_slots_restores_exactly_the_saved_slots() {
+        // Save slots [1, 3] under tag 1, clobber every slot, then dispatch and restore: slots 1 and 3
+        // come back, slot 2 keeps its clobbered 9, and STACK is empty.
+        let enc = Unary::default();
+        let mut b = Builder::new();
+        let halt = b.accept("halt");
+        let s1 = b.state("s1");
+        let pf = seed_four_two_three(&enc, &mut b, s1);
+        let mut cur = b.state("clobber");
+        enc.push_frame_slots(&mut b, pf, cur, &[1, 3], 1);
+        for slot in 1..=3 {
+            let next = b.state(format!("clobbered{slot}"));
+            enc.write_literal(&mut b, cur, next, 9, slot);
+            cur = next;
+        }
+        let wrong = b.state("wrong");
+        enc.write_literal(&mut b, wrong, halt, 7, 0);
+        let restore = b.state("restore");
+        enc.pop_frame_slots(&mut b, restore, halt, &[1, 3]);
+        enc.dispatch_tag(&mut b, cur, &[wrong, restore]);
+        let tapes = run_to_halt(&enc, b, s1, 4);
+        let reg = tapes[REG].snapshot().0;
+        assert_eq!(enc.decode_nat(&reg, 0), Some(0), "tag 1 dispatches to the restore");
+        assert_eq!((1..=3).map(|s| enc.decode_nat(&reg, s)).collect::<Vec<_>>(), [Some(4), Some(9), Some(3)]);
+        assert!(tapes[STACK].snapshot().0.iter().all(|&c| c == BLANK), "STACK must be empty");
+    }
+
+    #[test]
+    fn push_frame_slots_with_no_slots_pushes_the_tag_alone() {
+        // No slots: the frame is the tag, and dispatching on it leaves STACK empty with nothing to restore.
+        let enc = Unary::default();
+        let mut b = Builder::new();
+        let halt = b.accept("halt");
+        let s1 = b.state("s1");
+        let pf = seed_four_two_three(&enc, &mut b, s1);
+        let disp = b.state("disp");
+        enc.push_frame_slots(&mut b, pf, disp, &[], 2);
+        let exits: Vec<StateId> = (0..3)
+            .map(|c| {
+                let x = b.state(format!("x{c}"));
+                enc.write_literal(&mut b, x, halt, 10 + c, 0);
+                x
+            })
+            .collect();
+        enc.dispatch_tag(&mut b, disp, &exits);
+        let tapes = run_to_halt(&enc, b, s1, 4);
+        let reg = tapes[REG].snapshot().0;
+        assert_eq!(enc.decode_nat(&reg, 0), Some(12), "tag 2 dispatches to its exit");
+        assert_eq!((1..=3).map(|s| enc.decode_nat(&reg, s)).collect::<Vec<_>>(), [Some(4), Some(2), Some(3)]);
+        assert!(tapes[STACK].snapshot().0.iter().all(|&c| c == BLANK), "STACK must be empty");
+
+        // And `pop_frame_slots` with no slots is one rule straight to its exit.
+        let mut b = Builder::new();
+        let exit = b.accept("exit");
+        let entry = b.state("entry");
+        let before = b.state_count();
+        enc.pop_frame_slots(&mut b, entry, exit, &[]);
+        assert_eq!(b.state_count(), before, "no restore states");
+        let m = b.finish(entry);
+        let rules = &m.states[entry as usize].rules;
+        assert_eq!((rules.len(), rules[0].next), (1, exit));
     }
 
     #[test]

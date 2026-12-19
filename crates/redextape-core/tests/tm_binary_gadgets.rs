@@ -550,6 +550,101 @@ fn push_frame_routes_a_tag_that_does_not_fit_to_the_guard() {
     assert_eq!(&tapes[STACK][..5], &[MARK, MARK, MARK, MARK, SEP], "tag 15 fits and is pushed");
 }
 
+/// A live-`Loc` frame keeps the saved slots in the order given and the tag above them, so `Ret` can
+/// dispatch on the tag before it knows which slots to restore. The values are the non-palindromic 3
+/// (`1100`), 5 (`1010`) and 11 (`1101`), as in the full-bank tests above.
+#[test]
+fn push_frame_slots_lays_the_slots_then_the_tag_on_top() {
+    let tapes = run_gadget_tapes(4, 4, |e, b, start, halt| {
+        let s1 = b.state("s1");
+        let s2 = b.state("s2");
+        let s3 = b.state("s3");
+        e.write_literal(b, start, s1, 3, 1);
+        e.write_literal(b, s1, s2, 5, 2);
+        e.write_literal(b, s2, s3, 11, 3);
+        e.push_frame_slots(b, s3, halt, &[1, 3], 2);
+    })
+    .unwrap();
+    let cells = &tapes[STACK];
+    let field = |i: usize| -> Vec<char> { cells[i * 5..i * 5 + 4].to_vec() };
+    assert_eq!(field(0), vec![MARK, MARK, ZERO, ZERO], "slot 1 = 3 at the frame bottom");
+    assert_eq!(field(1), vec![MARK, MARK, ZERO, MARK], "slot 3 = 11 above it");
+    assert_eq!(field(2), vec![ZERO, MARK, ZERO, ZERO], "tag 2 on top");
+    assert_eq!([cells[4], cells[9], cells[14]], [SEP; 3]);
+    assert_eq!(cells[15..].iter().find(|&&c| c != BLANK), None, "slot 2 is not saved");
+}
+
+/// Dispatching on a live-`Loc` frame's tag and then restoring its slots brings back exactly those
+/// slots and empties STACK; a slot the frame did not save keeps whatever was written since.
+#[test]
+fn dispatch_then_pop_frame_slots_restores_exactly_the_saved_slots() {
+    let enc = Binary::at(4);
+    let tapes = run_gadget_tapes(4, 4, |e, b, start, halt| {
+        let mut cur = start;
+        for (slot, v) in [(1, 3), (2, 5), (3, 11)] {
+            let next = b.state(format!("w{slot}"));
+            e.write_literal(b, cur, next, v, slot);
+            cur = next;
+        }
+        let pushed = b.state("pushed");
+        e.push_frame_slots(b, cur, pushed, &[1, 3], 1);
+        cur = pushed;
+        for slot in 1..=3 {
+            let next = b.state(format!("c{slot}"));
+            e.write_literal(b, cur, next, 0, slot);
+            cur = next;
+        }
+        let wrong = b.state("wrong");
+        e.write_literal(b, wrong, halt, 7, 0);
+        let restore = b.state("restore");
+        e.pop_frame_slots(b, restore, halt, &[1, 3]);
+        e.dispatch_tag(b, cur, &[wrong, restore]);
+    })
+    .unwrap();
+    assert_eq!(enc.decode_nat(&tapes[REG], 0), Some(0), "tag 1 dispatches to the restore");
+    let slots: Vec<_> = (1..=3).map(|s| enc.decode_nat(&tapes[REG], s)).collect();
+    assert_eq!(slots, [Some(3), Some(0), Some(11)], "slots 1 and 3 restored, slot 2 left clobbered");
+    assert_eq!(tapes[STACK].iter().find(|&&c| c != BLANK), None, "STACK empty");
+}
+
+/// A frame with no slots is its tag alone: the dispatch leaves STACK empty with nothing to restore.
+#[test]
+fn push_frame_slots_with_no_slots_pushes_the_tag_alone() {
+    let enc = Binary::at(4);
+    let tapes = run_gadget_tapes(4, 2, |e, b, start, halt| {
+        let s1 = b.state("s1");
+        e.write_literal(b, start, s1, 5, 1);
+        let pushed = b.state("pushed");
+        e.push_frame_slots(b, s1, pushed, &[], 2);
+        let exits: Vec<_> = (0..3).map(|i| b.state(format!("e{i}"))).collect();
+        e.dispatch_tag(b, pushed, &exits);
+        for (i, &ex) in exits.iter().enumerate() {
+            e.write_literal(b, ex, halt, 10 + i as u64, 0);
+        }
+    })
+    .unwrap();
+    assert_eq!(enc.decode_nat(&tapes[REG], 0), Some(12), "tag 2 took its exit");
+    assert_eq!(enc.decode_nat(&tapes[REG], 1), Some(5));
+    assert_eq!(tapes[STACK].iter().find(|&&c| c != BLANK), None, "STACK empty");
+}
+
+/// As `push_frame_routes_a_tag_that_does_not_fit_to_the_guard`, for a live-`Loc` frame: the tag is
+/// checked before any slot is saved, so tag 16 at width 4 leaves STACK untouched.
+#[test]
+fn push_frame_slots_routes_a_tag_that_does_not_fit_to_the_guard() {
+    let (tapes, final_state, _halt, overflow, status) = run_gadget_raw(4, 3, |e, b, start, halt| {
+        let s1 = b.state("s1");
+        e.write_literal(b, start, s1, 3, 1);
+        e.push_frame_slots(b, s1, halt, &[1, 2], 16);
+    });
+    assert!(matches!(status, TmStatus::Halted), "tag 16 must halt, not cap");
+    assert_eq!(final_state, overflow, "tag 16 at width 4 must halt in the overflow guard");
+    assert_eq!(tapes[STACK].iter().find(|&&c| c != BLANK), None, "nothing pushed");
+
+    let tapes = run_gadget_tapes(4, 3, |e, b, start, halt| e.push_frame_slots(b, start, halt, &[1, 2], 15)).unwrap();
+    assert_eq!(&tapes[STACK][10..15], &[MARK, MARK, MARK, MARK, SEP], "tag 15 fits and is pushed on top");
+}
+
 /// Only call sites whose ordinal fits the width can push a frame, so `dispatch_tag` compares the
 /// popped tag against those alone. Site 16's ordinal cut to four digits is 0, site 0's tag: compared,
 /// it could only ever shadow site 0. Over twenty exits at width 4, every tag `0..=15` reaches its own

@@ -146,8 +146,16 @@ calls between its functions become jumps, and each function a call still enters 
 of the whole cycle. A cycle is copied only when its bodies hold no other call, since a copied call
 would be a new call site and the TMs pay for each site, and a cycle whose copies would pass
 `MAX_CLEANUP_INSTRS` keeps its calls. If the copies take the program past `MAX_CLEANUP_LIVE`, or
-past what `lower_tm` builds (its `*`, `/` and `%` counts, or its state ceiling at a width the program
-without copies builds at), no cycle in the program is copied.
+past what `lower_tm` builds (its `*`, `/` and `%` counts, or its state ceiling, with full-bank or
+live-`Loc` frames, at a width the program without copies builds at), no cycle in the program is
+copied.
+
+The optimized form's machines also use live-`Loc` frames (`FrameMode::LiveLocs` in `lower_tm.rs`).
+As built, a `Call` pushes its return tag and then every local, and `Ret` restores them all before it
+reads the tag; a live-`Loc` frame holds only the locals the caller reads after the call, with the
+tag on top, so `Ret` reads the tag first and restores just that call site's locals. A program the
+liveness analysis declines, or whose per-site restores pass the state ceiling, keeps full-bank
+frames.
 
 The `.tm` text form describes itself: its header records the initial tapes, so a foreign simulator can
 run the file knowing nothing about this project. Three reductions rewrite a finished machine, to

@@ -55,10 +55,11 @@ machine:
 `--backend` is an error on a `.tm` or `.rxm` file, which is already compiled.
 
 `--optimize` calls known closures directly, copies small non-recursive functions into their calls and
-cleans up the rxm program before building the machine: the same answer and the same first fault, usually
-in far fewer steps, so a program that hits the step limit or is refused as built may finish. It applies to
-`--backend tm` only and exits `2` without it, with any other backend, or on a `.tm` or `.rxm` file (where
-`--backend` is refused first).
+cleans up the rxm program before building the machine, whose calls then save only the locals read after
+they return, or every local where that machine would be too large: the same answer and the same first
+fault, usually in far fewer steps, so a program that hits the step limit or is refused as built may
+finish. It applies to `--backend tm` only and exits `2` without it, with any other backend, or on a
+`.tm` or `.rxm` file (where `--backend` is refused first).
 There is no config key.
 
 ## `emit`
@@ -77,9 +78,11 @@ Output goes to standard output unless `-o` names a file.
 
 `--optimize` calls known closures directly, copies small non-recursive functions into their calls and
 cleans up the rxm program instead of writing it as built, for `--lang rxm` or `--lang tm`, alongside
-`--encoding`, `--field-width` and `--reduce`. It gives the same answer and the same first fault, usually in
-far fewer steps, and a program refused as built can sometimes lower optimized. The file doesn't say it was
-optimized, and `run` reads it like any other. With `--lang lambda` it exits `2`.
+`--encoding`, `--field-width` and `--reduce`; a machine's calls then save only the locals read after
+they return, or every local where that machine would be too large. It gives the same answer and the same
+first fault, usually in far fewer steps, and a program refused as built can sometimes lower optimized.
+The file doesn't say it was optimized, and `run` reads it like any other. With `--lang lambda` it exits
+`2`.
 
 These flags apply to `--lang tm` only, and are an error with any other target:
 

@@ -21,7 +21,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::core::{BinOp, NodeId};
 use crate::tm::build::{MAX_FIELD_WIDTH, MIN_FIELD_WIDTH};
-use crate::tm::lower_tm::{div_count_unrepresentable, lower_tm_guarded, mul_count_unrepresentable};
+use crate::tm::lower_tm::{
+    FrameMode, div_count_unrepresentable, live_frames_fit, lower_tm_guarded, mul_count_unrepresentable,
+};
 use crate::tm::rxm::{Instr, Program, Reg, label_reg, reg_label};
 use crate::tm::{EncodingKind, Lowered};
 
@@ -94,27 +96,43 @@ fn cleaned(program: &Program, origins: &[NodeId], copies: bool) -> Option<(Progr
 }
 
 /// Whether every TM the program `without` copies builds, `with` builds too: no more `Mul`s, `Div`s and
-/// `Mod`s than `lower_tm` takes, and at every width the fitted search tries, no more states. A copy
-/// repeats its cycle's instructions, so each bound can fall to it. A machine's states never fall as the
-/// field widens: a gadget walks a field or shifts it in a chain of a state a cell, and a literal too wide
-/// for the field is a jump to the one overflow state, not a chain of its own. So `without` failing at the
-/// narrowest width fails at all, `with` building at the widest builds at all, and otherwise `with` need
-/// only build at the widest width `without` builds at.
+/// `Mod`s than `lower_tm` takes, and, by `states_still_fit`, no more states. A copy repeats its cycle's
+/// instructions, so each bound can fall to it.
 fn tms_still_build(with: &Program, without: &Program) -> bool {
     let counted = |p: &Program| !mul_count_unrepresentable(p) && !div_count_unrepresentable(p);
     if !counted(with) {
         return !counted(without);
     }
+    // `Binary`, whose machines grow with the width and so are the likelier to refuse, is last in `ALL`.
+    EncodingKind::ALL.iter().rev().all(|&kind| states_still_fit(with, without, kind))
+}
+
+/// Whether `kind`'s machine for `with` builds at every width the fitted search tries where `without`'s does,
+/// with full-bank frames and with live-`Loc` ones, which fall back to full-bank frames past the ceiling and so
+/// build wherever those do: `--optimize` lowers with live-`Loc` frames, `run_tm_described_program` with
+/// full-bank ones. A machine's states never fall as the field widens: a gadget walks a field or shifts it in a
+/// chain of a state a cell, and a literal too wide for the field is a jump to the one overflow state. So
+/// `without` failing at the narrowest width fails at all, `with` building at the widest builds at all, and
+/// otherwise `with` need only build at the widest width `without` builds at.
+fn states_still_fit(with: &Program, without: &Program, kind: EncodingKind) -> bool {
     let widths: Vec<usize> =
         std::iter::successors(Some(MIN_FIELD_WIDTH), |w| (w * 2 <= MAX_FIELD_WIDTH).then_some(w * 2)).collect();
-    // `Binary`, whose machines grow with the width and so are the likelier to refuse, is last in `ALL`.
-    EncodingKind::ALL.iter().rev().all(|kind| {
-        let builds = |p: &Program, width: usize| lower_tm_guarded(p, &*kind.at(width)).is_some();
-        if !builds(without, MIN_FIELD_WIDTH) || builds(with, MAX_FIELD_WIDTH) {
+    // Each machine is built once, keyed by program (`without` 0, `with` 1), width and whether it is the
+    // live-`Loc` one, so live-`Loc` frames cost a build only where the full-bank machine does not fit.
+    let mut fits: HashMap<(usize, usize, bool), bool> = HashMap::new();
+    let mut builds = |p: usize, width: usize, mode: FrameMode| {
+        let prog = [without, with][p];
+        let enc = kind.at(width);
+        let full = *fits.entry((p, width, false)).or_insert_with(|| lower_tm_guarded(prog, &*enc).is_some());
+        full || mode == FrameMode::LiveLocs
+            && *fits.entry((p, width, true)).or_insert_with(|| live_frames_fit(prog, &*enc))
+    };
+    [FrameMode::FullBank, FrameMode::LiveLocs].into_iter().all(|mode| {
+        if !builds(0, MIN_FIELD_WIDTH, mode) || builds(1, MAX_FIELD_WIDTH, mode) {
             return true;
         }
-        let widest = widths.iter().rev().copied().find(|&w| w == MIN_FIELD_WIDTH || builds(without, w));
-        widest.is_some_and(|w| w < MAX_FIELD_WIDTH && builds(with, w))
+        let widest = widths.iter().rev().copied().find(|&w| w == MIN_FIELD_WIDTH || builds(0, w, mode));
+        widest.is_some_and(|w| w < MAX_FIELD_WIDTH && builds(1, w, mode))
     })
 }
 
@@ -204,10 +222,14 @@ struct Shape {
 impl Shape {
     /// `None` when the program is one the pass leaves alone; see the module doc.
     fn of(work: &Work) -> Option<Shape> {
-        let code = &work.code;
+        Shape::of_program(&work.code, &work.labels)
+    }
+
+    /// `Shape::of` over a program's parts, for a reader that holds a `Program` rather than a `Work`.
+    fn of_program(code: &[Instr], labels: &[(String, usize)]) -> Option<Shape> {
         let n = code.len();
         let mut index: HashMap<&str, usize> = HashMap::new();
-        for (name, at) in &work.labels {
+        for (name, at) in labels {
             index.entry(name.as_str()).or_insert(*at);
         }
         let target = |i: &Instr| -> Option<usize> { target_label(i).and_then(|l| index.get(l).copied()) };
@@ -335,6 +357,36 @@ impl Shape {
         out.dedup();
         out
     }
+}
+
+/// For each `call` in `prog`, in instruction order, the `Loc` indices live after it returns, ascending:
+/// the only `Loc`s a frame for that call must save, since the caller reads no other before writing it.
+/// An unreachable `call` saves none. `None` when the cleanup pass would leave `prog` alone (see the
+/// module doc): only then does every function read nothing but an `Arg` before writing it, which is
+/// what lets a callee overwrite every `Loc` its caller's frame leaves out.
+pub(crate) fn live_locs_at_calls(prog: &Program) -> Option<Vec<Vec<u32>>> {
+    if prog.code.len() > MAX_CLEANUP_INSTRS || !prog.validate().is_empty() {
+        return None;
+    }
+    let shape = Shape::of_program(&prog.code, &prog.labels)?;
+    let live = prog
+        .code
+        .iter()
+        .enumerate()
+        .filter(|(_, instr)| matches!(instr, Instr::Call(_)))
+        .map(|(i, _)| {
+            if shape.owner[i].is_none() {
+                return Vec::new();
+            }
+            // `live_out_of` is sorted and has no repeats, and `label_reg` keeps `Loc` order.
+            shape
+                .live_out_of(i)
+                .into_iter()
+                .filter_map(|k| if let Reg::Loc(n) = label_reg(k) { Some(n) } else { None })
+                .collect()
+        })
+        .collect();
+    Some(live)
 }
 
 /// The registers `i` reads, `call` aside: `ret` and `halt` read `rr`.
@@ -1270,6 +1322,7 @@ mod tests {
     use super::*;
     use crate::desugar::desugar;
     use crate::language::{Language, ParseFor};
+    use crate::tm::lower_tm::lower_tm_guarded_with;
     use crate::tm::rxm::{DEFAULT_CAPS, run_rxm};
     use crate::tm::{EncodingKind, TM_DEFAULT_CAPS, TmRun, lower_program_mapped, run_tm_described_program};
     use crate::typeck::result_type;
@@ -1754,6 +1807,68 @@ mod tests {
         assert_eq!(count(&out, |i| matches!(i, Call(_))), 4, "no copy, so both tail calls stay calls");
         assert!(!out.code.iter().any(|i| matches!(i, Li(_, 9999))), "the rest of the cleanup ran");
         assert_eq!(result_of(&out), 3);
+    }
+
+    /// A cycle `f`, `g` of call-free functions that tail-call each other, both called from the entry, each
+    /// doubling a register `adds` times, beside an `h` that keeps `held` locals live together. Each full-bank
+    /// frame saves all `held` of them, and no live-`Loc` frame more than two. It gives 1 + 2 + 3 + `held`.
+    fn frames_against_copies(held: u32, adds: usize) -> (Vec<Instr>, [(&'static str, usize); 5]) {
+        use Instr::{Bin, Call, Halt, Jz, Li, Mov, Ret};
+        let (a0, a1, r0, r1, r2, rr) = (Reg::Arg(0), Reg::Arg(1), Reg::Loc(0), Reg::Loc(1), Reg::Loc(2), Reg::Rr);
+        let acc = Reg::Loc(held + 3);
+        let member = |done: &str, value: u64, callee: &str| {
+            let mut body = vec![Jz(a0, done.into()), Mov(r0, a0)];
+            body.extend(std::iter::repeat_n(Bin(BinOp::Add, r0, r0, r0), adds));
+            body.extend([Mov(a1, r0), Li(r1, 1), Bin(BinOp::Sub, a0, a0, r1), Call(callee.into()), Ret]);
+            body.extend([Li(rr, value), Ret]);
+            body
+        };
+        let mut code = vec![Li(a0, 3), Call("h".into()), Mov(r2, rr), Li(a0, 1), Call("f".into()), Mov(r0, rr)];
+        code.extend([Li(a0, 1), Call("g".into()), Bin(BinOp::Add, rr, r0, rr), Bin(BinOp::Add, rr, rr, r2), Halt]);
+        let h = code.len();
+        code.push(Mov(acc, a0));
+        code.extend((3..held + 3).map(|k| Li(Reg::Loc(k), 1)));
+        code.extend((3..held + 3).map(|k| Bin(BinOp::Add, acc, acc, Reg::Loc(k))));
+        code.extend([Mov(rr, acc), Ret]);
+        let f = code.len();
+        code.extend(member("f_done", 1, "g"));
+        let g = code.len();
+        code.extend(member("g_done", 2, "f"));
+        let labels = [("h", h), ("f", f), ("f_done", g - 2), ("g", g), ("g_done", code.len() - 2)];
+        (code, labels)
+    }
+
+    /// Copies that would have the live-`Loc` machine refuse a program it builds without them are dropped,
+    /// though the full-bank machine refuses both: with 300 locals held, full-bank frames take the machine
+    /// past `MAX_MACHINE_STATES` without copies, and the copies take the live-`Loc` machine past it too.
+    #[test]
+    fn copies_past_the_live_frame_state_ceiling_are_dropped() {
+        let (code, labels) = frames_against_copies(300, 6_000);
+        let unary = EncodingKind::Unary.at(MIN_FIELD_WIDTH);
+        let (copied, _) = finished(work(code.clone(), &labels), true).expect("the copies are made");
+        assert_eq!(count(&copied, |i| matches!(i, Instr::Call(_))), 3, "copied, both tail calls are jumps");
+        let live = |p: &Program| lower_tm_guarded_with(p, &*unary, FrameMode::LiveLocs).is_some();
+        assert!(!live(&copied), "copied, the live-`Loc` machine passes the ceiling");
+        let out = cleanup(lowered(code, &labels)).program;
+        assert_eq!(count(&out, |i| matches!(i, Instr::Call(_))), 5, "no copy, so both tail calls stay calls");
+        assert!(lower_tm_guarded(&out, &*unary).is_none(), "the full-bank machine passes the ceiling");
+        assert!(live(&out), "the live-`Loc` machine without copies is built");
+        assert_eq!(result_of(&out), 306);
+    }
+
+    /// The state bound still holds copies to full-bank frames where live-`Loc` ones fit: with 200 locals
+    /// held, the full-bank unary machine builds without copies and passes `MAX_MACHINE_STATES` with them,
+    /// while the live-`Loc` one builds either way.
+    #[test]
+    fn copies_past_the_full_bank_state_ceiling_fail_the_bound_though_live_frames_fit() {
+        let (code, labels) = frames_against_copies(200, 5_500);
+        let unary = EncodingKind::Unary.at(MIN_FIELD_WIDTH);
+        let (with, _) = finished(work(code.clone(), &labels), true).expect("the copies are made");
+        let (without, _) = finished(work(code, &labels), false).expect("the cleanup finishes");
+        assert!(lower_tm_guarded(&without, &*unary).is_some(), "without copies, the full-bank machine is built");
+        assert!(lower_tm_guarded(&with, &*unary).is_none(), "copied, the full-bank machine passes the ceiling");
+        assert!(lower_tm_guarded_with(&with, &*unary, FrameMode::LiveLocs).is_some(), "copied, the live one fits");
+        assert!(!states_still_fit(&with, &without, EncodingKind::Unary));
     }
 
     /// Copies that would have a TM refuse a program it builds without them are dropped: two functions

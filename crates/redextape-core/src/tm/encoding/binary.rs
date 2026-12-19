@@ -1269,11 +1269,41 @@ impl Encoding for Binary {
         b.add_rule(cur, RuleSpec::new(), exit);
     }
 
+    fn push_frame_slots(&self, b: &mut Builder, entry: StateId, exit: StateId, slots: &[Slot], tag: u64) {
+        // The static guard `push_frame` has, checked before any field is saved: a frame abandoned half
+        // pushed would leave STACK holding fields no `Ret` will pop.
+        if !self.fits(tag) {
+            let overflow = b.overflow();
+            b.add_rule(entry, RuleSpec::new(), overflow);
+            return;
+        }
+        let l = format!("bpfs{entry}");
+        let mut cur = entry;
+        for (k, &slot) in slots.iter().enumerate() {
+            let loaded = copy_field(b, cur, self.width, REG, slot, WORK, W_ACC, &format!("{l}.l{k}"));
+            cur = stack_push_acc(b, loaded, self.width, &format!("{l}.p{k}"));
+        }
+        // The tag on top, where `dispatch_tag` reads it before anything is restored.
+        let top = stack_push_literal(b, cur, tag, self.width, &format!("{l}.tg"));
+        b.add_rule(top, RuleSpec::new(), exit);
+    }
+
+    fn pop_frame_slots(&self, b: &mut Builder, entry: StateId, exit: StateId, slots: &[Slot]) {
+        // `push_frame_slots` saved `slots` in order, so the top field is the last of them.
+        let l = format!("bprs{entry}");
+        let mut cur = entry;
+        for (k, &slot) in slots.iter().enumerate().rev() {
+            let popped = stack_pop_acc(b, cur, self.width, &format!("{l}.p{k}"));
+            cur = copy_field(b, popped, self.width, WORK, W_ACC, REG, slot, &format!("{l}.s{k}"));
+        }
+        b.add_rule(cur, RuleSpec::new(), exit);
+    }
+
     fn dispatch_tag(&self, b: &mut Builder, entry: StateId, exits: &[StateId]) {
-        // Only the call sites whose ordinal fits can have pushed a frame (`push_frame` sends the rest
-        // to the guard), and ordinals count up from 0, so they are a prefix of `exits`. A site past
-        // it must never be compared: its ordinal cut to `width` digits is a real site's tag, so its
-        // test could only shadow that site. Trimmed, the clamp below is the last site that fits.
+        // Only the call sites whose ordinal fits can have pushed a frame (`push_frame` and
+        // `push_frame_slots` send the rest to the guard), and ordinals count up from 0, so they are a
+        // prefix of `exits`. A site past it must never be compared: its ordinal cut to `width` digits is
+        // a real site's tag, so its test could only shadow that site. Trimmed, the clamp is the last fit.
         let fitting = exits.iter().enumerate().take_while(|&(i, _)| self.fits(i as u64)).count();
         // An empty `exits` leaves `entry` rule-less, so the machine simply halts there — the trait's
         // stated contract, and what makes this total.

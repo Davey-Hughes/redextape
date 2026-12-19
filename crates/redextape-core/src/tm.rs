@@ -43,7 +43,10 @@ pub use header::{
     is_stage_list,
 };
 pub use lower_rxm::{LowerError, lower_rxm, lower_rxm_mapped};
-pub use lower_tm::{lower_tm, lower_tm_guarded, lower_tm_mapped, n_slots_of};
+pub use lower_tm::{
+    FrameMode, lower_tm, lower_tm_guarded, lower_tm_guarded_with, lower_tm_mapped, lower_tm_mapped_with, lower_tm_with,
+    n_slots_of,
+};
 pub use machine::{BLANK, Machine, Move, Rule, State, StateId, Symbol};
 pub use reduced_file::{ReduceError, RunFailure, decode_reduced, is_overflow_guard, reduce, run_caps, value_of_run};
 pub use rxm::{
@@ -266,6 +269,15 @@ fn through(mut lowered: Lowered, maps: &[&BTreeMap<NodeId, NodeId>]) -> Lowered 
     lowered
 }
 
+/// The `Call` frames a machine for `form`'s program is laid out with: the as-built program keeps
+/// full-bank frames, and the optimized one saves only the `Loc`s each call site reads after it returns.
+fn frame_mode(form: RxmForm) -> FrameMode {
+    match form {
+        RxmForm::AsBuilt => FrameMode::FullBank,
+        RxmForm::Optimized => FrameMode::LiveLocs,
+    }
+}
+
 /// `lower_program_mapped_as`'s program, for a caller that needs no origins.
 ///
 /// # Errors
@@ -291,10 +303,11 @@ pub fn lower_program_as(core: &Core, form: RxmForm) -> Result<Program, LowerErro
 fn attempt(
     prog: &Program,
     enc: &dyn Encoding,
+    mode: FrameMode,
     n_slots: u32,
     caps: TmCaps,
 ) -> Option<(TmRun, Machine, Vec<Vec<Symbol>>, u64)> {
-    let (machine, overflow) = lower_tm_guarded(prog, enc)?;
+    let (machine, overflow) = lower_tm_guarded_with(prog, enc, mode)?;
     let mut init = vec![Vec::new(); TAPES];
     init[REG] = enc.init_reg(n_slots);
     init[WORK] = enc.init_work();
@@ -402,7 +415,7 @@ pub fn run_tm_fitted(core: &Core, enc: &dyn Encoding, caps: TmCaps) -> (TmRun, O
     };
     let n_slots = sm.n_slots();
     if enc.field_width().is_none() {
-        return (attempt(&prog, enc, n_slots, caps).map_or(TmRun::TooLarge, |a| a.0), None);
+        return (attempt(&prog, enc, FrameMode::FullBank, n_slots, caps).map_or(TmRun::TooLarge, |a| a.0), None);
     }
     // Matched rather than flattened through `map_or` so the state-ceiling refusal (`None` —
     // `MAX_MACHINE_STATES`, only knowable once a width's gadgets are built) can be told apart from
@@ -412,7 +425,10 @@ pub fn run_tm_fitted(core: &Core, enc: &dyn Encoding, caps: TmCaps) -> (TmRun, O
     // ran a single step, at ANY width, so no width is more "the" answer than another — reporting the
     // search's current width would just be exposing where it happened to be standing when the refusal
     // surfaced.
-    match search_width(|w| attempt(&prog, &*enc.at_width(w), n_slots, caps), |a| matches!(a.0, TmRun::Overflow)) {
+    match search_width(
+        |w| attempt(&prog, &*enc.at_width(w), FrameMode::FullBank, n_slots, caps),
+        |a| matches!(a.0, TmRun::Overflow),
+    ) {
         None => (TmRun::TooLarge, None),
         Some((a, width)) => (a.0, Some(width)),
     }
@@ -451,6 +467,7 @@ pub struct DescribedRun {
 /// so without grounding, `redextape emit --lang tm` would write a file `run` cannot read.
 fn describe_at(
     prog: &Program,
+    mode: FrameMode,
     n_slots: u32,
     kind: EncodingKind,
     result: Ty,
@@ -458,7 +475,7 @@ fn describe_at(
     width: usize,
 ) -> Option<DescribedRun> {
     let fitted = kind.at(width);
-    let (run, machine, init, steps) = attempt(prog, &*fitted, n_slots, caps)?;
+    let (run, machine, init, steps) = attempt(prog, &*fitted, mode, n_slots, caps)?;
     let tapes = init.into_iter().enumerate().collect();
     let header = TmHeader::new(kind, width, n_slots, crate::ty::ground(result), tapes);
     Some(DescribedRun { run, machine, header, steps })
@@ -500,6 +517,21 @@ pub fn run_tm_described(core: &Core, kind: EncodingKind, result: Ty, caps: TmCap
 ///
 /// As `run_tm_described`, less `TmRun::LowerError`, which the caller met when it lowered:
 /// `Err(TmRun::TooLarge)` when `lower_tm` refuses to build a machine at all.
+pub fn run_tm_described_program(
+    prog: &Program,
+    kind: EncodingKind,
+    result: Ty,
+    caps: TmCaps,
+) -> Result<DescribedRun, TmRun> {
+    run_tm_described_program_as(prog, RxmForm::AsBuilt, kind, result, caps)
+}
+
+/// `run_tm_described_program` over a program in `form`, laid out with that form's `Call` frames:
+/// `RxmForm::Optimized` saves only the `Loc`s each call site reads after it returns.
+///
+/// # Errors
+///
+/// As `run_tm_described_program`.
 //
 // `result: Ty` is taken by value even though the loop below only ever `.clone()`s it. Narrowing it
 // to `&Ty` spreads the lint to `run_tm_described` rather than silencing it. Probing the width with
@@ -507,16 +539,21 @@ pub fn run_tm_described(core: &Core, kind: EncodingKind, result: Ty, caps: TmCap
 // simulation twice at the winning width, where this shape runs it once per width plus a `Ty::clone`.
 // The clone is the cheaper of the two, so the allow is a cost trade: re-measure before reopening it.
 #[allow(clippy::needless_pass_by_value)]
-pub fn run_tm_described_program(
+pub fn run_tm_described_program_as(
     prog: &Program,
+    form: RxmForm,
     kind: EncodingKind,
     result: Ty,
     caps: TmCaps,
 ) -> Result<DescribedRun, TmRun> {
     let n_slots = sized(prog)?.n_slots();
-    search_width(|w| describe_at(prog, n_slots, kind, result.clone(), caps, w), |d| matches!(d.run, TmRun::Overflow))
-        .map(|(d, _)| d)
-        .ok_or(TmRun::TooLarge)
+    let mode = frame_mode(form);
+    search_width(
+        |w| describe_at(prog, mode, n_slots, kind, result.clone(), caps, w),
+        |d| matches!(d.run, TmRun::Overflow),
+    )
+    .map(|(d, _)| d)
+    .ok_or(TmRun::TooLarge)
 }
 
 /// `run_tm_described` at a width the caller chose, with the fitting search skipped.
@@ -573,9 +610,26 @@ pub fn run_tm_described_program_at(
     caps: TmCaps,
     width: usize,
 ) -> Result<DescribedRun, TmRun> {
+    run_tm_described_program_at_as(prog, RxmForm::AsBuilt, kind, result, caps, width)
+}
+
+/// `run_tm_described_program_at` over a program in `form`, laid out with that form's `Call` frames,
+/// as `run_tm_described_program_as` lays them out.
+///
+/// # Errors
+///
+/// As `run_tm_described_program_at`.
+pub fn run_tm_described_program_at_as(
+    prog: &Program,
+    form: RxmForm,
+    kind: EncodingKind,
+    result: Ty,
+    caps: TmCaps,
+    width: usize,
+) -> Result<DescribedRun, TmRun> {
     in_field_range(width)?;
     let n_slots = sized(prog)?.n_slots();
-    describe_at(prog, n_slots, kind, result, caps, width).ok_or(TmRun::TooLarge)
+    describe_at(prog, frame_mode(form), n_slots, kind, result, caps, width).ok_or(TmRun::TooLarge)
 }
 
 /// `Err(TmRun::TooLarge)` for a width outside `PINNED_FIELD_WIDTHS`: the search keeps to its own ladder by
@@ -592,7 +646,7 @@ pub fn run_tm_at(core: &Core, enc: &dyn Encoding, caps: TmCaps) -> TmRun {
         Ok(p) => p,
         Err(e) => return e,
     };
-    attempt(&prog, enc, sm.n_slots(), caps).map_or(TmRun::TooLarge, |a| a.0)
+    attempt(&prog, enc, FrameMode::FullBank, sm.n_slots(), caps).map_or(TmRun::TooLarge, |a| a.0)
 }
 
 /// Whether `prog` is refused before any machine is built: by one of the four bounds `sized` checks (the
@@ -1000,7 +1054,8 @@ mod run_tm_tests {
         // a.0)` below is `run_tm_at`'s own mapping, reused rather than reimplemented so this cannot
         // silently test a mapping production does not use.
         let n_slots = n_slots_of(&prog);
-        let run = attempt(&prog, &Unary::default(), n_slots, TM_DEFAULT_CAPS).map_or(TmRun::TooLarge, |a| a.0);
+        let run = attempt(&prog, &Unary::default(), FrameMode::FullBank, n_slots, TM_DEFAULT_CAPS)
+            .map_or(TmRun::TooLarge, |a| a.0);
         assert!(matches!(run, TmRun::TooLarge), "a program past the ceiling must report TooLarge, got {run:?}");
     }
 

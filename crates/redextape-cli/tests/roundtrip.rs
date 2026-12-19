@@ -634,7 +634,8 @@ fn an_emitted_rxm_with_deep_mixed_containers_exits_cleanly() {
 
 /// `--optimize` gives `map-fold.rxml`'s answer, which its TMs as built do not reach within their caps:
 /// through `run`, and through each file `emit --optimize` writes, the `.rxm` and the `.tm` in both
-/// encodings, read back by `run`.
+/// encodings, folded and not, read back by `run`. Each `.tm` restores only the locals a call site
+/// keeps live, under a `ret.r` state per site, and none restores the whole bank under `ret.restore`.
 #[test]
 fn map_fold_runs_to_its_answer_optimized_through_run_and_every_emitted_file() {
     let example = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/src/examples/map-fold.rxml");
@@ -645,6 +646,8 @@ fn map_fold_runs_to_its_answer_optimized_through_run_and_every_emitted_file() {
     let mut emits = vec![(rxm.clone(), vec!["--lang", "rxm"])];
     for encoding in ["unary", "binary"] {
         emits.push((dir.join(format!("{encoding}.tm")), vec!["--lang", "tm", "--encoding", encoding]));
+        let folded = vec!["--lang", "tm", "--encoding", encoding, "--reduce", "fold"];
+        emits.push((dir.join(format!("{encoding}-folded.tm")), folded));
     }
     for (art, flags) in emits {
         let mut args = vec!["emit", example, "--optimize", "-o", art.to_str().unwrap()];
@@ -653,5 +656,9 @@ fn map_fold_runs_to_its_answer_optimized_through_run_and_every_emitted_file() {
         assert_eq!((code, err.as_str()), (Some(0), ""), "{args:?}");
         let (code, out, err) = redextape(&["run", art.to_str().unwrap()]);
         assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "9\n", ""), "{}", art.display());
+        if art.extension().is_some_and(|e| e == "tm") && !args.contains(&"--reduce") {
+            let text = std::fs::read_to_string(&art).unwrap();
+            assert!(text.contains("ret.r0") && !text.contains("ret.restore"), "{}", art.display());
+        }
     }
 }

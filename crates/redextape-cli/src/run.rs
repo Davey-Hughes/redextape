@@ -734,8 +734,9 @@ fn run_tm_backend(
             return Ok(Outcome::ToolFailed);
         }
     };
-    let outcome = redextape_core::tm::run_tm_described_program(
+    let outcome = redextape_core::tm::run_tm_described_program_as(
         &prog,
+        form,
         redextape_core::tm::EncodingKind::Unary,
         ty.clone(),
         redextape_core::tm::TM_DEFAULT_CAPS,

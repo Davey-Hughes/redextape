@@ -121,16 +121,29 @@ pub trait Encoding {
     /// each back into its REG `Loc` slot. Flows `entry -> exit`. On exit the STACK head is at the top
     /// with the tag now the top field, REG/WORK home. `n_loc = 0` is a no-op leaving the tag on top.
     fn pop_frame_restore(&self, b: &mut Builder, entry: StateId, exit: StateId, n_loc: u32);
-    /// The second half of the `Ret`-side gadget: with the return-tag as the top STACK field (as left by
-    /// `pop_frame_restore`), read+erase the tag and route to `exits[c]` where `c` is the tag's VALUE as
-    /// this encoding reads it (`Unary` counts marks; `Binary` folds digits and fans out by a linear
-    /// chain of equality tests, since a depth-`width` decision trie would have `2^width` leaves).
-    /// `from` `entry` (STACK head at the top — the blank right of the tag's `#`; REG/WORK home).
-    /// Erases the whole tag field so on the chosen exit the STACK head is at the NEW top (the caller's
-    /// frame, or an empty stack), REG/WORK untouched (still home). Does NOT flow to a single `exit`: it
-    /// is a fan-out to one of `exits`, never to one whose index the field cannot hold: `push_frame`
-    /// never pushes that tag. A `c` past the last candidate (impossible for a well-formed program)
-    /// clamps to it — never panics, never over-indexes. An empty `exits` leaves `entry` rule-less.
+    /// The `Call`-side gadget for a frame that saves only some fields: from `entry` (REG home, WORK home,
+    /// STACK at top), save each field of `slots`, in order, then push the return-tag `tag` last, on top
+    /// of them. Flows `entry -> exit` with all heads home/top on exit, the REG fields left unchanged.
+    /// Empty `slots` pushes only the tag. With the tag on top, `dispatch_tag` reads it first, so each
+    /// call site's continuation can restore exactly the fields its own frame holds. A `tag` this
+    /// encoding's field cannot hold routes `entry` to the overflow guard before anything is pushed, as
+    /// `push_frame` does.
+    fn push_frame_slots(&self, b: &mut Builder, entry: StateId, exit: StateId, slots: &[Slot], tag: u64);
+    /// The `Ret`-side partner of `push_frame_slots`, run after `dispatch_tag` has erased the tag: from
+    /// `entry` (STACK at the new top, REG/WORK home), pop the fields `push_frame_slots` saved for `slots`,
+    /// last saved first, each back into its REG field. Flows `entry -> exit` with REG/WORK home and STACK
+    /// at its new top. Empty `slots` is one rule, `entry -> exit`.
+    fn pop_frame_slots(&self, b: &mut Builder, entry: StateId, exit: StateId, slots: &[Slot]);
+    /// The `Ret`-side tag dispatch: with the return-tag as the top STACK field (left there by
+    /// `pop_frame_restore`, or pushed last by `push_frame_slots`), read+erase it and route to `exits[c]`
+    /// where `c` is the tag's VALUE as this encoding reads it (`Unary` counts marks; `Binary` folds digits
+    /// and fans out by a linear chain of equality tests, since a depth-`width` trie has `2^width` leaves).
+    /// `from` `entry` (STACK head at the top — the blank right of the tag's `#`; REG/WORK home). On the
+    /// chosen exit the STACK head is at the NEW top: the caller's frame or an empty stack, or under
+    /// live-`Loc` frames the top field that call site saved. REG/WORK stay home. A fan-out, never to an
+    /// exit whose index the field cannot hold: neither `push_frame` nor `push_frame_slots` pushes that
+    /// tag. A `c` past the last candidate (impossible for a well-formed program) clamps to it — never
+    /// panics, never over-indexes. An empty `exits` leaves `entry` rule-less.
     fn dispatch_tag(&self, b: &mut Builder, entry: StateId, exits: &[StateId]);
     /// Append a cons cell (head = field `rh`'s value, tail = field `rt`'s value) at the HEAP top, and
     /// write the new cell's 1-based pointer (= the cell count) into field `rd`. Flows `entry -> exit`,
