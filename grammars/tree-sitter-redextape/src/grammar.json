@@ -1192,6 +1192,10 @@
               {
                 "type": "SYMBOL",
                 "name": "match_expression"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "loop_expression"
               }
             ]
           }
@@ -1645,6 +1649,10 @@
         {
           "type": "SYMBOL",
           "name": "char"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "loop_expression"
         },
         {
           "type": "SYMBOL",
@@ -2470,9 +2478,51 @@
         ]
       }
     },
+    "loop_expression": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "loop"
+        },
+        {
+          "type": "FIELD",
+          "name": "body",
+          "content": {
+            "type": "SYMBOL",
+            "name": "block"
+          }
+        }
+      ]
+    },
     "break_expression": {
-      "type": "STRING",
-      "value": "break"
+      "type": "PREC_RIGHT",
+      "value": 0,
+      "content": {
+        "type": "SEQ",
+        "members": [
+          {
+            "type": "STRING",
+            "value": "break"
+          },
+          {
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "FIELD",
+                "name": "value",
+                "content": {
+                  "type": "SYMBOL",
+                  "name": "_expression"
+                }
+              },
+              {
+                "type": "BLANK"
+              }
+            ]
+          }
+        ]
+      }
     },
     "continue_expression": {
       "type": "STRING",
@@ -2670,6 +2720,10 @@
                   "name": "match_expression"
                 },
                 {
+                  "type": "SYMBOL",
+                  "name": "loop_expression"
+                },
+                {
                   "type": "ALIAS",
                   "content": {
                     "type": "SYMBOL",
@@ -2698,6 +2752,10 @@
         {
           "type": "SYMBOL",
           "name": "match_expression"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "loop_expression"
         },
         {
           "type": "ALIAS",

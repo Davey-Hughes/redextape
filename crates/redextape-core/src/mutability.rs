@@ -103,7 +103,8 @@ fn expr<'a>(e: &'a mut Expr, blocks: &mut Vec<&'a mut Block>, exprs: &mut Vec<&'
             exprs.push(head);
             exprs.extend(args.iter_mut());
         }
-        Expr::Return { value, .. } => exprs.extend(value.as_deref_mut()),
+        Expr::Return { value, .. } | Expr::Break { value, .. } => exprs.extend(value.as_deref_mut()),
+        Expr::Loop { body, .. } => blocks.push(body),
         Expr::Match { scrutinee, arms, .. } => {
             exprs.push(scrutinee);
             for arm in arms {
@@ -119,7 +120,6 @@ fn expr<'a>(e: &'a mut Expr, blocks: &mut Vec<&'a mut Block>, exprs: &mut Vec<&'
         | Expr::Char { .. }
         | Expr::Str { .. }
         | Expr::Error { .. }
-        | Expr::Break { .. }
         | Expr::Continue { .. }
         | Expr::Fail { .. } => {}
     }

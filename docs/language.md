@@ -95,8 +95,9 @@ above the code that uses it. A closure can't call itself.
 ### Control flow
 
 `if` is an expression when it has an `else`, and a statement when it doesn't. `while` loops on a
-condition, and `for` goes over a list or a range. A list loop can take each item apart with a pattern,
-like `for (a, b) in pairs`, while a range loop binds one name. `break` and `continue` work in both loops.
+condition, `for` goes over a list or a range, and `loop` repeats until a `break`. A list loop can take
+each item apart with a pattern, like `for (a, b) in pairs`, while a range loop binds one name. `break`
+and `continue` work in all three.
 
 ```rust
 let mut total = 0;
@@ -107,6 +108,25 @@ for i in 1..=10 {
 }
 total
 // => 8
+```
+
+A `loop` is an expression: `break value` leaves it with that value, and a `loop` with only a bare
+`break` gives `()`. `while` and `for` take no value with their `break`. `return`, `break` and
+`continue` can also stand where a value is wanted, such as an operand, an argument or an `if` branch.
+Anything to their left has already run, and anything to their right doesn't run. In a `while`
+condition, `break` and `continue` belong to the loop around the `while`.
+
+```rust
+fn first_even(xs: List<Nat>) -> Nat {
+    let mut i = 0;
+    loop {
+        let x = if i < xs.len() { xs.get(i).unwrap_or(0) } else { return 0 };
+        i += 1;
+        if x % 2 == 0 { break x * 10 }
+    }
+}
+first_even([3, 4, 6]) + first_even([1])
+// => 40
 ```
 
 `0..n` leaves `n` out and `1..=n` includes it. Used as a value, a range is a list: `0..3` is
@@ -287,6 +307,21 @@ let b = Option::Some(Point { x: 1, y: 3 });
 
 `panic("message")` stops the program with a message. `assert(condition)` and
 `assert(condition, "message")` stop it when the condition is false.
+
+A statement whose value always stops the program or leaves, such as `let x = 1 + panic("boom");`,
+ends its block the way a `return` does: the compiler warns that any code after it can't be reached, and
+a block that ends that way fits where a value of any type is wanted.
+
+```rust
+fn at(xs: List<Nat>, i: Nat) -> Nat {
+    match xs.get(i) {
+        Option::Some(x) => x,
+        Option::None => { let _ = panic("past the end"); }
+    }
+}
+at([4, 5], 1)
+// => 5
+```
 
 ## rxC
 

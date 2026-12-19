@@ -942,7 +942,6 @@ impl<'a> Body<'a> {
             | Expr::Char { .. }
             | Expr::Str { .. }
             | Expr::Fail { .. }
-            | Expr::Break { .. }
             | Expr::Continue { .. } => {}
             Expr::Error { .. } => self.refuse("an unparsed expression"),
             Expr::Qualified { ty, .. } => self.path(ty),
@@ -986,7 +985,10 @@ impl<'a> Body<'a> {
                 work.extend(args.iter().map(|e| Work::E(e, scope)));
             }
             Expr::Range { .. } => self.refuse("a range"),
-            Expr::Return { value, .. } => work.extend(value.as_deref().map(|v| Work::E(v, scope))),
+            Expr::Return { value, .. } | Expr::Break { value, .. } => {
+                work.extend(value.as_deref().map(|v| Work::E(v, scope)));
+            }
+            Expr::Loop { body, .. } => work.push(Work::B(body, scope)),
             Expr::Match { scrutinee, arms, .. } => {
                 work.push(Work::E(scrutinee, scope));
                 for arm in arms {

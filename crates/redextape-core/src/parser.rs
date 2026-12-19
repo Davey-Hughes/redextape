@@ -346,10 +346,10 @@ impl Parser<'_> {
             self.bump();
             Ok(BlockItem::Stmt(Stmt::Expr(e)))
         } else if e.is_open_if()
-            || (matches!(e, Expr::If { .. } | Expr::Match { .. } | Expr::Error { .. })
+            || (matches!(e, Expr::If { .. } | Expr::Match { .. } | Expr::Loop { .. } | Expr::Error { .. })
                 && ![close, TokenKind::Eof].contains(&self.peek().kind))
         {
-            // A closed `if` or `match` (including a recovered match) can terminate a statement
+            // A closed `if`, a `match` (including a recovered match) or a `loop` can terminate a statement
             // before another item. Only a final one is the block's value.
             Ok(BlockItem::Stmt(Stmt::Expr(e)))
         } else {
@@ -697,7 +697,7 @@ impl Parser<'_> {
         let miss = MatchArm {
             pattern: Pattern { kind: PatternKind::Wildcard, span: kw.span },
             guard: None,
-            body: Expr::Break { span: kw.span },
+            body: Expr::Break { value: None, span: kw.span },
             span: kw.span,
         };
         let turn =
@@ -1111,30 +1111,33 @@ impl Parser<'_> {
         Ok(items)
     }
 
-    /// The rest of `break`, `continue` or `return` once its keyword `t` is taken. `break` and
-    /// `continue` take no value; `return` takes one unless the statement or enclosing list ends.
+    /// The rest of `break`, `continue` or `return` once its keyword `t` is taken. `continue` takes no
+    /// value; `break` and `return` take one unless the statement or enclosing list ends, or, in the
+    /// head of an `if`, `while`, `for` or `match`, a `{` opens that construct's body.
     fn parse_exit_rest(&mut self, t: Token) -> PResult<Expr> {
-        if t.kind == TokenKind::Return {
-            let ends = [
-                TokenKind::Semi,
-                TokenKind::RBrace,
-                TokenKind::RParen,
-                TokenKind::Comma,
-                TokenKind::RBracket,
-                TokenKind::Eof,
-            ];
-            if ends.contains(&self.peek().kind) {
-                return Ok(Expr::Return { value: None, span: t.span });
+        if t.kind == TokenKind::Continue {
+            if starts_value(self.peek().kind) {
+                return Err(Diagnostic::error(self.peek().span, "`continue` takes no value"));
             }
-            let value = self.parse_expr()?;
-            let span = t.span.merge(self.tokens[self.pos - 1].span);
-            return Ok(Expr::Return { value: Some(Box::new(value)), span });
+            return Ok(Expr::Continue { span: t.span });
         }
-        if starts_value(self.peek().kind) {
-            let word = if t.kind == TokenKind::Break { "break" } else { "continue" };
-            return Err(Diagnostic::error(self.peek().span, format!("`{word}` takes no value")));
-        }
-        Ok(if t.kind == TokenKind::Break { Expr::Break { span: t.span } } else { Expr::Continue { span: t.span } })
+        let ends = [
+            TokenKind::Semi,
+            TokenKind::RBrace,
+            TokenKind::RParen,
+            TokenKind::Comma,
+            TokenKind::RBracket,
+            TokenKind::FatArrow,
+            TokenKind::Eof,
+        ];
+        let next = self.peek().kind;
+        let value = if ends.contains(&next) || (self.no_struct && next == TokenKind::LBrace) {
+            None
+        } else {
+            Some(Box::new(self.parse_expr()?))
+        };
+        let span = if value.is_some() { t.span.merge(self.tokens[self.pos - 1].span) } else { t.span };
+        Ok(if t.kind == TokenKind::Return { Expr::Return { value, span } } else { Expr::Break { value, span } })
     }
 
     #[allow(clippy::too_many_lines, reason = "one arm per token that starts an atom")]
@@ -1214,6 +1217,12 @@ impl Parser<'_> {
             TokenKind::If => {
                 self.bump();
                 self.parse_if_rest(t)
+            }
+            TokenKind::Loop => {
+                self.bump();
+                let body = self.parse_braced_block()?;
+                let span = t.span.merge(body.span);
+                Ok(Expr::Loop { body: Box::new(body), span })
             }
             TokenKind::Break | TokenKind::Continue | TokenKind::Return => {
                 self.bump();
@@ -1611,7 +1620,10 @@ impl Parser<'_> {
             self.expect(TokenKind::FatArrow, "`=>`")?;
             let body = self.parse_expr()?;
             let span = pattern.span.merge(body.span());
-            let braced = matches!(body, Expr::Block { .. } | Expr::If { .. } | Expr::Match { .. } | Expr::Error { .. });
+            let braced = matches!(
+                body,
+                Expr::Block { .. } | Expr::If { .. } | Expr::Match { .. } | Expr::Loop { .. } | Expr::Error { .. }
+            );
             arms.push(MatchArm { pattern, guard, body, span });
             if self.peek().kind == TokenKind::Comma {
                 self.bump();
@@ -2005,6 +2017,7 @@ fn starts_value(kind: TokenKind) -> bool {
             | TokenKind::LBracket
             | TokenKind::LBrace
             | TokenKind::If
+            | TokenKind::Loop
             | TokenKind::Match
             | TokenKind::Panic
             | TokenKind::Pipe
@@ -3066,15 +3079,30 @@ mod tests {
     }
 
     #[test]
-    fn break_and_continue_take_no_value() {
-        for (src, at) in [("while c { break 1; }", "1"), ("while c { continue (x); }", "(")] {
-            let (_, ds) = parse(src);
-            assert_eq!(ds.first().map(|d| &src[d.span.start..d.span.end]), Some(at), "{src}: {ds:?}");
-            let word = if src.contains("break") { "break" } else { "continue" };
-            assert_eq!(ds[0].message, format!("`{word}` takes no value"));
-        }
-        assert!(matches!(expr("break"), Expr::Break { .. }));
+    fn break_takes_a_value_and_continue_takes_none() {
+        let (_, ds) = parse("while c { continue (x); }");
+        assert_eq!(ds.first().map(|d| d.span), Some(Span { start: 19, end: 20 }), "{ds:?}");
+        assert_eq!(ds[0].message, "`continue` takes no value");
+        let value = |src: &str| match &expr(src) {
+            Expr::Break { value, .. } => value.as_ref().map(|v| v.span()),
+            other => panic!("{src}: {other:?}"),
+        };
+        assert_eq!(value("break"), None);
+        assert_eq!(value("break 1"), Some(Span { start: 6, end: 7 }));
+        assert_eq!(value("break (x)"), Some(Span { start: 7, end: 8 }));
         assert!(matches!(expr("continue"), Expr::Continue { .. }));
+        assert!(matches!(expr("loop { break 1 }"), Expr::Loop { .. }));
+        // A `break` ends at whatever cannot start its value.
+        let Expr::Tuple { items, .. } = &expr("(break, 2)") else { panic!() };
+        assert!(matches!(items[0], Expr::Break { value: None, .. }));
+        // Where a `{` would open a body, a bare `break` takes no block as its value.
+        let (p, ds) = parse("loop { if break { } }");
+        assert!(p.is_some() && ds.is_empty(), "{ds:?}");
+        // A guard's bare exit ends at the arm's `=>`.
+        for src in ["match o { n if n > 3 || break => n, _ => 0 }", "match o { n if return => n }"] {
+            let (p, ds) = parse(src);
+            assert!(p.is_some() && ds.is_empty(), "{src}: {ds:?}");
+        }
     }
 
     #[test]

@@ -343,17 +343,17 @@ fn match_statements_continue_and_break_both_kinds_of_for_loop() {
 }
 
 #[test]
-fn match_scrutinee_and_guards_are_values_and_value_matches_cannot_exit() {
+fn match_scrutinee_guards_and_value_matches_can_return() {
     for src in [
-        "fn f() { match { return 7; } { _ => 1 } }",
-        "fn f() { match 0 { _ if { return 7; } => 1, _ => 2 } }",
-        "fn f() { let v = match 0 { _ => return 7 }; v }",
+        "fn f() { match { return 7; } { _ => 1 } } f()",
+        "fn f() { match 0 { _ if { return 7; } => 1, _ => 2 } } f()",
+        "fn f(n) { match n { _ if n > 0 && { return 7; } => 1, _ => 2 } } f(1) * 10 + f(0)",
+        "fn f() { let v = match 0 { _ => return 7 }; v } f()",
     ] {
-        let diagnostics = analyze(src).diagnostics;
-        assert_eq!(diagnostics.len(), 1, "{src}: {diagnostics:?}");
-        let d = &diagnostics[0];
-        assert_eq!(&src[d.span.start..d.span.end], "return 7");
-        assert_eq!(d.message, "`return` can only be used as a statement or at the end of a block");
+        let want = if src.contains("f(1)") { 72 } else { 7 };
+        assert!(matches!(run(src), Ok(redextape_core::value::Value::Nat(n)) if n == want), "{src}: {:?}", run(src));
+        let errors: Vec<_> = analyze(src).diagnostics.into_iter().filter(|d| d.severity == Severity::Error).collect();
+        assert!(errors.is_empty(), "{src}: {errors:?}");
     }
     let src = "let v = match true { true => {}, false => {} }; 1";
     let diagnostics = analyze(src).diagnostics;

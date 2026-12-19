@@ -114,7 +114,7 @@ fn each_malformed_fault_is_refused_where_it_is_wrong() {
         ("assert(true, 7); 1", "a fault message is a string literal", "7"),
         ("let x = assert(true); x", "`assert` is a statement", "assert"),
         ("1 + assert(true)", "`assert` is a statement", "assert"),
-        (r#"while true { break panic("unused"); }"#, "`break` takes no value", "panic"),
+        (r#"while true { continue panic("unused"); }"#, "`continue` takes no value", "panic"),
     ];
     for &(src, message, at) in cases {
         let (_, ds) = parse(src);
@@ -191,19 +191,13 @@ fn a_panicking_statement_ends_its_block_even_with_a_semicolon() {
 }
 
 #[test]
-fn assert_conditions_refuse_control_exits_but_can_panic() {
-    for (src, keyword) in [
-        ("fn f() { assert({ return true; }); 1 } f()", "return"),
-        (r#"fn f() { assert({ panic("condition"); return true; }); } f()"#, "return"),
-        ("while true { assert({ break; }); }", "break"),
-        ("while true { assert({ continue; }); }", "continue"),
-    ] {
-        let diagnostics = redextape_core::analyze(src).diagnostics;
-        let expected = format!("`{keyword}` can only be used as a statement or at the end of a block");
-        let diagnostic =
-            diagnostics.iter().find(|d| d.message == expected).unwrap_or_else(|| panic!("{diagnostics:?}"));
-        assert_eq!(diagnostic.span.start, src.find(keyword).unwrap());
-    }
+fn assert_conditions_can_exit_and_can_panic() {
+    assert!(matches!(run("fn f() { assert({ return true; }); false } f()"), Ok(Value::Bool(true))));
+    let src = r#"fn f() { assert({ panic("condition"); return true; }); } f()"#;
+    assert!(matches!(run(src), Err(RunError::Runtime(e)) if e.message == "condition"));
+    assert!(matches!(run("let mut n = 0; while true { n += 1; assert({ break; }); } n"), Ok(Value::Nat(1))));
+    let src = "let mut n = 0; while true { n += 1; if n < 3 { assert({ continue; }); } break; } n";
+    assert!(matches!(run(src), Ok(Value::Nat(3))));
     let src = r#"assert(panic("condition"), "assertion"); 5"#;
     assert!(matches!(run(src), Err(RunError::Runtime(e)) if e.message == "condition"));
     let diagnostics = redextape_core::analyze(src).diagnostics;

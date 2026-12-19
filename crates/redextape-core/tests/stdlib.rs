@@ -118,13 +118,10 @@ fn a_method_on_a_range_is_a_list_loop_head() {
 }
 
 #[test]
-fn exits_cannot_leave_either_list_range_bound() {
-    for src in ["fn f() { { return 1; 0 }..2 }", "fn f() { 0..={ return 1; 2 } }"] {
-        let diags = analyze(src).diagnostics;
-        assert!(
-            diags.iter().any(|d| d.message == "`return` can only be used as a statement or at the end of a block"),
-            "{src}: {diags:?}"
-        );
+fn exits_can_leave_either_list_range_bound() {
+    for src in ["fn f() { { return [7]; 0 }..2 } f()", "fn f() { 0..={ return [7]; 2 } } f()"] {
+        let want = redextape_core::run("[7]").unwrap();
+        assert_eq!(redextape_core::run(src).unwrap(), want, "{src}");
     }
 }
 

@@ -255,7 +255,7 @@ module.exports = grammar({
     // block's tail before `}`; the source parser treats an open `if` there as a statement instead.
     expression_statement: $ => choice(
       seq($._expression, ';'),
-      prec(-1, choice($.if_expression, $.match_expression)),
+      prec(-1, choice($.if_expression, $.match_expression, $.loop_expression)),
       // A grouped match can be a statement too, but its value still wins at the end of a block.
       prec.dynamic(-1, alias($._grouped_statement_match, $.parenthesized_expression)),
     ),
@@ -330,6 +330,7 @@ module.exports = grammar({
       $.boolean,
       $.string,
       $.char,
+      $.loop_expression,
       $.break_expression,
       $.continue_expression,
       $.panic_expression,
@@ -348,7 +349,12 @@ module.exports = grammar({
       optional(seq('else', field('alternative', choice($.block, $.if_expression)))),
     )),
 
-    break_expression: _ => 'break',
+    // `loop { … }` is an atom, as `parse_atom` reads it, so it can stand as an operand or a value.
+    loop_expression: $ => seq('loop', field('body', $.block)),
+
+    // A value runs as far as it can, as a `return`'s does; `parse_exit_rest` reads none before `;`, `}`,
+    // `)`, `]`, `,` or `=>`.
+    break_expression: $ => prec.right(0, seq('break', optional(field('value', $._expression)))),
 
     continue_expression: _ => 'continue',
 
@@ -384,13 +390,13 @@ module.exports = grammar({
       optional(seq('if', field('guard', $._expression))),
       '=>',
       field('body', choice(
-        $.block, $.if_expression, $.match_expression,
+        $.block, $.if_expression, $.match_expression, $.loop_expression,
         alias($._grouped_braced_match_body, $.parenthesized_expression),
       )),
     )),
 
     _braced_match_body: $ => choice(
-      $.block, $.if_expression, $.match_expression,
+      $.block, $.if_expression, $.match_expression, $.loop_expression,
       alias($._grouped_braced_match_body, $.parenthesized_expression),
     ),
 

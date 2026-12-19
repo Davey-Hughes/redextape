@@ -253,6 +253,7 @@ fn class_of(k: TokenKind) -> TokenClass {
         | TokenKind::If
         | TokenKind::Else
         | TokenKind::While
+        | TokenKind::Loop
         | TokenKind::For
         | TokenKind::In
         | TokenKind::Break

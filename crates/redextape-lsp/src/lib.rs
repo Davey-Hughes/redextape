@@ -1232,6 +1232,39 @@ state q1: accept
         assert_eq!(value, serde_json::Value::Null, "a refused literal hovers with nothing");
     }
 
+    /// A name bound inside a `loop` and read in a `break` value is found and referenced like any other block's,
+    /// and hover reaches into the value.
+    #[test]
+    fn a_name_read_in_a_break_value_is_hovered_found_and_referenced() {
+        let uri = "file:///loop.rxt";
+        let src = "let r = loop {\n  let x = 1;\n  break x + 1\n};\nr";
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        let opened = did_open(&mut server, uri, "redextape", src);
+        assert_eq!(published(&opened).diagnostics, Vec::new());
+        // A `let` local answers no hover anywhere, so the literal in the break value stands for the walk reaching it.
+        let hover = ask_at(&mut server, "textDocument/hover", uri, 2, 12)["contents"]["value"].clone();
+        assert_eq!(hover.as_str(), Some("Nat\n1  ·  0x1  ·  0b1"));
+        let def = ask_at(&mut server, "textDocument/definition", uri, 2, 8);
+        assert_eq!(
+            (def["range"]["start"].clone(), def["range"]["end"].clone()),
+            (json!({"line": 1, "character": 6}), json!({"line": 1, "character": 7})),
+            "`x` in the break value jumps to the `let` inside the loop"
+        );
+        let out = server.handle(request(
+            5,
+            "textDocument/references",
+            &json!({
+                "textDocument": {"uri": uri},
+                "position": {"line": 1, "character": 6},
+                "context": {"includeDeclaration": true}
+            }),
+        ));
+        assert_eq!(ranges(&success_value(&out)), [(1, 6, 7), (2, 8, 9)]);
+        let def = ask_at(&mut server, "textDocument/definition", uri, 4, 0);
+        assert_eq!(def["range"]["start"], json!({"line": 0, "character": 4}), "`r` is the loop's value");
+    }
+
     #[test]
     fn an_rxc_outline_recovers_following_functions_and_locals() {
         let uri = "file:///recovery.rxc";

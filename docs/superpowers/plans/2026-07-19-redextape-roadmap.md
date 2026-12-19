@@ -58664,3 +58664,91 @@ Re-run at intake on this branch at `843bfd57`, the first and third failed as abo
 
 - Hover on a variable, `mut` bindings inside a pattern, a type on a `let` pattern, and rxML record patterns.
 - `grammar.js`'s `struct_pattern` takes `name @ ..` as a struct's rest, which the parser refuses.
+
+#### redextape GETS `loop`, `break` VALUES AND EXITS WHERE A VALUE IS WANTED (2026-12-18 UTC, lane `rxt-loop-and-value-exits`, on `main` at `fcf9a10a` (#325))
+
+Before this lane `return`, `break` and `continue` stood only where a statement could, and an exit inside an
+operand, argument, branch, guard or head said "`return` cannot leave a value". There was no `loop`, and `break`
+took no value. Desugar now lifts an exit in a value onto the statement spine, which is the only place λ keeps its
+store: children to the exit's left run first, each kept in a `$tmp{n}` unless reading it again must give the same
+value, and the rest is guarded by the exit's flag. `loop { … }` is a `while true` whose `break value` fills a
+per-loop `$break{n}` slot. A `while` condition that can exit runs at the top of each turn of a `while true`. A
+value that always faults or exits, as in `let x = 1 + panic("boom"); x`, now ends its block too. The whole-branch
+review found no program in the test corpus that compiled cleanly at the base and lowers differently here, apart
+from this branch's own panic tests.
+
+##### WHAT A PERSON SEES
+
+- `let r = loop { i += 1; if i == 3 { break i * 10; } }; r` runs to `30`; `loop { break }` gives `()`, and a `loop`
+  with no `break` fits any type, and code after it is "unreachable code".
+- `x + if c { return 1 } else { 2 }`, `f(match o { Option::None => return 0, Option::Some(n) => n })`,
+  `let v = if x == 0 { continue } else { x };` and `false && (return 7)` all run on every backend; the last gives
+  `false`.
+- A struct pattern's `let` value and `for` list hoist the same way, so `let Point { x, y } = if c { return 0 } else
+  { p };` and a `for Point { x, y }` body with a value-position `continue` run on every leg, λ included.
+- `break 1` in a `while` or `for` says "`break` with a value is only allowed in a `loop`"; `continue (x)` says
+  "`continue` takes no value"; a `break` in a closure says it cannot leave a closure or `fn`.
+- `redextape fmt` keeps `(break 1) + 2` and prints `loop { … }`; the editor grammar highlights `loop` and `break`.
+- A statement whose value always faults or exits ends its block: `let x = 1 + panic("boom"); x` warns that `x` is
+  unreachable, a block ending that way takes any type, and `fn k(a: Nat) -> Bool { true } k(panic("x")); 5` has a
+  free type, which λ cannot decode.
+- `loop` is a keyword in `.rxt` now, so a function or variable named `loop` no longer parses. Intake found one,
+  in `web/tests/node/asm-elf.test.ts`, and renamed it; rxC and rxML keep `loop` as a name.
+
+##### WHAT IT MEASURED
+
+- `tests/loop_value_exits.rs` holds 21 tests and `LOOP_VALUE_EXIT_DEMOS` 27 programs, three of them the
+  struct-pattern programs added at intake. The tree-sitter grammar is 537 lines, `tree-sitter test` runs 58 cases
+  and `mini::CORPUS` 35 programs; `capture-golden.json` gains the loop fixture's 68 lines and no other line moves.
+
+##### DECISIONS
+
+- **A `while` condition belongs to the enclosing context**, as a `for` head does: `continue` there steps the outer
+  loop, and at the top level it is "`continue` outside a loop". Davey confirmed this on Dec 18.
+- **`assert` conditions may exit.** `assert({ return true; })` leaves the function before the check.
+- **The λ cost of a value exit inside a loop grows with each turn**, as the statement form's already does. The
+  spec's `0..6` and `(f(3), f(20))` rows stay in `LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS`, which runs every leg but
+  λ, as Davey confirmed on Dec 18; smaller copies run on λ.
+- **`head([]) + (return 7)` returns 7 on λ**, which never reads the discarded left part; the strict legs fault.
+  `LOOP_VALUE_EXIT_FAULT_DEMOS` pins it, and lane `lambda-unread-faults` is to fix it.
+- **A value that always faults or exits ends its block**, as the task file asked of `exits::always_exits` and
+  `first_always_exiting`; the controller kept it at intake. `LOOP_VALUE_EXIT_FREE_FAULT_DEMOS` pins the free type it
+  leaves on `k(panic("x")); 5`: every strict leg faults on `x`, and λ reduces to `true` and cannot decode it.
+- **A called name is read in place only when no assignment in the program stores into that name**, a whole-program
+  test that needs no scopes; any other callee is read into a `$tmp{n}` before the arguments run.
+
+##### THE SABOTAGES
+
+Six, each failing a test, then restored from a saved copy and compared equal: no spine hoisting, the right side
+of `&&` run unconditionally, a `while` condition hoisted before the loop, `break` printed at `!`'s binding power,
+no guard on the rest after a `for` head that exits, and a binding that ends its block lowered to `()`.
+
+Re-run at intake on this branch, the second failed `a_short_circuit_skips_an_exit_on_its_right` with `"7"` for
+`"1"`, and the third failed `a_while_condition_with_an_exit_runs_on_every_turn` and
+`three_way_oracle_on_loops_and_value_exits`. A new one, a struct `let` whose value has an exit lowered without
+hoisting, failed `a_struct_pattern_takes_its_value_or_list_from_where_an_exit_may_leave` and
+`three_way_oracle_on_loops_and_value_exits`, every leg reading an unbound `$error`. After the whole-branch review,
+reading every named callee in place failed both callee tests with `"(12, 0)"` for `"(7, 0)"`, and keeping no
+variable in a `$tmp{n}` failed `a_variable_read_left_of_an_exit_keeps_the_value_it_was_read_with` with
+`"(10, 12)"` for `"(10, 3)"`.
+
+##### THE REVIEW
+
+An independent read of the whole diff found five faults, each fixed with a test: a `for` whose head exits lost a
+`return` in its body; `let x = 1 + panic("boom"); x` gave 0 on λ; a callee reassigned by a later argument was read
+after it; a `fn` declared in a branch beside an exit stopped λ lowering it; and a guard's bare `break` ran into the
+arm's `=>`. A re-read after those fixes found λ answering 0 where a binding or assignment that always faults
+ended its block, as in `let v = if c { return 3 } else { let x = 1 + panic("boom"); x }`; it now faults with
+the other legs.
+
+The whole-branch review at intake found the callee fix incomplete: an argument that calls a closure or nested `fn`
+reassigning the callee went unseen, so `g(swap(), if c { return 0 } else { 4 })` gave 12 where `g(swap(), 4)`
+gives 7. Every leg runs the same Core, so the oracles agreed; hand-worked pins in `loop_value_exits.rs` now hold
+that case and `x + { x = 10; … }`, which no test covered.
+
+##### WHAT THIS DID NOT CLOSE
+
+- Labelled loops, and `break` with a value from `while` or `for`.
+- In the editor grammar, `if break { … }` reads the block as the `break`'s value; the parser does not.
+- A cheaper λ lowering for a value-position `continue` that pushes the continuation into the one branch that
+  doesn't exit.

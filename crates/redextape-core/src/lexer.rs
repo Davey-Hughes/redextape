@@ -185,6 +185,7 @@ fn keyword_kind(text: &str) -> Option<TokenKind> {
         "if" => TokenKind::If,
         "else" => TokenKind::Else,
         "while" => TokenKind::While,
+        "loop" => TokenKind::Loop,
         "true" => TokenKind::True,
         "false" => TokenKind::False,
         "for" => TokenKind::For,

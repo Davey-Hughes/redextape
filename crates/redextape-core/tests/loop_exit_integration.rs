@@ -22,22 +22,24 @@ fn return_leaves_both_loops_in_an_annotated_function() {
     assert_eq!(run(src).ok(), Some(Value::Nat(3)));
 }
 
+/// A list loop's head runs before the loop, so a `continue` there has no loop of its own to step.
 #[test]
-fn a_continue_in_a_list_head_is_rejected_at_the_exit() {
+fn a_continue_in_a_list_head_has_no_loop_to_step() {
     let src = "for _ in { continue; [1] } { } 0";
     let errors: Vec<_> = analyze(src).diagnostics.into_iter().filter(|d| d.severity == Severity::Error).collect();
     assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(errors[0].message.contains("can only be used"), "{errors:?}");
+    assert_eq!(errors[0].message, "`continue` outside a loop");
     assert_eq!(&src[errors[0].span.start..errors[0].span.end], "continue");
+    let src = "let mut n = 0; for i in 0..3 { for _ in { if i == 1 { continue; } [i] } { n += 1; } } n";
+    assert_eq!(run(src).ok(), Some(Value::Nat(2)));
 }
 
 #[test]
-fn a_return_in_a_compound_value_is_rejected_at_the_exit() {
+fn a_return_in_a_compound_value_leaves_the_function() {
     let src = "fn f() -> Nat { let mut x: Nat = 0; x += { return 1; 2 }; x } f()";
+    assert_eq!(run(src).ok(), Some(Value::Nat(1)));
     let errors: Vec<_> = analyze(src).diagnostics.into_iter().filter(|d| d.severity == Severity::Error).collect();
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(errors[0].message.contains("can only be used"), "{errors:?}");
-    assert_eq!(&src[errors[0].span.start..errors[0].span.end], "return 1");
+    assert!(errors.is_empty(), "{errors:?}");
 }
 
 #[test]

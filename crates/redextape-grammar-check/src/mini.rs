@@ -13,7 +13,8 @@ unsafe extern "C" {
 /// `&&`, `||`, `!`, the `||` closure, closure bars run together into one `||`, type annotations,
 /// an `if` without `else`, `break`, `continue`, `return`, `match` with its patterns, ranges as values,
 /// and enum declarations with the paths that name their variants, and structs with field access and assignment,
-/// variant patterns, `if let` and `while let`, and struct patterns in a `match`, a `let`, a `for` and parameters.
+/// variant patterns, `if let` and `while let`, struct patterns in a `match`, a `let`, a `for` and parameters,
+/// and `loop` with `break` values and exits where a value is wanted.
 pub const CORPUS: &[(&str, &str)] = &[
     ("empty", ""),
     ("tail expression only", "1 + 2 * 3"),
@@ -91,6 +92,13 @@ pub const CORPUS: &[(&str, &str)] = &[
          let Point { x: p, .. } = Point { x: 3, y: 4 };\nlet mut s = 0;\nfor Point { x, y: q, } in [Point { x: 1, y: 2 }] { s += x + q; }\n\
          let f = |Point { x, y }, (i, j)| x + y + i + j;\n\
          match (Point { x: 0, y: p }) {\n    Point { x: 0, y } | Point { x: y, y: 0 } => y,\n    Point { .. } => match (Empty {}) { Empty {} => s },\n}",
+    ),
+    (
+        "loop, break values and exits in value positions",
+        "fn first_big(xs: List<Nat>) -> Nat {\n    for x in xs {\n        let v = if x < 5 { continue } else { x };\n        \
+         return v + match v { 9 => return 0, n => n };\n    }\n    loop { break 0 }\n}\nlet mut i = 0;\n\
+         let r = loop {\n    i += 1;\n    if i == 3 { break i * 10; }\n};\nlet k = match r { 30 => loop { break 1 } _ => 2 };\n\
+         r + k + first_big([1, 7])",
     ),
 ];
 

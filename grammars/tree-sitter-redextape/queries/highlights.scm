@@ -7,10 +7,10 @@
 ; one with a DIFFERENT class is what that check exists to catch.
 
 ; Keywords. `true`/`false` are NOT here: `class_of` in `analysis.rs` maps them to `TokenClass::Bool`.
-["fn" "let" "mut" "if" "else" "while" "for" "in" "return" "match" "panic" "assert" "enum" "struct"] @keyword
+["fn" "let" "mut" "if" "else" "while" "for" "in" "return" "match" "panic" "assert" "enum" "struct" "loop" "break"] @keyword
 
-; `break` and `continue` are each a whole node with no keyword token inside it to capture.
-[(break_expression) (continue_expression)] @keyword
+; `continue` is a whole node with no keyword token inside it to capture.
+(continue_expression) @keyword
 
 (boolean) @boolean
 

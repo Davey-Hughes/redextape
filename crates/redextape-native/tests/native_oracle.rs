@@ -781,6 +781,8 @@ fn faults_diverge_on_native() {
         .chain(MATCH_ENUM_FAULT_DEMOS)
         .chain(STRUCT_PATTERN_FAULT_DEMOS)
         .chain(STRUCT_PATTERN_FAULT_REWRITES)
+        .chain(LOOP_VALUE_EXIT_FAULT_DEMOS)
+        .chain(LOOP_VALUE_EXIT_FREE_FAULT_DEMOS)
     {
         let reference = run(src);
         let core = core_of(src);
@@ -1361,6 +1363,92 @@ fn four_way_oracle_on_early_exits() {
 #[test]
 fn native_matches_rxm_interp_on_early_exits() {
     for src in EXIT_DEMOS {
+        assert_native_matches_rxm(src);
+    }
+}
+
+/// `loop`, `break` values and exits where a value is wanted. A copy of `redextape-core`'s
+/// `three_way_oracle.rs` `LOOP_VALUE_EXIT_DEMOS`, kept equal to it by that file's
+/// `loop_value_exit_demos_stay_synced_with_every_copy`; here and not in `common/corpus.rs` for the reason
+/// `FUNCTION_RESULT_DEMOS` gives.
+const LOOP_VALUE_EXIT_DEMOS: &[&str] = &[
+    "let mut i = 0; let mut s = 0; let r = loop { if i == 5 { break s; } s += i; i += 1; }; r",
+    "let mut n = 0; loop { n += 1; if n == 3 { break; } } n",
+    "1 + loop { break 41 }",
+    "fn unwrap_or_zero(o: Option<Nat>) -> Nat { let v = match o { Option::Some(x) => x, Option::None => return 0 }; v + 1 } (unwrap_or_zero(Option::Some(9)), unwrap_or_zero(Option::None))",
+    "fn f(x) { 10 + if x == 0 { return 7 } else { x } } (f(0), f(5))",
+    "let mut sum = 0; for i in 0..4 { let v = if i % 2 == 0 { continue } else { i }; sum += v; } sum",
+    "let mut x = 0; let r = loop { x += 1; let v = if x == 4 { break x * 10 } else { x }; if v == 2 { continue } }; r",
+    "fn f(xs: List<Nat>) { let mut i = 0; loop { if i == xs.len() { return 0; } let v = match xs.get(i) { Option::Some(n) => n, Option::None => return 0 }; if v > 5 { break v } i += 1; } } (f([1, 8]), f([1]))",
+    "fn f(c) { let b = c && if true { return 1 } else { false }; if b { 2 } else { 3 } } (f(false), f(true))",
+    "fn f(x) { let mut i = 0; while (if i == x { return 50 + i } else { i < 3 }) { i += 1; } i } (f(2), f(9))",
+    "fn f() -> Nat { let v = { while true { return 7; } 2 }; v } f()",
+    "fn f(x) { let mut a = 0; let r = { a = 1; if x == 0 { return a } else { 2 } } + 3; r } (f(0), f(1))",
+    "fn f() { let _ = (return 7) + head([]); 0 } f()",
+    "fn f() { let _ = false && (return 7); 1 } f()",
+    "fn f() { let _ = true || (return 7); 1 } f()",
+    "let x = loop { break 1 } + loop { break 2 }; x",
+    "let v = loop { break loop { break 3 } }; v",
+    "fn f() { loop { break return 5 } } f()",
+    "fn f() { return loop { break 4 } } f()",
+    "let mut n = 0; for i in 0..2 { while if i == 0 { continue } else { false } { } n += 1; } n",
+    "fn f() { assert({ return true; }); false } f()",
+    "fn f() -> Nat { for i in 0..loop { break 3 } { if i == 1 { return 10; } } 99 } f()",
+    "fn f(xs: List<Nat>) -> Nat { for x in (if xs.len() == 0 { return 0 } else { xs }) { if x > 2 { return x; } } 1 } (f([5]), f([]))",
+    "fn f(c: Bool) -> Nat { let v = if c { return 0 } else { fn g() -> Nat { 1 } g() }; v } (f(false), f(true))",
+    "struct Point { x: Nat, y: Nat } let mut s = 0; for Point { x, y } in [Point { x: 0, y: 9 }, Point { x: 2, y: 5 }] { let v = if x == 0 { continue } else { y }; s += v; } s",
+    "struct Point { x: Nat, y: Nat } fn f(c: Bool, p: Point) -> Nat { let Point { x, y } = if c { return 0 } else { p }; x * 10 + y } (f(true, Point { x: 1, y: 2 }), f(false, Point { x: 3, y: 4 }))",
+    "struct Point { x: Nat, y: Nat } fn f(c: Bool, ps: List<Point>) -> Nat { let mut s = 0; for Point { x, y } in (if c { return 9 } else { ps }) { s += x * y; } s } (f(true, [Point { x: 1, y: 2 }]), f(false, [Point { x: 1, y: 2 }, Point { x: 3, y: 1 }]))",
+];
+
+/// A copy of `three_way_oracle.rs`'s `LOOP_VALUE_EXIT_WIDE_DEMOS`: the unary TM refuses its 99 with
+/// `Overflow`, so it runs four-way on the binary encoding alone.
+const LOOP_VALUE_EXIT_WIDE_DEMOS: &[&str] =
+    &["fn f(x) { let y = if x == 0 { return 99 } else { x * 2 }; y + 1 } (f(0), f(4))"];
+
+/// A copy of `three_way_oracle.rs`'s `LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS`: the unary TM stops at its caps,
+/// so it runs four-way on the binary encoding alone.
+const LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS: &[&str] = &[
+    "fn f(xs: List<Nat>) { let mut i = 0; loop { if i == xs.len() { return 0; } let v = match xs.get(i) { Option::Some(n) => n, Option::None => return 0 }; if v > 5 { break v } i += 1; } } (f([1, 8, 2]), f([1, 2]))",
+];
+
+/// A copy of `three_way_oracle.rs`'s `LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS`: λ cannot finish them, so here
+/// native runs them against the rxm interpreter only.
+const LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS: &[&str] = &[
+    "let mut sum = 0; for i in 0..6 { let v = if i % 2 == 0 { continue } else { i }; sum += v; } sum",
+    "fn f(x) { let mut i = 0; while (if i == x { return 50 + i } else { i < 10 }) { i += 1; } i } (f(3), f(20))",
+];
+
+/// A copy of `three_way_oracle.rs`'s `LOOP_VALUE_EXIT_FAULT_DEMOS`; `faults_diverge_on_native` compares its
+/// text.
+const LOOP_VALUE_EXIT_FAULT_DEMOS: &[&str] = &["fn f() { let _ = head([]) + (return 7); 0 } f()"];
+
+/// A copy of `three_way_oracle.rs`'s `LOOP_VALUE_EXIT_FREE_FAULT_DEMOS`, whose type is free; `faults_diverge_on_native`
+/// compares its fault text.
+const LOOP_VALUE_EXIT_FREE_FAULT_DEMOS: &[&str] = &["fn k(a: Nat) -> Bool { true } k(panic(\"x\")); 5"];
+
+/// Both encodings for the demos every TM leg runs; the binary encoding alone for the two the unary TM
+/// stops on, which `three_way_oracle.rs` asserts the unary leg refuses or caps.
+#[test]
+fn four_way_oracle_on_loops_and_value_exits() {
+    for (_, kind) in encodings() {
+        for src in LOOP_VALUE_EXIT_DEMOS {
+            assert_four_way(src, kind);
+        }
+    }
+    for src in LOOP_VALUE_EXIT_WIDE_DEMOS.iter().chain(LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS) {
+        assert_four_way(src, EncodingKind::Binary);
+    }
+}
+
+#[test]
+fn native_matches_rxm_interp_on_loops_and_value_exits() {
+    for src in LOOP_VALUE_EXIT_DEMOS
+        .iter()
+        .chain(LOOP_VALUE_EXIT_WIDE_DEMOS)
+        .chain(LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS)
+        .chain(LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS)
+    {
         assert_native_matches_rxm(src);
     }
 }
@@ -2467,6 +2555,12 @@ const OPTIMIZED: &[(&str, &[&str], Read)] = &[
     ("TYPE_ANNOTATION_FAULT_DEMOS", TYPE_ANNOTATION_FAULT_DEMOS, Read::Rxt),
     ("EXIT_DEMOS", EXIT_DEMOS, Read::Rxt),
     ("EXIT_FAULT_DEMOS", EXIT_FAULT_DEMOS, Read::Rxt),
+    ("LOOP_VALUE_EXIT_DEMOS", LOOP_VALUE_EXIT_DEMOS, Read::Rxt),
+    ("LOOP_VALUE_EXIT_WIDE_DEMOS", LOOP_VALUE_EXIT_WIDE_DEMOS, Read::Rxt),
+    ("LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS", LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS, Read::Rxt),
+    ("LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS", LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS, Read::Rxt),
+    ("LOOP_VALUE_EXIT_FAULT_DEMOS", LOOP_VALUE_EXIT_FAULT_DEMOS, Read::Rxt),
+    ("LOOP_VALUE_EXIT_FREE_FAULT_DEMOS", LOOP_VALUE_EXIT_FREE_FAULT_DEMOS, Read::Rxt),
     ("LOOP_SUGAR_DEMOS", LOOP_SUGAR_DEMOS, Read::Rxt),
     ("LOOP_SUGAR_TM_ONLY_DEMOS", LOOP_SUGAR_TM_ONLY_DEMOS, Read::Rxt),
     ("LOOP_SUGAR_FAULT_DEMOS", LOOP_SUGAR_FAULT_DEMOS, Read::Rxt),

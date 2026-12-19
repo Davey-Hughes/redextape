@@ -464,13 +464,14 @@ impl<'a> Binder<'a> {
 
     fn expr(&mut self, e: &'a Expr, scope: usize, work: &mut Vec<Work<'a>>) {
         match e {
-            // A string's synthetic `$cons`/`$nil` are no references, as a list literal's are not, and a
-            // fault's message is text, naming nothing.
+            // A string's synthetic `$cons`/`$nil` are no references, as a list literal's are not, a
+            // fault's message is text, naming nothing, and `continue` binds and names nothing.
             Expr::Nat { .. }
             | Expr::Bool { .. }
             | Expr::Error { .. }
             | Expr::Char { .. }
             | Expr::Str { .. }
+            | Expr::Continue { .. }
             | Expr::Fail { .. } => {}
             // A zero-width name is the call a front-end appends, `main()`, which no source spells.
             Expr::Var { span, .. } if span.start == span.end => {}
@@ -542,10 +543,10 @@ impl<'a> Binder<'a> {
                 work.extend(args.iter().map(|a| Work::E(a, scope)));
             }
             Expr::Not { operand, .. } => work.push(Work::E(operand, scope)),
-            Expr::Return { value, .. } => work.extend(value.as_deref().map(|v| Work::E(v, scope))),
-            // An exit binds and names nothing.
-            #[allow(clippy::match_same_arms)]
-            Expr::Break { .. } | Expr::Continue { .. } => {}
+            Expr::Return { value, .. } | Expr::Break { value, .. } => {
+                work.extend(value.as_deref().map(|v| Work::E(v, scope)));
+            }
+            Expr::Loop { body, .. } => work.push(Work::B(body, scope)),
             // `infer_expr_inner`'s `Match` arm: the scrutinee in the scope in hand, each arm's names on
             // a scope branched for its guard and body alone. A name's first occurrence in the pattern
             // defines it; a later one, in another alternative, mentions that first one, as typeck

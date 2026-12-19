@@ -155,30 +155,28 @@ fn each_demo_formats_to_a_fixed_point_that_runs_to_the_same_value() {
 #[test]
 fn each_exit_message_points_at_its_exit() {
     let cases = [
-        (
-            "fn f() { (return 1) + 2 } f()",
-            "`return` can only be used as a statement or at the end of a block",
-            "return 1",
-        ),
-        (
-            "fn f(c) { let v = if c { 1 } else { return 0 }; v } f(true)",
-            "`return` can only be used as a statement or at the end of a block",
-            "return 0",
-        ),
         ("let mut i = 0; while i < 3 { i = i + 1; break; } break; i", "`break` outside a loop", "break"),
         ("fn f() { continue; } f()", "`continue` outside a loop", "continue"),
         ("while true { let f = || { continue; }; }", "`continue` cannot leave a closure or `fn`", "continue"),
         ("for i in 0..1 { fn g() { break; } }", "`break` cannot leave a closure or `fn`", "break"),
         ("let x = 1; return x", "`return` outside a function", "return x"),
         (
-            "fn f() { let v = { while true { return 1; } 2 }; v } f()",
-            "`return` cannot leave a loop that is part of a value",
-            "return 1",
+            "let mut i = 0; while i < 3 { i += 1; break i; } i",
+            "`break` with a value is only allowed in a `loop`",
+            "break i",
         ),
     ];
     for (src, message, at) in cases {
         assert!(errors(src).contains(&(message.to_string(), at.to_string())), "{src}: {:?}", errors(src));
     }
+}
+
+/// An exit where a value is wanted leaves at once, so what is left of that value is never computed.
+#[test]
+fn an_exit_where_a_value_is_wanted_leaves_from_there() {
+    assert_eq!(nat("fn f() { (return 1) + 2 } f()"), 1);
+    assert_eq!(nat("fn f(c) { let v = if c { 1 } else { return 0 }; v + 5 } f(true) * 10 + f(false)"), 60);
+    assert_eq!(nat("fn f() { let v = { while true { return 1; } 2 }; v } f()"), 1);
 }
 
 #[test]

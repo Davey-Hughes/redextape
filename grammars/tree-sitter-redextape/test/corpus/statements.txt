@@ -830,3 +830,125 @@ pts.map(|Point { x, .. }| x)
               (identifier))
             (rest_pattern)))
         (identifier)))))
+
+================================================================================
+a loop takes its value from a break, and stands as an operand
+================================================================================
+
+let mut i = 0;
+let r = loop {
+    i += 1;
+    if i == 3 { break i * 10; }
+};
+loop { break; }
+r + loop { break 2 }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_statement
+    (identifier)
+    (number))
+  (let_statement
+    (identifier)
+    (loop_expression
+      (block
+        (assignment
+          (identifier)
+          (number))
+        (if_expression
+          (binary_expression
+            (identifier)
+            (number))
+          (block
+            (expression_statement
+              (break_expression
+                (binary_expression
+                  (identifier)
+                  (number)))))))))
+  (expression_statement
+    (loop_expression
+      (block
+        (expression_statement
+          (break_expression)))))
+  (binary_expression
+    (identifier)
+    (loop_expression
+      (block
+        (break_expression
+          (number))))))
+
+================================================================================
+exits where a value is wanted, and a loop as a match arm without a comma
+================================================================================
+
+fn f(xs: List<Nat>) -> Nat {
+    for x in xs {
+        let v = if x == 0 { continue } else { x };
+        let w = match v { 9 => return 0, n => n };
+        let k = match w { 1 => loop { break 1 } _ => (break) };
+    }
+    loop { break 0 }
+}
+f([1])
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (identifier)
+    (parameters
+      (identifier)
+      (generic_type
+        (type_identifier)
+        (type_identifier)))
+    (type_identifier)
+    (block
+      (for_statement
+        (identifier)
+        (identifier)
+        (block
+          (let_statement
+            (identifier)
+            (if_expression
+              (binary_expression
+                (identifier)
+                (number))
+              (block
+                (continue_expression))
+              (block
+                (identifier))))
+          (let_statement
+            (identifier)
+            (match_expression
+              (identifier)
+              (match_arm
+                (number)
+                (return_expression
+                  (number)))
+              (match_arm
+                (identifier)
+                (identifier))))
+          (let_statement
+            (identifier)
+            (match_expression
+              (identifier)
+              (match_arm
+                (number)
+                (loop_expression
+                  (block
+                    (break_expression
+                      (number)))))
+              (match_arm
+                (identifier)
+                (parenthesized_expression
+                  (break_expression)))))))
+      (loop_expression
+        (block
+          (break_expression
+            (number))))))
+  (call_expression
+    (identifier)
+    (arguments
+      (list
+        (number)))))

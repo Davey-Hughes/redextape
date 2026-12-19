@@ -490,6 +490,13 @@ impl TyEnv {
 const MAX_TYPE_DEPTH: u32 = 1500;
 const MAX_FIELD_TYPE_WORK: usize = 16 * MAX_INSTANTIATION_WORK;
 
+/// A loop a `break` may leave: a `while`, `for` or step loop, which has no value, or a `loop`,
+/// with the type its `break`s give it.
+enum LoopTarget {
+    Statement,
+    Value(Ty),
+}
+
 #[derive(Clone, Copy)]
 enum ReturnSite {
     None,
@@ -551,6 +558,8 @@ struct Infer<'a> {
     live_rigid: Vec<u32>,
     /// Results of active function bodies, innermost last, with enough provenance to place a mismatch.
     returns: Vec<(Ty, ReturnSite)>,
+    /// The loops a `break` in the current fn or closure body may leave, innermost last.
+    loops: Vec<LoopTarget>,
     /// Open `if` tails waiting for the type at this substitution root to become known.
     unit_tails: HashMap<u32, Vec<Span>>,
     /// Tails resolved to a value since the last diagnostic check.
@@ -675,6 +684,7 @@ impl<'a> Infer<'a> {
             recursive_params: HashMap::new(),
             live_rigid: Vec::new(),
             returns: Vec::new(),
+            loops: Vec::new(),
             unit_tails: HashMap::new(),
             value_tails: Vec::new(),
             dead: false,
@@ -1481,8 +1491,10 @@ impl<'a> Infer<'a> {
             self.bind_param(env, p, pt);
         }
         let was_dead = std::mem::take(&mut self.dead);
+        let loops = std::mem::take(&mut self.loops);
         self.returns.push((sig.ret.clone(), ReturnSite::None));
         let body_ty = self.infer_block(env, body);
+        self.loops = loops;
         self.dead = was_dead;
         let at = match ret {
             Some(_) => body.tail.as_deref().map_or(body.span, Expr::span),
@@ -2078,7 +2090,7 @@ impl<'a> Infer<'a> {
             Stmt::While { cond, body, span } => {
                 let ct = self.infer_expr(env, cond);
                 self.expect(&ct, &Ty::Bool, *span);
-                self.infer_block(env, body);
+                self.infer_loop_body(env, body);
             }
             Stmt::Expr(e) => {
                 self.infer_expr(env, e);
@@ -2098,7 +2110,7 @@ impl<'a> Infer<'a> {
                 self.expect(&et, &Ty::Nat, end.span());
                 let mut inner = clone_env(env);
                 inner.insert(var.name.clone(), Scheme::mono(Ty::Nat), false);
-                self.infer_block(&inner, body);
+                self.infer_loop_body(&inner, body);
             }
             // The list is checked as `For`'s bounds are, before the variables exist, and unified with
             // `List<t>` before the body is checked, so a use such as `p.0` meets a known `t`. The
@@ -2111,7 +2123,7 @@ impl<'a> Infer<'a> {
                 for (name, ty, _) in self.infer_irrefutable(pattern, &elem, list.span(), "`for`") {
                     inner.insert(name, Scheme::mono(ty), false);
                 }
-                self.infer_block(&inner, body);
+                self.infer_loop_body(&inner, body);
             }
             // The condition is a `Bool`, refused at its own span as an `if`'s is.
             Stmt::Assert { cond, .. } => {
@@ -2147,7 +2159,14 @@ impl<'a> Infer<'a> {
         if let Some(step) = step {
             self.infer_stmt(&mut inner, step);
         }
-        self.infer_block(&inner, body);
+        self.infer_loop_body(&inner, body);
+    }
+
+    /// The body of a `while`, `for` or step loop, which a `break` with no value leaves.
+    fn infer_loop_body(&mut self, env: &TyEnv, body: &'a Block) {
+        self.loops.push(LoopTarget::Statement);
+        self.infer_block(env, body);
+        self.loops.pop();
     }
 
     /// The type of `lhs op rhs` for an operator other than `==` and `!=`, once its operands are checked:
@@ -2408,8 +2427,10 @@ impl<'a> Infer<'a> {
                 // The result is made before the body, so a `return` in it has a type to give its value.
                 let result = self.fresh();
                 let was_dead = std::mem::take(&mut self.dead);
+                let loops = std::mem::take(&mut self.loops);
                 self.returns.push((result.clone(), ReturnSite::None));
                 let body_ty = self.infer_expr(&env2, body);
+                self.loops = loops;
                 self.dead = was_dead;
                 self.finish_return(&body_ty, body.span(), false);
                 Ty::Fun(param_tys, Box::new(result))
@@ -2465,8 +2486,8 @@ impl<'a> Infer<'a> {
             // A fresh variable unifies with anything, so an unparsed expression adds no type error
             // of its own on top of the parse error already reported. This is the same answer this
             // function already gives an unbound variable and an over-deep expression. A fault produces
-            // no value, so it too takes whatever type its position asks for.
-            Expr::Error { .. } | Expr::Fail { .. } => self.fresh(),
+            // no value, so it too takes whatever type its position asks for, as `continue` does.
+            Expr::Error { .. } | Expr::Fail { .. } | Expr::Continue { .. } => self.fresh(),
             Expr::Not { operand, .. } => {
                 let t = self.infer_expr(env, operand);
                 self.expect(&t, &Ty::Bool, operand.span());
@@ -2494,9 +2515,35 @@ impl<'a> Infer<'a> {
                 }
                 self.fresh()
             }
-            // An exit produces no value where it stands, so it fits any context.
-            #[allow(clippy::match_same_arms)]
-            Expr::Break { .. } | Expr::Continue { .. } => self.fresh(),
+            // A `break` gives its value, or `Unit` for a bare one, to the `loop` it leaves; `exits::check`
+            // has reported one with a value that would leave a `while` or `for`. Like every exit, it
+            // produces no value where it stands, so it fits any context.
+            Expr::Break { value, span } => {
+                let (vt, at) = match value {
+                    Some(v) => {
+                        let vt = self.infer_expr(env, v);
+                        self.require_value(&vt, v.span());
+                        (vt, v.span())
+                    }
+                    None => (Ty::Unit, *span),
+                };
+                if !self.dead
+                    && let Some(LoopTarget::Value(result)) = self.loops.last()
+                {
+                    let result = result.clone();
+                    self.unify(&result, &vt, at);
+                }
+                self.fresh()
+            }
+            // The body's own value is discarded, as a `while`'s is. A `loop` no `break` leaves never
+            // ends normally, so its result stays a fresh variable and fits any context.
+            Expr::Loop { body, .. } => {
+                let result = self.fresh();
+                self.loops.push(LoopTarget::Value(result.clone()));
+                self.infer_block(env, body);
+                self.loops.pop();
+                result
+            }
             // The list of the `Nat`s between two `Nat` bounds, whichever end is left out.
             Expr::Range { start, end, .. } => {
                 let st = self.infer_expr(env, start);

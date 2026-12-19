@@ -209,6 +209,7 @@ impl Resolver {
             | Expr::Break { .. }
             | Expr::Continue { .. }
             | Expr::Return { .. }
+            | Expr::Loop { .. }
             | Expr::Range { .. }
             | Expr::Fail { .. }
             | Expr::RecordLit { .. }

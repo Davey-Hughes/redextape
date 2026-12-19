@@ -2418,6 +2418,161 @@ const EXIT_DEMOS: &[&str] = &[
 /// An early `return` whose value faults: every leg has no value, as `FAULT_DEMOS`' programs have none.
 const EXIT_FAULT_DEMOS: &[&str] = &["fn f(xs) { for i in 0..3 { if i == 1 { return head(xs); } } 0 } f(nil)"];
 
+/// `loop` with `break` values, and `return`, `break` and `continue` where a value is wanted, which desugar
+/// takes onto the statement spine so λ threads every flag they set; a struct pattern's `let` value and `for`
+/// list are hoisted the same way. Copied like `EXIT_DEMOS`.
+const LOOP_VALUE_EXIT_DEMOS: &[&str] = &[
+    "let mut i = 0; let mut s = 0; let r = loop { if i == 5 { break s; } s += i; i += 1; }; r",
+    "let mut n = 0; loop { n += 1; if n == 3 { break; } } n",
+    "1 + loop { break 41 }",
+    "fn unwrap_or_zero(o: Option<Nat>) -> Nat { let v = match o { Option::Some(x) => x, Option::None => return 0 }; v + 1 } (unwrap_or_zero(Option::Some(9)), unwrap_or_zero(Option::None))",
+    "fn f(x) { 10 + if x == 0 { return 7 } else { x } } (f(0), f(5))",
+    "let mut sum = 0; for i in 0..4 { let v = if i % 2 == 0 { continue } else { i }; sum += v; } sum",
+    "let mut x = 0; let r = loop { x += 1; let v = if x == 4 { break x * 10 } else { x }; if v == 2 { continue } }; r",
+    "fn f(xs: List<Nat>) { let mut i = 0; loop { if i == xs.len() { return 0; } let v = match xs.get(i) { Option::Some(n) => n, Option::None => return 0 }; if v > 5 { break v } i += 1; } } (f([1, 8]), f([1]))",
+    "fn f(c) { let b = c && if true { return 1 } else { false }; if b { 2 } else { 3 } } (f(false), f(true))",
+    "fn f(x) { let mut i = 0; while (if i == x { return 50 + i } else { i < 3 }) { i += 1; } i } (f(2), f(9))",
+    "fn f() -> Nat { let v = { while true { return 7; } 2 }; v } f()",
+    "fn f(x) { let mut a = 0; let r = { a = 1; if x == 0 { return a } else { 2 } } + 3; r } (f(0), f(1))",
+    "fn f() { let _ = (return 7) + head([]); 0 } f()",
+    "fn f() { let _ = false && (return 7); 1 } f()",
+    "fn f() { let _ = true || (return 7); 1 } f()",
+    "let x = loop { break 1 } + loop { break 2 }; x",
+    "let v = loop { break loop { break 3 } }; v",
+    "fn f() { loop { break return 5 } } f()",
+    "fn f() { return loop { break 4 } } f()",
+    "let mut n = 0; for i in 0..2 { while if i == 0 { continue } else { false } { } n += 1; } n",
+    "fn f() { assert({ return true; }); false } f()",
+    "fn f() -> Nat { for i in 0..loop { break 3 } { if i == 1 { return 10; } } 99 } f()",
+    "fn f(xs: List<Nat>) -> Nat { for x in (if xs.len() == 0 { return 0 } else { xs }) { if x > 2 { return x; } } 1 } (f([5]), f([]))",
+    "fn f(c: Bool) -> Nat { let v = if c { return 0 } else { fn g() -> Nat { 1 } g() }; v } (f(false), f(true))",
+    "struct Point { x: Nat, y: Nat } let mut s = 0; for Point { x, y } in [Point { x: 0, y: 9 }, Point { x: 2, y: 5 }] { let v = if x == 0 { continue } else { y }; s += v; } s",
+    "struct Point { x: Nat, y: Nat } fn f(c: Bool, p: Point) -> Nat { let Point { x, y } = if c { return 0 } else { p }; x * 10 + y } (f(true, Point { x: 1, y: 2 }), f(false, Point { x: 3, y: 4 }))",
+    "struct Point { x: Nat, y: Nat } fn f(c: Bool, ps: List<Point>) -> Nat { let mut s = 0; for Point { x, y } in (if c { return 9 } else { ps }) { s += x * y; } s } (f(true, [Point { x: 1, y: 2 }]), f(false, [Point { x: 1, y: 2 }, Point { x: 3, y: 1 }]))",
+];
+
+/// A value-position `return` of 99, which the fitted unary field cannot hold: the unary leg refuses with
+/// `Overflow` while every other leg runs it, as for `MATCH_ENUM_WIDE_DEMOS`. Copied with
+/// `LOOP_VALUE_EXIT_DEMOS`.
+const LOOP_VALUE_EXIT_WIDE_DEMOS: &[&str] =
+    &["fn f(x) { let y = if x == 0 { return 99 } else { x * 2 }; y + 1 } (f(0), f(4))"];
+
+/// A `loop` that walks a list by index, leaving it by `break` with a value or by a value-position
+/// `return`: the reference, λ and the binary leg agree, and the unary leg needs between 5 and 20 million
+/// steps, past `TM_DEFAULT_CAPS`, as for `MATCH_ENUM_UNARY_CAPPED_DEMOS`. `LOOP_VALUE_EXIT_DEMOS` runs the
+/// same function over shorter lists on every leg. Copied with `LOOP_VALUE_EXIT_DEMOS`.
+const LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS: &[&str] = &[
+    "fn f(xs: List<Nat>) { let mut i = 0; loop { if i == xs.len() { return 0; } let v = match xs.get(i) { Option::Some(n) => n, Option::None => return 0 }; if v > 5 { break v } i += 1; } } (f([1, 8, 2]), f([1, 2]))",
+];
+
+/// Loops whose value-position exits λ cannot finish under `MAX_REDUCTION_STEPS`, while the reference and
+/// both TM legs run them. Each turn's store holds that turn's unforced test, and normal order forces it
+/// again on every later read, so λ's cost multiplies with each turn. The same loops written with
+/// statement exits (`if i % 2 == 0 { continue }`, or `if i == x { return 50 + i }` in a `while true`)
+/// already stop at the cap, so this is λ's limit and not the lowering's. `LOOP_VALUE_EXIT_DEMOS` runs
+/// each program over fewer turns on every leg. Copied with `LOOP_VALUE_EXIT_DEMOS`.
+const LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS: &[&str] = &[
+    "let mut sum = 0; for i in 0..6 { let v = if i % 2 == 0 { continue } else { i }; sum += v; } sum",
+    "fn f(x) { let mut i = 0; while (if i == x { return 50 + i } else { i < 10 }) { i += 1; } i } (f(3), f(20))",
+];
+
+/// A part evaluated before a value-position `return` faults first: `head([])` runs before `return 7`, so
+/// every strict leg faults. λ, which demands `head([])` only to read the sum the `return` skips, answers
+/// 7, the gap `tests/panic_assert.rs` pins. Copied with `LOOP_VALUE_EXIT_DEMOS`.
+const LOOP_VALUE_EXIT_FAULT_DEMOS: &[&str] = &["fn f() { let _ = head([]) + (return 7); 0 } f()"];
+
+/// A statement whose value always faults ends its block, so the `5` after `k(panic("x"))` is unreachable
+/// and the program's type is left free. The strict legs fault on the panic. λ, which never reads `k`'s
+/// argument, reduces to `k`'s `true`, and no decoder reads a value at a free type, so `redextape run
+/// --backend lambda` refuses it. Copied with `LOOP_VALUE_EXIT_DEMOS`.
+const LOOP_VALUE_EXIT_FREE_FAULT_DEMOS: &[&str] = &["fn k(a: Nat) -> Bool { true } k(panic(\"x\")); 5"];
+
+#[test]
+fn three_way_oracle_on_loops_and_value_exits() {
+    for src in LOOP_VALUE_EXIT_DEMOS {
+        assert_three_way(src);
+    }
+}
+
+#[test]
+fn loop_value_exit_wide_demos_overflow_only_the_unary_leg() {
+    for src in LOOP_VALUE_EXIT_WIDE_DEMOS {
+        assert_unary_stops(src, |t| matches!(t, TmRun::Overflow), "Overflow");
+    }
+}
+
+#[test]
+fn loop_value_exit_capped_demos_cap_only_the_unary_leg() {
+    for src in LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS {
+        assert_unary_stops(src, |t| matches!(t, TmRun::HitCap), "HitCap");
+    }
+}
+
+#[test]
+fn the_tm_legs_run_the_value_exit_demos_lambda_cannot_finish() {
+    for src in LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS {
+        let core = desugar(&parse(src).0.expect("parses"));
+        assert!(matches!(run_lambda(&core, MAX_REDUCTION_STEPS), LambdaRun::HitCap), "λ finished {src}");
+        assert_tm_legs_agree(src);
+    }
+    assert_eq!(run(LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS[0]).ok(), Some(Value::Nat(9)));
+    let pair = run(LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS[1]).expect("runs");
+    assert_eq!(format!("{pair:?}"), "Cons(Nat(53), Cons(Nat(10), Nil))");
+}
+
+#[test]
+fn a_part_before_a_value_exit_faults_on_every_strict_leg() {
+    for src in LOOP_VALUE_EXIT_FAULT_DEMOS {
+        assert_lambda_skips_scrutinee_fault(src, "head of empty list", 7);
+    }
+}
+
+#[test]
+fn a_statement_that_always_faults_leaves_the_program_type_free() {
+    for src in LOOP_VALUE_EXIT_FREE_FAULT_DEMOS {
+        let reference = run(src);
+        assert!(matches!(&reference, Err(RunError::Runtime(e)) if e.message == "x"), "{src}: {reference:?}");
+        let prog = parsed(Language::Redextape, src, &reference);
+        let ty = result_type(&prog).expect("typechecks");
+        assert!(matches!(ty, Ty::Var(_)), "{src}: {ty:?}");
+        let core = desugar(&prog);
+        let rxm = run_rxm(&lower_program(&core).expect("lowers to RXM"), RXM_CAPS);
+        assert!(matches!(&rxm, RxmRun::Fault(why) if why == "x"), "{src}: {rxm:?}");
+        let LambdaRun::Reduced(nf) = run_lambda(&core, 20_000) else { panic!("{src}: λ did not reduce") };
+        assert_eq!(decode(&nf, &Value::Bool(true)), Some(Value::Bool(true)), "{src}: λ's normal form");
+        assert_eq!(decode_lambda_ty_opaque(&nf, &ty), None, "{src}: λ decoded a free type");
+        for enc in [&Unary::default() as &dyn Encoding, &Binary::default()] {
+            let result = run_tm_fitted(&core, enc, TmCaps { steps: 20_000, cells: 20_000 }).0;
+            assert!(matches!(result, TmRun::HitCap), "{src}: expected TM fault loop, got {result:?}");
+        }
+    }
+}
+
+/// A binding or assignment whose value always faults or exits ends its block, and nothing after it is
+/// lowered. λ still faults with the other legs where the block's value or the assigned variable is read,
+/// rather than answer a default in place of the fault.
+#[test]
+fn a_fault_in_a_binding_that_ends_its_block_faults_on_every_leg() {
+    for src in [
+        r#"fn f() -> Nat { let x = 1 + panic("boom"); x } f()"#,
+        r#"fn f(c: Bool) -> Nat { let v = if c { return 3 } else { let x = 1 + panic("boom"); x }; v } f(false)"#,
+        r#"fn f() -> Nat { let mut x = 0; x = 1 + panic("boom"); x } f()"#,
+        r#"fn f(c: Bool) -> Nat { let mut x = 0; while x < 3 { x = if c { return 1 } else { 7 + panic("boom") }; } x } f(false)"#,
+        r#"struct P { a: Nat } fn f() -> Nat { let mut p = P { a: 1 }; p.a = 1 + panic("boom"); p.a } f()"#,
+    ] {
+        assert_three_way_diverges(src);
+    }
+}
+
+/// A callee reassigned by a later argument is called as it was read before that argument ran. λ declines
+/// `g`, a mutable variable used in a nested block, so the reference and both TM legs answer.
+#[test]
+fn a_callee_reassigned_in_a_later_argument_is_the_one_read_first() {
+    assert_tm_only(
+        "fn t(c: Bool) -> Nat { let mut g = |a: Nat, b: Nat| a + b; g({ g = |a: Nat, b: Nat| a * b; 3 }, if c { return 0 } else { 4 }) } (t(false), t(true))",
+    );
+}
+
 #[test]
 fn three_way_oracle_on_early_exits() {
     for src in EXIT_DEMOS {
@@ -2506,6 +2661,20 @@ fn type_annotation_demos_stay_synced_with_every_copy() {
     assert_demos_stay_synced(&[
         ("TYPE_ANNOTATION_DEMOS", TYPE_ANNOTATION_DEMOS.len()),
         ("TYPE_ANNOTATION_FAULT_DEMOS", TYPE_ANNOTATION_FAULT_DEMOS.len()),
+    ]);
+}
+
+/// The native oracles copy the `LOOP_VALUE_EXIT_*` lists as they copy `MUTABLE_DEMOS`;
+/// `git grep -l 'const LOOP_VALUE_EXIT_DEMOS' -- crates` finds every copy.
+#[test]
+fn loop_value_exit_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[
+        ("LOOP_VALUE_EXIT_DEMOS", LOOP_VALUE_EXIT_DEMOS.len()),
+        ("LOOP_VALUE_EXIT_WIDE_DEMOS", LOOP_VALUE_EXIT_WIDE_DEMOS.len()),
+        ("LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS", LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS.len()),
+        ("LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS", LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS.len()),
+        ("LOOP_VALUE_EXIT_FAULT_DEMOS", LOOP_VALUE_EXIT_FAULT_DEMOS.len()),
+        ("LOOP_VALUE_EXIT_FREE_FAULT_DEMOS", LOOP_VALUE_EXIT_FREE_FAULT_DEMOS.len()),
     ]);
 }
 
@@ -4570,6 +4739,12 @@ const SWEPT: &[(&str, &[&str], Read)] = &[
     ("MUTABLE_DEMOS", MUTABLE_DEMOS, Read::Rxt),
     ("EXIT_DEMOS", EXIT_DEMOS, Read::Rxt),
     ("EXIT_FAULT_DEMOS", EXIT_FAULT_DEMOS, Read::Rxt),
+    ("LOOP_VALUE_EXIT_DEMOS", LOOP_VALUE_EXIT_DEMOS, Read::Rxt),
+    ("LOOP_VALUE_EXIT_WIDE_DEMOS", LOOP_VALUE_EXIT_WIDE_DEMOS, Read::Rxt),
+    ("LOOP_VALUE_EXIT_FAULT_DEMOS", LOOP_VALUE_EXIT_FAULT_DEMOS, Read::Rxt),
+    ("LOOP_VALUE_EXIT_FREE_FAULT_DEMOS", LOOP_VALUE_EXIT_FREE_FAULT_DEMOS, Read::Rxt),
+    ("LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS", LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS, Read::Rxt),
+    ("LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS", LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS, Read::Rxt),
     ("TYPE_ANNOTATION_DEMOS", TYPE_ANNOTATION_DEMOS, Read::Rxt),
     ("TYPE_ANNOTATION_FAULT_DEMOS", TYPE_ANNOTATION_FAULT_DEMOS, Read::Rxt),
     ("LOOP_SUGAR_DEMOS", LOOP_SUGAR_DEMOS, Read::Rxt),

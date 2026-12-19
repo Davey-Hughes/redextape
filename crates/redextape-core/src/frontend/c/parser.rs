@@ -978,7 +978,11 @@ impl Parser<'_> {
                 self.bump();
                 let semi = self.expect(Tok::Semi, "`;`")?;
                 let span = t.span.merge(semi.span);
-                Stmt::Expr(if t.kind == Tok::Break { Expr::Break { span } } else { Expr::Continue { span } })
+                Stmt::Expr(if t.kind == Tok::Break {
+                    Expr::Break { value: None, span }
+                } else {
+                    Expr::Continue { span }
+                })
             }
             Tok::Directive => return Err(unsupported(t.span, "a `#` line")),
             Tok::Else => return Err(Diagnostic::error(t.span, "`else` without an `if`")),
@@ -1853,7 +1857,7 @@ fn switch_breaks(stmts: &[Stmt], out: &mut Vec<Span>) {
     for s in stmts {
         let Stmt::Expr(e) = s else { continue };
         match e {
-            Expr::Break { span } => out.push(*span),
+            Expr::Break { span, .. } => out.push(*span),
             Expr::If { then_blk, else_blk, .. } => {
                 switch_breaks(&then_blk.stmts, out);
                 if let Some(b) = else_blk {

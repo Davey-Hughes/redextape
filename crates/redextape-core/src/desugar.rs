@@ -120,18 +120,27 @@ struct Lower<'t> {
     /// checker accepted it at.
     defs: &'t TyDefs,
     records: HashMap<String, Vec<String>>,
+    program: &'t Program,
+    /// `assigned_names(program)`, walked on the first `is_assigned`: only a call with an exit in an
+    /// argument asks, so most programs never pay for the walk.
+    assigned: std::cell::OnceCell<BTreeSet<String>>,
 }
 
 impl<'t> Lower<'t> {
     /// Remember each record's field order for lowering to cons cells.
-    fn new(program: &Program, types: &'t NodeTypes, defs: &'t TyDefs) -> Self {
+    fn new(program: &'t Program, types: &'t NodeTypes, defs: &'t TyDefs) -> Self {
         let mut records = HashMap::new();
         for stmt in &program.block.stmts {
             if let Stmt::RecordType { name, fields, .. } = stmt {
                 records.entry(name.clone()).or_insert_with(|| fields.iter().map(|f| f.name.clone()).collect());
             }
         }
-        Lower { g: NodeGen::default(), types, defs, records }
+        Lower { g: NodeGen::default(), types, defs, records, program, assigned: std::cell::OnceCell::new() }
+    }
+
+    /// Whether any assignment in the program stores into a binding called `name`.
+    fn is_assigned(&self, name: &str) -> bool {
+        self.assigned.get_or_init(|| assigned_names(self.program)).contains(name)
     }
 
     fn fresh(&mut self) -> NodeId {
@@ -346,6 +355,27 @@ fn lower_stmts_at(
     lower_items_at(g, stmts, tail, at, Cx::VALUE, &mut Flags::new(), spans)
 }
 
+/// `target` read through the fields `path` names, stored where `cx` puts the block's value: the block's value
+/// after an assignment that always exits, for `lower_items_at`.
+#[inline(never)]
+fn read_back_at(
+    g: &mut Lower<'_>,
+    target: &str,
+    path: &[Param],
+    at: Span,
+    cx: Cx,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Core {
+    let mut v = var_at(g, target, at, spans);
+    for seg in path {
+        let Some((_, place)) = g.field_at(seg.span, &seg.name) else { return var_at(g, "$error", at, spans) };
+        let mut lets = Vec::new();
+        let read = field_reads_at(g, v, &[place], seg.span, &mut lets, spans).pop();
+        v = wrap_lets(lets, read.unwrap_or_else(|| var_at(g, "$error", at, spans)));
+    }
+    store_at(g, cx, v, at, spans)
+}
+
 /// `lower_stmts_at` for a block whose items stand in control positions as `cx` says. The exits in
 /// it record the flags they set in `log`; see "Early exits" below for the rules.
 #[allow(clippy::too_many_lines)]
@@ -378,7 +408,17 @@ fn lower_items_at(
         lower_ctl_expr_at(g, e, cx, log, spans)
     } else if let (Some(k), Some(Stmt::Expr(e))) = (cut, stmts.last()) {
         i = k;
-        lower_ctl_expr_at(g, e, cx, log, spans)
+        lower_ctl_expr_at(g, e, cx.discarded(), log, spans)
+    } else if let (Some(k), Some(Stmt::Let { value, .. } | Stmt::LetPat { value, .. })) = (cut, stmts.last()) {
+        // A binding that always exits binds nothing but the dead rest reads, so its value is the block's
+        // value, as an exiting expression statement's is. λ, which skips a fault nothing reads, then
+        // still faults where the block's value is read (`let x = 1 + panic(..); x`).
+        i = k;
+        lower_ctl_expr_at(g, value, cx, log, spans)
+    } else if let (Some(_), Some(Stmt::Assign { target, path, .. })) = (cut, stmts.last()) {
+        // The assignment stays, since its variable may be read after the block, and the block's value
+        // reads back what it stored, so λ reads a fault in the value as the binding above does.
+        read_back_at(g, target, path, at, cx, spans)
     } else {
         let id = g.fresh();
         spans.push((id, at));
@@ -401,7 +441,7 @@ fn lower_items_at(
             continue;
         }
         i -= 1;
-        let item_cx = if last == Some(i) { cx } else { cx.inner() };
+        let item_cx = if last == Some(i) { cx.discarded() } else { cx.inner() };
         let mut flags = Flags::new();
         if let Stmt::Expr(e) = stmt {
             match guard_clause_at(g, e, cx, acc, &mut flags, spans) {
@@ -414,22 +454,28 @@ fn lower_items_at(
             }
         }
         acc = match stmt {
+            Stmt::Let { value, .. } | Stmt::Assign { value, .. } if needs_ctl(value) => {
+                lower_exiting_clause_at(g, stmt, item_cx, acc, log, spans)
+            }
             Stmt::Let { .. } | Stmt::Assign { .. } => lower_clause_at(g, stmt, acc, spans),
+            Stmt::LetPat { value, .. } | Stmt::Assert { cond: value, .. } if needs_ctl(value) => {
+                lower_exiting_head_stmt_at(g, stmt, item_cx, acc, log, spans)
+            }
             // `let (a, b) = e; rest` is `let $match{n} = e; let a = $head($match{n}); let b =
             // $head($tail($match{n})); rest`, the binding half of a `match` arm; a struct pattern reads its
             // fields' cells the same way. The `$match{n}` binding takes the statement's span.
-            Stmt::LetPat { pattern, value, span } => {
-                let id = g.fresh();
-                spans.push((id, *span));
-                let root = format!("$match{id}");
-                let value = Box::new(lower_expr_at(g, value, spans));
-                let body = lower_irrefutable_pat_at(g, pattern, &root, acc, spans);
-                Core::Let { id, name: root, mutable: false, value, body: Box::new(body) }
-            }
+            Stmt::LetPat { pattern, value, span } => lower_let_pat_at(g, pattern, value, *span, acc, spans),
             // Unreachable: the branch above consumes every `Stmt::Fn` as part of a run. Routing a
             // lone one through the same helper (a run of one) keeps this arm correct rather than a
             // second, driftable copy of the lowering.
             Stmt::Fn { .. } => lower_fn_run_at(g, std::slice::from_ref(stmt), acc, spans),
+            // `while true { cond's items; if c { body } else { $break{n} = true } }`: the condition, which
+            // has an exit in it, runs again on every turn, on the spine. A flag it sets for an outer loop
+            // stops this one too.
+            Stmt::While { cond, body, span } if needs_ctl(cond) => {
+                let while_ = lower_exiting_while_at(g, cond, body, *span, item_cx, &mut flags, spans);
+                Core::Seq(mint(g, *span, spans), Box::new(while_), Box::new(acc))
+            }
             Stmt::While { cond, body, span } => {
                 // As in `Assign` above, `while_id` is read before `cond` and `body` are lowered, so it
                 // precedes every id minted inside them.
@@ -455,6 +501,11 @@ fn lower_items_at(
             // computes nothing either; its constructors are built where a path names them.
             // An enumerator's uses are its value, so its declaration lowers to nothing.
             Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } | Stmt::NatConsts { .. } => acc,
+            // A bound or list with an exit in it is evaluated first, on the spine.
+            Stmt::For { .. } | Stmt::ForEach { .. } if needs_ctl_head(stmt) => {
+                let guard = (last != Some(i)).then_some(cx);
+                lower_exiting_head_loop_at(g, stmt, item_cx, guard, acc, &mut flags, log, spans)
+            }
             Stmt::For { var, start, end, inclusive: false, body, span } => {
                 lower_for_at(g, ForParts { var, start, end, body, span: *span }, item_cx, acc, &mut flags, spans)
             }
@@ -544,18 +595,7 @@ fn lower_items_at(
             // drops a `Seq`'s first part when nothing demands its value, cannot skip the check. The
             // `If` takes the statement's span; the `Fail` the message's, or the statement's when there
             // is none. The `If`'s id is read before `c` is lowered, as `While`'s is.
-            Stmt::Assert { cond, message, span } => {
-                let if_id = g.fresh();
-                spans.push((if_id, *span));
-                let c = Box::new(lower_expr_at(g, cond, spans));
-                let (text, at) = match message {
-                    Some(m) => (m.text.clone(), m.span),
-                    None => (ASSERTION_FAILED.to_string(), *span),
-                };
-                let fail_id = g.fresh();
-                spans.push((fail_id, at));
-                Core::If(if_id, c, Box::new(acc), Box::new(Core::Fail(fail_id, text)))
-            }
+            Stmt::Assert { cond, message, span } => lower_assert_at(g, cond, message.as_ref(), *span, acc, spans),
         };
         // Rule 4: an item that may exit, with more of its block after it, skips that rest once it has.
         if !flags.is_empty() && last != Some(i) {
@@ -564,6 +604,208 @@ fn lower_items_at(
         log.extend(flags);
     }
     acc
+}
+
+/// `let pattern = value; acc`, as `lower_items_at`'s `LetPat` arm describes.
+fn lower_let_pat_at(
+    g: &mut Lower<'_>,
+    pattern: &Pattern,
+    value: &Expr,
+    span: Span,
+    acc: Core,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Core {
+    let id = g.fresh();
+    spans.push((id, span));
+    let root = format!("$match{id}");
+    let value = Box::new(lower_expr_at(g, value, spans));
+    let body = lower_irrefutable_pat_at(g, pattern, &root, acc, spans);
+    Core::Let { id, name: root, mutable: false, value, body: Box::new(body) }
+}
+
+/// `assert(cond, message); acc`, as `lower_items_at`'s `Assert` arm describes.
+fn lower_assert_at(
+    g: &mut Lower<'_>,
+    cond: &Expr,
+    message: Option<&crate::ast::Message>,
+    span: Span,
+    acc: Core,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Core {
+    let if_id = g.fresh();
+    spans.push((if_id, span));
+    let c = Box::new(lower_expr_at(g, cond, spans));
+    let (text, at) = match message {
+        Some(m) => (m.text.clone(), m.span),
+        None => (ASSERTION_FAILED.to_string(), span),
+    };
+    let fail_id = g.fresh();
+    spans.push((fail_id, at));
+    Core::If(if_id, c, Box::new(acc), Box::new(Core::Fail(fail_id, text)))
+}
+
+/// A pattern `let` or an `assert` whose value has an exit in it: the value's statements run first, on
+/// the spine, and the statement reads what is left.
+#[inline(never)]
+fn lower_exiting_head_stmt_at(
+    g: &mut Lower<'_>,
+    stmt: &Stmt,
+    cx: Cx,
+    acc: Core,
+    log: &mut Flags,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Core {
+    let mut pre = Vec::new();
+    let core = match stmt {
+        Stmt::LetPat { pattern, value, span } => {
+            let value = lower_val_at(g, value, cx.inner(), &mut pre, log, spans);
+            lower_let_pat_at(g, pattern, &value, *span, acc, spans)
+        }
+        Stmt::Assert { cond, message, span } => {
+            let cond = lower_val_at(g, cond, cx.inner(), &mut pre, log, spans);
+            lower_assert_at(g, &cond, message.as_ref(), *span, acc, spans)
+        }
+        _ => unreachable!("only a pattern `let` or an `assert`"),
+    };
+    assemble_at(g, pre, core, spans)
+}
+
+/// `value` as the parts a statement reads: itself when nothing in it exits, and otherwise the residual
+/// `lower_val_at` leaves, its statements pushed onto `pre`. Kept out of `lower_items_at`, whose frame
+/// every nested block pays for.
+#[inline(never)]
+fn lower_head_at<'e>(
+    g: &mut Lower<'_>,
+    value: &'e Expr,
+    cx: Cx,
+    pre: &mut Vec<Pre>,
+    log: &mut Flags,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> std::borrow::Cow<'e, Expr> {
+    if needs_ctl(value) {
+        std::borrow::Cow::Owned(lower_val_at(g, value, cx.inner(), pre, log, spans))
+    } else {
+        std::borrow::Cow::Borrowed(value)
+    }
+}
+
+/// A `let` or an assignment whose value has an exit in it: the value's statements run first, on the
+/// spine, and the clause binds what is left.
+#[inline(never)]
+fn lower_exiting_clause_at(
+    g: &mut Lower<'_>,
+    stmt: &Stmt,
+    cx: Cx,
+    acc: Core,
+    log: &mut Flags,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Core {
+    let mut pre = Vec::new();
+    let mut stmt = stmt.clone();
+    if let Stmt::Let { value, .. } | Stmt::Assign { value, .. } = &mut stmt {
+        *value = lower_val_at(g, value, cx.inner(), &mut pre, log, spans);
+    }
+    let core = lower_clause_at(g, &stmt, acc, spans);
+    assemble_at(g, pre, core, spans)
+}
+
+/// A counted or list loop whose bound or list has an exit in it: the head runs first, on the spine.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn lower_exiting_head_loop_at(
+    g: &mut Lower<'_>,
+    stmt: &Stmt,
+    cx: Cx,
+    guard: Option<Cx>,
+    acc: Core,
+    flags: &mut Flags,
+    log: &mut Flags,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Core {
+    let mut pre = Vec::new();
+    let core = match stmt {
+        Stmt::For { var, start, end, inclusive, body, span } => {
+            let start = lower_val_at(g, start, cx.inner(), &mut pre, log, spans);
+            let (start, end) = if needs_ctl(end) {
+                let start = keep_at(g, start, &mut pre, spans);
+                (start, lower_val_at(g, end, cx.inner(), &mut pre, log, spans))
+            } else {
+                (start, end.as_ref().clone())
+            };
+            let parts = ForParts { var, start: &start, end: &end, body, span: *span };
+            if *inclusive {
+                lower_inclusive_for_at(g, parts, cx, acc, flags, spans)
+            } else {
+                lower_for_at(g, parts, cx, acc, flags, spans)
+            }
+        }
+        Stmt::ForEach { pattern, list, body, span } => {
+            let list = lower_val_at(g, list, cx.inner(), &mut pre, log, spans);
+            lower_for_each_at(g, ForEachParts { pattern, list: &list, body, span: *span }, cx, acc, flags, spans)
+        }
+        _ => unreachable!("only a `for` has a head"),
+    };
+    // Rule 4 here, before the head's items wrap the loop: past them `guard_at` would find no `Seq`. The
+    // body's flags then go straight to `log`, so the caller does not guard the rest a second time.
+    let core = match guard {
+        Some(outer) if !flags.is_empty() => guard_at(g, core, flags, outer, stmt.span(), spans),
+        _ => core,
+    };
+    log.append(flags);
+    assemble_at(g, pre, core, spans)
+}
+
+/// Whether a `for`'s bounds or a list loop's list has an exit in it.
+fn needs_ctl_head(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::For { start, end, .. } => needs_ctl(start) || needs_ctl(end),
+        Stmt::ForEach { list, .. } => needs_ctl(list),
+        _ => false,
+    }
+}
+
+/// `while true { cond's items; if c { body } else { $break{n} = true } }`: the condition, which has an
+/// exit in it, runs again on every turn, on the spine. A flag it sets for an outer loop stops this one
+/// too.
+#[inline(never)]
+fn lower_exiting_while_at(
+    g: &mut Lower<'_>,
+    cond: &Expr,
+    body: &Block,
+    span: Span,
+    cx: Cx,
+    flags: &mut Flags,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Core {
+    let while_id = mint(g, span, spans);
+    let mut pre = Vec::new();
+    let mut heads = Flags::new();
+    let c = lower_value_at(g, cond, cx.inner(), &mut pre, &mut heads, spans);
+    let mut inner = Flags::new();
+    let body = lower_ctl_block_at(g, body, cx.loop_body(while_id), &mut inner, spans);
+    inner.insert(Flag::Break(while_id));
+    let t = bool_at(g, true, span, spans);
+    let stop = set_flag_at(g, Flag::Break(while_id), t, span, spans);
+    let turn = Core::If(mint(g, span, spans), Box::new(c), Box::new(body), Box::new(stop));
+    let turn = assemble_at(g, pre, turn, spans);
+    let mut test = bool_at(g, true, span, spans);
+    for &flag in &heads {
+        let no = bool_at(g, false, span, spans);
+        test = match flag {
+            Flag::Return(_) => continue,
+            Flag::BreakVal(_) => {
+                let empty = call_on_flag_at(g, "$is_empty", flag, span, spans);
+                Core::If(mint(g, span, spans), Box::new(empty), Box::new(test), Box::new(no))
+            }
+            Flag::Break(_) | Flag::Continue(_) => {
+                let set = var_at(g, &flag.name(), span, spans);
+                Core::If(mint(g, span, spans), Box::new(set), Box::new(no), Box::new(test))
+            }
+        };
+    }
+    inner.extend(heads);
+    let parts = LoopParts { id: while_id, span, test, body: turn, step: None, guard_step: false };
+    loop_at(g, parts, |_, _, iter| iter, inner, flags, spans)
 }
 
 /// An internal binding on an rxC loop clause whose evaluation cannot be dropped by λ.
@@ -667,6 +909,7 @@ fn lower_clause_at(g: &mut Lower<'_>, stmt: &Stmt, rest: Core, spans: &mut Vec<(
 
 /// Where an item stands, for its exits.
 #[derive(Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)]
 struct Cx {
     /// The `Lambda` id of the fn or closure a `return` leaves.
     fn_id: Option<NodeId>,
@@ -678,11 +921,24 @@ struct Cx {
     loop_tail: bool,
     /// In an rxC step loop or switch section, where exit analysis uses literal conditions.
     literal_exits: bool,
+    /// The loop a `break` leaves is a `loop` expression, whose `break` carries its value.
+    loop_value: bool,
+    /// The `$val{n}` an item's value is stored into, when it stands where a value is wanted but has an
+    /// exit inside: the value goes there and the item itself stays on the statement spine.
+    dest: Option<NodeId>,
 }
 
 impl Cx {
     /// A value position, or the program's top level: no exit has anything to leave.
-    const VALUE: Cx = Cx { fn_id: None, loop_id: None, ret_tail: false, loop_tail: false, literal_exits: false };
+    const VALUE: Cx = Cx {
+        fn_id: None,
+        loop_id: None,
+        ret_tail: false,
+        loop_tail: false,
+        literal_exits: false,
+        loop_value: false,
+        dest: None,
+    };
 
     /// The body of the fn or closure whose `Lambda` is `id`.
     fn body(id: NodeId) -> Cx {
@@ -691,7 +947,22 @@ impl Cx {
 
     /// The body of the loop whose `While` is `id`.
     fn loop_body(self, id: NodeId) -> Cx {
-        Cx { loop_id: Some(id), ret_tail: false, loop_tail: true, ..self }
+        Cx { loop_id: Some(id), ret_tail: false, loop_tail: true, loop_value: false, dest: None, ..self }
+    }
+
+    /// The body of the `loop` expression whose `While` is `id`.
+    fn value_loop_body(self, id: NodeId) -> Cx {
+        Cx { loop_value: true, ..self.loop_body(id) }
+    }
+
+    /// An item whose value goes into `$val{id}`, with more after it.
+    fn into(self, id: NodeId) -> Cx {
+        Cx { dest: Some(id), ..self.inner() }
+    }
+
+    /// The same position, its value not wanted.
+    fn discarded(self) -> Cx {
+        Cx { dest: None, ..self }
     }
 
     fn with_literal_exits(self) -> Cx {
@@ -700,7 +971,7 @@ impl Cx {
 
     /// An item with more of its block after it.
     fn inner(self) -> Cx {
-        Cx { ret_tail: false, loop_tail: false, ..self }
+        Cx { ret_tail: false, loop_tail: false, dest: None, ..self }
     }
 }
 
@@ -710,12 +981,15 @@ enum Flag {
     Break(NodeId),
     Continue(NodeId),
     Return(NodeId),
+    /// A `loop` expression's `break`, which holds `$cons(value, $nil)` once taken and `$nil` before.
+    BreakVal(NodeId),
 }
 
 impl Flag {
     fn name(self) -> String {
         match self {
-            Flag::Break(n) => format!("$break{n}"),
+            // A `loop` takes only `BreakVal`, and a `while` or `for` only `Break`, so one id never has both.
+            Flag::Break(n) | Flag::BreakVal(n) => format!("$break{n}"),
             Flag::Continue(n) => format!("$continue{n}"),
             Flag::Return(f) => format!("$return{f}"),
         }
@@ -756,16 +1030,21 @@ fn call_on_flag_at(g: &mut Lower<'_>, name: &str, flag: Flag, at: Span, spans: &
 }
 
 /// An exit lowered in a control position `cx`, or any other expression there. Blocks, `if` branches,
-/// and `match` arm bodies inherit `cx`.
+/// and `match` arm bodies inherit `cx`. An expression with an exit or a `loop` inside, which a value
+/// position cannot hold, goes through `lower_val_at`; when `cx` has a `dest`, a value is stored there.
+#[allow(clippy::too_many_lines)]
 fn lower_ctl_expr_at(g: &mut Lower<'_>, expr: &Expr, cx: Cx, log: &mut Flags, spans: &mut Vec<(NodeId, Span)>) -> Core {
     match expr {
-        Expr::Break { span } => match cx.loop_id {
-            Some(n) => {
+        Expr::Break { value, span } => match cx.loop_id {
+            Some(n) if cx.loop_value => {
+                lower_exit_value_at(g, value.as_deref(), Flag::BreakVal(n), *span, cx, log, spans)
+            }
+            Some(n) if value.is_none() => {
                 log.insert(Flag::Break(n));
                 let t = bool_at(g, true, *span, spans);
                 set_flag_at(g, Flag::Break(n), t, *span, spans)
             }
-            None => lower_expr_at(g, expr, spans),
+            _ => var_at(g, "$error", *span, spans),
         },
         Expr::Continue { span } => match cx.loop_id {
             Some(_) if cx.loop_tail => Core::Unit(mint(g, *span, spans)),
@@ -777,20 +1056,7 @@ fn lower_ctl_expr_at(g: &mut Lower<'_>, expr: &Expr, cx: Cx, log: &mut Flags, sp
             None => lower_expr_at(g, expr, spans),
         },
         Expr::Return { value, span } => match cx.fn_id {
-            Some(f) => {
-                let v = match value {
-                    Some(v) => lower_expr_at(g, v, spans),
-                    None => Core::Unit(mint(g, *span, spans)),
-                };
-                if cx.ret_tail {
-                    return v;
-                }
-                log.insert(Flag::Return(f));
-                let cons = var_at(g, "$cons", *span, spans);
-                let nil = var_at(g, "$nil", *span, spans);
-                let list = Core::Apply(mint(g, *span, spans), Box::new(cons), vec![v, nil]);
-                set_flag_at(g, Flag::Return(f), list, *span, spans)
-            }
+            Some(f) => lower_exit_value_at(g, value.as_deref(), Flag::Return(f), *span, cx, log, spans),
             None => lower_expr_at(g, expr, spans),
         },
         // A literal picks the same branch here as the exit analysis.
@@ -807,7 +1073,9 @@ fn lower_ctl_expr_at(g: &mut Lower<'_>, expr: &Expr, cx: Cx, log: &mut Flags, sp
                 None => Core::Unit(mint(g, *span, spans)),
             }
         }
-        // In the order `lower_expr_at`'s `If` arm mints, so an `if` without exits lowers the same.
+        // In the order `lower_expr_at`'s `If` arm mints, so an `if` without exits lowers the same. A
+        // condition with an exit in it runs first, on the spine.
+        Expr::If { cond, .. } if needs_ctl(cond) => lower_exiting_if_at(g, expr, cx, log, spans),
         Expr::If { cond, then_blk, else_blk, span, .. } => {
             let test = Box::new(lower_expr_at(g, cond, spans));
             let then_c = Box::new(lower_ctl_block_at(g, then_blk, cx, log, spans));
@@ -818,16 +1086,636 @@ fn lower_ctl_expr_at(g: &mut Lower<'_>, expr: &Expr, cx: Cx, log: &mut Flags, sp
             Core::If(mint(g, *span, spans), test, then_c, else_c)
         }
         Expr::Block { block, .. } => lower_ctl_block_at(g, block, cx, log, spans),
+        // A guard with an exit in it is tested on the spine, which needs a place for the value.
+        Expr::Match { arms, .. }
+            if cx.dest.is_none() && arms.iter().any(|a| a.guard.as_ref().is_some_and(needs_ctl)) =>
+        {
+            lower_through_val_at(g, expr, cx, log, spans)
+        }
+        Expr::Match { scrutinee, arms, .. }
+            if needs_ctl(scrutinee) || arms.iter().any(|a| a.guard.as_ref().is_some_and(needs_ctl)) =>
+        {
+            lower_exiting_match_at(g, expr, cx, log, spans)
+        }
         Expr::Match { scrutinee, arms, span, form } => {
             let cx = if *form == MatchForm::Switch { cx.with_literal_exits() } else { cx };
             lower_match_at(g, scrutinee, arms, *span, cx, log, spans)
         }
-        _ => lower_expr_at(g, expr, spans),
+        _ if needs_ctl(expr) => lower_through_val_at(g, expr, cx, log, spans),
+        // A fault is never stored: on the spine it stops the program, where a stored one might be skipped.
+        Expr::Fail { .. } => lower_expr_at(g, expr, spans),
+        _ => {
+            let v = lower_expr_at(g, expr, spans);
+            store_at(g, cx, v, expr.span(), spans)
+        }
     }
 }
 
+/// `return v` or a value loop's `break v`: `v`'s own statements first, then `flag` set to `[v]`, or, for
+/// a `return` in the function's tail, `v` itself. Kept out of `lower_ctl_expr_at`, whose frame every
+/// nested block pays for.
+#[inline(never)]
+fn lower_exit_value_at(
+    g: &mut Lower<'_>,
+    value: Option<&Expr>,
+    flag: Flag,
+    span: Span,
+    cx: Cx,
+    log: &mut Flags,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Core {
+    let mut pre = Vec::new();
+    let v = match value {
+        Some(v) => lower_value_at(g, v, cx.inner(), &mut pre, log, spans),
+        None => Core::Unit(mint(g, span, spans)),
+    };
+    if matches!(flag, Flag::Return(_)) && cx.ret_tail {
+        return assemble_at(g, pre, v, spans);
+    }
+    log.insert(flag);
+    let list = cons_nil_at(g, v, span, spans);
+    let set = set_flag_at(g, flag, list, span, spans);
+    assemble_at(g, pre, set, spans)
+}
+
+/// An `if` whose condition has an exit in it: the condition's statements run first, on the spine, in
+/// the order `lower_ctl_expr_at`'s own `If` arm mints.
+#[inline(never)]
+fn lower_exiting_if_at(
+    g: &mut Lower<'_>,
+    expr: &Expr,
+    cx: Cx,
+    log: &mut Flags,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Core {
+    let Expr::If { cond, then_blk, else_blk, span, .. } = expr else { unreachable!("an `if`") };
+    let mut pre = Vec::new();
+    let test = Box::new(lower_value_at(g, cond, cx.inner(), &mut pre, log, spans));
+    let then_c = Box::new(lower_ctl_block_at(g, then_blk, cx, log, spans));
+    let else_c = Box::new(match else_blk {
+        Some(b) => lower_ctl_block_at(g, b, cx, log, spans),
+        None => lower_else_at(g, None, *span, spans),
+    });
+    let if_ = Core::If(mint(g, *span, spans), test, then_c, else_c);
+    assemble_at(g, pre, if_, spans)
+}
+
+/// A `match` whose scrutinee or a guard has an exit in it: the scrutinee's statements run first, and a
+/// guard that can exit is tested on the spine.
+#[inline(never)]
+fn lower_exiting_match_at(
+    g: &mut Lower<'_>,
+    expr: &Expr,
+    cx: Cx,
+    log: &mut Flags,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Core {
+    let Expr::Match { scrutinee, arms, span, form } = expr else { unreachable!("a `match`") };
+    let cx = if *form == MatchForm::Switch { cx.with_literal_exits() } else { cx };
+    let mut pre = Vec::new();
+    let scrutinee = lower_head_at(g, scrutinee, cx, &mut pre, log, spans);
+    let match_ = if arms.iter().any(|a| a.guard.as_ref().is_some_and(needs_ctl)) {
+        lower_guarded_match_at(g, &scrutinee, arms, *span, cx, log, spans)
+    } else {
+        lower_match_at(g, &scrutinee, arms, *span, cx, log, spans)
+    };
+    assemble_at(g, pre, match_, spans)
+}
+
+/// `$val{n} = v` when `cx` stores its value, else `v`.
+fn store_at(g: &mut Lower<'_>, cx: Cx, v: Core, at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
+    match cx.dest {
+        Some(d) => Core::Assign(mint(g, at, spans), val_name(d), Box::new(v)),
+        None => v,
+    }
+}
+
+/// `expr`, which has an exit or a `loop` in it, as its spine items and then its value.
+fn lower_through_val_at(
+    g: &mut Lower<'_>,
+    expr: &Expr,
+    cx: Cx,
+    log: &mut Flags,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Core {
+    let mut pre = Vec::new();
+    let rest = lower_val_at(g, expr, cx.inner(), &mut pre, log, spans);
+    let v = lower_expr_at(g, &rest, spans);
+    let v = store_at(g, cx, v, expr.span(), spans);
+    assemble_at(g, pre, v, spans)
+}
+
+/// `$cons(v, $nil)`, the value a taken `return` or `loop` `break` holds.
+fn cons_nil_at(g: &mut Lower<'_>, v: Core, at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
+    let cons = var_at(g, "$cons", at, spans);
+    let nil = var_at(g, "$nil", at, spans);
+    Core::Apply(mint(g, at, spans), Box::new(cons), vec![v, nil])
+}
+
+/// The variable an item with an exit in it stores its value into, by the id `Cx::into` was given.
+fn val_name(id: NodeId) -> String {
+    format!("$val{id}")
+}
+
+// Exits in value positions. λ threads its store only along the statement spine (`Let`, `Seq`, `Assign`,
+// `While` and `If`'s branches), so a flag set inside a value would be out of its reach. An expression with
+// an exit or a `loop` inside is taken apart instead: its parts run as spine items, left to right, each
+// item that may exit guarding the ones after it as rule 4 does, and what is left is an expression with no
+// exit, which reads the parts' results from `$tmp{n}` and `$val{n}` variables. An expression with neither
+// lowers as it always has.
+
+/// One spine item an expression with an exit in it runs before its value.
+enum Pre {
+    /// `let name = value;`, or `let mut` for a `$val{n}` an exit's branches store into.
+    Bind { name: String, mutable: bool, value: Core, at: Span },
+    /// `first;` and, when it may set one of `flags`, the rest only while none is set.
+    Run { first: Core, flags: Flags, cx: Cx, at: Span },
+}
+
+/// `pre`'s items around `last`, right to left.
+fn assemble_at(g: &mut Lower<'_>, pre: Vec<Pre>, last: Core, spans: &mut Vec<(NodeId, Span)>) -> Core {
+    let mut acc = last;
+    for item in pre.into_iter().rev() {
+        acc = match item {
+            Pre::Bind { name, mutable, value, at } => {
+                Core::Let { id: mint(g, at, spans), name, mutable, value: Box::new(value), body: Box::new(acc) }
+            }
+            Pre::Run { first, flags, cx, at } => {
+                let seq = Core::Seq(mint(g, at, spans), Box::new(first), Box::new(acc));
+                if flags.is_empty() { seq } else { guard_at(g, seq, &flags, cx, at, spans) }
+            }
+        };
+    }
+    acc
+}
+
+/// Every name an assignment anywhere in `program` stores into, in a `fn` or closure body too. A binding
+/// whose name is not here keeps the value it was bound to, so reading it later reads the same value.
+fn assigned_names(program: &Program) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut blocks: Vec<&Block> = vec![&program.block];
+    let mut stmts: Vec<&Stmt> = Vec::new();
+    let mut exprs: Vec<&Expr> = Vec::new();
+    loop {
+        if let Some(b) = blocks.pop() {
+            stmts.extend(&b.stmts);
+            exprs.extend(b.tail.as_deref());
+            continue;
+        }
+        if let Some(s) = stmts.pop() {
+            match s {
+                Stmt::Assign { target, value, .. } => {
+                    out.insert(target.clone());
+                    exprs.push(value);
+                }
+                Stmt::Let { value, .. } | Stmt::LetPat { value, .. } | Stmt::Expr(value) => exprs.push(value),
+                Stmt::Assert { cond, .. } => exprs.push(cond),
+                Stmt::Fn { body, .. } => blocks.push(body),
+                Stmt::While { cond, body, .. } => {
+                    exprs.push(cond);
+                    blocks.push(body);
+                }
+                Stmt::For { start, end, body, .. } => {
+                    exprs.extend([start.as_ref(), end.as_ref()]);
+                    blocks.push(body);
+                }
+                Stmt::ForEach { list, body, .. } => {
+                    exprs.push(list);
+                    blocks.push(body);
+                }
+                Stmt::StepLoop { init, cond, step, body, .. } => {
+                    stmts.extend(init.as_deref());
+                    exprs.extend(cond.as_ref());
+                    stmts.extend(step.as_deref());
+                    blocks.push(body);
+                }
+                Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } | Stmt::NatConsts { .. } => {}
+            }
+            continue;
+        }
+        let Some(e) = exprs.pop() else { return out };
+        match e {
+            Expr::Block { block, .. } | Expr::Loop { body: block, .. } => blocks.push(block),
+            Expr::If { cond, then_blk, else_blk, .. } => {
+                exprs.push(cond);
+                blocks.push(then_blk);
+                if let Some(b) = else_blk {
+                    blocks.push(b);
+                }
+            }
+            Expr::Match { scrutinee, arms, .. } => {
+                exprs.push(scrutinee);
+                for arm in arms {
+                    exprs.extend(arm.guard.as_ref());
+                    exprs.push(&arm.body);
+                }
+            }
+            Expr::List { items, .. } | Expr::Tuple { items, .. } => exprs.extend(items),
+            Expr::Binary { lhs, rhs, .. }
+            | Expr::Cons { head: lhs, tail: rhs, .. }
+            | Expr::Range { start: lhs, end: rhs, .. } => exprs.extend([lhs.as_ref(), rhs.as_ref()]),
+            Expr::Project { recv, .. }
+            | Expr::Field { recv, .. }
+            | Expr::Not { operand: recv, .. }
+            | Expr::Lambda { body: recv, .. } => exprs.push(recv),
+            Expr::RecordLit { fields, base, .. } => {
+                exprs.extend(fields.iter().map(|f| &f.value));
+                exprs.extend(base.as_deref());
+            }
+            Expr::Call { callee: recv, args, .. } | Expr::Method { recv, args, .. } => {
+                exprs.push(recv);
+                exprs.extend(args);
+            }
+            Expr::Return { value, .. } | Expr::Break { value, .. } => exprs.extend(value.as_deref()),
+            Expr::Continue { .. }
+            | Expr::Nat { .. }
+            | Expr::NatConst { .. }
+            | Expr::Bool { .. }
+            | Expr::Var { .. }
+            | Expr::Char { .. }
+            | Expr::Str { .. }
+            | Expr::Qualified { .. }
+            | Expr::Error { .. }
+            | Expr::Fail { .. } => {}
+        }
+    }
+}
+
+/// Does `e` hold a `loop`, or an exit that leaves `e`? Closures and `fn`s are their own.
+fn needs_ctl(e: &Expr) -> bool {
+    enum W<'a> {
+        E(&'a Expr, bool),
+        B(&'a Block, bool),
+    }
+    let mut work = vec![W::E(e, false)];
+    while let Some(w) = work.pop() {
+        let (e, looped) = match w {
+            W::E(e, looped) => (e, looped),
+            W::B(b, looped) => {
+                for s in &b.stmts {
+                    match s {
+                        Stmt::Let { value, .. } | Stmt::LetPat { value, .. } | Stmt::Assign { value, .. } => {
+                            work.push(W::E(value, looped));
+                        }
+                        Stmt::Expr(e) => work.push(W::E(e, looped)),
+                        Stmt::Assert { cond, .. } => work.push(W::E(cond, looped)),
+                        Stmt::While { cond, body, .. } => {
+                            work.push(W::E(cond, looped));
+                            work.push(W::B(body, true));
+                        }
+                        Stmt::For { start, end, body, .. } => {
+                            work.push(W::E(start, looped));
+                            work.push(W::E(end, looped));
+                            work.push(W::B(body, true));
+                        }
+                        Stmt::ForEach { list, body, .. } => {
+                            work.push(W::E(list, looped));
+                            work.push(W::B(body, true));
+                        }
+                        Stmt::StepLoop { cond, body, .. } => {
+                            work.extend(cond.as_ref().map(|c| W::E(c, looped)));
+                            work.push(W::B(body, true));
+                        }
+                        Stmt::Fn { .. }
+                        | Stmt::Error { .. }
+                        | Stmt::SumType { .. }
+                        | Stmt::RecordType { .. }
+                        | Stmt::NatConsts { .. } => {}
+                    }
+                }
+                work.extend(b.tail.as_deref().map(|t| W::E(t, looped)));
+                continue;
+            }
+        };
+        match e {
+            Expr::Return { .. } | Expr::Loop { .. } => return true,
+            Expr::Break { .. } | Expr::Continue { .. } if !looped => return true,
+            Expr::Break { value, .. } => work.extend(value.as_deref().map(|v| W::E(v, looped))),
+            Expr::Continue { .. }
+            | Expr::Lambda { .. }
+            | Expr::Nat { .. }
+            | Expr::NatConst { .. }
+            | Expr::Bool { .. }
+            | Expr::Var { .. }
+            | Expr::Char { .. }
+            | Expr::Str { .. }
+            | Expr::Qualified { .. }
+            | Expr::Error { .. }
+            | Expr::Fail { .. } => {}
+            Expr::List { items, .. } | Expr::Tuple { items, .. } => work.extend(items.iter().map(|i| W::E(i, looped))),
+            Expr::Binary { lhs, rhs, .. } | Expr::Cons { head: lhs, tail: rhs, .. } => {
+                work.push(W::E(lhs, looped));
+                work.push(W::E(rhs, looped));
+            }
+            Expr::Range { start, end, .. } => {
+                work.push(W::E(start, looped));
+                work.push(W::E(end, looped));
+            }
+            Expr::Project { recv, .. } | Expr::Field { recv, .. } | Expr::Not { operand: recv, .. } => {
+                work.push(W::E(recv, looped));
+            }
+            Expr::RecordLit { fields, base, .. } => {
+                work.extend(fields.iter().map(|f| W::E(&f.value, looped)));
+                work.extend(base.as_deref().map(|b| W::E(b, looped)));
+            }
+            Expr::Call { callee, args, .. } => {
+                work.push(W::E(callee, looped));
+                work.extend(args.iter().map(|a| W::E(a, looped)));
+            }
+            Expr::Method { recv, args, .. } => {
+                work.push(W::E(recv, looped));
+                work.extend(args.iter().map(|a| W::E(a, looped)));
+            }
+            Expr::If { cond, then_blk, else_blk, .. } => {
+                work.push(W::E(cond, looped));
+                work.push(W::B(then_blk, looped));
+                work.extend(else_blk.as_ref().map(|b| W::B(b, looped)));
+            }
+            Expr::Block { block, .. } => work.push(W::B(block, looped)),
+            Expr::Match { scrutinee, arms, .. } => {
+                work.push(W::E(scrutinee, looped));
+                for arm in arms {
+                    work.extend(arm.guard.as_ref().map(|g| W::E(g, looped)));
+                    work.push(W::E(&arm.body, looped));
+                }
+            }
+        }
+    }
+    false
+}
+
+/// `lower_val_at` when `e` needs it, else `e` lowered as it always is.
+fn lower_value_at(
+    g: &mut Lower<'_>,
+    e: &Expr,
+    cx: Cx,
+    pre: &mut Vec<Pre>,
+    log: &mut Flags,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Core {
+    if needs_ctl(e) {
+        let rest = lower_val_at(g, e, cx, pre, log, spans);
+        lower_expr_at(g, &rest, spans)
+    } else {
+        lower_expr_at(g, e, spans)
+    }
+}
+
+/// `e` in a value position, `cx` (an inner one) saying what its exits leave: its exits, `loop`s and the
+/// parts evaluated before them become spine items on `pre`, left to right, and what is returned is the
+/// rest of `e`, with no exit in it, reading their results. The flags the items set go to `log`.
+#[allow(clippy::too_many_lines)]
+fn lower_val_at(
+    g: &mut Lower<'_>,
+    e: &Expr,
+    cx: Cx,
+    pre: &mut Vec<Pre>,
+    log: &mut Flags,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Expr {
+    let span = e.span();
+    let unused = Expr::Nat { value: 0, span };
+    match e {
+        // The exits: the flag is set, and the value in their place is never read.
+        Expr::Return { .. } | Expr::Break { .. } | Expr::Continue { .. } => {
+            let mut flags = Flags::new();
+            let first = lower_ctl_expr_at(g, e, cx.inner(), &mut flags, spans);
+            log.extend(flags.iter().copied());
+            pre.push(Pre::Run { first, flags, cx, at: span });
+            unused
+        }
+        // `let mut $break{n} = $nil; while $is_empty($break{n}) { body }` and then `$head($break{n})`, or
+        // with no `break` to take, `while true { body }`; a `return` in the body stops it as well.
+        Expr::Loop { body, span } => {
+            let id = mint(g, *span, spans);
+            let mut inner = Flags::new();
+            let turn = lower_ctl_block_at(g, body, cx.value_loop_body(id), &mut inner, spans);
+            let brk = inner.remove(&Flag::BreakVal(id));
+            let test = if brk {
+                call_on_flag_at(g, "$is_empty", Flag::BreakVal(id), *span, spans)
+            } else {
+                bool_at(g, true, *span, spans)
+            };
+            let parts = LoopParts { id, span: *span, test, body: turn, step: None, guard_step: false };
+            let mut flags = Flags::new();
+            let loop_ = loop_at(g, parts, |_, _, turn| turn, inner, &mut flags, spans);
+            if brk {
+                let nil = var_at(g, "$nil", *span, spans);
+                pre.push(Pre::Bind { name: Flag::BreakVal(id).name(), mutable: true, value: nil, at: *span });
+            }
+            log.extend(flags.iter().copied());
+            pre.push(Pre::Run { first: loop_, flags, cx, at: *span });
+            if !brk {
+                return unused;
+            }
+            let value = call_on_flag_at(g, "$head", Flag::BreakVal(id), *span, spans);
+            let name = val_name(id);
+            pre.push(Pre::Bind { name: name.clone(), mutable: false, value, at: *span });
+            Expr::Var { name, span: *span }
+        }
+        // `let mut $val{n} = ();` then the whole `if`, `match` or block on the spine, each branch
+        // storing its value there.
+        Expr::If { .. } | Expr::Match { .. } | Expr::Block { .. } => {
+            let id = mint(g, span, spans);
+            let name = val_name(id);
+            let unit = Core::Unit(mint(g, span, spans));
+            pre.push(Pre::Bind { name: name.clone(), mutable: true, value: unit, at: span });
+            let mut flags = Flags::new();
+            let first = lower_ctl_expr_at(g, e, cx.into(id), &mut flags, spans);
+            log.extend(flags.iter().copied());
+            pre.push(Pre::Run { first, flags, cx, at: span });
+            Expr::Var { name, span }
+        }
+        // The right side runs only when it decides the answer, as `lower_expr_at`'s `&&` and `||` do.
+        Expr::Binary { op: op @ (ast::BinOp::And | ast::BinOp::Or), lhs, rhs, span } => {
+            let left = if needs_ctl(lhs) { lower_val_at(g, lhs, cx, pre, log, spans) } else { lhs.as_ref().clone() };
+            if !needs_ctl(rhs) {
+                return Expr::Binary { op: *op, lhs: Box::new(left), rhs: rhs.clone(), span: *span };
+            }
+            let id = mint(g, *span, spans);
+            let name = val_name(id);
+            let value = lower_expr_at(g, &left, spans);
+            pre.push(Pre::Bind { name: name.clone(), mutable: true, value, at: *span });
+            let mut flags = Flags::new();
+            let right = Box::new(lower_ctl_expr_at(g, rhs, cx.into(id), &mut flags, spans));
+            let test = Box::new(var_at(g, &name, *span, spans));
+            let skip = Box::new(Core::Unit(mint(g, *span, spans)));
+            let (then, els) = if *op == ast::BinOp::And { (right, skip) } else { (skip, right) };
+            let first = Core::If(mint(g, *span, spans), test, then, els);
+            log.extend(flags.iter().copied());
+            pre.push(Pre::Run { first, flags, cx, at: *span });
+            Expr::Var { name, span: *span }
+        }
+        // Every other expression evaluates its parts left to right. Those up to the last one with an
+        // exit are evaluated first, each kept in a `$tmp{n}` unless reading it again changes nothing.
+        _ => {
+            let mut out = e.clone();
+            let parts = parts_mut(&mut out);
+            let Some(last) = parts.iter().rposition(|p| needs_ctl(p)) else { return out };
+            // A called name is read in place, after the arguments, so a call to a `fn` keeps its name, but only
+            // when no assignment anywhere in the program stores into that name: an argument can call a
+            // closure or `fn` that does, which the argument's own text does not show. Any other callee is
+            // read first, into a `$tmp{n}`.
+            let fixed_callee = match e {
+                Expr::Call { callee, .. } => match callee.as_ref() {
+                    Expr::Var { name, .. } => !g.is_assigned(name),
+                    Expr::Qualified { .. } => true,
+                    _ => false,
+                },
+                _ => false,
+            };
+            for (i, part) in parts.into_iter().enumerate().take(last + 1) {
+                let callee = i == 0 && fixed_callee;
+                let rest = if needs_ctl(part) {
+                    lower_val_at(g, part, cx, pre, log, spans)
+                } else {
+                    std::mem::replace(part, Expr::Nat { value: 0, span })
+                };
+                *part = if i < last && !callee { keep_at(g, rest, pre, spans) } else { rest };
+            }
+            out
+        }
+    }
+}
+
+/// The parts of `e` in the order they are evaluated; none for an expression that has none to hoist.
+fn parts_mut(e: &mut Expr) -> Vec<&mut Expr> {
+    match e {
+        Expr::Binary { lhs, rhs, .. } | Expr::Cons { head: lhs, tail: rhs, .. } => vec![lhs.as_mut(), rhs.as_mut()],
+        Expr::Range { start, end, .. } => vec![start.as_mut(), end.as_mut()],
+        Expr::List { items, .. } | Expr::Tuple { items, .. } => items.iter_mut().collect(),
+        Expr::Call { callee, args, .. } => std::iter::once(callee.as_mut()).chain(args.iter_mut()).collect(),
+        Expr::Method { recv, args, .. } => std::iter::once(recv.as_mut()).chain(args.iter_mut()).collect(),
+        Expr::RecordLit { fields, base, .. } => {
+            fields.iter_mut().map(|f| &mut f.value).chain(base.as_deref_mut()).collect()
+        }
+        Expr::Project { recv, .. } | Expr::Field { recv, .. } | Expr::Not { operand: recv, .. } => vec![recv.as_mut()],
+        _ => Vec::new(),
+    }
+}
+
+/// `e`, already evaluated: `let $tmp{n} = e;` on `pre`, unless reading `e` later answers the same.
+fn keep_at(g: &mut Lower<'_>, e: Expr, pre: &mut Vec<Pre>, spans: &mut Vec<(NodeId, Span)>) -> Expr {
+    let fixed = match &e {
+        Expr::Var { name, .. } => name.starts_with('$'),
+        Expr::Nat { .. }
+        | Expr::NatConst { .. }
+        | Expr::Bool { .. }
+        | Expr::Char { .. }
+        | Expr::Str { .. }
+        | Expr::Qualified { .. }
+        | Expr::Lambda { .. } => true,
+        _ => false,
+    };
+    if fixed {
+        return e;
+    }
+    let span = e.span();
+    let id = mint(g, span, spans);
+    let name = format!("$tmp{id}");
+    let value = lower_expr_at(g, &e, spans);
+    pre.push(Pre::Bind { name: name.clone(), mutable: false, value, at: span });
+    Expr::Var { name, span }
+}
+
+/// A `match` with a guard that has an exit in it, storing into `cx`'s `dest`: `let $match{n} = e; let
+/// mut $go{n} = true;` and then, for each arm, `if $go{n} { if T { binds; if G { $go{n} = false; B } } }`,
+/// each arm after one that may exit guarded by its flags.
+fn lower_guarded_match_at(
+    g: &mut Lower<'_>,
+    scrutinee: &Expr,
+    arms: &[MatchArm],
+    span: Span,
+    cx: Cx,
+    log: &mut Flags,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Core {
+    let id = mint(g, span, spans);
+    let root = format!("$match{id}");
+    let go = format!("$go{id}");
+    let value = lower_expr_at(g, scrutinee, spans);
+    let (kept, exhaustive): (Vec<&MatchArm>, bool) = match with_sums(|sums| crate::pattern::check_arms(arms, sums)) {
+        Ok(report) => (report.reachable_arms(arms).collect(), report.missing.is_none()),
+        Err(_) => (arms.iter().collect(), false),
+    };
+    let mut pre = vec![Pre::Bind { name: root.clone(), mutable: false, value, at: span }];
+    let yes = bool_at(g, true, span, spans);
+    pre.push(Pre::Bind { name: go.clone(), mutable: true, value: yes, at: span });
+    for arm in kept {
+        let at = arm.span;
+        let mut flags = Flags::new();
+        let mut plan = Plan::default();
+        let mut binds = Vec::new();
+        plan.binds(&arm.pattern, ROOT, &mut binds);
+        let mut test_plan = Plan::default();
+        let mut tests = Vec::new();
+        test_plan.test(&arm.pattern, ROOT, &mut tests);
+        let mut emit = Emit::new(g, spans, &test_plan, &root);
+        let mut steps = Vec::new();
+        emit.tests(&tests, &mut steps);
+        let test = emit.fold_test(steps, None, arm.pattern.span);
+        let mut emit = Emit::new(g, spans, &plan, &root);
+        let mut bound = Vec::new();
+        emit.binds(&binds, &mut bound);
+        let (g2, spans2) = (&mut *emit.g, &mut *emit.spans);
+        let no = bool_at(g2, false, at, spans2);
+        let taken = Core::Assign(mint(g2, at, spans2), go.clone(), Box::new(no));
+        let body = lower_ctl_expr_at(g2, &arm.body, cx, &mut flags, spans2);
+        let hit = Core::Seq(mint(g2, at, spans2), Box::new(taken), Box::new(body));
+        let hit = match &arm.guard {
+            Some(guard) => {
+                let mut gpre = Vec::new();
+                let gv = lower_value_at(g2, guard, cx.inner(), &mut gpre, &mut flags, spans2);
+                let miss = Core::Unit(mint(g2, at, spans2));
+                let if_ = Core::If(mint(g2, at, spans2), Box::new(gv), Box::new(hit), Box::new(miss));
+                assemble_at(g2, gpre, if_, spans2)
+            }
+            None => hit,
+        };
+        let hit = emit.fold(bound, hit);
+        let miss = Core::Unit(mint(g, at, spans));
+        let tested = Core::If(mint(g, at, spans), Box::new(test), Box::new(hit), Box::new(miss));
+        let searching = var_at(g, &go, at, spans);
+        let miss = Core::Unit(mint(g, at, spans));
+        let first = Core::If(mint(g, at, spans), Box::new(searching), Box::new(tested), Box::new(miss));
+        log.extend(flags.iter().copied());
+        pre.push(Pre::Run { first, flags, cx: cx.inner(), at });
+    }
+    if !exhaustive {
+        let searching = var_at(g, &go, span, spans);
+        let error = var_at(g, "$error", span, spans);
+        let error = store_at(g, cx, error, span, spans);
+        let miss = Core::Unit(mint(g, span, spans));
+        let first = Core::If(mint(g, span, spans), Box::new(searching), Box::new(error), Box::new(miss));
+        pre.push(Pre::Run { first, flags: Flags::new(), cx: cx.inner(), at: span });
+    }
+    let done = Core::Unit(mint(g, span, spans));
+    assemble_at(g, pre, done, spans)
+}
+
 fn lower_ctl_block_at(g: &mut Lower<'_>, b: &Block, cx: Cx, log: &mut Flags, spans: &mut Vec<(NodeId, Span)>) -> Core {
+    if cx.dest.is_some() && b.stmts.iter().any(|s| matches!(s, Stmt::Fn { .. })) {
+        return lower_stored_fn_block_at(g, b, cx, log, spans);
+    }
     lower_items_at(g, &b.stmts, b.tail.as_deref(), b.span, cx, log, spans)
+}
+
+/// A block holding a `fn`, whose value goes to `cx`'s `dest`: with no exit in it, the whole block is the
+/// value stored, since λ refuses a store into `$val{n}` after a `fn` statement.
+#[inline(never)]
+fn lower_stored_fn_block_at(
+    g: &mut Lower<'_>,
+    b: &Block,
+    cx: Cx,
+    log: &mut Flags,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Core {
+    let whole = Expr::Block { block: Box::new(b.clone()), span: b.span };
+    if needs_ctl(&whole) {
+        return lower_items_at(g, &b.stmts, b.tail.as_deref(), b.span, cx, log, spans);
+    }
+    let v = lower_expr_at(g, &whole, spans);
+    store_at(g, cx, v, b.span, spans)
 }
 
 /// The body of the fn or closure whose `Lambda` is `id`, written at `at`, opened by
@@ -868,7 +1756,7 @@ fn guard_clause_at(
 ) -> Result<Core, Core> {
     use crate::exits::{block_always_exits, has_exit};
     let Expr::If { cond, then_blk, else_blk, span, .. } = expr else { return Err(acc) };
-    if cx.literal_exits && matches!(cond.as_ref(), Expr::Bool { .. }) {
+    if needs_ctl(cond) || cx.literal_exits && matches!(cond.as_ref(), Expr::Bool { .. }) {
         return Err(acc);
     }
     if cx.fn_id.is_none() && cx.loop_id.is_none() {
@@ -912,7 +1800,7 @@ fn guard_at(g: &mut Lower<'_>, item: Core, flags: &Flags, cx: Cx, at: Span, span
             _ => Core::Unit(mint(g, at, spans)),
         };
         rest = match flag {
-            Flag::Return(_) => {
+            Flag::Return(_) | Flag::BreakVal(_) => {
                 let empty = call_on_flag_at(g, "$is_empty", flag, at, spans);
                 Core::If(mint(g, at, spans), Box::new(empty), Box::new(rest), Box::new(v))
             }
@@ -1581,6 +2469,7 @@ fn free_member_refs<'a>(members: Option<&BTreeSet<&str>>, params: &'a [Param], r
                 | Expr::Str { .. }
                 | Expr::Qualified { .. }
                 | Expr::NatConst { .. }
+                | Expr::Continue { .. }
                 | Expr::Fail { .. } => {}
                 Expr::Var { name, .. } => note(&mut out.values, members, &chain, scope, name.as_str()),
                 Expr::List { items, .. } | Expr::Tuple { items, .. } => {
@@ -1625,9 +2514,10 @@ fn free_member_refs<'a>(members: Option<&BTreeSet<&str>>, params: &'a [Param], r
                     work.extend(args.iter().map(|e| Work::E(e, scope)));
                 }
                 Expr::Not { operand, .. } => work.push(Work::E(operand, scope)),
-                Expr::Return { value, .. } => work.extend(value.as_deref().map(|v| Work::E(v, scope))),
-                #[allow(clippy::match_same_arms)]
-                Expr::Break { .. } | Expr::Continue { .. } => {}
+                Expr::Return { value, .. } | Expr::Break { value, .. } => {
+                    work.extend(value.as_deref().map(|v| Work::E(v, scope)));
+                }
+                Expr::Loop { body, .. } => work.push(Work::block(body, scope)),
                 Expr::Match { scrutinee, arms, .. } => {
                     work.push(Work::E(scrutinee, scope));
                     let coverage = members.and_then(|_| with_sums(|sums| crate::pattern::check_arms(arms, sums).ok()));
@@ -2314,7 +3204,10 @@ fn lower_expr_at(g: &mut Lower<'_>, expr: &Expr, spans: &mut Vec<(NodeId, Span)>
             Core::If(id, c, f, t)
         }
         // Rule 9: an exit in a value position, which `exits::check` refused, lowers as an error does.
-        Expr::Break { span } | Expr::Continue { span } | Expr::Return { span, .. } => var_at(g, "$error", *span, spans),
+        // So does a `loop`, which `lower_val_at` takes before it gets here.
+        Expr::Break { span, .. } | Expr::Continue { span } | Expr::Return { span, .. } | Expr::Loop { span, .. } => {
+            var_at(g, "$error", *span, spans)
+        }
         Expr::Fail { message, span } => {
             let id = g.fresh();
             spans.push((id, *span));

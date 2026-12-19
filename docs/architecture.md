@@ -88,6 +88,14 @@ Desugaring leaves the backends little to know about:
 - **`match`.** Arms are checked for missing and unreachable cases (`pattern.rs`), then lowered to `let`
   and `if`. A `let`, `for` or parameter pattern must cover its type and lowers the same way, with no
   test.
+- **Exits in values.** A `return`, `break` or `continue` inside an operand, argument, branch, guard,
+  loop head or `loop` value is lifted onto the statement spine: the children to its left run first, each
+  kept in a temporary unless reading it again must give the same value (a called name is read in place
+  only when no assignment in the program stores into it), and the rest is guarded by the exit's flag.
+  A `loop`'s `break value` sets a per-loop result slot. A `while` condition that can exit runs at the
+  top of each turn of a `while true`. λ keeps its store only along the spine, so this hoisting is what
+  lets it run these programs at all, but each turn of such a loop costs λ more than the last. A
+  statement whose value always exits or faults ends its block, and nothing after it is lowered.
 - **Enums and structs.** A constructor lowers to a pair of a zero-based tag and a list of fields, and a
   struct to a list of fields in declaration order, so a struct pattern reads each field it names with
   `$tail`s and a `$head` and tests no tag. Result types carry the reachable declarations, so

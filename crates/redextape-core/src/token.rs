@@ -60,6 +60,8 @@ pub enum TokenKind {
     Break,
     Continue,
     Return,
+    // `loop { ... }`, which repeats its body until a `break` or `return` leaves it.
+    Loop,
     // An inclusive range.
     DotDotEq, // ..=
     // Compound assignment: `x op= e` stores `x op e`.

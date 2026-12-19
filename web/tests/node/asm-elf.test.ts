@@ -819,7 +819,7 @@ describe('AsmStepper with real Blink and NativeRuntime', () => {
     heapStepper.dispose()
 
     // Terminal Stack cap on recursion (raiseStepCap stays capped)
-    const recInput = compiled('fn loop(n) { if n == 0 { 0 } else { loop(n - 1) } } loop(10)').clifInput() as {
+    const recInput = compiled('fn down(n) { if n == 0 { 0 } else { down(n - 1) } } down(10)').clifInput() as {
       program: unknown
       ty: unknown
       caps: Record<string, bigint | number>

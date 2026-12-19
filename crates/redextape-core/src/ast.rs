@@ -369,8 +369,16 @@ pub enum Expr {
         operand: Box<Expr>,
         span: Span,
     },
-    /// `break`: leaves the innermost `while` or `for` of the same fn or closure body.
+    /// `break`, or `break value` inside a `loop`: leaves the innermost loop of the same fn or closure
+    /// body. A `loop` evaluates to the value its `break` carries, `Unit` for a bare one.
     Break {
+        value: Option<Box<Expr>>,
+        span: Span,
+    },
+    /// `loop { body }`: repeats `body` until a `break` or `return` leaves it. Its value is the value
+    /// of the `break` that leaves it; with no `break` it never ends normally and fits any type.
+    Loop {
+        body: Box<Block>,
         span: Span,
     },
     /// `continue`: ends this turn of the innermost `while` or `for`; a `for` still steps its counter.
@@ -714,10 +722,13 @@ fn take_expr_children(e: &mut Expr, work: &mut Vec<DropItem>) {
         Expr::Not { operand, .. } => {
             work.push(DropItem::E(*std::mem::replace(operand, Box::new(leaf_expr()))));
         }
-        Expr::Return { value, .. } => {
+        Expr::Return { value, .. } | Expr::Break { value, .. } => {
             if let Some(value) = value.take() {
                 work.push(DropItem::E(*value));
             }
+        }
+        Expr::Loop { body, .. } => {
+            work.push(DropItem::B(*std::mem::replace(body, Box::new(leaf_block()))));
         }
         Expr::Match { scrutinee, arms, .. } => {
             work.push(DropItem::E(*std::mem::replace(scrutinee, Box::new(leaf_expr()))));
@@ -739,7 +750,6 @@ fn take_expr_children(e: &mut Expr, work: &mut Vec<DropItem>) {
         | Expr::Error { .. }
         | Expr::Char { .. }
         | Expr::Str { .. }
-        | Expr::Break { .. }
         | Expr::Continue { .. }
         | Expr::Fail { .. }
         | Expr::Qualified { .. }
@@ -842,7 +852,8 @@ impl Expr {
             | Expr::Not { span, .. }
             | Expr::Char { span, .. }
             | Expr::Str { span, .. }
-            | Expr::Break { span }
+            | Expr::Break { span, .. }
+            | Expr::Loop { span, .. }
             | Expr::Continue { span }
             | Expr::Return { span, .. }
             | Expr::Match { span, .. }

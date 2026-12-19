@@ -284,6 +284,7 @@ impl Lints {
             | Expr::Str { .. }
             | Expr::Qualified { .. }
             | Expr::NatConst { .. }
+            | Expr::Continue { .. }
             | Expr::Fail { .. } => {}
             Expr::Var { name, .. } => self.mark_use(name),
             Expr::List { items, .. } | Expr::Tuple { items, .. } => {
@@ -311,7 +312,7 @@ impl Lints {
                     self.block(else_blk);
                 }
             }
-            Expr::Block { block, .. } => self.block(block),
+            Expr::Block { block, .. } | Expr::Loop { body: block, .. } => self.block(block),
             Expr::Lambda { params, body, .. } => {
                 let mark = self.scope.len();
                 self.push_params(params);
@@ -341,13 +342,11 @@ impl Lints {
                 self.expr(end);
             }
             Expr::Not { operand, .. } => self.expr(operand),
-            Expr::Return { value, .. } => {
+            Expr::Return { value, .. } | Expr::Break { value, .. } => {
                 if let Some(value) = value {
                     self.expr(value);
                 }
             }
-            #[allow(clippy::match_same_arms)]
-            Expr::Break { .. } | Expr::Continue { .. } => {}
             // Each arm's names live over its guard and body. An arm no earlier unguarded arm leaves
             // anything for warns at its pattern; typeck has already refused a match too large or too
             // complex to check, so a limit here only means there is nothing to add. An `if let` or

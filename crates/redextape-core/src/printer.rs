@@ -349,6 +349,7 @@ impl<'a> Printer<'a> {
             }
             Expr::Call { .. } | Expr::Method { .. } => self.postfix_chain(e),
             Expr::Block { block, .. } => self.braced(block),
+            Expr::Loop { body, .. } => self.loop_block(body),
             Expr::If { cond, then_blk, else_blk, else_if, .. } => {
                 self.if_chain(cond, then_blk, else_blk.as_ref(), *else_if);
             }
@@ -368,10 +369,9 @@ impl<'a> Printer<'a> {
                 let msg = message_expr(message);
                 self.fault_args("panic", &[&msg], *span, span.end);
             }
-            Expr::Break { .. } => self.out.push_str("break"),
             Expr::Continue { .. } => self.out.push_str("continue"),
-            Expr::Return { value, .. } => {
-                self.out.push_str("return");
+            Expr::Return { value, .. } | Expr::Break { value, .. } => {
+                self.out.push_str(if matches!(e, Expr::Break { .. }) { "break" } else { "return" });
                 if let Some(value) = value {
                     self.out.push(' ');
                     self.expr_prec(value, 0);
@@ -383,6 +383,12 @@ impl<'a> Printer<'a> {
             Expr::Match { scrutinee, arms, span, .. } => self.match_arms(scrutinee, arms, *span),
             Expr::Range { start, end, inclusive, .. } => self.range(start, end, *inclusive),
         }
+    }
+
+    /// `loop { … }`.
+    fn loop_block(&mut self, body: &Block) {
+        self.out.push_str("loop ");
+        self.braced(body);
     }
 
     /// Run `f` with `no_struct` set to `head`, then restore it.
@@ -499,7 +505,8 @@ impl<'a> Printer<'a> {
             self.expr_prec(&arm.body, 0);
             // A braced body needs no comma, except before a pattern that opens with `(`: the parser
             // would read `{ .. } (a, b)` as a call, so the comma keeps the output reparsing as written.
-            let braced = matches!(arm.body, Expr::Block { .. } | Expr::If { .. } | Expr::Match { .. });
+            let braced =
+                matches!(arm.body, Expr::Block { .. } | Expr::If { .. } | Expr::Match { .. } | Expr::Loop { .. });
             if !braced || arms.get(i + 1).is_some_and(|next| opens_with_paren(&next.pattern)) {
                 self.out.push(',');
             }
@@ -1005,12 +1012,13 @@ fn bp_of(e: &Expr) -> u8 {
         Expr::Lambda { .. } | Expr::Range { .. } => 0,
         // An open `if` takes no operator, call or method after it, so in any of those it parenthesises.
         Expr::If { .. } | Expr::Match { .. } if e.is_open_if() => 0,
-        // `return` takes the rest as its value, or with none would take the operator after it.
+        // `return` and `break` take the rest as their value, or with none would take the operator after
+        // them.
         #[allow(clippy::match_same_arms)]
-        Expr::Return { .. } => 0,
-        // `break (1)` and `break.m()` are not a call or method on `break`, so those keep their parens.
+        Expr::Return { .. } | Expr::Break { .. } => 0,
+        // `continue (1)` and `continue.m()` are not a call or method on `continue`, so those keep their parens.
         #[allow(clippy::match_same_arms)]
-        Expr::Break { .. } | Expr::Continue { .. } => NOT_BP,
+        Expr::Continue { .. } => NOT_BP,
         _ => ATOM_BP,
     }
 }
@@ -2977,6 +2985,22 @@ mod tests {
         assert_eq!(p("(break)(1)"), "(break)(1)");
         assert_eq!(p("(continue).m()"), "(continue).m()");
         assert_eq!(p("f(return 1, break)"), "f(return 1, break)");
+    }
+
+    /// `break` with or without a value binds as loosely as `return`, so as an operand it keeps the
+    /// parentheses that stop its value swallowing the rest.
+    #[test]
+    fn loop_and_break_values_round_trip() {
+        assert_eq!(p("loop { break 1 }"), "loop {\n    break 1\n}");
+        assert_eq!(p("(break 1) + 2"), "(break 1) + 2");
+        assert_eq!(p("(break) + 2"), "(break) + 2");
+        assert_eq!(p("break (1 + 2)"), "break 1 + 2");
+        assert_eq!(p("1 + loop { break 2 }"), "1 + loop {\n    break 2\n}");
+        let src = "let v = match o { Option::Some(x) => x, Option::None => return 0 };";
+        assert_eq!(f(src), "let v = match o {\n    Option::Some(x) => x,\n    Option::None => return 0,\n};\n");
+        for src in ["let r = loop { if i == 5 { break s; } i += 1; };", "loop {\n    loop {}\n}\n"] {
+            assert_eq!(f(&f(src)), f(src), "{src}");
+        }
     }
 
     #[test]

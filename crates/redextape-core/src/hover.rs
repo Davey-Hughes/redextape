@@ -332,10 +332,10 @@ fn walk(program: &Program, offset: usize) -> Walked {
                 | Expr::NatConst { .. }
                 | Expr::Error { .. }
                 | Expr::Fail { .. }
-                | Expr::Break { .. }
                 | Expr::Continue { .. } => {}
                 Expr::Not { operand, .. } => exprs.push(operand),
-                Expr::Return { value, .. } => exprs.extend(value.as_deref()),
+                Expr::Return { value, .. } | Expr::Break { value, .. } => exprs.extend(value.as_deref()),
+                Expr::Loop { body, .. } => blocks.push(body),
                 Expr::Char { value, span } => record_literal(&mut out, offset, *span, Lit::Char(*value)),
                 Expr::Str { chars, span } => record_literal(&mut out, offset, *span, Lit::Str(chars.len())),
                 // A literal in a pattern hovers as one in an expression does.

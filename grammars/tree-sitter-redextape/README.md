@@ -58,8 +58,8 @@ Three layers, none of which is the same evidence twice: `tree-sitter test`, whic
 
 | layer | what it does |
 |---|---|
-| `tree-sitter test` | fifty-six tree-shape cases under `test/corpus/`, for structure the differential cannot see |
-| `mini::CORPUS` in `src/mini.rs` | thirty-four hand-written programs, including type annotations, early exits, list loops, ranges, compound assignment, `match`, `panic`, `assert`, variant patterns, `if let`, `while let` and struct patterns — compared span for span |
+| `tree-sitter test` | fifty-eight tree-shape cases under `test/corpus/`, for structure the differential cannot see |
+| `mini::CORPUS` in `src/mini.rs` | thirty-five hand-written programs, including type annotations, early exits, `loop` with `break` values, list loops, ranges, compound assignment, `match`, `panic`, `assert`, variant patterns, `if let`, `while let` and struct patterns — compared span for span |
 | `tests/generated.rs` | proptest over `arb_expr_over`, 256 generated programs per run, same comparison |
 
 A fourth runs in a browser, against the artefact `web/` loads. The crate above compiles `parser.c`
@@ -405,17 +405,17 @@ The grammar table key must be `snake_case`; `redextape` qualifies.
 
 ## What the grammar covers
 
-`grammar.js` is 531 lines. Statements: `let` (with `mut` and an optional `: T`, or a tuple or struct pattern), `fn` (with
+`grammar.js` is 537 lines. Statements: `let` (with `mut` and an optional `: T`, or a tuple or struct pattern), `fn` (with
 optional `<T, …>` type parameters, parameters that are names or tuple, parenthesized or struct patterns, parameter
 types and `-> R`),
 `struct` declarations (with optional type parameters and `name: T` fields), `while` and `while let`, `for` with a name or a pattern over a list or
 a range (`..` or `..=`), assignment (`=` or `+=`, `-=`, `*=`, `/=`, `%=`) to a name or a field path,
-expression statements, `assert` with a condition and optional string message, `enum` declarations (with optional type parameters and variants), `if` and `match` statements
+expression statements, `assert` with a condition and optional string message, `enum` declarations (with optional type parameters and variants), `if`, `match` and `loop` statements
 with no `;` after them (including grouped `match` statements), and blocks.
 Expressions: non-associative ranges (`..` and `..=` below `||`), binary operators (`||`, `&&`,
 comparisons, `+`, `-`, `*`) with the front end's precedence,
-prefix `!`, calls, method calls (UFCS chains), `if` and `if let` with or without `else` and `else if` chains, `break`,
-`continue` and `return` with or without a value, `match` with arms, guards and patterns (literals, names,
+prefix `!`, calls, method calls (UFCS chains), `if` and `if let` with or without `else` and `else if` chains,
+`loop` blocks, `break` and `return` with or without a value, `continue`, `match` with arms, guards and patterns (literals, names,
 tuples, lists with a `..` or `name @ ..` rest, enum variants with their fields, struct patterns
 (`P { x, y: p, .. }` and `E {}`), `|` alternatives and parentheses), closures (`|x| …` and
 `|| …`), list literals, tuples of
@@ -452,7 +452,7 @@ would not see it, because no program in `mini::CORPUS` puts a block in those pos
 such an `if` at its brace, so `if c { x = 1; } (1, 2)` is two items; the grammar takes the parentheses
 as a call on the `if`. Likewise, `if c {} || 1` is followed by a closure in the parser and is one
 binary expression in the grammar. The two readings use the same token classes; the capture golden
-checks the tuple case. Tree-sitter also accepts invalid exit expressions such as `break (1)` and
+checks the tuple case. Tree-sitter also accepts invalid exit expressions such as `continue (1)` and
 `return + 1`; the hand-written parser supplies the diagnostics.
 
 **Parentheses can hide an `if` statement from Tree-sitter.** The hand-written parser discards

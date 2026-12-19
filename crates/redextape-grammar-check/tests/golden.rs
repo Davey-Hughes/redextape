@@ -104,6 +104,10 @@ fn f(xs: List<Nat>) -> Nat {\n\
 }\n\
 f([3, 4])\n";
 
+/// A `loop` whose `break` carries its value, a `loop` as an argument, and a `return` in an operand.
+const LOOP_VALUE_EXIT_PROGRAM: &str = "let mut i = 0;\nlet r = loop {\n    i += 1;\n    if i == 2 { break i * 10; }\n};\n\
+    fn f(x: Nat) -> Nat { x + if x == 0 { return 1 } else { 2 } }\nr + f(loop { break 3 })\n";
+
 const STDLIB_PROGRAM: &str = "\
 fn copy<T>(xs: List<T>) -> List<T> { xs.map(|x| x) }\n\
 let xs: List<Nat> = copy(1..=3);\n\
@@ -252,6 +256,12 @@ fn fixtures() -> Vec<Fixture> {
             name: "match statement with guards, list rest and early exits",
             grammar: &MINI,
             src: MATCH_PROGRAM.to_string(),
+        },
+        Fixture {
+            language_id: "redextape",
+            name: "loop with break values and an exit in an operand",
+            grammar: &MINI,
+            src: LOOP_VALUE_EXIT_PROGRAM.to_string(),
         },
         Fixture {
             language_id: "redextape",
@@ -652,6 +662,9 @@ fn every_fixture_agrees_with_its_own_authority() {
     }
     if let Err(why) = mini::compare(MATCH_PROGRAM) {
         panic!("the match fixture diverges from classify_source:\n{why}");
+    }
+    if let Err(why) = mini::compare(LOOP_VALUE_EXIT_PROGRAM) {
+        panic!("the loop value exit fixture diverges from classify_source:\n{why}");
     }
     if let Err(why) = mini::compare(STDLIB_PROGRAM) {
         panic!("the standard library fixture diverges from classify_source:\n{why}");
