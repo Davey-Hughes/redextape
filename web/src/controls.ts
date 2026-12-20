@@ -92,6 +92,12 @@ export type ControlState = {
    * digits sizes its line by this (hidden-recording spec §11 call 23).
    */
   stepTextWidest: string
+  /**
+   * The step `stepText` names, as it is written there right after `step `, and the widest such count any head
+   * position gives, the newest step's; `null` where `stepText` names no step, as `not run` or a reason does. A view
+   * that holds the count's room sizes it by `widest`, so a smaller count's digits move and the words after them do not.
+   */
+  stepCount: { shown: string; widest: string } | null
 }
 
 /**
@@ -162,6 +168,7 @@ export function controlState(v: LegView): ControlState {
       continueLabel: null,
       stepText: v.reason,
       stepTextWidest: v.reason,
+      stepCount: null,
     }
   }
 
@@ -224,5 +231,11 @@ export function controlState(v: LegView): ControlState {
     continueLabel,
     stepText: readout(v.currentStep, v.head === 0, atNewest),
     stepTextWidest: atOldestStep.length > atNewestStep.length ? atOldestStep : atNewestStep,
+    stepCount:
+      v.length > 0
+        ? { shown: n(v.currentStep), widest: n(v.newestStep) }
+        : v.rewinding
+          ? { shown: '0', widest: '0' }
+          : null,
   }
 }

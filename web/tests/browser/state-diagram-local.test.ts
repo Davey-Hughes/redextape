@@ -11,7 +11,7 @@ import {
   SHELL,
   stateIdle,
   tmPane,
-  tmStatus,
+  tmState,
   until,
 } from './harness'
 
@@ -26,9 +26,9 @@ const FACT3 = 'fn fact(n) { if n == 0 { 1 } else { n * fact(n - 1) } } fact(3)'
 
 const nodes = () => [...diagram().querySelectorAll<HTMLElement>('.local-node')]
 async function stepUntilStateChanges(): Promise<void> {
-  const at = tmStatus()
-  for (let i = 0; i < 200 && tmStatus() === at; i += 1) control('▶')?.click()
-  await until(() => tmStatus() !== at, 'the state to change')
+  const at = tmState()
+  for (let i = 0; i < 200 && tmState() === at; i += 1) control('▶')?.click()
+  await until(() => tmState() !== at, 'the state to change')
 }
 beforeAll(async () => {
   await page.viewport(1280, 2400)
@@ -133,7 +133,7 @@ describe('the local level (spec §8)', () => {
     const current = nodes().filter((n) => n.getAttribute('aria-current') === 'step')
     expect(current).toHaveLength(1)
     // BY ITS FULL NAME, which its text may show cut in the middle.
-    expect(current[0]?.getAttribute('aria-label')).toBe(tmStatus().split(' ')[0])
+    expect(current[0]?.getAttribute('aria-label')).toBe(tmState())
     expect(current[0]?.dataset.column).toBe('0')
     const columns = new Set(nodes().map((n) => Number(n.dataset.column)))
     expect([...columns].every((c) => c >= -2 && c <= 2)).toBe(true)
@@ -181,7 +181,7 @@ describe('the local level (spec §8)', () => {
     watch.disconnect()
     expect(mutations).toBe(0)
     toggle.click()
-    await until(() => nodes().some((n) => n.title === tmStatus().split(' ')[0]), 'the level at the current state')
+    await until(() => nodes().some((n) => n.title === tmState()), 'the level at the current state')
     const level = diagram().querySelector('.local-level') as HTMLElement
     const svg = diagram().querySelector('.local-edges') as SVGSVGElement
     // The level's drawing is narrower than the view at 1280px and at 1000px, so it spans the level at both.
@@ -276,7 +276,7 @@ describe('the local level (spec §8)', () => {
     diagramChoice('local')?.click()
     control('↺')?.click()
     for (let i = 0; i < 2; i += 1) control('▶')?.click()
-    await until(() => tmStatus().split(' ')[0] === 'wl1s19.s.sk0', 'the scan to begin')
+    await until(() => tmState() === 'wl1s19.s.sk0', 'the scan to begin')
     const current = () => nodes().find((n) => n.getAttribute('aria-current') === 'step') as HTMLElement
     const first = current()
     expect(first.getAttribute('aria-description')).toMatch(/to wl1s19\.s\.sk0 on [^;]*, fires next/)
@@ -284,7 +284,7 @@ describe('the local level (spec §8)', () => {
       control('▶')?.click()
       // Still scanning: a relayout here would mean the level rebuilds every frame, not only on a state
       // change (`localLevel` is not free — §2.3's own measurement is why it is guarded at all).
-      expect(tmStatus().split(' ')[0]).toBe('wl1s19.s.sk0')
+      expect(tmState()).toBe('wl1s19.s.sk0')
     }
     // THE SAME NODE, NOT A REBUILT ONE — proving the mark below changed by repainting, not by laying out
     // the level again from a `localLevel` that finally saw a different rule.

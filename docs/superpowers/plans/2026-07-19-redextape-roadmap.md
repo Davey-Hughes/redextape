@@ -59404,3 +59404,21 @@ After the rebase onto #332 and the review fixes, each restored and compared equa
 - **`--opt cse` and `--opt cycle-copies` alone are accepted and change nothing.**
 - **The LLVM oracle has no per-pass sweep;** what `tco` strands without `dce` is checked natively on Cranelift only.
 - **The web app has no optimization switch.**
+
+#### THE TM STATUS LINE READS WIDTH, STEP, STATE (2026-12-19 UTC, lane `tm-status-order`, on `main` at `dcd996cc` (#333))
+
+The TM view's status line under its bar reads `width 8 · step 0 of 1,103,464 · pc0`, its blank room between `step` and
+`0`, where it read `pc0 · step 0 of 1,103,464 · width 8`, its blank room after `1,103,464`. The state's name, the one
+part whose width changes from step to step, came first, so a step into a state of another name moved the step text, the
+room the line holds after it for its longest form, and the width. Last, it moves nothing after it but `little-endian`,
+which follows it at a result. The count takes the room of the newest step's count, its digits at that room's end, so the
+room a smaller count leaves is between `step` and its digits rather than after the line's words. The TM width design's
+decision 35 has Davey's choices, the name box's new `4ch` minimum and `ControlState.stepCount`, which the count's box is
+drawn from.
+
+`tm-status-line.test.ts` asks that the width, the step and the name keep their left edges from a 37-character state at
+the oldest kept step of a ring to `done` at the newest; on the old order the step part moved from 304 to 40px and the
+width from 704 to 440px. It also asks that the count's box end at one place for counts of one and four digits, the
+digits at its end, and that a readout alone, after a new program, hold no count box. The browser tests that read the
+line's order read the new one: the state from the name's tooltip (`tmState` in `harness.ts`) or at the line's end, the
+width at its start.

@@ -49,6 +49,7 @@ export const NO_TARGET: ControlState = {
   continueLabel: null,
   stepText: 'no view can step',
   stepTextWidest: 'no view can step',
+  stepCount: null,
 }
 
 /**

@@ -17,6 +17,7 @@ import {
   SHELL,
   stateIdle,
   tmPane,
+  tmState,
   tmStatus,
   tmStepText,
   tmWalk,
@@ -147,7 +148,7 @@ describe('the program level, drawn as arcs', () => {
       expect(steps?.classList.contains('is-steps')).toBe(true)
       const now = steps?.querySelector('.program-step.is-now')?.textContent
       // The sub-step marked is the current state's second name segment.
-      expect(now).toBe(tmStatus().split(' ')[0]?.split('.')[1])
+      expect(now).toBe(tmState().split('.')[1])
     })
   })
 
@@ -243,8 +244,8 @@ describe('the program level, drawn as chips', () => {
 
 describe('the program level through a moving run', () => {
   async function stepUntil(pattern: RegExp): Promise<void> {
-    for (let i = 0; i < 20_000 && !pattern.test(tmStatus()); i += 1) control('▶')?.click()
-    await until(() => pattern.test(tmStatus()), `the machine to reach ${pattern}`)
+    for (let i = 0; i < 20_000 && !pattern.test(tmState()); i += 1) control('▶')?.click()
+    await until(() => pattern.test(tmState()), `the machine to reach ${pattern}`)
   }
 
   describe('with the active row on pc10 and the run inside cmpeq', () => {
@@ -268,7 +269,7 @@ describe('the program level through a moving run', () => {
      * one below what comes after; the machine and the active row are where they were for each.
      */
     describe('once the run is inside sub', () => {
-      for (const part of walkInParts(tmWalk(tmPane, /^sub/, 'inside sub'), [552])) beforeAll(part)
+      for (const part of walkInParts(tmWalk(tmPane, / · sub/, 'inside sub'), [552])) beforeAll(part)
 
       it('keeps the active row on its row when the sub-steps row moves past it', () => {
         // From pc4's gadget to pc11's: the sub-steps row moved from above pc10 to below it.
@@ -408,16 +409,15 @@ describe('the program level through a moving run', () => {
      */
     describe('a step into a routine before it', () => {
       const ENTERED_FROM = 'pc16'
-      const intoRet = /^ret · /
+      const intoRet = /^ret$/
       const back = (most: number) => () => {
-        for (let i = 0; i < most && !intoRet.test(tmStatus()); i += 1) control('◀')?.click()
+        for (let i = 0; i < most && !intoRet.test(tmState()); i += 1) control('◀')?.click()
       }
       const atEndOfTall = async (): Promise<void> => {
         await tallAtStepZero()
         await toEnd()
       }
-      const arrived = () =>
-        until(() => intoRet.test(tmStatus()), 'the first step inside ret, walking back from the end')
+      const arrived = () => until(() => intoRet.test(tmState()), 'the first step inside ret, walking back from the end')
       for (const hook of [atEndOfTall, back(600), back(1_000), arrived]) beforeAll(hook)
 
       it('follows no row there, though the step before is in one', async () => {
@@ -425,7 +425,7 @@ describe('the program level through a moving run', () => {
         control('◀')?.click()
         expect(currentRowName(), 'precondition: the step before in the instruction that entered ret').toBe(ENTERED_FROM)
         control('▶')?.click()
-        expect(intoRet.test(tmStatus())).toBe(true)
+        expect(intoRet.test(tmState())).toBe(true)
         const grid = programScroll()
         grid.scrollTop = 0
         grid.dispatchEvent(new Event('scroll'))
@@ -459,7 +459,7 @@ describe('the program level through a moving run', () => {
       })
       async function toGuard(): Promise<void> {
         tmPane().querySelector<HTMLButtonElement>('.controls button.to-newest')?.click()
-        await until(() => atEnd() && /^overflow\b/.test(tmStatus()), 'the run on its last step, in the overflow guard')
+        await until(() => atEnd() && /^overflow\b/.test(tmState()), 'the run on its last step, in the overflow guard')
         await frame()
       }
 

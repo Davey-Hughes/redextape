@@ -155,8 +155,8 @@ export function walkInParts(walk: Walk, shares: readonly number[]): (() => Promi
 }
 
 /**
- * A walk of a TM view by its own controls: ▶ and ↺ among the view's `.controls` by their text, the state's name at
- * the start of its status line, and the step after it on that line, `step N of M`. The walk ends at the first state
+ * A walk of a TM view by its own controls: ▶ and ↺ among the view's `.controls` by their text, the step on its status
+ * line, `step N of M`, and the state's name after it, last on that line. The walk ends at the first state
  * whose status matches `arrived`; `restart` starts it from ↺, step 0, and its clicks after ↺ rely on ↺ being a seek,
  * with nothing evicted.
  */
@@ -185,7 +185,7 @@ export function tmWalk(pane: () => HTMLElement, arrived: RegExp, to: string, res
  * The first two parts click 578 times each and the third the 576 left.
  */
 export const intoCmpeq = (pane: () => HTMLElement): (() => Promise<void>)[] =>
-  walkInParts(tmWalk(pane, /^cmp/, 'inside cmpeq', true), [578, 578])
+  walkInParts(tmWalk(pane, / · cmp/, 'inside cmpeq', true), [578, 578])
 
 /** The pre-paint script every page's `<head>` carries, which draws a load's first frame from storage. */
 export { PREPAINT }
@@ -592,6 +592,9 @@ export const tmPane = () => document.querySelector('[data-leaf="tm-0"]') as HTML
 
 /** The text of `tmPane`'s status line, or `''` where it shows none. */
 export const tmStatus = () => tmPane().querySelector('.tm-status')?.textContent ?? ''
+
+/** The name of the state `tmPane`'s status line is at, whole, as its tooltip gives it, or `''` where it names none. */
+export const tmState = () => tmPane().querySelector<HTMLElement>('.tm-status .tm-state')?.title ?? ''
 
 /**
  * What a TM pane is actually showing, as three readings a blank pane cannot fake.
@@ -1723,7 +1726,8 @@ export async function drag(host: HTMLElement, handle: HTMLElement, dy: number): 
 /**
  * A transport strip's state for a pane rendered by hand: restart enabled, back, forward, to-newest and play as
  * `canBack`, `canForward`, `canToNewest` and `canPlay` (the last three enabled unless passed `false`), nothing
- * playing, no continue button, and `stepText` on the step line, which is also its widest form.
+ * playing, no continue button, and `stepText` on the step line, which is also its widest form, with no count a view
+ * holds room for.
  */
 export const controlState = (
   canBack: boolean,
@@ -1745,6 +1749,7 @@ export const controlState = (
   recompiling,
   stepText,
   stepTextWidest: stepText,
+  stepCount: null,
   continueLabel: null,
 })
 

@@ -553,6 +553,42 @@ Davey's, on #245's follow-up; how it is built is mine:
       asks of each view that the box cutting its step line end inside the view. In the node tier `cut-text.test.ts`
       names the new cut selector as titled by its own code, and fails without the entry.
 
+35. **The status line reads `width · step · state`, the room a smaller count leaves between `step` and its digits**
+    (Davey's decisions, 2026-12-19). Asked why blank room followed `step 0 of 1,103,464` and told it was decision 28's
+    reserve, he said "the main issue is that when stepping, because the step name has variable length, all the following
+    fields move around but the gap seems random". In decision 25's order the state's name came first, as wide as its
+    text, so each step into a state of another name moved the step text, the reserve after it and the width. Offered
+    `step · width · state`, he chose "width first, then step, then state name". The width is fixed for a run and the
+    step takes the room of its longest form, so the name, the one part whose width changes from step to step, is last,
+    where nothing follows it but `little-endian` at a result. Trying that, he said "I think the step count should be
+    right aligned and the gap should be between step and the step number to make it clearer that's where the actual
+    space is beign left", then "actually I guess it doesn't matter if it's right aligned if we place the gap properly".
+    So the count takes the room of the newest step's count, which no head position outgrows, its digits at that room's
+    end, and the blank room at `step 6 of 1,103,464` is between `step` and `6`. Blank room after the words is left only
+    where an ending is shorter than its longest form, as at a step with no ` …` while the run still records. While a run
+    records, the newest count's room grows with it, so a head behind it sees its digits, and the name after them, move
+    right as that count grows. This amends decision 25's order and its "the width takes another row": where the width
+    and the step outgrow the line together, the step takes the next row, the name after it.
+    Mine, each for its reason:
+    - **The name carries its own ` · `**, inside the box that cuts it, as every part after the first carries its
+      separator, so the two go to a row together. The box's minimum is `4ch`, the separator and the ellipsis, where it
+      was the ellipsis's `1ch`. Its tooltip stays the bare name, and the browser tests read the state from it
+      (`tmState` in `harness.ts`) or match the name at the line's end.
+    - **The count is a box of its own inside the readout**, `.tm-count`, drawn from `ControlState.stepCount`, which
+      `controlState` writes beside `stepText`: the shown count and the newest step's, the second unseen in the same grid
+      cell, as `.tm-reserved` draws its longest form. The readout's text is unchanged, so what reads it, the tests' step
+      walks among them, reads what it did. Only beside a state: alone, the readout is cut to one line, and a draw that
+      builds no box takes out the last one, as the `steps` switch draws the line without the `update` that rewrites the
+      readout.
+    - **Tests.** In the browser tier, `tm-status-line.test.ts` renders `MACHINE` 900px wide in its 37-character state at
+      the oldest kept step of a ring, then in `done` at the newest, and asks that the width, the step and the name keep
+      their left edges. On the old order, in Chromium, the step part's left edge went from 304 to 40px and the width's
+      from 704 to 440px. It renders steps 5 and 1,234 of a ring whose newest is 1,999 and asks that the count's box end
+      at one place and the digits at its end; with the digits at the box's start instead, the one digit ended 32px short
+      of it. It sets a new program after a frame and turns the steps off and on, and asks that the readout, alone now,
+      hold no box; with the box built alone too, or the last one kept, the box was still there. In the node tier,
+      `controls.test.ts` reads `stepCount` for a ring, a rewind and no run.
+
 ## How the pinned path threads through
 
 - **Core:** `run_tm_described_program_at(prog, kind, result, caps, width)`: the `4..=64` check, `sized`, then

@@ -155,6 +155,7 @@ describe('the step controls', () => {
       continueLabel: null,
       stepText: 'not compiled',
       stepTextWidest: 'not compiled',
+      stepCount: null,
     })
     expect(document.activeElement).not.toBe(document.body)
     expect(document.activeElement).toBe(s.el.querySelector('select.speed'))
@@ -428,6 +429,7 @@ describe('a step button a state change turns off hands the focus on', () => {
       continueLabel: null,
       stepText: 'not compiled',
       stepTextWidest: 'not compiled',
+      stepCount: null,
     })
     expect.soft(seen, 'the focus when ↺ was disabled').toEqual(['playback speed'])
     expect.soft(await settledFocus(), 'where the focus settles').toBe('playback speed')
@@ -463,6 +465,7 @@ describe('↺ that its own rewind turns off waits with the focus', () => {
         continueLabel: null,
         stepText: 'step 0 …',
         stepTextWidest: 'step 0 …',
+        stepCount: { shown: '0', widest: '0' },
       })
       expect.soft(await settledFocus(), 'where the focus settles while the rewind records').toBe(controlName(restart))
       expect.soft({ waiting: waiting(restart), disabledEver: seen }).toEqual({ waiting: true, disabledEver: [] })

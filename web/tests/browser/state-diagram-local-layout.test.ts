@@ -15,6 +15,7 @@ import {
   SHELL,
   stateIdle,
   tmPane,
+  tmState,
   tmStatus,
   tmWalk,
   until,
@@ -126,7 +127,7 @@ beforeAll(async () => {
   tmPane().querySelector<HTMLButtonElement>('[data-panel="rules"] .panel-toggle')?.click()
 })
 /** 276 steps from step 0, the first in `bpf31.l2.r1.rw0`, in two hooks so neither runs long under a loaded suite. */
-for (const part of walkInParts(tmWalk(tmPane, /^bpf31\.l2\.r1\.rw0 /, 'in bpf31.l2.r1.rw0', true), [140])) {
+for (const part of walkInParts(tmWalk(tmPane, / · bpf31\.l2\.r1\.rw0$/, 'in bpf31.l2.r1.rw0', true), [140])) {
   beforeAll(part)
 }
 beforeAll(async () => {
@@ -137,7 +138,7 @@ beforeAll(async () => {
 
 describe("the screenshot's level", () => {
   it('shows every name in full or cut in its middle, so different names read differently', () => {
-    expect(tmStatus()).toMatch(/^bpf31\.l2\.r1\.rw0 /)
+    expect(tmState()).toBe('bpf31.l2.r1.rw0')
     const all = nodes()
     expect(all.map((n) => n.title)).toEqual([
       'bpf31.l2.r1.rw2',

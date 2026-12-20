@@ -510,7 +510,7 @@ describe('the app, end to end', () => {
     const BIG_SPACER = `${25_852 * ROW_HEIGHT}px`
     /**
      * The current state's own name, read off the TM view's status line (`tm-pane.ts`'s `#drawStatus`, which
-     * writes `<state name> · width N` on every frame) rather than the rule table's `.is-current` row.
+     * writes `width N · step … · <state name>` on every frame) rather than the rule table's `.is-current` row.
      *
      * **INDEPENDENT OF THE TABLE'S SCROLL, ON PURPOSE.** `.is-current` only exists in the DOM once the
      * virtualized table has actually scrolled to that row — exactly the behaviour the self-loop test below
@@ -519,9 +519,9 @@ describe('the app, end to end', () => {
      * name a state in.
      */
     const currentStateName = () => {
-      // THE NAME'S OWN BOX, not the line's text up to its width: the step count sits between the two, and changes on
-      // every step.
-      return document.querySelector('[data-leaf="tm-0"] .tm-status .tm-state')?.textContent ?? null
+      // THE NAME'S OWN BOX'S TOOLTIP, the whole name: the box's text starts with its ` · ` and is cut where the row is
+      // short of room.
+      return document.querySelector<HTMLElement>('[data-leaf="tm-0"] .tm-status .tm-state')?.title ?? null
     }
 
     /**

@@ -30,8 +30,9 @@ import { mountTmFixture } from './tm-fixture'
  * to 28): the bar one row at 1280px in Explorer in each style at any count; the λ and rxm views' step text on their
  * bars; the line without it while the steps are on the one bar; in Explorer's two columns on a phone, the line's
  * height held while a run plays; in a view as wide as a phone, the line one row under a state name too long for
- * it, only the name cut; and the step text alone before a frame cut to one line, its title whole (decision 34). ONE
- * MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
+ * it, only the name cut; the step text alone before a frame cut to one line, its title whole (decision 34); and the
+ * width, the step and the state's name each in one place as the state and the step change, the count in its box
+ * only beside a state (decision 35). ONE MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
  */
 
 const bar = (leaf: string) => leafEl(leaf).querySelector(':scope > .view-header') as HTMLElement
@@ -158,7 +159,7 @@ describe('the TM view’s bar at 1280 px, in Explorer', () => {
 
   /**
    * **AT THE `steps` SWITCH'S `bar` THE LINE DROPS THE STEP TEXT** (decision 25), as the bar drops its strip, so the
-   * one step bar is the only place it shows; back at `view` the line holds it again, between the state and the width.
+   * one step bar is the only place it shows; back at `view` the line holds it again, between the width and the state.
    */
   it('drops the step text from the status line while the steps are on the one bar, and takes it back', async () => {
     presetOf('explorer')
@@ -170,15 +171,15 @@ describe('the TM view’s bar at 1280 px, in Explorer', () => {
       const barStep = document.querySelector<HTMLElement>('.step-bar .step')
       expect(isShown(barStep as HTMLElement), 'the one step bar shows the step text').toBe(true)
       expect(statusOf().querySelector('.step'), 'the line drops it').toBeNull()
-      expect(statusOf().textContent).toMatch(/^\S+ · width \d+$/)
+      expect(statusOf().textContent).toMatch(/^width \d+ · \S+$/)
     } finally {
       await stepsOn('view')
     }
-    const [name, step, width] = parts()
-    expect(name?.classList.contains('tm-state'), 'the state first').toBe(true)
+    const [width, step, name] = parts()
+    expect(width?.textContent, 'the width first').toMatch(/^width \d+$/)
     expect(step?.querySelector('.step'), 'the step text back, second').not.toBeNull()
     expect(isShown(step?.querySelector('.step') as HTMLElement), 'and drawn').toBe(true)
-    expect(width?.textContent, 'the width third').toMatch(/^ · width \d+$/)
+    expect(name?.classList.contains('tm-state'), 'the state third').toBe(true)
   })
 })
 
@@ -275,21 +276,21 @@ describe('the TM view’s status line at a phone’s width, in a view as wide as
   it.each([
     [375, 812],
     [320, 568],
-  ])('at %i px, holds the state, the step and the width in that order on one row, only the name cut', async (w, h) => {
+  ])('at %i px, holds the width, the step and the state in that order on one row, only the name cut', async (w, h) => {
     await page.viewport(w, h)
     const view = host.getBoundingClientRect()
     expect(view.width, 'precondition: the TM view is as wide as the page').toBeCloseTo(innerWidth, 0)
     const status = host.querySelector('.tm-status') as HTMLElement
-    expect(status.textContent, 'the state, the step, the width').toMatch(
-      new RegExp(`^${LONG} · step 0 of 1 · width 4$`),
+    expect(status.textContent, 'the width, the step, the state').toMatch(
+      new RegExp(`^width 4 · step 0 of 1 · ${LONG}$`),
     )
     const name = status.querySelector<HTMLElement>('.tm-state') as HTMLElement
     const step = status.querySelector<HTMLElement>('.step') as HTMLElement
     const parts = [...status.querySelectorAll<HTMLElement>('.tm-line > *')]
-    const [first, stepPart, widthPart] = parts
-    expect(first, 'the name first').toBe(name)
+    const [widthPart, stepPart, last] = parts
+    expect(widthPart?.textContent, 'the width first').toBe('width 4')
     expect(stepPart?.contains(step), 'the step text second').toBe(true)
-    expect(widthPart?.textContent, 'the width third').toBe(' · width 4')
+    expect(last, 'the name third').toBe(name)
 
     // ONE ROW: the line no taller than the name's box. Not `linesOf`, which counts the tops of the row's boxes and of its
     // text, a half-leading apart, so that in some positions they round to two values for one row.
@@ -299,11 +300,11 @@ describe('the TM view’s status line at a phone’s width, in a view as wide as
       expect.soft(Math.abs(centreOf(part) - centreOf(name)), `${part.textContent} on the name’s row`).toBeLessThan(1)
     }
     expect
-      .soft(name.getBoundingClientRect().right, 'the name before the step')
+      .soft((widthPart as HTMLElement).getBoundingClientRect().right, 'the width before the step')
       .toBeLessThanOrEqual((stepPart as HTMLElement).getBoundingClientRect().left + 0.5)
     expect
-      .soft((stepPart as HTMLElement).getBoundingClientRect().right, 'the step before the width')
-      .toBeLessThanOrEqual((widthPart as HTMLElement).getBoundingClientRect().left + 0.5)
+      .soft((stepPart as HTMLElement).getBoundingClientRect().right, 'the step before the name')
+      .toBeLessThanOrEqual(name.getBoundingClientRect().left + 0.5)
     // THE STEP AND THE WIDTH WHOLE: neither box cuts its text, and both lie inside the view.
     for (const part of [stepPart, widthPart] as HTMLElement[]) {
       expect.soft(part.scrollWidth, `${part.textContent} is whole`).toBeLessThanOrEqual(part.clientWidth)
@@ -431,7 +432,7 @@ describe('the TM view’s step text alone on its line, before a frame', () => {
     pane.render(null, controlState(false, SENTENCE))
     expect(step().title, 'precondition: titled alone').toBe(SENTENCE)
     pane.render(FRAME, controlState(false, 'step 0 of 1'))
-    expect(status().textContent, 'precondition: the state, the step, the width').toBe(`${LONG} · step 0 of 1 · width 4`)
+    expect(status().textContent, 'precondition: the width, the step, the state').toBe(`width 4 · step 0 of 1 · ${LONG}`)
     expect.soft(status().querySelector('.tm-alone'), 'the step text beside the state is not cut').toBeNull()
     expect.soft(step().hasAttribute('title'), 'and has no title').toBe(false)
     pane.render(null, controlState(false, 'not run'))
@@ -453,5 +454,150 @@ describe('the TM view’s step text alone on its line, before a frame', () => {
     pane.setStepsShown(true)
     expect.soft(status().querySelector('.tm-alone')?.contains(step()), 'alone again').toBe(true)
     expect.soft(step().title, 'titled again').toBe(SENTENCE)
+  })
+
+  /**
+   * **THE COUNT'S BOX ONLY BESIDE A STATE** (decision 35): a new program leaves no frame, and the `steps` switch's
+   * draw, which no `update` precedes, takes out the box the frame's draw built rather than show it alone.
+   */
+  it('takes the count out of its box when the step text is alone again', () => {
+    const counted = {
+      ...controlState(false, 'step 5 of 1,234'),
+      stepTextWidest: 'step 1,234 of 1,234',
+      stepCount: { shown: '5', widest: '1,234' },
+    }
+    pane.render(FRAME, counted)
+    expect(status().querySelector('.tm-count'), 'precondition: the count in its box').not.toBeNull()
+    pane.setProgram(MACHINE, ['0', '1', '2', '3', '4'])
+    pane.setStepsShown(false)
+    pane.setStepsShown(true)
+    expect(status().querySelector('.tm-alone')?.contains(step()), 'precondition: alone').toBe(true)
+    expect.soft(status().querySelector('.tm-count'), 'no box').toBeNull()
+    expect.soft(step().textContent, 'the text whole').toBe('step 5 of 1,234')
+  })
+})
+
+describe('the TM view’s status line as the state and the step change', () => {
+  /**
+   * A TM view of its own on `MACHINE`, wide enough that nothing on its line is cut, rendered by hand in either state
+   * at either end of one ring that dropped steps, whose two forms of the step text differ in length.
+   */
+  let host: HTMLElement
+  let render: (state: number, head: number) => void
+  beforeAll(async () => {
+    await page.viewport(1280, 800)
+    const fixture = mountTmFixture(MACHINE, ['0', '1', '2', '3', '4'], { width: 900, height: 400 })
+    host = fixture.host
+    const ring = legView({ evicted: true, length: 100, oldestStep: 1_000, newestStep: 1_099, total: 5_000_000 })
+    render = (state, head) =>
+      fixture.pane.render(
+        {
+          state,
+          step: 1_000 + head,
+          heads: [0, 0, 0, 0, 0],
+          window_start: [0, 0, 0, 0, 0],
+          window: ['_', '_', '_', '_', '_'],
+          source_node: null,
+          rule: state === 0 ? 0 : null,
+          result: null,
+        },
+        legControls({ ...ring, head, currentStep: 1_000 + head }),
+      )
+  })
+
+  /**
+   * **ONLY THE NAME'S OWN TEXT MOVES** (decision 35): the width is the run's, and the step takes the room of its
+   * longest form (decision 28), so with the name after both, a step into a state of a longer or shorter name, or to a
+   * step text of another length, leaves every part where it starts.
+   */
+  it('keeps the width, the step and the name where they start, from a long name to a short one', () => {
+    const status = host.querySelector('.tm-status') as HTMLElement
+    const at = (state: number, head: number) => {
+      render(state, head)
+      const width = [...status.querySelectorAll<HTMLElement>('.tm-line > .tm-part')].find((el) =>
+        /width \d+$/.test(el.textContent ?? ''),
+      )
+      const step = status.querySelector<HTMLElement>('.tm-reserved')
+      const name = status.querySelector<HTMLElement>('.tm-state')
+      return {
+        name: name?.title,
+        step: status.querySelector('.step')?.textContent,
+        left: Object.fromEntries(
+          Object.entries({ width, step, name }).map(([part, el]) => [part, el?.getBoundingClientRect().left]),
+        ),
+      }
+    }
+    const before = at(0, 0)
+    const after = at(1, 99)
+    expect([before.name, after.name], 'precondition: a long name, then a short one').toEqual([LONG, 'done'])
+    expect([before.step, after.step], 'precondition: two lengths of step text').toEqual([
+      'step 1,000 of 5,000,000 — earlier steps dropped',
+      'step 1,099 of 5,000,000 …',
+    ])
+    // WITHIN HALF A PIXEL: the step part's cell is as wide as its widest text, which the shown readout sets at the oldest
+    // step and the unseen reserve at the newest, and the two lay the same words out a fraction of a pixel apart.
+    for (const part of ['width', 'step', 'name'] as const) {
+      const moved = Math.abs((after.left[part] ?? Number.NaN) - (before.left[part] ?? Number.NaN))
+      expect.soft(moved, `the ${part}, at ${before.left[part]}px then ${after.left[part]}px`).toBeLessThan(0.5)
+    }
+  })
+})
+
+describe('the TM view’s step count beside a state', () => {
+  /** A TM view of its own on `MACHINE`, 900px wide, at steps of one ring of 2,000 whose counts differ in length. */
+  let host: HTMLElement
+  let render: (head: number) => void
+  beforeAll(async () => {
+    await page.viewport(1280, 800)
+    const fixture = mountTmFixture(MACHINE, ['0', '1', '2', '3', '4'], { width: 900, height: 400 })
+    host = fixture.host
+    const ring = legView({ length: 2_000, newestStep: 1_999, total: 5_000_000 })
+    render = (head) =>
+      fixture.pane.render(
+        {
+          state: 0,
+          step: head,
+          heads: [0, 0, 0, 0, 0],
+          window_start: [0, 0, 0, 0, 0],
+          window: ['_', '_', '_', '_', '_'],
+          source_node: null,
+          rule: 0,
+          result: null,
+        },
+        legControls({ ...ring, head, currentStep: head }),
+      )
+  })
+
+  /**
+   * **THE ROOM A SMALLER COUNT LEAVES IS BETWEEN `step` AND ITS DIGITS** (decision 35): the count's box is as wide as
+   * the newest step's count, `1,999`, and its digits end where the box does, so the words after them start at one
+   * place; the readout's text is the one `controls.ts` wrote.
+   */
+  it('sets the count at the end of the room the widest count takes, its text unchanged', () => {
+    const status = host.querySelector('.tm-status') as HTMLElement
+    const at = (head: number) => {
+      render(head)
+      const box = status.querySelector<HTMLElement>('.tm-count')
+      return {
+        text: status.querySelector('.step')?.textContent,
+        box: box?.getBoundingClientRect(),
+        digits: (box?.firstElementChild as HTMLElement | null | undefined)?.getBoundingClientRect(),
+      }
+    }
+    const one = at(5)
+    const four = at(1_234)
+    expect([one.text, four.text], 'the readout’s text').toEqual(['step 5 of 5,000,000', 'step 1,234 of 5,000,000'])
+    expect([one.box, four.box, one.digits, four.digits].includes(undefined), 'the count in a box of its own').toBe(
+      false,
+    )
+    const [a, b, d1, d4] = [one.box, four.box, one.digits, four.digits] as [DOMRect, DOMRect, DOMRect, DOMRect]
+    expect
+      .soft(Math.abs(a.right - b.right), `the box ends at one place, ${a.right}px then ${b.right}px`)
+      .toBeLessThan(0.5)
+    expect.soft(Math.abs(d1.right - a.right), 'a one-digit count ends where its box does').toBeLessThan(0.5)
+    expect.soft(Math.abs(d4.right - b.right), 'a four-digit count ends where its box does').toBeLessThan(0.5)
+    expect
+      .soft(Math.abs(d1.left - a.left - (d4.width - d1.width)), 'the room the one digit leaves, before it')
+      .toBeLessThan(0.5)
   })
 })

@@ -140,7 +140,7 @@ describe('the result in the TM view', () => {
 
   it('says little-endian at the end of the status line when it has room', async () => {
     await toEnd(tm())
-    expect(status().textContent).toBe('halt · step 12,976 of 12,976 · width 4 · little-endian')
+    expect(status().textContent).toBe('width 4 · step 12,976 of 12,976 · halt · little-endian')
     expect(endian()?.textContent, 'the words, a part of their own').toBe(' · little-endian')
     const words = endian() as HTMLElement
     expect(words.getBoundingClientRect().width, 'the words drawn').toBeGreaterThan(0)
@@ -166,7 +166,7 @@ describe('the result in the TM view', () => {
       expect(room(), 'precondition: too little room for the line with the words').toBeLessThan(whole)
       expect(room(), 'precondition: room for the line without them').toBeGreaterThanOrEqual(whole - words)
       expect(endian(), 'the words at the end').toBeNull()
-      expect(status().textContent).toBe('halt · step 12,976 of 12,976 · width 4')
+      expect(status().textContent).toBe('width 4 · step 12,976 of 12,976 · halt')
       expect(stateName().scrollWidth, 'the state name whole').toBeLessThanOrEqual(stateName().clientWidth)
       const end = shape()
 
@@ -192,7 +192,7 @@ describe('the result in the TM view', () => {
       await widthOf(WIDE)
       expect(stepOf(tm()), 'no step taken').toBe('step 12,976 of 12,976')
       expect(endian(), 'the words back').not.toBeNull()
-      expect(status().textContent).toBe('halt · step 12,976 of 12,976 · width 4 · little-endian')
+      expect(status().textContent).toBe('width 4 · step 12,976 of 12,976 · halt · little-endian')
       expect(rowsOf(), 'the line one row').toBe(1)
     },
     CASE_MS,
@@ -207,7 +207,7 @@ describe('the result in the TM view', () => {
       await until(() => /^step 0 of 2,870$/.test(stepOf(tm())), 'the TM view to record its run')
       await toEnd(tm())
       expect(stepOf(tm())).toBe('step 2,870 of 2,870')
-      expect(status().textContent, 'no word of bit order').toBe('halt · step 2,870 of 2,870 · width 64')
+      expect(status().textContent, 'no word of bit order').toBe('width 64 · step 2,870 of 2,870 · halt')
       const cells = [...reg().querySelectorAll('.cell')]
       expect(cells.map((c) => c.textContent).join(''), 'precondition: REG ends inside field 0').toBe(
         `#${'1'.repeat(40)}`,

@@ -40,7 +40,7 @@ const LINK: SharePayload = {
 }
 
 /** The width the TM view's own line names: the program's, at whatever step it is on. */
-const tmWidth = () => /· width (\d+)$/.exec(tmStatus())?.[1]
+const tmWidth = () => /^width (\d+) · /.exec(tmStatus())?.[1]
 
 let view: EditorView
 

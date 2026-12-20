@@ -133,12 +133,15 @@ let gridsMinted = 0
 export class TmPane extends MachineViewChrome {
   #status: HTMLElement
   /**
-   * The status line's first row, `state · step · width` (`#drawStatus`), apart from the sentences after it so that
-   * only the state name gives way to keep that row whole: an inline box as wide as the line at most, with its state
-   * name cut first (the TM width design, decision 25).
+   * The status line's first row, `width · step · state` (`#drawStatus`), apart from the sentences after it so that
+   * only the state name gives way to keep that row whole: an inline box as wide as the line at most, the name the one
+   * part it cuts (the TM width design, decisions 25 and 35).
    */
   #line: HTMLElement
-  /** The current state's name on `#line`, cut with an ellipsis when the row is short of room; its tooltip is whole. */
+  /**
+   * The current state's name, last on `#line` after its own ` · `, cut with an ellipsis when the row is short of room;
+   * its tooltip is the whole name.
+   */
   #stateName: HTMLElement
   /**
    * Whether the step readout is shown — spec §8's `steps` switch. At `bar` the one step bar reads the steps, and this
@@ -150,6 +153,8 @@ export class TmPane extends MachineViewChrome {
    * step part the room of, so the line's rows do not change as the head moves or a playing run's count gains digits.
    */
   #stepWidest = ''
+  /** The count the step line names and the widest any head position gives (`ControlState.stepCount`). */
+  #stepCount: ControlState['stepCount'] = null
   /** Whether `#frame` is the run's result, whose REG field 0 and HEAP cells the tapes mark: `setResult`. */
   #result = false
   /** Whether the run's fields read least significant digit first, which the status line says beside the result. */
@@ -568,6 +573,7 @@ export class TmPane extends MachineViewChrome {
     this.#frame = frame
     this.steps.update(controls)
     this.#stepWidest = controls.stepTextWidest
+    this.#stepCount = controls.stepCount
     this.#width?.sync()
     this.#syncEncoding()
     this.#diagram.render(this.#program === null ? null : frame, before)
@@ -609,11 +615,14 @@ export class TmPane extends MachineViewChrome {
   /**
    * The one writer of `#status`. Composes two independent parts:
    *
-   *   * THE PER-FRAME PARTS — the state's name and `` `width ${n(width)}` `` — absent whenever there is no frame or
+   *   * THE PER-FRAME PARTS — `` `width ${n(width)}` `` and the state's name — absent whenever there is no frame or
    *     no program to name a state in, the condition `render`'s own frame-null branch tests.
    *   * THE STEP READOUT between them (`stepControls`' `step`), alone before the first frame, cut there to one line
    *     with its whole text as its tooltip, as the strip shows it, and absent while the `steps` switch puts the steps
    *     on the one bar (`#stepsShown`).
+   *
+   * **THE NAME LAST, THE COUNT IN THE ROOM OF THE WIDEST** (the TM width design, decision 35): from step to step,
+   * neither moves what follows it.
    */
   #drawStatus(): void {
     const frame = this.#frame
@@ -641,14 +650,7 @@ export class TmPane extends MachineViewChrome {
       parts.push(el)
       return el
     }
-    if (named) {
-      // A `StateId` past the end yields no name rather than an index nobody can read — the same
-      // no-fallback rule `TmState::source_node` follows one layer in.
-      const name = program.states[frame.state]?.name ?? `state ${frame.state}`
-      this.#stateName.textContent = name
-      this.#stateName.title = name
-      parts.push(this.#stateName)
-    }
+    if (named) part(`width ${n(program.width)}`)
     const step = this.steps.step
     const drawn = this.#stepsShown && step.textContent !== ''
     // THE READOUT ALONE IS CUT TO ONE LINE, ITS WHOLE TEXT ITS TOOLTIP (the TM width design, decision 34): before a
@@ -662,7 +664,32 @@ export class TmPane extends MachineViewChrome {
     }
     if (alone) step.title = step.textContent ?? ''
     else step.removeAttribute('title')
-    if (named) part(`width ${n(program.width)}`)
+    // THE COUNT IN A BOX OF ITS OWN, `.tm-count` in `style.css`, which adds room and no characters: what reads the
+    // line reads `stepText`. Not alone, where the readout is cut to one line instead, so a draw that builds no box
+    // takes out the last one, which the `steps` switch's draw would otherwise keep, as no `update` precedes it.
+    const count = this.#stepCount
+    const text = step.textContent ?? ''
+    const lead = count === null ? null : `step ${count.shown}`
+    if (drawn && named && count !== null && lead !== null && text.startsWith(lead)) {
+      const box = document.createElement('span')
+      box.className = 'tm-count'
+      box.dataset.reserve = count.widest
+      const digits = document.createElement('span')
+      digits.className = 'tm-digits'
+      digits.textContent = count.shown
+      box.append(digits)
+      step.replaceChildren('step ', box, text.slice(lead.length))
+    } else if (step.querySelector(':scope > .tm-count') !== null) step.textContent = text
+    if (named) {
+      // A `StateId` past the end yields no name rather than an index nobody can read — the same
+      // no-fallback rule `TmState::source_node` follows one layer in.
+      const name = program.states[frame.state]?.name ?? `state ${frame.state}`
+      // ITS ` · ` INSIDE THE BOX THAT CUTS IT, as `part` puts every later part's, so the separator goes where the name
+      // goes; `.tm-state`'s minimum keeps the separator whole beside the ellipsis.
+      this.#stateName.textContent = ` · ${name}`
+      this.#stateName.title = name
+      parts.push(this.#stateName)
+    }
     this.#endian = named && this.#result && this.#littleEndian ? part('little-endian') : null
     this.#endian?.classList.add('tm-endian')
     this.#line.replaceChildren(...parts)

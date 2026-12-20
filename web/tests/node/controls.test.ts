@@ -219,6 +219,18 @@ describe('controlState', () => {
     expect(controlState(view({ available: false, reason: 'no TM leg', length: 0 })).stepTextWidest).toBe('no TM leg')
   })
 
+  /**
+   * A view that holds the count's room sizes it by the newest step's count (the TM width design, decision 35), which
+   * no head position outgrows; a line that names no step has no count.
+   */
+  it('names the count the line shows, and the newest step’s as the widest', () => {
+    const ring = { evicted: true, length: 100, head: 7, oldestStep: 412, currentStep: 419, newestStep: 12_511 }
+    expect(controlState(view({ ...ring, total: 5_000_000 })).stepCount).toEqual({ shown: '419', widest: '12,511' })
+    expect(controlState(view({ length: 0, rewinding: true })).stepCount).toEqual({ shown: '0', widest: '0' })
+    expect(controlState(view({ length: 0 })).stepCount).toBeNull()
+    expect(controlState(view({ available: false, reason: 'no TM leg', length: 0 })).stepCount).toBeNull()
+  })
+
   it('names no removed wording in any form the line or the continue button takes', () => {
     const ends: (RecordEnd | null)[] = [
       null,

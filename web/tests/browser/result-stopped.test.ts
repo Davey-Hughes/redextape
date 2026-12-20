@@ -540,8 +540,8 @@ describe('the runs that end without a mark', () => {
         expect(segment('rxm'), "precondition: the rxm leg's value").toMatch(/^rxm 18 /)
         await toEnd('tm-0')
         expect(stepOf(pane('tm-0')), 'precondition: tm-0 at its newest step').toMatch(/^step ([\d,]+) of \1$/)
-        const status = pane('tm-0').querySelector('.tm-status')?.textContent ?? ''
-        expect(status.split(' · ')[0], 'precondition: the TM halted in overflow').toMatch(/\boverflow\b/)
+        const state = pane('tm-0').querySelector<HTMLElement>('.tm-status .tm-state')?.title ?? ''
+        expect(state, 'precondition: the TM halted in overflow').toMatch(/\boverflow\b/)
         await toEnd('rxm-0')
         expect(stepOf(pane('rxm-0')), "precondition: rxm at its run's end").toMatch(/^step ([\d,]+) of \1$/)
         expect(marked('rxm-0')?.querySelector('dd')?.firstChild?.textContent, 'the control: rxm marks 18').toBe('18')

@@ -25,6 +25,7 @@ import {
   stateIdle,
   tmLeaves,
   tmPane,
+  tmState,
   tmStatus,
   tmStepText,
   undoButton,
@@ -313,7 +314,7 @@ describe('the width box', () => {
     await until(stateIdle, 'the TM recording to reach the halt')
     await userEvent.click(toNewest())
     await until(() => tmStepText().startsWith(`step ${steps} of ${steps}`), `the TM view at step ${steps}`)
-    expect(tmStatus().split(' · ')[0]).toMatch(/\boverflow\b/)
+    expect(tmState()).toMatch(/\boverflow\b/)
     expect(tmStatus()).toContain('width 4')
   })
 

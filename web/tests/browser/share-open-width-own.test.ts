@@ -44,7 +44,7 @@ const OFFERING: SharePayload = { ...AT_START, program: 'let z = 3; z + 4', width
 const ALONE: SharePayload = { ...AT_START, program: 'let w = 6; w + 1', width: 16, workspace: '{}' }
 
 /** The width the TM view's own line names: the program's, at whatever step it is on. */
-const tmWidth = () => /· width (\d+)$/.exec(tmStatus())?.[1]
+const tmWidth = () => /^width (\d+) · /.exec(tmStatus())?.[1]
 /** `link` pasted on the open page, heard as `hashchange`: `openLink`'s path in, not start-up's. */
 async function paste(link: SharePayload): Promise<void> {
   location.hash = await encodeLink(link)

@@ -1313,12 +1313,13 @@ button.view-title[aria-expanded="true"] {
   margin-bottom: var(--space-2);
 }
 
-/* THE TM STATUS LINE'S FIRST ROW, `state · step · width`, GIVES WAY BY ITS STATE NAME ALONE (the TM width design,
-   decision 25): the step and the width are never cut, and the name is, with an ellipsis, its tooltip whole. The name's
-   flex basis is 0 so it never sends the step or the width to a second row; it grows into the room they leave, up to
-   its own width. Only a step and width that outgrow the line on their own go on to another row, rather than be cut.
-   The readout alone on the line, with no state to give way, is cut instead (`.tm-alone`, decision 34).
-   Inline and no wider than the line, so the sentences after it run on beside it while they fit, as text does. */
+/* THE TM STATUS LINE'S FIRST ROW, `width · step · state`, GIVES WAY BY ITS STATE NAME ALONE (the TM width design,
+   decisions 25 and 35): the width and the step are never cut, and the name is, with an ellipsis, its tooltip whole. The
+   name's flex basis is 0 and its minimum `4ch`, so it takes a row of its own only where its row has less room; it grows
+   into the room the width and the step leave, up to its own width. A width and step that outgrow the line on their own
+   go on to another row, rather than be cut. The name is last, as its width changes from step to step: there it moves
+   nothing after it. The readout alone on the line, with no state to give way, is cut instead (`.tm-alone`, decision
+   34). Inline and no wider than the line, so the sentences after it run on beside it while they fit, as text does. */
 .tm-line {
   display: inline-flex;
   flex-wrap: wrap;
@@ -1328,9 +1329,10 @@ button.view-title[aria-expanded="true"] {
 .tm-line > .tm-part {
   white-space: pre-wrap;
 }
+/* NEVER UNDER `4ch`: the name's own ` · ` and the ellipsis, so a cut name still shows where it starts. */
 .tm-line > .tm-state {
   flex: 1 1 0;
-  min-width: 1ch;
+  min-width: 4ch;
   max-width: max-content;
   overflow: hidden;
   white-space: pre;
@@ -1361,6 +1363,21 @@ button.view-title[aria-expanded="true"] {
   grid-area: 1 / 1;
 }
 .tm-line > .tm-reserved::after {
+  content: attr(data-reserve);
+  visibility: hidden;
+}
+/* THE COUNT TAKES THE ROOM OF THE WIDEST COUNT ANY HEAD POSITION GIVES, ITS DIGITS AT THE ROOM'S END (the TM width
+   design, decision 35), so the room a smaller count leaves is between `step` and its digits, not after the line's
+   words. `TmPane` puts that count in `data-reserve`, drawn unseen in the same cell, as `.tm-reserved` draws its own. */
+.tm-line .tm-count {
+  display: inline-grid;
+  justify-items: end;
+}
+.tm-line .tm-count > .tm-digits,
+.tm-line .tm-count::after {
+  grid-area: 1 / 1;
+}
+.tm-line .tm-count::after {
   content: attr(data-reserve);
   visibility: hidden;
 }

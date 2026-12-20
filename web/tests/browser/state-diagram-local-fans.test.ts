@@ -9,6 +9,7 @@ import {
   SHELL,
   stateIdle,
   tmPane,
+  tmState,
   tmStatus,
   tmWalk,
   until,
@@ -54,13 +55,14 @@ beforeAll(async () => {
 })
 /** 11,827 steps from step 0, the first in `STATE`: five parts of 2,000 clicks and the 1,827 left. */
 for (const part of walkInParts(
-  tmWalk(tmPane, /^bdt35\.q1\.s\.sk0 /, `in ${STATE}`, true),
+  tmWalk(tmPane, / · bdt35\.q1\.s\.sk0$/, `in ${STATE}`, true),
   Array.from({ length: 5 }, () => 2000),
 )) {
   beforeAll(part, 60_000)
 }
 beforeAll(async () => {
-  expect(tmStatus()).toMatch(/^bdt35\.q1\.s\.sk0 · step 11,827 of /)
+  expect(tmState()).toBe(STATE)
+  expect(tmStatus()).toMatch(/ · step 11,827 of /)
   await userEvent.click(diagramChoice('local') as HTMLButtonElement)
   await until(() => nodes().length === 11, `the local level around ${STATE}`)
   // THE SCREENSHOT'S PANEL: the level is 844 px wide, scroll bar room included.

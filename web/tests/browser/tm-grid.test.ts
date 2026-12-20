@@ -163,7 +163,7 @@ describe("the rule table's height is its view's (spec §9.1)", () => {
     // run's result says, and the run is walked from step 0 to its first step in `wl1s2.blank`, the first state it
     // reaches whose row sits that far down.
     await until(idle, 'the run to finish recording')
-    for (const part of walkInParts(tmWalk(tmPane, /^wl1s2\.blank /, 'in wl1s2.blank', true), [])) await part()
+    for (const part of walkInParts(tmWalk(tmPane, / · wl1s2\.blank$/, 'in wl1s2.blank', true), [])) await part()
     expect(stateTable().scrollTop).toBeGreaterThanOrEqual(OVERSCAN * ROW_HEIGHT)
     // THE DIAGRAM CLOSED FIRST, so the table holds the view alone and its rows are drawn for that height.
     const diagram = tmPane().querySelector('[data-panel="diagram"]') as HTMLElement
