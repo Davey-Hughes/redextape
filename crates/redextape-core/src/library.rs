@@ -161,7 +161,8 @@ pub fn declares_at_top(program: &Program, name: &str) -> bool {
     program.block.stmts.iter().any(|stmt| match stmt {
         Stmt::SumType { name: own, .. }
         | Stmt::RecordType { name: own, .. }
-        | Stmt::NatConsts { name: Some((own, _)), .. } => own == name,
+        | Stmt::NatConsts { name: Some((own, _)), .. }
+        | Stmt::TypeAlias { name: own, .. } => own == name,
         _ => false,
     })
 }
@@ -1156,6 +1157,7 @@ fn check_body<'a>(
                         Stmt::SumType { .. } => b.refuse("an enum declaration"),
                         Stmt::RecordType { .. } => b.refuse("a struct declaration"),
                         Stmt::NatConsts { .. } => b.refuse("an rxC `enum` declaration"),
+                        Stmt::TypeAlias { .. } => b.refuse("a `typedef`"),
                         // Library code loops with `while`, the one loop these checks were written for.
                         Stmt::StepLoop { body_first: false, .. } => b.refuse("an rxC `for` loop"),
                         Stmt::StepLoop { body_first: true, .. } => b.refuse("an rxC `do` loop"),

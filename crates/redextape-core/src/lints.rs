@@ -194,7 +194,11 @@ impl Lints {
             Stmt::Expr(e) => self.expr(e),
             // No binding to push and no children to walk. A declaration's variants are reached by path,
             // never by name, so they are no locals to report.
-            Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } | Stmt::NatConsts { .. } => {}
+            Stmt::Error { .. }
+            | Stmt::SumType { .. }
+            | Stmt::RecordType { .. }
+            | Stmt::NatConsts { .. }
+            | Stmt::TypeAlias { .. } => {}
             // The bounds are read before the variable exists. The variable is an immutable local,
             // reported when unused as a `let` is (rustc does the same), and closed with the body.
             Stmt::For { var, start, end, body, .. } => {
@@ -225,7 +229,7 @@ impl Lints {
             // body name of the same spelling cannot take its reads.
             Stmt::StepLoop { init, cond, step, body, .. } => {
                 let mark = self.scope.len();
-                if let Some(init) = init.as_deref() {
+                for init in init {
                     self.stmt(init);
                 }
                 if let Some(cond) = cond {

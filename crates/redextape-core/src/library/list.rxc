@@ -45,3 +45,43 @@ nat sum(list<nat> xs) {
 nat strlen(list<char> s) {
     return length(s);
 }
+
+// The smaller of `a` and `b`.
+nat min(nat a, nat b) {
+    return a < b ? a : b;
+}
+
+// The larger of `a` and `b`.
+nat max(nat a, nat b) {
+    return a > b ? a : b;
+}
+
+// The first `n` items of `xs`, or all of them when it has fewer.
+list<T> take(list<T> xs, nat n) {
+    list<T> out = {};
+    while (n > 0 && !is_empty(xs)) {
+        out = cons(head(xs), out);
+        xs = tail(xs);
+        n--;
+    }
+    return reverse(out);
+}
+
+// `xs` without its first `n` items, or `{}` when it has fewer.
+list<T> skip(list<T> xs, nat n) {
+    while (n > 0 && !is_empty(xs)) {
+        xs = tail(xs);
+        n--;
+    }
+    return xs;
+}
+
+// The item of `xs` at index `i`, counting from 0. Past the last item, it faults as `head({})` does.
+T nth(list<T> xs, nat i) {
+    return head(skip(xs, i));
+}
+
+// The string `a`, then the string `b`: a new string, as rxC has no pointer to write into.
+list<char> strcat(list<char> a, list<char> b) {
+    return append(a, b);
+}

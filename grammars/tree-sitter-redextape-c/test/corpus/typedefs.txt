@@ -1,0 +1,255 @@
+================================================================================
+a typedef of a type, an untagged struct, a tagged struct and an enum
+================================================================================
+
+typedef nat u64;
+typedef struct { nat x; nat y; } point;
+typedef struct box { point lo; point hi; } box_t;
+typedef enum { NONE, SOME = 2, } kind;
+typedef list<point> points;
+u64 area(box_t b, kind k) { return b.hi.x - b.lo.x + k; }
+u64 main() { return area((box_t){.lo = {.x = 1, .y = 1}, .hi = {.x = 4, .y = 2}}, SOME); }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (type_definition
+    (primitive_type)
+    (type_identifier))
+  (type_definition
+    (struct_specifier
+      (member_declaration
+        (primitive_type)
+        (identifier))
+      (member_declaration
+        (primitive_type)
+        (identifier)))
+    (type_identifier))
+  (type_definition
+    (struct_specifier
+      (identifier)
+      (member_declaration
+        (type_identifier)
+        (identifier))
+      (member_declaration
+        (type_identifier)
+        (identifier)))
+    (type_identifier))
+  (type_definition
+    (enum_specifier
+      (enumerator
+        (identifier))
+      (enumerator
+        (identifier)
+        (number)))
+    (type_identifier))
+  (type_definition
+    (list_type
+      (type_identifier))
+    (type_identifier))
+  (function_definition
+    (type_identifier)
+    (identifier)
+    (parameters
+      (parameter
+        (type_identifier)
+        (identifier))
+      (parameter
+        (type_identifier)
+        (identifier)))
+    (block
+      (return_statement
+        (binary_expression
+          (binary_expression
+            (member_expression
+              (member_expression
+                (identifier)
+                (identifier))
+              (identifier))
+            (member_expression
+              (member_expression
+                (identifier)
+                (identifier))
+              (identifier)))
+          (identifier)))))
+  (function_definition
+    (type_identifier)
+    (identifier)
+    (block
+      (return_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (compound_literal
+              (type_identifier)
+              (initializer_list
+                (designator
+                  (identifier)
+                  (initializer_list
+                    (designator
+                      (identifier)
+                      (number))
+                    (designator
+                      (identifier)
+                      (number))))
+                (designator
+                  (identifier)
+                  (initializer_list
+                    (designator
+                      (identifier)
+                      (number))
+                    (designator
+                      (identifier)
+                      (number))))))
+            (identifier)))))))
+
+================================================================================
+a compound literal and declarations through a typedef
+================================================================================
+
+typedef struct { nat x; } p;
+p mk(nat n) { p a = {.x = n}; return (p){.x = a.x + 1}; }
+nat main() { list<p> xs = {mk(1), (p){.x = 2}}; p q = mk(3); return q.x + head(xs).x; }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (type_definition
+    (struct_specifier
+      (member_declaration
+        (primitive_type)
+        (identifier)))
+    (type_identifier))
+  (function_definition
+    (type_identifier)
+    (identifier)
+    (parameters
+      (parameter
+        (primitive_type)
+        (identifier)))
+    (block
+      (declaration
+        (type_identifier)
+        (identifier)
+        (initializer_list
+          (designator
+            (identifier)
+            (identifier))))
+      (return_statement
+        (compound_literal
+          (type_identifier)
+          (initializer_list
+            (designator
+              (identifier)
+              (binary_expression
+                (member_expression
+                  (identifier)
+                  (identifier))
+                (number))))))))
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (block
+      (declaration
+        (list_type
+          (type_identifier))
+        (identifier)
+        (list
+          (call_expression
+            (identifier)
+            (arguments
+              (number)))
+          (compound_literal
+            (type_identifier)
+            (initializer_list
+              (designator
+                (identifier)
+                (number))))))
+      (declaration
+        (type_identifier)
+        (identifier)
+        (call_expression
+          (identifier)
+          (arguments
+            (number))))
+      (return_statement
+        (binary_expression
+          (member_expression
+            (identifier)
+            (identifier))
+          (member_expression
+            (call_expression
+              (identifier)
+              (arguments
+                (identifier)))
+            (identifier)))))))
+
+================================================================================
+several declarators and several members
+================================================================================
+
+struct pair { nat a, b; };
+nat main() {
+  nat x = 1, y = x + 2;
+  struct pair q = {.a = x, .b = y}, r = q;
+  for (nat i = 0, s = 0; i < 3; i++) s += i;
+  return r.a + r.b;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (struct_declaration
+    (identifier)
+    (member_declaration
+      (primitive_type)
+      (identifier)
+      (identifier)))
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (block
+      (declaration
+        (primitive_type)
+        (identifier)
+        (number)
+        (identifier)
+        (binary_expression
+          (identifier)
+          (number)))
+      (declaration
+        (struct_type
+          (identifier))
+        (identifier)
+        (initializer_list
+          (designator
+            (identifier)
+            (identifier))
+          (designator
+            (identifier)
+            (identifier)))
+        (identifier)
+        (identifier))
+      (for_statement
+        (declaration
+          (primitive_type)
+          (identifier)
+          (number)
+          (identifier)
+          (number))
+        (binary_expression
+          (identifier)
+          (number))
+        (update
+          (identifier))
+        (assignment
+          (identifier)
+          (identifier)))
+      (return_statement
+        (binary_expression
+          (member_expression
+            (identifier)
+            (identifier))
+          (member_expression
+            (identifier)
+            (identifier)))))))

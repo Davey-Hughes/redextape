@@ -174,6 +174,8 @@ pub(crate) fn outline_kind(kind: DefKind) -> Option<SymbolKind> {
         // A `struct` lists its fields under it, by their extents.
         DefKind::RecordType => Some(SymbolKind::Struct),
         DefKind::Field => Some(SymbolKind::Field),
+        // A C `typedef` names a type for another, which the protocol's `TypeParameter` comes nearest to.
+        DefKind::TypeAlias => Some(SymbolKind::TypeParameter),
         DefKind::Param | DefKind::TypeParam | DefKind::Pattern => None,
     }
 }
@@ -498,5 +500,6 @@ f: ; the entry
         assert_eq!(outline_kind(DefKind::Field), Some(SymbolKind::Field));
         assert_eq!(outline_kind(DefKind::NatConsts), Some(SymbolKind::Enum));
         assert_eq!(outline_kind(DefKind::NatConst), Some(SymbolKind::EnumMember));
+        assert_eq!(outline_kind(DefKind::TypeAlias), Some(SymbolKind::TypeParameter));
     }
 }

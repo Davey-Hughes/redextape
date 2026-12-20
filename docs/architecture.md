@@ -249,6 +249,19 @@ by value. Initializers evaluate in written order and results print in member dec
 member name, but a result that needs such a declaration can't be emitted to `.tm` or `.rxm`, whose type
 headers reserve `_`.
 
+**`typedef` and declarations of several names.** `typedef T name;` parses to `Stmt::TypeAlias`, which
+the type checker resolves to `T` wherever `name` stands, before any struct's members are read; it binds
+`name` as a `DefKind::TypeAlias` in the type namespace and lowers to nothing. An untagged `typedef struct
+{ … } name;` or `typedef enum { … } name;` declares the struct or enum under `name` itself, so `struct
+name` stays undeclared. A tagged one declares the tag and the alias side by side, or the tag alone when
+`name` repeats it. The parser reads every top-level declaration before any function and keeps the names
+in a table, so a typedef's name is a type wherever a type can start, also in a function above its
+declaration, and a compound literal or initializer reaches a struct through one. Hover keeps the name
+as written, and type errors name the type it stands for. `T a = e, b = f;` and `T x, y;` give one
+`Stmt::Let` or member per name in the enclosing block, in order, each later name with an unwritten copy
+of `T` so navigation finds `T` once; a `for` holds its declarations in `StepLoop.init`, scoped to the
+loop.
+
 **`switch`.** A `switch` on a `nat` lowers to a match, with stacked `case` labels sharing an arm and
 `default` tried last. A section that is followed by another must leave on all paths or end in a direct
 `break;`. A `continue` inside a switch targets the enclosing loop, including its `for` step. Exit
@@ -278,7 +291,8 @@ turn.
 **Depth limits.** Switches and contextual struct initializers use a lower parser depth limit because
 they add parser frames and AST levels. Member reads and assignment targets count each member against
 the enclosing depth limit, including targets in `for` clauses; a read's members count on top of the
-deepest level its receiver reached, so chains under parentheses add up.
+deepest level its receiver reached, so chains under parentheses add up. A typedef's name counts the
+levels its type would written out, so a chain of typedefs can't nest a type deeper than `list<…>` can.
 
 ### rxML
 

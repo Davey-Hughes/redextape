@@ -332,7 +332,7 @@ impl<'a> Printer<'a> {
                 self.out.push('.');
                 self.out.push_str(name);
             }
-            Expr::RecordLit { name, name_span, fields, base, span } => {
+            Expr::RecordLit { name, name_span, fields, base, span, .. } => {
                 if self.no_struct {
                     self.out.push('(');
                     self.allowing_struct(|p| p.expr_prec(e, 0));
@@ -1327,9 +1327,9 @@ impl Printer<'_> {
                     self.out.push(';');
                 }
             }
-            // Only the rxC parser builds a `StepLoop`, and only redextape formats; its source text is
-            // the answer that keeps this total.
-            Stmt::Error { span } | Stmt::StepLoop { span, .. } => {
+            // Only the rxC parser builds a `StepLoop` or a `TypeAlias`, and only redextape formats; its
+            // source text is the answer that keeps this total.
+            Stmt::Error { span } | Stmt::StepLoop { span, .. } | Stmt::TypeAlias { span, .. } => {
                 let text = self.src.get(span.start..span.end).unwrap_or("");
                 self.out.push_str(text);
             }

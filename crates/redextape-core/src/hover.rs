@@ -119,23 +119,38 @@ fn record_struct(out: &mut Walked, name: &str, name_span: Span, type_params: &[T
 }
 
 /// An rxC `struct` declaration: `struct shape` over a line per member as C declares it, `nat w;`, and
-/// each member as `nat w` over the line naming its `struct`.
-fn record_c_struct(out: &mut Walked, name: &str, name_span: Span, fields: &[Param]) {
-    let head = format!("struct {name}");
+/// each member as `nat w` over the line naming its `struct`. An untagged one a `typedef` names is
+/// `typedef struct { … } point`, and its members are `point`'s.
+fn record_c_struct(out: &mut Walked, name: &str, name_span: Span, fields: &[Param], untagged: bool) {
+    let (head, owner) = if untagged {
+        (format!("typedef struct {{ … }} {name}"), name.to_string())
+    } else {
+        (format!("struct {name}"), format!("struct {name}"))
+    };
     let mut lines = Vec::with_capacity(fields.len());
+    // A name after the first of `T a, b;` writes no type: it shows the one written before it.
+    let mut written = None;
     for field in fields {
-        let member = crate::frontend::c::member(field, &out.enums);
-        out.fields.push((field.span, member.clone(), vec![format!("A member of `{head}`.")]));
+        written = field.ty.as_ref().filter(|ty| ty.span.start < ty.span.end).or(written);
+        let member = crate::frontend::c::member(&field.name, written, &out.enums);
+        out.fields.push((field.span, member.clone(), vec![format!("A member of `{owner}`.")]));
         lines.push(format!("{member};"));
     }
     out.records.push((name_span, head, lines));
 }
 
 /// An rxC `enum`: its tag, if it has one, as `enum kind` over a line per enumerator, `SQUARE = 0`,
-/// and each enumerator as that line over the one naming its `enum`.
-fn record_nat_consts(out: &mut Walked, name: Option<&(String, Span)>, items: &[crate::ast::NatConstItem]) {
+/// and each enumerator as that line over the one naming its `enum`. An untagged one a `typedef` names
+/// is `typedef enum { … } kind_t`, and its enumerators are `kind_t`'s.
+fn record_nat_consts(
+    out: &mut Walked,
+    name: Option<&(String, Span)>,
+    items: &[crate::ast::NatConstItem],
+    untagged: bool,
+) {
     let lines: Vec<String> = items.iter().map(|item| format!("{} = {}", item.name, item.value)).collect();
     let owner = match name {
+        Some((alias, _)) if untagged => format!("`{alias}`"),
         Some((tag, _)) => format!("`enum {tag}`"),
         None => "an anonymous `enum`".to_string(),
     };
@@ -143,8 +158,18 @@ fn record_nat_consts(out: &mut Walked, name: Option<&(String, Span)>, items: &[c
         out.sums.push((item.name_span, line.clone(), vec![format!("An enumerator of {owner}.")]));
     }
     if let Some((tag, tag_span)) = name {
-        out.sums.push((*tag_span, format!("enum {tag}"), lines));
+        let head = if untagged { format!("typedef enum {{ … }} {tag}") } else { format!("enum {tag}") };
+        out.sums.push((*tag_span, head, lines));
     }
+}
+
+/// An rxC `typedef`: `typedef nat u64`, its target as written, at its name.
+fn record_type_alias(out: &mut Walked, name: &str, name_span: Span, target: &TypeExpr) {
+    let mut head = String::from("typedef ");
+    crate::frontend::c::type_expr(&mut head, target, &out.enums);
+    head.push(' ');
+    head.push_str(name);
+    out.records.push((name_span, head, Vec::new()));
 }
 
 fn record_enum(out: &mut Walked, name: &str, name_span: Span, params: &[TypeParam], variants: &[crate::ast::Variant]) {
@@ -258,7 +283,7 @@ fn walk(program: &Program, offset: usize) -> Walked {
                 }
                 Stmt::Error { .. } => {}
                 Stmt::RecordType { name, name_span, fields, .. } if program.language == Language::C => {
-                    record_c_struct(&mut out, name, *name_span, fields);
+                    record_c_struct(&mut out, name, *name_span, fields, crate::frontend::c::untagged(stmt));
                 }
                 Stmt::RecordType { name, name_span, type_params, fields, .. } if program.language == Language::Ml => {
                     for f in fields {
@@ -272,7 +297,12 @@ fn walk(program: &Program, offset: usize) -> Walked {
                     }
                     record_struct(&mut out, name, *name_span, type_params, fields);
                 }
-                Stmt::NatConsts { name, items, .. } => record_nat_consts(&mut out, name.as_ref(), items),
+                Stmt::NatConsts { name, items, .. } => {
+                    record_nat_consts(&mut out, name.as_ref(), items, crate::frontend::c::untagged(stmt));
+                }
+                Stmt::TypeAlias { name, name_span, target, .. } => {
+                    record_type_alias(&mut out, name, *name_span, target);
+                }
                 // Both bounds and the body: a literal can sit in any of the three.
                 Stmt::For { start, end, body, .. } => {
                     exprs.push(start);
@@ -285,7 +315,7 @@ fn walk(program: &Program, offset: usize) -> Walked {
                     blocks.push(body);
                 }
                 Stmt::StepLoop { init, cond, step, body, .. } => {
-                    exprs.extend(crate::exits::clause_values([init.as_deref(), step.as_deref()]).chain(cond));
+                    exprs.extend(crate::exits::clause_values(init.iter().chain(step.as_deref())).chain(cond));
                     blocks.push(body);
                 }
                 // The condition can hold a literal; the message is not an expression, and says nothing

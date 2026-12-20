@@ -172,7 +172,7 @@ fn every_tree_sitter_corpus_input_is_a_c_program_the_grammar_classifies_as_the_f
             }
         }
     }
-    assert_eq!(cases, 34, "the corpus files changed size; update this count with them");
+    assert_eq!(cases, 37, "the corpus files changed size; update this count with them");
 }
 
 /// The ERROR-node guard: `$` is not C, so the grammar produces an `ERROR` node and the comparison

@@ -102,7 +102,7 @@ fn breaks_loop(body: &Block) -> bool {
                     Stmt::For { start, end, .. } => work.extend([start.as_ref(), end.as_ref()]),
                     Stmt::ForEach { list, .. } => work.push(list),
                     Stmt::StepLoop { init, cond, step, .. } => {
-                        work.extend(clause_values([init.as_deref(), step.as_deref()]));
+                        work.extend(clause_values(init.iter().chain(step.as_deref())));
                         work.extend(cond.iter());
                     }
                     Stmt::Expr(e) | Stmt::Assert { cond: e, .. } => work.push(e),
@@ -110,7 +110,8 @@ fn breaks_loop(body: &Block) -> bool {
                     | Stmt::Error { .. }
                     | Stmt::SumType { .. }
                     | Stmt::RecordType { .. }
-                    | Stmt::NatConsts { .. } => {}
+                    | Stmt::NatConsts { .. }
+                    | Stmt::TypeAlias { .. } => {}
                 }
             }
             work.extend(b.tail.as_deref());
@@ -313,7 +314,7 @@ pub fn has_exit(b: &Block) -> bool {
                         blocks.push((body, true));
                     }
                     Stmt::StepLoop { init, cond, step, body, .. } => {
-                        work.extend(clause_values([init.as_deref(), step.as_deref()]).map(|v| (v, looped)));
+                        work.extend(clause_values(init.iter().chain(step.as_deref())).map(|v| (v, looped)));
                         work.extend(cond.iter().map(|c| (c, looped)));
                         blocks.push((body, true));
                     }
@@ -322,7 +323,8 @@ pub fn has_exit(b: &Block) -> bool {
                     | Stmt::Error { .. }
                     | Stmt::SumType { .. }
                     | Stmt::RecordType { .. }
-                    | Stmt::NatConsts { .. } => {}
+                    | Stmt::NatConsts { .. }
+                    | Stmt::TypeAlias { .. } => {}
                 }
             }
             work.extend(b.tail.as_deref().map(|t| (t, looped)));
@@ -442,8 +444,8 @@ pub fn check(program_block: &Block) -> Vec<Diagnostic> {
 
 /// The expressions a `StepLoop`'s `init` and `step` hold: a declaration's or an assignment's value,
 /// or the clause's own expression. The parser builds no other statement there.
-pub(crate) fn clause_values(clauses: [Option<&Stmt>; 2]) -> impl Iterator<Item = &Expr> {
-    clauses.into_iter().flatten().filter_map(|s| match s {
+pub(crate) fn clause_values<'a>(clauses: impl IntoIterator<Item = &'a Stmt>) -> impl Iterator<Item = &'a Expr> {
+    clauses.into_iter().filter_map(|s| match s {
         Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr(value) => Some(value),
         _ => None,
     })
@@ -469,13 +471,17 @@ fn stmt<'a>(s: &'a Stmt, cx: Ctx, work: &mut Vec<Work<'a>>) {
             work.push(Work::B(body, cx.loop_body()));
         }
         Stmt::StepLoop { init, cond, step, body, .. } => {
-            work.extend(clause_values([init.as_deref(), step.as_deref()]).map(|v| Work::E(v, cx)));
+            work.extend(clause_values(init.iter().chain(step.as_deref())).map(|v| Work::E(v, cx)));
             work.extend(cond.iter().map(|c| Work::E(c, cx)));
             work.push(Work::B(body, cx.loop_body()));
         }
         Stmt::Expr(e) => work.push(Work::E(e, cx)),
         Stmt::Assert { cond, .. } => work.push(Work::E(cond, cx)),
-        Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } | Stmt::NatConsts { .. } => {}
+        Stmt::Error { .. }
+        | Stmt::SumType { .. }
+        | Stmt::RecordType { .. }
+        | Stmt::NatConsts { .. }
+        | Stmt::TypeAlias { .. } => {}
     }
 }
 
@@ -677,5 +683,23 @@ mod tests {
         assert!(tail("{ let x = return 1; x }"));
         assert!(tail("f(1, continue)"));
         assert!(!tail("c && (return 1)"));
+    }
+
+    /// No value rxC writes holds an exit, so one is put there by hand: each walk reads every declaration
+    /// of a `for`, not the first alone.
+    #[test]
+    fn an_exit_in_a_later_declaration_of_a_for_is_found() {
+        let src = "nat main() { for (nat i = 0, s = 1; i < s; i++) { } return 0; }";
+        let (program, _) = crate::language::Language::C.parse(src, crate::language::ParseFor::Run);
+        let mut program = program.expect("parses");
+        let Some(Stmt::Fn { body, .. }) = program.block.stmts.first_mut() else { panic!("a function") };
+        body.stmts.truncate(1);
+        let Some(Stmt::StepLoop { init, .. }) = body.stmts.first_mut() else { panic!("a `for`") };
+        let Some(Stmt::Let { value, .. }) = init.last_mut() else { panic!("a declaration") };
+        let at = value.span();
+        *value = Expr::Break { value: None, span: at };
+        assert_eq!((has_exit(body), breaks_loop(body)), (true, true));
+        let refused: Vec<_> = check(&program.block).into_iter().map(|d| d.span).collect();
+        assert_eq!(refused, [at]);
     }
 }

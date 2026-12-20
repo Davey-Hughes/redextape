@@ -80,6 +80,9 @@ pub enum DefKind {
     NatConsts,
     /// One rxC enumerator, a named natural constant. Extentless, as a variant is.
     NatConst,
+    /// An rxC `typedef`'s name, another name for the type it is declared as, over the whole
+    /// declaration.
+    TypeAlias,
 }
 
 /// Whether an occurrence introduces a name or mentions one.

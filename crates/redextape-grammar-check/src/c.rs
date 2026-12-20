@@ -16,8 +16,8 @@ unsafe extern "C" {
 /// `crates/redextape-core/tests/three_way_oracle.rs` as written there, the golden fixture, and the cases
 /// that reach what those leave out: both comment forms, a nested list type and list, an empty `for`,
 /// every assignment operator, `else if`, a bare `return`, the empty statement, the four
-/// `C_STRUCT_DEMOS`, and characters, strings, `?:` and `do`. Between them they fire every pattern in
-/// `queries/highlights.scm`.
+/// `C_STRUCT_DEMOS`, characters, strings, `?:` and `do`, and every form of `typedef` with declarations
+/// and members of several names. Between them they fire every pattern in `queries/highlights.scm`.
 pub const CORPUS: &[(&str, &str)] = &[
     ("the smallest program", "nat main() { return 1; }"),
     (
@@ -83,6 +83,18 @@ pub const CORPUS: &[(&str, &str)] = &[
         "nat main() { nat n = 0; do { n++; if (n < 2) continue; } while (n < 3); \
          return n > 2 ? strlen(\"ab\") : n == 0 ? 2 : 3; }",
     ),
+    (
+        "every form of typedef, a compound literal through one and the list helpers",
+        "typedef nat u64; typedef struct { nat x, y; } point; typedef struct box { point lo; } box_t; \
+         typedef enum k { A, B = 5 } k_t; typedef list<point> pts; \
+         u64 span(pts ps, k_t k) { return max(nth(ps, 0).x, k) - min(head(ps).y, 1); } \
+         u64 main() { box_t b = {.lo = (point){.x = 2, .y = 3}}; return span(take({b.lo}, 1), B); }",
+    ),
+    (
+        "declarations of several names in a block and a for",
+        "nat main() { nat a = 1, b = a + 2; for (nat i = 0, s = 0; i < 3; i++) s += i; \
+         list<char> t = strcat(\"a\", \"b\"), u = skip(t, 1); return a + b + length(u); }",
+    ),
 ];
 
 /// rxC's highlight queries, compiled into the binary so the test needs no file I/O.
@@ -99,6 +111,7 @@ pub const TREE_SITTER_CORPUS: &[&str] = &[
     include_str!("../../../grammars/tree-sitter-redextape-c/test/corpus/expressions.txt"),
     include_str!("../../../grammars/tree-sitter-redextape-c/test/corpus/structs.txt"),
     include_str!("../../../grammars/tree-sitter-redextape-c/test/corpus/everyday.txt"),
+    include_str!("../../../grammars/tree-sitter-redextape-c/test/corpus/typedefs.txt"),
 ];
 
 /// Where the two vocabularies meet, for this language. The same data as

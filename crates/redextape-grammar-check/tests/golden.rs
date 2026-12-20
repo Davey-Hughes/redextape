@@ -140,6 +140,12 @@ const TM_RECORD_FILE: &str = "tapes 1\nstart s\nversion 1\nencoding unary\nwidth
 const C_PROGRAM: &str =
     "// doubles\nnat twice(nat n) {\n    return n * 2;\n}\n\nnat main() {\n    return twice(3);\n}\n";
 
+/// A second rxC fixture: a typedef of each form, a typedef's name as a type, a compound literal through
+/// one, and a declaration and members of several names, which `C_PROGRAM` leaves out.
+const C_TYPEDEF_PROGRAM: &str = "typedef nat u64;\ntypedef struct { nat x, y; } point;\n\
+    typedef enum { A, B = 2 } kind;\nu64 main() {\n    point p = (point){.x = 1, .y = B}, q = p;\n    \
+    return q.x + q.y;\n}\n";
+
 /// The rxML fixture: the same program as ML writes it, its parameter annotated so the golden holds a
 /// `nat` that is an `Ident` here and a `Keyword` in the rxC fixture.
 const ML_PROGRAM: &str = "(* doubles *)\nlet twice (n : nat) = n * 2\n\nlet main = twice 3\n";
@@ -311,6 +317,12 @@ fn fixtures() -> Vec<Fixture> {
             name: "a commented function and its call",
             grammar: &C,
             src: C_PROGRAM.to_string(),
+        },
+        Fixture {
+            language_id: "redextape_c",
+            name: "typedefs and declarations of several names",
+            grammar: &C,
+            src: C_TYPEDEF_PROGRAM.to_string(),
         },
         Fixture {
             language_id: "redextape_c",
@@ -702,6 +714,9 @@ fn every_fixture_agrees_with_its_own_authority() {
     }
     if let Err(why) = c::compare(C_PROGRAM) {
         panic!("the rxC fixture diverges from the C classifier:\n{why}");
+    }
+    if let Err(why) = c::compare(C_TYPEDEF_PROGRAM) {
+        panic!("the rxC typedef fixture diverges from the C classifier:\n{why}");
     }
     if let Err(why) = ml::compare(ML_PROGRAM) {
         panic!("the rxML fixture diverges from the ML classifier:\n{why}");

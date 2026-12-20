@@ -230,7 +230,8 @@ pub enum Stmt {
     /// body's own names reach neither it nor `cond`. With `body_first` the body runs once before `cond`
     /// is first tested, and after it `cond` is tested where a `for` would step.
     StepLoop {
-        init: Option<Box<Stmt>>,
+        /// The declarations or the one statement before the first `;`, in order; empty when none.
+        init: Vec<Stmt>,
         cond: Option<Expr>,
         step: Option<Box<Stmt>>,
         body: Block,
@@ -244,6 +245,14 @@ pub enum Stmt {
         /// The tag and its span, or `None` for an anonymous group.
         name: Option<(String, Span)>,
         items: Vec<NatConstItem>,
+        span: Span,
+    },
+    /// An rxC `typedef target name;`: `name` stands for `target` wherever a type is written. A
+    /// compile-time declaration of the top level, which lowers to nothing.
+    TypeAlias {
+        name: String,
+        name_span: Span,
+        target: TypeExpr,
         span: Span,
     },
 }
@@ -428,6 +437,9 @@ pub enum Expr {
         name_span: Span,
         fields: Vec<FieldInit>,
         base: Option<Box<Expr>>,
+        /// The type as written when it is not `name` itself, as rxC's `(s_t){ … }` through a typedef
+        /// of `struct s`: a mention of that typedef, which `name` holds at no width.
+        written: Option<TypeExpr>,
         span: Span,
     },
     /// `recv.name`: a field of a record. `name_span` covers the name only.
@@ -793,7 +805,11 @@ fn take_stmt_children(s: &mut Stmt, work: &mut Vec<DropItem>) {
         }
         // Childless: an error statement holds a span and nothing to unlink, and a declaration's fields are
         // types, which hold no expression.
-        Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } | Stmt::NatConsts { .. } => {}
+        Stmt::Error { .. }
+        | Stmt::SumType { .. }
+        | Stmt::RecordType { .. }
+        | Stmt::NatConsts { .. }
+        | Stmt::TypeAlias { .. } => {}
         Stmt::For { start, end, body, .. } => {
             work.push(DropItem::E(*std::mem::replace(start, Box::new(leaf_expr()))));
             work.push(DropItem::E(*std::mem::replace(end, Box::new(leaf_expr()))));
@@ -807,7 +823,7 @@ fn take_stmt_children(s: &mut Stmt, work: &mut Vec<DropItem>) {
             work.push(DropItem::E(std::mem::replace(cond, leaf_expr())));
         }
         Stmt::StepLoop { init, cond, step, body, .. } => {
-            work.extend(init.take().map(|s| DropItem::S(*s)));
+            work.extend(std::mem::take(init).into_iter().map(DropItem::S));
             work.extend(cond.take().map(DropItem::E));
             work.extend(step.take().map(|s| DropItem::S(*s)));
             work.push(DropItem::B(std::mem::replace(body, leaf_block())));
@@ -896,6 +912,7 @@ impl Stmt {
             | Stmt::SumType { span, .. }
             | Stmt::RecordType { span, .. }
             | Stmt::NatConsts { span, .. }
+            | Stmt::TypeAlias { span, .. }
             | Stmt::StepLoop { span, .. } => *span,
             Stmt::Expr(e) => e.span(),
         }

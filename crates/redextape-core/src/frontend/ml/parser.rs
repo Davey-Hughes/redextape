@@ -1513,7 +1513,7 @@ impl Parser<'_> {
         }
         let name = owner.unwrap_or_default();
         let name_span = Span::new(open.span.start, open.span.start);
-        Ok(Expr::RecordLit { name, name_span, fields, base, span: open.span.merge(close.span) })
+        Ok(Expr::RecordLit { name, name_span, fields, base, written: None, span: open.span.merge(close.span) })
     }
 
     /// `f = e`, or `f` alone, which reads the variable `f`.

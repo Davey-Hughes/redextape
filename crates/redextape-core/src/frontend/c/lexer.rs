@@ -36,6 +36,8 @@ pub(crate) enum Tok {
     /// `struct` and `enum`, which declare a tag and name the type it stands for.
     Struct,
     Enum,
+    /// `typedef`, which names a type at the top level.
+    Typedef,
     /// A C keyword this front-end refuses wherever it stands: `union`, `int`, `sizeof`.
     Reserved,
     // Operators.
@@ -114,6 +116,7 @@ fn word(text: &str) -> Tok {
         "do" => Tok::Do,
         "struct" => Tok::Struct,
         "enum" => Tok::Enum,
+        "typedef" => Tok::Typedef,
         "true" => Tok::True,
         "false" => Tok::False,
         "nat" => Tok::NatTy,
@@ -130,7 +133,7 @@ fn word(text: &str) -> Tok {
 /// and each refusal can name it.
 pub(crate) const RESERVED: &[&str] = &[
     "auto", "const", "double", "extern", "float", "goto", "inline", "int", "long", "register", "restrict", "short",
-    "signed", "sizeof", "static", "typedef", "union", "unsigned", "volatile",
+    "signed", "sizeof", "static", "union", "unsigned", "volatile",
 ];
 
 /// `src` as tokens ending in `Eof`, the comment spans in source order, and what could not be lexed.
@@ -324,10 +327,10 @@ mod tests {
     }
 
     #[test]
-    fn struct_enum_and_switch_words_lex_as_their_own_and_a_dot_is_not_an_arrow() {
+    fn struct_enum_typedef_and_switch_words_lex_as_their_own_and_a_dot_is_not_an_arrow() {
         assert_eq!(
-            kinds("struct enum switch case default union"),
-            [Tok::Struct, Tok::Enum, Tok::Switch, Tok::Case, Tok::Default, Tok::Reserved, Tok::Eof]
+            kinds("struct enum typedef switch case default union"),
+            [Tok::Struct, Tok::Enum, Tok::Typedef, Tok::Switch, Tok::Case, Tok::Default, Tok::Reserved, Tok::Eof]
         );
         assert_eq!(kinds("p.x->y"), [Tok::Ident, Tok::Dot, Tok::Ident, Tok::Arrow, Tok::Ident, Tok::Eof]);
     }

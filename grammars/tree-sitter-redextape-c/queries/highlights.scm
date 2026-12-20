@@ -6,7 +6,7 @@
 ; role is `Ident`.
 
 ; Keywords. `true`/`false` are NOT here: the C classifier makes them `Bool`.
-["if" "else" "while" "do" "for" "return" "break" "continue" "switch" "case" "default" "struct" "enum" (unsupported_keyword)] @keyword
+["if" "else" "while" "do" "for" "return" "break" "continue" "switch" "case" "default" "struct" "enum" "typedef" (unsupported_keyword)] @keyword
 
 ; The written types. The C lexer reads each as a keyword wherever it stands, so all four are
 ; `Keyword` to the classifier; the capture lets an editor colour them as types.
@@ -42,3 +42,7 @@
 (function_definition name: (identifier) @function)
 (call_expression function: (identifier) @function.call)
 (parameter name: (identifier) @variable.parameter)
+
+; A typedef's name, declared or standing for its type. It is not an `identifier` node, so the broad
+; pattern above does not reach it; the C classifier calls it `Ident`, as it calls every name.
+(type_identifier) @type

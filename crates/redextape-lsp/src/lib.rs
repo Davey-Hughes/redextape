@@ -1265,6 +1265,111 @@ state q1: accept
         assert_eq!(def["range"]["start"], json!({"line": 0, "character": 4}), "`r` is the loop's value");
     }
 
+    /// rxC typedefs in the editor: a typedef's name hovers as its declaration, a function hovers with the
+    /// type names it was written with, a typedef of an anonymous struct shows its members, the new list
+    /// helpers hover from the library, a typedef's name navigates to its declaration and finds its uses,
+    /// and the outline lists a typedef as a type parameter.
+    #[test]
+    fn rxc_typedefs_hover_navigate_and_outline() {
+        let uri = "file:///t.rxc";
+        let src = "typedef nat u64;\n\
+                   typedef struct { nat x; nat y; } point;\n\
+                   typedef struct { nat w; } coord;\n\
+                   coord span(list<point> pts) { return (coord){.w = max(head(pts).x, nth(pts, 0).y)}; }\n\
+                   u64 main() { point p = {.x = 1, .y = 2}; u64 a = span({p}).w; return min(a, 3); }";
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        let out = did_open(&mut server, uri, "redextape_c", src);
+        assert_eq!(published(&out).diagnostics, Vec::new());
+        let hover = |server: &mut Server, line, character| {
+            ask_at(server, "textDocument/hover", uri, line, character)["contents"]["value"].as_str().map(str::to_owned)
+        };
+        let col = |line: usize, needle: &str| {
+            u64::try_from(src.lines().nth(line).expect("a line").find(needle).expect("in the line")).expect("fits")
+        };
+        assert_eq!(hover(&mut server, 0, col(0, "u64") + 1).as_deref(), Some("typedef nat u64"));
+        assert_eq!(hover(&mut server, 4, col(4, "u64 a") + 1).as_deref(), Some("typedef nat u64"));
+        assert_eq!(
+            hover(&mut server, 3, col(3, "span") + 1).as_deref(),
+            Some("coord span(list<point> pts)\n1 parameter")
+        );
+        assert_eq!(
+            hover(&mut server, 4, col(4, "point") + 1).as_deref(),
+            Some("typedef struct { … } point\nnat x;\nnat y;")
+        );
+        assert_eq!(hover(&mut server, 1, col(1, "x;")).as_deref(), Some("nat x\nA member of `point`."));
+        assert_eq!(
+            hover(&mut server, 4, col(4, "min") + 1).as_deref(),
+            Some("nat min(nat, nat)\nThe smaller of `a` and `b`.\nstandard library")
+        );
+        assert_eq!(
+            hover(&mut server, 3, col(3, "nth") + 1).as_deref(),
+            Some(
+                "t0 nth(list<t0>, nat)\nThe item of `xs` at index `i`, counting from 0. Past the last item, it faults \
+                 as `head({})` does.\nstandard library"
+            )
+        );
+
+        for (name, def_line, use_line, use_at) in [("u64", 0, 4, col(4, "u64 a")), ("point", 1, 4, col(4, "point"))] {
+            let def_at = col(def_line, &format!("{name};"));
+            let width = u64::try_from(name.len()).expect("fits");
+            let def_line = u64::try_from(def_line).expect("fits");
+            let definition = ask_at(&mut server, "textDocument/definition", uri, use_line, use_at + 1);
+            assert_eq!(
+                (definition["range"]["start"].clone(), definition["range"]["end"].clone()),
+                (
+                    json!({"line": def_line, "character": def_at}),
+                    json!({"line": def_line, "character": def_at + width})
+                ),
+                "`{name}`'s definition"
+            );
+            let out = server.handle(request(
+                5,
+                "textDocument/references",
+                &json!({
+                    "textDocument": {"uri": uri},
+                    "position": {"line": use_line, "character": use_at + 1},
+                    "context": {"includeDeclaration": true}
+                }),
+            ));
+            let found = ranges(&success_value(&out));
+            assert_eq!(found.first(), Some(&(def_line, def_at, def_at + width)), "`{name}`'s references");
+            assert!(found.contains(&(use_line, use_at, use_at + width)), "`{name}`'s references: {found:?}");
+        }
+
+        // A typedef's members nest under it though its name follows them, and a tagged struct's
+        // typedef holds the struct it is declared as.
+        let tagged = "file:///s.rxc";
+        did_open(&mut server, tagged, "redextape_c", "typedef struct s { nat v; } s_t;\nnat main() { return 0; }");
+        assert_eq!(outline_of(&mut server, uri), "u64 point[x y] coord[w] span main[p a]");
+        assert_eq!(outline_of(&mut server, tagged), "s_t[s[v]] main");
+        let kinds = |server: &mut Server| {
+            let out = server.handle(request(6, "textDocument/documentSymbol", &json!({"textDocument": {"uri": uri}})));
+            success_value(&out).as_array().expect("an array").iter().map(|s| s["kind"].clone()).collect::<Vec<_>>()
+        };
+        let (type_parameter, struct_, function) = (json!(26), json!(23), json!(12));
+        assert_eq!(kinds(&mut server), [type_parameter, struct_.clone(), struct_, function.clone(), function]);
+    }
+
+    /// The outline of `uri` as names, each node's children in brackets after it.
+    fn outline_of(server: &mut Server, uri: &str) -> String {
+        fn shape(nodes: &[serde_json::Value]) -> String {
+            nodes
+                .iter()
+                .map(|n| {
+                    let name = n["name"].as_str().expect("a name");
+                    match n["children"].as_array() {
+                        Some(c) if !c.is_empty() => format!("{name}[{}]", shape(c)),
+                        _ => name.to_owned(),
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        }
+        let out = server.handle(request(6, "textDocument/documentSymbol", &json!({"textDocument": {"uri": uri}})));
+        shape(success_value(&out).as_array().expect("the hierarchical arm is an array"))
+    }
+
     #[test]
     fn an_rxc_outline_recovers_following_functions_and_locals() {
         let uri = "file:///recovery.rxc";

@@ -104,6 +104,8 @@ struct Decls {
     sums: pattern::Sums,
     /// Each rxC `enum` tag, a name for `Nat` wherever a type is written.
     enums: HashSet<String>,
+    /// Each rxC `typedef` name and the type it stands for wherever a type is written.
+    aliases: HashMap<String, Ty>,
     /// Each library type the program declares at its top level with another shape. Library code lowers
     /// against the program's declaration of the name, so a method whose type mentions it would build or
     /// read the program's values by the library's shape; a call of one is refused.
@@ -153,11 +155,27 @@ fn declare(program: &Program) -> (Decls, Vec<Diagnostic>) {
     (decls, diags)
 }
 
+/// Each typedef's type, in order, into `decls` and `inf`'s own: it names only the declared types and the
+/// typedefs before it, as the parser read it, so a field's type may name any of them.
+fn resolve_aliases(inf: &mut Infer<'_>, decls: &mut Decls, aliases: Vec<(&String, &TypeExpr)>) {
+    for (name, target) in aliases {
+        let ty = inf.resolve_type(&[], target);
+        decls.aliases.insert(name.clone(), ty.clone());
+        if let Some(shared) = Rc::get_mut(&mut inf.decls) {
+            shared.aliases.insert(name.clone(), ty);
+        }
+    }
+}
+
 /// Declare `stmts`, each beside whether it is the program's own top-level statement: first every name
 /// with its parameters, so the declarations may name each other in any order, then each variant's fields
 /// against those names. A refused declaration is reported here and declares nothing, so a later use of
 /// it reads as unknown. Only a program's own declaration is in `top`: a library type's span is in
 /// another file, and a nested declaration at the same offsets must still be refused.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one pass names every kind of declaration, so later ones can be refused against it"
+)]
 fn declare_stmts<'s>(
     language: Language,
     curried: bool,
@@ -166,7 +184,18 @@ fn declare_stmts<'s>(
     let mut decls = Decls::default();
     let mut diags = Vec::new();
     let mut accepted: Vec<&Stmt> = Vec::new();
+    let mut aliases: Vec<(&String, &TypeExpr)> = Vec::new();
     for (stmt, own) in stmts {
+        if let Stmt::TypeAlias { name, name_span, target, .. } = stmt {
+            if let Some(msg) = taken_type_name(&decls, name) {
+                diags.push(Diagnostic::error(*name_span, msg));
+            } else {
+                // What it stands for is read once every name is declared. The parser has refused a typedef
+                // whose name another declaration has.
+                aliases.push((name, target));
+            }
+            continue;
+        }
         if let Stmt::NatConsts { name, span, .. } = stmt {
             if own {
                 decls.top.insert(*span);
@@ -226,6 +255,7 @@ fn declare_stmts<'s>(
     let mut inf = Infer::new(language, curried, HashSet::new());
     inf.next = u32::MAX / 2;
     inf.decls = Rc::new(Decls { defs: decls.defs.clone(), enums: decls.enums.clone(), ..Decls::default() });
+    resolve_aliases(&mut inf, &mut decls, aliases);
     let mut built: Vec<Declared> = Vec::new();
     for stmt in accepted {
         if let Stmt::RecordType { name, fields, .. } = stmt {
@@ -1648,6 +1678,11 @@ impl<'a> Infer<'a> {
                         return Ty::Nat;
                     }
                     0
+                } else if let Some(target) = self.decls.aliases.get(name) {
+                    if found == 0 {
+                        return target.clone();
+                    }
+                    0
                 } else {
                     self.error(*name_span, format!("unknown type `{name}`"));
                     return self.fresh();
@@ -2136,7 +2171,11 @@ impl<'a> Infer<'a> {
             // Nothing was parsed, so nothing is inferred and nothing is bound. A binding invented
             // here would be a name the source does not contain.
             // A declaration is `declared_at_top`'s, which the block calls before this.
-            Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } | Stmt::NatConsts { .. } => {}
+            Stmt::Error { .. }
+            | Stmt::SumType { .. }
+            | Stmt::RecordType { .. }
+            | Stmt::NatConsts { .. }
+            | Stmt::TypeAlias { .. } => {}
             // Both bounds are checked in the statement's own env, before the variable exists, so a
             // range that names an outer binding of the same name sees that one. The variable is an
             // immutable `Nat` in `inner`, a clone only the body sees, so it cannot leak to the
@@ -2172,7 +2211,7 @@ impl<'a> Infer<'a> {
             // statements after the loop do not. The step is checked before the body, so it cannot see
             // the body's names.
             Stmt::StepLoop { init, cond, step, body, .. } => {
-                self.infer_step_loop(env, [init.as_deref(), step.as_deref()], cond.as_ref(), body);
+                self.infer_step_loop(env, (init, step.as_deref()), cond.as_ref(), body);
             }
         }
     }
@@ -2182,12 +2221,12 @@ impl<'a> Infer<'a> {
     fn infer_step_loop(
         &mut self,
         env: &TyEnv,
-        [init, step]: [Option<&'a Stmt>; 2],
+        (init, step): (&'a [Stmt], Option<&'a Stmt>),
         cond: Option<&'a Expr>,
         body: &'a Block,
     ) {
         let mut inner = clone_env(env);
-        if let Some(init) = init {
+        for init in init {
             self.infer_stmt(&mut inner, init);
         }
         if let Some(cond) = cond {
@@ -2405,7 +2444,7 @@ impl<'a> Infer<'a> {
                 }
                 self.field_type(&rt, name, *name_span, *span).unwrap_or_else(|| self.fresh())
             }
-            Expr::RecordLit { name, name_span, fields, base, span } => {
+            Expr::RecordLit { name, name_span, fields, base, span, .. } => {
                 // A C initializer whose type its declaration supplies has no written name: report at the whole.
                 let at = if name_span.start == name_span.end { *span } else { *name_span };
                 self.infer_record_lit(env, name, at, fields, base.as_deref())

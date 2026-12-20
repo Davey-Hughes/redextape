@@ -308,7 +308,7 @@ fn a_do_loop_is_a_step_loop_whose_body_goes_first() {
     let program = parse("nat main() { nat n = 0; do n++; while (n < 3); return n; }");
     let Some(Stmt::Fn { body, .. }) = program.block.stmts.first() else { panic!() };
     assert!(
-        matches!(&body.stmts[1], Stmt::StepLoop { init: None, step: None, cond: Some(_), body_first: true, .. }),
+        matches!(&body.stmts[1], Stmt::StepLoop { init, step: None, cond: Some(_), body_first: true, .. } if init.is_empty()),
         "{:?}",
         body.stmts[1]
     );
@@ -388,7 +388,7 @@ fn c_library_file() -> File {
 fn the_c_library_builds_clean() {
     assert_eq!(Library::build(vec![c_library_file()]).err(), None);
     let names: Vec<&str> = library::c_library().functions().iter().map(|f| f.name.as_str()).collect();
-    assert_eq!(names, ["length", "reverse", "append", "sum", "strlen"]);
+    assert_eq!(names, ["length", "reverse", "append", "sum", "strlen", "min", "max", "take", "skip", "nth", "strcat"]);
 }
 
 #[test]
@@ -406,6 +406,12 @@ fn the_c_library_aliases_and_schemes_are_pinned() {
             "$c_append append : (List<t0>, List<t0>) -> List<t0>",
             "$c_sum sum : (List<Nat>) -> Nat",
             "$c_strlen strlen : (List<Nat>) -> Nat",
+            "$c_min min : (Nat, Nat) -> Nat",
+            "$c_max max : (Nat, Nat) -> Nat",
+            "$c_take take : (List<t0>, Nat) -> List<t0>",
+            "$c_skip skip : (List<t0>, Nat) -> List<t0>",
+            "$c_nth nth : (List<t0>, Nat) -> t0",
+            "$c_strcat strcat : (List<Nat>, List<Nat>) -> List<Nat>",
         ]
     );
 }
@@ -421,6 +427,12 @@ fn every_c_library_function_has_its_doc_line() {
             "The items of `xs`, then those of `ys`.",
             "The total of the numbers in `xs`.",
             "The number of characters in the string `s`, which has no terminating zero.",
+            "The smaller of `a` and `b`.",
+            "The larger of `a` and `b`.",
+            "The first `n` items of `xs`, or all of them when it has fewer.",
+            "`xs` without its first `n` items, or `{}` when it has fewer.",
+            "The item of `xs` at index `i`, counting from 0. Past the last item, it faults as `head({})` does.",
+            "The string `a`, then the string `b`: a new string, as rxC has no pointer to write into.",
         ]
     );
 }

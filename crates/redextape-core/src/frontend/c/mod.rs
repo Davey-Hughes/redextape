@@ -77,6 +77,7 @@ fn class_of(kind: Tok) -> Option<TokenClass> {
         | Tok::Do
         | Tok::Struct
         | Tok::Enum
+        | Tok::Typedef
         | Tok::NatTy
         | Tok::CharTy
         | Tok::BoolTy
@@ -194,11 +195,22 @@ pub(crate) fn enum_tags(program: &Program) -> HashSet<String> {
         .collect()
 }
 
+/// Whether `stmt` is an untagged `struct` or `enum` a `typedef` names: its name follows its body.
+pub(crate) fn untagged(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::RecordType { name_span, fields, .. } => fields.first().is_some_and(|f| f.span.start < name_span.start),
+        Stmt::NatConsts { name: Some((_, name_span)), items, .. } => {
+            items.first().is_some_and(|i| i.name_span.start < name_span.start)
+        }
+        _ => false,
+    }
+}
+
 /// A written type, as the source spelled it, a tag in `enums` as an `enum`'s. Recursive: a written
 /// type's nesting is bounded by the parser's `MAX_PARSE_DEPTH`.
-fn type_expr(out: &mut String, ty: &TypeExpr, enums: &HashSet<String>) {
+pub(crate) fn type_expr(out: &mut String, ty: &TypeExpr, enums: &HashSet<String>) {
     match &ty.kind {
-        TypeExprKind::Named { name, args, .. } => match (name.as_str(), args.as_slice()) {
+        TypeExprKind::Named { name, name_span, args } => match (name.as_str(), args.as_slice()) {
             ("Nat", []) => out.push_str("nat"),
             ("char", []) => out.push_str("char"),
             ("Bool", []) => out.push_str("bool"),
@@ -207,6 +219,8 @@ fn type_expr(out: &mut String, ty: &TypeExpr, enums: &HashSet<String>) {
                 type_expr(out, item, enums);
                 out.push('>');
             }
+            // A name written with no `struct` or `enum` before it is a typedef's, also one that is its tag's.
+            _ if ty.span.start == name_span.start => out.push_str(name),
             _ => {
                 out.push_str(if enums.contains(name) { "enum " } else { "struct " });
                 out.push_str(name);
@@ -241,14 +255,15 @@ pub(crate) fn fn_head(name: &str, params: &[Param], ret: Option<&TypeExpr>, enum
     out
 }
 
-/// A struct member as its declaration writes it, without the `;`: `enum kind kind`, `nat w`.
-pub(crate) fn member(field: &Param, enums: &HashSet<String>) -> String {
+/// A struct member named `name` with the type its declaration writes, without the `;`: `enum kind kind`,
+/// `nat w`.
+pub(crate) fn member(name: &str, ty: Option<&TypeExpr>, enums: &HashSet<String>) -> String {
     let mut out = String::new();
-    if let Some(ty) = &field.ty {
+    if let Some(ty) = ty {
         type_expr(&mut out, ty, enums);
         out.push(' ');
     }
-    out.push_str(&field.name);
+    out.push_str(name);
     out
 }
 

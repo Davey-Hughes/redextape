@@ -325,7 +325,7 @@ at([4, 5], 1)
 
 ## rxC
 
-rxC has the types `nat`, `char`, `bool`, `list<T>`, `struct` and `enum`. The answer is what `main` returns.
+rxC has the types `nat`, `char`, `bool`, `list<T>`, `struct` and `enum`, and `typedef` names any of them. The answer is what `main` returns.
 
 ```c
 enum kind { SQUARE, RECT };
@@ -361,6 +361,31 @@ It has `if`, `while`, `do { ... } while (...);`, `for`, `switch`, `?:`, `break`,
 and string literals (`"hi"`, with adjacent literals joined) work in expressions, and characters can
 also be `case` labels or enumerator values.
 
+A `typedef` gives a type another name, and one declaration can declare several variables or members
+of the same type:
+
+```c
+typedef nat u64;
+typedef struct { u64 lo, hi; } range;
+
+u64 width(range r) {
+    return r.hi - r.lo;
+}
+
+u64 main() {
+    range a = {.lo = 2, .hi = 7}, b = (range){.lo = 1, .hi = a.lo};
+    u64 total = 0;
+    for (u64 i = 0, step = 2; i < 6; i += step) total += i;
+    return width(a) * 10 + width(b) + total;
+}
+// => 57
+```
+
+`typedef struct { … } range;` declares a struct that is only called `range`, and `typedef enum { … }
+kind;` does the same for an enum. With a tag, `typedef struct box { … } box_t;` declares both `struct
+box` and `box_t`. A name declared later in a declaration can use an earlier one, as in
+`nat a = 1, b = a + 2;`.
+
 Where it differs from C:
 
 - There are no pointers, arrays, `int`, `void`, global variables, prototypes or `#include`. A
@@ -369,8 +394,13 @@ Where it differs from C:
   `char c = 300;` holds `300`). A string literal has type `list<char>` with no terminating zero, so
   `"hi"` prints as `{104, 105}`; only ASCII characters and C's simple escapes are supported (no
   `\0`, octal, hex or Unicode escapes).
-- A variable needs a value when it's declared, and a struct initializer names every member:
-  `{.x = 1, .y = 2}`.
+- A variable needs a value when it's declared, also each one in `nat a = 1, b = 2;`, and a struct
+  initializer names every member: `{.x = 1, .y = 2}`.
+- A variable can be declared again in the same block or declaration, which C refuses, and the later one
+  wins: after `nat a = 1, a = 2;`, `a` is `2`.
+- A `typedef` is declared at the top level and names one type, which can't be a pointer, an array or
+  a function type. A function can use one declared below it. Its name can't be used again for a
+  variable, function or enumerator, or be the tag of another `struct` or `enum`.
 - Structs are copied when you assign or pass them, and can't be compared with `==` or `!=`.
 - A condition has to be a `bool`, so write `n != 0` and not `n`.
 - `case` labels can share a section, but a section can't fall through into the next. End it with
@@ -389,6 +419,12 @@ name wins:
 | `append(xs, ys)` | the items of `xs`, then those of `ys` |
 | `sum(xs)` | the total of the numbers in `xs` |
 | `strlen(s)` | the number of characters in the string `s` (`list<char>`) |
+| `min(a, b)` | the smaller of `a` and `b` |
+| `max(a, b)` | the larger of `a` and `b` |
+| `take(xs, n)` | the first `n` items of `xs`, or all of them if it has fewer |
+| `skip(xs, n)` | the items of `xs` after the first `n`, or `{}` if it has no more |
+| `nth(xs, i)` | the item of `xs` at index `i`, counting from 0; past the end it stops with an error |
+| `strcat(a, b)` | the string `a`, then the string `b`, as a new string |
 
 ```c
 nat digit(char c) {
@@ -406,6 +442,15 @@ list<nat> main() {
     return append(reverse({1, 2}), {strlen(s), sum({n, 8})});
 }
 // => {2, 1, 2, 50}
+```
+
+```c
+list<nat> main() {
+    list<nat> xs = {5, 8, 3, 9};
+    list<char> s = strcat("ab", "c");
+    return append(take(xs, 2), {nth(xs, 2), length(skip(xs, 1)), min(4, 7), max(4, 7), strlen(s)});
+}
+// => {5, 8, 3, 3, 4, 7, 3}
 ```
 
 ## rxML

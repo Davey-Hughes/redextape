@@ -1,0 +1,19 @@
+typedef nat coord;
+typedef struct { coord x, y; } point;
+
+coord span(list<point> pts) {
+    point first = nth(pts, 0);
+    coord min_x = first.x, max_x = first.x;
+    list<point> rest = skip(pts, 1);
+    while (!is_empty(rest)) {
+        min_x = min(min_x, head(rest).x);
+        max_x = max(max_x, head(rest).x);
+        rest = tail(rest);
+    }
+    return max_x - min_x;
+}
+
+coord main() {
+    list<point> pts = {{.x = 5, .y = 1}, {.x = 2, .y = 4}, {.x = 9, .y = 3}};
+    return span(pts);
+}

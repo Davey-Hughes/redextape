@@ -59583,3 +59583,134 @@ After the third review, each restored and compared equal:
 - Annotated expressions such as `(None : nat option)`.
 - The grammar refuses a parameter or a `let` pattern in an extra pair of parentheses that the front end reads,
   `((x))`, `((a, b))` and `((x as y))` among them, as `main`'s grammar does.
+
+#### rxC GETS `typedef`, DECLARATIONS OF SEVERAL NAMES AND SIX MORE LIBRARY FUNCTIONS (2026-12-20 UTC, lane `rxc-typedef-decls-stdlib`, on `main` at `953ec411` (#335))
+
+Before this lane `typedef nat u64;` said "`typedef` is not supported in rxC", `nat a = 1, b = 2;` said "declaring
+more than one variable at once is not supported in rxC", and `min`, `max`, `take`, `skip`, `nth` and `strcat`
+were unbound. None needs a new Core form or a new backend rule. An alias is `Stmt::TypeAlias`, which the type
+checker resolves to its target before any struct's members are read and which lowers to nothing; an untagged
+`struct` or `enum` is declared under the typedef's name, with no alias. Several declarators give one `Stmt::Let`
+or member per name in the enclosing block, and a `for` holds its declarations in `StepLoop.init`, now a
+`Vec<Stmt>`, folded in order so a loop with one declaration keeps its Core and node ids. The six helpers are
+`library/list.rxc` functions written with `while`, `?:` and same-file calls.
+
+##### WHAT A PERSON SEES
+
+- `typedef nat u64;`, `typedef list<u64> nums;`, `typedef list<char> string;`, `typedef struct pt pt_t;` and
+  `typedef enum kind kind_t;` name a type wherever a type can stand. `typedef struct { nat x, y; } point;`
+  declares a struct that is only called `point`, so `struct point` is still "no `struct point` is declared";
+  `typedef struct pt { … } point_t;` declares both, and `typedef struct pt { … } pt;` makes `struct pt` and `pt`
+  the same type. Enums work the same way.
+- `point p = {.x = 1, .y = 2};`, `(point){.x = 1, .y = 2}`, `typedef list<point> pts; pts xs = {{…}};`, a
+  member, a parameter and a return type all reach the struct through the name.
+- `typedef` in a body, a name declared twice, a name taken by a tag or an enumerator, a typedef's name as a
+  function, parameter, local or enumerator, `return u64;`, `(u64) 1`, `typedef nat a, b;`, and a typedef of a
+  pointer, an array, a function type or a function pointer are each refused by name at the place they are written,
+  and the declarations after them are still read.
+- `nat a = 1, b = a + 2;`, `point p = …, q = p;`, `for (nat i = 0, s = 0; …)` and `struct pt { nat x, y; };`
+  read. Each declarator still needs its value, a later one sees the earlier ones, and the `for`'s names end with
+  the loop.
+- Hover keeps the name as written: `typedef nat u64`, `coord span(list<point> pts)`, `typedef struct { … } point`
+  over its members, and `pt b` for the later member of `pt a, b;`. Navigation finds the type of
+  `point a = p, b = q;` once. The outline lists a typedef as a type parameter, with an untagged struct's members
+  under its name.
+- `min`, `max`, `take`, `skip`, `nth` and `strcat` are there without a declaration; `nth` past the end faults as
+  `head({})` does. A program's own function or local of the same name wins.
+- The tree-sitter grammar reads every form above and highlights a typedef's name as `@type`; rxC's capture
+  table has 15 rows, and the grammar 37 corpus cases and 382 lines of `grammar.js`.
+- The web picker gains `box span`, a list of points whose width is `7`, as `web/src/examples/box-span.rxc` and its
+  `.rxt` twin, giving `7` on every leg. Measured at intake:
+
+  | Example | λ steps | Unary TM steps | Binary TM steps |
+  | --- | --- | --- | --- |
+  | `box-span.rxc` | 2,728 | 447,474 | 145,439 |
+  | `box-span.rxt` | 2,640 | 175,957 | 58,621 |
+
+  Under `TIGHT` the JIT stops `example-box-span` at the heap cap in both listings.
+
+##### DECISIONS
+
+- **`strcmp` waits for signed numbers**: C's `strcmp` answers below, at or above 0, and a `nat` answer would
+  break `strcmp(a, b) == 0`. `==` already compares two strings.
+- **The outline orders definitions by where each construct starts**, so the members of `typedef struct { … }
+  point;` sit under `point`, whose name comes after them.
+- **A tagged `typedef struct s { … } s_t;` spans `struct s { … }`, and `s_t` the whole declaration**, so the
+  outline puts `s` under `s_t`.
+- **A later declarator's type is an unwritten copy**, with zero-width spans that navigation skips; hover shows a later
+  member with the type its declaration writes, so `struct pt` and a typedef `pt` of the same tag stay apart.
+- **A compound literal through a typedef, `(s_t){ … }`, is a mention of that typedef**, so hover and go to
+  definition work there. The struct it builds is named at no width.
+- **A typedef names its type for every function** (Davey confirmed), above its declaration too, where C would refuse
+  the earlier use. A `struct`'s members still need it declared before them, as in C.
+- **A typedef's name costs the levels of the type it stands for.** Duet charged it one level, so
+  `typedef list<t0> t1; typedef list<t1> t2; …` 5,000 links long gave the checker, which walks a type by recursion, a
+  type 5,000 levels deep, where `main` refuses a written `list<…>` at 299. The parser now keeps each typedef's levels
+  and refuses a use past `MAX_PARSE_DEPTH` once, "type nested too deeply"; the typedef it would have declared is left to
+  inference, so its later uses are not reported as unknown. The longest accepted nesting of 23 other shapes
+  (parentheses, calls, member chains, initializers, loops, `switch`) is the same as on `main`, and the same again
+  through a typedef or in a declaration's second value.
+- **C takes more typedefs than rxC does**, besides those of types rxC has no form of. rxC refuses a local or parameter
+  that shadows one; a typedef named as the tag of another `struct` or `enum`, which C keeps in a namespace of its own; a
+  second, identical `typedef` of one name, which C11 allows; a `typedef` inside a function; several names in one
+  `typedef`; and a parenthesized name, `typedef nat (f);`. It takes one thing C refuses, as `main` did for two
+  declarations: a variable declared again in one block, `nat a = 1, a = 2;`, where the later one wins.
+
+##### THE SABOTAGES
+
+Duet's eleven, each a single edit run alone, then restored from a saved copy and compared byte for byte:
+
+| Broken | Failed |
+| --- | --- |
+| an untagged typedef's name also goes into `self.tags` | `each_typedef_refusal_is_worded_and_placed` |
+| `holds_struct` checks tags only | `a_compound_literal_and_an_initializer_reach_a_struct_through_a_typedef` |
+| several declarators wrapped in an inner `Expr::Block` | `a_declaration_of_more_than_one_name_binds_each_in_its_block` |
+| later declarators clone the type with its spans | `a_declaration_of_more_than_one_name_references_its_type_once` |
+| `==` in `strcat` in `list.rxc` | `the_c_library_builds_clean` |
+| the typedef arm of `type_expr` dropped | `rxc_typedefs_hover_navigate_and_outline` |
+| the outline's sort dropped | `rxc_typedefs_hover_navigate_and_outline` |
+| `("type", Ident)` dropped from `REDEXTAPE_C` | `the_capture_map_is_total_over_the_queries` |
+| the written-bare rule of `type_expr` dropped | `a_typedef_name_navigates_and_hovers` |
+| an untagged typedef `enum`'s enumerators not marked as the typedef's | `each_typedef_refusal_is_worded_and_placed` |
+| the binder ignores a record literal's `written` type | `a_compound_literal_through_a_typedef_refers_to_it` |
+
+Re-run at intake on the rebased tree, each restored and compared equal:
+
+- `holds_struct` without untagged structs, later declarators' spans cloned, the outline unsorted and a literal's
+  `written` type ignored failed as above.
+- A typedef charged one level: `a_typedef_costs_the_levels_of_the_type_it_stands_for`, at 299 levels.
+- Later members' spans cloned: nothing failed, so `a_declaration_of_more_than_one_name_references_its_type_once` now
+  declares two members of one type, and fails.
+- A `for`'s declarations folded in reverse, in a loop that turns and in one that leaves on its first turn:
+  `the_c_typedef_stdlib_demos_run_to_their_values` and the three-way oracle, "unbound variable", on the two demos whose
+  second name reads the first. The demo duet wrote set the two names apart, and no demo left on its first turn.
+
+The whole-branch review made nine edits that no test in core, lsp, grammar-check, cli or wasm failed on. Each now
+fails one in `c_typedef_decls_stdlib.rs`, restored and compared equal:
+
+| Broken | Failed |
+| --- | --- |
+| `free_member_refs` reads only a `for`'s first declaration | `a_later_name_is_read_wherever_a_declaration_stands` |
+| a `case` keeps only a declaration's first name | the same |
+| `note_members` dropped for an untagged struct | `a_compound_literal_and_an_initializer_reach_a_struct_through_a_typedef` |
+| a local, a later local or a parameter may reuse a typedef's name | `each_typedef_refusal_is_worded_and_placed` |
+| the unused-variable lint reads only a `for`'s first declaration | `each_declaration_refusal_is_worded_and_placed` |
+| a later name's type arguments keep their spans | `a_declaration_of_more_than_one_name_references_its_type_once` |
+| a name written alone no longer hovers alone | `a_member_hovers_with_the_type_its_declaration_writes` |
+| hover reads only a `for`'s first value | `a_literal_in_a_later_names_value_is_hovered` |
+| `at_function_start` forgets typedef names | `a_function_returning_a_typedef_is_read_after_a_broken_signature` |
+
+The same two kinds of edit, the first name alone or the new arm dropped, were then tried on every walk this lane
+changed. Where the rxC test files caught nothing, a test was added: a body without braces, a declaration run past by
+a broken one, an untagged `enum`'s hover, the extent of a typedef's `struct`, an untagged typedef named as a tag, and
+the walks for exits and assigned names in `exits.rs` and `desugar.rs`, whose trees are made by hand, since no value
+rxC writes holds either. Four checks no input reached were removed instead: the type checker's for a typedef declared
+twice and its record of a typedef's span, one in `names_tag`, and hover's record of a target's names. Two lines no
+input reaches stay, as the code must name them: the refusal of a `typedef` in a library function's body, and
+`rebuild`'s copy of `written`.
+
+##### WHAT THIS DID NOT CLOSE
+
+- The comma operator, including `i++, j--` in a `for`; `strcmp`; typedefs of pointers, arrays and functions; more than
+  one name in a `typedef`; a declarator with no value.
+- A type error names an untagged struct `struct point`, though only `point` is declared.

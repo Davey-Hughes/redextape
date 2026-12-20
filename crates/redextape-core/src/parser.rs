@@ -1368,7 +1368,7 @@ impl Parser<'_> {
         })?;
         let close = self.expect(TokenKind::RBrace, "`}`")?;
         let span = name.span.merge(close.span);
-        Ok(Expr::RecordLit { name: self.text(name.span), name_span: name.span, fields, base, span })
+        Ok(Expr::RecordLit { name: self.text(name.span), name_span: name.span, fields, base, written: None, span })
     }
 
     /// The `|` that closes a closure's parameter list. The lexer always takes `||` as one token, so in

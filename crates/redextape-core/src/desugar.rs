@@ -569,7 +569,11 @@ fn lower_items_at(
             // nothing, so the accumulator passes through unchanged. A declaration is a type's, and
             // computes nothing either; its constructors are built where a path names them.
             // An enumerator's uses are its value, so its declaration lowers to nothing.
-            Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } | Stmt::NatConsts { .. } => acc,
+            Stmt::Error { .. }
+            | Stmt::SumType { .. }
+            | Stmt::RecordType { .. }
+            | Stmt::NatConsts { .. }
+            | Stmt::TypeAlias { .. } => acc,
             // A bound or list with an exit in it is evaluated first, on the spine.
             Stmt::For { .. } | Stmt::ForEach { .. } if needs_ctl_head(g, stmt) => {
                 let guard = (last != Some(i)).then_some(cx);
@@ -595,10 +599,7 @@ fn lower_items_at(
                 if crate::exits::step_loop_exits_on_first_turn(cond.as_ref(), body, *body_first) =>
             {
                 let result = lower_ctl_block_at(g, body, item_cx.with_literal_exits(), &mut flags, spans);
-                match init.as_deref() {
-                    Some(init) => lower_for_clause_at(g, init, result, spans),
-                    None => result,
-                }
+                init.iter().rev().fold(result, |rest, init| lower_for_clause_at(g, init, rest, spans))
             }
             // `init; while cond { body; step }`, `init`'s `let` scoping over the loop alone; an absent
             // condition holds. The step runs only after a turn that neither breaks nor returns. Ids as
@@ -653,10 +654,7 @@ fn lower_items_at(
                     });
                 let parts = LoopParts { id: while_id, span: *span, test, body: turn, step, guard_step: true };
                 let loop_ = loop_at(g, parts, |_, _, iter| iter, inner, &mut flags, spans);
-                let scoped = match init.as_deref() {
-                    Some(init) => lower_for_clause_at(g, init, loop_, spans),
-                    None => loop_,
-                };
+                let scoped = init.iter().rev().fold(loop_, |rest, init| lower_for_clause_at(g, init, rest, spans));
                 Core::Seq(mint(g, *span, spans), Box::new(scoped), Box::new(acc))
             }
             // `assert(c, m); rest` is `if c { rest } else { fail m }`. The condition SELECTS the rest
@@ -1377,12 +1375,16 @@ fn assigned_names(program: &Program) -> BTreeSet<String> {
                     blocks.push(body);
                 }
                 Stmt::StepLoop { init, cond, step, body, .. } => {
-                    stmts.extend(init.as_deref());
+                    stmts.extend(init);
                     exprs.extend(cond.as_ref());
                     stmts.extend(step.as_deref());
                     blocks.push(body);
                 }
-                Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } | Stmt::NatConsts { .. } => {}
+                Stmt::Error { .. }
+                | Stmt::SumType { .. }
+                | Stmt::RecordType { .. }
+                | Stmt::NatConsts { .. }
+                | Stmt::TypeAlias { .. } => {}
             }
             continue;
         }
@@ -1498,12 +1500,16 @@ fn block_children<'a>(b: &'a Block, reach: Reach, out: &mut Vec<(&'a Expr, Reach
                     blocks.push((body, reach.into_loop_body()));
                 }
                 Stmt::StepLoop { init, cond, step, body, .. } => {
-                    out.extend(crate::exits::clause_values([init.as_deref(), step.as_deref()]).map(|v| (v, reach)));
+                    out.extend(crate::exits::clause_values(init.iter().chain(step.as_deref())).map(|v| (v, reach)));
                     out.extend(cond.iter().map(|c| (c, reach)));
                     blocks.push((body, reach.into_loop_body()));
                 }
                 Stmt::Fn { body, .. } => blocks.push((body, Reach::Nothing)),
-                Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } | Stmt::NatConsts { .. } => {}
+                Stmt::Error { .. }
+                | Stmt::SumType { .. }
+                | Stmt::RecordType { .. }
+                | Stmt::NatConsts { .. }
+                | Stmt::TypeAlias { .. } => {}
             }
         }
         out.extend(b.tail.as_deref().map(|t| (t, reach)));
@@ -1778,7 +1784,7 @@ fn rebuild(e: &Expr, done: Vec<Expr>) -> Expr {
                 span: *span,
             }
         }
-        Expr::RecordLit { name, name_span, fields, base, span } => {
+        Expr::RecordLit { name, name_span, fields, base, written, span } => {
             let fields = fields
                 .iter()
                 .map(|f| FieldInit {
@@ -1789,7 +1795,8 @@ fn rebuild(e: &Expr, done: Vec<Expr>) -> Expr {
                 })
                 .collect();
             let base = base.as_deref().map(|b| Box::new(next(b)));
-            Expr::RecordLit { name: name.clone(), name_span: *name_span, fields, base, span: *span }
+            let written = written.clone();
+            Expr::RecordLit { name: name.clone(), name_span: *name_span, fields, base, written, span: *span }
         }
         Expr::Project { recv, index, index_span, span } => {
             Expr::Project { recv: Box::new(next(recv)), index: *index, index_span: *index_span, span: *span }
@@ -2831,7 +2838,8 @@ fn free_member_refs<'a>(members: Option<&BTreeSet<&str>>, params: &'a [Param], r
                         Stmt::Error { .. }
                         | Stmt::SumType { .. }
                         | Stmt::RecordType { .. }
-                        | Stmt::NatConsts { .. } => {
+                        | Stmt::NatConsts { .. }
+                        | Stmt::TypeAlias { .. } => {
                             i += 1;
                         }
                         // The bounds sit in the statement's own scope; the variable shadows a member
@@ -2861,7 +2869,7 @@ fn free_member_refs<'a>(members: Option<&BTreeSet<&str>>, params: &'a [Param], r
                         // the block.
                         Stmt::StepLoop { init, cond, step, body, .. } => {
                             let mut inner = cur;
-                            for clause in [init.as_deref(), step.as_deref()].into_iter().flatten() {
+                            for clause in init.iter().chain(step.as_deref()) {
                                 match clause {
                                     Stmt::Let { name, value, ty, .. } => {
                                         work.push(Work::E(value, inner));
@@ -6616,5 +6624,24 @@ mod tests {
             enum_core("enum Option<T> { None, Some(T) } Option::Some"),
             format!("|$f0| $cons{p}(1{p}, $cons{p}($f0{p}, $nil{p}){p}){p}{p}")
         );
+    }
+
+    /// No value rxC writes holds a statement, so a block is put there by hand: the walks for assigned names
+    /// and for exits read every declaration of a `for`, not the first alone.
+    #[test]
+    fn a_later_declaration_of_a_for_is_walked() {
+        let src = "nat main() { nat x = 0; for (nat i = 0, s = 1; i < s; i++) { } { x = 2; } return x; }";
+        let (program, _) = crate::language::Language::C.parse(src, crate::language::ParseFor::Run);
+        let mut program = program.expect("parses");
+        let Some(Stmt::Fn { body, .. }) = program.block.stmts.first_mut() else { panic!("a function") };
+        let Stmt::Expr(moved) = body.stmts.remove(2) else { panic!("a block") };
+        let Stmt::StepLoop { init, .. } = &mut body.stmts[1] else { panic!("a `for`") };
+        let Some(Stmt::Let { value, .. }) = init.last_mut() else { panic!("a declaration") };
+        let at = moved.span();
+        *value = moved;
+        let mut children = Vec::new();
+        block_children(body, Reach::All, &mut children);
+        assert_eq!(children.iter().filter(|(e, _)| e.span() == at).count(), 1);
+        assert_eq!(assigned_names(&program), BTreeSet::from(["i".to_string(), "x".to_string()]));
     }
 }

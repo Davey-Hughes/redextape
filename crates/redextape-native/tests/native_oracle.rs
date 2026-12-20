@@ -429,7 +429,7 @@ fn assert_native_matches_rxm(src: &str) {
     assert_native_matches_rxm_in(Language::Redextape, src);
 }
 
-const EXAMPLE_DEMOS: &[&str] = &["map-fold", "countdown", "shapes", "parse-digits"];
+const EXAMPLE_DEMOS: &[&str] = &["map-fold", "countdown", "shapes", "parse-digits", "box-span"];
 
 #[test]
 fn native_oracle_on_the_rewritten_examples() {
@@ -2101,8 +2101,10 @@ const C_LETTER_DEMOS: &[&str] = &["list<char> main() { return \"hi\"; }", "nat m
 
 /// A library call in a `for` initializer, which λ refuses. A copy of `three_way_oracle.rs`'s
 /// `C_LAMBDA_REFUSED_DEMOS`, kept equal to it the same way.
-const C_LAMBDA_REFUSED_DEMOS: &[&str] =
-    &["nat main() { nat s = 0; for (nat i = length({1, 2}); i > 0; i--) s += i; return s; }"];
+const C_LAMBDA_REFUSED_DEMOS: &[&str] = &[
+    "nat main() { nat s = 0; for (nat i = length({1, 2}); i > 0; i--) s += i; return s; }",
+    "nat main() { nat s = 0; for (nat i = 0, k = length({1, 2}); i < k; i++) s += k; return s; }",
+];
 
 /// A copy of `three_way_oracle.rs`'s `C_EVERYDAY_FAULT_DEMOS`, kept equal to it the same way.
 const C_EVERYDAY_FAULT_DEMOS: &[&str] = &[
@@ -2131,6 +2133,74 @@ fn native_matches_rxm_interp_on_the_c_everyday_demos() {
 #[test]
 fn a_c_everyday_fault_diverges_on_native() {
     for src in C_EVERYDAY_FAULT_DEMOS {
+        match (run_in(Language::C, src), run_native(&core_of_in(Language::C, src), DEFAULT_CAPS)) {
+            (Err(RunError::Runtime(e)), NativeRun::Fault(words)) => assert_eq!(words, e.message, "{src}"),
+            (r, n) => panic!("expected reference Runtime + native Fault for {src}:\n  reference={r:?}\n  native={n:?}"),
+        }
+    }
+}
+
+/// rxC's typedefs, declarations of several names and the list library's newer functions: a chain of
+/// typedefs over `nat` and a list, `typedef list<char> string`, an untagged struct's typedef given by a
+/// designated initializer, a compound literal and a list, a tagged struct's typedef beside its tag, one
+/// named as its tag, untagged and tagged `enum` typedefs, declarators that read the ones before them,
+/// two `for` variables, the second read from the first, in a loop that turns and in one that leaves on its
+/// first turn, and `min`, `max`, `take`, `skip`, `nth` and `strcat`, which a local `min` shadows. A copy of
+/// `redextape-core`'s `three_way_oracle.rs` `C_TYPEDEF_STDLIB_DEMOS`, kept equal to it by that file's
+/// `c_typedef_stdlib_demos_stay_synced_with_every_copy`.
+const C_TYPEDEF_STDLIB_DEMOS: &[&str] = &[
+    "typedef nat u64; typedef list<u64> nums; u64 main() { nums xs = {1, 2, 3}; return sum(xs); }",
+    "typedef list<char> string; nat main() { string s = \"12\"; return strlen(s); }",
+    "typedef struct { nat x, y; } pt; nat main() { pt a = {.x = 2, .y = 3}, b = (pt){.x = 4, .y = 5}; \
+     list<pt> ps = {a, b}; return nth(ps, 1).x + a.y; }",
+    "typedef struct s { nat v; } s_t; nat main() { struct s a = {.v = 3}; s_t b = a; return b.v; }",
+    "typedef struct pt { nat x; nat y; } pt; nat main() { pt p = {.x = 1, .y = 2}; struct pt q = p; \
+     return q.x + q.y; }",
+    "typedef enum { A = 1, B = 4 } kind_t; nat main() { kind_t k = B; \
+     switch (k) { case A: return 10; case B: return 20; default: return 0; } }",
+    "typedef enum kind { A, B = 5 } kind; nat main() { kind k = B; enum kind j = A; return k + j; }",
+    "nat main() { nat a = 1, b = a + 2, c = b * 3; a += 10; return a + b + c; }",
+    "nat main() { nat out = 0; for (nat i = 1, s = i + 1; i < 4; i++) { s += i; out = s; } return out; }",
+    "nat main() { for (nat a = 3, b = a + 1; ; ) { return a * 10 + b; } }",
+    "nat main() { return min(7, 3) * 10 + max(7, 3); }",
+    "list<nat> main() { return take({4, 5, 6}, 2); }",
+    "list<nat> main() { return take({4, 5}, 9); }",
+    "list<nat> main() { return take({4, 5}, 0); }",
+    "list<nat> main() { return skip({4, 5, 6}, 2); }",
+    "list<nat> main() { return skip({4, 5}, 9); }",
+    "nat main() { return nth({5, 6, 7}, 1); }",
+    "bool main() { return strcat(\"12\", \"3\") == \"123\"; }",
+    "nat main() { nat min = 9; return min + max(1, 2); }",
+];
+
+/// `strcat` of strings whose codes pass 63, which unary cannot hold. A copy of `three_way_oracle.rs`'s
+/// `C_TYPEDEF_STDLIB_LETTER_DEMOS`, kept equal to it the same way.
+const C_TYPEDEF_STDLIB_LETTER_DEMOS: &[&str] = &["list<char> main() { return strcat(\"hi\", \"!\"); }"];
+
+/// `nth` past a list's end. A copy of `three_way_oracle.rs`'s `C_TYPEDEF_STDLIB_FAULT_DEMOS`, kept equal
+/// to it the same way.
+const C_TYPEDEF_STDLIB_FAULT_DEMOS: &[&str] = &["nat main() { return nth({1, 2}, 5); }"];
+
+#[test]
+fn four_way_oracle_on_the_c_typedef_stdlib_demos() {
+    for (_, kind) in encodings() {
+        for src in C_TYPEDEF_STDLIB_DEMOS {
+            assert_four_way_in(Language::C, src, kind);
+        }
+    }
+}
+
+#[test]
+fn native_matches_rxm_interp_on_the_c_typedef_stdlib_demos() {
+    for src in C_TYPEDEF_STDLIB_DEMOS.iter().chain(C_TYPEDEF_STDLIB_LETTER_DEMOS) {
+        assert_native_matches_rxm_in(Language::C, src);
+    }
+}
+
+/// `nth` past a list's end is native's fault, worded as the reference words it.
+#[test]
+fn a_c_typedef_stdlib_fault_diverges_on_native() {
+    for src in C_TYPEDEF_STDLIB_FAULT_DEMOS {
         match (run_in(Language::C, src), run_native(&core_of_in(Language::C, src), DEFAULT_CAPS)) {
             (Err(RunError::Runtime(e)), NativeRun::Fault(words)) => assert_eq!(words, e.message, "{src}"),
             (r, n) => panic!("expected reference Runtime + native Fault for {src}:\n  reference={r:?}\n  native={n:?}"),
@@ -2754,6 +2824,9 @@ const OPTIMIZED: &[(&str, &[&str], Read)] = &[
     ("C_LETTER_DEMOS", C_LETTER_DEMOS, Read::C),
     ("C_LAMBDA_REFUSED_DEMOS", C_LAMBDA_REFUSED_DEMOS, Read::C),
     ("C_EVERYDAY_FAULT_DEMOS", C_EVERYDAY_FAULT_DEMOS, Read::C),
+    ("C_TYPEDEF_STDLIB_DEMOS", C_TYPEDEF_STDLIB_DEMOS, Read::C),
+    ("C_TYPEDEF_STDLIB_LETTER_DEMOS", C_TYPEDEF_STDLIB_LETTER_DEMOS, Read::C),
+    ("C_TYPEDEF_STDLIB_FAULT_DEMOS", C_TYPEDEF_STDLIB_FAULT_DEMOS, Read::C),
 ];
 
 /// The Core of every entry of `OPTIMIZED`, rxML in both modes, with its text.

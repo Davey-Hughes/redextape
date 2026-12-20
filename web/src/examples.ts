@@ -1,4 +1,6 @@
 import arithmetic from './examples/arithmetic.rxt?raw'
+import boxSpanC from './examples/box-span.rxc?raw'
+import boxSpan from './examples/box-span.rxt?raw'
 import closure from './examples/closure.rxt?raw'
 import countPassingMl from './examples/count-passing.rxml?raw'
 import countPassing from './examples/count-passing.rxt?raw'
@@ -221,6 +223,15 @@ export const EXAMPLES: readonly Example[] = [
     value: '15',
     outcomes: underEveryEncoding(EVERY_LEG_ENDS),
   },
+  {
+    id: 'box-span',
+    language: 'redextape',
+    title: 'box span',
+    description: 'the distance between the smallest and largest x of three points; every leg ends at 7',
+    text: boxSpan,
+    value: '7',
+    outcomes: underEveryEncoding(EVERY_LEG_ENDS),
+  },
   SUM_TO,
 ]
 
@@ -269,6 +280,13 @@ export const C_EXAMPLES: readonly Example[] = [
     parseDigitsC,
     'true',
     { ...EVERY_LEG_ENDS, lambda: 'unfinished' },
+  ),
+  c(
+    'box-span',
+    'box span',
+    'a typedef names a struct of points, and min and max find their width; every leg ends at 7',
+    boxSpanC,
+    '7',
   ),
   c('sum-to', 'sum_to(5)', 'a for loop adding 1 up to 5; every leg ends at 15', sumToC, '15'),
 ]

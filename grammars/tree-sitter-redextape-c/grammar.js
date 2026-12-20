@@ -28,7 +28,7 @@ const LEVELS = [
 // `Void` and `RESERVED` in the C lexer.
 const UNSUPPORTED = [
   'void', 'auto', 'const', 'double', 'extern', 'float', 'goto', 'inline', 'int', 'long', 'register',
-  'restrict', 'short', 'signed', 'sizeof', 'static', 'typedef', 'union', 'unsigned', 'volatile',
+  'restrict', 'short', 'signed', 'sizeof', 'static', 'union', 'unsigned', 'volatile',
 ]
 
 // `{` at a statement's start opens a block, so an expression statement cannot START with a list
@@ -68,14 +68,16 @@ module.exports = grammar({
   reserved: {
     global: _ => [
       'if', 'else', 'while', 'for', 'return', 'break', 'continue', 'switch', 'case', 'default', 'struct', 'enum',
-      'true', 'false', 'nat', 'bool', 'list', 'char', 'do',
+      'true', 'false', 'nat', 'bool', 'list', 'char', 'do', 'typedef',
       ...UNSUPPORTED,
     ],
   },
 
   // A name followed by `.` starts a member read in an expression and a member path in a stored-into
   // target alike, and only the token after the path tells them apart, as `simple_inner` looks ahead.
-  conflicts: $ => [[$._primary, $._member_target]],
+  // `(name)` before `{` is a compound literal's type, and before anything else a parenthesized name:
+  // only the token after the `)` tells them apart.
+  conflicts: $ => [[$._primary, $._member_target], [$._primary, $._type_name]],
 
   // EXACTLY the code points `is_ascii_whitespace()` accepts: TAB, LF, FF, CR, SPACE. Vertical tab and
   // no-break space are not whitespace to the lexer. `tests/c.rs` asks the parser itself, the only
@@ -83,7 +85,13 @@ module.exports = grammar({
   extras: $ => [/[\t\n\f\r ]/, $.comment],
 
   rules: {
-    source_file: $ => repeat(choice($.function_definition, $.enum_declaration, $.struct_declaration, $.unsupported_keyword)),
+    source_file: $ => repeat(choice(
+      $.function_definition,
+      $.enum_declaration,
+      $.struct_declaration,
+      $.type_definition,
+      $.unsupported_keyword,
+    )),
 
     // Keep unsupported words reserved inside functions and recover at the next top-level item.
     unsupported_keyword: _ => choice(...UNSUPPORTED),
@@ -102,10 +110,35 @@ module.exports = grammar({
 
     enumerator: $ => seq(field('name', $.identifier), optional(seq('=', field('value', choice($.number, $.char))))),
 
-    // `struct tag { T member; … };`: a tag, and one member to a declaration.
+    // `struct tag { T member; … };`: a tag, and its members.
     struct_declaration: $ => seq('struct', field('name', $.identifier), '{', repeat1($.member_declaration), '}', ';'),
 
-    member_declaration: $ => seq(field('type', $._type), field('name', $.identifier), ';'),
+    // `T a;` or `T a, b;`: one type and every member that has it, as `member` reads them.
+    member_declaration: $ => seq(field('type', $._type), commaSeparated(field('name', $.identifier)), ';'),
+
+    // `typedef T name;`, `typedef struct tag { … } name;` or `typedef enum tag { … } name;`, the tag
+    // optional, at the top level only: one name, as `typedef_decl` reads it.
+    type_definition: $ => seq(
+      'typedef',
+      field('type', choice($._type, $.struct_specifier, $.enum_specifier)),
+      field('name', $._type_name),
+      ';',
+    ),
+
+    // A `struct` or `enum` a typedef declares where it names it, its tag optional.
+    struct_specifier: $ => seq('struct', optional(field('name', $.identifier)), '{', repeat1($.member_declaration), '}'),
+
+    enum_specifier: $ => seq(
+      'enum',
+      optional(field('name', $.identifier)),
+      '{',
+      commaSeparated($.enumerator),
+      optional(','),
+      '}',
+    ),
+
+    // A typedef's name, where it is declared and wherever it stands for its type.
+    _type_name: $ => alias($.identifier, $.type_identifier),
 
     function_definition: $ => seq(
       field('type', $._type),
@@ -121,9 +154,9 @@ module.exports = grammar({
 
     parameter: $ => seq(field('type', $._type), field('name', $.identifier)),
 
-    // `nat`, `char`, `bool`, `list<T>`, `struct tag` and `enum tag`. `>>` lexes as two `>`, so `list<list<nat>>`
-    // closes twice: this grammar has no `>>` token at all.
-    _type: $ => choice($.primitive_type, $.list_type, $.struct_type, $.enum_type),
+    // `nat`, `char`, `bool`, `list<T>`, `struct tag`, `enum tag` and a typedef's name. `>>` lexes as two
+    // `>`, so `list<list<nat>>` closes twice: this grammar has no `>>` token at all.
+    _type: $ => choice($.primitive_type, $.list_type, $.struct_type, $.enum_type, $._type_name),
 
     struct_type: $ => seq('struct', field('name', $.identifier)),
 
@@ -219,9 +252,12 @@ module.exports = grammar({
 
     continue_statement: _ => seq('continue', ';'),
 
-    // `T name = value`: always initialized, one name at a time. The value may be a designated
-    // initializer, which the front end takes where the written type holds a struct.
-    declaration: $ => seq(field('type', $._type), field('name', $.identifier), '=', field('value', $._initial)),
+    // `T a = e` or `T a = e, b = e`: every name initialized, each in turn, as `decl` reads them. A value
+    // may be a designated initializer, which the front end takes where the written type holds a struct.
+    declaration: $ => seq(
+      field('type', $._type),
+      commaSeparated(seq(field('name', $.identifier), '=', field('value', $._initial))),
+    ),
 
     // What a `for` clause other than the condition reads: `simple` without its `;`. Unlike a statement,
     // a clause may start with a list: `{` opens a block only at a statement's start.
@@ -295,8 +331,14 @@ module.exports = grammar({
 
     not_expression: $ => prec(7, seq('!', field('operand', choice($._operand, $.list)))),
 
-    // `(struct tag){.x = e, …}`: a struct's value wherever an expression stands.
-    compound_literal: $ => seq('(', field('type', $.struct_type), ')', field('value', $.initializer_list)),
+    // `(struct tag){.x = e, …}` or `(name){…}` through a typedef: a struct's value wherever an expression
+    // stands.
+    compound_literal: $ => seq(
+      '(',
+      field('type', choice($.struct_type, $._type_name)),
+      ')',
+      field('value', $.initializer_list),
+    ),
 
     // `{.x = e, .y = e}`, each member named once, a trailing comma allowed.
     initializer_list: $ => seq('{', commaSeparated($.designator), optional(','), '}'),

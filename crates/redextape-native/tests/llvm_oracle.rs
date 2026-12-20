@@ -72,7 +72,7 @@ fn assert_cross_backend_agree(src: &str) {
     assert_cross_backend_agree_in(Language::Redextape, src);
 }
 
-const EXAMPLE_DEMOS: &[&str] = &["map-fold", "countdown", "shapes", "parse-digits"];
+const EXAMPLE_DEMOS: &[&str] = &["map-fold", "countdown", "shapes", "parse-digits", "box-span"];
 
 #[test]
 fn llvm_oracle_on_the_rewritten_examples() {
@@ -1309,8 +1309,10 @@ const C_LETTER_DEMOS: &[&str] = &["list<char> main() { return \"hi\"; }", "nat m
 
 /// A library call in a `for` initializer, which λ refuses. A copy of `three_way_oracle.rs`'s
 /// `C_LAMBDA_REFUSED_DEMOS`, kept equal to it the same way.
-const C_LAMBDA_REFUSED_DEMOS: &[&str] =
-    &["nat main() { nat s = 0; for (nat i = length({1, 2}); i > 0; i--) s += i; return s; }"];
+const C_LAMBDA_REFUSED_DEMOS: &[&str] = &[
+    "nat main() { nat s = 0; for (nat i = length({1, 2}); i > 0; i--) s += i; return s; }",
+    "nat main() { nat s = 0; for (nat i = 0, k = length({1, 2}); i < k; i++) s += k; return s; }",
+];
 
 /// A copy of `three_way_oracle.rs`'s `C_EVERYDAY_FAULT_DEMOS`, kept equal to it the same way.
 const C_EVERYDAY_FAULT_DEMOS: &[&str] = &[
@@ -1330,6 +1332,71 @@ fn reference_cranelift_llvm_agree_on_the_c_everyday_demos() {
 #[test]
 fn cranelift_and_llvm_fault_on_a_c_everyday_fault_demo() {
     for src in C_EVERYDAY_FAULT_DEMOS {
+        let Err(RunError::Runtime(fault)) = run_in(Language::C, src) else {
+            panic!("the reference must fault on `{src}`")
+        };
+        let core = core_of_in(Language::C, src);
+        for opt in OPT_LEVELS {
+            let cl = run_native_with(&core, DEFAULT_CAPS, Codegen::Cranelift { opt });
+            assert!(matches!(&cl, NativeRun::Fault(m) if *m == fault.message), "cranelift {opt:?} `{src}`: {cl:?}");
+            let llvm = run_native_with(&core, DEFAULT_CAPS, Codegen::Llvm { opt });
+            assert!(matches!(&llvm, NativeRun::Fault(m) if *m == fault.message), "llvm {opt:?} `{src}`: {llvm:?}");
+        }
+    }
+}
+
+/// rxC's typedefs, declarations of several names and the list library's newer functions: a chain of
+/// typedefs over `nat` and a list, `typedef list<char> string`, an untagged struct's typedef given by a
+/// designated initializer, a compound literal and a list, a tagged struct's typedef beside its tag, one
+/// named as its tag, untagged and tagged `enum` typedefs, declarators that read the ones before them,
+/// two `for` variables, the second read from the first, in a loop that turns and in one that leaves on its
+/// first turn, and `min`, `max`, `take`, `skip`, `nth` and `strcat`, which a local `min` shadows. A copy of
+/// `redextape-core`'s `three_way_oracle.rs` `C_TYPEDEF_STDLIB_DEMOS`, kept equal to it by that file's
+/// `c_typedef_stdlib_demos_stay_synced_with_every_copy`.
+const C_TYPEDEF_STDLIB_DEMOS: &[&str] = &[
+    "typedef nat u64; typedef list<u64> nums; u64 main() { nums xs = {1, 2, 3}; return sum(xs); }",
+    "typedef list<char> string; nat main() { string s = \"12\"; return strlen(s); }",
+    "typedef struct { nat x, y; } pt; nat main() { pt a = {.x = 2, .y = 3}, b = (pt){.x = 4, .y = 5}; \
+     list<pt> ps = {a, b}; return nth(ps, 1).x + a.y; }",
+    "typedef struct s { nat v; } s_t; nat main() { struct s a = {.v = 3}; s_t b = a; return b.v; }",
+    "typedef struct pt { nat x; nat y; } pt; nat main() { pt p = {.x = 1, .y = 2}; struct pt q = p; \
+     return q.x + q.y; }",
+    "typedef enum { A = 1, B = 4 } kind_t; nat main() { kind_t k = B; \
+     switch (k) { case A: return 10; case B: return 20; default: return 0; } }",
+    "typedef enum kind { A, B = 5 } kind; nat main() { kind k = B; enum kind j = A; return k + j; }",
+    "nat main() { nat a = 1, b = a + 2, c = b * 3; a += 10; return a + b + c; }",
+    "nat main() { nat out = 0; for (nat i = 1, s = i + 1; i < 4; i++) { s += i; out = s; } return out; }",
+    "nat main() { for (nat a = 3, b = a + 1; ; ) { return a * 10 + b; } }",
+    "nat main() { return min(7, 3) * 10 + max(7, 3); }",
+    "list<nat> main() { return take({4, 5, 6}, 2); }",
+    "list<nat> main() { return take({4, 5}, 9); }",
+    "list<nat> main() { return take({4, 5}, 0); }",
+    "list<nat> main() { return skip({4, 5, 6}, 2); }",
+    "list<nat> main() { return skip({4, 5}, 9); }",
+    "nat main() { return nth({5, 6, 7}, 1); }",
+    "bool main() { return strcat(\"12\", \"3\") == \"123\"; }",
+    "nat main() { nat min = 9; return min + max(1, 2); }",
+];
+
+/// `strcat` of strings whose codes pass 63, which unary cannot hold. A copy of `three_way_oracle.rs`'s
+/// `C_TYPEDEF_STDLIB_LETTER_DEMOS`, kept equal to it the same way.
+const C_TYPEDEF_STDLIB_LETTER_DEMOS: &[&str] = &["list<char> main() { return strcat(\"hi\", \"!\"); }"];
+
+/// `nth` past a list's end. A copy of `three_way_oracle.rs`'s `C_TYPEDEF_STDLIB_FAULT_DEMOS`, kept equal
+/// to it the same way.
+const C_TYPEDEF_STDLIB_FAULT_DEMOS: &[&str] = &["nat main() { return nth({1, 2}, 5); }"];
+
+#[test]
+fn reference_cranelift_llvm_agree_on_the_c_typedef_stdlib_demos() {
+    for src in C_TYPEDEF_STDLIB_DEMOS.iter().chain(C_TYPEDEF_STDLIB_LETTER_DEMOS) {
+        assert_cross_backend_agree_in(Language::C, src);
+    }
+}
+
+/// `nth` past a list's end: both codegens fault at every level, with the reference's words.
+#[test]
+fn cranelift_and_llvm_fault_on_a_c_typedef_stdlib_fault_demo() {
+    for src in C_TYPEDEF_STDLIB_FAULT_DEMOS {
         let Err(RunError::Runtime(fault)) = run_in(Language::C, src) else {
             panic!("the reference must fault on `{src}`")
         };
@@ -1907,6 +1974,9 @@ const OPTIMIZED: &[(&str, &[&str], Read)] = &[
     ("C_LETTER_DEMOS", C_LETTER_DEMOS, Read::C),
     ("C_LAMBDA_REFUSED_DEMOS", C_LAMBDA_REFUSED_DEMOS, Read::C),
     ("C_EVERYDAY_FAULT_DEMOS", C_EVERYDAY_FAULT_DEMOS, Read::C),
+    ("C_TYPEDEF_STDLIB_DEMOS", C_TYPEDEF_STDLIB_DEMOS, Read::C),
+    ("C_TYPEDEF_STDLIB_LETTER_DEMOS", C_TYPEDEF_STDLIB_LETTER_DEMOS, Read::C),
+    ("C_TYPEDEF_STDLIB_FAULT_DEMOS", C_TYPEDEF_STDLIB_FAULT_DEMOS, Read::C),
 ];
 
 /// The optimized program of every entry of `OPTIMIZED` that lowers, rxML in both modes, with its text

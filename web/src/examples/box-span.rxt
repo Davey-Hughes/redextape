@@ -1,0 +1,24 @@
+struct Point {
+    x: Nat,
+    y: Nat,
+}
+
+fn span(pts: List<Point>) -> Nat {
+    let mut lo = head(pts).x;
+    let mut hi = lo;
+    for p in pts.skip(1) {
+        lo = if p.x < lo {
+            p.x
+        } else {
+            lo
+        };
+        hi = if p.x > hi {
+            p.x
+        } else {
+            hi
+        };
+    }
+    hi - lo
+}
+
+span([Point { x: 5, y: 1 }, Point { x: 2, y: 4 }, Point { x: 9, y: 3 }])

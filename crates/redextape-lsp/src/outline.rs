@@ -89,7 +89,14 @@ pub(crate) fn outline(nav: &NameIndex, text: &str) -> Vec<OutlineNode> {
             None => roots.push(node),
         };
 
-    for o in nav.definitions() {
+    // By where each construct starts, which is source order for every form whose name comes first.
+    // An rxC `typedef struct { … } point;` names its type after the members that nest under it, so
+    // its definition is taken from where its extent starts, ahead of theirs. A stable sort keeps
+    // definitions starting at one offset in source order.
+    let mut definitions: Vec<_> = nav.definitions().collect();
+    definitions.sort_by_key(|o| o.extent().map_or(o.span.start, |e| e.start));
+
+    for o in definitions {
         // A definition an outline does not list — a `.rxt` parameter. Filtered here rather than in
         // the index, which keeps it navigable, and inside this loop's own iteration — before the
         // stack work below ever runs for it — so it can neither become a parent nor be attached as

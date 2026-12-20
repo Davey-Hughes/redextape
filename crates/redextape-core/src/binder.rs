@@ -147,7 +147,10 @@ impl<'a> Binder<'a> {
     /// Introduce `name`, and answer the scope that has it. Emits the definition event here, so a
     /// binding and the occurrence that records it cannot get out of step.
     fn bind(&mut self, scope: usize, name: &'a str, span: Span, kind: DefKind, extent: Option<Span>) -> usize {
-        let ns = if matches!(kind, DefKind::TypeParam | DefKind::SumType | DefKind::RecordType | DefKind::NatConsts) {
+        let ns = if matches!(
+            kind,
+            DefKind::TypeParam | DefKind::SumType | DefKind::RecordType | DefKind::NatConsts | DefKind::TypeAlias
+        ) {
             Ns::Type
         } else {
             Ns::Value
@@ -258,6 +261,7 @@ impl<'a> Binder<'a> {
                     (name, name_span, span, DefKind::SumType)
                 }
                 Stmt::RecordType { name, name_span, span, .. } => (name, name_span, span, DefKind::RecordType),
+                Stmt::TypeAlias { name, name_span, span, .. } => (name, name_span, span, DefKind::TypeAlias),
                 _ => continue,
             };
             if HEADER_TYPE_NAMES.contains(&name.as_str()) || self.resolve(cur, name, Ns::Type).is_some() {
@@ -394,7 +398,9 @@ impl<'a> Binder<'a> {
         match &ty.kind {
             TypeExprKind::Named { name, name_span, args } => {
                 let def = self.resolve(scope, name, Ns::Type);
-                if def.is_some() || self.library_types.contains(name.as_str()) {
+                // A name at no width is a type no source writes again, as an rxC declarator after the
+                // first: its declaration's written type already mentions it.
+                if name_span.start < name_span.end && (def.is_some() || self.library_types.contains(name.as_str())) {
                     self.events.push(Ev::Ref { name, span: *name_span, def });
                 }
                 for a in args {
@@ -499,7 +505,8 @@ impl<'a> Binder<'a> {
             // The type is found by name, as `typeck::infer_record_lit` finds it, and each written label
             // through it. A shorthand label is its own value, so it is the variable it names and nothing
             // else: one span holds one occurrence.
-            Expr::RecordLit { name, name_span, fields, base, .. } => {
+            Expr::RecordLit { name, name_span, fields, base, written, .. } => {
+                self.types(scope, written.as_ref());
                 // A zero-width name is the type an rxC initializer takes from its declaration, which
                 // that declaration's own type already mentions.
                 if name_span.start < name_span.end
@@ -636,6 +643,12 @@ impl<'a> Binder<'a> {
                 Stmt::Error { .. } | Stmt::NatConsts { .. } => {
                     i += 1;
                 }
+                // An rxC `typedef`'s name was defined before the walk; the type it stands for mentions
+                // the declared types.
+                Stmt::TypeAlias { target, .. } => {
+                    self.types(cur, Some(target));
+                    i += 1;
+                }
                 // The name and fields were defined before the walk (`declare_types`); the field types
                 // mention the declaration's own parameters and the declared types.
                 Stmt::RecordType { type_params, fields, .. } => {
@@ -681,7 +694,7 @@ impl<'a> Binder<'a> {
                 // which the condition, the step and the body all see; the body's own names branch
                 // again and reach none of the others.
                 Stmt::StepLoop { init, cond, step, body, .. } => {
-                    let inner = init.as_deref().map_or(cur, |s| self.clause(s, cur, work));
+                    let inner = init.iter().fold(cur, |scope, s| self.clause(s, scope, work));
                     work.extend(cond.as_ref().map(|c| Work::E(c, inner)));
                     if let Some(step) = step.as_deref() {
                         self.clause(step, inner, work);

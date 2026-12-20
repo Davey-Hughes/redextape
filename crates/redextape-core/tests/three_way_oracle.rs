@@ -3531,7 +3531,7 @@ fn every_task_gives_the_same_value_in_each_language() {
 
 /// Both native oracles copy these stems so the sync check catches a backend dropping a case.
 /// Each oracle reads the web file so an edit to an example reaches every backend.
-const EXAMPLE_DEMOS: &[&str] = &["map-fold", "countdown", "shapes", "parse-digits"];
+const EXAMPLE_DEMOS: &[&str] = &["map-fold", "countdown", "shapes", "parse-digits", "box-span"];
 
 #[test]
 fn three_way_oracle_on_the_rewritten_examples() {
@@ -3767,6 +3767,7 @@ fn three_way_c_faults_diverge_on_all_backends() {
 fn three_way_oracle_on_the_c_examples() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/examples");
     let want = [
+        ("box-span", "7"),
         ("countdown", "{4, 3, 2, 1}"),
         ("fact", "24"),
         ("is-even", "true"),
@@ -3906,10 +3907,12 @@ const C_EVERYDAY_DEMOS: &[&str] = &[
 /// `C_EVERYDAY_DEMOS` is.
 const C_LETTER_DEMOS: &[&str] = &["list<char> main() { return \"hi\"; }", "nat main() { return strlen(\"abc\"); }"];
 
-/// A library call in a `for` initializer, which λ refuses as it refuses any call there; the reference and
-/// both TM legs run it. Copied as `C_EVERYDAY_DEMOS` is.
-const C_LAMBDA_REFUSED_DEMOS: &[&str] =
-    &["nat main() { nat s = 0; for (nat i = length({1, 2}); i > 0; i--) s += i; return s; }"];
+/// A library call in a `for` initializer, for its first name and for a later one, which λ refuses as it
+/// refuses any call there; the reference and both TM legs run it. Copied as `C_EVERYDAY_DEMOS` is.
+const C_LAMBDA_REFUSED_DEMOS: &[&str] = &[
+    "nat main() { nat s = 0; for (nat i = length({1, 2}); i > 0; i--) s += i; return s; }",
+    "nat main() { nat s = 0; for (nat i = 0, k = length({1, 2}); i < k; i++) s += k; return s; }",
+];
 
 /// A `do` test that divides by zero, and the `parse` of the `parse-digits` example given an empty
 /// string: the reference faults, and λ and both TM legs run to their caps. Copied as
@@ -3925,7 +3928,7 @@ fn the_c_everyday_demos_run_to_their_values() {
     let want = ["6", "1", "1", "3", "9", "2", "2", "9", "6", "true", "true", "13", "2", "{2, 1, 3, 7, 2}", "27", "6"];
     assert_eq!(C_EVERYDAY_DEMOS.len(), want.len());
     let lists =
-        [(C_EVERYDAY_DEMOS, &want[..]), (C_LETTER_DEMOS, &["{104, 105}", "3"]), (C_LAMBDA_REFUSED_DEMOS, &["3"])];
+        [(C_EVERYDAY_DEMOS, &want[..]), (C_LETTER_DEMOS, &["{104, 105}", "3"]), (C_LAMBDA_REFUSED_DEMOS, &["3", "4"])];
     for (demos, want) in lists {
         for (src, want) in demos.iter().zip(want) {
             let value = run_in(Language::C, src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
@@ -3975,6 +3978,100 @@ fn c_everyday_demos_stay_synced_with_every_copy() {
         ("C_LETTER_DEMOS", C_LETTER_DEMOS.len()),
         ("C_LAMBDA_REFUSED_DEMOS", C_LAMBDA_REFUSED_DEMOS.len()),
         ("C_EVERYDAY_FAULT_DEMOS", C_EVERYDAY_FAULT_DEMOS.len()),
+    ]);
+}
+
+/// rxC's typedefs, declarations of several names and the list library's newer functions: a chain of
+/// typedefs over `nat` and a list, `typedef list<char> string`, an untagged struct's typedef given by a
+/// designated initializer, a compound literal and a list, a tagged struct's typedef beside its tag, one
+/// named as its tag, untagged and tagged `enum` typedefs, declarators that read the ones before them,
+/// two `for` variables, the second read from the first, in a loop that turns and in one that leaves on its
+/// first turn, and `min`, `max`, `take`, `skip`, `nth` and `strcat`, which a local `min` shadows. Every code
+/// is below 64, which the unary machine holds. Copied into `redextape-native`'s oracles and kept equal by
+/// `c_typedef_stdlib_demos_stay_synced_with_every_copy`.
+const C_TYPEDEF_STDLIB_DEMOS: &[&str] = &[
+    "typedef nat u64; typedef list<u64> nums; u64 main() { nums xs = {1, 2, 3}; return sum(xs); }",
+    "typedef list<char> string; nat main() { string s = \"12\"; return strlen(s); }",
+    "typedef struct { nat x, y; } pt; nat main() { pt a = {.x = 2, .y = 3}, b = (pt){.x = 4, .y = 5}; \
+     list<pt> ps = {a, b}; return nth(ps, 1).x + a.y; }",
+    "typedef struct s { nat v; } s_t; nat main() { struct s a = {.v = 3}; s_t b = a; return b.v; }",
+    "typedef struct pt { nat x; nat y; } pt; nat main() { pt p = {.x = 1, .y = 2}; struct pt q = p; \
+     return q.x + q.y; }",
+    "typedef enum { A = 1, B = 4 } kind_t; nat main() { kind_t k = B; \
+     switch (k) { case A: return 10; case B: return 20; default: return 0; } }",
+    "typedef enum kind { A, B = 5 } kind; nat main() { kind k = B; enum kind j = A; return k + j; }",
+    "nat main() { nat a = 1, b = a + 2, c = b * 3; a += 10; return a + b + c; }",
+    "nat main() { nat out = 0; for (nat i = 1, s = i + 1; i < 4; i++) { s += i; out = s; } return out; }",
+    "nat main() { for (nat a = 3, b = a + 1; ; ) { return a * 10 + b; } }",
+    "nat main() { return min(7, 3) * 10 + max(7, 3); }",
+    "list<nat> main() { return take({4, 5, 6}, 2); }",
+    "list<nat> main() { return take({4, 5}, 9); }",
+    "list<nat> main() { return take({4, 5}, 0); }",
+    "list<nat> main() { return skip({4, 5, 6}, 2); }",
+    "list<nat> main() { return skip({4, 5}, 9); }",
+    "nat main() { return nth({5, 6, 7}, 1); }",
+    "bool main() { return strcat(\"12\", \"3\") == \"123\"; }",
+    "nat main() { nat min = 9; return min + max(1, 2); }",
+];
+
+/// `strcat` of strings whose codes pass 63: unary reports `Overflow`, and every other leg runs it.
+/// Copied as `C_TYPEDEF_STDLIB_DEMOS` is.
+const C_TYPEDEF_STDLIB_LETTER_DEMOS: &[&str] = &["list<char> main() { return strcat(\"hi\", \"!\"); }"];
+
+/// `nth` past a list's end: the reference faults, and λ and both TM legs run to their caps. Copied as
+/// `C_TYPEDEF_STDLIB_DEMOS` is.
+const C_TYPEDEF_STDLIB_FAULT_DEMOS: &[&str] = &["nat main() { return nth({1, 2}, 5); }"];
+
+#[test]
+fn the_c_typedef_stdlib_demos_run_to_their_values() {
+    let want = [
+        "6", "2", "7", "3", "3", "20", "5", "23", "8", "34", "37", "{4, 5}", "{4, 5}", "{}", "{6}", "{}", "6", "true",
+        "11",
+    ];
+    assert_eq!(C_TYPEDEF_STDLIB_DEMOS.len(), want.len());
+    let lists = [(C_TYPEDEF_STDLIB_DEMOS, &want[..]), (C_TYPEDEF_STDLIB_LETTER_DEMOS, &["{104, 105, 33}"])];
+    for (demos, want) in lists {
+        for (src, want) in demos.iter().zip(want) {
+            let value = run_in(Language::C, src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+            let (prog, _) = Language::C.parse(src, ParseFor::Run);
+            let ty = result_type(&prog.unwrap()).unwrap();
+            assert_eq!(Language::C.value_text(&value, &ty, 100).as_deref(), Some(*want), "{src}");
+        }
+    }
+}
+
+#[test]
+fn three_way_oracle_on_the_c_typedef_stdlib_demos() {
+    for src in C_TYPEDEF_STDLIB_DEMOS {
+        assert_three_way_in(Language::C, src);
+    }
+}
+
+#[test]
+fn c_typedef_stdlib_letters_run_on_lambda_and_binary_while_unary_overflows() {
+    for src in C_TYPEDEF_STDLIB_LETTER_DEMOS {
+        assert_letters_run_on_lambda_and_binary_in(Language::C, src);
+    }
+}
+
+#[test]
+fn three_way_c_typedef_stdlib_faults_diverge_on_all_backends() {
+    for src in C_TYPEDEF_STDLIB_FAULT_DEMOS {
+        let reference = run_in(Language::C, src);
+        assert!(
+            matches!(&reference, Err(RunError::Runtime(e)) if e.message == "head of empty list"),
+            "{src}: {reference:?}"
+        );
+        assert_three_way_diverges_in(Language::C, src);
+    }
+}
+
+#[test]
+fn c_typedef_stdlib_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[
+        ("C_TYPEDEF_STDLIB_DEMOS", C_TYPEDEF_STDLIB_DEMOS.len()),
+        ("C_TYPEDEF_STDLIB_LETTER_DEMOS", C_TYPEDEF_STDLIB_LETTER_DEMOS.len()),
+        ("C_TYPEDEF_STDLIB_FAULT_DEMOS", C_TYPEDEF_STDLIB_FAULT_DEMOS.len()),
     ]);
 }
 
@@ -4924,6 +5021,9 @@ const SWEPT: &[(&str, &[&str], Read)] = &[
     ("C_LETTER_DEMOS", C_LETTER_DEMOS, Read::C),
     ("C_LAMBDA_REFUSED_DEMOS", C_LAMBDA_REFUSED_DEMOS, Read::C),
     ("C_EVERYDAY_FAULT_DEMOS", C_EVERYDAY_FAULT_DEMOS, Read::C),
+    ("C_TYPEDEF_STDLIB_DEMOS", C_TYPEDEF_STDLIB_DEMOS, Read::C),
+    ("C_TYPEDEF_STDLIB_LETTER_DEMOS", C_TYPEDEF_STDLIB_LETTER_DEMOS, Read::C),
+    ("C_TYPEDEF_STDLIB_FAULT_DEMOS", C_TYPEDEF_STDLIB_FAULT_DEMOS, Read::C),
 ];
 
 /// One program a swept list holds: its language, its options and its text.

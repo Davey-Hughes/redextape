@@ -44,10 +44,10 @@ cargo nextest run -p redextape-grammar-check
 
 | layer | what it does |
 |---|---|
-| `tree-sitter test` | `test/corpus/` holds **34** `tree-sitter test` cases, pinning tree shapes the differential cannot see: the dangling `else`, a block against a list, `a == b < c`, left-associative arithmetic, recursive `!`, where a comment ends, the struct, enum and `switch` shapes, where `?:` sits and how it groups, `do`, adjacent strings and characters |
-| `c::CORPUS` in `src/c.rs` | sixteen programs: the smallest, the five `C_DEMOS` of `three_way_oracle.rs`, the golden fixture, three more, the four `C_STRUCT_DEMOS` and two with characters, strings, `?:` and `do`, compared span for span; every one must also parse under `Language::C.parse` |
+| `tree-sitter test` | `test/corpus/` holds **37** `tree-sitter test` cases, pinning tree shapes the differential cannot see: the dangling `else`, a block against a list, `a == b < c`, left-associative arithmetic, recursive `!`, where a comment ends, the struct, enum and `switch` shapes, where `?:` sits and how it groups, `do`, adjacent strings and characters, and each form of `typedef` with declarations and members of several names |
+| `c::CORPUS` in `src/c.rs` | eighteen programs: the smallest, the five `C_DEMOS` of `three_way_oracle.rs`, the golden fixture, three more, the four `C_STRUCT_DEMOS`, two with characters, strings, `?:` and `do`, and two with typedefs and declarations of several names, compared span for span; every one must also parse under `Language::C.parse` |
 | `tests/c.rs` | every `.rxc` file in `web/src/examples`, chosen by `Language::from_extension`, and every input the `tree-sitter test` corpus holds, each held to the front end's parser and to the classifier |
-| `tests/golden.rs` | the fixtures *a commented function and its call*, *shapes with structs, enumerators and switch* and *a string of digits read by a do loop*, written to `grammars/capture-golden.json` and compared there with the committed `.wasm` by `web/tests/browser/grammar-differential.test.ts` |
+| `tests/golden.rs` | the fixtures *a commented function and its call*, *typedefs and declarations of several names*, *shapes with structs, enumerators and switch* and *a string of digits read by a do loop*, written to `grammars/capture-golden.json` and compared there with the committed `.wasm` by `web/tests/browser/grammar-differential.test.ts` |
 
 `compare()` refuses a source whose tree holds an ERROR or MISSING node before it compares anything,
 for the mini-language README's reason: a classifier that drops garbage and a grammar that parks it in
@@ -312,15 +312,17 @@ copy adapted.
 
 ## What the grammar covers
 
-`grammar.js` is **340 lines**. `queries/highlights.scm` holds **14 patterns** over **14 capture
-names**, and `CAPTURE_CLASSES` has **14 rows**, one per name, which project onto **8** distinct
+`grammar.js` is **382 lines**. `queries/highlights.scm` holds **15 patterns** over **15 capture
+names**, and `CAPTURE_CLASSES` has **15 rows**, one per name, which project onto **8** distinct
 `TokenClass` values. Both directions are checked: every capture has a row, and every row is used.
 
-A program is typed top-level functions, `struct` declarations of typed members, and `enum`
-declarations whose enumerators may take a number or a character. Types are `nat`, `char`, `bool`, `list<T>`, `struct s` and
-`enum e`, recursively; a nested
+A program is typed top-level functions, `struct` declarations of typed members, `enum`
+declarations whose enumerators may take a number or a character, and `typedef`s, each naming one
+type: `typedef T name;`, or a `struct` or `enum` declared in place, its tag optional. A member
+declaration may name several members of one type, `nat x, y;`. Types are `nat`, `char`, `bool`,
+`list<T>`, `struct s`, `enum e` and a typedef's name, recursively; a nested
 `>>` is two `>` tokens, as the lexer reads it. Statements are blocks, the empty statement,
-declarations (always initialized), `=` and the five compound assignments to a name or a member path
+declarations of one or more names, each initialized (`nat a = 1, b = a + 2`), `=` and the five compound assignments to a name or a member path
 such as `p.a.x`, prefix and postfix `++` and `--` on either, `switch` with `case` labels (a number,
 a character or a name), which may stack, and `default`, which can appear before or after `case` sections.
 There are also expression statements, `if` with an optional `else` that binds to the nearest
@@ -331,7 +333,7 @@ which groups to the right, then `||`, `&&`,
 `== !=`, `< <= > >=`, `+ -`, `* / %`, all left-associative, then recursive prefix `!`, member reads `e.x`, calls on a name,
 parentheses, names, naturals, booleans, characters such as `'a'` and `'\n'`, strings, of which
 adjacent ones are one value of several `string` tokens, `{…}` lists, `{.x = …}` initializer lists and
-`(struct s){…}` compound literals. `a == b < c` is `a == (b < c)`, and a `?:` that is an operand of a
+`(struct s){…}` or `(name){…}` compound literals, `name` a typedef's. `a == b < c` is `a == (b < c)`, and a `?:` that is an operand of a
 binary operator needs parentheses, as `1 + (a ? 2 : 3)`, which the C parser reads the same way.
 
 **A literal takes the escapes the front end takes and no others**: `\n \t \r \a \b \f \v \\ \' \" \?`.

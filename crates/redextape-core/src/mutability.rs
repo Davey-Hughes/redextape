@@ -64,12 +64,16 @@ fn stmt<'a>(
         }
         Stmt::Assert { cond, .. } => exprs.push(cond),
         Stmt::StepLoop { init, cond, step, body, .. } => {
-            stmts.extend(init.as_deref_mut());
+            stmts.extend(init.iter_mut());
             exprs.extend(cond.as_mut());
             stmts.extend(step.as_deref_mut());
             blocks.push(body);
         }
-        Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } | Stmt::NatConsts { .. } => {}
+        Stmt::Error { .. }
+        | Stmt::SumType { .. }
+        | Stmt::RecordType { .. }
+        | Stmt::NatConsts { .. }
+        | Stmt::TypeAlias { .. } => {}
     }
 }
 
@@ -142,7 +146,7 @@ mod tests {
                 Stmt::Expr(crate::ast::Expr::Block { block, .. }) => stack.extend(block.stmts.iter().rev()),
                 Stmt::StepLoop { init, body, .. } => {
                     stack.extend(body.stmts.iter().rev());
-                    stack.extend(init.as_deref());
+                    stack.extend(init.iter().rev());
                 }
                 _ => {}
             }

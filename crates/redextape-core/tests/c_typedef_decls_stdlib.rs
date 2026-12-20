@@ -1,0 +1,562 @@
+//! rxC `typedef`, declarations of more than one name, and the list helpers added with them: each refused
+//! program's message and place, a struct reached through a typedef, a declaration's names and their
+//! scopes, and the names a typedef gives navigation and hover. The demos' values on every leg are
+//! `three_way_oracle.rs`'s `C_TYPEDEF_STDLIB_DEMOS`.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::pedantic)]
+
+use redextape_core::ast::{Block, Program, Stmt};
+use redextape_core::binder;
+use redextape_core::hover;
+use redextape_core::language::{Language, ParseFor};
+use redextape_core::library;
+use redextape_core::nav::DefKind;
+use redextape_core::value::Value;
+use redextape_core::{RunError, analyze_in, run_in};
+
+fn parse(src: &str) -> Program {
+    let (prog, diags) = Language::C.parse(src, ParseFor::Run);
+    assert_eq!(diags, Vec::new(), "{src}");
+    prog.unwrap()
+}
+
+/// `src`'s value, or why it has none, with each diagnostic's message.
+fn value(src: &str) -> Result<Value, String> {
+    run_in(Language::C, src).map_err(|e| match e {
+        RunError::Static(diags) => diags.iter().map(|d| d.message.clone()).collect::<Vec<_>>().join("; "),
+        RunError::Runtime(e) => format!("{e:?}"),
+    })
+}
+
+/// The body of the function `name`.
+fn body<'a>(program: &'a Program, name: &str) -> &'a Block {
+    program
+        .block
+        .stmts
+        .iter()
+        .find_map(|s| match s {
+            Stmt::Fn { name: n, body, .. } if n == name => Some(body),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no function `{name}`"))
+}
+
+/// Each refused program, its message, a piece of it found once, and the part of that piece the
+/// message is placed at.
+fn assert_refusals(cases: &[(&str, &str, &str, &str)]) {
+    let mut got = Vec::new();
+    let mut want = Vec::new();
+    for &(src, message, context, marked) in cases {
+        assert_eq!(src.matches(context).count(), 1, "{context:?} in {src}");
+        let start = src.find(context).unwrap() + context.find(marked).unwrap();
+        let diags = analyze_in(Language::C, src).diagnostics;
+        got.push((src, diags.iter().map(|d| (d.message.clone(), d.span.start, d.span.end)).collect::<Vec<_>>()));
+        want.push((src, vec![(message.to_string(), start, start + marked.len())]));
+    }
+    assert_eq!(got, want);
+}
+
+#[test]
+fn each_typedef_refusal_is_worded_and_placed() {
+    assert_refusals(&[
+        (
+            "nat main() { typedef nat n; return 1; }",
+            "a `typedef` is declared at the top level only",
+            "typedef nat n",
+            "typedef",
+        ),
+        (
+            "typedef nat u64; typedef bool u64; nat main() { return 1; }",
+            "the typedef `u64` is declared twice",
+            "bool u64",
+            "u64",
+        ),
+        (
+            "typedef struct { nat x; } point; nat main() { struct point p = {.x = 1}; return p.x; }",
+            "no `struct point` is declared",
+            "struct point p",
+            "point",
+        ),
+        ("typedef enum { A } k; nat main() { enum k v = A; return v; }", "no `enum k` is declared", "enum k v", "k"),
+        (
+            "struct p { nat x; }; typedef nat p; nat main() { return 1; }",
+            "`p` is already declared as `struct p`",
+            "nat p;",
+            "p",
+        ),
+        (
+            "typedef nat u64; nat u64() { return 1; } nat main() { return 1; }",
+            "`u64` is a typedef; choose another name",
+            "u64()",
+            "u64",
+        ),
+        (
+            "typedef nat u64; nat main() { nat u64 = 3; return 1; }",
+            "`u64` is a typedef; choose another name",
+            "nat u64 =",
+            "u64",
+        ),
+        (
+            "typedef nat u64; nat main() { nat a = 1, u64 = a; return 1; }",
+            "`u64` is a typedef; choose another name",
+            "u64 = a",
+            "u64",
+        ),
+        (
+            "typedef nat u64; nat f(nat u64) { return 1; } nat main() { return f(2); }",
+            "`u64` is a typedef; choose another name",
+            "nat u64)",
+            "u64",
+        ),
+        (
+            "typedef nat u64; nat main() { return u64; }",
+            "a type cannot stand in an expression: `u64`",
+            "return u64",
+            "u64",
+        ),
+        ("typedef nat u64; nat main() { return (u64) 1; }", "a cast is not supported in rxC", "(u64) 1", "u64"),
+        (
+            "typedef nat a, b; nat main() { return 1; }",
+            "declaring more than one typedef at once is not supported in rxC",
+            "a, b",
+            ",",
+        ),
+        (
+            "struct p { nat x; }; typedef struct { nat y; } p; nat main() { return 1; }",
+            "`p` is already declared as `struct p`",
+            "} p;",
+            "p",
+        ),
+        (
+            "typedef nat p; typedef enum { A } p; nat main() { return 1; }",
+            "the typedef `p` is declared twice",
+            "} p;",
+            "p",
+        ),
+        ("typedef nat A; enum { A }; nat main() { return 1; }", "`A` is a typedef; choose another name", "{ A }", "A"),
+        (
+            "enum { A }; typedef nat A; nat main() { return 1; }",
+            "`A` is an enumerator of an anonymous `enum`; choose another name",
+            "nat A;",
+            "A",
+        ),
+        (
+            "typedef enum { A, B } k; nat main() { nat A = 1; return A; }",
+            "`A` is an enumerator of `k`; choose another name",
+            "nat A =",
+            "A",
+        ),
+        ("typedef nat *p; nat main() { return 1; }", "a pointer is not supported in rxC", "nat *p", "*"),
+        ("typedef struct s { nat v; } *p; nat main() { return 1; }", "a pointer is not supported in rxC", "} *p", "*"),
+        ("typedef nat a[3]; nat main() { return 1; }", "an array is not supported in rxC", "a[3]", "["),
+        ("typedef nat (*p); nat main() { return 1; }", "a pointer is not supported in rxC", "(*p)", "*"),
+        ("typedef nat (*p)[3]; nat main() { return 1; }", "a pointer is not supported in rxC", "(*p)", "*"),
+        ("typedef void v; nat main() { return 1; }", "`void` is not supported in rxC", "void v", "void"),
+    ]);
+}
+
+/// The checker's own types and the names compiled headers reserve are no typedef's to take.
+#[test]
+fn a_typedef_cannot_take_a_built_in_types_name() {
+    assert_refusals(&[
+        (
+            "typedef list<nat> Nat; nat main() { return 1; }",
+            "`Nat` is a built-in type and cannot be declared",
+            "Nat;",
+            "Nat",
+        ),
+        (
+            "typedef nat Bool; nat main() { return 1; }",
+            "`Bool` is a built-in type and cannot be declared",
+            "Bool;",
+            "Bool",
+        ),
+        ("typedef nat Unit; nat main() { return 1; }", "`Unit` is reserved by compiled headers", "Unit;", "Unit"),
+    ]);
+}
+
+/// A typedef of a function is refused once by name, and the typedef and the functions after it are read,
+/// also when its parameters hold a function of their own, whose header is not the next function's, and
+/// when what is refused is its return type. Each is marked at the start of the piece beside it.
+#[test]
+fn a_function_typedef_is_refused_by_name_and_what_follows_is_read() {
+    let mut got = Vec::new();
+    let mut want = Vec::new();
+    for (typedef, what, piece, marked) in [
+        ("typedef nat f(nat);", "a function type", "(nat)", "("),
+        ("typedef nat f(nat g(nat), nat n);", "a function type", "(nat g", "("),
+        ("typedef struct s { nat v; } f(nat);", "a function type", "(nat)", "("),
+        ("typedef nat (f)(nat);", "a function type", "(nat)", "("),
+        ("typedef nat (f)(nat g(nat));", "a function type", "(nat g", "("),
+        ("typedef nat (f);", "a parenthesized name", "(f)", "("),
+        ("typedef nat (*f)(nat);", "a function pointer", "*f", "*"),
+        ("typedef nat (*f)(nat (*g)(nat), nat h(nat));", "a function pointer", "*f", "*"),
+        ("typedef void f(nat);", "`void`", "void", "void"),
+        ("typedef void (*f)(nat g(nat));", "`void`", "void", "void"),
+        ("typedef list<void> f(nat g(nat));", "`void`", "void", "void"),
+        ("typedef nat *f(nat g(nat));", "a pointer", "*f", "*"),
+        ("typedef nat **f(nat g(nat));", "a pointer", "**f", "*"),
+        ("typedef nat *(*f)(nat g(nat));", "a pointer", "*(", "*"),
+        ("typedef struct s { nat v; } *f(nat g(nat));", "a pointer", "*f", "*"),
+    ] {
+        let src = format!("{typedef} typedef nat u64; u64 two() {{ return 2; }} nat main() {{ return two(); }}");
+        let at = src.find(piece).unwrap();
+        let diags = analyze_in(Language::C, &src).diagnostics;
+        let index = binder::nav(Language::C, &src).unwrap();
+        let defined: Vec<String> =
+            index.definitions().map(|o| o.name.clone()).filter(|n| *n != "s" && *n != "v").collect();
+        got.push((
+            typedef,
+            diags.iter().map(|d| (d.message.clone(), d.span.start, d.span.end)).collect::<Vec<_>>(),
+            defined,
+        ));
+        want.push((
+            typedef,
+            vec![(format!("{what} is not supported in rxC"), at, at + marked.len())],
+            ["u64", "two", "main"].map(String::from).to_vec(),
+        ));
+    }
+    assert_eq!(got, want);
+}
+
+/// A typedef of a struct holds it for every form that needs a struct type: a compound literal, an
+/// initializer, and a list of them, whose items' initializers are typed by the list's item.
+#[test]
+fn a_compound_literal_and_an_initializer_reach_a_struct_through_a_typedef() {
+    let point = "typedef struct { nat x; nat y; } point;";
+    let cases = [
+        (format!("{point} nat main() {{ point p = (point){{.x = 1, .y = 2}}; return p.x + p.y; }}"), 3),
+        (format!("{point} nat main() {{ point p = {{.x = 4, .y = 5}}; return p.y; }}"), 5),
+        (
+            format!(
+                "{point} typedef list<point> pts; nat main() {{ pts xs = {{{{.x = 1, .y = 2}}}}; return head(xs).y; }}"
+            ),
+            2,
+        ),
+        (format!("{point} point make() {{ return (point){{.x = 6, .y = 0}}; }} nat main() {{ return make().x; }}"), 6),
+        ("struct s { nat x; }; typedef struct s s_t; nat main() { s_t v = (s_t){.x = 7}; return v.x; }".to_string(), 7),
+        (
+            format!(
+                "{point} typedef struct {{ point a; }} seg; \
+                 nat main() {{ seg s = {{.a = {{.x = 4, .y = 0}}}}; return s.a.x; }}"
+            ),
+            4,
+        ),
+        (
+            format!(
+                "{point} typedef struct tag {{ point a; }} seg; \
+                 nat main() {{ seg s = {{.a = {{.x = 8, .y = 0}}}}; return s.a.x; }}"
+            ),
+            8,
+        ),
+    ];
+    for (src, want) in cases {
+        assert_eq!(value(&src), Ok(Value::Nat(want)), "{src}");
+    }
+}
+
+/// How many times `src`'s parse says something is nested too deeply, where it says nothing else.
+fn too_deep(src: &str) -> usize {
+    let diags = Language::C.parse(src, ParseFor::Run).1;
+    assert!(diags.iter().all(|d| d.message.ends_with("nested too deeply")), "{diags:?}");
+    diags.len()
+}
+
+/// A chain of typedefs, each a list of the one before, is charged the levels its type has written out:
+/// each is read at 298 levels in a declaration and refused once at 299. Uncharged, the type checker,
+/// which walks a type by recursion, would meet one as deep as the program is long.
+#[test]
+fn a_typedef_costs_the_levels_of_the_type_it_stands_for() {
+    let written =
+        |n: usize| format!("nat main() {{ {}nat{} x = {{}}; return length(x); }}", "list<".repeat(n), ">".repeat(n));
+    let chained = |n: usize| {
+        let links: String = (0..n).map(|i| format!("typedef list<t{i}> t{}; ", i + 1)).collect();
+        format!("typedef nat t0; {links}nat main() {{ t{n} x = {{}}; return length(x); }}")
+    };
+    for (n, refusals) in [(298, 0), (299, 1)] {
+        assert_eq!((too_deep(&written(n)), too_deep(&chained(n))), (refusals, refusals), "{n} levels");
+    }
+    assert_eq!(value(&chained(298)), Ok(Value::Nat(0)));
+}
+
+/// A member chain costs the same read from a typedef's parameter, and in a declaration's second value, as
+/// from a `struct`'s: the longest each way is the same, and a longer one is refused once.
+#[test]
+fn a_member_chain_through_a_typedef_or_a_second_name_costs_what_it_did() {
+    let read = |ty: &str, k: usize| format!("nat f({ty} p) {{ return p{}.v; }}", ".a".repeat(k));
+    let second =
+        |ty: &str, k: usize| format!("nat f({ty} p) {{ nat z = 1, y = p{}.v; return y + z; }}", ".a".repeat(k));
+    let program = |f: &str| format!("typedef struct s {{ nat v; struct s a; }} t; {f} nat main() {{ return 1; }}");
+    for (k, refusals) in [(297, 0), (298, 1), (2000, 1)] {
+        for f in [read("struct s", k), read("t", k), second("struct s", k), second("t", k)] {
+            assert_eq!(too_deep(&program(&f)), refusals, "{k} members: {}", &f[..20]);
+        }
+    }
+}
+
+/// Each name of a declaration is a `let` of its own in the enclosing block, in order, so a later
+/// name reads an earlier one and the names are as mutable as their own assignments make them.
+#[test]
+fn a_declaration_of_more_than_one_name_binds_each_in_its_block() {
+    assert_eq!(value("nat main() { nat a = 1, b = 2; return a + b; }"), Ok(Value::Nat(3)));
+    assert_eq!(value("nat main() { nat a = 1, b = a + 2; return b; }"), Ok(Value::Nat(3)));
+
+    let program = parse("nat main() { nat a = 1, b = 2; a++; return a + b; }");
+    let lets: Vec<(&str, bool)> = body(&program, "main")
+        .stmts
+        .iter()
+        .filter_map(|s| match s {
+            Stmt::Let { name, mutable, .. } => Some((name.as_str(), *mutable)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lets, vec![("a", true), ("b", false)]);
+
+    let program = parse("nat main() { for (nat i = 0, s = 0; i < 3; i++) { } return 0; }");
+    let Some(Stmt::StepLoop { init, .. }) = body(&program, "main").stmts.first() else {
+        panic!("the `for` is not a step loop");
+    };
+    let names: Vec<&str> = init
+        .iter()
+        .map(|s| match s {
+            Stmt::Let { name, .. } => name.as_str(),
+            other => panic!("not a `let`: {other:?}"),
+        })
+        .collect();
+    assert_eq!(names, vec!["i", "s"]);
+
+    // Alone as a body, a declaration is read whole: the `if` ends at its `;`.
+    let src = "nat main() { if (true) nat a = 1, b = a; return 0; }";
+    let span = body(&parse(src), "main").stmts[0].span();
+    assert_eq!(&src[span.start..span.end], "if (true) nat a = 1, b = a;");
+}
+
+/// A later name and its value are read wherever a declaration of one name stands: in a `for`, where the
+/// value may call a function defined below, in a `case`, and alone as a body.
+#[test]
+fn a_later_name_is_read_wherever_a_declaration_stands() {
+    let cases = [
+        ("nat main() { for (nat i = 0, s = g(); i < 1; i++) { return s; } return 0; } nat g() { return 5; }", 5),
+        ("nat main() { switch (1) { case 1: ; nat a = 1, b = 2; return a + b; default: return 0; } }", 3),
+        ("nat main() { for (nat i = 0, s = 0; i < 3; i++) { s += i; if (s == 3) return s; } return 0; }", 3),
+    ];
+    let got: Vec<_> = cases.iter().map(|(src, _)| (*src, value(src))).collect();
+    let want: Vec<_> = cases.iter().map(|(src, n)| (*src, Ok(Value::Nat(*n)))).collect();
+    assert_eq!(got, want);
+}
+
+#[test]
+fn each_declaration_refusal_is_worded_and_placed() {
+    assert_refusals(&[
+        ("nat main() { nat a = 1, b; return a; }", "a declaration needs an initial value: `T x = e;`", "b;", "b"),
+        (
+            "nat main() { for (nat i = 0, s = 0; i < 3; i++) s += i; return s; }",
+            "unbound variable `s`",
+            "return s",
+            "s",
+        ),
+        ("nat main() { nat a = 1, b = 2; return a; }", "unused variable: `b`", "b = 2;", "b = 2;"),
+        ("nat main() { for (nat i = 0, s = 1; i < 3; i++) { } return 1; }", "unused variable: `s`", "s = 1;", "s = 1"),
+        ("nat main() { if (true) nat a = 1, b = a; return 1; }", "unused variable: `b`", "b = a;", "b = a;"),
+        ("nat main() { nat a = 1, *p = 0; return a; }", "a pointer is not supported in rxC", "*p", "*"),
+        ("nat main() { nat a = 1, p[2] = 0; return a; }", "an array is not supported in rxC", "p[2]", "["),
+        ("struct s { nat a, *p; }; nat main() { return 1; }", "a pointer is not supported in rxC", "*p", "*"),
+        ("struct s { nat a, p[2]; }; nat main() { return 1; }", "an array is not supported in rxC", "p[2]", "["),
+        ("struct s { nat a, b : 3; }; nat main() { return 1; }", "a bit-field is not supported in rxC", "b : 3", ":"),
+        (
+            "nat main() { switch (1) { nat a = 1, b = 2; default: return 1; } }",
+            "a statement in a `switch` follows a `case` or `default` label",
+            "nat a = 1, b = 2;",
+            "nat a = 1, b = 2;",
+        ),
+    ]);
+}
+
+/// A later name of a declaration, or of a `struct`'s members, shares its first name's written type without
+/// writing it again: navigation finds one reference at each written `point`, not one for every name.
+#[test]
+fn a_declaration_of_more_than_one_name_references_its_type_once() {
+    let src = "typedef struct { nat x; } point; struct pair { point c, d; }; \
+               nat main() { point p = {.x = 1}; point q = {.x = 2}; point a = p, b = q; return a.x + b.x; }";
+    let index = binder::nav(Language::C, src).unwrap();
+    let def = src.find("point;").unwrap();
+    let (i, occurrence) = index.at(def).unwrap();
+    assert_eq!(occurrence.def_kind(), Some(DefKind::RecordType));
+    let refs: Vec<usize> = index.references_to(i).map(|o| o.span.start).collect();
+    let written: Vec<usize> = src.match_indices("point ").map(|(at, _)| at).collect();
+    assert_eq!(refs, written);
+
+    // The type's own arguments too.
+    let src = "typedef nat u; struct w { list<u> c, d; }; nat main() { list<u> a = {1}, b = a; return length(b); }";
+    let index = binder::nav(Language::C, src).unwrap();
+    let (i, _) = index.at(src.find("u;").unwrap()).unwrap();
+    let refs: Vec<usize> = index.references_to(i).map(|o| o.span.start).collect();
+    let written: Vec<usize> = src.match_indices("u>").map(|(at, _)| at).collect();
+    assert_eq!(refs, written);
+}
+
+/// A broken function's signature ends where the next function's header starts, also one whose type is a
+/// typedef's name, so that function keeps its definition and the references to it. So does a refused
+/// typedef with no name or `;`.
+#[test]
+fn a_function_returning_a_typedef_is_read_after_a_broken_signature() {
+    for broken in ["nat f(nat a", "typedef void", "typedef nat *"] {
+        let src = format!("typedef nat u64; {broken}\nu64 g() {{ return 1; }} nat main() {{ return g(); }}");
+        let index = binder::nav(Language::C, &src).unwrap();
+        let def = src.find("g()").unwrap();
+        let (i, occurrence) = index.at(def).unwrap_or_else(|| panic!("no `g` in {src}"));
+        assert_eq!(occurrence.def_kind(), Some(DefKind::Fn), "{src}");
+        let refs: Vec<usize> = index.references_to(i).map(|o| o.span.start).collect();
+        assert_eq!(refs, [src.rfind("g()").unwrap()], "{src}");
+    }
+}
+
+/// The title and lines hover shows at `offset` of `src`.
+fn hovered(src: &str, offset: usize) -> Option<(String, Vec<String>)> {
+    let index = binder::nav(Language::C, src).unwrap();
+    hover::source(Language::C, src, offset, Some(&index)).map(|h| (h.title, h.lines))
+}
+
+/// Every member of a declaration hovers with the type written for it, the later ones too, also where a
+/// typedef has its tag's name and only the written `struct` or `enum` tells the two apart.
+#[test]
+fn a_member_hovers_with_the_type_its_declaration_writes() {
+    let src = "typedef nat u; typedef struct pt { nat x; } pt; typedef enum k { A, B } k; typedef struct { nat y; } q; \
+               struct w { u a, b; pt c, d; struct pt e, f; k g, h; enum k i, j; list<pt> l, m; q n, o; }; \
+               nat main() { return 1; }";
+    let lines = [
+        "u a",
+        "u b",
+        "pt c",
+        "pt d",
+        "struct pt e",
+        "struct pt f",
+        "k g",
+        "k h",
+        "enum k i",
+        "enum k j",
+        "list<pt> l",
+        "list<pt> m",
+        "q n",
+        "q o",
+    ];
+    let body = src.find("struct w").unwrap();
+    let got: Vec<_> = lines
+        .iter()
+        .map(|line| {
+            let name = &line[line.len() - 1..];
+            let at = src[body..]
+                .match_indices(name)
+                .map(|(at, _)| body + at)
+                .find(|&at| matches!(&src[at - 1..at], " ") && matches!(&src[at + 1..at + 2], "," | ";"));
+            hovered(src, at.unwrap())
+        })
+        .collect();
+    let want: Vec<_> =
+        lines.iter().map(|line| Some((line.to_string(), vec!["A member of `struct w`.".to_string()]))).collect();
+    assert_eq!(got, want);
+    let members: Vec<String> = lines.iter().map(|line| format!("{line};")).collect();
+    assert_eq!(hovered(src, body + "struct ".len()), Some(("struct w".to_string(), members)));
+}
+
+/// A literal in a later name's value is hovered like one in the first's, in a block and in a `for`.
+#[test]
+fn a_literal_in_a_later_names_value_is_hovered() {
+    let src = "nat main() { nat a = 1, b = 11; for (nat i = 0, s = 12; i < b; i++) a += s; return a; }";
+    for n in [11, 12] {
+        let want = Some(("nat".to_string(), vec![format!("{n}  ·  0x{n:x}  ·  0b{n:b}")]));
+        assert_eq!(hovered(src, src.find(&n.to_string()).unwrap()), want, "{n}");
+    }
+}
+
+/// A typedef's name is a definition its uses refer to, and hover shows it as declared.
+#[test]
+fn a_typedef_name_navigates_and_hovers() {
+    let src = "typedef nat u64; u64 twice(u64 n) { return n + n; } nat main() { u64 a = 1; return twice(a); }";
+    let index = binder::nav(Language::C, src).unwrap();
+    let (i, occurrence) = index.at(src.find("u64;").unwrap()).unwrap();
+    assert_eq!(occurrence.def_kind(), Some(DefKind::TypeAlias));
+    assert_eq!(occurrence.extent().map(|e| (e.start, e.end)), Some((0, "typedef nat u64;".len())));
+    let refs: Vec<usize> = index.references_to(i).map(|o| o.span.start).collect();
+    let written: Vec<usize> = src.match_indices("u64 ").map(|(at, _)| at).collect();
+    assert_eq!(refs, written);
+
+    let at = |offset: usize| hover::source(Language::C, src, offset, Some(&index)).map(|h| (h.title, h.lines));
+    assert_eq!(at(src.find("u64;").unwrap()), Some(("typedef nat u64".to_string(), Vec::new())));
+    assert_eq!(at(src.find("twice(u64").unwrap()).map(|h| h.0), Some("u64 twice(u64 n)".to_string()));
+
+    let src = "typedef struct { nat x; nat y; } point; nat main() { point p = {.x = 1, .y = 2}; return p.x; }";
+    let index = binder::nav(Language::C, src).unwrap();
+    let answer = hover::source(Language::C, src, src.find("point p").unwrap(), Some(&index)).unwrap();
+    assert_eq!(answer.title, "typedef struct { … } point");
+
+    // A typedef named as its tag declares no alias, and a head still reads as it was written.
+    let src = "typedef struct pt { nat x; } pt; typedef enum kind { A, B } kind; \
+               nat f(pt a, struct pt b, kind k, enum kind j) { return a.x + b.x + k + j; } \
+               nat main() { pt p = {.x = 1}; return f(p, p, A, B); }";
+    let index = binder::nav(Language::C, src).unwrap();
+    let answer = hover::source(Language::C, src, src.find("f(pt").unwrap(), Some(&index)).unwrap();
+    assert_eq!(answer.title, "nat f(pt a, struct pt b, kind k, enum kind j)");
+    assert!(library::declares_at_top(&parse("typedef nat u64; nat main() { return 1; }"), "u64"));
+}
+
+/// An untagged `enum`'s typedef and its enumerators hover under the typedef's name, as a struct's members do.
+#[test]
+fn an_untagged_enum_hovers_as_its_typedef() {
+    let src = "typedef enum { A, B = 4 } k; nat main() { k v = B; return v; }";
+    let lines = ["A = 0".to_string(), "B = 4".to_string()];
+    assert_eq!(hovered(src, src.find("k v").unwrap()), Some(("typedef enum { … } k".to_string(), lines.to_vec())));
+    let of_k = vec!["An enumerator of `k`.".to_string()];
+    assert_eq!(hovered(src, src.rfind('B').unwrap()), Some(("B = 4".to_string(), of_k)));
+}
+
+/// A tagged struct's extent is the `struct tag { … }` a typedef of another name holds, and the whole
+/// declaration where the two share a name and it is the one definition.
+#[test]
+fn a_typedefs_struct_spans_what_declares_it() {
+    for (src, name, extent) in [
+        ("typedef struct s { nat v; } s_t; nat main() { return 1; }", "s", "struct s { nat v; }"),
+        ("typedef struct s { nat v; } s_t; nat main() { return 1; }", "s_t", "typedef struct s { nat v; } s_t;"),
+        ("typedef struct s { nat v; } s; nat main() { return 1; }", "s", "typedef struct s { nat v; } s;"),
+        ("typedef enum k { A } k; nat main() { return 1; }", "k", "typedef enum k { A } k;"),
+    ] {
+        let index = binder::nav(Language::C, src).unwrap();
+        let def = index.definitions().find(|o| o.name == name).unwrap();
+        assert_eq!(def.extent().map(|e| &src[e.start..e.end]), Some(extent), "{name} in {src}");
+    }
+}
+
+/// A tagged `typedef` a broken declaration before it ran past still declares both its names.
+#[test]
+fn a_typedef_inside_a_broken_declaration_declares_its_tag_and_its_name() {
+    let src = "union u\ntypedef struct s { nat v; } s_t; nat main() { s_t a = {.v = 1}; struct s b = a; return b.v; }";
+    let index = binder::nav(Language::C, src).unwrap();
+    let uses = [src.find("s_t a").unwrap(), src.find("s b").unwrap()];
+    let found: Vec<_> = uses
+        .iter()
+        .map(|&at| index.at(at).and_then(|(i, _)| index.get(index.definition_of(i)?)).map(|o| o.span.start))
+        .collect();
+    assert_eq!(found, [Some(src.find("s_t;").unwrap()), Some(src.find("s {").unwrap())]);
+}
+
+/// A compound literal through a typedef that is not its struct's own name mentions that typedef, so
+/// hover, go-to-definition and references find it there as they do at any other use.
+#[test]
+fn a_compound_literal_through_a_typedef_refers_to_it() {
+    let src = "typedef struct s { nat v; } s_t; typedef s_t s2; \
+               nat main() { s_t a = (s_t){.v = 1}; s2 b = (s2){.v = 2}; return a.v + b.v; }";
+    assert_eq!(value(src), Ok(Value::Nat(3)));
+    let index = binder::nav(Language::C, src).unwrap();
+    for (alias, title) in [("s_t", "typedef struct s s_t"), ("s2", "typedef s_t s2")] {
+        let def = src.find(&format!("{alias};")).unwrap();
+        let literal = src.find(&format!("({alias})")).unwrap() + 1;
+        let (at, _) = index.at(literal).unwrap();
+        let (defined, _) = index.at(def).unwrap();
+        assert_eq!(index.definition_of(at), Some(defined), "{alias}");
+        let refs: Vec<usize> = index.references_to(defined).map(|o| o.span.start).collect();
+        let written: Vec<usize> = src.match_indices(alias).map(|(at, _)| at).filter(|&at| at != def).collect();
+        assert_eq!(refs, written, "{alias}");
+        let answer = hover::source(Language::C, src, literal, Some(&index)).unwrap();
+        assert_eq!(answer.title, title, "{alias}");
+    }
+}
