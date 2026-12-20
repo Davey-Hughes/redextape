@@ -383,21 +383,31 @@ fn library_type(program: &Program, walked: &Walked, name: &str, span: Span) -> O
             _ => None,
         })
     };
+    let ml = program.language == Language::Ml;
     if walked.type_names.contains(&span) {
         let (t, params, variants) = declared(name)?;
-        let (head, mut lines) = crate::printer::sum_head(name, params, variants);
+        let (head, mut lines) = if ml {
+            // As `record_ml_type` writes a program's own: `type 'a option` over `| Some of 'a`.
+            use crate::frontend::ml::display::{constructor_text, type_head};
+            let lines = variants.iter().map(|v| format!("| {}", constructor_text(v, params))).collect();
+            (format!("type {}", type_head(name, params)), lines)
+        } else {
+            crate::printer::sum_head(name, params, variants)
+        };
         lines.extend([t.doc.clone(), "standard library".to_string()]);
         return Some(HoverAnswer { title: head, lines, span });
     }
     let (_, ty) = walked.paths.iter().find(|(s, _)| *s == span)?;
     let (_, params, variants) = declared(ty)?;
     let variant = variants.iter().find(|v| v.name == name)?;
-    let (sig, built) = crate::printer::variant_signature(ty, params, variant);
-    Some(HoverAnswer {
-        title: sig,
-        lines: vec![format!("A variant of `{built}`."), "standard library".to_string()],
-        span,
-    })
+    let (title, line) = if ml {
+        use crate::frontend::ml::display::{constructor_text, type_head};
+        (constructor_text(variant, params), format!("A constructor of `{}`.", type_head(ty, params)))
+    } else {
+        let (sig, built) = crate::printer::variant_signature(ty, params, variant);
+        (sig, format!("A variant of `{built}`."))
+    };
+    Some(HoverAnswer { title, lines: vec![line, "standard library".to_string()], span })
 }
 
 /// A `fn`'s head as its language writes it, `fn id<T>(x: T) -> T` or `let rec add`, and how many
@@ -464,6 +474,10 @@ fn pattern_literal(pattern: &Pattern, offset: usize, out: &mut Walked) {
             }
             PatternKind::List { items, .. } => {
                 pats.extend(items);
+                continue;
+            }
+            PatternKind::As { pattern, .. } => {
+                pats.push(pattern);
                 continue;
             }
             // A path hovers as the variant it names, through the binder's reference; an enumerator as its

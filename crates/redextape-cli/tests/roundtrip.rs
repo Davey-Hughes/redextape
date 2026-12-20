@@ -316,6 +316,7 @@ fn an_ml_variant_prints_in_ml_spelling_and_its_rxm_file_in_rxm_spelling() {
             "[Square(3), Rect(2, 5)]\n",
         ),
         ("type 'a option = None | Some of 'a\nlet main = Some 3\n", "Some 3\n", "Some(3)\n"),
+        ("let main = Some 3\n", "Some 3\n", "Some(3)\n"),
     ];
     let (mut got, mut want, mut stderr) = (Vec::new(), Vec::new(), String::new());
     for (i, (program, source, listing)) in programs.into_iter().enumerate() {

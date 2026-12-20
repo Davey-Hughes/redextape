@@ -6,7 +6,7 @@
 ; role is `Ident`.
 
 ; Keywords, `not` and `mod` included. `true`/`false` are NOT here: the ML classifier makes them `Bool`.
-["let" "rec" "and" "in" "fun" "function" "if" "then" "else" "match" "with" "when" "not" "type" "of" "mod"
+["let" "rec" "and" "in" "fun" "function" "if" "then" "else" "match" "with" "when" "not" "type" "of" "mod" "as"
  (unsupported_keyword)] @keyword
 
 ; The written types. The ML lexer reads `nat`, `bool` and `list` as names, so they are `Ident` to the
@@ -24,7 +24,7 @@
 (comment) @comment
 
 ; A binding's `=` is the lexer's `Eq` and a pattern's `::` its `ColonColon`, so both are operators.
-["+" "-" "*" "/" "^" "=" "<>" "<" ">" "<=" ">=" "&&" "||" "::"] @operator
+["+" "-" "*" "/" "^" "=" "<>" "<" ">" "<=" ">=" "&&" "||" "::" "|>" "@@"] @operator
 
 ["(" ")" "[" "]" "{" "}"] @punctuation.bracket
 

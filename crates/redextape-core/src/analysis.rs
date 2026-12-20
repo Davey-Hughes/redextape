@@ -211,6 +211,8 @@ fn classify_ml(src: &str) -> Classified {
         | Ml::Ge
         | Ml::AndAnd
         | Ml::OrOr
+        | Ml::PipeGt
+        | Ml::AtAt
         | Ml::ColonColon => TokenClass::Operator,
         Ml::LParen
         | Ml::RParen

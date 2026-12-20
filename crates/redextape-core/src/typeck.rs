@@ -625,6 +625,7 @@ fn steps_to<'p>(p: &'p Pattern, target: Span, out: &mut Vec<PatternStep<'p>>) ->
         }
         PatternKind::List { items, .. } => parts(out, items, &PatternStep::Item),
         PatternKind::Or(alternatives) => alternatives.iter().any(|q| steps_to(q, target, out)),
+        PatternKind::As { pattern, name_span, .. } => *name_span == target || steps_to(pattern, target, out),
         _ => false,
     }
 }
@@ -633,6 +634,7 @@ fn steps_to<'p>(p: &'p Pattern, target: Span, out: &mut Vec<PatternStep<'p>>) ->
 fn variant_at<'p>(p: &'p Pattern, steps: &[PatternStep<'_>], sums: &pattern::Sums) -> Option<&'p str> {
     match (&p.kind, steps.split_first()) {
         (PatternKind::Or(alternatives), _) => alternatives.iter().find_map(|q| variant_at(q, steps, sums)),
+        (PatternKind::As { pattern, .. }, _) => variant_at(pattern, steps, sums),
         (PatternKind::Tuple(ps), Some((PatternStep::Part(n, i), rest))) if ps.len() == *n => {
             variant_at(&ps[*i], rest, sums)
         }
@@ -2304,6 +2306,14 @@ impl<'a> Infer<'a> {
                     // whose files name none, and asking there would wait on that initialiser forever.
                     let library = library::of(self.language, self.curried);
                     if let Some(f) = library.named(name) {
+                        // `Option.map` reads the library's `option`, not one this program reshaped.
+                        if let Some(ty) = self.decls.mismatched.iter().find(|ty| mentions(&f.scheme.ty, ty)) {
+                            let message = format!(
+                                "`{name}` uses the library's `{ty}`, and this program declares a different `{ty}`"
+                            );
+                            self.error(*span, message);
+                            return self.fresh();
+                        }
                         return self.instantiate_library(&f.scheme);
                     }
                     let message = library.unbound_member(self.language, name);
@@ -2835,6 +2845,12 @@ impl<'a> Infer<'a> {
             PatternKind::Binding(name) => {
                 self.note_binding(name, expected, p.span);
                 self.bind_pattern_name(name, expected.clone(), p.span, names);
+            }
+            // The pattern and the name both see the whole value.
+            PatternKind::As { pattern, name, name_span } => {
+                self.infer_pattern(pattern, expected, names);
+                self.note_binding(name, expected, *name_span);
+                self.bind_pattern_name(name, expected.clone(), *name_span, names);
             }
             PatternKind::Variant { fields, .. } => {
                 let written = fields.as_deref().unwrap_or_default();

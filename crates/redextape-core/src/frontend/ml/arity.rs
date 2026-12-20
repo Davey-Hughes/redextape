@@ -230,9 +230,28 @@ impl Resolver {
         })
     }
 
+    /// `x |> h a` and `h a @@ x` apply `h a` to one more argument, and only those build a call whose
+    /// callee is a call starting where it does, at `h`: `(h a) x` starts at its parenthesis. When `h`
+    /// still owes arguments after `a`, the two calls become `h a x`, so no closure holds `h a` between
+    /// them. The arguments keep their order, `a` before `x`.
+    fn merge_piped(&self, callee: &mut Box<Expr>, args: &mut Vec<Expr>, span: Span) {
+        let Expr::Call { callee: head, args: inner, span: inner_span } = &mut **callee else { return };
+        let Expr::Var { name, span: at } = &**head else { return };
+        let owes = |k: usize| inner.len() < k;
+        if at.start != inner_span.start || inner_span.start != span.start || !self.lookup(name).is_some_and(owes) {
+            return;
+        }
+        let mut merged = std::mem::take(inner);
+        merged.append(args);
+        *args = merged;
+        let head = std::mem::replace(&mut **head, Expr::Nat { value: 0, span });
+        **callee = head;
+    }
+
     /// One written application, `h a1 … an`.
     fn call(&mut self, e: &mut Expr) -> Result<Option<usize>, Span> {
         let Expr::Call { callee, args, span } = e else { return Ok(None) };
+        self.merge_piped(callee, args, *span);
         // A callee in parentheses starts after the application does.
         let owed = match &mut **callee {
             Expr::Var { name, span: at } if at.start == span.start => self.lookup(name),

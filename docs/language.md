@@ -475,8 +475,49 @@ let main =
 (* => ({ x = 6; y = 2 }, 12, [2; 7], { x = 0; y = 7 }) *)
 ```
 
-It has no `()`, `ref`, `mutable` fields, record patterns, `as` patterns, type abbreviations, unary
-minus, `open` or user-defined modules.
+A pattern can name the whole value it matches with `as`: `first :: _ as kept` matches a list of at
+least one item and names the list `kept`. As in OCaml, `as` is the loosest part of a pattern, below
+`|`, `,` and `::`, and names all that is written before it: `1 | 2 as n` names whichever alternative
+matched, and `(x, _ as p)` names the pair. What it names goes on as the first part of a later `,` or
+`|`, so `(_ as a, 1)` names the first part; parentheses name any one part, `(1, (_ as b))`, or a
+constructor's payload, `Some (h :: _ as xs)`. A parameter, and a `let` that takes its value apart, take
+an `as` only in parentheses and only around a name, `_` or a tuple: `let f (x as y)`,
+`fun ((a, b) as p) ->` and `let (a, b as p) = e` each name the whole value. A `match` or `function` arm
+takes an `as` around any pattern. The tail of a `::` pattern stays a name, `_` or a list pattern, so
+`h :: (t as r)` is refused. `x |> f` passes `x` to `f`, so a chain reads left to right in the order it
+runs; `f @@ x` is `f x` reaching as far right as it can, which saves parentheses around a long
+argument. `|>` groups with the comparisons and `@@` with `^`.
+
+```ocaml
+let rec dedup = function
+  | x :: y :: rest when x = y -> dedup (y :: rest)
+  | x :: rest -> x :: dedup rest
+  | [] -> []
+
+let main =
+  match [1; 1; 2; 3; 3] |> dedup with
+  | first :: _ as kept -> (first, List.length kept)
+  | [] -> (0, 0)
+(* => (1, 3) *)
+```
+
+```ocaml
+let main =
+  match (3, [4; 5]) with
+  | (n, (x :: _ as xs) as pair) -> (n + x, List.length xs, fst pair)
+  | (_, []) -> (0, 0, 0)
+(* => (7, 2, 3) *)
+```
+
+```ocaml
+let span (lo, hi as range) = (hi - lo, range)
+
+let main = span (3, 8)
+(* => (5, (3, 8)) *)
+```
+
+It has no `()`, `ref`, `mutable` fields, record patterns, type abbreviations, unary minus, `open` or
+user-defined modules.
 
 ### The `List` module
 
@@ -497,6 +538,12 @@ The standard library provides a `List` module:
 | `List.for_all p xs` | whether `p` is true for every item |
 | `List.hd xs`, `List.tl xs` | the first item, and the rest; an empty list stops the program |
 | `List.nth xs n` | the item at index `n` (from `0`); an index past the end stops the program |
+| `List.nth_opt xs n` | `Some` of the item at index `n`, or `None` past the end |
+| `List.find_opt p xs` | `Some` of the first item `p` is true for, or `None` |
+| `List.combine xs ys` | the pairs of items at the same place; lists of different lengths stop the program |
+| `List.split ps` | the first parts of the pairs and their second parts, as two lists |
+| `List.partition p xs` | the items `p` is true for and the items it is false for |
+| `List.mapi f xs` | `f i x` for each item `x` and its index `i`, from `0` |
 
 ```ocaml
 let main =
@@ -507,12 +554,54 @@ let main =
 (* => (2, 32, [9; 7]) *)
 ```
 
+`xs |> List.map f |> List.filter p |> List.length` and `List.length @@ List.filter p @@ List.map f xs`
+are the same pipeline, written left to right and right to left.
+
+### `option`, and the `Option` and `String` modules
+
+`'a option` is built in: `None`, or `Some x`. A program may still declare
+`type 'a option = None | Some of 'a`, and that is the same type. A program that declares an `option`
+of another shape uses its own, and can't then call the `Option` functions, `List.find_opt` or
+`List.nth_opt`, which name the library's.
+
+| Function | What it gives |
+|---|---|
+| `Option.map f o` | `Some (f x)` for `Some x`, and `None` for `None` |
+| `Option.bind o f` | `f x` for `Some x`, and `None` for `None` |
+| `Option.value d o` | `x` for `Some x`, and the default `d` for `None` |
+| `Option.is_none o`, `Option.is_some o` | whether there is no value, and whether there is one |
+| `Option.to_list o` | `[x]` for `Some x`, and `[]` for `None` |
+| `Option.join oo` | the inner option, or `None` |
+| `String.length s` | the number of characters |
+| `String.cat s t` | `s ^ t`, as a function |
+| `String.concat sep ss` | the strings joined in order, `sep` between each two |
+| `String.make n c` | `n` copies of the character `c` |
+
+`Option.value` takes the default first, where OCaml's takes a labelled `~default`, so
+`o |> Option.value 0` pipes as OCaml's `o |> Option.value ~default:0` does.
+
+```ocaml
+let lookup (key : string) pairs = List.find_opt (fun (k, _) -> k = key) pairs |> Option.map snd
+
+let main =
+  let ages = [("ada", 36); ("alan", 41)] in
+  (lookup "alan" ages, lookup "kurt" ages |> Option.value 0, List.nth_opt [5; 6] 3)
+(* => (Some 41, 0, None) *)
+```
+
+```ocaml
+let main =
+  let (evens, odds) = List.partition (fun n -> n mod 2 = 0) [1; 2; 3; 4] in
+  (List.combine evens odds, String.concat ", " ["a"; "b"], String.length "hello", String.make 3 'z')
+(* => ([(2, 1); (4, 3)], "a, b", 5, "zzz") *)
+```
+
 ### Currying
 
-Functions take one argument at a time, as in OCaml, so `add 1` is a function; the `List` module's
-functions follow the same mode. Each extra argument is another call, which costs the Turing machine
-many steps. The all-at-once setting passes a known function all its arguments in one call, and
-`add 1` still works. It's *functions* in the site's source view menu, and
+Functions take one argument at a time, as in OCaml, so `add 1` is a function; the `List`, `Option`
+and `String` modules' functions follow the same mode. Each extra argument is another call, which costs
+the Turing machine many steps. The all-at-once setting passes a known function all its arguments in one
+call, and `add 1` still works. It's *functions* in the site's source view menu, and
 [`--ml-currying all-at-once`](../crates/redextape-cli/README.md#currying) on the command line.
 
 ## What each backend can run

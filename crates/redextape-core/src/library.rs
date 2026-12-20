@@ -4,11 +4,13 @@
 //! `library/nat.rxt` likewise) or functions only `desugar` calls (`library/range.rxt`, which `a..b` and
 //! `a..=b` lower to). Two types' files may spell a method alike (`List::len`, `String::len`): typeck
 //! picks one by the receiver's type, and `desugar` reads its pick. rxC's one file (`library/list.rxc`)
-//! holds plain functions a free name calls: `length(xs)`. rxML's one file is a module
-//! (`library/list.rxml`, called as `List.map f xs`), built once per currying mode, as its functions'
-//! shapes follow the mode.
+//! holds plain functions a free name calls: `length(xs)`. rxML's three files are each a module
+//! (`library/list.rxml`, called as `List.map f xs`; `library/option.rxml` and `library/string.rxml`
+//! likewise), built once per currying mode, as its functions' shapes follow the mode. Two modules may
+//! spell a function alike (`List.map`, `Option.map`), as source always names the module.
 //!
-//! A file may also declare a type, as `library/option.rxt` declares `Option`: `types` reads it apart
+//! A file may also declare a type, as `library/option.rxt` declares `Option` and
+//! `library/option.rxml` declares `option`: `types` reads it apart
 //! from the functions, and typeck and coverage add it to a program that does not declare that name at
 //! its top level, so it behaves as the program's own declaration would.
 //!
@@ -53,6 +55,16 @@ const NAT_SRC: &str = include_str!("library/nat.rxt");
 const OPTION_SRC: &str = include_str!("library/option.rxt");
 /// rxML's `List` module: `List.map f xs` and the rest.
 const ML_LIST_SRC: &str = include_str!("library/list.rxml");
+/// rxML's `type 'a option` and its `Option` module: `Option.map f o` and the rest.
+const ML_OPTION_SRC: &str = include_str!("library/option.rxml");
+/// rxML's `String` module: `String.length s` and the rest.
+const ML_STRING_SRC: &str = include_str!("library/string.rxml");
+/// rxML's library files and their modules, in the order `ml_library` loads them.
+const ML_FILES: [(&str, Kind); 3] = [
+    (ML_LIST_SRC, Kind::Module("List")),
+    (ML_OPTION_SRC, Kind::Module("Option")),
+    (ML_STRING_SRC, Kind::Module("String")),
+];
 /// rxC's list functions: `length(xs)`, `strlen(s)` and the rest.
 const C_LIST_SRC: &str = include_str!("library/list.rxc");
 
@@ -84,16 +96,39 @@ impl Type {
     }
 }
 
-/// The types the library of `language` declares, each with its doc line: redextape's `Option`, and
-/// none for rxC or rxML. Read apart from `std_library`, whose build checks function bodies against
-/// these, so it must not wait on that initialiser.
+/// The types the library of `language` declares, each with its doc line: redextape's `Option`, rxML's
+/// `option`, and none for rxC. Read apart from `std_library` and `of`, whose builds check function
+/// bodies against these, so it must not wait on those initialisers.
 #[must_use]
 pub fn types(language: Language) -> &'static [Type] {
     static REDEXTAPE: OnceLock<Vec<Type>> = OnceLock::new();
+    static ML: OnceLock<Vec<Type>> = OnceLock::new();
     match language {
         Language::Redextape => REDEXTAPE.get_or_init(|| read_types(OPTION_SRC)),
-        Language::C | Language::Ml => &[],
+        Language::Ml => ML.get_or_init(|| read_ml_types(ML_OPTION_SRC)),
+        Language::C => &[],
     }
+}
+
+/// Every `type` statement of the rxML file `src`, with its doc line; none when `src` does not parse.
+/// The parse asks no library: the rxML parser seeds `option` itself, and only an all-at-once parse
+/// asks the library, for a module's function.
+fn read_ml_types(src: &'static str) -> Vec<Type> {
+    let (parsed, _) = crate::frontend::ml::parser::parse_library(src, Currying::Curried);
+    let Some(program) = parsed else { return Vec::new() };
+    let (_, comments, _) = crate::frontend::ml::lexer::lex(src);
+    let docs = ml_doc_lines(src, &program, &comments);
+    program
+        .block
+        .stmts
+        .into_iter()
+        .zip(docs)
+        .filter_map(|(stmt, doc)| {
+            let Stmt::SumType { span, .. } = &stmt else { return None };
+            let text = src.get(span.start..span.end)?;
+            Some(Type { stmt, doc: doc.unwrap_or_default(), text })
+        })
+        .collect()
 }
 
 /// Every `enum` statement of `src`, with its doc line; none when `src` does not parse.
@@ -136,7 +171,7 @@ pub fn declares_at_top(program: &Program, name: &str) -> bool {
 pub fn sources_of(language: Language) -> Vec<&'static str> {
     match language {
         Language::Redextape => sources().to_vec(),
-        Language::Ml => vec![ML_LIST_SRC],
+        Language::Ml => ML_FILES.iter().map(|(src, _)| *src).collect(),
         Language::C => c_sources().to_vec(),
     }
 }
@@ -206,10 +241,15 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// Whether two functions of these kinds may share a name: only methods of two different types, which
-    /// a call tells apart by its receiver.
+    /// Whether two functions of these kinds may share a name: methods of two different types, which a
+    /// call tells apart by its receiver, or functions of two different modules, which source names with
+    /// their module.
     fn may_share_a_name(self, other: Kind) -> bool {
-        matches!((self, other), (Kind::Methods(a), Kind::Methods(b)) if a != b)
+        match (self, other) {
+            (Kind::Methods(a), Kind::Methods(b)) => a != b,
+            (Kind::Module(a), Kind::Module(b)) => a != b,
+            _ => false,
+        }
     }
 
     fn alias(self, name: &str) -> String {
@@ -298,10 +338,12 @@ impl File {
     }
 
     /// Parse `src` as a library file of `kind` written in `language`, read with `options`. A redextape
-    /// file is read as `read` reads it, and an rxC file as `read_c` does. An rxML file holds `let rec`s with no `let main`, each with its
-    /// doc line in the last own-line `(* … *)` comment between it and the statement before it, its
-    /// delimiters and surrounding blanks dropped; it may not name a library function itself (`List.rev`),
-    /// which is refused before the parse, as its own parse would otherwise ask the library being read.
+    /// file is read as `read` reads it, and an rxC file as `read_c` does. An rxML file holds `let rec`s
+    /// with no `let main`, each with its doc line in the last own-line `(* … *)` comment between it and
+    /// the statement before it, its delimiters and surrounding blanks dropped; it may not name a library
+    /// function itself (`List.rev`), which is refused before the parse, as its own parse would otherwise
+    /// ask the library being read, nor read a field (`p.x`), the same `.` to the lexer. A `type`
+    /// spelled exactly as one of `types(Language::Ml)` is that type's, left out as `read` leaves one out.
     ///
     /// # Errors
     ///
@@ -320,30 +362,30 @@ impl File {
         if let Some(dot) = tokens.iter().position(|t| t.kind == TokenKind::Dot) {
             let name = |i: usize| tokens.get(i).and_then(|t| src.get(t.span.start..t.span.end)).unwrap_or_default();
             let written = format!("{}.{}", name(dot.wrapping_sub(1)), name(dot + 1));
-            return Err(format!("library code may not name a library function, as `{written}` does"));
+            // After a constructor `.` names a module's function; anywhere else it reads a record's field.
+            let after_ctor = dot.checked_sub(1).and_then(|i| tokens.get(i)).is_some_and(|t| t.kind == TokenKind::Ctor);
+            let what = if after_ctor { "name a library function" } else { "read a field" };
+            return Err(format!("library code may not {what}, as `{written}` does"));
         }
         let (parsed, diags) = crate::frontend::ml::parser::parse_library(src, currying);
-        let Some(program) = parsed else {
+        let Some(mut program) = parsed else {
             return Err(diags.first().map_or_else(|| "the file does not parse".to_string(), |d| d.message.clone()));
         };
-        let own_line = |at: Span| {
-            src.get(..at.start)
-                .and_then(|before| before.rsplit('\n').next())
-                .is_some_and(|prefix| prefix.trim().is_empty())
-        };
-        let mut docs = Vec::with_capacity(program.block.stmts.len());
-        let mut after = 0;
-        for stmt in &program.block.stmts {
+        let docs = ml_doc_lines(src, &program, &comments);
+        let library_types = types(Language::Ml);
+        let mut kept_docs = Vec::with_capacity(docs.len());
+        let mut stmts = Vec::with_capacity(program.block.stmts.len());
+        for (stmt, doc) in std::mem::take(&mut program.block.stmts).into_iter().zip(docs) {
             let span = stmt.span();
-            let doc = comments
-                .iter()
-                .rfind(|c| own_line(**c) && c.start >= after && c.end <= span.start)
-                .and_then(|c| src.get(c.start..c.end))
-                .map(|text| text.trim_start_matches("(*").trim_end_matches("*)").trim().to_string());
-            docs.push(doc);
-            after = span.end;
+            let declared = matches!(stmt, Stmt::SumType { .. })
+                && src.get(span.start..span.end).is_some_and(|text| library_types.iter().any(|t| t.text == text));
+            if !declared {
+                stmts.push(stmt);
+                kept_docs.push(doc);
+            }
         }
-        Ok(File { program, docs, kind })
+        program.block.stmts = stmts;
+        Ok(File { program, docs: kept_docs, kind })
     }
 
     /// An rxC library file: read by its library entry (no `main`, and `T` a type), its doc lines as
@@ -371,6 +413,27 @@ impl File {
         }
         Ok(File { program, docs, kind })
     }
+}
+
+/// The doc line above each of an rxML `program`'s statements, as `File::read_in` describes it, from
+/// the spans of `src`'s comments.
+fn ml_doc_lines(src: &str, program: &Program, comments: &[Span]) -> Vec<Option<String>> {
+    let own_line = |at: Span| {
+        src.get(..at.start).and_then(|before| before.rsplit('\n').next()).is_some_and(|prefix| prefix.trim().is_empty())
+    };
+    let mut docs = Vec::with_capacity(program.block.stmts.len());
+    let mut after = 0;
+    for stmt in &program.block.stmts {
+        let span = stmt.span();
+        let doc = comments
+            .iter()
+            .rfind(|c| own_line(**c) && c.start >= after && c.end <= span.start)
+            .and_then(|c| src.get(c.start..c.end))
+            .map(|text| text.trim_start_matches("(*").trim_end_matches("*)").trim().to_string());
+        docs.push(doc);
+        after = span.end;
+    }
+    docs
 }
 
 /// `src` parsed, with each statement's doc line as `File::read` describes it; `None` when it does not
@@ -500,7 +563,7 @@ impl Library {
                     errors.push(format!("`{name}` has no doc line"));
                     continue;
                 };
-                let (refusals, paths) = check_body(&same_file, &every_fn, name, params, body);
+                let (refusals, paths) = check_body(program.language, &same_file, &every_fn, name, params, body);
                 errors.extend(refusals);
                 file_fns.push((stmt, doc, paths));
             }
@@ -731,11 +794,14 @@ pub fn c_library() -> &'static Library {
     })
 }
 
-/// rxML's library built in `currying`'s mode, as `std_library` builds redextape's: empty when its file
-/// is refused, which `ml_library_builds_clean_in_both_modes` pins it is not.
+/// rxML's library built in `currying`'s mode, as `std_library` builds redextape's: empty when a file
+/// is refused, which `ml_library_builds_clean_in_both_modes` pins none is.
 fn ml_library(currying: Currying) -> Library {
-    let file = File::read_in(ML_LIST_SRC, Language::Ml, Options { currying }, Kind::Module("List"));
-    file.ok().and_then(|file| Library::build(vec![file]).ok()).unwrap_or_default()
+    let files = ML_FILES
+        .into_iter()
+        .map(|(src, kind)| File::read_in(src, Language::Ml, Options { currying }, kind))
+        .collect::<Result<Vec<_>, _>>();
+    files.ok().and_then(|files| Library::build(files).ok()).unwrap_or_default()
 }
 
 /// The library a program in `language` reaches; `curried` is its `Program.curried`. Each front-end
@@ -839,6 +905,8 @@ enum Work<'a> {
 
 /// The scope state of `check_body`: every local bound so far, each beside the scope it extends.
 struct Body<'a> {
+    /// The language of the file, whose library types a path may name.
+    language: Language,
     same_file: &'a BTreeSet<&'a str>,
     every_fn: &'a BTreeSet<String>,
     /// `(name, parent)`: a scope is an index into this, read back through the parents.
@@ -890,6 +958,7 @@ impl<'a> Body<'a> {
                     work.extend(fields.iter().map(|f| &f.pattern));
                 }
                 PatternKind::List { items, .. } => work.extend(items),
+                PatternKind::As { pattern, .. } => work.push(pattern),
                 PatternKind::Wildcard
                 | PatternKind::Binding(_)
                 | PatternKind::Nat(_)
@@ -924,7 +993,7 @@ impl<'a> Body<'a> {
     /// A path into the type `ty`, which must be one the library declares: a program's own types are
     /// not in scope here, and `desugar` finds a variant's tag in the program's table.
     fn path(&mut self, ty: &str) {
-        if types(Language::Redextape).iter().any(|t| t.name() == ty) {
+        if types(self.language).iter().any(|t| t.name() == ty) {
             self.paths.insert(ty.to_string());
         } else {
             self.refuse("a path to an enum variant of a type the library does not declare");
@@ -1017,13 +1086,15 @@ fn fn_names(files: &[File]) -> BTreeSet<String> {
 /// Check every part of a library function's body, even syntax that lowering discards: its refusals,
 /// and each library type a path in it names.
 fn check_body<'a>(
+    language: Language,
     same_file: &'a BTreeSet<&'a str>,
     every_fn: &'a BTreeSet<String>,
     owner: &'a str,
     params: &'a [Param],
     body: &'a Block,
 ) -> (Vec<String>, BTreeSet<String>) {
-    let mut b = Body { same_file, every_fn, chain: Vec::new(), refusals: Vec::new(), owner, paths: BTreeSet::new() };
+    let mut b =
+        Body { language, same_file, every_fn, chain: Vec::new(), refusals: Vec::new(), owner, paths: BTreeSet::new() };
     let scope = b.bind_params(NO_SCOPE, params);
     let mut work = vec![Work::B(body, scope)];
     while let Some(item) = work.pop() {

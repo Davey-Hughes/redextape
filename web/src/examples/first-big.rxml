@@ -1,0 +1,9 @@
+let big x = x > 10
+
+let main =
+  (match [12; 4] with
+   | [] -> None
+   | [x] -> if big x then Some x else None
+   | _ :: _ as all -> List.find_opt big all)
+  |> Option.map (fun x -> x + 3)
+  |> Option.value 0

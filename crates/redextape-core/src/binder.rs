@@ -372,6 +372,7 @@ impl<'a> Binder<'a> {
                 }
                 PatternKind::Tuple(parts) | PatternKind::Or(parts) => work.extend(parts),
                 PatternKind::List { items, .. } => work.extend(items),
+                PatternKind::As { pattern, .. } => work.push(pattern),
                 PatternKind::Wildcard
                 | PatternKind::Binding(_)
                 | PatternKind::Nat(_)
@@ -443,6 +444,7 @@ impl<'a> Binder<'a> {
                 PatternKind::Record { fields, .. } => work.extend(fields.iter().map(|f| &f.pattern)),
                 PatternKind::Tuple(parts) | PatternKind::Or(parts) => work.extend(parts),
                 PatternKind::List { items, .. } => work.extend(items),
+                PatternKind::As { pattern, .. } => work.push(pattern),
                 PatternKind::Wildcard
                 | PatternKind::Binding(_)
                 | PatternKind::Nat(_)

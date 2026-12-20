@@ -538,6 +538,12 @@ pub enum PatternKind {
         name: String,
         value: u64,
     },
+    /// rxML's `p as x`: the value matches `pattern`, and `name` binds the whole of it.
+    As {
+        pattern: Box<Pattern>,
+        name: String,
+        name_span: Span,
+    },
 }
 
 /// One field of a struct pattern, `x: p`, or the shorthand `x`, which binds the field to the name `x`:
@@ -598,6 +604,10 @@ impl Pattern {
                 if let Some(RestBinding { name, span }) = tail.as_ref().and_then(|t| t.binding.as_ref()) {
                     out.push((name.as_str(), *span));
                 }
+            }
+            PatternKind::As { pattern, name, name_span } => {
+                pattern.collect_bindings(out);
+                out.push((name.as_str(), *name_span));
             }
             PatternKind::Wildcard
             | PatternKind::Nat(_)

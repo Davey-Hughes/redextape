@@ -59422,3 +59422,164 @@ width from 704 to 440px. It also asks that the count's box end at one place for 
 digits at its end, and that a readout alone, after a new program, hold no count box. The browser tests that read the
 line's order read the new one: the state from the name's tooltip (`tmState` in `harness.ts`) or at the line's end, the
 width at its start.
+
+#### rxML GETS `option`, `Option`, `String`, `|>`, `@@` AND `as` PATTERNS (2026-12-19 UTC, lane `rxml-option-pipes-and-as`, on `main` at `b722c07c` (#334))
+
+`'a option` is built in: `library/option.rxml` declares it with its doc line, `library::types(Language::Ml)` reads it
+once, and the parser seeds tables of its own with `option`, `None` and `Some`, pinned to that file by a test, which a
+program's own declaration of `option` empties. A program's `option` of the same shape is the same type; one of another
+shape shadows it, and the checker refuses a dotted library name whose type mentions it, as redextape's
+`library_method` does. The library is now three modules, `List`, `Option` and `String`, each a file written in rxML,
+and `List` gains `find_opt`, `nth_opt`, `combine`, `split`, `partition` and `mapi`. `x |> f` parses to
+`let $argN = x in f $argN` with the call starting at `f`, and the arity pass merges `x |> f a` into one call of a known
+function in all-at-once mode, so a pipeline makes no closure; `f @@ x` is the call `f x`. `p as x` is
+`PatternKind::As`, read by coverage as `p`, typed as the value `p` matches, and bound by desugar and the binder.
+
+##### WHAT A PERSON SEES
+
+- `let main = Some 3` runs with no declaration; `Option.map (fun x -> x + 1) (Some 4)` gives `Some 5`,
+  `List.find_opt (fun x -> x > 3) [1; 4; 6]` `Some 4`, `String.concat "-" ["1"; "2"; "3"]` `"1-2-3"`.
+- `[1; 2; 3] |> List.map (fun x -> x + 1) |> List.length` gives `3` on every leg in both modes, and
+  `(1 / 0) |> head []` faults with `division by zero`, not `head of empty list`, so the left side runs first.
+- `match [1; 2; 3] with h :: _ as all -> (h, List.length all) | [] -> (0, 0)` gives `(1, 3)`; leaving out `[]`
+  reports the missing case, and `as _` is "expected a variable name after `as`, found `_`".
+- Records go through all of it: `Some { x = 3; y = 4 } |> Option.map (fun p -> p.x) |> Option.value 0` gives `3`,
+  `match { x = 2; y = 5 } with p as q -> p.x + q.y` gives `7`, and with `p = { x = 4; y = 1 }`,
+  `(p.x |> inc, inc @@ p.y)` gives `(5, 2)`.
+- Under `type 'a option = Some of 'a | None`, ``Option.value` uses the library's `option`, and this program declares
+  a different `option` `` while `List.length` still runs.
+- Hover on `option` shows `type 'a option`, `| None`, `| Some of 'a`, its doc line and `standard library`; on `Some`,
+  `Some of 'a` and ``A constructor of `'a option`.``; on `Option.map`, `Option.map : ('a -> 'b) -> 'a option -> 'b option`.
+- The rxML grammar reads `as` as a keyword and `|>` and `@@` as operators, and parses `as_pattern` loosest: 41
+  corpus cases, 450 lines of `grammar.js`.
+- `web/src/examples/first-big.rxml` and its twin `first-big.rxt` give `15` on every leg. Measured at intake, as the
+  site runs them (rxML curried):
+
+  | Example | λ steps | Unary TM steps | Binary TM steps |
+  | --- | --- | --- | --- |
+  | `first-big.rxml` | 950 | 2,623,135 | 808,755 |
+  | `first-big.rxt` | 2,622 | 447,466 | 144,392 |
+
+  The browser test reduces λ to 10,000 steps, and `rect-move.rxml`, already on the site, takes 3,684,503 unary steps,
+  so the list stays `[12; 4]`. Under `TIGHT` the JIT stops `example-first-big` at the heap cap in both listings.
+
+##### DECISIONS
+
+- **`Option.value` takes the default first**, `'a -> 'a option -> 'a`, so `o |> Option.value 0` pipes as OCaml's
+  labelled `o |> Option.value ~default:0` does. There is no `Option.get`.
+- **A `|>` chain is charged for where its lowered tree ends, and each `as` on top of its pattern's height.** A `|>`
+  puts both operands two levels down and its left side under every later `|>`, but the left side is read first, at the
+  chain's depth. Duet charged two levels a `|>` and one an `as` from the chain's depth, so the longest field chain
+  that fits alone, piped on 20 times, and a list pattern 60 deep named by 250 `as`, each parsed and reached the passes
+  deeper than the limit. The parser now keeps the chain's tree height, the deepest operand plus two at each `|>`,
+  refusing one past `MAX_PARSE_DEPTH` at its `|>`, and starts each `as` from the height its pattern reached, as field
+  reads do since #327. 200 chained `|>` are still "expression nested too deeply", 200 chained `as` are read and 300
+  are "pattern nested too deeply" (Davey confirmed one level an `as`), each with one error. All at once, a partial
+  application puts `h @@ x`'s operand under a block's `let`, as it does `h (x)`'s, yet `@@` charged it one level
+  against a parenthesis's two, so 293 chained `@@` were read where at most 146 parenthesized calls are; since the
+  review its operand costs that level too.
+- **A `let main` that is written but refused is not also reported as lacking** (Davey confirmed), so a too-deep
+  `main` gets its one error.
+- **The pipe merge stays, for the closure it saves.** On duet's base, all at once and without the merge,
+  `[1; 2; 3] |> List.map (fun x -> x + 1) |> List.length` was refused as a cyclic higher-order call graph; since #322
+  lifts such graphs it runs either way. Measured at intake, all at once, merged and not: 109,285 and 333,933 unary TM
+  steps, 66,380 and 112,560 binary, 348 and 356 λ steps; written as `List.length (List.map … [1; 2; 3])`, 107,316 and
+  65,775. `a_pipe_into_a_partial_library_call_makes_no_closure_all_at_once` checks the rewrite itself: no lambda in
+  the parsed program.
+- **A library file's field read is refused as a field read.** `File::read_ml` refuses every `.` before the parse, and
+  since records `p.x` lexes as the same `.` as `List.rev`; the refusal now names which one it met. The three library
+  files use neither.
+- **`pattern::lower` takes a pattern's parts in a loop.** With `PatternKind::As` beside `Record`, the frames
+  `collect`'s adapters cost for each nesting level overflowed the 512 KiB stack
+  `a_deep_256_node_arm_compiles_on_a_small_stack` gives a debug build; the loop needs a few frames a level.
+- **`as` is looser than `|`, `,` and `::`, as in OCaml** (Davey's ruling of 2026-12-19, reversing duet's default,
+  which named one part inside a tuple): `(x, _ as a)` names the pair, what an `as` names goes on as the first part of
+  a later `,` or `|`, so `(_ as a, 1)` names the first part, and parentheses name one part, `(1, (_ as a))`. Duet's
+  `(1, _ as a) | (_ as a, 1)` is now "type mismatch: expected `nat * nat`, found `nat`", as OCaml refuses it, and
+  `let (a, (b, _) as p)` binds `p` to the whole pair; the demos that named a part now say so with parentheses. The
+  grammar reads the same, with `,` in parentheses between `|` and `as`. Each `as`, and each `,` or `|` after a node
+  built in the same pattern, costs a level on top of what it holds; a first tuple costs no more than its parentheses,
+  and parts and alternatives after the first are read beside it. So 150 alternations of `_ as aN,` are "pattern nested
+  too deeply" while 100 stand, pairs of pairs seven deep with `(((_)))` leaves stand as on `main`, and left-nested
+  tuples, `P (P (…, L), L)`, and left-nested `let` and parameter tuples reach `main`'s 298, 298, 299 and 300 levels.
+  The second and third reviews found later parts read on top of the first part's height, which refused those pairs,
+  and a first `,` charged on top of its parentheses, which halved the left-nested limits.
+- **A parameter, and a `let` that takes its value apart, take an `as` around a name, `_` or a tuple**, in parentheses:
+  `(x as y)`, `((a, b) as p)` and `(a, b as p)`, unwrapped as `let (a, b as p) = e` is, since OCaml takes them all; a
+  `match` or `function` arm takes one around any pattern. `let g (a, b as p) (x as y) c` runs on every leg in both
+  modes. The grammar reads the same, `let ((a, b) as p) = e` and `let (x as y) = e` included.
+- **`(None : nat option)` is not written**: rxML still has no annotated expressions, so the demo uses a function whose
+  result type is annotated.
+- **The web example matches in `main`** (Davey confirmed). All at once, the TM refused a library function given a
+  function from inside a user's function (`cyclic higher-order call graph`, as `List.filter` already was), and the
+  curried unary TM capped at `[4; 12]`, so the list is `[12; 4]`.
+
+##### THE SABOTAGES
+
+Duet's eleven, each a single edit run alone, then restored from a saved copy and compared byte for byte:
+
+| Broken | Failed |
+| --- | --- |
+| the checker skips `mismatched` for a dotted name | `a_differently_shaped_option_refuses_the_library_functions_that_read_it` |
+| `None` and `Some` seeded into the program's own constructors | `a_programs_constructor_shadows_the_built_in_one` and six more |
+| `Body::path` reads redextape's types | `ml_library_builds_clean_in_both_modes` and 23 more |
+| the arity pass skips the pipe merge | `a_pipe_into_a_partial_library_call_makes_no_closure_all_at_once` and the demo oracle |
+| `|>`'s call starts at its left side | `a_piped_partial_application_owes_the_rest_in_both_modes` and two more |
+| `|>` not counted against the depth | `a_long_pipe_chain_is_refused_as_too_deep` |
+| a refused `let main` reported as lacking too | `a_long_pipe_chain_is_refused_as_too_deep`, `a_long_as_chain_is_refused_as_too_deep` |
+| `as` lowered to a wildcard | `an_as_pattern_covers_what_its_pattern_covers`, `an_arm_after_an_as_pattern_covering_it_is_unreachable` |
+| `String` dropped from `sources_of` | `ml_library_builds_clean_in_both_modes` and three oracle tests |
+| hover keeps redextape's `sum_head` | `the_built_in_option_hovers_as_rxml_writes_it` |
+| `"|>"` dropped from `highlights.scm` | four grammar tests, the golden and the differential among them |
+
+Re-run at intake on the rebased tree, each restored and compared equal:
+
+- The pipe merge skipped: only `a_pipe_into_a_partial_library_call_makes_no_closure_all_at_once` failed, "a closure
+  stands between the two calls"; every three-way demo ran, the cyclic graph now lifted.
+- `|>` adding nothing to the tree's height: `a_long_pipe_chain_is_refused_as_too_deep` and
+  `a_pipe_chain_is_charged_for_its_operands_height`.
+- A refused `let main` reported as lacking too: `a_long_pipe_chain_is_refused_as_too_deep` and
+  `a_long_as_chain_is_refused_as_too_deep`, each with the second error.
+- A `|>`'s right operand's height left out: `a_pipe_chain_is_charged_for_its_operands_height`, on a field chain in
+  a function on the right.
+- `as` charged from the chain's depth, not its pattern's height: `an_as_chain_is_charged_for_its_patterns_height`.
+
+After the whole-branch review and the ruling on `as`, each restored and compared equal:
+
+- `Parser::pipe` building `Call { callee: rhs, args: [lhs] }`, the right side first: `a_pipe_runs_its_left_side_first`
+  and `ml_option_pipe_as_faults_diverge_on_all_backends_in_both_modes`, now on `(1 / 0) |> head []`; on the
+  `(1 / 0) |> (fun _ -> head [])` they had, both passed.
+- `merge_piped` merging only a pipe's `$arg`, not `h a @@ x`:
+  `a_pipe_into_a_partial_library_call_makes_no_closure_all_at_once`, "a closure stands between the two calls" of
+  `List.length @@ List.map inc @@ [1; 2]`.
+- `@@`'s operand charged one level, not two: `an_apply_chain_is_charged_as_parenthesized_arguments_are`, "293 @@ fit,
+  against 146 parentheses".
+- `as` back inside each tuple part: `as_is_looser_than_a_tuples_comma` (`(x, _ as a)` gave `7`, not `(1, 7)`),
+  `a_pattern_alternating_tuples_and_as_is_charged_at_each_level` and
+  `ml_option_pipe_as_demos_agree_on_every_leg_in_both_modes`.
+- A run of parts joined by `,` charged no level: `a_pattern_alternating_tuples_and_as_is_charged_at_each_level`, "pattern
+  too large to check" in place of "pattern nested too deeply".
+
+After the second review, each restored and compared equal:
+
+- A tuple's later parts read on top of its first part's height again: `a_tuples_later_parts_are_charged_beside_its_first`,
+  "pattern nested too deeply" on pairs of pairs seven deep.
+- A parameter named whole by `as` refused again: `a_parameter_takes_an_as_around_a_name_or_a_tuple`,
+  `ml_option_pipe_as_demos_agree_on_every_leg_in_both_modes` and the grammar check's
+  `every_tree_sitter_corpus_input_is_an_ml_program_the_grammar_classifies_as_the_front_end_does`.
+
+After the third review, each restored and compared equal:
+
+- A first `,` charged on top of its parentheses again: `a_left_nested_tuple_costs_one_level_a_level`, "pattern nested
+  too deeply" on left-nested tuples 298 deep.
+- The alternatives after `p as x |` read on top of its height: `alternatives_after_an_as_are_charged_beside_it`.
+- `let (x as y) = e` refused again: `a_let_takes_an_as_around_a_name_or_a_tuple` and the grammar check's corpus test.
+
+##### WHAT THIS DID NOT CLOSE
+
+- `open`, a program's own modules, labelled arguments, `Option.get`, `failwith`, `List.mem`, `assoc`, `iter` and
+  `init`.
+- `as` as a `::` tail (`h :: (t as r)`).
+- Annotated expressions such as `(None : nat option)`.
+- The grammar refuses a parameter or a `let` pattern in an extra pair of parentheses that the front end reads,
+  `((x))`, `((a, b))` and `((x as y))` among them, as `main`'s grammar does.

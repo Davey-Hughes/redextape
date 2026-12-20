@@ -4578,6 +4578,7 @@ fn refutable(p: &Pattern) -> bool {
         PatternKind::Variant { ty, fields, .. } => {
             !single_variant(ty) || fields.as_deref().unwrap_or_default().iter().any(refutable)
         }
+        PatternKind::As { pattern, .. } => refutable(pattern),
     }
 }
 
@@ -4713,6 +4714,8 @@ impl<'a> Plan<'a> {
                     .collect();
                 out.push(Test::Any(tests, p.span));
             }
+            // The name tests nothing; the pattern tests the same value.
+            PatternKind::As { pattern, .. } => self.test(pattern, at, out),
         }
     }
 
@@ -4779,6 +4782,12 @@ impl<'a> Plan<'a> {
                 }
             }
             PatternKind::Or(alternatives) => self.bind_alternatives(alternatives, at, p.span, out),
+            // The pattern's names, then the name for the whole value, as the pattern writes them.
+            PatternKind::As { pattern, name, name_span } => {
+                self.binds(pattern, at, out);
+                self.read(at);
+                out.push((name.as_str(), at, *name_span));
+            }
         }
     }
 

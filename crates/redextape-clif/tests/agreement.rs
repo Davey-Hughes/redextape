@@ -24,8 +24,9 @@ use redextape_test_support::arb_expr_below;
 const LISTINGS: [Listing; 2] = [Listing::AsBuilt, Listing::Optimized];
 
 // The programs `TIGHT` stops at each cap, the same in both listings.
-const HEAP_CAPPED: [&str; 10] = [
+const HEAP_CAPPED: [&str; 11] = [
     "example-count-passing",
+    "example-first-big",
     "example-map-fold",
     "example-rect-move",
     "example-run-lengths",
@@ -101,7 +102,7 @@ fn compare(caps: Caps, keep: impl Fn(&str) -> bool) -> Tally {
 #[test]
 fn the_corpus_is_the_snapshot_corpus() {
     let corpus = corpus();
-    assert_eq!(corpus.len(), 78);
+    assert_eq!(corpus.len(), 79);
     for (key, prog) in &corpus {
         let built = listing_text(&build_listing(prog, Listing::AsBuilt).unwrap());
         assert_eq!(section(&snapshot(key), "built"), Some(built.as_str()), "{key}");
@@ -111,7 +112,7 @@ fn the_corpus_is_the_snapshot_corpus() {
 #[test]
 fn the_stepper_ends_where_the_jit_does_at_tight_caps() {
     let tally = compare(TIGHT, |_| true);
-    assert_eq!(tally.jit, [58, 2, 18], "the JIT's Ran, Fault and HitCap");
+    assert_eq!(tally.jit, [58, 2, 19], "the JIT's Ran, Fault and HitCap");
     for (i, listing) in LISTINGS.into_iter().enumerate() {
         assert_eq!(tally.capped_at(i, RxmCap::Heap), HEAP_CAPPED, "{}", listing.name());
         assert_eq!(tally.capped_at(i, RxmCap::Stack), STACK_CAPPED, "{}", listing.name());
@@ -122,7 +123,7 @@ fn the_stepper_ends_where_the_jit_does_at_tight_caps() {
 #[test]
 fn the_stepper_ends_where_the_jit_does_at_default_caps() {
     let tally = compare(DEFAULT_CAPS, |key| !key.starts_with("measure-"));
-    assert_eq!(tally.jit, [71, 2, 0], "the JIT's Ran, Fault and HitCap");
+    assert_eq!(tally.jit, [72, 2, 0], "the JIT's Ran, Fault and HitCap");
 }
 
 /// The measure programs end where the JIT's do at default caps, except those the frame-memory list names,

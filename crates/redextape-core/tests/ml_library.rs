@@ -1,4 +1,4 @@
-//! rxML's `List` module through the public entry points: what its one file holds in each currying mode,
+//! rxML's `List`, `Option` and `String` modules through the public entry points: what their files hold in each currying mode,
 //! how a `List.f` name types, resolves and runs, what is refused, and that a program's own names never
 //! meet the library's.
 //!
@@ -66,11 +66,17 @@ fn bound_fns(options: Options, src: &str) -> Vec<String> {
 
 // --- The file ---
 
-/// rxML's library file, read and built in `currying`'s mode.
+/// rxML's library files, read and built in `currying`'s mode.
 fn built(currying: Currying) -> Result<Library, Vec<String>> {
-    let [src] = library::sources_of(Language::Ml)[..] else { panic!("rxML ships one library file") };
-    let file = File::read_in(src, Language::Ml, Options { currying }, Kind::Module("List")).map_err(|e| vec![e])?;
-    Library::build(vec![file])
+    let [list, option, string] = library::sources_of(Language::Ml)[..] else {
+        panic!("rxML ships three library files")
+    };
+    let files = [(list, "List"), (option, "Option"), (string, "String")]
+        .into_iter()
+        .map(|(src, module)| File::read_in(src, Language::Ml, Options { currying }, Kind::Module(module)))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| vec![e])?;
+    Library::build(files)
 }
 
 #[test]
@@ -99,7 +105,18 @@ fn each_mode_has_its_own_names_aliases_and_schemes() {
         "hd",
         "tl",
         "nth",
-    ];
+        "find_opt",
+        "nth_opt",
+        "combine",
+        "split",
+        "partition",
+        "mapi",
+    ]
+    .map(|n| ("List", n))
+    .into_iter()
+    .chain(["map", "bind", "value", "is_none", "is_some", "to_list", "join"].map(|n| ("Option", n)))
+    .chain(["length", "cat", "concat", "make"].map(|n| ("String", n)))
+    .collect::<Vec<_>>();
     let curried = [
         "(List<t0>) -> Nat",
         "(List<t0>) -> (List<t0>) -> List<t0>",
@@ -115,6 +132,23 @@ fn each_mode_has_its_own_names_aliases_and_schemes() {
         "(List<t0>) -> t0",
         "(List<t0>) -> List<t0>",
         "(List<t0>) -> (Nat) -> t0",
+        "((t0) -> Bool) -> (List<t0>) -> option<t0>",
+        "(List<t0>) -> (Nat) -> option<t0>",
+        "(List<t0>) -> (List<t1>) -> List<(t0, t1)>",
+        "(List<(t0, t1)>) -> (List<t0>, List<t1>)",
+        "((t0) -> Bool) -> (List<t0>) -> (List<t0>, List<t0>)",
+        "((Nat) -> (t0) -> t1) -> (List<t0>) -> List<t1>",
+        "((t0) -> t1) -> (option<t0>) -> option<t1>",
+        "(option<t0>) -> ((t0) -> option<t1>) -> option<t1>",
+        "(t0) -> (option<t0>) -> t0",
+        "(option<t0>) -> Bool",
+        "(option<t0>) -> Bool",
+        "(option<t0>) -> List<t0>",
+        "(option<option<t0>>) -> option<t0>",
+        "(String) -> Nat",
+        "(String) -> (String) -> String",
+        "(String) -> (List<String>) -> String",
+        "(Nat) -> (Char) -> String",
     ];
     let all_at_once = [
         "(List<t0>) -> Nat",
@@ -131,13 +165,33 @@ fn each_mode_has_its_own_names_aliases_and_schemes() {
         "(List<t0>) -> t0",
         "(List<t0>) -> List<t0>",
         "(List<t0>, Nat) -> t0",
+        "((t0) -> Bool, List<t0>) -> option<t0>",
+        "(List<t0>, Nat) -> option<t0>",
+        "(List<t0>, List<t1>) -> List<(t0, t1)>",
+        "(List<(t0, t1)>) -> (List<t0>, List<t1>)",
+        "((t0) -> Bool, List<t0>) -> (List<t0>, List<t0>)",
+        "((Nat, t0) -> t1, List<t0>) -> List<t1>",
+        "((t0) -> t1, option<t0>) -> option<t1>",
+        "(option<t0>, (t0) -> option<t1>) -> option<t1>",
+        "(t0, option<t0>) -> t0",
+        "(option<t0>) -> Bool",
+        "(option<t0>) -> Bool",
+        "(option<t0>) -> List<t0>",
+        "(option<option<t0>>) -> option<t0>",
+        "(String) -> Nat",
+        "(String, String) -> String",
+        "(String, List<String>) -> String",
+        "(Nat, Char) -> String",
     ];
-    for (curried_flag, schemes) in [(true, curried), (false, all_at_once)] {
+    for (curried_flag, schemes) in [(true, &curried[..]), (false, &all_at_once[..])] {
         let library = library::of(Language::Ml, curried_flag);
         let got: Vec<(&str, &str, String)> =
             library.functions().iter().map(|f| (f.name.as_str(), f.alias.as_str(), ty::show(&f.scheme.ty))).collect();
-        let want: Vec<(&str, String, String)> =
-            names.iter().zip(schemes).map(|(n, s)| (*n, format!("$list_{n}"), s.to_string())).collect();
+        let want: Vec<(&str, String, String)> = names
+            .iter()
+            .zip(schemes)
+            .map(|((m, n), s)| (*n, format!("${}_{n}", m.to_lowercase()), (*s).to_string()))
+            .collect();
         let got: Vec<(&str, String, String)> = got.into_iter().map(|(n, a, s)| (n, a.to_string(), s)).collect();
         assert_eq!(got, want, "curried = {curried_flag}");
     }
@@ -160,6 +214,16 @@ fn a_library_text_naming_a_library_function_is_refused_by_its_reader() {
     for options in both_modes() {
         let refusal = File::read_in(src, Language::Ml, options, Kind::Module("List")).err();
         assert_eq!(refusal.as_deref(), Some("library code may not name a library function, as `List.rev` does"));
+    }
+}
+
+/// A field read lexes as the same `.`, and is refused as what it is.
+#[test]
+fn a_library_text_reading_a_field_is_refused_as_a_field_read() {
+    let src = "type p = { x : nat }\n(* x *)\nlet rec x (q : p) = q.x\n";
+    for options in both_modes() {
+        let refusal = File::read_in(src, Language::Ml, options, Kind::Module("List")).err();
+        assert_eq!(refusal.as_deref(), Some("library code may not read a field, as `q.x` does"));
     }
 }
 
@@ -186,18 +250,23 @@ fn only_a_module_name_is_named() {
 #[test]
 fn an_unknown_list_function_names_every_function_the_module_has() {
     let src = "let main = List.mem 1 [1]";
-    let want = "unbound variable `List.mem`: rxML's `List` has append, concat, exists, filter, fold_left, \
-                fold_right, for_all, hd, length, map, nth, rev, rev_append, tl";
+    let want = "unbound variable `List.mem`: rxML's `List` has append, combine, concat, exists, filter, find_opt, \
+                fold_left, fold_right, for_all, hd, length, map, mapi, nth, nth_opt, partition, rev, rev_append, \
+                split, tl";
     for options in both_modes() {
         assert_eq!(errors(options, src), [want], "{options:?}");
     }
 }
 
 #[test]
-fn an_unknown_module_names_the_one_there_is() {
+fn an_unknown_module_names_the_ones_there_are() {
     for options in both_modes() {
         let got = errors(options, "let main = Foo.bar 1");
-        assert_eq!(got, ["unbound module `Foo`: rxML has one library module, `List`"], "{options:?}");
+        assert_eq!(
+            got,
+            ["unbound module `Foo`: rxML has 3 library modules, `List`, `Option`, `String`"],
+            "{options:?}"
+        );
     }
 }
 

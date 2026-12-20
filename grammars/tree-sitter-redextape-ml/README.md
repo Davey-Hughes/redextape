@@ -44,10 +44,10 @@ cargo nextest run -p redextape-grammar-check
 
 | layer | what it does |
 |---|---|
-| `tree-sitter test` | `test/corpus/` holds **38** `tree-sitter test` cases, pinning tree shapes the differential cannot see: `::` to the right, comparisons to the left, `^` to the right, application over atoms, `not` taking one atom, how far `let`, `fun`, `function`, `if` and `match` reach, where a comment ends, how a constructor takes its payload, how a tuple and a tuple type group, where `List.map` stands, and how a record, an update and a field read group |
-| `ml::CORPUS` in `src/ml.rs` | thirty-one programs: the smallest, the six `ML_DEMOS` of `three_way_oracle.rs`, the golden fixture, two more, the six `ML_VARIANT_DEMOS`, one with a two-parameter type, an `and` group and an arrow field, the eleven `ML_EVERYDAY_DEMOS`, one with annotated tuple and text types and escapes, one naming the `List` module and one with a record type, compared span for span; every one must also parse under `Language::Ml.parse` |
+| `tree-sitter test` | `test/corpus/` holds **43** `tree-sitter test` cases, pinning tree shapes the differential cannot see: `::` to the right, comparisons and `|>` to the left, `^` and `@@` to the right, application over atoms, `not` taking one atom, how far `let`, `fun`, `function`, `if` and `match` reach, where a comment ends, how a constructor takes its payload, how a tuple and a tuple type group, where `List.map` stands, how a record, an update and a field read group, and how far an `as` pattern reaches, a tuple's parts, a parameter and a `let` included |
+| `ml::CORPUS` in `src/ml.rs` | thirty-two programs: the smallest, the six `ML_DEMOS` of `three_way_oracle.rs`, the golden fixture, two more, the six `ML_VARIANT_DEMOS`, one with a two-parameter type, an `and` group and an arrow field, the eleven `ML_EVERYDAY_DEMOS`, one with annotated tuple and text types and escapes, one naming the `List` module, one with a record type and one naming `Option` and `String` with `|>`, `@@` and `as`, compared span for span; every one must also parse under `Language::Ml.parse` |
 | `tests/ml.rs` | every `.rxml` file in `web/src/examples`, chosen by `Language::from_extension`, and every input the `tree-sitter test` corpus holds but one, each held to the front end's parser and to the classifier |
-| `tests/golden.rs` | the fixtures *a commented function and its call*, *tuples, strings and characters*, *a library function and its arguments* and `shapes.rxml`, written to `grammars/capture-golden.json` and compared there with the committed `.wasm` by `web/tests/browser/grammar-differential.test.ts` |
+| `tests/golden.rs` | the fixtures *a commented function and its call*, *tuples, strings and characters*, *a library function and its arguments*, *a record type, an update and a field read*, *the Option and String modules, pipes and an as pattern* and `shapes.rxml`, written to `grammars/capture-golden.json` and compared there with the committed `.wasm` by `web/tests/browser/grammar-differential.test.ts` |
 
 The one corpus input `tests/ml.rs` leaves out is *a comment is one token up to the first closer*,
 which the front end refuses; the test asserts that it does, so the case cannot quietly become valid.
@@ -316,17 +316,19 @@ and drift from this file, and Zed's capture vocabulary may need the copy adapted
 
 ## What the grammar covers
 
-`grammar.js` is **443 lines**. `queries/highlights.scm` holds **20 patterns** over **17 capture
+`grammar.js` is **509 lines**. `queries/highlights.scm` holds **20 patterns** over **17 capture
 names** (`@variable` is captured twice, on a name and on `_`, and `@type` twice, on a declared type's
 name and on a type variable), and `CAPTURE_CLASSES` has **17 rows**, one per name, which project onto
 **8** distinct `TokenClass` values. Both directions are checked:
 every capture has a row, and every row is used.
 
 A program is top-level `let` and `type` items, with `;;` allowed between or after any of them. A `let`
-item is `let x = e`, `let f p … = e`, `let (a, (b, _)) = e`, or `let rec f p … = e and g p … = e …`,
+item is `let x = e`, `let f p … = e`, `let (a, (b, _)) = e` or one of `(x as y)`, `((a, b) as p)` and
+`(a, b as p)` in its place, or `let rec f p … = e and g p … = e …`,
 where `and` follows `rec` only and a recursive binding takes at least one parameter or is
 `let rec f = function …`. A parameter is a name, `_` or a tuple of patterns, bare or in parentheses
-with an optional annotation: `x`, `_`, `(a, b)`, `(x)`, `(x : t)`, `((a, b) : t)`. Types are `nat`,
+with an optional annotation: `x`, `_`, `(a, b)`, `(x)`, `(x : t)`, `((a, b) : t)`, and in parentheses
+any of those named whole by `as`: `(x as y)`, `((a, b) as p)`, `(a, b as p)`. Types are `nat`,
 `bool`, `char`, `string`, `_`, a declared type's name and a type variable `'a`, grouping, postfix `list`
 and declared types, `(t, u) name` for a type of several arguments, `*` between a tuple's parts, looser
 than a suffix, and `->` to the right, looser than `*`.
@@ -343,8 +345,8 @@ one tuple field. The grammar leaves to the front end that each field name is dec
 program.
 
 Expressions are, loosest first: `let … in`, `fun`, `function`, `if … then … else` and `match`, each
-reaching as far right as it can; `||` and `&&`, to the right; `= <> < <= > >=`, to the left; `^`, to
-the right; `::`, to the right; `+ -` and `* / mod`, to the left; then application, an atom applied to
+reaching as far right as it can; `||` and `&&`, to the right; `= <> < <= > >=` and `|>`, to the left;
+`^` and `@@`, to the right; `::`, to the right; `+ -` and `* / mod`, to the left; then application, an atom applied to
 atoms, left to right. `not` takes one atom, so `not (f x)` is written with the parentheses. Atoms are
 names, naturals, booleans, strings `"…"`, characters `'a'`, groups, tuples `(a, b, …)`, constructors,
 library functions, `[a; b; …]` lists, a final `;` allowed, records and field reads. A record is
@@ -363,9 +365,12 @@ decides, and both colour the same. A constructor applied to its payload, `Some x
 or `Rect (w, h)`, binds tighter than any operator, so `Some x :: r` is `(Some x) :: r`; as an argument
 a constructor takes no payload, so `f Some x` passes `Some` and `x`, which the front end refuses. A
 constructor is never the function of an application. A `match` takes an optional leading `|`; an arm is
-a pattern of `|` alternatives over `::` chains of names, `_`, literals (strings and characters
-included), lists, groups, tuples, constructors and constructors applied to a pattern or to
-`(p, q, …)`, with an optional `when` guard. A bare inner
+a pattern, optionally named whole with `as x` (loosest, so `1 | 2 as n` names the alternative, and
+`p as a as b` names it twice), of `|` alternatives over `::` chains of names, `_`, literals (strings
+and characters included), lists, groups, tuples, constructors and constructors applied to a pattern or
+to `(p, q, …)`, with an optional `when` guard. In parentheses `,` is looser than `|` and tighter than
+`as`, as in OCaml: `(p, q as x)` names the tuple, and what an `as` names goes on as a first part or
+alternative, `(p as x, q)` and `1 as n | n`. A bare inner
 `match` takes every arm after it, and parentheses give them back to the outer one, as the parser reads
 it. A `::` tail can be a name, `_`, a list pattern or another `::` pattern; grouping does not make a
 literal or an alternative into a valid tail.
@@ -384,7 +389,7 @@ the grammar, judges whether an escape is known, so `"\0"` reads here and the fro
 A valid file has none.
 
 **Top-level recovery.** Unsupported OCaml keywords such as `module`, `while` and `lazy` are
-reserved everywhere, and so are `type`, `of`, `function` and `mod`, which are keywords. A stand-alone word at the start of
+reserved everywhere, and so are `type`, `of`, `function`, `mod` and `as`, which are keywords. A stand-alone word at the start of
 a file or after `;;` is an `unsupported_keyword` node highlighted as a keyword. A newline alone is not
 a recovery boundary: `let main = f` followed by `while` would otherwise hide an invalid argument to
 `f`. The node does not stand for a declaration, expression or name. The front end also wants `let main

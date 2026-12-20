@@ -281,6 +281,7 @@ fn nodes(p: &Pattern, sums: &Sums) -> usize {
             let start = left_out.saturating_mul(2).saturating_add(1);
             fields.iter().fold(start, |n, f| n.saturating_add(1).saturating_add(nodes(&f.pattern, sums)))
         }
+        PatternKind::As { pattern, .. } => nodes(pattern, sums),
     }
 }
 
@@ -291,7 +292,15 @@ fn nodes(p: &Pattern, sums: &Sums) -> usize {
 /// without `..`.
 #[must_use]
 pub fn lower(p: &Pattern, sums: &Sums) -> Option<Pat> {
-    let all = |ps: &[Pattern]| ps.iter().map(|q| lower(q, sums)).collect::<Option<Vec<_>>>();
+    // A loop, not `collect`: its adapters cost a debug build a dozen frames for each level a pattern
+    // nests, which `a_deep_256_node_arm_compiles_on_a_small_stack` holds to a small stack.
+    let all = |ps: &[Pattern]| {
+        let mut out = Vec::with_capacity(ps.len());
+        for q in ps {
+            out.push(lower(q, sums)?);
+        }
+        Some(out)
+    };
     Some(match &p.kind {
         PatternKind::Wildcard | PatternKind::Binding(_) => Pat::Wild,
         PatternKind::Nat(n) | PatternKind::NatConst { value: n, .. } => Pat::Ctor(Ctor::Nat(*n), Vec::new()),
@@ -305,6 +314,8 @@ pub fn lower(p: &Pattern, sums: &Sums) -> Option<Pat> {
             items.into_iter().rev().fold(end, |rest, item| Pat::Ctor(Ctor::Cons, vec![item, rest]))
         }
         PatternKind::Or(alternatives) => Pat::Or(all(alternatives)?),
+        // The name binds the whole value, which matches as the pattern does.
+        PatternKind::As { pattern, .. } => lower(pattern, sums)?,
         PatternKind::Variant { ty, variant, fields, .. } => {
             let (ctor, arity) = sums.variant(ty, variant)?;
             let fields = all(fields.as_deref().unwrap_or_default())?;

@@ -107,13 +107,18 @@ Desugaring leaves the backends little to know about:
   `Option` of another shape shadows it and refuses library methods whose type mentions `Option`. A
   method call that nothing in scope answers goes to the library, and desugar picks between methods
   of one name by the receiver's type. Only the functions a program uses are bound around it, under
-  `$` names no user name can capture, and library nodes carry no span. rxML's library is one module,
-  `List`, written in rxML (`src/library/list.rxml`) and named as `List.map`: after a constructor the
-  parser reads `.` as naming a library module, so `List.map` is the variable `List.map`, and the checker,
-  the arity pass and desugar ask `Library::named` for it only when no binding answers the name, so a
-  user's own `map` and the constructor `List` stay as they were. The library is built once per
-  currying mode and a program takes the one in its own mode, so `List.fold_left f acc xs` is three
-  calls curried and one call all at once; desugar binds it under `$list_fold_left`. rxC's library is
+  `$` names no user name can capture, and library nodes carry no span. rxML's library is three modules,
+  `List`, `Option` and `String`, written in rxML (`src/library/{list,option,string}.rxml`) and named as
+  `List.map`: after a constructor the parser reads `.` as naming a library module, so `List.map` is the
+  variable `List.map`, and the checker, the arity pass and desugar ask `Library::named` for it only when
+  no binding answers the name, so a user's own `map` and the constructor `List` stay as they were. The
+  library is built once per currying mode and a program takes the one in its own mode, so
+  `List.fold_left f acc xs` is three calls curried and one call all at once; desugar binds it under
+  `$list_fold_left` (`$option_map`, `$string_length`). `option.rxml` declares `type 'a option`, which
+  `library::types(Language::Ml)` reads with its doc comment. The parser seeds tables of its own with
+  `option`, `None` and `Some`, which a test pins to that file, so every rxML program has the type. A
+  program's own `option` of the same shape is the same type; one of another shape shadows it and refuses
+  the library functions whose type mentions it. rxC's library is
   `src/library/list.rxc`, parsed in a library mode that needs no `main` and reads `T` as a function's
   type parameter (a user program cannot write `T`). Its functions are plain (`Kind::Functions`, Core
   names `$c_length` and the rest): `typeck` and desugar ask `Library::named` only when no local or
@@ -310,16 +315,30 @@ the receiver with it. An rxML update runs its base before the fields written, so
 first for rxML and last for redextape. Values print as `{ x = 1; y = 2 }`, with lists and tuples
 inside in ML's own spelling.
 
+**Pipes and `as`.** `x |> f` parses to `let $argN = x in f $argN`, so `x` runs first, with the call's
+span starting at `f` as if `f $argN` were written, and `f @@ x` is the call `f x`. All at once, while a
+known `h` still owes arguments after `a`, the arity pass merges `x |> h a` into the one call `h a $argN`
+and `h a @@ x` into `h a x`, so no closure holds `h a` between the two calls. `p as x` is
+`PatternKind::As`, read as OCaml reads it: below `|`, and in parentheses below `,`, so `(p, q as x)`
+names the tuple, while an `as` goes on as the first part or alternative of a later `,` or `|`. Coverage
+reads it as `p`, the checker gives `x` the type of the value `p` matches, desugar binds `x` to that
+value beside `p`'s own names, and the binder records `x` as a pattern binding, so go-to-definition and
+references reach it. Both count toward the parser's depth limit where their lowered trees end: an `as`,
+or parts joined by `,`, costs a level on top of the height of what it holds, and a `|>` chain is refused
+once its deepest operand, plus two levels a `|>`, passes the limit. `@@`'s operand costs the level a
+parenthesis around it would, as a partial application lowers `h @@ x` and `h (x)` alike.
+
 **Tuples, patterns, strings and `function`.** rxML's tuples are the shared `Expr::Tuple`,
-`PatternKind::Tuple` and `TypeExprKind::Tuple`, of 2 to 64 parts, always in parentheses. A
-constructor's field list and a tuple are spelled alike, so the parser reads `P (a, b)` as fields only
-when `P` declares several, and `P of (nat * bool)` is one tuple field. A parameter written as a
-pattern, `(a, b)`, `_` or `((a, b) : t)`, becomes a fresh `$argN` parameter and a one-arm `match` on
-it around the body (`lower::patterned`), so it is checked for exhaustiveness as a `match` is; a later
-plain parameter that reuses a name a pattern bound is renamed and rebound inside that `match`, so the
-later one wins. `function arms` is a `fun` of one such parameter matched at once, and
-`let rec f = function …` gives `f` that parameter. `let (a, b) = e` is a `Stmt::LetPat` holding a
-tuple pattern. The binder records no `$` name, so navigation sees only what the source writes.
+`PatternKind::Tuple` and `TypeExprKind::Tuple`, of 2 to 64 parts, always in parentheses. A constructor's
+field list and a tuple are spelled alike, so the parser reads `P (a, b)` as fields only when `P`
+declares several, and `P of (nat * bool)` is one tuple field. A parameter written as a pattern,
+`(a, b)`, `_` or `((a, b) : t)`, or one of those named whole by `as`, `(a, b as p)`, becomes a fresh
+`$argN` parameter and a one-arm `match` on it around the body (`lower::patterned`), so it is checked for
+exhaustiveness as a `match` is; a later plain parameter that reuses a name a pattern bound is renamed
+and rebound inside that `match`, so the later one wins. `function arms` is a `fun` of one such parameter
+matched at once, and `let rec f = function …` gives `f` that parameter. `let (a, b) = e` is a
+`Stmt::LetPat` holding a tuple pattern, or a tuple, a name or `_` that an `as` names whole. The binder
+records no `$` name, so navigation sees only what the source writes.
 
 `fst` and `snd` are not prelude names: where nothing binds them, typeck gives each the type
 `'a * 'b -> 'a` (or `'b`) and records a `TypedSite::PairPart`, which desugar lowers to a lambda over

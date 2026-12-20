@@ -2,9 +2,9 @@
 //! recorded and skipped to the next item, so navigation still sees the rest of a broken file.
 //!
 //! Precedence, loosest first: `let`, `fun`, `function`, `if` and `match`, which reach as far right as
-//! they can and may stand as an operator's right operand; `||`, `&&` (both right); comparisons (left);
-//! `^` (right); `::` (right); `+ -`; `* / mod`; application (left) and a constructor with its payload;
-//! `not`, which takes one argument. A tuple is always written in parentheses, `(a, b)`.
+//! they can and may stand as an operator's right operand; `||`, `&&` (both right); comparisons and `|>`
+//! (left); `^` and `@@` (right); `::` (right); `+ -`; `* / mod`; application (left) and a constructor
+//! with its payload; `not`, which takes one argument. A tuple is always written in parentheses, `(a, b)`.
 //!
 //! A `type` item declares a sum type, `Stmt::SumType`, which the rest of the program sees from there on:
 //! the parser keeps the declared type names and a table from each constructor to its type and arity,
@@ -14,6 +14,13 @@
 //! record type in a program, so the parser names the type of a literal `{ x = 1; y = 2 }` or an update
 //! `{ p with x = 9 }` from its first field, and `p.x`, written after an atom, binds tighter than
 //! application.
+//!
+//! The library's `type 'a option = None | Some of 'a` is seen from the start, in tables of its own that
+//! a program's declarations shadow: a program's own `option` replaces it, and a program's constructor
+//! `None` or `Some` of another type hides only that constructor, as OCaml's would.
+//!
+//! `a |> f` is `let $argN = a in f $argN`, so `a` runs first, and `f @@ a` is `f a`; each call starts
+//! where its callee does, so `arity` reads the callee as written unparenthesized.
 
 use std::collections::{HashMap, HashSet};
 
@@ -71,6 +78,8 @@ fn parse_items(
         types: HashSet::new(),
         ctors: HashMap::new(),
         fields: HashMap::new(),
+        library_types: HashSet::from([LIBRARY_OPTION.to_string()]),
+        library_ctors: library_ctors(),
         decl: None,
         ctor_result_args_left: MAX_TOKENS,
         wildcard_fields_left: MAX_TOKENS,
@@ -112,6 +121,11 @@ struct Parser<'a> {
     /// Each record field declared so far and the record type that declares it: a field name belongs to
     /// one record type, so a literal's type is named by its fields.
     fields: HashMap<String, String>,
+    /// The library's type names the program has not replaced: `option` (`library::types(Language::Ml)`).
+    /// Apart from `types`, as a program may declare these names again.
+    library_types: HashSet<String>,
+    /// The library's constructors, `None` and `Some`, looked up after `ctors`, which shadow them.
+    library_ctors: HashMap<String, Ctor>,
     /// Inside a type declaration's fields: its parameters and the type names they use.
     decl: Option<DeclScope>,
     /// The type checker gives each constructor its own copy of the result type's arguments.
@@ -123,6 +137,27 @@ struct Parser<'a> {
     hidden: usize,
     /// Whether a missing `let main` is an error: false only for a library file.
     needs_main: bool,
+}
+
+/// The library's one type, `type 'a option = None | Some of 'a`, whose constructors the parser seeds; a
+/// test pins these against `library::types(Language::Ml)`, which the parser cannot read, as reading it
+/// parses the library's file.
+const LIBRARY_OPTION: &str = "option";
+
+/// `None` and `Some`, building the library's `option`.
+fn library_ctors() -> HashMap<String, Ctor> {
+    HashMap::from([
+        ("None".to_string(), Ctor { owner: LIBRARY_OPTION.to_string(), arity: 0 }),
+        ("Some".to_string(), Ctor { owner: LIBRARY_OPTION.to_string(), arity: 1 }),
+    ])
+}
+
+/// Where `,` joins a pattern's parts: nowhere, in a tuple pattern's parentheses, or in a constructor's.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Parts {
+    None,
+    Tuple,
+    Fields,
 }
 
 /// What a constructor name stands for.
@@ -228,6 +263,7 @@ impl Parser<'_> {
     fn program(&mut self) -> Program {
         let mut stmts = Vec::new();
         let mut main = Main::NotYet;
+        let mut main_refused = false;
         while !self.is(TokenKind::Eof) {
             if self.is(TokenKind::SemiSemi) {
                 self.bump();
@@ -237,6 +273,10 @@ impl Parser<'_> {
             match self.item(&mut main) {
                 Ok(items) => stmts.extend(items),
                 Err(d) => {
+                    // A `let main` written but refused says why itself, so it is not reported as lacking.
+                    if self.writes_main(start) {
+                        main_refused = true;
+                    }
                     let from = self.tokens[start].span;
                     match self.skip_to_next_item(start) {
                         Some(next) => self.diags.push(Diagnostic::error(
@@ -254,7 +294,7 @@ impl Parser<'_> {
         let tail = match main {
             Main::Found(e) => Some(Box::new(e)),
             Main::NotYet => {
-                if self.needs_main {
+                if self.needs_main && !main_refused {
                     self.diags.push(Diagnostic::error(end, "an rxML program ends with `let main = …`, which it lacks"));
                 }
                 None
@@ -262,6 +302,16 @@ impl Parser<'_> {
         };
         let block = Block { stmts, tail, span: Span::new(0, self.src.len()) };
         Program { block, language: Language::Ml, curried: false }
+    }
+
+    /// Whether the item at token `start` is written `let main` or `let rec main`.
+    fn writes_main(&self, start: usize) -> bool {
+        let at = |i: usize| self.tokens.get(start + i).copied();
+        if at(0).is_none_or(|t| t.kind != TokenKind::Keyword(Keyword::Let)) {
+            return false;
+        }
+        let name = if at(1).is_some_and(|t| t.kind == TokenKind::Keyword(Keyword::Rec)) { at(2) } else { at(1) };
+        name.is_some_and(|t| t.kind == TokenKind::Ident && self.text(t.span) == "main")
     }
 
     /// Back to a swallowed `let` only if the parser missed its `in` at an item boundary. A `let` at
@@ -448,10 +498,21 @@ impl Parser<'_> {
     }
 
     /// `let (p, …) = e` after its `let` at `kw`: a tuple pattern whose parts may be any pattern, and no
-    /// annotation.
+    /// annotation, or a tuple, a name or `_` that an `as` names whole, `let (a, b as p) = e` or
+    /// `let (x as y) = e`.
     fn let_tuple(&mut self, kw: Span) -> PResult<Stmt> {
         let pattern = self.atom_pattern()?;
-        if !matches!(pattern.kind, PatternKind::Tuple(_)) {
+        let mut whole = &pattern;
+        while let PatternKind::As { pattern, .. } = &whole.kind {
+            whole = pattern;
+        }
+        let named = matches!(pattern.kind, PatternKind::As { .. });
+        let takes = match whole.kind {
+            PatternKind::Tuple(_) => true,
+            PatternKind::Binding(_) | PatternKind::Wildcard => named,
+            _ => false,
+        };
+        if !takes {
             return Err(Diagnostic::error(pattern.span, "only a name or a tuple pattern can stand here"));
         }
         if self.is(TokenKind::Colon) {
@@ -469,8 +530,9 @@ impl Parser<'_> {
         Param { name, span, ty, pattern: None }
     }
 
-    /// `x`, `_`, `(x)`, `(x : t)`, a tuple of patterns `(a, b)` or `((a, b) : t)`, with the depth of its
-    /// type after a missing annotation becomes `_`.
+    /// `x`, `_`, `(x)`, `(x : t)`, a tuple of patterns `(a, b)` or `((a, b) : t)`, or one of those in
+    /// parentheses named whole by `as`, `(a, b as p)` or `(x as y)`, as `let_tuple` takes one; with the
+    /// depth of its type after a missing annotation becomes `_`.
     fn param(&mut self) -> PResult<(Written, usize)> {
         let t = self.peek();
         match t.kind {
@@ -490,9 +552,13 @@ impl Parser<'_> {
                 if self.is(TokenKind::RParen) {
                     return Err(Diagnostic::error(t.span.merge(self.peek().span), "`()` is not supported"));
                 }
-                let first = self.pattern()?;
-                let (pattern, ty, depth) = if self.is(TokenKind::Comma) {
-                    (self.tuple_pattern(t.span, first)?, None, 1)
+                let (first, joined) = self.pattern_in(Parts::Tuple)?;
+                let (pattern, ty, depth) = if joined {
+                    if self.is(TokenKind::Colon) {
+                        return Err(Diagnostic::error(self.peek().span, "a pattern cannot be annotated"));
+                    }
+                    let close = self.expect(TokenKind::RParen, "`,` or `)`")?;
+                    (Pattern { span: t.span.merge(close.span), ..first }, None, 1)
                 } else if self.is(TokenKind::Colon) {
                     self.bump();
                     let (ty, depth) = self.ty()?;
@@ -502,10 +568,18 @@ impl Parser<'_> {
                     self.expect(TokenKind::RParen, "`)`")?;
                     (first, None, 1)
                 };
+                let mut whole = &pattern;
+                while let PatternKind::As { pattern, .. } = &whole.kind {
+                    whole = pattern;
+                }
+                let named =
+                    matches!(whole.kind, PatternKind::Binding(_) | PatternKind::Wildcard | PatternKind::Tuple(_));
                 let written = match pattern.kind {
                     PatternKind::Binding(name) => Written::Name(Param { name, span: pattern.span, ty, pattern: None }),
                     PatternKind::Wildcard => Written::Name(self.hidden_param(pattern.span, ty)),
-                    PatternKind::Tuple(_) => Written::Pattern { param: self.hidden_param(pattern.span, ty), pattern },
+                    PatternKind::Tuple(_) | PatternKind::As { .. } if named => {
+                        Written::Pattern { param: self.hidden_param(pattern.span, ty), pattern }
+                    }
                     _ => return Err(not_a_parameter(pattern.span)),
                 };
                 Ok((written, depth))
@@ -654,7 +728,7 @@ impl Parser<'_> {
         }
         match &mut self.decl {
             Some(scope) => scope.names.push((name.clone(), name_span)),
-            None if self.types.contains(&name) => {}
+            None if self.types.contains(&name) || self.library_types.contains(&name) => {}
             None => return Err(unbound_type(&name, name_span)),
         }
         Ok(TypeExpr { kind: TypeExprKind::Named { name, name_span, args }, span })
@@ -691,6 +765,7 @@ impl Parser<'_> {
             }
             return Err(self.unexpected("the end of a type declaration"));
         }
+        // Only the program's own names count twice: a library name is replaced, not redeclared.
         let mut names = HashSet::new();
         for d in &decls {
             if self.types.contains(&d.name) || !names.insert(d.name.as_str()) {
@@ -699,7 +774,8 @@ impl Parser<'_> {
         }
         for d in &decls {
             for (name, span) in &d.names {
-                if !self.types.contains(name) && !names.contains(name.as_str()) {
+                let seen = self.types.contains(name) || self.library_types.contains(name);
+                if !seen && !names.contains(name.as_str()) {
                     return Err(unbound_type(name, *span));
                 }
             }
@@ -739,6 +815,11 @@ impl Parser<'_> {
         self.ctor_result_args_left = result_args_left;
         self.ctors.extend(ctors);
         self.fields.extend(fields);
+        for d in &decls {
+            if self.library_types.remove(&d.name) {
+                self.library_ctors.retain(|_, c| c.owner != d.name);
+            }
+        }
         self.types.extend(decls.iter().map(|d| d.name.clone()));
         Ok(decls
             .into_iter()
@@ -1061,20 +1142,81 @@ impl Parser<'_> {
         result
     }
 
+    /// An operator chain, whose height is where its lowered tree ends, folded into the enclosing one.
     fn infix_inner(&mut self, min_bp: u8) -> PResult<Expr> {
+        let (depth, height) = (self.depth, self.height);
+        self.height = depth;
+        let result = self.infix_chain(min_bp);
+        self.depth = depth;
+        self.height = height.max(self.height);
+        result
+    }
+
+    /// **A `|>` PUTS BOTH ITS OPERANDS TWO LEVELS DOWN**, in a block's `let` and its tail call, and its
+    /// left operand under every later `|>` too, where a written operator nests neither. The passes after
+    /// the parser recurse into that tree, and its first operand is read first, at the chain's own depth,
+    /// so `bottom` follows where the tree ends: each operand's height above the chain, the deepest of
+    /// them plus two at each `|>`. A chain whose tree would pass `MAX_PARSE_DEPTH` is refused at the
+    /// `|>` that takes it there.
+    fn infix_chain(&mut self, min_bp: u8) -> PResult<Expr> {
+        // Where the chain's first operand is written, parentheses included, as `|>`'s and `@@`'s calls
+        // start where their callee is written.
+        let start = self.peek().span;
         let mut lhs = self.application()?;
+        let mut bottom = self.height;
         while let Some((op, lbp, rbp)) = binding_power(self.peek().kind)
             && lbp >= min_bp
         {
-            self.bump();
+            let op_token = self.bump();
+            let rhs_start = self.peek().span;
+            // All at once, a partial application puts `h @@ x`'s operand under a block's `let`, as it does
+            // `h (x)`'s, so the operand costs the level a parenthesis around it would.
+            let apply = matches!(op, Infix::Apply);
+            if apply {
+                self.enter("expression")?;
+            }
+            let height = std::mem::replace(&mut self.height, self.depth);
             let rhs = self.operand(rbp)?;
+            bottom = bottom.max(self.height);
+            self.height = height.max(self.height);
+            if apply {
+                self.depth -= 1;
+            }
+            if matches!(op, Infix::Pipe) {
+                bottom += 2;
+                if bottom > MAX_PARSE_DEPTH {
+                    return Err(Diagnostic::error(op_token.span, "expression nested too deeply"));
+                }
+            }
+            let rhs_written = rhs_start.merge(self.tokens[self.pos - 1].span);
             let span = lhs.span().merge(rhs.span());
             lhs = match op {
                 Infix::Bin(op) => Expr::Binary { op, lhs: Box::new(lhs), rhs: Box::new(rhs), span },
                 Infix::Cons => Expr::Cons { head: Box::new(lhs), tail: Box::new(rhs), span },
+                Infix::Pipe => self.pipe(lhs, rhs, rhs_written, span),
+                Infix::Apply => {
+                    let span = start.merge(rhs_written);
+                    Expr::Call { callee: Box::new(lhs), args: vec![rhs], span }
+                }
             };
         }
+        self.height = self.height.max(bottom);
         Ok(lhs)
+    }
+
+    /// `lhs |> rhs` as `let $argN = lhs in rhs $argN`, so `lhs` runs before `rhs`, in either currying
+    /// mode one call of one argument. The call starts where `rhs` is written, `rhs_written`, so a callee
+    /// written bare reads as bare (`arity`), and spans `rhs`; the block spans both operands, `span`.
+    fn pipe(&mut self, lhs: Expr, rhs: Expr, rhs_written: Span, span: Span) -> Expr {
+        let at = lhs.span();
+        let name = format!("$arg{}", self.hidden);
+        self.hidden += 1;
+        let arg = Expr::Var { name: name.clone(), span: at };
+        let bind = Stmt::Let { name, mutable: false, value: lhs, name_span: at, span: at, ty: None };
+        let call_span = Span::new(rhs_written.start, rhs_written.end.max(rhs.span().end));
+        let call = Expr::Call { callee: Box::new(rhs), args: vec![arg], span: call_span };
+        let block = Block { stmts: vec![bind], tail: Some(Box::new(call)), span };
+        Expr::Block { block: Box::new(block), span }
     }
 
     /// `f a b`, or `not a`.
@@ -1186,10 +1328,11 @@ impl Parser<'_> {
         Ok(Expr::Var { name, span: module.span.merge(member.span) })
     }
 
-    /// The type and arity of the constructor `tok` names, which an earlier declaration declares.
+    /// The type and arity of the constructor `tok` names, which an earlier declaration or the library
+    /// declares.
     fn constructor(&self, tok: Token) -> PResult<(String, Ctor)> {
         let name = self.text(tok.span).to_string();
-        match self.ctors.get(&name) {
+        match self.ctors.get(&name).or_else(|| self.library_ctors.get(&name)) {
             Some(ctor) => Ok((name, ctor.clone())),
             None => Err(Diagnostic::error(tok.span, format!("unbound constructor `{name}`"))),
         }
@@ -1425,19 +1568,107 @@ impl Parser<'_> {
         self.unexpected("`;` or `]`")
     }
 
-    /// A pattern: alternatives `p | q`, each a `::` chain (right) of atoms.
+    /// A pattern: `p as x`, the loosest, naming what `p` matches, of alternatives `p | q`, each a `::`
+    /// chain (right) of atoms.
     fn pattern(&mut self) -> PResult<Pattern> {
+        Ok(self.pattern_in(Parts::None)?.0)
+    }
+
+    /// A pattern in which `,` joins `parts`, and whether its outermost node is a run of them joined here.
+    fn pattern_in(&mut self, parts: Parts) -> PResult<(Pattern, bool)> {
         self.enter("pattern")?;
-        let result = self.pattern_inner();
+        let result = self.pattern_inner(parts);
         self.depth -= 1;
         result
     }
 
-    fn pattern_inner(&mut self) -> PResult<Pattern> {
+    /// A pattern whose height is where its tree ends, folded into the enclosing one.
+    fn pattern_inner(&mut self, parts: Parts) -> PResult<(Pattern, bool)> {
+        let (depth, height) = (self.depth, self.height);
+        self.height = depth;
+        let result = self.as_chain(parts);
+        self.depth = depth;
+        self.height = height.max(self.height);
+        result
+    }
+
+    /// Alternatives, then `as` and, in parentheses, `,`, as OCaml reads them: `(p, q as x)` names the
+    /// pair, and what an `as` builds goes on as the left side of a later `,` or `|`, so `(p as x, q)`
+    /// names its first part. **AN `as`, AND A `,` OR `|` AFTER A NODE BUILT HERE, HOLDS WHAT CAME BEFORE
+    /// ONE LEVEL DOWN**, which the passes recurse into, so it costs a level of `MAX_PARSE_DEPTH` on top
+    /// of the height that reached; a first tuple stands where its parentheses already paid. Later parts
+    /// and alternatives stand beside what came before, so they are read from where the pattern began.
+    fn as_chain(&mut self, parts: Parts) -> PResult<(Pattern, bool)> {
+        let start = self.depth;
+        let mut pattern = self.or_pattern()?;
+        let mut joined = false;
+        let mut built = false;
+        loop {
+            if parts != Parts::None && self.is(TokenKind::Comma) {
+                if built {
+                    self.depth = self.height;
+                    self.enter("pattern")?;
+                }
+                self.depth = start;
+                pattern = self.joined(parts, pattern)?;
+                joined = true;
+                built = true;
+            } else if self.is_kw(Keyword::As) {
+                self.bump();
+                self.depth = self.height;
+                self.enter("pattern")?;
+                let t = self.peek();
+                if t.kind != TokenKind::Ident {
+                    return Err(self.unexpected("a variable name after `as`"));
+                }
+                self.bump();
+                let span = pattern.span.merge(t.span);
+                let name = self.text(t.span).to_string();
+                let kind = PatternKind::As { pattern: Box::new(pattern), name, name_span: t.span };
+                pattern = Pattern { kind, span };
+                joined = false;
+                built = true;
+                if self.is(TokenKind::Bar) {
+                    self.depth = self.height;
+                    self.enter("pattern")?;
+                    self.depth = start;
+                    pattern = self.alternatives(pattern)?;
+                }
+            } else {
+                return Ok((pattern, joined));
+            }
+        }
+    }
+
+    /// `first, p, …` with the parser at the first `,`: a tuple's parts or a constructor's fields, each
+    /// a run of alternatives, which an `as` after the run names together.
+    fn joined(&mut self, parts: Parts, first: Pattern) -> PResult<Pattern> {
+        let mut all = vec![first];
+        while self.is(TokenKind::Comma) {
+            let comma = self.bump();
+            if parts == Parts::Tuple && all.len() == MAX_TUPLE_PARTS {
+                let message = format!("a tuple pattern has at most {MAX_TUPLE_PARTS} parts");
+                return Err(Diagnostic::error(comma.span, message));
+            }
+            if parts == Parts::Fields && all.len() == crate::pattern::MAX_VARIANT_PATTERN_FIELDS {
+                return Err(too_many_fields(self.peek().span));
+            }
+            all.push(self.or_pattern()?);
+        }
+        let span = all[0].span.merge(all[all.len() - 1].span);
+        Ok(Pattern { kind: PatternKind::Tuple(all), span })
+    }
+
+    fn or_pattern(&mut self) -> PResult<Pattern> {
         let first = self.cons_pattern()?;
         if !self.is(TokenKind::Bar) {
             return Ok(first);
         }
+        self.alternatives(first)
+    }
+
+    /// `first | p | …` with the parser at the first `|`.
+    fn alternatives(&mut self, first: Pattern) -> PResult<Pattern> {
         let mut alternatives = vec![first];
         while self.is(TokenKind::Bar) {
             self.bump();
@@ -1497,19 +1728,15 @@ impl Parser<'_> {
     /// `(p1, …, pk)` after a constructor: its fields' patterns.
     fn pattern_payload(&mut self) -> PResult<Vec<Pattern>> {
         self.bump();
-        let mut fields = vec![self.pattern()?];
-        while self.is(TokenKind::Comma) {
-            self.bump();
-            if fields.len() == crate::pattern::MAX_VARIANT_PATTERN_FIELDS {
-                return Err(too_many_fields(self.peek().span));
-            }
-            fields.push(self.pattern()?);
-        }
+        let (inner, joined) = self.pattern_in(Parts::Fields)?;
         if self.is(TokenKind::Colon) {
             return Err(Diagnostic::error(self.peek().span, "a pattern cannot be annotated"));
         }
         self.expect(TokenKind::RParen, "`,` or `)`")?;
-        Ok(fields)
+        Ok(match inner.kind {
+            PatternKind::Tuple(fields) if joined => fields,
+            _ => vec![inner],
+        })
     }
 
     fn starts_atom_pattern(&self) -> bool {
@@ -1541,15 +1768,11 @@ impl Parser<'_> {
             TokenKind::LBrace => return Err(record_pattern(t.span)),
             TokenKind::LParen => {
                 self.bump();
-                let inner = self.pattern()?;
-                match self.peek().kind {
-                    TokenKind::Comma => return self.tuple_pattern(t.span, inner),
-                    TokenKind::Colon => {
-                        return Err(Diagnostic::error(self.peek().span, "a pattern cannot be annotated"));
-                    }
-                    _ => {}
+                let (inner, joined) = self.pattern_in(Parts::Tuple)?;
+                if self.is(TokenKind::Colon) {
+                    return Err(Diagnostic::error(self.peek().span, "a pattern cannot be annotated"));
                 }
-                let close = self.expect(TokenKind::RParen, "`)`")?;
+                let close = self.expect(TokenKind::RParen, if joined { "`,` or `)`" } else { "`)`" })?;
                 // A binding keeps its name's span, which navigation highlights.
                 let span =
                     if matches!(inner.kind, PatternKind::Binding(_)) { inner.span } else { t.span.merge(close.span) };
@@ -1573,25 +1796,6 @@ impl Parser<'_> {
         };
         self.bump();
         Ok(Pattern { kind, span: t.span })
-    }
-
-    /// `(p1, p2, …)` from its first part `first`, after the `(` at `open`, with the parser at the first
-    /// comma.
-    fn tuple_pattern(&mut self, open: Span, first: Pattern) -> PResult<Pattern> {
-        let mut parts = vec![first];
-        while self.is(TokenKind::Comma) {
-            let comma = self.bump();
-            if parts.len() == MAX_TUPLE_PARTS {
-                let message = format!("a tuple pattern has at most {MAX_TUPLE_PARTS} parts");
-                return Err(Diagnostic::error(comma.span, message));
-            }
-            parts.push(self.pattern()?);
-        }
-        if self.is(TokenKind::Colon) {
-            return Err(Diagnostic::error(self.peek().span, "a pattern cannot be annotated"));
-        }
-        let close = self.expect(TokenKind::RParen, "`,` or `)`")?;
-        Ok(Pattern { kind: PatternKind::Tuple(parts), span: open.merge(close.span) })
     }
 }
 
@@ -1659,6 +1863,10 @@ fn qualified(owner: &str, tok: Token, name: &str) -> Expr {
 enum Infix {
     Bin(BinOp),
     Cons,
+    /// `a |> f`, `f a` with `a` run first.
+    Pipe,
+    /// `f @@ a`, `f a`.
+    Apply,
 }
 
 /// An infix operator, its left binding power, and the power its right operand parses at: a right
@@ -1674,7 +1882,10 @@ fn binding_power(kind: TokenKind) -> Option<(Infix, u8, u8)> {
         TokenKind::Gt => bin(BinOp::Gt, 6, 7),
         TokenKind::Le => bin(BinOp::Le, 6, 7),
         TokenKind::Ge => bin(BinOp::Ge, 6, 7),
+        // OCaml's levels: `|>` with the comparisons, left; `@@` with `^`, right.
+        TokenKind::PipeGt => Some((Infix::Pipe, 6, 7)),
         TokenKind::Caret => bin(BinOp::Concat, 8, 8),
+        TokenKind::AtAt => Some((Infix::Apply, 8, 8)),
         TokenKind::ColonColon => Some((Infix::Cons, 10, 10)),
         TokenKind::Plus => bin(BinOp::Add, 12, 13),
         TokenKind::Minus => bin(BinOp::Sub, 12, 13),
@@ -1682,5 +1893,27 @@ fn binding_power(kind: TokenKind) -> Option<(Infix, u8, u8)> {
         TokenKind::Slash => bin(BinOp::Div, 14, 15),
         TokenKind::Keyword(Keyword::Mod) => bin(BinOp::Mod, 14, 15),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod library_seeds {
+    use super::{LIBRARY_OPTION, library_ctors};
+    use crate::ast::Stmt;
+    use crate::language::Language;
+
+    /// The seeded type and constructors are the ones the library's file declares.
+    #[test]
+    fn the_seeds_are_the_librarys_option() {
+        let [option] = crate::library::types(Language::Ml) else { panic!("rxML's library declares one type") };
+        let Stmt::SumType { name, variants, .. } = &option.stmt else { panic!("`option` is a sum type") };
+        assert_eq!(name, LIBRARY_OPTION);
+        let mut declared: Vec<(String, String, usize)> =
+            variants.iter().map(|v| (v.name.clone(), name.clone(), v.fields.len())).collect();
+        let mut seeded: Vec<(String, String, usize)> =
+            library_ctors().into_iter().map(|(ctor, c)| (ctor, c.owner, c.arity)).collect();
+        declared.sort();
+        seeded.sort();
+        assert_eq!(seeded, declared);
     }
 }

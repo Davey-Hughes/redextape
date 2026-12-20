@@ -36,6 +36,10 @@ pub enum TokenKind {
     Colon,
     Arrow,
     Bar,
+    /// `|>`: `a |> f` is `f a`, `a` run first.
+    PipeGt,
+    /// `@@`: `f @@ a` is `f a`.
+    AtAt,
     /// `.` after a constructor, `List.map`, a library module's function; anywhere else a field read,
     /// `p.x`. Only after a number is it refused, as a float would start there.
     Dot,
@@ -75,6 +79,7 @@ pub enum Keyword {
     Of,
     Function,
     Mod,
+    As,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,7 +90,6 @@ pub struct Token {
 
 /// The OCaml keywords outside the subset, each refused by name wherever it stands.
 const UNSUPPORTED: &[&str] = &[
-    "as",
     "assert",
     "begin",
     "class",
@@ -148,6 +152,7 @@ fn keyword(word: &str) -> Option<Keyword> {
         "of" => Keyword::Of,
         "function" => Keyword::Function,
         "mod" => Keyword::Mod,
+        "as" => Keyword::As,
         _ => return None,
     })
 }
@@ -329,6 +334,8 @@ fn punctuation(c: u8, next: Option<u8>) -> Option<(TokenKind, usize)> {
         (b'>', Some(b'=')) => (TokenKind::Ge, 2),
         (b'&', Some(b'&')) => (TokenKind::AndAnd, 2),
         (b'|', Some(b'|')) => (TokenKind::OrOr, 2),
+        (b'|', Some(b'>')) => (TokenKind::PipeGt, 2),
+        (b'@', Some(b'@')) => (TokenKind::AtAt, 2),
         (b'=', Some(b'=')) => (TokenKind::Eq, 2),
         (b'(', _) => (TokenKind::LParen, 1),
         (b')', _) => (TokenKind::RParen, 1),

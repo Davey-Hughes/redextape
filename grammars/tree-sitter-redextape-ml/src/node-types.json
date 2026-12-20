@@ -110,6 +110,84 @@
     }
   },
   {
+    "type": "as_pattern",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "pattern": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "as_pattern",
+            "named": true
+          },
+          {
+            "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "character",
+            "named": true
+          },
+          {
+            "type": "cons_pattern",
+            "named": true
+          },
+          {
+            "type": "constructor",
+            "named": true
+          },
+          {
+            "type": "constructor_pattern",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "list_pattern",
+            "named": true
+          },
+          {
+            "type": "number",
+            "named": true
+          },
+          {
+            "type": "or_pattern",
+            "named": true
+          },
+          {
+            "type": "parenthesized_pattern",
+            "named": true
+          },
+          {
+            "type": "string",
+            "named": true
+          },
+          {
+            "type": "tuple_pattern",
+            "named": true
+          },
+          {
+            "type": "wildcard",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "binary_expression",
     "named": true,
     "fields": {
@@ -256,11 +334,19 @@
             "named": false
           },
           {
+            "type": "@@",
+            "named": false
+          },
+          {
             "type": "^",
             "named": false
           },
           {
             "type": "mod",
+            "named": false
+          },
+          {
+            "type": "|>",
             "named": false
           },
           {
@@ -487,6 +573,10 @@
         "multiple": false,
         "required": false,
         "types": [
+          {
+            "type": "parenthesized_pattern",
+            "named": true
+          },
           {
             "type": "tuple_pattern",
             "named": true
@@ -1177,6 +1267,10 @@
       "multiple": true,
       "required": true,
       "types": [
+        {
+          "type": "as_pattern",
+          "named": true
+        },
         {
           "type": "boolean",
           "named": true
@@ -2220,6 +2314,10 @@
       "required": false,
       "types": [
         {
+          "type": "as_pattern",
+          "named": true
+        },
+        {
           "type": "boolean",
           "named": true
         },
@@ -2511,6 +2609,10 @@
         "required": true,
         "types": [
           {
+            "type": "as_pattern",
+            "named": true
+          },
+          {
             "type": "boolean",
             "named": true
           },
@@ -2745,6 +2847,10 @@
       "required": true,
       "types": [
         {
+          "type": "as_pattern",
+          "named": true
+        },
+        {
           "type": "boolean",
           "named": true
         },
@@ -2856,6 +2962,10 @@
       "multiple": false,
       "required": false,
       "types": [
+        {
+          "type": "as_pattern",
+          "named": true
+        },
         {
           "type": "tuple_pattern",
           "named": true
@@ -2989,6 +3099,10 @@
       "multiple": false,
       "required": true,
       "types": [
+        {
+          "type": "as_pattern",
+          "named": true
+        },
         {
           "type": "boolean",
           "named": true
@@ -3353,6 +3467,10 @@
       "required": true,
       "types": [
         {
+          "type": "as_pattern",
+          "named": true
+        },
+        {
           "type": "boolean",
           "named": true
         },
@@ -3600,6 +3718,10 @@
   },
   {
     "type": ">=",
+    "named": false
+  },
+  {
+    "type": "@@",
     "named": false
   },
   {
@@ -3913,6 +4035,10 @@
   },
   {
     "type": "|",
+    "named": false
+  },
+  {
+    "type": "|>",
     "named": false
   },
   {

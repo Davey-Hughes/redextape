@@ -1,0 +1,11 @@
+(* The number of characters in the string. *)
+let rec length s = match chars s with [] -> 0 | _ :: rest -> 1 + length (string rest)
+
+(* The characters of the first string, then those of the second. *)
+let rec cat s1 s2 = match chars s1 with [] -> s2 | c :: rest -> string (c :: chars (cat (string rest) s2))
+
+(* The strings joined in order, with the separator between each two. *)
+let rec concat sep ss = match ss with [] -> "" | [s] -> s | s :: rest -> cat s (cat sep (concat sep rest))
+
+(* A string of the character repeated the given number of times. *)
+let rec make n c = match n with 0 -> "" | _ -> string (c :: chars (make (n - 1) c))

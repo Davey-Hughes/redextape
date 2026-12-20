@@ -1359,7 +1359,7 @@ const ML_DEMOS: &[&str] = &[
 
 /// A copy of `three_way_oracle.rs`'s `ML_EXAMPLES`: `.rxml` stems in `web/src/examples`.
 const ML_EXAMPLES: &[&str] =
-    &["fact", "sum-to", "countdown", "is-even", "shapes", "run-lengths", "count-passing", "rect-move"];
+    &["fact", "sum-to", "countdown", "is-even", "shapes", "run-lengths", "count-passing", "rect-move", "first-big"];
 
 /// A copy of `three_way_oracle.rs`'s `ML_TM_CAPPED`. Only the TM caps them, so both native backends
 /// take them with the rest.
@@ -1899,6 +1899,10 @@ const OPTIMIZED: &[(&str, &[&str], Read)] = &[
     ("ML_LIBRARY_PARTIAL_CLOSURE_DEMOS", ML_LIBRARY_PARTIAL_CLOSURE_DEMOS, Read::Ml),
     ("ML_LIBRARY_FOLD_RECURSION_DEMOS", ML_LIBRARY_FOLD_RECURSION_DEMOS, Read::Ml),
     ("ML_LIBRARY_FAULT_DEMOS", ML_LIBRARY_FAULT_DEMOS, Read::Ml),
+    ("ML_OPTION_PIPE_AS_DEMOS", ML_OPTION_PIPE_AS_DEMOS, Read::Ml),
+    ("ML_OPTION_PIPE_AS_UNARY_CAPPED_DEMOS", ML_OPTION_PIPE_AS_UNARY_CAPPED_DEMOS, Read::Ml),
+    ("ML_OPTION_PIPE_AS_LETTER_DEMOS", ML_OPTION_PIPE_AS_LETTER_DEMOS, Read::Ml),
+    ("ML_OPTION_PIPE_AS_FAULT_DEMOS", ML_OPTION_PIPE_AS_FAULT_DEMOS, Read::Ml),
     ("C_EVERYDAY_DEMOS", C_EVERYDAY_DEMOS, Read::C),
     ("C_LETTER_DEMOS", C_LETTER_DEMOS, Read::C),
     ("C_LAMBDA_REFUSED_DEMOS", C_LAMBDA_REFUSED_DEMOS, Read::C),
@@ -2387,6 +2391,101 @@ fn cranelift_and_llvm_fault_on_the_ml_library_fault_demos() {
     for currying in Currying::ALL {
         let options = Options { currying };
         for src in ML_LIBRARY_FAULT_DEMOS {
+            let reference = run_with(Language::Ml, options, src);
+            let core = desugar(&parsed_with(Language::Ml, options, src, &reference));
+            let Err(RunError::Runtime(fault)) = reference else { panic!("the reference must fault on `{src}`") };
+            for opt in OPT_LEVELS {
+                let cl = run_native_with(&core, DEFAULT_CAPS, Codegen::Cranelift { opt });
+                assert!(matches!(&cl, NativeRun::Fault(m) if *m == fault.message), "cranelift {opt:?} `{src}`: {cl:?}");
+                let llvm = run_native_with(&core, DEFAULT_CAPS, Codegen::Llvm { opt });
+                assert!(matches!(&llvm, NativeRun::Fault(m) if *m == fault.message), "llvm {opt:?} `{src}`: {llvm:?}");
+            }
+        }
+    }
+}
+
+/// Copies of `redextape-core`'s `three_way_oracle.rs` rxML option, pipe and `as` lists, kept equal to them
+/// by that file's `ml_option_pipe_as_demos_stay_synced_with_every_copy`. That file says what each list
+/// does on each leg.
+const ML_OPTION_PIPE_AS_DEMOS: &[&str] = &[
+    "let main = Some 3",
+    "let main = None",
+    "let none (u : nat) : nat option = None let main = none 0",
+    "let main = Some 1 = None",
+    "let main = Some 2 = Some 2",
+    "type 'a option = None | Some of 'a let main = Option.value 0 (Some 4)",
+    "type 'a option = Some of 'a | None let main = (List.length [1; 2], Some 3)",
+    "type choice = None | One of nat \
+     let main = (Option.is_none (List.find_opt (fun x -> x > 9) [1; 2]), None)",
+    "let main = Option.map (fun x -> x + 1) (Some 4)",
+    "let main = Option.map (fun x -> x + 1) None",
+    "let main = Option.bind (Some 3) (fun x -> if x > 2 then Some (x * 2) else None)",
+    "let main = Option.value 9 None",
+    "let main = (Some 4 |> Option.value 0, None |> Option.value 9)",
+    "let main = (Option.is_some (Some 1), Option.is_none None, Option.to_list (Some 2), Option.join (Some (Some 3)))",
+    "let main = List.find_opt (fun x -> x > 3) [1; 4; 6]",
+    "let main = List.find_opt (fun x -> x > 9) [1; 4]",
+    "let main = (List.nth_opt [5; 6] 1, List.nth_opt [5; 6] 5)",
+    "let main = List.combine [1; 2] [3; 4]",
+    "let main = List.split [(1, true); (2, false)]",
+    "let main = List.partition (fun x -> x > 2) [1; 3; 2; 4]",
+    "let main = String.length \"123\"",
+    "let main = String.cat \"12\" \"3\"",
+    "let main = String.concat \"-\" []",
+    "let main = String.make 3 '1'",
+    "let main = [1; 2; 3] |> List.map (fun x -> x + 1) |> List.length",
+    "let main = 1 + 2 |> (fun x -> x * 3)",
+    "let add a b = a + b let main = 1 |> add 2",
+    "let inc x = x + 1 let dbl x = x * 2 let main = inc @@ dbl @@ 3 + 1",
+    "let main = List.length @@ List.map (fun x -> x + 1) [1; 2]",
+    "let main = 2 |> fun n -> n * 5",
+    "let main = [1; 2] |> List.length = 2",
+    "let apply (f : nat -> (nat -> nat)) x = x |> f 2 let main = apply (fun a -> fun b -> a * 10 + b) 3",
+    "let main = match [1; 2; 3] with h :: _ as all -> (h, List.length all) | [] -> (0, 0)",
+    "let main = match (2, 5) with (a, _) as p -> a + snd p",
+    "let main = match Some [3; 4] with Some (h :: _ as xs) -> h + List.length xs | _ -> 0",
+    "let main = (function 1 | 2 as n -> n * 10 | _ -> 0) 2",
+    "let main = match [1; 9] with (1 :: _ as xs) | (2 :: _ as xs) -> List.length xs | _ -> 0",
+    "let main = match (1, 7) with (1, (_ as a)) | (_ as a, 1) -> a | _ -> 0",
+    "let main = match (1, 7) with (x, _ as a) -> fst a + x",
+    "let main = match (Some 3, 4) with (Some _ as o, _) -> o | _ -> None",
+    "let main = let (a, ((b, _) as q)) = (1, (2, 3)) in a + b + snd q",
+    "let main = let (a, (b, _) as p) = (1, (2, 3)) in a + b + fst p",
+    "let g (a, b as p) (x as y) c = a + b + fst p + x + y + c let main = g (1, 2) 3 4",
+    "let main = (fun ((a, b) as p) -> snd p + a) (1, 2)",
+    "type point = { x : nat; y : nat } \
+     let main = Some { x = 3; y = 4 } |> Option.map (fun p -> p.x) |> Option.value 0",
+    "type point = { x : nat; y : nat } let main = match { x = 2; y = 5 } with p as q -> p.x + q.y",
+    "type point = { x : nat; y : nat } let inc n = n + 1 \
+     let main = let p = { x = 4; y = 1 } in (p.x |> inc, inc @@ p.y)",
+];
+
+const ML_OPTION_PIPE_AS_UNARY_CAPPED_DEMOS: &[&str] =
+    &["let main = List.mapi (fun i x -> i * 10 + x) [4; 5; 6]", "let main = String.concat \"-\" [\"1\"; \"2\"; \"3\"]"];
+
+const ML_OPTION_PIPE_AS_LETTER_DEMOS: &[&str] = &["let main = String.cat \"hi\" \"!\""];
+
+const ML_OPTION_PIPE_AS_FAULT_DEMOS: &[&str] = &["let main = List.combine [1] [2; 3]", "let main = (1 / 0) |> head []"];
+
+/// Every option, pipe and `as` demo agrees on the reference and both codegens at every level, in each mode.
+#[test]
+fn reference_cranelift_llvm_agree_on_the_ml_option_pipe_as_demos() {
+    for currying in Currying::ALL {
+        let options = Options { currying };
+        let lists = ML_OPTION_PIPE_AS_DEMOS.iter().chain(ML_OPTION_PIPE_AS_UNARY_CAPPED_DEMOS);
+        for src in lists.chain(ML_OPTION_PIPE_AS_LETTER_DEMOS) {
+            assert_cross_backend_agree_with(Language::Ml, options, src);
+        }
+    }
+}
+
+/// The option, pipe and `as` faults: both codegens fault at every level, with the reference's words, in
+/// each mode.
+#[test]
+fn cranelift_and_llvm_fault_on_the_ml_option_pipe_as_fault_demos() {
+    for currying in Currying::ALL {
+        let options = Options { currying };
+        for src in ML_OPTION_PIPE_AS_FAULT_DEMOS {
             let reference = run_with(Language::Ml, options, src);
             let core = desugar(&parsed_with(Language::Ml, options, src, &reference));
             let Err(RunError::Runtime(fault)) = reference else { panic!("the reference must fault on `{src}`") };

@@ -364,3 +364,222 @@ let main = S List.hd :: [List . rev] :: f List.tl
             (library_name
               (constructor)
               (identifier))))))))
+
+================================================================================
+|> goes left with the comparisons, @@ right with ^
+================================================================================
+
+let a = xs |> List.map f |> g = b
+let main = f @@ g @@ a + 1 ^ b
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (binary_expression
+        (binary_expression
+          (binary_expression
+            (identifier)
+            (application_expression
+              (library_name
+                (constructor)
+                (identifier))
+              (identifier)))
+          (identifier))
+        (identifier))))
+  (let_definition
+    (binding
+      (identifier)
+      (binary_expression
+        (identifier)
+        (binary_expression
+          (identifier)
+          (binary_expression
+            (binary_expression
+              (identifier)
+              (number))
+            (identifier)))))))
+
+================================================================================
+as is loosest, after alternatives and cons, and takes a name again
+================================================================================
+
+let main = match x with 1 | 2 as n -> n | h :: _ as all as again -> h
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (match_expression
+        (identifier)
+        (match_arm
+          (as_pattern
+            (or_pattern
+              (number)
+              (number))
+            (identifier))
+          (identifier))
+        (match_arm
+          (as_pattern
+            (as_pattern
+              (cons_pattern
+                (identifier)
+                (wildcard))
+              (identifier))
+            (identifier))
+          (identifier))))))
+
+================================================================================
+as names what is written before it in parentheses, and what it names goes on as a first part
+================================================================================
+
+let a = match p with (x, _ as b) -> b | (_ as c, 1) -> c | Some (h :: _ as t) -> h | (1, (_ as d)) -> d
+let main = let (a, (b, _) as p) = q in p
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (match_expression
+        (identifier)
+        (match_arm
+          (parenthesized_pattern
+            (as_pattern
+              (tuple_pattern
+                (identifier)
+                (wildcard))
+              (identifier)))
+          (identifier))
+        (match_arm
+          (tuple_pattern
+            (as_pattern
+              (wildcard)
+              (identifier))
+            (number))
+          (identifier))
+        (match_arm
+          (constructor_pattern
+            (constructor)
+            (parenthesized_pattern
+              (as_pattern
+                (cons_pattern
+                  (identifier)
+                  (wildcard))
+                (identifier))))
+          (identifier))
+        (match_arm
+          (tuple_pattern
+            (number)
+            (parenthesized_pattern
+              (as_pattern
+                (wildcard)
+                (identifier))))
+          (identifier)))))
+  (let_definition
+    (binding
+      (identifier)
+      (let_expression
+        (let_definition
+          (binding
+            (parenthesized_pattern
+              (as_pattern
+                (tuple_pattern
+                  (identifier)
+                  (tuple_pattern
+                    (identifier)
+                    (wildcard)))
+                (identifier)))
+            (identifier)))
+        (identifier)))))
+
+================================================================================
+a parameter takes an as around a name or a tuple, in parentheses
+================================================================================
+
+let f (a, b as p) (x as y) ((c, d) as q) = p
+let main = fun (a, b as p) -> p
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (parameters
+        (parameter
+          (as_pattern
+            (tuple_pattern
+              (identifier)
+              (identifier))
+            (identifier)))
+        (parameter
+          (as_pattern
+            (identifier)
+            (identifier)))
+        (parameter
+          (as_pattern
+            (tuple_pattern
+              (identifier)
+              (identifier))
+            (identifier))))
+      (identifier)))
+  (let_definition
+    (binding
+      (identifier)
+      (fun_expression
+        (parameters
+          (parameter
+            (as_pattern
+              (tuple_pattern
+                (identifier)
+                (identifier))
+              (identifier))))
+        (identifier)))))
+
+================================================================================
+a let takes an as around a name or a tuple, in parentheses
+================================================================================
+
+let (x as y) = 1
+let main = let ((a, b) as p) = q in let (c, d as r) = p in r
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (parenthesized_pattern
+        (as_pattern
+          (identifier)
+          (identifier)))
+      (number)))
+  (let_definition
+    (binding
+      (identifier)
+      (let_expression
+        (let_definition
+          (binding
+            (parenthesized_pattern
+              (as_pattern
+                (tuple_pattern
+                  (identifier)
+                  (identifier))
+                (identifier)))
+            (identifier)))
+        (let_expression
+          (let_definition
+            (binding
+              (parenthesized_pattern
+                (as_pattern
+                  (tuple_pattern
+                    (identifier)
+                    (identifier))
+                  (identifier)))
+              (identifier)))
+          (identifier))))))

@@ -22,7 +22,7 @@ import { EXTENSION_OF_LANGUAGE, LANGUAGE_IDS, type LanguageId } from '../../src/
 const DIR = fileURLToPath(new URL('../../src/examples/', import.meta.url))
 
 /** How many files each language has, so that a directory read wrong, or a list emptied with it, cannot pass. */
-const FILES: Record<LanguageId, number> = { redextape: 13, redextape_c: 7, redextape_ml: 9 }
+const FILES: Record<LanguageId, number> = { redextape: 14, redextape_c: 7, redextape_ml: 10 }
 
 const EVERY_EXAMPLE = EXAMPLE_GROUPS.flatMap(({ examples }) => examples)
 /** An example's name in a failure: its file's, since an id repeats across the lists. */

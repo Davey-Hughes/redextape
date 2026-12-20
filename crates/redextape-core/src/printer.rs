@@ -1663,6 +1663,12 @@ fn pattern(out: &mut String, p: &Pattern) {
                 }
             }
         }
+        // Only rxML writes one; redextape's printer prints it as rxML spells it.
+        PatternKind::As { pattern: inner, name, .. } => {
+            pattern(out, inner);
+            out.push_str(" as ");
+            out.push_str(name);
+        }
     }
 }
 
@@ -1707,6 +1713,7 @@ fn opens_with_paren(p: &Pattern) -> bool {
                 Some(first) => p = first,
                 None => return false,
             },
+            PatternKind::As { pattern, .. } => p = pattern,
             _ => return false,
         }
     }

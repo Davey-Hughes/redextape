@@ -33,7 +33,7 @@ const PREC = {
 
 // `UNSUPPORTED` in the ML lexer. The type words remain available as names.
 const UNSUPPORTED = [
-  'as', 'assert', 'begin', 'class', 'constraint', 'do', 'done', 'downto', 'end', 'exception', 'external', 'for',
+  'assert', 'begin', 'class', 'constraint', 'do', 'done', 'downto', 'end', 'exception', 'external', 'for',
   'functor', 'include', 'inherit', 'initializer', 'land', 'lazy', 'lor', 'lsl', 'lsr', 'lxor', 'asr',
   'method', 'module', 'mutable', 'new', 'nonrec', 'object', 'open', 'or', 'private', 'raise', 'ref',
   'sig', 'struct', 'to', 'try', 'val', 'virtual', 'while',
@@ -48,7 +48,7 @@ module.exports = grammar({
   reserved: {
     global: $ => [
       'let', 'rec', 'and', 'in', 'fun', 'function', 'if', 'then', 'else', 'match', 'with', 'when', 'true', 'false',
-      'not', 'type', 'of', 'mod',
+      'not', 'type', 'of', 'mod', 'as',
       $.wildcard,
       ...UNSUPPORTED,
     ],
@@ -59,8 +59,13 @@ module.exports = grammar({
   // authority that can see this: the classifier skips a byte it cannot lex either way.
   extras: $ => [/[\t\n\f\r ]/, $.comment],
 
-  // In `x :: (y) :: z`, only the next `::` says that `(y)` starts another cons.
-  conflicts: $ => [[$._cons_tail, $._pattern_atom], [$._cons_tail, $._cons_level_pattern]],
+  // In `x :: (y) :: z`, only the next `::` says that `(y)` starts another cons; in a parameter or a `let`
+  // `(_ as a`, only what follows the name says whether it names the whole or the first of its parts.
+  conflicts: $ => [
+    [$._cons_tail, $._pattern_atom],
+    [$._cons_tail, $._cons_level_pattern],
+    [$._whole_as_pattern, $._pattern_atom],
+  ],
 
   rules: {
     // An unsupported word can recover at the start or after `;;`. Without that boundary it could
@@ -135,8 +140,20 @@ module.exports = grammar({
       field('body', $._expression),
     ),
 
-    // A tuple's names, never annotated: the front end refuses `let (a, b) : t =`.
-    _tuple_binding: $ => seq(field('pattern', $.tuple_pattern), '=', field('body', $._expression)),
+    // A tuple's names, never annotated: the front end refuses `let (a, b) : t =`. In parentheses an `as`
+    // may name the whole of a tuple, a name or `_`: `let (a, b as p) =`, `let ((a, b) as p) =`,
+    // `let (x as y) =`, as a parameter takes one.
+    _tuple_binding: $ => seq(
+      field('pattern', choice($.tuple_pattern, alias($._parenthesized_as, $.parenthesized_pattern))),
+      '=',
+      field('body', $._expression),
+    ),
+
+    _parenthesized_as: $ => seq(
+      '(',
+      choice(alias($._parts_as_pattern, $.as_pattern), alias($._whole_as_pattern, $.as_pattern)),
+      ')',
+    ),
 
     _recursive_binding: $ => choice(
       seq(
@@ -152,18 +169,32 @@ module.exports = grammar({
     parameters: $ => repeat1($.parameter),
 
     // `x`, `_`, `(a, b)`, or one of those in parentheses, annotated or not: `(x)`, `(x : t)`,
-    // `((a, b) : t)`. Any other pattern is no parameter.
+    // `((a, b) : t)`, and in parentheses named whole by `as`: `(x as y)`, `((a, b) as p)`, `(a, b as p)`.
+    // Any other pattern is no parameter.
     parameter: $ => choice(
       field('name', $.identifier),
       $.wildcard,
       $.tuple_pattern,
       seq(
         '(',
-        choice(field('name', $.identifier), $.wildcard, $.tuple_pattern),
+        choice(
+          field('name', $.identifier),
+          $.wildcard,
+          $.tuple_pattern,
+          alias($._whole_as_pattern, $.as_pattern),
+          alias($._parts_as_pattern, $.as_pattern),
+        ),
         optional(seq(':', field('type', $._type))),
         ')',
       ),
     ),
+
+    // `p as x` around what a parameter or a `let` takes without one: a name, `_` or a tuple.
+    _whole_as_pattern: $ => prec.left(seq(
+      field('pattern', choice($.identifier, $.wildcard, $.tuple_pattern, alias($._whole_as_pattern, $.as_pattern))),
+      'as',
+      field('name', $.identifier),
+    )),
 
     // Types: `nat`, `bool`, `char`, `string`, `_`, a declared type and a type variable, grouping, postfix
     // `list` and declared types, `(t, u) name`, `*` between a tuple's parts, and `->` to the right. A
@@ -262,10 +293,14 @@ module.exports = grammar({
       prec.right(PREC.and, seq(field('left', $._expression), field('operator', '&&'), field('right', $._expression))),
       prec.left(PREC.compare, seq(
         field('left', $._expression),
-        field('operator', choice('=', '<>', '<', '>', '<=', '>=')),
+        field('operator', choice('=', '<>', '<', '>', '<=', '>=', '|>')),
         field('right', $._expression),
       )),
-      prec.right(PREC.concat, seq(field('left', $._expression), field('operator', '^'), field('right', $._expression))),
+      prec.right(PREC.concat, seq(
+        field('left', $._expression),
+        field('operator', choice('^', '@@')),
+        field('right', $._expression),
+      )),
       prec.left(PREC.add, seq(field('left', $._expression), field('operator', choice('+', '-')), field('right', $._expression))),
       prec.left(PREC.multiply, seq(
         field('left', $._expression),
@@ -367,10 +402,16 @@ module.exports = grammar({
     // `[]`, or items separated by `;`, a final `;` allowed after the last one.
     list: $ => seq('[', optional(seq($._expression, repeat(seq(';', $._expression)), optional(';'))), ']'),
 
-    // Alternatives with `|`, loosest; each one a `::` chain, to the right, of atoms.
-    _pattern: $ => choice($.or_pattern, $._cons_level_pattern),
+    // `p as x`, loosest, naming the whole of what is written before it; then alternatives with `|`; each
+    // one a `::` chain, to the right, of atoms. `as` takes only a name, and `x as a as b` names it twice.
+    // What an `as` names goes on as the first of later alternatives: `1 as n | n`.
+    _pattern: $ => choice($.as_pattern, $.or_pattern, alias($._as_or_pattern, $.or_pattern), $._cons_level_pattern),
+
+    as_pattern: $ => prec.left(seq(field('pattern', $._pattern), 'as', field('name', $.identifier))),
 
     or_pattern: $ => seq($._cons_level_pattern, repeat1(seq('|', $._cons_level_pattern))),
+
+    _as_or_pattern: $ => seq($.as_pattern, repeat1(seq('|', $._cons_level_pattern))),
 
     _cons_level_pattern: $ => choice($.cons_pattern, $.constructor_pattern, $._pattern_atom),
 
@@ -382,7 +423,7 @@ module.exports = grammar({
       field('payload', choice($._pattern_atom, $.constructor_pattern_arguments)),
     ),
 
-    constructor_pattern_arguments: $ => prec(1, seq('(', $._pattern, repeat1(seq(',', $._pattern)), ')')),
+    constructor_pattern_arguments: $ => prec(1, seq('(', $._tuple_parts, ')')),
 
     // Parentheses preserve the kind of pattern that `lower::cons_pattern` checks at the tail.
     _cons_tail: $ => choice(
@@ -408,9 +449,34 @@ module.exports = grammar({
       $.list_pattern,
     ),
 
-    parenthesized_pattern: $ => seq('(', $._pattern, ')'),
+    parenthesized_pattern: $ => seq(
+      '(',
+      choice($._pattern, alias($._parts_as_pattern, $.as_pattern), alias($._parts_or_pattern, $.or_pattern)),
+      ')',
+    ),
 
-    tuple_pattern: $ => seq('(', $._pattern, repeat1(seq(',', $._pattern)), ')'),
+    tuple_pattern: $ => seq('(', $._tuple_parts, ')'),
+
+    // In parentheses `,` joins parts: looser than `|` and tighter than `as`, so `(p, q as x)` names the
+    // pair, while what an `as` names goes on as the first part, `(p as x, q)`. Only the first part can
+    // hold an `as` unparenthesized, as the front end reads them.
+    _tuple_parts: $ => prec.left(seq(
+      choice($._pattern, alias($._parts_as_pattern, $.as_pattern), alias($._parts_or_pattern, $.or_pattern)),
+      repeat1(seq(',', choice($.or_pattern, $._cons_level_pattern))),
+    )),
+
+    // `p, q as x`: an `as` that names parts joined in parentheses, or such an `as` named again.
+    _parts_as_pattern: $ => prec.left(seq(
+      field('pattern', choice(
+        alias($._tuple_parts, $.tuple_pattern),
+        alias($._parts_as_pattern, $.as_pattern),
+        alias($._parts_or_pattern, $.or_pattern),
+      )),
+      'as',
+      field('name', $.identifier),
+    )),
+
+    _parts_or_pattern: $ => seq(alias($._parts_as_pattern, $.as_pattern), repeat1(seq('|', $._cons_level_pattern))),
 
     list_pattern: $ => seq('[', optional(seq($._pattern, repeat(seq(';', $._pattern)), optional(';'))), ']'),
 

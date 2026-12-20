@@ -9,6 +9,8 @@ import factC from './examples/fact.rxc?raw'
 import factMl from './examples/fact.rxml?raw'
 import fact from './examples/fact.rxt?raw'
 import fact12 from './examples/fact-12.rxt?raw'
+import firstBigMl from './examples/first-big.rxml?raw'
+import firstBig from './examples/first-big.rxt?raw'
 import isEvenC from './examples/is-even.rxc?raw'
 import isEvenMl from './examples/is-even.rxml?raw'
 import isEven from './examples/is-even.rxt?raw'
@@ -210,6 +212,15 @@ export const EXAMPLES: readonly Example[] = [
     value: '([2, 4], true)',
     outcomes: underEveryEncoding(EVERY_LEG_ENDS),
   },
+  {
+    id: 'first-big',
+    language: 'redextape',
+    title: 'the first big one',
+    description: 'a match on the list, find and an option chained to a default; every leg ends at 15',
+    text: firstBig,
+    value: '15',
+    outcomes: underEveryEncoding(EVERY_LEG_ENDS),
+  },
   SUM_TO,
 ]
 
@@ -316,6 +327,13 @@ export const ML_EXAMPLES: readonly Example[] = [
     'a record copied with one field changed, then read and compared; every leg ends at ([2; 4], true)',
     rectMoveMl,
     '([2; 4], true)',
+  ),
+  ml(
+    'first-big',
+    'the first big one',
+    'an as pattern, List.find_opt and Option functions joined by pipes; every leg ends at 15',
+    firstBigMl,
+    '15',
   ),
   ml('sum-to', 'sum_to 0 5', 'recursion carrying the total along; every leg ends at 15', sumToMl, '15'),
 ]

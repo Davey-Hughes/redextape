@@ -1,0 +1,23 @@
+(* A value that may be missing: `None`, or `Some` of it. *)
+type 'a option = None | Some of 'a
+
+(* The function applied to the value inside, or `None` when there is none. *)
+let rec map f o = match o with None -> None | Some x -> Some (f x)
+
+(* The option the function gives for the value inside, or `None` when there is none. *)
+let rec bind o f = match o with None -> None | Some x -> f x
+
+(* The value inside, or the default when there is none. *)
+let rec value d o = match o with None -> d | Some x -> x
+
+(* Whether there is no value. *)
+let rec is_none o = match o with None -> true | Some _ -> false
+
+(* Whether there is a value. *)
+let rec is_some o = match o with None -> false | Some _ -> true
+
+(* The value inside as a list of one item, or the empty list when there is none. *)
+let rec to_list o = match o with None -> [] | Some x -> [x]
+
+(* The inner option, or `None` when the outer one is `None`. *)
+let rec join oo = match oo with None -> None | Some o -> o

@@ -15,7 +15,8 @@ unsafe extern "C" {
 /// The smallest program, then `three_way_oracle.rs`'s six `ML_DEMOS`, the golden fixture, cases for
 /// what those leave out (`;;`, comments, `_`, or-patterns, a leading `|`, every comparison), the six
 /// `ML_VARIANT_DEMOS` with their declarations, the eleven `ML_EVERYDAY_DEMOS`, all as written there,
-/// a program naming the `List` module and one with a record type. Between them they fire every pattern in
+/// a program naming the `List` module, one with a record type, and one naming `Option` and `String` with
+/// `|>`, `@@` and `as`. Between them they fire every pattern in
 /// `queries/highlights.scm`.
 pub const CORPUS: &[(&str, &str)] = &[
     ("the smallest program", "let main = 1"),
@@ -139,6 +140,12 @@ let g = List.rev
         "type point = { x : nat; y : nat }\n\
          let move (p : point) dx = { p with x = p.x + dx; }\n\
          let main = let y = 2 in (move { x = 1; y } 3).x + List.length (List.map (fun p -> p.y) [])\n",
+    ),
+    (
+        "the Option and String modules, pipes and as patterns",
+        "let rec double x = x * 2\n\
+         let first xs = match xs with h :: _ as all -> Some (h, all) | [] -> None\n\
+         let main = ([1; 2] |> List.map double |> first, Option.map fst @@ first [3], String.length \"ab\")\n",
     ),
 ];
 

@@ -95,11 +95,13 @@ fn the_values_are_the_oracles_demos() {
 // --- The declaration ---
 
 #[test]
-fn only_redextape_ships_option_with_its_doc_line() {
+fn redextape_and_rxml_ship_option_with_its_doc_line() {
+    let doc = "A value that may be missing: `None`, or `Some` of it.";
     let shipped: Vec<(&str, &str)> = types(Language::Redextape).iter().map(|t| (t.name(), t.doc.as_str())).collect();
-    assert_eq!(shipped, [("Option", "A value that may be missing: `None`, or `Some` of it.")]);
+    assert_eq!(shipped, [("Option", doc)]);
     assert!(types(Language::C).is_empty());
-    assert!(types(Language::Ml).is_empty());
+    let shipped: Vec<(&str, &str)> = types(Language::Ml).iter().map(|t| (t.name(), t.doc.as_str())).collect();
+    assert_eq!(shipped, [("option", doc)]);
 }
 
 #[test]

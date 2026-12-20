@@ -1,0 +1,15 @@
+fn big(x) {
+    x > 10
+}
+
+let first = match [12, 4] {
+    [] => Option::None,
+    [x] => if big(x) {
+        Option::Some(x)
+    } else {
+        Option::None
+    }
+    all => all.find(big),
+};
+
+first.and_then(|x| Option::Some(x + 3)).unwrap_or(0)

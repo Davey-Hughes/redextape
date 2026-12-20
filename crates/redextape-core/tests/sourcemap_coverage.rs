@@ -1090,22 +1090,29 @@ fn library_nodes_have_no_span_but_keep_their_rxm_links() {
     assert!(map.source_span(add1.id()).is_some(), "the program's own `fn add1` keeps its span");
 }
 
-/// rxML's twin: `List.map`'s nodes, in either mode's library, have no span and keep their rxm links,
-/// and the name `List.map` keeps the span it is written at.
+/// rxML's twin: `List.map`'s, `Option.map`'s and `String.length`'s nodes, in either mode's library, have
+/// no span and keep their rxm links, and the name each program writes keeps the span it is written at.
 #[test]
 fn rxml_library_nodes_have_no_span_but_keep_their_rxm_links() {
     use redextape_core::language::{Currying, Language, Options, ParseFor};
-    let src = "let add1 x = x + 1\nlet main = List.map add1 [3; 1; 2]";
-    for currying in Currying::ALL {
+    for (src, name, alias, currying) in [
+        ("let add1 x = x + 1\nlet main = List.map add1 [3; 1; 2]", "List.map", "$list_map"),
+        ("let add1 x = x + 1\nlet main = Option.map add1 (Some 3)", "Option.map", "$option_map"),
+        ("let add1 x = x + 1\nlet main = add1 (String.length \"ab\")", "String.length", "$string_length"),
+    ]
+    .into_iter()
+    .flat_map(|case| Currying::ALL.map(|currying| (case, currying)))
+    .map(|((src, name, alias), currying)| (src, name, alias, currying))
+    {
         let program = Language::Ml.parse_with(src, ParseFor::Run, Options { currying }).0.expect("parses");
         let enc = redextape_core::tm::encoding::Unary::at(64);
         let prepared = redextape_core::sourcemap::Prepared::new(&program);
         let map = redextape_core::sourcemap::SourceMap::build_prepared(&prepared, &enc);
         let core = prepared.into_parts().0;
         let Some(Core::LetRec { id, value, .. }) =
-            find_first(&core, &|n| matches!(n, Core::LetRec { name, .. } if name == "$list_map"))
+            find_first(&core, &|n| matches!(n, Core::LetRec { name, .. } if name == alias))
         else {
-            panic!("no `$list_map` in {src} ({currying:?})")
+            panic!("no `{alias}` in {src} ({currying:?})")
         };
         let mut library = all_ids(value);
         library.push(*id);
@@ -1118,16 +1125,16 @@ fn rxml_library_nodes_have_no_span_but_keep_their_rxm_links() {
         let mut spans = Vec::new();
         let mut stack = vec![&core];
         while let Some(n) = stack.pop() {
-            if let Core::Var(id, name) = n
-                && name == "$list_map"
+            if let Core::Var(id, var) = n
+                && var == alias
                 && let Some(span) = map.source_span(*id)
             {
                 spans.push((span.start, span.end));
             }
             n.for_each_child(&mut |c| stack.push(c));
         }
-        let at = src.find("List.map").unwrap();
-        assert_eq!(spans, [(at, at + "List.map".len())], "{currying:?}");
+        let at = src.find(name).unwrap();
+        assert_eq!(spans, [(at, at + name.len())], "{src} ({currying:?})");
     }
 }
 
