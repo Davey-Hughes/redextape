@@ -182,10 +182,10 @@ export const EXAMPLES: readonly Example[] = [
     id: 'run-lengths',
     language: 'redextape',
     title: 'run lengths',
-    description: 'a match on the recursive result counts each run: rxm, the TM, clif and asm end, λ keeps reducing',
+    description: 'a match on the recursive result counts each run of equal numbers; every leg ends with three runs',
     text: runLengths,
     value: '[(7, 3), (2, 1), (5, 2)]',
-    outcomes: underEveryEncoding({ lambda: 'unfinished', rxm: 'ended', tm: 'ended', clif: 'ended', asm: 'ended' }),
+    outcomes: underEveryEncoding(EVERY_LEG_ENDS),
   },
   {
     id: 'count-passing',
@@ -327,10 +327,9 @@ export const ML_EXAMPLES: readonly Example[] = [
   ml(
     'run-lengths',
     'run lengths',
-    'a match on the recursive result counts each run: rxm, the TM, clif and asm end, λ keeps reducing',
+    'a match on the recursive result counts each run of equal numbers; every leg ends with three runs',
     runLengthsMl,
     '[(7, 3); (2, 1); (5, 2)]',
-    { ...EVERY_LEG_ENDS, lambda: 'unfinished' },
   ),
   ml(
     'count-passing',

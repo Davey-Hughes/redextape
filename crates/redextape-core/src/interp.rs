@@ -195,6 +195,8 @@ impl Evaluator {
             }
             // The program's own words, unprefixed: a prefix would be one front-end's spelling.
             Core::Fail(_, text) => Err(RuntimeError::new(text.clone())),
+            // Only λ reads a `Demand`: here its value is worked out like any other, at no step of its own.
+            Core::Demand(_, _, inner) => self.eval_inner(inner, env),
         }
     }
 

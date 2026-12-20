@@ -1,6 +1,8 @@
 //! The Core AST — the minimal, desugared IR that is the synchronization anchor (spec §5.4). Both
 //! backends read this tree; every node carries a stable `NodeId` used as the source-map key.
 
+use std::borrow::Cow;
+
 /// Stable identifier for a Core node (the source-map / sync anchor key).
 pub type NodeId = u32;
 
@@ -66,6 +68,34 @@ pub enum Core {
     /// produces no value, so it stands in any position. The text is a literal the program carries,
     /// costing no steps.
     Fail(NodeId, String),
+    /// `inner`, whose value the λ-calculus must read in full before going on, because a fault in it is
+    /// the program's answer even when nothing else reads it. Every other leg runs `inner` as written:
+    /// they work out every value, so a strict leg's `Demand` is `inner` and costs no step. Desugar
+    /// wraps a bound value or a statement's value in one, with the shape its type gives (see
+    /// `docs/language.md`, "What each backend can run").
+    Demand(NodeId, Shape, Box<Core>),
+}
+
+/// The shape of a value, as far as λ can check it: how to walk the value to its leaves so that every
+/// fault inside it happens. From the value's type, by `desugar`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Shape {
+    /// A Church numeral: a `Nat`, a `Char`, or the unit value.
+    Nat,
+    /// A Scott boolean.
+    Bool,
+    /// A Scott list of these.
+    List(Box<Shape>),
+    /// A fixed run of parts, as a tuple or a record lowers: a Scott list of exactly these.
+    Cells(Vec<Shape>),
+    /// A named sum's value: a tag, then the fields of the variant the tag names, by tag.
+    Sum(Vec<Vec<Shape>>),
+    /// A recursive type: `Back(0)` inside it stands for the whole of it again.
+    Fix(Box<Shape>),
+    /// The `Fix` this many binders out.
+    Back(u32),
+    /// Nothing λ can walk: a function, or a type the program leaves open.
+    Opaque,
 }
 
 impl Core {
@@ -86,6 +116,7 @@ impl Core {
             | Core::Let { id, .. }
             | Core::LetRec { id, .. }
             | Core::LetRecGroup(id, ..)
+            | Core::Demand(id, ..)
             | Core::Fail(id, _) => *id,
         }
     }
@@ -107,7 +138,96 @@ impl Core {
             | Core::Let { id, .. }
             | Core::LetRec { id, .. }
             | Core::LetRecGroup(id, ..)
+            | Core::Demand(id, ..)
             | Core::Fail(id, _) => id,
+        }
+    }
+
+    /// `self` with every `Demand` around it taken off: what a strict leg runs.
+    #[must_use]
+    pub fn without_demand(&self) -> &Core {
+        let mut c = self;
+        while let Core::Demand(_, _, inner) = c {
+            c = inner;
+        }
+        c
+    }
+
+    /// `self` with no `Demand` anywhere in it, every other node and id as it was: the program a strict leg
+    /// runs. The rxm lowerings start from it, so no pass after them has to look past a `Demand` for the
+    /// shape it matches, count one as a node or a level, or number its own nodes past one. Borrowed when
+    /// there is none. Iterative, for the reason `for_each_child` gives.
+    #[must_use]
+    pub fn without_demands(&self) -> Cow<'_, Core> {
+        enum Step<'a> {
+            Visit(&'a Core),
+            Build(&'a Core),
+        }
+        if !self.holds_demand() {
+            return Cow::Borrowed(self);
+        }
+        let mut todo = vec![Step::Visit(self)];
+        let mut built = Vec::new();
+        while let Some(step) = todo.pop() {
+            match step {
+                Step::Visit(node) => {
+                    let node = node.without_demand();
+                    todo.push(Step::Build(node));
+                    node.for_each_child(&mut |c| todo.push(Step::Visit(c)));
+                }
+                Step::Build(node) => {
+                    let node = node.with_children(&mut built);
+                    built.push(node);
+                }
+            }
+        }
+        built.pop().map_or(Cow::Borrowed(self), Cow::Owned)
+    }
+
+    fn holds_demand(&self) -> bool {
+        let mut stack = vec![self];
+        while let Some(node) = stack.pop() {
+            if matches!(node, Core::Demand(..)) {
+                return true;
+            }
+            node.for_each_child(&mut |c| stack.push(c));
+        }
+        false
+    }
+
+    /// `self`'s own node over the children at the end of `built`, its first child last.
+    fn with_children(&self, built: &mut Vec<Core>) -> Core {
+        // `without_demands` builds every child first, so there is always one here.
+        let mut next = || built.pop().unwrap_or(Core::Unit(self.id()));
+        match self {
+            Core::Nat(id, n) => Core::Nat(*id, *n),
+            Core::Bool(id, b) => Core::Bool(*id, *b),
+            Core::Unit(id) => Core::Unit(*id),
+            Core::Var(id, name) => Core::Var(*id, name.clone()),
+            Core::Fail(id, text) => Core::Fail(*id, text.clone()),
+            Core::BinOp(id, op, ..) => Core::BinOp(*id, *op, Box::new(next()), Box::new(next())),
+            Core::Seq(id, ..) => Core::Seq(*id, Box::new(next()), Box::new(next())),
+            Core::While(id, ..) => Core::While(*id, Box::new(next()), Box::new(next())),
+            Core::If(id, ..) => Core::If(*id, Box::new(next()), Box::new(next()), Box::new(next())),
+            Core::Lambda(id, params, _) => Core::Lambda(*id, params.clone(), Box::new(next())),
+            Core::Assign(id, name, _) => Core::Assign(*id, name.clone(), Box::new(next())),
+            Core::Demand(id, shape, _) => Core::Demand(*id, shape.clone(), Box::new(next())),
+            Core::Apply(id, _, args) => {
+                let callee = Box::new(next());
+                Core::Apply(*id, callee, args.iter().map(|_| next()).collect())
+            }
+            Core::Let { id, name, mutable, .. } => {
+                let value = Box::new(next());
+                Core::Let { id: *id, name: name.clone(), mutable: *mutable, value, body: Box::new(next()) }
+            }
+            Core::LetRec { id, name, .. } => {
+                let value = Box::new(next());
+                Core::LetRec { id: *id, name: name.clone(), value, body: Box::new(next()) }
+            }
+            Core::LetRecGroup(id, bindings, _) => {
+                let bindings = bindings.iter().map(|(name, _)| (name.clone(), next())).collect();
+                Core::LetRecGroup(*id, bindings, Box::new(next()))
+            }
         }
     }
 
@@ -128,7 +248,7 @@ impl Core {
                 f(t);
                 f(e);
             }
-            Core::Lambda(_, _, body) | Core::Assign(_, _, body) => f(body),
+            Core::Lambda(_, _, body) | Core::Assign(_, _, body) | Core::Demand(_, _, body) => f(body),
             Core::Apply(_, callee, args) => {
                 f(callee);
                 for a in args {
@@ -182,7 +302,7 @@ fn take_core_children(n: &mut Core, stack: &mut Vec<Core>) {
             stack.push(*std::mem::replace(b, Box::new(Core::Nat(0, 0))));
             stack.push(*std::mem::replace(c, Box::new(Core::Nat(0, 0))));
         }
-        Core::Lambda(_, _, b) | Core::Assign(_, _, b) => {
+        Core::Lambda(_, _, b) | Core::Assign(_, _, b) | Core::Demand(_, _, b) => {
             stack.push(*std::mem::replace(b, Box::new(Core::Nat(0, 0))));
         }
         Core::Apply(_, f, args) => {
@@ -281,6 +401,53 @@ impl NodeGen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ids(core: &Core) -> Vec<(NodeId, std::mem::Discriminant<Core>)> {
+        let mut out = Vec::new();
+        let mut stack = vec![core];
+        while let Some(n) = stack.pop() {
+            if !matches!(n, Core::Demand(..)) {
+                out.push((n.id(), std::mem::discriminant(n)));
+            }
+            n.for_each_child(&mut |c| stack.push(c));
+        }
+        out
+    }
+
+    /// Every other node stays, in its place and with its id, and a tree with no `Demand` is not copied. The
+    /// program holds every variant a source can write.
+    #[test]
+    fn without_demands_takes_off_every_demand_and_nothing_else() {
+        let src = "fn even(n) { if n == 0 { true } else { odd(n - 1) } } fn odd(n) { if n == 0 { false } else { even(n - 1) } } \
+                   fn g(x) { assert(x > 0, \"g\"); x } let mut s = 0; for x in [g(1), g(2)] { s += g(x); } \
+                   let f = |y| y + s; while s > 100 { s = g(s); } let (a, b) = (f(1), even(4)); g(a);";
+        let (program, ds) = crate::parser::parse(src);
+        assert!(ds.is_empty(), "{ds:?}");
+        let core = crate::desugar::desugar(&program.expect("parses"));
+        let plain = core.without_demands();
+        assert!(matches!(plain, Cow::Owned(_)), "the program holds a `Demand`");
+        assert!(!plain.holds_demand());
+        assert_eq!(ids(&plain), ids(&core));
+        assert!(matches!(plain.without_demands(), Cow::Borrowed(_)), "a tree with none is lent back");
+    }
+
+    /// A statement spine of any length is copied on a small stack.
+    #[test]
+    fn without_demands_copies_a_long_spine_on_a_small_stack() {
+        let copied = std::thread::Builder::new()
+            .stack_size(128 * 1024)
+            .spawn(|| {
+                let mut core = Core::Demand(0, Shape::Nat, Box::new(Core::Nat(1, 7)));
+                for id in 2..100_002 {
+                    core = Core::Seq(id, Box::new(Core::Unit(id)), Box::new(core));
+                }
+                ids(&core.without_demands()).len()
+            })
+            .expect("spawns")
+            .join()
+            .expect("copies without overflowing");
+        assert_eq!(copied, 200_001);
+    }
 
     /// A seed past the ceiling must not wrap `next` to 0, which would collide the next id with the root of
     /// whatever tree is being built.

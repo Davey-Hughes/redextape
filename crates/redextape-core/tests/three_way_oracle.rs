@@ -59,7 +59,7 @@ use redextape_test_support::{arb_expr_below, panic_message};
 use redextape_core::tm::cleanup::{cleanup, cleanup_with};
 use redextape_core::tm::{
     Instr, Lowered, OptConfig, OptLevel, OptPass, Program, Reg, RxmForm, lower_program_as, lower_program_mapped,
-    lower_program_with, reg_label, run_tm_described_program, run_tm_described_program_as,
+    lower_program_mapped_with, lower_program_with, reg_label, run_tm_described_program, run_tm_described_program_as,
     run_tm_described_program_at_as, run_tm_described_program_with,
 };
 use std::collections::BTreeSet;
@@ -177,7 +177,8 @@ fn assert_mints_no_bindable_name(language: Language, src: &str, core: &Core) {
             | Core::Apply(..)
             | Core::Seq(..)
             | Core::While(..)
-            | Core::Fail(..) => Vec::new(),
+            | Core::Fail(..)
+            | Core::Demand(..) => Vec::new(),
         };
         for name in names {
             assert!(
@@ -642,14 +643,12 @@ const MATCH_FAULT_DEMOS: &[&str] = &[
     "fn second(xs) { match xs { [_, b, ..] => b, _ => head(tail(xs)) } } second([1])",
     // Using the binding demands the scrutinee even on λ.
     "match head([]) { n => n }",
+    // No arm reads the scrutinee, so normal order alone would skip it: λ walks it first, as the strict
+    // legs work it out first, and a `let` condition is a match too.
+    "match head([]) { _ => 7 }",
+    "if let _ = panic(\"head\") { 1 } else { 2 }",
+    "while let _ = panic(\"head\") { break; } 7",
 ];
-
-/// Strict legs fault even when normal-order λ can discard the scrutinee.
-const MATCH_SKIPPED_FAULTS: &[&str] = &["match head([]) { _ => 7 }"];
-
-/// Strict legs evaluate a let condition even when normal-order λ need not demand the scrutinee.
-const LET_CONDITION_SKIPPED_FAULTS: &[&str] =
-    &["if let _ = panic(\"head\") { 1 } else { 2 }", "while let _ = panic(\"head\") { break; } 7"];
 
 /// Strings and characters, every code point below 64 so the unary leg holds it (a Char is its code
 /// point, a String the cons list of them). A String, `""`, a Char, `List<Char>` and `List<String>`
@@ -986,12 +985,7 @@ fn match_demos_stay_synced_with_every_copy() {
     let copies = ["redextape-native/tests/native_oracle.rs", "redextape-native/tests/llvm_oracle.rs"];
     let own =
         std::fs::read_to_string(format!("{manifest}/tests/three_way_oracle.rs")).expect("read this file's own source");
-    for (name, len) in [
-        ("MATCH_DEMOS", MATCH_DEMOS.len()),
-        ("MATCH_FAULT_DEMOS", MATCH_FAULT_DEMOS.len()),
-        ("MATCH_SKIPPED_FAULTS", MATCH_SKIPPED_FAULTS.len()),
-        ("LET_CONDITION_SKIPPED_FAULTS", LET_CONDITION_SKIPPED_FAULTS.len()),
-    ] {
+    for (name, len) in [("MATCH_DEMOS", MATCH_DEMOS.len()), ("MATCH_FAULT_DEMOS", MATCH_FAULT_DEMOS.len())] {
         let canonical = extract_str_array(&own, name);
         assert_eq!(canonical.len(), len, "this file's own extraction of {name} lost or gained entries");
         for path in copies {
@@ -1177,37 +1171,6 @@ fn three_way_faults_diverge_on_all_backends() {
 fn three_way_match_faults_diverge_on_all_backends() {
     for src in MATCH_FAULT_DEMOS {
         assert_three_way_diverges(src);
-    }
-}
-
-#[test]
-fn lambda_can_skip_an_undemanded_match_scrutinee_fault() {
-    for &src in MATCH_SKIPPED_FAULTS.iter().chain(&["let unused = head([]); 7"]) {
-        assert_lambda_skips_scrutinee_fault(src, "head of empty list", 7);
-    }
-    assert_three_way_diverges("let n = head([]); n");
-}
-
-#[test]
-fn lambda_can_skip_an_undemanded_let_condition_fault() {
-    assert_eq!(LET_CONDITION_SKIPPED_FAULTS.len(), 2);
-    for (&src, want) in LET_CONDITION_SKIPPED_FAULTS.iter().zip([1, 7]) {
-        assert_lambda_skips_scrutinee_fault(src, "head", want);
-    }
-}
-
-fn assert_lambda_skips_scrutinee_fault(src: &str, message: &str, want: u64) {
-    let reference = run(src);
-    assert!(matches!(&reference, Err(RunError::Runtime(e)) if e.message.contains(message)), "{src}: {reference:?}");
-    let core = desugar(&parsed(Language::Redextape, src, &reference));
-    let rxm = run_rxm(&lower_program(&core).expect("lowers to RXM"), RXM_CAPS);
-    assert!(matches!(rxm, RxmRun::Fault(_)), "{src}: expected RXM fault, got {rxm:?}");
-    let lambda = run_lambda(&core, 20_000);
-    let LambdaRun::Reduced(nf) = lambda else { panic!("{src}: λ did not return {want}: {lambda:?}") };
-    assert_eq!(decode(&nf, &Value::Nat(want)), Some(Value::Nat(want)), "{src}: λ result");
-    for enc in [&Unary::default() as &dyn Encoding, &Binary::default()] {
-        let result = run_tm_fitted(&core, enc, TmCaps { steps: 20_000, cells: 20_000 }).0;
-        assert!(matches!(result, TmRun::HitCap), "{src}: expected TM fault loop, got {result:?}");
     }
 }
 
@@ -2478,8 +2441,8 @@ const LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS: &[&str] = &[
 ];
 
 /// A part evaluated before a value-position `return` faults first: `head([])` runs before `return 7`, so
-/// every strict leg faults. λ, which demands `head([])` only to read the sum the `return` skips, answers
-/// 7, the gap `tests/panic_assert.rs` pins. Copied with `LOOP_VALUE_EXIT_DEMOS`.
+/// every strict leg faults. λ walks the part it keeps in a `$tmp{n}` before the `return`, and faults too.
+/// Copied with `LOOP_VALUE_EXIT_DEMOS`.
 const LOOP_VALUE_EXIT_FAULT_DEMOS: &[&str] = &["fn f() { let _ = head([]) + (return 7); 0 } f()"];
 
 /// A statement whose value always faults ends its block, so the `5` after `k(panic("x"))` is unreachable
@@ -2522,9 +2485,9 @@ fn the_tm_legs_run_the_value_exit_demos_lambda_cannot_finish() {
 }
 
 #[test]
-fn a_part_before_a_value_exit_faults_on_every_strict_leg() {
+fn a_part_before_a_value_exit_faults_on_every_leg() {
     for src in LOOP_VALUE_EXIT_FAULT_DEMOS {
-        assert_lambda_skips_scrutinee_fault(src, "head of empty list", 7);
+        assert_three_way_diverges(src);
     }
 }
 
@@ -2737,19 +2700,16 @@ const LOOP_SUGAR_TM_ONLY_DEMOS: &[&str] = &[
     "let mut x = 1; x += { x = 10; 2 }; x",
 ];
 
-/// Demanded zero divisors reached through `/=`, `%=`, and list loops.
+/// Zero divisors reached through `/=`, `%=`, and list loops.
 const LOOP_SUGAR_FAULT_DEMOS: &[&str] = &[
     "let mut x = 7; x /= 0; x",
     "let mut x = 7; x %= 0; x",
     // The zero comes on the second step, after `s /= 3` has run.
     "let mut s = 6; for d in [3, 0] { s /= d; } s",
     "let mut s = 0; for _ in [1 / 0] { s += _; } s",
-];
-
-/// Strict legs fault, but normal-order λ can discard the unused store or list item.
-const LOOP_SUGAR_SKIPPED_FAULTS: &[&str] = &[
+    // Nothing reads the quotient or the item, so normal order alone would skip them: λ walks the new
+    // value of `x` and the whole list first, as the strict legs work them out first.
     "let mut x = 7; x /= 0; 42",
-    // The loop needs the list spine, but the body never reads its item.
     "let mut s = 0; for _ in [1 / 0] { s += 1; } s",
 ];
 
@@ -2794,27 +2754,6 @@ fn three_way_loop_sugar_zero_divisors_diverge_on_all_backends() {
     }
 }
 
-#[test]
-fn lambda_can_skip_undemanded_loop_sugar_faults() {
-    let [unused_store, unused_item] = LOOP_SUGAR_SKIPPED_FAULTS else { panic!("pin each λ result") };
-    for (src, want) in [(*unused_store, Value::Nat(42)), (*unused_item, Value::Nat(1))] {
-        let reference = run(src);
-        assert!(
-            matches!(&reference, Err(RunError::Runtime(e)) if e.message == "division by zero"),
-            "{src}: {reference:?}"
-        );
-        let core = desugar(&parsed(Language::Redextape, src, &reference));
-        let lambda = run_lambda(&core, 20_000);
-        let LambdaRun::Reduced(nf) = lambda else { panic!("{src}: λ did not return {want:?}: {lambda:?}") };
-        let got = decode(&nf, &want);
-        assert_eq!(got, Some(want), "{src}: λ result");
-        for enc in [&Unary::default() as &dyn Encoding, &Binary::default()] {
-            let result = run_tm_fitted(&core, enc, TmCaps { steps: 20_000, cells: 20_000 }).0;
-            assert!(matches!(result, TmRun::HitCap), "{src}: expected TM fault loop, got {result:?}");
-        }
-    }
-}
-
 /// The native oracles copy the loop-sugar lists, read as text for the reason
 /// `function_result_demos_stay_synced_with_every_copy` gives; `git grep -l 'const LOOP_SUGAR_DEMOS' --
 /// crates` finds every copy, and the count is asserted for the reason that test gives.
@@ -2828,7 +2767,6 @@ fn loop_sugar_demos_stay_synced_with_every_copy() {
         ("LOOP_SUGAR_DEMOS", LOOP_SUGAR_DEMOS),
         ("LOOP_SUGAR_TM_ONLY_DEMOS", LOOP_SUGAR_TM_ONLY_DEMOS),
         ("LOOP_SUGAR_FAULT_DEMOS", LOOP_SUGAR_FAULT_DEMOS),
-        ("LOOP_SUGAR_SKIPPED_FAULTS", LOOP_SUGAR_SKIPPED_FAULTS),
     ] {
         let canonical = extract_str_array(&own, name);
         assert_eq!(canonical.len(), list.len(), "this file's own extraction of {name} lost or gained entries");
@@ -2839,6 +2777,246 @@ fn loop_sugar_demos_stay_synced_with_every_copy() {
         }
     }
     assert_eq!(copies.len() + 1, 3, "a copy was added to or removed from the tree without updating this count");
+}
+
+/// Faults in values nothing reads, one program for each place a value can stand that λ walks. The strict
+/// legs work every value out and fault; normal order alone would skip each one, so λ walks each such value
+/// by its type before the rest of the program runs, and faults there too.
+/// `redextape-native/tests/native_oracle.rs` and `llvm_oracle.rs` copy this list; see
+/// `lambda_unread_fault_demos_stay_synced_with_every_copy`.
+const LAMBDA_UNREAD_FAULT_DEMOS: &[&str] = &[
+    "let x = 1 / 0; 3",
+    "let unused = head([]); 7",
+    "let n = head([]); n",
+    "fn f() -> Nat { let t: Nat = head([]); return 7; } f()",
+    "fn check(x) { assert(x > 0); } check(0); 5",
+    "{ let a = 1; head([]) }; 4",
+    "let mut x = 1; x = head([]); x = 2; x",
+    "let (a, b) = (1, head([])); a",
+    "let xs = [1, head([])]; 5",
+    "let p = (1, (2, 1 / 0)); 3",
+    "struct P { a: Nat, b: Bool } let p = P { a: 1 / 0, b: true }; 2",
+    "enum T { Leaf, Node(T, Nat, T) } let t = T::Node(T::Leaf, head([]), T::Leaf); 1",
+    "let mut n = 0; while n < 3 { n = n + 1; assert(n != 2); } 9",
+    "let s = [1, 0].map(|x| 4 / x); 0",
+    "fn f() -> Nat { let xs = [head([]), return 7]; 0 } f()",
+    "struct P { a: Nat, b: Nat } fn f() -> Nat { let p = P { a: head([]), b: return 9 }; 0 } f()",
+    "struct P { x: Nat, y: Nat } let p = P { x: 1, y: 2, ..head([]) }; p.x",
+    "struct P { x: Nat, y: Nat } let p = P { x: 1, ..P { x: head([]), y: 2 } }; p.y",
+    "fn f(c) -> Nat { let x = if c { head([]) } else { return 1 }; 5 } f(true)",
+    "fn f(c) -> Nat { let x = [if c { head([]) } else { return 1 }, return 7]; 5 } f(true)",
+    "fn f(n: Nat) -> Nat { let x = match n { 0 => return 1, _ => head([]) }; 5 } f(3)",
+    "fn f(c) -> Nat { let x = c && (if head([]) { true } else { return 2 }); 5 } f(true)",
+    "let x = loop { break head([]) }; 5",
+    "for i in head([])..0 { } 5",
+    "struct P { x: Nat, y: Nat } let P { x, y } = P { x: 1, y: head([]) }; x",
+    "let mut s = 0; for (a, b) in [(1, head([]))] { s += a; } s",
+    "let x = cons(head([]), nil); 5",
+    "fn cons(a, b) { head([]) } let x = cons(1, 2); 5",
+    "fn f(c) -> Nat { match head([]) { _ if (if c { return 1 } else { true }) => 7, _ => 8 } } f(false)",
+    "struct P { x: Nat, y: Nat } let mut p = P { x: 1, y: 2 }; p.x = head([]); p.y",
+    "let mut x = 1; x += head([]); 42",
+    "fn f(c) -> Nat { let x = if c { head(if c { [] } else { return 1 }) } else { return 2 }; 5 } f(true)",
+    "let x = (head([]), 1).0; 3",
+    "struct P { a: Nat, b: Nat } let x = P { a: head([]), b: 1 }.a; 3",
+    "let x = !head([]); 3",
+    "let x = if head([]) { 1 } else { 2 }; 3",
+    "let x = 1 + head([]); 3",
+    "enum T { Leaf, Node(T, Nat, T) } let t = T::Node(T::Node(T::Leaf, head([]), T::Leaf), 1, T::Leaf); 1",
+    "let mut n = 3; n += 1; if n > 0 { let mut i = n; i -= 1; assert(i > 9); } n",
+    "let mut n = 3; n += 1; if head([]) { let mut i = n; i -= 1; } n",
+    "let mut n = 3; n += 1; if n > 0 { for i in [n, 0] { let y = 4 / i; } } n",
+    "let mut n = 3; n += 1; match n { 4 => { let mut i = n; i += 1; assert(i > 9); } _ => {} } n",
+    "fn f(n) { n += 1; if n > 0 { let mut i = n; i -= 1; assert(i > 9); } n } f(3)",
+    "while head([]) { } 3",
+    "let mut n = 3; while 6 / n > 1 { n -= 1; } 5",
+    "fn c(n) { assert(n > 2); n > 0 } let mut n = 3; while c(n) { n -= 1; } 5",
+    "fn f() -> Nat { let mut n = 3; while (if n > 9 { return 1 } else { 6 / n > 1 }) { n -= 1; } 5 } f()",
+];
+
+/// `LAMBDA_UNREAD_FAULT_DEMOS` with a harmless value where each fault was, in the same order. λ stops at a
+/// cap for a fault and for a program that is only slow, so these tell the two apart.
+const LAMBDA_UNREAD_HARMLESS_TWINS: &[&str] = &[
+    "let x = 1 / 1; 3",
+    "let unused = head([1]); 7",
+    "let n = head([1]); n",
+    "fn f() -> Nat { let t: Nat = head([1]); return 7; } f()",
+    "fn check(x) { assert(x > 0); } check(1); 5",
+    "{ let a = 1; head([1]) }; 4",
+    "let mut x = 1; x = head([1]); x = 2; x",
+    "let (a, b) = (1, head([1])); a",
+    "let xs = [1, head([1])]; 5",
+    "let p = (1, (2, 1 / 1)); 3",
+    "struct P { a: Nat, b: Bool } let p = P { a: 1 / 1, b: true }; 2",
+    "enum T { Leaf, Node(T, Nat, T) } let t = T::Node(T::Leaf, head([1]), T::Leaf); 1",
+    "let mut n = 0; while n < 3 { n = n + 1; assert(n != 4); } 9",
+    "let s = [1, 2].map(|x| 4 / x); 0",
+    "fn f() -> Nat { let xs = [1, return 7]; 0 } f()",
+    "struct P { a: Nat, b: Nat } fn f() -> Nat { let p = P { a: 1, b: return 9 }; 0 } f()",
+    "struct P { x: Nat, y: Nat } let p = P { x: 1, y: 2, ..head([P { x: 3, y: 4 }]) }; p.x",
+    "struct P { x: Nat, y: Nat } let p = P { x: 1, ..P { x: head([8]), y: 2 } }; p.y",
+    "fn f(c) -> Nat { let x = if c { head([4]) } else { return 1 }; 5 } f(true)",
+    "fn f(c) -> Nat { let x = [if c { head([4]) } else { return 1 }, return 7]; 5 } f(true)",
+    "fn f(n: Nat) -> Nat { let x = match n { 0 => return 1, _ => head([4]) }; 5 } f(3)",
+    "fn f(c) -> Nat { let x = c && (if head([true]) { true } else { return 2 }); 5 } f(true)",
+    "let x = loop { break head([4]) }; 5",
+    "for i in head([3])..0 { } 5",
+    "struct P { x: Nat, y: Nat } let P { x, y } = P { x: 1, y: head([2]) }; x",
+    "let mut s = 0; for (a, b) in [(1, head([2]))] { s += a; } s",
+    "let x = cons(head([1]), nil); 5",
+    "fn cons(a, b) { head([a]) } let x = cons(1, 2); 5",
+    "fn f(c) -> Nat { match head([3]) { _ if (if c { return 1 } else { true }) => 7, _ => 8 } } f(false)",
+    "struct P { x: Nat, y: Nat } let mut p = P { x: 1, y: 2 }; p.x = head([4]); p.y",
+    "let mut x = 1; x += head([4]); 42",
+    "fn f(c) -> Nat { let x = if c { head(if c { [4] } else { return 1 }) } else { return 2 }; 5 } f(true)",
+    "let x = (head([2]), 1).0; 3",
+    "struct P { a: Nat, b: Nat } let x = P { a: head([2]), b: 1 }.a; 3",
+    "let x = !head([true]); 3",
+    "let x = if head([true]) { 1 } else { 2 }; 3",
+    "let x = 1 + head([2]); 3",
+    "enum T { Leaf, Node(T, Nat, T) } let t = T::Node(T::Node(T::Leaf, head([2]), T::Leaf), 1, T::Leaf); 1",
+    "let mut n = 3; n += 1; if n > 0 { let mut i = n; i -= 1; assert(i > 2); } n",
+    "let mut n = 3; n += 1; if head([true]) { let mut i = n; i -= 1; } n",
+    "let mut n = 3; n += 1; if n > 0 { for i in [n, 1] { let y = 4 / i; } } n",
+    "let mut n = 3; n += 1; match n { 4 => { let mut i = n; i += 1; assert(i > 4); } _ => {} } n",
+    "fn f(n) { n += 1; if n > 0 { let mut i = n; i -= 1; assert(i > 2); } n } f(3)",
+    "while head([false]) { } 3",
+    "let mut n = 3; while n > 0 && 6 / n > 1 { n -= 1; } 5",
+    "fn c(n) { assert(n < 9); n > 0 } let mut n = 3; while c(n) { n -= 1; } 5",
+    "fn f() -> Nat { let mut n = 3; while (if n > 9 { return 1 } else { n > 0 && 6 / n > 1 }) { n -= 1; } 5 } f()",
+];
+
+/// The same faults in rxML: a record whose fields a `with` replaces, a `let`, an `as` pattern in a `let` and
+/// in a `match`, a pipe's value and an option's. Copied as `LAMBDA_UNREAD_FAULT_DEMOS` is.
+const ML_UNREAD_FAULT_DEMOS: &[&str] = &[
+    "type p = { x : nat; y : nat } let main = let r = { (List.hd []) with x = 1; y = 2 } in r.x",
+    "let main = let u = 1 / 0 in 3",
+    "let main = let (a as b) = List.hd [] in 7",
+    "let main = match List.hd [] with _ as b -> 7",
+    "let main = let x = [] |> List.hd in 7",
+    "let main = let x = Some (List.hd []) in 7",
+];
+
+/// `ML_UNREAD_FAULT_DEMOS`, as `LAMBDA_UNREAD_HARMLESS_TWINS` is to its list.
+const ML_UNREAD_HARMLESS_TWINS: &[&str] = &[
+    "type p = { x : nat; y : nat } let main = let r = { { x = 5; y = 6 } with x = 1; y = 2 } in r.x",
+    "let main = let u = 1 / 1 in 3",
+    "let main = let (a as b) = List.hd [3] in 7",
+    "let main = match List.hd [3] with _ as b -> 7",
+    "let main = let x = [3] |> List.hd in 7",
+    "let main = let x = Some (List.hd [3]) in 7",
+];
+
+/// The same faults in rxC: the second of two declarators, a member nobody reads of a typedef'd struct,
+/// declared and assigned, and an `if`'s condition and a `switch`'s scrutinee over a block with a variable of
+/// its own that reads one from outside, and a loop's test of each form. Copied as `LAMBDA_UNREAD_FAULT_DEMOS` is.
+const C_UNREAD_FAULT_DEMOS: &[&str] = &[
+    "nat main() { nat a = 1, b = 1 / 0; return a; }",
+    "typedef struct { nat x; nat y; } s_t; nat main() { s_t p = {.x = 1, .y = 1 / 0}; return p.x; }",
+    "typedef struct { nat x; nat y; } s_t; nat main() { s_t p = {.x = 1, .y = 2}; p = (s_t){.x = 3, .y = 1 / 0}; return p.x; }",
+    "nat main() { nat n = 3; n += 1; if (n / 0 > 0) { nat m = n; m += 1; } return n; }",
+    "nat main() { nat n = 3; n += 1; switch (n / 0) { case 1: nat m = n; m += 1; break; default: break; } return n; }",
+    "nat main() { nat n = 3; while (6 / n > 1) { n--; } return 5; }",
+    "nat main() { nat n = 3; do { n--; } while (6 / n > 1); return 5; }",
+    "nat main() { nat s = 0; for (nat i = 3; 6 / i > 1; i -= 1) s += 1; return 5; }",
+];
+
+/// `C_UNREAD_FAULT_DEMOS`, as `LAMBDA_UNREAD_HARMLESS_TWINS` is to its list.
+const C_UNREAD_HARMLESS_TWINS: &[&str] = &[
+    "nat main() { nat a = 1, b = 1 / 1; return a; }",
+    "typedef struct { nat x; nat y; } s_t; nat main() { s_t p = {.x = 1, .y = 1 / 1}; return p.x; }",
+    "typedef struct { nat x; nat y; } s_t; nat main() { s_t p = {.x = 1, .y = 2}; p = (s_t){.x = 3, .y = 1 / 1}; return p.x; }",
+    "nat main() { nat n = 3; n += 1; if (n / 1 > 0) { nat m = n; m += 1; } return n; }",
+    "nat main() { nat n = 3; n += 1; switch (n / 1) { case 1: nat m = n; m += 1; break; default: break; } return n; }",
+    "nat main() { nat n = 3; while (n > 0 && 6 / n > 1) { n--; } return 5; }",
+    "nat main() { nat n = 3; do { n--; } while (n > 0 && 6 / n > 1); return 5; }",
+    "nat main() { nat s = 0; for (nat i = 3; i > 0 && 6 / i > 1; i -= 1) s += 1; return 5; }",
+];
+
+/// An exit that comes before a fault in source order: every leg answers, so λ's walk of a value nothing
+/// reads waits its turn. Copied as `LAMBDA_UNREAD_FAULT_DEMOS` is.
+const EXIT_BEFORE_UNREAD_FAULT_DEMOS: &[&str] = &[
+    "fn f() -> Nat { let xs = [return 7, head([])]; 0 } f()",
+    "fn f() -> Nat { return 7; let x: Nat = head([]); x } f()",
+    "fn f(n) -> Nat { if n > 1 { return 7; } let x: Nat = head([]); 0 } f(2)",
+    "let mut s = 0; loop { s += 1; if s == 2 { break; } if s == 3 { let x = 1 / 0; } } s",
+    "let mut s = 0; for i in 0..5 { if i == 2 { break; } s += i; let y = 4 / (2 - i); } s",
+];
+
+/// `src` with a harmless value in its fault's place gives a value on every leg, and on λ within the steps
+/// `assert_three_way_diverges` allows a fault.
+fn assert_harmless_twin(language: Language, options: Options, src: &str) {
+    assert_three_way_with(language, options, src);
+    let core = desugar(&parsed_with(language, options, src, &run_with(language, options, src)));
+    assert!(matches!(run_lambda(&core, 20_000), LambdaRun::Reduced(_)), "λ is slow, not faulting, on {src}");
+}
+
+#[test]
+fn three_way_unread_faults_diverge_on_all_backends() {
+    assert_eq!(LAMBDA_UNREAD_FAULT_DEMOS.len(), LAMBDA_UNREAD_HARMLESS_TWINS.len());
+    for (src, twin) in LAMBDA_UNREAD_FAULT_DEMOS.iter().zip(LAMBDA_UNREAD_HARMLESS_TWINS) {
+        assert_three_way_diverges(src);
+        assert_harmless_twin(Language::Redextape, Options::default(), twin);
+    }
+}
+
+#[test]
+fn three_way_unread_ml_faults_diverge_on_all_backends_in_both_modes() {
+    assert_eq!(ML_UNREAD_FAULT_DEMOS.len(), ML_UNREAD_HARMLESS_TWINS.len());
+    for (src, twin) in ML_UNREAD_FAULT_DEMOS.iter().zip(ML_UNREAD_HARMLESS_TWINS) {
+        for options in both_modes() {
+            assert_three_way_diverges_with(Language::Ml, options, src);
+            assert_harmless_twin(Language::Ml, options, twin);
+        }
+    }
+}
+
+#[test]
+fn three_way_unread_c_faults_diverge_on_all_backends() {
+    assert_eq!(C_UNREAD_FAULT_DEMOS.len(), C_UNREAD_HARMLESS_TWINS.len());
+    for (src, twin) in C_UNREAD_FAULT_DEMOS.iter().zip(C_UNREAD_HARMLESS_TWINS) {
+        assert_three_way_diverges_in(Language::C, src);
+        assert_harmless_twin(Language::C, Options::default(), twin);
+    }
+}
+
+#[test]
+fn an_exit_before_an_unread_fault_is_kept_on_every_leg() {
+    for src in EXIT_BEFORE_UNREAD_FAULT_DEMOS {
+        assert_three_way(src);
+    }
+}
+
+/// Values whose type a closure leaves open, walked in its body: λ must hand each on unwalked. Read as a
+/// number, `true` or a list would come out as another value.
+#[test]
+fn a_value_of_a_type_a_closure_leaves_open_is_handed_on() {
+    for src in [
+        "fn i(z) { z } let f = |x| { let y = [i(x), if is_empty([x]) { return x } else { i(x) }]; head(y) }; (f(true), f([3]))",
+        "fn i(z) { z } let f = |x| { let y = i(x); let z = (i(x), i(y)); z.1 }; (f(true), f([3]))",
+    ] {
+        assert_three_way(src);
+    }
+}
+
+/// A `cons` of values in hand cannot fault, so a loop that builds a list walks nothing: a walk on each turn
+/// would cost it the whole list again. The web examples' `countdown` is this loop.
+#[test]
+fn a_cons_of_values_in_hand_is_not_walked() {
+    let demanded = |src: &str| matches!(desugar(&parse(src).0.unwrap()).without_demands(), std::borrow::Cow::Owned(_));
+    assert!(!demanded("let mut xs = nil; for i in 1..=4 { xs = cons(i, xs); } xs"));
+    assert!(demanded("let mut xs = nil; for i in 1..=4 { xs = cons(head([i]), xs); } xs"));
+}
+
+/// The native oracles copy the unread-fault lists as they copy `MUTABLE_DEMOS`.
+#[test]
+fn lambda_unread_fault_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[
+        ("LAMBDA_UNREAD_FAULT_DEMOS", LAMBDA_UNREAD_FAULT_DEMOS.len()),
+        ("ML_UNREAD_FAULT_DEMOS", ML_UNREAD_FAULT_DEMOS.len()),
+        ("C_UNREAD_FAULT_DEMOS", C_UNREAD_FAULT_DEMOS.len()),
+        ("EXIT_BEFORE_UNREAD_FAULT_DEMOS", EXIT_BEFORE_UNREAD_FAULT_DEMOS.len()),
+    ]);
 }
 
 /// The wide loop demos live in the two native oracles because the usual three-way comparison needs
@@ -3838,10 +4016,8 @@ fn c_switch_exit_analysis_follows_literal_branches() {
 }
 
 #[test]
-fn c_switch_demands_its_scrutinee_on_lambda_only_when_a_case_tests_it() {
-    for (section, demanded) in
-        [("", false), ("default: return 19;", false), ("case 1: return 1; default: return 19;", true)]
-    {
+fn c_switch_faults_on_its_scrutinee_on_every_leg_even_when_no_case_tests_it() {
+    for section in ["", "default: return 19;", "case 1: return 1; default: return 19;"] {
         let src = format!("nat main() {{ switch (head({{}})) {{ {section} }} return 19; }}");
         let reference = run_in(Language::C, &src);
         assert!(matches!(&reference, Err(RunError::Runtime(e)) if e.message == "head of empty list"), "{src}");
@@ -3851,11 +4027,7 @@ fn c_switch_demands_its_scrutinee_on_lambda_only_when_a_case_tests_it() {
         let caps = TmCaps { steps: 20_000, cells: 20_000 };
         assert!(matches!(run_tm_fitted(&core, &Unary::default(), caps).0, TmRun::HitCap), "{src}");
         assert!(matches!(run_tm_fitted(&core, &Binary::default(), caps).0, TmRun::HitCap), "{src}");
-        match run_lambda(&core, 20_000) {
-            LambdaRun::HitCap if demanded => {}
-            LambdaRun::Reduced(term) if !demanded => assert_eq!(decode(&term, &Value::Nat(19)), Some(Value::Nat(19))),
-            other => panic!("unexpected λ outcome on {src}: {other:?}"),
-        }
+        assert!(matches!(run_lambda(&core, 20_000), LambdaRun::HitCap), "λ skipped the scrutinee of {src}");
     }
 }
 
@@ -4832,7 +5004,7 @@ const OPTIMIZE_DEMOS: &[&str] = &[
 ];
 
 /// Faults whose value nothing reads, so only an instruction kept for its fault stops the run. rxm and
-/// native give the reference's text and the TMs spin; λ never demands either value and answers 5 and 3.
+/// native give the reference's text, and the TMs and λ, which walks each bound value, spin.
 const OPTIMIZE_FAULT_DEMOS: &[&str] = &["let x = head(nil); 5", "let a = 1 / 0; let b = head(nil); 3"];
 
 /// Programs whose arithmetic, identities and branches the optimized form folds: a clamping monus, a `/`
@@ -4909,8 +5081,6 @@ const SWEPT: &[(&str, &[&str], Read)] = &[
     ("DIV_MOD_FAULT_DEMOS", DIV_MOD_FAULT_DEMOS, Read::Rxt),
     ("MATCH_DEMOS", MATCH_DEMOS, Read::Rxt),
     ("MATCH_FAULT_DEMOS", MATCH_FAULT_DEMOS, Read::Rxt),
-    ("MATCH_SKIPPED_FAULTS", MATCH_SKIPPED_FAULTS, Read::Rxt),
-    ("LET_CONDITION_SKIPPED_FAULTS", LET_CONDITION_SKIPPED_FAULTS, Read::Rxt),
     ("STRING_DEMOS", STRING_DEMOS, Read::Rxt),
     ("LAMBDA_LIMITATION_DEMOS", LAMBDA_LIMITATION_DEMOS, Read::Rxt),
     ("BOOL_OP_DEMOS", BOOL_OP_DEMOS, Read::Rxt),
@@ -4941,7 +5111,13 @@ const SWEPT: &[(&str, &[&str], Read)] = &[
     ("LOOP_SUGAR_DEMOS", LOOP_SUGAR_DEMOS, Read::Rxt),
     ("LOOP_SUGAR_TM_ONLY_DEMOS", LOOP_SUGAR_TM_ONLY_DEMOS, Read::Rxt),
     ("LOOP_SUGAR_FAULT_DEMOS", LOOP_SUGAR_FAULT_DEMOS, Read::Rxt),
-    ("LOOP_SUGAR_SKIPPED_FAULTS", LOOP_SUGAR_SKIPPED_FAULTS, Read::Rxt),
+    ("LAMBDA_UNREAD_FAULT_DEMOS", LAMBDA_UNREAD_FAULT_DEMOS, Read::Rxt),
+    ("LAMBDA_UNREAD_HARMLESS_TWINS", LAMBDA_UNREAD_HARMLESS_TWINS, Read::Rxt),
+    ("ML_UNREAD_FAULT_DEMOS", ML_UNREAD_FAULT_DEMOS, Read::Ml),
+    ("ML_UNREAD_HARMLESS_TWINS", ML_UNREAD_HARMLESS_TWINS, Read::Ml),
+    ("C_UNREAD_FAULT_DEMOS", C_UNREAD_FAULT_DEMOS, Read::C),
+    ("C_UNREAD_HARMLESS_TWINS", C_UNREAD_HARMLESS_TWINS, Read::C),
+    ("EXIT_BEFORE_UNREAD_FAULT_DEMOS", EXIT_BEFORE_UNREAD_FAULT_DEMOS, Read::Rxt),
     ("STDLIB_DEMOS", STDLIB_DEMOS, Read::Rxt),
     ("STDLIB_FAULT_DEMOS", STDLIB_FAULT_DEMOS, Read::Rxt),
     ("PANIC_DEMOS", PANIC_DEMOS, Read::Rxt),
@@ -5057,6 +5233,25 @@ fn swept_programs() -> Vec<Swept> {
         }
     }
     out
+}
+
+/// λ alone reads a `Demand`: every other leg runs what `tm`'s lowerings make, so a program must lower the
+/// same with its `Demand`s and without them at every level, down to the node each instruction is billed to
+/// and the ids `defunc` mints.
+#[test]
+fn a_demand_changes_no_strict_lowering() {
+    let mut demanded = 0;
+    for Swept { list, language, options, src } in swept_programs() {
+        let core = desugar(&parsed_with(language, options, &src, &run_with(language, options, &src)));
+        let plain = core.without_demands();
+        demanded += usize::from(matches!(plain, std::borrow::Cow::Owned(_)));
+        for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+            let config = OptConfig::for_level(level);
+            let lowered = |core: &Core| format!("{:?}", lower_program_mapped_with(core, config));
+            assert_eq!(lowered(&core), lowered(&plain), "{list} at {level:?}: {src}");
+        }
+    }
+    assert!(demanded > 100, "only {demanded} swept programs hold a `Demand`");
 }
 
 /// What one leg of an optimized run came to.
@@ -5433,9 +5628,7 @@ fn optimize_demos_keep_their_values_and_faults() {
         }
     }
     let caps = TmCaps { steps: 20_000, cells: 20_000 };
-    for (src, (message, lambda)) in
-        OPTIMIZE_FAULT_DEMOS.iter().zip([("head of empty list", 5), ("division by zero", 3)])
-    {
+    for (src, message) in OPTIMIZE_FAULT_DEMOS.iter().zip(["head of empty list", "division by zero"]) {
         let reference = run(src);
         assert!(matches!(&reference, Err(RunError::Runtime(e)) if e.message == message), "{src}: {reference:?}");
         let core = desugar(&parsed(Language::Redextape, src, &reference));
@@ -5445,8 +5638,7 @@ fn optimize_demos_keep_their_values_and_faults() {
             let run = run_tm_described_program_as(&optimized, RxmForm::Optimized, kind, Ty::Nat, caps).unwrap().run;
             assert!(matches!(run, TmRun::HitCap), "{src} on the {kind:?} TM: {run:?}");
         }
-        let LambdaRun::Reduced(nf) = run_lambda(&core, MAX_REDUCTION_STEPS) else { panic!("λ gave no value: {src}") };
-        assert_eq!(decode_lambda_ty_opaque(&nf, &Ty::Nat), Some(Value::Nat(lambda)), "{src}");
+        assert!(matches!(run_lambda(&core, 20_000), LambdaRun::HitCap), "λ gave a value: {src}");
     }
 }
 

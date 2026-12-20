@@ -355,7 +355,7 @@ mod tests {
                     stack.push(b);
                     stack.push(c);
                 }
-                Core::Lambda(_, _, b) | Core::Assign(_, _, b) => stack.push(b),
+                Core::Lambda(_, _, b) | Core::Assign(_, _, b) | Core::Demand(_, _, b) => stack.push(b),
                 Core::Apply(_, f, args) => {
                     stack.push(f);
                     for a in args {

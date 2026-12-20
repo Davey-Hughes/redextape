@@ -174,6 +174,7 @@ pub struct Lowered {
 /// the Core `defunc` rewrote it to, or `defunc`'s own `MAX_DEFUNC_DEPTH`, which a program the first
 /// attempt refused as `Unsupported` can still reach.
 pub fn lower_program_mapped(core: &Core) -> Result<Lowered, LowerError> {
+    let core = &*core.without_demands();
     // Exhaustive rather than wildcarded, so a new `LowerError` variant must decide whether it retries.
     match lower_rxm_mapped(core) {
         Ok((program, origins)) => return Ok(Lowered { program, origins, synthetic: BTreeSet::new() }),
@@ -260,6 +261,7 @@ pub fn lower_program_with(core: &Core, config: OptConfig) -> Result<Program, Low
 /// As `lower_program_mapped` on `core`: a rewrite that does not lower is dropped, so a program refused in
 /// every form is refused as built.
 pub(crate) fn lower_optimized_core(core: &Core, config: OptConfig) -> Result<Lowered, LowerError> {
+    let core = &*core.without_demands();
     let inline = |core: &Core| if config.is_enabled(OptPass::Inline) { inline::rewrite(core) } else { None };
     match lower_rxm_mapped(core) {
         Ok((program, origins)) => {

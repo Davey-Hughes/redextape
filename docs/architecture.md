@@ -130,6 +130,28 @@ Desugaring leaves the backends little to know about:
 Y for recursion, and store-passing for `mut` and `while`. The normal-order reducer reports the redex
 path at each step, and the answer is decoded by type. The λ text form round-trips.
 
+Normal order skips a fault that nothing reads, which every strict backend reaches. So `desugar` wraps each
+value that may fault and may go unread in `Core::Demand`, with the shape `typeck` gives its type: a
+statement's value, a `for` loop's list or bounds, a `match`'s scrutinee, a record literal's base, and each
+part or branch value that an exit after it may leave unread. A value that can't fault, such as a literal or
+`cons(i, xs)`, gets none. `lambda/force.rs` lowers the shape to a term that walks the value, down to each
+number, flag and list cell, before the rest of the program gets it, so a fault inside it happens there. An
+argument, a function, a value whose type the function leaves open, and what lies past the first
+`MAX_SHAPE_NODES` nodes of a type are not walked; [the guide](language.md#λ) lists every error λ can skip.
+
+`let mut` and the statements around it share a store, a tuple of the variables' values. The reducer shares
+nothing, so a store passed on as a term runs the statements that built it again at each read. Where a
+block holds a `Demand`, a `panic` or an `assert`, `lower.rs` works each statement's store out to its slots
+before the next statement, or the next turn of a loop, gets it: each statement then runs, and runs once. A
+block with none of them passes its stores on unworked, and one that nothing reads never runs. So a loop's
+test that may fault is in a `Demand` too, though λ reads it on every turn anyway: without one, nothing would
+run the loop. An `if` statement gets a `Demand` whether or not it can fault, so a block holding one is
+worked out too.
+
+A `Demand` changes nothing for the strict backends. The interpreter runs the value inside it, and the rxm
+lowerings start from `Core::without_demands`, so inlining, known closures, defunctionalization and tail
+calls match the same shapes they would without it.
+
 `term.rs` keeps each node's depth and highest free index, so `shift` and `subst` return their
 argument's own allocation when it can't be affected. That sharing is what keeps nested mutually
 recursive functions from blowing up. [The history note](superpowers/notes/2026-12-17-doc-history.md#the-λ-sharing-hazard)
@@ -268,10 +290,9 @@ loop.
 checking and lowering follow the taken branch of a literal `if` in a section. Numeric `case` labels and
 explicit enumerator values must fit in a `nat`.
 
-The strict backends evaluate a `switch` scrutinee once, including for empty and default-only switches.
-λ can discard the scrutinee in those two forms: `switch (head({})) { default: return 19; }` returns
-`19` on λ and faults on the strict evaluators (the Turing machines loop to their cap). A numeric or
-enumerator case that tests `head({})` makes λ hit its cap too.
+Every backend evaluates a `switch` scrutinee once, including for empty and default-only switches:
+`switch (head({})) { default: return 19; }` faults on every one, with λ and the Turing machines stopping
+at their caps. λ walks the scrutinee before the cases, as it does any statement's value.
 
 **Characters and strings.** A character literal lowers to its ASCII code (`Expr::Nat` at its source
 span) and a string literal to an `Expr::List` of codes, with adjacent literals joined into one list

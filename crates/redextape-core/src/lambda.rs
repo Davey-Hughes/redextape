@@ -4,6 +4,7 @@
 
 pub mod decode;
 pub mod encode;
+mod force;
 pub mod lower;
 pub mod reduce;
 pub mod syntax;

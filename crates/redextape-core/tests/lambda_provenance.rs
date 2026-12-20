@@ -565,6 +565,34 @@ fn find_id(core: &redextape_core::core::Core, pred: &impl Fn(&redextape_core::co
     None
 }
 
+/// A step inside a walk belongs to the value it walks: a `Demand` takes the value's own text, and its tag
+/// sits where the map sends it, on the forcer's application to the value, inside the statement that wrapped
+/// it. Without either, the λ view would name the whole statement, or nothing, for every step of a walk.
+#[test]
+fn a_demands_tag_names_the_value_it_walks() {
+    for (src, value) in [
+        ("let x = head([1]); 3", "head([1])"),
+        ("let mut n = 2; n = head([n]); n", "head([n])"),
+        ("let mut n = 2; head([n]); n", "head([n])"),
+    ] {
+        let (core, map, term) = lower_with_map(src);
+        let id = find_id(&core, &|c| matches!(c, redextape_core::core::Core::Demand(..))).expect("a `Demand`");
+        let span = map.source_span(id).expect("a `Demand` has its value's span");
+        assert_eq!(&src[span.start..span.end], value, "{src}");
+        let tagged = app_tagged_with(&term, id).expect("the forcer's application is tagged");
+        let mut at = term.clone();
+        for dir in map.node_to_lambda.get(&id).expect("the map holds the `Demand`") {
+            at = match (at.node(), dir) {
+                (Node::App(f, _, _), redextape_core::lambda::Dir::AppL) => f.clone(),
+                (Node::App(_, a, _), redextape_core::lambda::Dir::AppR) => a.clone(),
+                (Node::Abs(_, b), redextape_core::lambda::Dir::AbsBody) => b.clone(),
+                (_, dir) => panic!("{src}: the path leaves the term at {dir:?}"),
+            };
+        }
+        assert_eq!(at, tagged, "{src}: the map and the tag disagree");
+    }
+}
+
 /// **THE FACT THE WHOLE `Within` ARGUMENT RESTS ON, FOR THE LOOP.** A `While`'s tag encloses its
 /// entire body, so if it resolved to the whole program instead of the loop's own text, every
 /// `Within` step inside a loop would name the program — the degenerate nearest-enclosing-node

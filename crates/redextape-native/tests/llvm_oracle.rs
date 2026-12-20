@@ -311,12 +311,11 @@ const MATCH_FAULT_DEMOS: &[&str] = &[
     "fn second(xs) { match xs { [_, b, ..] => b, _ => head(tail(xs)) } } second([1])",
     // Using the binding demands the scrutinee even on λ.
     "match head([]) { n => n }",
+    // No arm reads the scrutinee: it faults all the same.
+    "match head([]) { _ => 7 }",
+    "if let _ = panic(\"head\") { 1 } else { 2 }",
+    "while let _ = panic(\"head\") { break; } 7",
 ];
-
-/// The scrutinee faults even though the arm never uses it.
-const MATCH_SKIPPED_FAULTS: &[&str] = &["match head([]) { _ => 7 }"];
-const LET_CONDITION_SKIPPED_FAULTS: &[&str] =
-    &["if let _ = panic(\"head\") { 1 } else { 2 }", "while let _ = panic(\"head\") { break; } 7"];
 
 #[test]
 fn reference_cranelift_llvm_agree_on_match() {
@@ -363,10 +362,8 @@ fn llvm_faults_and_caps_match() {
         .chain(TYPE_ANNOTATION_FAULT_DEMOS)
         .chain(EXIT_FAULT_DEMOS)
         .chain(LOOP_SUGAR_FAULT_DEMOS)
-        .chain(LOOP_SUGAR_SKIPPED_FAULTS)
+        .chain(LAMBDA_UNREAD_FAULT_DEMOS)
         .chain(MATCH_FAULT_DEMOS)
-        .chain(MATCH_SKIPPED_FAULTS)
-        .chain(LET_CONDITION_SKIPPED_FAULTS)
         .chain(PANIC_FAULT_DEMOS)
         .chain(ROOT_FN_FAULT_DEMOS)
         .chain(LIFT_FAULT_DEMOS)
@@ -762,7 +759,7 @@ const EXIT_FAULT_DEMOS: &[&str] = &["fn f(xs) { for i in 0..3 { if i == 1 { retu
 
 #[test]
 fn reference_cranelift_llvm_agree_on_early_exits() {
-    for src in EXIT_DEMOS {
+    for src in EXIT_DEMOS.iter().chain(EXIT_BEFORE_UNREAD_FAULT_DEMOS) {
         assert_cross_backend_agree(src);
     }
 }
@@ -872,13 +869,90 @@ const LOOP_SUGAR_FAULT_DEMOS: &[&str] = &[
     // The zero comes on the second step, after `s /= 3` has run.
     "let mut s = 6; for d in [3, 0] { s /= d; } s",
     "let mut s = 0; for _ in [1 / 0] { s += _; } s",
+    // Nothing reads the quotient or the item: they fault all the same.
+    "let mut x = 7; x /= 0; 42",
+    "let mut s = 0; for _ in [1 / 0] { s += 1; } s",
 ];
 
-/// See `LOOP_SUGAR_DEMOS`. LLVM also faults when the program never uses the result of the division.
-const LOOP_SUGAR_SKIPPED_FAULTS: &[&str] = &[
-    "let mut x = 7; x /= 0; 42",
-    // A list item's initializer still runs when the body never reads that item.
-    "let mut s = 0; for _ in [1 / 0] { s += 1; } s",
+/// Faults in values nothing reads. A copy of `redextape-core`'s `three_way_oracle.rs`
+/// `LAMBDA_UNREAD_FAULT_DEMOS`, kept equal to it by that file's
+/// `lambda_unread_fault_demos_stay_synced_with_every_copy`. That file says what each leg does.
+const LAMBDA_UNREAD_FAULT_DEMOS: &[&str] = &[
+    "let x = 1 / 0; 3",
+    "let unused = head([]); 7",
+    "let n = head([]); n",
+    "fn f() -> Nat { let t: Nat = head([]); return 7; } f()",
+    "fn check(x) { assert(x > 0); } check(0); 5",
+    "{ let a = 1; head([]) }; 4",
+    "let mut x = 1; x = head([]); x = 2; x",
+    "let (a, b) = (1, head([])); a",
+    "let xs = [1, head([])]; 5",
+    "let p = (1, (2, 1 / 0)); 3",
+    "struct P { a: Nat, b: Bool } let p = P { a: 1 / 0, b: true }; 2",
+    "enum T { Leaf, Node(T, Nat, T) } let t = T::Node(T::Leaf, head([]), T::Leaf); 1",
+    "let mut n = 0; while n < 3 { n = n + 1; assert(n != 2); } 9",
+    "let s = [1, 0].map(|x| 4 / x); 0",
+    "fn f() -> Nat { let xs = [head([]), return 7]; 0 } f()",
+    "struct P { a: Nat, b: Nat } fn f() -> Nat { let p = P { a: head([]), b: return 9 }; 0 } f()",
+    "struct P { x: Nat, y: Nat } let p = P { x: 1, y: 2, ..head([]) }; p.x",
+    "struct P { x: Nat, y: Nat } let p = P { x: 1, ..P { x: head([]), y: 2 } }; p.y",
+    "fn f(c) -> Nat { let x = if c { head([]) } else { return 1 }; 5 } f(true)",
+    "fn f(c) -> Nat { let x = [if c { head([]) } else { return 1 }, return 7]; 5 } f(true)",
+    "fn f(n: Nat) -> Nat { let x = match n { 0 => return 1, _ => head([]) }; 5 } f(3)",
+    "fn f(c) -> Nat { let x = c && (if head([]) { true } else { return 2 }); 5 } f(true)",
+    "let x = loop { break head([]) }; 5",
+    "for i in head([])..0 { } 5",
+    "struct P { x: Nat, y: Nat } let P { x, y } = P { x: 1, y: head([]) }; x",
+    "let mut s = 0; for (a, b) in [(1, head([]))] { s += a; } s",
+    "let x = cons(head([]), nil); 5",
+    "fn cons(a, b) { head([]) } let x = cons(1, 2); 5",
+    "fn f(c) -> Nat { match head([]) { _ if (if c { return 1 } else { true }) => 7, _ => 8 } } f(false)",
+    "struct P { x: Nat, y: Nat } let mut p = P { x: 1, y: 2 }; p.x = head([]); p.y",
+    "let mut x = 1; x += head([]); 42",
+    "fn f(c) -> Nat { let x = if c { head(if c { [] } else { return 1 }) } else { return 2 }; 5 } f(true)",
+    "let x = (head([]), 1).0; 3",
+    "struct P { a: Nat, b: Nat } let x = P { a: head([]), b: 1 }.a; 3",
+    "let x = !head([]); 3",
+    "let x = if head([]) { 1 } else { 2 }; 3",
+    "let x = 1 + head([]); 3",
+    "enum T { Leaf, Node(T, Nat, T) } let t = T::Node(T::Node(T::Leaf, head([]), T::Leaf), 1, T::Leaf); 1",
+    "let mut n = 3; n += 1; if n > 0 { let mut i = n; i -= 1; assert(i > 9); } n",
+    "let mut n = 3; n += 1; if head([]) { let mut i = n; i -= 1; } n",
+    "let mut n = 3; n += 1; if n > 0 { for i in [n, 0] { let y = 4 / i; } } n",
+    "let mut n = 3; n += 1; match n { 4 => { let mut i = n; i += 1; assert(i > 9); } _ => {} } n",
+    "fn f(n) { n += 1; if n > 0 { let mut i = n; i -= 1; assert(i > 9); } n } f(3)",
+    "while head([]) { } 3",
+    "let mut n = 3; while 6 / n > 1 { n -= 1; } 5",
+    "fn c(n) { assert(n > 2); n > 0 } let mut n = 3; while c(n) { n -= 1; } 5",
+    "fn f() -> Nat { let mut n = 3; while (if n > 9 { return 1 } else { 6 / n > 1 }) { n -= 1; } 5 } f()",
+];
+
+/// The same faults in rxML and rxC, and exits that come before one. Copies of `three_way_oracle.rs`'s lists,
+/// kept equal as `LAMBDA_UNREAD_FAULT_DEMOS` is.
+const ML_UNREAD_FAULT_DEMOS: &[&str] = &[
+    "type p = { x : nat; y : nat } let main = let r = { (List.hd []) with x = 1; y = 2 } in r.x",
+    "let main = let u = 1 / 0 in 3",
+    "let main = let (a as b) = List.hd [] in 7",
+    "let main = match List.hd [] with _ as b -> 7",
+    "let main = let x = [] |> List.hd in 7",
+    "let main = let x = Some (List.hd []) in 7",
+];
+const C_UNREAD_FAULT_DEMOS: &[&str] = &[
+    "nat main() { nat a = 1, b = 1 / 0; return a; }",
+    "typedef struct { nat x; nat y; } s_t; nat main() { s_t p = {.x = 1, .y = 1 / 0}; return p.x; }",
+    "typedef struct { nat x; nat y; } s_t; nat main() { s_t p = {.x = 1, .y = 2}; p = (s_t){.x = 3, .y = 1 / 0}; return p.x; }",
+    "nat main() { nat n = 3; n += 1; if (n / 0 > 0) { nat m = n; m += 1; } return n; }",
+    "nat main() { nat n = 3; n += 1; switch (n / 0) { case 1: nat m = n; m += 1; break; default: break; } return n; }",
+    "nat main() { nat n = 3; while (6 / n > 1) { n--; } return 5; }",
+    "nat main() { nat n = 3; do { n--; } while (6 / n > 1); return 5; }",
+    "nat main() { nat s = 0; for (nat i = 3; 6 / i > 1; i -= 1) s += 1; return 5; }",
+];
+const EXIT_BEFORE_UNREAD_FAULT_DEMOS: &[&str] = &[
+    "fn f() -> Nat { let xs = [return 7, head([])]; 0 } f()",
+    "fn f() -> Nat { return 7; let x: Nat = head([]); x } f()",
+    "fn f(n) -> Nat { if n > 1 { return 7; } let x: Nat = head([]); 0 } f(2)",
+    "let mut s = 0; loop { s += 1; if s == 2 { break; } if s == 3 { let x = 1 / 0; } } s",
+    "let mut s = 0; for i in 0..5 { if i == 2 { break; } s += i; let y = 4 / (2 - i); } s",
 ];
 
 /// A copy of `native_oracle.rs`'s `LOOP_SUGAR_WIDE_DEMOS`, kept equal by `three_way_oracle.rs`'s
@@ -1212,10 +1286,15 @@ fn reference_cranelift_llvm_agree_on_the_c_demos() {
 /// An rxC fault: both codegens fault at every level, with the reference's words.
 #[test]
 fn cranelift_and_llvm_fault_on_a_c_fault_demo() {
-    for src in
-        [C_FAULT_DEMOS, C_DISCARDED_STEP_FAULT_DEMOS, C_FOR_INITIALIZER_FAULT_DEMOS, C_FOR_ASSIGNMENT_STEP_FAULT_DEMOS]
-            .into_iter()
-            .flatten()
+    for src in [
+        C_FAULT_DEMOS,
+        C_DISCARDED_STEP_FAULT_DEMOS,
+        C_FOR_INITIALIZER_FAULT_DEMOS,
+        C_FOR_ASSIGNMENT_STEP_FAULT_DEMOS,
+        C_UNREAD_FAULT_DEMOS,
+    ]
+    .into_iter()
+    .flatten()
     {
         let Err(RunError::Runtime(fault)) = run_in(Language::C, src) else {
             panic!("the reference must fault on `{src}`")
@@ -1541,7 +1620,7 @@ fn reference_cranelift_llvm_agree_on_the_ml_everyday_demos_in_both_modes() {
 fn cranelift_and_llvm_fault_on_the_ml_everyday_faults_in_both_modes() {
     for currying in Currying::ALL {
         let options = Options { currying };
-        for src in ML_EVERYDAY_FAULT_DEMOS {
+        for src in ML_EVERYDAY_FAULT_DEMOS.iter().chain(ML_UNREAD_FAULT_DEMOS) {
             let reference = run_with(Language::Ml, options, src);
             let core = desugar(&parsed_with(Language::Ml, options, src, &reference));
             let Err(RunError::Runtime(fault)) = reference else { panic!("the reference must fault on `{src}`") };
@@ -1867,8 +1946,6 @@ const OPTIMIZED: &[(&str, &[&str], Read)] = &[
     ("TUPLE_DEMOS", TUPLE_DEMOS, Read::Rxt),
     ("MATCH_DEMOS", MATCH_DEMOS, Read::Rxt),
     ("MATCH_FAULT_DEMOS", MATCH_FAULT_DEMOS, Read::Rxt),
-    ("MATCH_SKIPPED_FAULTS", MATCH_SKIPPED_FAULTS, Read::Rxt),
-    ("LET_CONDITION_SKIPPED_FAULTS", LET_CONDITION_SKIPPED_FAULTS, Read::Rxt),
     ("BOOL_OP_DEMOS", BOOL_OP_DEMOS, Read::Rxt),
     ("CAPTURE_DEMOS", CAPTURE_DEMOS, Read::Rxt),
     ("CAPTURE_FAULT_DEMOS", CAPTURE_FAULT_DEMOS, Read::Rxt),
@@ -1894,7 +1971,10 @@ const OPTIMIZED: &[(&str, &[&str], Read)] = &[
     ("LOOP_SUGAR_DEMOS", LOOP_SUGAR_DEMOS, Read::Rxt),
     ("LOOP_SUGAR_TM_ONLY_DEMOS", LOOP_SUGAR_TM_ONLY_DEMOS, Read::Rxt),
     ("LOOP_SUGAR_FAULT_DEMOS", LOOP_SUGAR_FAULT_DEMOS, Read::Rxt),
-    ("LOOP_SUGAR_SKIPPED_FAULTS", LOOP_SUGAR_SKIPPED_FAULTS, Read::Rxt),
+    ("LAMBDA_UNREAD_FAULT_DEMOS", LAMBDA_UNREAD_FAULT_DEMOS, Read::Rxt),
+    ("ML_UNREAD_FAULT_DEMOS", ML_UNREAD_FAULT_DEMOS, Read::Ml),
+    ("C_UNREAD_FAULT_DEMOS", C_UNREAD_FAULT_DEMOS, Read::C),
+    ("EXIT_BEFORE_UNREAD_FAULT_DEMOS", EXIT_BEFORE_UNREAD_FAULT_DEMOS, Read::Rxt),
     ("LOOP_SUGAR_WIDE_DEMOS", LOOP_SUGAR_WIDE_DEMOS, Read::Rxt),
     ("STDLIB_DEMOS", STDLIB_DEMOS, Read::Rxt),
     ("STDLIB_FAULT_DEMOS", STDLIB_FAULT_DEMOS, Read::Rxt),
@@ -2330,8 +2410,8 @@ fn llvm_and_cranelift_fault_alike_on_named_equality() {
 
 /// The library's `Option` and the new list methods. Copies of `redextape-core`'s `three_way_oracle.rs`
 /// `OPTION_DEMOS`, `OPTION_LAMBDA_CAPPED_DEMOS`, `OPTION_NESTED_CLOSURE_DEMOS` and `OPTION_FAULT_DEMOS`, kept
-/// equal to them by that file's `option_demos_stay_synced_with_every_copy`. λ caps on the second list,
-/// which both codegens run, as they run the third.
+/// equal to them by that file's `option_demos_stay_synced_with_every_copy`. λ caps on the second list's
+/// `sort` (it finishes `concat`), which both codegens run, as they run the third.
 const OPTION_DEMOS: &[&str] = &[
     "([4, 5, 6].take(2), [4, 5].take(9), [4, 5].take(0))",
     "([4, 5, 6].skip(2), [4, 5].skip(9))",

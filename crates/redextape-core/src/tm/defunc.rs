@@ -812,6 +812,8 @@ impl RootNames {
             Core::Bool(id, b) => Core::Bool(*id, *b),
             Core::Unit(id) => Core::Unit(*id),
             Core::Fail(id, text) => Core::Fail(*id, text.clone()),
+            // Only λ reads a `Demand`, so the strict program goes on without it.
+            Core::Demand(_, _, inner) => self.walk(inner, scope, at_root, in_fn),
             Core::Var(id, name) => Core::Var(*id, self.reference(name, scope, in_fn)),
             Core::Assign(id, name, value) => {
                 let name = self.reference(name, scope, in_fn);
@@ -1215,6 +1217,7 @@ impl<'a> ExtrasWalk<'a> {
         match node {
             Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Fail(..) => {}
             Core::Var(id, name) => self.reference(*id, name, inside),
+            Core::Demand(_, _, inner) => self.walk(inner, inside),
             Core::Assign(id, name, value) => {
                 self.reference(*id, name, inside);
                 self.walk(value, inside);
@@ -1410,7 +1413,9 @@ fn analyze(
             analyze(b, funcs, hoisted, locals, value_used, name_called);
             analyze(c, funcs, hoisted, locals, value_used, name_called);
         }
-        Core::Assign(_, _, value) => analyze(value, funcs, hoisted, locals, value_used, name_called),
+        Core::Assign(_, _, value) | Core::Demand(_, _, value) => {
+            analyze(value, funcs, hoisted, locals, value_used, name_called);
+        }
         Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Fail(..) => {}
     }
 }
@@ -1486,6 +1491,7 @@ impl Rewriter<'_> {
             Core::Bool(id, b) => Ok(Core::Bool(*id, *b)),
             Core::Unit(id) => Ok(Core::Unit(*id)),
             Core::Fail(id, text) => Ok(Core::Fail(*id, text.clone())),
+            Core::Demand(_, _, inner) => self.rewrite(inner, locals),
             Core::Var(id, name) => self.rewrite_value_name(*id, name, locals),
             Core::BinOp(id, op, a, b) => {
                 Ok(Core::BinOp(*id, *op, Box::new(self.rewrite(a, locals)?), Box::new(self.rewrite(b, locals)?)))
@@ -2049,7 +2055,9 @@ fn collect_calls(
             collect_calls(b, targets, out, depth + 1)?;
             collect_calls(c, targets, out, depth + 1)?;
         }
-        Core::Lambda(_, _, b) | Core::Assign(_, _, b) => collect_calls(b, targets, out, depth + 1)?,
+        Core::Lambda(_, _, b) | Core::Assign(_, _, b) | Core::Demand(_, _, b) => {
+            collect_calls(b, targets, out, depth + 1)?;
+        }
         Core::Let { value, body, .. } | Core::LetRec { value, body, .. } => {
             collect_calls(value, targets, out, depth + 1)?;
             collect_calls(body, targets, out, depth + 1)?;
@@ -2129,6 +2137,7 @@ fn fv_into(node: &Core, out: &mut BTreeSet<String>) {
             }
             out.extend(inner);
         }
+        Core::Demand(_, _, inner) => fv_into(inner, out),
         Core::Assign(_, name, value) => {
             // The lvalue is a read/write reference (must be in scope) — treat it as free so a lambda
             // that assigns an outer name captures it, and `defunc_mapped` boxes that name.
@@ -2343,7 +2352,7 @@ fn push_children<'a>(node: &'a Core, stack: &mut Vec<&'a Core>) {
             stack.push(b);
             stack.push(c);
         }
-        Core::Lambda(_, _, b) | Core::Assign(_, _, b) => stack.push(b),
+        Core::Lambda(_, _, b) | Core::Assign(_, _, b) | Core::Demand(_, _, b) => stack.push(b),
         Core::Apply(_, f, args) => {
             stack.push(f);
             stack.extend(args.iter());

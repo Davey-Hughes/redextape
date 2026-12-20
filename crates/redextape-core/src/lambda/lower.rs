@@ -4,6 +4,7 @@
 use crate::core::{Core, NodeId};
 use crate::diagnostic::source_name;
 use crate::lambda::encode;
+use crate::lambda::force::forcer;
 use crate::lambda::reduce::MAX_TERM_DEPTH;
 use crate::lambda::term::{Dir, LambdaTerm, Path, abs, app, app_owned, shift, var};
 
@@ -14,6 +15,10 @@ const STORE: &str = "$store";
 const LOOP: &str = "$loop";
 /// Scope sentinel for the tuple binder of a mutually recursive group's single fixpoint.
 const GROUP: &str = "$group";
+/// Scope sentinel for the binder a forcer hands a demanded value to (see `lower_value`).
+const DEMANDED: &str = "$demanded";
+/// Scope sentinel for each slot of a store taken apart by `on_slots`.
+const SLOT: &str = "$slot";
 
 /// Bounds EVERY recursive tree-walk in this module — the lowering itself
 /// (`lower_expr`/`lower_group`/`lower_lambda`/`lower_region`/`lower_region_body`/`build_while`), and the
@@ -150,6 +155,34 @@ fn update(store: &LambdaTerm, i: usize, new: LambdaTerm, k: usize) -> LambdaTerm
     store_of(&slots)
 }
 
+/// `\v0 … \v(k-1). next (\sel. sel v0 … v(k-1))`: what a store is applied to where a region works it out
+/// to its slots. `next` takes the store rebuilt from them, and is lowered under the `k` binders; without it
+/// the rebuilt store is the result. `new` names a slot and the value to put there instead, lowered outside
+/// the binders.
+///
+/// The slots are handed on as they stand. `update` projects them from the old store again, so a slot nothing
+/// assigns would sit one projection deeper after every statement, and a loop would nest it past
+/// `MAX_TERM_DEPTH`.
+fn on_slots(new: Option<(usize, &LambdaTerm)>, next: Option<LambdaTerm>, k: usize) -> LambdaTerm {
+    // `k` is bounded as `selector`'s is.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+    let slots: Vec<LambdaTerm> = (0..k as u32)
+        .map(|j| match new {
+            Some((i, value)) if i == j as usize => shift(k as i64, 0, value),
+            _ => var(k as u32 - 1 - j),
+        })
+        .collect();
+    let store = store_of(&slots);
+    let mut body = match next {
+        Some(next) => app(next, store),
+        None => store,
+    };
+    for _ in 0..k {
+        body = abs(SLOT, body);
+    }
+    body
+}
+
 /// Directions from the root of a store built by `store_of`/`update` down to slot `i` of `k`. The
 /// store is `\sel. sel s0 … s(k-1)`, so slot `i` is the argument of the application `k - 1 - i`
 /// levels up the spine from the outermost one.
@@ -168,6 +201,13 @@ struct StoreCtx {
     /// through only where no read sees a stale slot, so `refuse_outer_mutables_in_a_nested_region`
     /// stays out of it: there it could only refuse an assignment nothing reads later.
     in_fn_continuation: bool,
+    /// Whether running the region may fault: it holds a `Demand` or a `Fail`. Every store in it is then
+    /// worked out to its slots (`on_slots`) before what follows gets it. That runs the statement that built
+    /// the store though nothing after it reads a slot, and runs it once: handed on as it is, each read
+    /// would run it again, and in a loop each turn's reads would run every turn before it. A region with
+    /// neither leaves its stores to the reads, which lose nothing by never working one out. An `if` statement
+    /// is a `Demand` whether or not it can fault, so a region holding one counts as one that may.
+    may_fault: bool,
 }
 
 impl StoreCtx {
@@ -179,7 +219,7 @@ impl StoreCtx {
     }
     /// The context a `fn` statement's continuation lowers under: the same slots, judged already.
     fn continuation(&self) -> StoreCtx {
-        StoreCtx { vars: self.vars.clone(), in_fn_continuation: true }
+        StoreCtx { vars: self.vars.clone(), in_fn_continuation: true, may_fault: self.may_fault }
     }
 }
 
@@ -412,16 +452,15 @@ fn lower_expr(
         Core::Let { id, name, mutable: false, value, body } => {
             refuse_shadowing(*id, name, ctx)?;
             let mv = origins.mark();
-            let lv = lower_expr(value, scope, ctx, origins)?;
-            origins.wrap(mv, Dir::AppR);
+            let (lv, forced) = lower_value(value, scope, ctx, origins)?;
+            origins.wrap(mv, if forced { Dir::AppL } else { Dir::AppR });
             scope.push(name.clone());
             let mb = origins.mark();
             let lb = lower_expr(body, scope, ctx, origins);
             scope.pop();
             let lb = lb?;
             origins.wrap(mb, Dir::AbsBody);
-            origins.wrap(mb, Dir::AppL);
-            Ok(app_owned(abs(name.clone(), lb), lv, core.id()))
+            Ok(bind(lv, forced, name, lb, core.id(), mb, origins))
         }
         Core::LetRec { id, name, value, body } => {
             refuse_shadowing(*id, name, ctx)?;
@@ -453,10 +492,69 @@ fn lower_expr(
         }
         Core::LetRecGroup(id, bindings, body) => lower_group(*id, bindings, body, scope, ctx, origins),
         // λ has no fault: Ω, which has no normal form, so the leg hits its cap where the others fault.
-        // Normal order reaches it only when something demands its value, as it reaches `head`'s nil
-        // branch; a fault nothing demands is skipped (`tests/panic_assert.rs` pins the gap).
+        // Normal order reaches it only when something needs its value, as it reaches `head`'s nil
+        // branch. A bound value or a statement that may fault is in a `Demand`, which a `let` and a
+        // region's statements walk (`lower_value`), so its fault happens though nothing reads it.
         Core::Fail(..) => Ok(encode::diverge()),
+        // Anywhere else its value is read as it is: nothing goes on without it.
+        Core::Demand(_, _, inner) => lower_expr(inner, scope, ctx, origins),
     }
+}
+
+/// `value` lowered, and whether it is a `Demand`'s. Then the term is `F v`: the forcer for its shape
+/// (`force.rs`) applied to the value, waiting for the continuation it hands the walked value to, so
+/// that nothing after it runs until the whole value is worked out and any fault in it has happened. The
+/// `Demand` is recorded at that term's root and the value under the forcer's argument; the caller wraps
+/// both.
+fn lower_value(
+    value: &Core,
+    scope: &mut Vec<String>,
+    ctx: Option<&StoreCtx>,
+    origins: &mut Origins,
+) -> Result<(LambdaTerm, bool), LowerError> {
+    if let Core::Demand(id, shape, inner) = value {
+        origins.at_root(*id);
+        let mi = origins.mark();
+        let lv = lower_expr(inner, scope, ctx, origins)?;
+        origins.wrap(mi, Dir::AppR);
+        return Ok((app_owned(forcer(shape), lv, *id), true));
+    }
+    Ok((lower_expr(value, scope, ctx, origins)?, false))
+}
+
+/// A `let`'s term, owned by `id`, from `lower_value`'s `(lv, forced)` and the body `lb`, recorded from `mb`
+/// and already wrapped in its binder: `(\name. lb) lv`, or `lv (\name. lb)` when `lv` is a forcer waiting
+/// for its continuation.
+fn bind(
+    lv: LambdaTerm,
+    forced: bool,
+    name: &str,
+    lb: LambdaTerm,
+    id: NodeId,
+    mb: usize,
+    origins: &mut Origins,
+) -> LambdaTerm {
+    if forced {
+        origins.wrap(mb, Dir::AppR);
+        app_owned(lv, abs(name, lb), id)
+    } else {
+        origins.wrap(mb, Dir::AppL);
+        app_owned(abs(name, lb), lv, id)
+    }
+}
+
+/// Whether running `node` may fault: it holds a `Demand` or a `Fail` outside any closure.
+fn may_fault(node: &Core) -> bool {
+    let mut stack = vec![node];
+    while let Some(n) = stack.pop() {
+        match n {
+            Core::Demand(..) | Core::Fail(..) => return true,
+            // A closure's body runs only when it is called.
+            Core::Lambda(..) => {}
+            _ => n.for_each_child(&mut |c| stack.push(c)),
+        }
+    }
+    false
 }
 
 /// Lower a mutually recursive binding group as ONE fixpoint over an n-tuple, then project each
@@ -653,7 +751,7 @@ fn lower_region(node: &Core, scope: &mut Vec<String>, origins: &mut Origins) -> 
     }
     let initial_store = store_of(&slots);
 
-    let ctx = StoreCtx { vars, in_fn_continuation: false };
+    let ctx = StoreCtx { vars, in_fn_continuation: false, may_fault: may_fault(node) };
     scope.push(STORE.to_string());
     let mb = origins.mark();
     let body = lower_region_body(node, scope, &ctx, Pos::Value, origins);
@@ -694,12 +792,45 @@ fn lower_region_body(
         Core::Let { mutable: true, id, name, value, body, .. } => {
             origins.at_root(*id);
             let mv = origins.mark();
-            let lv = lower_expr(value, scope, Some(ctx), origins)?;
+            let (lv, forced) = lower_value(value, scope, Some(ctx), origins)?;
             // `collect_region_vars` always records a region `let mut` name, so this is total.
             let i = ctx.index_of(name).ok_or_else(|| LowerError::Unsupported {
                 node: *id,
                 what: format!("`let mut {}` outside its region", source_name(name)),
             })?;
+            // `$store (\v0 … \v(k-1). (\$store. cont) (\sel. sel v0 … v … v(k-1)))`, `v` in slot `i`. A walked
+            // value comes first, `F v (\x. …)`, and the slot takes `x`.
+            if ctx.may_fault {
+                let k = ctx.k();
+                let base = scope.len();
+                if forced {
+                    origins.wrap(mv, Dir::AppL);
+                    scope.push(DEMANDED.to_string());
+                } else {
+                    wrap_into_slot(origins, mv, i, k);
+                    origins.wrap(mv, Dir::AppR);
+                    origins.wrap_n(mv, Dir::AbsBody, k);
+                    origins.wrap(mv, Dir::AppR);
+                }
+                let store = cur_store(scope);
+                scope.extend(std::iter::repeat_n(SLOT.to_string(), k));
+                scope.push(STORE.to_string());
+                let mc = origins.mark();
+                let cont = lower_region_body(body, scope, ctx, pos, origins);
+                scope.truncate(base);
+                let (store, cont) = (store?, abs(STORE, cont?));
+                origins.wrap(mc, Dir::AbsBody);
+                origins.wrap(mc, Dir::AppL);
+                origins.wrap_n(mc, Dir::AbsBody, k);
+                origins.wrap(mc, Dir::AppR);
+                if !forced {
+                    return Ok(app_owned(store, on_slots(Some((i, &lv)), Some(cont), k), *id));
+                }
+                origins.wrap(mc, Dir::AbsBody);
+                origins.wrap(mc, Dir::AppR);
+                let rest = app(store, on_slots(Some((i, &var(0))), Some(cont), k));
+                return Ok(app_owned(lv, abs(DEMANDED, rest), *id));
+            }
             let new_store = update(&cur_store(scope)?, i, lv, ctx.k());
             wrap_into_slot(origins, mv, i, ctx.k());
             origins.wrap(mv, Dir::AppR); // the rebuilt store is the argument
@@ -722,16 +853,15 @@ fn lower_region_body(
             origins.at_root(*id);
             refuse_shadowing(*id, name, Some(ctx))?;
             let mv = origins.mark();
-            let lv = lower_expr(value, scope, Some(ctx), origins)?;
-            origins.wrap(mv, Dir::AppR);
+            let (lv, forced) = lower_value(value, scope, Some(ctx), origins)?;
+            origins.wrap(mv, if forced { Dir::AppL } else { Dir::AppR });
             scope.push(name.clone());
             let mb = origins.mark();
             let lb = lower_region_body(body, scope, ctx, pos, origins);
             scope.pop();
             let lb = lb?;
             origins.wrap(mb, Dir::AbsBody);
-            origins.wrap(mb, Dir::AppL);
-            Ok(app_owned(abs(name.clone(), lb), lv, *id))
+            Ok(bind(lv, forced, name, lb, *id, mb, origins))
         }
         // `fail; rest` is Ω, not Ω passed as the store `rest` may never read: a fault that comes first
         // in a sequence ends the program, and normal order would otherwise reduce on to `rest`.
@@ -740,7 +870,28 @@ fn lower_region_body(
             origins.at_root(first.id());
             Ok(encode::diverge())
         }
-        // Thread the store: run `first` for its effect on the store, then continue with `then`.
+        // Thread the store: run `first` for its effect on the store, then continue with `then`. Where the
+        // region may fault, `then` waits for the store `first` leaves:
+        // `first_store (\v0 … \v(k-1). (\$store. cont) (\sel. sel v0 … v(k-1)))`.
+        Core::Seq(id, first, then) if ctx.may_fault => {
+            origins.at_root(*id);
+            let mf = origins.mark();
+            let first_store = lower_region_body(first, scope, ctx, Pos::Store, origins)?;
+            origins.wrap(mf, Dir::AppL);
+            let k = ctx.k();
+            let base = scope.len();
+            scope.extend(std::iter::repeat_n(SLOT.to_string(), k));
+            scope.push(STORE.to_string());
+            let mc = origins.mark();
+            let cont = lower_region_body(then, scope, ctx, pos, origins);
+            scope.truncate(base);
+            let cont = cont?;
+            origins.wrap(mc, Dir::AbsBody);
+            origins.wrap(mc, Dir::AppL);
+            origins.wrap_n(mc, Dir::AbsBody, k);
+            origins.wrap(mc, Dir::AppR);
+            Ok(app_owned(first_store, on_slots(None, Some(abs(STORE, cont)), k), *id))
+        }
         Core::Seq(id, first, then) => {
             origins.at_root(*id);
             let mf = origins.mark();
@@ -763,7 +914,25 @@ fn lower_region_body(
                 what: format!("assign to non-region `{}`", source_name(name)),
             })?;
             let mv = origins.mark();
-            let lv = lower_expr(value, scope, Some(ctx), origins)?;
+            let (lv, forced) = lower_value(value, scope, Some(ctx), origins)?;
+            // `F v (\x. store with x in slot i)`, or `F v (\x. unit)` where the store is discarded.
+            let k = ctx.k();
+            if forced {
+                origins.wrap(mv, Dir::AppL);
+                scope.push(DEMANDED.to_string());
+                let after = match pos {
+                    Pos::Store => cur_store(scope).map(|s| app(s, on_slots(Some((i, &var(0))), None, k))),
+                    Pos::Value => Ok(encode::church(0)),
+                };
+                scope.pop();
+                return Ok(app(lv, abs(DEMANDED, after?)));
+            }
+            if ctx.may_fault && matches!(pos, Pos::Store) {
+                wrap_into_slot(origins, mv, i, k);
+                origins.wrap_n(mv, Dir::AbsBody, k);
+                origins.wrap(mv, Dir::AppR);
+                return Ok(app_owned(cur_store(scope)?, on_slots(Some((i, &lv)), None, k), *id));
+            }
             let new_store = update(&cur_store(scope)?, i, lv, ctx.k());
             match pos {
                 Pos::Store => wrap_into_slot(origins, mv, i, ctx.k()),
@@ -819,6 +988,31 @@ fn lower_region_body(
         }
         Core::LetRec { .. } | Core::LetRecGroup(..) if matches!(pos, Pos::Value) => {
             lower_expr(node, scope, Some(&ctx.continuation()), origins) // records `node` itself
+        }
+        // A statement's value that may fault: `F v (\x. store)`, the store unchanged once the value is
+        // walked. Its own assignments, if it has any, keep its own arm. So does a value λ cannot lower on its
+        // own, a block with a mutable of its own that reads one of this region's: its statements run in
+        // this region's store, and only the value it ends with goes unwalked.
+        Core::Demand(..) if matches!(pos, Pos::Store) && !assigns_captured(node, &[]) => {
+            let mv = origins.mark();
+            let lv = match lower_value(node, scope, Some(ctx), origins) {
+                Ok((lv, _)) => lv,
+                Err(e @ LowerError::TooDeep { .. }) => return Err(e),
+                Err(_) => {
+                    origins.forget(mv);
+                    origins.at_root(node.id());
+                    return lower_region_body(node.without_demand(), scope, ctx, pos, origins);
+                }
+            };
+            origins.wrap(mv, Dir::AppL);
+            scope.push(DEMANDED.to_string());
+            let store = cur_store(scope);
+            scope.pop();
+            Ok(app(lv, abs(DEMANDED, store?)))
+        }
+        Core::Demand(id, _, inner) => {
+            origins.at_root(*id);
+            lower_region_body(inner, scope, ctx, pos, origins)
         }
         // Ω in both positions. The `_` arm below would answer the unchanged store in `Pos::Store`, and
         // drop the fault: `while n > 0 { n = n - 1; assert(n != 1); }` would run on to `n == 0`.
@@ -946,7 +1140,9 @@ fn in_position(store: LambdaTerm, pos: Pos) -> LambdaTerm {
 }
 
 /// `fix (\loop. \s. (cond@s) (loop (body@s)) s) store` — the Scott bool `cond@s` selects
-/// `loop (body@s)` (continue with the updated store) when true, else `s` (the final store).
+/// `loop (body@s)` (continue with the updated store) when true, else `s` (the final store). Where the
+/// region may fault, the next turn waits for the store the body leaves:
+/// `(body@s) (\v0 … \v(k-1). loop (\sel. sel v0 … v(k-1)))` in place of `loop (body@s)`.
 fn build_while(
     id: NodeId,
     cond: &Core,
@@ -959,8 +1155,9 @@ fn build_while(
     scope.push(LOOP.to_string());
     scope.push(STORE.to_string());
     // `\loop. \s.` sits at `AppL, AppR` of `(fix g) s_init`; inside its body `iter`, the condition is
-    // at `AppL, AppL` and the body's store at `AppL, AppR, AppR`. Both chains are known up front, so
-    // each is applied in full before the next child is lowered.
+    // at `AppL, AppL` and the body's store at `AppL, AppR, AppR`, or `AppL, AppR, AppL` where the next
+    // turn waits for it. The chains are known up front, so each is applied in full before the next child
+    // is lowered.
     let mcond = origins.mark();
     let cond_term = lower_expr(cond, scope, Some(ctx), origins);
     origins.wrap_n(mcond, Dir::AppL, 2);
@@ -969,7 +1166,8 @@ fn build_while(
     origins.wrap(mcond, Dir::AppL);
     let mbody = origins.mark();
     let body_store = lower_region_body(body, scope, ctx, Pos::Store, origins);
-    origins.wrap_n(mbody, Dir::AppR, 2);
+    origins.wrap(mbody, if ctx.may_fault { Dir::AppL } else { Dir::AppR });
+    origins.wrap(mbody, Dir::AppR);
     origins.wrap(mbody, Dir::AppL);
     origins.wrap_n(mbody, Dir::AbsBody, 2);
     origins.wrap(mbody, Dir::AppR);
@@ -979,8 +1177,18 @@ fn build_while(
     let store_var = cur_store(scope);
     scope.pop();
     scope.pop();
-    // (cond@s) (loop (body@s)) s
-    let iter = app(app(cond_term?, app(loop_var?, body_store?)), store_var?);
+    let (loop_var, body_store) = (loop_var?, body_store?);
+    let k = ctx.k();
+    let next = if ctx.may_fault {
+        // `loop` is used under the slot binders; `k` is bounded as `selector`'s is.
+        #[allow(clippy::cast_possible_wrap)]
+        let loop_var = shift(k as i64, 0, &loop_var);
+        app(body_store, on_slots(None, Some(loop_var), k))
+    } else {
+        app(loop_var, body_store)
+    };
+    // (cond@s) next s
+    let iter = app(app(cond_term?, next), store_var?);
     let g = abs(LOOP, abs(STORE, iter));
     // THE LOOP'S OWN ROOT. `(fix g)` is the inner application and belongs to no source construct;
     // applying it to the initial store is the node the `while` IS. Tagged here rather than at the
@@ -1004,6 +1212,7 @@ fn collect_region_vars(node: &Core) -> (Vec<String>, Vec<String>) {
                 push_unique(vars, name);
                 walk(value, vars, letmut);
             }
+            Core::Demand(_, _, inner) => walk(inner, vars, letmut),
             Core::Let { mutable, name, value, body, .. } => {
                 if *mutable {
                     push_unique(vars, name);
@@ -1057,6 +1266,7 @@ fn assigns_captured(body: &Core, params: &[String]) -> bool {
                 let bound = params.contains(name) || local.contains(name);
                 (!bound) || walk(v, local, params)
             }
+            Core::Demand(_, _, inner) => walk(inner, local, params),
             Core::Let { name, value, body, .. } => {
                 if walk(value, local, params) {
                     return true;
@@ -1145,7 +1355,7 @@ fn a_let_mut_shadows<'a>(c: &'a Core, scope: &mut Vec<&'a str>) -> bool {
             a_let_mut_shadows(a, scope) || a_let_mut_shadows(b, scope) || a_let_mut_shadows(c, scope)
         }
         Core::Apply(_, f, args) => a_let_mut_shadows(f, scope) || args.iter().any(|a| a_let_mut_shadows(a, scope)),
-        Core::Assign(_, _, v) => a_let_mut_shadows(v, scope),
+        Core::Assign(_, _, v) | Core::Demand(_, _, v) => a_let_mut_shadows(v, scope),
     }
 }
 
@@ -1216,6 +1426,7 @@ fn rename_shadowing_let_muts(core: &Core) -> Option<Core> {
                 Core::Seq(*id, Box::new(a), Box::new(walk(b, scope)))
             }
             Core::Assign(id, name, value) => Core::Assign(*id, lookup(scope, name), Box::new(walk(value, scope))),
+            Core::Demand(id, shape, inner) => Core::Demand(*id, shape.clone(), Box::new(walk(inner, scope))),
             Core::While(id, cond, body) => {
                 let cond = walk(cond, scope);
                 Core::While(*id, Box::new(cond), Box::new(walk(body, scope)))
@@ -1379,7 +1590,7 @@ fn check_closures(body: &Core, params: &[String]) -> Result<(), LowerError> {
                 walk(f, scope, m)?;
                 args.iter().try_for_each(|a| walk(a, scope, m))
             }
-            Core::Assign(_, _, v) => walk(v, scope, m),
+            Core::Assign(_, _, v) | Core::Demand(_, _, v) => walk(v, scope, m),
             Core::Nat(..) | Core::Bool(..) | Core::Var(..) | Core::Unit(..) | Core::Fail(..) => Ok(()),
         }
     }
@@ -1407,6 +1618,7 @@ fn first_free_mention<'a>(
             }
             first_free_mention(v, bound, target)
         }
+        Core::Demand(_, _, inner) => first_free_mention(inner, bound, target),
         Core::Let { name, value, body, .. } => first_free_mention(value, bound, target).or_else(|| {
             bound.push(name);
             let r = first_free_mention(body, bound, target);
@@ -1462,6 +1674,7 @@ fn param_assigned_off_spine(body: &Core) -> Option<(NodeId, &str)> {
                     Some((*id, name.as_str()))
                 }
             }
+            Core::Demand(_, _, inner) => off(inner, declared),
             Core::Let { name, mutable, value, body, .. } => off(value, declared).or_else(|| {
                 let n = declared.len();
                 if *mutable {
@@ -1492,6 +1705,7 @@ fn param_assigned_off_spine(body: &Core) -> Option<(NodeId, &str)> {
                 bindings.iter().find_map(|(_, v)| off(v, &mut Vec::new())).or_else(|| spine(body))
             }
             Core::If(_, c, t, e) => off(c, &mut Vec::new()).or_else(|| spine(t)).or_else(|| spine(e)),
+            Core::Demand(_, _, inner) => spine(inner),
             Core::BinOp(_, _, a, b) => off(a, &mut Vec::new()).or_else(|| off(b, &mut Vec::new())),
             Core::Apply(_, f, args) => {
                 off(f, &mut Vec::new()).or_else(|| args.iter().find_map(|a| off(a, &mut Vec::new())))
@@ -1980,9 +2194,18 @@ mod tests {
         "head(tail(cons(1, cons(2, nil))))",
     ];
 
+    /// Regions that may fault, whose stores are taken apart: a `let mut`, an assignment and a loop, each with a
+    /// value that is walked and one that is not, in a slot that is neither first nor last, and a block λ cannot
+    /// lower on its own.
+    const MAY_FAULT: &[&str] = &[
+        "let mut a = 11; let mut b = head([12]); let mut c = 13; b = 14; b = head([15]); c = b + 16; \
+         while a > 17 { a = a - 18; b = head([19]); b = 20; } a + b + c + 21",
+        "let mut n = 3; n += 4; if n > 5 { let mut i = n; i -= 6; assert(i > 7); } n + 8",
+    ];
+
     #[test]
     fn lower_mapped_agrees_with_lower_on_every_demo() {
-        for src in FIRST_ORDER {
+        for src in FIRST_ORDER.iter().chain(MAY_FAULT) {
             let (prog, ds) = parse(src);
             assert!(ds.is_empty(), "parse errors in {src:?}: {ds:?}");
             let core = desugar(&prog.unwrap());
@@ -2031,7 +2254,7 @@ mod tests {
     /// would still nest under its parent.
     #[test]
     fn every_nat_node_resolves_to_its_church_encoding() {
-        for src in FIRST_ORDER {
+        for src in FIRST_ORDER.iter().chain(MAY_FAULT) {
             let (prog, ds) = parse(src);
             assert!(ds.is_empty(), "parse errors in {src:?}: {ds:?}");
             let core = desugar(&prog.unwrap());

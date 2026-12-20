@@ -662,8 +662,25 @@ them. The site and the command-line tool then say why.
   variable from outside itself.
 - An rxC `for` loop is refused when its first or last clause calls a function, or divides by something
   that could be zero.
-- Normal order only works out what the answer needs, so it can skip an error. `let x = 1 / 0; 3` is
-  `3` in the λ-calculus, and a division by zero in the interpreter.
+- Normal order only works out what the answer needs, so the λ-calculus works out each statement's value
+  before it goes on, and stops where the interpreter reports an error: `let x = 1 / 0; 3` has no answer
+  in either. It can still skip an error the answer doesn't need:
+  - an argument the function never reads, as in `fn k(x, y) { x } k(5, 1 / 0)`;
+  - part of a calculation the result doesn't depend on, as in `0 * head([])` or `(1, head([])).0`;
+  - a value that is a function, or whose type the function leaves open, such as a `T` parameter's;
+  - whatever lies past the first 64 parts of a value's type, counting the type itself, such as the last
+    field of a struct that has 64;
+  - the value at the end of a block statement that changes a variable from outside itself, as in
+    `{ x = 1; head([]) };`, or that reads one and has a `let mut` of its own; a call statement whose
+    argument is such a block; and everything after a `fn` in such a block or in a loop's body;
+  - a statement that can `return`, `break` or `continue`, as in
+    `if n > 5 { return 1; } else { head([]) };`.
+- A loop that never ends is no error. When nothing reads what such a loop changes, and nothing in it or
+  around it can fault, the λ-calculus can give the answer after it: `let mut x = 0; while true { x = 1; } 3`
+  is `3`. A loop whose test can fault does run, so `while head([]) { } 3` has no answer in either.
+- Working out a value the answer doesn't need costs steps. A list of 200 numbers, each built by counting
+  down, stops at the λ-calculus's limits even when only its head is read, and so does an unread call that
+  returns a large number, such as `sq(60)` where `fn sq(n) { n * n }`.
 
 ### Turing machine
 

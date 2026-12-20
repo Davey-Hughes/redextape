@@ -1290,7 +1290,7 @@ fn classify_applies(core: &Core) -> BTreeMap<NodeId, ApplyClass> {
                 stack.push((b, rec.clone()));
                 stack.push((c, rec));
             }
-            Core::Lambda(_, _, b) | Core::Assign(_, _, b) => stack.push((b, rec)),
+            Core::Lambda(_, _, b) | Core::Assign(_, _, b) | Core::Demand(_, _, b) => stack.push((b, rec)),
             Core::Let { value, body, .. } => {
                 stack.push((value, rec.clone()));
                 stack.push((body, rec));
@@ -1386,7 +1386,7 @@ fn find_node(core: &Core, target: NodeId) -> Option<&Core> {
                 stack.push(b);
                 stack.push(c);
             }
-            Core::Lambda(_, _, b) | Core::Assign(_, _, b) => stack.push(b),
+            Core::Lambda(_, _, b) | Core::Assign(_, _, b) | Core::Demand(_, _, b) => stack.push(b),
             Core::Apply(_, f, args) => {
                 stack.push(f);
                 for a in args {
@@ -1439,6 +1439,7 @@ fn describe_node(node: &Core, classes: &BTreeMap<NodeId, ApplyClass>) -> String 
         Core::Assign(_, name, _) => format!("Assign({name})"),
         Core::While(..) => "While".to_string(),
         Core::Fail(_, text) => format!("Fail({text:?})"),
+        Core::Demand(..) => "Demand".to_string(),
     }
 }
 
@@ -1473,6 +1474,7 @@ fn canonical_kind(node: &Core, classes: &BTreeMap<NodeId, ApplyClass>) -> &'stat
         Core::Assign(..) => "Assign",
         Core::While(..) => "While",
         Core::Fail(..) => "Fail",
+        Core::Demand(..) => "Demand",
     }
 }
 

@@ -194,6 +194,8 @@ pub fn lower_rxm(core: &Core) -> Result<Program, LowerError> {
 
 /// Emit code that computes `core` into register `dst`.
 fn lower_into(ctx: &mut Ctx, core: &Core, dst: Reg) -> Result<(), LowerError> {
+    // A `Demand` is for λ alone: here it is its inner value, with no depth and no origin of its own.
+    let core = core.without_demand();
     ctx.depth += 1;
     if ctx.depth > MAX_LOWER_DEPTH {
         ctx.depth -= 1;
@@ -292,7 +294,7 @@ fn reject_fn_value(body: &Core, fname: &str) -> Result<(), LowerError> {
                 walk(a, fname).or_else(|| walk(b, fname))
             }
             Core::If(_, a, b, d) => walk(a, fname).or_else(|| walk(b, fname)).or_else(|| walk(d, fname)),
-            Core::Lambda(_, _, b) | Core::Assign(_, _, b) => walk(b, fname),
+            Core::Lambda(_, _, b) | Core::Assign(_, _, b) | Core::Demand(_, _, b) => walk(b, fname),
             Core::Let { value, body, .. } | Core::LetRec { value, body, .. } => {
                 walk(value, fname).or_else(|| walk(body, fname))
             }
@@ -583,6 +585,8 @@ fn lower_inner(ctx: &mut Ctx, core: &Core, dst: Reg) -> Result<(), LowerError> {
             ctx.emit(Instr::Fail(text.clone()));
             Ok(())
         }
+        // `lower_into` takes a `Demand` off before it comes here; this arm is for completeness.
+        Core::Demand(_, _, inner) => lower_into(ctx, inner, dst),
     }
 }
 
@@ -627,7 +631,7 @@ mod tests {
                 stack.push(b);
                 stack.push(c);
             }
-            Core::Lambda(_, _, b) | Core::Assign(_, _, b) => {
+            Core::Lambda(_, _, b) | Core::Assign(_, _, b) | Core::Demand(_, _, b) => {
                 stack.push(b);
             }
             Core::Apply(_, f, args) => {

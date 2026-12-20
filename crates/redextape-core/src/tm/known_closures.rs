@@ -199,6 +199,8 @@ impl Renamer {
             Core::Bool(id, b) => Core::Bool(*id, *b),
             Core::Unit(id) => Core::Unit(*id),
             Core::Fail(id, t) => Core::Fail(*id, t.clone()),
+            // Only λ reads a `Demand`: the rxm program goes on without it.
+            Core::Demand(_, _, inner) => self.walk(inner, scope),
             Core::Var(id, n) => Core::Var(*id, Self::get(scope, n)),
             Core::Assign(id, n, v) => {
                 let n = Self::get(scope, n);

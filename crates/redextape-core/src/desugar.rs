@@ -63,7 +63,7 @@
 use crate::ast::{
     self, Block, Expr, FieldInit, FieldPat, MatchArm, MatchForm, Param, Pattern, PatternKind, Program, Stmt, fn_run_at,
 };
-use crate::core::{BinOp, Core, NodeGen, NodeId};
+use crate::core::{BinOp, Core, NodeGen, NodeId, Shape};
 use crate::language::Language;
 use crate::library::{self, Library};
 use crate::pattern::Sums;
@@ -71,7 +71,7 @@ use crate::span::Span;
 use crate::ty::{MAX_INSTANTIATION_WORK, MAX_TY_DEPTH, Ty, TyDefKind, TyDefs, TypeVars, reserve_type, subst_params};
 use crate::typeck::{NodeTypes, TypedSite, node_types_and_defs};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
 /// The text a bare `assert(c)` faults with. It does not quote `c`: the backends carry a message, not
@@ -104,12 +104,155 @@ pub fn desugar_mapped(program: &Program) -> (Core, Vec<(NodeId, Span)>) {
     let mut g = Lower::new(program, &types, &defs);
     let mut spans = Vec::new();
     let core = lower_block_at(&mut g, &program.block, &mut spans);
-    let core = include_library(&mut g, core, &spans, library::of(program.language, program.curried));
-    if types.iter().all(|((_, site), ty)| *site != TypedSite::Operands || *ty == Ty::Nat) {
-        return (core, spans);
+    g.demands = false;
+    let mut core = include_library(&mut g, core, &spans, library::of(program.language, program.curried));
+    if types.iter().any(|((_, site), ty)| *site == TypedSite::Operands && *ty != Ty::Nat) {
+        core = lower_typed_eq(&mut g, core, &mut spans);
     }
-    let core = lower_typed_eq(&mut g, core, &mut spans);
+    number_demands(&mut g, &mut core, &mut spans);
     (core, spans)
+}
+
+/// The id a `Demand` carries until `number_demands` gives it its own.
+const UNNUMBERED: NodeId = NodeId::MAX;
+
+/// `core`, the lowered `value`, in a `Demand` with the shape of `value`'s type, when `value` may fault and
+/// λ can walk that shape: the λ-calculus then reads the whole value before it goes on, so a fault in it is
+/// the answer there as on the other legs, even when nothing else reads the value. Every other leg runs
+/// `core` as written. The `Demand` is numbered once the whole program is lowered (`number_demands`), so
+/// adding it moves no other node's id.
+fn demand_at(g: &Lower<'_>, value: &Expr, core: Core) -> Core {
+    if !g.demands || !value_may_fault(g, value) {
+        return core;
+    }
+    let Some(ty) = g.types.get(&(value.span(), TypedSite::Value)) else { return core };
+    match shape_of(ty, g.defs) {
+        Shape::Opaque => core,
+        shape => Core::Demand(UNNUMBERED, shape, Box::new(core)),
+    }
+}
+
+/// Whether working out `value` may fault or not finish: a call, a division by what may be zero, a block,
+/// a `match`, anything that is not built from values alone. A value built only from literals, names,
+/// functions and the parts of other such values cannot, so it needs no `Demand`. Nor does one the builtin
+/// `cons` builds from such values, as `xs = cons(i, xs)` does: a loop that builds a list would otherwise
+/// walk the whole list again on every turn.
+fn value_may_fault(g: &Lower<'_>, value: &Expr) -> bool {
+    let mut work = vec![value];
+    while let Some(expr) = work.pop() {
+        match expr {
+            Expr::Nat { .. }
+            | Expr::NatConst { .. }
+            | Expr::Bool { .. }
+            | Expr::Var { .. }
+            | Expr::Char { .. }
+            | Expr::Str { .. }
+            | Expr::Lambda { .. }
+            | Expr::Qualified { .. } => {}
+            Expr::List { items, .. } | Expr::Tuple { items, .. } => work.extend(items),
+            Expr::Cons { head, tail, .. } => work.extend([head.as_ref(), tail.as_ref()]),
+            Expr::Call { callee, args, .. }
+                if matches!(callee.as_ref(), Expr::Var { name, .. } if name == "cons") && !g.binds_cons() =>
+            {
+                work.extend(args);
+            }
+            Expr::Project { recv, .. } | Expr::Field { recv, .. } => work.push(recv),
+            Expr::Not { operand, .. } => work.push(operand),
+            Expr::RecordLit { fields, base, .. } => {
+                work.extend(fields.iter().map(|f| &f.value));
+                work.extend(base.as_deref());
+            }
+            Expr::If { cond, then_blk, else_blk: Some(else_blk), .. }
+                if then_blk.stmts.is_empty() && else_blk.stmts.is_empty() =>
+            {
+                work.push(cond);
+                work.extend(then_blk.tail.as_deref());
+                work.extend(else_blk.tail.as_deref());
+            }
+            Expr::Binary { op, lhs, rhs, .. } => {
+                if division_may_fault(*op, rhs) {
+                    return true;
+                }
+                work.extend([lhs.as_ref(), rhs.as_ref()]);
+            }
+            _ => return true,
+        }
+    }
+    false
+}
+
+/// `core`, a loop's lowered test, in a `Demand` when the test may fault. λ reads the test on every turn
+/// anyway, so the `Demand` walks nothing new. It makes the region around the loop one that may fault, which
+/// works out every store in it (`lambda/lower.rs`) and so runs the loop though nothing reads what it assigns.
+/// A loop whose test cannot fault, such as `while true`, is left for its store's reads, as on every leg a
+/// loop that never ends is no error.
+fn demand_test(g: &Lower<'_>, test: &Expr, core: Core) -> Core {
+    if g.demands && value_may_fault(g, test) { Core::Demand(UNNUMBERED, Shape::Bool, Box::new(core)) } else { core }
+}
+
+/// How many shape nodes `shape_of` builds before it gives up on the rest, which it leaves `Opaque`: a type
+/// whose definition grows its own arguments (`Nest<T>` holding a `Nest<List<T>>`) has no end, and a large
+/// one would build a large walk for every value of it.
+const MAX_SHAPE_NODES: usize = 64;
+
+/// The shape λ walks a value of type `ty` in, with `defs` for the types it names. A function and a type
+/// variable are `Opaque`: λ cannot check a function without calling it, nor a value whose type the program
+/// leaves open. A declared type is a `Fix`, so that a recursive one refers back to itself by `Back`.
+fn shape_of(ty: &Ty, defs: &TyDefs) -> Shape {
+    fn go(ty: &Ty, defs: &TyDefs, open: &mut Vec<(String, Vec<Ty>)>, left: &mut usize) -> Shape {
+        if *left == 0 {
+            return Shape::Opaque;
+        }
+        *left -= 1;
+        match ty {
+            Ty::Nat | Ty::Char | Ty::Unit => Shape::Nat,
+            Ty::Bool => Shape::Bool,
+            Ty::String => Shape::List(Box::new(Shape::Nat)),
+            Ty::List(elem) => Shape::List(Box::new(go(elem, defs, open, left))),
+            Ty::Tuple(parts) => Shape::Cells(parts.iter().map(|p| go(p, defs, open, left)).collect()),
+            Ty::WithDefs(_, ty) => go(ty, defs, open, left),
+            Ty::Fun(..) | Ty::Var(_) => Shape::Opaque,
+            Ty::Named(name, args) => {
+                if let Some(at) = open.iter().rposition(|(n, a)| n == name && a == args) {
+                    // `open` is never longer than `MAX_SHAPE_NODES`, so the count fits.
+                    #[allow(clippy::cast_possible_truncation)]
+                    return Shape::Back((open.len() - 1 - at) as u32);
+                }
+                let Some(def) = defs.get(name) else { return Shape::Opaque };
+                open.push((name.clone(), args.clone()));
+                let mut field = |t: &Ty| go(&subst_params(t, args), defs, open, left);
+                let body = match &def.kind {
+                    TyDefKind::Sum(variants) => {
+                        Shape::Sum(variants.iter().map(|(_, fields)| fields.iter().map(&mut field).collect()).collect())
+                    }
+                    TyDefKind::Record(fields) => Shape::Cells(fields.iter().map(|(_, t)| field(t)).collect()),
+                };
+                open.pop();
+                Shape::Fix(Box::new(body))
+            }
+        }
+    }
+    go(ty, defs, &mut Vec::new(), &mut { MAX_SHAPE_NODES })
+}
+
+/// Give every `Demand` in `core` an id of its own, after every other node's, with the span of the value
+/// it wraps.
+fn number_demands(g: &mut Lower<'_>, core: &mut Core, spans: &mut Vec<(NodeId, Span)>) {
+    let mut span_of: Option<HashMap<NodeId, Span>> = None;
+    let mut work: Vec<&mut Core> = vec![core];
+    while let Some(node) = work.pop() {
+        if let Core::Demand(id, _, inner) = node
+            && *id == UNNUMBERED
+        {
+            let span_of = span_of.get_or_insert_with(|| spans.iter().copied().collect());
+            let span = span_of.get(&inner.id()).copied();
+            *id = g.fresh();
+            if let Some(span) = span {
+                spans.push((*id, span));
+            }
+        }
+        push_children_mut(node, &mut work);
+    }
 }
 
 /// What lowering carries down: the source of ids, the type the checker resolved at each typed site, the
@@ -130,6 +273,11 @@ struct Lower<'t> {
     /// A `ctl_table` for each expression lowering built that is being lowered now, innermost last: see
     /// `with_owned`.
     owned: Vec<HashMap<*const Expr, Ctl>>,
+    /// Whether a value that may fault is wrapped in a `Demand` (see `demand_at`). Off while the library's
+    /// functions lower: their spans are not the program's, so the program's types say nothing of them.
+    demands: bool,
+    /// Whether the program binds a `cons` of its own, worked out on the first `binds_cons`.
+    binds_cons: std::cell::OnceCell<bool>,
 }
 
 impl<'t> Lower<'t> {
@@ -150,6 +298,8 @@ impl<'t> Lower<'t> {
             assigned: std::cell::OnceCell::new(),
             ctl: std::cell::OnceCell::new(),
             owned: Vec::new(),
+            demands: true,
+            binds_cons: std::cell::OnceCell::new(),
         }
     }
 
@@ -205,6 +355,11 @@ impl<'t> Lower<'t> {
         let mut kids = Vec::new();
         block_children(b, Reach::All, &mut kids);
         kids.into_iter().any(|(c, reach)| reach.counts(self.ctl(c)).any())
+    }
+
+    /// Whether `cons` may name something other than the builtin somewhere in the program.
+    fn binds_cons(&self) -> bool {
+        *self.binds_cons.get_or_init(|| crate::binder::binds_value(self.program, "cons"))
     }
 
     /// Whether any assignment in the program stores into a binding called `name`.
@@ -480,8 +635,8 @@ fn lower_items_at(
         lower_ctl_expr_at(g, e, cx.discarded(), log, spans)
     } else if let (Some(k), Some(Stmt::Let { value, .. } | Stmt::LetPat { value, .. })) = (cut, stmts.last()) {
         // A binding that always exits binds nothing but the dead rest reads, so its value is the block's
-        // value, as an exiting expression statement's is. λ, which skips a fault nothing reads, then
-        // still faults where the block's value is read (`let x = 1 + panic(..); x`).
+        // value, as an exiting expression statement's is. λ then faults where the block's value is read
+        // or walked (`let x = 1 + panic(..); x`).
         i = k;
         lower_ctl_expr_at(g, value, cx, log, spans)
     } else if let (Some(_), Some(Stmt::Assign { target, path, .. })) = (cut, stmts.last()) {
@@ -549,7 +704,8 @@ fn lower_items_at(
                 // As in `Assign` above, `while_id` is read before `cond` and `body` are lowered, so it
                 // precedes every id minted inside them.
                 let while_id = g.fresh();
-                let cond = lower_expr_at(g, cond, spans);
+                let lowered = lower_expr_at(g, cond, spans);
+                let cond = demand_test(g, cond, lowered);
                 let mut inner = Flags::new();
                 let body = lower_ctl_block_at(g, body, item_cx.loop_body(while_id), &mut inner, spans);
                 let parts = LoopParts { id: while_id, span: *span, test: cond, body, step: None, guard_step: false };
@@ -560,7 +716,11 @@ fn lower_items_at(
                 Core::Seq(seq_id, Box::new(while_), Box::new(acc))
             }
             Stmt::Expr(e) => {
-                let first = lower_ctl_expr_at(g, e, item_cx, &mut flags, spans);
+                let mut first = lower_ctl_expr_at(g, e, item_cx, &mut flags, spans);
+                // A statement that may leave its block sets flags its value says nothing of.
+                if flags.is_empty() {
+                    first = demand_at(g, e, first);
+                }
                 let seq_id = g.fresh();
                 spans.push((seq_id, e.span()));
                 Core::Seq(seq_id, Box::new(first), Box::new(acc))
@@ -619,8 +779,9 @@ fn lower_items_at(
                 let step =
                     cond.as_ref().filter(|_| !crate::exits::step_loop_skips_step(cond.as_ref(), body, true)).map(|c| {
                         let at = c.span();
-                        let recheck =
-                            Core::Assign(mint(g, at, spans), more.clone(), Box::new(lower_expr_at(g, c, spans)));
+                        let assign_id = mint(g, at, spans);
+                        let lowered = lower_expr_at(g, c, spans);
+                        let recheck = Core::Assign(assign_id, more.clone(), Box::new(demand_test(g, c, lowered)));
                         (recheck, at)
                     });
                 let parts = LoopParts { id: while_id, span: *span, test, body: turn, step, guard_step: true };
@@ -638,7 +799,10 @@ fn lower_items_at(
             Stmt::StepLoop { init, cond, step, body, span, body_first: false } => {
                 let while_id = mint(g, *span, spans);
                 let test = match cond {
-                    Some(c) => lower_expr_at(g, c, spans),
+                    Some(c) => {
+                        let lowered = lower_expr_at(g, c, spans);
+                        demand_test(g, c, lowered)
+                    }
                     None => bool_at(g, true, *span, spans),
                 };
                 let mut inner = Flags::new();
@@ -685,7 +849,8 @@ fn lower_let_pat_at(
     let id = g.fresh();
     spans.push((id, span));
     let root = format!("$match{id}");
-    let value = Box::new(lower_expr_at(g, value, spans));
+    let lowered = lower_expr_at(g, value, spans);
+    let value = Box::new(demand_at(g, value, lowered));
     let body = lower_irrefutable_pat_at(g, pattern, &root, acc, spans);
     Core::Let { id, name: root, mutable: false, value, body: Box::new(body) }
 }
@@ -964,7 +1129,8 @@ fn expr_may_fault(expr: &Expr) -> bool {
 fn lower_clause_at(g: &mut Lower<'_>, stmt: &Stmt, rest: Core, spans: &mut Vec<(NodeId, Span)>) -> Core {
     match stmt {
         Stmt::Let { name, mutable, value, name_span: _, span, ty: _ } => {
-            let value = Box::new(lower_expr_at(g, value, spans));
+            let lowered = lower_expr_at(g, value, spans);
+            let value = Box::new(demand_at(g, value, lowered));
             let id = g.fresh();
             spans.push((id, *span));
             Core::Let { id, name: name.clone(), mutable: *mutable, value, body: Box::new(rest) }
@@ -979,7 +1145,8 @@ fn lower_clause_at(g: &mut Lower<'_>, stmt: &Stmt, rest: Core, spans: &mut Vec<(
             // `g.fresh()` for the `Assign` id is read BEFORE `value` is lowered, so the `Assign` id
             // precedes every id minted inside `value`.
             let assign_id = g.fresh();
-            let assign = Core::Assign(assign_id, target.clone(), Box::new(lower_expr_at(g, value, spans)));
+            let lowered = lower_expr_at(g, value, spans);
+            let assign = Core::Assign(assign_id, target.clone(), Box::new(demand_at(g, value, lowered)));
             spans.push((assign_id, *span));
             let seq_id = g.fresh();
             spans.push((seq_id, *span));
@@ -1193,7 +1360,10 @@ fn lower_ctl_expr_at(g: &mut Lower<'_>, expr: &Expr, cx: Cx, log: &mut Flags, sp
         // A fault is never stored: on the spine it stops the program, where a stored one might be skipped.
         Expr::Fail { .. } => lower_expr_at(g, expr, spans),
         _ => {
-            let v = lower_expr_at(g, expr, spans);
+            let mut v = lower_expr_at(g, expr, spans);
+            if cx.dest.is_some() {
+                v = demand_at(g, expr, v);
+            }
             store_at(g, cx, v, expr.span(), spans)
         }
     }
@@ -1273,7 +1443,8 @@ fn lower_exiting_match_at(
     assemble_at(g, pre, match_, spans)
 }
 
-/// `$val{n} = v` when `cx` stores its value, else `v`.
+/// `$val{n} = v` when `cx` stores its value, else `v`. A caller with a stored value that may fault passes it
+/// through `demand_at`: an exit after the store can leave before anything reads `$val{n}`.
 fn store_at(g: &mut Lower<'_>, cx: Cx, v: Core, at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
     match cx.dest {
         Some(d) => Core::Assign(mint(g, at, spans), val_name(d), Box::new(v)),
@@ -1291,7 +1462,10 @@ fn lower_through_val_at(
 ) -> Core {
     let mut pre = Vec::new();
     let rest = lower_val_at(g, expr, cx.inner(), &mut pre, log, spans);
-    let v = g.with_owned(&[&rest], |g| lower_expr_at(g, &rest, spans));
+    let mut v = g.with_owned(&[&rest], |g| lower_expr_at(g, &rest, spans));
+    if cx.dest.is_some() {
+        v = demand_at(g, &rest, v);
+    }
     let v = store_at(g, cx, v, expr.span(), spans);
     assemble_at(g, pre, v, spans)
 }
@@ -1597,6 +1771,52 @@ fn ctl_table(roots: Vec<(&Expr, Reach)>) -> HashMap<*const Expr, Ctl> {
     table
 }
 
+/// The expressions lowering takes out of an expression with an exit in it, each into a variable that the exit
+/// may leave unread: the parts `lower_val_at` keeps before an exit, and the value each branch of an exiting
+/// part stores, and each `loop`, whose value comes from its flag. `typeck` records the type of each, for
+/// `demand_at`. Empty for a program with no exit and no `loop`. Each expression is met a fixed number of
+/// times, however deep the program nests, and one with an exit in it is kept only where a branch ends with
+/// it: `(1, (1, (1, return 7)))` would otherwise have a type recorded for every level, each holding the next.
+pub(crate) fn kept_parts(program: &Program) -> HashSet<*const Expr> {
+    let mut roots = Vec::new();
+    block_children(&program.block, Reach::All, &mut roots);
+    let mut work: Vec<&Expr> = roots.iter().map(|&(e, _)| e).collect();
+    let table = ctl_table(roots);
+    let mut kept = HashSet::new();
+    if !table.values().any(|ctl| ctl.any()) {
+        return kept;
+    }
+    let exits = |e: &Expr| table.get(&std::ptr::from_ref(e)).is_some_and(|ctl| ctl.any());
+    // Where a branch of an exiting part ends, met before the expression itself is.
+    let mut stored: HashSet<*const Expr> = HashSet::new();
+    let mut kids = Vec::new();
+    while let Some(e) = work.pop() {
+        if exits(e) {
+            let parts = parts_of(e);
+            let last = parts.iter().rposition(|p| exits(p)).unwrap_or(0);
+            kept.extend(parts[..last].iter().map(|&p| std::ptr::from_ref(p)));
+        }
+        let ends_a_branch = stored.contains(&std::ptr::from_ref(e));
+        if exits(e) || ends_a_branch {
+            match e {
+                Expr::If { then_blk, else_blk, .. } => {
+                    let blocks = std::iter::once(then_blk).chain(else_blk);
+                    stored.extend(blocks.filter_map(|b| b.tail.as_deref()).map(std::ptr::from_ref));
+                }
+                Expr::Block { block, .. } => stored.extend(block.tail.as_deref().map(std::ptr::from_ref)),
+                Expr::Match { arms, .. } => stored.extend(arms.iter().map(|a| std::ptr::from_ref(&a.body))),
+                _ if ends_a_branch || matches!(e, Expr::Loop { .. }) => {
+                    kept.insert(std::ptr::from_ref(e));
+                }
+                _ => {}
+            }
+        }
+        children(e, &mut kids);
+        work.extend(kids.drain(..).map(|(c, _)| c));
+    }
+    kept
+}
+
 /// `lower_val_at` when `e` needs it, else `e` lowered as it always is.
 fn lower_value_at(
     g: &mut Lower<'_>,
@@ -1662,6 +1882,7 @@ fn lower_val_at(
                 return unused;
             }
             let value = call_on_flag_at(g, "$head", Flag::BreakVal(id), *span, spans);
+            let value = demand_at(g, e, value);
             let name = val_name(id);
             pre.push(Pre::Bind { name: name.clone(), mutable: false, value, at: *span });
             Expr::Var { name, span: *span }
@@ -1834,7 +2055,9 @@ fn keep_at(
     let span = e.span();
     let id = mint(g, span, spans);
     let name = format!("$tmp{id}");
-    let value = g.with_owned(&[&e], |g| lower_expr_at(g, &e, spans));
+    // An exit after the part may leave before anything reads it, so λ walks it here.
+    let lowered = g.with_owned(&[&e], |g| lower_expr_at(g, &e, spans));
+    let value = demand_at(g, &e, lowered);
     pre.push(Pre::Bind { name: name.clone(), mutable: false, value, at: span });
     Expr::Var { name, span }
 }
@@ -1854,7 +2077,8 @@ fn lower_guarded_match_at(
     let id = mint(g, span, spans);
     let root = format!("$match{id}");
     let go = format!("$go{id}");
-    let value = lower_expr_at(g, scrutinee, spans);
+    let lowered = lower_expr_at(g, scrutinee, spans);
+    let value = demand_at(g, scrutinee, lowered);
     let (kept, exhaustive): (Vec<&MatchArm>, bool) = match with_sums(|sums| crate::pattern::check_arms(arms, sums)) {
         Ok(report) => (report.reachable_arms(arms).collect(), report.missing.is_none()),
         Err(_) => (arms.iter().collect(), false),
@@ -2149,8 +2373,7 @@ fn lower_for_at(
     let counter = format!("$for{while_id}");
     let bound = format!("$end{while_id}");
     let range = start.span().merge(end.span());
-    let start = lower_expr_at(g, start, spans);
-    let end = lower_expr_at(g, end, spans);
+    let (start, end) = lower_bounds_at(g, start, end, spans);
     let test = Core::BinOp(
         at(g, spans, range),
         BinOp::Lt,
@@ -2188,6 +2411,15 @@ fn lower_for_at(
     Core::Seq(at(g, spans, span), Box::new(with_start), Box::new(acc))
 }
 
+/// A counted loop's bounds, lowered in order. λ walks each that may fault: `i < 0` reads only the `0`, so a
+/// fault in the start would be lost.
+fn lower_bounds_at(g: &mut Lower<'_>, start: &Expr, end: &Expr, spans: &mut Vec<(NodeId, Span)>) -> (Core, Core) {
+    let lowered = lower_expr_at(g, start, spans);
+    let start = demand_at(g, start, lowered);
+    let lowered = lower_expr_at(g, end, spans);
+    (start, demand_at(g, end, lowered))
+}
+
 /// `for var in start..=end { body }` onto `acc`: `let mut $for{n} = start; let $end{n} = end; let mut
 /// $more{n} = $for{n} <= $end{n}; while $more{n} { let var = $for{n}; body; $more{n} = $for{n} < $end{n};
 /// if $more{n} { $for{n} = $for{n} + 1 } }`. Skip the final increment: it could exceed the backend's
@@ -2212,8 +2444,7 @@ fn lower_inclusive_for_at(
     let bound = format!("$end{while_id}");
     let more = format!("$more{while_id}");
     let range = start.span().merge(end.span());
-    let start = lower_expr_at(g, start, spans);
-    let end = lower_expr_at(g, end, spans);
+    let (start, end) = lower_bounds_at(g, start, end, spans);
     let mut compare = |g: &mut Lower<'_>, op: BinOp| {
         Core::BinOp(
             at(g, spans, range),
@@ -2297,7 +2528,8 @@ fn lower_for_each_at(
     let while_id = at(g, spans, span);
     let rest_name = format!("$rest{while_id}");
     let range = list.span();
-    let list = lower_expr_at(g, list, spans);
+    let lowered = lower_expr_at(g, list, spans);
+    let list = demand_at(g, list, lowered);
     let empty = call(g, spans, "$is_empty", &rest_name, range);
     let test = Core::If(
         at(g, spans, range),
@@ -2418,7 +2650,9 @@ fn lower_compound_at(
     let assign_id = g.fresh();
     spans.push((assign_id, span));
     let rhs = format!("$rhs{assign_id}");
-    let value = lower_expr_at(g, value, spans);
+    let divides = division_may_fault(op, value);
+    let lowered = lower_expr_at(g, value, spans);
+    let value = demand_at(g, value, lowered);
     let lhs = var_at(g, target, span, spans);
     let operand = var_at(g, &rhs, span, spans);
     // The parser builds a compound only from an arithmetic operator, which `map_op` always maps. The other
@@ -2431,6 +2665,8 @@ fn lower_compound_at(
         }
         None => var_at(g, "$error", span, spans),
     };
+    // `x /= 0` faults at the division, which nothing after it need read.
+    let next = if g.demands && divides { Core::Demand(UNNUMBERED, Shape::Nat, Box::new(next)) } else { next };
     let store = Core::Assign(assign_id, target.to_string(), Box::new(next));
     let id = g.fresh();
     spans.push((id, span));
@@ -3196,7 +3432,9 @@ fn base_reads_at(
     let span = base.span();
     let id = mint(g, span, spans);
     let bound = format!("$base{id}");
-    let value = lower_expr_at(g, base, spans);
+    // The fields written out may replace every one the base would give, or the only ones that fault.
+    let lowered = lower_expr_at(g, base, spans);
+    let value = demand_at(g, base, lowered);
     lets.push((id, bound.clone(), value));
     let src = var_at(g, &bound, span, spans);
     field_reads_at(g, src, from_base, span, lets, spans).into_iter().zip(std::iter::repeat(span)).collect()
@@ -3221,7 +3459,8 @@ fn lower_path_assign_at(
     let assign_id = g.fresh();
     spans.push((assign_id, span));
     let rhs = format!("$rhs{assign_id}");
-    let value = lower_expr_at(g, value, spans);
+    let lowered = lower_expr_at(g, value, spans);
+    let value = demand_at(g, value, lowered);
     let root = var_at(g, target, span, spans);
     let mut lets = Vec::new();
     let rebuilt = rebuild_at(g, root, path, op, &rhs, span, &mut lets, spans);
@@ -3509,7 +3748,8 @@ fn include_file(g: &mut Lower<'_>, run: &[Stmt], renames: &HashMap<&str, &str>, 
                 | Core::Let { .. }
                 | Core::Seq(..)
                 | Core::Assign(..)
-                | Core::While(..) => {}
+                | Core::While(..)
+                | Core::Demand(..) => {}
             }
             push_children_mut(node, &mut work);
         }
@@ -3532,7 +3772,8 @@ fn include_file(g: &mut Lower<'_>, run: &[Stmt], renames: &HashMap<&str, &str>, 
             | Core::Let { .. }
             | Core::Seq(..)
             | Core::Assign(..)
-            | Core::While(..) => {
+            | Core::While(..)
+            | Core::Demand(..) => {
                 *slot = core;
                 break;
             }
@@ -3618,7 +3859,7 @@ fn name_library_calls(core: &mut Core, spans: &[(NodeId, Span)], types: &NodeTyp
                 let inner = bind(&mut chain, scope, params.iter(), library);
                 work.push((body, inner));
             }
-            Core::Assign(_, _, value) => work.push((value, scope)),
+            Core::Assign(_, _, value) | Core::Demand(_, _, value) => work.push((value, scope)),
             Core::Apply(_, callee, args) => {
                 work.push((callee, scope));
                 work.extend(args.iter_mut().map(|a| (a, scope)));
@@ -3726,7 +3967,7 @@ fn push_children_mut<'a>(node: &'a mut Core, work: &mut Vec<&'a mut Core>) {
             work.push(t);
             work.push(e);
         }
-        Core::Lambda(_, _, body) | Core::Assign(_, _, body) => work.push(body),
+        Core::Lambda(_, _, body) | Core::Assign(_, _, body) | Core::Demand(_, _, body) => work.push(body),
         Core::Apply(_, callee, args) => {
             work.push(callee);
             work.extend(args.iter_mut());
@@ -4453,7 +4694,8 @@ fn lower_match_at(
     let id = g.fresh();
     spans.push((id, span));
     let root = format!("$match{id}");
-    let value = Box::new(lower_expr_at(g, scrutinee, spans));
+    let lowered = lower_expr_at(g, scrutinee, spans);
+    let value = Box::new(demand_at(g, scrutinee, lowered));
     let (kept, exhaustive): (Vec<&MatchArm>, bool) = match with_sums(|sums| crate::pattern::check_arms(arms, sums)) {
         Ok(report) => (report.reachable_arms(arms).collect(), report.missing.is_none()),
         Err(_) => (arms.iter().collect(), false),
@@ -5254,7 +5496,7 @@ mod tests {
                 v.push(body);
                 v
             }
-            Core::Assign(_, _, v) => vec![v],
+            Core::Assign(_, _, v) | Core::Demand(_, _, v) => vec![v],
             Core::While(_, cond, body) => vec![cond, body],
             // Truly childless leaves.
             Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) | Core::Fail(..) => vec![],

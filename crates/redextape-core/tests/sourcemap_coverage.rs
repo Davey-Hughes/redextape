@@ -145,7 +145,7 @@ fn is_conversion(callee: &Core) -> bool {
 /// * `Lambda` — never reaches `lower_into` at all in a program that lowers. The `Let`/`LetRec` arms
 ///   destructure its params and body and lower the BODY under its own id; a `Lambda` that does reach
 ///   `lower_into` is a function-as-a-value, i.e. `Unsupported`, i.e. no lowering to map.
-/// * `Seq` — two `lower_into` calls and nothing else.
+/// * `Seq` and `Demand` — `lower_into` calls (two, and one in the value's place) and nothing else.
 /// * `Let` with a non-`Lambda` value (mutable or not) — a register allocation, then two `lower_into`
 ///   calls. The binder itself is free. A `Let` whose value IS a `Lambda` takes the
 ///   `lower_function` path instead and emits that subroutine's `jmp`/`mov`/`ret` under the LET's id.
@@ -181,7 +181,7 @@ fn classify(core: &Core) -> (Vec<NodeId>, Vec<NodeId>) {
     while let Some((n, is_callee, target_name)) = stack.pop() {
         let emits_here = n.id() == core.id()
             || match n {
-                Core::Lambda(..) | Core::Seq(..) => false,
+                Core::Lambda(..) | Core::Seq(..) | Core::Demand(..) => false,
                 Core::Apply(_, callee, _) if is_conversion(callee) => false,
                 Core::Var(_, name) => !is_callee && target_name != Some(name.as_str()),
                 Core::Let { value, .. } => matches!(value.as_ref(), Core::Lambda(..)),
@@ -199,6 +199,7 @@ fn classify(core: &Core) -> (Vec<NodeId>, Vec<NodeId>) {
                 stack.extend(args.iter().map(|a| (a, false, None)));
             }
             Core::Assign(_, name, value) => stack.push((value, false, Some(name.as_str()))),
+            Core::Demand(_, _, value) => stack.push((value, is_callee, target_name)),
             Core::If(_, c, t, e) => {
                 stack.push((c, false, None));
                 stack.push((t, false, target_name));
@@ -270,6 +271,7 @@ fn transparent_nodes_map_to_none() {
             let kind = match n {
                 Core::Lambda(..) => "Lambda",
                 Core::Seq(..) => "Seq",
+                Core::Demand(..) => "Demand",
                 Core::Let { value, .. } if !matches!(value.as_ref(), Core::Lambda(..)) => "Let",
                 Core::Apply(_, callee, _) if matches!(callee.as_ref(), Core::Var(..)) => "callee Var",
                 _ => "",
@@ -283,7 +285,11 @@ fn transparent_nodes_map_to_none() {
     // Naming the kinds explicitly: if a future lowering starts billing one of these, the assertion
     // above starts failing and this list says which construct changed meaning.
     seen_kinds.sort_unstable();
-    assert_eq!(seen_kinds, ["Lambda", "Let", "Seq", "callee Var"], "the corpus must exercise every transparent kind");
+    assert_eq!(
+        seen_kinds,
+        ["Demand", "Lambda", "Let", "Seq", "callee Var"],
+        "the corpus must exercise every transparent kind"
+    );
 }
 
 /// The defunc branch of `lower_program_mapped`, which a first-order corpus never reaches, and the TM

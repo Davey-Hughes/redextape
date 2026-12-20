@@ -3,9 +3,12 @@
 //!
 //! A fault's text is the message, verbatim, and a bare `assert` says `assertion failed` without quoting
 //! its condition. The reference and the register machine say the text; λ and the Turing machines have
-//! no text to say, and end with no value. λ is normal-order, so a fault nothing demands, a call whose
-//! value a `;` drops, is skipped there and faults everywhere else: `the_lambda_gap_is_pinned` holds that
-//! as the ruling says, so a change to it is a visible decision rather than a drift.
+//! no text to say, and end with no value. λ is normal-order, but it walks each statement's value before
+//! the rest of the program runs, so a call whose value a `;` drops still faults there:
+//! `a_dropped_call_faults_on_lambda_too` holds that. An argument the callee never reads is still skipped
+//! on λ and faults everywhere else: `the_lambda_gap_is_pinned` holds that as the ruling says, so a change
+//! to it is a visible decision rather than a drift. The `_pinned` tests after it hold the other gaps and the
+//! walk's cost the same way.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::pedantic)]
 
@@ -72,13 +75,35 @@ fn a_program_whose_fault_never_fires_runs_to_its_value() {
     }
 }
 
-/// λ skips a fault nothing demands: `check(0)`'s value is dropped by the `;`, so normal order never
-/// reduces it. The reference and both TMs are strict and fault. Pinned, not fixed: the ruling allows it.
+/// `check(0)`'s value is dropped by the `;`, so normal order alone would never reduce it: λ walks the
+/// statement's value first and faults, as the reference and both TMs do.
 #[test]
-fn the_lambda_gap_is_pinned() {
+fn a_dropped_call_faults_on_lambda_too() {
     let src = "fn check(x) { assert(x > 0); } check(0); 5";
     match run(src) {
         Err(RunError::Runtime(e)) => assert_eq!(e.message, "assertion failed"),
+        other => panic!("the reference must fault, got {other:?}"),
+    }
+    let core = desugar(&parse(src).0.unwrap());
+    assert!(
+        matches!(run_lambda(&core, MAX_REDUCTION_STEPS), LambdaRun::HitCap),
+        "λ walks the dropped value and faults"
+    );
+    let caps = TmCaps { steps: 20_000, cells: 20_000 };
+    assert!(matches!(run_tm_fitted(&core, &Unary::default(), caps).0, TmRun::HitCap), "unary TM faults");
+    assert!(matches!(run_tm_fitted(&core, &Binary::default(), caps).0, TmRun::HitCap), "binary TM faults");
+    let prog = lower_program(&core).unwrap();
+    assert!(matches!(run_rxm(&prog, RXM_CAPS), RxmRun::Fault(ref t) if t == "assertion failed"));
+}
+
+/// λ passes an argument unworked, as normal order does: walking each one at every call would cost each
+/// recursive call over a list the whole list again. So one the callee never reads never faults there,
+/// while the reference and both TMs are strict and fault. Pinned, not fixed: the ruling allows it.
+#[test]
+fn the_lambda_gap_is_pinned() {
+    let src = r#"fn k(x, y) { x } k(5, panic("b"))"#;
+    match run(src) {
+        Err(RunError::Runtime(e)) => assert_eq!(e.message, "b"),
         other => panic!("the reference must fault, got {other:?}"),
     }
     let core = desugar(&parse(src).0.unwrap());
@@ -86,13 +111,123 @@ fn the_lambda_gap_is_pinned() {
     assert_eq!(
         redextape_core::lambda::decode(&nf, &Value::Nat(0)),
         Some(Value::Nat(5)),
-        "λ skips the undemanded fault and answers 5"
+        "λ skips the unread argument and answers 5"
     );
     let caps = TmCaps { steps: 20_000, cells: 20_000 };
     assert!(matches!(run_tm_fitted(&core, &Unary::default(), caps).0, TmRun::HitCap), "unary TM faults");
     assert!(matches!(run_tm_fitted(&core, &Binary::default(), caps).0, TmRun::HitCap), "binary TM faults");
     let prog = lower_program(&core).unwrap();
-    assert!(matches!(run_rxm(&prog, RXM_CAPS), RxmRun::Fault(ref t) if t == "assertion failed"));
+    assert!(matches!(run_rxm(&prog, RXM_CAPS), RxmRun::Fault(ref t) if t == "b"));
+}
+
+/// The reference, rxm and both TMs stop at `src`'s fault, and λ runs past it to `want`.
+fn assert_lambda_skips(src: &str, message: &str, want: u64) {
+    match run(src) {
+        Err(RunError::Runtime(e)) => assert_eq!(e.message, message, "{src}"),
+        other => panic!("{src}: the reference must fault, got {other:?}"),
+    }
+    let core = desugar(&parse(src).0.unwrap());
+    let LambdaRun::Reduced(nf) = run_lambda(&core, MAX_REDUCTION_STEPS) else { panic!("{src}: λ reduces") };
+    let got = redextape_core::lambda::decode(&nf, &Value::Nat(0));
+    assert_eq!(got, Some(Value::Nat(want)), "{src}: λ skips the fault");
+    let caps = TmCaps { steps: 20_000, cells: 20_000 };
+    assert!(matches!(run_tm_fitted(&core, &Unary::default(), caps).0, TmRun::HitCap), "{src}: unary TM");
+    assert!(matches!(run_tm_fitted(&core, &Binary::default(), caps).0, TmRun::HitCap), "{src}: binary TM");
+    let prog = lower_program(&core).unwrap();
+    assert!(matches!(run_rxm(&prog, RXM_CAPS), RxmRun::Fault(ref t) if t == message), "{src}");
+}
+
+/// Statements λ still runs past. Two are blocks whose store it threads in place, one that assigns a variable
+/// from outside itself and one with a variable of its own that reads such a one: the value the block ends
+/// with goes unwalked, and so does what follows a `fn` in it or in a loop's body. A call whose argument is
+/// the second kind of block is skipped whole. The last can `return`, and desugar threads that exit through
+/// flags. Pinned, not fixed: walking them is a later lane's.
+#[test]
+fn the_unwalked_statements_are_pinned() {
+    for (src, message, want) in [
+        ("let mut x = 0; { x = 1; head([]) }; x", "head of empty list", 1),
+        ("let mut n = 3; n += 1; { let mut m = n; m += 1; head([]) }; n", "head of empty list", 4),
+        ("let mut x = 0; if true { x = 1; fn g() { 1 } head([]); } x", "head of empty list", 1),
+        ("for i in 0..2 { fn g(a) { a } let z = head([]); } 5", "head of empty list", 5),
+        (
+            "fn chk(a) { assert(a > 9); } let mut x = 1; x = 2; chk({ let mut y = x; y += 1; y }); x",
+            "assertion failed",
+            2,
+        ),
+        ("fn f(n) -> Nat { if n > 5 { return 1; } else { head([]) }; 7 } f(0)", "head of empty list", 7),
+    ] {
+        assert_lambda_skips(src, message, want);
+    }
+}
+
+/// Parts of a value the answer does not need, and a bound value λ has no shape to walk by: a function, and
+/// one whose type the function leaves open. Pinned as `the_lambda_gap_is_pinned` is.
+#[test]
+fn the_unread_parts_and_the_shapeless_values_are_pinned() {
+    for (src, message, want) in [
+        ("(1, head([])).0", "head of empty list", 1),
+        ("0 * head([])", "head of empty list", 0),
+        ("fn f<T>(xs: List<T>) -> Nat { let y = head(xs); 3 } f([])", "head of empty list", 3),
+        (r#"fn g(n) { if n == 0 { panic("no") } else { |x| x + n } } let h = g(0); 5"#, "no", 5),
+    ] {
+        assert_lambda_skips(src, message, want);
+    }
+}
+
+/// λ walks the first 64 nodes of a type and hands the rest of the value on. The record is one node and each
+/// field another, so the last of 64 fields is the first one past it.
+#[test]
+fn a_fault_past_the_shape_cap_is_pinned() {
+    let record = |at: usize, part: &str| {
+        let fields: Vec<String> = (0..64).map(|i| format!("f{i}: Nat")).collect();
+        let parts: Vec<String> = (0..64).map(|i| format!("f{i}: {}", if i == at { part } else { "1" })).collect();
+        format!("struct P {{ {} }} let p = P {{ {} }}; 3", fields.join(", "), parts.join(", "))
+    };
+    let lambda = |src: &str| run_lambda(&desugar(&parse(src).0.unwrap()), MAX_REDUCTION_STEPS);
+    assert!(matches!(lambda(&record(62, "head([1])")), LambdaRun::Reduced(_)), "λ walks 64 fields in its steps");
+    assert!(matches!(lambda(&record(62, "head([])")), LambdaRun::HitCap), "λ walks the last field but one");
+    assert_lambda_skips(&record(63, "head([])"), "head of empty list", 3);
+}
+
+/// A loop that never ends is no fault, and λ runs past one when nothing reads what it assigns and nothing
+/// around it may fault. Where something may, its body or its test included, the region works each statement's
+/// store out, so λ stays in it.
+#[test]
+fn an_unread_endless_loop_is_pinned() {
+    let lambda = |src: &str| {
+        assert!(matches!(run(src), Err(RunError::Runtime(_))), "{src}: the reference runs out of steps");
+        run_lambda(&desugar(&parse(src).0.unwrap()), 20_000)
+    };
+    let LambdaRun::Reduced(nf) = lambda("let mut x = 0; while true { x = 1; } 3") else { panic!("λ answers 3") };
+    assert_eq!(redextape_core::lambda::decode(&nf, &Value::Nat(0)), Some(Value::Nat(3)));
+    assert!(matches!(lambda("let mut x = 0; while true { x = head([1]); } 3"), LambdaRun::HitCap));
+    assert!(matches!(lambda("let mut x = 0; while head([true]) { x = 1; } 3"), LambdaRun::HitCap));
+}
+
+/// λ refuses this program for the second `c`, and the fault in the skipped statement must not change that:
+/// answering 2 would be wrong, since every other leg faults.
+#[test]
+fn a_statement_lambda_cannot_lower_is_refused_not_skipped() {
+    let src = "let mut c = 1; c = 2; if true { let c = head([]); } c";
+    assert!(matches!(run(src), Err(RunError::Runtime(_))), "the reference faults");
+    let refused = redextape_core::lambda::lower(&desugar(&parse(src).0.unwrap()));
+    assert!(refused.is_err_and(|e| e.to_string().contains("shadows a mutable variable")), "{src}");
+}
+
+/// Walking a value costs λ all of its work again, since λ shares nothing: a list of 200 counted-down
+/// numbers stops at the step cap where the reference answers 200, while 30 still answer. Pinned so the
+/// cost the ruling accepts stays visible.
+#[test]
+fn the_walk_cost_cap_is_pinned() {
+    let mk = "fn mk(n) { if n == 0 { [] } else { cons(n, mk(n - 1)) } }";
+    let big = format!("{mk} let xs = mk(200); head(xs)");
+    assert_eq!(run(&big).unwrap(), Value::Nat(200));
+    let core = desugar(&parse(&big).0.unwrap());
+    assert!(matches!(run_lambda(&core, MAX_REDUCTION_STEPS), LambdaRun::HitCap), "λ stops at the cap");
+    let small = format!("{mk} let xs = mk(30); head(xs)");
+    let core = desugar(&parse(&small).0.unwrap());
+    let LambdaRun::Reduced(nf) = run_lambda(&core, MAX_REDUCTION_STEPS) else { panic!("λ answers mk(30)") };
+    assert_eq!(redextape_core::lambda::decode(&nf, &Value::Nat(0)), Some(Value::Nat(30)));
 }
 
 /// Each malformed fault, the error, and the text its span covers.

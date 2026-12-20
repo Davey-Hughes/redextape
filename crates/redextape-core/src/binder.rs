@@ -143,6 +143,13 @@ pub(crate) fn assigned_bindings(program: &Program) -> HashSet<Span> {
         .collect()
 }
 
+/// Whether `program` binds a value called `name` anywhere, so that a mention of it may not be the builtin.
+pub(crate) fn binds_value(program: &Program, name: &str) -> bool {
+    let mut b = Binder::default();
+    b.walk(program);
+    b.chain.iter().any(|&(_, bound, _, ns)| bound == name && ns == Ns::Value)
+}
+
 impl<'a> Binder<'a> {
     /// Introduce `name`, and answer the scope that has it. Emits the definition event here, so a
     /// binding and the occurrence that records it cannot get out of step.

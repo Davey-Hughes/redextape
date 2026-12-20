@@ -58,6 +58,13 @@ pub enum TypedSite {
     /// The type of an rxML `fst` or `snd` that no binding answers, at the name's span. `desugar` reads
     /// it to lower the name to a one-parameter function that takes its part of a pair.
     PairPart,
+    /// The type of a value that may go unread: a `let`'s, a `let (a, b)`'s or an assignment's value, a
+    /// `for` loop's list or bounds, a `match`'s scrutinee, a record literal's base, an expression statement,
+    /// or one of `desugar::kept_parts`, at the value's own span. `desugar` reads it for the shape the
+    /// λ-calculus walks the value in, so that a fault in a value nothing reads still happens there. A
+    /// variable nothing constrains is `Nat` here (`Infer::settle_unconstrained`): only a value that never
+    /// arrives, like `head([])`'s, can have such a type, and any shape walks that into its fault.
+    Value,
 }
 
 /// The resolved type at each typed site of a program, for `desugar` to read what lowering a node needs.
@@ -300,9 +307,11 @@ fn declare_stmts<'s>(
 fn infer_program(program: &Program) -> Inferred {
     let (decls, mut decl_diags) = declare(program);
     let decls = Rc::new(decls);
+    let kept = Rc::new(crate::desugar::kept_parts(program));
     let (ty, mut inf) = infer_with_replay(|shared| {
         let mut inf = Infer::new(program.language, program.curried, shared);
         inf.decls = Rc::clone(&decls);
+        inf.kept = Rc::clone(&kept);
         inf.current_span = program.block.span;
         let mut env = TyEnv::new();
         for (name, scheme) in type_env() {
@@ -592,6 +601,23 @@ struct Infer<'a> {
     /// The rigid variables of the `fn` runs being checked, outermost first. `generalize` quantifies
     /// none of them: inside its `fn`, `T` is one type, not any type.
     live_rigid: Vec<u32>,
+    /// Every variable a `generalize` quantified, for `resolve_node_types` to tell an open variable of a
+    /// polymorphic binding from one nothing constrains.
+    quantified: HashSet<u32>,
+    /// The function or closure body being checked, numbered from 1; 0 is the program's top level.
+    body: u32,
+    /// How many bodies have been numbered.
+    bodies: u32,
+    /// The variables a `let` quantified, each with the `body` the `let` is in. Where a value of that same
+    /// body has one in its type, nothing the value was built from has that type, so the value can only
+    /// fault: `let x = head([]);` is `x: forall a. a`. In a closure inside the `let`'s value the variable may
+    /// be a parameter's type, which is open.
+    own_vars: HashSet<(u32, u32)>,
+    /// The `body` each `TypedSite::Value` was recorded in.
+    value_bodies: HashMap<Span, u32>,
+    /// `desugar::kept_parts` of the program: the expressions whose type `desugar` needs as a
+    /// `TypedSite::Value` though no statement names their value.
+    kept: Rc<HashSet<*const Expr>>,
     /// Results of active function bodies, innermost last, with enough provenance to place a mismatch.
     returns: Vec<(Ty, ReturnSite)>,
     /// The loops a `break` in the current fn or closure body may leave, innermost last.
@@ -721,6 +747,12 @@ impl<'a> Infer<'a> {
             rigid: HashMap::new(),
             recursive_params: HashMap::new(),
             live_rigid: Vec::new(),
+            quantified: HashSet::new(),
+            body: 0,
+            bodies: 0,
+            own_vars: HashSet::new(),
+            value_bodies: HashMap::new(),
+            kept: Rc::default(),
             returns: Vec::new(),
             loops: Vec::new(),
             unit_tails: HashMap::new(),
@@ -766,6 +798,8 @@ impl<'a> Infer<'a> {
                     check.rigid.extend(scrutinee.rigid.clone());
                 }
                 check.live_rigid.extend(check.rigid.keys().copied());
+                check.quantified.clone_from(&self.quantified);
+                check.kept = Rc::clone(&self.kept);
                 let mut env = clone_env(&code.env);
                 let ty = match &code.site {
                     DeadSite::Items(stmts, tail) => check.infer_items(&mut env, stmts, *tail),
@@ -802,11 +836,40 @@ impl<'a> Infer<'a> {
                     continue;
                 }
                 self.clone_resolved(&ty)
+            } else if site == TypedSite::Value {
+                self.settle_unconstrained(span, &ty)
             } else {
                 self.resolve(&ty)
             };
             self.node_types.insert((span, site), ty);
         }
+    }
+
+    /// Number the function or closure body about to be checked, and return the one around it.
+    fn enter_body(&mut self) -> u32 {
+        self.bodies += 1;
+        std::mem::replace(&mut self.body, self.bodies)
+    }
+
+    /// Record `ty` as the type of the value at `span`, a `TypedSite::Value`.
+    fn record_value(&mut self, span: Span, ty: &Ty) {
+        self.node_types.insert((span, TypedSite::Value), ty.clone());
+        self.value_bodies.insert(span, self.body);
+    }
+
+    /// `ty` resolved, with each variable nothing bound, no annotation made rigid and no scheme but a `let`
+    /// in the value's own body quantifies as `Nat`: what `TypedSite::Value` records at `span`.
+    fn settle_unconstrained(&self, span: Span, ty: &Ty) -> Ty {
+        let ty = self.resolve(ty);
+        let mut vars = Vec::new();
+        self.free_vars(&ty, &mut vars);
+        let body = self.value_bodies.get(&span).copied().unwrap_or(0);
+        let open: HashMap<u32, Ty> = vars
+            .into_iter()
+            .filter(|v| (self.own_vars.contains(&(*v, body)) || !self.quantified.contains(v)) && !self.is_rigid(*v))
+            .map(|v| (v, Ty::Nat))
+            .collect();
+        if open.is_empty() { ty } else { subst_vars(&ty, &open) }
     }
 
     fn prepare_dead_code(&mut self, pending: &mut Vec<SettledDeadCode<'a>>) {
@@ -921,6 +984,8 @@ impl<'a> Infer<'a> {
     }
 
     fn clone_resolved<'t>(&'t self, mut ty: &'t Ty) -> Ty {
+        #[cfg(test)]
+        enum_tests::RESOLVED_NODES.with(|n| n.set(n.get() + 1));
         while let Ty::Var(v) = ty
             && let Some(next) = self.subst.get(v)
         {
@@ -1081,28 +1146,32 @@ impl<'a> Infer<'a> {
         }
     }
 
-    /// Type variables free in `ty` after resolution.
+    /// Type variables free in `ty` after resolution. Resolved once, whole: resolving again at each level
+    /// would cost a nested type its size at every level of it.
     fn free_vars(&self, ty: &Ty, out: &mut Vec<u32>) {
-        match self.resolve(ty) {
-            Ty::Var(v) => {
-                if !out.contains(&v) {
-                    out.push(v);
+        fn walk(ty: &Ty, out: &mut Vec<u32>) {
+            match ty {
+                Ty::Var(v) => {
+                    if !out.contains(v) {
+                        out.push(*v);
+                    }
                 }
-            }
-            Ty::List(t) => self.free_vars(&t, out),
-            Ty::Fun(ps, r) => {
-                for p in &ps {
-                    self.free_vars(p, out);
+                Ty::List(t) => walk(t, out),
+                Ty::Fun(ps, r) => {
+                    for p in ps {
+                        walk(p, out);
+                    }
+                    walk(r, out);
                 }
-                self.free_vars(&r, out);
-            }
-            Ty::Tuple(ps) | Ty::Named(_, ps) => {
-                for p in &ps {
-                    self.free_vars(p, out);
+                Ty::Tuple(ps) | Ty::Named(_, ps) => {
+                    for p in ps {
+                        walk(p, out);
+                    }
                 }
+                Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String | Ty::WithDefs(..) => {}
             }
-            Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String | Ty::WithDefs(..) => {}
         }
+        walk(&self.resolve(ty), out);
     }
 
     fn env_free_vars(&self, bindings: &[Binding]) -> Vec<u32> {
@@ -1157,6 +1226,7 @@ impl<'a> Infer<'a> {
             }
         }
         self.settle_ground_operand_sites();
+        self.quantified.extend(vars.iter().copied());
         Scheme { vars, ty: self.resolve(ty) }
     }
 
@@ -1531,7 +1601,9 @@ impl<'a> Infer<'a> {
         let was_dead = std::mem::take(&mut self.dead);
         let loops = std::mem::take(&mut self.loops);
         self.returns.push((sig.ret.clone(), ReturnSite::None));
+        let outer_body = self.enter_body();
         let body_ty = self.infer_block(env, body);
+        self.body = outer_body;
         self.loops = loops;
         self.dead = was_dead;
         let at = match ret {
@@ -1860,6 +1932,7 @@ impl<'a> Infer<'a> {
         let ty = Ty::Named(name.to_string(), args);
         if let Some(base) = base {
             let bt = self.infer_expr(env, base);
+            self.record_value(base.span(), &bt);
             self.unify(&ty, &bt, base.span());
         } else {
             for (field, _) in &body {
@@ -2093,6 +2166,7 @@ impl<'a> Infer<'a> {
                 };
                 let target_span = path.last().map_or(*target_span, |seg| target_span.merge(seg.span));
                 let vt = self.infer_expr(env, value);
+                self.record_value(value.span(), &vt);
                 match op {
                     None => self.unify(&target_ty, &vt, *span),
                     Some(op) => {
@@ -2131,12 +2205,14 @@ impl<'a> Infer<'a> {
                     }
                     None => vt,
                 };
+                self.record_value(value.span(), &vt);
                 self.note_binding(name, &vt, *name_span);
                 let scheme = if *mutable {
                     Scheme::mono(self.resolve(&vt))
                 } else {
                     self.generalize(&env.stack, &vt, EqDefault::Nat)
                 };
+                self.own_vars.extend(scheme.vars.iter().map(|&v| (v, self.body)));
                 env.insert(name.clone(), scheme, *mutable);
             }
             // `let (a, b) = e` binds each name as `let a = e.0; let b = e.1;` would, generalised the
@@ -2145,10 +2221,12 @@ impl<'a> Infer<'a> {
             // of its type: `let (a, 0) = t;` is refused.
             Stmt::LetPat { pattern, value, .. } => {
                 let vt = self.infer_expr(env, value);
+                self.record_value(value.span(), &vt);
                 self.require_value(&vt, value.span());
                 let names = self.infer_irrefutable(pattern, &vt, value.span(), "`let`");
                 for (name, ty, _) in names {
                     let scheme = self.generalize(&env.stack, &ty, EqDefault::Nat);
+                    self.own_vars.extend(scheme.vars.iter().map(|&v| (v, self.body)));
                     env.insert(name, scheme, false);
                 }
             }
@@ -2166,7 +2244,8 @@ impl<'a> Infer<'a> {
                 self.infer_loop_body(env, body);
             }
             Stmt::Expr(e) => {
-                self.infer_expr(env, e);
+                let ty = self.infer_expr(env, e);
+                self.record_value(e.span(), &ty);
             }
             // Nothing was parsed, so nothing is inferred and nothing is bound. A binding invented
             // here would be a name the source does not contain.
@@ -2185,6 +2264,9 @@ impl<'a> Infer<'a> {
                 self.expect(&st, &Ty::Nat, start.span());
                 let et = self.infer_expr(env, end);
                 self.expect(&et, &Ty::Nat, end.span());
+                for bound in [start, end] {
+                    self.record_value(bound.span(), &Ty::Nat);
+                }
                 let mut inner = clone_env(env);
                 inner.insert(var.name.clone(), Scheme::mono(Ty::Nat), false);
                 self.infer_loop_body(&inner, body);
@@ -2194,6 +2276,7 @@ impl<'a> Infer<'a> {
             // pattern must cover every element, as a `let`'s must cover its value.
             Stmt::ForEach { pattern, list, body, .. } => {
                 let lt = self.infer_expr(env, list);
+                self.record_value(list.span(), &lt);
                 let elem = self.fresh();
                 self.unify(&Ty::List(Box::new(elem.clone())), &lt, list.span());
                 let mut inner = clone_env(env);
@@ -2325,6 +2408,9 @@ impl<'a> Infer<'a> {
         }
         let outer = std::mem::replace(&mut self.current_span, expr.span());
         let ty = self.infer_expr_inner(env, expr);
+        if self.kept.contains(&std::ptr::from_ref(expr)) {
+            self.record_value(expr.span(), &ty);
+        }
         self.current_span = outer;
         self.depth -= 1;
         ty
@@ -2514,7 +2600,9 @@ impl<'a> Infer<'a> {
                 let was_dead = std::mem::take(&mut self.dead);
                 let loops = std::mem::take(&mut self.loops);
                 self.returns.push((result.clone(), ReturnSite::None));
+                let outer_body = self.enter_body();
                 let body_ty = self.infer_expr(&env2, body);
+                self.body = outer_body;
                 self.loops = loops;
                 self.dead = was_dead;
                 self.finish_return(&body_ty, body.span(), false);
@@ -2791,6 +2879,7 @@ impl<'a> Infer<'a> {
     /// is, and the arms' types are not unified, since what follows the chain checks its own.
     fn infer_match(&mut self, env: &TyEnv, scrutinee: &'a Expr, arms: &'a [MatchArm], open: bool) -> Ty {
         let st = self.infer_expr(env, scrutinee);
+        self.record_value(scrutinee.span(), &st);
         self.require_value(&st, scrutinee.span());
         // A C `switch` is over a `nat`, its patterns or not: a wildcard alone would take anything.
         if self.language == Language::C {
@@ -4601,5 +4690,52 @@ mod enum_tests {
         assert_eq!(typed("3.len()"), Err("no method `len` on `Nat`".into()));
         assert_eq!(typed("let f = |s: String| s.len(); f"), Ok("(String) -> Nat".into()));
         assert_eq!(typed("fn len(s) { 7 } \"12\".len()"), Ok("Nat".into()));
+    }
+
+    /// Each part a `return` may leave unread has its type recorded, and a tuple around one does not: a
+    /// tuple's type holds every type under it, so recording one for each level would double the total
+    /// four times over where the program doubles.
+    #[test]
+    fn nested_parts_before_an_exit_record_types_in_proportion_to_the_program() {
+        fn nodes(ty: &Ty) -> usize {
+            1 + match ty {
+                Ty::List(t) => nodes(t),
+                Ty::Tuple(ps) | Ty::Named(_, ps) => ps.iter().map(nodes).sum(),
+                _ => 0,
+            }
+        }
+        let recorded = |levels: usize| {
+            let nested = (0..levels).fold("(return 7)".to_string(), |inner, _| format!("(id(1), {inner})"));
+            let src = format!("fn id(a) {{ a }} fn f() -> Nat {{ let t = {nested}; 0 }} f()");
+            let types = node_types(&parse(&src).0.unwrap());
+            let values = types.iter().filter(|((_, site), _)| *site == TypedSite::Value);
+            (values.clone().count(), values.map(|(_, ty)| nodes(ty)).sum::<usize>())
+        };
+        let (few, small) = recorded(40);
+        let (many, large) = recorded(80);
+        assert!(few > 40, "each `id(1)` has its type recorded, not {few} in all");
+        assert!(many <= 2 * few && large <= 2 * small, "{few} types of {small} nodes, then {many} of {large}");
+    }
+
+    thread_local! {
+        /// How many type nodes `Infer::clone_resolved` has copied on this thread.
+        pub(super) static RESOLVED_NODES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Parts nested in parts, a `return` at every level, each recorded with the type of all the parts under it:
+    /// the types grow with the square of the depth, and resolving them should cost no more. Resolving a type
+    /// again at each of its levels, as `free_vars` would if it resolved as it went, costs the cube.
+    #[test]
+    fn resolving_the_recorded_types_costs_what_their_size_does() {
+        let work = |levels: usize| {
+            let nested = (0..levels).fold("(return 7)".to_string(), |inner, _| format!("({inner}, return 7)"));
+            let src = format!("fn f() -> Nat {{ let t = {nested}; 0 }} f()");
+            let program = parse(&src).0.unwrap();
+            RESOLVED_NODES.with(|n| n.set(0));
+            let _ = node_types(&program);
+            RESOLVED_NODES.with(Cell::get)
+        };
+        let (small, large) = (work(40), work(80));
+        assert!(large <= 5 * small, "{small} type nodes resolved at 40 levels, {large} at 80");
     }
 }

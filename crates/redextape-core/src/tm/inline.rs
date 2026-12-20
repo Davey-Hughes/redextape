@@ -298,6 +298,8 @@ impl Inliner<'_> {
             Core::Unit(id) => Core::Unit(self.keep(*id)),
             Core::Fail(id, t) => Core::Fail(self.keep(*id), t.clone()),
             Core::Var(id, n) => Core::Var(self.keep(*id), n.clone()),
+            // Only λ reads a `Demand`: the strict program goes on without it.
+            Core::Demand(_, _, inner) => self.walk(inner, depth),
             Core::Assign(id, n, v) => Core::Assign(self.keep(*id), n.clone(), Box::new(self.walk(v, d))),
             Core::BinOp(id, op, a, b) => {
                 Core::BinOp(self.keep(*id), *op, Box::new(self.walk(a, d)), Box::new(self.walk(b, d)))
@@ -493,6 +495,7 @@ impl Inliner<'_> {
             Core::Unit(id) => Core::Unit(self.fresh(*id)),
             Core::Fail(id, t) => Core::Fail(self.fresh(*id), t.clone()),
             Core::Var(id, n) => self.copy_read(*id, n, map, locals),
+            Core::Demand(_, _, inner) => self.copy(inner, map, locals),
             Core::Assign(id, n, v) => {
                 let target = locals.iter().rev().find(|(from, _)| from == n).map(|(_, l)| l.clone()).or_else(|| {
                     match map.get(n) {

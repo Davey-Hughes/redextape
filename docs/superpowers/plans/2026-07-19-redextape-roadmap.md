@@ -59714,3 +59714,133 @@ input reaches stay, as the code must name them: the refusal of a `typedef` in a 
 - The comma operator, including `i++, j--` in a `for`; `strcmp`; typedefs of pointers, arrays and functions; more than
   one name in a `typedef`; a declarator with no value.
 - A type error names an untagged struct `struct point`, though only `point` is declared.
+
+#### λ FAULTS WHERE A VALUE NOTHING READS FAULTS (2026-12-20 UTC, lane `lambda-unread-faults`, on `main` at `63640068` (#336))
+
+Normal order skipped a fault in any value the answer never read: `let x = 1 / 0; 3` was `3` on λ and a division by zero
+on every other leg. `typeck` now records the type of each value that may go unread (`TypedSite::Value`), and `desugar`
+wraps one that may fault in `Core::Demand` with the shape its type gives. λ walks the value by that shape
+(`lambda/force.rs`), down to each number, flag and list cell, before the rest of the program gets it.
+
+##### WHAT A PERSON SEES
+
+- A `let`'s, a pattern `let`'s or an assignment's value, an expression statement, a `for` loop's list or bounds, a
+  `match`'s or `switch`'s scrutinee, a record literal's base, a `loop`'s value, and a `x /= e` or `x %= e` result stop λ
+  at its cap where the other legs fault, at any depth of tuple, list, record or enum, in all three languages.
+- So does a part an exit after it leaves unread, such as `[head([]), return 7]`, and the value a branch stores when
+  another branch exits, such as `let x = if c { head([]) } else { return 1 };`.
+- An exit that comes first still wins: `[return 7, head([])]` is 7 on every leg.
+- The site's run lengths example ends on λ, in 2,430 steps where it took 132,412. Every example that finished on λ
+  unprompted still does, and so now do box span in rxC and redextape and the first big one in redextape.
+
+##### DECISIONS
+
+- **The strict legs never see a `Demand`.** `lower_program_mapped` and `lower_optimized_core` start from
+  `Core::without_demands`, rather than each pass looking past one. Every shape they match, every node they count and
+  every id `defunc` mints is then what it was. The passes keep an arm for a caller that hands them a `Core` directly.
+- **The types of kept parts come from one walk of the program** (`desugar::kept_parts`). Duet asked `needs_ctl` about
+  each expression in turn, which is quadratic in nesting depth. Type check and desugar of a 1,490-link method chain
+  around a `return` take 1.2 ms, against 0.8 ms on `main`, and double with the length. A tuple around a `return` has
+  no type of its own recorded: a type for every level, each holding the types under it, made 240 nested tuples take
+  122 ms. At 60, 120 and 240 levels they now take 0.19, 0.60 and 2.14 ms, against 0.24, 0.97 and 3.93 ms on `main`.
+  Where the parts are themselves nested, with a `return` at every level, each does need its type: 0.56, 2.20 and
+  9.11 ms, against 0.22, 0.87 and 3.90. Both grow with the square of the depth, as `main` does.
+- **A region that may fault runs each statement once.** A store handed on as a term is worked out again at every read,
+  and the walks added reads, so a loop's every turn ran all the turns before it: summing the numbers 1 to 12 with `head`
+  and `tail` passed 6,000,000 steps, against 3,060 on `main`, and now takes 5,338. Every store in such a region is now
+  worked out to its slots, for a loop's next turn as for the next statement, and the slots are handed on as they stand
+  rather than projected from the old store again. A region with no `Demand` and no `Fail` lowers as on `main`, to the
+  step. An `if` statement is a `Demand` whether or not it can fault, so a loop holding one changes:
+  `let mut s = 0; for i in 0..3 { if i == 1 { s += 1; } } s` goes from 1,362 steps to 463.
+- **A loop's test that may fault is a `Demand`**, in `while`, rxC's `for` and rxC's `do`. λ reads it on every turn, so
+  the walk adds nothing, but without it a region with nothing else to walk left the loop unrun: `while head([]) { } 3`
+  answered 3. A test that cannot fault adds none, so `let mut x = 0; while true { x = 1; } 3` answers 3 as on `main`:
+  a loop that never ends is no error on any leg.
+- **A statement λ cannot lower on its own keeps its place in the region**, as on `main`. Skipping it made λ answer where
+  it had faulted, as for an `if` around `let mut i = n; i -= 1; assert(i > 9);`, or had refused.
+- **A type variable a `let` quantified is `Nat` at a value in the same function body**: only a value that never arrives
+  has such a type. In a closure inside that `let` the variable may be a parameter's type, so it stays open.
+- **The builtin `cons` of values in hand gets no `Demand`**, since it cannot fault. With one, a loop that builds a list
+  walks the whole list again on every turn: `countdown(4)` took 22,468 λ steps, and takes 4,641 without.
+- **A function argument is not walked** (Davey confirmed): walking each argument at every call would cost a recursive
+  function its whole list again on each call. Nor is a function, or a value whose type the function leaves open.
+- **The walk's step cost is accepted** (Davey confirmed), and pinned by `the_walk_cost_cap_is_pinned`.
+
+##### λ STEPS, OVER 895 PROGRAMS
+
+The oracle lists and the site's examples, on `main` and on this branch:
+
+- 587 take the same steps, 69 take more and 32 take fewer. The total over those that finish on both goes from
+  10,684,992 to 8,907,975.
+- 28 answered and now stop at the cap. The reference faults on every one. None that stopped at the cap now answers.
+- The largest rises are `parse-digits.rxt`, 15,991 to 17,581, and `parse-digits.rxc`, 16,109 to 17,099. The largest
+  falls are in programs that leave a loop early, such as 656,986 to 1,327. Every example that ended on λ still ends.
+- `fact(12)` was not run to an end, on either side.
+- All of them lower to the same rxm as on `main` at `-O0`, `-O1` and `-O2`, down to the node each instruction is billed
+  to.
+
+##### RANDOM PROGRAMS, AND WHAT STILL STOPS AT A LIMIT
+
+Over 13,404 random programs that type-check, in the three languages, λ gives no wrong value and the rxm is `main`'s. Of
+240 that do not fault, finish on `main` and took over 200,000 steps while loops repeated their turns, 226 finish, in
+296,353 steps at most. The other 14 stop at a limit, each because λ now works out something `main` never ran, and `main`
+stops at a limit too once the program reads it:
+
+- 11 hold nested loops whose variables nothing reads.
+- Two hold an unread call that runs such loops.
+- One holds an unread number above 500,000, from a variable doubled in a loop.
+
+##### THE SABOTAGES
+
+Each is a single edit, restored from a saved copy and compared equal:
+
+| Broken | Failed |
+| --- | --- |
+| `demand_at` never wraps | `three_way_unread_faults_diverge_on_all_backends` and eleven more |
+| a variable a `let` quantified stays open | `three_way_unread_faults_diverge_on_all_backends`, `three_way_unread_ml_faults_diverge_on_all_backends_in_both_modes` |
+| such a variable is `Nat` in any body | `a_value_of_a_type_a_closure_leaves_open_is_handed_on` |
+| `kept_parts` empty; a kept part not walked | `a_part_before_a_value_exit_faults_on_every_leg`, `three_way_unread_faults_diverge_on_all_backends` |
+| a branch's store not walked, with and without an exit of its own | `three_way_unread_faults_diverge_on_all_backends` |
+| a `loop`'s value, a `for`'s start, a guarded `match`'s scrutinee, a field store or a compound value not walked | `three_way_unread_faults_diverge_on_all_backends` |
+| a record's base not walked | `three_way_unread_faults_diverge_on_all_backends`, `three_way_unread_ml_faults_diverge_on_all_backends_in_both_modes` |
+| the program's own `cons` taken for the builtin | `three_way_unread_faults_diverge_on_all_backends` |
+| a `cons` of values in hand walked | `a_cons_of_values_in_hand_is_not_walked` |
+| `without_demands` dropped from either lowering | `a_demand_changes_no_strict_lowering` |
+| a region statement's store not worked out | `a_dropped_call_faults_on_lambda_too` and five more |
+| a loop's next turn handed the store unworked | `a_loop_that_may_fault_runs_each_turn_once`, `a_variable_no_statement_sets_does_not_nest_deeper_with_each_one` |
+| slots projected from the old store again | `a_variable_no_statement_sets_does_not_nest_deeper_with_each_one` |
+| a `while` alone makes its region one that may fault | `a_loop_that_cannot_fault_pays_nothing_for_the_walk`, `an_unread_endless_loop_is_pinned` |
+| a statement λ cannot lower on its own skipped | `three_way_unread_faults_diverge_on_all_backends`, `three_way_unread_c_faults_diverge_on_all_backends` and two more |
+| `value_may_fault` blind to a part, a `!`, an `if`'s condition or an operand | `three_way_unread_faults_diverge_on_all_backends`, at that program |
+| `refers_back` always false | `a_recursive_shape_walks_every_level`, `a_shape_refers_back_past_the_types_between`, `three_way_unread_faults_diverge_on_all_backends` |
+| `MAX_SHAPE_NODES` at 5 or 65 | `a_fault_past_the_shape_cap_is_pinned` |
+| a `while` test, an rxC `for` test or a `do` test left without its `Demand` | `three_way_unread_faults_diverge_on_all_backends` or `three_way_unread_c_faults_diverge_on_all_backends`, at that form |
+| an unwalked `let mut` value stored through `update` | `a_region_that_may_fault_takes_these_steps` |
+| `free_vars` resolving at each level | `resolving_the_recorded_types_costs_what_their_size_does` |
+| every exiting expression's type recorded | `nested_parts_before_an_exit_record_types_in_proportion_to_the_program` |
+| the `Nat` forcer hands its value on unwalked | `a_dropped_call_faults_on_lambda_too` and eight more |
+| an exit does not guard what follows it | `three_way_oracle_on_loops_and_value_exits` and five more |
+| a `Demand` takes no span, or no tag | `a_demands_tag_names_the_value_it_walks` |
+
+Each program in the three unread-fault lists has a twin with a harmless value in the fault's place, which must answer on
+λ within the steps a fault is allowed, so a program that is only slow cannot pass for one that faults. The programs
+moved into `MATCH_FAULT_DEMOS`, `LOOP_SUGAR_FAULT_DEMOS` and `OPTIMIZE_FAULT_DEMOS` have none in the tree.
+
+##### WHAT THIS DID NOT CLOSE
+
+- An argument nothing reads (`the_lambda_gap_is_pinned`), an operand or a part a calculation does not need (`0 *
+  head([])`, `(1, head([])).0`), and a value of function type or of a type the function leaves open
+  (`the_unread_parts_and_the_shapeless_values_are_pinned`).
+- What lies past the first 64 nodes of a value's type, such as the last field of a struct with 64. It is handed on
+  unwalked, never misread (`a_fault_past_the_shape_cap_is_pinned`).
+- A statement that can `return`, `break` or `continue`; the value at the end of a block statement that assigns a
+  variable from outside itself, or that reads one and has a mutable of its own; a call statement whose argument is such
+  a block; and what follows a `fn` in such a block or in a loop's body (`the_unwalked_statements_are_pinned`). `main`
+  skips each of these too.
+- A loop that never ends, when nothing reads what it assigns and nothing in or around it may fault
+  (`an_unread_endless_loop_is_pinned`). It is no error, so λ answering past it is not one missed.
+- A loop in a region that cannot fault still costs what it did. One left by `break` takes 26,646 steps at four turns and
+  stops at 200,000 at eight; with its stores worked out it would take 1,262 and 3,766.
+- `let xs = mk(200); head(xs)`, where `mk` counts down into a list, now reaches the 5,000,000-step cap, and an unread
+  `sq(60)` nests past the depth limit.
+- rxC's refusal of a `for` clause that may fault could now be a `Demand` instead.
