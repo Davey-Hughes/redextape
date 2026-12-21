@@ -73,9 +73,16 @@ pub(crate) trait LowerSink {
     fn write(&mut self, r: Reg, v: Self::Value) -> Result<(), Self::Error>;
     fn constant(&mut self, n: u64) -> Result<Self::Value, Self::Error>;
     /// `x op y` as the rxm interpreter's `eval_bin` computes it: `Add` and `Mul` saturate at
-    /// `u64::MAX`, `Sub` is monus, and a comparison is unsigned and yields `0` or `1`. The walk
-    /// sends `Div` and `Mod` to the runtime instead, so a sink answers them with `div_mod_fault`.
+    /// `u64::MAX`, `Sub` is monus, and comparisons yield `0` or `1`. The walk sends `Div`/`Mod` to
+    /// the runtime and `IAdd..=IMod` to `signed_checked_bin` instead.
     fn bin(&mut self, op: BinOp, x: Self::Value, y: Self::Value) -> Result<Self::Value, Self::Error>;
+    /// `x op y` for trapping signed arithmetic (`IAdd..=IMod`), trapping to the exit block on
+    /// overflow or zero divisor. Other ops yield `signed_checked_bin_fault`.
+    fn signed_checked_bin(&mut self, op: BinOp, x: Self::Value, y: Self::Value) -> Result<Self::Value, Self::Error>;
+    /// Convert unsigned word `x` (`Nat`) to signed (`Int`), trapping on `x > i64::MAX as u64`.
+    fn nat_to_int(&mut self, x: Self::Value) -> Result<Self::Value, Self::Error>;
+    /// Convert signed word `x` (`Int`) to unsigned (`Nat`), trapping on `(x as i64) < 0`.
+    fn int_to_nat(&mut self, x: Self::Value) -> Result<Self::Value, Self::Error>;
     /// Call `f`, which returns a word, on the runtime pointer followed by `words`.
     fn call_rt(&mut self, f: RtFn, words: &[Self::Value]) -> Result<Self::Value, Self::Error>;
     /// Call `f`, which returns nothing, on the runtime pointer followed by `words`.
@@ -166,21 +173,13 @@ impl<A: Fn(usize) -> Option<u32>> Walk<'_, A> {
     fn instr<S: LowerSink>(&self, sink: &mut S, idx: usize, instr: &Instr) -> Result<(), S::Error> {
         let next = || self.block(idx + 1);
         match instr {
-            Instr::Li(rd, n) => {
-                let v = sink.constant(*n)?;
-                sink.write(*rd, v)?;
-                sink.jump(next()?)
-            }
-            Instr::LiInt(..) | Instr::NatToInt(..) | Instr::IntToNat(..) => {
-                Err(LowerFault("signed instructions are unsupported".into()).into())
-            }
+            Instr::Li(rd, n) => self.write_const(sink, idx, *rd, *n),
+            Instr::LiInt(rd, v) => self.write_const(sink, idx, *rd, v.cast_unsigned()),
+            Instr::Nil(rd) => self.write_const(sink, idx, *rd, 0),
+            Instr::NatToInt(rd, rs) => self.conv(sink, idx, *rd, *rs, S::nat_to_int),
+            Instr::IntToNat(rd, rs) => self.conv(sink, idx, *rd, *rs, S::int_to_nat),
             Instr::Mov(rd, rs) => {
                 let v = sink.read(*rs)?;
-                sink.write(*rd, v)?;
-                sink.jump(next()?)
-            }
-            Instr::Nil(rd) => {
-                let v = sink.constant(0)?;
                 sink.write(*rd, v)?;
                 sink.jump(next()?)
             }
@@ -191,13 +190,7 @@ impl<A: Fn(usize) -> Option<u32>> Walk<'_, A> {
                 sink.guard(RtFn::Faulted)?;
                 sink.jump(next()?)
             }
-            Instr::Bin(op, rd, ra, rb) => {
-                let x = sink.read(*ra)?;
-                let y = sink.read(*rb)?;
-                let v = sink.bin(*op, x, y)?;
-                sink.write(*rd, v)?;
-                sink.jump(next()?)
-            }
+            Instr::Bin(op, rd, ra, rb) => self.bin(sink, idx, *op, *rd, *ra, *rb),
             Instr::Jz(r, l) => {
                 let target = self.label(l)?;
                 if target <= idx {
@@ -264,6 +257,45 @@ impl<A: Fn(usize) -> Option<u32>> Walk<'_, A> {
         }
     }
 
+    fn write_const<S: LowerSink>(&self, sink: &mut S, idx: usize, rd: Reg, n: u64) -> Result<(), S::Error> {
+        let v = sink.constant(n)?;
+        sink.write(rd, v)?;
+        sink.jump(self.block(idx + 1)?)
+    }
+
+    fn conv<S: LowerSink>(
+        &self,
+        sink: &mut S,
+        idx: usize,
+        rd: Reg,
+        rs: Reg,
+        f: impl FnOnce(&mut S, S::Value) -> Result<S::Value, S::Error>,
+    ) -> Result<(), S::Error> {
+        let x = sink.read(rs)?;
+        let v = f(sink, x)?;
+        sink.write(rd, v)?;
+        sink.jump(self.block(idx + 1)?)
+    }
+
+    fn bin<S: LowerSink>(
+        &self,
+        sink: &mut S,
+        idx: usize,
+        op: BinOp,
+        rd: Reg,
+        ra: Reg,
+        rb: Reg,
+    ) -> Result<(), S::Error> {
+        let x = sink.read(ra)?;
+        let y = sink.read(rb)?;
+        let v = match op {
+            BinOp::IAdd | BinOp::ISub | BinOp::IMul | BinOp::IDiv | BinOp::IMod => sink.signed_checked_bin(op, x, y)?,
+            _ => sink.bin(op, x, y)?,
+        };
+        sink.write(rd, v)?;
+        sink.jump(self.block(idx + 1)?)
+    }
+
     fn call<S: LowerSink>(&self, sink: &mut S, idx: usize, l: &str) -> Result<(), S::Error> {
         let target = self.label(l)?;
         sink.guard(RtFn::Enter)?;
@@ -301,9 +333,10 @@ pub(crate) fn div_mod_fault(op: BinOp) -> LowerFault {
     LowerFault(format!("`{op:?}` is a runtime call, not a `bin`"))
 }
 
-/// Refusal for signed `BinOp`s in native sinks before native signed lowering is implemented.
-pub(crate) fn signed_op_fault(op: BinOp) -> LowerFault {
-    LowerFault(format!("signed operator `{op:?}` is unsupported"))
+/// What a sink's `bin` answers for `IAdd..=IMod`, or `signed_checked_bin` for other ops, so a
+/// walk/sink routing mismatch fails lowering instead of panicking.
+pub(crate) fn signed_checked_bin_fault(op: BinOp) -> LowerFault {
+    LowerFault(format!("unexpected operator `{op:?}` for `bin`/`signed_checked_bin`"))
 }
 
 /// `rd = f(ra, rb)`.

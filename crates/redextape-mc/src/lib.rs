@@ -139,7 +139,7 @@ pub struct McRow {
     /// that is not `Inst`.
     pub intel: Option<String>,
     /// The function a relocation inside the row names, or that a call through a register reaches by the load that
-    /// filled the register: `u0:8 rt_enter`, `u0:15 fact.0`. `None` for none.
+    /// filled the register: `u0:8 rt_enter`, `u0:16 fact.0`. `None` for none.
     pub callee: Option<String>,
 }
 
@@ -147,7 +147,7 @@ pub struct McRow {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct McFunction {
-    /// Its name as the clif listing prints it, `u0:15`.
+    /// Its name as the clif listing prints it, `u0:16`.
     pub name: String,
     /// The rxm subroutine it was built from, as `partition` names it: `$main`, `fact.0`.
     pub label: String,
@@ -366,7 +366,7 @@ mod tests {
         assert!(list(std::slice::from_ref(&plain), &names(), target).is_ok());
         assert_eq!(
             declined(list(&[plain, compiled::jump_table(target)], &names(), target)),
-            "u0:15's x86-64 code holds data the listing cannot place: at byte 0x22, an indirect jump, as through a \
+            "u0:16's x86-64 code holds data the listing cannot place: at byte 0x22, an indirect jump, as through a \
              jump table placed in the code"
         );
     }
@@ -380,7 +380,7 @@ mod tests {
         assert!(list(std::slice::from_ref(&plain), &names(), target).is_ok());
         assert_eq!(
             declined(list(&[plain, compiled::f64_constant(target)], &names(), target)),
-            "u0:15's arm64 code holds data the listing cannot place: at byte 0x4, a literal load from data no \
+            "u0:16's arm64 code holds data the listing cannot place: at byte 0x4, a literal load from data no \
              relocation marks, as from a constant pool"
         );
     }
@@ -392,7 +392,7 @@ mod tests {
         let unplaced = Unplaced { offset: 0x2c, why: "an indirect jump, as through a jump table placed in the code" };
         assert_eq!(
             decline_reason(&decline(1, Target::X86_64, &unplaced)),
-            "u0:15's x86-64 code holds data the listing cannot place: at byte 0x2c, an indirect jump, as through a \
+            "u0:16's x86-64 code holds data the listing cannot place: at byte 0x2c, an indirect jump, as through a \
              jump table placed in the code"
         );
     }

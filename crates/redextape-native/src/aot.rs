@@ -141,9 +141,7 @@ fn serialize_at(ty: &Ty, place: Place, out: &mut Vec<u8>) -> Result<(), AotError
         }
         Ty::Char => out.push(5),
         Ty::String => out.push(6),
-        Ty::Int => {
-            return Err(AotError::Unsupported("Int is not yet supported by native AOT".into()));
-        }
+        Ty::Int => out.push(11),
     }
     Ok(())
 }
@@ -678,6 +676,57 @@ mod tests {
         assert_eq!(&b[32..], &want[..]);
         let p = prog("fn pick(n) { if n == 0 { panic(\"zero\") } else { panic(\"one\") } } pick(1)");
         assert_eq!(p.fail_messages(), ["zero", "one"]);
+    }
+
+    #[test]
+    fn int_is_tag_11_bare_and_in_compound_types() {
+        use redextape_core::ty::{TyDef, TyDefs};
+        let bytes_of = |ty: &Ty| {
+            let b = serialize_config(DEFAULT_CAPS, 0, ty, &[]).unwrap();
+            b[32..b.len() - 8].to_vec()
+        };
+        assert_eq!(bytes_of(&Ty::Int), vec![11]);
+        assert_eq!(bytes_of(&Ty::List(Box::new(Ty::Int))), vec![3, 11]);
+        let mut want_tuple = vec![7];
+        want_tuple.extend_from_slice(&2u64.to_le_bytes());
+        want_tuple.extend_from_slice(&[11, 1]);
+        assert_eq!(bytes_of(&Ty::Tuple(vec![Ty::Int, Ty::Bool])), want_tuple);
+
+        let rec = TyDef { params: vec![], kind: TyDefKind::Record(vec![("x".into(), Ty::Int)]) };
+        let sum = TyDef { params: vec![], kind: TyDefKind::Sum(vec![("V".into(), vec![Ty::Int])]) };
+        let defs: TyDefs = [("R".into(), rec), ("S".into(), sum)].into_iter().collect();
+        let ty = Ty::WithDefs(
+            Box::new(defs),
+            Box::new(Ty::Tuple(vec![Ty::Named("R".into(), vec![]), Ty::Named("S".into(), vec![])])),
+        );
+        let mut want_with_defs = vec![10];
+        want_with_defs.extend_from_slice(&2u64.to_le_bytes());
+        want_with_defs.extend_from_slice(&1u64.to_le_bytes());
+        want_with_defs.push(b'R');
+        want_with_defs.push(1);
+        want_with_defs.extend_from_slice(&0u64.to_le_bytes());
+        want_with_defs.extend_from_slice(&1u64.to_le_bytes());
+        want_with_defs.extend_from_slice(&1u64.to_le_bytes());
+        want_with_defs.push(b'x');
+        want_with_defs.push(11);
+        want_with_defs.extend_from_slice(&1u64.to_le_bytes());
+        want_with_defs.push(b'S');
+        want_with_defs.push(0);
+        want_with_defs.extend_from_slice(&0u64.to_le_bytes());
+        want_with_defs.extend_from_slice(&1u64.to_le_bytes());
+        want_with_defs.extend_from_slice(&1u64.to_le_bytes());
+        want_with_defs.push(b'V');
+        want_with_defs.extend_from_slice(&1u64.to_le_bytes());
+        want_with_defs.push(11);
+        want_with_defs.push(7);
+        want_with_defs.extend_from_slice(&2u64.to_le_bytes());
+        for name in *b"RS" {
+            want_with_defs.push(8);
+            want_with_defs.extend_from_slice(&1u64.to_le_bytes());
+            want_with_defs.push(name);
+            want_with_defs.extend_from_slice(&0u64.to_le_bytes());
+        }
+        assert_eq!(bytes_of(&ty), want_with_defs);
     }
 }
 

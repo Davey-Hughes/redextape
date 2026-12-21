@@ -4,11 +4,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::pedantic)]
 //! No program the app compiles can end the stepper at a `ClifEnd::Trap` or a `ClifEnd::Broken`. A run steps
 //! only the instructions of its listing; the lowering emits only `LOWERED`'s opcodes, and the optimizer
-//! makes of them no opcode that traps, as below. The census builds both listings of the snapshot corpus and
-//! of a fixed sample of random λ programs and finds only the opcodes of `LOWERED` and `OPTIMIZED`, and only
-//! calls the stepper can make, so a lowering change or a Cranelift release that brings another opcode to one
-//! of them, or a call that does not fit its callee, fails here naming the program. Stepping programs and
-//! finding none would show only that the programs stepped found none.
+//! makes of them no opcode that traps, as below. The census builds both listings of the snapshot corpus, of
+//! signed rxm fixtures, and of a fixed sample of random λ and signed rxm programs and finds only the opcodes
+//! of `LOWERED` and `OPTIMIZED`, and only calls the stepper can make, so a lowering change or a Cranelift
+//! release that brings another opcode to one of them, or a call that does not fit its callee, fails here
+//! naming the program. Stepping programs and finding none would show only that the programs stepped found none.
 //!
 //! **WHY NONE OF THE OPCODES TRAPS** in `cranelift-interpreter` 0.137.2, whose `step` traps only at a
 //! division or remainder, a memory access or an address computed for one, a `trap` form, `uadd_overflow_trap`,
@@ -17,7 +17,16 @@
 //!
 //! - `iconst` sets its immediate, `icmp` sets 0 or 1 from two words, and `uextend` widens that to a word;
 //! - `uadd_overflow` and `umul_overflow` wrap and set a flag, which `select` reads to pick a word;
-//! - `umin` sets the smaller word, `isub`, `iadd` and `ineg` wrap, and `bnot` flips every bit;
+//! - `sadd_overflow`, `ssub_overflow` and `smul_overflow` wrap and set an `I8` flag without trapping;
+//! - `sdiv` and `srem` trap in `step` only when the divisor is `0` or the operands are `(i64::MIN, -1)`: every
+//!   lowered `sdiv`/`srem` is dominated by the `y == 0` and `band(x == i64::MIN, y == -1)` `brif` guards,
+//!   each branching to a cold `trap_blk` that calls `rt_trap` and jumps to `exit`, so no trapping pair ever
+//!   reaches `sdiv`/`srem` (and any `sdiv`/`srem` surviving constant simplification still has non-zero divisor
+//!   and guarded or non-`-1` divisor);
+//! - `umin` sets the smaller word, `isub`, `iadd`, `imul` and `ineg` wrap, `smulhi` sign-extends `I64`
+//!   operands to `I128`, multiplies wrapping, and extracts the upper 64 bits, `band` and `bnot` are bitwise,
+//!   and `sshr`/`ushr` convert the shift count with `Exact(I32)` (truncating integer inputs without error)
+//!   and wrap-shift;
 //! - `jump` and `brif` go to a block, and `return` leaves the function;
 //! - `call` of a runtime import never reaches `step`, since the stepper answers it first; of a subroutine
 //!   it passes only words, `I64`, to a signature of words, so no argument's type differs.
@@ -29,8 +38,8 @@
 //! opcode here has one but `call`, for a callee named by a known symbol, and the call check below allows
 //! only callees the program names. The census checks opcodes against those this release steps without a
 //! trap, so a release that makes one of them trap passes it, and only a run that steps that opcode notices:
-//! the agreement tests step the corpus, whose listings hold none of `OPTIMIZED`'s opcodes, and the last test
-//! below steps a program holding each of those.
+//! the corpus listings hold none of `OPTIMIZED`'s opcodes, and `each_optimizer_opcode_steps_to_the_as_built_listings_end`
+//! steps a program holding each of those.
 //!
 //! **WHY NO `Broken` END COMES FROM THE CLIF.** Every function passes Cranelift's verifier, so each value
 //! is set before it is read and every operand has its type; every block holds an instruction and ends in
@@ -61,19 +70,25 @@ use redextape_clif::{ClifEnd, Stepper};
 use redextape_core::desugar::desugar;
 use redextape_core::diagnostic::Severity;
 use redextape_core::parser::parse;
-use redextape_core::tm::{DEFAULT_CAPS, Program, lower_program};
+use redextape_core::tm::{DEFAULT_CAPS, Program, lower_program, parse_rxm};
 use redextape_core::typeck::typecheck;
 use redextape_native::{Listing, RtFn, build_listing};
 
 const LISTINGS: [Listing; 2] = [Listing::AsBuilt, Listing::Optimized];
 
 /// The opcodes the lowering emits: all an as-built listing may hold.
-const LOWERED: [Opcode; 12] = [
+const LOWERED: [Opcode; 18] = [
     Opcode::Iconst,
     Opcode::Icmp,
     Opcode::Uextend,
     Opcode::UaddOverflow,
     Opcode::UmulOverflow,
+    Opcode::SaddOverflow,
+    Opcode::SsubOverflow,
+    Opcode::SmulOverflow,
+    Opcode::Sdiv,
+    Opcode::Srem,
+    Opcode::Band,
     Opcode::Select,
     Opcode::Umin,
     Opcode::Isub,
@@ -83,14 +98,60 @@ const LOWERED: [Opcode; 12] = [
     Opcode::Return,
 ];
 
-/// The opcodes Cranelift's optimizer makes of `LOWERED`'s, each with a λ program that brings it out:
+/// How an `OPTIMIZED` trigger program is written.
+#[derive(Clone, Copy)]
+enum OptSource {
+    Lambda(&'static str),
+    Rxm(&'static str),
+}
+
+impl OptSource {
+    fn compile(self) -> Program {
+        match self {
+            OptSource::Lambda(src) => compiled(src),
+            OptSource::Rxm(src) => parse_rxm_ok("OPTIMIZED", src),
+        }
+    }
+
+    fn text(self) -> &'static str {
+        match self {
+            OptSource::Lambda(src) | OptSource::Rxm(src) => src,
+        }
+    }
+}
+
+/// The opcodes Cranelift's optimizer makes of `LOWERED`'s, each with a program that brings it out:
 /// `0 - b` an `ineg` of the `umin`, `18446744073709551615 - m` a `bnot` of it, `(a - b) == (c - d)` an `iadd`
-/// on each side. Every optimized listing the census builds holds only these and `LOWERED`'s. The last
-/// returns a comparison, widened by a `uextend` that no corpus program's optimized listing holds.
-const OPTIMIZED: [(Opcode, &str); 3] = [
-    (Opcode::Ineg, "fn neg(b) { 0 - b } neg(5)"),
-    (Opcode::Bnot, "fn flip(m) { 18446744073709551615 - m } flip(5)"),
-    (Opcode::Iadd, "fn same(a, b, c, d) { (a - b) == (c - d) } same(1, 2, 3, 4)"),
+/// on each side, and `idiv`/`imod` by non-unit constants introducing `ushr`, `sshr`, `smulhi`, and `imul`.
+/// Every optimized listing the census builds holds only these and `LOWERED`'s.
+const OPTIMIZED: [(Opcode, OptSource); 7] = [
+    (Opcode::Ineg, OptSource::Lambda("fn neg(b) { 0 - b } neg(5)")),
+    (Opcode::Bnot, OptSource::Lambda("fn flip(m) { 18446744073709551615 - m } flip(5)")),
+    (Opcode::Iadd, OptSource::Lambda("fn same(a, b, c, d) { (a - b) == (c - d) } same(1, 2, 3, 4)")),
+    (
+        Opcode::Ushr,
+        OptSource::Rxm(
+            "\tjmp\tmain\nf:\n\tili\tr0, #2\n\tidiv\trr, a0, r0\n\tret\nmain:\n\tili\ta0, #-7\n\tcall\tf\n\thalt\n",
+        ),
+    ),
+    (
+        Opcode::Sshr,
+        OptSource::Rxm(
+            "\tjmp\tmain\nf:\n\tili\tr0, #-2\n\tidiv\trr, a0, r0\n\tret\nmain:\n\tili\ta0, #-7\n\tcall\tf\n\thalt\n",
+        ),
+    ),
+    (
+        Opcode::Smulhi,
+        OptSource::Rxm(
+            "\tjmp\tmain\nf:\n\tili\tr0, #3\n\tidiv\trr, a0, r0\n\tret\nmain:\n\tili\ta0, #-10\n\tcall\tf\n\thalt\n",
+        ),
+    ),
+    (
+        Opcode::Imul,
+        OptSource::Rxm(
+            "\tjmp\tmain\nf:\n\tili\tr0, #3\n\timod\trr, a0, r0\n\tret\nmain:\n\tili\ta0, #-10\n\tcall\tf\n\thalt\n",
+        ),
+    ),
 ];
 
 /// How many random programs the census builds beside the corpus. It builds and never steps, so a program
@@ -308,6 +369,172 @@ fn sample() -> Vec<String> {
     (0..SAMPLE).map(|_| strategy.new_tree(&mut runner).unwrap().current()).collect()
 }
 
+/// Optimizer edge constants for signed `.rxm` census cases.
+const SIGNED_EDGES: [i64; 15] = [0, 1, -1, 2, -2, 3, -3, 4, -4, 8, -8, 1 << 32, -(1 << 32), i64::MIN, i64::MAX];
+
+/// All signed binary mnemonics in `.rxm`.
+const SIGNED_OPS: [&str; 11] =
+    ["iadd", "isub", "imul", "idiv", "imod", "icmpeq", "icmpne", "icmplt", "icmple", "icmpgt", "icmpge"];
+
+/// Fixed `.rxm` programs covering all signed instructions (`ili`, `iadd`, `isub`, `imul`, `idiv`,
+/// `imod`, `icmpeq`..`icmpge`, `n2i`, `i2n`) with runtime-variable operands, self-aliasing, and
+/// constant-constant folding pairs.
+const SIGNED_RXM: &[(&str, &str)] = &[
+    (
+        "signed-runtime-all",
+        "\
+\tjmp\tmain
+f:
+\tiadd\tr0, a0, a1
+\tisub\tr1, a0, a1
+\timul\tr2, a0, a1
+\tidiv\tr3, a0, a1
+\timod\tr4, a0, a1
+\ticmpeq\tr5, a0, a1
+\ticmpne\tr6, a0, a1
+\ticmplt\tr7, a0, a1
+\ticmple\tr8, a0, a1
+\ticmpgt\tr9, a0, a1
+\ticmpge\tr10, a0, a1
+\tn2i\tr11, a2
+\ti2n\tr12, a0
+\tili\tr13, #-9223372036854775808
+\tili\tr14, #9223372036854775807
+\tiadd\tr0, r0, a0
+\tisub\tr1, r1, r1
+\timul\tr2, r2, a1
+\tidiv\tr3, r3, a1
+\timod\tr4, r4, a1
+\tiadd\trr, r0, r1
+\tret
+main:
+\tili\ta0, #7
+\tili\ta1, #3
+\tli\ta2, #5
+\tcall\tf
+\thalt
+",
+    ),
+    (
+        "signed-const-fold",
+        "\
+\tili\tr0, #-9223372036854775808
+\tili\tr1, #9223372036854775807
+\tili\tr2, #-1
+\tili\tr3, #0
+\tili\tr4, #1
+\tili\tr5, #2
+\tili\tr6, #-2
+\tiadd\tr7, r0, r1
+\tisub\tr8, r0, r0
+\timul\tr9, r0, r3
+\tidiv\tr10, r5, r6
+\timod\tr11, r5, r6
+\ticmpeq\tr12, r2, r3
+\ticmpne\tr13, r2, r3
+\ticmplt\tr14, r0, r1
+\ticmple\tr15, r6, r2
+\ticmpgt\tr16, r1, r0
+\ticmpge\tr17, r4, r3
+\tli\tr18, #9223372036854775807
+\tn2i\tr19, r18
+\ti2n\trr, r19
+\thalt
+",
+    ),
+];
+
+/// Every signed binary mnemonic paired with every edge constant `c` on both sides (`op a0, #c` and
+/// `op #c, a0`), plus `n2i`/`i2n`/`ili` on every edge constant and runtime `a0`.
+fn signed_rxm_fixtures() -> Vec<(String, Program)> {
+    let sub_program = |key: &str, body: &str| {
+        let src = format!("\tjmp\tmain\nf:\n{body}\tret\nmain:\n\tili\ta0, #7\n\tcall\tf\n\thalt\n");
+        (key.to_string(), parse_rxm_ok(key, &src))
+    };
+    let mut out: Vec<(String, Program)> =
+        SIGNED_RXM.iter().map(|&(key, src)| (key.to_string(), parse_rxm_ok(key, src))).collect();
+    out.push(sub_program("signed-n2i-var", "\tn2i\trr, a0\n"));
+    out.push(sub_program("signed-i2n-var", "\ti2n\trr, a0\n"));
+    for c in SIGNED_EDGES {
+        for op in SIGNED_OPS {
+            for (side, body) in [
+                ("rhs", format!("\tili\tr0, #{c}\n\t{op}\trr, a0, r0\n")),
+                ("lhs", format!("\tili\tr0, #{c}\n\t{op}\trr, r0, a0\n")),
+            ] {
+                out.push(sub_program(&format!("signed-edge-{op}-{side}-{c}"), &body));
+            }
+        }
+        let u = c.cast_unsigned();
+        for (tag, body) in [
+            ("ili", format!("\tili\trr, #{c}\n")),
+            ("n2i-const", format!("\tli\tr0, #{u}\n\tn2i\trr, r0\n")),
+            ("i2n-const", format!("\tili\tr0, #{c}\n\ti2n\trr, r0\n")),
+        ] {
+            out.push(sub_program(&format!("signed-edge-{tag}-{c}"), &body));
+        }
+    }
+    out
+}
+
+/// Deterministic random signed `.rxm` programs exercising runtime `a0, a1` and edge constants so
+/// `sampled` covers every signed lowering opcode in both `AsBuilt` and `Optimized`.
+fn signed_sample() -> Vec<(String, String)> {
+    let mut runner = TestRunner::deterministic();
+    let operand = prop_oneof![
+        Just("a0".to_string()),
+        Just("a1".to_string()),
+        Just("r0".to_string()),
+        Just("r1".to_string()),
+        prop::sample::select(&SIGNED_EDGES[..]).prop_map(|c| format!("#{c}")),
+        any::<i64>().prop_map(|c| format!("#{c}")),
+    ];
+    let step = (
+        prop::sample::select(&SIGNED_OPS[..]),
+        prop::sample::select(&["r0", "r1", "rr"][..]),
+        operand.clone(),
+        operand,
+    )
+        .prop_map(|(op, dst, lhs, rhs)| {
+            let mut out = String::new();
+            let lhs_reg = if let Some(imm) = lhs.strip_prefix('#') {
+                out.push_str(&format!("\tili\tr2, #{imm}\n"));
+                "r2"
+            } else {
+                lhs.as_str()
+            };
+            let rhs_reg = if let Some(imm) = rhs.strip_prefix('#') {
+                out.push_str(&format!("\tili\tr3, #{imm}\n"));
+                "r3"
+            } else {
+                rhs.as_str()
+            };
+            out.push_str(&format!("\t{op}\t{dst}, {lhs_reg}, {rhs_reg}\n"));
+            out
+        });
+    let strategy = (prop::collection::vec(step, 4..=10), any::<i64>(), any::<i64>()).prop_map(|(steps, x, y)| {
+        let mut body = String::new();
+        for s in steps {
+            body.push_str(&s);
+        }
+        format!(
+            "\tjmp\tmain\nf:\n\tn2i\tr0, a0\n\ti2n\tr1, a1\n{body}\tiadd\trr, r0, r1\n\tret\nmain:\n\tili\ta0, #{x}\n\tili\ta1, #{y}\n\tcall\tf\n\thalt\n"
+        )
+    });
+    (0..64)
+        .map(|i| {
+            let src = strategy.new_tree(&mut runner).unwrap().current();
+            (format!("signed-sample {i}:\n{src}"), src)
+        })
+        .collect()
+}
+
+/// `src` parsed as rxm with no diagnostics.
+fn parse_rxm_ok(key: &str, src: &str) -> Program {
+    let (prog, ds) = parse_rxm(src);
+    assert!(ds.is_empty(), "{key}: parse diagnostics {ds:?}");
+    prog.unwrap()
+}
+
 /// `src` parsed, type-checked and lowered, as the app compiles a program before its rxm leg runs.
 fn compiled(src: &str) -> Program {
     let (ast, diagnostics) = parse(src);
@@ -356,11 +583,17 @@ fn every_listing_holds_only_opcodes_and_calls_the_stepper_steps() {
         fixed.take(&key, &prog);
     }
     for (opcode, src) in OPTIMIZED {
-        fixed.take(&format!("the {opcode} program"), &compiled(src));
+        fixed.take(&format!("the {opcode} program"), &src.compile());
+    }
+    for (key, prog) in signed_rxm_fixtures() {
+        fixed.take(&key, &prog);
     }
     let mut sampled = Census::new();
     for (i, src) in sample().iter().enumerate() {
         sampled.take(&format!("sample {i}:\n{src}\n"), &compiled(src));
+    }
+    for (key, src) in signed_sample() {
+        sampled.take(&key, &parse_rxm_ok(&key, &src));
     }
     let lowered = |_| allowed(Listing::AsBuilt);
     let problems =
@@ -372,35 +605,41 @@ fn every_listing_holds_only_opcodes_and_calls_the_stepper_steps() {
 #[test]
 fn the_optimizer_makes_each_of_its_opcodes_from_the_lowerings() {
     for (opcode, src) in OPTIMIZED {
-        let prog = compiled(src);
+        let prog = src.compile();
         for listing in LISTINGS {
             let made = holds(&build_listing(&prog, listing).unwrap(), opcode);
-            assert_eq!(made, listing == Listing::Optimized, "{src}: does the {} listing hold {opcode}", listing.name());
+            assert_eq!(
+                made,
+                listing == Listing::Optimized,
+                "{}: does the {} listing hold {opcode}",
+                src.text(),
+                listing.name()
+            );
         }
     }
 }
 
-/// No corpus program's optimized listing holds an opcode of `OPTIMIZED`, so the agreement tests never step
+/// No corpus program's optimized listing holds an opcode of `OPTIMIZED`, so the corpus tests never step
 /// one; each program here runs its optimized listing to the end its as-built one reaches.
 #[test]
 fn each_optimizer_opcode_steps_to_the_as_built_listings_end() {
     for (opcode, src) in OPTIMIZED {
-        let prog = compiled(src);
+        let prog = src.compile();
         let [built, optimized] = LISTINGS.map(|listing| {
             let funcs = build_listing(&prog, listing).unwrap();
             let mut stepper = Stepper::new(&funcs, DEFAULT_CAPS);
             stepper.run(u64::MAX);
             stepper.status().cloned()
         });
-        assert!(matches!(built, Some(ClifEnd::Ran(_))), "{src}: the as-built listing ends {built:?}");
-        assert_eq!(optimized, built, "{src}: the optimized listing, which holds {opcode}");
+        assert!(matches!(built, Some(ClifEnd::Ran(_))), "{}: the as-built listing ends {built:?}", src.text());
+        assert_eq!(optimized, built, "{}: the optimized listing, which holds {opcode}", src.text());
     }
 }
 
 /// The as-built listing of `OPTIMIZED`'s `neg`: main, which calls the runtime and the subroutine `neg`, then
 /// `neg`. Each case below changes one thing in it by hand, so it must have no fault to begin with.
 fn clean_listing() -> Vec<Function> {
-    let funcs = build_listing(&compiled(OPTIMIZED[0].1), Listing::AsBuilt).unwrap();
+    let funcs = build_listing(&OPTIMIZED[0].1.compile(), Listing::AsBuilt).unwrap();
     assert_eq!(funcs.len(), 2, "main and `neg`");
     assert_eq!(faults_of(&funcs), Vec::<String>::new(), "the listing before any change");
     funcs

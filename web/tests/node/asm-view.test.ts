@@ -117,6 +117,7 @@ describe('config and formatting helpers', () => {
     expect(formatRtNote({ symbol: 'rt_tick', returnsWord: true, retVal: 0n })).toBe('rt_tick() → 0')
     expect(formatRtNote({ symbol: 'rt_leave', returnsWord: false, retVal: null })).toBe('rt_leave()')
     expect(formatRtTitle('rt_enter')).toBe('redextape-native-rt runtime call: enter call frame')
+    expect(formatRtTitle('rt_trap')).toBe('redextape-native-rt runtime call: latch runtime fault')
     expect(formatRtTitle('rt_unknown')).toBe('redextape-native-rt runtime call')
   })
 })

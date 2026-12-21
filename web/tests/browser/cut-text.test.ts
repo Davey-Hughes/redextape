@@ -458,10 +458,10 @@ describe('in the llvm listing', () => {
  * no space between.
  */
 const CLIF_LINES: readonly string[] = [
-  'function u0:14(i64) -> i64 system_v {',
+  'function u0:15(i64) -> i64 system_v {',
   'sig0 = (i64, i64, i64) -> i64 system_v',
   'block0(v0: i64):',
-  'v8 = call fn15(v0, v7)  ; v7 = 4',
+  'v8 = call fn16(v0, v7)  ; v7 = 4',
 ]
 
 describe('in the clif listing', () => {

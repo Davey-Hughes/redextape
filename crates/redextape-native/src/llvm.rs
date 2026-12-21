@@ -63,11 +63,12 @@ use inkwell::{AddressSpace, IntPredicate, OptimizationLevel};
 
 use redextape_core::core::{BinOp, NodeId};
 use redextape_core::tm::{Caps, LowerError, Program, Reg, reg_str};
+use redextape_core::trace::ArithFault;
 use redextape_native_rt::{RUN_STACK_SIZE, Runtime};
 
 use crate::analysis::{Subroutine, partition};
 use crate::lower::{
-    Banks, BodyPos, LowerFault, LowerProgram, LowerSink, div_mod_fault, lower_subroutine, signed_op_fault,
+    Banks, BodyPos, LowerFault, LowerProgram, LowerSink, div_mod_fault, lower_subroutine, signed_checked_bin_fault,
 };
 use crate::rt_imports::{PerRtFn, RtFn};
 use crate::shared::{MAX_REGISTERS, llvm_function_name, native_depth_cap, param_count, reg_over_cap};
@@ -330,6 +331,9 @@ struct SatFns<'ctx> {
     /// operand), so `Mul` clamps via the overflow flag: `select(ovf, u64::MAX, product)` — precisely
     /// what `codegen::emit_bin` does with Cranelift's `umul_overflow` + `select`.
     mul_ovf: FunctionValue<'ctx>,
+    sadd_ovf: FunctionValue<'ctx>,
+    ssub_ovf: FunctionValue<'ctx>,
+    smul_ovf: FunctionValue<'ctx>,
 }
 
 /// Declare the overloaded arithmetic intrinsics at `i64`. `Intrinsic::find` resolves the intrinsic
@@ -343,11 +347,40 @@ fn declare_sat<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) -> Result<SatFns
             .get_declaration(module, &[i64t.into()])
             .ok_or_else(|| format!("could not declare `{name}` at i64"))
     };
-    Ok(SatFns { add: get("llvm.uadd.sat")?, sub: get("llvm.usub.sat")?, mul_ovf: get("llvm.umul.with.overflow")? })
+    Ok(SatFns {
+        add: get("llvm.uadd.sat")?,
+        sub: get("llvm.usub.sat")?,
+        mul_ovf: get("llvm.umul.with.overflow")?,
+        sadd_ovf: get("llvm.sadd.with.overflow")?,
+        ssub_ovf: get("llvm.ssub.with.overflow")?,
+        smul_ovf: get("llvm.smul.with.overflow")?,
+    })
 }
 
-/// `x * y` clamped to `u64::MAX` on overflow. `llvm.umul.with.overflow.i64` returns a `{i64, i1}`
-/// pair; extract both fields and `select` `u64::MAX` when the overflow bit is set.
+/// Call an `llvm.*.with.overflow.i64` intrinsic and extract its `(value, overflow)` pair.
+fn call_overflow_pair<'ctx>(
+    b: &Builder<'ctx>,
+    intrinsic: FunctionValue<'ctx>,
+    call_name: &str,
+    res_name: &str,
+    x: IntValue<'ctx>,
+    y: IntValue<'ctx>,
+) -> Result<(IntValue<'ctx>, IntValue<'ctx>), IrError> {
+    let call = b.build_call(intrinsic, &[x.into(), y.into()], call_name).map_err(ir_err)?;
+    let pair = match call.try_as_basic_value().basic() {
+        Some(BasicValueEnum::StructValue(s)) => s,
+        other => return Err(format!("{call_name} intrinsic did not yield a struct: {other:?}")),
+    };
+    let field = |i: u32, name: &str| -> Result<IntValue<'ctx>, IrError> {
+        match b.build_extract_value(pair, i, name).map_err(ir_err)? {
+            BasicValueEnum::IntValue(v) => Ok(v),
+            other => Err(format!("{call_name} intrinsic field {i} is not an integer: {other:?}")),
+        }
+    };
+    Ok((field(0, res_name)?, field(1, "ovf")?))
+}
+
+/// `x * y` clamped to `u64::MAX` on overflow.
 fn emit_saturating_mul<'ctx>(
     ctx: &'ctx Context,
     b: &Builder<'ctx>,
@@ -355,19 +388,7 @@ fn emit_saturating_mul<'ctx>(
     x: IntValue<'ctx>,
     y: IntValue<'ctx>,
 ) -> Result<IntValue<'ctx>, IrError> {
-    let call = b.build_call(sat.mul_ovf, &[x.into(), y.into()], "mulo").map_err(ir_err)?;
-    let pair = match call.try_as_basic_value().basic() {
-        Some(BasicValueEnum::StructValue(s)) => s,
-        other => return Err(format!("umul.with.overflow did not yield a struct: {other:?}")),
-    };
-    let field = |i: u32, name: &str| -> Result<IntValue<'ctx>, IrError> {
-        match b.build_extract_value(pair, i, name).map_err(ir_err)? {
-            BasicValueEnum::IntValue(v) => Ok(v),
-            other => Err(format!("umul.with.overflow field {i} is not an integer: {other:?}")),
-        }
-    };
-    let product = field(0, "prod")?;
-    let overflowed = field(1, "ovf")?;
+    let (product, overflowed) = call_overflow_pair(b, sat.mul_ovf, "mulo", "prod", x, y)?;
     match b.build_select(overflowed, ctx.i64_type().const_all_ones(), product, "smul").map_err(ir_err)? {
         BasicValueEnum::IntValue(v) => Ok(v),
         other => Err(format!("saturating multiply select is not an integer: {other:?}")),
@@ -445,24 +466,18 @@ fn emit_bin<'ctx>(
         BinOp::Add => call_i64(b, sat.add, &[x.into(), y.into()], "sadd"),
         BinOp::Sub => call_i64(b, sat.sub, &[x.into(), y.into()], "ssub"),
         BinOp::Mul => emit_saturating_mul(ctx, b, sat, x, y),
-        BinOp::Eq => emit_cmp(ctx, b, IntPredicate::EQ, x, y),
-        BinOp::Ne => emit_cmp(ctx, b, IntPredicate::NE, x, y),
+        BinOp::Eq | BinOp::IEq => emit_cmp(ctx, b, IntPredicate::EQ, x, y),
+        BinOp::Ne | BinOp::INe => emit_cmp(ctx, b, IntPredicate::NE, x, y),
         BinOp::Lt => emit_cmp(ctx, b, IntPredicate::ULT, x, y),
         BinOp::Le => emit_cmp(ctx, b, IntPredicate::ULE, x, y),
         BinOp::Gt => emit_cmp(ctx, b, IntPredicate::UGT, x, y),
         BinOp::Ge => emit_cmp(ctx, b, IntPredicate::UGE, x, y),
+        BinOp::ILt => emit_cmp(ctx, b, IntPredicate::SLT, x, y),
+        BinOp::ILe => emit_cmp(ctx, b, IntPredicate::SLE, x, y),
+        BinOp::IGt => emit_cmp(ctx, b, IntPredicate::SGT, x, y),
+        BinOp::IGe => emit_cmp(ctx, b, IntPredicate::SGE, x, y),
         BinOp::Div | BinOp::Mod => Err(div_mod_fault(op).into()),
-        BinOp::IAdd
-        | BinOp::ISub
-        | BinOp::IMul
-        | BinOp::IDiv
-        | BinOp::IMod
-        | BinOp::IEq
-        | BinOp::INe
-        | BinOp::ILt
-        | BinOp::ILe
-        | BinOp::IGt
-        | BinOp::IGe => Err(signed_op_fault(op).into()),
+        BinOp::IAdd | BinOp::ISub | BinOp::IMul | BinOp::IDiv | BinOp::IMod => Err(signed_checked_bin_fault(op).into()),
     }
 }
 
@@ -566,6 +581,42 @@ impl<'a, 'ctx> LlvmSink<'a, 'ctx> {
         args.extend(words.iter().map(|&w| BasicMetadataValueEnum::from(w)));
         args
     }
+
+    fn emit_trap_branch(&mut self, cond: IntValue<'ctx>, fault: ArithFault) -> Result<(), IrError> {
+        let trap_blk = self.ctx.append_basic_block(self.func, "trap");
+        let cont_blk = self.ctx.append_basic_block(self.func, "cont");
+        self.b.build_conditional_branch(cond, trap_blk, cont_blk).map_err(ir_err)?;
+        self.b.position_at_end(trap_blk);
+        let code = self.ctx.i64_type().const_int(fault.trap_code(), false);
+        self.call_rt(RtFn::Trap, &[code])?;
+        self.b.build_unconditional_branch(self.exit).map_err(ir_err)?;
+        self.b.position_at_end(cont_blk);
+        Ok(())
+    }
+
+    fn emit_signed_checked_ovf(
+        &mut self,
+        op: BinOp,
+        x: IntValue<'ctx>,
+        y: IntValue<'ctx>,
+    ) -> Result<IntValue<'ctx>, IrError> {
+        let (intrinsic, call_name) = match op {
+            BinOp::IAdd => (self.decls.sat.sadd_ovf, "addo"),
+            BinOp::ISub => (self.decls.sat.ssub_ovf, "subo"),
+            BinOp::IMul => (self.decls.sat.smul_ovf, "mulo"),
+            _ => return Err(signed_checked_bin_fault(op).into()),
+        };
+        let (res, ovf) = call_overflow_pair(self.b, intrinsic, call_name, "res", x, y)?;
+        self.emit_trap_branch(ovf, ArithFault::Overflow)?;
+        Ok(res)
+    }
+
+    fn checked_nonneg(&mut self, x: IntValue<'ctx>, fault: ArithFault) -> Result<IntValue<'ctx>, IrError> {
+        let zero = self.ctx.i64_type().const_zero();
+        let is_neg = self.b.build_int_compare(IntPredicate::SLT, x, zero, "neg").map_err(ir_err)?;
+        self.emit_trap_branch(is_neg, fault)?;
+        Ok(x)
+    }
 }
 
 impl<'ctx> LowerSink for LlvmSink<'_, 'ctx> {
@@ -603,6 +654,44 @@ impl<'ctx> LowerSink for LlvmSink<'_, 'ctx> {
 
     fn bin(&mut self, op: BinOp, x: IntValue<'ctx>, y: IntValue<'ctx>) -> Result<IntValue<'ctx>, IrError> {
         emit_bin(self.ctx, self.b, &self.decls.sat, op, x, y)
+    }
+
+    fn signed_checked_bin(
+        &mut self,
+        op: BinOp,
+        x: IntValue<'ctx>,
+        y: IntValue<'ctx>,
+    ) -> Result<IntValue<'ctx>, IrError> {
+        match op {
+            BinOp::IAdd | BinOp::ISub | BinOp::IMul => self.emit_signed_checked_ovf(op, x, y),
+            BinOp::IDiv | BinOp::IMod => {
+                let i64t = self.ctx.i64_type();
+                let zero = i64t.const_zero();
+                let is_zero = self.b.build_int_compare(IntPredicate::EQ, y, zero, "z").map_err(ir_err)?;
+                let zero_fault = if op == BinOp::IDiv { ArithFault::DivByZero } else { ArithFault::ModByZero };
+                self.emit_trap_branch(is_zero, zero_fault)?;
+                let min = i64t.const_int(i64::MIN.cast_unsigned(), false);
+                let neg1 = i64t.const_all_ones();
+                let is_min = self.b.build_int_compare(IntPredicate::EQ, x, min, "min").map_err(ir_err)?;
+                let is_neg1 = self.b.build_int_compare(IntPredicate::EQ, y, neg1, "neg1").map_err(ir_err)?;
+                let is_ovf = self.b.build_and(is_min, is_neg1, "ovf").map_err(ir_err)?;
+                self.emit_trap_branch(is_ovf, ArithFault::Overflow)?;
+                if op == BinOp::IDiv {
+                    self.b.build_int_signed_div(x, y, "div").map_err(ir_err)
+                } else {
+                    self.b.build_int_signed_rem(x, y, "rem").map_err(ir_err)
+                }
+            }
+            _ => Err(signed_checked_bin_fault(op).into()),
+        }
+    }
+
+    fn nat_to_int(&mut self, x: IntValue<'ctx>) -> Result<IntValue<'ctx>, IrError> {
+        self.checked_nonneg(x, ArithFault::Overflow)
+    }
+
+    fn int_to_nat(&mut self, x: IntValue<'ctx>) -> Result<IntValue<'ctx>, IrError> {
+        self.checked_nonneg(x, ArithFault::NegativeNat)
     }
 
     fn call_rt(&mut self, f: RtFn, words: &[IntValue<'ctx>]) -> Result<IntValue<'ctx>, IrError> {
@@ -1860,6 +1949,134 @@ mod tests {
         assert!(o0.len() > 64, "object is implausibly small: {} bytes", o0.len());
         assert!(&o0[..4] == b"\xcf\xfa\xed\xfe" || &o0[..4] == b"\x7fELF", "not a recognizable object file");
         assert_ne!(o0, oz, "O0 and Oz produced byte-identical objects");
+    }
+
+    fn signed_bin_prog(op: BinOp, a: i64, b: i64) -> Program {
+        Program {
+            code: vec![
+                Instr::LiInt(Reg::Loc(0), a),
+                Instr::LiInt(Reg::Loc(1), b),
+                Instr::Bin(op, Reg::Rr, Reg::Loc(0), Reg::Loc(1)),
+                Instr::Halt,
+            ],
+            labels: vec![],
+        }
+    }
+
+    #[test]
+    fn llvm_signed_ops_and_traps_match_rxm() {
+        let mut value_progs = Vec::new();
+        for v in [0i64, -42, i64::MIN, i64::MAX] {
+            value_progs.push(Program { code: vec![Instr::LiInt(Reg::Rr, v), Instr::Halt], labels: vec![] });
+        }
+        for (op, a, b) in [
+            (BinOp::IAdd, i64::MIN, i64::MAX),
+            (BinOp::IAdd, -10, 3),
+            (BinOp::IAdd, 10, -3),
+            (BinOp::IAdd, -10, -3),
+            (BinOp::ISub, i64::MIN, i64::MIN),
+            (BinOp::ISub, -10, 3),
+            (BinOp::ISub, 3, -10),
+            (BinOp::ISub, 0, i64::MAX),
+            (BinOp::IMul, i64::MIN, 0),
+            (BinOp::IMul, i64::MIN, 1),
+            (BinOp::IMul, -3, -4),
+            (BinOp::IMul, -3, 4),
+            (BinOp::IDiv, 7, 2),
+            (BinOp::IDiv, 7, -2),
+            (BinOp::IDiv, -7, 2),
+            (BinOp::IDiv, -7, -2),
+            (BinOp::IDiv, i64::MIN, 1),
+            (BinOp::IDiv, i64::MIN, 2),
+            (BinOp::IDiv, 0, -5),
+            (BinOp::IMod, 7, 2),
+            (BinOp::IMod, 7, -2),
+            (BinOp::IMod, -7, 2),
+            (BinOp::IMod, -7, -2),
+            (BinOp::IMod, i64::MIN, 1),
+            (BinOp::IMod, i64::MIN, 2),
+            (BinOp::IMod, 0, -5),
+        ] {
+            value_progs.push(signed_bin_prog(op, a, b));
+        }
+        for (a, b) in [
+            (-1, 0),
+            (0, -1),
+            (i64::MIN, i64::MAX),
+            (i64::MAX, i64::MIN),
+            (-5, -2),
+            (-2, -5),
+            (0, 0),
+            (-5, -5),
+            (i64::MIN, i64::MIN),
+            (i64::MAX, i64::MAX),
+        ] {
+            for op in [BinOp::IEq, BinOp::INe, BinOp::ILt, BinOp::ILe, BinOp::IGt, BinOp::IGe] {
+                value_progs.push(signed_bin_prog(op, a, b));
+            }
+        }
+        for n in [0u64, 42, i64::MAX as u64] {
+            value_progs.push(Program {
+                code: vec![Instr::Li(Reg::Loc(0), n), Instr::NatToInt(Reg::Rr, Reg::Loc(0)), Instr::Halt],
+                labels: vec![],
+            });
+        }
+        for i in [0i64, 42, i64::MAX] {
+            value_progs.push(Program {
+                code: vec![Instr::LiInt(Reg::Loc(0), i), Instr::IntToNat(Reg::Rr, Reg::Loc(0)), Instr::Halt],
+                labels: vec![],
+            });
+        }
+
+        let mut trap_progs = Vec::new();
+        for (op, a, b) in [
+            (BinOp::IAdd, i64::MAX, 1),
+            (BinOp::IAdd, i64::MIN, -1),
+            (BinOp::ISub, i64::MIN, 1),
+            (BinOp::ISub, 0, i64::MIN),
+            (BinOp::IMul, i64::MIN, -1),
+            (BinOp::IMul, 1i64 << 32, 1i64 << 32),
+            (BinOp::IDiv, i64::MIN, -1),
+            (BinOp::IMod, i64::MIN, -1),
+            (BinOp::IDiv, 7, 0),
+            (BinOp::IDiv, i64::MIN, 0),
+            (BinOp::IMod, 7, 0),
+            (BinOp::IMod, i64::MIN, 0),
+        ] {
+            trap_progs.push(signed_bin_prog(op, a, b));
+        }
+        for n in [1u64 << 63, u64::MAX] {
+            trap_progs.push(Program {
+                code: vec![Instr::Li(Reg::Loc(0), n), Instr::NatToInt(Reg::Rr, Reg::Loc(0)), Instr::Halt],
+                labels: vec![],
+            });
+        }
+        for i in [-1i64, i64::MIN] {
+            trap_progs.push(Program {
+                code: vec![Instr::LiInt(Reg::Loc(0), i), Instr::IntToNat(Reg::Rr, Reg::Loc(0)), Instr::Halt],
+                labels: vec![],
+            });
+        }
+        trap_progs.push(Program {
+            code: vec![
+                Instr::LiInt(Reg::Loc(0), i64::MAX),
+                Instr::LiInt(Reg::Loc(1), 1),
+                Instr::Bin(BinOp::IAdd, Reg::Rr, Reg::Loc(0), Reg::Loc(1)),
+                Instr::Li(Reg::Rr, 99),
+                Instr::Halt,
+            ],
+            labels: vec![],
+        });
+
+        for opt in [OptLevel::O0, OptLevel::O3] {
+            for prog in &value_progs {
+                agree_caps(prog.clone(), DEFAULT_CAPS, opt);
+            }
+            for prog in &trap_progs {
+                assert!(matches!(run_rxm(prog, DEFAULT_CAPS), RxmRun::Fault(_)), "expected rxm Fault for {prog:?}");
+                agree_caps(prog.clone(), DEFAULT_CAPS, opt);
+            }
+        }
     }
 }
 

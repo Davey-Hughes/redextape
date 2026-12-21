@@ -1014,4 +1014,141 @@ mod tests {
         // And it agrees with the rxm interpreter.
         assert!(matches!(run_rxm(&prog, DEFAULT_CAPS), RxmRun::Ran(o) if o.result == 5050));
     }
+
+    fn signed_bin_prog(op: BinOp, a: i64, b: i64) -> Program {
+        Program {
+            code: vec![
+                Instr::LiInt(Reg::Loc(0), a),
+                Instr::LiInt(Reg::Loc(1), b),
+                Instr::Bin(op, Reg::Rr, Reg::Loc(0), Reg::Loc(1)),
+                Instr::Halt,
+            ],
+            labels: vec![],
+        }
+    }
+
+    #[test]
+    fn signed_arith_cmp_and_conversions_match_rxm() {
+        let mut progs = Vec::new();
+        for v in [0i64, -42, i64::MIN, i64::MAX] {
+            progs.push(Program { code: vec![Instr::LiInt(Reg::Rr, v), Instr::Halt], labels: vec![] });
+        }
+        for (op, a, b) in [
+            (BinOp::IAdd, i64::MIN, i64::MAX),
+            (BinOp::IAdd, -10, 3),
+            (BinOp::IAdd, 10, -3),
+            (BinOp::IAdd, -10, -3),
+            (BinOp::ISub, i64::MIN, i64::MIN),
+            (BinOp::ISub, -10, 3),
+            (BinOp::ISub, 3, -10),
+            (BinOp::ISub, 0, i64::MAX),
+            (BinOp::IMul, i64::MIN, 0),
+            (BinOp::IMul, i64::MIN, 1),
+            (BinOp::IMul, -3, -4),
+            (BinOp::IMul, -3, 4),
+            (BinOp::IDiv, 7, 2),
+            (BinOp::IDiv, 7, -2),
+            (BinOp::IDiv, -7, 2),
+            (BinOp::IDiv, -7, -2),
+            (BinOp::IDiv, i64::MIN, 1),
+            (BinOp::IDiv, i64::MIN, 2),
+            (BinOp::IDiv, 0, -5),
+            (BinOp::IMod, 7, 2),
+            (BinOp::IMod, 7, -2),
+            (BinOp::IMod, -7, 2),
+            (BinOp::IMod, -7, -2),
+            (BinOp::IMod, i64::MIN, 1),
+            (BinOp::IMod, i64::MIN, 2),
+            (BinOp::IMod, 0, -5),
+        ] {
+            progs.push(signed_bin_prog(op, a, b));
+        }
+        for (a, b) in [
+            (-1, 0),
+            (0, -1),
+            (i64::MIN, i64::MAX),
+            (i64::MAX, i64::MIN),
+            (-5, -2),
+            (-2, -5),
+            (0, 0),
+            (-5, -5),
+            (i64::MIN, i64::MIN),
+            (i64::MAX, i64::MAX),
+        ] {
+            for op in [BinOp::IEq, BinOp::INe, BinOp::ILt, BinOp::ILe, BinOp::IGt, BinOp::IGe] {
+                progs.push(signed_bin_prog(op, a, b));
+            }
+        }
+        for n in [0u64, 42, i64::MAX as u64] {
+            progs.push(Program {
+                code: vec![Instr::Li(Reg::Loc(0), n), Instr::NatToInt(Reg::Rr, Reg::Loc(0)), Instr::Halt],
+                labels: vec![],
+            });
+        }
+        for i in [0i64, 42, i64::MAX] {
+            progs.push(Program {
+                code: vec![Instr::LiInt(Reg::Loc(0), i), Instr::IntToNat(Reg::Rr, Reg::Loc(0)), Instr::Halt],
+                labels: vec![],
+            });
+        }
+        for prog in progs {
+            for opt in OPT_LEVELS {
+                agree_caps_at(prog.clone(), DEFAULT_CAPS, opt);
+            }
+        }
+    }
+
+    #[test]
+    fn signed_traps_match_rxm_fault_text() {
+        let mut progs = Vec::new();
+        for (op, a, b) in [
+            (BinOp::IAdd, i64::MAX, 1),
+            (BinOp::IAdd, i64::MIN, -1),
+            (BinOp::ISub, i64::MIN, 1),
+            (BinOp::ISub, 0, i64::MIN),
+            (BinOp::IMul, i64::MIN, -1),
+            (BinOp::IMul, 1i64 << 32, 1i64 << 32),
+            (BinOp::IDiv, i64::MIN, -1),
+            (BinOp::IMod, i64::MIN, -1),
+            (BinOp::IDiv, 7, 0),
+            (BinOp::IDiv, i64::MIN, 0),
+            (BinOp::IMod, 7, 0),
+            (BinOp::IMod, i64::MIN, 0),
+        ] {
+            progs.push(signed_bin_prog(op, a, b));
+        }
+        for n in [1u64 << 63, u64::MAX] {
+            progs.push(Program {
+                code: vec![Instr::Li(Reg::Loc(0), n), Instr::NatToInt(Reg::Rr, Reg::Loc(0)), Instr::Halt],
+                labels: vec![],
+            });
+        }
+        for i in [-1i64, i64::MIN] {
+            progs.push(Program {
+                code: vec![Instr::LiInt(Reg::Loc(0), i), Instr::IntToNat(Reg::Rr, Reg::Loc(0)), Instr::Halt],
+                labels: vec![],
+            });
+        }
+        progs.push(Program {
+            code: vec![
+                Instr::LiInt(Reg::Loc(0), i64::MAX),
+                Instr::LiInt(Reg::Loc(1), 1),
+                Instr::Bin(BinOp::IAdd, Reg::Rr, Reg::Loc(0), Reg::Loc(1)),
+                Instr::Li(Reg::Rr, 99),
+                Instr::Halt,
+            ],
+            labels: vec![],
+        });
+        for prog in progs {
+            let RxmRun::Fault(rxm_msg) = run_rxm(&prog, DEFAULT_CAPS) else {
+                panic!("expected rxm Fault for {prog:?}");
+            };
+            for opt in OPT_LEVELS {
+                match compile_and_run(&prog, DEFAULT_CAPS, opt) {
+                    NativeRun::Fault(msg) => assert_eq!(msg, rxm_msg, "fault mismatch at {opt:?}"),
+                    other => panic!("expected Fault({rxm_msg:?}) at {opt:?}, got {other:?}"),
+                }
+            }
+        }
+    }
 }

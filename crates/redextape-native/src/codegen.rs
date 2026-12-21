@@ -52,11 +52,12 @@ use redextape_core::core::BinOp;
 #[cfg(feature = "cranelift")]
 use redextape_core::tm::Program;
 use redextape_core::tm::{Reg, reg_label};
+use redextape_core::trace::ArithFault;
 
 use crate::OptLevel;
 use crate::analysis::Subroutine;
 use crate::lower::{
-    Banks, BodyPos, LowerFault, LowerProgram, LowerSink, div_mod_fault, lower_subroutine, signed_op_fault,
+    Banks, BodyPos, LowerFault, LowerProgram, LowerSink, div_mod_fault, lower_subroutine, signed_checked_bin_fault,
 };
 use crate::rt_imports::{PerRtFn, RtFn};
 use crate::shared::param_count;
@@ -311,24 +312,20 @@ fn emit_bin(b: &mut FunctionBuilder, op: BinOp, x: Value, y: Value) -> Result<Va
             let m = b.ins().umin(x, y);
             b.ins().isub(x, m)
         }
-        BinOp::Eq => emit_cmp(b, IntCC::Equal, x, y),
-        BinOp::Ne => emit_cmp(b, IntCC::NotEqual, x, y),
+        BinOp::Eq | BinOp::IEq => emit_cmp(b, IntCC::Equal, x, y),
+        BinOp::Ne | BinOp::INe => emit_cmp(b, IntCC::NotEqual, x, y),
         BinOp::Lt => emit_cmp(b, IntCC::UnsignedLessThan, x, y),
         BinOp::Le => emit_cmp(b, IntCC::UnsignedLessThanOrEqual, x, y),
         BinOp::Gt => emit_cmp(b, IntCC::UnsignedGreaterThan, x, y),
         BinOp::Ge => emit_cmp(b, IntCC::UnsignedGreaterThanOrEqual, x, y),
+        BinOp::ILt => emit_cmp(b, IntCC::SignedLessThan, x, y),
+        BinOp::ILe => emit_cmp(b, IntCC::SignedLessThanOrEqual, x, y),
+        BinOp::IGt => emit_cmp(b, IntCC::SignedGreaterThan, x, y),
+        BinOp::IGe => emit_cmp(b, IntCC::SignedGreaterThanOrEqual, x, y),
         BinOp::Div | BinOp::Mod => return Err(div_mod_fault(op)),
-        BinOp::IAdd
-        | BinOp::ISub
-        | BinOp::IMul
-        | BinOp::IDiv
-        | BinOp::IMod
-        | BinOp::IEq
-        | BinOp::INe
-        | BinOp::ILt
-        | BinOp::ILe
-        | BinOp::IGt
-        | BinOp::IGe => return Err(signed_op_fault(op)),
+        BinOp::IAdd | BinOp::ISub | BinOp::IMul | BinOp::IDiv | BinOp::IMod => {
+            return Err(signed_checked_bin_fault(op));
+        }
     })
 }
 
@@ -427,6 +424,25 @@ impl<'a> ClifSink<'a> {
         args.extend_from_slice(words);
         self.b.ins().call(callee, &args)
     }
+
+    /// Branch to a trap block when `cond` is true, latch `fault`, and jump to `self.exit`.
+    fn emit_trap_branch(&mut self, cond: Value, fault: ArithFault) {
+        let trap_blk = self.b.create_block();
+        let cont_blk = self.b.create_block();
+        self.b.ins().brif(cond, trap_blk, &[], cont_blk, &[]);
+        self.b.switch_to_block(trap_blk);
+        let code = self.b.ins().iconst(types::I64, fault.trap_code().cast_signed());
+        self.call(self.rt[RtFn::Trap], &[code]);
+        self.b.ins().jump(self.exit, &[]);
+        self.b.switch_to_block(cont_blk);
+    }
+
+    fn checked_nonneg(&mut self, x: Value, fault: ArithFault) -> Value {
+        let zero = self.b.ins().iconst(types::I64, 0);
+        let is_neg = self.b.ins().icmp(IntCC::SignedLessThan, x, zero);
+        self.emit_trap_branch(is_neg, fault);
+        x
+    }
 }
 
 impl LowerSink for ClifSink<'_> {
@@ -463,6 +479,42 @@ impl LowerSink for ClifSink<'_> {
 
     fn bin(&mut self, op: BinOp, x: Value, y: Value) -> Result<Value, CodegenError> {
         Ok(emit_bin(&mut self.b, op, x, y)?)
+    }
+
+    fn signed_checked_bin(&mut self, op: BinOp, x: Value, y: Value) -> Result<Value, CodegenError> {
+        match op {
+            BinOp::IAdd | BinOp::ISub | BinOp::IMul => {
+                let (res, of) = match op {
+                    BinOp::IAdd => self.b.ins().sadd_overflow(x, y),
+                    BinOp::ISub => self.b.ins().ssub_overflow(x, y),
+                    _ => self.b.ins().smul_overflow(x, y),
+                };
+                self.emit_trap_branch(of, ArithFault::Overflow);
+                Ok(res)
+            }
+            BinOp::IDiv | BinOp::IMod => {
+                let zero = self.b.ins().iconst(types::I64, 0);
+                let is_zero = self.b.ins().icmp(IntCC::Equal, y, zero);
+                let zero_fault = if op == BinOp::IDiv { ArithFault::DivByZero } else { ArithFault::ModByZero };
+                self.emit_trap_branch(is_zero, zero_fault);
+                let min = self.b.ins().iconst(types::I64, i64::MIN);
+                let neg1 = self.b.ins().iconst(types::I64, -1);
+                let is_min = self.b.ins().icmp(IntCC::Equal, x, min);
+                let is_neg1 = self.b.ins().icmp(IntCC::Equal, y, neg1);
+                let is_ovf = self.b.ins().band(is_min, is_neg1);
+                self.emit_trap_branch(is_ovf, ArithFault::Overflow);
+                Ok(if op == BinOp::IDiv { self.b.ins().sdiv(x, y) } else { self.b.ins().srem(x, y) })
+            }
+            _ => Err(signed_checked_bin_fault(op).into()),
+        }
+    }
+
+    fn nat_to_int(&mut self, x: Value) -> Result<Value, CodegenError> {
+        Ok(self.checked_nonneg(x, ArithFault::Overflow))
+    }
+
+    fn int_to_nat(&mut self, x: Value) -> Result<Value, CodegenError> {
+        Ok(self.checked_nonneg(x, ArithFault::NegativeNat))
     }
 
     fn call_rt(&mut self, f: RtFn, words: &[Value]) -> Result<Value, CodegenError> {

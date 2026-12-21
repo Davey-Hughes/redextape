@@ -2,7 +2,7 @@
 ;; source:
 ;;   fn head(x) { x + 1 } fn ap(g, x) { g(x) } head(1) + ap(head, 2)
 ;; ==== built ====
-function u0:14(i64) -> i64 system_v {
+function u0:15(i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -17,10 +17,11 @@ function u0:14(i64) -> i64 system_v {
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
     sig13 = (i64, i64) -> i64 system_v
-    sig14 = (i64) -> i64 system_v
-    sig15 = (i64, i64) -> i64 system_v
-    sig16 = (i64, i64, i64) -> i64 system_v
+    sig14 = (i64, i64) -> i64 system_v
+    sig15 = (i64) -> i64 system_v
+    sig16 = (i64, i64) -> i64 system_v
     sig17 = (i64, i64, i64) -> i64 system_v
+    sig18 = (i64, i64, i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -35,10 +36,11 @@ function u0:14(i64) -> i64 system_v {
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
     fn13 = u0:13 sig13
-    fn14 = colocated u0:14 sig14
+    fn14 = u0:14 sig14
     fn15 = colocated u0:15 sig15
     fn16 = colocated u0:16 sig16
     fn17 = colocated u0:17 sig17
+    fn18 = colocated u0:18 sig18
 
                                 block0(v0: i64):
                                     v1 = iconst.i64 0
@@ -76,7 +78,7 @@ function u0:14(i64) -> i64 system_v {
 @0020                               brif v13, block18, block19
 
                                 block19:
-@0020                               v15 = call fn15(v0, v14)  ; v14 = 1
+@0020                               v15 = call fn16(v0, v14)  ; v14 = 1
                                     v16 -> v15
                                     v40 -> v15
                                     v31 -> v40
@@ -124,7 +126,7 @@ function u0:14(i64) -> i64 system_v {
 @0028                               brif v26, block18, block21
 
                                 block21:
-@0028                               v29 = call fn17(v0, v27, v28)  ; v28 = 2
+@0028                               v29 = call fn18(v0, v27, v28)  ; v28 = 2
                                     v30 -> v29
                                     v32 -> v29
 @0028                               call fn9(v0)
@@ -148,7 +150,7 @@ function u0:14(i64) -> i64 system_v {
                                     return v38  ; v38 = 0
 }
 
-function u0:15(i64, i64) -> i64 system_v {
+function u0:16(i64, i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -163,10 +165,11 @@ function u0:15(i64, i64) -> i64 system_v {
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
     sig13 = (i64, i64) -> i64 system_v
-    sig14 = (i64) -> i64 system_v
-    sig15 = (i64, i64) -> i64 system_v
-    sig16 = (i64, i64, i64) -> i64 system_v
+    sig14 = (i64, i64) -> i64 system_v
+    sig15 = (i64) -> i64 system_v
+    sig16 = (i64, i64) -> i64 system_v
     sig17 = (i64, i64, i64) -> i64 system_v
+    sig18 = (i64, i64, i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -181,10 +184,11 @@ function u0:15(i64, i64) -> i64 system_v {
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
     fn13 = u0:13 sig13
-    fn14 = colocated u0:14 sig14
+    fn14 = u0:14 sig14
     fn15 = colocated u0:15 sig15
     fn16 = colocated u0:16 sig16
     fn17 = colocated u0:17 sig17
+    fn18 = colocated u0:18 sig18
 
                                 block0(v0: i64, v1: i64):
                                     v6 -> v1
@@ -222,7 +226,7 @@ function u0:15(i64, i64) -> i64 system_v {
                                     return v16  ; v16 = 0
 }
 
-function u0:16(i64, i64, i64) -> i64 system_v {
+function u0:17(i64, i64, i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -237,10 +241,11 @@ function u0:16(i64, i64, i64) -> i64 system_v {
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
     sig13 = (i64, i64) -> i64 system_v
-    sig14 = (i64) -> i64 system_v
-    sig15 = (i64, i64) -> i64 system_v
-    sig16 = (i64, i64, i64) -> i64 system_v
+    sig14 = (i64, i64) -> i64 system_v
+    sig15 = (i64) -> i64 system_v
+    sig16 = (i64, i64) -> i64 system_v
     sig17 = (i64, i64, i64) -> i64 system_v
+    sig18 = (i64, i64, i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -255,10 +260,11 @@ function u0:16(i64, i64, i64) -> i64 system_v {
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
     fn13 = u0:13 sig13
-    fn14 = colocated u0:14 sig14
+    fn14 = u0:14 sig14
     fn15 = colocated u0:15 sig15
     fn16 = colocated u0:16 sig16
     fn17 = colocated u0:17 sig17
+    fn18 = colocated u0:18 sig18
 
                                 block0(v0: i64, v1: i64, v2: i64):
                                     v12 -> v1
@@ -324,7 +330,7 @@ function u0:16(i64, i64, i64) -> i64 system_v {
 @0010                               brif v26, block15, block17
 
                                 block17:
-@0010                               v28 = call fn15(v0, v27)
+@0010                               v28 = call fn16(v0, v27)
 @0010                               call fn9(v0)
 @0010                               jump block11
 
@@ -353,7 +359,7 @@ function u0:16(i64, i64, i64) -> i64 system_v {
                                     return v34  ; v34 = 0
 }
 
-function u0:17(i64, i64, i64) -> i64 system_v {
+function u0:18(i64, i64, i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -368,10 +374,11 @@ function u0:17(i64, i64, i64) -> i64 system_v {
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
     sig13 = (i64, i64) -> i64 system_v
-    sig14 = (i64) -> i64 system_v
-    sig15 = (i64, i64) -> i64 system_v
-    sig16 = (i64, i64, i64) -> i64 system_v
+    sig14 = (i64, i64) -> i64 system_v
+    sig15 = (i64) -> i64 system_v
+    sig16 = (i64, i64) -> i64 system_v
     sig17 = (i64, i64, i64) -> i64 system_v
+    sig18 = (i64, i64, i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -386,10 +393,11 @@ function u0:17(i64, i64, i64) -> i64 system_v {
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
     fn13 = u0:13 sig13
-    fn14 = colocated u0:14 sig14
+    fn14 = u0:14 sig14
     fn15 = colocated u0:15 sig15
     fn16 = colocated u0:16 sig16
     fn17 = colocated u0:17 sig17
+    fn18 = colocated u0:18 sig18
 
                                 block0(v0: i64, v1: i64, v2: i64):
                                     v8 -> v1
@@ -430,7 +438,7 @@ function u0:17(i64, i64, i64) -> i64 system_v {
 @001c                               brif v14, block9, block10
 
                                 block10:
-@001c                               v17 = call fn16(v0, v15, v16)
+@001c                               v17 = call fn17(v0, v15, v16)
                                     v18 -> v17
 @001c                               call fn9(v0)
 @001c                               jump block8
@@ -443,7 +451,7 @@ function u0:17(i64, i64, i64) -> i64 system_v {
                                     return v19  ; v19 = 0
 }
 ;; ==== x86_64-unknown-linux-gnu none: optimized ====
-function u0:14(i64) -> i64 system_v {
+function u0:15(i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -458,10 +466,11 @@ function u0:14(i64) -> i64 system_v {
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
     sig13 = (i64, i64) -> i64 system_v
-    sig14 = (i64) -> i64 system_v
-    sig15 = (i64, i64) -> i64 system_v
-    sig16 = (i64, i64, i64) -> i64 system_v
+    sig14 = (i64, i64) -> i64 system_v
+    sig15 = (i64) -> i64 system_v
+    sig16 = (i64, i64) -> i64 system_v
     sig17 = (i64, i64, i64) -> i64 system_v
+    sig18 = (i64, i64, i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -476,10 +485,11 @@ function u0:14(i64) -> i64 system_v {
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
     fn13 = u0:13 sig13
-    fn14 = colocated u0:14 sig14
+    fn14 = u0:14 sig14
     fn15 = colocated u0:15 sig15
     fn16 = colocated u0:16 sig16
     fn17 = colocated u0:17 sig17
+    fn18 = colocated u0:18 sig18
 
                                 block0(v0: i64):
                                     v1 = iconst.i64 0
@@ -515,7 +525,7 @@ function u0:14(i64) -> i64 system_v {
 @0020                               brif v13, block18, block19
 
                                 block19:
-@0020                               v15 = call fn15(v0, v11)  ; v11 = 1
+@0020                               v15 = call fn16(v0, v11)  ; v11 = 1
 @0020                               call fn9(v0)
 @0020                               jump block7
 
@@ -553,7 +563,7 @@ function u0:14(i64) -> i64 system_v {
 @0028                               brif v26, block18, block21
 
                                 block21:
-@0028                               v29 = call fn17(v0, v21, v23)  ; v23 = 2
+@0028                               v29 = call fn18(v0, v21, v23)  ; v23 = 2
 @0028                               call fn9(v0)
 @0028                               jump block15
 
@@ -574,7 +584,7 @@ function u0:14(i64) -> i64 system_v {
                                     return v38  ; v38 = 0
 }
 
-function u0:15(i64, i64) -> i64 system_v {
+function u0:16(i64, i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -589,10 +599,11 @@ function u0:15(i64, i64) -> i64 system_v {
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
     sig13 = (i64, i64) -> i64 system_v
-    sig14 = (i64) -> i64 system_v
-    sig15 = (i64, i64) -> i64 system_v
-    sig16 = (i64, i64, i64) -> i64 system_v
+    sig14 = (i64, i64) -> i64 system_v
+    sig15 = (i64) -> i64 system_v
+    sig16 = (i64, i64) -> i64 system_v
     sig17 = (i64, i64, i64) -> i64 system_v
+    sig18 = (i64, i64, i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -607,10 +618,11 @@ function u0:15(i64, i64) -> i64 system_v {
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
     fn13 = u0:13 sig13
-    fn14 = colocated u0:14 sig14
+    fn14 = u0:14 sig14
     fn15 = colocated u0:15 sig15
     fn16 = colocated u0:16 sig16
     fn17 = colocated u0:17 sig17
+    fn18 = colocated u0:18 sig18
 
                                 block0(v0: i64, v1: i64):
                                     v2 = iconst.i64 0
@@ -639,7 +651,7 @@ function u0:15(i64, i64) -> i64 system_v {
 @0005                               return v14
 }
 
-function u0:16(i64, i64, i64) -> i64 system_v {
+function u0:17(i64, i64, i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -654,10 +666,11 @@ function u0:16(i64, i64, i64) -> i64 system_v {
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
     sig13 = (i64, i64) -> i64 system_v
-    sig14 = (i64) -> i64 system_v
-    sig15 = (i64, i64) -> i64 system_v
-    sig16 = (i64, i64, i64) -> i64 system_v
+    sig14 = (i64, i64) -> i64 system_v
+    sig15 = (i64) -> i64 system_v
+    sig16 = (i64, i64) -> i64 system_v
     sig17 = (i64, i64, i64) -> i64 system_v
+    sig18 = (i64, i64, i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -672,10 +685,11 @@ function u0:16(i64, i64, i64) -> i64 system_v {
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
     fn13 = u0:13 sig13
-    fn14 = colocated u0:14 sig14
+    fn14 = u0:14 sig14
     fn15 = colocated u0:15 sig15
     fn16 = colocated u0:16 sig16
     fn17 = colocated u0:17 sig17
+    fn18 = colocated u0:18 sig18
 
                                 block0(v0: i64, v1: i64, v2: i64):
                                     v3 = iconst.i64 0
@@ -729,7 +743,7 @@ function u0:16(i64, i64, i64) -> i64 system_v {
 @0010                               brif v26, block15, block17
 
                                 block17:
-@0010                               v28 = call fn15(v0, v2)
+@0010                               v28 = call fn16(v0, v2)
 @0010                               call fn9(v0)
 @0010                               jump block11
 
@@ -756,7 +770,7 @@ function u0:16(i64, i64, i64) -> i64 system_v {
                                     return v34  ; v34 = 0
 }
 
-function u0:17(i64, i64, i64) -> i64 system_v {
+function u0:18(i64, i64, i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -771,10 +785,11 @@ function u0:17(i64, i64, i64) -> i64 system_v {
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
     sig13 = (i64, i64) -> i64 system_v
-    sig14 = (i64) -> i64 system_v
-    sig15 = (i64, i64) -> i64 system_v
-    sig16 = (i64, i64, i64) -> i64 system_v
+    sig14 = (i64, i64) -> i64 system_v
+    sig15 = (i64) -> i64 system_v
+    sig16 = (i64, i64) -> i64 system_v
     sig17 = (i64, i64, i64) -> i64 system_v
+    sig18 = (i64, i64, i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -789,10 +804,11 @@ function u0:17(i64, i64, i64) -> i64 system_v {
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
     fn13 = u0:13 sig13
-    fn14 = colocated u0:14 sig14
+    fn14 = u0:14 sig14
     fn15 = colocated u0:15 sig15
     fn16 = colocated u0:16 sig16
     fn17 = colocated u0:17 sig17
+    fn18 = colocated u0:18 sig18
 
                                 block0(v0: i64, v1: i64, v2: i64):
                                     v3 = iconst.i64 0
@@ -825,7 +841,7 @@ function u0:17(i64, i64, i64) -> i64 system_v {
 @001c                               brif v14, block9, block10
 
                                 block10:
-@001c                               v17 = call fn16(v0, v1, v2)
+@001c                               v17 = call fn17(v0, v1, v2)
 @001c                               call fn9(v0)
 @001c                               jump block8
 
@@ -837,7 +853,7 @@ function u0:17(i64, i64, i64) -> i64 system_v {
                                     return v19  ; v19 = 0
 }
 ;; ==== x86_64-unknown-linux-gnu none: machine code ====
-;; function u0:14: 288 bytes, fnv1a64 9061f6d00bb73bf4
+;; function u0:15: 288 bytes, fnv1a64 9061f6d00bb73bf4
   pushq %rbp
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   movq %rsp, %rbp
@@ -877,7 +893,7 @@ block7:
 block8:
   movq %r12, %rsi
   movq %rbx, %rdi
-  call    User(userextname15)
+  call    User(userextname16)
   movq %rax, %r12
   load_ext_name userextname9+0, %rax
   movq %rbx, %rdi
@@ -927,7 +943,7 @@ block20:
   movq %r14, %rdx
   movq %r13, %rsi
   movq %rbx, %rdi
-  call    User(userextname17)
+  call    User(userextname18)
   movq %rax, %r13
   load_ext_name userextname9+0, %rax
   movq %rbx, %rdi
@@ -962,7 +978,7 @@ block24:
   popq %rbp
   retq
 
-;; function u0:15: 32 bytes, fnv1a64 1f1f9222a5c1b673
+;; function u0:16: 32 bytes, fnv1a64 1f1f9222a5c1b673
   pushq %rbp
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   movq %rsp, %rbp
@@ -985,7 +1001,7 @@ block5:
   popq %rbp
   retq
 
-;; function u0:16: 240 bytes, fnv1a64 56f1a7fb8ad7c4b2
+;; function u0:17: 240 bytes, fnv1a64 56f1a7fb8ad7c4b2
   pushq %rbp
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   movq %rsp, %rbp
@@ -1063,7 +1079,7 @@ block17:
 block18:
   movq %r12, %rsi
   movq %rbx, %rdi
-  call    User(userextname15)
+  call    User(userextname16)
   movq %rax, %r12
   load_ext_name userextname9+0, %rax
   movq %rbx, %rdi
@@ -1091,7 +1107,7 @@ block21:
   popq %rbp
   retq
 
-;; function u0:17: 139 bytes, fnv1a64 e3c4a1fd1398f045
+;; function u0:18: 139 bytes, fnv1a64 e3c4a1fd1398f045
   pushq %rbp
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   movq %rsp, %rbp
@@ -1130,7 +1146,7 @@ block8:
   movq %r14, %rdx
   movq %rbx, %rsi
   movq %r12, %rdi
-  call    User(userextname16)
+  call    User(userextname17)
   movq %rax, %rbx
   load_ext_name userextname9+0, %rax
   movq %r12, %rdi
@@ -1156,7 +1172,7 @@ block10:
   popq %rbp
   retq
 ;; ==== x86_64-unknown-linux-gnu speed: optimized ====
-function u0:14(i64) -> i64 system_v {
+function u0:15(i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -1171,10 +1187,11 @@ function u0:14(i64) -> i64 system_v {
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
     sig13 = (i64, i64) -> i64 system_v
-    sig14 = (i64) -> i64 system_v
-    sig15 = (i64, i64) -> i64 system_v
-    sig16 = (i64, i64, i64) -> i64 system_v
+    sig14 = (i64, i64) -> i64 system_v
+    sig15 = (i64) -> i64 system_v
+    sig16 = (i64, i64) -> i64 system_v
     sig17 = (i64, i64, i64) -> i64 system_v
+    sig18 = (i64, i64, i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -1189,10 +1206,11 @@ function u0:14(i64) -> i64 system_v {
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
     fn13 = u0:13 sig13
-    fn14 = colocated u0:14 sig14
+    fn14 = u0:14 sig14
     fn15 = colocated u0:15 sig15
     fn16 = colocated u0:16 sig16
     fn17 = colocated u0:17 sig17
+    fn18 = colocated u0:18 sig18
 
                                 block0(v0: i64):
                                     jump block1
@@ -1218,7 +1236,7 @@ function u0:14(i64) -> i64 system_v {
 
                                 block19:
 @001e                               v11 = iconst.i64 1
-@0020                               v15 = call fn15(v0, v11)  ; v11 = 1
+@0020                               v15 = call fn16(v0, v11)  ; v11 = 1
 @0020                               call fn9(v0)
 @0020                               jump block7
 
@@ -1255,7 +1273,7 @@ function u0:14(i64) -> i64 system_v {
 
                                 block21:
 @0025                               v23 = iconst.i64 2
-@0028                               v29 = call fn17(v0, v21, v23)  ; v23 = 2
+@0028                               v29 = call fn18(v0, v21, v23)  ; v23 = 2
 @0028                               call fn9(v0)
 @0028                               jump block15
 
@@ -1276,7 +1294,7 @@ function u0:14(i64) -> i64 system_v {
                                     return v41  ; v41 = 0
 }
 
-function u0:15(i64, i64) -> i64 system_v {
+function u0:16(i64, i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -1291,10 +1309,11 @@ function u0:15(i64, i64) -> i64 system_v {
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
     sig13 = (i64, i64) -> i64 system_v
-    sig14 = (i64) -> i64 system_v
-    sig15 = (i64, i64) -> i64 system_v
-    sig16 = (i64, i64, i64) -> i64 system_v
+    sig14 = (i64, i64) -> i64 system_v
+    sig15 = (i64) -> i64 system_v
+    sig16 = (i64, i64) -> i64 system_v
     sig17 = (i64, i64, i64) -> i64 system_v
+    sig18 = (i64, i64, i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -1309,10 +1328,11 @@ function u0:15(i64, i64) -> i64 system_v {
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
     fn13 = u0:13 sig13
-    fn14 = colocated u0:14 sig14
+    fn14 = u0:14 sig14
     fn15 = colocated u0:15 sig15
     fn16 = colocated u0:16 sig16
     fn17 = colocated u0:17 sig17
+    fn18 = colocated u0:18 sig18
 
                                 block0(v0: i64, v1: i64):
                                     jump block1
@@ -1337,7 +1357,7 @@ function u0:15(i64, i64) -> i64 system_v {
 @0005                               return v14
 }
 
-function u0:16(i64, i64, i64) -> i64 system_v {
+function u0:17(i64, i64, i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -1352,10 +1372,11 @@ function u0:16(i64, i64, i64) -> i64 system_v {
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
     sig13 = (i64, i64) -> i64 system_v
-    sig14 = (i64) -> i64 system_v
-    sig15 = (i64, i64) -> i64 system_v
-    sig16 = (i64, i64, i64) -> i64 system_v
+    sig14 = (i64, i64) -> i64 system_v
+    sig15 = (i64) -> i64 system_v
+    sig16 = (i64, i64) -> i64 system_v
     sig17 = (i64, i64, i64) -> i64 system_v
+    sig18 = (i64, i64, i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -1370,10 +1391,11 @@ function u0:16(i64, i64, i64) -> i64 system_v {
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
     fn13 = u0:13 sig13
-    fn14 = colocated u0:14 sig14
+    fn14 = u0:14 sig14
     fn15 = colocated u0:15 sig15
     fn16 = colocated u0:16 sig16
     fn17 = colocated u0:17 sig17
+    fn18 = colocated u0:18 sig18
 
                                 block0(v0: i64, v1: i64, v2: i64):
                                     jump block1
@@ -1417,7 +1439,7 @@ function u0:16(i64, i64, i64) -> i64 system_v {
 @0010                               brif v26, block15, block17
 
                                 block17:
-@0010                               v28 = call fn15(v0, v2)
+@0010                               v28 = call fn16(v0, v2)
 @0010                               call fn9(v0)
 @0010                               jump block11
 
@@ -1444,7 +1466,7 @@ function u0:16(i64, i64, i64) -> i64 system_v {
                                     return v39  ; v39 = 0
 }
 
-function u0:17(i64, i64, i64) -> i64 system_v {
+function u0:18(i64, i64, i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -1459,10 +1481,11 @@ function u0:17(i64, i64, i64) -> i64 system_v {
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
     sig13 = (i64, i64) -> i64 system_v
-    sig14 = (i64) -> i64 system_v
-    sig15 = (i64, i64) -> i64 system_v
-    sig16 = (i64, i64, i64) -> i64 system_v
+    sig14 = (i64, i64) -> i64 system_v
+    sig15 = (i64) -> i64 system_v
+    sig16 = (i64, i64) -> i64 system_v
     sig17 = (i64, i64, i64) -> i64 system_v
+    sig18 = (i64, i64, i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -1477,10 +1500,11 @@ function u0:17(i64, i64, i64) -> i64 system_v {
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
     fn13 = u0:13 sig13
-    fn14 = colocated u0:14 sig14
+    fn14 = u0:14 sig14
     fn15 = colocated u0:15 sig15
     fn16 = colocated u0:16 sig16
     fn17 = colocated u0:17 sig17
+    fn18 = colocated u0:18 sig18
 
                                 block0(v0: i64, v1: i64, v2: i64):
                                     jump block1
@@ -1508,7 +1532,7 @@ function u0:17(i64, i64, i64) -> i64 system_v {
 @001c                               brif v14, block9, block10
 
                                 block10:
-@001c                               v17 = call fn16(v0, v1, v2)
+@001c                               v17 = call fn17(v0, v1, v2)
 @001c                               call fn9(v0)
 @001c                               jump block8
 
@@ -1520,7 +1544,7 @@ function u0:17(i64, i64, i64) -> i64 system_v {
                                     return v3  ; v3 = 0
 }
 ;; ==== x86_64-unknown-linux-gnu speed: machine code ====
-;; function u0:14: 272 bytes, fnv1a64 12eac730ba4c222f
+;; function u0:15: 272 bytes, fnv1a64 12eac730ba4c222f
   pushq %rbp
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   movq %rsp, %rbp
@@ -1556,7 +1580,7 @@ block7:
 block8:
   movl $0x1, %esi
   movq %rbx, %rdi
-  call    User(userextname15)
+  call    User(userextname16)
   movq %rax, %r12
   load_ext_name userextname9+0, %rax
   movq %rbx, %rdi
@@ -1603,7 +1627,7 @@ block20:
   movl $0x2, %edx
   movq %r13, %rsi
   movq %rbx, %rdi
-  call    User(userextname17)
+  call    User(userextname18)
   movq %rax, %r13
   load_ext_name userextname9+0, %rax
   movq %rbx, %rdi
@@ -1638,7 +1662,7 @@ block24:
   popq %rbp
   retq
 
-;; function u0:15: 40 bytes, fnv1a64 bd6c463d954f7bf1
+;; function u0:16: 40 bytes, fnv1a64 bd6c463d954f7bf1
   pushq %rbp
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   movq %rsp, %rbp
@@ -1662,7 +1686,7 @@ block5:
   popq %rbp
   retq
 
-;; function u0:16: 240 bytes, fnv1a64 56f1a7fb8ad7c4b2
+;; function u0:17: 240 bytes, fnv1a64 56f1a7fb8ad7c4b2
   pushq %rbp
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   movq %rsp, %rbp
@@ -1740,7 +1764,7 @@ block17:
 block18:
   movq %r12, %rsi
   movq %rbx, %rdi
-  call    User(userextname15)
+  call    User(userextname16)
   movq %rax, %r12
   load_ext_name userextname9+0, %rax
   movq %rbx, %rdi
@@ -1768,7 +1792,7 @@ block21:
   popq %rbp
   retq
 
-;; function u0:17: 139 bytes, fnv1a64 e3c4a1fd1398f045
+;; function u0:18: 139 bytes, fnv1a64 e3c4a1fd1398f045
   pushq %rbp
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   movq %rsp, %rbp
@@ -1807,7 +1831,7 @@ block8:
   movq %r14, %rdx
   movq %rbx, %rsi
   movq %r12, %rdi
-  call    User(userextname16)
+  call    User(userextname17)
   movq %rax, %rbx
   load_ext_name userextname9+0, %rax
   movq %r12, %rdi
@@ -1833,7 +1857,7 @@ block10:
   popq %rbp
   retq
 ;; ==== x86_64-unknown-linux-gnu speed_and_size: optimized ====
-function u0:14(i64) -> i64 system_v {
+function u0:15(i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -1848,10 +1872,11 @@ function u0:14(i64) -> i64 system_v {
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
     sig13 = (i64, i64) -> i64 system_v
-    sig14 = (i64) -> i64 system_v
-    sig15 = (i64, i64) -> i64 system_v
-    sig16 = (i64, i64, i64) -> i64 system_v
+    sig14 = (i64, i64) -> i64 system_v
+    sig15 = (i64) -> i64 system_v
+    sig16 = (i64, i64) -> i64 system_v
     sig17 = (i64, i64, i64) -> i64 system_v
+    sig18 = (i64, i64, i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -1866,10 +1891,11 @@ function u0:14(i64) -> i64 system_v {
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
     fn13 = u0:13 sig13
-    fn14 = colocated u0:14 sig14
+    fn14 = u0:14 sig14
     fn15 = colocated u0:15 sig15
     fn16 = colocated u0:16 sig16
     fn17 = colocated u0:17 sig17
+    fn18 = colocated u0:18 sig18
 
                                 block0(v0: i64):
                                     jump block1
@@ -1895,7 +1921,7 @@ function u0:14(i64) -> i64 system_v {
 
                                 block19:
 @001e                               v11 = iconst.i64 1
-@0020                               v15 = call fn15(v0, v11)  ; v11 = 1
+@0020                               v15 = call fn16(v0, v11)  ; v11 = 1
 @0020                               call fn9(v0)
 @0020                               jump block7
 
@@ -1932,7 +1958,7 @@ function u0:14(i64) -> i64 system_v {
 
                                 block21:
 @0025                               v23 = iconst.i64 2
-@0028                               v29 = call fn17(v0, v21, v23)  ; v23 = 2
+@0028                               v29 = call fn18(v0, v21, v23)  ; v23 = 2
 @0028                               call fn9(v0)
 @0028                               jump block15
 
@@ -1953,7 +1979,7 @@ function u0:14(i64) -> i64 system_v {
                                     return v41  ; v41 = 0
 }
 
-function u0:15(i64, i64) -> i64 system_v {
+function u0:16(i64, i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -1968,10 +1994,11 @@ function u0:15(i64, i64) -> i64 system_v {
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
     sig13 = (i64, i64) -> i64 system_v
-    sig14 = (i64) -> i64 system_v
-    sig15 = (i64, i64) -> i64 system_v
-    sig16 = (i64, i64, i64) -> i64 system_v
+    sig14 = (i64, i64) -> i64 system_v
+    sig15 = (i64) -> i64 system_v
+    sig16 = (i64, i64) -> i64 system_v
     sig17 = (i64, i64, i64) -> i64 system_v
+    sig18 = (i64, i64, i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -1986,10 +2013,11 @@ function u0:15(i64, i64) -> i64 system_v {
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
     fn13 = u0:13 sig13
-    fn14 = colocated u0:14 sig14
+    fn14 = u0:14 sig14
     fn15 = colocated u0:15 sig15
     fn16 = colocated u0:16 sig16
     fn17 = colocated u0:17 sig17
+    fn18 = colocated u0:18 sig18
 
                                 block0(v0: i64, v1: i64):
                                     jump block1
@@ -2014,7 +2042,7 @@ function u0:15(i64, i64) -> i64 system_v {
 @0005                               return v14
 }
 
-function u0:16(i64, i64, i64) -> i64 system_v {
+function u0:17(i64, i64, i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -2029,10 +2057,11 @@ function u0:16(i64, i64, i64) -> i64 system_v {
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
     sig13 = (i64, i64) -> i64 system_v
-    sig14 = (i64) -> i64 system_v
-    sig15 = (i64, i64) -> i64 system_v
-    sig16 = (i64, i64, i64) -> i64 system_v
+    sig14 = (i64, i64) -> i64 system_v
+    sig15 = (i64) -> i64 system_v
+    sig16 = (i64, i64) -> i64 system_v
     sig17 = (i64, i64, i64) -> i64 system_v
+    sig18 = (i64, i64, i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -2047,10 +2076,11 @@ function u0:16(i64, i64, i64) -> i64 system_v {
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
     fn13 = u0:13 sig13
-    fn14 = colocated u0:14 sig14
+    fn14 = u0:14 sig14
     fn15 = colocated u0:15 sig15
     fn16 = colocated u0:16 sig16
     fn17 = colocated u0:17 sig17
+    fn18 = colocated u0:18 sig18
 
                                 block0(v0: i64, v1: i64, v2: i64):
                                     jump block1
@@ -2094,7 +2124,7 @@ function u0:16(i64, i64, i64) -> i64 system_v {
 @0010                               brif v26, block15, block17
 
                                 block17:
-@0010                               v28 = call fn15(v0, v2)
+@0010                               v28 = call fn16(v0, v2)
 @0010                               call fn9(v0)
 @0010                               jump block11
 
@@ -2121,7 +2151,7 @@ function u0:16(i64, i64, i64) -> i64 system_v {
                                     return v39  ; v39 = 0
 }
 
-function u0:17(i64, i64, i64) -> i64 system_v {
+function u0:18(i64, i64, i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -2136,10 +2166,11 @@ function u0:17(i64, i64, i64) -> i64 system_v {
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
     sig13 = (i64, i64) -> i64 system_v
-    sig14 = (i64) -> i64 system_v
-    sig15 = (i64, i64) -> i64 system_v
-    sig16 = (i64, i64, i64) -> i64 system_v
+    sig14 = (i64, i64) -> i64 system_v
+    sig15 = (i64) -> i64 system_v
+    sig16 = (i64, i64) -> i64 system_v
     sig17 = (i64, i64, i64) -> i64 system_v
+    sig18 = (i64, i64, i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -2154,10 +2185,11 @@ function u0:17(i64, i64, i64) -> i64 system_v {
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
     fn13 = u0:13 sig13
-    fn14 = colocated u0:14 sig14
+    fn14 = u0:14 sig14
     fn15 = colocated u0:15 sig15
     fn16 = colocated u0:16 sig16
     fn17 = colocated u0:17 sig17
+    fn18 = colocated u0:18 sig18
 
                                 block0(v0: i64, v1: i64, v2: i64):
                                     jump block1
@@ -2185,7 +2217,7 @@ function u0:17(i64, i64, i64) -> i64 system_v {
 @001c                               brif v14, block9, block10
 
                                 block10:
-@001c                               v17 = call fn16(v0, v1, v2)
+@001c                               v17 = call fn17(v0, v1, v2)
 @001c                               call fn9(v0)
 @001c                               jump block8
 
@@ -2197,7 +2229,7 @@ function u0:17(i64, i64, i64) -> i64 system_v {
                                     return v3  ; v3 = 0
 }
 ;; ==== x86_64-unknown-linux-gnu speed_and_size: machine code ====
-;; function u0:14: 272 bytes, fnv1a64 12eac730ba4c222f
+;; function u0:15: 272 bytes, fnv1a64 12eac730ba4c222f
   pushq %rbp
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   movq %rsp, %rbp
@@ -2233,7 +2265,7 @@ block7:
 block8:
   movl $0x1, %esi
   movq %rbx, %rdi
-  call    User(userextname15)
+  call    User(userextname16)
   movq %rax, %r12
   load_ext_name userextname9+0, %rax
   movq %rbx, %rdi
@@ -2280,7 +2312,7 @@ block20:
   movl $0x2, %edx
   movq %r13, %rsi
   movq %rbx, %rdi
-  call    User(userextname17)
+  call    User(userextname18)
   movq %rax, %r13
   load_ext_name userextname9+0, %rax
   movq %rbx, %rdi
@@ -2315,7 +2347,7 @@ block24:
   popq %rbp
   retq
 
-;; function u0:15: 40 bytes, fnv1a64 bd6c463d954f7bf1
+;; function u0:16: 40 bytes, fnv1a64 bd6c463d954f7bf1
   pushq %rbp
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   movq %rsp, %rbp
@@ -2339,7 +2371,7 @@ block5:
   popq %rbp
   retq
 
-;; function u0:16: 240 bytes, fnv1a64 56f1a7fb8ad7c4b2
+;; function u0:17: 240 bytes, fnv1a64 56f1a7fb8ad7c4b2
   pushq %rbp
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   movq %rsp, %rbp
@@ -2417,7 +2449,7 @@ block17:
 block18:
   movq %r12, %rsi
   movq %rbx, %rdi
-  call    User(userextname15)
+  call    User(userextname16)
   movq %rax, %r12
   load_ext_name userextname9+0, %rax
   movq %rbx, %rdi
@@ -2445,7 +2477,7 @@ block21:
   popq %rbp
   retq
 
-;; function u0:17: 139 bytes, fnv1a64 e3c4a1fd1398f045
+;; function u0:18: 139 bytes, fnv1a64 e3c4a1fd1398f045
   pushq %rbp
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   movq %rsp, %rbp
@@ -2484,7 +2516,7 @@ block8:
   movq %r14, %rdx
   movq %rbx, %rsi
   movq %r12, %rdi
-  call    User(userextname16)
+  call    User(userextname17)
   movq %rax, %rbx
   load_ext_name userextname9+0, %rax
   movq %r12, %rdi
@@ -2510,7 +2542,7 @@ block10:
   popq %rbp
   retq
 ;; ==== aarch64-unknown-linux-gnu none: optimized ====
-function u0:14(i64) -> i64 system_v {
+function u0:15(i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -2525,10 +2557,11 @@ function u0:14(i64) -> i64 system_v {
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
     sig13 = (i64, i64) -> i64 system_v
-    sig14 = (i64) -> i64 system_v
-    sig15 = (i64, i64) -> i64 system_v
-    sig16 = (i64, i64, i64) -> i64 system_v
+    sig14 = (i64, i64) -> i64 system_v
+    sig15 = (i64) -> i64 system_v
+    sig16 = (i64, i64) -> i64 system_v
     sig17 = (i64, i64, i64) -> i64 system_v
+    sig18 = (i64, i64, i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -2543,10 +2576,11 @@ function u0:14(i64) -> i64 system_v {
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
     fn13 = u0:13 sig13
-    fn14 = colocated u0:14 sig14
+    fn14 = u0:14 sig14
     fn15 = colocated u0:15 sig15
     fn16 = colocated u0:16 sig16
     fn17 = colocated u0:17 sig17
+    fn18 = colocated u0:18 sig18
 
                                 block0(v0: i64):
                                     v1 = iconst.i64 0
@@ -2582,7 +2616,7 @@ function u0:14(i64) -> i64 system_v {
 @0020                               brif v13, block18, block19
 
                                 block19:
-@0020                               v15 = call fn15(v0, v11)  ; v11 = 1
+@0020                               v15 = call fn16(v0, v11)  ; v11 = 1
 @0020                               call fn9(v0)
 @0020                               jump block7
 
@@ -2620,7 +2654,7 @@ function u0:14(i64) -> i64 system_v {
 @0028                               brif v26, block18, block21
 
                                 block21:
-@0028                               v29 = call fn17(v0, v21, v23)  ; v23 = 2
+@0028                               v29 = call fn18(v0, v21, v23)  ; v23 = 2
 @0028                               call fn9(v0)
 @0028                               jump block15
 
@@ -2641,7 +2675,7 @@ function u0:14(i64) -> i64 system_v {
                                     return v38  ; v38 = 0
 }
 
-function u0:15(i64, i64) -> i64 system_v {
+function u0:16(i64, i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -2656,10 +2690,11 @@ function u0:15(i64, i64) -> i64 system_v {
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
     sig13 = (i64, i64) -> i64 system_v
-    sig14 = (i64) -> i64 system_v
-    sig15 = (i64, i64) -> i64 system_v
-    sig16 = (i64, i64, i64) -> i64 system_v
+    sig14 = (i64, i64) -> i64 system_v
+    sig15 = (i64) -> i64 system_v
+    sig16 = (i64, i64) -> i64 system_v
     sig17 = (i64, i64, i64) -> i64 system_v
+    sig18 = (i64, i64, i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -2674,10 +2709,11 @@ function u0:15(i64, i64) -> i64 system_v {
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
     fn13 = u0:13 sig13
-    fn14 = colocated u0:14 sig14
+    fn14 = u0:14 sig14
     fn15 = colocated u0:15 sig15
     fn16 = colocated u0:16 sig16
     fn17 = colocated u0:17 sig17
+    fn18 = colocated u0:18 sig18
 
                                 block0(v0: i64, v1: i64):
                                     v2 = iconst.i64 0
@@ -2706,7 +2742,7 @@ function u0:15(i64, i64) -> i64 system_v {
 @0005                               return v14
 }
 
-function u0:16(i64, i64, i64) -> i64 system_v {
+function u0:17(i64, i64, i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -2721,10 +2757,11 @@ function u0:16(i64, i64, i64) -> i64 system_v {
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
     sig13 = (i64, i64) -> i64 system_v
-    sig14 = (i64) -> i64 system_v
-    sig15 = (i64, i64) -> i64 system_v
-    sig16 = (i64, i64, i64) -> i64 system_v
+    sig14 = (i64, i64) -> i64 system_v
+    sig15 = (i64) -> i64 system_v
+    sig16 = (i64, i64) -> i64 system_v
     sig17 = (i64, i64, i64) -> i64 system_v
+    sig18 = (i64, i64, i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -2739,10 +2776,11 @@ function u0:16(i64, i64, i64) -> i64 system_v {
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
     fn13 = u0:13 sig13
-    fn14 = colocated u0:14 sig14
+    fn14 = u0:14 sig14
     fn15 = colocated u0:15 sig15
     fn16 = colocated u0:16 sig16
     fn17 = colocated u0:17 sig17
+    fn18 = colocated u0:18 sig18
 
                                 block0(v0: i64, v1: i64, v2: i64):
                                     v3 = iconst.i64 0
@@ -2796,7 +2834,7 @@ function u0:16(i64, i64, i64) -> i64 system_v {
 @0010                               brif v26, block15, block17
 
                                 block17:
-@0010                               v28 = call fn15(v0, v2)
+@0010                               v28 = call fn16(v0, v2)
 @0010                               call fn9(v0)
 @0010                               jump block11
 
@@ -2823,7 +2861,7 @@ function u0:16(i64, i64, i64) -> i64 system_v {
                                     return v34  ; v34 = 0
 }
 
-function u0:17(i64, i64, i64) -> i64 system_v {
+function u0:18(i64, i64, i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -2838,10 +2876,11 @@ function u0:17(i64, i64, i64) -> i64 system_v {
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
     sig13 = (i64, i64) -> i64 system_v
-    sig14 = (i64) -> i64 system_v
-    sig15 = (i64, i64) -> i64 system_v
-    sig16 = (i64, i64, i64) -> i64 system_v
+    sig14 = (i64, i64) -> i64 system_v
+    sig15 = (i64) -> i64 system_v
+    sig16 = (i64, i64) -> i64 system_v
     sig17 = (i64, i64, i64) -> i64 system_v
+    sig18 = (i64, i64, i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -2856,10 +2895,11 @@ function u0:17(i64, i64, i64) -> i64 system_v {
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
     fn13 = u0:13 sig13
-    fn14 = colocated u0:14 sig14
+    fn14 = u0:14 sig14
     fn15 = colocated u0:15 sig15
     fn16 = colocated u0:16 sig16
     fn17 = colocated u0:17 sig17
+    fn18 = colocated u0:18 sig18
 
                                 block0(v0: i64, v1: i64, v2: i64):
                                     v3 = iconst.i64 0
@@ -2892,7 +2932,7 @@ function u0:17(i64, i64, i64) -> i64 system_v {
 @001c                               brif v14, block9, block10
 
                                 block10:
-@001c                               v17 = call fn16(v0, v1, v2)
+@001c                               v17 = call fn17(v0, v1, v2)
 @001c                               call fn9(v0)
 @001c                               jump block8
 
@@ -2904,7 +2944,7 @@ function u0:17(i64, i64, i64) -> i64 system_v {
                                     return v19  ; v19 = 0
 }
 ;; ==== aarch64-unknown-linux-gnu none: machine code ====
-;; function u0:14: 296 bytes, fnv1a64 cc3df4805319751f
+;; function u0:15: 296 bytes, fnv1a64 cc3df4805319751f
   stp fp, lr, [sp, #-16]!
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   mov fp, sp
@@ -3013,7 +3053,7 @@ block24:
   ldp fp, lr, [sp], #16
   ret
 
-;; function u0:15: 20 bytes, fnv1a64 f36e6feafc6e6134
+;; function u0:16: 20 bytes, fnv1a64 f36e6feafc6e6134
 block0:
   b label1
 block1:
@@ -3031,7 +3071,7 @@ block4:
 block5:
   ret
 
-;; function u0:16: 264 bytes, fnv1a64 5c58087745669723
+;; function u0:17: 264 bytes, fnv1a64 5c58087745669723
   stp fp, lr, [sp, #-16]!
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   mov fp, sp
@@ -3124,7 +3164,7 @@ block21:
   ldp fp, lr, [sp], #16
   ret
 
-;; function u0:17: 140 bytes, fnv1a64 d17ce0ff931a3c8d
+;; function u0:18: 140 bytes, fnv1a64 d17ce0ff931a3c8d
   stp fp, lr, [sp, #-16]!
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   mov fp, sp
@@ -3179,7 +3219,7 @@ block10:
   ldp fp, lr, [sp], #16
   ret
 ;; ==== aarch64-unknown-linux-gnu speed: optimized ====
-function u0:14(i64) -> i64 system_v {
+function u0:15(i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -3194,10 +3234,11 @@ function u0:14(i64) -> i64 system_v {
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
     sig13 = (i64, i64) -> i64 system_v
-    sig14 = (i64) -> i64 system_v
-    sig15 = (i64, i64) -> i64 system_v
-    sig16 = (i64, i64, i64) -> i64 system_v
+    sig14 = (i64, i64) -> i64 system_v
+    sig15 = (i64) -> i64 system_v
+    sig16 = (i64, i64) -> i64 system_v
     sig17 = (i64, i64, i64) -> i64 system_v
+    sig18 = (i64, i64, i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -3212,10 +3253,11 @@ function u0:14(i64) -> i64 system_v {
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
     fn13 = u0:13 sig13
-    fn14 = colocated u0:14 sig14
+    fn14 = u0:14 sig14
     fn15 = colocated u0:15 sig15
     fn16 = colocated u0:16 sig16
     fn17 = colocated u0:17 sig17
+    fn18 = colocated u0:18 sig18
 
                                 block0(v0: i64):
                                     jump block1
@@ -3241,7 +3283,7 @@ function u0:14(i64) -> i64 system_v {
 
                                 block19:
 @001e                               v11 = iconst.i64 1
-@0020                               v15 = call fn15(v0, v11)  ; v11 = 1
+@0020                               v15 = call fn16(v0, v11)  ; v11 = 1
 @0020                               call fn9(v0)
 @0020                               jump block7
 
@@ -3278,7 +3320,7 @@ function u0:14(i64) -> i64 system_v {
 
                                 block21:
 @0025                               v23 = iconst.i64 2
-@0028                               v29 = call fn17(v0, v21, v23)  ; v23 = 2
+@0028                               v29 = call fn18(v0, v21, v23)  ; v23 = 2
 @0028                               call fn9(v0)
 @0028                               jump block15
 
@@ -3299,7 +3341,7 @@ function u0:14(i64) -> i64 system_v {
                                     return v41  ; v41 = 0
 }
 
-function u0:15(i64, i64) -> i64 system_v {
+function u0:16(i64, i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -3314,10 +3356,11 @@ function u0:15(i64, i64) -> i64 system_v {
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
     sig13 = (i64, i64) -> i64 system_v
-    sig14 = (i64) -> i64 system_v
-    sig15 = (i64, i64) -> i64 system_v
-    sig16 = (i64, i64, i64) -> i64 system_v
+    sig14 = (i64, i64) -> i64 system_v
+    sig15 = (i64) -> i64 system_v
+    sig16 = (i64, i64) -> i64 system_v
     sig17 = (i64, i64, i64) -> i64 system_v
+    sig18 = (i64, i64, i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -3332,10 +3375,11 @@ function u0:15(i64, i64) -> i64 system_v {
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
     fn13 = u0:13 sig13
-    fn14 = colocated u0:14 sig14
+    fn14 = u0:14 sig14
     fn15 = colocated u0:15 sig15
     fn16 = colocated u0:16 sig16
     fn17 = colocated u0:17 sig17
+    fn18 = colocated u0:18 sig18
 
                                 block0(v0: i64, v1: i64):
                                     jump block1
@@ -3360,7 +3404,7 @@ function u0:15(i64, i64) -> i64 system_v {
 @0005                               return v14
 }
 
-function u0:16(i64, i64, i64) -> i64 system_v {
+function u0:17(i64, i64, i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -3375,10 +3419,11 @@ function u0:16(i64, i64, i64) -> i64 system_v {
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
     sig13 = (i64, i64) -> i64 system_v
-    sig14 = (i64) -> i64 system_v
-    sig15 = (i64, i64) -> i64 system_v
-    sig16 = (i64, i64, i64) -> i64 system_v
+    sig14 = (i64, i64) -> i64 system_v
+    sig15 = (i64) -> i64 system_v
+    sig16 = (i64, i64) -> i64 system_v
     sig17 = (i64, i64, i64) -> i64 system_v
+    sig18 = (i64, i64, i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -3393,10 +3438,11 @@ function u0:16(i64, i64, i64) -> i64 system_v {
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
     fn13 = u0:13 sig13
-    fn14 = colocated u0:14 sig14
+    fn14 = u0:14 sig14
     fn15 = colocated u0:15 sig15
     fn16 = colocated u0:16 sig16
     fn17 = colocated u0:17 sig17
+    fn18 = colocated u0:18 sig18
 
                                 block0(v0: i64, v1: i64, v2: i64):
                                     jump block1
@@ -3440,7 +3486,7 @@ function u0:16(i64, i64, i64) -> i64 system_v {
 @0010                               brif v26, block15, block17
 
                                 block17:
-@0010                               v28 = call fn15(v0, v2)
+@0010                               v28 = call fn16(v0, v2)
 @0010                               call fn9(v0)
 @0010                               jump block11
 
@@ -3467,7 +3513,7 @@ function u0:16(i64, i64, i64) -> i64 system_v {
                                     return v39  ; v39 = 0
 }
 
-function u0:17(i64, i64, i64) -> i64 system_v {
+function u0:18(i64, i64, i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -3482,10 +3528,11 @@ function u0:17(i64, i64, i64) -> i64 system_v {
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
     sig13 = (i64, i64) -> i64 system_v
-    sig14 = (i64) -> i64 system_v
-    sig15 = (i64, i64) -> i64 system_v
-    sig16 = (i64, i64, i64) -> i64 system_v
+    sig14 = (i64, i64) -> i64 system_v
+    sig15 = (i64) -> i64 system_v
+    sig16 = (i64, i64) -> i64 system_v
     sig17 = (i64, i64, i64) -> i64 system_v
+    sig18 = (i64, i64, i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -3500,10 +3547,11 @@ function u0:17(i64, i64, i64) -> i64 system_v {
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
     fn13 = u0:13 sig13
-    fn14 = colocated u0:14 sig14
+    fn14 = u0:14 sig14
     fn15 = colocated u0:15 sig15
     fn16 = colocated u0:16 sig16
     fn17 = colocated u0:17 sig17
+    fn18 = colocated u0:18 sig18
 
                                 block0(v0: i64, v1: i64, v2: i64):
                                     jump block1
@@ -3531,7 +3579,7 @@ function u0:17(i64, i64, i64) -> i64 system_v {
 @001c                               brif v14, block9, block10
 
                                 block10:
-@001c                               v17 = call fn16(v0, v1, v2)
+@001c                               v17 = call fn17(v0, v1, v2)
 @001c                               call fn9(v0)
 @001c                               jump block8
 
@@ -3543,7 +3591,7 @@ function u0:17(i64, i64, i64) -> i64 system_v {
                                     return v3  ; v3 = 0
 }
 ;; ==== aarch64-unknown-linux-gnu speed: machine code ====
-;; function u0:14: 284 bytes, fnv1a64 c09d409f30dc58c8
+;; function u0:15: 284 bytes, fnv1a64 c09d409f30dc58c8
   stp fp, lr, [sp, #-16]!
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   mov fp, sp
@@ -3649,7 +3697,7 @@ block24:
   ldp fp, lr, [sp], #16
   ret
 
-;; function u0:15: 24 bytes, fnv1a64 8f7cdb5845279728
+;; function u0:16: 24 bytes, fnv1a64 8f7cdb5845279728
 block0:
   b label1
 block1:
@@ -3668,7 +3716,7 @@ block5:
   csel x0, x12, x11, hs
   ret
 
-;; function u0:16: 264 bytes, fnv1a64 5c58087745669723
+;; function u0:17: 264 bytes, fnv1a64 5c58087745669723
   stp fp, lr, [sp, #-16]!
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   mov fp, sp
@@ -3761,7 +3809,7 @@ block21:
   ldp fp, lr, [sp], #16
   ret
 
-;; function u0:17: 140 bytes, fnv1a64 d17ce0ff931a3c8d
+;; function u0:18: 140 bytes, fnv1a64 d17ce0ff931a3c8d
   stp fp, lr, [sp, #-16]!
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   mov fp, sp
@@ -3816,7 +3864,7 @@ block10:
   ldp fp, lr, [sp], #16
   ret
 ;; ==== aarch64-unknown-linux-gnu speed_and_size: optimized ====
-function u0:14(i64) -> i64 system_v {
+function u0:15(i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -3831,10 +3879,11 @@ function u0:14(i64) -> i64 system_v {
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
     sig13 = (i64, i64) -> i64 system_v
-    sig14 = (i64) -> i64 system_v
-    sig15 = (i64, i64) -> i64 system_v
-    sig16 = (i64, i64, i64) -> i64 system_v
+    sig14 = (i64, i64) -> i64 system_v
+    sig15 = (i64) -> i64 system_v
+    sig16 = (i64, i64) -> i64 system_v
     sig17 = (i64, i64, i64) -> i64 system_v
+    sig18 = (i64, i64, i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -3849,10 +3898,11 @@ function u0:14(i64) -> i64 system_v {
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
     fn13 = u0:13 sig13
-    fn14 = colocated u0:14 sig14
+    fn14 = u0:14 sig14
     fn15 = colocated u0:15 sig15
     fn16 = colocated u0:16 sig16
     fn17 = colocated u0:17 sig17
+    fn18 = colocated u0:18 sig18
 
                                 block0(v0: i64):
                                     jump block1
@@ -3878,7 +3928,7 @@ function u0:14(i64) -> i64 system_v {
 
                                 block19:
 @001e                               v11 = iconst.i64 1
-@0020                               v15 = call fn15(v0, v11)  ; v11 = 1
+@0020                               v15 = call fn16(v0, v11)  ; v11 = 1
 @0020                               call fn9(v0)
 @0020                               jump block7
 
@@ -3915,7 +3965,7 @@ function u0:14(i64) -> i64 system_v {
 
                                 block21:
 @0025                               v23 = iconst.i64 2
-@0028                               v29 = call fn17(v0, v21, v23)  ; v23 = 2
+@0028                               v29 = call fn18(v0, v21, v23)  ; v23 = 2
 @0028                               call fn9(v0)
 @0028                               jump block15
 
@@ -3936,7 +3986,7 @@ function u0:14(i64) -> i64 system_v {
                                     return v41  ; v41 = 0
 }
 
-function u0:15(i64, i64) -> i64 system_v {
+function u0:16(i64, i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -3951,10 +4001,11 @@ function u0:15(i64, i64) -> i64 system_v {
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
     sig13 = (i64, i64) -> i64 system_v
-    sig14 = (i64) -> i64 system_v
-    sig15 = (i64, i64) -> i64 system_v
-    sig16 = (i64, i64, i64) -> i64 system_v
+    sig14 = (i64, i64) -> i64 system_v
+    sig15 = (i64) -> i64 system_v
+    sig16 = (i64, i64) -> i64 system_v
     sig17 = (i64, i64, i64) -> i64 system_v
+    sig18 = (i64, i64, i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -3969,10 +4020,11 @@ function u0:15(i64, i64) -> i64 system_v {
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
     fn13 = u0:13 sig13
-    fn14 = colocated u0:14 sig14
+    fn14 = u0:14 sig14
     fn15 = colocated u0:15 sig15
     fn16 = colocated u0:16 sig16
     fn17 = colocated u0:17 sig17
+    fn18 = colocated u0:18 sig18
 
                                 block0(v0: i64, v1: i64):
                                     jump block1
@@ -3997,7 +4049,7 @@ function u0:15(i64, i64) -> i64 system_v {
 @0005                               return v14
 }
 
-function u0:16(i64, i64, i64) -> i64 system_v {
+function u0:17(i64, i64, i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -4012,10 +4064,11 @@ function u0:16(i64, i64, i64) -> i64 system_v {
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
     sig13 = (i64, i64) -> i64 system_v
-    sig14 = (i64) -> i64 system_v
-    sig15 = (i64, i64) -> i64 system_v
-    sig16 = (i64, i64, i64) -> i64 system_v
+    sig14 = (i64, i64) -> i64 system_v
+    sig15 = (i64) -> i64 system_v
+    sig16 = (i64, i64) -> i64 system_v
     sig17 = (i64, i64, i64) -> i64 system_v
+    sig18 = (i64, i64, i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -4030,10 +4083,11 @@ function u0:16(i64, i64, i64) -> i64 system_v {
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
     fn13 = u0:13 sig13
-    fn14 = colocated u0:14 sig14
+    fn14 = u0:14 sig14
     fn15 = colocated u0:15 sig15
     fn16 = colocated u0:16 sig16
     fn17 = colocated u0:17 sig17
+    fn18 = colocated u0:18 sig18
 
                                 block0(v0: i64, v1: i64, v2: i64):
                                     jump block1
@@ -4077,7 +4131,7 @@ function u0:16(i64, i64, i64) -> i64 system_v {
 @0010                               brif v26, block15, block17
 
                                 block17:
-@0010                               v28 = call fn15(v0, v2)
+@0010                               v28 = call fn16(v0, v2)
 @0010                               call fn9(v0)
 @0010                               jump block11
 
@@ -4104,7 +4158,7 @@ function u0:16(i64, i64, i64) -> i64 system_v {
                                     return v39  ; v39 = 0
 }
 
-function u0:17(i64, i64, i64) -> i64 system_v {
+function u0:18(i64, i64, i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -4119,10 +4173,11 @@ function u0:17(i64, i64, i64) -> i64 system_v {
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
     sig13 = (i64, i64) -> i64 system_v
-    sig14 = (i64) -> i64 system_v
-    sig15 = (i64, i64) -> i64 system_v
-    sig16 = (i64, i64, i64) -> i64 system_v
+    sig14 = (i64, i64) -> i64 system_v
+    sig15 = (i64) -> i64 system_v
+    sig16 = (i64, i64) -> i64 system_v
     sig17 = (i64, i64, i64) -> i64 system_v
+    sig18 = (i64, i64, i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -4137,10 +4192,11 @@ function u0:17(i64, i64, i64) -> i64 system_v {
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
     fn13 = u0:13 sig13
-    fn14 = colocated u0:14 sig14
+    fn14 = u0:14 sig14
     fn15 = colocated u0:15 sig15
     fn16 = colocated u0:16 sig16
     fn17 = colocated u0:17 sig17
+    fn18 = colocated u0:18 sig18
 
                                 block0(v0: i64, v1: i64, v2: i64):
                                     jump block1
@@ -4168,7 +4224,7 @@ function u0:17(i64, i64, i64) -> i64 system_v {
 @001c                               brif v14, block9, block10
 
                                 block10:
-@001c                               v17 = call fn16(v0, v1, v2)
+@001c                               v17 = call fn17(v0, v1, v2)
 @001c                               call fn9(v0)
 @001c                               jump block8
 
@@ -4180,7 +4236,7 @@ function u0:17(i64, i64, i64) -> i64 system_v {
                                     return v3  ; v3 = 0
 }
 ;; ==== aarch64-unknown-linux-gnu speed_and_size: machine code ====
-;; function u0:14: 284 bytes, fnv1a64 c09d409f30dc58c8
+;; function u0:15: 284 bytes, fnv1a64 c09d409f30dc58c8
   stp fp, lr, [sp, #-16]!
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   mov fp, sp
@@ -4286,7 +4342,7 @@ block24:
   ldp fp, lr, [sp], #16
   ret
 
-;; function u0:15: 24 bytes, fnv1a64 8f7cdb5845279728
+;; function u0:16: 24 bytes, fnv1a64 8f7cdb5845279728
 block0:
   b label1
 block1:
@@ -4305,7 +4361,7 @@ block5:
   csel x0, x12, x11, hs
   ret
 
-;; function u0:16: 264 bytes, fnv1a64 5c58087745669723
+;; function u0:17: 264 bytes, fnv1a64 5c58087745669723
   stp fp, lr, [sp, #-16]!
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   mov fp, sp
@@ -4398,7 +4454,7 @@ block21:
   ldp fp, lr, [sp], #16
   ret
 
-;; function u0:17: 140 bytes, fnv1a64 d17ce0ff931a3c8d
+;; function u0:18: 140 bytes, fnv1a64 d17ce0ff931a3c8d
   stp fp, lr, [sp, #-16]!
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   mov fp, sp

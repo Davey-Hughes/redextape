@@ -2665,6 +2665,90 @@ fn repeated_registers_match_rxm() {
     }
 }
 
+#[test]
+fn signed_rxm_agrees_across_all_opt_levels() {
+    use std::collections::BTreeSet;
+    let mut seen_faults = BTreeSet::new();
+    for (label, prog) in common::signed_oracle_programs() {
+        if let RxmRun::Fault(ref msg) = run_rxm(&prog, DEFAULT_CAPS) {
+            seen_faults.insert(msg.clone());
+        }
+        for opt in redextape_native::measure::OPT_LEVELS {
+            let native = jit::compile_and_run(&prog, DEFAULT_CAPS, opt);
+            assert_ends_alike(&native, &prog, &format!("{label} at {opt:?}"));
+        }
+    }
+    let want_faults: BTreeSet<String> =
+        ["cannot convert negative Int to Nat", "division by zero", "integer overflow", "remainder by zero"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+    assert_eq!(seen_faults, want_faults, "all four rt_trap fault texts must be exercised");
+}
+
+#[test]
+fn signed_repeated_registers_agree() {
+    for (label, prog) in common::signed_repeated_register_programs() {
+        for opt in [OptLevel::O0, OptLevel::O3] {
+            let native = jit::compile_and_run(&prog, DEFAULT_CAPS, opt);
+            assert_ends_alike(&native, &prog, &format!("{label} at {opt:?}"));
+        }
+    }
+}
+
+fn arb_signed_i64() -> impl Strategy<Value = i64> {
+    prop_oneof![
+        1 => Just(i64::MIN),
+        1 => Just(i64::MAX),
+        1 => Just(-1i64),
+        1 => Just(0i64),
+        1 => Just(1i64),
+        5 => any::<i64>(),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+
+    #[test]
+    fn signed_ops_match_rxm(a in arb_signed_i64(), b in arb_signed_i64()) {
+        use redextape_core::core::BinOp;
+        use redextape_core::tm::{Instr, Reg};
+
+        const OPS: [BinOp; 11] = [
+            BinOp::IAdd,
+            BinOp::ISub,
+            BinOp::IMul,
+            BinOp::IDiv,
+            BinOp::IMod,
+            BinOp::IEq,
+            BinOp::INe,
+            BinOp::ILt,
+            BinOp::ILe,
+            BinOp::IGt,
+            BinOp::IGe,
+        ];
+        for op in OPS {
+            let prog = Program {
+                code: vec![
+                    Instr::LiInt(Reg::Loc(0), a),
+                    Instr::LiInt(Reg::Loc(1), b),
+                    Instr::Bin(op, Reg::Rr, Reg::Loc(0), Reg::Loc(1)),
+                    Instr::Halt,
+                ],
+                labels: Vec::new(),
+            };
+            let rxm = run_rxm(&prog, DEFAULT_CAPS);
+            let native = jit::compile_and_run(&prog, DEFAULT_CAPS, OptLevel::default());
+            match (native, rxm) {
+                (NativeRun::Ran(n), RxmRun::Ran(r)) => prop_assert_eq!(n, r, "{:?}({}, {})", op, a, b),
+                (NativeRun::Fault(n), RxmRun::Fault(r)) => prop_assert_eq!(n, r, "{:?}({}, {})", op, a, b),
+                (n, r) => prop_assert!(false, "{:?}({}, {}): native={:?}, rxm={:?}", op, a, b, n, r),
+            }
+        }
+    }
+}
+
 /// A copy of `redextape-core`'s `three_way_oracle.rs` `OPTIMIZE_DEMOS`, kept equal to it by that file's
 /// `optimize_demos_stay_synced_with_every_copy`.
 const OPTIMIZE_DEMOS: &[&str] = &[

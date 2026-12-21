@@ -59936,3 +59936,31 @@ canonical sign-magnitude Scott pair `\s. s sign mag` (`sign` a Scott `Bool`, `ma
 - Cranelift, LLVM, `ll_text` and AOT lowering for signed ops and overflow traps (`signed-ints-pr4`).
 - Frontends, `{integer}` inference, casts, patterns, stdlib, hover, tree-sitter grammars, examples and language docs
   (`signed-ints-pr5` and `signed-ints-pr6`).
+
+#### SIGNED INTEGERS PR 4: NATIVE, LLVM, CLIF, MC AND AOT LOWERING (2026-12-21 UTC, lane `signed-ints-pr4`, on `main` at `b6bf279d` (#340))
+
+The fourth leg of the signed-integer design (`docs/superpowers/specs/2026-12-17-signed-ints-design.md`, plan
+`docs/superpowers/plans/2026-12-18-signed-ints-pr4.md`) lowers signed `Int` instructions across Cranelift, LLVM,
+`ll_text`, the CLIF stepper, machine-code listings (`x86-64` and `arm64`), and AOT executables, with runtime trap
+parity against `rxm`.
+
+##### WHAT LANDED
+
+- **Runtime trap helper and fault codes.** `ArithFault::trap_code` / `from_trap_code` in `trace/rxm_cursor.rs` maps
+  codes `0..=3` to `"integer overflow"`, `"division by zero"`, `"remainder by zero"`, and `"cannot convert negative Int
+  to Nat"`. `RtFn::Trap` (`rt_trap`) joins `rt_imports.rs` at index 14 and `redextape-native-rt`, wired through
+  `redextape-clif`, `redextape-mc`, and `web/src/asm-view.ts`.
+- **Cranelift, LLVM and `ll_text` lowering.** `redextape-native`'s `lower.rs`, `codegen.rs`, `jit.rs`, `llvm.rs`, and
+  `ll_text.rs` lower `LiInt`, signed checked arithmetic (`sadd`/`ssub`/`smul` overflow intrinsics plus `y == 0` and
+  `i64::MIN / -1` / `i64::MIN % -1` guards ahead of `sdiv`/`srem`), signed comparisons, and range-checked
+  `NatToInt`/`IntToNat` conversions. `ll_text` stays byte-for-byte identical to inkwell's LLVM IR print and normalizes
+  only parsed `; preds =` order on round-trip.
+- **AOT tag 11, snapshots and verification.** `Ty::Int` encodes as AOT type tag `11` (`aot.rs`, `redextape-native-rt`,
+  `docs/architecture.md`). Refreshed all 80 `.clif` and 80 `.ll` snapshots on LLVM 23.1.7, updated CLIF opcode census
+  and agreement tests, added signed native/LLVM/AOT/MC oracle tests, and updated web CLIF/asm tests for the added
+  `rt_trap` import row.
+
+##### WHAT REMAINS FOR LATER SIGNED-INTS PRS
+
+- Frontends, `{integer}` inference, casts, patterns, stdlib, hover, tree-sitter grammars, examples and language docs
+  (`signed-ints-pr5` and `signed-ints-pr6`).

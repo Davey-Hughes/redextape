@@ -125,7 +125,8 @@ describe('asm header pickers and target/listing switches', () => {
     'switches as built | optimized in asm without changing clif or recompiling (D7 independence), and syncs split asm panes',
     async () => {
       const clifRowsBefore = clif().querySelector('.clif-listing')?.getAttribute('aria-rowcount')
-      const clifRow29 = clif().querySelector('.clif-row[aria-rowindex="30"] .clif-cell')?.textContent ?? ''
+      const clifNextBefore = clif().querySelector('.clif-row.is-next .clif-cell')?.textContent
+      expect(clifNextBefore, 'precondition: clif next row rendered').toBeDefined()
       const asmRowsBuilt = asm().querySelector('.asm-listing')?.getAttribute('aria-rowcount')
 
       expect(clifChoice('as-built')?.getAttribute('aria-checked')).toBe('true')
@@ -148,7 +149,7 @@ describe('asm header pickers and target/listing switches', () => {
       expect(askedAsm.map((r) => r.config)).toEqual([{ emitter: 'clif', target: 'x86-64', listing: 'optimized' }])
       expect(clifChoice('as-built')?.getAttribute('aria-checked')).toBe('true')
       expect(clif().querySelector('.clif-listing')?.getAttribute('aria-rowcount')).toBe(clifRowsBefore)
-      expect(clif().querySelector('.clif-row[aria-rowindex="30"] .clif-cell')?.textContent).toBe(clifRow29)
+      expect(clif().querySelector('.clif-row.is-next .clif-cell')?.textContent).toBe(clifNextBefore)
 
       // Split asm-0 and confirm both panes mirror the active config and sync when clicked from either pane.
       const splitId = await userSplit('asm-0', 'same')

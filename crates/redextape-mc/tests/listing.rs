@@ -249,9 +249,9 @@ fn machine_executable_matches_machine_listing_and_exposes_raw_bytes_and_relocs()
     assert_eq!(exec.functions[1].bytes.len(), 176);
     assert_eq!(exec.rt_imports.len(), redextape_native::RtFn::ALL.len());
     assert!(exec.safe_depth > 0 && exec.safe_depth < 100_000);
-    // Verify rt_enter (8), sum_to.0 (15), rt_leave (9) in $main and rt_tick (7) in sum_to.0.
+    // Verify rt_enter (8), sum_to.0 (16), rt_leave (9) in $main and rt_tick (7) in sum_to.0.
     let main_callees: Vec<(u32, bool)> = exec.functions[0].relocs.iter().map(|r| (r.callee, r.absolute)).collect();
-    assert_eq!(main_callees, [(8, true), (15, false), (9, true)]);
+    assert_eq!(main_callees, [(8, true), (16, false), (9, true)]);
     let sum_callees: Vec<(u32, bool)> = exec.functions[1].relocs.iter().map(|r| (r.callee, r.absolute)).collect();
     assert_eq!(sum_callees, [(7, true)]);
 }
@@ -273,7 +273,7 @@ fn sum_to_x86_disassembly_uses_clean_symbols_hex_and_rip_relative() {
         ("movabsq $0x0, %rcx", "mov rcx, 0x0", Some("u0:8 rt_enter")),
         ("callq *%rcx", "call rcx", Some("u0:8 rt_enter")),
         ("jne 0x006e", "jne 0x006e", None),
-        ("callq sum_to.0", "call sum_to.0", Some("u0:15 sum_to.0")),
+        ("callq sum_to.0", "call sum_to.0", Some("u0:16 sum_to.0")),
         ("movq %r13, 0x8(%rsp)", "mov [rsp+0x8], r13", None),
         ("cmovbq 0x00a8(%rip), %rax", "cmovb rax, [rip+0x00a8]", None),
     ] {
@@ -299,9 +299,125 @@ fn sum_to_arm64_disassembly_uses_clean_symbols_and_padded_targets() {
         ("ldr x11, 0x001c", None),
         (".8byte 0x0", Some("u0:8 rt_enter")),
         ("blr x11", Some("u0:8 rt_enter")),
-        ("bl sum_to.0", Some("u0:15 sum_to.0")),
+        ("bl sum_to.0", Some("u0:16 sum_to.0")),
         ("cbnz x0, 0x0068", None),
     ] {
         assert!(insts.contains(&expected), "missing expected row {expected:?}");
+    }
+}
+
+#[test]
+fn signed_rxm_programs_decode_cleanly_on_x86_64_and_arm64() {
+    let signed_arith_and_conv = "\
+\tjmp\tmain
+f:
+\tiadd\tr0, a0, a1
+\timul\tr1, r0, a1
+\tisub\tr2, r1, a0
+\tidiv\tr3, r2, a1
+\timod\tr4, a0, a1
+\tn2i\tr5, a1
+\tiadd\tr6, r3, r4
+\tiadd\tr7, r5, r6
+\ti2n\trr, r7
+\tret
+main:
+\tili\ta0, #-9223372036854775808
+\tili\ta1, #9223372036854775807
+\tcall\tf
+\thalt
+";
+    let signed_comparisons = "\
+\tjmp\tmain
+f:
+\ticmpeq\tr2, a0, a1
+\ticmpne\tr3, a0, a1
+\ticmplt\tr4, a0, a1
+\ticmple\tr5, a0, a1
+\ticmpgt\tr6, a0, a1
+\ticmpge\tr7, a0, a1
+\tili\tr8, #2
+\tmul\tr3, r3, r8
+\tili\tr8, #4
+\tmul\tr4, r4, r8
+\tili\tr8, #8
+\tmul\tr5, r5, r8
+\tili\tr8, #16
+\tmul\tr6, r6, r8
+\tili\tr8, #32
+\tmul\tr7, r7, r8
+\tadd\tr8, r2, r3
+\tadd\tr9, r4, r5
+\tadd\tr10, r6, r7
+\tadd\tr11, r8, r9
+\tadd\trr, r11, r10
+\tret
+main:
+\tili\ta0, #-9223372036854775808
+\tili\ta1, #9223372036854775807
+\tcall\tf
+\thalt
+";
+
+    for (name, src, expects_trap_call) in
+        [("signed_arith_and_conv", signed_arith_and_conv, true), ("signed_comparisons", signed_comparisons, false)]
+    {
+        let (prog, ds) = parse_rxm(src);
+        assert!(ds.is_empty(), "{name}: parse_rxm errors: {ds:?}");
+        let prog = prog.unwrap();
+        for &target in TARGETS {
+            for listing in LISTINGS {
+                let funcs = machine_code(&prog, listing, target.triple())
+                    .unwrap_or_else(|e| panic!("{name} {target:?} {listing:?}: machine_code failed: {e:?}"));
+                let rows = machine_listing(&prog, listing, target)
+                    .unwrap_or_else(|e| panic!("{name} {target:?} {listing:?}: machine_listing failed: {e:?}"));
+                let exec = redextape_mc::machine_executable(&prog, listing, target)
+                    .unwrap_or_else(|e| panic!("{name} {target:?} {listing:?}: machine_executable failed: {e:?}"));
+
+                assert!(
+                    exec.rt_imports.iter().any(|imp| imp.symbol == "rt_trap"),
+                    "{name} {target:?} {listing:?}: rt_trap missing from rt_imports"
+                );
+                assert_eq!(rows.functions.len(), funcs.len(), "{name} {target:?} {listing:?}");
+
+                for (k, func) in funcs.iter().enumerate() {
+                    let mut at = 0;
+                    let mut hex = String::new();
+                    for row in rows.rows.iter().filter(|r| r.kind == McRowKind::Inst && r.function as usize == k) {
+                        assert!(
+                            !row.text.starts_with(".byte") && !row.text.starts_with(".inst"),
+                            "{name} {target:?} {listing:?} u{k} {:04x}: undecoded {}",
+                            row.offset,
+                            row.text
+                        );
+                        assert!(
+                            row.text.starts_with('.') || !row.bytes.bytes().all(|b| b == b'0'),
+                            "{name} {target:?} {listing:?} u{k} {:04x}: zero bytes decoded as {}",
+                            row.offset,
+                            row.text
+                        );
+                        assert_eq!(row.offset, at, "{name} {target:?} {listing:?} u{k}: gap or overlap");
+                        at += u32::try_from(row.bytes.len() / 2).unwrap();
+                        hex.push_str(&row.bytes);
+                    }
+                    let want: String = func.bytes.iter().map(|b| format!("{b:02x}")).collect();
+                    assert_eq!(hex, want, "{name} {target:?} {listing:?} u{k}");
+                }
+
+                if expects_trap_call {
+                    assert!(
+                        rows.rows.iter().any(|r| r.callee.as_deref().is_some_and(|c| c.ends_with(" rt_trap"))),
+                        "{name} {target:?} {listing:?}: expected rt_trap call relocation in listing"
+                    );
+                    let has_signed_div = match target {
+                        #[cfg(feature = "x86")]
+                        Target::X86_64 => rows.rows.iter().any(|r| r.text.starts_with("idivq ")),
+                        #[cfg(feature = "arm64")]
+                        Target::Arm64 => rows.rows.iter().any(|r| r.text.starts_with("sdiv ")),
+                    };
+                    assert!(has_signed_div, "{name} {target:?} {listing:?}: expected signed division instruction");
+                }
+            }
+        }
     }
 }

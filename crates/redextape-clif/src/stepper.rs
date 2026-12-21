@@ -375,6 +375,7 @@ impl<'f> Stepper<'f> {
             RtFn::Div => Some((rt.div(a.0, b.0), WordTag::Value)),
             RtFn::Mod => Some((rt.modulo(a.0, b.0), WordTag::Value)),
             RtFn::Fail => Some((rt.fail(a.0), WordTag::Value)),
+            RtFn::Trap => Some((rt.trap(a.0), WordTag::Value)),
         };
         answer.map(|(word, tag)| (word, answered_tag(rt, tag)))
     }
@@ -501,7 +502,8 @@ fn refusal(import: RtFn) -> Option<(Tripped, RxmCap)> {
         | RtFn::Faulted
         | RtFn::Div
         | RtFn::Mod
-        | RtFn::Fail => None,
+        | RtFn::Fail
+        | RtFn::Trap => None,
     }
 }
 

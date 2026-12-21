@@ -6,7 +6,7 @@
 //! so the browser can show that IR. Two checks keep the two from parting. A native test holds the text to
 //! the `.ll` snapshots, LLVM's own print of inkwell's module as built; and with both `llvm` and `ll` a test
 //! requires the text to be LLVM's print of inkwell's module, comments included, for programs no snapshot
-//! holds too, and has LLVM parse it back into a module that prints the same.
+//! holds too, and has LLVM parse and verify it into a module that prints the same up to `; preds =` order.
 //!
 //! The text is the module as built, before any pass, at `O0`-`O3`, which build the same module; `Os` and
 //! `Oz` differ only by their function attributes. It is for x86-64 Linux with the generic CPU, the machine
@@ -36,10 +36,11 @@ use std::fmt::Write;
 
 use redextape_core::core::{BinOp, NodeId};
 use redextape_core::tm::{LowerError, Program, Reg, reg_str};
+use redextape_core::trace::ArithFault;
 
 use crate::analysis::{Subroutine, partition};
 use crate::lower::{
-    Banks, BodyPos, LowerFault, LowerProgram, LowerSink, div_mod_fault, lower_subroutine, signed_op_fault,
+    Banks, BodyPos, LowerFault, LowerProgram, LowerSink, div_mod_fault, lower_subroutine, signed_checked_bin_fault,
 };
 use crate::rt_imports::RtFn;
 use crate::shared::{MAX_REGISTERS, llvm_function_name, param_count, reg_over_cap};
@@ -48,7 +49,7 @@ use crate::shared::{MAX_REGISTERS, llvm_function_name, param_count, reg_over_cap
 /// anything; it decides the `align 8` on every slot.
 const DATA_LAYOUT: &str = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128";
 const TRIPLE: &str = "x86_64-unknown-linux-gnu";
-/// The attributes LLVM attaches to the three arithmetic intrinsics, all the same set, in the pinned
+/// The attributes LLVM attaches to the arithmetic intrinsics, all the same set, in the pinned
 /// release's spelling (`snapshots/llvm-version.txt`).
 const INTRINSIC_ATTRS: &str =
     "nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)";
@@ -179,23 +180,38 @@ enum Intrinsic {
     UaddSat,
     UsubSat,
     UmulOverflow,
+    SaddOverflow,
+    SsubOverflow,
+    SmulOverflow,
 }
 
 impl Intrinsic {
-    const ALL: [Intrinsic; 3] = [Intrinsic::UaddSat, Intrinsic::UsubSat, Intrinsic::UmulOverflow];
+    const ALL: [Intrinsic; 6] = [
+        Intrinsic::UaddSat,
+        Intrinsic::UsubSat,
+        Intrinsic::UmulOverflow,
+        Intrinsic::SaddOverflow,
+        Intrinsic::SsubOverflow,
+        Intrinsic::SmulOverflow,
+    ];
 
     fn name(self) -> &'static str {
         match self {
             Intrinsic::UaddSat => "llvm.uadd.sat.i64",
             Intrinsic::UsubSat => "llvm.usub.sat.i64",
             Intrinsic::UmulOverflow => "llvm.umul.with.overflow.i64",
+            Intrinsic::SaddOverflow => "llvm.sadd.with.overflow.i64",
+            Intrinsic::SsubOverflow => "llvm.ssub.with.overflow.i64",
+            Intrinsic::SmulOverflow => "llvm.smul.with.overflow.i64",
         }
     }
 
     fn ret(self) -> &'static str {
         match self {
             Intrinsic::UaddSat | Intrinsic::UsubSat => "i64",
-            Intrinsic::UmulOverflow => "{ i64, i1 }",
+            Intrinsic::UmulOverflow | Intrinsic::SaddOverflow | Intrinsic::SsubOverflow | Intrinsic::SmulOverflow => {
+                "{ i64, i1 }"
+            }
         }
     }
 }
@@ -378,14 +394,66 @@ impl FnWriter<'_> {
         Val::Named(v)
     }
 
-    fn cmp(&mut self, pred: &str, x: Val, y: Val) -> Val {
-        let bit = self.value("cmp");
+    fn icmp(&mut self, base: &str, pred: &str, x: Val, y: Val) -> usize {
+        let bit = self.value(base);
         let line = format!("%{} = icmp {pred} i64 {}, {}", quoted(&self.values[bit]), self.operand(x), self.operand(y));
         self.emit(line);
+        bit
+    }
+
+    fn cmp(&mut self, pred: &str, x: Val, y: Val) -> Val {
+        let bit = self.icmp("cmp", pred, x, y);
         let word = self.value("cmpw");
         let line = format!("%{} = zext i1 %{} to i64", quoted(&self.values[word]), quoted(&self.values[bit]));
         self.emit(line);
         Val::Named(word)
+    }
+
+    fn call_overflow_pair(
+        &mut self,
+        intrinsic: Intrinsic,
+        call_base: &str,
+        res_base: &str,
+        x: Val,
+        y: Val,
+    ) -> (usize, usize) {
+        let pair = self.value(call_base);
+        let ret_ty = intrinsic.ret();
+        let line = format!(
+            "%{} = call {ret_ty} @{}(i64 {}, i64 {})",
+            quoted(&self.values[pair]),
+            intrinsic.name(),
+            self.operand(x),
+            self.operand(y),
+        );
+        self.emit(line);
+        let mut extract = |i: u32, base: &str| {
+            let v = self.value(base);
+            let line =
+                format!("%{} = extractvalue {ret_ty} %{}, {i}", quoted(&self.values[v]), quoted(&self.values[pair]));
+            self.emit(line);
+            v
+        };
+        (extract(0, res_base), extract(1, "ovf"))
+    }
+
+    fn emit_trap_branch(&mut self, cond: usize, fault: ArithFault) -> Result<(), LowerError> {
+        let pc = self.blocks[self.at].pc;
+        let trap_blk = self.block("trap", pc);
+        let cont_blk = self.block("cont", pc);
+        self.cond_br(cond, trap_blk, cont_blk);
+        self.at = trap_blk;
+        let _ = self.call_rt(RtFn::Trap, &[Val::Const(fault.trap_code())])?;
+        let exit = self.exit;
+        self.br(exit);
+        self.at = cont_blk;
+        Ok(())
+    }
+
+    fn checked_nonneg(&mut self, x: Val, fault: ArithFault) -> Result<Val, LowerError> {
+        let is_neg = self.icmp("neg", "slt", x, Val::Const(0));
+        self.emit_trap_branch(is_neg, fault)?;
+        Ok(x)
     }
 }
 
@@ -430,27 +498,7 @@ impl LowerSink for FnWriter<'_> {
             BinOp::Add => self.call_i64("sadd", Intrinsic::UaddSat.name(), &args),
             BinOp::Sub => self.call_i64("ssub", Intrinsic::UsubSat.name(), &args),
             BinOp::Mul => {
-                let pair = self.value("mulo");
-                let line = format!(
-                    "%{} = call {} @{}({args})",
-                    quoted(&self.values[pair]),
-                    Intrinsic::UmulOverflow.ret(),
-                    Intrinsic::UmulOverflow.name()
-                );
-                self.emit(line);
-                let field = |w: &mut Self, i: u32, base: &str| {
-                    let v = w.value(base);
-                    let line = format!(
-                        "%{} = extractvalue {} %{}, {i}",
-                        quoted(&w.values[v]),
-                        Intrinsic::UmulOverflow.ret(),
-                        quoted(&w.values[pair])
-                    );
-                    w.emit(line);
-                    v
-                };
-                let product = field(self, 0, "prod");
-                let overflowed = field(self, 1, "ovf");
+                let (product, overflowed) = self.call_overflow_pair(Intrinsic::UmulOverflow, "mulo", "prod", x, y);
                 let v = self.value("smul");
                 let line = format!(
                     "%{} = select i1 %{}, i64 -1, i64 %{}",
@@ -461,25 +509,67 @@ impl LowerSink for FnWriter<'_> {
                 self.emit(line);
                 Val::Named(v)
             }
-            BinOp::Eq => self.cmp("eq", x, y),
-            BinOp::Ne => self.cmp("ne", x, y),
+            BinOp::Eq | BinOp::IEq => self.cmp("eq", x, y),
+            BinOp::Ne | BinOp::INe => self.cmp("ne", x, y),
             BinOp::Lt => self.cmp("ult", x, y),
             BinOp::Le => self.cmp("ule", x, y),
             BinOp::Gt => self.cmp("ugt", x, y),
             BinOp::Ge => self.cmp("uge", x, y),
+            BinOp::ILt => self.cmp("slt", x, y),
+            BinOp::ILe => self.cmp("sle", x, y),
+            BinOp::IGt => self.cmp("sgt", x, y),
+            BinOp::IGe => self.cmp("sge", x, y),
             BinOp::Div | BinOp::Mod => return Err(div_mod_fault(op).into()),
-            BinOp::IAdd
-            | BinOp::ISub
-            | BinOp::IMul
-            | BinOp::IDiv
-            | BinOp::IMod
-            | BinOp::IEq
-            | BinOp::INe
-            | BinOp::ILt
-            | BinOp::ILe
-            | BinOp::IGt
-            | BinOp::IGe => return Err(signed_op_fault(op).into()),
+            BinOp::IAdd | BinOp::ISub | BinOp::IMul | BinOp::IDiv | BinOp::IMod => {
+                return Err(signed_checked_bin_fault(op).into());
+            }
         })
+    }
+
+    fn signed_checked_bin(&mut self, op: BinOp, x: Val, y: Val) -> Result<Val, LowerError> {
+        match op {
+            BinOp::IAdd | BinOp::ISub | BinOp::IMul => {
+                let (intrinsic, call_base) = match op {
+                    BinOp::IAdd => (Intrinsic::SaddOverflow, "addo"),
+                    BinOp::ISub => (Intrinsic::SsubOverflow, "subo"),
+                    _ => (Intrinsic::SmulOverflow, "mulo"),
+                };
+                let (res, ovf) = self.call_overflow_pair(intrinsic, call_base, "res", x, y);
+                self.emit_trap_branch(ovf, ArithFault::Overflow)?;
+                Ok(Val::Named(res))
+            }
+            BinOp::IDiv | BinOp::IMod => {
+                let is_zero = self.icmp("z", "eq", y, Val::Const(0));
+                let zero_fault = if op == BinOp::IDiv { ArithFault::DivByZero } else { ArithFault::ModByZero };
+                self.emit_trap_branch(is_zero, zero_fault)?;
+                let is_min = self.icmp("min", "eq", x, Val::Const(i64::MIN.cast_unsigned()));
+                let is_neg1 = self.icmp("neg1", "eq", y, Val::Const(u64::MAX));
+                let is_ovf = self.value("ovf");
+                let line = format!(
+                    "%{} = and i1 %{}, %{}",
+                    quoted(&self.values[is_ovf]),
+                    quoted(&self.values[is_min]),
+                    quoted(&self.values[is_neg1]),
+                );
+                self.emit(line);
+                self.emit_trap_branch(is_ovf, ArithFault::Overflow)?;
+                let (base, instr) = if op == BinOp::IDiv { ("div", "sdiv") } else { ("rem", "srem") };
+                let res = self.value(base);
+                let line =
+                    format!("%{} = {instr} i64 {}, {}", quoted(&self.values[res]), self.operand(x), self.operand(y));
+                self.emit(line);
+                Ok(Val::Named(res))
+            }
+            _ => Err(signed_checked_bin_fault(op).into()),
+        }
+    }
+
+    fn nat_to_int(&mut self, x: Val) -> Result<Val, LowerError> {
+        self.checked_nonneg(x, ArithFault::Overflow)
+    }
+
+    fn int_to_nat(&mut self, x: Val) -> Result<Val, LowerError> {
+        self.checked_nonneg(x, ArithFault::NegativeNat)
     }
 
     fn call_rt(&mut self, f: RtFn, words: &[Val]) -> Result<Val, LowerError> {
@@ -843,6 +933,46 @@ mod tests {
                 labels: vec![("double".to_string(), 2)],
             },
         ));
+        let signed_ops = [
+            BinOp::IAdd,
+            BinOp::ISub,
+            BinOp::IMul,
+            BinOp::IDiv,
+            BinOp::IMod,
+            BinOp::IEq,
+            BinOp::INe,
+            BinOp::ILt,
+            BinOp::ILe,
+            BinOp::IGt,
+            BinOp::IGe,
+        ];
+        let mut signed_code = vec![
+            Instr::LiInt(Reg::Loc(0), i64::MIN),
+            Instr::LiInt(Reg::Loc(1), -1),
+            Instr::LiInt(Reg::Loc(2), 0),
+            Instr::LiInt(Reg::Loc(3), i64::MAX),
+            Instr::Li(Reg::Loc(4), 7),
+            Instr::NatToInt(Reg::Loc(5), Reg::Loc(4)),
+            Instr::IntToNat(Reg::Loc(6), Reg::Loc(5)),
+        ];
+        signed_code.extend(signed_ops.iter().map(|&op| Instr::Bin(op, Reg::Loc(7), Reg::Loc(0), Reg::Loc(3))));
+        signed_code.extend([Instr::Mov(Reg::Rr, Reg::Loc(7)), Instr::Halt]);
+        out.push(("every signed operator".to_string(), Program { code: signed_code, labels: vec![] }));
+        out.push((
+            "signed callee".to_string(),
+            Program {
+                code: vec![
+                    Instr::LiInt(Reg::Arg(0), -6),
+                    Instr::Call("signed_op".to_string()),
+                    Instr::Halt,
+                    Instr::LiInt(Reg::Loc(0), 2),
+                    Instr::Bin(BinOp::IDiv, Reg::Loc(1), Reg::Arg(0), Reg::Loc(0)),
+                    Instr::Bin(BinOp::IAdd, Reg::Rr, Reg::Loc(1), Reg::Loc(0)),
+                    Instr::Ret,
+                ],
+                labels: vec![("signed_op".to_string(), 3)],
+            },
+        ));
         out
     }
 
@@ -945,8 +1075,8 @@ mod tests {
     /// (`docs/superpowers/specs/2026-10-27-ir-views-groundwork-design.md`): the writer's text must be LLVM's
     /// print of the module inkwell builds, comments included, since the `; preds` order, the quoting and the
     /// signed constants are print rules a module that only means the same would not hold. It runs on programs
-    /// no snapshot holds, which the snapshot test cannot reach. LLVM must also parse the text into a module
-    /// that verifies and prints as the same text.
+    /// no snapshot holds, which the snapshot test cannot reach. LLVM must also parse and verify the text into
+    /// a module that prints the same up to `; preds =` order (text parsing populates use-lists in block order).
     #[cfg(feature = "llvm")]
     mod parsed_by_llvm {
         use inkwell::context::Context;
@@ -957,6 +1087,29 @@ mod tests {
 
         use super::*;
         use crate::{OptLevel, llvm};
+
+        /// Sort the `%label` list on `; preds =` comment lines so round-trip checks verify the
+        /// exact predecessor multiset without failing on LLVM's use-list insertion order.
+        fn normalize_preds(ir: &str) -> String {
+            let mut out = String::with_capacity(ir.len());
+            for line in ir.split_inclusive('\n') {
+                let (content, ending) = line.strip_suffix('\n').map_or((line, ""), |c| (c, "\n"));
+                if !content.starts_with(' ')
+                    && !content.starts_with(';')
+                    && let Some((prefix, preds)) = content.split_once("; preds = ")
+                {
+                    let mut labels: Vec<&str> = preds.split(", ").collect();
+                    labels.sort_unstable();
+                    out.push_str(prefix);
+                    out.push_str("; preds = ");
+                    out.push_str(&labels.join(", "));
+                } else {
+                    out.push_str(content);
+                }
+                out.push_str(ending);
+            }
+            out
+        }
 
         /// Parse `prog`'s text with LLVM and compare it with inkwell's module, built as the snapshots
         /// build it: x86-64 Linux, the generic CPU, `O0`.
@@ -974,10 +1127,14 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{what}: LLVM does not parse the writer's text: {e}\n{text}"));
             parsed.verify().unwrap_or_else(|e| panic!("{what}: the parsed module does not verify: {e}"));
             let theirs = built.print_to_string().to_string();
-            if let Some(parting) = parting(&text, &theirs) {
-                panic!("{what}: the writer's text parts from LLVM's print of inkwell's module at {parting}");
-            }
-            if let Some(parting) = parting(&parsed.print_to_string().to_string(), &theirs) {
+            assert_eq!(
+                parting(&text, &theirs),
+                None,
+                "{what}: the writer's text parts from LLVM's print of inkwell's module"
+            );
+            if let Some(parting) =
+                parting(&normalize_preds(&parsed.print_to_string().to_string()), &normalize_preds(&theirs))
+            {
                 panic!("{what}: LLVM parses the text into a module that prints otherwise, at {parting}");
             }
         }
@@ -994,6 +1151,24 @@ mod tests {
             for (what, prog) in edge_programs() {
                 check(&what, &prog);
             }
+        }
+
+        #[test]
+        fn writer_matches_inkwell_when_trap_precedes_guard_in_one_function() {
+            let prog = Program {
+                code: vec![
+                    Instr::LiInt(Reg::Loc(0), 2),
+                    Instr::LiInt(Reg::Arg(0), -6),
+                    Instr::Bin(BinOp::IDiv, Reg::Loc(1), Reg::Arg(0), Reg::Loc(0)),
+                    Instr::Jz(Reg::Loc(1), "done".to_string()),
+                    Instr::Bin(BinOp::IAdd, Reg::Arg(0), Reg::Loc(1), Reg::Loc(0)),
+                    Instr::Jmp("top".to_string()),
+                    Instr::Mov(Reg::Rr, Reg::Loc(1)),
+                    Instr::Halt,
+                ],
+                labels: vec![("top".to_string(), 2), ("done".to_string(), 6)],
+            };
+            check("trap before guard in one function", &prog);
         }
 
         /// The writer refuses these because inkwell's module does not verify: LLVM refuses a body under `llvm.1`,

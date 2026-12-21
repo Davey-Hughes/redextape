@@ -367,6 +367,31 @@ pub enum ArithFault {
     NegativeNat,
 }
 
+impl ArithFault {
+    /// Stable integer code passed to `rt_trap` in native codegen.
+    #[must_use]
+    pub const fn trap_code(self) -> u64 {
+        match self {
+            Self::Overflow => 0,
+            Self::DivByZero => 1,
+            Self::ModByZero => 2,
+            Self::NegativeNat => 3,
+        }
+    }
+
+    /// Inverse of [`Self::trap_code`].
+    #[must_use]
+    pub const fn from_trap_code(code: u64) -> Option<Self> {
+        match code {
+            0 => Some(Self::Overflow),
+            1 => Some(Self::DivByZero),
+            2 => Some(Self::ModByZero),
+            3 => Some(Self::NegativeNat),
+            _ => None,
+        }
+    }
+}
+
 impl std::fmt::Display for ArithFault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
@@ -1266,5 +1291,19 @@ mod tests {
             }
             prop_assert_eq!(words_of(&scrambled), words_of(&plain));
         }
+    }
+
+    #[test]
+    fn arith_fault_trap_codes_round_trip() {
+        for (fault, code) in [
+            (ArithFault::Overflow, 0),
+            (ArithFault::DivByZero, 1),
+            (ArithFault::ModByZero, 2),
+            (ArithFault::NegativeNat, 3),
+        ] {
+            assert_eq!(fault.trap_code(), code);
+            assert_eq!(ArithFault::from_trap_code(code), Some(fault));
+        }
+        assert_eq!(ArithFault::from_trap_code(4), None);
     }
 }

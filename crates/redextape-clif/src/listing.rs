@@ -18,7 +18,7 @@ use crate::stepper::pc_of;
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum ClifRowKind {
-    /// `function u0:15(i64, i64) -> i64 system_v {`.
+    /// `function u0:16(i64, i64) -> i64 system_v {`.
     Function,
     /// A declaration before the first block, `sig0 = (i64) -> i64 system_v` or `fn0 = u0:0 sig0`.
     Decl,
@@ -54,7 +54,7 @@ pub struct ClifRow {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct ClifFunction {
-    /// Its name as Cranelift prints it, `u0:15`.
+    /// Its name as Cranelift prints it, `u0:16`.
     pub name: String,
     /// The rxm subroutine it was built from, as `partition` names it: `$main`, `fact.0`.
     pub label: String,

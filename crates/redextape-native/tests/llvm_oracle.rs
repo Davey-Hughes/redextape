@@ -33,7 +33,7 @@ use redextape_core::ty::Ty;
 use redextape_core::typeck::result_type;
 use redextape_core::value::Value;
 use redextape_core::{RunError, run, run_in, run_with};
-use redextape_native::{Codegen, NativeRun, OptLevel, llvm, run_native_with};
+use redextape_native::{Codegen, NativeRun, OptLevel, jit, llvm, run_native_with};
 
 use redextape_core::tm::{Instr, Program, Reg, RxmForm, lower_program_as};
 use redextape_test_support::arb_expr_below;
@@ -1817,6 +1817,40 @@ fn repeated_registers_match_rxm() {
                 NativeRun::LowerError(e) => panic!("{label} at {opt:?}: {e:?}"),
             };
             assert_eq!(got, want, "{label} at {opt:?}");
+        }
+    }
+}
+
+#[test]
+fn llvm_signed_rxm_matches_cranelift_and_rxm_at_every_opt_level() {
+    use std::collections::BTreeSet;
+    let mut seen_faults = BTreeSet::new();
+    for (label, prog) in common::signed_oracle_programs() {
+        let rxm = run_rxm(&prog, DEFAULT_CAPS);
+        if let RxmRun::Fault(ref msg) = rxm {
+            seen_faults.insert(msg.clone());
+        }
+        for opt in OPT_LEVELS {
+            let cl = jit::compile_and_run(&prog, DEFAULT_CAPS, opt);
+            let ll = llvm::compile_and_run(&prog, DEFAULT_CAPS, opt);
+            assert_ends_alike(&cl, &rxm, &format!("cranelift {label} at {opt:?}"));
+            assert_ends_alike(&ll, &rxm, &format!("llvm {label} at {opt:?}"));
+        }
+    }
+    let want_faults: BTreeSet<String> =
+        ["cannot convert negative Int to Nat", "division by zero", "integer overflow", "remainder by zero"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+    assert_eq!(seen_faults, want_faults, "all four rt_trap fault texts must be exercised");
+
+    for (label, prog) in common::signed_repeated_register_programs() {
+        let rxm = run_rxm(&prog, DEFAULT_CAPS);
+        for opt in OPT_LEVELS {
+            let cl = jit::compile_and_run(&prog, DEFAULT_CAPS, opt);
+            let ll = llvm::compile_and_run(&prog, DEFAULT_CAPS, opt);
+            assert_ends_alike(&cl, &rxm, &format!("cranelift {label} at {opt:?}"));
+            assert_ends_alike(&ll, &rxm, &format!("llvm {label} at {opt:?}"));
         }
     }
 }

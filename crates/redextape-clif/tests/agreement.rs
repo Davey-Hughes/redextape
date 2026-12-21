@@ -13,11 +13,12 @@ use cranelift_codegen::ir::types::I64;
 use cranelift_codegen::ir::{AbiParam, Function, InstBuilder, Signature, TrapCode, UserFuncName};
 use cranelift_codegen::isa::CallConv;
 use proptest::prelude::*;
-use redextape_clif::{ClifEnd, Stepper};
+use redextape_clif::{ClifEnd, ClifWindow, Stepper};
 use redextape_core::desugar::desugar;
 use redextape_core::parser::parse;
-use redextape_core::tm::{Caps, DEFAULT_CAPS, lower_program};
-use redextape_core::trace::RxmCap;
+use redextape_core::tm::{Caps, DEFAULT_CAPS, RxmOutcome, RxmRun, lower_program, parse_rxm, run_rxm};
+use redextape_core::trace::{RxmCap, WordTag};
+use redextape_core::viewmodel::RxmWord;
 use redextape_native::{Listing, NativeRun, OptLevel, build_listing, jit};
 use redextape_test_support::arb_expr_below;
 
@@ -240,6 +241,15 @@ fn nothing_after_a_faulting_call_is_stepped() {
         ("div", vec![Instr::Li(l0, 7), Instr::Li(l1, 0)], Instr::Bin(BinOp::Div, rr, l0, l1)),
         ("mod", vec![Instr::Li(l0, 7), Instr::Li(l1, 0)], Instr::Bin(BinOp::Mod, rr, l0, l1)),
         ("fail", vec![], Instr::Fail("boom".to_string())),
+        ("iadd_ovf", vec![Instr::LiInt(l0, i64::MAX), Instr::LiInt(l1, 1)], Instr::Bin(BinOp::IAdd, rr, l0, l1)),
+        ("isub_ovf", vec![Instr::LiInt(l0, i64::MIN), Instr::LiInt(l1, 1)], Instr::Bin(BinOp::ISub, rr, l0, l1)),
+        ("imul_ovf", vec![Instr::LiInt(l0, i64::MIN), Instr::LiInt(l1, -1)], Instr::Bin(BinOp::IMul, rr, l0, l1)),
+        ("idiv_zero", vec![Instr::LiInt(l0, 7), Instr::LiInt(l1, 0)], Instr::Bin(BinOp::IDiv, rr, l0, l1)),
+        ("idiv_min", vec![Instr::LiInt(l0, i64::MIN), Instr::LiInt(l1, -1)], Instr::Bin(BinOp::IDiv, rr, l0, l1)),
+        ("imod_zero", vec![Instr::LiInt(l0, 7), Instr::LiInt(l1, 0)], Instr::Bin(BinOp::IMod, rr, l0, l1)),
+        ("imod_min", vec![Instr::LiInt(l0, i64::MIN), Instr::LiInt(l1, -1)], Instr::Bin(BinOp::IMod, rr, l0, l1)),
+        ("n2i_ovf", vec![Instr::Li(l0, 1 << 63)], Instr::NatToInt(rr, l0)),
+        ("i2n_neg", vec![Instr::LiInt(l0, -1)], Instr::IntToNat(rr, l0)),
     ];
     for (name, setup, faulting) in cases {
         let program = |after: &[Instr]| {
@@ -313,5 +323,224 @@ fn steps_count_every_instruction() {
             assert!(!stepper.step(), "{key} {}: a step after the end", listing.name());
             assert_eq!(stepper.steps_taken(), want, "{key} {}: after the end", listing.name());
         }
+    }
+}
+
+/// Signed `.rxm` programs step identically to `run_rxm` in both `AsBuilt` and `Optimized`
+/// listings (covering arithmetic, truncating div/mod quadrants, signed comparisons, conversions, and
+/// all 4 `rt_trap` fault paths with exact `fault_pc`), while `redextape_clif::state` preserves raw
+/// unsigned 64-bit word display (`WordTag::Value`).
+#[test]
+fn signed_rxm_programs_agree_with_rxm_and_keep_unsigned_clif_display() {
+    let parse_ok = |name: &str, src: &str| {
+        let (prog, ds) = parse_rxm(src);
+        assert!(ds.is_empty(), "{name}: parse diagnostics {ds:?}");
+        prog.unwrap()
+    };
+
+    let mut ran_cases: Vec<(String, String)> = vec![
+        ("ili-zero".into(), "\tili\trr, #0\n\thalt\n".into()),
+        ("ili-neg".into(), "\tili\trr, #-42\n\thalt\n".into()),
+        ("ili-min".into(), format!("\tili\trr, #{}\n\thalt\n", i64::MIN)),
+        ("ili-max".into(), format!("\tili\trr, #{}\n\thalt\n", i64::MAX)),
+        (
+            "min-plus-max".into(),
+            format!("\tili\tr0, #{}\n\tili\tr1, #{}\n\tiadd\trr, r0, r1\n\thalt\n", i64::MIN, i64::MAX),
+        ),
+        ("min-sub-min".into(), format!("\tili\tr0, #{}\n\tisub\trr, r0, r0\n\thalt\n", i64::MIN)),
+        ("min-mul-zero".into(), format!("\tili\tr0, #{}\n\tili\tr1, #0\n\timul\trr, r0, r1\n\thalt\n", i64::MIN)),
+        ("min-mul-one".into(), format!("\tili\tr0, #{}\n\tili\tr1, #1\n\timul\trr, r0, r1\n\thalt\n", i64::MIN)),
+        ("min-div-one".into(), format!("\tili\tr0, #{}\n\tili\tr1, #1\n\tidiv\trr, r0, r1\n\thalt\n", i64::MIN)),
+        ("min-mod-one".into(), format!("\tili\tr0, #{}\n\tili\tr1, #1\n\timod\trr, r0, r1\n\thalt\n", i64::MIN)),
+        (
+            "sub-div-const-2".into(),
+            "\tjmp\tmain\nf:\n\tili\tr0, #2\n\tidiv\trr, a0, r0\n\tret\nmain:\n\tili\ta0, #-7\n\tcall\tf\n\thalt\n"
+                .into(),
+        ),
+        (
+            "sub-div-const-max".into(),
+            format!(
+                "\tjmp\tmain\nf:\n\tili\tr0, #{}\n\tidiv\trr, a0, r0\n\tret\nmain:\n\tili\ta0, #{}\n\tcall\tf\n\thalt\n",
+                i64::MAX,
+                i64::MIN,
+            ),
+        ),
+        (
+            "sub-mod-const-max".into(),
+            format!(
+                "\tjmp\tmain\nf:\n\tili\tr0, #{}\n\timod\trr, a0, r0\n\tret\nmain:\n\tili\ta0, #{}\n\tcall\tf\n\thalt\n",
+                i64::MAX,
+                i64::MIN,
+            ),
+        ),
+        (
+            "sub-div-const-neg3".into(),
+            "\tjmp\tmain\nf:\n\tili\tr0, #-3\n\tidiv\trr, a0, r0\n\tret\nmain:\n\tili\ta0, #-10\n\tcall\tf\n\thalt\n"
+                .into(),
+        ),
+        (
+            "sub-mod-const-neg3".into(),
+            "\tjmp\tmain\nf:\n\tili\tr0, #-3\n\timod\trr, a0, r0\n\tret\nmain:\n\tili\ta0, #-10\n\tcall\tf\n\thalt\n"
+                .into(),
+        ),
+    ];
+
+    for (a, b) in [(7, 2), (7, -2), (-7, 2), (-7, -2), (5, -1), (-5, -1)] {
+        for op in ["idiv", "imod"] {
+            ran_cases.push((
+                format!("{op}-{a}-{b}"),
+                format!(
+                    "\tjmp\tmain\nf:\n\t{op}\trr, a0, a1\n\tret\nmain:\n\tili\ta0, #{a}\n\tili\ta1, #{b}\n\tcall\tf\n\thalt\n"
+                ),
+            ));
+        }
+    }
+
+    for (a, b) in [(-1, 0), (0, -1), (i64::MIN, i64::MAX), (i64::MAX, i64::MIN), (-5, -2), (-5, -5)] {
+        for op in ["icmpeq", "icmpne", "icmplt", "icmple", "icmpgt", "icmpge"] {
+            ran_cases.push((
+                format!("{op}-{a}-{b}"),
+                format!(
+                    "\tjmp\tmain\nf:\n\t{op}\trr, a0, a1\n\tret\nmain:\n\tili\ta0, #{a}\n\tili\ta1, #{b}\n\tcall\tf\n\thalt\n"
+                ),
+            ));
+        }
+    }
+
+    for n in [0u64, 42, i64::MAX as u64] {
+        ran_cases.push((
+            format!("n2i-{n}"),
+            format!("\tjmp\tmain\nf:\n\tn2i\trr, a0\n\tret\nmain:\n\tli\ta0, #{n}\n\tcall\tf\n\thalt\n"),
+        ));
+    }
+    for i in [0i64, 42, i64::MAX] {
+        ran_cases.push((
+            format!("i2n-{i}"),
+            format!("\tjmp\tmain\nf:\n\ti2n\trr, a0\n\tret\nmain:\n\tili\ta0, #{i}\n\tcall\tf\n\thalt\n"),
+        ));
+    }
+
+    for (name, src) in &ran_cases {
+        let prog = parse_ok(name, src);
+        let RxmRun::Ran(want) = run_rxm(&prog, DEFAULT_CAPS) else {
+            panic!("{name}: expected rxm Ran");
+        };
+        for listing in LISTINGS {
+            let (end, _) = run_to_end(&build_listing(&prog, listing).unwrap(), DEFAULT_CAPS);
+            assert_eq!(end, ClifEnd::Ran(want.clone()), "{name} {}", listing.name());
+        }
+    }
+
+    let fault_cases: Vec<(String, u32, String)> = vec![
+        (
+            "iadd-max-plus-1".into(),
+            2,
+            format!("\tili\tr0, #{}\n\tili\tr1, #1\n\tiadd\trr, r0, r1\n\tili\trr, #99\n\thalt\n", i64::MAX),
+        ),
+        (
+            "iadd-min-plus-neg1".into(),
+            1,
+            format!(
+                "\tjmp\tmain\nf:\n\tiadd\trr, a0, a1\n\tret\nmain:\n\tili\ta0, #{}\n\tili\ta1, #-1\n\tcall\tf\n\thalt\n",
+                i64::MIN
+            ),
+        ),
+        (
+            "isub-min-minus-1".into(),
+            2,
+            format!("\tili\tr0, #{}\n\tili\tr1, #1\n\tisub\trr, r0, r1\n\thalt\n", i64::MIN),
+        ),
+        (
+            "isub-zero-minus-min".into(),
+            2,
+            format!("\tili\tr0, #0\n\tili\tr1, #{}\n\tisub\trr, r0, r1\n\thalt\n", i64::MIN),
+        ),
+        (
+            "imul-min-times-neg1".into(),
+            2,
+            format!("\tili\tr0, #{}\n\tili\tr1, #-1\n\timul\trr, r0, r1\n\thalt\n", i64::MIN),
+        ),
+        ("imul-2p32-sq".into(), 1, format!("\tili\tr0, #{}\n\timul\trr, r0, r0\n\thalt\n", 1i64 << 32)),
+        ("idiv-zero".into(), 2, "\tili\tr0, #7\n\tili\tr1, #0\n\tidiv\trr, r0, r1\n\tili\trr, #99\n\thalt\n".into()),
+        (
+            "idiv-min-neg1".into(),
+            1,
+            format!(
+                "\tjmp\tmain\nf:\n\tidiv\trr, a0, a1\n\tret\nmain:\n\tili\ta0, #{}\n\tili\ta1, #-1\n\tcall\tf\n\thalt\n",
+                i64::MIN
+            ),
+        ),
+        ("imod-zero".into(), 2, "\tili\tr0, #7\n\tili\tr1, #0\n\timod\trr, r0, r1\n\tili\trr, #99\n\thalt\n".into()),
+        (
+            "imod-min-neg1".into(),
+            1,
+            format!(
+                "\tjmp\tmain\nf:\n\timod\trr, a0, a1\n\tret\nmain:\n\tili\ta0, #{}\n\tili\ta1, #-1\n\tcall\tf\n\thalt\n",
+                i64::MIN
+            ),
+        ),
+        ("n2i-overflow".into(), 1, format!("\tli\tr0, #{}\n\tn2i\trr, r0\n\tili\trr, #99\n\thalt\n", 1u64 << 63)),
+        ("i2n-negative".into(), 1, "\tili\tr0, #-1\n\ti2n\trr, r0\n\tili\trr, #99\n\thalt\n".into()),
+        (
+            "callee-trap-caller-continues-traps".into(),
+            1,
+            format!(
+                "\tjmp\tmain\nf:\n\tidiv\trr, a0, a1\n\tret\nmain:\n\tili\ta0, #7\n\tili\ta1, #0\n\tcall\tf\n\tili\tr0, #{}\n\tili\tr1, #1\n\tiadd\trr, r0, r1\n\tli\trr, #99\n\thalt\n",
+                i64::MAX
+            ),
+        ),
+        (
+            "callee-trap-caller-continues-fail".into(),
+            1,
+            "\tjmp\tmain\nf:\n\tidiv\trr, a0, a1\n\tret\nmain:\n\tili\ta0, #7\n\tili\ta1, #0\n\tcall\tf\n\tli\trr, #99\n\tfail\t\"caller fail\"\n"
+                .into(),
+        ),
+        (
+            "callee-trap-caller-continues-halt".into(),
+            1,
+            "\tjmp\tmain\nf:\n\tidiv\trr, a0, a1\n\tret\nmain:\n\tili\ta0, #7\n\tili\ta1, #0\n\tcall\tf\n\tli\trr, #99\n\thalt\n"
+                .into(),
+        ),
+    ];
+
+    let mut seen_faults = std::collections::BTreeSet::new();
+    for (name, fault_pc, src) in &fault_cases {
+        let prog = parse_ok(name, src);
+        let RxmRun::Fault(why) = run_rxm(&prog, DEFAULT_CAPS) else {
+            panic!("{name}: expected rxm Fault");
+        };
+        if name.starts_with("callee-trap-caller-continues-") {
+            assert_eq!(why, "division by zero", "{name}: first callee fault must win");
+        }
+        seen_faults.insert(why.clone());
+        for listing in LISTINGS {
+            let (end, _) = run_to_end(&build_listing(&prog, listing).unwrap(), DEFAULT_CAPS);
+            assert_eq!(end, ClifEnd::Fault { pc: Some(*fault_pc), why: why.clone() }, "{name} {}", listing.name());
+        }
+    }
+    assert_eq!(
+        seen_faults.into_iter().collect::<Vec<_>>(),
+        ["cannot convert negative Int to Nat", "division by zero", "integer overflow", "remainder by zero",]
+    );
+
+    let neg3 = parse_ok("ili-neg3-state", "\tili\trr, #-3\n\thalt\n");
+    let window = ClifWindow { values: 64, frames: 8, cells: 16, boxes: 16, result: 64 };
+    for listing in LISTINGS {
+        let funcs = build_listing(&neg3, listing).unwrap();
+        let mut stepper = Stepper::new(&funcs, DEFAULT_CAPS);
+        while stepper.step() {}
+        assert_eq!(
+            stepper.status(),
+            Some(&ClifEnd::Ran(RxmOutcome { result: (-3i64).cast_unsigned(), heap: vec![] })),
+            "{}",
+            listing.name()
+        );
+        let state = stepper.state(window);
+        let returned = state.returned.expect("returned value");
+        let row = state.values.iter().find(|v| v.value == returned).expect("returned row");
+        assert_eq!(row.word, RxmWord::of((-3i64).cast_unsigned(), WordTag::Value), "{}", listing.name());
+        assert_eq!(row.word.word, "18446744073709551613", "{}", listing.name());
+        assert_eq!(row.word.tag, WordTag::Value, "{}", listing.name());
+        assert!(row.regs.iter().any(|r| r == "rr"), "{}: {:?}", listing.name(), row.regs);
     }
 }

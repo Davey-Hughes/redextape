@@ -116,6 +116,7 @@ impl NativeRuntime {
             RtFn::Div => (true, self.rt.div(arg0, arg1), None),
             RtFn::Mod => (true, self.rt.modulo(arg0, arg1), None),
             RtFn::Fail => (true, self.rt.fail(arg0), None),
+            RtFn::Trap => (true, self.rt.trap(arg0), None),
         };
 
         let tripped = if !was_stopped && self.rt.hit_cap { tripped_kind } else { None };
@@ -250,7 +251,7 @@ mod tests {
     }
 
     #[test]
-    fn all_fourteen_rt_calls_execute_real_semantics_and_reject_unknown_index() {
+    fn all_fifteen_rt_calls_execute_real_semantics_and_reject_unknown_index() {
         let mut rt = NativeRuntime::new(DEFAULT_CAPS, 16, Ty::Nat, Language::Redextape);
         let big = 0x1234_5678_9abc_def0_u64;
 
@@ -311,6 +312,17 @@ mod tests {
         let mut rt = NativeRuntime::new(DEFAULT_CAPS, 16, Ty::Nat, Language::Redextape).with_messages(messages);
         let fail = rt.call(13, 1, 0).unwrap();
         assert_eq!((word(&fail), fail.tripped, fail.fault.as_deref()), (0, None, Some("one")));
+
+        for (code, text) in [
+            (0, "integer overflow"),
+            (1, "division by zero"),
+            (2, "remainder by zero"),
+            (3, "cannot convert negative Int to Nat"),
+        ] {
+            let mut rt = NativeRuntime::new(DEFAULT_CAPS, 16, Ty::Int, Language::Redextape);
+            let trapped = rt.call(14, code, 0).unwrap();
+            assert_eq!((word(&trapped), trapped.tripped, trapped.fault.as_deref()), (0, None, Some(text)));
+        }
     }
 
     /// A `List<String>` prints its strings as literals and marks every cell it reaches, each string's

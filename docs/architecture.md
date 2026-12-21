@@ -398,7 +398,8 @@ Tag `10` wraps the root type with its declaration table. It stores the declarati
 declaration's name, kind byte (`0` enum, `1` record), parameter count and parameter names. An enum
 stores its variant count followed by each variant's name, field count and field types. A record
 stores its field count followed by each field's name and type. The root type follows the table.
-Counts and indices are little-endian `u64`s; strings store their byte count followed by UTF-8.
+Tag `11` is `Int` (no payload). Counts and indices are little-endian `u64`s; strings store their
+byte count followed by UTF-8.
 For types with declarations, both the AOT writer and reader require the root and each declaration
 field type to round-trip through the compiled-header validator. In the 2026-12-14 review, a field
 with 64 nested list types was accepted and one with 65 was refused.

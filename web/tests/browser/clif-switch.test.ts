@@ -50,7 +50,7 @@ beforeAll(async () => {
   await userEvent.keyboard('5')
   await until(() => host('clif-0') !== null, 'the view keys and 5 to show a CLIF view')
   await until(() => /^step 0 of \d/.test(stepOf(clif())), 'the CLIF view to record its run')
-  await until(() => rowAt(clif(), 35) !== null, 'the CLIF listing to draw')
+  await until(() => rowAt(clif(), 37) !== null, 'the CLIF listing to draw')
 }, 30_000)
 
 afterAll(() => ear.restore())
@@ -89,12 +89,12 @@ async function splitSame(leaf: string): Promise<void> {
 describe('the listing switch', () => {
   it('switches the listing without a recompile', async () => {
     expect(checked(clif(), 'as-built'), 'precondition: the view opens as built').toBe('true')
-    expect(textOf(rowAt(clif(), 35)).endsWith('v1 = iconst.i64 0'), 'precondition: row 35 as built').toBe(true)
+    expect(textOf(rowAt(clif(), 37)).endsWith('v1 = iconst.i64 0'), 'precondition: row 37 as built').toBe(true)
     const before = requestsOf(ear.heard, 'clif').at(-1)?.epoch ?? 0
     const mark = ear.heard.length
     await userEvent.click(choice(clif(), 'optimized') as HTMLButtonElement)
     await until(
-      () => /^step 0 of \d/.test(stepOf(clif())) && textOf(rowAt(clif(), 35)).endsWith('jump block1'),
+      () => /^step 0 of \d/.test(stepOf(clif())) && textOf(rowAt(clif(), 37)).endsWith('jump block1'),
       'the CLIF view to show the optimized listing at step 0',
     )
     // PAST THE DEBOUNCE A RECOMPILE WOULD POST ITS RUN AFTER.
@@ -105,7 +105,7 @@ describe('the listing switch', () => {
     expect(asked[0]?.epoch, 'its epoch, above the one the view was showing').toBeGreaterThan(before)
     await until(() => clifFilled(ear.heard.slice(mark), asked[0]?.epoch ?? -1), "the CLIF leg's new recording")
     expect(stepOf(clif())).toMatch(/^step 0 of \d/)
-    expect(textOf(rowAt(clif(), 35)).endsWith('jump block1')).toBe(true)
+    expect(textOf(rowAt(clif(), 37)).endsWith('jump block1')).toBe(true)
     expect(checked(clif(), 'optimized')).toBe('true')
     expect(checked(clif(), 'as-built')).toBe('false')
     expect(choice(clif(), 'as-built')?.title).toBe(HINTS['as-built'])
@@ -149,11 +149,11 @@ describe('the listing switch', () => {
     ).toBeGreaterThan(0)
     await frames()
     // THE STEP LINE COUNTS THE FRAMES THE RING HOLDS, SO IT READS `step 0` WHATEVER FRAME CAME FIRST: the row about to
-    // run tells the optimized listing's step 0, its `jump block1` at `aria-rowindex` 34, from a frame of the run as
+    // run tells the optimized listing's step 0, its `jump block1` at `aria-rowindex` 36, from a frame of the run as
     // built, which stands in the loop's body.
-    expect(rowCount(clif())).toBe('112')
+    expect(rowCount(clif())).toBe('114')
     const next = clif().querySelector<HTMLElement>('.clif-row.is-next')
-    expect(next?.getAttribute('aria-rowindex'), 'the row about to run').toBe('34')
+    expect(next?.getAttribute('aria-rowindex'), 'the row about to run').toBe('36')
     expect(textOf(next).endsWith('jump block1')).toBe(true)
     expect(stepOf(clif())).toMatch(/^step 0\b/)
   }, 60_000)

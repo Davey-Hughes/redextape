@@ -15,8 +15,9 @@
 //! rather than silently passing when it is absent, since `emit_object` alone is already covered by
 //! `aot.rs`'s unit tests (`emits_a_valid_object_with_main_and_rt_run` et al).
 
-use redextape_core::tm::{DEFAULT_CAPS, lower_program};
-use redextape_core::ty::Ty;
+use redextape_core::core::BinOp;
+use redextape_core::tm::{DEFAULT_CAPS, Instr, Program, Reg, lower_program};
+use redextape_core::ty::{Ty, TyDef, TyDefKind, TyDefs};
 use redextape_core::typeck::result_type;
 use redextape_core::value::{MAX_PRINT_NODES, format_value_capped};
 use redextape_core::{desugar::desugar, parser::parse, run};
@@ -52,7 +53,12 @@ fn run_binary_output(src: &str, name: &str) -> std::process::Output {
     let ty = redextape_core::ty::ground(result_type(&ast).unwrap());
     let core = desugar(&ast);
     let prog = lower_program(&core).unwrap();
-    let obj = emit_object(&prog, DEFAULT_CAPS, &ty, OptLevel::default()).unwrap();
+    run_rxm_binary_output(&prog, &ty, name)
+}
+
+/// Emit, link, and execute a hand-built rxm `Program` typed at `ty`, returning the process output.
+fn run_rxm_binary_output(prog: &Program, ty: &Ty, name: &str) -> std::process::Output {
+    let obj = emit_object(prog, DEFAULT_CAPS, ty, OptLevel::default()).unwrap();
     let dir = redextape_test_support::ScratchDir::new(&format!("aot-{name}")).unwrap();
     let out = dir.join(name);
     link_executable(&obj, &out, &LinkOptions::default()).expect("link");
@@ -167,4 +173,233 @@ fn aot_binary_matches_reference() {
     // Cap -> exit 3.
     let (_out, code) = run_binary("fn spin(n){ spin(n) } spin(0)", "cap");
     assert_eq!(code, 3, "infinite recursion should hit the cap with exit 3");
+}
+
+#[test]
+fn aot_binary_decodes_signed_int_values_and_reports_traps() {
+    if !cc_available() {
+        eprintln!("SKIP aot_binary_decodes_signed_int_values_and_reports_traps: no `cc` on PATH");
+        return;
+    }
+
+    let (r0, r1, r2) = (Reg::Loc(0), Reg::Loc(1), Reg::Loc(2));
+    let box_defs: TyDefs = [(
+        "SignedBox".into(),
+        TyDef { params: Vec::new(), kind: TyDefKind::Record(vec![("val".into(), Ty::Int), ("ok".into(), Ty::Bool)]) },
+    )]
+    .into_iter()
+    .collect();
+    let tag_defs: TyDefs =
+        [("SignedTag".into(), TyDef { params: Vec::new(), kind: TyDefKind::Sum(vec![("Neg".into(), vec![Ty::Int])]) })]
+            .into_iter()
+            .collect();
+
+    let value_cases: Vec<(&str, Program, Ty, &str)> = vec![
+        (
+            "int_neg42",
+            Program { code: vec![Instr::LiInt(Reg::Rr, -42), Instr::Halt], labels: Vec::new() },
+            Ty::Int,
+            "-42\n",
+        ),
+        (
+            "int_min",
+            Program { code: vec![Instr::LiInt(Reg::Rr, i64::MIN), Instr::Halt], labels: Vec::new() },
+            Ty::Int,
+            "-9223372036854775808\n",
+        ),
+        (
+            "list_int",
+            Program {
+                code: vec![
+                    Instr::Nil(r0),
+                    Instr::LiInt(r1, 7),
+                    Instr::Cons(r2, r1, r0),
+                    Instr::LiInt(r1, 0),
+                    Instr::Cons(r0, r1, r2),
+                    Instr::LiInt(r1, -3),
+                    Instr::Cons(Reg::Rr, r1, r0),
+                    Instr::Halt,
+                ],
+                labels: Vec::new(),
+            },
+            Ty::List(Box::new(Ty::Int)),
+            "[-3, 0, 7]\n",
+        ),
+        (
+            "tuple_int_bool",
+            Program {
+                code: vec![
+                    Instr::Nil(r0),
+                    Instr::Li(r1, 1),
+                    Instr::Cons(r2, r1, r0),
+                    Instr::LiInt(r1, -1),
+                    Instr::Cons(Reg::Rr, r1, r2),
+                    Instr::Halt,
+                ],
+                labels: Vec::new(),
+            },
+            Ty::Tuple(vec![Ty::Int, Ty::Bool]),
+            "(-1, true)\n",
+        ),
+        (
+            "record_with_int",
+            Program {
+                code: vec![
+                    Instr::Nil(r0),
+                    Instr::Li(r1, 1),
+                    Instr::Cons(r2, r1, r0),
+                    Instr::LiInt(r1, -7),
+                    Instr::Cons(Reg::Rr, r1, r2),
+                    Instr::Halt,
+                ],
+                labels: Vec::new(),
+            },
+            Ty::WithDefs(Box::new(box_defs), Box::new(Ty::Named("SignedBox".into(), Vec::new()))),
+            "SignedBox { val: -7, ok: true }\n",
+        ),
+        (
+            "enum_with_int",
+            Program {
+                code: vec![
+                    Instr::Nil(r0),
+                    Instr::LiInt(r1, -99),
+                    Instr::Cons(r2, r1, r0),
+                    Instr::Li(r1, 0),
+                    Instr::Cons(Reg::Rr, r1, r2),
+                    Instr::Halt,
+                ],
+                labels: Vec::new(),
+            },
+            Ty::WithDefs(Box::new(tag_defs), Box::new(Ty::Named("SignedTag".into(), Vec::new()))),
+            "Neg(-99)\n",
+        ),
+    ];
+
+    for (name, prog, ty, expected_stdout) in value_cases {
+        let output = run_rxm_binary_output(&prog, &ty, name);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{name}: expected exit 0, stderr={}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected_stdout, "{name}: stdout");
+        assert!(output.stderr.is_empty(), "{name}: unexpected stderr");
+    }
+
+    let trap_cases: Vec<(&str, Program, Ty, &str)> = vec![
+        (
+            "trap_overflow",
+            Program {
+                code: vec![
+                    Instr::LiInt(r0, i64::MAX),
+                    Instr::LiInt(r1, 1),
+                    Instr::Bin(BinOp::IAdd, Reg::Rr, r0, r1),
+                    Instr::Halt,
+                ],
+                labels: Vec::new(),
+            },
+            Ty::Int,
+            "integer overflow",
+        ),
+        (
+            "trap_div_zero",
+            Program {
+                code: vec![
+                    Instr::LiInt(r0, 7),
+                    Instr::LiInt(r1, 0),
+                    Instr::Bin(BinOp::IDiv, Reg::Rr, r0, r1),
+                    Instr::Halt,
+                ],
+                labels: Vec::new(),
+            },
+            Ty::Int,
+            "division by zero",
+        ),
+        (
+            "trap_mod_zero",
+            Program {
+                code: vec![
+                    Instr::LiInt(r0, 7),
+                    Instr::LiInt(r1, 0),
+                    Instr::Bin(BinOp::IMod, Reg::Rr, r0, r1),
+                    Instr::Halt,
+                ],
+                labels: Vec::new(),
+            },
+            Ty::Int,
+            "remainder by zero",
+        ),
+        (
+            "trap_neg_nat",
+            Program { code: vec![Instr::LiInt(r0, -1), Instr::IntToNat(Reg::Rr, r0), Instr::Halt], labels: Vec::new() },
+            Ty::Nat,
+            "cannot convert negative Int to Nat",
+        ),
+        (
+            "trap_callee_then_caller_traps",
+            Program {
+                code: vec![
+                    Instr::Jmp("main".into()),
+                    Instr::Bin(BinOp::IDiv, Reg::Rr, Reg::Arg(0), Reg::Arg(1)),
+                    Instr::Ret,
+                    Instr::LiInt(Reg::Arg(0), 7),
+                    Instr::LiInt(Reg::Arg(1), 0),
+                    Instr::Call("f".into()),
+                    Instr::LiInt(r0, i64::MAX),
+                    Instr::LiInt(r1, 1),
+                    Instr::Bin(BinOp::IAdd, Reg::Rr, r0, r1),
+                    Instr::Li(Reg::Rr, 99),
+                    Instr::Halt,
+                ],
+                labels: vec![("f".into(), 1), ("main".into(), 3)],
+            },
+            Ty::Int,
+            "division by zero",
+        ),
+        (
+            "trap_callee_then_caller_fail",
+            Program {
+                code: vec![
+                    Instr::Jmp("main".into()),
+                    Instr::Bin(BinOp::IDiv, Reg::Rr, Reg::Arg(0), Reg::Arg(1)),
+                    Instr::Ret,
+                    Instr::LiInt(Reg::Arg(0), 7),
+                    Instr::LiInt(Reg::Arg(1), 0),
+                    Instr::Call("f".into()),
+                    Instr::Li(Reg::Rr, 99),
+                    Instr::Fail("caller fail".into()),
+                ],
+                labels: vec![("f".into(), 1), ("main".into(), 3)],
+            },
+            Ty::Int,
+            "division by zero",
+        ),
+        (
+            "trap_callee_then_caller_halt",
+            Program {
+                code: vec![
+                    Instr::Jmp("main".into()),
+                    Instr::Bin(BinOp::IDiv, Reg::Rr, Reg::Arg(0), Reg::Arg(1)),
+                    Instr::Ret,
+                    Instr::LiInt(Reg::Arg(0), 7),
+                    Instr::LiInt(Reg::Arg(1), 0),
+                    Instr::Call("f".into()),
+                    Instr::Li(Reg::Rr, 99),
+                    Instr::Halt,
+                ],
+                labels: vec![("f".into(), 1), ("main".into(), 3)],
+            },
+            Ty::Int,
+            "division by zero",
+        ),
+    ];
+
+    for (name, prog, ty, expected_msg) in trap_cases {
+        let output = run_rxm_binary_output(&prog, &ty, name);
+        assert_eq!(output.status.code(), Some(2), "{name}: expected exit 2");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(stderr, format!("fault: {expected_msg}\n"), "{name}: stderr");
+        assert!(output.stdout.is_empty(), "{name}: a fault prints no value");
+    }
 }

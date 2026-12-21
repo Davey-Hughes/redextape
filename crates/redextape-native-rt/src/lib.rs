@@ -25,7 +25,7 @@
 
 use redextape_core::heap::{self, Heap, HeapCapped, NoTags, Tags};
 use redextape_core::tm::{Caps, RxmOutcome};
-use redextape_core::trace::{checked_div, checked_mod};
+use redextape_core::trace::{ArithFault, checked_div, checked_mod};
 use redextape_core::ty::Ty;
 
 /// The native backend's runtime state: the heap, step/depth counters, and fault/cap flags.
@@ -245,6 +245,19 @@ impl<T: Tags> Runtime<T> {
         }
     }
 
+    /// Latch the arithmetic or conversion fault `code` names, or `unknown trap code {code}` when
+    /// `code` is out of range, unless the run has already stopped.
+    #[inline]
+    pub fn trap(&mut self, code: u64) -> u64 {
+        if self.stopped() {
+            return 0;
+        }
+        match ArithFault::from_trap_code(code) {
+            Some(f) => self.latch(f),
+            None => self.latch(format!("unknown trap code {code}")),
+        }
+    }
+
     #[inline]
     pub fn leave(&mut self) {
         self.depth = self.depth.saturating_sub(1);
@@ -440,6 +453,15 @@ pub unsafe extern "C" fn rt_fail(rt: *mut Runtime, k: u64) -> u64 {
     unsafe { &mut *rt }.fail(k)
 }
 
+/// Latch an `ArithFault` identified by `code` (see `ArithFault::trap_code`) and return `0`.
+///
+/// # Safety
+/// `rt` must be a valid, non-null, non-aliased `*mut Runtime` for the duration of the call.
+#[cfg_attr(feature = "link-names", unsafe(no_mangle))]
+pub unsafe extern "C" fn rt_trap(rt: *mut Runtime, code: u64) -> u64 {
+    unsafe { &mut *rt }.trap(code)
+}
+
 /// Deserialize the CONFIG data blob `redextape_native::aot::emit_object` writes into an AOT
 /// object's `redextape_config` data section. The byte layout is a forward contract with
 /// `aot::serialize_config`/`serialize_ty` and must be read back byte-for-byte:
@@ -458,6 +480,7 @@ pub unsafe extern "C" fn rt_fail(rt: *mut Runtime, k: u64) -> u64 {
 ///             parameter count u64 LE and each name, then a sum's variant count u64 LE and per variant its
 ///             name, field count u64 LE and each field type, or a record's field count u64 LE and per field
 ///             its name and type; then the root type>, only as the whole type
+///          11=Int
 ///          a string is its byte count u64 LE, then its UTF-8
 /// then     message count u64 LE, then per message its byte length u64 LE and its UTF-8
 /// ```
@@ -589,6 +612,7 @@ pub(crate) mod config {
                 let root = read_at(b, at, Place::Plain, depth + 1)?;
                 Ty::WithDefs(Box::new(defs), Box::new(root))
             }
+            11 => Ty::Int,
             _ => return None,
         })
     }
@@ -1335,5 +1359,47 @@ mod tests {
         let mut huge = vec![0u8; 33];
         huge.extend_from_slice(&u64::MAX.to_le_bytes());
         assert!(super::config::deserialize(&huge).is_none(), "a count past the blob's end");
+    }
+
+    #[test]
+    fn rt_trap_latches_each_code_and_preserves_first_fault() {
+        for (code, expected) in [
+            (0, "integer overflow"),
+            (1, "division by zero"),
+            (2, "remainder by zero"),
+            (3, "cannot convert negative Int to Nat"),
+            (99, "unknown trap code 99"),
+        ] {
+            let mut r = rt();
+            assert_eq!(unsafe { rt_trap(&mut r, code) }, 0);
+            assert_eq!(r.fault.as_deref(), Some(expected));
+            assert_eq!(unsafe { rt_faulted(&mut r) }, 1);
+        }
+
+        let mut r = rt();
+        assert_eq!(unsafe { rt_trap(&mut r, 0) }, 0);
+        assert_eq!(unsafe { rt_trap(&mut r, 1) }, 0);
+        assert_eq!(r.fault.as_deref(), Some("integer overflow"));
+
+        let mut r = Runtime::new(Caps { heap: 0, ..DEFAULT_CAPS });
+        let _ = unsafe { rt_cons(&mut r, 1, 0) };
+        assert_eq!(unsafe { rt_trap(&mut r, 0) }, 0);
+        assert_eq!((r.hit_cap, r.fault), (true, None), "a cap stop is not overwritten by rt_trap");
+    }
+
+    #[test]
+    fn config_reads_int_tag_11_bare_and_compound() {
+        use redextape_core::ty::Ty;
+        let read_ty = |payload: &[u8]| {
+            let mut bytes = vec![0u8; 32];
+            bytes.extend_from_slice(payload);
+            super::config::deserialize(&with_no_messages(&bytes)).map(|(_, _, ty, _)| ty)
+        };
+        assert_eq!(read_ty(&[11]), Some(Ty::Int));
+        assert_eq!(read_ty(&[3, 11]), Some(Ty::List(Box::new(Ty::Int))));
+        let mut tuple = vec![7u8];
+        tuple.extend_from_slice(&2u64.to_le_bytes());
+        tuple.extend_from_slice(&[11, 1]);
+        assert_eq!(read_ty(&tuple), Some(Ty::Tuple(vec![Ty::Int, Ty::Bool])));
     }
 }
