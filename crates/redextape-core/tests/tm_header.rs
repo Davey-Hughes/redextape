@@ -6,10 +6,14 @@
 // `#[cfg(test)]` modules, not the free helpers below, so the exemption is stated per target.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::pedantic)]
 
+use std::rc::Rc;
+
+use redextape_core::core::{BinOp, Core, NodeGen};
 use redextape_core::tm::{
     DescribedRun, EncodingKind, TM_DEFAULT_CAPS, TmRun, TmStatus, decode_tape_ty, parse_tm_full, print_tm_with,
     run_tm_described, simulate_final,
 };
+use redextape_core::ty::Ty;
 use redextape_core::value::Value;
 
 mod common;
@@ -118,6 +122,25 @@ fn a_binary_tm_file_becomes_a_value_with_nothing_but_the_file() {
     assert_eq!(got, Some(Value::list_of_nats(&[1, 2])));
 }
 
+/// The signed twin of `a_tm_file_becomes_a_value_with_nothing_but_the_file`: exercises `List<Int>`
+/// with ZigZag-encoded elements (`[-1, 2]`) decoded from nothing but the checked-in `.tm` file.
+#[test]
+fn a_signed_tm_file_becomes_a_value_with_nothing_but_the_file() {
+    let file = include_str!("fixtures/list_neg1_2.tm");
+
+    let doc = parse_tm_full(file);
+    assert!(doc.diagnostics.is_empty(), "diagnostics: {:?}", doc.diagnostics);
+    let (m, h) = (doc.machine.expect("a machine"), doc.header.expect("a header"));
+
+    let (tapes, _, status, _) = simulate_final(&m, &h.init(m.tapes), TM_DEFAULT_CAPS);
+    assert_eq!(status, TmStatus::Halted);
+
+    let got = decode_tape_ty(&tapes, &h.result, &*h.encoding());
+    let expected =
+        Value::Cons(Rc::new(Value::Int(-1)), Rc::new(Value::Cons(Rc::new(Value::Int(2)), Rc::new(Value::Nil))));
+    assert_eq!(got, Some(expected));
+}
+
 /// The fixture is a real artifact of today's compiler, not a hand-tuned file that drifted from it.
 /// A codegen change updates the fixture deliberately, with this test as the prompt.
 #[test]
@@ -139,6 +162,35 @@ fn the_binary_fixture_is_what_the_compiler_emits() {
     assert_eq!(
         print_tm_with(&d.machine, &d.header),
         include_str!("fixtures/list_1_2_binary.tm"),
+        "regenerate with: cargo run --example regen_fixtures -p redextape-core"
+    );
+}
+
+fn signed_list_neg1_2() -> (Core, Ty) {
+    let mut g = NodeGen::default();
+    let cons = |g: &mut NodeGen, head: Core, tail: Core| {
+        let callee = Box::new(Core::Var(g.fresh(), "cons".into()));
+        Core::Apply(g.fresh(), callee, vec![head, tail])
+    };
+    let nil = Core::Var(g.fresh(), "nil".into());
+    let lhs = Box::new(Core::Int(g.fresh(), 1));
+    let rhs = Box::new(Core::Int(g.fresh(), 2));
+    let diff = Core::BinOp(g.fresh(), BinOp::ISub, lhs, rhs);
+    let two = Core::Int(g.fresh(), 2);
+    let tail = cons(&mut g, two, nil);
+    (cons(&mut g, diff, tail), Ty::List(Box::new(Ty::Int)))
+}
+
+/// The signed twin of `the_fixture_is_what_the_compiler_emits`: pins `list_neg1_2.tm` to what
+/// `run_tm_described` emits for `cons(1 - 2, cons(2, nil))` under `Unary`.
+#[test]
+fn the_signed_fixture_is_what_the_compiler_emits() {
+    let (core, ty) = signed_list_neg1_2();
+    let d = run_tm_described(&core, EncodingKind::Unary, ty, TM_DEFAULT_CAPS)
+        .unwrap_or_else(|r| panic!("signed list did not run: {r:?}"));
+    assert_eq!(
+        print_tm_with(&d.machine, &d.header),
+        include_str!("fixtures/list_neg1_2.tm"),
         "regenerate with: cargo run --example regen_fixtures -p redextape-core"
     );
 }

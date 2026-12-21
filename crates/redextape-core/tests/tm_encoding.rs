@@ -105,6 +105,25 @@ impl Encoding for Unbounded {
     fn arith(&self, b: &mut Builder, entry: StateId, exit: StateId, op: BinOp, ra: Slot, rb: Slot, rd: Slot) {
         self.0.arith(b, entry, exit, op, ra, rb, rd);
     }
+    fn signed_arith(
+        &self,
+        b: &mut Builder,
+        entry: StateId,
+        exit: StateId,
+        op: BinOp,
+        ra: Slot,
+        rb: Slot,
+        rd: Slot,
+        spares: &[Slot],
+    ) {
+        self.0.signed_arith(b, entry, exit, op, ra, rb, rd, spares);
+    }
+    fn nat_to_int(&self, b: &mut Builder, entry: StateId, exit: StateId, rs: Slot, rd: Slot) {
+        self.0.nat_to_int(b, entry, exit, rs, rd);
+    }
+    fn int_to_nat(&self, b: &mut Builder, entry: StateId, exit: StateId, rs: Slot, rd: Slot) {
+        self.0.int_to_nat(b, entry, exit, rs, rd);
+    }
     fn compare(&self, b: &mut Builder, entry: StateId, exit: StateId, op: BinOp, ra: Slot, rb: Slot, rd: Slot) {
         self.0.compare(b, entry, exit, op, ra, rb, rd);
     }

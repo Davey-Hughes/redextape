@@ -11,17 +11,17 @@
 //!
 //!     cargo run --example regen_fixtures -p redextape-core
 //!
-//! Regenerates BOTH fixtures — do not add a second `#[ignore]`d writer for a new one; extend the list
-//! below instead.
+//! Regenerates ALL fixtures — do not add a second `#[ignore]`d writer for a new one; extend the
+//! list below instead.
 
 // Example target: a demo that cannot build its own input has nothing to demonstrate, so aborting is
 // deliberate here. The `allow-*-in-tests` keys in `clippy.toml` do not reach example targets at all.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::pedantic)]
 
-use redextape_core::core::Core;
+use redextape_core::core::{BinOp, Core, NodeGen};
 use redextape_core::desugar::desugar;
 use redextape_core::parser::parse;
-use redextape_core::tm::{DescribedRun, EncodingKind, TM_DEFAULT_CAPS, print_tm_with, run_tm_described};
+use redextape_core::tm::{EncodingKind, TM_DEFAULT_CAPS, print_tm_with, run_tm_described};
 use redextape_core::ty::Ty;
 use redextape_core::typeck::result_type;
 
@@ -38,18 +38,36 @@ fn core_and_ty(src: &str) -> (Core, Ty) {
     (desugar(&prog), ty)
 }
 
-fn described(src: &str, kind: EncodingKind) -> DescribedRun {
-    let (core, ty) = core_and_ty(src);
-    run_tm_described(&core, kind, ty, TM_DEFAULT_CAPS).unwrap_or_else(|r| panic!("{src} did not run: {r:?}"))
-}
-
-/// Compile `src` under `kind` and write the self-describing text to `relative_path` (under this
-/// crate's manifest directory), printing the path so the developer sees what changed.
-fn write_fixture(src: &str, kind: EncodingKind, relative_path: &str) {
-    let d = described(src, kind);
+/// Compile `core` with top-level type `ty` under `kind` and write the self-describing text to
+/// `relative_path` (under this crate's manifest directory), printing the path so the developer sees
+/// what changed.
+fn write_core_fixture(core: &Core, ty: Ty, kind: EncodingKind, relative_path: &str) {
+    let d = run_tm_described(core, kind, ty, TM_DEFAULT_CAPS)
+        .unwrap_or_else(|r| panic!("{relative_path} did not run: {r:?}"));
     let path = format!("{}/{relative_path}", env!("CARGO_MANIFEST_DIR"));
     std::fs::write(&path, print_tm_with(&d.machine, &d.header)).unwrap_or_else(|e| panic!("write {path}: {e}"));
     println!("wrote {path}");
+}
+
+/// Compile `src` under `kind` and write the self-describing text to `relative_path`.
+fn write_fixture(src: &str, kind: EncodingKind, relative_path: &str) {
+    let (core, ty) = core_and_ty(src);
+    write_core_fixture(&core, ty, kind, relative_path);
+}
+
+fn signed_list_neg1_2() -> (Core, Ty) {
+    let mut g = NodeGen::default();
+    let cons = |g: &mut NodeGen, head: Core, tail: Core| {
+        let callee = Box::new(Core::Var(g.fresh(), "cons".into()));
+        Core::Apply(g.fresh(), callee, vec![head, tail])
+    };
+    let nil = Core::Var(g.fresh(), "nil".into());
+    let lhs = Box::new(Core::Int(g.fresh(), 1));
+    let rhs = Box::new(Core::Int(g.fresh(), 2));
+    let diff = Core::BinOp(g.fresh(), BinOp::ISub, lhs, rhs);
+    let two = Core::Int(g.fresh(), 2);
+    let tail = cons(&mut g, two, nil);
+    (cons(&mut g, diff, tail), Ty::List(Box::new(Ty::Int)))
 }
 
 fn main() {
@@ -58,4 +76,7 @@ fn main() {
     // The binary fixture: `Binary::init_work()` lays out a real `#`-delimited bank, so this is the one
     // that exercises a `tape 1` line round-tripping through an actual file.
     write_fixture("cons(1, cons(2, nil))", EncodingKind::Binary, "tests/fixtures/list_1_2_binary.tm");
+    // The signed unary fixture: exercises ZigZag negative integers inside a cons list (`[-1, 2]`).
+    let (signed_core, signed_ty) = signed_list_neg1_2();
+    write_core_fixture(&signed_core, signed_ty, EncodingKind::Unary, "tests/fixtures/list_neg1_2.tm");
 }

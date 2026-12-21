@@ -11,7 +11,7 @@ use crate::tm::build::{Builder, MAX_MACHINE_STATES, RuleSpec, Slot};
 use crate::tm::cleanup;
 use crate::tm::encoding::{Encoding, stack_is_empty};
 use crate::tm::machine::{Machine, StateId};
-use crate::tm::rxm::{Instr, Program, Reg};
+use crate::tm::rxm::{Instr, Program, Reg, zigzag_encode};
 
 /// What a `Call` frame saves of the `Loc` bank.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -51,12 +51,12 @@ pub(crate) fn frame_bank_unrepresentable(prog: &Program, sm: &SlotMap) -> bool {
     sm.n_loc() > MAX_FRAME_LOC && prog.code.iter().any(|i| matches!(i, Instr::Call(_)))
 }
 
-/// Upper bound on the number of `Mul` instructions a single program may contain.
+/// Upper bound on the number of `Mul` and `IMul` instructions a single program may contain.
 ///
 /// `Add`/`Sub` cost O(width) states per instruction under either encoding, but `Binary::arith`'s `Mul`
-/// gadget is O(width²). A chain of `Mul`s therefore grows the machine far faster than a chain of any
-/// other instruction would, so it needs its own bound the way `MAX_FRAME_LOC` bounds the `Loc` bank's
-/// own `O(n_loc^2)` blowup.
+/// gadget is O(width²) (and `IMul` builds on it). A chain of `Mul`/`IMul`s therefore grows the machine
+/// far faster than a chain of any other instruction would, so it needs its own bound the way
+/// `MAX_FRAME_LOC` bounds the `Loc` bank's own `O(n_loc^2)` blowup.
 ///
 /// This is checked UNCONDITIONALLY — not only when `enc` happens to be `Binary` — because `Unary`'s
 /// per-`Mul` cost (dominated by seeking to a growing slot index, not by width) grows with the same
@@ -71,21 +71,22 @@ pub(crate) fn frame_bank_unrepresentable(prog: &Program, sm: &SlotMap) -> bool {
 pub const MAX_MUL_INSTRS: u32 = 32;
 
 /// True when `lower_tm_mapped` will REFUSE to build `prog`'s arithmetic gadgets and return the
-/// degenerate halt-immediately machine instead: more `Mul` instructions than `MAX_MUL_INSTRS` (see its
-/// doc for why the bound applies regardless of which `Encoding` ultimately runs the machine).
+/// degenerate halt-immediately machine instead: more `Mul` and `IMul` instructions than
+/// `MAX_MUL_INSTRS` (see its doc for why the bound applies regardless of which `Encoding` ultimately
+/// runs the machine).
 ///
 /// The single definition of that condition, mirrored for the same reason `frame_bank_unrepresentable`
 /// is: a caller obliged to mirror the refusal (`attribute`, `run_tm_fitted`) cannot drift from the guard it
 /// mirrors.
 pub(crate) fn mul_count_unrepresentable(prog: &Program) -> bool {
-    let n_mul = prog.code.iter().filter(|i| matches!(i, Instr::Bin(BinOp::Mul, ..))).count();
+    let n_mul = prog.code.iter().filter(|i| matches!(i, Instr::Bin(BinOp::Mul | BinOp::IMul, ..))).count();
     // Compare in `usize` space (widen `MAX_MUL_INSTRS` up, never narrow `n_mul` down): `n_mul as u32`
     // would truncate for a `prog.code` longer than `u32::MAX`, and a truncated count could silently
     // pass this guard instead of tripping it — the exact failure this function exists to prevent.
     n_mul > MAX_MUL_INSTRS as usize
 }
 
-/// Upper bound on the number of `Div` and `Mod` instructions, together, a single program may contain.
+/// Upper bound on the number of `Div`, `Mod`, `IDiv`, and `IMod` instructions, together, a single program may contain.
 ///
 /// `Binary::arith`'s long division is O(width²) states, like `Mul`, and each of its two gadgets is larger
 /// than `Mul`'s. 20 is set so that a program of `Div`s alone builds fewer states than `MAX_MUL_INSTRS`
@@ -95,35 +96,39 @@ pub(crate) fn mul_count_unrepresentable(prog: &Program) -> bool {
 pub const MAX_DIV_INSTRS: u32 = 20;
 
 /// True when `lower_tm_mapped` will REFUSE to build `prog`'s arithmetic gadgets and return the
-/// degenerate halt-immediately machine instead: more `Div` and `Mod` instructions than
-/// `MAX_DIV_INSTRS`. Mirrored by `sized` and `attribute` as `mul_count_unrepresentable` is.
+/// degenerate halt-immediately machine instead: more `Div`, `Mod`, `IDiv`, and `IMod` instructions
+/// than `MAX_DIV_INSTRS`. Mirrored by `sized` and `attribute` as `mul_count_unrepresentable` is.
 pub(crate) fn div_count_unrepresentable(prog: &Program) -> bool {
-    let n_div = prog.code.iter().filter(|i| matches!(i, Instr::Bin(BinOp::Div | BinOp::Mod, ..))).count();
+    let n_div = prog
+        .code
+        .iter()
+        .filter(|i| matches!(i, Instr::Bin(BinOp::Div | BinOp::Mod | BinOp::IDiv | BinOp::IMod, ..)))
+        .count();
     // In `usize` space for the reason `mul_count_unrepresentable` gives.
     n_div > MAX_DIV_INSTRS as usize
 }
 
 /// Maps the rxm register file onto REG-tape fields. Layout: slot 0 = `Rr` (the result), then the
-/// `Loc` bank, then the `Arg` bank, then — only when some instruction `writes_through_spare` — one
-/// spare field. Distinct registers -> distinct slots. A gadget that writes its destination before it
-/// has finished reading its operands is given a fresh destination: either the instruction's own `rd`,
-/// distinct from those operands, or the spare field, which `lower_tm_all` then copies into `rd`. No
-/// gadget is ever handed a destination that repeats one of its operands in a shape it cannot take.
+/// `Loc` bank, then the `Arg` bank, then 0–3 spare fields (`spares`). Distinct registers -> distinct
+/// slots. A gadget that writes its destination before it has finished reading its operands uses the
+/// spare slots (either `writes_through_spare` for a single scratch destination, or `spare_slots` for
+/// signed arithmetic's 2–3 magnitude/sign scratches). `Nat`-only programs keep 0 or 1 spare.
 pub(crate) struct SlotMap {
     n_loc: u32,
     n_arg: u32,
-    spare: bool,
+    spares: u32,
 }
 
 /// True when `instr`'s gadget would write its destination before it has finished reading an operand
 /// that is that destination, under either encoding (`n_slots_of` takes none, so the field count is the
-/// same in both): `div`, `cmpeq` and `cmpne` with `rd` either operand, `mod` with `rd = rb`, `mul` with
-/// all three the same, `box` and `box_get` with `rd` the operand. `lower_tm_all` runs such an
-/// instruction into the spare field and copies it to `rd`. `Encoding::arith`, `compare`, `box_op` and
-/// `box_get_op` say why each gadget needs it; every other instruction writes `rd` last or not at all.
+/// same in both): `div`, `cmpeq`, `cmpne`, `icmpeq`, `icmpne` with `rd` either operand, `mod` with
+/// `rd = rb`, `mul` with all three the same, `box` and `box_get` with `rd` the operand. `lower_tm_all`
+/// runs such an instruction into the spare field and copies it to `rd`. `Encoding::arith`, `compare`,
+/// `box_op` and `box_get_op` say why each gadget needs it; every other instruction writes `rd` last or
+/// handles aliasing through `spare_slots`.
 pub(crate) fn writes_through_spare(instr: &Instr) -> bool {
     match instr {
-        Instr::Bin(BinOp::Div | BinOp::Eq | BinOp::Ne, rd, ra, rb) => rd == ra || rd == rb,
+        Instr::Bin(BinOp::Div | BinOp::Eq | BinOp::Ne | BinOp::IEq | BinOp::INe, rd, ra, rb) => rd == ra || rd == rb,
         Instr::Bin(BinOp::Mod, rd, _, rb) => rd == rb,
         Instr::Bin(BinOp::Mul, rd, ra, rb) => rd == ra && rd == rb,
         Instr::Box(rd, rs) | Instr::BoxGet(rd, rs) => rd == rs,
@@ -135,7 +140,7 @@ impl SlotMap {
     pub(crate) fn of(prog: &Program) -> SlotMap {
         let mut n_loc = 0;
         let mut n_arg = 0;
-        let mut spare = false;
+        let mut spares = 0u32;
         for instr in &prog.code {
             for r in instr_regs(instr) {
                 match r {
@@ -144,9 +149,16 @@ impl SlotMap {
                     Reg::Rr => {}
                 }
             }
-            spare |= writes_through_spare(instr);
+            if writes_through_spare(instr) {
+                spares = spares.max(1);
+            }
+            match instr {
+                Instr::Bin(BinOp::IAdd | BinOp::ISub, ..) => spares = spares.max(2),
+                Instr::Bin(BinOp::IMul | BinOp::IDiv | BinOp::IMod, ..) => spares = spares.max(3),
+                _ => {}
+            }
         }
-        SlotMap { n_loc, n_arg, spare }
+        SlotMap { n_loc, n_arg, spares }
     }
 
     pub(crate) fn slot(&self, r: Reg) -> Slot {
@@ -157,18 +169,28 @@ impl SlotMap {
         }
     }
 
-    /// The spare field, after the `Arg` bank, when some instruction `writes_through_spare`. Outside the
-    /// `Loc` bank, so a `Call` frame neither saves it nor moves the `Arg` fields; it is live only
-    /// between one gadget's exit and the copy that follows it.
-    pub(crate) fn spare(&self) -> Option<Slot> {
-        self.spare.then(|| 1u32.saturating_add(self.n_loc).saturating_add(self.n_arg))
+    fn spare_base(&self) -> Slot {
+        1u32.saturating_add(self.n_loc).saturating_add(self.n_arg)
     }
 
-    /// Total REG-tape slots: `Rr` + the `Loc` bank + the `Arg` bank + the spare field, if any. Sizes
-    /// every initial REG tape (`init_reg`) and the header's `slots`, so the spare must be counted here
-    /// and nowhere else: a bank one field short of it lets the gadget walk off the end of the tape.
+    /// The first spare field, after the `Arg` bank, when at least one spare slot is allocated. Outside
+    /// the `Loc` bank, so a `Call` frame neither saves it nor moves the `Arg` fields; live only within
+    /// a single lowered instruction.
+    pub(crate) fn spare(&self) -> Option<Slot> {
+        (self.spares > 0).then(|| self.spare_base())
+    }
+
+    /// All allocated spare fields (`0..=3`), contiguous after the `Arg` bank.
+    pub(crate) fn spare_slots(&self) -> Vec<Slot> {
+        let base = self.spare_base();
+        (0..self.spares).map(|k| base.saturating_add(k)).collect()
+    }
+
+    /// Total REG-tape slots: `Rr` + the `Loc` bank + the `Arg` bank + the spare fields, if any. Sizes
+    /// every initial REG tape (`init_reg`) and the header's `slots`, so every spare must be counted
+    /// here and nowhere else: a bank short of them lets the gadget walk off the end of the tape.
     pub(crate) fn n_slots(&self) -> u32 {
-        1u32.saturating_add(self.n_loc).saturating_add(self.n_arg).saturating_add(u32::from(self.spare))
+        self.spare_base().saturating_add(self.spares)
     }
 
     /// The `Loc` bank size (slots `1..=n_loc`): the fields a full-bank `Call` frame saves and restores,
@@ -205,9 +227,14 @@ fn instr_dst(i: &Instr) -> Option<Reg> {
     }
 }
 
-/// True for the arithmetic `BinOp`s (dispatch to `enc.arith`); the rest are comparisons (`enc.compare`).
+/// True for unsigned arithmetic `BinOp`s (dispatch to `enc.arith`).
 fn is_arith(op: BinOp) -> bool {
     matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod)
+}
+
+/// True for signed arithmetic `BinOp`s (dispatch to `enc.signed_arith`).
+fn is_signed_arith(op: BinOp) -> bool {
+    matches!(op, BinOp::IAdd | BinOp::ISub | BinOp::IMul | BinOp::IDiv | BinOp::IMod)
 }
 
 /// The shape every refusal in `lower_tm_all` returns: the degenerate halt-immediately machine, a state
@@ -400,6 +427,8 @@ fn lower_tm_all(
         }
     }
 
+    let spares = sm.spare_slots();
+
     for (i, instr) in prog.code.iter().enumerate() {
         // States are appended as gadgets are emitted, so the states created while lowering
         // instruction `i` are exactly those appended during this iteration.
@@ -419,9 +448,13 @@ fn lower_tm_all(
         let dst_of = |rd: Reg| dst.unwrap_or_else(|| sm.slot(rd));
         match instr {
             Instr::Li(rd, v) => enc.write_literal(&mut b, pc[i], fall, *v, sm.slot(*rd)),
-            Instr::LiInt(..) | Instr::NatToInt(..) | Instr::IntToNat(..) => return refused(b, halt, overflow),
+            Instr::LiInt(rd, v) => enc.write_literal(&mut b, pc[i], fall, zigzag_encode(*v), sm.slot(*rd)),
+            Instr::NatToInt(rd, rs) => enc.nat_to_int(&mut b, pc[i], fall, sm.slot(*rs), sm.slot(*rd)),
+            Instr::IntToNat(rd, rs) => enc.int_to_nat(&mut b, pc[i], fall, sm.slot(*rs), sm.slot(*rd)),
             Instr::Mov(rd, rs) => enc.mov(&mut b, pc[i], fall, sm.slot(*rs), sm.slot(*rd)),
-            Instr::Bin(op, ..) if op.is_signed() => return refused(b, halt, overflow),
+            Instr::Bin(op, rd, ra, rb) if is_signed_arith(*op) => {
+                enc.signed_arith(&mut b, pc[i], fall, *op, sm.slot(*ra), sm.slot(*rb), sm.slot(*rd), &spares);
+            }
             Instr::Bin(op, rd, ra, rb) if is_arith(*op) => {
                 enc.arith(&mut b, pc[i], fall, *op, sm.slot(*ra), sm.slot(*rb), dst_of(*rd));
             }
@@ -1490,6 +1523,266 @@ mod tests {
                     (0..m.states.len()).filter(|&s| origins[s] == Some(i)).map(|s| m.states[s].name.as_str()).collect();
                 assert_eq!(billed, [format!("pc{i}")], "the states billed to `ret` at {i}");
             }
+        }
+    }
+
+    #[test]
+    fn slot_map_allocates_zero_to_three_spares() {
+        let nat_only = Program {
+            code: vec![
+                Instr::Li(Reg::Loc(0), 1),
+                Instr::Li(Reg::Loc(1), 2),
+                Instr::Bin(BinOp::Add, Reg::Rr, Reg::Loc(0), Reg::Loc(1)),
+                Instr::Halt,
+            ],
+            labels: vec![],
+        };
+        let sm0 = SlotMap::of(&nat_only);
+        assert_eq!(sm0.spare(), None);
+        assert!(sm0.spare_slots().is_empty());
+        assert_eq!(sm0.n_slots(), 3);
+
+        let ieq_aliased = Program {
+            code: vec![
+                Instr::LiInt(Reg::Loc(0), -1),
+                Instr::LiInt(Reg::Loc(1), -1),
+                Instr::Bin(BinOp::IEq, Reg::Loc(0), Reg::Loc(0), Reg::Loc(1)),
+                Instr::Halt,
+            ],
+            labels: vec![],
+        };
+        let sm1 = SlotMap::of(&ieq_aliased);
+        assert_eq!(sm1.spare(), Some(3));
+        assert_eq!(sm1.spare_slots(), vec![3]);
+        assert_eq!(sm1.n_slots(), 4);
+
+        for op in [BinOp::IAdd, BinOp::ISub] {
+            let prog = Program {
+                code: vec![
+                    Instr::LiInt(Reg::Loc(0), 1),
+                    Instr::LiInt(Reg::Loc(1), 2),
+                    Instr::Bin(op, Reg::Rr, Reg::Loc(0), Reg::Loc(1)),
+                    Instr::Halt,
+                ],
+                labels: vec![],
+            };
+            let sm2 = SlotMap::of(&prog);
+            assert_eq!(sm2.spare(), Some(3), "{op:?}");
+            assert_eq!(sm2.spare_slots(), vec![3, 4], "{op:?}");
+            assert_eq!(sm2.n_slots(), 5, "{op:?}");
+        }
+
+        for op in [BinOp::IMul, BinOp::IDiv, BinOp::IMod] {
+            let prog = Program {
+                code: vec![
+                    Instr::LiInt(Reg::Loc(0), 4),
+                    Instr::LiInt(Reg::Loc(1), 2),
+                    Instr::Bin(op, Reg::Rr, Reg::Loc(0), Reg::Loc(1)),
+                    Instr::Halt,
+                ],
+                labels: vec![],
+            };
+            let sm3 = SlotMap::of(&prog);
+            assert_eq!(sm3.spare(), Some(3), "{op:?}");
+            assert_eq!(sm3.spare_slots(), vec![3, 4, 5], "{op:?}");
+            assert_eq!(sm3.n_slots(), 6, "{op:?}");
+        }
+
+        let mixed = Program {
+            code: vec![
+                Instr::LiInt(Reg::Loc(0), 4),
+                Instr::LiInt(Reg::Loc(1), 2),
+                Instr::Bin(BinOp::IAdd, Reg::Loc(2), Reg::Loc(0), Reg::Loc(1)),
+                Instr::Bin(BinOp::IMul, Reg::Rr, Reg::Loc(2), Reg::Loc(1)),
+                Instr::Halt,
+            ],
+            labels: vec![],
+        };
+        let sm_mixed = SlotMap::of(&mixed);
+        assert_eq!(sm_mixed.spare(), Some(4));
+        assert_eq!(sm_mixed.spare_slots(), vec![4, 5, 6]);
+        assert_eq!(sm_mixed.n_slots(), 7);
+    }
+
+    #[test]
+    fn signed_mul_and_div_count_toward_refusal_caps() {
+        let imul_chain = |n: u32| -> Program {
+            let mut code = vec![Instr::LiInt(Reg::Loc(0), 2), Instr::LiInt(Reg::Loc(1), -2)];
+            for i in 0..n {
+                code.push(Instr::Bin(BinOp::IMul, Reg::Loc(i + 2), Reg::Loc(i + 1), Reg::Loc(1)));
+            }
+            code.push(Instr::Halt);
+            Program { code, labels: vec![] }
+        };
+        let idiv_chain = |n: u32| -> Program {
+            let mut code = vec![Instr::LiInt(Reg::Loc(0), -7), Instr::LiInt(Reg::Loc(1), 2)];
+            for i in 0..n {
+                let op = if i % 2 == 0 { BinOp::IDiv } else { BinOp::IMod };
+                code.push(Instr::Bin(op, Reg::Loc(i + 2), Reg::Loc(i + 1), Reg::Loc(1)));
+            }
+            code.push(Instr::Halt);
+            Program { code, labels: vec![] }
+        };
+
+        for enc in [&Unary::default() as &dyn Encoding, &Binary::default()] {
+            assert!(lower_tm_guarded(&imul_chain(MAX_MUL_INSTRS + 1), enc).is_none());
+            assert!(lower_tm_guarded(&imul_chain(MAX_MUL_INSTRS), enc).is_some());
+            assert!(lower_tm_guarded(&idiv_chain(MAX_DIV_INSTRS + 1), enc).is_none());
+            assert!(lower_tm_guarded(&idiv_chain(MAX_DIV_INSTRS), enc).is_some());
+        }
+    }
+
+    #[test]
+    fn binary_signed_rxm_end_to_end() {
+        use crate::tm::decode::decode_tape_ty;
+        use crate::ty::Ty;
+        use crate::value::Value;
+
+        let prog = Program {
+            code: vec![
+                Instr::LiInt(Reg::Loc(0), -10),
+                Instr::LiInt(Reg::Loc(1), 3),
+                Instr::Bin(BinOp::IAdd, Reg::Loc(2), Reg::Loc(0), Reg::Loc(1)), // -7
+                Instr::Bin(BinOp::ISub, Reg::Loc(3), Reg::Loc(2), Reg::Loc(1)), // -10
+                Instr::Bin(BinOp::IMul, Reg::Loc(4), Reg::Loc(3), Reg::Loc(1)), // -30
+                Instr::Bin(BinOp::IDiv, Reg::Loc(5), Reg::Loc(4), Reg::Loc(1)), // -10
+                Instr::Bin(BinOp::IMod, Reg::Loc(6), Reg::Loc(2), Reg::Loc(1)), // -1
+                Instr::Bin(BinOp::ILt, Reg::Loc(7), Reg::Loc(5), Reg::Loc(6)),  // 1 (-10 < -1)
+                Instr::NatToInt(Reg::Loc(8), Reg::Loc(7)),                      // Int(1)
+                Instr::IntToNat(Reg::Loc(9), Reg::Loc(8)),                      // Nat(1)
+                Instr::NatToInt(Reg::Loc(10), Reg::Loc(9)),                     // Int(1)
+                Instr::Bin(BinOp::IMul, Reg::Loc(11), Reg::Loc(5), Reg::Loc(10)), // -10
+                Instr::Bin(BinOp::IAdd, Reg::Rr, Reg::Loc(11), Reg::Loc(6)),    // -11
+                Instr::Halt,
+            ],
+            labels: vec![],
+        };
+        let enc = Binary::at(8);
+        let (m, overflow) = lower_tm_guarded(&prog, &enc).expect("lowers");
+        assert!(m.validate().is_empty(), "{:?}", m.validate());
+        let mut init = vec![Vec::new(); TAPES];
+        init[REG] = enc.init_reg(SlotMap::of(&prog).n_slots());
+        init[WORK] = enc.init_work();
+        let (tapes, final_state, status, _) = simulate_final(&m, &init, CAPS);
+        assert_eq!(status, Status::Halted);
+        assert_ne!(final_state, overflow);
+        assert_eq!(decode_tape_ty(&tapes, &Ty::Int, &enc), Some(Value::Int(-11)));
+    }
+
+    #[test]
+    fn signed_tm_agrees_across_o0_and_o2_live_frames() {
+        use crate::core::Core;
+        use crate::interp::eval;
+        use crate::tm::rxm::{DEFAULT_CAPS as RXM_DEFAULT_CAPS, RxmRun, decode_rxm_ty_reason, run_rxm};
+        use crate::tm::{
+            EncodingKind, OptConfig, OptLevel, RxmForm, TM_DEFAULT_CAPS, TmRun, decode_tape_ty, lower_program_with,
+            run_tm_described_program_as,
+        };
+        use crate::ty::Ty;
+        use crate::value::Value;
+
+        let var = |s: &str| Core::Var(0, s.into());
+        let int = |v: i64| Core::Int(0, v);
+        let bin = |op, a, b| Core::BinOp(0, op, Box::new(a), Box::new(b));
+        let call = |name: &str, args| Core::Apply(0, Box::new(var(name)), args);
+        let let_ = |name: &str, val, body| Core::Let {
+            id: 0,
+            name: name.into(),
+            mutable: false,
+            value: Box::new(val),
+            body: Box::new(body),
+        };
+
+        // Recursive signed program using IAdd, ISub, IMul, IDiv, IMod, ILt, IntToNat and NatToInt,
+        // with locals both live (`keep`) and dead (`n`, `step`, `tmp`) across the recursive call.
+        let body = Core::If(
+            0,
+            Box::new(bin(BinOp::ILt, var("n"), int(1))),
+            Box::new(int(-2)),
+            Box::new(let_(
+                "keep",
+                bin(
+                    BinOp::IAdd,
+                    bin(BinOp::IDiv, bin(BinOp::IMul, var("n"), int(-3)), int(2)),
+                    bin(BinOp::IMod, var("n"), int(-2)),
+                ),
+                let_(
+                    "step",
+                    bin(BinOp::ISub, var("n"), int(1)),
+                    let_(
+                        "tmp",
+                        call("$int", vec![call("$nat", vec![var("step")])]),
+                        bin(BinOp::IAdd, call("f", vec![var("tmp")]), var("keep")),
+                    ),
+                ),
+            )),
+        );
+        let core = Core::LetRec {
+            id: 0,
+            name: "f".into(),
+            value: Box::new(Core::Lambda(0, vec!["n".into()], Box::new(body))),
+            body: Box::new(call("f", vec![int(3)])),
+        };
+
+        let expected = eval(&core).expect("reference evaluates");
+        assert_eq!(expected, Value::Int(-8));
+
+        let prog_o0 = lower_program_with(&core, OptConfig::for_level(OptLevel::O0)).expect("O0 lowers");
+        let prog_o2 = lower_program_with(&core, OptConfig::for_level(OptLevel::O2)).expect("O2 lowers");
+
+        for prog in [&prog_o0, &prog_o2] {
+            let sm = SlotMap::of(prog);
+            assert_eq!(sm.spare_slots().len(), 3, "signed mul/div/mod allocate 3 spare slots");
+            assert!(
+                sm.spare_slots().iter().all(|&s| s > sm.n_loc()),
+                "spares {:?} must stay outside Loc bank 1..={}",
+                sm.spare_slots(),
+                sm.n_loc()
+            );
+            let RxmRun::Ran(outcome) = run_rxm(prog, RXM_DEFAULT_CAPS) else {
+                panic!("expected rxm to halt");
+            };
+            assert_eq!(decode_rxm_ty_reason(&outcome, &Ty::Int), Ok(expected.clone()));
+        }
+
+        let live = cleanup::live_locs_at_calls(&prog_o2).expect("liveness accepts O2 signed program");
+        assert!(
+            live.iter().any(|locs| locs.len() < SlotMap::of(&prog_o2).n_loc() as usize),
+            "at least one call site must save fewer Locs than the full bank: {live:?}"
+        );
+
+        for (kind, enc) in
+            [(EncodingKind::Unary, &Unary::default() as &dyn Encoding), (EncodingKind::Binary, &Binary::default())]
+        {
+            assert_ne!(
+                lower_tm_mapped_with(&prog_o2, enc, FrameMode::LiveLocs),
+                lower_tm_mapped_with(&prog_o2, enc, FrameMode::FullBank),
+                "{kind:?}: LiveLocs must be active, not a FullBank fallback"
+            );
+
+            let o0 =
+                run_tm_described_program_as(&prog_o0, RxmForm::AsBuilt, kind, Ty::Int, TM_DEFAULT_CAPS).expect("O0");
+            let o2_full = run_tm_described_program_as(&prog_o2, RxmForm::AsBuilt, kind, Ty::Int, TM_DEFAULT_CAPS)
+                .expect("O2 full-bank");
+            let o2_live = run_tm_described_program_as(&prog_o2, RxmForm::Optimized, kind, Ty::Int, TM_DEFAULT_CAPS)
+                .expect("O2 live-frames");
+
+            for (label, desc) in [("O0", &o0), ("O2 full", &o2_full), ("O2 live", &o2_live)] {
+                let TmRun::Ran { tapes } = &desc.run else {
+                    panic!("{kind:?} {label}: expected Ran, got {:?}", desc.run);
+                };
+                assert_eq!(decode_tape_ty(tapes, &Ty::Int, enc), Some(expected.clone()), "{kind:?} {label}");
+                assert!(
+                    tapes[crate::tm::build::STACK].snapshot().0.iter().all(|&c| c == crate::tm::machine::BLANK),
+                    "{kind:?} {label}: STACK must be empty on halt"
+                );
+            }
+            assert!(
+                o2_live.steps < o2_full.steps,
+                "{kind:?}: live frames ({}) must beat full-bank ({})",
+                o2_live.steps,
+                o2_full.steps
+            );
         }
     }
 }

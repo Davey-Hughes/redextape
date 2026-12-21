@@ -40,11 +40,23 @@ use redextape_core::tm::{
 /// spans all three regions and forces seeks and rewinds across several fields.
 const REGS: &[Reg] = &[Reg::Rr, Reg::Loc(0), Reg::Loc(1), Reg::Arg(0)];
 
-/// One representative per `BinOp` CLASS, not all eleven. `Add` is the plain arithmetic shape; `Sub`
-/// alone truncates at zero; `Mul` alone uses `rd` as a scratch counter while `ra`/`rb` are still live;
-/// `Lt` stands for the comparison family, which all derive from the same `monus`/`is_zero` primitive.
-/// `Div` and `Mod` each loop over `rd` as the running remainder (unary) and spin on a zero divisor.
-const BIN_OPS: &[BinOp] = &[BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Lt, BinOp::Div, BinOp::Mod];
+/// One representative per `BinOp` class across unsigned and signed arithmetic, comparisons (including
+/// `IEq` for the `writes_through_spare` equality path), and division/remainder.
+const BIN_OPS: &[BinOp] = &[
+    BinOp::Add,
+    BinOp::Sub,
+    BinOp::Mul,
+    BinOp::Lt,
+    BinOp::Div,
+    BinOp::Mod,
+    BinOp::IAdd,
+    BinOp::ISub,
+    BinOp::IMul,
+    BinOp::IDiv,
+    BinOp::IMod,
+    BinOp::ILt,
+    BinOp::IEq,
+];
 
 /// The widths swept for UNARY. Small on purpose: a narrow bank makes overflow the COMMON case rather
 /// than a rare one, which is the regime the guard exists for. Width 2 is the narrowest that can hold
@@ -103,18 +115,41 @@ fn literals_for(capacity: u64) -> Vec<u64> {
     v
 }
 
+const fn zigzag_decode(u: u64) -> i64 {
+    (u >> 1).cast_signed() ^ -(u & 1).cast_signed()
+}
+
+/// Signed boundary literals relative to `capacity`: `0`, `-1`, `1`, the largest-ZigZag fit edge, and
+/// the first ZigZag overflow edge.
+fn signed_literals_for(capacity: u64) -> Vec<i64> {
+    let mut v = vec![0, -1, 1, zigzag_decode(capacity.saturating_sub(1)), zigzag_decode(capacity)];
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
+fn is_seed(i: &Instr) -> bool {
+    matches!(i, Instr::Li(..) | Instr::LiInt(..))
+}
+
 /// Every instruction in the alphabet, at a given `(encoding kind, width)`. `Jz`/`Jmp`/`Call` target the
 /// single label at index 0, which is enough to close a loop.
 fn alphabet(kind: EncodingKind, width: usize) -> Vec<Instr> {
+    let cap = capacity(kind, width);
     let mut out = Vec::new();
     for &d in REGS {
-        for &n in &literals_for(capacity(kind, width)) {
+        for &n in &literals_for(cap) {
             out.push(Instr::Li(d, n));
+        }
+        for &v in &signed_literals_for(cap) {
+            out.push(Instr::LiInt(d, v));
         }
         out.push(Instr::Nil(d));
         out.push(Instr::Jz(d, "L".to_string()));
         for &s in REGS {
             out.push(Instr::Mov(d, s));
+            out.push(Instr::NatToInt(d, s));
+            out.push(Instr::IntToNat(d, s));
             out.push(Instr::Head(d, s));
             out.push(Instr::Tail(d, s));
             out.push(Instr::IsEmpty(d, s));
@@ -402,25 +437,46 @@ fn every_single_instruction_program_keeps_the_bank_well_formed() {
 #[test]
 fn every_seeded_two_instruction_program_keeps_the_bank_well_formed() {
     let caps = FAST_CAPS;
-    let mut checked = 0usize;
+    let mut work: Vec<(EncodingKind, usize, Instr)> = Vec::new();
     for (kind, widths) in sweep_targets() {
         let name = kind.name();
         for &width in widths {
             let alpha = alphabet(kind, width);
-            let enc = kind.at(width);
-            let seeds: Vec<&Instr> = alpha.iter().filter(|i| matches!(i, Instr::Li(..))).collect();
-            assert!(!seeds.is_empty(), "the alphabet must contain `Li` seeds at width {width} ({name})");
-            for seed in &seeds {
-                for second in &alpha {
-                    let p = Program { code: vec![(*seed).clone(), second.clone()], labels: vec![("L".to_string(), 0)] };
-                    if let Err(why) = check(&p, enc.as_ref(), caps) {
-                        panic!("width {width} ({name}), program `{}`: {why}", describe(&p));
-                    }
-                    checked += 1;
-                }
+            let seeds: Vec<Instr> = alpha.into_iter().filter(is_seed).collect();
+            assert!(!seeds.is_empty(), "the alphabet must contain `Li`/`LiInt` seeds at width {width} ({name})");
+            for seed in seeds {
+                work.push((kind, width, seed));
             }
         }
     }
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    let chunk_size = work.len().div_ceil(workers).max(1);
+    let checked: usize = std::thread::scope(|scope| {
+        let handles: Vec<_> = work
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || -> usize {
+                    let mut count = 0usize;
+                    for (kind, width, seed) in chunk {
+                        let alpha = alphabet(*kind, *width);
+                        let enc = kind.at(*width);
+                        for second in &alpha {
+                            let p = Program {
+                                code: vec![seed.clone(), second.clone()],
+                                labels: vec![("L".to_string(), 0)],
+                            };
+                            if let Err(why) = check(&p, enc.as_ref(), caps) {
+                                panic!("width {width} ({}), program `{}`: {why}", kind.name(), describe(&p));
+                            }
+                            count += 1;
+                        }
+                    }
+                    count
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).sum()
+    });
     let expected: usize = sweep_targets()
         .iter()
         .map(|&(kind, widths)| {
@@ -428,13 +484,13 @@ fn every_seeded_two_instruction_program_keeps_the_bank_well_formed() {
                 .iter()
                 .map(|&w| {
                     let a = alphabet(kind, w);
-                    a.iter().filter(|i| matches!(i, Instr::Li(..))).count() * a.len()
+                    a.iter().filter(|i| is_seed(i)).count() * a.len()
                 })
                 .sum::<usize>()
         })
         .sum();
     assert_eq!(checked, expected, "the seeded sweep covered fewer pairs than the alphabet defines");
-    println!("exhaustive over {checked} (Li-seeded length-2 program, encoding, width) triples");
+    println!("exhaustive over {checked} (Li/LiInt-seeded length-2 program, encoding, width) triples");
 }
 
 /// The TM text form round-trips every machine the length-1 sweep builds. That `parse_tm_full` of

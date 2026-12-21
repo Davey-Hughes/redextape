@@ -37,11 +37,35 @@ pub trait Encoding {
     /// (`writes_through_spare`). Every other shape is promised to work, `rd` equal to either or both
     /// operands included; `tests/tm_repeated_registers.rs` holds both encodings to it.
     fn arith(&self, b: &mut Builder, entry: StateId, exit: StateId, op: BinOp, ra: Slot, rb: Slot, rd: Slot);
-    /// `slot rd <- (ra `op` rb) as 0/1` for a comparison `BinOp` (Eq/Ne/Lt/Le/Gt/Ge).
-    /// PRECONDITION: for `Eq`/`Ne`, `rd` distinct from `ra` and `rb` (both encodings park an
-    /// intermediate boolean in `rd` while `ra`/`rb` are still being read); `lower_tm` supplies a fresh
-    /// destination there. `Lt`/`Le`/`Gt`/`Ge` write `rd` last and are promised to work with `rd` equal to
-    /// either or both operands.
+    /// `slot rd <- (ra `op` rb)` for a signed arithmetic `BinOp` (`IAdd`/`ISub`/`IMul`/`IDiv`/`IMod`)
+    /// over ZigZag-encoded words. A zero divisor for `IDiv`/`IMod` spins in a fault state, with `rd`
+    /// unwritten.
+    /// PRECONDITION: `spares.len() >= 2` for `IAdd`/`ISub`, `>= 3` for `IMul`/`IDiv`/`IMod`, with the
+    /// spare slots pairwise distinct and each distinct from `ra`, `rb`, and `rd`. Safe when `rd` equals
+    /// `ra`, `rb`, or both.
+    fn signed_arith(
+        &self,
+        b: &mut Builder,
+        entry: StateId,
+        exit: StateId,
+        op: BinOp,
+        ra: Slot,
+        rb: Slot,
+        rd: Slot,
+        spares: &[Slot],
+    );
+    /// `slot rd <- zigzag(rs)` (`Nat` -> `Int`), overflowing if `2 * rs` exceeds the field width.
+    /// Safe when `rd == rs`.
+    fn nat_to_int(&self, b: &mut Builder, entry: StateId, exit: StateId, rs: Slot, rd: Slot);
+    /// `slot rd <- unzigzag(rs)` (`Int` -> `Nat`). Negative inputs (odd `ZigZag` words) have no `Nat`
+    /// value and spin in a fault state (`HitCap`). Safe when `rd == rs`.
+    fn int_to_nat(&self, b: &mut Builder, entry: StateId, exit: StateId, rs: Slot, rd: Slot);
+    /// `slot rd <- (ra `op` rb) as 0/1` for a comparison `BinOp` (`Eq`/`Ne`/`Lt`/`Le`/`Gt`/`Ge` or
+    /// signed `IEq`/`INe`/`ILt`/`ILe`/`IGt`/`IGe`).
+    /// PRECONDITION: for `Eq`/`Ne`/`IEq`/`INe`, `rd` distinct from `ra` and `rb` (both encodings park
+    /// an intermediate boolean in `rd` while `ra`/`rb` are still being read); `lower_tm` supplies a
+    /// fresh destination there. `Lt`/`Le`/`Gt`/`Ge` and `ILt`/`ILe`/`IGt`/`IGe` write `rd` last and are
+    /// promised to work with `rd` equal to either or both operands.
     fn compare(&self, b: &mut Builder, entry: StateId, exit: StateId, op: BinOp, ra: Slot, rb: Slot, rd: Slot);
     /// Decode field `slot` of a materialized `reg` tape to the number it holds — the reading is the
     /// encoding's own (`Unary` counts marks, `Binary` folds digits). `None` if the field is absent or

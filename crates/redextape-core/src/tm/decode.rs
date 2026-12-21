@@ -617,4 +617,96 @@ mod tests {
         assert_eq!(reached, (0..5).collect());
         assert_eq!(walked, conses.len(), "one walk per cell");
     }
+
+    /// Build a cons-list of signed literals in `Rr` via `LiInt` + `Cons`.
+    fn build_int_list_prog(vs: &[i64]) -> Program {
+        let r0 = Reg::Loc(0);
+        let r1 = Reg::Loc(1);
+        let mut code = vec![Instr::Nil(r0)];
+        for (i, &v) in vs.iter().rev().enumerate() {
+            let prev = if i == 0 { r0 } else { Reg::Loc((i + 1) as u32) };
+            let dst = if i + 1 == vs.len() { Reg::Rr } else { Reg::Loc((i + 2) as u32) };
+            code.push(Instr::LiInt(r1, v));
+            code.push(Instr::Cons(dst, r1, prev));
+        }
+        code.push(Instr::Halt);
+        Program { code, labels: vec![] }
+    }
+
+    fn run_with_enc(prog: &Program, enc: &dyn Encoding) -> Vec<Tape> {
+        use crate::tm::lower_tm::lower_tm_guarded;
+        use crate::tm::sim::Status;
+        let (m, overflow) = lower_tm_guarded(prog, enc).expect("lowers");
+        let mut init = vec![Vec::new(); TAPES];
+        init[REG] = enc.init_reg(SlotMap::of(prog).n_slots());
+        init[WORK] = enc.init_work();
+        let (tapes, final_state, status, _) = simulate_final(&m, &init, CAPS);
+        assert_eq!(status, Status::Halted);
+        assert_ne!(final_state, overflow);
+        tapes
+    }
+
+    #[test]
+    fn compound_list_of_ints_decodes_zigzag_under_both_encodings() {
+        use crate::tm::encoding::Binary;
+        use crate::ty::Ty;
+        use std::rc::Rc;
+        let list_of_ints = |vs: &[i64]| -> Value {
+            vs.iter().rev().fold(Value::Nil, |t, &h| Value::Cons(Rc::new(Value::Int(h)), Rc::new(t)))
+        };
+        let ty = Ty::List(Box::new(Ty::Int));
+
+        let small = [-1, 0, 1, -2];
+        let small_prog = build_int_list_prog(&small);
+        let small_want = list_of_ints(&small);
+        for enc in [Box::new(Unary::at(16)) as Box<dyn Encoding>, Box::new(Binary::at(8))] {
+            let tapes = run_with_enc(&small_prog, &*enc);
+            assert_eq!(decode_tape_reason(&tapes, &small_want, &*enc), Ok(small_want.clone()));
+            assert_eq!(decode_tape_ty(&tapes, &ty, &*enc), Some(small_want.clone()));
+            assert_eq!(decode_tape_ty_opaque(&tapes, &ty, &*enc), Some(small_want.clone()));
+            assert_eq!(decode_tape_ty_file_reason(&tapes, &ty, &*enc), Ok(small_want.clone()));
+        }
+
+        let bounds = [i64::MIN, i64::MAX];
+        let bounds_prog = build_int_list_prog(&bounds);
+        let bounds_want = list_of_ints(&bounds);
+        let bin64 = Binary::default();
+        let tapes = run_with_enc(&bounds_prog, &bin64);
+        assert_eq!(decode_tape_reason(&tapes, &bounds_want, &bin64), Ok(bounds_want.clone()));
+        assert_eq!(decode_tape_ty(&tapes, &ty, &bin64), Some(bounds_want.clone()));
+        assert_eq!(decode_tape_ty_opaque(&tapes, &ty, &bin64), Some(bounds_want.clone()));
+        assert_eq!(decode_tape_ty_file_reason(&tapes, &ty, &bin64), Ok(bounds_want));
+    }
+
+    #[test]
+    fn result_heap_runs_treats_int_list_elements_as_leaves() {
+        use crate::tm::encoding::Binary;
+        use crate::ty::Ty;
+        let (r0, r1, r2) = (Reg::Loc(0), Reg::Loc(1), Reg::Loc(2));
+        // Cell 1 is garbage (`zz(-3) = 5`); cell 2 is `[2]` (`zz(2) = 4`); cell 3 is `[-1, 2]` whose
+        // head word `zz(-1) = 1` numerically equals pointer 1 and must not reach the garbage cell.
+        let prog = Program {
+            code: vec![
+                Instr::Nil(r0),
+                Instr::LiInt(r1, -3),
+                Instr::Cons(r2, r1, r0),
+                Instr::LiInt(r1, 2),
+                Instr::Cons(r2, r1, r0),
+                Instr::LiInt(r1, -1),
+                Instr::Cons(Reg::Rr, r1, r2),
+                Instr::Halt,
+            ],
+            labels: vec![],
+        };
+        let ty = Ty::List(Box::new(Ty::Int));
+        for enc in [Box::new(Unary::default()) as Box<dyn Encoding>, Box::new(Binary::default())] {
+            let tapes = run_with_enc(&prog, &*enc);
+            let heap = tapes[HEAP].snapshot().0;
+            assert_eq!(enc.parse_heap_cells(&heap), vec![(5, 0), (4, 0), (1, 2)]);
+            let runs = result_heap_runs(&tapes, &ty, &*enc);
+            let cells: Vec<Vec<(u64, u64)>> =
+                runs.iter().map(|&(from, to)| enc.parse_heap_cells(&heap[from..to])).collect();
+            assert_eq!(cells, [vec![(4, 0), (1, 2)]]);
+        }
+    }
 }

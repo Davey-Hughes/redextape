@@ -23,7 +23,7 @@ use redextape_core::tm::{
     lower_tm_guarded, lower_tm_mapped, n_slots_of, parse_tm_full, print_instr, print_tm_with, run_rxm,
     run_tm_described_program, run_tm_described_program_at,
 };
-use redextape_core::trace::RxmCursor;
+use redextape_core::trace::{RxmCursor, RxmStatus, WordTag};
 use redextape_core::ty::Ty;
 
 const RR: Reg = Reg::Rr;
@@ -62,6 +62,39 @@ const BIN_OPS: [BinOp; 11] = [
     BinOp::Ge,
 ];
 
+const ALL_BIN_OPS: [BinOp; 22] = [
+    BinOp::Add,
+    BinOp::Sub,
+    BinOp::Mul,
+    BinOp::Div,
+    BinOp::Mod,
+    BinOp::Eq,
+    BinOp::Ne,
+    BinOp::Lt,
+    BinOp::Le,
+    BinOp::Gt,
+    BinOp::Ge,
+    BinOp::IAdd,
+    BinOp::ISub,
+    BinOp::IMul,
+    BinOp::IDiv,
+    BinOp::IMod,
+    BinOp::IEq,
+    BinOp::INe,
+    BinOp::ILt,
+    BinOp::ILe,
+    BinOp::IGt,
+    BinOp::IGe,
+];
+
+const fn zigzag_encode(v: i64) -> u64 {
+    ((v << 1) ^ (v >> 63)).cast_unsigned()
+}
+
+const fn zigzag_encode_i128(v: i128) -> u128 {
+    ((v << 1) ^ (v >> 127)).cast_unsigned()
+}
+
 /// What one run reports, in a form both sides can be put in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Seen {
@@ -79,12 +112,15 @@ struct Rxm {
     /// `None` when the program faults.
     regs: Option<Vec<u64>>,
     heap: Vec<(u64, u64)>,
-    /// The largest word any register held (or exact `add`/`mul` result before `u64` saturation) at any
-    /// step: what decides whether the program fits a width. Every value a machine stores — a literal, a
-    /// result, a cell or box pointer, a word copied to the heap or a box — passes through a register, so
-    /// the registers bound them all; keeping `u128` lets a saturating `add` or `mul` reach `>= 2^64` so
-    /// `fits` predicts `Overflow` at width 64 too.
+    /// The largest word any register held (or exact `add`/`mul`/signed result before `u64` saturation)
+    /// at any step: what decides whether the program fits a width. Every value a machine stores — a
+    /// literal, a result, a cell or box pointer, a word copied to the heap or a box — passes through a
+    /// register, so the registers bound them all; keeping `u128` lets an overflowing op reach `>= 2^64`
+    /// so `fits` predicts `Overflow` at width 64 too.
     max_word: u128,
+    /// `(a, b)` operands of executed non-zero-divisor `IMod` instructions: `Binary` overflows on
+    /// `(-2^(w-1)) % (-1)` at every width `w <= 64`.
+    imod_ops: Vec<(i64, i64)>,
 }
 
 fn with_halt(body: &[Instr]) -> Program {
@@ -101,12 +137,21 @@ fn reg_in(cursor: &RxmCursor<Program>, r: Reg) -> u64 {
     }
 }
 
+fn tag_in(cursor: &RxmCursor<Program>, r: Reg) -> WordTag {
+    match r {
+        Reg::Rr => cursor.rr_tag(),
+        Reg::Loc(k) => cursor.local_tags().get(k as usize).copied().unwrap_or_default(),
+        Reg::Arg(k) => cursor.arg_tags().get(k as usize).copied().unwrap_or_default(),
+    }
+}
+
 /// `run_rxm` returns only `rr`, so each register is read by a run of its own that ends with a `mov` of
 /// it into `rr`. A `halt` or `ret` inside `body` (a `ret` with no caller ends the run as `halt` does)
 /// jumps to that `mov` instead, so the register is read wherever the run ends.
 fn rxm_of(body: &[Instr], observe: &[Reg]) -> Rxm {
     let mut cursor = RxmCursor::new(with_halt(body), DEFAULT_CAPS);
     let mut max_word: u128 = 0;
+    let mut imod_ops = Vec::new();
     loop {
         let exact = match body.get(cursor.pc()) {
             Some(Instr::Bin(BinOp::Add, _, ra, rb)) => {
@@ -115,14 +160,59 @@ fn rxm_of(body: &[Instr], observe: &[Reg]) -> Rxm {
             Some(Instr::Bin(BinOp::Mul, _, ra, rb)) => {
                 Some(u128::from(reg_in(&cursor, *ra)) * u128::from(reg_in(&cursor, *rb)))
             }
+            Some(Instr::Bin(BinOp::IAdd, _, ra, rb)) => {
+                let a = i128::from(reg_in(&cursor, *ra).cast_signed());
+                let b = i128::from(reg_in(&cursor, *rb).cast_signed());
+                Some(zigzag_encode_i128(a + b))
+            }
+            Some(Instr::Bin(BinOp::ISub, _, ra, rb)) => {
+                let a = i128::from(reg_in(&cursor, *ra).cast_signed());
+                let b = i128::from(reg_in(&cursor, *rb).cast_signed());
+                Some(zigzag_encode_i128(a - b))
+            }
+            Some(Instr::Bin(BinOp::IMul, _, ra, rb)) => {
+                let a = i128::from(reg_in(&cursor, *ra).cast_signed());
+                let b = i128::from(reg_in(&cursor, *rb).cast_signed());
+                Some(zigzag_encode_i128(a * b))
+            }
+            Some(Instr::Bin(BinOp::IDiv, _, ra, rb)) => {
+                let b = reg_in(&cursor, *rb).cast_signed();
+                (b != 0).then(|| {
+                    let a = i128::from(reg_in(&cursor, *ra).cast_signed());
+                    zigzag_encode_i128(a / i128::from(b))
+                })
+            }
+            Some(Instr::Bin(BinOp::IMod, _, ra, rb)) => {
+                let (a, b) = (reg_in(&cursor, *ra).cast_signed(), reg_in(&cursor, *rb).cast_signed());
+                if b != 0 {
+                    imod_ops.push((a, b));
+                    Some(zigzag_encode_i128(i128::from(a) % i128::from(b)))
+                } else {
+                    None
+                }
+            }
+            Some(Instr::NatToInt(_, rs)) => Some(zigzag_encode_i128(i128::from(reg_in(&cursor, *rs)))),
             _ => None,
         };
+        if let Some(w) = exact {
+            max_word = max_word.max(w);
+        }
         if cursor.next().is_none() {
             break;
         }
-        let word = exact.unwrap_or_else(|| cursor.wrote().map_or(0, |r| u128::from(reg_in(&cursor, r))));
-        max_word = max_word.max(word);
+        if exact.is_none()
+            && let Some(r) = cursor.wrote()
+        {
+            let raw = reg_in(&cursor, r);
+            let word = if tag_in(&cursor, r) == WordTag::Signed {
+                u128::from(zigzag_encode(raw.cast_signed()))
+            } else {
+                u128::from(raw)
+            };
+            max_word = max_word.max(word);
+        }
     }
+    let halted = cursor.status() == Some(&RxmStatus::Halted);
     let mut regs = Vec::new();
     let mut heap = Vec::new();
     let end = "$end".to_string();
@@ -138,14 +228,19 @@ fn rxm_of(body: &[Instr], observe: &[Reg]) -> Rxm {
         code.push(Instr::Halt);
         match run_rxm(&Program { code, labels: vec![(end.clone(), body.len())] }, DEFAULT_CAPS) {
             RxmRun::Ran(out) => {
-                regs.push(out.result);
+                let val = if halted && tag_in(&cursor, r) == WordTag::Signed {
+                    zigzag_encode(out.result.cast_signed())
+                } else {
+                    out.result
+                };
+                regs.push(val);
                 heap = out.heap;
             }
-            RxmRun::Fault(_) => return Rxm { regs: None, heap: Vec::new(), max_word },
+            RxmRun::Fault(_) => return Rxm { regs: None, heap: Vec::new(), max_word, imod_ops },
             RxmRun::HitCap => panic!("run_rxm capped on a straight-line program"),
         }
     }
-    Rxm { regs: Some(regs), heap, max_word }
+    Rxm { regs: Some(regs), heap, max_word, imod_ops }
 }
 
 /// Whether `word` fits a field `width` cells wide: unary holds `0..width`, binary `0..2^width`.
@@ -158,7 +253,10 @@ fn fits(kind: EncodingKind, width: usize, word: u128) -> bool {
 
 /// What the machine must report at `width`, given what `run_rxm` said.
 fn expected(rxm: &Rxm, kind: EncodingKind, width: usize) -> Seen {
-    if !fits(kind, width, rxm.max_word) {
+    let binary_imod_min = kind == EncodingKind::Binary
+        && (1..=64).contains(&width)
+        && rxm.imod_ops.iter().any(|&(a, b)| b == -1 && i128::from(a) == -(1i128 << (width - 1)));
+    if !fits(kind, width, rxm.max_word) || binary_imod_min {
         return Seen::Overflow;
     }
     match &rxm.regs {
@@ -254,8 +352,9 @@ fn check_at(body: &[Instr], observe: &[Reg], rxm: &Rxm, kind: EncodingKind, widt
 /// `edge` is set.
 fn check(body: &[Instr], observe: &[Reg], edge: bool) {
     let rxm = rxm_of(body, observe);
+    let fitted_steps = if rxm.max_word >= (1u128 << 32) { WIDE_STEPS } else { STEPS };
     for kind in [EncodingKind::Unary, EncodingKind::Binary] {
-        check_at(body, observe, &rxm, kind, None, STEPS);
+        check_at(body, observe, &rxm, kind, None, fitted_steps);
         check_at(body, observe, &rxm, kind, Some(16), STEPS);
         if edge {
             check_at(body, observe, &rxm, kind, Some(4), STEPS);
@@ -344,6 +443,83 @@ fn repeated_registers_match_rxm_gt() {
 #[test]
 fn repeated_registers_match_rxm_ge() {
     bin_op_matches_rxm(BinOp::Ge);
+}
+
+const SIGNED_EDGE_PAIR: (i64, i64) = (-3, 2);
+const SIGNED_PAIRS: [(i64, i64); 7] = [(-3, 2), (2, -3), (-3, -2), (0, -2), (-5, 0), (-8, -1), (i64::MIN, -1)];
+
+fn signed_operands(ra: Reg, x: i64, rb: Reg, y: i64) -> Vec<Instr> {
+    let mut body: Vec<Instr> = REGS.iter().map(|&r| Instr::LiInt(r, 1)).collect();
+    body.push(Instr::LiInt(ra, x));
+    body.push(Instr::LiInt(rb, y));
+    body
+}
+
+fn signed_bin_op_matches_rxm(op: BinOp, pairs: &[(i64, i64)]) {
+    for (rd, ra, rb) in every_triple() {
+        for &(x, y) in pairs {
+            let mut body = signed_operands(ra, x, rb, y);
+            body.push(Instr::Bin(op, rd, ra, rb));
+            let edge = (x, y) == SIGNED_EDGE_PAIR || x == i64::MIN || x == i64::MAX || (x, y) == (-8, -1);
+            check(&body, &REGS, edge);
+        }
+    }
+}
+
+#[test]
+fn signed_iadd_matches_rxm() {
+    signed_bin_op_matches_rxm(BinOp::IAdd, &SIGNED_PAIRS);
+}
+
+#[test]
+fn signed_isub_matches_rxm() {
+    const SUB_PAIRS: [(i64, i64); 7] = [(-3, 2), (2, -3), (-3, -2), (0, -2), (-5, 0), (-8, -1), (i64::MIN, 1)];
+    signed_bin_op_matches_rxm(BinOp::ISub, &SUB_PAIRS);
+}
+
+#[test]
+fn signed_imul_matches_rxm() {
+    signed_bin_op_matches_rxm(BinOp::IMul, &SIGNED_PAIRS);
+}
+
+#[test]
+fn signed_idiv_matches_rxm() {
+    signed_bin_op_matches_rxm(BinOp::IDiv, &SIGNED_PAIRS);
+}
+
+#[test]
+fn signed_imod_matches_rxm() {
+    signed_bin_op_matches_rxm(BinOp::IMod, &SIGNED_PAIRS);
+}
+
+#[test]
+fn signed_comparisons_match_rxm() {
+    const CMP_PAIRS: [(i64, i64); 7] = [(-3, 2), (2, -3), (-3, -3), (-3, -2), (0, -2), (8, -9), (i64::MIN, i64::MAX)];
+    for op in [BinOp::IEq, BinOp::INe, BinOp::ILt, BinOp::ILe, BinOp::IGt, BinOp::IGe] {
+        signed_bin_op_matches_rxm(op, &CMP_PAIRS);
+    }
+}
+
+#[test]
+fn signed_conversions_match_rxm() {
+    let nat_inputs: [u64; 6] = [0, 1, 2, 7, 8, i64::MAX as u64 + 1];
+    let int_inputs: [i64; 7] = [0, 1, 7, -1, -8, -9, i64::MIN];
+    for (rd, rs) in every_pair() {
+        for &n in &nat_inputs {
+            let mut body: Vec<Instr> = REGS.iter().map(|&r| Instr::Li(r, 1)).collect();
+            body.push(Instr::Li(rd, 2));
+            body.push(Instr::Li(rs, n));
+            body.push(Instr::NatToInt(rd, rs));
+            check(&body, &REGS, n == 2 || n > i64::MAX as u64);
+        }
+        for &v in &int_inputs {
+            let mut body: Vec<Instr> = REGS.iter().map(|&r| Instr::LiInt(r, -1)).collect();
+            body.push(Instr::LiInt(rd, -2));
+            body.push(Instr::LiInt(rs, v));
+            body.push(Instr::IntToNat(rd, rs));
+            check(&body, &REGS, v == 7 || v == i64::MIN);
+        }
+    }
 }
 
 /// `mov rd, rs` over all 16 choices: the identity when they are the same.
@@ -494,27 +670,29 @@ fn a_repeated_register_inside_a_call() {
     }
 }
 
-/// Which instructions write through the spare field, written out from the table of what each gadget
-/// needs rather than asked of the compiler.
-fn needs_the_spare(i: &Instr) -> bool {
+/// How many spare fields each instruction shape requests (`0..=3`), from the gadget table rather than
+/// asked of the compiler.
+fn spares_needed(i: &Instr) -> u32 {
     match i {
-        Instr::Bin(BinOp::Div | BinOp::Eq | BinOp::Ne, d, a, b) => d == a || d == b,
-        Instr::Bin(BinOp::Mod, d, _, b) => d == b,
-        Instr::Bin(BinOp::Mul, d, a, b) => d == a && d == b,
-        Instr::Box(d, s) | Instr::BoxGet(d, s) => d == s,
-        _ => false,
+        Instr::Bin(BinOp::IMul | BinOp::IDiv | BinOp::IMod, ..) => 3,
+        Instr::Bin(BinOp::IAdd | BinOp::ISub, ..) => 2,
+        Instr::Bin(BinOp::Div | BinOp::Eq | BinOp::Ne | BinOp::IEq | BinOp::INe, d, a, b) if d == a || d == b => 1,
+        Instr::Bin(BinOp::Mod, d, _, b) if d == b => 1,
+        Instr::Bin(BinOp::Mul, d, a, b) if d == a && d == b => 1,
+        Instr::Box(d, s) | Instr::BoxGet(d, s) if d == s => 1,
+        _ => 0,
     }
 }
 
 /// Every instruction over every register choice. A program in which nothing repeats its destination
 /// in a listed shape keeps its field count, which is what keeps its machine and its `.tm` text the same
-/// byte for byte; one that does gets exactly one field more.
+/// byte for byte; signed ops and aliased shapes add 1–3 spares.
 #[test]
 fn only_the_listed_shapes_add_a_field() {
     let l = || "L".to_string();
     let mut shapes = vec![Instr::Halt, Instr::Ret, Instr::Jmp(l()), Instr::Call(l()), Instr::Fail(l())];
     for (d, a, b) in every_triple() {
-        for op in BIN_OPS {
+        for op in ALL_BIN_OPS {
             shapes.push(Instr::Bin(op, d, a, b));
         }
         shapes.push(Instr::Cons(d, a, b));
@@ -522,6 +700,8 @@ fn only_the_listed_shapes_add_a_field() {
     for (d, s) in every_pair() {
         shapes.extend([
             Instr::Mov(d, s),
+            Instr::NatToInt(d, s),
+            Instr::IntToNat(d, s),
             Instr::Head(d, s),
             Instr::Tail(d, s),
             Instr::IsEmpty(d, s),
@@ -531,43 +711,56 @@ fn only_the_listed_shapes_add_a_field() {
         ]);
     }
     for r in REGS {
-        shapes.extend([Instr::Li(r, 1), Instr::Nil(r), Instr::Jz(r, l())]);
+        shapes.extend([Instr::Li(r, 1), Instr::LiInt(r, -1), Instr::Nil(r), Instr::Jz(r, l())]);
     }
-    let mut with_field = 0;
+    let total_shapes = shapes.len();
+    let mut counts = [0usize; 4];
     for instr in shapes {
         let mut code: Vec<Instr> = REGS.iter().map(|&r| Instr::Li(r, 1)).collect();
         code.push(instr.clone());
         code.push(Instr::Halt);
-        let want = 4 + u32::from(needs_the_spare(&instr));
-        with_field += usize::from(needs_the_spare(&instr));
+        let need = spares_needed(&instr);
+        let want = 4 + need;
+        counts[need as usize] += 1;
         assert_eq!(n_slots_of(&Program { code, labels: Vec::new() }), want, "{}", print_instr(&instr));
     }
-    // 28 each of `div`, `cmpeq` and `cmpne` (the 64 triples less the 36 with `rd` apart from both), 16
-    // `mod` (`rd = rb`), 4 `mul` (all three the same), 4 `box` and 4 `box_get`.
-    assert_eq!(with_field, 28 * 3 + 16 + 4 + 4 + 4, "the shapes that add a field");
+    assert_eq!(counts[1], 28 * 5 + 16 + 4 + 4 + 4, "shapes needing 1 spare");
+    assert_eq!(counts[2], 64 * 2, "shapes needing 2 spares");
+    assert_eq!(counts[3], 64 * 3, "shapes needing 3 spares");
+    assert_eq!(counts.iter().sum::<usize>(), total_shapes, "all shapes accounted for");
 }
 
-/// The copy into `rd` is billed to the instruction that needs it: one origin per state, and only the
-/// machine's `halt` and overflow-guard states belong to no instruction.
+/// The copy into `rd` (and all signed gadget states) is billed to the instruction that needs it:
+/// one origin per state, and only the machine's `halt` and overflow-guard states belong to no instruction.
 #[test]
 fn the_copy_belongs_to_its_instruction() {
-    let prog = with_halt(&[Instr::Li(R0, 7), Instr::Li(R1, 2), Instr::Bin(BinOp::Div, R0, R0, R1)]);
-    for kind in [EncodingKind::Unary, EncodingKind::Binary] {
-        let enc = kind.at(16);
-        let (m, origins) = lower_tm_mapped(&prog, enc.as_ref()).expect("not refused");
-        let (_, overflow) = lower_tm_guarded(&prog, enc.as_ref()).expect("not refused");
-        assert_eq!(origins.len(), m.states.len(), "{kind:?}: one origin per state");
-        let unbilled: Vec<usize> = (0..origins.len()).filter(|&s| origins[s].is_none()).collect();
-        for &s in &unbilled {
-            assert!(
-                m.states[s].accept || s == overflow as usize,
-                "{kind:?}: state {s} ({}) belongs to no instruction",
-                m.states[s].name
-            );
+    let cases = [
+        (vec![Instr::Li(R0, 7), Instr::Li(R1, 2), Instr::Bin(BinOp::Div, R0, R0, R1)], true),
+        (vec![Instr::LiInt(R0, -3), Instr::LiInt(R1, 2), Instr::Bin(BinOp::IEq, R0, R0, R1)], true),
+        (vec![Instr::LiInt(R0, -3), Instr::LiInt(R1, 2), Instr::Bin(BinOp::IAdd, R0, R0, R1)], false),
+        (vec![Instr::LiInt(R0, -3), Instr::LiInt(R1, 2), Instr::Bin(BinOp::IMul, R0, R0, R1)], false),
+    ];
+    for (body, has_spare_copy) in cases {
+        let prog = with_halt(&body);
+        for kind in [EncodingKind::Unary, EncodingKind::Binary] {
+            let enc = kind.at(16);
+            let (m, origins) = lower_tm_mapped(&prog, enc.as_ref()).expect("not refused");
+            let (_, overflow) = lower_tm_guarded(&prog, enc.as_ref()).expect("not refused");
+            assert_eq!(origins.len(), m.states.len(), "{kind:?}: one origin per state");
+            let unbilled: Vec<usize> = (0..origins.len()).filter(|&s| origins[s].is_none()).collect();
+            for &s in &unbilled {
+                assert!(
+                    m.states[s].accept || s == overflow as usize,
+                    "{kind:?}: state {s} ({}) belongs to no instruction",
+                    m.states[s].name
+                );
+            }
+            assert_eq!(unbilled.len(), 2, "{kind:?}: only `halt` and the overflow guard are unbilled");
+            if has_spare_copy {
+                let copy = m.states.iter().position(|s| s.name == "pc2.spare").expect("the copy's entry state");
+                assert_eq!(origins[copy], Some(2), "{kind:?}: the copy belongs to instruction 2");
+            }
         }
-        assert_eq!(unbilled.len(), 2, "{kind:?}: only `halt` and the overflow guard are unbilled");
-        let copy = m.states.iter().position(|s| s.name == "pc2.spare").expect("the copy's entry state");
-        assert_eq!(origins[copy], Some(2), "{kind:?}: the copy belongs to the `div`");
     }
 }
 

@@ -10,8 +10,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::pedantic)]
 
 use redextape_core::tm::{
-    BLANK, BOX, Binary, Builder, Encoding, HEAP, MARK, REG, SEP, STACK, StateId, TAPES, TM_DEFAULT_CAPS, TmStatus,
-    WORK, ZERO, simulate_final,
+    BLANK, BOX, Binary, Builder, Encoding, HEAP, MARK, REG, SEP, STACK, StateId, TAPES, TM_DEFAULT_CAPS, TmCaps,
+    TmStatus, WORK, ZERO, simulate_final,
 };
 
 /// Build a one-gadget machine over a `slots`-field bank at `width`, run it, and report every tape's
@@ -27,9 +27,10 @@ use redextape_core::tm::{
 /// allocated, even for a gadget under test that never itself reaches it in a given run — mirroring
 /// `tm.rs::attempt`'s `lower_tm_guarded`, which does the same for exactly this reason: a caller needs a
 /// stable id to compare against regardless of whether this particular run takes that path.
-fn run_gadget_raw(
+fn run_gadget_raw_capped(
     width: usize,
     slots: u32,
+    caps: TmCaps,
     body: impl FnOnce(&Binary, &mut Builder, StateId, StateId),
 ) -> (Vec<Vec<char>>, StateId, StateId, StateId, TmStatus) {
     let enc = Binary::at(width);
@@ -43,8 +44,16 @@ fn run_gadget_raw(
     let mut init = vec![Vec::new(); TAPES];
     init[REG] = enc.init_reg(slots);
     init[WORK] = enc.init_work();
-    let (tapes, final_state, status, _) = simulate_final(&m, &init, TM_DEFAULT_CAPS);
+    let (tapes, final_state, status, _) = simulate_final(&m, &init, caps);
     (tapes.iter().map(|t| t.snapshot().0).collect(), final_state, halt, overflow, status)
+}
+
+fn run_gadget_raw(
+    width: usize,
+    slots: u32,
+    body: impl FnOnce(&Binary, &mut Builder, StateId, StateId),
+) -> (Vec<Vec<char>>, StateId, StateId, StateId, TmStatus) {
+    run_gadget_raw_capped(width, slots, TM_DEFAULT_CAPS, body)
 }
 
 /// Turn `run_gadget_raw`'s status into a pass/fail verdict: `true` if the run reached the accept state,
@@ -116,12 +125,13 @@ fn run_gadget_expect_stuck(
 /// not merely "any non-accept halt" — that distinction is the whole point, since the latter would
 /// silently swallow a gadget stuck for an unrelated reason). Still PANICS on a halt anywhere else, so
 /// this keeps `require_accepted`'s guarantee for the one case it doesn't itself classify.
-fn run_gadget_or_overflow(
+fn run_gadget_or_overflow_capped(
     width: usize,
     slots: u32,
+    caps: TmCaps,
     body: impl FnOnce(&Binary, &mut Builder, StateId, StateId),
 ) -> Option<Result<Vec<char>, Vec<char>>> {
-    let (tapes, final_state, halt, overflow, status) = run_gadget_raw(width, slots, body);
+    let (tapes, final_state, halt, overflow, status) = run_gadget_raw_capped(width, slots, caps, body);
     match status {
         TmStatus::HitCap => None,
         TmStatus::Halted if final_state == halt => Some(Ok(tapes[REG].clone())),
@@ -131,6 +141,14 @@ fn run_gadget_or_overflow(
              {halt} nor the overflow guard {overflow}"
         ),
     }
+}
+
+fn run_gadget_or_overflow(
+    width: usize,
+    slots: u32,
+    body: impl FnOnce(&Binary, &mut Builder, StateId, StateId),
+) -> Option<Result<Vec<char>, Vec<char>>> {
+    run_gadget_or_overflow_capped(width, slots, TM_DEFAULT_CAPS, body)
 }
 
 /// A `w`-cell field is `w` digits LSB-FIRST, with no padding: value 5 at width 4 is `1010`, not
@@ -993,4 +1011,373 @@ fn parse_heap_cells_stops_at_the_first_malformed_cell() {
         // Nothing at all.
         assert_eq!(enc.parse_heap_cells(&cells("____")), vec![], "reader width {w}");
     }
+}
+
+// ---- Signed ZigZag gadgets ----
+
+fn zz_encode(v: i64) -> u64 {
+    ((v << 1) ^ (v >> 63)).cast_unsigned()
+}
+
+fn zz_decode(u: u64) -> i64 {
+    (u >> 1).cast_signed() ^ -(u & 1).cast_signed()
+}
+
+fn signed_range(width: usize) -> std::ops::RangeInclusive<i64> {
+    assert!((1..=63).contains(&width));
+    let half = 1i64 << (width - 1);
+    -half..=(half - 1)
+}
+
+fn fits_signed(width: usize, v: i128) -> bool {
+    if width == 0 {
+        return false;
+    }
+    let half = 1i128 << (width - 1);
+    v >= -half && v < half
+}
+
+const SPIN_CAPS: TmCaps = TmCaps { steps: 50_000, cells: 50_000 };
+
+#[allow(clippy::too_many_arguments)]
+fn run_signed_arith_capped(
+    width: usize,
+    caps: TmCaps,
+    op: redextape_core::core::BinOp,
+    a: u64,
+    bv: u64,
+    ra: u32,
+    rb: u32,
+    rd: u32,
+) -> Option<Result<i64, ()>> {
+    let enc = Binary::at(width);
+    let spares = [3, 4, 5];
+    let res = run_gadget_or_overflow_capped(width, 6, caps, |e, b, start, halt| {
+        if width == 0 {
+            e.signed_arith(b, start, halt, op, ra, rb, rd, &spares);
+            return;
+        }
+        let s1 = b.state("s1");
+        let s2 = b.state("s2");
+        e.write_literal(b, start, s1, a, ra);
+        if ra == rb {
+            b.add_rule(s1, redextape_core::tm::RuleSpec::new(), s2);
+        } else {
+            e.write_literal(b, s1, s2, bv, rb);
+        }
+        e.signed_arith(b, s2, halt, op, ra, rb, rd, &spares);
+    })?;
+    Some(res.map(|cells| zz_decode(enc.decode_nat(&cells, rd).expect("rd decodes"))).map_err(|_| ()))
+}
+
+fn run_signed_arith(
+    width: usize,
+    op: redextape_core::core::BinOp,
+    a: u64,
+    bv: u64,
+    ra: u32,
+    rb: u32,
+    rd: u32,
+) -> Option<Result<i64, ()>> {
+    run_signed_arith_capped(width, TM_DEFAULT_CAPS, op, a, bv, ra, rb, rd)
+}
+
+#[test]
+fn signed_comparisons_match_i64_at_width_4() {
+    use redextape_core::core::BinOp::{IEq, IGe, IGt, ILe, ILt, INe};
+    let enc = Binary::at(4);
+    let ops = [
+        (IEq, (|a: i64, b: i64| a == b) as fn(i64, i64) -> bool),
+        (INe, |a, b| a != b),
+        (ILt, |a, b| a < b),
+        (ILe, |a, b| a <= b),
+        (IGt, |a, b| a > b),
+        (IGe, |a, b| a >= b),
+    ];
+    for a in signed_range(4) {
+        for bv in signed_range(4) {
+            for &(op, f) in &ops {
+                let want = u64::from(f(a, bv));
+                let cells = run_gadget(4, 3, |e, b, start, halt| {
+                    let s1 = b.state("s1");
+                    let s2 = b.state("s2");
+                    e.write_literal(b, start, s1, zz_encode(a), 0);
+                    e.write_literal(b, s1, s2, zz_encode(bv), 1);
+                    e.compare(b, s2, halt, op, 0, 1, 2);
+                })
+                .expect("signed compare must not hit overflow");
+                assert_eq!(enc.decode_nat(&cells, 2), Some(want), "{a} {op:?} {bv}");
+            }
+        }
+    }
+    // Aliasing `rd == ra`, `rd == rb`, and `rd == ra == rb` on `ILt..=IGe`, width-1 exhaustive
+    // 4-pair sweep on all 6 ops, and width-0 overflow totality on all 6.
+    for &(op, f) in &ops[2..] {
+        for (a, bv) in [(-8, -1), (-1, -8), (-3, 4), (4, -3), (2, 5), (0, 0)] {
+            for rd in [0u32, 1] {
+                let cells = run_gadget(4, 2, |e, b, start, halt| {
+                    let s1 = b.state("s1");
+                    let s2 = b.state("s2");
+                    e.write_literal(b, start, s1, zz_encode(a), 0);
+                    e.write_literal(b, s1, s2, zz_encode(bv), 1);
+                    e.compare(b, s2, halt, op, 0, 1, rd);
+                })
+                .expect("aliased signed compare must reach accept");
+                assert_eq!(enc.decode_nat(&cells, rd), Some(u64::from(f(a, bv))), "{a} {op:?} {bv} rd={rd}");
+            }
+        }
+        for a in [-8, -1, 0, 7] {
+            let cells = run_gadget(4, 1, |e, b, start, halt| {
+                let s1 = b.state("s1");
+                e.write_literal(b, start, s1, zz_encode(a), 0);
+                e.compare(b, s1, halt, op, 0, 0, 0);
+            })
+            .expect("self-aliased signed compare must reach accept");
+            assert_eq!(enc.decode_nat(&cells, 0), Some(u64::from(f(a, a))), "{a} {op:?} {a} rd=ra=rb");
+        }
+    }
+    let enc1 = Binary::at(1);
+    for a in signed_range(1) {
+        for bv in signed_range(1) {
+            for &(op, f) in &ops {
+                let want = u64::from(f(a, bv));
+                let cells = run_gadget(1, 3, |e, b, start, halt| {
+                    let s1 = b.state("s1");
+                    let s2 = b.state("s2");
+                    e.write_literal(b, start, s1, zz_encode(a), 0);
+                    e.write_literal(b, s1, s2, zz_encode(bv), 1);
+                    e.compare(b, s2, halt, op, 0, 1, 2);
+                })
+                .expect("width-1 signed compare must not hit overflow");
+                assert_eq!(enc1.decode_nat(&cells, 2), Some(want), "w=1 {a} {op:?} {bv}");
+            }
+        }
+    }
+    for (op, _) in ops {
+        assert_eq!(
+            run_gadget_or_overflow(0, 3, |e, b, start, halt| e.compare(b, start, halt, op, 0, 1, 2)),
+            Some(Err(vec![SEP, SEP, SEP, SEP])),
+            "width 0 {op:?} must route to overflow"
+        );
+    }
+}
+
+#[test]
+fn signed_add_and_sub_match_i64_at_width_4_and_boundaries() {
+    use redextape_core::core::BinOp::{IAdd, ISub};
+    for a in signed_range(4) {
+        for bv in signed_range(4) {
+            let want_add = if fits_signed(4, i128::from(a) + i128::from(bv)) { Ok(a + bv) } else { Err(()) };
+            assert_eq!(run_signed_arith(4, IAdd, zz_encode(a), zz_encode(bv), 0, 1, 2), Some(want_add), "{a} + {bv}");
+            let want_sub = if fits_signed(4, i128::from(a) - i128::from(bv)) { Ok(a - bv) } else { Err(()) };
+            assert_eq!(run_signed_arith(4, ISub, zz_encode(a), zz_encode(bv), 0, 1, 2), Some(want_sub), "{a} - {bv}");
+        }
+    }
+    // Aliasing: rd == ra, rd == rb, rd == ra == rb.
+    for (op, a, bv, want) in
+        [(IAdd, -3, 5, Ok(2)), (IAdd, -8, -1, Err(())), (ISub, -3, -3, Ok(0)), (ISub, 0, -8, Err(()))]
+    {
+        assert_eq!(run_signed_arith(4, op, zz_encode(a), zz_encode(bv), 0, 1, 0), Some(want));
+        assert_eq!(run_signed_arith(4, op, zz_encode(a), zz_encode(bv), 0, 1, 1), Some(want));
+    }
+    for (op, a, want) in [(IAdd, 3, Ok(6)), (IAdd, 4, Err(())), (ISub, -5, Ok(0))] {
+        assert_eq!(run_signed_arith(4, op, zz_encode(a), zz_encode(a), 0, 0, 0), Some(want));
+    }
+    // Width-1 exhaustive 4-pair sweep (`-1, 0`) and width-0 overflow totality.
+    for a in signed_range(1) {
+        for bv in signed_range(1) {
+            let want_add = if fits_signed(1, i128::from(a) + i128::from(bv)) { Ok(a + bv) } else { Err(()) };
+            let want_sub = if fits_signed(1, i128::from(a) - i128::from(bv)) { Ok(a - bv) } else { Err(()) };
+            assert_eq!(run_signed_arith(1, IAdd, zz_encode(a), zz_encode(bv), 0, 1, 2), Some(want_add));
+            assert_eq!(run_signed_arith(1, ISub, zz_encode(a), zz_encode(bv), 0, 1, 2), Some(want_sub));
+        }
+    }
+    for op in [IAdd, ISub] {
+        assert!(matches!(run_signed_arith(0, op, 0, 0, 0, 1, 2), Some(Err(()))));
+    }
+    // Width-64 boundaries.
+    assert_eq!(run_signed_arith(64, IAdd, zz_encode(i64::MAX), zz_encode(1), 0, 1, 2), Some(Err(())));
+    assert_eq!(run_signed_arith(64, ISub, zz_encode(i64::MIN), zz_encode(1), 0, 1, 2), Some(Err(())));
+    assert_eq!(run_signed_arith(64, ISub, zz_encode(0), zz_encode(i64::MIN), 0, 1, 2), Some(Err(())));
+    assert_eq!(run_signed_arith(64, IAdd, zz_encode(i64::MIN), zz_encode(i64::MAX), 0, 1, 2), Some(Ok(-1)));
+    assert_eq!(run_signed_arith(64, IAdd, zz_encode(i64::MIN), zz_encode(0), 0, 1, 2), Some(Ok(i64::MIN)));
+}
+
+#[test]
+fn signed_mul_div_mod_match_i64_at_width_4_and_boundaries() {
+    use redextape_core::core::BinOp::{IDiv, IMod, IMul};
+    for a in signed_range(4) {
+        for bv in signed_range(4) {
+            let prod = i128::from(a) * i128::from(bv);
+            let want_mul = if fits_signed(4, prod) { Ok(a * bv) } else { Err(()) };
+            assert_eq!(run_signed_arith(4, IMul, zz_encode(a), zz_encode(bv), 0, 1, 2), Some(want_mul), "{a} * {bv}");
+            if bv == 0 {
+                assert_eq!(run_signed_arith_capped(4, SPIN_CAPS, IDiv, zz_encode(a), 0, 0, 1, 2), None, "{a} / 0");
+                assert_eq!(run_signed_arith_capped(4, SPIN_CAPS, IMod, zz_encode(a), 0, 0, 1, 2), None, "{a} % 0");
+            } else {
+                let want_div = if a == -8 && bv == -1 { Err(()) } else { Ok(a / bv) };
+                let want_mod = if a == -8 && bv == -1 { Err(()) } else { Ok(a % bv) };
+                assert_eq!(
+                    run_signed_arith(4, IDiv, zz_encode(a), zz_encode(bv), 0, 1, 2),
+                    Some(want_div),
+                    "{a} / {bv}"
+                );
+                assert_eq!(
+                    run_signed_arith(4, IMod, zz_encode(a), zz_encode(bv), 0, 1, 2),
+                    Some(want_mod),
+                    "{a} % {bv}"
+                );
+            }
+        }
+    }
+    // Check `-0` normalization directly in raw ZigZag bits and `(-8)*1` / `1*(-8)`.
+    let enc4 = Binary::at(4);
+    for (op, a, bv) in [(IMul, -3, 0), (IDiv, -1, 2), (IMod, -4, 2)] {
+        let cells = run_gadget(4, 6, |e, b, start, halt| {
+            let s1 = b.state("s1");
+            let s2 = b.state("s2");
+            e.write_literal(b, start, s1, zz_encode(a), 0);
+            e.write_literal(b, s1, s2, zz_encode(bv), 1);
+            e.signed_arith(b, s2, halt, op, 0, 1, 2, &[3, 4, 5]);
+        })
+        .unwrap();
+        assert_eq!(enc4.decode_nat(&cells, 2), Some(0), "canonical zero for {a} {op:?} {bv}");
+    }
+    assert_eq!(run_signed_arith(4, IMul, zz_encode(-8), zz_encode(1), 0, 1, 2), Some(Ok(-8)));
+    assert_eq!(run_signed_arith(4, IMul, zz_encode(1), zz_encode(-8), 0, 1, 2), Some(Ok(-8)));
+    // Aliasing on `IMul`/`IDiv`/`IMod`.
+    for (op, a, bv, want) in [(IMul, -2, 3, Ok(-6)), (IDiv, -7, 2, Ok(-3)), (IMod, -7, 2, Ok(-1))] {
+        assert_eq!(run_signed_arith(4, op, zz_encode(a), zz_encode(bv), 0, 1, 0), Some(want));
+        assert_eq!(run_signed_arith(4, op, zz_encode(a), zz_encode(bv), 0, 1, 1), Some(want));
+    }
+    assert_eq!(run_signed_arith(4, IMul, zz_encode(-2), zz_encode(-2), 0, 0, 0), Some(Ok(4)));
+    assert_eq!(run_signed_arith(4, IDiv, zz_encode(-5), zz_encode(-5), 0, 0, 0), Some(Ok(1)));
+    assert_eq!(run_signed_arith(4, IMod, zz_encode(-5), zz_encode(-5), 0, 0, 0), Some(Ok(0)));
+    // Width-1 exhaustive 4-pair sweep (`-1, 0`) and width-0 overflow totality.
+    for a in signed_range(1) {
+        for bv in signed_range(1) {
+            let want_mul = if fits_signed(1, i128::from(a) * i128::from(bv)) { Ok(a * bv) } else { Err(()) };
+            assert_eq!(run_signed_arith(1, IMul, zz_encode(a), zz_encode(bv), 0, 1, 2), Some(want_mul));
+            if bv == 0 {
+                assert_eq!(run_signed_arith_capped(1, SPIN_CAPS, IDiv, zz_encode(a), 0, 0, 1, 2), None);
+                assert_eq!(run_signed_arith_capped(1, SPIN_CAPS, IMod, zz_encode(a), 0, 0, 1, 2), None);
+            } else {
+                let want_div = if a == -1 && bv == -1 { Err(()) } else { Ok(a / bv) };
+                let want_mod = if a == -1 && bv == -1 { Err(()) } else { Ok(a % bv) };
+                assert_eq!(run_signed_arith(1, IDiv, zz_encode(a), zz_encode(bv), 0, 1, 2), Some(want_div));
+                assert_eq!(run_signed_arith(1, IMod, zz_encode(a), zz_encode(bv), 0, 1, 2), Some(want_mod));
+            }
+        }
+    }
+    for op in [IMul, IDiv, IMod] {
+        assert!(matches!(run_signed_arith(0, op, 0, 0, 0, 1, 2), Some(Err(()))));
+    }
+    // Width-64 `i64::MIN` * / % -1 overflow boundaries.
+    for op in [IMul, IDiv, IMod] {
+        assert_eq!(run_signed_arith(64, op, zz_encode(i64::MIN), zz_encode(-1), 0, 1, 2), Some(Err(())), "{op:?}");
+    }
+}
+
+#[test]
+fn nat_to_int_and_int_to_nat_boundaries() {
+    let enc4 = Binary::at(4);
+    for n in 0..16u64 {
+        for rd in [0u32, 1] {
+            let res = run_gadget_or_overflow(4, 2, |e, b, start, halt| {
+                let s1 = b.state("s1");
+                e.write_literal(b, start, s1, n, 0);
+                e.nat_to_int(b, s1, halt, 0, rd);
+            })
+            .expect("nat_to_int must halt");
+            if n < 8 {
+                let cells = res.expect("must fit");
+                assert_eq!(enc4.decode_nat(&cells, rd), Some(2 * n), "n2i({n}) rd={rd}");
+            } else {
+                assert!(res.is_err(), "n2i({n}) must overflow rd={rd}");
+            }
+        }
+    }
+    for v in signed_range(4) {
+        for rd in [0u32, 1] {
+            let caps = if v < 0 { SPIN_CAPS } else { TM_DEFAULT_CAPS };
+            let res = run_gadget_or_overflow_capped(4, 2, caps, |e, b, start, halt| {
+                let s1 = b.state("s1");
+                e.write_literal(b, start, s1, zz_encode(v), 0);
+                e.int_to_nat(b, s1, halt, 0, rd);
+            });
+            if v >= 0 {
+                let cells = res.expect("non-negative int_to_nat halts").expect("must fit");
+                assert_eq!(enc4.decode_nat(&cells, rd), Some(v.cast_unsigned()), "i2n({v}) rd={rd}");
+            } else {
+                assert_eq!(res, None, "negative int_to_nat({v}) must spin to HitCap rd={rd}");
+            }
+        }
+    }
+    // Width-1 and width-0 totality.
+    assert_eq!(
+        run_gadget_or_overflow(1, 2, |e, b, start, halt| {
+            let s1 = b.state("s1");
+            e.write_literal(b, start, s1, 0, 0);
+            e.nat_to_int(b, s1, halt, 0, 1);
+        })
+        .unwrap()
+        .map(|c| Binary::at(1).decode_nat(&c, 1)),
+        Ok(Some(0))
+    );
+    assert!(
+        run_gadget_or_overflow(1, 2, |e, b, start, halt| {
+            let s1 = b.state("s1");
+            e.write_literal(b, start, s1, 1, 0);
+            e.nat_to_int(b, s1, halt, 0, 1);
+        })
+        .unwrap()
+        .is_err()
+    );
+    assert_eq!(
+        run_gadget_or_overflow(1, 2, |e, b, start, halt| {
+            let s1 = b.state("s1");
+            e.write_literal(b, start, s1, 0, 0);
+            e.int_to_nat(b, s1, halt, 0, 1);
+        })
+        .unwrap()
+        .map(|c| Binary::at(1).decode_nat(&c, 1)),
+        Ok(Some(0))
+    );
+    assert_eq!(
+        run_gadget_or_overflow_capped(1, 2, SPIN_CAPS, |e, b, start, halt| {
+            let s1 = b.state("s1");
+            e.write_literal(b, start, s1, 1, 0);
+            e.int_to_nat(b, s1, halt, 0, 1);
+        }),
+        None
+    );
+    assert!(run_gadget_or_overflow(0, 2, |e, b, start, halt| e.nat_to_int(b, start, halt, 0, 1)).unwrap().is_err());
+    assert!(run_gadget_or_overflow(0, 2, |e, b, start, halt| e.int_to_nat(b, start, halt, 0, 1)).unwrap().is_err());
+    // Width-64 boundaries.
+    let enc64 = Binary::at(64);
+    let max_ok = run_gadget_or_overflow(64, 2, |e, b, start, halt| {
+        let s1 = b.state("s1");
+        e.write_literal(b, start, s1, i64::MAX.cast_unsigned(), 0);
+        e.nat_to_int(b, s1, halt, 0, 1);
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(enc64.decode_nat(&max_ok, 1), Some(u64::MAX - 1));
+    assert!(
+        run_gadget_or_overflow(64, 2, |e, b, start, halt| {
+            let s1 = b.state("s1");
+            e.write_literal(b, start, s1, i64::MAX.cast_unsigned() + 1, 0);
+            e.nat_to_int(b, s1, halt, 0, 1);
+        })
+        .unwrap()
+        .is_err()
+    );
+    assert_eq!(
+        run_gadget_or_overflow_capped(64, 2, SPIN_CAPS, |e, b, start, halt| {
+            let s1 = b.state("s1");
+            e.write_literal(b, start, s1, zz_encode(-1), 0);
+            e.int_to_nat(b, s1, halt, 0, 1);
+        }),
+        None
+    );
 }

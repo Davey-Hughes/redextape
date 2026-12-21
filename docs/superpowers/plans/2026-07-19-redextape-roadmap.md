@@ -59876,3 +59876,34 @@ implementing the TM, λ and native backends.
 - Cranelift, LLVM, `ll_text` and AOT lowering for signed ops and overflow traps (`signed-ints-pr4`).
 - Frontends, `{integer}` inference, casts, patterns, stdlib, hover, tree-sitter grammars, examples and language docs
   (`signed-ints-pr5` and `signed-ints-pr6`).
+
+#### SIGNED INTEGERS PR 2: TURING MACHINE ZIGZAG GADGETS AND DECODING (2026-12-21 UTC, lane `signed-ints-pr2`, on `main` at `3040093f` (#338))
+
+The second leg of the signed-integer design (`docs/superpowers/specs/2026-12-17-signed-ints-design.md`, plan
+`docs/superpowers/plans/2026-12-17-signed-ints-pr2.md`) lowers signed `Int` rxm instructions to both the binary and
+unary multi-tape Turing machines using ZigZag encoding (`0, -1, 1, -2, 2, ...` -> `0, 1, 2, 3, 4, ...`), adds typed
+signed TM tape decoding, and extends the self-describing `.tm` fixture and foreign-reader checks.
+
+##### WHAT LANDED
+
+- **Signed `Encoding` seam and `SlotMap` spares.** `Encoding::{signed_arith, nat_to_int, int_to_nat}` and signed
+  comparisons (`IEq`, `INe`, `ILt`, `ILe`, `IGt`, `IGe`) in `tm/encoding.rs` and `tm/lower_tm.rs`. `SlotMap` allocates
+  `0..=3` contiguous spare slots after the `Arg` bank (outside the `Loc` bank and `FrameMode::LiveLocs` save sets) so
+  `Nat`-only programs keep their existing slot counts. `IMul` and `IDiv`/`IMod` count toward `MAX_MUL_INSTRS` and
+  `MAX_DIV_INSTRS`.
+- **Binary and unary ZigZag gadgets.** `tm/encoding/binary.rs` and `tm/encoding/unary.rs` implement `IAdd`, `ISub`,
+  `IMul`, `IDiv`, `IMod`, signed comparisons, `NatToInt`, and `IntToNat` directly over ZigZag-encoded fields, routing
+  magnitude overflow to the width-search overflow guard and division/modulo by zero or negative `IntToNat` to a fault
+  spin loop.
+- **Decoding, `.tm` header, fixture and verification.** `tm/encoding/{binary,unary}.rs` document the ZigZag tape
+  contract, `tm/decode.rs` and `tm/header.rs` add compound `List<Int>` decode, `result_heap_runs` leaf-safety, and
+  `version 1` header round-trip tests, and `tests/fixtures/list_neg1_2.tm` + `tests/tm_foreign_reader.rs` verify an
+  independent ZigZag reader. Tests cover binary and unary gadgets, repeated and aliased registers, exhaustive bank
+  safety, width-fitting equivalence, and `O0`/`O2` (`FrameMode::LiveLocs`) agreement.
+
+##### WHAT REMAINS FOR LATER SIGNED-INTS PRS
+
+- Canonical `(Bool, Church Nat)` λ-calculus encoding, ops and `Shape::Int` forcing (`signed-ints-pr3`).
+- Cranelift, LLVM, `ll_text` and AOT lowering for signed ops and overflow traps (`signed-ints-pr4`).
+- Frontends, `{integer}` inference, casts, patterns, stdlib, hover, tree-sitter grammars, examples and language docs
+  (`signed-ints-pr5` and `signed-ints-pr6`).

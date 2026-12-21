@@ -1081,4 +1081,29 @@ tape 0 1_1
         assert_eq!(parse_cells(""), Vec::<Symbol>::new());
         assert_eq!(parse_cells("; only a comment"), Vec::<Symbol>::new());
     }
+
+    #[test]
+    fn int_and_list_int_headers_round_trip_at_version_1() {
+        assert_eq!(HEADER_VERSION, 1);
+        assert_eq!(REDUCED_HEADER_VERSION, 2);
+        for (ty, expected_result) in [(Ty::Int, "result Int\n"), (Ty::List(Box::new(Ty::Int)), "result List<Int>\n")] {
+            let h = TmHeader::new(
+                EncodingKind::Binary,
+                16,
+                3,
+                ty,
+                vec![(REG, vec!['#', '0', '#']), (WORK, vec!['#', '0', '#'])],
+            );
+            let (mut out, mut spans) = (String::new(), Vec::new());
+            write_header(&mut out, &mut spans, &h, &CommentWriter::new(&[]));
+            assert!(out.contains("version 1\n"), "got:\n{out}");
+            assert!(out.contains(expected_result), "got:\n{out}");
+            let named: Vec<(&str, TokenClass)> = spans.iter().map(|(s, c)| (&out[s.start..s.end], *c)).collect();
+            assert!(named.contains(&("Int", TokenClass::Ident)), "missing `Int` Ident span: {named:?}");
+            let file = format!("tapes 2\nstart s\n{out}\nstate s: accept\n");
+            let doc = crate::tm::syntax::parse_tm_full(&file);
+            assert!(doc.diagnostics.is_empty(), "diagnostics: {:?}", doc.diagnostics);
+            assert_eq!(doc.header.as_ref(), Some(&h));
+        }
+    }
 }

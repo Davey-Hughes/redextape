@@ -183,6 +183,14 @@ fn decode_unary_heap(cells: &[char]) -> Vec<(usize, usize)> {
     out
 }
 
+/// Decode a ZigZag-encoded unsigned word back to `i64`. Derived from `tm/encoding/unary.rs`'s
+/// module doc ("Inverse decode: `v = u / 2` for even `u`, and `v = -((u + 1) / 2)` for odd `u`"),
+/// written as `-((u / 2) as i64) - 1` on the odd branch so `u = u64::MAX` decodes to `i64::MIN`
+/// without overflowing `u + 1`.
+fn decode_zigzag(u: u64) -> i64 {
+    if u.is_multiple_of(2) { (u / 2) as i64 } else { -((u / 2) as i64) - 1 }
+}
+
 /// Walk a cons-cell pointer chain (1-based, `0` = nil, per `unary.rs`'s module doc)
 /// into a plain `Vec` of head values.
 fn decode_list(heap: &[(usize, usize)], mut ptr: usize) -> Vec<usize> {
@@ -195,9 +203,8 @@ fn decode_list(heap: &[(usize, usize)], mut ptr: usize) -> Vec<usize> {
     out
 }
 
-#[test]
-fn foreign_reader_decodes_list_1_2() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/list_1_2.tm");
+fn run_unary_list_fixture(relative_path: &str) -> Vec<usize> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(relative_path);
     let src = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
 
     let doc = parse_tm_full(&src);
@@ -216,14 +223,26 @@ fn foreign_reader_decodes_list_1_2() {
     run(&m, &mut tapes);
 
     // REG (tape 0) field 0 holds the result — a pointer when the header's result type is compound
-    // (`List<Nat>` here), a value directly otherwise, as `TmHeader::result`'s doc states; this fixture
-    // takes the pointer case.
+    // (`List<Nat>` or `List<Int>`), a value directly otherwise, as `TmHeader::result`'s doc states;
+    // these fixtures take the pointer case.
     let ptr = decode_unary_nat(&tapes.cells[0], 0);
 
     // The heap tape is found by CONTENT rather than by index: the one tape holding a cons-cell `@` tag.
     let heap_tape = tapes.cells.iter().position(|c| c.contains(&'@')).expect("no tape contains a cons-cell `@` marker");
     let heap = decode_unary_heap(&tapes.cells[heap_tape]);
 
-    let value = decode_list(&heap, ptr);
+    decode_list(&heap, ptr)
+}
+
+#[test]
+fn foreign_reader_decodes_list_1_2() {
+    let value = run_unary_list_fixture("tests/fixtures/list_1_2.tm");
     assert_eq!(value, vec![1, 2], "foreign-decoded value must be the list [1, 2]");
+}
+
+#[test]
+fn foreign_reader_decodes_signed_list_neg1_2() {
+    let words = run_unary_list_fixture("tests/fixtures/list_neg1_2.tm");
+    let value: Vec<i64> = words.into_iter().map(|w| decode_zigzag(w as u64)).collect();
+    assert_eq!(value, vec![-1i64, 2i64], "foreign-decoded value must be the signed list [-1, 2]");
 }

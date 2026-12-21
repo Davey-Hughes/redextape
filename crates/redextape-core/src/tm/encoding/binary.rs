@@ -17,6 +17,15 @@
 //! Overflow is still real, and still routes to `Builder::overflow()`: a carry out of the top digit, a
 //! 1 shifted out of the top by `mul`, or a literal or call-site return tag needing more than `width`
 //! digits.
+//!
+//! Signed `Int` values use **`ZigZag`** encoding in every REG field, BOX field, and HEAP cons-cell word:
+//!
+//!   * `zz(v) = ((v << 1) ^ (v >> 63)) as u64`, i.e. `2 * v` for `v >= 0` and `-2 * v - 1` for `v < 0`.
+//!   * Inverse decode: `v = ((u >> 1) as i64) ^ -((u & 1) as i64)` (`u / 2` for even `u`,
+//!     `-((u + 1) / 2)` for odd `u`).
+//!   * Cell 0 (the LSB) is the sign bit (`ZERO` for `v >= 0`, `MARK` for `v < 0`).
+//!   * At width `w >= 1`, a field represents `v` in `-2^(w-1)..=2^(w-1) - 1` (at width 64, full
+//!     `i64::MIN..=i64::MAX`); width `0` holds no signed value and routes signed ops to `Builder::overflow()`.
 
 use crate::core::BinOp;
 use crate::tm::build::{AT, BOX, Builder, HEAP, MARK, MAX_FIELD_WIDTH, REG, RuleSpec, SEP, STACK, Slot, WORK, ZERO};
@@ -408,6 +417,358 @@ fn div_mod(b: &mut Builder, entry: StateId, exit: StateId, width: usize, op: Bin
     }
     let fin = if div { cur } else { copy_field(b, cur, width, WORK, W_ACC, REG, rd, &format!("{l}.st")) };
     b.add_rule(fin, RuleSpec::new(), exit);
+}
+
+/// Branch on every digit of `slot` being `MARK` (`2^width - 1`, i.e. `zz(-2^(width-1))`). Precondition:
+/// `width >= 1`. `entry` and both exits keep `tape` home.
+fn branch_on_all_ones(
+    b: &mut Builder,
+    entry: StateId,
+    tape: usize,
+    slot: Slot,
+    if_all_ones: StateId,
+    if_not: StateId,
+    label: &str,
+) {
+    let at = seek_slot(b, entry, tape, BITS, slot, &format!("{label}.s"));
+    let all_ones = b.state(format!("{label}.ok"));
+    let not_ones = b.state(format!("{label}.no"));
+    b.add_rule(at, RuleSpec::new().on(tape, Some(MARK), None, Move::R), at);
+    b.add_rule(at, RuleSpec::new().on(tape, Some(ZERO), None, Move::S), not_ones);
+    b.add_rule(at, RuleSpec::new().on(tape, Some(SEP), None, Move::L), all_ones);
+    let h_ok = rewind_home(b, all_ones, tape, BITS, slot, &format!("{label}.ro"));
+    b.add_rule(h_ok, RuleSpec::new(), if_all_ones);
+    let h_no = rewind_home(b, not_ones, tape, BITS, slot, &format!("{label}.rn"));
+    b.add_rule(h_no, RuleSpec::new(), if_not);
+}
+
+/// Branch on `slot` holding the unsigned value `1` (`zz(-1)`). Precondition: `width >= 1`. `entry` and
+/// both exits keep `tape` home.
+fn branch_on_equals_one(
+    b: &mut Builder,
+    entry: StateId,
+    tape: usize,
+    slot: Slot,
+    if_one: StateId,
+    if_not: StateId,
+    label: &str,
+) {
+    let at = seek_slot(b, entry, tape, BITS, slot, &format!("{label}.s"));
+    let rest = b.state(format!("{label}.rs"));
+    let eq_one = b.state(format!("{label}.eq"));
+    let ne_one = b.state(format!("{label}.ne"));
+    b.add_rule(at, RuleSpec::new().on(tape, Some(MARK), None, Move::R), rest);
+    b.add_rule(at, RuleSpec::new().on(tape, Some(ZERO), None, Move::S), ne_one);
+    b.add_rule(rest, RuleSpec::new().on(tape, Some(ZERO), None, Move::R), rest);
+    b.add_rule(rest, RuleSpec::new().on(tape, Some(MARK), None, Move::S), ne_one);
+    b.add_rule(rest, RuleSpec::new().on(tape, Some(SEP), None, Move::L), eq_one);
+    let h_eq = rewind_home(b, eq_one, tape, BITS, slot, &format!("{label}.ry"));
+    b.add_rule(h_eq, RuleSpec::new(), if_one);
+    let h_ne = rewind_home(b, ne_one, tape, BITS, slot, &format!("{label}.rn"));
+    b.add_rule(h_ne, RuleSpec::new(), if_not);
+}
+
+/// Decode `ZigZag` `REG[ra]` into `width`-bit two's complement in `W_ACC` (`t[i] = u[i+1] ^ u[0]`,
+/// `t[w-1] = u[0]`), in `O(1)` core states. Precondition: `width >= 1`.
+fn zz_to_twos_acc(b: &mut Builder, from: StateId, ra: Slot, label: &str) -> StateId {
+    let at_reg = seek_slot(b, from, REG, BITS, ra, &format!("{label}.rs"));
+    let at_work = seek_slot(b, at_reg, WORK, BITS, W_ACC, &format!("{label}.ws"));
+    let neg0 = b.state(format!("{label}.n0"));
+    let neg1 = b.state(format!("{label}.n1"));
+    b.add_rule(at_work, RuleSpec::new().on(REG, Some(ZERO), None, Move::R), neg0);
+    b.add_rule(at_work, RuleSpec::new().on(REG, Some(MARK), None, Move::R), neg1);
+    let fin = b.state(format!("{label}.fin"));
+    for (neg_a, st) in [(false, neg0), (true, neg1)] {
+        for &reg_sym in BITS {
+            for &work_sym in BITS {
+                let out = if (reg_sym == MARK) ^ neg_a { MARK } else { ZERO };
+                b.add_rule(
+                    st,
+                    RuleSpec::new().on(REG, Some(reg_sym), None, Move::R).on(WORK, Some(work_sym), Some(out), Move::R),
+                    st,
+                );
+            }
+        }
+        let sign_sym = if neg_a { MARK } else { ZERO };
+        // REG reached trailing `#` after `w - 1` steps, leaving WORK on `W_ACC[w - 1]`.
+        for &work_sym in BITS {
+            b.add_rule(
+                st,
+                RuleSpec::new().on(REG, Some(SEP), None, Move::L).on(WORK, Some(work_sym), Some(sign_sym), Move::S),
+                fin,
+            );
+        }
+    }
+    let h1 = rewind_home(b, fin, REG, BITS, ra, &format!("{label}.r1"));
+    rewind_home(b, h1, WORK, BITS, W_ACC, &format!("{label}.r2"))
+}
+
+/// Ripple-add two's-complement `REG[rb]` (or `~twos(rb) + 1` when `is_sub`) into `W_ACC`, routing
+/// signed overflow (`carry_in != carry_out` at MSB `W_ACC[w - 1]`) to `Builder::overflow()`.
+fn ripple_signed_acc(b: &mut Builder, from: StateId, rb: Slot, is_sub: bool, label: &str) -> StateId {
+    let at_reg = seek_slot(b, from, REG, BITS, rb, &format!("{label}.rs"));
+    let at_work = seek_slot(b, at_reg, WORK, BITS, W_ACC, &format!("{label}.ws"));
+    let states = [
+        [b.state(format!("{label}.x0c0")), b.state(format!("{label}.x0c1"))],
+        [b.state(format!("{label}.x1c0")), b.state(format!("{label}.x1c1"))],
+    ];
+    let init_carry = usize::from(is_sub);
+    b.add_rule(at_work, RuleSpec::new().on(REG, Some(ZERO), None, Move::R), states[usize::from(is_sub)][init_carry]);
+    b.add_rule(at_work, RuleSpec::new().on(REG, Some(MARK), None, Move::R), states[usize::from(!is_sub)][init_carry]);
+
+    let fin = b.state(format!("{label}.fin"));
+    let overflow = b.overflow();
+    for (xor_b, pair) in states.iter().enumerate() {
+        for (carry_in, &st) in pair.iter().enumerate() {
+            for &reg_sym in BITS {
+                for &work_sym in BITS {
+                    let b_bit = u64::from(reg_sym == MARK) ^ xor_b as u64;
+                    let sum = u64::from(work_sym == MARK) + b_bit + carry_in as u64;
+                    let out = if sum & 1 == 1 { MARK } else { ZERO };
+                    let carry_out = usize::from(sum >= 2);
+                    b.add_rule(
+                        st,
+                        RuleSpec::new().on(REG, Some(reg_sym), None, Move::R).on(
+                            WORK,
+                            Some(work_sym),
+                            Some(out),
+                            Move::R,
+                        ),
+                        states[xor_b][carry_out],
+                    );
+                }
+            }
+            for &work_sym in BITS {
+                let sum = u64::from(work_sym == MARK) + xor_b as u64 + carry_in as u64;
+                let carry_out = usize::from(sum >= 2);
+                if carry_in == carry_out {
+                    let out = if sum & 1 == 1 { MARK } else { ZERO };
+                    b.add_rule(
+                        st,
+                        RuleSpec::new().on(REG, Some(SEP), None, Move::L).on(WORK, Some(work_sym), Some(out), Move::S),
+                        fin,
+                    );
+                } else {
+                    b.add_rule(
+                        st,
+                        RuleSpec::new().on(REG, Some(SEP), None, Move::S).on(WORK, Some(work_sym), None, Move::S),
+                        overflow,
+                    );
+                }
+            }
+        }
+    }
+    let h1 = rewind_home(b, fin, REG, BITS, rb, &format!("{label}.r1"));
+    rewind_home(b, h1, WORK, BITS, W_ACC, &format!("{label}.r2"))
+}
+
+/// Encode `width`-bit two's-complement `W_ACC` back to `ZigZag` in `REG[rd]` (`u[0] = sign`,
+/// `u[i+1] = t[i] ^ sign`). Precondition: `width >= 1`.
+fn twos_acc_to_zz(b: &mut Builder, from: StateId, rd: Slot, label: &str) -> StateId {
+    let at_w = seek_slot(b, from, WORK, BITS, W_ACC, &format!("{label}.ws"));
+    let scan = b.state(format!("{label}.sc"));
+    b.add_rule(at_w, RuleSpec::new(), scan);
+    for &work_sym in BITS {
+        b.add_rule(scan, RuleSpec::new().on(WORK, Some(work_sym), None, Move::R), scan);
+    }
+    let peek_msb = b.state(format!("{label}.pk"));
+    b.add_rule(scan, RuleSpec::new().on(WORK, Some(SEP), None, Move::L), peek_msb);
+    let rw0 = b.state(format!("{label}.rw0"));
+    let rw1 = b.state(format!("{label}.rw1"));
+    b.add_rule(peek_msb, RuleSpec::new().on(WORK, Some(ZERO), None, Move::S), rw0);
+    b.add_rule(peek_msb, RuleSpec::new().on(WORK, Some(MARK), None, Move::S), rw1);
+    let home0 = rewind_home(b, rw0, WORK, BITS, W_ACC, &format!("{label}.h0"));
+    let home1 = rewind_home(b, rw1, WORK, BITS, W_ACC, &format!("{label}.h1"));
+
+    let exit_join = b.state(format!("{label}.dn"));
+    for (sign, branch) in [(false, home0), (true, home1)] {
+        let tag = usize::from(sign);
+        let at_src = seek_slot(b, branch, WORK, BITS, W_ACC, &format!("{label}.sw{tag}"));
+        let at_dst = seek_slot(b, at_src, REG, BITS, rd, &format!("{label}.sr{tag}"));
+        let cp = b.state(format!("{label}.cp{tag}"));
+        let sign_sym = if sign { MARK } else { ZERO };
+        for &old in BITS {
+            b.add_rule(at_dst, RuleSpec::new().on(REG, Some(old), Some(sign_sym), Move::R), cp);
+        }
+        for &work_sym in BITS {
+            for &old in BITS {
+                let out = if (work_sym == MARK) ^ sign { MARK } else { ZERO };
+                b.add_rule(
+                    cp,
+                    RuleSpec::new().on(WORK, Some(work_sym), None, Move::R).on(REG, Some(old), Some(out), Move::R),
+                    cp,
+                );
+            }
+        }
+        let fin = b.state(format!("{label}.fn{tag}"));
+        for &work_sym in BITS {
+            b.add_rule(
+                cp,
+                RuleSpec::new().on(REG, Some(SEP), None, Move::L).on(WORK, Some(work_sym), None, Move::S),
+                fin,
+            );
+        }
+        let r1 = rewind_home(b, fin, REG, BITS, rd, &format!("{label}.rr{tag}"));
+        let r2 = rewind_home(b, r1, WORK, BITS, W_ACC, &format!("{label}.rw{tag}"));
+        b.add_rule(r2, RuleSpec::new(), exit_join);
+    }
+    exit_join
+}
+
+/// Convert `ZigZag` `REG[src]` to unsigned magnitude `|v| = (src >> 1) + src[0]` in `REG[dst]`.
+/// Because `|v| <= 2^(width - 1) < 2^width` for every representable `v`, no carry out of the top can occur.
+fn zz_to_abs(b: &mut Builder, from: StateId, width: usize, src: Slot, dst: Slot, label: &str) -> StateId {
+    let at_reg = seek_slot(b, from, REG, BITS, src, &format!("{label}.rs"));
+    let at_work = seek_slot(b, at_reg, WORK, BITS, W_ACC, &format!("{label}.ws"));
+    let c0 = b.state(format!("{label}.c0"));
+    let c1 = b.state(format!("{label}.c1"));
+    b.add_rule(at_work, RuleSpec::new().on(REG, Some(ZERO), None, Move::R), c0);
+    b.add_rule(at_work, RuleSpec::new().on(REG, Some(MARK), None, Move::R), c1);
+    let fin = b.state(format!("{label}.fin"));
+    for (carry_in, st) in [(0u64, c0), (1, c1)] {
+        for &reg_sym in BITS {
+            for &work_sym in BITS {
+                let sum = u64::from(reg_sym == MARK) + carry_in;
+                let out = if sum & 1 == 1 { MARK } else { ZERO };
+                let next = if sum >= 2 { c1 } else { c0 };
+                b.add_rule(
+                    st,
+                    RuleSpec::new().on(REG, Some(reg_sym), None, Move::R).on(WORK, Some(work_sym), Some(out), Move::R),
+                    next,
+                );
+            }
+        }
+        let top = if carry_in == 1 { MARK } else { ZERO };
+        for &work_sym in BITS {
+            b.add_rule(
+                st,
+                RuleSpec::new().on(REG, Some(SEP), None, Move::L).on(WORK, Some(work_sym), Some(top), Move::S),
+                fin,
+            );
+        }
+    }
+    let h1 = rewind_home(b, fin, REG, BITS, src, &format!("{label}.r1"));
+    let h2 = rewind_home(b, h1, WORK, BITS, W_ACC, &format!("{label}.r2"));
+    copy_field(b, h2, width, WORK, W_ACC, REG, dst, &format!("{label}.cp"))
+}
+
+impl Binary {
+    #[allow(clippy::too_many_arguments)]
+    fn signed_compare(self, b: &mut Builder, entry: StateId, exit: StateId, op: BinOp, ra: Slot, rb: Slot, rd: Slot) {
+        if self.width == 0 {
+            let overflow = b.overflow();
+            b.add_rule(entry, RuleSpec::new(), overflow);
+            return;
+        }
+        match op {
+            BinOp::IEq => self.compare(b, entry, exit, BinOp::Eq, ra, rb, rd),
+            BinOp::INe => self.compare(b, entry, exit, BinOp::Ne, ra, rb, rd),
+            BinOp::ILt | BinOp::ILe | BinOp::IGt | BinOp::IGe => {
+                let (unsigned_op, rev_op, neg_lt_nonneg) = match op {
+                    BinOp::ILt => (BinOp::Lt, BinOp::Gt, 1u64),
+                    BinOp::ILe => (BinOp::Le, BinOp::Ge, 1),
+                    BinOp::IGt => (BinOp::Gt, BinOp::Lt, 0),
+                    BinOp::IGe => (BinOp::Ge, BinOp::Le, 0),
+                    _ => unreachable!("handled above"),
+                };
+                let l = format!("bscmp{entry}");
+                let a_neg = b.state(format!("{l}.an"));
+                let a_nonneg = b.state(format!("{l}.ap"));
+                bit_is_one(b, entry, REG, ra, 0, a_neg, a_nonneg, &format!("{l}.sa"));
+
+                let s11 = b.state(format!("{l}.11"));
+                let s10 = b.state(format!("{l}.10"));
+                bit_is_one(b, a_neg, REG, rb, 0, s11, s10, &format!("{l}.sb1"));
+
+                let s01 = b.state(format!("{l}.01"));
+                let s00 = b.state(format!("{l}.00"));
+                bit_is_one(b, a_nonneg, REG, rb, 0, s01, s00, &format!("{l}.sb0"));
+
+                self.write_literal(b, s10, exit, neg_lt_nonneg, rd);
+                self.write_literal(b, s01, exit, 1 - neg_lt_nonneg, rd);
+                self.compare(b, s00, exit, unsigned_op, ra, rb, rd);
+                self.compare(b, s11, exit, rev_op, ra, rb, rd);
+            }
+            _ => unreachable!("non-signed comparison `{op:?}` in `signed_compare`"),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn signed_mul_div_mod(
+        self,
+        b: &mut Builder,
+        entry: StateId,
+        exit: StateId,
+        op: BinOp,
+        ra: Slot,
+        rb: Slot,
+        rd: Slot,
+        spares: &[Slot],
+    ) {
+        let [sp0, sp1, sp2, ..] = *spares else {
+            let overflow = b.overflow();
+            b.add_rule(entry, RuleSpec::new(), overflow);
+            return;
+        };
+        let unsigned_op = match op {
+            BinOp::IMul => BinOp::Mul,
+            BinOp::IDiv => BinOp::Div,
+            BinOp::IMod => BinOp::Mod,
+            _ => unreachable!("expected IMul/IDiv/IMod, got `{op:?}`"),
+        };
+        let l = format!("bsm{entry}");
+        let step1 = b.state(format!("{l}.s1"));
+        if op == BinOp::IMod {
+            // `(-2^(w-1)) % (-1)` overflows signed width `w` even though `|a| % |b| = 0`.
+            let maybe_min = b.state(format!("{l}.mm"));
+            let overflow = b.overflow();
+            branch_on_all_ones(b, entry, REG, ra, maybe_min, step1, &format!("{l}.ao"));
+            branch_on_equals_one(b, maybe_min, REG, rb, overflow, step1, &format!("{l}.eo"));
+        } else {
+            b.add_rule(entry, RuleSpec::new(), step1);
+        }
+
+        let a0 = b.state(format!("{l}.a0"));
+        let a1 = b.state(format!("{l}.a1"));
+        bit_is_one(b, step1, REG, ra, 0, a1, a0, &format!("{l}.sa"));
+        let wr0 = b.state(format!("{l}.w0"));
+        let wr1 = b.state(format!("{l}.w1"));
+        if op == BinOp::IMod {
+            b.add_rule(a0, RuleSpec::new(), wr0);
+            b.add_rule(a1, RuleSpec::new(), wr1);
+        } else {
+            bit_is_one(b, a0, REG, rb, 0, wr1, wr0, &format!("{l}.sb0"));
+            bit_is_one(b, a1, REG, rb, 0, wr0, wr1, &format!("{l}.sb1"));
+        }
+
+        let step2 = b.state(format!("{l}.s2"));
+        self.write_literal(b, wr0, step2, 0, sp2);
+        self.write_literal(b, wr1, step2, 1, sp2);
+
+        let after_a = zz_to_abs(b, step2, self.width, ra, sp0, &format!("{l}.aa"));
+        let after_b = zz_to_abs(b, after_a, self.width, rb, sp1, &format!("{l}.ab"));
+        let step4 = b.state(format!("{l}.s4"));
+        self.arith(b, after_b, step4, unsigned_op, sp0, sp1, rd);
+
+        let s_zero = b.state(format!("{l}.s0"));
+        let s_one = b.state(format!("{l}.s1n"));
+        branch_on_zero(b, step4, REG, sp2, s_zero, s_one, &format!("{l}.bs"));
+
+        let c0 = copy_field(b, s_zero, self.width, REG, rd, WORK, W_ACC, &format!("{l}.p0"));
+        let sh0 = shift_left_acc(b, c0, self.width, &format!("{l}.sh0"));
+        let st0 = copy_field(b, sh0, self.width, WORK, W_ACC, REG, rd, &format!("{l}.st0"));
+        b.add_rule(st0, RuleSpec::new(), exit);
+
+        // Normalize negative zero (`0 * -k`, `-1 / 2`, `-4 % 2`) to canonical ZigZag `0`.
+        let neg_nz = b.state(format!("{l}.nz"));
+        branch_on_zero(b, s_one, REG, rd, exit, neg_nz, &format!("{l}.z"));
+        let c1 = copy_field(b, neg_nz, self.width, REG, rd, WORK, W_ACC, &format!("{l}.p1"));
+        let dec = dec_acc(b, c1, &format!("{l}.dc"));
+        let sh1 = shift_left_acc(b, dec, self.width, &format!("{l}.sh1"));
+        let odd = set_digit(b, sh1, WORK, W_ACC, 0, MARK, &format!("{l}.od"));
+        let st1 = copy_field(b, odd, self.width, WORK, W_ACC, REG, rd, &format!("{l}.st1"));
+        b.add_rule(st1, RuleSpec::new(), exit);
+    }
 }
 
 // ---- STACK tape sub-primitives (free functions; each preserves the STACK "top" invariant) ----
@@ -1200,11 +1561,101 @@ impl Encoding for Binary {
         }
     }
 
+    fn signed_arith(
+        &self,
+        b: &mut Builder,
+        entry: StateId,
+        exit: StateId,
+        op: BinOp,
+        ra: Slot,
+        rb: Slot,
+        rd: Slot,
+        spares: &[Slot],
+    ) {
+        if self.width == 0 {
+            let overflow = b.overflow();
+            b.add_rule(entry, RuleSpec::new(), overflow);
+            return;
+        }
+        match op {
+            BinOp::IAdd | BinOp::ISub => {
+                let l = format!("bsa{entry}");
+                let decoded = zz_to_twos_acc(b, entry, ra, &format!("{l}.d"));
+                let added = ripple_signed_acc(b, decoded, rb, op == BinOp::ISub, &format!("{l}.r"));
+                let encoded = twos_acc_to_zz(b, added, rd, &format!("{l}.e"));
+                b.add_rule(encoded, RuleSpec::new(), exit);
+            }
+            BinOp::IMul | BinOp::IDiv | BinOp::IMod => {
+                self.signed_mul_div_mod(b, entry, exit, op, ra, rb, rd, spares);
+            }
+            _ => unreachable!("non-signed arithmetic `{op:?}` dispatches elsewhere"),
+        }
+    }
+
+    fn nat_to_int(&self, b: &mut Builder, entry: StateId, exit: StateId, rs: Slot, rd: Slot) {
+        if self.width == 0 {
+            let overflow = b.overflow();
+            b.add_rule(entry, RuleSpec::new(), overflow);
+            return;
+        }
+        let l = format!("bn2i{entry}");
+        let loaded = copy_field(b, entry, self.width, REG, rs, WORK, W_ACC, &format!("{l}.ld"));
+        let shifted = shift_left_acc(b, loaded, self.width, &format!("{l}.sh"));
+        let stored = copy_field(b, shifted, self.width, WORK, W_ACC, REG, rd, &format!("{l}.st"));
+        b.add_rule(stored, RuleSpec::new(), exit);
+    }
+
+    fn int_to_nat(&self, b: &mut Builder, entry: StateId, exit: StateId, rs: Slot, rd: Slot) {
+        if self.width == 0 {
+            let overflow = b.overflow();
+            b.add_rule(entry, RuleSpec::new(), overflow);
+            return;
+        }
+        let l = format!("bi2n{entry}");
+        let fault = b.state(format!("{l}.fault"));
+        b.add_rule(fault, RuleSpec::new(), fault);
+        let at_reg = seek_slot(b, entry, REG, BITS, rs, &format!("{l}.rs"));
+        let at_work = seek_slot(b, at_reg, WORK, BITS, W_ACC, &format!("{l}.ws"));
+        let cp = b.state(format!("{l}.cp"));
+        b.add_rule(at_work, RuleSpec::new().on(REG, Some(MARK), None, Move::S), fault);
+        b.add_rule(at_work, RuleSpec::new().on(REG, Some(ZERO), None, Move::R), cp);
+        for &reg_sym in BITS {
+            for &work_sym in BITS {
+                b.add_rule(
+                    cp,
+                    RuleSpec::new().on(REG, Some(reg_sym), None, Move::R).on(
+                        WORK,
+                        Some(work_sym),
+                        Some(reg_sym),
+                        Move::R,
+                    ),
+                    cp,
+                );
+            }
+        }
+        let fin = b.state(format!("{l}.fin"));
+        for &work_sym in BITS {
+            b.add_rule(
+                cp,
+                RuleSpec::new().on(REG, Some(SEP), None, Move::L).on(WORK, Some(work_sym), Some(ZERO), Move::S),
+                fin,
+            );
+        }
+        let h1 = rewind_home(b, fin, REG, BITS, rs, &format!("{l}.r1"));
+        let h2 = rewind_home(b, h1, WORK, BITS, W_ACC, &format!("{l}.r2"));
+        let stored = copy_field(b, h2, self.width, WORK, W_ACC, REG, rd, &format!("{l}.st"));
+        b.add_rule(stored, RuleSpec::new(), exit);
+    }
+
     // `x`/`y`/`t`/`f`/`b`/`l` match the primitive's own notation, `le(x, y) = is_zero(monus(x, y))`,
     // stated in the comment just below — renaming them to satisfy `clippy::many_single_char_names`
     // would make this harder to check against that formula, not easier.
     #[allow(clippy::many_single_char_names)]
     fn compare(&self, b: &mut Builder, entry: StateId, exit: StateId, op: BinOp, ra: Slot, rb: Slot, rd: Slot) {
+        if matches!(op, BinOp::IEq | BinOp::INe | BinOp::ILt | BinOp::ILe | BinOp::IGt | BinOp::IGe) {
+            self.signed_compare(b, entry, exit, op, ra, rb, rd);
+            return;
+        }
         // The primitive is `le(x, y) = is_zero(monus(x, y))`, and every op derives from it — the same
         // decomposition `Unary::compare` uses, which is why supplying binary `monus` (ripple_sub) and
         // binary `is_zero` (branch_on_zero) is all this needs.

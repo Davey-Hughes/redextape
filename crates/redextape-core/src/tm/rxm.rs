@@ -613,6 +613,11 @@ pub(crate) enum SignedRepr {
     ZigZag,
 }
 
+/// Encode a signed 64-bit integer as an unsigned 64-bit `ZigZag` word (`0 -> 0, -1 -> 1, 1 -> 2, ...`).
+pub(crate) const fn zigzag_encode(v: i64) -> u64 {
+    ((v << 1) ^ (v >> 63)).cast_unsigned()
+}
+
 /// Decode a 64-bit ZigZag-encoded unsigned word back to a signed integer.
 pub(crate) const fn zigzag_decode(u: u64) -> i64 {
     (u >> 1).cast_signed() ^ -(u & 1).cast_signed()
@@ -2934,6 +2939,28 @@ mod tests {
                 Ok(want),
                 "decode_word word={word} repr={repr:?}"
             );
+        }
+    }
+
+    #[test]
+    fn zigzag_encode_decode_roundtrip_boundaries() {
+        let exact = [
+            (0i64, 0u64),
+            (-1, 1),
+            (1, 2),
+            (-2, 3),
+            (2, 4),
+            (-8, 15),
+            (7, 14),
+            (i64::MIN, u64::MAX),
+            (i64::MIN + 1, u64::MAX - 2),
+            (i64::MAX - 1, u64::MAX - 3),
+            (i64::MAX, u64::MAX - 1),
+        ];
+        for (v, expected_u) in exact {
+            let encoded = zigzag_encode(v);
+            assert_eq!(encoded, expected_u, "zigzag_encode({v})");
+            assert_eq!(zigzag_decode(encoded), v, "roundtrip({v})");
         }
     }
 }

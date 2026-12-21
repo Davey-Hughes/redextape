@@ -20,6 +20,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::pedantic)]
 
 use proptest::prelude::*;
+use redextape_core::core::{BinOp, Core, NodeGen};
 use redextape_core::desugar::desugar;
 use redextape_core::language::Language;
 use redextape_core::parser::parse;
@@ -30,6 +31,7 @@ use redextape_core::tm::{
     defunc, lower_program, lower_rxm, lower_tm_guarded, n_slots_of, run_tm_at, run_tm_described_program_at,
     run_tm_fitted, simulate_counts, simulate_watched,
 };
+use redextape_core::value::Value;
 
 mod common;
 // `encodings`: EVERY encoding. This file's properties must hold for each, tested at its OWN default
@@ -37,7 +39,10 @@ mod common;
 //
 // `encodings_at`: EVERY encoding at a given width — used where the property is checked at every rung of
 // `widths()` rather than only at the default.
-use common::{box_tape_is_well_formed, encodings, encodings_at, widths};
+use common::{box_tape_is_well_formed, encodings, encodings_at, reg_bank_is_well_formed, widths};
+
+/// Powers of two, non-powers of two, degenerates, and widths above `MAX_FIELD_WIDTH`.
+const ODD_WIDTHS: &[usize] = &[0, 1, 2, 3, 5, 7, 9, 13, 31, 33, 64, 65, 100];
 
 // ================================================================================================
 // 1. Auto-fit is answer-preserving
@@ -349,8 +354,6 @@ fn every_field_width_reaches_a_defined_outcome() {
         "fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(4)",
         "let mut c = 0; fn ap(f, x) { f(x) } ap(|x| { c = c + x; c }, 3) + c",
     ];
-    // Powers of two, non-powers of two, degenerates, and one far above the usual ceiling.
-    const ODD_WIDTHS: &[usize] = &[0, 1, 2, 3, 5, 7, 9, 13, 31, 33, 64, 65, 100];
     for src in PROGRAMS {
         let (prog, ds) = parse(src);
         assert!(ds.is_empty(), "parse errors in `{src}`: {ds:?}");
@@ -427,6 +430,159 @@ fn degenerate_widths_refuse_rather_than_miscompute_binary() {
         matches!(run_tm_at(&zero, &Binary::at(0), TM_DEFAULT_CAPS), TmRun::Overflow),
         "the literals 3 and 5 do not fit a 0-cell binary field even though the RESULT is 0"
     );
+}
+
+#[test]
+fn signed_core_auto_fit_agrees_with_pinned_64_and_is_total_at_degenerate_widths() {
+    let g = std::cell::RefCell::new(NodeGen::default());
+    let fresh = || g.borrow_mut().fresh();
+    let int = |v: i64| Core::Int(fresh(), v);
+    let nat = |n: u64| Core::Nat(fresh(), n);
+    let bin = |op: BinOp, a: Core, b: Core| Core::BinOp(fresh(), op, Box::new(a), Box::new(b));
+    let to_int = |a: Core| Core::Apply(fresh(), Box::new(Core::Var(fresh(), "int".into())), vec![a]);
+    let to_nat = |a: Core| Core::Apply(fresh(), Box::new(Core::Var(fresh(), "nat".into())), vec![a]);
+
+    let mod_min4 = bin(BinOp::IMod, int(-8), int(-1));
+    let mod_i64_min = bin(BinOp::IMod, int(i64::MIN), int(-1));
+    let int7 = to_int(nat(7));
+    let nat3 = to_nat(int(3));
+    let nat_neg1 = to_nat(int(-1));
+    let cond = bin(BinOp::ILt, int(-7), int(-2));
+    let mul_add = bin(BinOp::IAdd, bin(BinOp::IMul, int(-3), int(4)), int(5));
+    let compound = Core::If(fresh(), Box::new(cond), Box::new(mul_add), Box::new(int(0)));
+
+    // Dedicated checks: `(-8) % (-1)` auto-fits Binary 4 -> 8; `i64::MIN % -1` overflows; `nat(-1)` caps.
+    assert!(matches!(run_tm_at(&mod_min4, &Binary::at(4), TM_DEFAULT_CAPS), TmRun::Overflow));
+    let (auto_min4, width_min4) = run_tm_fitted(&mod_min4, &Binary::default(), TM_DEFAULT_CAPS);
+    assert_eq!(width_min4, Some(8), "(-8) % (-1) must auto-fit Binary from 4 to 8");
+    let TmRun::Ran { tapes: min4_tapes } = auto_min4 else {
+        panic!("expected Ran for (-8) % (-1) on Binary, got {auto_min4:?}");
+    };
+    assert_eq!(decode_tape_reason(&min4_tapes, &Value::Int(0), &Binary::at(8)).ok(), Some(Value::Int(0)));
+
+    let spin_caps = TmCaps { steps: 5_000, cells: 30_000 };
+    for (name, enc) in encodings() {
+        assert!(matches!(run_tm_fitted(&mod_i64_min, enc.as_ref(), TM_DEFAULT_CAPS).0, TmRun::Overflow), "{name}");
+        assert!(matches!(run_tm_at(&mod_i64_min, enc.as_ref(), TM_DEFAULT_CAPS), TmRun::Overflow), "{name}");
+        assert!(matches!(run_tm_fitted(&nat_neg1, enc.as_ref(), spin_caps).0, TmRun::HitCap), "{name}");
+        assert!(matches!(run_tm_at(&nat_neg1, enc.as_ref(), spin_caps), TmRun::HitCap), "{name}");
+    }
+
+    let cases: Vec<(&str, Core)> = vec![
+        ("iadd", bin(BinOp::IAdd, int(-3), int(5))),
+        ("isub", bin(BinOp::ISub, int(2), int(5))),
+        ("imul", bin(BinOp::IMul, int(-3), int(-4))),
+        ("idiv_neg_pos", bin(BinOp::IDiv, int(-7), int(2))),
+        ("idiv_pos_neg", bin(BinOp::IDiv, int(7), int(-2))),
+        ("imod_neg_pos", bin(BinOp::IMod, int(-7), int(2))),
+        ("imod_pos_neg", bin(BinOp::IMod, int(7), int(-2))),
+        ("imod_neg_neg", bin(BinOp::IMod, int(-7), int(-2))),
+        ("ieq", bin(BinOp::IEq, int(-3), int(-3))),
+        ("ine", bin(BinOp::INe, int(-3), int(2))),
+        ("ilt", bin(BinOp::ILt, int(-3), int(2))),
+        ("ile", bin(BinOp::ILe, int(-3), int(-3))),
+        ("igt", bin(BinOp::IGt, int(2), int(-3))),
+        ("ige", bin(BinOp::IGe, int(-3), int(-2))),
+        ("compound", compound),
+        ("mod_min4", mod_min4),
+        ("mod_i64_min", mod_i64_min),
+        ("int_7", int7),
+        ("nat_3", nat3),
+        ("nat_neg1", nat_neg1),
+        ("wide_unary_overflow", bin(BinOp::IAdd, int(-100), int(50))),
+    ];
+
+    for (label, core) in &cases {
+        let reference = redextape_core::interp::eval(core);
+        let expects_spin = matches!(*label, "nat_neg1");
+        let caps = if expects_spin { spin_caps } else { TM_DEFAULT_CAPS };
+        for (name, enc) in encodings() {
+            let enc = enc.as_ref();
+            let (auto, width) = run_tm_fitted(core, enc, caps);
+            let pinned = run_tm_at(core, enc, caps);
+            match (&auto, &pinned) {
+                (TmRun::Ran { tapes: a }, TmRun::Ran { tapes: p }) => {
+                    let rv = reference.as_ref().expect("halting TM program must evaluate in interp");
+                    let fitted = enc.at_width(width.expect("bounded encoding reports width"));
+                    assert_eq!(decode_tape_reason(a, rv, fitted.as_ref()).ok().as_ref(), Some(rv), "{label} ({name})");
+                    assert_eq!(decode_tape_reason(p, rv, enc).ok().as_ref(), Some(rv), "{label} ({name})");
+                }
+                (TmRun::Overflow, TmRun::Overflow) => assert!(!expects_spin, "{label} ({name}): expected HitCap"),
+                (TmRun::HitCap, TmRun::HitCap) => assert!(expects_spin, "{label} ({name}): unexpected HitCap"),
+                (a, p) => panic!("{label} ({name}): auto={a:?}, pinned={p:?}"),
+            }
+        }
+
+        let program = lower_program(core).expect("lowers to rxm");
+        let slots = n_slots_of(&program) as usize;
+        let odd_caps = if expects_spin { spin_caps } else { TmCaps { steps: 3_000_000, cells: 3_000_000 } };
+        let watch_all_widths = matches!(
+            *label,
+            "iadd" | "isub" | "ieq" | "ilt" | "int_7" | "nat_3" | "nat_neg1" | "mod_min4" | "mod_i64_min"
+        );
+        for &w in ODD_WIDTHS {
+            for (name, enc) in encodings_at(w) {
+                let enc = enc.as_ref();
+                let outcome = run_tm_at(core, enc, odd_caps);
+                if w == 0 {
+                    assert!(
+                        matches!(outcome, TmRun::Overflow),
+                        "{label} ({name}) must overflow at width 0, got {outcome:?}"
+                    );
+                }
+                match outcome {
+                    TmRun::Ran { tapes } => {
+                        let expected = if *label == "mod_i64_min" {
+                            Value::Int(0)
+                        } else {
+                            reference.as_ref().expect("halting TM program must evaluate in interp").clone()
+                        };
+                        assert_eq!(
+                            decode_tape_reason(&tapes, &expected, enc).ok(),
+                            Some(expected),
+                            "{label} ({name}) w={w}"
+                        );
+                    }
+                    TmRun::Overflow => {}
+                    TmRun::HitCap => assert!(expects_spin, "{label} ({name}) w={w}: unexpected HitCap"),
+                    other => panic!("{label} ({name}) w={w}: unexpected {other:?}"),
+                }
+
+                // Every case is step-watched through width 13; `O(w^2)` wide-width cases watch one representative
+                // per op class across `31..=100` to keep the test fast without duplicating wide step allocations.
+                if watch_all_widths || w <= 13 {
+                    let (m, _) = lower_tm_guarded(&program, enc).expect("small program must not be refused");
+                    let mut init = vec![Vec::new(); TAPES];
+                    init[REG] = enc.init_reg(slots as u32);
+                    init[WORK] = enc.init_work();
+                    let mut step = 0usize;
+                    let mut failure: Option<String> = None;
+                    let status = {
+                        let mut watch = |tapes: &[Tape]| {
+                            step += 1;
+                            let (reg_cells, _) = tapes[REG].snapshot();
+                            if let Err(why) = reg_bank_is_well_formed(&reg_cells, enc, slots) {
+                                failure = Some(format!("{label} ({name}) w={w} step {step} REG: {why}"));
+                                return false;
+                            }
+                            let (box_cells, _) = tapes[BOX].snapshot();
+                            if let Err(why) = box_tape_is_well_formed(&box_cells, enc) {
+                                failure = Some(format!("{label} ({name}) w={w} step {step} BOX: {why}"));
+                                return false;
+                            }
+                            true
+                        };
+                        simulate_watched(&m, &init, odd_caps, &mut watch).2
+                    };
+                    assert!(failure.is_none(), "{}", failure.unwrap());
+                    assert!(
+                        expects_spin || status == TmStatus::Halted,
+                        "{label} ({name}) w={w}: simulate_watched stopped with {status:?}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// Every program the web app ships as an example, with its language, read from the directory the app

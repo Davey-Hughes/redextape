@@ -2,6 +2,14 @@
 //! a `width`-cell field and padded with `BLANK`s. The bound is STRICT (`v < width`) — see
 //! `MAX_FIELD_WIDTH` for why the padding blank is load-bearing rather than cosmetic.
 //!
+//! Signed `Int` values use **`ZigZag`** encoding in REG and BOX fields (`zz(v) < width`, representing
+//! `-(width / 2)..=(width - 1) / 2` for `width >= 1`, while `width == 0` holds no value and routes
+//! signed ops to `Builder::overflow()`) and in HEAP cons-cell words (variable-length `zz(v)` `MARK`
+//! runs):
+//!
+//!   * `zz(v) = 2 * v` for `v >= 0` and `-2 * v - 1` for `v < 0`.
+//!   * Inverse decode: `v = u / 2` for even `u`, and `v = -((u + 1) / 2)` for odd `u`.
+//!
 //! A COMPOUND value (`List<T>`) does not fit one field, so it is not stored that way at all: a REG
 //! field holds a POINTER into the HEAP tape (`build::HEAP`, tape index 3) instead of the list itself —
 //! in particular, a list-typed program RESULT is such a pointer in REG field 0 (`Reg::Rr`; see
@@ -798,6 +806,265 @@ fn div_mod(b: &mut Builder, entry: StateId, exit: StateId, op: BinOp, ra: Slot, 
     b.add_rule(fin, RuleSpec::new(), exit);
 }
 
+// ---- signed ZigZag helpers (each preserves the home convention) ----
+
+/// Branch on whether field `slot`'s mark count is even (`v >= 0`) or odd (`v < 0`), read-only.
+/// `entry` and both exits keep `REG` home and leave `WORK` untouched.
+fn branch_on_parity(b: &mut Builder, entry: StateId, slot: Slot, if_even: StateId, if_odd: StateId, label: &str) {
+    let at = seek_slot(b, entry, REG, UNARY_CONTENT, slot, &format!("{label}.s"));
+    let even = b.state(format!("{label}.ev"));
+    let odd = b.state(format!("{label}.od"));
+    let done_ev = b.state(format!("{label}.dev"));
+    let done_od = b.state(format!("{label}.dod"));
+    b.add_rule(at, RuleSpec::new(), even);
+    b.add_rule(even, RuleSpec::new().on(REG, Some(MARK), None, Move::R), odd);
+    b.add_rule(even, RuleSpec::new().on(REG, Some(BLANK), None, Move::S), done_ev);
+    b.add_rule(odd, RuleSpec::new().on(REG, Some(MARK), None, Move::R), even);
+    b.add_rule(odd, RuleSpec::new().on(REG, Some(BLANK), None, Move::S), done_od);
+    let home_ev = rewind_home(b, done_ev, REG, UNARY_CONTENT, slot, &format!("{label}.re"));
+    b.add_rule(home_ev, RuleSpec::new(), if_even);
+    let home_od = rewind_home(b, done_od, REG, UNARY_CONTENT, slot, &format!("{label}.ro"));
+    b.add_rule(home_od, RuleSpec::new(), if_odd);
+}
+
+/// Clear `WORK`, seek `src`, and scan `src`'s marks in pairs, writing 1 `WORK` mark per pair.
+/// Returns `(even_blank, odd_blank)` with `REG` resting on `src`'s first padding `BLANK` and
+/// `WORK` on its trailing `BLANK` holding `floor(marks / 2)` marks.
+fn scan_pairs_to_work(b: &mut Builder, from: StateId, src: Slot, label: &str) -> (StateId, StateId) {
+    let cleared = clear_work(b, from, &format!("{label}.cl"));
+    let at = seek_slot(b, cleared, REG, UNARY_CONTENT, src, &format!("{label}.s"));
+    let even = b.state(format!("{label}.ev"));
+    let odd = b.state(format!("{label}.od"));
+    let ev_done = b.state(format!("{label}.ed"));
+    let od_done = b.state(format!("{label}.odn"));
+    b.add_rule(at, RuleSpec::new(), even);
+    b.add_rule(even, RuleSpec::new().on(REG, Some(MARK), None, Move::R), odd);
+    b.add_rule(even, RuleSpec::new().on(REG, Some(BLANK), None, Move::S), ev_done);
+    b.add_rule(odd, RuleSpec::new().on(REG, Some(MARK), None, Move::R).on(WORK, None, Some(MARK), Move::R), even);
+    b.add_rule(odd, RuleSpec::new().on(REG, Some(BLANK), None, Move::S), od_done);
+    (ev_done, od_done)
+}
+
+/// Decode `ZigZag` field `src` into unsigned magnitude `|v|` in `dst`, branching to `if_nonneg`
+/// (even `u = 2m`) or `if_neg` (odd `u = 2m - 1`). Both exits preserve the home convention.
+fn unary_zz_to_abs(
+    b: &mut Builder,
+    from: StateId,
+    src: Slot,
+    dst: Slot,
+    if_nonneg: StateId,
+    if_neg: StateId,
+    label: &str,
+) {
+    let (ev_done, od_done) = scan_pairs_to_work(b, from, src, label);
+    let od_adj = b.state(format!("{label}.oa"));
+    // Odd `u = 2(m - 1) + 1`: add the trailing unpaired unit so `WORK` holds `m`.
+    b.add_rule(od_done, RuleSpec::new().on(WORK, None, Some(MARK), Move::R), od_adj);
+    for (branch, tag, target) in [(ev_done, "p", if_nonneg), (od_adj, "n", if_neg)] {
+        let reg_home = rewind_home(b, branch, REG, UNARY_CONTENT, src, &format!("{label}.r{tag}"));
+        let work_home = rewind_work(b, reg_home, &format!("{label}.w{tag}"));
+        let wrote = append_work_to_field(b, work_home, dst, &format!("{label}.d{tag}"));
+        b.add_rule(wrote, RuleSpec::new(), target);
+    }
+}
+
+/// Encode `(neg, WORK = m)` as `ZigZag` into field `rd` (`2m` when `!neg`, `0` when `neg && m == 0`,
+/// `2m - 1` when `neg && m > 0`), routing to `b.overflow()` if the result does not fit `width`.
+/// `from`/exit: both heads home; `WORK` marks left intact. Precondition: `width >= 1`.
+fn unary_abs_to_zz(b: &mut Builder, from: StateId, neg: bool, rd: Slot, label: &str) -> StateId {
+    let at = seek_slot(b, from, REG, UNARY_CONTENT, rd, &format!("{label}.s"));
+    let blank = b.state(format!("{label}.bl"));
+    b.add_rule(at, RuleSpec::new(), blank);
+    b.add_rule(blank, RuleSpec::new().on(REG, Some(MARK), Some(BLANK), Move::R), blank);
+    b.add_rule(blank, RuleSpec::new().on(REG, Some(BLANK), Some(BLANK), Move::R), blank);
+    let bk = b.state(format!("{label}.bk"));
+    b.add_rule(blank, RuleSpec::new().on(REG, Some(SEP), None, Move::L), bk);
+    b.add_rule(bk, RuleSpec::new().on(REG, Some(BLANK), None, Move::L), bk);
+    let start = b.state(format!("{label}.st"));
+    b.add_rule(bk, RuleSpec::new().on(REG, Some(SEP), None, Move::R), start);
+
+    let overflow = b.overflow();
+    let wr1 = b.state(format!("{label}.wr1"));
+    let wr2 = b.state(format!("{label}.wr2"));
+    let rin = b.state(format!("{label}.rin"));
+
+    // OVERFLOW GUARDS — FIRST rule in both writing states, matching `append_work_to_field`: reading
+    // `SEP` without constraining `WORK` catches both `zz > width` and `zz == width` (no padding blank).
+    b.add_rule(wr1, RuleSpec::new().on(REG, Some(SEP), None, Move::S), overflow);
+    b.add_rule(wr1, RuleSpec::new().on(WORK, Some(MARK), None, Move::S).on(REG, Some(BLANK), Some(MARK), Move::R), wr2);
+    b.add_rule(wr1, RuleSpec::new().on(WORK, Some(BLANK), None, Move::S), rin);
+
+    b.add_rule(wr2, RuleSpec::new().on(REG, Some(SEP), None, Move::S), overflow);
+    b.add_rule(wr2, RuleSpec::new().on(WORK, Some(MARK), None, Move::R).on(REG, Some(BLANK), Some(MARK), Move::R), wr1);
+
+    if neg {
+        let first = b.state(format!("{label}.fst"));
+        b.add_rule(start, RuleSpec::new(), first);
+        // Normalize `-0` to canonical `0`; otherwise consume the first unit as 1 mark (`2m - 1` total).
+        b.add_rule(first, RuleSpec::new().on(WORK, Some(BLANK), None, Move::S), rin);
+        b.add_rule(
+            first,
+            RuleSpec::new().on(WORK, Some(MARK), None, Move::R).on(REG, Some(BLANK), Some(MARK), Move::R),
+            wr1,
+        );
+    } else {
+        b.add_rule(start, RuleSpec::new(), wr1);
+    }
+
+    let reg_home = rewind_home(b, rin, REG, UNARY_CONTENT, rd, &format!("{label}.r"));
+    rewind_work(b, reg_home, &format!("{label}.w"))
+}
+
+/// Decode `ra -> sp0` and `rb -> sp1` into the 4 `(state, s_a, s_b)` sign combinations.
+fn decode_signed_operands(
+    b: &mut Builder,
+    entry: StateId,
+    ra: Slot,
+    rb: Slot,
+    sp0: Slot,
+    sp1: Slot,
+    label: &str,
+) -> [(StateId, bool, bool); 4] {
+    let a_pos = b.state(format!("{label}.ap"));
+    let a_neg = b.state(format!("{label}.an"));
+    unary_zz_to_abs(b, entry, ra, sp0, a_pos, a_neg, &format!("{label}.da"));
+    let pos_pos = b.state(format!("{label}.pp"));
+    let pos_neg = b.state(format!("{label}.pn"));
+    unary_zz_to_abs(b, a_pos, rb, sp1, pos_pos, pos_neg, &format!("{label}.dbp"));
+    let neg_pos = b.state(format!("{label}.np"));
+    let neg_neg = b.state(format!("{label}.nn"));
+    unary_zz_to_abs(b, a_neg, rb, sp1, neg_pos, neg_neg, &format!("{label}.dbn"));
+    [(pos_pos, false, false), (pos_neg, false, true), (neg_pos, true, false), (neg_neg, true, true)]
+}
+
+#[allow(clippy::too_many_arguments)]
+fn signed_add_sub(
+    b: &mut Builder,
+    entry: StateId,
+    exit: StateId,
+    is_sub: bool,
+    ra: Slot,
+    rb: Slot,
+    rd: Slot,
+    spares: &[Slot],
+) {
+    let [sp0, sp1, ..] = *spares else {
+        let overflow = b.overflow();
+        b.add_rule(entry, RuleSpec::new(), overflow);
+        return;
+    };
+    let l = format!("usa{entry}");
+    for (idx, (st, s_a, s_b_raw)) in decode_signed_operands(b, entry, ra, rb, sp0, sp1, &l).into_iter().enumerate() {
+        let s_b = s_b_raw ^ is_sub;
+        let fin = if s_a == s_b {
+            let c = copy_field_to_work(b, st, sp0, &format!("{l}.c{idx}"));
+            let sum = append_field_to_work(b, c, sp1, &format!("{l}.s{idx}"));
+            unary_abs_to_zz(b, sum, s_a, rd, &format!("{l}.z{idx}"))
+        } else {
+            let diff = monus_to_work(b, st, sp1, sp0, &format!("{l}.m{idx}"));
+            let b_wins = b.state(format!("{l}.bw{idx}"));
+            let a_wins = b.state(format!("{l}.aw{idx}"));
+            b.add_rule(diff, RuleSpec::new().on(WORK, Some(MARK), None, Move::S), b_wins);
+            b.add_rule(diff, RuleSpec::new().on(WORK, Some(BLANK), None, Move::S), a_wins);
+            let fb = unary_abs_to_zz(b, b_wins, s_b, rd, &format!("{l}.zb{idx}"));
+            let a_diff = monus_to_work(b, a_wins, sp0, sp1, &format!("{l}.ma{idx}"));
+            let fa = unary_abs_to_zz(b, a_diff, s_a, rd, &format!("{l}.za{idx}"));
+            let join = b.state(format!("{l}.jn{idx}"));
+            b.add_rule(fb, RuleSpec::new(), join);
+            b.add_rule(fa, RuleSpec::new(), join);
+            join
+        };
+        b.add_rule(fin, RuleSpec::new(), exit);
+    }
+}
+
+impl Unary {
+    #[allow(clippy::too_many_arguments)]
+    fn signed_compare(self, b: &mut Builder, entry: StateId, exit: StateId, op: BinOp, ra: Slot, rb: Slot, rd: Slot) {
+        if self.width == 0 {
+            let overflow = b.overflow();
+            b.add_rule(entry, RuleSpec::new(), overflow);
+            return;
+        }
+        match op {
+            BinOp::IEq => self.compare(b, entry, exit, BinOp::Eq, ra, rb, rd),
+            BinOp::INe => self.compare(b, entry, exit, BinOp::Ne, ra, rb, rd),
+            BinOp::ILt | BinOp::ILe | BinOp::IGt | BinOp::IGe => {
+                let (unsigned_op, rev_op, neg_lt_nonneg) = match op {
+                    BinOp::ILt => (BinOp::Lt, BinOp::Gt, 1u64),
+                    BinOp::ILe => (BinOp::Le, BinOp::Ge, 1),
+                    BinOp::IGt => (BinOp::Gt, BinOp::Lt, 0),
+                    BinOp::IGe => (BinOp::Ge, BinOp::Le, 0),
+                    _ => unreachable!("handled above"),
+                };
+                let l = format!("uscmp{entry}");
+                let a_nonneg = b.state(format!("{l}.ap"));
+                let a_neg = b.state(format!("{l}.an"));
+                branch_on_parity(b, entry, ra, a_nonneg, a_neg, &format!("{l}.sa"));
+
+                let s00 = b.state(format!("{l}.00"));
+                let s01 = b.state(format!("{l}.01"));
+                branch_on_parity(b, a_nonneg, rb, s00, s01, &format!("{l}.sb0"));
+
+                let s10 = b.state(format!("{l}.10"));
+                let s11 = b.state(format!("{l}.11"));
+                branch_on_parity(b, a_neg, rb, s10, s11, &format!("{l}.sb1"));
+
+                self.write_literal(b, s10, exit, neg_lt_nonneg, rd);
+                self.write_literal(b, s01, exit, 1 - neg_lt_nonneg, rd);
+                self.compare(b, s00, exit, unsigned_op, ra, rb, rd);
+                self.compare(b, s11, exit, rev_op, ra, rb, rd);
+            }
+            _ => unreachable!("non-signed comparison `{op:?}` in `signed_compare`"),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn signed_mul_div_mod(
+        self,
+        b: &mut Builder,
+        entry: StateId,
+        exit: StateId,
+        op: BinOp,
+        ra: Slot,
+        rb: Slot,
+        rd: Slot,
+        spares: &[Slot],
+    ) {
+        let [sp0, sp1, sp2, ..] = *spares else {
+            let overflow = b.overflow();
+            b.add_rule(entry, RuleSpec::new(), overflow);
+            return;
+        };
+        let unsigned_op = match op {
+            BinOp::IMul => BinOp::Mul,
+            BinOp::IDiv => BinOp::Div,
+            BinOp::IMod => BinOp::Mod,
+            _ => unreachable!("expected IMul/IDiv/IMod, got `{op:?}`"),
+        };
+        let l = format!("usm{entry}");
+        let wr0 = b.state(format!("{l}.w0"));
+        let wr1 = b.state(format!("{l}.w1"));
+        for (st, s_a, s_b) in decode_signed_operands(b, entry, ra, rb, sp0, sp1, &l) {
+            let s_res = if op == BinOp::IMod { s_a } else { s_a ^ s_b };
+            b.add_rule(st, RuleSpec::new(), if s_res { wr1 } else { wr0 });
+        }
+        let after_sign = b.state(format!("{l}.as"));
+        self.write_literal(b, wr0, after_sign, 0, sp2);
+        self.write_literal(b, wr1, after_sign, 1, sp2);
+        let after_arith = b.state(format!("{l}.ar"));
+        self.arith(b, after_sign, after_arith, unsigned_op, sp0, sp1, rd);
+        let s_zero = b.state(format!("{l}.s0"));
+        let s_one = b.state(format!("{l}.s1"));
+        self.jz(b, after_arith, s_zero, s_one, sp2);
+        for (neg, branch, tag) in [(false, s_zero, "p"), (true, s_one, "n")] {
+            let c = copy_field_to_work(b, branch, rd, &format!("{l}.c{tag}"));
+            let z = unary_abs_to_zz(b, c, neg, rd, &format!("{l}.z{tag}"));
+            b.add_rule(z, RuleSpec::new(), exit);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)] // `arith`/`compare` mirror the trait's three-address signature.
 impl Encoding for Unary {
     fn write_literal(&self, b: &mut Builder, entry: StateId, exit: StateId, n: u64, rd: Slot) {
@@ -925,7 +1192,66 @@ impl Encoding for Unary {
             BinOp::Div | BinOp::Mod => div_mod(b, entry, exit, op, ra, rb, rd),
         }
     }
+
+    fn signed_arith(
+        &self,
+        b: &mut Builder,
+        entry: StateId,
+        exit: StateId,
+        op: BinOp,
+        ra: Slot,
+        rb: Slot,
+        rd: Slot,
+        spares: &[Slot],
+    ) {
+        if self.width == 0 {
+            let overflow = b.overflow();
+            b.add_rule(entry, RuleSpec::new(), overflow);
+            return;
+        }
+        match op {
+            BinOp::IAdd | BinOp::ISub => signed_add_sub(b, entry, exit, op == BinOp::ISub, ra, rb, rd, spares),
+            BinOp::IMul | BinOp::IDiv | BinOp::IMod => self.signed_mul_div_mod(b, entry, exit, op, ra, rb, rd, spares),
+            _ => unreachable!("non-signed arithmetic `{op:?}` dispatches elsewhere"),
+        }
+    }
+
+    fn nat_to_int(&self, b: &mut Builder, entry: StateId, exit: StateId, rs: Slot, rd: Slot) {
+        if self.width == 0 {
+            let overflow = b.overflow();
+            b.add_rule(entry, RuleSpec::new(), overflow);
+            return;
+        }
+        let l = format!("un2i{entry}");
+        let c1 = copy_field_to_work(b, entry, rs, &format!("{l}.c"));
+        let c2 = append_field_to_work(b, c1, rs, &format!("{l}.a"));
+        let wr = append_work_to_field(b, c2, rd, &format!("{l}.w"));
+        b.add_rule(wr, RuleSpec::new(), exit);
+    }
+
+    fn int_to_nat(&self, b: &mut Builder, entry: StateId, exit: StateId, rs: Slot, rd: Slot) {
+        if self.width == 0 {
+            let overflow = b.overflow();
+            b.add_rule(entry, RuleSpec::new(), overflow);
+            return;
+        }
+        let l = format!("ui2n{entry}");
+        let fault = b.state(format!("{l}.fault"));
+        b.add_rule(fault, RuleSpec::new(), fault);
+        let (ev_done, od_done) = scan_pairs_to_work(b, entry, rs, &l);
+        // Negative `Int` (odd ZigZag count) has no `Nat` value and spins to `HitCap`.
+        b.add_rule(od_done, RuleSpec::new(), fault);
+        let reg_home = rewind_home(b, ev_done, REG, UNARY_CONTENT, rs, &format!("{l}.r"));
+        let work_home = rewind_work(b, reg_home, &format!("{l}.w"));
+        let wr = append_work_to_field(b, work_home, rd, &format!("{l}.d"));
+        b.add_rule(wr, RuleSpec::new(), exit);
+    }
+
     fn compare(&self, b: &mut Builder, entry: StateId, exit: StateId, op: BinOp, ra: Slot, rb: Slot, rd: Slot) {
+        if matches!(op, BinOp::IEq | BinOp::INe | BinOp::ILt | BinOp::ILe | BinOp::IGt | BinOp::IGe) {
+            self.signed_compare(b, entry, exit, op, ra, rb, rd);
+            return;
+        }
         // `entry` (a fresh StateId per call site) uniquifies every derived state name across calls. The
         // primitive is `le(x, y) = is_zero(monus(x, y))`; each op is a derivation of it, mirroring the λ
         // backend: `ge = le(rb, ra)`, `lt = !ge`, `gt = !le`, `eq = le(ra, rb) && le(rb, ra)`, `ne = !eq`.
@@ -2337,6 +2663,15 @@ mod tests {
         assert_guards_are_first(|b, e, x| enc.mov(b, e, x, 0, 1));
         // The REG store reached through arithmetic, which is a different call site of the same gadget.
         assert_guards_are_first(|b, e, x| enc.arith(b, e, x, BinOp::Add, 0, 1, 2));
+        // Signed arithmetic (`unary_abs_to_zz` and `append_work_to_field`), conversions, and comparison.
+        assert_guards_are_first(|b, e, x| enc.signed_arith(b, e, x, BinOp::IAdd, 0, 1, 2, &[3, 4]));
+        assert_guards_are_first(|b, e, x| enc.signed_arith(b, e, x, BinOp::ISub, 0, 1, 2, &[3, 4]));
+        assert_guards_are_first(|b, e, x| enc.signed_arith(b, e, x, BinOp::IMul, 0, 1, 2, &[3, 4, 5]));
+        assert_guards_are_first(|b, e, x| enc.signed_arith(b, e, x, BinOp::IDiv, 0, 1, 2, &[3, 4, 5]));
+        assert_guards_are_first(|b, e, x| enc.signed_arith(b, e, x, BinOp::IMod, 0, 1, 2, &[3, 4, 5]));
+        assert_guards_are_first(|b, e, x| enc.nat_to_int(b, e, x, 0, 1));
+        assert_guards_are_first(|b, e, x| enc.int_to_nat(b, e, x, 0, 1));
+        assert_guards_are_first(|b, e, x| enc.compare(b, e, x, BinOp::ILt, 0, 1, 2));
         // The BOX allocation and the BOX in-place write.
         assert_guards_are_first(|b, e, x| enc.box_op(b, e, x, 0, 1));
         assert_guards_are_first(|b, e, x| enc.box_set_op(b, e, x, 0, 1));
@@ -2428,5 +2763,335 @@ mod tests {
                 assert!(enc.field_symbols().contains(c), "cell {i} is `{c}`, not declared field content");
             }
         }
+    }
+
+    const SPIN_CAPS: crate::tm::sim::Caps = crate::tm::sim::Caps { steps: 50_000, cells: 50_000 };
+
+    fn run_unary_or_overflow(
+        width: usize,
+        slots: u32,
+        caps: crate::tm::sim::Caps,
+        body: impl FnOnce(&Unary, &mut Builder, StateId, StateId),
+    ) -> Option<Result<Vec<Symbol>, ()>> {
+        let enc = Unary::at(width);
+        let mut b = Builder::new();
+        let start = b.state("start");
+        let halt = b.accept("halt");
+        body(&enc, &mut b, start, halt);
+        let overflow = b.overflow();
+        let m = b.finish(start);
+        assert!(m.validate().is_empty(), "invalid machine: {:?}", m.validate());
+        let mut init = vec![Vec::new(); TAPES];
+        init[REG] = enc.init_reg(slots);
+        let (tapes, final_state, status, _) = simulate_final(&m, &init, caps);
+        match status {
+            Status::HitCap => None,
+            Status::Halted if final_state == halt => Some(Ok(tapes[REG].snapshot().0)),
+            Status::Halted if final_state == overflow => Some(Err(())),
+            Status::Halted => {
+                panic!("machine got stuck in state {final_state}, neither halt ({halt}) nor overflow ({overflow})")
+            }
+        }
+    }
+
+    fn run_unary_signed_capped(
+        width: usize,
+        caps: crate::tm::sim::Caps,
+        op: BinOp,
+        a: i64,
+        bv: i64,
+        regs: (Slot, Slot, Slot),
+    ) -> Option<Result<i64, ()>> {
+        use crate::tm::rxm::{zigzag_decode, zigzag_encode};
+        let (ra, rb, rd) = regs;
+        let enc = Unary::at(width);
+        let spares = [3u32, 4, 5];
+        let res = run_unary_or_overflow(width, 6, caps, |e, b, start, halt| {
+            if width == 0 {
+                e.signed_arith(b, start, halt, op, ra, rb, rd, &spares);
+                return;
+            }
+            let s1 = b.state("s1");
+            let s2 = b.state("s2");
+            e.write_literal(b, start, s1, zigzag_encode(a), ra);
+            if ra == rb {
+                b.add_rule(s1, RuleSpec::new(), s2);
+            } else {
+                e.write_literal(b, s1, s2, zigzag_encode(bv), rb);
+            }
+            e.signed_arith(b, s2, halt, op, ra, rb, rd, &spares);
+        })?;
+        Some(res.map(|cells| zigzag_decode(enc.decode_nat(&cells, rd).expect("rd decodes"))))
+    }
+
+    fn run_unary_signed(width: usize, op: BinOp, a: i64, bv: i64, regs: (Slot, Slot, Slot)) -> Option<Result<i64, ()>> {
+        run_unary_signed_capped(width, TM_DEFAULT_CAPS, op, a, bv, regs)
+    }
+
+    #[test]
+    fn signed_comparisons_match_i64() {
+        use crate::tm::rxm::zigzag_encode;
+        use BinOp::{IEq, IGe, IGt, ILe, ILt, INe};
+
+        type CmpFn = fn(i64, i64) -> bool;
+        let enc8 = Unary::at(8);
+        let ops: [(BinOp, CmpFn); 6] = [
+            (IEq, |a, b| a == b),
+            (INe, |a, b| a != b),
+            (ILt, |a, b| a < b),
+            (ILe, |a, b| a <= b),
+            (IGt, |a, b| a > b),
+            (IGe, |a, b| a >= b),
+        ];
+
+        for a in -4i64..=3 {
+            for bv in -4i64..=3 {
+                for &(op, f) in &ops {
+                    let want = u64::from(f(a, bv));
+                    let cells = run_unary_or_overflow(8, 3, TM_DEFAULT_CAPS, |e, b, start, halt| {
+                        let s1 = b.state("s1");
+                        let s2 = b.state("s2");
+                        e.write_literal(b, start, s1, zigzag_encode(a), 0);
+                        e.write_literal(b, s1, s2, zigzag_encode(bv), 1);
+                        e.compare(b, s2, halt, op, 0, 1, 2);
+                    })
+                    .expect("signed compare must halt")
+                    .expect("signed compare at width 8 must not overflow");
+                    assert_eq!(enc8.decode_nat(&cells, 2), Some(want), "{a} {op:?} {bv}");
+                }
+            }
+        }
+
+        // Aliasing `rd == ra` and `rd == rb` on `ILt..=IGe`, plus `rd == ra == rb`.
+        for &(op, f) in &ops[2..] {
+            for (a, bv) in [(-4, -1), (-1, -4), (-3, 2), (2, -3), (1, 3), (0, 0)] {
+                for rd in [0u32, 1] {
+                    let cells = run_unary_or_overflow(8, 2, TM_DEFAULT_CAPS, |e, b, start, halt| {
+                        let s1 = b.state("s1");
+                        let s2 = b.state("s2");
+                        e.write_literal(b, start, s1, zigzag_encode(a), 0);
+                        e.write_literal(b, s1, s2, zigzag_encode(bv), 1);
+                        e.compare(b, s2, halt, op, 0, 1, rd);
+                    })
+                    .expect("aliased signed compare must halt")
+                    .expect("aliased signed compare must not overflow");
+                    assert_eq!(enc8.decode_nat(&cells, rd), Some(u64::from(f(a, bv))), "{a} {op:?} {bv} rd={rd}");
+                }
+            }
+            for a in [-4i64, 0, 3] {
+                let cells = run_unary_or_overflow(8, 1, TM_DEFAULT_CAPS, |e, b, start, halt| {
+                    let s1 = b.state("s1");
+                    e.write_literal(b, start, s1, zigzag_encode(a), 0);
+                    e.compare(b, s1, halt, op, 0, 0, 0);
+                })
+                .expect("self-aliased signed compare must halt")
+                .expect("self-aliased signed compare must not overflow");
+                assert_eq!(enc8.decode_nat(&cells, 0), Some(u64::from(f(a, a))), "{a} {op:?} {a} self");
+            }
+        }
+
+        // Width-0 totality and width-1 totality (`1` cannot fit in a 1-cell unary field).
+        for (op, _) in ops {
+            assert_eq!(
+                run_unary_or_overflow(0, 3, TM_DEFAULT_CAPS, |e, b, start, halt| {
+                    e.compare(b, start, halt, op, 0, 1, 2);
+                }),
+                Some(Err(())),
+                "width 0 {op:?} must route to overflow"
+            );
+            let res1 = run_unary_or_overflow(1, 3, TM_DEFAULT_CAPS, |e, b, start, halt| {
+                let s1 = b.state("s1");
+                let s2 = b.state("s2");
+                e.write_literal(b, start, s1, 0, 0);
+                e.write_literal(b, s1, s2, 0, 1);
+                e.compare(b, s2, halt, op, 0, 1, 2);
+            })
+            .expect("width 1 compare must halt");
+            if matches!(op, ILt | IGt) {
+                let cells = res1.expect("width 1 false fits");
+                assert_eq!(Unary::at(1).decode_nat(&cells, 2), Some(0));
+            } else {
+                // `IEq`/`ILe`/`IGe` write `1`; `INe` parks `le(0, 0) = 1` in `rd` first.
+                assert_eq!(res1, Err(()), "width 1 {op:?} must overflow since 1 >= 1");
+            }
+        }
+    }
+
+    #[test]
+    fn signed_add_and_sub_match_i64_and_overflow() {
+        use crate::tm::rxm::zigzag_encode;
+        use BinOp::{IAdd, ISub};
+
+        for a in -4i64..=3 {
+            for bv in -4i64..=3 {
+                let sum = a + bv;
+                let want_add = if zigzag_encode(sum) < 8 { Ok(sum) } else { Err(()) };
+                assert_eq!(run_unary_signed(8, IAdd, a, bv, (0, 1, 2)), Some(want_add), "{a} + {bv}");
+
+                let diff = a - bv;
+                let want_sub = if zigzag_encode(diff) < 8 { Ok(diff) } else { Err(()) };
+                assert_eq!(run_unary_signed(8, ISub, a, bv, (0, 1, 2)), Some(want_sub), "{a} - {bv}");
+            }
+        }
+
+        // `-0` normalization to canonical ZigZag `0`.
+        let enc8 = Unary::at(8);
+        for (op, a, bv) in [(IAdd, -3, 3), (ISub, -2, -2)] {
+            let cells = run_unary_or_overflow(8, 5, TM_DEFAULT_CAPS, |e, b, start, halt| {
+                let s1 = b.state("s1");
+                let s2 = b.state("s2");
+                e.write_literal(b, start, s1, zigzag_encode(a), 0);
+                e.write_literal(b, s1, s2, zigzag_encode(bv), 1);
+                e.signed_arith(b, s2, halt, op, 0, 1, 2, &[3, 4]);
+            })
+            .expect("must halt")
+            .expect("must not overflow");
+            assert_eq!(enc8.decode_nat(&cells, 2), Some(0), "canonical zero for {a} {op:?} {bv}");
+        }
+
+        // Aliasing: `rd == ra`, `rd == rb`, `rd == ra == rb`.
+        for (op, a, bv, want) in
+            [(IAdd, -3, 2, Ok(-1)), (IAdd, -3, -2, Err(())), (ISub, -2, -3, Ok(1)), (ISub, 2, -2, Err(()))]
+        {
+            assert_eq!(run_unary_signed(8, op, a, bv, (0, 1, 0)), Some(want));
+            assert_eq!(run_unary_signed(8, op, a, bv, (0, 1, 1)), Some(want));
+        }
+        for (op, a, want) in [(IAdd, 1, Ok(2)), (IAdd, 2, Err(())), (IAdd, -2, Ok(-4)), (ISub, -3, Ok(0))] {
+            assert_eq!(run_unary_signed(8, op, a, a, (0, 0, 0)), Some(want));
+        }
+
+        // Width-0 and width-1 totality.
+        for op in [IAdd, ISub] {
+            assert_eq!(run_unary_signed(0, op, 0, 0, (0, 1, 2)), Some(Err(())));
+            assert_eq!(run_unary_signed(1, op, 0, 0, (0, 1, 2)), Some(Ok(0)));
+        }
+    }
+
+    #[test]
+    fn signed_mul_div_mod_match_i64_and_faults() {
+        use crate::tm::rxm::zigzag_encode;
+        use BinOp::{IDiv, IMod, IMul};
+
+        for a in -4i64..=3 {
+            for bv in -4i64..=3 {
+                let prod = a * bv;
+                let want_mul = if zigzag_encode(prod) < 8 { Ok(prod) } else { Err(()) };
+                assert_eq!(run_unary_signed(8, IMul, a, bv, (0, 1, 2)), Some(want_mul), "{a} * {bv}");
+
+                if bv == 0 {
+                    assert_eq!(run_unary_signed_capped(8, SPIN_CAPS, IDiv, a, 0, (0, 1, 2)), None, "{a} / 0");
+                    assert_eq!(run_unary_signed_capped(8, SPIN_CAPS, IMod, a, 0, (0, 1, 2)), None, "{a} % 0");
+                } else {
+                    let q = a / bv;
+                    let want_div = if zigzag_encode(q) < 8 { Ok(q) } else { Err(()) };
+                    assert_eq!(run_unary_signed(8, IDiv, a, bv, (0, 1, 2)), Some(want_div), "{a} / {bv}");
+
+                    let r = a % bv;
+                    let want_mod = if zigzag_encode(r) < 8 { Ok(r) } else { Err(()) };
+                    assert_eq!(run_unary_signed(8, IMod, a, bv, (0, 1, 2)), Some(want_mod), "{a} % {bv}");
+                }
+            }
+        }
+
+        // `|a| * |b| = 6 < 8`, but `zz(-6) = 11 >= 8` must overflow.
+        assert_eq!(run_unary_signed(8, IMul, -3, 2, (0, 1, 2)), Some(Err(())));
+
+        // `-0` normalization to canonical ZigZag `0`.
+        let enc8 = Unary::at(8);
+        for (op, a, bv) in [(IMul, -3, 0), (IMul, 0, -3), (IDiv, -1, 2), (IMod, -4, 2)] {
+            let cells = run_unary_or_overflow(8, 6, TM_DEFAULT_CAPS, |e, b, start, halt| {
+                let s1 = b.state("s1");
+                let s2 = b.state("s2");
+                e.write_literal(b, start, s1, zigzag_encode(a), 0);
+                e.write_literal(b, s1, s2, zigzag_encode(bv), 1);
+                e.signed_arith(b, s2, halt, op, 0, 1, 2, &[3, 4, 5]);
+            })
+            .expect("must halt")
+            .expect("must not overflow");
+            assert_eq!(enc8.decode_nat(&cells, 2), Some(0), "canonical zero for {a} {op:?} {bv}");
+        }
+
+        // Aliasing: `rd == ra`, `rd == rb`, `rd == ra == rb`, plus zero-divisor spin with aliasing.
+        for (op, a, bv, want) in [(IMul, -1, 3, Ok(-3)), (IDiv, -3, 2, Ok(-1)), (IMod, -3, 2, Ok(-1))] {
+            assert_eq!(run_unary_signed(8, op, a, bv, (0, 1, 0)), Some(want));
+            assert_eq!(run_unary_signed(8, op, a, bv, (0, 1, 1)), Some(want));
+        }
+        assert_eq!(run_unary_signed(8, IMul, -1, -1, (0, 0, 0)), Some(Ok(1)));
+        assert_eq!(run_unary_signed(8, IDiv, -3, -3, (0, 0, 0)), Some(Ok(1)));
+        assert_eq!(run_unary_signed(8, IMod, -3, -3, (0, 0, 0)), Some(Ok(0)));
+        assert_eq!(run_unary_signed_capped(8, SPIN_CAPS, IDiv, -3, 0, (0, 1, 0)), None);
+        assert_eq!(run_unary_signed_capped(8, SPIN_CAPS, IMod, -3, 0, (0, 1, 0)), None);
+
+        // Width-0 and width-1 totality.
+        for op in [IMul, IDiv, IMod] {
+            assert_eq!(run_unary_signed(0, op, 0, 0, (0, 1, 2)), Some(Err(())));
+        }
+        assert_eq!(run_unary_signed(1, IMul, 0, 0, (0, 1, 2)), Some(Ok(0)));
+        assert_eq!(run_unary_signed_capped(1, SPIN_CAPS, IDiv, 0, 0, (0, 1, 2)), None);
+        assert_eq!(run_unary_signed_capped(1, SPIN_CAPS, IMod, 0, 0, (0, 1, 2)), None);
+    }
+
+    #[test]
+    fn nat_to_int_and_int_to_nat_unary() {
+        let enc8 = Unary::at(8);
+        for n in 0..8u64 {
+            for rd in [0u32, 1] {
+                let res = run_unary_or_overflow(8, 2, TM_DEFAULT_CAPS, |e, b, start, halt| {
+                    let s1 = b.state("s1");
+                    e.write_literal(b, start, s1, n, 0);
+                    e.nat_to_int(b, s1, halt, 0, rd);
+                })
+                .expect("nat_to_int must halt");
+                if n < 4 {
+                    let cells = res.expect("must fit");
+                    assert_eq!(enc8.decode_nat(&cells, rd), Some(2 * n), "n2i({n}) rd={rd}");
+                } else {
+                    assert_eq!(res, Err(()), "n2i({n}) must overflow rd={rd}");
+                }
+            }
+        }
+
+        for u in 0..8u64 {
+            for rd in [0u32, 1] {
+                let caps = if u % 2 == 1 { SPIN_CAPS } else { TM_DEFAULT_CAPS };
+                let res = run_unary_or_overflow(8, 2, caps, |e, b, start, halt| {
+                    let s1 = b.state("s1");
+                    e.write_literal(b, start, s1, u, 0);
+                    e.int_to_nat(b, s1, halt, 0, rd);
+                });
+                if u % 2 == 0 {
+                    let cells = res.expect("even int_to_nat must halt").expect("must not overflow");
+                    assert_eq!(enc8.decode_nat(&cells, rd), Some(u / 2), "i2n({u}) rd={rd}");
+                } else {
+                    assert_eq!(res, None, "odd int_to_nat({u}) must spin to HitCap rd={rd}");
+                }
+            }
+        }
+
+        // Width-0 overflow and width-1 totality.
+        assert_eq!(
+            run_unary_or_overflow(0, 2, TM_DEFAULT_CAPS, |e, b, start, halt| e.nat_to_int(b, start, halt, 0, 1)),
+            Some(Err(()))
+        );
+        assert_eq!(
+            run_unary_or_overflow(0, 2, TM_DEFAULT_CAPS, |e, b, start, halt| e.int_to_nat(b, start, halt, 0, 1)),
+            Some(Err(()))
+        );
+        let n1 = run_unary_or_overflow(1, 2, TM_DEFAULT_CAPS, |e, b, start, halt| {
+            let s1 = b.state("s1");
+            e.write_literal(b, start, s1, 0, 0);
+            e.nat_to_int(b, s1, halt, 0, 1);
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(Unary::at(1).decode_nat(&n1, 1), Some(0));
+        let i1 = run_unary_or_overflow(1, 2, TM_DEFAULT_CAPS, |e, b, start, halt| {
+            let s1 = b.state("s1");
+            e.write_literal(b, start, s1, 0, 0);
+            e.int_to_nat(b, s1, halt, 0, 1);
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(Unary::at(1).decode_nat(&i1, 1), Some(0));
     }
 }
