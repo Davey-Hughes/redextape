@@ -177,6 +177,11 @@ past what `lower_tm` builds (its `*`, `/` and `%` counts, or its state ceiling, 
 machine will be laid out with, at a width the program without copies builds at), no cycle in the
 program is copied.
 
+`OptConfig::from_flags` is where a level and its `--opt` and `--no-opt` flags resolve, for `run` and
+`emit` alike. `flags.rs` reads the same flags, with `--encoding`, `--field-width`, `--cranelift-opt`
+and `--target`, as one view's flags line (`parse_line`), and a CLI test holds it to what `emit`
+accepts.
+
 The optimized form's machines also use live-`Loc` frames (`FrameMode::LiveLocs` in `lower_tm.rs`).
 As built, a `Call` pushes its return tag and then every local, and `Ret` restores them all before it
 reads the tag; a live-`Loc` frame holds only the locals the caller reads after the call, with the

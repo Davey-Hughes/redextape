@@ -23,6 +23,7 @@ pub mod desugar;
 pub mod diagnostic;
 pub mod escape;
 pub mod exits;
+pub mod flags;
 pub mod frontend;
 pub mod heap;
 pub mod hover;

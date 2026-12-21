@@ -8,6 +8,8 @@
 mod cli;
 mod config;
 mod emit;
+#[cfg(test)]
+mod flags_agreement;
 mod fmt;
 mod form;
 mod input;
@@ -124,25 +126,6 @@ fn main() -> ExitCode {
             out: dest,
             ml_currying,
         } => {
-            // **THE FLAG IS RANGE-CHECKED HERE, BECAUSE THE CONFIG KEY IT OVERRIDES ALREADY IS.**
-            // `config::validate` refuses `emit.field-width` outside `0 | PINNED_FIELD_WIDTHS` at exit 2.
-            // Without this check core's pinned entry point still refuses such a width, but as `TooLarge`,
-            // whose message blames the state ceiling and names neither the flag nor the range. The range
-            // is the one the `.tm` reader takes, read from core rather than written out, for the reason
-            // `validate` gives: a copy drifts the first time the constant moves.
-            //
-            // BEFORE the `--lang tm` guard rather than after, and that ordering is a choice: a width
-            // outside the range is never valid on any target, so it is refused wherever it is typed.
-            // The guard still tests flag PRESENCE only, so a config-set width cannot reach here at
-            // all — design §7 is about the guard, not about this check.
-            let (lo, hi) = redextape_core::tm::PINNED_FIELD_WIDTHS.into_inner();
-            if let Some(w) = field_width
-                && w != 0
-                && !(lo..=hi).contains(&w)
-            {
-                let _ = writeln!(err, "error: `--field-width` must be 0 (auto-fit) or in {lo}..={hi}, got {w}");
-                return ExitCode::from(2);
-            }
             // The two flags stay `Option` here — `run`'s guard is what reads them — and the config
             // values ride alongside as `defaults` rather than being merged in. Design §7.
             let input = Input::from_arg(&path);

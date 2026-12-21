@@ -111,13 +111,13 @@ pub enum Command {
         /// width, so it can express programs unary refuses.
         #[arg(long, value_enum)]
         encoding: Option<crate::emit::EncodingArg>,
-        /// TM tape field width in cells, overriding `emit.field-width` in `redextape.toml`. The same
-        /// values that key accepts: 1..=64 to pin a width, or 0 to auto-fit — which is also what
-        /// omitting the flag means, a search that starts narrow and widens until the values fit.
-        /// Anything else exits 2. `--lang tm` only: passing it with any other target is an error
-        /// rather than a silent no-op.
-        #[arg(long, value_name = "CELLS")]
-        field_width: Option<usize>,
+        /// TM tape field width in cells, overriding `emit.field-width` in `redextape.toml`. Accepts
+        /// 1..=64 to pin a width, or `auto` (or `0`) to auto-fit — which is also what omitting the
+        /// flag means, a search that starts narrow and widens until the values fit. Anything else
+        /// exits 2. `--lang tm` only: passing it with any other target is an error rather than a
+        /// silent no-op.
+        #[arg(long, value_name = "CELLS", value_parser = crate::emit::field_width_arg)]
+        field_width: Option<redextape_core::flags::FieldWidth>,
         /// Reduce the machine before writing it, through a comma-separated list of `fold`, `single-tape`
         /// and `two-symbol`, in that order and each at most once. The reduced machine is run and its value
         /// checked against the program's before anything is written, and the file it writes still runs

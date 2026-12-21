@@ -18,6 +18,27 @@ pub enum OptLevel {
     O2,
 }
 
+impl OptLevel {
+    /// Every optimization level, lowest to highest.
+    pub const ALL: [OptLevel; 3] = [OptLevel::O0, OptLevel::O1, OptLevel::O2];
+
+    /// The level's command-line name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            OptLevel::O0 => "0",
+            OptLevel::O1 => "1",
+            OptLevel::O2 => "2",
+        }
+    }
+
+    /// The level `s` names, matched exactly: `"02"` and `"O2"` name none.
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|l| l.name() == s)
+    }
+}
+
 /// One pass of the optimizer, named on the command line by `name`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum OptPass {
@@ -130,6 +151,21 @@ impl OptConfig {
         config
     }
 
+    /// `for_level(level)` with each `(pass, enabled)` override applied in order (`true` enables,
+    /// `false` disables).
+    #[must_use]
+    pub fn from_flags(level: OptLevel, overrides: impl IntoIterator<Item = (OptPass, bool)>) -> Self {
+        let mut config = Self::for_level(level);
+        for (pass, enabled) in overrides {
+            if enabled {
+                config.enable(pass);
+            } else {
+                config.disable(pass);
+            }
+        }
+        config
+    }
+
     /// Run `pass`.
     pub fn enable(&mut self, pass: OptPass) {
         self.on |= pass.bit();
@@ -174,6 +210,32 @@ impl fmt::Debug for OptConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn level_names_round_trip() {
+        assert_eq!(OptLevel::ALL.map(OptLevel::name), ["0", "1", "2"]);
+        for level in OptLevel::ALL {
+            assert_eq!(OptLevel::parse(level.name()), Some(level));
+        }
+        for bad in ["3", "02", "O2", "-1", "", " 2"] {
+            assert_eq!(OptLevel::parse(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn from_flags_applies_overrides_over_the_level_in_order() {
+        assert_eq!(OptConfig::from_flags(OptLevel::O0, []), OptConfig::default());
+        assert!(
+            OptConfig::from_flags(OptLevel::O2, [(OptPass::Tco, false), (OptPass::Tco, true)]).is_enabled(OptPass::Tco)
+        );
+        assert!(
+            !OptConfig::from_flags(OptLevel::O2, [(OptPass::Tco, true), (OptPass::Tco, false)])
+                .is_enabled(OptPass::Tco)
+        );
+        let mut want = OptConfig::for_level(OptLevel::O1);
+        want.disable(OptPass::Dce);
+        assert_eq!(OptConfig::from_flags(OptLevel::O1, [(OptPass::Dce, false)]), want);
+    }
 
     #[test]
     fn pass_names_round_trip() {

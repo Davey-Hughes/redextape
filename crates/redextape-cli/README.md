@@ -114,7 +114,7 @@ These flags apply to `--lang tm` only, and are an error with any other target:
 | Flag | What it does |
 |---|---|
 | `--encoding unary\|binary` | how tapes store numbers. Unary is the default; binary holds far larger numbers |
-| `--field-width N` | sets the width of a number on the tape, from 1 to 64 cells. `0`, or no flag, tries 4 and doubles up to 64 until the values fit |
+| `--field-width N\|auto` | sets the width of a number on the tape, from 1 to 64 cells. `auto` (or `0`), or no flag, tries 4 and doubles up to 64 until the values fit |
 | `--reduce STAGES` | reduces the machine first, by `fold` (one-way tapes), `single-tape` and `two-symbol`, separated by commas, in that order |
 
     redextape emit p.rxt --lang tm --reduce fold,single-tape,two-symbol -o p.tm

@@ -434,7 +434,7 @@ fn a_narrow_pin_that_does_not_fit_is_the_overflow_refusal_and_writes_nothing() {
         let text = String::from_utf8(out.stderr).unwrap();
         assert!(text.contains(&format!("does not fit a {width}-cell tape field")), "the overflow, at {width}: {text}");
         assert!(text.contains(&format!("{setting} pinned it")), "naming the setting: {text}");
-        assert!(!text.contains("must be 0 (auto-fit)"), "a narrow pin is not a bad width: {text}");
+        assert!(!text.contains("0 (auto-fit)"), "a narrow pin is not a bad width: {text}");
         assert!(!dest.exists(), "{setting} must leave no file behind");
     }
 }
@@ -477,6 +477,57 @@ fn a_pinned_field_width_can_refuse_what_auto_fit_accepts() {
         .output()
         .unwrap();
     assert_eq!(fitted.status.code(), Some(0), "auto-fit widens and succeeds on the same program");
+}
+
+#[test]
+fn auto_is_the_search_and_overrides_a_pinned_config_width() {
+    let root = tree("emit-fw-auto", "[emit]\nfield-width = 2\n");
+    std::fs::write(root.join("p.rxt"), "1 + 2\n").unwrap();
+
+    let pinned = Command::cargo_bin("redextape")
+        .unwrap()
+        .current_dir(&root)
+        .args(["emit", "p.rxt", "--lang", "tm"])
+        .output()
+        .unwrap();
+    assert_eq!(pinned.status.code(), Some(2), "pinned width 2 cannot hold 3");
+
+    let auto_flag = Command::cargo_bin("redextape")
+        .unwrap()
+        .current_dir(&root)
+        .args(["emit", "p.rxt", "--lang", "tm", "--field-width", "auto"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        auto_flag.status.code(),
+        Some(0),
+        "`--field-width auto` must override config pin; stderr: {}",
+        String::from_utf8_lossy(&auto_flag.stderr)
+    );
+
+    let zero_flag = Command::cargo_bin("redextape")
+        .unwrap()
+        .current_dir(&root)
+        .args(["emit", "p.rxt", "--lang", "tm", "--field-width", "0"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        zero_flag.status.code(),
+        Some(0),
+        "`--field-width 0` must override config pin; stderr: {}",
+        String::from_utf8_lossy(&zero_flag.stderr)
+    );
+
+    let no_config = Command::cargo_bin("redextape")
+        .unwrap()
+        .current_dir(&root)
+        .args(["--no-config", "emit", "p.rxt", "--lang", "tm"])
+        .output()
+        .unwrap();
+    assert_eq!(no_config.status.code(), Some(0));
+
+    assert_eq!(auto_flag.stdout, zero_flag.stdout, "`auto` and `0` must produce identical output");
+    assert_eq!(auto_flag.stdout, no_config.stdout, "`auto` must match `--no-config` auto-fit");
 }
 
 /// Exercises `main`'s `Err(_) => Source::Defaults` fallback, taken when

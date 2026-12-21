@@ -159,14 +159,7 @@ impl OptRequest {
     #[must_use]
     pub fn from_flags(optimize: bool, opt_level: Option<OptLevelArg>, overrides: &PassOverrides) -> Self {
         let level = if optimize { OptLevel::O2 } else { opt_level.map_or(OptLevel::O0, OptLevel::from) };
-        let mut config = OptConfig::for_level(level);
-        for &(pass, enabled) in &overrides.0 {
-            if enabled {
-                config.enable(pass.into());
-            } else {
-                config.disable(pass.into());
-            }
-        }
+        let config = OptConfig::from_flags(level, overrides.0.iter().map(|&(pass, on)| (pass.into(), on)));
         let first_flag = if optimize {
             Some("--optimize")
         } else if opt_level.is_some() {
@@ -199,6 +192,19 @@ mod tests {
 
     fn level(level: OptLevel) -> OptConfig {
         OptConfig::for_level(level)
+    }
+
+    #[test]
+    fn level_values_are_the_core_level_names() {
+        let names: Vec<String> = OptLevelArg::value_variants()
+            .iter()
+            .map(|v| v.to_possible_value().unwrap().get_name().to_owned())
+            .collect();
+        let want: Vec<&str> = OptLevel::ALL.iter().map(|l| l.name()).collect();
+        assert_eq!(names, want);
+        for v in OptLevelArg::value_variants() {
+            assert_eq!(OptLevel::from(*v).name(), v.to_possible_value().unwrap().get_name());
+        }
     }
 
     #[test]

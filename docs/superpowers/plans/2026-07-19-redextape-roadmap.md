@@ -59964,3 +59964,20 @@ parity against `rxm`.
 
 - Frontends, `{integer}` inference, casts, patterns, stdlib, hover, tree-sitter grammars, examples and language docs
   (`signed-ints-pr5` and `signed-ints-pr6`).
+
+#### VIEW COMPILE FLAGS PR 1: ONE FLAGS PARSER IN CORE AND `--field-width auto` (2026-12-20 UTC, lane `view-compile-flags`, on `main` at `3040093f`)
+
+The first PR of the view compile flags work (`docs/superpowers/specs/2026-12-18-view-compile-flags-design.md`, plan
+`docs/superpowers/plans/2026-12-20-view-flags-pr1-parser.md`) puts a single flags parser in `redextape-core` and keeps
+it aligned with `redextape-cli`. `OptLevel::{ALL, name, parse}` and `OptConfig::from_flags` in `tm/opt.rs` resolve a
+level and left-to-right `--opt`/`--no-opt` flags for both `OptRequest::from_flags` and the new `redextape_core::flags`
+module (`parse_line` and `FieldWidth::parse`). In the CLI, `--field-width` now takes `auto` alongside `0` and `1..=64`
+through `FieldWidth::parse`, `emit::off_target` is shared by `run` and `emit`, and `flags_agreement.rs` checks that
+`clap` + `emit::off_target` and `flags::parse_line` give the same answer across 2,540 `(view, line)` cases (470
+accepted, 2,070 refused for `rxm` and `tm`). `docs/architecture.md`, the spec, and the PR 1 plan landed with it.
+
+Five departures from the spec were recorded: no view refuses any pass because `live-frames` changes rxm under `tco` +
+`cycle-copies`; `0` stays a synonym of `auto` in `FieldWidth::parse`; the line bound is 512 bytes / 64 tokens rather
+than 256 / 32; `--cranelift-opt` repeats last-wins while `--target` refuses repeats; and the agreement test leaves out
+`--reduce`, `--`, and `-o`. The site itself did not change: PR 2 splits Core-once and per-flag-set lowering/wasm/worker
+legs, and PR 3 adds the box UI, storage, and migration.

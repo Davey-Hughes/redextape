@@ -10,7 +10,8 @@ use crate::form::Form;
 use crate::input::{Input, write_atomic};
 use crate::opt::OptRequest;
 use crate::report;
-use redextape_core::tm::{EncodingKind, OptConfig, ReduceError, StageKind};
+use redextape_core::flags::FieldWidth;
+use redextape_core::tm::{EncodingKind, OptConfig, PINNED_FIELD_WIDTHS, ReduceError, StageKind};
 use std::path::Path;
 
 /// Which text form to write.
@@ -90,16 +91,30 @@ enum Width {
 }
 
 impl Width {
-    /// Flag > config > default, with `0` from EITHER side meaning auto-fit — the sentinel is a
-    /// value of the setting, not an absence of it, so `--field-width 0` is a request for the search
-    /// and not a pin at zero.
-    fn resolve(flag: Option<usize>, configured: usize) -> Self {
+    /// Flag > config > default, with `Auto` (from `auto` or `0`) or configured `0` meaning
+    /// auto-fit — the search is a value of the setting, not an absence of it, so `--field-width
+    /// auto` or `--field-width 0` is a request for the search and not a pin at zero.
+    fn resolve(flag: Option<FieldWidth>, configured: usize) -> Self {
         match (flag, configured) {
-            (Some(0), _) | (None, 0) => Width::AutoFit,
-            (Some(n), _) => Width::Flag(n),
+            (Some(FieldWidth::Auto), _) | (None, 0) => Width::AutoFit,
+            (Some(FieldWidth::Pinned(n)), _) => Width::Flag(n),
             (None, n) => Width::Config(n),
         }
     }
+}
+
+/// Clap value parser for `--field-width`, delegating to core's `FieldWidth::parse` so `auto`, `0`
+/// and `PINNED_FIELD_WIDTHS` share one definition with view flags.
+///
+/// # Errors
+///
+/// Returns clap's value message naming `auto`, `0` and the `PINNED_FIELD_WIDTHS` range when `s`
+/// parses as none of them.
+pub fn field_width_arg(s: &str) -> Result<FieldWidth, String> {
+    FieldWidth::parse(s).ok_or_else(|| {
+        let (lo, hi) = PINNED_FIELD_WIDTHS.into_inner();
+        format!("must be auto or 0 (auto-fit), or in {lo}..={hi}")
+    })
 }
 
 /// What `emit` was asked for: the flags as the user typed them, and the defaults to fall back on.
@@ -113,7 +128,7 @@ pub struct Options<'a> {
     /// `--encoding`, or `None` when it was not passed.
     pub encoding: Option<EncodingArg>,
     /// `--field-width`, or `None` when it was not passed.
-    pub field_width: Option<usize>,
+    pub field_width: Option<FieldWidth>,
     /// `--reduce`'s list as typed, or `None` when it was not passed. It has no config key.
     pub reduce: Option<&'a str>,
     /// `-O`, `--opt`, `--no-opt` and `--optimize`, resolved: the passes the rxm program is compiled
@@ -124,6 +139,30 @@ pub struct Options<'a> {
     /// How the source is parsed: `--ml-currying` over `[ml] currying`, resolved by `form::source_options`.
     /// It changes only rxML source.
     pub source: redextape_core::language::Options,
+}
+
+/// The refusal for a flag `lang` does not accept, or `None` when every typed flag applies to `lang`.
+/// Checked before any input is read, so `flags_agreement` can compare `clap` plus this check against
+/// `redextape_core::flags::parse_line`.
+#[must_use]
+pub fn off_target(lang: Lang, opts: &Options<'_>) -> Option<String> {
+    if lang != Lang::Tm {
+        if opts.encoding.is_some() {
+            return Some("error: `--encoding` applies to `--lang tm` only".to_owned());
+        }
+        if opts.field_width.is_some() {
+            return Some("error: `--field-width` applies to `--lang tm` only".to_owned());
+        }
+        if opts.reduce.is_some() {
+            return Some("error: `--reduce` applies to `--lang tm` only".to_owned());
+        }
+    }
+    if lang == Lang::Lambda
+        && let Some(flag) = opts.opt.first_flag
+    {
+        return Some(format!("error: `{flag}` applies to `--lang tm` and `--lang rxm` only"));
+    }
+    None
 }
 
 /// Compile `input` to `lang` and write it to `dest`, or to `out` when `dest` is `None`.
@@ -170,32 +209,15 @@ pub fn run(
     // of the key — so `field-width = 4` turns a working `emit --lang tm` into an exit 2, and the
     // refusal names the key so the cause is visible. What must never happen is a refusal about a flag
     // nobody typed, which is this branch.
-    if lang != Lang::Tm {
-        if opts.encoding.is_some() {
-            writeln!(err, "error: `--encoding` applies to `--lang tm` only")?;
-            return Ok(Outcome::ToolFailed);
-        }
-        if opts.field_width.is_some() {
-            writeln!(err, "error: `--field-width` applies to `--lang tm` only")?;
-            return Ok(Outcome::ToolFailed);
-        }
-        if opts.reduce.is_some() {
-            writeln!(err, "error: `--reduce` applies to `--lang tm` only")?;
-            return Ok(Outcome::ToolFailed);
-        }
-    }
-    if lang == Lang::Lambda
-        && let Some(flag) = opts.opt.first_flag
-    {
-        writeln!(err, "error: `{flag}` applies to `--lang tm` and `--lang rxm` only")?;
+    if let Some(refusal) = off_target(lang, &opts) {
+        writeln!(err, "{refusal}")?;
         return Ok(Outcome::ToolFailed);
     }
     let opt = opts.opt.config;
     // AFTER the guard, never before. See the comment above and design §7.
     let encoding = opts.encoding.unwrap_or(opts.defaults.encoding);
     let width = Width::resolve(opts.field_width, opts.defaults.field_width);
-    // Before the input is read, so a list that can never be valid costs nothing: the same reason `main`
-    // range-checks `--field-width` before any work.
+    // Before the input is read, so a list that can never be valid costs nothing.
     let stages = match opts.reduce {
         None => None,
         Some(list) => {
@@ -669,15 +691,16 @@ mod tests {
     /// `config_cli.rs` drives the flag case through the real binary with.
     const PIN_SRC: &str = "40 + 2\n";
 
-    /// The sentinel from either side is auto-fit, and the flag beats the config — a flag `0`
-    /// included, which is the only way to ask for the search back for one invocation.
+    /// `Auto` (from `auto` or `0`) or configured `0` is auto-fit, and the flag beats the config —
+    /// `FieldWidth::Auto` included, which is the only way to ask for the search back for one
+    /// invocation.
     #[test]
     fn the_width_resolves_flag_over_config_with_zero_meaning_auto_fit() {
         assert_eq!(Width::resolve(None, 0), Width::AutoFit, "nothing set anywhere");
-        assert_eq!(Width::resolve(Some(0), 0), Width::AutoFit);
-        assert_eq!(Width::resolve(Some(0), 8), Width::AutoFit, "a flag 0 must beat a config pin");
-        assert_eq!(Width::resolve(Some(8), 0), Width::Flag(8));
-        assert_eq!(Width::resolve(Some(8), 16), Width::Flag(8), "flag beats config");
+        assert_eq!(Width::resolve(Some(FieldWidth::Auto), 0), Width::AutoFit);
+        assert_eq!(Width::resolve(Some(FieldWidth::Auto), 8), Width::AutoFit, "a flag auto must beat a config pin");
+        assert_eq!(Width::resolve(Some(FieldWidth::Pinned(8)), 0), Width::Flag(8));
+        assert_eq!(Width::resolve(Some(FieldWidth::Pinned(8)), 16), Width::Flag(8), "flag beats config");
         assert_eq!(Width::resolve(None, 16), Width::Config(16));
     }
 
@@ -690,7 +713,7 @@ mod tests {
     fn a_pinned_overflow_names_the_width_tried_and_the_flag_that_pinned_it() {
         let opts = Options {
             encoding: None,
-            field_width: Some(4),
+            field_width: Some(FieldWidth::Pinned(4)),
             reduce: None,
             opt: OptRequest::default(),
             defaults: Defaults::default(),
@@ -781,6 +804,20 @@ mod tests {
         // exactly that instead, which this positive assertion on the grounded string alone catches.
         assert!(text.contains("result (Nat) -> Nat\n"), "the header must name the GROUNDED type:\n{text}");
         assert!(redextape_core::tm::parse_tm_full(&text).diagnostics.is_empty(), "and re-parse cleanly");
+    }
+
+    #[test]
+    fn encoding_values_are_the_core_encoding_names() {
+        use clap::ValueEnum;
+        let names: Vec<String> = EncodingArg::value_variants()
+            .iter()
+            .map(|v| v.to_possible_value().unwrap().get_name().to_owned())
+            .collect();
+        let want: Vec<&str> = EncodingKind::ALL.iter().map(|k| k.name()).collect();
+        assert_eq!(names, want);
+        for v in EncodingArg::value_variants() {
+            assert_eq!(EncodingKind::from(*v).name(), v.to_possible_value().unwrap().get_name());
+        }
     }
 
     #[test]

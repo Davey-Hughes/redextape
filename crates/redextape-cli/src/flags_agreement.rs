@@ -1,0 +1,128 @@
+//! Verify that `clap` + `emit::off_target` and `redextape_core::flags::parse_line` agree on every
+//! compile-flag line across `rxm` and `tm`.
+//!
+//! Three CLI flags are excluded on purpose: `--reduce` (not taken on the site) and `--` and `-o`
+//! (not compile flags).
+
+use clap::Parser;
+use redextape_core::flags::{self, FieldWidth, View};
+use redextape_core::tm::{EncodingKind, OptConfig};
+
+use crate::cli::{Cli, Command};
+use crate::emit;
+use crate::opt::OptRequest;
+
+type Answer = (OptConfig, Option<EncodingKind>, Option<FieldWidth>);
+
+const VOCAB: &[&str] = &[
+    // levels
+    "-O0",
+    "-O2",
+    "-O 1",
+    "-O=2",
+    "--opt-level 2",
+    "--opt-level=0",
+    "-O3",
+    "-O02",
+    "-O",
+    "-O=",
+    // --optimize
+    "--optimize",
+    "--optimize=1",
+    // passes
+    "--opt tco",
+    "--opt=dce",
+    "--opt live-frames",
+    "--no-opt known-closures",
+    "--no-opt=tco",
+    "--opt TCO",
+    "--opt",
+    "--opt=",
+    // encodings
+    "--encoding binary",
+    "--encoding=unary",
+    "--encoding ternary",
+    "--encoding",
+    // field widths
+    "--field-width 8",
+    "--field-width=64",
+    "--field-width 0",
+    "--field-width auto",
+    "--field-width 65",
+    "--field-width -1",
+    "--field-width",
+    // unknown
+    "word",
+    "--bogus",
+    "--Opt tco",
+    "-x",
+];
+
+const FIXED: &[&str] = &[
+    "-O2 --no-opt dce -O1",
+    "--no-opt dce -O1",
+    "-O2 --no-opt tco --opt tco",
+    "-O2 --opt tco --no-opt tco",
+    "-O0 --opt=dce --no-opt=dce --opt dce",
+    "--optimize --no-opt known-closures",
+    "--no-opt tco --optimize",
+    "-O2 --encoding binary --field-width 16",
+    "--encoding binary -O1 --field-width auto --no-opt cse",
+];
+
+/// `emit p.rxt --lang <lang> <line>`'s settings, or `None` when clap or `emit::off_target` refuses
+/// the line. Nothing is read: both refusals come before the input is.
+fn cli_answer(lang: &str, line: &str) -> Option<Answer> {
+    let argv = ["redextape", "emit", "p.rxt", "--lang", lang].into_iter().chain(line.split_whitespace());
+    let cli = Cli::try_parse_from(argv).ok()?;
+    let Command::Emit { lang, encoding, field_width, reduce, optimize, opt_level, pass_overrides, .. } = cli.command
+    else {
+        unreachable!("argv names emit")
+    };
+    let opts = emit::Options {
+        encoding,
+        field_width,
+        reduce: reduce.as_deref(),
+        opt: OptRequest::from_flags(optimize, opt_level, &pass_overrides),
+        ..emit::Options::default()
+    };
+    if emit::off_target(lang, &opts).is_some() {
+        return None;
+    }
+    Some((opts.opt.config, opts.encoding.map(EncodingKind::from), opts.field_width))
+}
+
+fn site_answer(view: View, line: &str) -> Option<Answer> {
+    flags::parse_line(view, line).ok().map(|f| (f.opt, f.encoding, f.field_width))
+}
+
+#[test]
+fn the_cli_and_the_flags_box_answer_every_line_alike() {
+    let mut lines: Vec<String> = Vec::with_capacity(1 + VOCAB.len() + VOCAB.len() * VOCAB.len() + FIXED.len());
+    lines.push(String::new());
+    lines.extend(VOCAB.iter().map(|&s| s.to_owned()));
+    for a in VOCAB {
+        for b in VOCAB {
+            lines.push(format!("{a} {b}"));
+        }
+    }
+    lines.extend(FIXED.iter().map(|&s| s.to_owned()));
+
+    let mut accepted = 0usize;
+    let mut refused = 0usize;
+    for (lang, view) in [("rxm", View::Rxm), ("tm", View::Tm)] {
+        for line in &lines {
+            let cli = cli_answer(lang, line);
+            let site = site_answer(view, line);
+            assert_eq!(cli, site, "{lang}: {line:?}");
+            if cli.is_some() {
+                accepted += 1;
+            } else {
+                refused += 1;
+            }
+        }
+    }
+
+    assert_eq!(accepted, 470);
+    assert_eq!(refused, 2070);
+}
