@@ -302,7 +302,7 @@ pub struct RxmWindow {
 
 /// One machine word and the tag saying which kind of instruction made it.
 ///
-/// **`word` IS THE `u64` IN DECIMAL, A STRING FOR EVERY WORD, NOT ONLY THE LARGE ONES**
+/// **`word` IS IN DECIMAL (`u64`, OR `i64` SUCH AS `"-3"` WHEN `WordTag::Signed`), A STRING FOR EVERY WORD**
 /// (Plan 7 part 5 spec §5.3, amendment 13). Saturating `mul` reaches `u64::MAX`, which a JS number cannot hold
 /// exactly — 2^53 + 1 already rounds — and `serde-wasm-bindgen` 0.6.5, the serializer `redextape-wasm` puts
 /// every frame through, refuses a `u64` above `Number.MAX_SAFE_INTEGER` with an error rather than rounding it,
@@ -311,8 +311,8 @@ pub struct RxmWindow {
 /// `u64`-to-`bigint` default never arises, since there is no `u64` here to map.
 ///
 /// **THE TAG TRAVELS WITH THE WORD, NOT BESIDE THE LIST IT SITS IN**, because it is what the view reads the
-/// word by: `3` as a value, `#3` or `nil` as a list, `box #3` as a box handle (spec §6.3). A parallel list
-/// of tags could be windowed differently from its words; a field cannot.
+/// word by: `3` (value), `"-3"` (signed), `#3` or `nil` (list), `box #3` (box handle) (spec §6.3). A
+/// parallel list of tags could be windowed differently from its words; a field cannot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -771,7 +771,11 @@ impl RxmWord {
     /// `word` as the views write a word, in decimal, read by `tag`.
     #[must_use]
     pub fn of(word: u64, tag: WordTag) -> RxmWord {
-        RxmWord { word: word.to_string(), tag }
+        let word = match tag {
+            WordTag::Signed => word.cast_signed().to_string(),
+            WordTag::Value | WordTag::List | WordTag::Box => word.to_string(),
+        };
+        RxmWord { word, tag }
     }
 }
 
@@ -1351,5 +1355,13 @@ mod tests {
         let mut bad = node;
         bad[4].0 = 7;
         assert!(!reached_by_ty(5, &tree, &bad).contains(&0), "{:?}", reached_by_ty(5, &tree, &bad));
+    }
+
+    #[test]
+    fn rxm_word_formats_signed_words_as_signed_decimal() {
+        assert_eq!(RxmWord::of((-3i64).cast_unsigned(), WordTag::Signed).word, "-3");
+        assert_eq!(RxmWord::of(i64::MIN.cast_unsigned(), WordTag::Signed).word, "-9223372036854775808");
+        assert_eq!(RxmWord::of(42, WordTag::Signed).word, "42");
+        assert_eq!(RxmWord::of((-1i64).cast_unsigned(), WordTag::Value).word, "18446744073709551615");
     }
 }

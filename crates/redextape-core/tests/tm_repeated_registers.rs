@@ -186,8 +186,10 @@ fn field_of(prog: &Program, r: Reg) -> u32 {
 
 fn regs_of(i: &Instr) -> Vec<Reg> {
     match i {
-        Instr::Li(r, _) | Instr::Nil(r) | Instr::Jz(r, _) => vec![*r],
+        Instr::Li(r, _) | Instr::LiInt(r, _) | Instr::Nil(r) | Instr::Jz(r, _) => vec![*r],
         Instr::Mov(a, b)
+        | Instr::NatToInt(a, b)
+        | Instr::IntToNat(a, b)
         | Instr::Head(a, b)
         | Instr::Tail(a, b)
         | Instr::IsEmpty(a, b)

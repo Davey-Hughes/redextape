@@ -372,7 +372,7 @@ mod tests {
                     }
                     stack.push(body);
                 }
-                Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) | Core::Fail(..) => {}
+                Core::Nat(..) | Core::Int(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) | Core::Fail(..) => {}
             }
         }
         out

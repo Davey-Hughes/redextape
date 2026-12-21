@@ -181,8 +181,10 @@ impl SlotMap {
 /// The register operands of an instruction (for sizing the bank). Read and write operands alike.
 fn instr_regs(i: &Instr) -> Vec<Reg> {
     match i {
-        Instr::Li(rd, _) | Instr::Jz(rd, _) | Instr::Nil(rd) => vec![*rd],
+        Instr::Li(rd, _) | Instr::LiInt(rd, _) | Instr::Jz(rd, _) | Instr::Nil(rd) => vec![*rd],
         Instr::Mov(a, b)
+        | Instr::NatToInt(a, b)
+        | Instr::IntToNat(a, b)
         | Instr::Head(a, b)
         | Instr::Tail(a, b)
         | Instr::IsEmpty(a, b)
@@ -417,7 +419,9 @@ fn lower_tm_all(
         let dst_of = |rd: Reg| dst.unwrap_or_else(|| sm.slot(rd));
         match instr {
             Instr::Li(rd, v) => enc.write_literal(&mut b, pc[i], fall, *v, sm.slot(*rd)),
+            Instr::LiInt(..) | Instr::NatToInt(..) | Instr::IntToNat(..) => return refused(b, halt, overflow),
             Instr::Mov(rd, rs) => enc.mov(&mut b, pc[i], fall, sm.slot(*rs), sm.slot(*rd)),
+            Instr::Bin(op, ..) if op.is_signed() => return refused(b, halt, overflow),
             Instr::Bin(op, rd, ra, rb) if is_arith(*op) => {
                 enc.arith(&mut b, pc[i], fall, *op, sm.slot(*ra), sm.slot(*rb), dst_of(*rd));
             }

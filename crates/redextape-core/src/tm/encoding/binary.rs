@@ -1177,7 +1177,23 @@ impl Encoding for Binary {
                 let store = copy_field(b, cur, self.width, WORK, W_ACC, REG, rd, &format!("{l}.st"));
                 b.add_rule(store, RuleSpec::new(), exit);
             }
-            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+            BinOp::Eq
+            | BinOp::Ne
+            | BinOp::Lt
+            | BinOp::Le
+            | BinOp::Gt
+            | BinOp::Ge
+            | BinOp::IAdd
+            | BinOp::ISub
+            | BinOp::IMul
+            | BinOp::IDiv
+            | BinOp::IMod
+            | BinOp::IEq
+            | BinOp::INe
+            | BinOp::ILt
+            | BinOp::ILe
+            | BinOp::IGt
+            | BinOp::IGe => {
                 unreachable!("comparison `{op:?}` dispatches to `compare`, not `arith`")
             }
             BinOp::Div | BinOp::Mod => div_mod(b, entry, exit, self.width, op, ra, rb, rd),
@@ -1223,7 +1239,22 @@ impl Encoding for Binary {
                 self.write_literal(b, f, exit, 0, rd);
                 return;
             }
-            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => {
+            BinOp::Add
+            | BinOp::Sub
+            | BinOp::Mul
+            | BinOp::Div
+            | BinOp::Mod
+            | BinOp::IAdd
+            | BinOp::ISub
+            | BinOp::IMul
+            | BinOp::IDiv
+            | BinOp::IMod
+            | BinOp::IEq
+            | BinOp::INe
+            | BinOp::ILt
+            | BinOp::ILe
+            | BinOp::IGt
+            | BinOp::IGe => {
                 unreachable!("arithmetic `{op:?}` dispatches to `arith`, not `compare`")
             }
         };

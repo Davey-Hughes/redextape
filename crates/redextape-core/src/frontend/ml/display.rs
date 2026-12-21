@@ -118,6 +118,7 @@ fn write_type(ty: &Ty, names: &mut HashMap<u32, String>, next: &mut usize) -> St
                 }
             },
             Ty::Nat => out.push_str("nat"),
+            Ty::Int => out.push_str("int"),
             Ty::Bool => out.push_str("bool"),
             Ty::Unit => out.push_str("unit"),
             Ty::Char => out.push_str("char"),

@@ -27,11 +27,14 @@ pub enum Builtin {
     BoxSet,
     /// `chars`, `string`, `code` and `char`: each answers its argument, as the representations agree.
     Identity,
+    NatToInt,
+    IntToNat,
 }
 
 #[derive(Clone)]
 pub enum Value {
     Nat(u64),
+    Int(i64),
     Bool(bool),
     Nil,
     Cons(Rc<Value>, Rc<Value>),
@@ -94,6 +97,7 @@ impl PartialEq for Value {
         loop {
             match (a, b) {
                 (Value::Nat(x), Value::Nat(y)) => return x == y,
+                (Value::Int(x), Value::Int(y)) => return x == y,
                 (Value::Bool(x), Value::Bool(y)) => return x == y,
                 // All nullary and trivially self-equal; if any ever gains a payload this arm stops
                 // compiling rather than silently comparing it away.
@@ -134,6 +138,7 @@ impl std::fmt::Debug for Value {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Value::Nat(n) => write!(f, "Nat({n})"),
+            Value::Int(n) => write!(f, "Int({n})"),
             Value::Bool(b) => write!(f, "Bool({b})"),
             Value::Nil => write!(f, "Nil"),
             Value::Cons(..) => {
@@ -404,6 +409,7 @@ fn fmt_into(
     };
     match v {
         Value::Nat(n) => out.push_str(&n.to_string()),
+        Value::Int(n) => out.push_str(&n.to_string()),
         Value::Bool(b) => out.push_str(&b.to_string()),
         Value::Unit => out.push_str("()"),
         Value::Nil => out.extend(spelling.list),
@@ -1052,5 +1058,22 @@ mod tests {
         let (fits, past) = worker.join().expect("no stack overflow");
         assert_eq!(fits, Some(MAX_VALUE_DEPTH - 1));
         assert_eq!(past, None);
+    }
+
+    #[test]
+    fn int_value_equality_and_formatting() {
+        use crate::language::Language;
+        assert_ne!(Value::Int(0), Value::Nat(0));
+        assert_eq!(Value::Int(-42), Value::Int(-42));
+        assert_eq!(format!("{:?}", Value::Int(-3)), "Int(-3)");
+        for (val, want) in [(i64::MIN, "-9223372036854775808"), (0, "0"), (42, "42")] {
+            let v = Value::Int(val);
+            assert_eq!(format_value_capped(&v, &Ty::Int, usize::MAX).as_deref(), Some(want));
+            assert_eq!(format_value_capped(&v, &Ty::Var(0), usize::MAX).as_deref(), Some(want));
+            for lang in [Language::Redextape, Language::C, Language::Ml] {
+                assert_eq!(lang.value_text(&v, &Ty::Int, usize::MAX).as_deref(), Some(want));
+                assert_eq!(lang.value_text(&v, &Ty::Var(0), usize::MAX).as_deref(), Some(want));
+            }
+        }
     }
 }

@@ -118,7 +118,8 @@ fn build_forcer(shape: &Shape, names: &mut Names, fixes: &mut Vec<Option<String>
             let no = lam(&k2, ap(v(&k2), closed(encode::fls())));
             lam(&val, lam(&k, ap3(v(&val), yes, no, v(&k))))
         }
-        Shape::Opaque => lam(&val, lam(&k, ap(v(&k), v(&val)))),
+        // `Int` has no λ encoding yet, so its forcer passes the value through like `Opaque`.
+        Shape::Int | Shape::Opaque => lam(&val, lam(&k, ap(v(&k), v(&val)))),
         // `fix (\rec.\l.\k. l (\k. k nil) (\h.\t.\k. F h (\h'. rec t (\t'. k (cons h' t')))) k)`.
         Shape::List(elem) => {
             let elem = build_forcer(elem, names, fixes);
@@ -209,7 +210,7 @@ fn cells(parts: &[Shape], val: &str, k: &str, names: &mut Names, fixes: &mut Vec
 fn refers_back(shape: &Shape, depth: u32) -> bool {
     match shape {
         Shape::Back(i) => *i == depth,
-        Shape::Nat | Shape::Bool | Shape::Opaque => false,
+        Shape::Nat | Shape::Int | Shape::Bool | Shape::Opaque => false,
         Shape::List(elem) => refers_back(elem, depth),
         Shape::Cells(parts) => parts.iter().any(|p| refers_back(p, depth)),
         Shape::Sum(variants) => variants.iter().flatten().any(|p| refers_back(p, depth)),

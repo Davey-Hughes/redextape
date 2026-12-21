@@ -20,11 +20,44 @@ pub enum BinOp {
     Ge,
     Div,
     Mod,
+    IAdd,
+    ISub,
+    IMul,
+    IDiv,
+    IMod,
+    IEq,
+    INe,
+    ILt,
+    ILe,
+    IGt,
+    IGe,
+}
+
+impl BinOp {
+    /// True for signed (`Int`) operators; false for unsigned (`Nat`) operators.
+    #[must_use]
+    pub const fn is_signed(self) -> bool {
+        matches!(
+            self,
+            BinOp::IAdd
+                | BinOp::ISub
+                | BinOp::IMul
+                | BinOp::IDiv
+                | BinOp::IMod
+                | BinOp::IEq
+                | BinOp::INe
+                | BinOp::ILt
+                | BinOp::ILe
+                | BinOp::IGt
+                | BinOp::IGe
+        )
+    }
 }
 
 #[derive(Clone, Debug)]
 pub enum Core {
     Nat(NodeId, u64),
+    Int(NodeId, i64),
     Bool(NodeId, bool),
     /// The internal unit value — the result of a tail-less block (used only for its statements'
     /// effects). Never written by the user; the typechecker keeps it out of value positions.
@@ -82,6 +115,8 @@ pub enum Core {
 pub enum Shape {
     /// A Church numeral: a `Nat`, a `Char`, or the unit value.
     Nat,
+    /// A signed integer.
+    Int,
     /// A Scott boolean.
     Bool,
     /// A Scott list of these.
@@ -103,6 +138,7 @@ impl Core {
     pub fn id(&self) -> NodeId {
         match self {
             Core::Nat(id, _)
+            | Core::Int(id, _)
             | Core::Bool(id, _)
             | Core::Unit(id)
             | Core::Var(id, _)
@@ -125,6 +161,7 @@ impl Core {
     pub fn id_mut(&mut self) -> &mut NodeId {
         match self {
             Core::Nat(id, _)
+            | Core::Int(id, _)
             | Core::Bool(id, _)
             | Core::Unit(id)
             | Core::Var(id, _)
@@ -201,6 +238,7 @@ impl Core {
         let mut next = || built.pop().unwrap_or(Core::Unit(self.id()));
         match self {
             Core::Nat(id, n) => Core::Nat(*id, *n),
+            Core::Int(id, n) => Core::Int(*id, *n),
             Core::Bool(id, b) => Core::Bool(*id, *b),
             Core::Unit(id) => Core::Unit(*id),
             Core::Var(id, name) => Core::Var(*id, name.clone()),
@@ -238,7 +276,7 @@ impl Core {
     /// `all_ids` in `tests/sourcemap_coverage.rs`); this method must never call itself.
     pub fn for_each_child<'a>(&'a self, f: &mut impl FnMut(&'a Core)) {
         match self {
-            Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) | Core::Fail(..) => {}
+            Core::Nat(..) | Core::Int(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) | Core::Fail(..) => {}
             Core::BinOp(_, _, a, b) | Core::Seq(_, a, b) | Core::While(_, a, b) => {
                 f(a);
                 f(b);
@@ -324,7 +362,7 @@ fn take_core_children(n: &mut Core, stack: &mut Vec<Core>) {
             stack.push(*std::mem::replace(body, Box::new(Core::Nat(0, 0))));
         }
         // Truly childless leaves.
-        Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) | Core::Fail(..) => {}
+        Core::Nat(..) | Core::Int(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) | Core::Fail(..) => {}
     }
 }
 

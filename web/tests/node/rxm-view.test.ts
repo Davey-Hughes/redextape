@@ -17,7 +17,7 @@ import {
   wordText,
 } from '../../src/rxm-view'
 import type { RxmProgram, RxmState } from '../../src/types'
-import { boxWord, FACT3, frameOf, listWord, valueWord } from './rxm-fixtures'
+import { boxWord, FACT3, frameOf, listWord, signedWord, valueWord } from './rxm-fixtures'
 
 describe('the listing', () => {
   it('puts each instruction under its labels, as print_rxm_mapped prints them', () => {
@@ -78,6 +78,11 @@ describe('a word', () => {
 
   it('keeps a saturated value exact, as the decimal string it came as', () => {
     expect(wordText(valueWord('18446744073709551615'))).toBe('18446744073709551615')
+  })
+
+  it('reads a signed word in signed decimal as it came', () => {
+    expect(wordText(signedWord('-3'))).toBe('-3')
+    expect(wordText(signedWord('-9223372036854775808'))).toBe('-9223372036854775808')
   })
 })
 
@@ -282,7 +287,7 @@ describe('rxmTokens', () => {
       { kind: 'plain', text: ' ' },
       { kind: 'reg', text: 'a0' },
     ])
-    for (const m of ['head', 'tail', 'isempty', 'box', 'box_get', 'box_set']) {
+    for (const m of ['head', 'tail', 'isempty', 'box', 'box_get', 'box_set', 'n2i', 'i2n']) {
       expect(expectLossless(m, 'r0, r1')).toEqual([
         { kind: 'reg', text: 'r0' },
         { kind: 'punct', text: ',' },
@@ -302,7 +307,30 @@ describe('rxmTokens', () => {
       { kind: 'plain', text: ' ' },
       { kind: 'reg', text: 'r2' },
     ])
-    for (const m of ['sub', 'mul', 'cmpeq', 'cmpne', 'cmplt', 'cmple', 'cmpgt', 'cmpge', 'cons', 'div', 'mod']) {
+    for (const m of [
+      'sub',
+      'mul',
+      'cmpeq',
+      'cmpne',
+      'cmplt',
+      'cmple',
+      'cmpgt',
+      'cmpge',
+      'cons',
+      'div',
+      'mod',
+      'iadd',
+      'isub',
+      'imul',
+      'idiv',
+      'imod',
+      'icmpeq',
+      'icmpne',
+      'icmplt',
+      'icmple',
+      'icmpgt',
+      'icmpge',
+    ]) {
       expect(expectLossless(m, 'r0, a0, rr')).toEqual([
         { kind: 'reg', text: 'r0' },
         { kind: 'punct', text: ',' },
@@ -312,6 +340,34 @@ describe('rxmTokens', () => {
         { kind: 'plain', text: ' ' },
         { kind: 'reg', text: 'rr' },
       ])
+    }
+  })
+
+  it('classifies signed instruction lines and operands', () => {
+    expect(instrParts('ili\tr0, #-3')).toEqual({ mnemonic: 'ili', operands: 'r0, #-3' })
+    expect(expectLossless('ili', 'r0, #-3')).toEqual([
+      { kind: 'reg', text: 'r0' },
+      { kind: 'punct', text: ',' },
+      { kind: 'plain', text: ' ' },
+      { kind: 'punct', text: '#' },
+      { kind: 'imm', text: '-3' },
+    ])
+    expect(expectLossless('ili', 'r0, #-9223372036854775808')).toEqual([
+      { kind: 'reg', text: 'r0' },
+      { kind: 'punct', text: ',' },
+      { kind: 'plain', text: ' ' },
+      { kind: 'punct', text: '#' },
+      { kind: 'imm', text: '-9223372036854775808' },
+    ])
+    for (const [line, mnemonic, operands, regs] of [
+      ['n2i\tr0, r1', 'n2i', 'r0, r1', ['r0', 'r1']],
+      ['i2n\tr0, r1', 'i2n', 'r0, r1', ['r0', 'r1']],
+      ['iadd\tr0, r1, r2', 'iadd', 'r0, r1, r2', ['r0', 'r1', 'r2']],
+      ['icmplt\tr0, r1, r2', 'icmplt', 'r0, r1, r2', ['r0', 'r1', 'r2']],
+    ] as const) {
+      expect(instrParts(line)).toEqual({ mnemonic, operands })
+      const tokens = expectLossless(mnemonic, operands)
+      expect(tokens.filter((t) => t.kind === 'reg').map((t) => t.text)).toEqual([...regs])
     }
   })
 

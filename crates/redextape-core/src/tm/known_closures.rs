@@ -196,6 +196,7 @@ impl Renamer {
         let mark = scope.len();
         let out = match node {
             Core::Nat(id, n) => Core::Nat(*id, *n),
+            Core::Int(id, n) => Core::Int(*id, *n),
             Core::Bool(id, b) => Core::Bool(*id, *b),
             Core::Unit(id) => Core::Unit(*id),
             Core::Fail(id, t) => Core::Fail(*id, t.clone()),
@@ -633,6 +634,7 @@ impl<'a> Scan<'a> {
 enum Atom {
     Var(String),
     Nat(u64, NodeId),
+    Int(i64, NodeId),
     Bool(bool, NodeId),
     Unit(NodeId),
     /// A leaf that is only in a pack, not in any variable here.
@@ -897,6 +899,7 @@ impl<'a, 'b> Kc<'a, 'b> {
         Ok(match a {
             Atom::Var(n) => Core::Var(self.id(at)?, n.clone()),
             Atom::Nat(n, src) => Core::Nat(self.id(*src)?, *n),
+            Atom::Int(n, src) => Core::Int(self.id(*src)?, *n),
             Atom::Bool(b, src) => Core::Bool(self.id(*src)?, *b),
             Atom::Unit(src) => Core::Unit(self.id(*src)?),
             Atom::Hole => return Err(Stop::GiveUp),
@@ -908,6 +911,7 @@ impl<'a, 'b> Kc<'a, 'b> {
         let src = |id: &NodeId| self.origin.get(id).copied().unwrap_or(*id);
         match c {
             Core::Nat(id, n) => Some(Atom::Nat(*n, src(id))),
+            Core::Int(id, n) => Some(Atom::Int(*n, src(id))),
             Core::Bool(id, b) => Some(Atom::Bool(*b, src(id))),
             Core::Unit(id) => Some(Atom::Unit(src(id))),
             Core::Var(_, n) if !self.an.is_mutable(n) => Some(Atom::Var(n.clone())),
@@ -1042,6 +1046,7 @@ impl<'a, 'b> Kc<'a, 'b> {
     fn val(&mut self, e: &Core, env: &Env) -> Step<Core> {
         match e {
             Core::Nat(id, n) => Ok(Core::Nat(self.id(*id)?, *n)),
+            Core::Int(id, n) => Ok(Core::Int(self.id(*id)?, *n)),
             Core::Bool(id, b) => Ok(Core::Bool(self.id(*id)?, *b)),
             Core::Unit(id) => Ok(Core::Unit(self.id(*id)?)),
             Core::Fail(id, t) => Ok(Core::Fail(self.id(*id)?, t.clone())),

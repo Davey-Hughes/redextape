@@ -74,6 +74,9 @@ export function frameOf(over: Partial<RxmState> = {}): RxmState {
 /** An `RxmWord` holding `word`, tagged `Value`. */
 export const valueWord = (word: string): RxmWord => ({ word, tag: 'Value' })
 
+/** An `RxmWord` holding `word`, tagged `Signed`. */
+export const signedWord = (word: string): RxmWord => ({ word, tag: 'Signed' })
+
 /** An `RxmWord` holding `word`, tagged `List`. */
 export const listWord = (word: string): RxmWord => ({ word, tag: 'List' })
 

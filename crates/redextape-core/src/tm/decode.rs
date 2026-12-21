@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use crate::tm::build::{AT, HEAP, REG};
 use crate::tm::encoding::Encoding;
 use crate::tm::machine::BLANK;
-use crate::tm::rxm::{DecodeFailure, MAX_DECODE_NODES, decode_word_ty};
+use crate::tm::rxm::{DecodeFailure, MAX_DECODE_NODES, SignedRepr, decode_word_ty};
 use crate::tm::sim::Tape;
 use crate::ty::{Ty, Unfolder};
 use crate::value::{Functions, MAX_VALUE_DEPTH, Value, type_bounds_value_depth};
@@ -140,7 +140,7 @@ impl CellWalk<'_, '_> {
 pub fn decode_tape_reason(tapes: &[Tape], expected: &Value, enc: &dyn Encoding) -> Result<Value, DecodeFailure> {
     let Some((word, heap)) = read_result(tapes, enc) else { return Err(DecodeFailure::Mismatch) };
     let mut budget = MAX_DECODE_NODES;
-    crate::tm::rxm::decode_word(word, &heap, expected, &mut budget)
+    crate::tm::rxm::decode_word(word, &heap, expected, SignedRepr::ZigZag, &mut budget)
 }
 
 /// Decode the final `tapes` against a TYPE rather than a `Value` shape witness — what a reader holding
@@ -176,7 +176,7 @@ pub fn decode_tape_ty(tapes: &[Tape], ty: &Ty, enc: &dyn Encoding) -> Option<Val
 pub fn decode_tape_ty_reason(tapes: &[Tape], ty: &Ty, enc: &dyn Encoding) -> Result<Value, DecodeFailure> {
     let Some((word, heap)) = read_result(tapes, enc) else { return Err(DecodeFailure::Mismatch) };
     let mut budget = MAX_DECODE_NODES;
-    decode_word_ty(word, &heap, ty, Functions::Refuse, &mut budget)
+    decode_word_ty(word, &heap, ty, Functions::Refuse, SignedRepr::ZigZag, &mut budget)
 }
 
 /// `decode_tape_ty`, reading a function, bare or inside a list, as the opaque `Value::Function` rather
@@ -188,7 +188,7 @@ pub fn decode_tape_ty_reason(tapes: &[Tape], ty: &Ty, enc: &dyn Encoding) -> Res
 pub fn decode_tape_ty_opaque(tapes: &[Tape], ty: &Ty, enc: &dyn Encoding) -> Option<Value> {
     let (word, heap) = read_result(tapes, enc)?;
     let mut budget = MAX_DECODE_NODES;
-    decode_word_ty(word, &heap, ty, Functions::Opaque, &mut budget).ok()
+    decode_word_ty(word, &heap, ty, Functions::Opaque, SignedRepr::ZigZag, &mut budget).ok()
 }
 
 /// What `redextape run` decodes a `.tm` file's result with (through `decode_reduced`): a function
@@ -202,7 +202,7 @@ pub fn decode_tape_ty_opaque(tapes: &[Tape], ty: &Ty, enc: &dyn Encoding) -> Opt
 pub fn decode_tape_ty_file_reason(tapes: &[Tape], ty: &Ty, enc: &dyn Encoding) -> Result<Value, DecodeFailure> {
     let Some((word, heap)) = read_result(tapes, enc) else { return Err(DecodeFailure::Mismatch) };
     let mut budget = MAX_DECODE_NODES;
-    decode_word_ty(word, &heap, ty, Functions::Closure, &mut budget)
+    decode_word_ty(word, &heap, ty, Functions::Closure, SignedRepr::ZigZag, &mut budget)
 }
 
 #[cfg(test)]

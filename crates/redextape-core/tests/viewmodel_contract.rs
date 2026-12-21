@@ -1024,35 +1024,38 @@ fn every_rxm_list_stops_at_its_bound_and_reports_its_length() {
 
 /// Each word carries its tag into the frame — in the locals, an argument, `rr`, a saved frame, a cell's head
 /// and tail, and a box — and the words and tags stay paired: the program makes a value, the list word `nil`,
-/// a list and a box, copies the list to `a0` and the box to `rr`, and calls, so the frame is read inside the
-/// callee with the caller's bank saved. Every one of the three tags appears where the table says.
+/// a signed word, a list and a box, copies the list and signed word to `a0`/`a1` and the box to `rr`, and
+/// calls, so the frame is read inside the callee with the caller's bank saved. Every one of the four tags
+/// appears where the table says.
 #[test]
 fn every_word_in_an_rxm_frame_carries_its_tag() {
-    use WordTag::{Box as B, List as L, Value as V};
-    let (r0, r1, r2, r3) = (Reg::Loc(0), Reg::Loc(1), Reg::Loc(2), Reg::Loc(3));
+    use WordTag::{Box as B, List as L, Signed as S, Value as V};
+    let (r0, r1, r2, r3, r4) = (Reg::Loc(0), Reg::Loc(1), Reg::Loc(2), Reg::Loc(3), Reg::Loc(4));
     let prog = Program {
         code: vec![
             Instr::Li(r0, 7),
             Instr::Nil(r1),
-            Instr::Cons(r2, r0, r1),
+            Instr::LiInt(r4, -3),
+            Instr::Cons(r2, r4, r1),
             Instr::Box(r3, r2),
             Instr::Mov(Reg::Arg(0), r2),
+            Instr::Mov(Reg::Arg(1), r4),
             Instr::Mov(Reg::Rr, r3),
             Instr::Call(rxm_label("f")),
             Instr::Halt,
         ],
-        labels: vec![(rxm_label("f"), 7)],
+        labels: vec![(rxm_label("f"), 9)],
     };
     let mut c = RxmCursor::new(&prog, redextape_core::tm::rxm::DEFAULT_CAPS);
-    c.by_ref().take(7).for_each(drop);
+    c.by_ref().take(9).for_each(drop);
     let st = RxmState::window(&c, None, WHOLE);
-    assert_eq!((rxm_words(&st.locals), rxm_tags(&st.locals)), (vec!["7", "0", "1", "1"], vec![V, L, L, B]));
-    assert_eq!((rxm_words(&st.args), rxm_tags(&st.args)), (vec!["1"], vec![L]));
+    assert_eq!((rxm_words(&st.locals), rxm_tags(&st.locals)), (vec!["7", "0", "1", "1", "-3"], vec![V, L, L, B, S]));
+    assert_eq!((rxm_words(&st.args), rxm_tags(&st.args)), (vec!["1", "-3"], vec![L, S]));
     assert_eq!(st.rr, rxm_word("1", B));
     let saved = &st.frames[0].saved;
-    assert_eq!((rxm_words(saved), rxm_tags(saved)), (vec!["7", "0", "1", "1"], vec![V, L, L, B]));
+    assert_eq!((rxm_words(saved), rxm_tags(saved)), (vec!["7", "0", "1", "1", "-3"], vec![V, L, L, B, S]));
     let cell = &st.cells[0];
-    assert_eq!((cell.cell, &cell.head, &cell.tail), (1, &rxm_word("7", V), &rxm_word("0", L)));
+    assert_eq!((cell.cell, &cell.head, &cell.tail), (1, &rxm_word("-3", S), &rxm_word("0", L)));
     assert_eq!((st.boxes[0].handle, &st.boxes[0].content), (1, &rxm_word("1", L)));
 }
 

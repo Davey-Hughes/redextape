@@ -68,8 +68,8 @@ impl From<HeapFault> for RxmStatus {
     }
 }
 
-impl From<ZeroDivisor> for RxmStatus {
-    fn from(fault: ZeroDivisor) -> RxmStatus {
+impl From<ArithFault> for RxmStatus {
+    fn from(fault: ArithFault) -> RxmStatus {
         RxmStatus::Faulted(fault.to_string())
     }
 }
@@ -80,23 +80,24 @@ impl From<HeapCapped> for RxmStatus {
     }
 }
 
-/// Which kind of instruction made a word. `li`, arithmetic, comparisons and `isempty` make a value;
-/// `cons` and `nil` make a list pointer (`nil` is the list word 0); `box` makes a box handle. Everything
-/// else copies the tag of the word it moves: `mov` its source's, `head` and `tail` the tag stored with
-/// that half of the cell, `box_get` the tag stored in the box. A register never written reads as a value.
+/// Which kind of instruction made a word. `li`, `i2n`, unsigned arithmetic, comparisons and `isempty` make a value;
+/// `ili`, `n2i` and signed arithmetic make a signed word; `cons` and `nil` make a list pointer (`nil` is 0);
+/// `box` makes a box handle. Everything else copies its source tag (`mov`, `head`, `tail`, `box_get`). An
+/// unwritten register reads as a value.
 ///
 /// For a compiled program this is exact: every word starts at one making instruction and every other
 /// instruction copies. A hand-written program can use a value as a pointer; the tag then says value,
 /// which is true of how the word was made.
 ///
-/// It crosses to JavaScript on every word of `viewmodel::RxmState`, which is how the rxm view decides
-/// whether `3` reads as `3`, `#3` or `box #3`.
+/// It crosses to JavaScript on every word of `viewmodel::RxmState`, which is how the rxm view formats
+/// a word as `3` (value), `-3` (signed), `#3` (list) or `box #3` (box).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub enum WordTag {
     #[default]
     Value,
+    Signed,
     List,
     Box,
 }
@@ -200,6 +201,20 @@ impl Vm {
                 self.write(*rd, *n, WordTag::Value);
                 self.pc += 1;
             }
+            Instr::LiInt(rd, v) => {
+                self.write(*rd, (*v).cast_unsigned(), WordTag::Signed);
+                self.pc += 1;
+            }
+            Instr::NatToInt(rd, rs) => {
+                let v = checked_nat_to_int(self.read(*rs))?;
+                self.write(*rd, v.cast_unsigned(), WordTag::Signed);
+                self.pc += 1;
+            }
+            Instr::IntToNat(rd, rs) => {
+                let v = checked_int_to_nat(self.read(*rs).cast_signed())?;
+                self.write(*rd, v, WordTag::Value);
+                self.pc += 1;
+            }
             Instr::Mov(rd, rs) => {
                 let (v, t) = (self.read(*rs), self.tag(*rs));
                 self.write(*rd, v, t);
@@ -207,7 +222,12 @@ impl Vm {
             }
             Instr::Bin(op, rd, ra, rb) => {
                 let v = eval_bin(*op, self.read(*ra), self.read(*rb))?;
-                self.write(*rd, v, WordTag::Value);
+                let tag = if matches!(op, BinOp::IAdd | BinOp::ISub | BinOp::IMul | BinOp::IDiv | BinOp::IMod) {
+                    WordTag::Signed
+                } else {
+                    WordTag::Value
+                };
+                self.write(*rd, v, tag);
                 self.pc += 1;
             }
             Instr::Jz(r, l) => {
@@ -310,7 +330,8 @@ fn grow_set<T: Copy + Default>(v: &mut Vec<T>, i: usize, val: T) {
     }
 }
 
-fn eval_bin(op: BinOp, a: u64, b: u64) -> Result<u64, ZeroDivisor> {
+fn eval_bin(op: BinOp, a: u64, b: u64) -> Result<u64, ArithFault> {
+    let (sa, sb) = (a.cast_signed(), b.cast_signed());
     Ok(match op {
         BinOp::Add => a.saturating_add(b),
         BinOp::Sub => a.saturating_sub(b), // monus
@@ -323,22 +344,36 @@ fn eval_bin(op: BinOp, a: u64, b: u64) -> Result<u64, ZeroDivisor> {
         BinOp::Ge => u64::from(a >= b),
         BinOp::Div => checked_div(a, b)?,
         BinOp::Mod => checked_mod(a, b)?,
+        BinOp::IAdd => checked_iadd(sa, sb)?.cast_unsigned(),
+        BinOp::ISub => checked_isub(sa, sb)?.cast_unsigned(),
+        BinOp::IMul => checked_imul(sa, sb)?.cast_unsigned(),
+        BinOp::IDiv => checked_idiv(sa, sb)?.cast_unsigned(),
+        BinOp::IMod => checked_imod(sa, sb)?.cast_unsigned(),
+        BinOp::IEq => u64::from(sa == sb),
+        BinOp::INe => u64::from(sa != sb),
+        BinOp::ILt => u64::from(sa < sb),
+        BinOp::ILe => u64::from(sa <= sb),
+        BinOp::IGt => u64::from(sa > sb),
+        BinOp::IGe => u64::from(sa >= sb),
     })
 }
 
-/// A `/` or `%` whose divisor was 0, which faults as `head` of nil does. `Display` is the fault's text, so
-/// every leg that divides through `checked_div` and `checked_mod` reports the same words.
+/// Arithmetic or conversion fault shared across `interp`, `rxm_cursor`, and the native runtime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ZeroDivisor {
-    Div,
-    Mod,
+pub enum ArithFault {
+    DivByZero,
+    ModByZero,
+    Overflow,
+    NegativeNat,
 }
 
-impl std::fmt::Display for ZeroDivisor {
+impl std::fmt::Display for ArithFault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            ZeroDivisor::Div => "division by zero",
-            ZeroDivisor::Mod => "remainder by zero",
+            ArithFault::DivByZero => "division by zero",
+            ArithFault::ModByZero => "remainder by zero",
+            ArithFault::Overflow => "integer overflow",
+            ArithFault::NegativeNat => "cannot convert negative Int to Nat",
         })
     }
 }
@@ -346,17 +381,79 @@ impl std::fmt::Display for ZeroDivisor {
 /// `a / b`, truncating; a zero `b` is the fault.
 ///
 /// # Errors
-/// `ZeroDivisor::Div` when `b` is 0.
-pub fn checked_div(a: u64, b: u64) -> Result<u64, ZeroDivisor> {
-    a.checked_div(b).ok_or(ZeroDivisor::Div)
+/// `ArithFault::DivByZero` when `b` is 0.
+pub fn checked_div(a: u64, b: u64) -> Result<u64, ArithFault> {
+    a.checked_div(b).ok_or(ArithFault::DivByZero)
 }
 
 /// `a % b`, below `b`; a zero `b` is the fault.
 ///
 /// # Errors
-/// `ZeroDivisor::Mod` when `b` is 0.
-pub fn checked_mod(a: u64, b: u64) -> Result<u64, ZeroDivisor> {
-    a.checked_rem(b).ok_or(ZeroDivisor::Mod)
+/// `ArithFault::ModByZero` when `b` is 0.
+pub fn checked_mod(a: u64, b: u64) -> Result<u64, ArithFault> {
+    a.checked_rem(b).ok_or(ArithFault::ModByZero)
+}
+
+/// Signed `a + b`; overflow is the fault.
+///
+/// # Errors
+/// `ArithFault::Overflow` on signed 64-bit overflow.
+pub fn checked_iadd(a: i64, b: i64) -> Result<i64, ArithFault> {
+    a.checked_add(b).ok_or(ArithFault::Overflow)
+}
+
+/// Signed `a - b`; overflow is the fault.
+///
+/// # Errors
+/// `ArithFault::Overflow` on signed 64-bit overflow.
+pub fn checked_isub(a: i64, b: i64) -> Result<i64, ArithFault> {
+    a.checked_sub(b).ok_or(ArithFault::Overflow)
+}
+
+/// Signed `a * b`; overflow is the fault.
+///
+/// # Errors
+/// `ArithFault::Overflow` on signed 64-bit overflow.
+pub fn checked_imul(a: i64, b: i64) -> Result<i64, ArithFault> {
+    a.checked_mul(b).ok_or(ArithFault::Overflow)
+}
+
+/// Signed `a / b`, truncating toward zero; a zero `b` or `i64::MIN / -1` is the fault.
+///
+/// # Errors
+/// `ArithFault::DivByZero` when `b == 0`; `ArithFault::Overflow` on `i64::MIN / -1`.
+pub fn checked_idiv(a: i64, b: i64) -> Result<i64, ArithFault> {
+    if b == 0 {
+        return Err(ArithFault::DivByZero);
+    }
+    a.checked_div(b).ok_or(ArithFault::Overflow)
+}
+
+/// Signed `a % b`, truncating toward zero; a zero `b` or `i64::MIN % -1` is the fault.
+///
+/// # Errors
+/// `ArithFault::ModByZero` when `b == 0`; `ArithFault::Overflow` on `i64::MIN % -1`.
+pub fn checked_imod(a: i64, b: i64) -> Result<i64, ArithFault> {
+    if b == 0 {
+        return Err(ArithFault::ModByZero);
+    }
+    a.checked_rem(b).ok_or(ArithFault::Overflow)
+}
+
+/// Convert `n` to `i64`.
+///
+/// # Errors
+/// `ArithFault::Overflow` when `n > i64::MAX as u64`.
+pub fn checked_nat_to_int(n: u64) -> Result<i64, ArithFault> {
+    i64::try_from(n).map_err(|_| ArithFault::Overflow)
+}
+
+/// Convert `i` to `u64`.
+///
+/// # Errors
+/// `ArithFault::NegativeNat` when `i < 0`.
+pub fn checked_int_to_nat(i: i64) -> Result<u64, ArithFault> {
+    u64::try_from(i).map_err(|_| ArithFault::NegativeNat)
 }
 
 /// The index a jump or call lands on, or the fault `run_rxm` reports for an undefined label.
@@ -690,41 +787,78 @@ mod tests {
     /// a list, so the `box_get` either side of it must disagree.
     #[test]
     fn every_instruction_tags_its_word_by_the_table() {
-        use WordTag::{Box as B, List as L, Value as V};
+        use WordTag::{Box as B, List as L, Signed as S, Value as V};
+        let r = Reg::Loc;
         let prog = Program {
             code: vec![
-                Instr::Li(Reg::Loc(0), 7),
-                Instr::Nil(Reg::Loc(1)),
-                Instr::Cons(Reg::Loc(2), Reg::Loc(0), Reg::Loc(1)),
-                Instr::Cons(Reg::Loc(3), Reg::Loc(2), Reg::Loc(0)),
-                Instr::Head(Reg::Loc(4), Reg::Loc(3)),
-                Instr::Tail(Reg::Loc(5), Reg::Loc(3)),
-                Instr::Head(Reg::Loc(6), Reg::Loc(2)),
-                Instr::Tail(Reg::Loc(7), Reg::Loc(2)),
-                Instr::Mov(Reg::Loc(8), Reg::Loc(4)),
-                Instr::IsEmpty(Reg::Loc(9), Reg::Loc(1)),
-                Instr::Bin(BinOp::Eq, Reg::Loc(10), Reg::Loc(0), Reg::Loc(0)),
-                Instr::Box(Reg::Loc(11), Reg::Loc(1)),
-                Instr::BoxGet(Reg::Loc(12), Reg::Loc(11)),
-                Instr::BoxSet(Reg::Loc(11), Reg::Loc(0)),
-                Instr::BoxGet(Reg::Rr, Reg::Loc(11)),
+                Instr::Li(r(0), 7),
+                Instr::Nil(r(1)),
+                Instr::Cons(r(2), r(0), r(1)),
+                Instr::Cons(r(3), r(2), r(0)),
+                Instr::Head(r(4), r(3)),
+                Instr::Tail(r(5), r(3)),
+                Instr::Head(r(6), r(2)),
+                Instr::Tail(r(7), r(2)),
+                Instr::Mov(r(8), r(4)),
+                Instr::IsEmpty(r(9), r(1)),
+                Instr::Bin(BinOp::Eq, r(10), r(0), r(0)),
+                Instr::Box(r(11), r(1)),
+                Instr::BoxGet(r(12), r(11)),
+                Instr::BoxSet(r(11), r(0)),
+                Instr::BoxGet(r(13), r(11)),
+                Instr::LiInt(r(14), -5),
+                Instr::NatToInt(r(15), r(0)),
+                Instr::IntToNat(r(16), r(15)),
+                Instr::Bin(BinOp::IAdd, r(17), r(14), r(15)),
+                Instr::Bin(BinOp::ISub, r(18), r(14), r(15)),
+                Instr::Bin(BinOp::IMul, r(19), r(14), r(15)),
+                Instr::Bin(BinOp::IDiv, r(20), r(14), r(15)),
+                Instr::Bin(BinOp::IMod, r(21), r(14), r(15)),
+                Instr::Bin(BinOp::IEq, r(22), r(14), r(15)),
+                Instr::Bin(BinOp::INe, r(23), r(14), r(15)),
+                Instr::Bin(BinOp::ILt, r(24), r(14), r(15)),
+                Instr::Bin(BinOp::ILe, r(25), r(14), r(15)),
+                Instr::Bin(BinOp::IGt, r(26), r(14), r(15)),
+                Instr::Bin(BinOp::IGe, r(27), r(14), r(15)),
+                Instr::Mov(r(28), r(14)),
+                Instr::Cons(r(29), r(14), r(14)),
+                Instr::Head(r(30), r(29)),
+                Instr::Tail(r(31), r(29)),
+                Instr::Box(r(32), r(14)),
+                Instr::BoxGet(r(33), r(32)),
+                Instr::BoxSet(r(11), r(14)),
+                Instr::BoxGet(r(34), r(11)),
+                Instr::Mov(Reg::Arg(0), r(14)),
+                Instr::Call(label("id")),
                 Instr::Halt,
+                Instr::Li(r(14), 99),
+                Instr::Mov(Reg::Rr, Reg::Arg(0)),
+                Instr::Ret,
             ],
-            labels: vec![],
+            labels: vec![(label("id"), 40)],
         };
         let mut c = RxmCursor::new(prog, DEFAULT_CAPS);
         c.by_ref().for_each(drop);
         assert_eq!(c.status(), Some(&RxmStatus::Halted));
         // One assertion over every tag, so a sabotage of any row reddens the same comparison.
+        let neg5 = (-5i64).cast_unsigned();
+        let neg12 = (-12i64).cast_unsigned();
+        let neg35 = (-35i64).cast_unsigned();
         assert_eq!(
             (c.local_tags(), c.locals(), c.heap_tags(), c.box_tags(), c.rr(), c.rr_tag()),
             (
-                &[V, L, L, L, L, V, V, L, L, V, V, B, L][..],
-                &[7, 0, 1, 2, 1, 7, 7, 0, 1, 1, 1, 1, 0][..],
-                &[(V, L), (L, V)][..],
-                &[V][..],
-                7,
-                V
+                &[
+                    V, L, L, L, L, V, V, L, L, V, V, B, L, V, S, S, V, S, S, S, S, S, V, V, V, V, V, V, S, L, S, S, B,
+                    S, S,
+                ][..],
+                &[
+                    7, 0, 1, 2, 1, 7, 7, 0, 1, 1, 1, 1, 0, 7, neg5, 7, 7, 2, neg12, neg35, 0, neg5, 0, 1, 1, 1, 0, 0,
+                    neg5, 3, neg5, neg5, 2, neg5, neg5,
+                ][..],
+                &[(V, L), (L, V), (S, S)][..],
+                &[S, S][..],
+                neg5,
+                S
             ),
         );
     }
@@ -850,6 +984,16 @@ mod tests {
             ("register index exceeds MAX_REGISTERS", prog(vec![Instr::Halt, Instr::Li(Reg::Arg(u32::MAX), 1)]), 0, 0),
             ("division by zero", prog(vec![Instr::Li(r0, 7), Instr::Bin(BinOp::Div, rr, r0, r1)]), 1, 1),
             ("remainder by zero", prog(vec![Instr::Li(r0, 7), Instr::Bin(BinOp::Mod, rr, r0, r1)]), 1, 1),
+            ("division by zero", prog(vec![Instr::LiInt(r0, -7), Instr::Bin(BinOp::IDiv, rr, r0, r1)]), 1, 1),
+            ("remainder by zero", prog(vec![Instr::LiInt(r0, -7), Instr::Bin(BinOp::IMod, rr, r0, r1)]), 1, 1),
+            (
+                "integer overflow",
+                prog(vec![Instr::LiInt(r0, i64::MAX), Instr::LiInt(r1, 1), Instr::Bin(BinOp::IAdd, rr, r0, r1)]),
+                2,
+                2,
+            ),
+            ("integer overflow", prog(vec![Instr::Li(r0, i64::MAX as u64 + 1), Instr::NatToInt(rr, r0)]), 1, 1),
+            ("cannot convert negative Int to Nat", prog(vec![Instr::LiInt(r0, -1), Instr::IntToNat(rr, r0)]), 1, 1),
             ("n reached 1", prog(vec![Instr::Li(r0, 1), Instr::Fail("n reached 1".to_string())]), 1, 1),
         ];
         for (text, prog, steps, pc) in cases {
@@ -969,7 +1113,7 @@ mod tests {
         })
     }
 
-    /// One instruction of any of the seventeen kinds. `li`, `cons` and `box` are drawn three times as often
+    /// One instruction of any of the twenty kinds. `li`, `cons` and `box` are drawn three times as often
     /// as the rest, so that reads meet words something wrote: a register nothing wrote reads 0, which
     /// `head`, `tail`, `box_get` and `box_set` fault on. Label `d` is never defined, so a jump or call to
     /// it faults.
@@ -987,8 +1131,19 @@ mod tests {
             BinOp::Ge,
             BinOp::Div,
             BinOp::Mod,
+            BinOp::IAdd,
+            BinOp::ISub,
+            BinOp::IMul,
+            BinOp::IDiv,
+            BinOp::IMod,
+            BinOp::IEq,
+            BinOp::INe,
+            BinOp::ILt,
+            BinOp::ILe,
+            BinOp::IGt,
+            BinOp::IGe,
         ];
-        let parts = (0u8..23, arb_reg(), arb_reg(), arb_reg(), 0u64..4, label, prop::sample::select(ops));
+        let parts = (0u8..26, arb_reg(), arb_reg(), arb_reg(), 0u64..4, label, prop::sample::select(ops));
         parts.prop_map(|(kind, a, b, c, n, l, op)| match kind {
             0..=2 => Instr::Li(a, n),
             3 => Instr::Mov(a, b),
@@ -1006,6 +1161,9 @@ mod tests {
             17..=19 => Instr::Box(a, b),
             20 => Instr::BoxGet(a, b),
             21 => Instr::BoxSet(a, b),
+            22 => Instr::LiInt(a, (n.cast_signed()) - 2),
+            23 => Instr::NatToInt(a, b),
+            24 => Instr::IntToNat(a, b),
             _ => Instr::Fail("boom".to_string()),
         })
     }
@@ -1054,7 +1212,7 @@ mod tests {
 
     /// The tags and written bits `scramble` draws from.
     fn arb_noise() -> impl Strategy<Value = Vec<(WordTag, bool)>> {
-        let tag = prop::sample::select(vec![WordTag::Value, WordTag::List, WordTag::Box]);
+        let tag = prop::sample::select(vec![WordTag::Value, WordTag::Signed, WordTag::List, WordTag::Box]);
         prop::collection::vec((tag, any::<bool>()), 1..32)
     }
 

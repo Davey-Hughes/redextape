@@ -30,9 +30,16 @@ pub enum Reg {
 pub enum Instr {
     /// `rd <- #n`
     Li(Reg, u64),
+    /// `rd <- #v` (signed 64-bit `Int` word)
+    LiInt(Reg, i64),
+    /// `rd <- int(rs)` (checked `Nat -> Int`)
+    NatToInt(Reg, Reg),
+    /// `rd <- nat(rs)` (checked `Int -> Nat`)
+    IntToNat(Reg, Reg),
     /// `rd <- rs`
     Mov(Reg, Reg),
-    /// `rd <- ra op rb` (arithmetic yields a Nat; comparison yields 0/1). Reuses `core::BinOp`.
+    /// `rd <- ra op rb` (unsigned arithmetic yields a `Nat`; signed arithmetic yields an `Int`;
+    /// comparison yields `0`/`1`). Reuses `core::BinOp`.
     Bin(BinOp, Reg, Reg, Reg),
     /// jump to `label` if `r == 0`
     Jz(Reg, String),
@@ -216,6 +223,17 @@ fn bin_mnemonic(op: BinOp) -> &'static str {
         BinOp::Ge => "cmpge",
         BinOp::Div => "div",
         BinOp::Mod => "mod",
+        BinOp::IAdd => "iadd",
+        BinOp::ISub => "isub",
+        BinOp::IMul => "imul",
+        BinOp::IDiv => "idiv",
+        BinOp::IMod => "imod",
+        BinOp::IEq => "icmpeq",
+        BinOp::INe => "icmpne",
+        BinOp::ILt => "icmplt",
+        BinOp::ILe => "icmple",
+        BinOp::IGt => "icmpgt",
+        BinOp::IGe => "icmpge",
     }
 }
 
@@ -225,6 +243,7 @@ fn bin_mnemonic(op: BinOp) -> &'static str {
 pub(super) enum OperandKind {
     Reg,
     Imm,
+    SignedImm,
     Label,
     /// `fail`'s message: a string literal, quoted and escaped as the source language writes one.
     Str,
@@ -235,6 +254,7 @@ pub(super) enum OperandKind {
 pub(super) enum Operand<'a> {
     Reg(Reg),
     Imm(u64),
+    SignedImm(i64),
     Label(&'a str),
     Str(&'a str),
 }
@@ -244,7 +264,7 @@ impl Operand<'_> {
         use crate::analysis::TokenClass as C;
         match self {
             Operand::Reg(_) => C::Register,
-            Operand::Imm(_) => C::Nat,
+            Operand::Imm(_) | Operand::SignedImm(_) => C::Nat,
             Operand::Label(_) => C::Label,
             Operand::Str(_) => C::Str,
         }
@@ -263,6 +283,7 @@ impl Operand<'_> {
         match self {
             Operand::Reg(_) => OperandKind::Reg,
             Operand::Imm(_) => OperandKind::Imm,
+            Operand::SignedImm(_) => OperandKind::SignedImm,
             Operand::Label(_) => OperandKind::Label,
             Operand::Str(_) => OperandKind::Str,
         }
@@ -273,6 +294,7 @@ fn operand_str(o: &Operand<'_>) -> String {
     match o {
         Operand::Reg(r) => reg_str(*r),
         Operand::Imm(n) => format!("#{n}"),
+        Operand::SignedImm(v) => format!("#{v}"),
         Operand::Label(l) => (*l).to_string(),
         // Written through the one literal writer, so a quote, a backslash, a `;` or a `,` in the text
         // reads back as itself: the reader steps over the quoted text whole.
@@ -293,6 +315,9 @@ fn operand_str(o: &Operand<'_>) -> String {
 pub(super) fn instr_parts(i: &Instr) -> (&'static str, Vec<Operand<'_>>) {
     match i {
         Instr::Li(rd, n) => ("li", vec![Operand::Reg(*rd), Operand::Imm(*n)]),
+        Instr::LiInt(rd, v) => ("ili", vec![Operand::Reg(*rd), Operand::SignedImm(*v)]),
+        Instr::NatToInt(rd, rs) => ("n2i", vec![Operand::Reg(*rd), Operand::Reg(*rs)]),
+        Instr::IntToNat(rd, rs) => ("i2n", vec![Operand::Reg(*rd), Operand::Reg(*rs)]),
         Instr::Mov(rd, rs) => ("mov", vec![Operand::Reg(*rd), Operand::Reg(*rs)]),
         Instr::Bin(op, rd, ra, rb) => {
             (bin_mnemonic(*op), vec![Operand::Reg(*rd), Operand::Reg(*ra), Operand::Reg(*rb)])
@@ -549,8 +574,10 @@ fn reg_over_cap(r: Reg) -> bool {
 /// True if any register operand of `i` reaches or exceeds `MAX_REGISTERS`.
 pub(crate) fn instr_reg_over_cap(i: &Instr) -> bool {
     match i {
-        Instr::Li(rd, _) | Instr::Jz(rd, _) | Instr::Nil(rd) => reg_over_cap(*rd),
+        Instr::Li(rd, _) | Instr::LiInt(rd, _) | Instr::Jz(rd, _) | Instr::Nil(rd) => reg_over_cap(*rd),
         Instr::Mov(a, b)
+        | Instr::NatToInt(a, b)
+        | Instr::IntToNat(a, b)
         | Instr::Head(a, b)
         | Instr::Tail(a, b)
         | Instr::IsEmpty(a, b)
@@ -579,6 +606,25 @@ pub fn run_rxm(prog: &Program, caps: Caps) -> RxmRun {
     }
 }
 
+/// How `Int` words are represented in the decoded memory or registers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SignedRepr {
+    TwosComplement,
+    ZigZag,
+}
+
+/// Decode a 64-bit ZigZag-encoded unsigned word back to a signed integer.
+pub(crate) const fn zigzag_decode(u: u64) -> i64 {
+    (u >> 1).cast_signed() ^ -(u & 1).cast_signed()
+}
+
+fn decode_int(word: u64, signed: SignedRepr) -> i64 {
+    match signed {
+        SignedRepr::TwosComplement => word.cast_signed(),
+        SignedRepr::ZigZag => zigzag_decode(word),
+    }
+}
+
 /// Decode a completed run's outcome to a `Value`, guided by the *shape* of `expected`, keeping WHY a failed
 /// decode failed. Returns the actual decoded value (equal to `expected` iff the machine computed the right
 /// answer). The value-directed twin of `decode_rxm_ty_reason`, and for the same reason: the two causes have
@@ -590,7 +636,7 @@ pub fn run_rxm(prog: &Program, caps: Caps) -> RxmRun {
 /// `DecodeFailure::BudgetExhausted` if `MAX_DECODE_NODES` ran out on an otherwise-truthful decode.
 pub fn decode_rxm_reason(outcome: &RxmOutcome, expected: &Value) -> Result<Value, DecodeFailure> {
     let mut budget = MAX_DECODE_NODES;
-    decode_word(outcome.result, &outcome.heap, expected, &mut budget)
+    decode_word(outcome.result, &outcome.heap, expected, SignedRepr::TwosComplement, &mut budget)
 }
 
 /// Memo for the value-directed decode, keyed `(heap pointer, address of the expectation node)`.
@@ -619,10 +665,11 @@ pub(crate) fn decode_word(
     word: u64,
     heap: &[(u64, u64)],
     expected: &Value,
+    signed: SignedRepr,
     budget: &mut usize,
 ) -> Result<Value, DecodeFailure> {
     let mut memo = ValMemo::new();
-    decode_word_memo(word, heap, expected, &mut memo, budget)
+    decode_word_memo(word, heap, expected, signed, &mut memo, budget)
 }
 
 /// `decode_word`'s recursion, carrying the memo. Split out so the public path seeds one per decode.
@@ -647,6 +694,7 @@ fn decode_word_memo(
     word: u64,
     heap: &[(u64, u64)],
     expected: &Value,
+    signed: SignedRepr,
     memo: &mut ValMemo,
     budget: &mut usize,
 ) -> Result<Value, DecodeFailure> {
@@ -654,6 +702,10 @@ fn decode_word_memo(
         Value::Nat(_) => {
             spend(budget)?;
             Ok(Value::Nat(word))
+        }
+        Value::Int(_) => {
+            spend(budget)?;
+            Ok(Value::Int(decode_int(word, signed)))
         }
         Value::Bool(_) => {
             let v = match word {
@@ -689,8 +741,8 @@ fn decode_word_memo(
             // rather than truncating into a wrong, in-range index.
             let Some(idx) = usize::try_from(word - 1).ok() else { return Err(DecodeFailure::Mismatch) };
             let Some(&(h, t)) = heap.get(idx) else { return Err(DecodeFailure::Mismatch) };
-            let head = decode_word_memo(h, heap, exp_h, memo, budget)?;
-            let tail = decode_word_memo(t, heap, exp_t, memo, budget)?;
+            let head = decode_word_memo(h, heap, exp_h, signed, memo, budget)?;
+            let tail = decode_word_memo(t, heap, exp_t, signed, memo, budget)?;
             spend(budget)?; // the Cons node
             let out = Value::Cons(Rc::new(head), Rc::new(tail));
             memo.insert(key, out.clone());
@@ -873,7 +925,7 @@ fn spend(budget: &mut usize) -> Result<(), DecodeFailure> {
 /// decode — this tool's limit, not the file's.
 pub fn decode_rxm_ty_reason(outcome: &RxmOutcome, ty: &Ty) -> Result<Value, DecodeFailure> {
     let mut budget = MAX_DECODE_NODES;
-    decode_word_ty(outcome.result, &outcome.heap, ty, Functions::Refuse, &mut budget)
+    decode_word_ty(outcome.result, &outcome.heap, ty, Functions::Refuse, SignedRepr::TwosComplement, &mut budget)
 }
 
 /// `decode_rxm_ty_reason`, reading a function, bare or inside a list, as the opaque `Value::Function` rather
@@ -884,7 +936,7 @@ pub fn decode_rxm_ty_reason(outcome: &RxmOutcome, ty: &Ty) -> Result<Value, Deco
 #[must_use]
 pub fn decode_rxm_ty_opaque(outcome: &RxmOutcome, ty: &Ty) -> Option<Value> {
     let mut budget = MAX_DECODE_NODES;
-    decode_word_ty(outcome.result, &outcome.heap, ty, Functions::Opaque, &mut budget).ok()
+    decode_word_ty(outcome.result, &outcome.heap, ty, Functions::Opaque, SignedRepr::TwosComplement, &mut budget).ok()
 }
 
 /// What `redextape run` decodes a `.rxm` file's result with: a halted run's `rr` and heap, each word
@@ -902,7 +954,7 @@ pub fn decode_rxm_ty_file_reason(
     heap_tags: &[(WordTag, WordTag)],
     ty: &Ty,
 ) -> Result<Value, DecodeFailure> {
-    let cx = DecodeCx { heap, fns: Functions::Closure, tags: Some(heap_tags) };
+    let cx = DecodeCx { heap, fns: Functions::Closure, tags: Some(heap_tags), signed: SignedRepr::TwosComplement };
     let mut budget = MAX_DECODE_NODES;
     let (root, defs) = crate::ty::peel(ty);
     decode_word_ty_at(result, Some(result_tag), cx, root, &mut Memo::new(root, defs), &mut budget, 0)
@@ -974,6 +1026,7 @@ struct DecodeCx<'a> {
     heap: &'a [(u64, u64)],
     fns: Functions,
     tags: Option<&'a [(WordTag, WordTag)]>,
+    signed: SignedRepr,
 }
 
 /// Type-directed decode of one word. `pub(crate)` because `tm::decode::decode_tape_ty_reason`
@@ -1040,11 +1093,12 @@ pub(crate) fn decode_word_ty(
     heap: &[(u64, u64)],
     ty: &Ty,
     fns: Functions,
+    signed: SignedRepr,
     budget: &mut usize,
 ) -> Result<Value, DecodeFailure> {
     let (root, defs) = crate::ty::peel(ty);
     let mut memo = Memo::new(root, defs);
-    decode_word_ty_at(word, None, DecodeCx { heap, fns, tags: None }, root, &mut memo, budget, 0)
+    decode_word_ty_at(word, None, DecodeCx { heap, fns, tags: None, signed }, root, &mut memo, budget, 0)
 }
 
 /// `decode_word_ty`'s recursion, carrying the memo. Split out so the public path seeds one memo per
@@ -1065,6 +1119,10 @@ fn decode_word_ty_at(
         Ty::Nat | Ty::Char => {
             spend(budget)?;
             Ok(Value::Nat(word))
+        }
+        Ty::Int => {
+            spend(budget)?;
+            Ok(Value::Int(decode_int(word, cx.signed)))
         }
         Ty::Bool => {
             // The mismatch check runs BEFORE `spend` — see `DecodeFailure`'s doc on why that ordering
@@ -1340,7 +1398,8 @@ mod tests {
             let ty = Ty::List(Box::new(Ty::Nat));
             let start = 1_000_usize;
             let mut budget = start;
-            decode_word_ty(1, &heap, &ty, Functions::Refuse, &mut budget).expect("flat list decodes");
+            decode_word_ty(1, &heap, &ty, Functions::Refuse, SignedRepr::TwosComplement, &mut budget)
+                .expect("flat list decodes");
             let spent = start - budget;
             assert_eq!(spent as u64, 3 * l + 1, "L={l}");
         }
@@ -1355,15 +1414,19 @@ mod tests {
         let heap = vec![(0, 0), (1, 0), (2, 0), (1, 3)];
         let ty = Ty::List(Box::new(Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat))));
         let mut budget = 7;
-        let v = decode_word_ty(4, &heap, &ty, Functions::Opaque, &mut budget).expect("fits exactly");
+        let v = decode_word_ty(4, &heap, &ty, Functions::Opaque, SignedRepr::TwosComplement, &mut budget)
+            .expect("fits exactly");
         assert_eq!(budget, 0);
         let f = Rc::new(Value::Function);
         assert_eq!(v, Value::Cons(f.clone(), Rc::new(Value::Cons(f, Rc::new(Value::Nil)))));
         let mut short = 6;
-        let failure = decode_word_ty(4, &heap, &ty, Functions::Opaque, &mut short);
+        let failure = decode_word_ty(4, &heap, &ty, Functions::Opaque, SignedRepr::TwosComplement, &mut short);
         assert_eq!(failure, Err(DecodeFailure::BudgetExhausted));
         let mut budget = 7;
-        assert_eq!(decode_word_ty(4, &heap, &ty, Functions::Refuse, &mut budget), Err(DecodeFailure::Mismatch));
+        assert_eq!(
+            decode_word_ty(4, &heap, &ty, Functions::Refuse, SignedRepr::TwosComplement, &mut budget),
+            Err(DecodeFailure::Mismatch)
+        );
     }
 
     /// A function word's range check runs before `spend`, as every mismatch arm's does, so a bad word
@@ -1376,8 +1439,16 @@ mod tests {
         for (word, want) in
             [(0, DecodeFailure::Mismatch), (2, DecodeFailure::Mismatch), (1, DecodeFailure::BudgetExhausted)]
         {
-            assert_eq!(decode_word_ty(word, &heap, &fun, Functions::Opaque, &mut 0), Err(want), "type, word {word}");
-            assert_eq!(decode_word(word, &heap, &Value::Function, &mut 0), Err(want), "witness, word {word}");
+            assert_eq!(
+                decode_word_ty(word, &heap, &fun, Functions::Opaque, SignedRepr::TwosComplement, &mut 0),
+                Err(want),
+                "type, word {word}"
+            );
+            assert_eq!(
+                decode_word(word, &heap, &Value::Function, SignedRepr::TwosComplement, &mut 0),
+                Err(want),
+                "witness, word {word}"
+            );
         }
     }
 
@@ -1431,7 +1502,8 @@ mod tests {
         let ty = Ty::List(Box::new(Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat))));
         let start = 100;
         let mut budget = start;
-        decode_word_ty(6, &heap, &ty, Functions::Closure, &mut budget).expect("three closures");
+        decode_word_ty(6, &heap, &ty, Functions::Closure, SignedRepr::TwosComplement, &mut budget)
+            .expect("three closures");
         // 3 spine steps, a's 2 env steps, b's 1, 3 function nodes, the nil and 3 cons nodes.
         assert_eq!(start - budget, 13);
     }
@@ -1468,7 +1540,8 @@ mod tests {
         let ty = Ty::List(Box::new(Ty::List(Box::new(fun))));
         decode_rxm_ty_file_reason(outer, L, &heap, &made, &ty).expect("the rxm file decode");
         let mut budget = MAX_DECODE_NODES;
-        decode_word_ty(outer, &heap, &ty, Functions::Closure, &mut budget).expect("the tape decode");
+        decode_word_ty(outer, &heap, &ty, Functions::Closure, SignedRepr::TwosComplement, &mut budget)
+            .expect("the tape decode");
     }
 
     /// §6's invariant, which is what keeps the memo from outgrowing the budget: every memo entry is paid
@@ -1486,7 +1559,7 @@ mod tests {
         let start = 100_000_usize;
         let mut budget = start;
         let mut memo = Memo::new(&ty, None);
-        let cx = DecodeCx { heap: &heap, fns: Functions::Refuse, tags: None };
+        let cx = DecodeCx { heap: &heap, fns: Functions::Refuse, tags: None, signed: SignedRepr::TwosComplement };
         decode_word_ty_at(m + 1, None, cx, &ty, &mut memo, &mut budget, 0).expect("tails decodes");
         let spent = start - budget;
         // Every insert accompanies exactly one `spend` in the cons-up loop, and nothing else inserts, so
@@ -1498,7 +1571,7 @@ mod tests {
         let heap = [(5, 0), (6, 1), (0, 2), (7, 2), (1, 4), (3, 7), (3, 8), (5, 0)];
         let ty = Ty::List(Box::new(Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat))));
         let (mut budget, mut memo) = (start, Memo::new(&ty, None));
-        let cx = DecodeCx { heap: &heap, fns: Functions::Closure, tags: None };
+        let cx = DecodeCx { heap: &heap, fns: Functions::Closure, tags: None, signed: SignedRepr::TwosComplement };
         decode_word_ty_at(6, None, cx, &ty, &mut memo, &mut budget, 0).expect("three closures");
         let (spent, entries) = (start - budget, memo.lists.len() + memo.walked.len());
         assert!(entries <= spent, "memo {entries} entries against {spent} units spent");
@@ -1513,13 +1586,15 @@ mod tests {
         let heap = [(0, 0), (1, 3), (1, 0)];
         let ty = crate::ty::parse_ty("(List<Nat>, List<List<Nat>>)").unwrap();
         let mut budget = MAX_DECODE_NODES;
-        let got = decode_word_ty(2, &heap, &ty, Functions::Refuse, &mut budget).expect("decodes");
+        let got =
+            decode_word_ty(2, &heap, &ty, Functions::Refuse, SignedRepr::TwosComplement, &mut budget).expect("decodes");
         let list = |vs: Vec<Value>| vs.into_iter().rev().fold(Value::Nil, |t, h| Value::Cons(Rc::new(h), Rc::new(t)));
         assert_eq!(got, list(vec![list(vec![Value::Nat(0)]), list(vec![Value::Nil])]));
         // The other order of parts reads the cell the other way round first.
         let swapped = crate::ty::parse_ty("(List<List<Nat>>, List<Nat>)").unwrap();
         let mut budget = MAX_DECODE_NODES;
-        let got = decode_word_ty(2, &heap, &swapped, Functions::Refuse, &mut budget).expect("decodes");
+        let got = decode_word_ty(2, &heap, &swapped, Functions::Refuse, SignedRepr::TwosComplement, &mut budget)
+            .expect("decodes");
         assert_eq!(got, list(vec![list(vec![Value::Nil]), list(vec![Value::Nat(0)])]));
     }
 
@@ -1542,7 +1617,7 @@ mod tests {
         }
         let root = u64::try_from(heap.len()).unwrap();
         let mut budget = 100;
-        let got = decode_word_ty(root, &heap, &ty, Functions::Refuse, &mut budget);
+        let got = decode_word_ty(root, &heap, &ty, Functions::Refuse, SignedRepr::TwosComplement, &mut budget);
         assert_eq!(got, Ok(want), "a tuple DAG pays for its cells, not its logical pairs");
     }
 
@@ -1558,7 +1633,8 @@ mod tests {
         let spent = |ty: &str| {
             let ty = crate::ty::parse_ty(ty).unwrap();
             let mut budget = MAX_DECODE_NODES;
-            decode_word_ty(n + 1, &heap, &ty, Functions::Refuse, &mut budget).expect("decodes");
+            decode_word_ty(n + 1, &heap, &ty, Functions::Refuse, SignedRepr::TwosComplement, &mut budget)
+                .expect("decodes");
             MAX_DECODE_NODES - budget
         };
         let one_list = 3 * usize::try_from(n).unwrap() + 1;
@@ -1588,7 +1664,7 @@ mod tests {
     fn a_shared_list_decodes_once_across_container_depths() {
         let (word, ty, heap) = shared_list_in_nested_tuples(70_000, 60);
         let mut budget = 3 * 70_000 + 1 + 5 * 60;
-        assert!(decode_word_ty(word, &heap, &ty, Functions::Refuse, &mut budget).is_ok());
+        assert!(decode_word_ty(word, &heap, &ty, Functions::Refuse, SignedRepr::TwosComplement, &mut budget).is_ok());
         assert_eq!(budget, 0, "one list and sixty tuples");
     }
 
@@ -1614,7 +1690,7 @@ mod tests {
         let mut budget = MAX_DECODE_NODES;
         let shallow_first = Ty::Tuple(vec![list.clone(), ty.clone()]);
         assert!(matches!(
-            decode_word_ty(root, &heap, &shallow_first, Functions::Refuse, &mut budget),
+            decode_word_ty(root, &heap, &shallow_first, Functions::Refuse, SignedRepr::TwosComplement, &mut budget),
             Err(DecodeFailure::BudgetExhausted)
         ));
 
@@ -1638,7 +1714,10 @@ mod tests {
         heap.extend([(1, n + 2), (0, n + 3), (0, 0)]);
         let ty = crate::ty::parse_ty("(List<Nat>, Nat)").unwrap();
         let mut budget = 10;
-        assert_eq!(decode_word_ty(n + 1, &heap, &ty, Functions::Refuse, &mut budget), Err(DecodeFailure::Mismatch));
+        assert_eq!(
+            decode_word_ty(n + 1, &heap, &ty, Functions::Refuse, SignedRepr::TwosComplement, &mut budget),
+            Err(DecodeFailure::Mismatch)
+        );
     }
 
     /// A tuple type reads exactly its parts' count of cells and then nil.
@@ -1648,7 +1727,14 @@ mod tests {
         let heap = [(7, 2), (8, 3), (9, 0)];
         let read = |word: u64, ty: &str| {
             let mut budget = MAX_DECODE_NODES;
-            decode_word_ty(word, &heap, &crate::ty::parse_ty(ty).unwrap(), Functions::Refuse, &mut budget)
+            decode_word_ty(
+                word,
+                &heap,
+                &crate::ty::parse_ty(ty).unwrap(),
+                Functions::Refuse,
+                SignedRepr::TwosComplement,
+                &mut budget,
+            )
         };
         assert_eq!(read(2, "(Nat, Nat)"), Ok(Value::list_of_nats(&[8, 9])));
         assert_eq!(read(1, "(Nat, Nat, Nat)"), Ok(Value::list_of_nats(&[7, 8, 9])));
@@ -1659,13 +1745,27 @@ mod tests {
         // Charged as a list of its length: a step, a part and a `Cons` per cell, and the `Nil`.
         let mut budget = 7;
         assert!(
-            decode_word_ty(2, &heap, &crate::ty::parse_ty("(Nat, Nat)").unwrap(), Functions::Refuse, &mut budget)
-                .is_ok()
+            decode_word_ty(
+                2,
+                &heap,
+                &crate::ty::parse_ty("(Nat, Nat)").unwrap(),
+                Functions::Refuse,
+                SignedRepr::TwosComplement,
+                &mut budget
+            )
+            .is_ok()
         );
         assert_eq!(budget, 0);
         let mut budget = 6;
         assert_eq!(
-            decode_word_ty(2, &heap, &crate::ty::parse_ty("(Nat, Nat)").unwrap(), Functions::Refuse, &mut budget),
+            decode_word_ty(
+                2,
+                &heap,
+                &crate::ty::parse_ty("(Nat, Nat)").unwrap(),
+                Functions::Refuse,
+                SignedRepr::TwosComplement,
+                &mut budget
+            ),
             Err(DecodeFailure::BudgetExhausted)
         );
     }
@@ -1710,7 +1810,8 @@ mod tests {
         let ty = Ty::List(Box::new(Ty::List(Box::new(Ty::Nat))));
         let start = 10_000_000_usize;
         let mut budget = start;
-        decode_word_ty(outer_base + 1, &heap, &ty, Functions::Refuse, &mut budget).expect("convergent chains decode");
+        decode_word_ty(outer_base + 1, &heap, &ty, Functions::Refuse, SignedRepr::TwosComplement, &mut budget)
+            .expect("convergent chains decode");
         let spent = start - budget;
         // Without the PASS 1 exit this is >= k * s = 4,000 steps of re-walking alone. With it, the shared
         // tail is walked once, so total work is linear in the heap: 3 * (s + k * p + k) + change.
@@ -1728,7 +1829,8 @@ mod tests {
         let ty2 = Ty::List(Box::new(Ty::List(Box::new(Ty::Nat))));
         let start2 = 1_000_000_usize;
         let mut budget2 = start2;
-        decode_word_ty(n + 1, &heap2, &ty2, Functions::Refuse, &mut budget2).expect("increasing-order spine decodes");
+        decode_word_ty(n + 1, &heap2, &ty2, Functions::Refuse, SignedRepr::TwosComplement, &mut budget2)
+            .expect("increasing-order spine decodes");
         let spent2 = start2 - budget2;
         // Without the exit this is ~Sigma(2j+1) = n^2 + 2n, quadratic in a 2n-cell heap. With it, every
         // cell is walked once, so total work is linear.
@@ -2356,7 +2458,7 @@ mod tests {
         let ty = Ty::List(Box::new(Ty::List(Box::new(Ty::Nat))));
         let mut budget = 3;
         assert_eq!(
-            decode_word_ty(6, &heap, &ty, Functions::Refuse, &mut budget), // 6 = pointer to the cycle's first cell
+            decode_word_ty(6, &heap, &ty, Functions::Refuse, SignedRepr::TwosComplement, &mut budget), // 6 = pointer to the cycle's first cell
             Err(DecodeFailure::Mismatch),
             "a cycle must win a Mismatch against its own spine's cost, however expensive its own head is"
         );
@@ -2477,7 +2579,7 @@ mod tests {
 
         let before = BYTES_ALLOCATED.with(std::cell::Cell::get);
         let mut budget = 0;
-        let result = decode_word_ty(l, &heap, &ty, Functions::Refuse, &mut budget);
+        let result = decode_word_ty(l, &heap, &ty, Functions::Refuse, SignedRepr::TwosComplement, &mut budget);
         let bytes_used = BYTES_ALLOCATED.with(std::cell::Cell::get) - before;
 
         assert_eq!(result, Err(DecodeFailure::BudgetExhausted), "budget = 0 must fail on the very first spend");
@@ -2726,7 +2828,8 @@ mod tests {
     #[test]
     fn a_sum_decodes_by_its_tag_and_its_variant_fields() {
         let mut budget = MAX_DECODE_NODES;
-        let v = decode_word_ty(5, &NODE, &tree(), Functions::Refuse, &mut budget).expect("a tree");
+        let v = decode_word_ty(5, &NODE, &tree(), Functions::Refuse, SignedRepr::TwosComplement, &mut budget)
+            .expect("a tree");
         let leaf = Rc::new(Value::Cons(Rc::new(Value::Nat(0)), Rc::new(Value::Nil)));
         let fields = Value::Cons(
             leaf.clone(),
@@ -2751,7 +2854,7 @@ mod tests {
         for (heap, word) in [(bad_tag, 5), (extra, 5), (short, 5), (NODE, 0), (NODE, 9)] {
             let mut budget = MAX_DECODE_NODES;
             assert_eq!(
-                decode_word_ty(word, &heap, &tree(), Functions::Refuse, &mut budget),
+                decode_word_ty(word, &heap, &tree(), Functions::Refuse, SignedRepr::TwosComplement, &mut budget),
                 Err(DecodeFailure::Mismatch),
                 "{heap:?} at {word}"
             );
@@ -2765,7 +2868,8 @@ mod tests {
         // `Some((4, true))`: the pair `[4, 1]` at 2, then `[1, pair]` at 4.
         let heap = [(1, 0), (4, 1), (2, 0), (1, 3)];
         let mut budget = MAX_DECODE_NODES;
-        let v = decode_word_ty(4, &heap, &ty, Functions::Refuse, &mut budget).expect("decodes");
+        let v =
+            decode_word_ty(4, &heap, &ty, Functions::Refuse, SignedRepr::TwosComplement, &mut budget).expect("decodes");
         assert_eq!(crate::value::format_value_capped(&v, &ty, 1_000).as_deref(), Some("Some((4, true))"));
     }
 
@@ -2792,7 +2896,9 @@ mod tests {
                 let read = |n: u64| {
                     let (word, heap) = peano(n);
                     let mut budget = MAX_DECODE_NODES;
-                    let decoded = decode_word_ty(word, &heap, &ty, Functions::Refuse, &mut budget).map(|_| ());
+                    let decoded =
+                        decode_word_ty(word, &heap, &ty, Functions::Refuse, SignedRepr::TwosComplement, &mut budget)
+                            .map(|_| ());
                     let lights_leaf = crate::viewmodel::reached_by_ty(word, &ty, &heap).contains(&0);
                     (decoded, lights_leaf)
                 };
@@ -2803,5 +2909,31 @@ mod tests {
         let (fits, past) = worker.join().expect("no stack overflow");
         assert_eq!(fits, (Ok(()), true));
         assert_eq!(past, (Err(DecodeFailure::BudgetExhausted), false));
+    }
+
+    #[test]
+    fn decode_int_distinguishes_twos_complement_and_zigzag() {
+        let cases = [
+            (u64::MAX, SignedRepr::TwosComplement, Value::Int(-1)),
+            (u64::MAX, SignedRepr::ZigZag, Value::Int(i64::MIN)),
+            (1, SignedRepr::TwosComplement, Value::Int(1)),
+            (1, SignedRepr::ZigZag, Value::Int(-1)),
+            (2, SignedRepr::ZigZag, Value::Int(1)),
+            (u64::MAX - 1, SignedRepr::ZigZag, Value::Int(i64::MAX)),
+        ];
+        for (word, repr, want) in cases {
+            let mut budget = MAX_DECODE_NODES;
+            assert_eq!(
+                decode_word_ty(word, &[], &Ty::Int, Functions::Refuse, repr, &mut budget),
+                Ok(want.clone()),
+                "decode_word_ty word={word} repr={repr:?}"
+            );
+            let mut budget = MAX_DECODE_NODES;
+            assert_eq!(
+                decode_word(word, &[], &Value::Int(0), repr, &mut budget),
+                Ok(want),
+                "decode_word word={word} repr={repr:?}"
+            );
+        }
     }
 }

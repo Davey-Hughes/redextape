@@ -1295,7 +1295,7 @@ fn classify_applies(core: &Core) -> BTreeMap<NodeId, ApplyClass> {
                 stack.push((value, rec.clone()));
                 stack.push((body, rec));
             }
-            Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) | Core::Fail(..) => {}
+            Core::Nat(..) | Core::Int(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) | Core::Fail(..) => {}
         }
     }
     out
@@ -1403,7 +1403,7 @@ fn find_node(core: &Core, target: NodeId) -> Option<&Core> {
                 }
                 stack.push(body);
             }
-            Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) | Core::Fail(..) => {}
+            Core::Nat(..) | Core::Int(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) | Core::Fail(..) => {}
         }
     }
     None
@@ -1415,6 +1415,7 @@ fn find_node(core: &Core, target: NodeId) -> Option<&Core> {
 fn describe_node(node: &Core, classes: &BTreeMap<NodeId, ApplyClass>) -> String {
     match node {
         Core::Nat(_, n) => format!("Nat({n})"),
+        Core::Int(_, n) => format!("Int({n})"),
         Core::Bool(_, b) => format!("Bool({b})"),
         Core::Unit(_) => "Unit".to_string(),
         Core::Var(_, name) => format!("Var({name})"),
@@ -1450,6 +1451,7 @@ fn describe_node(node: &Core, classes: &BTreeMap<NodeId, ApplyClass>) -> String 
 fn canonical_kind(node: &Core, classes: &BTreeMap<NodeId, ApplyClass>) -> &'static str {
     match node {
         Core::Nat(..) => "Nat",
+        Core::Int(..) => "Int",
         Core::Bool(..) => "Bool",
         Core::Unit(..) => "Unit",
         Core::Var(..) => "Var",
@@ -1464,6 +1466,17 @@ fn canonical_kind(node: &Core, classes: &BTreeMap<NodeId, ApplyClass>) -> &'stat
         Core::BinOp(_, BinOp::Ge, ..) => "BinOp(Ge)",
         Core::BinOp(_, BinOp::Div, ..) => "BinOp(Div)",
         Core::BinOp(_, BinOp::Mod, ..) => "BinOp(Mod)",
+        Core::BinOp(_, BinOp::IAdd, ..) => "BinOp(IAdd)",
+        Core::BinOp(_, BinOp::ISub, ..) => "BinOp(ISub)",
+        Core::BinOp(_, BinOp::IMul, ..) => "BinOp(IMul)",
+        Core::BinOp(_, BinOp::IDiv, ..) => "BinOp(IDiv)",
+        Core::BinOp(_, BinOp::IMod, ..) => "BinOp(IMod)",
+        Core::BinOp(_, BinOp::IEq, ..) => "BinOp(IEq)",
+        Core::BinOp(_, BinOp::INe, ..) => "BinOp(INe)",
+        Core::BinOp(_, BinOp::ILt, ..) => "BinOp(ILt)",
+        Core::BinOp(_, BinOp::ILe, ..) => "BinOp(ILe)",
+        Core::BinOp(_, BinOp::IGt, ..) => "BinOp(IGt)",
+        Core::BinOp(_, BinOp::IGe, ..) => "BinOp(IGe)",
         Core::If(..) => "If",
         Core::Lambda(..) => "Lambda",
         Core::Apply(id, ..) => classes.get(id).copied().unwrap_or(ApplyClass::Indirect).label(),

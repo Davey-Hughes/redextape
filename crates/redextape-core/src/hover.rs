@@ -537,6 +537,8 @@ fn builtin(language: Language, name: &str) -> Option<(String, &'static str)> {
         "string" => "The string a list of characters spells.",
         "code" => "A character's code point, as a number.",
         "char" => "The character with a code point. Any number is accepted, including one no character has.",
+        "int" => "Converts a Nat to an Int. Faults on overflow.",
+        "nat" => "Converts an Int to a Nat. Faults on a negative Int.",
         _ => return None,
     };
     let signature = match language {

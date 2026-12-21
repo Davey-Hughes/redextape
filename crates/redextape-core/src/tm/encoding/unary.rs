@@ -903,7 +903,23 @@ impl Encoding for Unary {
                 let after_wr = append_work_to_field(b, after_loop, rd, &format!("{l}.wr")); // rd <- WORK
                 b.add_rule(after_wr, RuleSpec::new(), exit);
             }
-            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+            BinOp::Eq
+            | BinOp::Ne
+            | BinOp::Lt
+            | BinOp::Le
+            | BinOp::Gt
+            | BinOp::Ge
+            | BinOp::IAdd
+            | BinOp::ISub
+            | BinOp::IMul
+            | BinOp::IDiv
+            | BinOp::IMod
+            | BinOp::IEq
+            | BinOp::INe
+            | BinOp::ILt
+            | BinOp::ILe
+            | BinOp::IGt
+            | BinOp::IGe => {
                 unreachable!("comparison `{op:?}` dispatches to `compare`, not `arith`")
             }
             BinOp::Div | BinOp::Mod => div_mod(b, entry, exit, op, ra, rb, rd),
@@ -943,7 +959,22 @@ impl Encoding for Unary {
                 let eq = eq_to_work(b, entry, ra, rb, rd, &l);
                 is_zero_work(b, eq, &format!("{l}.ne"))
             }
-            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => {
+            BinOp::Add
+            | BinOp::Sub
+            | BinOp::Mul
+            | BinOp::Div
+            | BinOp::Mod
+            | BinOp::IAdd
+            | BinOp::ISub
+            | BinOp::IMul
+            | BinOp::IDiv
+            | BinOp::IMod
+            | BinOp::IEq
+            | BinOp::INe
+            | BinOp::ILt
+            | BinOp::ILe
+            | BinOp::IGt
+            | BinOp::IGe => {
                 unreachable!("arithmetic `{op:?}` dispatches to `arith`, not `compare`")
             }
         };

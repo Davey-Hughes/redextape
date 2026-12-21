@@ -105,8 +105,8 @@ fn measure(core: &Core) -> Measure {
     while let Some(n) = stack.pop() {
         m.nodes += 1;
         match n {
-            Core::BinOp(_, BinOp::Mul, ..) => m.muls += 1,
-            Core::BinOp(_, BinOp::Div | BinOp::Mod, ..) => m.divs += 1,
+            Core::BinOp(_, BinOp::Mul | BinOp::IMul, ..) => m.muls += 1,
+            Core::BinOp(_, BinOp::Div | BinOp::Mod | BinOp::IDiv | BinOp::IMod, ..) => m.divs += 1,
             _ => {}
         }
         n.for_each_child(&mut |c| stack.push(c));
@@ -294,6 +294,7 @@ impl Inliner<'_> {
         let d = depth + 1;
         match node {
             Core::Nat(id, n) => Core::Nat(self.keep(*id), *n),
+            Core::Int(id, n) => Core::Int(self.keep(*id), *n),
             Core::Bool(id, b) => Core::Bool(self.keep(*id), *b),
             Core::Unit(id) => Core::Unit(self.keep(*id)),
             Core::Fail(id, t) => Core::Fail(self.keep(*id), t.clone()),
@@ -420,7 +421,7 @@ impl Inliner<'_> {
                 !self.assigned.contains(p)
                     && match a {
                         Core::Var(_, v) => !self.assigned.contains(v) && !reserved(v),
-                        Core::Nat(..) | Core::Bool(..) | Core::Unit(..) => uses <= 1,
+                        Core::Nat(..) | Core::Int(..) | Core::Bool(..) | Core::Unit(..) => uses <= 1,
                         _ => false,
                     }
             })
@@ -491,6 +492,7 @@ impl Inliner<'_> {
     fn copy(&mut self, node: &Core, map: &BTreeMap<String, Pass>, locals: &mut Vec<(String, String)>) -> Core {
         match node {
             Core::Nat(id, n) => Core::Nat(self.fresh(*id), *n),
+            Core::Int(id, n) => Core::Int(self.fresh(*id), *n),
             Core::Bool(id, b) => Core::Bool(self.fresh(*id), *b),
             Core::Unit(id) => Core::Unit(self.fresh(*id)),
             Core::Fail(id, t) => Core::Fail(self.fresh(*id), t.clone()),
@@ -591,6 +593,7 @@ impl Inliner<'_> {
                         Core::Var(self.fresh(at), v.clone())
                     }
                     Core::Nat(_, k) => Core::Nat(self.fresh(at), *k),
+                    Core::Int(_, k) => Core::Int(self.fresh(at), *k),
                     Core::Bool(_, b) => Core::Bool(self.fresh(at), *b),
                     // `inline` substitutes nothing else.
                     _ => Core::Unit(self.fresh(at)),
@@ -855,5 +858,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn inlines_core_int_literals_and_signed_ops() {
+        // `let f = |x| x i+ (-3) in f(-7)`
+        let core = Core::Let {
+            id: 0,
+            name: "f".to_string(),
+            mutable: false,
+            value: Box::new(Core::Lambda(
+                1,
+                vec!["x".to_string()],
+                Box::new(Core::BinOp(
+                    2,
+                    BinOp::IAdd,
+                    Box::new(Core::Var(3, "x".to_string())),
+                    Box::new(Core::Int(4, -3)),
+                )),
+            )),
+            body: Box::new(Core::Apply(5, Box::new(Core::Var(6, "f".to_string())), vec![Core::Int(7, -7)])),
+        };
+        let rw = rewrite(&core).expect("direct call with Core::Int inlines");
+        let lowered = lower_program_mapped_as(&rw.core, RxmForm::Optimized).expect("lowers");
+        let crate::tm::rxm::RxmRun::Ran(out) = crate::tm::rxm::run_rxm(&lowered.program, crate::tm::DEFAULT_CAPS)
+        else {
+            panic!("expected rxm run");
+        };
+        assert_eq!(out.result.cast_signed(), -10);
     }
 }

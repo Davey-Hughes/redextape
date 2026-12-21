@@ -110,6 +110,7 @@ impl Evaluator {
     fn eval_inner(&mut self, node: &Core, env: &Env) -> EResult {
         match node {
             Core::Nat(_, n) => Ok(Value::Nat(*n)),
+            Core::Int(_, n) => Ok(Value::Int(*n)),
             Core::Bool(_, b) => Ok(Value::Bool(*b)),
             Core::Unit(_) => Ok(Value::Unit),
             Core::Var(_, name) => {
@@ -227,24 +228,56 @@ impl Evaluator {
     }
 }
 
+fn nat_pair(x: Value, y: Value) -> Result<(u64, u64), RuntimeError> {
+    match (x, y) {
+        (Value::Nat(a), Value::Nat(b)) => Ok((a, b)),
+        (x, y) => Err(RuntimeError::new(format!("arithmetic on non-Nat operands: {x:?}, {y:?}"))),
+    }
+}
+
+fn int_pair(x: Value, y: Value) -> Result<(i64, i64), RuntimeError> {
+    match (x, y) {
+        (Value::Int(a), Value::Int(b)) => Ok((a, b)),
+        (x, y) => Err(RuntimeError::new(format!("signed arithmetic on non-Int operands: {x:?}, {y:?}"))),
+    }
+}
+
 fn eval_binop(op: BinOp, x: Value, y: Value) -> EResult {
-    let (a, b) = match (x, y) {
-        (Value::Nat(a), Value::Nat(b)) => (a, b),
-        (x, y) => return Err(RuntimeError::new(format!("arithmetic on non-Nat operands: {x:?}, {y:?}"))),
-    };
-    Ok(match op {
-        BinOp::Add => Value::Nat(a.saturating_add(b)),
-        BinOp::Sub => Value::Nat(a.saturating_sub(b)), // monus
-        BinOp::Mul => Value::Nat(a.saturating_mul(b)),
-        BinOp::Eq => Value::Bool(a == b),
-        BinOp::Ne => Value::Bool(a != b),
-        BinOp::Lt => Value::Bool(a < b),
-        BinOp::Le => Value::Bool(a <= b),
-        BinOp::Gt => Value::Bool(a > b),
-        BinOp::Ge => Value::Bool(a >= b),
-        BinOp::Div => Value::Nat(a.checked_div(b).ok_or_else(|| RuntimeError::new("division by zero"))?),
-        BinOp::Mod => Value::Nat(a.checked_rem(b).ok_or_else(|| RuntimeError::new("remainder by zero"))?),
-    })
+    let fault = |f: crate::trace::ArithFault| RuntimeError::new(f.to_string());
+    match op {
+        BinOp::Add => nat_pair(x, y).map(|(a, b)| Value::Nat(a.saturating_add(b))),
+        BinOp::Sub => nat_pair(x, y).map(|(a, b)| Value::Nat(a.saturating_sub(b))), // monus
+        BinOp::Mul => nat_pair(x, y).map(|(a, b)| Value::Nat(a.saturating_mul(b))),
+        BinOp::Eq => nat_pair(x, y).map(|(a, b)| Value::Bool(a == b)),
+        BinOp::Ne => nat_pair(x, y).map(|(a, b)| Value::Bool(a != b)),
+        BinOp::Lt => nat_pair(x, y).map(|(a, b)| Value::Bool(a < b)),
+        BinOp::Le => nat_pair(x, y).map(|(a, b)| Value::Bool(a <= b)),
+        BinOp::Gt => nat_pair(x, y).map(|(a, b)| Value::Bool(a > b)),
+        BinOp::Ge => nat_pair(x, y).map(|(a, b)| Value::Bool(a >= b)),
+        BinOp::Div => nat_pair(x, y).and_then(|(a, b)| crate::trace::checked_div(a, b).map(Value::Nat).map_err(fault)),
+        BinOp::Mod => nat_pair(x, y).and_then(|(a, b)| crate::trace::checked_mod(a, b).map(Value::Nat).map_err(fault)),
+        BinOp::IAdd => {
+            int_pair(x, y).and_then(|(a, b)| crate::trace::checked_iadd(a, b).map(Value::Int).map_err(fault))
+        }
+        BinOp::ISub => {
+            int_pair(x, y).and_then(|(a, b)| crate::trace::checked_isub(a, b).map(Value::Int).map_err(fault))
+        }
+        BinOp::IMul => {
+            int_pair(x, y).and_then(|(a, b)| crate::trace::checked_imul(a, b).map(Value::Int).map_err(fault))
+        }
+        BinOp::IDiv => {
+            int_pair(x, y).and_then(|(a, b)| crate::trace::checked_idiv(a, b).map(Value::Int).map_err(fault))
+        }
+        BinOp::IMod => {
+            int_pair(x, y).and_then(|(a, b)| crate::trace::checked_imod(a, b).map(Value::Int).map_err(fault))
+        }
+        BinOp::IEq => int_pair(x, y).map(|(a, b)| Value::Bool(a == b)),
+        BinOp::INe => int_pair(x, y).map(|(a, b)| Value::Bool(a != b)),
+        BinOp::ILt => int_pair(x, y).map(|(a, b)| Value::Bool(a < b)),
+        BinOp::ILe => int_pair(x, y).map(|(a, b)| Value::Bool(a <= b)),
+        BinOp::IGt => int_pair(x, y).map(|(a, b)| Value::Bool(a > b)),
+        BinOp::IGe => int_pair(x, y).map(|(a, b)| Value::Bool(a >= b)),
+    }
 }
 
 fn apply_builtin(b: Builtin, args: &[Value]) -> EResult {
@@ -263,6 +296,12 @@ fn apply_builtin(b: Builtin, args: &[Value]) -> EResult {
             Ok(Value::Unit)
         }
         (Builtin::Identity, [v]) => Ok(v.clone()),
+        (Builtin::NatToInt, [Value::Nat(n)]) => {
+            crate::trace::checked_nat_to_int(*n).map(Value::Int).map_err(|f| RuntimeError::new(f.to_string()))
+        }
+        (Builtin::IntToNat, [Value::Int(i)]) => {
+            crate::trace::checked_int_to_nat(*i).map(Value::Nat).map_err(|f| RuntimeError::new(f.to_string()))
+        }
         _ => Err(RuntimeError::new(format!("builtin {b:?} applied to bad arguments: {args:?}"))),
     }
 }
@@ -577,5 +616,106 @@ mod tests {
             Box::new(call(&mut g, "is_even", 4)),
         );
         assert_eq!(eval(&group).unwrap(), Value::Bool(true));
+    }
+
+    #[test]
+    fn int_and_nat_builtin_boundaries() {
+        let mut g = NodeGen::default();
+        let eval_int = |g: &mut NodeGen, n: u64| {
+            let node = Core::Apply(g.fresh(), Box::new(var_node(g, "int")), vec![nat_node(g, n)]);
+            eval(&node)
+        };
+        assert_eq!(eval_int(&mut g, 0), Ok(Value::Int(0)));
+        assert_eq!(eval_int(&mut g, i64::MAX as u64), Ok(Value::Int(i64::MAX)));
+        assert_eq!(eval_int(&mut g, i64::MAX as u64 + 1), Err(RuntimeError::new("integer overflow")));
+        assert_eq!(eval_int(&mut g, u64::MAX), Err(RuntimeError::new("integer overflow")));
+
+        assert_eq!(apply_builtin(Builtin::IntToNat, &[Value::Int(0)]), Ok(Value::Nat(0)));
+        assert_eq!(apply_builtin(Builtin::IntToNat, &[Value::Int(i64::MAX)]), Ok(Value::Nat(i64::MAX as u64)));
+        assert_eq!(
+            apply_builtin(Builtin::IntToNat, &[Value::Int(-1)]),
+            Err(RuntimeError::new("cannot convert negative Int to Nat"))
+        );
+        assert_eq!(
+            apply_builtin(Builtin::IntToNat, &[Value::Int(i64::MIN)]),
+            Err(RuntimeError::new("cannot convert negative Int to Nat"))
+        );
+        let roundtrip = Core::Apply(
+            g.fresh(),
+            Box::new(var_node(&mut g, "nat")),
+            vec![Core::Apply(g.fresh(), Box::new(var_node(&mut g, "int")), vec![nat_node(&mut g, 42)])],
+        );
+        assert_eq!(eval(&roundtrip), Ok(Value::Nat(42)));
+    }
+
+    fn eval_int_op(op: BinOp, a: i64, b: i64) -> Result<Value, RuntimeError> {
+        eval(&Core::BinOp(0, op, Box::new(Core::Int(1, a)), Box::new(Core::Int(2, b))))
+    }
+
+    #[test]
+    fn signed_arithmetic_and_comparisons() {
+        for n in [0, -1, i64::MIN, i64::MAX] {
+            assert_eq!(eval(&Core::Int(0, n)), Ok(Value::Int(n)));
+        }
+
+        assert_eq!(eval_int_op(BinOp::IAdd, -5, 3), Ok(Value::Int(-2)));
+        assert_eq!(eval_int_op(BinOp::IAdd, i64::MIN, 1), Ok(Value::Int(i64::MIN + 1)));
+        assert_eq!(eval_int_op(BinOp::IAdd, i64::MAX, -1), Ok(Value::Int(i64::MAX - 1)));
+        assert_eq!(eval_int_op(BinOp::ISub, 3, 5), Ok(Value::Int(-2)));
+        assert_eq!(eval_int_op(BinOp::ISub, 0, -5), Ok(Value::Int(5)));
+        assert_eq!(eval_int_op(BinOp::IMul, -3, 4), Ok(Value::Int(-12)));
+        assert_eq!(eval_int_op(BinOp::IMul, -3, -4), Ok(Value::Int(12)));
+        assert_eq!(eval_int_op(BinOp::IMul, 0, i64::MIN), Ok(Value::Int(0)));
+
+        // Truncation toward zero across all 4 sign combinations.
+        for (a, b, q, r) in [(-7, 2, -3, -1), (7, -2, -3, 1), (-7, -2, 3, -1), (7, 2, 3, 1)] {
+            assert_eq!(eval_int_op(BinOp::IDiv, a, b), Ok(Value::Int(q)), "{a} / {b}");
+            assert_eq!(eval_int_op(BinOp::IMod, a, b), Ok(Value::Int(r)), "{a} % {b}");
+        }
+
+        for (a, b) in [(-5, -2), (-1, 0), (0, 1), (3, 3), (-3, -3), (i64::MIN, i64::MAX), (i64::MAX, i64::MIN)] {
+            assert_eq!(eval_int_op(BinOp::IEq, a, b), Ok(Value::Bool(a == b)), "{a} == {b}");
+            assert_eq!(eval_int_op(BinOp::INe, a, b), Ok(Value::Bool(a != b)), "{a} != {b}");
+            assert_eq!(eval_int_op(BinOp::ILt, a, b), Ok(Value::Bool(a < b)), "{a} < {b}");
+            assert_eq!(eval_int_op(BinOp::ILe, a, b), Ok(Value::Bool(a <= b)), "{a} <= {b}");
+            assert_eq!(eval_int_op(BinOp::IGt, a, b), Ok(Value::Bool(a > b)), "{a} > {b}");
+            assert_eq!(eval_int_op(BinOp::IGe, a, b), Ok(Value::Bool(a >= b)), "{a} >= {b}");
+        }
+    }
+
+    #[test]
+    fn signed_overflow_and_zero_divisor_faults() {
+        for (op, a, b) in [
+            (BinOp::IAdd, i64::MAX, 1),
+            (BinOp::IAdd, i64::MIN, -1),
+            (BinOp::ISub, i64::MIN, 1),
+            (BinOp::ISub, 0, i64::MIN),
+            (BinOp::IMul, i64::MIN, -1),
+            (BinOp::IMul, i64::MAX, 2),
+            (BinOp::IDiv, i64::MIN, -1),
+            (BinOp::IMod, i64::MIN, -1),
+        ] {
+            assert_eq!(eval_int_op(op, a, b).unwrap_err().message, "integer overflow", "{op:?}({a}, {b})");
+        }
+
+        for a in [5, 0, -1] {
+            assert_eq!(eval_int_op(BinOp::IDiv, a, 0).unwrap_err().message, "division by zero", "{a} / 0");
+            assert_eq!(eval_int_op(BinOp::IMod, a, 0).unwrap_err().message, "remainder by zero", "{a} % 0");
+        }
+    }
+
+    #[test]
+    fn binop_rejects_mixed_or_wrong_numeric_types() {
+        let cases = [
+            (BinOp::Add, Core::Int(1, 1), Core::Int(2, 2)),
+            (BinOp::IAdd, Core::Nat(1, 1), Core::Nat(2, 2)),
+            (BinOp::IAdd, Core::Int(1, 1), Core::Nat(2, 2)),
+            (BinOp::IEq, Core::Int(1, 1), Core::Nat(2, 2)),
+            (BinOp::Add, Core::Int(1, 1), Core::Nat(2, 2)),
+            (BinOp::IAdd, Core::Nat(1, 1), Core::Int(2, 2)),
+        ];
+        for (op, lhs, rhs) in cases {
+            assert!(eval(&Core::BinOp(0, op, Box::new(lhs), Box::new(rhs))).is_err(), "{op:?}");
+        }
     }
 }

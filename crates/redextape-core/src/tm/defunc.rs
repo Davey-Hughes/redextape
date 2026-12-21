@@ -112,7 +112,7 @@ const _: () = assert!(MAX_DEFUNC_DEPTH == crate::tm::lower_rxm::MAX_LOWER_DEPTH)
 /// `$is_empty` with `$head`/`$tail` for its `==`/`!=` helpers, in programs that reach here
 /// (`dollar_aliases_stay_direct_calls`); the four conversions' aliases for the standard library's
 /// `String` and `Nat` methods.
-const BUILTIN_FNS: [&str; 19] = [
+const BUILTIN_FNS: [&str; 23] = [
     "cons",
     "head",
     "tail",
@@ -124,6 +124,8 @@ const BUILTIN_FNS: [&str; 19] = [
     "string",
     "code",
     "char",
+    "int",
+    "nat",
     "$cons",
     "$head",
     "$tail",
@@ -132,6 +134,8 @@ const BUILTIN_FNS: [&str; 19] = [
     "$string",
     "$code",
     "$char",
+    "$int",
+    "$nat",
 ];
 
 fn is_builtin_fn(name: &str) -> bool {
@@ -809,6 +813,7 @@ impl RootNames {
     fn walk(&mut self, node: &Core, scope: &Scope, at_root: bool, in_fn: bool) -> Core {
         match node {
             Core::Nat(id, n) => Core::Nat(*id, *n),
+            Core::Int(id, n) => Core::Int(*id, *n),
             Core::Bool(id, b) => Core::Bool(*id, *b),
             Core::Unit(id) => Core::Unit(*id),
             Core::Fail(id, text) => Core::Fail(*id, text.clone()),
@@ -1215,7 +1220,7 @@ impl<'a> ExtrasWalk<'a> {
     /// Recursion is bounded by the up-front `too_deep_node` check (see `MAX_DEFUNC_DEPTH`).
     fn walk(&mut self, node: &'a Core, inside: Option<usize>) {
         match node {
-            Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Fail(..) => {}
+            Core::Nat(..) | Core::Int(..) | Core::Bool(..) | Core::Unit(..) | Core::Fail(..) => {}
             Core::Var(id, name) => self.reference(*id, name, inside),
             Core::Demand(_, _, inner) => self.walk(inner, inside),
             Core::Assign(id, name, value) => {
@@ -1416,7 +1421,7 @@ fn analyze(
         Core::Assign(_, _, value) | Core::Demand(_, _, value) => {
             analyze(value, funcs, hoisted, locals, value_used, name_called);
         }
-        Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Fail(..) => {}
+        Core::Nat(..) | Core::Int(..) | Core::Bool(..) | Core::Unit(..) | Core::Fail(..) => {}
     }
 }
 
@@ -1488,6 +1493,7 @@ impl Rewriter<'_> {
         }
         match node {
             Core::Nat(id, n) => Ok(Core::Nat(*id, *n)),
+            Core::Int(id, n) => Ok(Core::Int(*id, *n)),
             Core::Bool(id, b) => Ok(Core::Bool(*id, *b)),
             Core::Unit(id) => Ok(Core::Unit(*id)),
             Core::Fail(id, text) => Ok(Core::Fail(*id, text.clone())),
@@ -2068,7 +2074,7 @@ fn collect_calls(
             }
             collect_calls(body, targets, out, depth + 1)?;
         }
-        Core::Var(..) | Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Fail(..) => {}
+        Core::Var(..) | Core::Nat(..) | Core::Int(..) | Core::Bool(..) | Core::Unit(..) | Core::Fail(..) => {}
     }
     Ok(())
 }
@@ -2088,7 +2094,7 @@ fn fv_into(node: &Core, out: &mut BTreeSet<String>) {
         Core::Var(_, name) => {
             out.insert(name.clone());
         }
-        Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Fail(..) => {}
+        Core::Nat(..) | Core::Int(..) | Core::Bool(..) | Core::Unit(..) | Core::Fail(..) => {}
         Core::BinOp(_, _, a, b) | Core::Seq(_, a, b) | Core::While(_, a, b) => {
             fv_into(a, out);
             fv_into(b, out);
@@ -2367,7 +2373,7 @@ fn push_children<'a>(node: &'a Core, stack: &mut Vec<&'a Core>) {
             }
             stack.push(body);
         }
-        Core::Var(..) | Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Fail(..) => {}
+        Core::Var(..) | Core::Nat(..) | Core::Int(..) | Core::Bool(..) | Core::Unit(..) | Core::Fail(..) => {}
     }
 }
 

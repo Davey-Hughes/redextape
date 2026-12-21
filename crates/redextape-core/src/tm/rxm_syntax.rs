@@ -2,8 +2,8 @@
 //!
 //! **The parser dispatches on a table, and the table is checked against the printer.** `instr_parts`
 //! decides how an instruction is written; `MNEMONICS` decides how one is read. They are separate
-//! because they run in opposite directions — 27 mnemonics fold back into 17 `Instr` variants, since
-//! `Instr::Bin` prints as one of eleven — and `table_agrees_with_the_printer` is what stops them
+//! because they run in opposite directions — 41 mnemonics fold back into 20 `Instr` variants, since
+//! `Instr::Bin` prints as one of twenty-two — and `table_agrees_with_the_printer` is what stops them
 //! drifting: it derives each mnemonic's operand shape from the printer's own output and compares.
 //!
 //! Iterative over a flat line grammar, no recursion, never panics — the shape `parse_tm_nav` established
@@ -19,7 +19,7 @@ use crate::{Diagnostic, Span};
 
 use super::syntax::trimmed_at;
 
-/// The positional operand kinds of one mnemonic. `RI` is `li rd, #n`; `RL` is `jz r, label`.
+/// The positional operand kinds of one mnemonic. `RI` is `li rd, #n`; `RSi` is `ili rd, #v`; `RL` is `jz r, label`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Shape {
     Nullary,
@@ -28,6 +28,7 @@ pub(super) enum Shape {
     #[allow(clippy::upper_case_acronyms)]
     RRR,
     RI,
+    RSi,
     RL,
     L,
     /// `fail "text"`: one string literal.
@@ -38,13 +39,14 @@ impl Shape {
     /// The operand kinds this shape expects, in order. The parser reads it left to right and the
     /// differential compares it against what the printer emitted.
     fn kinds(self) -> &'static [OperandKind] {
-        use OperandKind::{Imm, Label, Reg, Str};
+        use OperandKind::{Imm, Label, Reg, SignedImm, Str};
         match self {
             Shape::Nullary => &[],
             Shape::R => &[Reg],
             Shape::RR => &[Reg, Reg],
             Shape::RRR => &[Reg, Reg, Reg],
             Shape::RI => &[Reg, Imm],
+            Shape::RSi => &[Reg, SignedImm],
             Shape::RL => &[Reg, Label],
             Shape::L => &[Label],
             Shape::S => &[Str],
@@ -52,20 +54,34 @@ impl Shape {
     }
 }
 
-/// Every mnemonic the printer can emit, with the operand shape that follows it. 27 entries against
-/// 17 `Instr` variants: the eleven below marked `Bin` all build `Instr::Bin` with a different `BinOp`.
+/// Every mnemonic the printer can emit, with the operand shape that follows it. 41 entries against
+/// 20 `Instr` variants: the twenty-two below marked `Bin` all build `Instr::Bin` with a different `BinOp`.
 const MNEMONICS: &[(&str, Shape)] = &[
     ("li", Shape::RI),
+    ("ili", Shape::RSi),
+    ("n2i", Shape::RR),
+    ("i2n", Shape::RR),
     ("mov", Shape::RR),
-    ("add", Shape::RRR),   // Bin
-    ("sub", Shape::RRR),   // Bin
-    ("mul", Shape::RRR),   // Bin
-    ("cmpeq", Shape::RRR), // Bin
-    ("cmpne", Shape::RRR), // Bin
-    ("cmplt", Shape::RRR), // Bin
-    ("cmple", Shape::RRR), // Bin
-    ("cmpgt", Shape::RRR), // Bin
-    ("cmpge", Shape::RRR), // Bin
+    ("add", Shape::RRR),    // Bin
+    ("sub", Shape::RRR),    // Bin
+    ("mul", Shape::RRR),    // Bin
+    ("cmpeq", Shape::RRR),  // Bin
+    ("cmpne", Shape::RRR),  // Bin
+    ("cmplt", Shape::RRR),  // Bin
+    ("cmple", Shape::RRR),  // Bin
+    ("cmpgt", Shape::RRR),  // Bin
+    ("cmpge", Shape::RRR),  // Bin
+    ("iadd", Shape::RRR),   // Bin
+    ("isub", Shape::RRR),   // Bin
+    ("imul", Shape::RRR),   // Bin
+    ("idiv", Shape::RRR),   // Bin
+    ("imod", Shape::RRR),   // Bin
+    ("icmpeq", Shape::RRR), // Bin
+    ("icmpne", Shape::RRR), // Bin
+    ("icmplt", Shape::RRR), // Bin
+    ("icmple", Shape::RRR), // Bin
+    ("icmpgt", Shape::RRR), // Bin
+    ("icmpge", Shape::RRR), // Bin
     ("jz", Shape::RL),
     ("jmp", Shape::L),
     ("call", Shape::L),
@@ -99,10 +115,10 @@ pub struct MnemonicDoc {
     pub operands: &'static [&'static str],
 }
 
-/// What each of the 27 spellings does.
+/// What each of the 41 spellings does.
 ///
-/// **27 ROWS AGAINST 17 `Instr` VARIANTS, AND THE ELEVEN ARE WHY THIS IS AUTHORED.** `Instr::Bin`
-/// prints as one of eleven and carries one doc comment — `rd <- ra op rb` — for all of them, so the
+/// **41 ROWS AGAINST 20 `Instr` VARIANTS, AND THE TWENTY-TWO ARE WHY THIS IS AUTHORED.** `Instr::Bin`
+/// prints as one of twenty-two and carries one doc comment — `rd <- ra op rb` — for all of them, so the
 /// arithmetic and comparison spellings cannot be transcribed from it. Held to `MNEMONICS` by
 /// `every_mnemonic_has_a_doc_row_and_every_row_a_mnemonic`, and to `Shape` by its sibling.
 pub(super) const MNEMONIC_DOCS: &[MnemonicDoc] = &[
@@ -110,6 +126,21 @@ pub(super) const MNEMONIC_DOCS: &[MnemonicDoc] = &[
         mnemonic: "li",
         summary: "Loads an immediate into a register.",
         operands: &["destination", "immediate"],
+    },
+    MnemonicDoc {
+        mnemonic: "ili",
+        summary: "Loads a signed immediate into a register.",
+        operands: &["destination", "immediate"],
+    },
+    MnemonicDoc {
+        mnemonic: "n2i",
+        summary: "Converts a Nat to an Int, faulting on overflow.",
+        operands: &["destination", "source"],
+    },
+    MnemonicDoc {
+        mnemonic: "i2n",
+        summary: "Converts an Int to a Nat, faulting when negative.",
+        operands: &["destination", "source"],
     },
     MnemonicDoc { mnemonic: "mov", summary: "Copies one register into another.", operands: &["destination", "source"] },
     MnemonicDoc {
@@ -225,6 +256,61 @@ pub(super) const MNEMONIC_DOCS: &[MnemonicDoc] = &[
         summary: "Stops the program with a fault that says the text.",
         operands: &["message"],
     },
+    MnemonicDoc {
+        mnemonic: "iadd",
+        summary: "Adds two signed registers, faulting on overflow.",
+        operands: &["destination", "left", "right"],
+    },
+    MnemonicDoc {
+        mnemonic: "isub",
+        summary: "Subtracts the right signed register from the left, faulting on overflow.",
+        operands: &["destination", "left", "right"],
+    },
+    MnemonicDoc {
+        mnemonic: "imul",
+        summary: "Multiplies two signed registers, faulting on overflow.",
+        operands: &["destination", "left", "right"],
+    },
+    MnemonicDoc {
+        mnemonic: "idiv",
+        summary: "Divides the left signed register by the right, truncating toward zero; faults on zero or overflow.",
+        operands: &["destination", "left", "right"],
+    },
+    MnemonicDoc {
+        mnemonic: "imod",
+        summary: "The signed remainder of the left register divided by the right; faults on zero or overflow.",
+        operands: &["destination", "left", "right"],
+    },
+    MnemonicDoc {
+        mnemonic: "icmpeq",
+        summary: "Sets the destination to 1 when the two signed registers are equal, else 0.",
+        operands: &["destination", "left", "right"],
+    },
+    MnemonicDoc {
+        mnemonic: "icmpne",
+        summary: "Sets the destination to 1 when the two signed registers differ, else 0.",
+        operands: &["destination", "left", "right"],
+    },
+    MnemonicDoc {
+        mnemonic: "icmplt",
+        summary: "Sets the destination to 1 when the left signed register is less than the right, else 0.",
+        operands: &["destination", "left", "right"],
+    },
+    MnemonicDoc {
+        mnemonic: "icmple",
+        summary: "Sets the destination to 1 when the left signed register is at most the right, else 0.",
+        operands: &["destination", "left", "right"],
+    },
+    MnemonicDoc {
+        mnemonic: "icmpgt",
+        summary: "Sets the destination to 1 when the left signed register is greater than the right, else 0.",
+        operands: &["destination", "left", "right"],
+    },
+    MnemonicDoc {
+        mnemonic: "icmpge",
+        summary: "Sets the destination to 1 when the left signed register is at least the right, else 0.",
+        operands: &["destination", "left", "right"],
+    },
 ];
 
 /// The mnemonic on the line containing `offset`, with its doc row.
@@ -314,11 +400,11 @@ fn parse_str(text: &str) -> Result<String, String> {
     Ok(scanned.chars.into_iter().map(|(c, _)| c).collect())
 }
 
-/// The inverse of `bin_mnemonic`. `None` for a mnemonic that is not one of the eleven.
+/// The inverse of `bin_mnemonic`. `None` for a mnemonic that is not one of the twenty-two.
 ///
 /// Spelled out rather than derived: this is the one fold in the form where a wrong answer is a
-/// program that runs and answers incorrectly rather than one that fails to parse, so the eleven pairs
-/// are written where a reader can check them against `bin_mnemonic` side by side, and
+/// program that runs and answers incorrectly rather than one that fails to parse, so the twenty-two
+/// pairs are written where a reader can check them against `bin_mnemonic` side by side, and
 /// `bin_op_for_inverts_bin_mnemonic` proves it for every variant.
 pub(super) fn bin_op_for(mnemonic: &str) -> Option<BinOp> {
     Some(match mnemonic {
@@ -333,6 +419,17 @@ pub(super) fn bin_op_for(mnemonic: &str) -> Option<BinOp> {
         "cmpge" => BinOp::Ge,
         "div" => BinOp::Div,
         "mod" => BinOp::Mod,
+        "iadd" => BinOp::IAdd,
+        "isub" => BinOp::ISub,
+        "imul" => BinOp::IMul,
+        "idiv" => BinOp::IDiv,
+        "imod" => BinOp::IMod,
+        "icmpeq" => BinOp::IEq,
+        "icmpne" => BinOp::INe,
+        "icmplt" => BinOp::ILt,
+        "icmple" => BinOp::ILe,
+        "icmpgt" => BinOp::IGt,
+        "icmpge" => BinOp::IGe,
         _ => return None,
     })
 }
@@ -654,7 +751,7 @@ fn parse_instr(text: &str) -> Result<Instr, String> {
 type InstrWithLabel<'a> = (Instr, Option<(&'a str, usize)>);
 
 /// `parse_instr`, plus where the `Label` operand begins relative to the start of `text` — `None`
-/// for the twenty-four mnemonics that take no label.
+/// for the thirty-eight mnemonics that take no label.
 ///
 /// **THE OFFSET IS RECORDED AS THE OPERANDS ARE SPLIT**, which is the discipline `print_tm_inner`
 /// already states for its own spans: an offset is exact by construction and nothing re-scans the
@@ -707,6 +804,10 @@ fn parse_instr_at(text: &str) -> Result<InstrWithLabel<'_>, String> {
     let imm = |i: usize| -> Result<u64, String> {
         parse_imm(operands[i].0).ok_or_else(|| format!("`{}` is not an immediate (expected `#n`)", operands[i].0))
     };
+    let signed_imm = |i: usize| -> Result<i64, String> {
+        parse_signed_imm(operands[i].0)
+            .ok_or_else(|| format!("`{}` is not a signed immediate (expected `#v`)", operands[i].0))
+    };
     let label = |i: usize| -> Result<String, String> {
         let l = operands[i].0;
         if l.is_empty() { Err(format!("`{mnemonic}` expects a label")) } else { Ok(l.to_string()) }
@@ -730,6 +831,9 @@ fn parse_instr_at(text: &str) -> Result<InstrWithLabel<'_>, String> {
 
     let instr = match mnemonic {
         "li" => Ok(Instr::Li(reg(0)?, imm(1)?)),
+        "ili" => Ok(Instr::LiInt(reg(0)?, signed_imm(1)?)),
+        "n2i" => Ok(Instr::NatToInt(reg(0)?, reg(1)?)),
+        "i2n" => Ok(Instr::IntToNat(reg(0)?, reg(1)?)),
         "mov" => Ok(Instr::Mov(reg(0)?, reg(1)?)),
         "jz" => Ok(Instr::Jz(reg(0)?, label(1)?)),
         "jmp" => Ok(Instr::Jmp(label(0)?)),
@@ -745,7 +849,7 @@ fn parse_instr_at(text: &str) -> Result<InstrWithLabel<'_>, String> {
         "box_get" => Ok(Instr::BoxGet(reg(0)?, reg(1)?)),
         "box_set" => Ok(Instr::BoxSet(reg(0)?, reg(1)?)),
         "fail" => Ok(Instr::Fail(parse_str(operands[0].0)?)),
-        // Unreachable in practice: `shape_of` succeeded above, so `mnemonic` is one of the 27 and
+        // Unreachable in practice: `shape_of` succeeded above, so `mnemonic` is one of the 41 and
         // every one is handled here or by `bin_op_for`. Returning an error rather than
         // `unreachable!()` keeps the no-panic rule mechanical, and
         // `every_table_mnemonic_builds_an_instruction` is what proves the arm is dead.
@@ -774,13 +878,18 @@ fn parse_imm(text: &str) -> Option<u64> {
     text.strip_prefix('#')?.parse().ok()
 }
 
+/// `#{v}`, the one spelling `operand_str` produces for a signed immediate.
+fn parse_signed_imm(text: &str) -> Option<i64> {
+    text.strip_prefix('#')?.parse().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tm::rxm::{Instr, Operand, Reg, instr_parts};
     use crate::ty::Ty;
 
-    /// One instance of all 17 `Instr` variants, with all eleven `BinOp`s for `Bin`. The differential
+    /// One instance of all 20 `Instr` variants, with all twenty-two `BinOp`s for `Bin`. The differential
     /// below is only as complete as this list, so it is written variant by variant rather than
     /// generated.
     fn every_instr() -> Vec<Instr> {
@@ -796,10 +905,24 @@ mod tests {
             BinOp::Ge,
             BinOp::Div,
             BinOp::Mod,
+            BinOp::IAdd,
+            BinOp::ISub,
+            BinOp::IMul,
+            BinOp::IDiv,
+            BinOp::IMod,
+            BinOp::IEq,
+            BinOp::INe,
+            BinOp::ILt,
+            BinOp::ILe,
+            BinOp::IGt,
+            BinOp::IGe,
         ];
         let mut v = vec![
             Instr::Li(Reg::Loc(0), 7),
+            Instr::LiInt(Reg::Loc(0), -7),
             Instr::Mov(Reg::Loc(1), Reg::Arg(0)),
+            Instr::NatToInt(Reg::Loc(1), Reg::Loc(0)),
+            Instr::IntToNat(Reg::Loc(1), Reg::Loc(0)),
             Instr::Jz(Reg::Rr, "skip0".to_string()),
             Instr::Jmp("endif1".to_string()),
             Instr::Call("f.2".to_string()),
@@ -852,10 +975,10 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), before, "duplicate mnemonic in MNEMONICS");
-        assert_eq!(before, 27, "27 mnemonics fold into 17 Instr variants");
+        assert_eq!(before, 41, "41 mnemonics fold into 20 Instr variants");
     }
 
-    /// The eleven-to-one fold, in the direction that matters: a `cmpge` read as `Gt` is a program that
+    /// The twenty-two-to-one fold, in the direction that matters: a `cmpge` read as `Gt` is a program that
     /// runs and answers wrongly rather than one that fails to parse (design §9 risk 1).
     #[test]
     fn bin_op_for_inverts_bin_mnemonic() {
@@ -871,6 +994,17 @@ mod tests {
             BinOp::Ge,
             BinOp::Div,
             BinOp::Mod,
+            BinOp::IAdd,
+            BinOp::ISub,
+            BinOp::IMul,
+            BinOp::IDiv,
+            BinOp::IMod,
+            BinOp::IEq,
+            BinOp::INe,
+            BinOp::ILt,
+            BinOp::ILe,
+            BinOp::IGt,
+            BinOp::IGe,
         ] {
             // Bind the instruction: `instr_parts` returns operands borrowed from it, so passing a
             // temporary would not outlive the call.
@@ -961,9 +1095,14 @@ mod tests {
     fn an_instruction_of_every_shape_reads_back() {
         let cases = [
             ("li\tr0, #7", Instr::Li(Reg::Loc(0), 7)),
+            ("ili\tr0, #-3", Instr::LiInt(Reg::Loc(0), -3)),
+            ("n2i\tr1, a0", Instr::NatToInt(Reg::Loc(1), Reg::Arg(0))),
+            ("i2n\tr1, a0", Instr::IntToNat(Reg::Loc(1), Reg::Arg(0))),
             ("mov\tr1, a0", Instr::Mov(Reg::Loc(1), Reg::Arg(0))),
             ("add\trr, r0, r1", Instr::Bin(BinOp::Add, Reg::Rr, Reg::Loc(0), Reg::Loc(1))),
+            ("iadd\trr, r0, r1", Instr::Bin(BinOp::IAdd, Reg::Rr, Reg::Loc(0), Reg::Loc(1))),
             ("cmpge\tr2, r0, r1", Instr::Bin(BinOp::Ge, Reg::Loc(2), Reg::Loc(0), Reg::Loc(1))),
+            ("icmpge\tr2, r0, r1", Instr::Bin(BinOp::IGe, Reg::Loc(2), Reg::Loc(0), Reg::Loc(1))),
             ("jz\tr0, skip0", Instr::Jz(Reg::Loc(0), "skip0".to_string())),
             ("jmp\tendif1", Instr::Jmp("endif1".to_string())),
             ("call\tf.2", Instr::Call("f.2".to_string())),
@@ -1069,12 +1208,38 @@ mod tests {
                 Shape::RR => "\tr0, r1".to_string(),
                 Shape::RRR => "\tr0, r1, r2".to_string(),
                 Shape::RI => "\tr0, #1".to_string(),
+                Shape::RSi => "\tr0, #-1".to_string(),
                 Shape::RL => "\tr0, lbl".to_string(),
                 Shape::L => "\tlbl".to_string(),
                 Shape::S => "\t\"boom\"".to_string(),
             };
             let line = format!("{mnemonic}{operands}");
             assert!(parse_instr(&line).is_ok(), "`{line}` must build an instruction");
+        }
+    }
+
+    #[test]
+    fn signed_immediate_roundtrips_extremes_and_rejects_out_of_range() {
+        for (text, value) in [
+            ("ili r0, #-9223372036854775808", i64::MIN),
+            ("ili r0, #9223372036854775807", i64::MAX),
+            ("ili r0, #-1", -1),
+            ("ili r0, #0", 0),
+        ] {
+            let expected = Program { code: vec![Instr::LiInt(Reg::Loc(0), value)], labels: Vec::new() };
+            let (parsed, ds) = parse_rxm(text);
+            assert!(ds.is_empty(), "{text}: {ds:?}");
+            assert_eq!(parsed.as_ref(), Some(&expected), "{text}");
+            let printed = crate::tm::rxm::print_rxm_mapped(&expected).0;
+            let (round_tripped, ds) = parse_rxm(&printed);
+            assert!(ds.is_empty(), "{printed}: {ds:?}");
+            assert_eq!(round_tripped.as_ref(), Some(&expected), "roundtrip for {value}");
+        }
+        for bad in ["ili r0, #9223372036854775808", "ili r0, #-9223372036854775809"] {
+            let (parsed, ds) = parse_rxm(bad);
+            assert!(parsed.is_none(), "`{bad}` must fail to parse");
+            assert!(!ds.is_empty(), "`{bad}` must produce a diagnostic");
+            assert!(parse_instr(bad).is_err(), "`{bad}` must fail parse_instr");
         }
     }
 
@@ -1516,6 +1681,7 @@ enum Tree<T> { Leaf, Node(Tree<T>, T, Tree<T>) }  ; the tree\n\n    halt\n",
                 .map(|(i, k)| match k {
                     OperandKind::Reg => format!("r{i}"),
                     OperandKind::Imm => "#1".to_string(),
+                    OperandKind::SignedImm => "#-1".to_string(),
                     OperandKind::Label => "target".to_string(),
                     OperandKind::Str => "\"boom\"".to_string(),
                 })

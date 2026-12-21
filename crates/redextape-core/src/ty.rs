@@ -11,6 +11,7 @@ use crate::analysis::{Classified, TokenClass, push_span};
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Ty {
     Nat,
+    Int,
     Bool,
     Unit,
     List(Box<Ty>),
@@ -94,7 +95,7 @@ impl Scheme {
 /// built it. Nothing the typechecker infers from real source comes close to 64.
 pub const MAX_TY_DEPTH: usize = 64;
 
-/// How deep `ty` nests, as `MAX_TY_DEPTH` counts: `Nat`, `Bool`, `Unit`, `Char`, `String`, a variable and a name
+/// How deep `ty` nests, as `MAX_TY_DEPTH` counts: `Nat`, `Int`, `Bool`, `Unit`, `Char`, `String`, a variable and a name
 /// without arguments are 0, and a `List<…>`, a function type, a tuple or a name's arguments one more than its
 /// deepest part. Iterative, as `parse_ty` is.
 #[must_use]
@@ -112,7 +113,7 @@ pub fn depth(ty: &Ty) -> usize {
                 todo.push((root, d));
                 todo.extend(defs.values().flat_map(TyDef::field_types).map(|t| (t, d + 1)));
             }
-            Ty::Nat | Ty::Bool | Ty::Unit | Ty::Var(_) | Ty::Char | Ty::String => {}
+            Ty::Nat | Ty::Int | Ty::Bool | Ty::Unit | Ty::Var(_) | Ty::Char | Ty::String => {}
         }
     }
     deepest
@@ -137,7 +138,7 @@ impl TyIds {
     pub(crate) fn id(&mut self, ty: &Ty) -> usize {
         fn parts(t: &Ty) -> Vec<&Ty> {
             match t {
-                Ty::Nat | Ty::Bool | Ty::Unit | Ty::Var(_) | Ty::Char => Vec::new(),
+                Ty::Nat | Ty::Int | Ty::Bool | Ty::Unit | Ty::Var(_) | Ty::Char => Vec::new(),
                 Ty::List(elem) => vec![elem.as_ref()],
                 // Named as the `List<Char>` it is in a word, so a string and its `chars` share decodes.
                 Ty::String => vec![&Ty::Char],
@@ -169,6 +170,7 @@ impl TyIds {
                 Ty::Char => (7, 0, ""),
                 Ty::Named(name, _) => (8, 0, name.as_str()),
                 Ty::WithDefs(..) => (9, 0, ""),
+                Ty::Int => (10, 0, ""),
             };
             let shape = (kind, var, name.to_string(), parts(t).into_iter().map(|p| self.by_node[&addr(p)]).collect());
             let next = self.by_shape.len();
@@ -241,6 +243,7 @@ fn show_parts(out: &mut String, spans: &mut Classified, ty: &Ty, names: &HashMap
             Part::Name(name) => push_span(out, spans, name, Ident),
             Part::Space => out.push(' '),
             Part::Ty(Ty::Nat) => push_span(out, spans, "Nat", Ident),
+            Part::Ty(Ty::Int) => push_span(out, spans, "Int", Ident),
             Part::Ty(Ty::Bool) => push_span(out, spans, "Bool", Ident),
             Part::Ty(Ty::Unit) => push_span(out, spans, "Unit", Ident),
             Part::Ty(Ty::Var(v)) => match names.get(v) {
@@ -320,7 +323,7 @@ pub fn ground(ty: Ty) -> Ty {
         Ty::Tuple(ps) => Ty::Tuple(ps.into_iter().map(ground).collect()),
         Ty::Named(name, args) => Ty::Named(name, args.into_iter().map(ground).collect()),
         Ty::WithDefs(defs, root) => Ty::WithDefs(defs, Box::new(ground(*root))),
-        other @ (Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String) => other,
+        other @ (Ty::Nat | Ty::Int | Ty::Bool | Ty::Unit | Ty::Char | Ty::String) => other,
     }
 }
 
@@ -355,6 +358,7 @@ pub(crate) fn parse_ty_in(s: &str, params: &[String]) -> Option<Ty> {
     loop {
         let mut ty = match toks.next() {
             Tok::Nat => Ty::Nat,
+            Tok::Int => Ty::Int,
             Tok::Bool => Ty::Bool,
             Tok::Unit => Ty::Unit,
             Tok::Char => Ty::Char,
@@ -433,7 +437,7 @@ pub(crate) fn parse_ty_in(s: &str, params: &[String]) -> Option<Ty> {
 /// What a `.tm` or `.rxm` header reader says of a `result` line `parse_ty` refuses: one text for both.
 pub(crate) fn result_refusal(found: &str) -> String {
     format!(
-        "`result` must name a type (Nat | Bool | Unit | Char | String | List<T> | (T, ...) -> T | (T, T, ...) | Name<T, ...>) \
+        "`result` must name a type (Nat | Int | Bool | Unit | Char | String | List<T> | (T, ...) -> T | (T, T, ...) | Name<T, ...>) \
          nested at most {MAX_TY_DEPTH} deep, found `{found}`"
     )
 }
@@ -456,6 +460,7 @@ fn push(open: &mut Vec<Open>, level: Open) -> Option<()> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tok {
     Nat,
+    Int,
     Bool,
     Unit,
     List,
@@ -499,6 +504,7 @@ impl Tokens<'_> {
                 let len = rest.iter().take_while(|b| b.is_ascii_alphanumeric() || **b == b'_').count();
                 let tok = match &rest[..len] {
                     b"Nat" => Tok::Nat,
+                    b"Int" => Tok::Int,
                     b"Bool" => Tok::Bool,
                     b"Unit" => Tok::Unit,
                     b"List" => Tok::List,
@@ -528,7 +534,7 @@ impl Tokens<'_> {
 
 /// The type names a header's `result` line and declarations reserve: every built-in type, `Unit` included, since a
 /// header writes each by name. A declaration may name none of them.
-pub const HEADER_TYPE_NAMES: [&str; 6] = ["Nat", "Bool", "Unit", "Char", "String", "List"];
+pub const HEADER_TYPE_NAMES: [&str; 7] = ["Nat", "Int", "Bool", "Unit", "Char", "String", "List"];
 
 /// Whether `s` is a name `parse_ty` reads as one: an identifier that is no built-in type.
 fn is_type_name(s: &str) -> bool {
@@ -754,7 +760,7 @@ fn names_in(ty: &Ty, out: &mut Vec<String>) {
                 todo.extend(args);
             }
             Ty::WithDefs(_, root) => todo.push(root),
-            Ty::Nat | Ty::Bool | Ty::Unit | Ty::Var(_) | Ty::Char | Ty::String => {}
+            Ty::Nat | Ty::Int | Ty::Bool | Ty::Unit | Ty::Var(_) | Ty::Char | Ty::String => {}
         }
     }
 }
@@ -876,7 +882,7 @@ pub(crate) fn check_defs(root: &Ty, defs: &TyDefs) -> Result<(), (String, Option
                 Ty::Var(i) if usize::try_from(*i).is_ok_and(|i| i < params) => {}
                 Ty::Var(_) => return Err("a type parameter is used outside its declaration".into()),
                 Ty::WithDefs(..) => return Err("a declaration table nests inside a type".into()),
-                Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => {}
+                Ty::Nat | Ty::Int | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => {}
             }
         }
         Ok(())
@@ -987,7 +993,7 @@ pub fn subst_params(ty: &Ty, args: &[Ty]) -> Ty {
         Ty::Fun(ps, r) => Ty::Fun(ps.iter().map(|p| subst_params(p, args)).collect(), Box::new(subst_params(r, args))),
         Ty::Tuple(ps) => Ty::Tuple(ps.iter().map(|p| subst_params(p, args)).collect()),
         Ty::Named(name, ps) => Ty::Named(name.clone(), ps.iter().map(|p| subst_params(p, args)).collect()),
-        other @ (Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String | Ty::WithDefs(..)) => other.clone(),
+        other @ (Ty::Nat | Ty::Int | Ty::Bool | Ty::Unit | Ty::Char | Ty::String | Ty::WithDefs(..)) => other.clone(),
     }
 }
 
@@ -1149,7 +1155,7 @@ pub fn holds_function(ty: &Ty) -> bool {
                     );
                 }
                 Ty::WithDefs(_, root) => todo.push(root),
-                Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => {}
+                Ty::Nat | Ty::Int | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => {}
             }
         }
         function
@@ -1672,5 +1678,16 @@ mod tests {
         assert_eq!(ground(ty), declared("Option<Nat>", &OPTION_TREE[1..]));
         assert!(is_decodable_ground(&declared("Option<Tree<Nat>>", &OPTION_TREE)));
         assert!(!is_decodable_ground(&Ty::Named("Option".into(), vec![Ty::Nat])), "with no definition to read it by");
+    }
+
+    #[test]
+    fn int_type_parses_prints_and_is_reserved_in_headers() {
+        assert_eq!(parse_ty("Int"), Some(Ty::Int));
+        assert_eq!(show(&Ty::Int), "Int");
+        assert_eq!(depth(&Ty::Int), 0);
+        assert!(HEADER_TYPE_NAMES.contains(&"Int"));
+        assert!(parse_def("struct", "Int { x: Nat }").is_err());
+        let mut ids = TyIds::default();
+        assert_ne!(ids.id(&Ty::Int), ids.id(&Ty::Nat));
     }
 }

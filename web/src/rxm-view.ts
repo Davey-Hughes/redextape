@@ -88,10 +88,24 @@ const OPERAND_SHAPES: ReadonlyMap<string, readonly OperandSlot[]> = new Map([
   ['div', RRR],
   ['mod', RRR],
   ['fail', S],
+  ['ili', RI],
+  ['n2i', RR],
+  ['i2n', RR],
+  ['iadd', RRR],
+  ['isub', RRR],
+  ['imul', RRR],
+  ['idiv', RRR],
+  ['imod', RRR],
+  ['icmpeq', RRR],
+  ['icmpne', RRR],
+  ['icmplt', RRR],
+  ['icmple', RRR],
+  ['icmpgt', RRR],
+  ['icmpge', RRR],
 ])
 
 const REG_RE = /^(?:rr|[ra]\d+)$/
-const IMM_RE = /^#\d+$/
+const IMM_RE = /^#-?\d+$/
 
 function pushToken(out: RxmToken[], kind: RxmTokenKind, text: string): void {
   if (text === '') return
@@ -166,8 +180,8 @@ export function rxmTokens(mnemonic: string, operands: string): readonly RxmToken
 }
 
 /**
- * A word as the view reads it, by its tag (spec §6.3): a value in decimal; a list pointer as `#3`, the cell it names,
- * or `nil` for the empty list; a box handle as `box #2`.
+ * A word as the view reads it, by its tag (spec §6.3): a value or signed integer in decimal; a list pointer as `#3`, the
+ * cell it names, or `nil` for the empty list; a box handle as `box #2`.
  *
  * **THE WORD IS A DECIMAL STRING ON THE WIRE AND STAYS ONE HERE** (spec §5.3, amendment 13): a saturated `mul`
  * reaches `u64::MAX`, which a JS number cannot hold exactly. Grouping it with `n` would parse it first, so a value is
@@ -176,6 +190,7 @@ export function rxmTokens(mnemonic: string, operands: string): readonly RxmToken
 export function wordText(w: RxmWord): string {
   switch (w.tag) {
     case 'Value':
+    case 'Signed':
       return w.word
     case 'List':
       return w.word === '0' ? 'nil' : `#${w.word}`

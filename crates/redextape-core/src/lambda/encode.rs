@@ -223,6 +223,17 @@ pub fn binop(op: BinOp) -> LambdaTerm {
         BinOp::Ge => abs("m", abs("n", app(app(le(), var(0)), var(1)))),              // n <= m
         BinOp::Div => div(),
         BinOp::Mod => modulo(),
+        BinOp::IAdd
+        | BinOp::ISub
+        | BinOp::IMul
+        | BinOp::IDiv
+        | BinOp::IMod
+        | BinOp::IEq
+        | BinOp::INe
+        | BinOp::ILt
+        | BinOp::ILe
+        | BinOp::IGt
+        | BinOp::IGe => diverge(),
     }
 }
 

@@ -101,6 +101,9 @@ fn the_demo_corpus_covers_fourteen_of_the_seventeen_instr_variants() {
 fn variant_name(i: &Instr) -> &'static str {
     match i {
         Instr::Li(..) => "Li",
+        Instr::LiInt(..) => "LiInt",
+        Instr::NatToInt(..) => "NatToInt",
+        Instr::IntToNat(..) => "IntToNat",
         Instr::Mov(..) => "Mov",
         Instr::Bin(..) => "Bin",
         Instr::Jz(..) => "Jz",
@@ -286,9 +289,11 @@ fn every_admissible_result_type_round_trips() {
     let prog = lower("1 + 2");
     for ty in [
         Ty::Nat,
+        Ty::Int,
         Ty::Bool,
         Ty::Unit,
         Ty::List(Box::new(Ty::Nat)),
+        Ty::List(Box::new(Ty::Int)),
         Ty::List(Box::new(Ty::List(Box::new(Ty::Bool)))),
         Ty::Char,
         Ty::String,
@@ -383,6 +388,17 @@ fn every_program_the_web_app_runs_survives_a_serde_round_trip() {
         BinOp::Ge,
         BinOp::Div,
         BinOp::Mod,
+        BinOp::IAdd,
+        BinOp::ISub,
+        BinOp::IMul,
+        BinOp::IDiv,
+        BinOp::IMod,
+        BinOp::IEq,
+        BinOp::INe,
+        BinOp::ILt,
+        BinOp::ILe,
+        BinOp::IGt,
+        BinOp::IGe,
     ];
     // No wildcard arm: an operator added to `BinOp` fails to compile here until this match lists it, which is
     // the prompt to add it to `ops` too. The compiler holds the match, not `ops`.
@@ -398,13 +414,29 @@ fn every_program_the_web_app_runs_survives_a_serde_round_trip() {
             | BinOp::Gt
             | BinOp::Ge
             | BinOp::Div
-            | BinOp::Mod => {}
+            | BinOp::Mod
+            | BinOp::IAdd
+            | BinOp::ISub
+            | BinOp::IMul
+            | BinOp::IDiv
+            | BinOp::IMod
+            | BinOp::IEq
+            | BinOp::INe
+            | BinOp::ILt
+            | BinOp::ILe
+            | BinOp::IGt
+            | BinOp::IGe => {}
         }
     }
-    let all_ops = Program {
-        code: ops.iter().map(|&op| Instr::Bin(op, Reg::Loc(1), Reg::Arg(2), Reg::Rr)).collect(),
-        labels: vec![("end".to_owned(), ops.len())],
-    };
+    let mut signed_code = vec![
+        Instr::Li(Reg::Loc(0), 5),
+        Instr::NatToInt(Reg::Loc(1), Reg::Loc(0)),
+        Instr::LiInt(Reg::Loc(2), i64::MIN),
+        Instr::LiInt(Reg::Loc(3), i64::MAX),
+        Instr::IntToNat(Reg::Rr, Reg::Loc(1)),
+    ];
+    signed_code.extend(ops.iter().map(|&op| Instr::Bin(op, Reg::Loc(1), Reg::Arg(2), Reg::Rr)));
+    let all_ops = Program { code: signed_code, labels: vec![("end".to_owned(), 5 + ops.len())] };
     let mut seen: Vec<&'static str> = Vec::new();
     for (src, prog) in web_app_programs().chain([("all_ops", all_ops)]) {
         let json = serde_json::to_string(&prog).unwrap_or_else(|e| panic!("{src} did not serialise: {e}"));
@@ -414,7 +446,7 @@ fn every_program_the_web_app_runs_survives_a_serde_round_trip() {
     }
     seen.sort_unstable();
     seen.dedup();
-    assert_eq!(seen.len(), 17, "the programs reach {seen:?}");
+    assert_eq!(seen.len(), 20, "the programs reach {seen:?}");
 }
 
 /// The caps a run is given read back from serde's JSON as written. The second value's four fields all
@@ -448,4 +480,324 @@ fn a_fail_message_with_a_comma_a_semicolon_and_a_quote_round_trips() {
     for bad in ["fail \"boom", "fail boom", "fail \"a\", \"b\"", "fail \"a\" b"] {
         assert!(parse_rxm(bad).0.is_none(), "`{bad}` must not parse");
     }
+}
+
+#[test]
+fn signed_program_roundtrips_print_parse() {
+    use redextape_core::core::BinOp;
+    use redextape_core::tm::Reg;
+
+    let (r0, r1, r2, rr) = (Reg::Loc(0), Reg::Loc(1), Reg::Loc(2), Reg::Rr);
+    let mut code = vec![
+        Instr::Li(r0, 5),
+        Instr::NatToInt(r1, r0),
+        Instr::LiInt(r2, i64::MIN),
+        Instr::LiInt(r2, i64::MAX),
+        Instr::LiInt(r2, -1),
+        Instr::LiInt(r2, 0),
+        Instr::IntToNat(rr, r1),
+    ];
+    for op in [
+        BinOp::IAdd,
+        BinOp::ISub,
+        BinOp::IMul,
+        BinOp::IDiv,
+        BinOp::IMod,
+        BinOp::IEq,
+        BinOp::INe,
+        BinOp::ILt,
+        BinOp::ILe,
+        BinOp::IGt,
+        BinOp::IGe,
+    ] {
+        code.push(Instr::Bin(op, rr, r1, r2));
+    }
+    code.push(Instr::Halt);
+    let prog = Program { code, labels: Vec::new() };
+    let text = print_rxm_with(&prog, &RxmHeader { result: Ty::Int });
+    let doc = parse_rxm_full(&text);
+    assert!(doc.diagnostics.is_empty(), "{:?}", doc.diagnostics);
+    assert_eq!(doc.header, Some(RxmHeader { result: Ty::Int }));
+    assert_eq!(doc.program.as_ref(), Some(&prog));
+    assert_eq!(print_rxm_with(doc.program.as_ref().unwrap(), &RxmHeader { result: Ty::Int }), text);
+}
+
+mod signed_parity {
+    use std::collections::BTreeSet;
+
+    use redextape_core::core::{BinOp, Core, NodeGen};
+    use redextape_core::interp;
+    use redextape_core::tm::cleanup::cleanup;
+    use redextape_core::tm::{
+        DEFAULT_CAPS, Lowered, RxmRun, decode_rxm_ty_file_reason, decode_rxm_ty_reason, lower_program_mapped,
+        lower_rxm_mapped, run_rxm,
+    };
+    use redextape_core::trace::{RxmCursor, RxmStatus, WordTag};
+    use redextape_core::ty::Ty;
+    use redextape_core::value::Value;
+
+    fn int(g: &mut NodeGen, v: i64) -> Core {
+        Core::Int(g.fresh(), v)
+    }
+
+    fn nat(g: &mut NodeGen, v: u64) -> Core {
+        Core::Nat(g.fresh(), v)
+    }
+
+    fn bin(g: &mut NodeGen, op: BinOp, a: Core, b: Core) -> Core {
+        Core::BinOp(g.fresh(), op, Box::new(a), Box::new(b))
+    }
+
+    fn ap(g: &mut NodeGen, n: &str, args: Vec<Core>) -> Core {
+        Core::Apply(g.fresh(), Box::new(Core::Var(g.fresh(), n.into())), args)
+    }
+
+    fn let_(g: &mut NodeGen, n: &str, value: Core, body: Core) -> Core {
+        Core::Let { id: g.fresh(), name: n.into(), mutable: false, value: Box::new(value), body: Box::new(body) }
+    }
+
+    fn var(g: &mut NodeGen, n: &str) -> Core {
+        Core::Var(g.fresh(), n.into())
+    }
+
+    fn lam(g: &mut NodeGen, params: &[&str], body: Core) -> Core {
+        Core::Lambda(g.fresh(), params.iter().map(|s| (*s).to_string()).collect(), Box::new(body))
+    }
+
+    fn assert_value_parity(core: &Core, ty: &Ty, want_tag: WordTag, label: &str) {
+        let expected = interp::eval(core).unwrap_or_else(|e| panic!("{label}: interp failed: {e:?}"));
+        let (program, origins) = lower_rxm_mapped(core).unwrap_or_else(|e| panic!("{label}: lower failed: {e:?}"));
+        let raw = Lowered { program, origins, synthetic: BTreeSet::new() };
+        let cleaned = cleanup(raw.clone());
+        for (pass, prog) in [("raw", &raw.program), ("cleaned", &cleaned.program)] {
+            let mut cursor = RxmCursor::new(prog, DEFAULT_CAPS);
+            cursor.by_ref().for_each(drop);
+            assert_eq!(cursor.status(), Some(&RxmStatus::Halted), "{label} ({pass})");
+            assert_eq!(cursor.rr_tag(), want_tag, "{label} ({pass}) rr_tag");
+            let outcome = cursor.into_outcome();
+            let decoded = decode_rxm_ty_reason(&outcome, ty).unwrap_or_else(|e| panic!("{label} ({pass}): {e:?}"));
+            assert_eq!(decoded, expected, "{label} ({pass}) value");
+        }
+    }
+
+    pub(super) fn check_values(g: &mut NodeGen) {
+        let mut cases: Vec<(&str, Core, Ty, WordTag)> = Vec::new();
+        cases.extend([
+            ("lit_0", int(g, 0), Ty::Int, WordTag::Signed),
+            ("lit_neg1", int(g, -1), Ty::Int, WordTag::Signed),
+            ("lit_min", int(g, i64::MIN), Ty::Int, WordTag::Signed),
+            ("lit_max", int(g, i64::MAX), Ty::Int, WordTag::Signed),
+        ]);
+        for (label, op, a, b, ty, tag) in [
+            ("iadd", BinOp::IAdd, 10, -3, Ty::Int, WordTag::Signed),
+            ("isub", BinOp::ISub, 3, 10, Ty::Int, WordTag::Signed),
+            ("imul", BinOp::IMul, -6, 7, Ty::Int, WordTag::Signed),
+            ("idiv_np", BinOp::IDiv, -7, 2, Ty::Int, WordTag::Signed),
+            ("idiv_pn", BinOp::IDiv, 7, -2, Ty::Int, WordTag::Signed),
+            ("idiv_nn", BinOp::IDiv, -7, -2, Ty::Int, WordTag::Signed),
+            ("idiv_pp", BinOp::IDiv, 7, 2, Ty::Int, WordTag::Signed),
+            ("imod_np", BinOp::IMod, -7, 2, Ty::Int, WordTag::Signed),
+            ("imod_pn", BinOp::IMod, 7, -2, Ty::Int, WordTag::Signed),
+            ("imod_nn", BinOp::IMod, -7, -2, Ty::Int, WordTag::Signed),
+            ("imod_pp", BinOp::IMod, 7, 2, Ty::Int, WordTag::Signed),
+            ("ieq_t", BinOp::IEq, -3, -3, Ty::Bool, WordTag::Value),
+            ("ieq_f", BinOp::IEq, -3, 3, Ty::Bool, WordTag::Value),
+            ("ine_t", BinOp::INe, -3, 3, Ty::Bool, WordTag::Value),
+            ("ine_f", BinOp::INe, -3, -3, Ty::Bool, WordTag::Value),
+            ("ilt_t", BinOp::ILt, i64::MIN, i64::MAX, Ty::Bool, WordTag::Value),
+            ("ilt_f", BinOp::ILt, -1, -2, Ty::Bool, WordTag::Value),
+            ("ile_t", BinOp::ILe, -2, -2, Ty::Bool, WordTag::Value),
+            ("ile_f", BinOp::ILe, -1, -2, Ty::Bool, WordTag::Value),
+            ("igt_t", BinOp::IGt, -1, -2, Ty::Bool, WordTag::Value),
+            ("igt_f", BinOp::IGt, -2, -2, Ty::Bool, WordTag::Value),
+            ("ige_t", BinOp::IGe, 0, -1, Ty::Bool, WordTag::Value),
+            ("ige_f", BinOp::IGe, -2, -1, Ty::Bool, WordTag::Value),
+        ] {
+            let lhs = int(g, a);
+            let rhs = int(g, b);
+            cases.push((label, bin(g, op, lhs, rhs), ty, tag));
+        }
+        let n0 = nat(g, 0);
+        let nmax = nat(g, i64::MAX as u64);
+        let i0 = int(g, 0);
+        let imax = int(g, i64::MAX);
+        cases.extend([
+            ("n2i_0", ap(g, "int", vec![n0]), Ty::Int, WordTag::Signed),
+            ("n2i_max", ap(g, "$int", vec![nmax]), Ty::Int, WordTag::Signed),
+            ("i2n_0", ap(g, "nat", vec![i0]), Ty::Nat, WordTag::Value),
+            ("i2n_max", ap(g, "$nat", vec![imax]), Ty::Nat, WordTag::Value),
+        ]);
+        for (label, core, ty, tag) in &cases {
+            assert_value_parity(core, ty, *tag, label);
+        }
+    }
+
+    pub(super) fn check_containers_and_closures(g: &mut NodeGen) {
+        let nil = var(g, "$nil");
+        let second = int(g, 42);
+        let tail = ap(g, "$cons", vec![second, nil]);
+        let first = int(g, -7);
+        let list_core = ap(g, "$cons", vec![first, tail]);
+        assert_value_parity(&list_core, &Ty::List(Box::new(Ty::Int)), WordTag::List, "signed_list");
+        let (list_prog, _) = lower_rxm_mapped(&list_core).unwrap();
+        let mut c = RxmCursor::new(&list_prog, DEFAULT_CAPS);
+        c.by_ref().for_each(drop);
+        assert_eq!(c.heap_tags(), &[(WordTag::Signed, WordTag::List), (WordTag::Signed, WordTag::List)]);
+
+        let seed = int(g, -99);
+        let mk = ap(g, "$box", vec![seed]);
+        let bh1 = var(g, "b");
+        let nv = int(g, -123);
+        let set = ap(g, "$box_set", vec![bh1, nv]);
+        let bh2 = var(g, "b");
+        let get = ap(g, "$box_get", vec![bh2]);
+        let seq = Core::Seq(g.fresh(), Box::new(set), Box::new(get));
+        let box_core = let_(g, "b", mk, seq);
+        assert_value_parity(&box_core, &Ty::Int, WordTag::Signed, "signed_box");
+        let (box_prog, _) = lower_rxm_mapped(&box_core).unwrap();
+        let mut c = RxmCursor::new(&box_prog, DEFAULT_CAPS);
+        c.by_ref().for_each(drop);
+        assert_eq!(c.box_tags(), &[WordTag::Signed]);
+
+        let x = int(g, -42);
+        let vx = var(g, "x");
+        let vy = var(g, "y");
+        let sum = bin(g, BinOp::IAdd, vx, vy);
+        let f = lam(g, &["y"], sum);
+        let closure_core = let_(g, "x", x, f);
+        let closure_ty = Ty::Fun(vec![Ty::Int], Box::new(Ty::Int));
+        assert!(matches!(interp::eval(&closure_core), Ok(Value::Closure { .. })));
+        let raw_cl = lower_program_mapped(&closure_core).unwrap();
+        let cleaned_cl = cleanup(raw_cl.clone());
+        for (pass, prog) in [("raw", &raw_cl.program), ("cleaned", &cleaned_cl.program)] {
+            let mut c = RxmCursor::new(prog, DEFAULT_CAPS);
+            c.by_ref().for_each(drop);
+            assert_eq!(c.status(), Some(&RxmStatus::Halted), "closure ({pass})");
+            assert_eq!(c.rr_tag(), WordTag::List, "closure ({pass})");
+            assert!(
+                c.heap_tags().contains(&(WordTag::Signed, WordTag::List)),
+                "closure env must carry WordTag::Signed ({pass}): {:?}",
+                c.heap_tags()
+            );
+            let decoded = decode_rxm_ty_file_reason(c.rr(), c.rr_tag(), c.heap(), c.heap_tags(), &closure_ty);
+            assert_eq!(decoded, Ok(Value::Function), "decode_closure ({pass})");
+        }
+
+        let x = int(g, -42);
+        let vx = var(g, "x");
+        let vy = var(g, "y");
+        let sum = bin(g, BinOp::IAdd, vx, vy);
+        let f = lam(g, &["y"], sum);
+        let mk = let_(g, "x", x, f);
+        let vf = var(g, "f");
+        let arg = int(g, 10);
+        let call = Core::Apply(g.fresh(), Box::new(vf), vec![arg]);
+        let call_closure_core = let_(g, "f", mk, call);
+        let expected_call = interp::eval(&call_closure_core).unwrap();
+        let raw_call = lower_program_mapped(&call_closure_core).unwrap();
+        let cleaned_call = cleanup(raw_call.clone());
+        for (pass, prog) in [("raw", &raw_call.program), ("cleaned", &cleaned_call.program)] {
+            let mut c = RxmCursor::new(prog, DEFAULT_CAPS);
+            c.by_ref().for_each(drop);
+            assert_eq!(c.status(), Some(&RxmStatus::Halted), "call_closure ({pass})");
+            assert_eq!(c.rr_tag(), WordTag::Signed, "call_closure ({pass})");
+            let decoded = decode_rxm_ty_reason(&c.into_outcome(), &Ty::Int).unwrap();
+            assert_eq!(decoded, expected_call, "call_closure ({pass})");
+        }
+    }
+
+    pub(super) fn check_faults(g: &mut NodeGen) {
+        let a1 = int(g, i64::MAX);
+        let b1 = int(g, 1);
+        let a2 = int(g, 0);
+        let b2 = int(g, i64::MIN);
+        let a3 = int(g, i64::MIN);
+        let b3 = int(g, -1);
+        let a4 = int(g, i64::MIN);
+        let b4 = int(g, -1);
+        let a5 = int(g, 5);
+        let b5 = int(g, 0);
+        let a6 = int(g, 5);
+        let b6 = int(g, 0);
+        let a7 = nat(g, i64::MAX as u64 + 1);
+        let a8 = int(g, -1);
+        let a9 = int(g, i64::MIN);
+        let b9 = int(g, -1);
+        let a10 = nat(g, u64::MAX);
+        let a11 = int(g, i64::MIN);
+        let faults = [
+            ("add_overflow", bin(g, BinOp::IAdd, a1, b1), "integer overflow"),
+            ("sub_overflow", bin(g, BinOp::ISub, a2, b2), "integer overflow"),
+            ("mul_overflow", bin(g, BinOp::IMul, a9, b9), "integer overflow"),
+            ("div_overflow", bin(g, BinOp::IDiv, a3, b3), "integer overflow"),
+            ("mod_overflow", bin(g, BinOp::IMod, a4, b4), "integer overflow"),
+            ("div_zero", bin(g, BinOp::IDiv, a5, b5), "division by zero"),
+            ("mod_zero", bin(g, BinOp::IMod, a6, b6), "remainder by zero"),
+            ("n2i_overflow", ap(g, "int", vec![a7]), "integer overflow"),
+            ("n2i_u64_max", ap(g, "int", vec![a10]), "integer overflow"),
+            ("i2n_negative", ap(g, "nat", vec![a8]), "cannot convert negative Int to Nat"),
+            ("i2n_min", ap(g, "nat", vec![a11]), "cannot convert negative Int to Nat"),
+        ];
+        for (label, fault_core, want_msg) in faults {
+            let zero = nat(g, 0);
+            let dead_core = let_(g, "unused", fault_core.clone(), zero);
+            for (variant, core) in [("direct", fault_core), ("dead_let", dead_core)] {
+                let err = interp::eval(&core).unwrap_err();
+                assert_eq!(err.message, want_msg, "{label} ({variant}) interp");
+                let (program, origins) = lower_rxm_mapped(&core).unwrap();
+                let raw = Lowered { program, origins, synthetic: BTreeSet::new() };
+                let cleaned = cleanup(raw.clone());
+                for (pass, prog) in [("raw", &raw.program), ("cleaned", &cleaned.program)] {
+                    let mut c = RxmCursor::new(prog, DEFAULT_CAPS);
+                    c.by_ref().for_each(drop);
+                    assert_eq!(
+                        c.status(),
+                        Some(&RxmStatus::Faulted(want_msg.to_string())),
+                        "{label} ({variant}, {pass})"
+                    );
+                    assert_eq!(run_rxm(prog, DEFAULT_CAPS), RxmRun::Fault(want_msg.to_string()));
+                }
+            }
+        }
+    }
+
+    pub(super) fn check_surface_equality() {
+        let cases = [
+            ("eq_same", "int(3) == int(3)"),
+            ("eq_diff", "int(3) == int(4)"),
+            ("ne_diff", "int(3) != int(4)"),
+            ("ne_same", "int(3) != int(3)"),
+            ("list_eq_same", "[int(3), int(4)] == [int(3), int(4)]"),
+            ("list_eq_diff", "[int(3)] == [int(4)]"),
+            ("list_ne_diff", "[int(3)] != [int(4)]"),
+            ("tuple_eq_same", "(int(3), 4) == (int(3), 4)"),
+            ("tuple_eq_diff", "(int(3), 4) == (int(3), 5)"),
+            ("nat_and_int_lists", "[1, 2] == [1, 2] && [int(3), int(4)] == [int(3), int(4)]"),
+            ("struct_eq", "struct P { a: Int, b: Nat } P { a: int(3), b: 4 } == P { a: int(3), b: 4 }"),
+            ("enum_eq", "enum E { A(Int), B(Nat) } E::A(int(3)) == E::A(int(4))"),
+        ];
+        for (label, src) in cases {
+            let (ast, ds) = crate::parse(src);
+            assert!(ds.is_empty(), "{label}: parse errors: {ds:?}");
+            let program = ast.unwrap();
+            let ty =
+                redextape_core::typeck::result_type(&program).unwrap_or_else(|e| panic!("{label}: type errors: {e:?}"));
+            assert_eq!(ty, Ty::Bool, "{label}: expected Bool");
+            let core = crate::desugar(&program);
+            assert_value_parity(&core, &ty, WordTag::Value, label);
+        }
+    }
+}
+
+#[test]
+fn interp_and_rxm_agree_on_signed_core_programs_and_faults() {
+    let mut g = redextape_core::core::NodeGen::default();
+    signed_parity::check_values(&mut g);
+    signed_parity::check_containers_and_closures(&mut g);
+    signed_parity::check_faults(&mut g);
+}
+
+#[test]
+fn interp_and_rxm_agree_on_signed_equality_programs() {
+    signed_parity::check_surface_equality();
 }

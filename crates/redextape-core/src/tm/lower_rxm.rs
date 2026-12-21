@@ -301,7 +301,7 @@ fn reject_fn_value(body: &Core, fname: &str) -> Result<(), LowerError> {
             Core::LetRecGroup(_, bindings, body) => {
                 bindings.iter().find_map(|(_, v)| walk(v, fname)).or_else(|| walk(body, fname))
             }
-            Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Fail(..) => None,
+            Core::Nat(..) | Core::Int(..) | Core::Bool(..) | Core::Unit(..) | Core::Fail(..) => None,
         }
     }
     match walk(body, fname) {
@@ -317,7 +317,7 @@ fn lower_builtin_apply(ctx: &mut Ctx, id: NodeId, name: &str, args: &[Core], dst
     //
     // `clippy::match_same_arms`: several names share an arity NUMBER here (`cons`/`$box_set` both 2;
     // `head`/`tail`/`is_empty`/`$head`/`$tail`/`$box`/`$box_get` all 1), but they are not the same
-    // case — the dispatch `match` below sends each name but the four conversions to a DIFFERENT `Instr`.
+    // case — the dispatch `match` below sends each name but the four identity conversions to a DIFFERENT `Instr`.
     // Keeping this table's grouping exactly as written (rather than merged by arity) is what lets a
     // reader check the two matches stay in sync by eye when a builtin is added or removed.
     #[allow(clippy::match_same_arms)]
@@ -330,13 +330,15 @@ fn lower_builtin_apply(ctx: &mut Ctx, id: NodeId, name: &str, args: &[Core], dst
         "$box_set" => 2,
         "chars" | "string" | "code" | "char" => 1,
         "$chars" | "$string" | "$code" | "$char" => 1,
+        "int" | "$int" => 1,
+        "nat" | "$nat" => 1,
         _ => return Err(LowerError::Unsupported { node: id, what: format!("call of unknown function `{name}`") }),
     };
     if args.len() != expected_arity {
         return Err(LowerError::Unsupported { node: id, what: format!("arity mismatch calling `{name}`") });
     }
-    // The four conversions are the identity on a word: a `Char` is its code point and a `String` its
-    // `List<Char>`. So the argument lowers straight into `dst`, with no instruction of its own.
+    // The four identity conversions (`chars`/`string`/`code`/`char`) leave the word unchanged: a `Char` is
+    // its code point and a `String` its `List<Char>`, so the argument lowers straight into `dst`.
     if matches!(name, "chars" | "string" | "code" | "char" | "$chars" | "$string" | "$code" | "$char") {
         return lower_into(ctx, &args[0], dst);
     }
@@ -358,6 +360,8 @@ fn lower_builtin_apply(ctx: &mut Ctx, id: NodeId, name: &str, args: &[Core], dst
             ctx.emit(Instr::BoxSet(regs[0], regs[1]));
             ctx.emit(Instr::Li(dst, 0)); // $box_set evaluates to unit
         }
+        "int" | "$int" => ctx.emit(Instr::NatToInt(dst, regs[0])),
+        "nat" | "$nat" => ctx.emit(Instr::IntToNat(dst, regs[0])),
         _ => unreachable!("arity table and dispatch agree"),
     }
     Ok(())
@@ -372,6 +376,10 @@ fn lower_inner(ctx: &mut Ctx, core: &Core, dst: Reg) -> Result<(), LowerError> {
     match core {
         Core::Nat(_, n) => {
             ctx.emit(Instr::Li(dst, *n));
+            Ok(())
+        }
+        Core::Int(_, v) => {
+            ctx.emit(Instr::LiInt(dst, *v));
             Ok(())
         }
         Core::Bool(_, b) => {
@@ -649,7 +657,7 @@ mod tests {
                 stack.push(body);
             }
             // Truly childless leaves.
-            Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) | Core::Fail(..) => {}
+            Core::Nat(..) | Core::Int(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) | Core::Fail(..) => {}
         }
     }
 

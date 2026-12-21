@@ -59844,3 +59844,35 @@ moved into `MATCH_FAULT_DEMOS`, `LOOP_SUGAR_FAULT_DEMOS` and `OPTIMIZE_FAULT_DEM
 - `let xs = mk(200); head(xs)`, where `mk` counts down into a list, now reaches the 5,000,000-step cap, and an unread
   `sq(60)` nests past the depth limit.
 - rxC's refusal of a `for` clause that may fault could now be a `Demand` instead.
+
+#### SIGNED INTEGERS PR 1: CORE IR, INTERPRETER, RXM AND VIEWMODEL (2026-12-20 UTC, lane `signed-ints-pr1`, on `main` at `a9ae5bbc` (#337))
+
+The first leg of the signed-integer design (`docs/superpowers/specs/2026-12-17-signed-ints-design.md`, plan
+`docs/superpowers/plans/2026-12-17-signed-ints-pr1.md`) adds `Int` across the shared type, value, Core IR, interpreter,
+rxm, viewmodel and web rxm-view layers, without yet enabling signed literals or signed arithmetic in the frontends or
+implementing the TM, λ and native backends.
+
+##### WHAT LANDED
+
+- **Types, values and conversion builtins.** `Ty::Int`, `Value::Int(i64)`, `SignedRepr` (`TwosComplement` / `ZigZag`)
+  and `Builtin::{NatToInt, IntToNat}` (`int`/`nat` in the prelude, `$int`/`$nat` in Core) with checked overflow and
+  range-fault helpers shared between the interpreter and rxm.
+- **Core IR and `Demand` plumbing.** `Core::Int(NodeId, i64)`, `Shape::Int`, and signed `BinOp` variants
+  (`IAdd`, `ISub`, `IMul`, `IDiv`, `IMod`, `IEq`, `INe`, `ILt`, `ILe`, `IGt`, `IGe`). `desugar` lowers `Ty::Int`
+  equality to `IEq`/`INe`, maps `Ty::Int` to `Shape::Int`, and treats signed arithmetic as potentially faulting in
+  `value_may_fault` and `expr_may_fault`. `tm/inline.rs` handles `Core::Int` literals and counts `IMul`/`IDiv`/`IMod`
+  against the TM multiplication and division budgets.
+- **rxm IR, syntax, cursor and optimizer.** `Instr::{LiInt, NatToInt, IntToNat}`, `rxm_syntax` print/parse round-trips
+  for signed immediates and opcodes (`ili`, `iadd`..`imod`, `icmpeq`..`icmpge`, `n2i`, `i2n`), `WordTag::Signed` in
+  `rxm_cursor`, `viewmodel` and `web/src/rxm-view.ts`. In `tm/cleanup.rs`, dead-code elimination preserves faulting
+  signed arithmetic and conversions, constant folding keeps `Known::Nat` and `Known::Int` disjoint (so `li` never
+  aliases `ili`) and refuses to fold overflowing or range-faulting operations, and CSE merges only pure signed
+  comparisons.
+
+##### WHAT REMAINS FOR LATER SIGNED-INTS PRS
+
+- Binary and unary TM ZigZag gadgets (`signed-ints-pr2`).
+- Canonical `(Bool, Church Nat)` λ-calculus encoding, ops and `Shape::Int` forcing (`signed-ints-pr3`).
+- Cranelift, LLVM, `ll_text` and AOT lowering for signed ops and overflow traps (`signed-ints-pr4`).
+- Frontends, `{integer}` inference, casts, patterns, stdlib, hover, tree-sitter grammars, examples and language docs
+  (`signed-ints-pr5` and `signed-ints-pr6`).

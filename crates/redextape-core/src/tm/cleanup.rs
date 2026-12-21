@@ -402,6 +402,8 @@ pub(crate) fn live_locs_at_calls(prog: &Program) -> Option<Vec<Vec<u32>>> {
 fn reads(i: &Instr) -> Vec<Reg> {
     match i {
         Instr::Mov(_, a)
+        | Instr::NatToInt(_, a)
+        | Instr::IntToNat(_, a)
         | Instr::Jz(a, _)
         | Instr::Head(_, a)
         | Instr::Tail(_, a)
@@ -410,7 +412,9 @@ fn reads(i: &Instr) -> Vec<Reg> {
         | Instr::BoxGet(_, a) => vec![*a],
         Instr::Bin(_, _, a, b) | Instr::Cons(_, a, b) | Instr::BoxSet(a, b) => vec![*a, *b],
         Instr::Ret | Instr::Halt => vec![Reg::Rr],
-        Instr::Li(..) | Instr::Nil(_) | Instr::Jmp(_) | Instr::Call(_) | Instr::Fail(_) => Vec::new(),
+        Instr::Li(..) | Instr::LiInt(..) | Instr::Nil(_) | Instr::Jmp(_) | Instr::Call(_) | Instr::Fail(_) => {
+            Vec::new()
+        }
     }
 }
 
@@ -418,6 +422,9 @@ fn reads(i: &Instr) -> Vec<Reg> {
 fn writes(i: &Instr) -> Option<Reg> {
     match i {
         Instr::Li(d, _)
+        | Instr::LiInt(d, _)
+        | Instr::NatToInt(d, _)
+        | Instr::IntToNat(d, _)
         | Instr::Mov(d, _)
         | Instr::Bin(_, d, ..)
         | Instr::Nil(d)
@@ -435,6 +442,8 @@ fn writes(i: &Instr) -> Option<Reg> {
 fn reads_mut(i: &mut Instr) -> Vec<&mut Reg> {
     match i {
         Instr::Mov(_, a)
+        | Instr::NatToInt(_, a)
+        | Instr::IntToNat(_, a)
         | Instr::Jz(a, _)
         | Instr::Head(_, a)
         | Instr::Tail(_, a)
@@ -449,8 +458,10 @@ fn reads_mut(i: &mut Instr) -> Vec<&mut Reg> {
 /// Every register operand of `i`, mutably.
 fn regs_mut(i: &mut Instr) -> Vec<&mut Reg> {
     match i {
-        Instr::Li(d, _) | Instr::Nil(d) | Instr::Jz(d, _) => vec![d],
+        Instr::Li(d, _) | Instr::LiInt(d, _) | Instr::Nil(d) | Instr::Jz(d, _) => vec![d],
         Instr::Mov(d, a)
+        | Instr::NatToInt(d, a)
+        | Instr::IntToNat(d, a)
         | Instr::Head(d, a)
         | Instr::Tail(d, a)
         | Instr::IsEmpty(d, a)
@@ -466,8 +477,16 @@ fn regs_mut(i: &mut Instr) -> Vec<&mut Reg> {
 /// jumps. A `cons` or `box` only allocates, so a run without it uses less heap.
 fn removable(i: &Instr) -> bool {
     match i {
-        Instr::Bin(op, ..) => !matches!(op, BinOp::Div | BinOp::Mod),
-        Instr::Li(..) | Instr::Mov(..) | Instr::Nil(_) | Instr::Cons(..) | Instr::Box(..) | Instr::IsEmpty(..) => true,
+        Instr::Bin(op, ..) => {
+            !matches!(op, BinOp::Div | BinOp::Mod | BinOp::IAdd | BinOp::ISub | BinOp::IMul | BinOp::IDiv | BinOp::IMod)
+        }
+        Instr::Li(..)
+        | Instr::LiInt(..)
+        | Instr::Mov(..)
+        | Instr::Nil(_)
+        | Instr::Cons(..)
+        | Instr::Box(..)
+        | Instr::IsEmpty(..) => true,
         _ => false,
     }
 }
@@ -535,27 +554,43 @@ fn forward_copies(work: &mut Work, shape: &Shape) -> bool {
     changed
 }
 
-/// What a block knows of a register's word. A `nil` is the word 0 and a `cons` or `box` handle is never
-/// 0, so a branch or `is_empty` on either is decided without the word itself.
+/// What a block knows of a register's word. `Nat` and `Int` stay separate so a signed immediate is
+/// never aliased with an unsigned one: on TM tapes their encodings differ. A `nil` is the word 0 and
+/// a `cons` or `box` handle is never 0, so a branch or `is_empty` on either is decided without the
+/// word itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Known {
     Nat(u64),
+    Int(i64),
     Nil,
     NonZero,
 }
 
 impl Known {
-    /// The word itself, where it is known.
-    fn word(self) -> Option<u64> {
+    /// The unsigned word, where the register holds a known `Nat` or `nil`.
+    fn nat_word(self) -> Option<u64> {
         match self {
             Known::Nat(n) => Some(n),
             Known::Nil => Some(0),
-            Known::NonZero => None,
+            Known::Int(_) | Known::NonZero => None,
+        }
+    }
+
+    /// The signed integer value, where the register holds a known `Int`.
+    fn int_val(self) -> Option<i64> {
+        match self {
+            Known::Int(v) => Some(v),
+            Known::Nat(_) | Known::Nil | Known::NonZero => None,
         }
     }
 
     fn is_zero(self) -> bool {
-        self.word() == Some(0)
+        match self {
+            Known::Nat(n) => n == 0,
+            Known::Int(v) => v == 0,
+            Known::Nil => true,
+            Known::NonZero => false,
+        }
     }
 }
 
@@ -597,6 +632,7 @@ fn fold_constants(work: &mut Work, shape: &Shape) -> bool {
         } else if let Some(key) = writes(instr).and_then(reg_label) {
             let fact = match instr {
                 Instr::Li(_, n) => Some(Known::Nat(*n)),
+                Instr::LiInt(_, v) => Some(Known::Int(*v)),
                 Instr::Nil(_) => Some(Known::Nil),
                 Instr::Cons(..) | Instr::Box(..) => Some(Known::NonZero),
                 Instr::Mov(_, s) => reg_label(*s).and_then(|s| known.get(&s)).copied(),
@@ -620,28 +656,67 @@ fn fold_constants(work: &mut Work, shape: &Shape) -> bool {
 /// What `instr` folds to under `known`, if anything: see `fold_constants`.
 fn folded(instr: &Instr, known: &HashMap<u32, Known>) -> Option<Instr> {
     let fact = |r: Reg| reg_label(r).and_then(|key| known.get(&key)).copied();
-    let word = |r: Reg| fact(r).and_then(Known::word);
     match *instr {
-        Instr::Bin(op, d, a, b) => folded_bin(op, d, a, b, word(a), word(b)),
+        Instr::Bin(op, d, a, b) => folded_bin(op, d, a, b, fact(a), fact(b)),
+        Instr::NatToInt(d, a) => {
+            fact(a).and_then(Known::nat_word).and_then(|n| i64::try_from(n).ok()).map(|v| Instr::LiInt(d, v))
+        }
+        Instr::IntToNat(d, a) => {
+            fact(a).and_then(Known::int_val).and_then(|v| u64::try_from(v).ok()).map(|n| Instr::Li(d, n))
+        }
         Instr::IsEmpty(d, r) => fact(r).map(|k| Instr::Li(d, u64::from(k.is_zero()))),
         // Only into `rr`: `share_registers` can give a `Loc` and the `Loc` it copies one register, which
         // an `li` would hide, keeping both live through a loop at a cost in TM steps.
         Instr::Mov(Reg::Rr, s) if s != Reg::Rr => match fact(s) {
             Some(Known::Nat(n)) => Some(Instr::Li(Reg::Rr, n)),
+            Some(Known::Int(v)) => Some(Instr::LiInt(Reg::Rr, v)),
             _ => None,
         },
         _ => None,
     }
 }
 
-/// `d <- a op b` with `a` and `b` holding `va` and `vb` where known, folded as `run_rxm` evaluates it:
-/// `+`, `-` and `*` saturate, `-` at 0. `None` where it does not fold: a divisor of 0 or one not known,
-/// or an identity that would drop a read of an `Arg`.
-fn folded_bin(op: BinOp, d: Reg, a: Reg, b: Reg, va: Option<u64>, vb: Option<u64>) -> Option<Instr> {
+/// `d <- a op b` with `a` and `b` holding `fa` and `fb` where known, folded as `run_rxm` evaluates it:
+/// unsigned `+`, `-` and `*` saturate (`-` at 0), while signed arithmetic and conversions fold only when
+/// the result is in `i64` range so faulting instructions stay in place. `None` where it does not fold:
+/// a faulting case, mismatched `Nat`/`Int` facts, or an identity that would drop a read of an `Arg`.
+fn folded_bin(op: BinOp, d: Reg, a: Reg, b: Reg, fa: Option<Known>, fb: Option<Known>) -> Option<Instr> {
     let li = |n: u64| Some(Instr::Li(d, n));
+    let li_int = |v: i64| Some(Instr::LiInt(d, v));
     let mov = |r: Reg| Some(Instr::Mov(d, r));
     // Whether a fold may stop reading `r`.
     let droppable = |r: Reg| !matches!(r, Reg::Arg(_));
+    let same = a == b && droppable(a);
+    if op.is_signed() {
+        let (va, vb) = (fa.and_then(Known::int_val), fb.and_then(Known::int_val));
+        if let (Some(x), Some(y)) = (va, vb) {
+            return match op {
+                BinOp::IAdd => x.checked_add(y).and_then(li_int),
+                BinOp::ISub => x.checked_sub(y).and_then(li_int),
+                BinOp::IMul => x.checked_mul(y).and_then(li_int),
+                BinOp::IDiv => x.checked_div(y).and_then(li_int),
+                BinOp::IMod => x.checked_rem(y).and_then(li_int),
+                BinOp::IEq => li(u64::from(x == y)),
+                BinOp::INe => li(u64::from(x != y)),
+                BinOp::ILt => li(u64::from(x < y)),
+                BinOp::ILe => li(u64::from(x <= y)),
+                BinOp::IGt => li(u64::from(x > y)),
+                BinOp::IGe => li(u64::from(x >= y)),
+                _ => None,
+            };
+        }
+        return match (op, va, vb) {
+            (BinOp::IAdd | BinOp::ISub, _, Some(0)) | (BinOp::IMul | BinOp::IDiv, _, Some(1)) if fa.is_none() => mov(a),
+            (BinOp::IAdd, Some(0), _) | (BinOp::IMul, Some(1), _) if fb.is_none() => mov(b),
+            (BinOp::IMul, _, Some(0)) | (BinOp::IMod, _, Some(1)) if droppable(a) => li_int(0),
+            (BinOp::IMul, Some(0), _) if droppable(b) => li_int(0),
+            (BinOp::ISub, ..) if same => li_int(0),
+            (BinOp::INe | BinOp::ILt | BinOp::IGt, ..) if same => li(0),
+            (BinOp::IEq | BinOp::ILe | BinOp::IGe, ..) if same => li(1),
+            _ => None,
+        };
+    }
+    let (va, vb) = (fa.and_then(Known::nat_word), fb.and_then(Known::nat_word));
     if let (Some(x), Some(y)) = (va, vb) {
         return match op {
             BinOp::Add => li(x.saturating_add(y)),
@@ -655,12 +730,16 @@ fn folded_bin(op: BinOp, d: Reg, a: Reg, b: Reg, va: Option<u64>, vb: Option<u64
             BinOp::Ge => li(u64::from(x >= y)),
             BinOp::Div => x.checked_div(y).and_then(li),
             BinOp::Mod => x.checked_rem(y).and_then(li),
+            _ => None,
         };
     }
-    let same = a == b && droppable(a);
     match (op, va, vb) {
-        (BinOp::Add | BinOp::Sub, _, Some(0)) | (BinOp::Mul | BinOp::Div, _, Some(1)) => mov(a),
-        (BinOp::Add, Some(0), _) | (BinOp::Mul, Some(1), _) => mov(b),
+        (BinOp::Add | BinOp::Sub, _, Some(0)) | (BinOp::Mul | BinOp::Div, _, Some(1))
+            if !matches!(fa, Some(Known::Int(_))) =>
+        {
+            mov(a)
+        }
+        (BinOp::Add, Some(0), _) | (BinOp::Mul, Some(1), _) if !matches!(fb, Some(Known::Int(_))) => mov(b),
         (BinOp::Mul | BinOp::Lt, _, Some(0)) | (BinOp::Mod, _, Some(1)) if droppable(a) => li(0),
         (BinOp::Ge, _, Some(0)) if droppable(a) => li(1),
         (BinOp::Sub | BinOp::Mul | BinOp::Gt, Some(0), _) if droppable(b) => li(0),
@@ -687,17 +766,17 @@ impl Pure {
         match *i {
             Instr::Bin(op, rd, ra, rb) => {
                 let (op, a, b) = match op {
-                    BinOp::Div | BinOp::Mod => return None,
-                    BinOp::Add | BinOp::Mul | BinOp::Eq | BinOp::Ne => {
-                        if reg_label(rb) < reg_label(ra) {
-                            (op, rb, ra)
-                        } else {
-                            (op, ra, rb)
-                        }
+                    BinOp::Div | BinOp::Mod | BinOp::IAdd | BinOp::ISub | BinOp::IMul | BinOp::IDiv | BinOp::IMod => {
+                        return None;
+                    }
+                    BinOp::Add | BinOp::Mul | BinOp::Eq | BinOp::Ne | BinOp::IEq | BinOp::INe => {
+                        if reg_label(rb) < reg_label(ra) { (op, rb, ra) } else { (op, ra, rb) }
                     }
                     BinOp::Gt => (BinOp::Lt, rb, ra),
                     BinOp::Ge => (BinOp::Le, rb, ra),
-                    BinOp::Sub | BinOp::Lt | BinOp::Le => (op, ra, rb),
+                    BinOp::IGt => (BinOp::ILt, rb, ra),
+                    BinOp::IGe => (BinOp::ILe, rb, ra),
+                    BinOp::Sub | BinOp::Lt | BinOp::Le | BinOp::ILt | BinOp::ILe => (op, ra, rb),
                 };
                 Some((Pure::Bin(op, a, b), rd))
             }
@@ -1434,8 +1513,19 @@ mod tests {
             BinOp::Ge,
             BinOp::Div,
             BinOp::Mod,
+            BinOp::IAdd,
+            BinOp::ISub,
+            BinOp::IMul,
+            BinOp::IDiv,
+            BinOp::IMod,
+            BinOp::IEq,
+            BinOp::INe,
+            BinOp::ILt,
+            BinOp::ILe,
+            BinOp::IGt,
+            BinOp::IGe,
         ];
-        let parts = (0u8..23, arb_reg(), arb_reg(), arb_reg(), 0u64..4, label, prop::sample::select(ops));
+        let parts = (0u8..26, arb_reg(), arb_reg(), arb_reg(), 0u64..4, label, prop::sample::select(ops));
         parts.prop_map(|(kind, a, b, c, n, l, op)| match kind {
             0..=2 => Instr::Li(a, n),
             3 => Instr::Mov(a, b),
@@ -1453,6 +1543,9 @@ mod tests {
             17..=19 => Instr::Box(a, b),
             20 => Instr::BoxGet(a, b),
             21 => Instr::BoxSet(a, b),
+            22 => Instr::LiInt(a, (n.cast_signed()) - 2),
+            23 => Instr::NatToInt(a, b),
+            24 => Instr::IntToNat(a, b),
             _ => Instr::Fail("boom".to_string()),
         })
     }
@@ -1979,5 +2072,167 @@ mod tests {
         assert_eq!(count(&out, |i| matches!(i, Call(_))), 4, "no copy, so both tail calls stay calls");
         assert!(lower_tm_guarded(&out, &*wide).is_some(), "the machine without copies is built");
         assert_eq!(result_of(&out), 3);
+    }
+
+    #[test]
+    fn dead_faulting_signed_ops_and_conversions_are_preserved() {
+        let (a0, a1, r0, r1, r2, rr) = (Reg::Arg(0), Reg::Arg(1), Reg::Loc(0), Reg::Loc(1), Reg::Loc(2), Reg::Rr);
+        // Unknown operands: every faulting signed op and conversion must stay even when dead.
+        for op in [BinOp::IAdd, BinOp::ISub, BinOp::IMul, BinOp::IDiv, BinOp::IMod] {
+            let out = cleanup(lowered(vec![Instr::Bin(op, r2, a0, a1), Instr::Li(rr, 0), Instr::Halt], &[]));
+            assert!(
+                out.program.code.iter().any(|i| matches!(i, Instr::Bin(got, ..) if *got == op)),
+                "{op:?} with unknown operands must be kept when dead"
+            );
+        }
+        let n2i = cleanup(lowered(vec![Instr::NatToInt(r2, a0), Instr::Li(rr, 0), Instr::Halt], &[]));
+        assert!(n2i.program.code.iter().any(|i| matches!(i, Instr::NatToInt(..))), "NatToInt must be kept when dead");
+        let i2n = cleanup(lowered(vec![Instr::IntToNat(r2, a0), Instr::Li(rr, 0), Instr::Halt], &[]));
+        assert!(i2n.program.code.iter().any(|i| matches!(i, Instr::IntToNat(..))), "IntToNat must be kept when dead");
+
+        // Overflowing / faulting constants must NOT fold and must stay when dead.
+        let faulting_bins = [
+            (BinOp::IAdd, i64::MAX, 1),
+            (BinOp::ISub, i64::MIN, 1),
+            (BinOp::IMul, i64::MAX, 2),
+            (BinOp::IDiv, 1, 0),
+            (BinOp::IDiv, i64::MIN, -1),
+            (BinOp::IMod, 1, 0),
+            (BinOp::IMod, i64::MIN, -1),
+        ];
+        for (op, x, y) in faulting_bins {
+            let out = cleanup(lowered(
+                vec![
+                    Instr::LiInt(r0, x),
+                    Instr::LiInt(r1, y),
+                    Instr::Bin(op, r2, r0, r1),
+                    Instr::Li(rr, 0),
+                    Instr::Halt,
+                ],
+                &[],
+            ));
+            assert!(
+                out.program.code.iter().any(|i| matches!(i, Instr::Bin(got, ..) if *got == op)),
+                "faulting {op:?}({x}, {y}) must not fold and must stay when dead"
+            );
+        }
+        let n2i_fault = cleanup(lowered(
+            vec![Instr::Li(r0, (i64::MAX as u64) + 1), Instr::NatToInt(r2, r0), Instr::Li(rr, 0), Instr::Halt],
+            &[],
+        ));
+        assert!(
+            n2i_fault.program.code.iter().any(|i| matches!(i, Instr::NatToInt(..))),
+            "overflowing NatToInt must stay when dead"
+        );
+        let i2n_fault =
+            cleanup(lowered(vec![Instr::LiInt(r0, -1), Instr::IntToNat(r2, r0), Instr::Li(rr, 0), Instr::Halt], &[]));
+        assert!(
+            i2n_fault.program.code.iter().any(|i| matches!(i, Instr::IntToNat(..))),
+            "negative IntToNat must stay when dead"
+        );
+
+        let dead_li_int = cleanup(lowered(vec![Instr::LiInt(r2, -5), Instr::Li(rr, 0), Instr::Halt], &[]));
+        assert_eq!(dead_li_int.program.code, vec![Instr::Li(rr, 0), Instr::Halt]);
+
+        for op in [BinOp::IEq, BinOp::INe, BinOp::ILt, BinOp::ILe, BinOp::IGt, BinOp::IGe] {
+            let out = cleanup(lowered(vec![Instr::Bin(op, r2, a0, a1), Instr::Li(rr, 0), Instr::Halt], &[]));
+            assert_eq!(out.program.code, vec![Instr::Li(rr, 0), Instr::Halt], "{op:?} must be removed when dead");
+        }
+    }
+
+    #[test]
+    fn signed_const_fold_and_cse_preserve_nat_int_separation() {
+        let (a0, a1, r0, r1, rr) = (Reg::Arg(0), Reg::Arg(1), Reg::Loc(0), Reg::Loc(1), Reg::Rr);
+
+        // Non-faulting signed arithmetic and conversions fold to the right immediate kind.
+        let folded_add = cleanup(lowered(
+            vec![Instr::LiInt(r0, -7), Instr::LiInt(r1, 3), Instr::Bin(BinOp::IAdd, rr, r0, r1), Instr::Halt],
+            &[],
+        ));
+        assert_eq!(folded_add.program.code, vec![Instr::LiInt(rr, -4), Instr::Halt]);
+
+        let folded_n2i = cleanup(lowered(vec![Instr::Li(r0, 5), Instr::NatToInt(rr, r0), Instr::Halt], &[]));
+        assert_eq!(folded_n2i.program.code, vec![Instr::LiInt(rr, 5), Instr::Halt]);
+
+        let folded_i2n = cleanup(lowered(vec![Instr::LiInt(r0, 5), Instr::IntToNat(rr, r0), Instr::Halt], &[]));
+        assert_eq!(folded_i2n.program.code, vec![Instr::Li(rr, 5), Instr::Halt]);
+
+        // `Li(5)` and `LiInt(5)` must stay distinct when propagated to `rr`.
+        let nat_mov = cleanup(lowered(vec![Instr::Li(r0, 5), Instr::Mov(rr, r0), Instr::Halt], &[]));
+        assert_eq!(nat_mov.program.code, vec![Instr::Li(rr, 5), Instr::Halt]);
+        let int_mov = cleanup(lowered(vec![Instr::LiInt(r0, 5), Instr::Mov(rr, r0), Instr::Halt], &[]));
+        assert_eq!(int_mov.program.code, vec![Instr::LiInt(rr, 5), Instr::Halt]);
+
+        // Cross-kind ops (`Li` fed to `IAdd` or `LiInt` fed to `Add`) must not fold across kinds,
+        // including via algebraic identity rules (`x + 0`, `x * 1`).
+        let cross_kind = cleanup(lowered(
+            vec![Instr::Li(r0, 5), Instr::Li(r1, 6), Instr::Bin(BinOp::IAdd, rr, r0, r1), Instr::Halt],
+            &[],
+        ));
+        assert!(
+            cross_kind.program.code.iter().any(|i| matches!(i, Instr::Bin(BinOp::IAdd, ..))),
+            "IAdd on Li operands must not fold as Int"
+        );
+        let cross_id_signed = cleanup(lowered(
+            vec![Instr::Li(r0, 5), Instr::LiInt(r1, 0), Instr::Bin(BinOp::IAdd, rr, r0, r1), Instr::Halt],
+            &[],
+        ));
+        assert!(
+            cross_id_signed.program.code.iter().any(|i| matches!(i, Instr::Bin(BinOp::IAdd, ..))),
+            "IAdd(Li(5), LiInt(0)) must not fold into Li(5)"
+        );
+        let cross_id_unsigned = cleanup(lowered(
+            vec![Instr::LiInt(r0, -1), Instr::Li(r1, 0), Instr::Bin(BinOp::Add, rr, r0, r1), Instr::Halt],
+            &[],
+        ));
+        assert!(
+            cross_id_unsigned.program.code.iter().any(|i| matches!(i, Instr::Bin(BinOp::Add, ..))),
+            "Add(LiInt(-1), Li(0)) must not fold into LiInt(-1)"
+        );
+
+        // CSE merges pure signed comparisons, keeps `Eq` and `IEq` distinct, and never merges faulting ops.
+        let cse_eq_vs_ieq = cleanup(lowered(
+            vec![
+                Instr::Bin(BinOp::Eq, r0, a0, a1),
+                Instr::Bin(BinOp::IEq, r1, a0, a1),
+                Instr::Bin(BinOp::Add, rr, r0, r1),
+                Instr::Halt,
+            ],
+            &[],
+        ));
+        assert!(
+            cse_eq_vs_ieq.program.code.iter().any(|i| matches!(i, Instr::Bin(BinOp::Eq, ..)))
+                && cse_eq_vs_ieq.program.code.iter().any(|i| matches!(i, Instr::Bin(BinOp::IEq, ..))),
+            "Eq and IEq must stay distinct in CSE"
+        );
+        let cse_cmp = cleanup(lowered(
+            vec![
+                Instr::Bin(BinOp::ILt, r0, a0, a1),
+                Instr::Bin(BinOp::IGt, r1, a1, a0),
+                Instr::Bin(BinOp::Add, rr, r0, r1),
+                Instr::Halt,
+            ],
+            &[],
+        ));
+        assert_eq!(
+            cse_cmp.program.code.iter().filter(|i| matches!(i, Instr::Bin(BinOp::ILt | BinOp::IGt, ..))).count(),
+            1,
+            "a0 < a1 and a1 > a0 should CSE"
+        );
+
+        let cse_faulting = cleanup(lowered(
+            vec![
+                Instr::Bin(BinOp::IAdd, r0, a0, a1),
+                Instr::Bin(BinOp::IAdd, r1, a0, a1),
+                Instr::Bin(BinOp::IAdd, rr, r0, r1),
+                Instr::Halt,
+            ],
+            &[],
+        ));
+        assert_eq!(
+            cse_faulting.program.code.iter().filter(|i| matches!(i, Instr::Bin(BinOp::IAdd, ..))).count(),
+            3,
+            "faulting IAdd must never be CSE'd"
+        );
     }
 }

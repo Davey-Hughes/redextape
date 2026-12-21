@@ -6,12 +6,13 @@ use crate::ty::{Scheme, Ty};
 use crate::value::{Builtin, Value};
 
 /// Names of the builtin values, in a stable order.
-pub const BUILTIN_NAMES: [&str; 9] = ["nil", "cons", "head", "tail", "is_empty", "chars", "string", "code", "char"];
+pub const BUILTIN_NAMES: [&str; 11] =
+    ["nil", "cons", "head", "tail", "is_empty", "chars", "string", "code", "char", "int", "nat"];
 
-/// The nine builtins with an uncapturable `$` alias in `runtime_env`, each beside its alias. Standard
+/// Builtins with an uncapturable `$` alias in `runtime_env`, each beside its alias. Standard
 /// library code calls a builtin only through its alias, so a user `fn head` cannot capture it; this
 /// is the map `desugar` renames by and `library::Library::build` checks against.
-pub const ALIASED_BUILTINS: [(&str, &str); 9] = [
+pub const ALIASED_BUILTINS: [(&str, &str); 11] = [
     ("cons", "$cons"),
     ("nil", "$nil"),
     ("head", "$head"),
@@ -21,6 +22,8 @@ pub const ALIASED_BUILTINS: [(&str, &str); 9] = [
     ("string", "$string"),
     ("code", "$code"),
     ("char", "$char"),
+    ("int", "$int"),
+    ("nat", "$nat"),
 ];
 
 /// The initial type environment: `name -> polymorphic scheme`.
@@ -35,12 +38,15 @@ pub fn type_env() -> Vec<(String, Scheme)> {
         ("head".into(), Scheme { vars: vec![0], ty: Ty::Fun(vec![list()], Box::new(a())) }),
         ("tail".into(), Scheme { vars: vec![0], ty: Ty::Fun(vec![list()], Box::new(list())) }),
         ("is_empty".into(), Scheme { vars: vec![0], ty: Ty::Fun(vec![list()], Box::new(Ty::Bool)) }),
-        // The four conversions. A `Char` is its code point and a `String` its `List<Char>` at run time, so
-        // each is the identity there; only these types tell the two readings apart.
+        // The four identity conversions (`chars`, `string`, `code`, `char`): a `Char` is its code point and
+        // a `String` its `List<Char>` at run time; only these types tell the two readings apart.
         ("chars".into(), Scheme::mono(Ty::Fun(vec![Ty::String], Box::new(Ty::List(Box::new(Ty::Char)))))),
         ("string".into(), Scheme::mono(Ty::Fun(vec![Ty::List(Box::new(Ty::Char))], Box::new(Ty::String)))),
         ("code".into(), Scheme::mono(Ty::Fun(vec![Ty::Char], Box::new(Ty::Nat)))),
         ("char".into(), Scheme::mono(Ty::Fun(vec![Ty::Nat], Box::new(Ty::Char)))),
+        // Checked numeric conversions between `Nat` and `Int`.
+        ("int".into(), Scheme::mono(Ty::Fun(vec![Ty::Nat], Box::new(Ty::Int)))),
+        ("nat".into(), Scheme::mono(Ty::Fun(vec![Ty::Int], Box::new(Ty::Nat)))),
     ]
 }
 
@@ -57,6 +63,8 @@ pub fn runtime_env() -> Vec<(String, Value)> {
         ("string".into(), Value::Builtin(Builtin::Identity)),
         ("code".into(), Value::Builtin(Builtin::Identity)),
         ("char".into(), Value::Builtin(Builtin::Identity)),
+        ("int".into(), Value::Builtin(Builtin::NatToInt)),
+        ("nat".into(), Value::Builtin(Builtin::IntToNat)),
         ("$box".into(), Value::Builtin(Builtin::Box)),
         ("$box_get".into(), Value::Builtin(Builtin::BoxGet)),
         ("$box_set".into(), Value::Builtin(Builtin::BoxSet)),
@@ -74,12 +82,15 @@ pub fn runtime_env() -> Vec<(String, Value)> {
         ("$string".into(), Value::Builtin(Builtin::Identity)),
         ("$code".into(), Value::Builtin(Builtin::Identity)),
         ("$char".into(), Value::Builtin(Builtin::Identity)),
+        ("$int".into(), Value::Builtin(Builtin::NatToInt)),
+        ("$nat".into(), Value::Builtin(Builtin::IntToNat)),
     ]
 }
 
 /// The built-in type names an annotation can write, each with how many type arguments it takes. `Unit`
 /// is not one: it stays internal, typing statements, and no annotation can name it.
-pub const BUILTIN_TYPES: [(&str, usize); 5] = [("Nat", 0), ("Bool", 0), ("Char", 0), ("String", 0), ("List", 1)];
+pub const BUILTIN_TYPES: [(&str, usize); 6] =
+    [("Nat", 0), ("Int", 0), ("Bool", 0), ("Char", 0), ("String", 0), ("List", 1)];
 
 /// The type a name in `BUILTIN_TYPES` stands for, given its arguments, or `None` for a name not in the
 /// table or a count of arguments it does not take. `typeck::resolve_type` reports those two cases.
@@ -87,6 +98,7 @@ pub const BUILTIN_TYPES: [(&str, usize); 5] = [("Nat", 0), ("Bool", 0), ("Char",
 pub fn builtin_type(name: &str, mut args: Vec<Ty>) -> Option<Ty> {
     match (name, args.len()) {
         ("Nat", 0) => Some(Ty::Nat),
+        ("Int", 0) => Some(Ty::Int),
         ("Bool", 0) => Some(Ty::Bool),
         ("Char", 0) => Some(Ty::Char),
         ("String", 0) => Some(Ty::String),

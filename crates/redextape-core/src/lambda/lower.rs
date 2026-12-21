@@ -390,6 +390,7 @@ fn lower_expr(
             what: format!("a literal above {} (this one is {n})", crate::grouped(MAX_LAMBDA_LITERAL)),
         }),
         Core::Nat(_, n) => Ok(encode::church(*n)),
+        Core::Int(id, _) => Err(LowerError::Unsupported { node: *id, what: "signed integer literals".into() }),
         Core::Bool(_, b) => Ok(if *b { encode::tru() } else { encode::fls() }),
         // A mutable variable in a region reads by projecting from the current store; everything else
         // resolves to a de Bruijn index (or a prelude encoder).
@@ -401,6 +402,9 @@ fn lower_expr(
             }
             let what = format!("unbound `{}`", source_name(name));
             resolve(name, scope).ok_or(LowerError::Unsupported { node: *id, what })
+        }
+        Core::BinOp(id, op, _, _) if op.is_signed() => {
+            Err(LowerError::Unsupported { node: *id, what: "signed integer operators".into() })
         }
         Core::BinOp(_, op, a, b) => {
             // `(binop la) lb`: `la` reaches its final place before `lb` is lowered, so `lb`'s entries
@@ -1247,7 +1251,13 @@ fn collect_region_vars(node: &Core) -> (Vec<String>, Vec<String>) {
                 }
             }
             // A nested closure's assignments are not part of this region's store.
-            Core::Lambda(..) | Core::Nat(..) | Core::Bool(..) | Core::Var(..) | Core::Unit(..) | Core::Fail(..) => {}
+            Core::Lambda(..)
+            | Core::Nat(..)
+            | Core::Int(..)
+            | Core::Bool(..)
+            | Core::Var(..)
+            | Core::Unit(..)
+            | Core::Fail(..) => {}
         }
     }
     let mut vars = Vec::new();
@@ -1305,7 +1315,7 @@ fn assigns_captured(body: &Core, params: &[String]) -> bool {
             }
             Core::If(_, a, b, c) => walk(a, local, params) || walk(b, local, params) || walk(c, local, params),
             Core::Apply(_, f, args) => walk(f, local, params) || args.iter().any(|a| walk(a, local, params)),
-            Core::Nat(..) | Core::Bool(..) | Core::Var(..) | Core::Unit(..) | Core::Fail(..) => false,
+            Core::Nat(..) | Core::Int(..) | Core::Bool(..) | Core::Var(..) | Core::Unit(..) | Core::Fail(..) => false,
         }
     }
     let mut local = Vec::new();
@@ -1317,7 +1327,7 @@ fn assigns_captured(body: &Core, params: &[String]) -> bool {
 /// with nothing to rename then does not pay for.
 fn a_let_mut_shadows<'a>(c: &'a Core, scope: &mut Vec<&'a str>) -> bool {
     match c {
-        Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) | Core::Fail(..) => false,
+        Core::Nat(..) | Core::Int(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) | Core::Fail(..) => false,
         Core::Let { name, mutable, value, body, .. } => {
             if a_let_mut_shadows(value, scope) || (*mutable && (scope.contains(&name.as_str()) || a_prelude_name(name)))
             {
@@ -1370,6 +1380,7 @@ fn rename_shadowing_let_muts(core: &Core) -> Option<Core> {
     fn walk<'a>(c: &'a Core, scope: &mut Vec<(&'a str, String)>) -> Core {
         match c {
             Core::Nat(id, n) => Core::Nat(*id, *n),
+            Core::Int(id, n) => Core::Int(*id, *n),
             Core::Bool(id, b) => Core::Bool(*id, *b),
             Core::Unit(id) => Core::Unit(*id),
             Core::Var(id, name) => Core::Var(*id, lookup(scope, name)),
@@ -1591,7 +1602,7 @@ fn check_closures(body: &Core, params: &[String]) -> Result<(), LowerError> {
                 args.iter().try_for_each(|a| walk(a, scope, m))
             }
             Core::Assign(_, _, v) | Core::Demand(_, _, v) => walk(v, scope, m),
-            Core::Nat(..) | Core::Bool(..) | Core::Var(..) | Core::Unit(..) | Core::Fail(..) => Ok(()),
+            Core::Nat(..) | Core::Int(..) | Core::Bool(..) | Core::Var(..) | Core::Unit(..) | Core::Fail(..) => Ok(()),
         }
     }
     let mut scope: Scope<'_> = params.iter().enumerate().map(|(i, p)| (p.as_str(), Binder::Param(i), false)).collect();
@@ -1656,7 +1667,7 @@ fn first_free_mention<'a>(
             .or_else(|| first_free_mention(c, bound, target)),
         Core::Apply(_, f, args) => first_free_mention(f, bound, target)
             .or_else(|| args.iter().find_map(|a| first_free_mention(a, bound, target))),
-        Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Fail(..) => None,
+        Core::Nat(..) | Core::Int(..) | Core::Bool(..) | Core::Unit(..) | Core::Fail(..) => None,
     }
 }
 
@@ -1693,7 +1704,13 @@ fn param_assigned_off_spine(body: &Core) -> Option<(NodeId, &str)> {
             }
             Core::If(_, a, b, c) => off(a, declared).or_else(|| off(b, declared)).or_else(|| off(c, declared)),
             Core::Apply(_, f, args) => off(f, declared).or_else(|| args.iter().find_map(|a| off(a, declared))),
-            Core::Lambda(..) | Core::Nat(..) | Core::Bool(..) | Core::Var(..) | Core::Unit(..) | Core::Fail(..) => None,
+            Core::Lambda(..)
+            | Core::Nat(..)
+            | Core::Int(..)
+            | Core::Bool(..)
+            | Core::Var(..)
+            | Core::Unit(..)
+            | Core::Fail(..) => None,
         }
     }
     fn spine(c: &Core) -> Option<(NodeId, &str)> {
@@ -1716,6 +1733,7 @@ fn param_assigned_off_spine(body: &Core) -> Option<(NodeId, &str)> {
             | Core::Seq(..)
             | Core::Lambda(..)
             | Core::Nat(..)
+            | Core::Int(..)
             | Core::Bool(..)
             | Core::Var(..)
             | Core::Unit(..)

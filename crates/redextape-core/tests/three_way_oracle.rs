@@ -170,6 +170,7 @@ fn assert_mints_no_bindable_name(language: Language, src: &str, core: &Core) {
             Core::Lambda(_, params, _) => params.iter().collect(),
             Core::LetRecGroup(_, bindings, _) => bindings.iter().map(|(name, _)| name).collect(),
             Core::Nat(..)
+            | Core::Int(..)
             | Core::Bool(..)
             | Core::Unit(..)
             | Core::BinOp(..)
@@ -1120,15 +1121,15 @@ fn the_result_register_is_tagged_by_the_result_type() {
         let (_, ty, mut cursor) = rxm_run(src);
         cursor.by_ref().for_each(drop);
         assert_eq!(cursor.status(), Some(&RxmStatus::Halted), "{src} must halt on the rxm cursor");
-        let want =
-            if matches!(ty, Ty::List(_) | Ty::Tuple(_) | Ty::Fun(..) | Ty::String | Ty::Named(..) | Ty::WithDefs(..)) {
-                WordTag::List
-            } else {
-                WordTag::Value
-            };
+        let want = match ty {
+            Ty::List(_) | Ty::Tuple(_) | Ty::Fun(..) | Ty::String | Ty::Named(..) | Ty::WithDefs(..) => WordTag::List,
+            Ty::Int => WordTag::Signed,
+            Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::Var(_) => WordTag::Value,
+        };
         assert_eq!(cursor.rr_tag(), want, "{src} returns {ty:?}");
         seen.insert(match ty {
             Ty::Nat => "Nat",
+            Ty::Int => "Int",
             Ty::Bool => "Bool",
             Ty::Unit => "Unit",
             Ty::List(_) => "List",
@@ -1145,7 +1146,13 @@ fn the_result_register_is_tagged_by_the_result_type() {
         let (_, ty, mut cursor) = rxm_run(src);
         cursor.by_ref().for_each(drop);
         assert_eq!(cursor.status(), Some(&RxmStatus::Halted), "{src} must halt on the rxm cursor");
-        let want = if matches!(ty, Ty::List(_) | Ty::Fun(..) | Ty::String) { WordTag::List } else { WordTag::Value };
+        let want = if matches!(ty, Ty::List(_) | Ty::Fun(..) | Ty::String) {
+            WordTag::List
+        } else if ty == Ty::Int {
+            WordTag::Signed
+        } else {
+            WordTag::Value
+        };
         assert_eq!(cursor.rr_tag(), want, "{src} returns {ty:?}");
         seen.insert(match ty {
             Ty::Char => "Char",
@@ -6045,6 +6052,8 @@ fn successors(prog: &Program, i: usize) -> Vec<usize> {
 fn read_by(instr: &Instr) -> Vec<Reg> {
     match instr {
         Instr::Mov(_, a)
+        | Instr::NatToInt(_, a)
+        | Instr::IntToNat(_, a)
         | Instr::Jz(a, _)
         | Instr::Head(_, a)
         | Instr::Tail(_, a)
@@ -6053,7 +6062,9 @@ fn read_by(instr: &Instr) -> Vec<Reg> {
         | Instr::BoxGet(_, a) => vec![*a],
         Instr::Bin(_, _, a, b) | Instr::Cons(_, a, b) | Instr::BoxSet(a, b) => vec![*a, *b],
         Instr::Ret | Instr::Halt => vec![Reg::Rr],
-        Instr::Li(..) | Instr::Nil(_) | Instr::Jmp(_) | Instr::Call(_) | Instr::Fail(_) => Vec::new(),
+        Instr::Li(..) | Instr::LiInt(..) | Instr::Nil(_) | Instr::Jmp(_) | Instr::Call(_) | Instr::Fail(_) => {
+            Vec::new()
+        }
     }
 }
 
@@ -6061,6 +6072,9 @@ fn read_by(instr: &Instr) -> Vec<Reg> {
 fn written_by(instr: &Instr) -> Option<Reg> {
     match instr {
         Instr::Li(d, _)
+        | Instr::LiInt(d, _)
+        | Instr::NatToInt(d, _)
+        | Instr::IntToNat(d, _)
         | Instr::Mov(d, _)
         | Instr::Bin(_, d, ..)
         | Instr::Nil(d)

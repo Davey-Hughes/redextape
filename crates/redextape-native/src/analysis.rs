@@ -55,8 +55,8 @@ fn unsupported(what: impl Into<String>) -> LowerError {
 /// writes that register (its destination). Order matches the instruction's own field order.
 pub(crate) fn for_each_operand(i: &Instr, mut f: impl FnMut(Reg, bool)) {
     match i {
-        Instr::Li(rd, _) | Instr::Nil(rd) => f(*rd, true),
-        Instr::Mov(rd, rs) => {
+        Instr::Li(rd, _) | Instr::LiInt(rd, _) | Instr::Nil(rd) => f(*rd, true),
+        Instr::Mov(rd, rs) | Instr::NatToInt(rd, rs) | Instr::IntToNat(rd, rs) => {
             f(*rd, true);
             f(*rs, false);
         }
@@ -126,6 +126,9 @@ fn reachable_from(prog: &Program, entry: usize) -> Result<BTreeSet<usize>, Lower
             Instr::Call(_) => work.push(i + 1),
             // Everything else falls through to the next instruction.
             Instr::Li(..)
+            | Instr::LiInt(..)
+            | Instr::NatToInt(..)
+            | Instr::IntToNat(..)
             | Instr::Mov(..)
             | Instr::Bin(..)
             | Instr::Nil(_)

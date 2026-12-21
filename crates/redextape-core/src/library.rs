@@ -843,7 +843,7 @@ fn canonical(scheme: &Scheme) -> Scheme {
             }
             Ty::Tuple(ps) | Ty::Named(_, ps) => work.extend(ps.iter().rev()),
             Ty::WithDefs(_, root) => work.push(root),
-            Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => {}
+            Ty::Nat | Ty::Int | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => {}
         }
     }
     let renumber: HashMap<u32, u32> =
@@ -864,7 +864,7 @@ fn canonical(scheme: &Scheme) -> Scheme {
             }
             Ty::Tuple(ps) | Ty::Named(_, ps) => work.extend(ps.iter_mut()),
             Ty::WithDefs(_, root) => work.push(root),
-            Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => {}
+            Ty::Nat | Ty::Int | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => {}
         }
     }
     let mut vars: Vec<u32> = renumber.values().copied().collect();
@@ -889,7 +889,7 @@ fn type_names(ty: &Ty) -> BTreeSet<String> {
             }
             Ty::Tuple(ps) => work.extend(ps),
             Ty::WithDefs(_, root) => work.push(root),
-            Ty::Var(_) | Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => {}
+            Ty::Var(_) | Ty::Nat | Ty::Int | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => {}
         }
     }
     out

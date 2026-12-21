@@ -341,6 +341,7 @@ mod tests {
         let list =
             Value::Cons(Rc::new(Value::Nat(1)), Rc::new(Value::Cons(Rc::new(Value::Nat(2)), Rc::new(Value::Nil))));
         let nats = Ty::List(Box::new(Ty::Nat));
+        assert_eq!(Language::Ml.type_text(&Ty::Int), "int");
         assert_eq!(Language::Ml.type_text(&nats), "nat list");
         assert_eq!(Language::Ml.type_text(&Ty::Fun(vec![Ty::Nat, Ty::Nat], Box::new(Ty::Nat))), "nat -> nat -> nat");
         assert_eq!(Language::Ml.value_text(&list, &nats, 100).as_deref(), Some("[1; 2]"));

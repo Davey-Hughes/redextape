@@ -363,7 +363,7 @@ fn contains_tuple(ty: &Ty) -> bool {
         Ty::Fun(params, result) => params.iter().any(contains_tuple) || contains_tuple(result),
         Ty::Named(_, args) => args.iter().any(contains_tuple),
         Ty::WithDefs(_, root) => contains_tuple(root),
-        Ty::Var(_) | Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => false,
+        Ty::Var(_) | Ty::Nat | Ty::Int | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => false,
     }
 }
 
@@ -456,7 +456,7 @@ fn mentions(ty: &Ty, name: &str) -> bool {
             }
             Ty::Tuple(ps) => work.extend(ps),
             Ty::WithDefs(_, root) => work.push(root),
-            Ty::Var(_) | Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => {}
+            Ty::Var(_) | Ty::Nat | Ty::Int | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => {}
         }
     }
     false
@@ -999,7 +999,9 @@ impl<'a> Infer<'a> {
             Ty::Tuple(ps) => Ty::Tuple(ps.iter().map(|p| self.clone_resolved(p)).collect()),
             Ty::Named(name, args) => Ty::Named(name.clone(), args.iter().map(|a| self.clone_resolved(a)).collect()),
             // Inference never builds one: `result_type` wraps its answer after inference ends.
-            Ty::Var(_) | Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String | Ty::WithDefs(..) => ty.clone(),
+            Ty::Var(_) | Ty::Nat | Ty::Int | Ty::Bool | Ty::Unit | Ty::Char | Ty::String | Ty::WithDefs(..) => {
+                ty.clone()
+            }
         }
     }
 
@@ -1009,7 +1011,7 @@ impl<'a> Infer<'a> {
             Ty::List(t) => Self::occurs(v, t),
             Ty::Fun(ps, r) => ps.iter().any(|p| Self::occurs(v, p)) || Self::occurs(v, r),
             Ty::Tuple(ps) | Ty::Named(_, ps) => ps.iter().any(|p| Self::occurs(v, p)),
-            Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String | Ty::WithDefs(..) => false,
+            Ty::Nat | Ty::Int | Ty::Bool | Ty::Unit | Ty::Char | Ty::String | Ty::WithDefs(..) => false,
         }
     }
 
@@ -1089,6 +1091,7 @@ impl<'a> Infer<'a> {
             (Ty::Var(v), Ty::Var(w)) if self.align_recursive_params(*v, *w) => {}
             // Without `Char` and `String` here, `Char` meeting `Char` falls to the wildcard below as a mismatch.
             (Ty::Nat, Ty::Nat)
+            | (Ty::Int, Ty::Int)
             | (Ty::Bool, Ty::Bool)
             | (Ty::Unit, Ty::Unit)
             | (Ty::Char, Ty::Char)
@@ -1168,7 +1171,7 @@ impl<'a> Infer<'a> {
                         walk(p, out);
                     }
                 }
-                Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String | Ty::WithDefs(..) => {}
+                Ty::Nat | Ty::Int | Ty::Bool | Ty::Unit | Ty::Char | Ty::String | Ty::WithDefs(..) => {}
             }
         }
         walk(&self.resolve(ty), out);
@@ -2032,6 +2035,7 @@ impl<'a> Infer<'a> {
                     local.insert(*v, other);
                 }
                 (Ty::Nat, Ty::Nat)
+                | (Ty::Int, Ty::Int)
                 | (Ty::Bool, Ty::Bool)
                 | (Ty::Unit, Ty::Unit)
                 | (Ty::Char, Ty::Char)
@@ -2074,7 +2078,7 @@ impl<'a> Infer<'a> {
                 }
                 Ty::Tuple(ps) | Ty::Named(_, ps) => work.extend(ps),
                 Ty::WithDefs(_, r) => work.push(r),
-                Ty::Var(_) | Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => {}
+                Ty::Var(_) | Ty::Nat | Ty::Int | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => {}
             }
         }
         false
@@ -3278,7 +3282,8 @@ pub fn pair_part(name: &str) -> Option<bool> {
 fn addable(ty: &Ty) -> bool {
     match ty {
         Ty::Nat | Ty::String => true,
-        Ty::Bool
+        Ty::Int
+        | Ty::Bool
         | Ty::Char
         | Ty::Unit
         | Ty::Var(_)
@@ -3296,7 +3301,8 @@ fn addable(ty: &Ty) -> bool {
 fn orderable(ty: &Ty) -> bool {
     match ty {
         Ty::Nat | Ty::Char | Ty::String => true,
-        Ty::Bool
+        Ty::Int
+        | Ty::Bool
         | Ty::Unit
         | Ty::Var(_)
         | Ty::List(_)
@@ -3346,7 +3352,7 @@ fn comparable(ty: &Ty, rigid: &HashMap<u32, String>, defs: &TyDefs, language: La
     while let Some((ty, inside)) = work.pop_front() {
         match ty.as_ref() {
             Ty::Var(v) if rigid.contains_key(v) => return refuse(&ty, inside),
-            Ty::Nat | Ty::Bool | Ty::Char | Ty::String | Ty::Var(_) => {}
+            Ty::Nat | Ty::Int | Ty::Bool | Ty::Char | Ty::String | Ty::Var(_) => {}
             Ty::Fun(..) | Ty::Unit | Ty::WithDefs(..) => return refuse(&ty, inside),
             Ty::Named(..) if language == Language::C => return Err(Incomparable::Struct),
             Ty::Named(name, args) => {
@@ -3410,7 +3416,7 @@ fn subst_vars(ty: &Ty, mapping: &HashMap<u32, Ty>) -> Ty {
         }
         Ty::Tuple(ps) => Ty::Tuple(ps.iter().map(|p| subst_vars(p, mapping)).collect()),
         Ty::Named(name, ps) => Ty::Named(name.clone(), ps.iter().map(|p| subst_vars(p, mapping)).collect()),
-        Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String | Ty::WithDefs(..) => ty.clone(),
+        Ty::Nat | Ty::Int | Ty::Bool | Ty::Unit | Ty::Char | Ty::String | Ty::WithDefs(..) => ty.clone(),
     }
 }
 

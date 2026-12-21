@@ -171,6 +171,9 @@ impl<A: Fn(usize) -> Option<u32>> Walk<'_, A> {
                 sink.write(*rd, v)?;
                 sink.jump(next()?)
             }
+            Instr::LiInt(..) | Instr::NatToInt(..) | Instr::IntToNat(..) => {
+                Err(LowerFault("signed instructions are unsupported".into()).into())
+            }
             Instr::Mov(rd, rs) => {
                 let v = sink.read(*rs)?;
                 sink.write(*rd, v)?;
@@ -210,22 +213,7 @@ impl<A: Fn(usize) -> Option<u32>> Walk<'_, A> {
                 }
                 sink.jump(self.block(target)?)
             }
-            Instr::Call(l) => {
-                let target = self.label(l)?;
-                sink.guard(RtFn::Enter)?;
-                let callee = sink.callee(target).ok_or_else(|| LowerFault("call to non-subroutine".into()))?;
-                let n = (self.arity)(target).ok_or_else(|| LowerFault("unknown callee arity".into()))?;
-                let args = (0..n).map(|i| sink.read(Reg::Arg(i))).collect::<Result<Vec<_>, _>>()?;
-                let v = sink.call_sub(callee, &args)?;
-                sink.write(Reg::Rr, v)?;
-                // After the call, never before: an opaque call after it keeps the call out of tail
-                // position, so no backend can turn a self-call into a loop. Each nested `Call` then
-                // holds one real native frame, which `rt_enter` has counted; that count is what trips
-                // the frame-size-aware depth cap before the native stack runs out. Before the call,
-                // a tail call would recurse without growing the count: a hang, not a `HitCap`.
-                sink.call_rt_void(RtFn::Leave, &[])?;
-                sink.jump(next()?)
-            }
+            Instr::Call(l) => self.call(sink, idx, l),
             // `partition` rejects a `Halt` outside `$main`, so a `Halt` here ends `$main`, where
             // returning to the driver is stopping the program.
             Instr::Ret | Instr::Halt => {
@@ -276,6 +264,23 @@ impl<A: Fn(usize) -> Option<u32>> Walk<'_, A> {
         }
     }
 
+    fn call<S: LowerSink>(&self, sink: &mut S, idx: usize, l: &str) -> Result<(), S::Error> {
+        let target = self.label(l)?;
+        sink.guard(RtFn::Enter)?;
+        let callee = sink.callee(target).ok_or_else(|| LowerFault("call to non-subroutine".into()))?;
+        let n = (self.arity)(target).ok_or_else(|| LowerFault("unknown callee arity".into()))?;
+        let args = (0..n).map(|i| sink.read(Reg::Arg(i))).collect::<Result<Vec<_>, _>>()?;
+        let v = sink.call_sub(callee, &args)?;
+        sink.write(Reg::Rr, v)?;
+        // After the call, never before: an opaque call after it keeps the call out of tail
+        // position, so no backend can turn a self-call into a loop. Each nested `Call` then
+        // holds one real native frame, which `rt_enter` has counted; that count is what trips
+        // the frame-size-aware depth cap before the native stack runs out. Before the call,
+        // a tail call would recurse without growing the count: a hang, not a `HitCap`.
+        sink.call_rt_void(RtFn::Leave, &[])?;
+        sink.jump(self.block(idx + 1)?)
+    }
+
     /// Lower the `fail` at code index `idx`. It passes one word, its ordinal in pc order, which is
     /// its index in the runtime's `messages` (`Program::fail_messages`): the text itself never
     /// reaches compiled code. The guard always leaves; the block still ends as `Ret` does, since it
@@ -294,6 +299,11 @@ impl<A: Fn(usize) -> Option<u32>> Walk<'_, A> {
 /// error rather than a panic, so a walk that stopped routing them fails a compile, not the process.
 pub(crate) fn div_mod_fault(op: BinOp) -> LowerFault {
     LowerFault(format!("`{op:?}` is a runtime call, not a `bin`"))
+}
+
+/// Refusal for signed `BinOp`s in native sinks before native signed lowering is implemented.
+pub(crate) fn signed_op_fault(op: BinOp) -> LowerFault {
+    LowerFault(format!("signed operator `{op:?}` is unsupported"))
 }
 
 /// `rd = f(ra, rb)`.

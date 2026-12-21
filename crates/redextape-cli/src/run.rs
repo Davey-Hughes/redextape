@@ -638,7 +638,7 @@ fn mentions_named(ty: &redextape_core::ty::Ty) -> bool {
         Ty::WithDefs(_, root) => mentions_named(root),
         Ty::List(elem) => mentions_named(elem),
         Ty::Tuple(parts) => parts.iter().any(mentions_named),
-        Ty::Fun(..) | Ty::Var(_) | Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => false,
+        Ty::Fun(..) | Ty::Var(_) | Ty::Nat | Ty::Int | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => false,
     }
 }
 

@@ -66,7 +66,9 @@ use redextape_core::tm::{Caps, LowerError, Program, Reg, reg_str};
 use redextape_native_rt::{RUN_STACK_SIZE, Runtime};
 
 use crate::analysis::{Subroutine, partition};
-use crate::lower::{Banks, BodyPos, LowerFault, LowerProgram, LowerSink, div_mod_fault, lower_subroutine};
+use crate::lower::{
+    Banks, BodyPos, LowerFault, LowerProgram, LowerSink, div_mod_fault, lower_subroutine, signed_op_fault,
+};
 use crate::rt_imports::{PerRtFn, RtFn};
 use crate::shared::{MAX_REGISTERS, llvm_function_name, native_depth_cap, param_count, reg_over_cap};
 use crate::{NativeRun, OptLevel};
@@ -450,6 +452,17 @@ fn emit_bin<'ctx>(
         BinOp::Gt => emit_cmp(ctx, b, IntPredicate::UGT, x, y),
         BinOp::Ge => emit_cmp(ctx, b, IntPredicate::UGE, x, y),
         BinOp::Div | BinOp::Mod => Err(div_mod_fault(op).into()),
+        BinOp::IAdd
+        | BinOp::ISub
+        | BinOp::IMul
+        | BinOp::IDiv
+        | BinOp::IMod
+        | BinOp::IEq
+        | BinOp::INe
+        | BinOp::ILt
+        | BinOp::ILe
+        | BinOp::IGt
+        | BinOp::IGe => Err(signed_op_fault(op).into()),
     }
 }
 

@@ -37,8 +37,8 @@ pub fn decode(nf: &LambdaTerm, expected: &Value) -> Option<Value> {
         Value::Cons(h, t) => decode_cons(nf, h, t),
         // Any of the three says "a function here", and all three read the same opaque one.
         Value::Closure { .. } | Value::Builtin(_) | Value::Function => decode_function(nf),
-        // No first-class encoded value to compare against.
-        Value::Unit | Value::Box(_) => None,
+        // No first-class encoded value to compare against; `Value::Int` has no λ encoding yet.
+        Value::Int(_) | Value::Unit | Value::Box(_) => None,
     }
 }
 
@@ -109,8 +109,8 @@ fn decode_at(nf: &LambdaTerm, ty: &Ty, cx: &mut Cx<'_>, depth: usize) -> Option<
         Ty::Fun(..) if fns == Functions::Opaque => decode_function(nf),
         // Refused by the plain decode, whose `None` is how `run --backend lambda` knows to print the term.
         // A bare type variable stays refused under `Opaque` too: it names no shape to check the term against.
-        // A `WithDefs` is only ever the root, which `decode_ty` peels.
-        Ty::Fun(..) | Ty::Var(_) | Ty::WithDefs(..) => None,
+        // A `WithDefs` is only ever the root, which `decode_ty` peels; `Ty::Int` has no λ encoding yet.
+        Ty::Int | Ty::Fun(..) | Ty::Var(_) | Ty::WithDefs(..) => None,
     }
 }
 

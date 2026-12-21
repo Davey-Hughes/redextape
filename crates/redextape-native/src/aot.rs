@@ -141,6 +141,9 @@ fn serialize_at(ty: &Ty, place: Place, out: &mut Vec<u8>) -> Result<(), AotError
         }
         Ty::Char => out.push(5),
         Ty::String => out.push(6),
+        Ty::Int => {
+            return Err(AotError::Unsupported("Int is not yet supported by native AOT".into()));
+        }
     }
     Ok(())
 }

@@ -38,7 +38,9 @@ use redextape_core::core::{BinOp, NodeId};
 use redextape_core::tm::{LowerError, Program, Reg, reg_str};
 
 use crate::analysis::{Subroutine, partition};
-use crate::lower::{Banks, BodyPos, LowerFault, LowerProgram, LowerSink, div_mod_fault, lower_subroutine};
+use crate::lower::{
+    Banks, BodyPos, LowerFault, LowerProgram, LowerSink, div_mod_fault, lower_subroutine, signed_op_fault,
+};
 use crate::rt_imports::RtFn;
 use crate::shared::{MAX_REGISTERS, llvm_function_name, param_count, reg_over_cap};
 
@@ -466,6 +468,17 @@ impl LowerSink for FnWriter<'_> {
             BinOp::Gt => self.cmp("ugt", x, y),
             BinOp::Ge => self.cmp("uge", x, y),
             BinOp::Div | BinOp::Mod => return Err(div_mod_fault(op).into()),
+            BinOp::IAdd
+            | BinOp::ISub
+            | BinOp::IMul
+            | BinOp::IDiv
+            | BinOp::IMod
+            | BinOp::IEq
+            | BinOp::INe
+            | BinOp::ILt
+            | BinOp::ILe
+            | BinOp::IGt
+            | BinOp::IGe => return Err(signed_op_fault(op).into()),
         })
     }
 

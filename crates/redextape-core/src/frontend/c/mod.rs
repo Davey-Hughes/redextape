@@ -136,6 +136,7 @@ pub(crate) fn type_text(ty: &Ty, names: &HashMap<u32, String>) -> String {
         match part {
             Part::Text(t) => out.push_str(t),
             Part::Ty(Ty::Nat) => out.push_str("nat"),
+            Part::Ty(Ty::Int) => out.push_str("int"),
             Part::Ty(Ty::Bool) => out.push_str("bool"),
             Part::Ty(Ty::Unit) => out.push_str("void"),
             Part::Ty(Ty::Var(v)) => match names.get(v) {
@@ -328,6 +329,7 @@ mod tests {
         let list = |t| Ty::List(Box::new(t));
         for (ty, text) in [
             (Ty::Nat, "nat"),
+            (Ty::Int, "int"),
             (Ty::Bool, "bool"),
             (Ty::Unit, "void"),
             (list(list(Ty::Nat)), "list<list<nat>>"),

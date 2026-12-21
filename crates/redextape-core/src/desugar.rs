@@ -169,8 +169,17 @@ fn value_may_fault(g: &Lower<'_>, value: &Expr) -> bool {
                 work.extend(then_blk.tail.as_deref());
                 work.extend(else_blk.tail.as_deref());
             }
-            Expr::Binary { op, lhs, rhs, .. } => {
-                if division_may_fault(*op, rhs) {
+            Expr::Binary { op, lhs, rhs, span } => {
+                if division_may_fault(*op, rhs)
+                    || (matches!(
+                        op,
+                        crate::ast::BinOp::Add
+                            | crate::ast::BinOp::Sub
+                            | crate::ast::BinOp::Mul
+                            | crate::ast::BinOp::Div
+                            | crate::ast::BinOp::Mod
+                    ) && g.types.get(&(*span, TypedSite::Operands)) == Some(&Ty::Int))
+                {
                     return true;
                 }
                 work.extend([lhs.as_ref(), rhs.as_ref()]);
@@ -206,6 +215,7 @@ fn shape_of(ty: &Ty, defs: &TyDefs) -> Shape {
         *left -= 1;
         match ty {
             Ty::Nat | Ty::Char | Ty::Unit => Shape::Nat,
+            Ty::Int => Shape::Int,
             Ty::Bool => Shape::Bool,
             Ty::String => Shape::List(Box::new(Shape::Nat)),
             Ty::List(elem) => Shape::List(Box::new(go(elem, defs, open, left))),
@@ -1066,8 +1076,20 @@ pub(crate) const STRICT_FOR_CLAUSE: &str = "$strictForClause";
 
 fn lower_for_clause_at(g: &mut Lower<'_>, stmt: &Stmt, rest: Core, spans: &mut Vec<(NodeId, Span)>) -> Core {
     let may_fault = match stmt {
-        Stmt::Let { value, .. } | Stmt::Expr(value) => expr_may_fault(value),
-        Stmt::Assign { op, value, .. } => op.is_some_and(|op| division_may_fault(op, value)) || expr_may_fault(value),
+        Stmt::Let { value, .. } | Stmt::Expr(value) => expr_may_fault(g, value),
+        Stmt::Assign { op, value, span, .. } => {
+            op.is_some_and(|op| {
+                division_may_fault(op, value)
+                    || (matches!(
+                        op,
+                        crate::ast::BinOp::Add
+                            | crate::ast::BinOp::Sub
+                            | crate::ast::BinOp::Mul
+                            | crate::ast::BinOp::Div
+                            | crate::ast::BinOp::Mod
+                    ) && g.types.get(&(*span, TypedSite::Operands)) == Some(&Ty::Int))
+            }) || expr_may_fault(g, value)
+        }
         _ => false,
     };
     let body = lower_clause_at(g, stmt, rest, spans);
@@ -1093,7 +1115,7 @@ fn division_may_fault(op: crate::ast::BinOp, rhs: &Expr) -> bool {
 /// total apart from division or remainder by a possibly zero divisor: an enumerator is a number, a
 /// struct's value and its members are read without a test, and `?:` reads its condition and one of
 /// its two values.
-fn expr_may_fault(expr: &Expr) -> bool {
+fn expr_may_fault(g: &Lower<'_>, expr: &Expr) -> bool {
     let mut work = vec![expr];
     while let Some(expr) = work.pop() {
         match expr {
@@ -1112,8 +1134,17 @@ fn expr_may_fault(expr: &Expr) -> bool {
                 work.extend(base.as_deref());
             }
             Expr::Not { operand, .. } => work.push(operand),
-            Expr::Binary { op, lhs, rhs, .. } => {
-                if division_may_fault(*op, rhs) {
+            Expr::Binary { op, lhs, rhs, span } => {
+                if division_may_fault(*op, rhs)
+                    || (matches!(
+                        op,
+                        crate::ast::BinOp::Add
+                            | crate::ast::BinOp::Sub
+                            | crate::ast::BinOp::Mul
+                            | crate::ast::BinOp::Div
+                            | crate::ast::BinOp::Mod
+                    ) && g.types.get(&(*span, TypedSite::Operands)) == Some(&Ty::Int))
+                {
                     return true;
                 }
                 work.extend([lhs.as_ref(), rhs.as_ref()]);
@@ -3738,6 +3769,7 @@ fn include_file(g: &mut Lower<'_>, run: &[Stmt], renames: &HashMap<&str, &str>, 
                     }
                 }
                 Core::Nat(..)
+                | Core::Int(..)
                 | Core::Bool(..)
                 | Core::Unit(..)
                 | Core::Fail(..)
@@ -3761,6 +3793,7 @@ fn include_file(g: &mut Lower<'_>, run: &[Stmt], renames: &HashMap<&str, &str>, 
         match slot {
             Core::LetRec { body, .. } | Core::LetRecGroup(_, _, body) => slot = body,
             Core::Nat(..)
+            | Core::Int(..)
             | Core::Bool(..)
             | Core::Unit(..)
             | Core::Fail(..)
@@ -3845,7 +3878,7 @@ fn name_library_calls(core: &mut Core, spans: &[(NodeId, Span)], types: &NodeTyp
                     roots.push(i);
                 }
             }
-            Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Fail(..) => {}
+            Core::Nat(..) | Core::Int(..) | Core::Bool(..) | Core::Unit(..) | Core::Fail(..) => {}
             Core::BinOp(_, _, a, b) | Core::Seq(_, a, b) | Core::While(_, a, b) => {
                 work.push((a, scope));
                 work.push((b, scope));
@@ -3929,7 +3962,21 @@ fn lower_typed_eq(g: &mut Lower<'_>, mut core: Core, spans: &mut Vec<(NodeId, Sp
                     .filter(|(_, ty)| match op {
                         BinOp::Eq | BinOp::Ne => true,
                         BinOp::Add | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => **ty == Ty::String,
-                        BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => false,
+                        BinOp::Sub
+                        | BinOp::Mul
+                        | BinOp::Div
+                        | BinOp::Mod
+                        | BinOp::IAdd
+                        | BinOp::ISub
+                        | BinOp::IMul
+                        | BinOp::IDiv
+                        | BinOp::IMod
+                        | BinOp::IEq
+                        | BinOp::INe
+                        | BinOp::ILt
+                        | BinOp::ILe
+                        | BinOp::IGt
+                        | BinOp::IGe => false,
                     })
                     .map(|(span, ty)| (*id, *op, span, ty, take_core(l), take_core(r))),
                 _ => None,
@@ -3957,7 +4004,7 @@ fn take_core(slot: &mut Box<Core>) -> Core {
 /// `Core::for_each_child` does.
 fn push_children_mut<'a>(node: &'a mut Core, work: &mut Vec<&'a mut Core>) {
     match node {
-        Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) | Core::Fail(..) => {}
+        Core::Nat(..) | Core::Int(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) | Core::Fail(..) => {}
         Core::BinOp(_, _, a, b) | Core::Seq(_, a, b) | Core::While(_, a, b) => {
             work.push(a);
             work.push(b);
@@ -4023,6 +4070,8 @@ struct Helper {
 enum Compare {
     /// As numbers, by a `BinOp`.
     Nat,
+    /// As signed numbers, by `IEq` or `INe`.
+    Int,
     /// As numbers, each operand turned into 1 or 0 first.
     Bool,
     /// By calling the helper at this index of `EqLowering::helpers`.
@@ -4093,6 +4142,7 @@ impl EqLowering<'_> {
         match ty {
             // A `Char` is its code point at run time.
             Ty::Nat | Ty::Char | Ty::Fun(..) | Ty::Unit | Ty::Var(_) | Ty::WithDefs(..) => Compare::Nat,
+            Ty::Int => Compare::Int,
             Ty::Named(..) => self.named_helper(ty),
             Ty::Bool => Compare::Bool,
             // A `String` is the list of its `Char`s at run time, so it shares `List<Char>`'s helper.
@@ -4109,6 +4159,10 @@ impl EqLowering<'_> {
     fn compare_as(&mut self, how: Compare, op: BinOp, id: NodeId, l: Core, r: Core) -> Core {
         match how {
             Compare::Nat => Core::BinOp(id, op, Box::new(l), Box::new(r)),
+            Compare::Int => {
+                let op = if op == BinOp::Ne { BinOp::INe } else { BinOp::IEq };
+                Core::BinOp(id, op, Box::new(l), Box::new(r))
+            }
             Compare::Bool => {
                 let l = self.bool_as_nat(l);
                 let r = self.bool_as_nat(r);
@@ -5499,7 +5553,7 @@ mod tests {
             Core::Assign(_, _, v) | Core::Demand(_, _, v) => vec![v],
             Core::While(_, cond, body) => vec![cond, body],
             // Truly childless leaves.
-            Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) | Core::Fail(..) => vec![],
+            Core::Nat(..) | Core::Int(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) | Core::Fail(..) => vec![],
         }
     }
 
@@ -6082,6 +6136,20 @@ mod tests {
         let helpers = count(&c, &|n| matches!(n, Core::LetRec { name, .. } if name.starts_with("$eq")));
         assert_eq!(helpers, 1, "{c:?}");
         assert!(matches!(crate::interp::eval(&c), Ok(crate::value::Value::Bool(true))));
+    }
+
+    #[test]
+    fn an_int_comparison_lowers_to_signed_binop_and_distinct_list_helper() {
+        let eq = core_of("int(3) == int(4)");
+        assert!(matches!(eq, Core::BinOp(_, BinOp::IEq, ..)), "expected IEq: {eq:?}");
+        let ne = core_of("int(3) != int(4)");
+        assert!(matches!(ne, Core::BinOp(_, BinOp::INe, ..)), "expected INe: {ne:?}");
+        let both = core_of("[1] == [2] && [int(3)] == [int(4)]");
+        let helpers = count(&both, &|n| matches!(n, Core::LetRec { name, .. } if name.starts_with("$eq")));
+        assert_eq!(helpers, 2, "List<Nat> and List<Int> must mint separate helpers: {both:?}");
+        assert_eq!(count(&both, &|n| matches!(n, Core::BinOp(_, BinOp::Eq, ..))), 1, "{both:?}");
+        assert_eq!(count(&both, &|n| matches!(n, Core::BinOp(_, BinOp::IEq, ..))), 1, "{both:?}");
+        assert!(matches!(crate::interp::eval(&both), Ok(crate::value::Value::Bool(false))));
     }
 
     /// The rxML `::` is the prelude's own cons cell, `$cons`, never a user-nameable `cons`: a program
