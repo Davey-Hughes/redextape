@@ -59907,3 +59907,32 @@ signed TM tape decoding, and extends the self-describing `.tm` fixture and forei
 - Cranelift, LLVM, `ll_text` and AOT lowering for signed ops and overflow traps (`signed-ints-pr4`).
 - Frontends, `{integer}` inference, casts, patterns, stdlib, hover, tree-sitter grammars, examples and language docs
   (`signed-ints-pr5` and `signed-ints-pr6`).
+
+#### SIGNED INTEGERS PR 3: LAMBDA ENCODING, COMBINATORS, DECODING AND FORCING (2026-12-21 UTC, lane `signed-ints-pr3`, on `main` at `05f0b322` (#339))
+
+The third leg of the signed-integer design (`docs/superpowers/specs/2026-12-17-signed-ints-design.md`, plan
+`docs/superpowers/plans/2026-12-18-signed-ints-pr3.md`) implements signed `Int` across the λ-calculus backend using a
+canonical sign-magnitude Scott pair `\s. s sign mag` (`sign` a Scott `Bool`, `mag` a Church numeral, `0` always
+`(false, 0)`), plus `Shape::Int` forcing for unread faulting expressions.
+
+##### WHAT LANDED
+
+- **Signed encoding and combinators.** `lambda/encode.rs` documents the canonical sign-magnitude representation and adds
+  `signed_int`, `iadd`, `isub`, `imul`, `idiv`, `imod`, `ieq`..`ige`, `nat_to_int`, and `int_to_nat`. Binary combinators
+  unpack each operand once to avoid call-by-name duplication, `mk_int` maintains canonical zero `(false, 0)`, and
+  division/modulo by zero or negative `int_to_nat` diverge to hit the step cap.
+- **Lowering and `Shape::Int` forcing.** `lambda/lower.rs` lowers `Core::Int` (guarded by `MAX_LAMBDA_INT_LITERAL`),
+  signed `Core::BinOp`s, and `int`/`nat` (`$int`/`$nat`) both directly and as first-class values. `lambda/force.rs`
+  implements `Shape::Int` forcing (`\v.\k. v (\s.\m. F_bool s (\s'. F_nat m (\m'. k (\sel. sel s' m'))))`) so unread
+  faulting `Int` bindings (including `int(1 / 0)` and compound `List<Int>`) diverge on λ just like `Nat`.
+- **Decoding and oracles.** `lambda/decode.rs` decodes `Value::Int` and `Ty::Int` (bare and compound), rejecting
+  non-canonical `(true, 0)` and out-of-range magnitudes while accepting `i64::MIN`..=`i64::MAX`. Tests cover combinator
+  reductions, independent foreign-reader decoding (`tests/lambda_foreign_reader.rs`), two-way and unread-`Demand` λ
+  oracles (`tests/lambda_oracle.rs`), and four-way agreement across reference, λ, unary TM, and binary TM
+  (`tests/three_way_oracle.rs`).
+
+##### WHAT REMAINS FOR LATER SIGNED-INTS PRS
+
+- Cranelift, LLVM, `ll_text` and AOT lowering for signed ops and overflow traps (`signed-ints-pr4`).
+- Frontends, `{integer}` inference, casts, patterns, stdlib, hover, tree-sitter grammars, examples and language docs
+  (`signed-ints-pr5` and `signed-ints-pr6`).

@@ -388,4 +388,74 @@ mod tests {
         let (_, path, _owner) = reduce_step(&t).expect("a redex exists");
         assert_eq!(path, vec![Dir::AppR, Dir::AbsBody]);
     }
+
+    #[test]
+    fn signed_add_and_sub_normalize_over_small_operands() {
+        use crate::core::BinOp;
+        for a in -4i64..=4 {
+            for b in -4i64..=4 {
+                let add = app(app(binop(BinOp::IAdd), signed_int(a)), signed_int(b));
+                assert_eq!(nf(&add), signed_int(a + b), "{a} + {b}");
+                let sub = app(app(binop(BinOp::ISub), signed_int(a)), signed_int(b));
+                assert_eq!(nf(&sub), signed_int(a - b), "{a} - {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn signed_mul_div_mod_normalize_and_truncate_toward_zero() {
+        use crate::core::BinOp;
+        for a in -7i64..=7 {
+            for b in -3i64..=3 {
+                let mul = app(app(binop(BinOp::IMul), signed_int(a)), signed_int(b));
+                assert_eq!(nf(&mul), signed_int(a * b), "{a} * {b}");
+                if b != 0 {
+                    let div = app(app(binop(BinOp::IDiv), signed_int(a)), signed_int(b));
+                    assert_eq!(nf(&div), signed_int(a / b), "{a} / {b}");
+                    let rem = app(app(binop(BinOp::IMod), signed_int(a)), signed_int(b));
+                    assert_eq!(nf(&rem), signed_int(a % b), "{a} % {b}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn signed_comparisons_normalize_to_booleans() {
+        use crate::core::BinOp;
+        let bool_term = |b: bool| if b { tru() } else { fls() };
+        for a in -3i64..=3 {
+            for b in -3i64..=3 {
+                let cases = [
+                    (BinOp::IEq, a == b),
+                    (BinOp::INe, a != b),
+                    (BinOp::ILt, a < b),
+                    (BinOp::ILe, a <= b),
+                    (BinOp::IGt, a > b),
+                    (BinOp::IGe, a >= b),
+                ];
+                for (op, expected) in cases {
+                    let t = app(app(binop(op), signed_int(a)), signed_int(b));
+                    assert_eq!(nf(&t), bool_term(expected), "{a} {op:?} {b}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn signed_conversions_normalize_and_negative_int_to_nat_diverges() {
+        use crate::core::BinOp;
+        assert_eq!(nf(&app(nat_to_int(), church(0))), signed_int(0));
+        assert_eq!(nf(&app(nat_to_int(), church(5))), signed_int(5));
+        assert_eq!(nf(&app(int_to_nat(), signed_int(0))), church(0));
+        assert_eq!(nf(&app(int_to_nat(), signed_int(5))), church(5));
+
+        for (label, term) in [
+            ("int_to_nat(-1)", app(int_to_nat(), signed_int(-1))),
+            ("idiv(7, 0)", app(app(binop(BinOp::IDiv), signed_int(7)), signed_int(0))),
+            ("imod(-7, 0)", app(app(binop(BinOp::IMod), signed_int(-7)), signed_int(0))),
+        ] {
+            let (_, status) = reduce_to_normal_form(&term, 10_000);
+            assert!(matches!(status, Status::HitCap), "{label} must diverge");
+        }
+    }
 }

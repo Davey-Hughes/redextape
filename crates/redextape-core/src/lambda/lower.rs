@@ -53,6 +53,12 @@ const MAX_LAMBDA_LOWER_DEPTH: u32 = 700;
 /// bounded, and running out of it aborts the whole module, every other leg with it.
 pub const MAX_LAMBDA_LITERAL: u64 = MAX_TERM_DEPTH as u64 - 2;
 
+/// The largest signed-literal magnitude the λ lowering accepts. Its sign-magnitude encoding
+/// `\s. s sign (church |v|)` sits four nodes deeper than the magnitude's spine (the numeral's
+/// two binders plus the outer `Abs` and `App` wrapping it), so a larger magnitude exceeds
+/// `MAX_TERM_DEPTH` on its own.
+pub const MAX_LAMBDA_INT_LITERAL: u64 = MAX_TERM_DEPTH as u64 - 4;
+
 // `lower` refuses nothing on shared-subterm grounds: `term.rs`'s `shift` and `subst` return their argument's
 // allocation when no free index is in range, and `reduce.rs`'s `depth_exceeds` reads a stored `depth`, so a
 // shared subterm's logical size is not paid per step.
@@ -361,6 +367,8 @@ fn resolve(name: &str, scope: &[String]) -> Option<LambdaTerm> {
         "tail" => Some(encode::tail()),
         "is_empty" => Some(encode::is_empty()),
         "chars" | "string" | "code" | "char" => Some(encode::identity()),
+        "int" => Some(encode::nat_to_int()),
+        "nat" => Some(encode::int_to_nat()),
         // The uncapturable aliases desugar-minted code calls (`desugar.rs`'s module doc) reach the encoders
         // of the names they alias. Never in `scope`: `$` names no binding.
         "$cons" => Some(encode::cons()),
@@ -369,6 +377,8 @@ fn resolve(name: &str, scope: &[String]) -> Option<LambdaTerm> {
         "$nil" => Some(encode::nil()),
         "$is_empty" => Some(encode::is_empty()),
         "$chars" | "$string" | "$code" | "$char" => Some(encode::identity()),
+        "$int" => Some(encode::nat_to_int()),
+        "$nat" => Some(encode::int_to_nat()),
         _ => None,
     }
 }
@@ -390,7 +400,7 @@ fn lower_expr(
             what: format!("a literal above {} (this one is {n})", crate::grouped(MAX_LAMBDA_LITERAL)),
         }),
         Core::Nat(_, n) => Ok(encode::church(*n)),
-        Core::Int(id, _) => Err(LowerError::Unsupported { node: *id, what: "signed integer literals".into() }),
+        Core::Int(id, v) => lower_int(*id, *v),
         Core::Bool(_, b) => Ok(if *b { encode::tru() } else { encode::fls() }),
         // A mutable variable in a region reads by projecting from the current store; everything else
         // resolves to a de Bruijn index (or a prelude encoder).
@@ -402,9 +412,6 @@ fn lower_expr(
             }
             let what = format!("unbound `{}`", source_name(name));
             resolve(name, scope).ok_or(LowerError::Unsupported { node: *id, what })
-        }
-        Core::BinOp(id, op, _, _) if op.is_signed() => {
-            Err(LowerError::Unsupported { node: *id, what: "signed integer operators".into() })
         }
         Core::BinOp(_, op, a, b) => {
             // `(binop la) lb`: `la` reaches its final place before `lb` is lowered, so `lb`'s entries
@@ -559,6 +566,19 @@ fn may_fault(node: &Core) -> bool {
         }
     }
     false
+}
+
+fn lower_int(id: NodeId, v: i64) -> Result<LambdaTerm, LowerError> {
+    if v.unsigned_abs() > MAX_LAMBDA_INT_LITERAL {
+        return Err(LowerError::Unsupported {
+            node: id,
+            what: format!(
+                "a signed integer literal with magnitude above {} (this one is {v})",
+                crate::grouped(MAX_LAMBDA_INT_LITERAL)
+            ),
+        });
+    }
+    Ok(encode::signed_int(v))
 }
 
 /// Lower a mutually recursive binding group as ONE fixpoint over an n-tuple, then project each
@@ -2423,6 +2443,74 @@ mod tests {
         assert!(nat_nodes(&core).contains(&(node, above)), "the decline must name the literal's own node");
     }
 
+    #[test]
+    fn a_signed_literal_above_the_bound_declines_and_the_bound_itself_lowers() {
+        for (id, v) in [(1, MAX_LAMBDA_INT_LITERAL as i64), (2, -(MAX_LAMBDA_INT_LITERAL as i64))] {
+            let term = lower(&Core::Int(id, v)).expect("the bound itself must lower");
+            assert_eq!(term.depth(), MAX_TERM_DEPTH, "bound term depth for {v}");
+            assert!(!crate::lambda::reduce::depth_exceeds(&term, MAX_TERM_DEPTH));
+        }
+
+        for v in [MAX_LAMBDA_INT_LITERAL as i64 + 1, -(MAX_LAMBDA_INT_LITERAL as i64 + 1), i64::MAX, i64::MIN] {
+            let lit_id = 42;
+            let core = Core::BinOp(10, BinOp::IAdd, Box::new(Core::Int(11, 1)), Box::new(Core::Int(lit_id, v)));
+            let Err(LowerError::Unsupported { node, what }) = lower(&core) else {
+                panic!("signed literal {v} above the bound must decline as unsupported");
+            };
+            assert_eq!(node, lit_id, "must blame the literal's own node for {v}");
+            assert_eq!(what, format!("a signed integer literal with magnitude above 2,996 (this one is {v})"));
+        }
+    }
+
+    fn eval_core(core: &Core, expected: &Value) -> Value {
+        let term = lower(core).expect("lowering failed");
+        let (nf, status) = reduce_to_normal_form(&term, MAX_REDUCTION_STEPS);
+        assert_eq!(status, crate::lambda::reduce::Status::Normalized, "did not normalize");
+        decode(&nf, expected).expect("normal form did not decode")
+    }
+
+    #[test]
+    fn signed_core_ops_and_conversions_lower_and_reduce() {
+        let op_cases = [
+            (BinOp::IAdd, -7, 10, Value::Int(3)),
+            (BinOp::ISub, 3, 10, Value::Int(-7)),
+            (BinOp::IMul, -3, 4, Value::Int(-12)),
+            (BinOp::IDiv, -13, 4, Value::Int(-3)),
+            (BinOp::IMod, -13, 4, Value::Int(-1)),
+            (BinOp::IEq, -5, -5, Value::Bool(true)),
+            (BinOp::IEq, -5, 5, Value::Bool(false)),
+            (BinOp::ILt, -5, -3, Value::Bool(true)),
+            (BinOp::ILt, 3, -5, Value::Bool(false)),
+        ];
+        for (op, a, b, expected) in op_cases {
+            let core = Core::BinOp(0, op, Box::new(Core::Int(1, a)), Box::new(Core::Int(2, b)));
+            assert_eq!(eval_core(&core, &expected), expected, "{op:?}({a}, {b})");
+        }
+
+        for name in ["int", "$int"] {
+            let core = Core::Apply(0, Box::new(Core::Var(1, name.to_string())), vec![Core::Nat(2, 5)]);
+            assert_eq!(eval_core(&core, &Value::Int(5)), Value::Int(5), "{name}(5)");
+        }
+        for name in ["nat", "$nat"] {
+            let core = Core::Apply(0, Box::new(Core::Var(1, name.to_string())), vec![Core::Int(2, 5)]);
+            assert_eq!(eval_core(&core, &Value::Nat(5)), Value::Nat(5), "{name}(5)");
+        }
+
+        assert_eq!(run_lambda("(|f| f(5))(int)"), Value::Int(5));
+
+        let binop_id = 100;
+        let left_id = 101;
+        let right_id = 102;
+        let core =
+            Core::BinOp(binop_id, BinOp::IAdd, Box::new(Core::Int(left_id, -3)), Box::new(Core::Int(right_id, 5)));
+        let (mapped, pairs) = lower_mapped(&core).expect("signed binop lowers");
+        assert_eq!(mapped.owner(), Some(binop_id));
+        let p_left = path_of(&pairs, left_id).expect("left Int node is mapped");
+        let p_right = path_of(&pairs, right_id).expect("right Int node is mapped");
+        assert_eq!(subterm_at(&mapped, p_left), Some(&encode::signed_int(-3)));
+        assert_eq!(subterm_at(&mapped, p_right), Some(&encode::signed_int(5)));
+    }
+
     /// The character twin of the test above: a character is a numeral, so `'\u{bb6}'` (2,998) lowers and
     /// `'\u{bb7}'` declines, and so does the `€` (8,364) inside `"a€"`. Each decline names a node whose
     /// `desugar_mapped` span is exactly that character's bytes, so the editor marks the character rather
@@ -2621,6 +2709,8 @@ mod tests {
             ("code(char(5))", "char"),
             ("code(head(chars(string([char(5)]))))", "chars"),
             ("code(head(chars(string([char(5)]))))", "string"),
+            ("nat(int(5))", "int"),
+            ("nat(int(5))", "nat"),
         ] {
             let src = format!("let mut a = 1; a = 2; let k = {k}; let mut {name} = 3; {name} = {name} + a; k + {name}");
             assert_eq!(run_lambda(&src), Value::Nat(10), "{src}");

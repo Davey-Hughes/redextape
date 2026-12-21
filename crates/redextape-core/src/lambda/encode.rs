@@ -1,6 +1,6 @@
-//! Church `Nat` and Scott `Bool`/`List` encodings as closed de Bruijn lambda-terms, plus the
-//! arithmetic, comparison, and list combinators the lowering uses. Behavioral correctness (these
-//! reduce to the right normal forms) is covered in `reduce.rs`'s tests.
+//! Church `Nat`, canonical sign-magnitude `Int`, and Scott `Bool`/`List` encodings as closed
+//! de Bruijn lambda-terms, plus the arithmetic, comparison, and list combinators the lowering uses.
+//! Behavioral correctness (these reduce to the right normal forms) is covered in `reduce.rs`'s tests.
 //!
 //! THESE COMBINATORS REQUIRE NORMAL-ORDER REDUCTION, and the sharpest reason is defined right here:
 //! `head`/`tail` pass a deliberately non-normalizing term (`diverge()`) as their `nil` branch on EVERY
@@ -9,6 +9,18 @@
 //! reason: `lower.rs` hands them both `if` branches unthunked, so call-by-value evaluates the branch not
 //! taken. `reduce.rs`'s module doc states the requirement in full, with the third reason (the
 //! call-by-name fixpoint combinator) and why confluence does not excuse it.
+//!
+//! Signed `Int` uses a canonical sign-magnitude Scott pair `\s. s sign mag` (de Bruijn
+//! `Abs(App(App(Var 0, sign), mag))`):
+//!
+//!   * `sign` is a Scott `Bool`: `fls()` (`\t.\f. f`) for `v >= 0`, `tru()` (`\t.\f. t`) for `v < 0`.
+//!   * `mag` is a Church numeral `church(|v|)` (`\f.\x. f^|v| x`).
+//!   * Both `sign` and `mag` are closed terms, so a normal form needs no shifting under `\s.`.
+//!   * Canonical zero invariant: `0` is ALWAYS `\s. s fls 0` (`(false, 0)`). `mk_int` normalizes
+//!     computed zeros, `iadd_sub`'s `|b| > |a|` branch guarantees a nonzero difference (`mb - ma >= 1`),
+//!     and `nat_to_int` hardcodes `fls()`, so `(true, 0)` is unreachable and a decoder must reject `(true, 0)`.
+//!   * Range: for `sign == false`, `mag <= i64::MAX`; for `sign == true`, `1 <= mag <= 2^63` (`2^63`
+//!     decodes to `i64::MIN`).
 //!
 //! THE ENCODINGS COLLIDE, so a normal form CANNOT be decoded without a result type supplied from
 //! outside. This is a property of the encodings, not a shortcoming of any particular decoder, and it
@@ -208,6 +220,129 @@ fn eq() -> LambdaTerm {
     abs("m", abs("n", app(app(and(), app(app(le(), var(1)), var(0))), app(app(le(), var(0)), var(1)))))
 }
 
+/// Canonical sign-magnitude `Int`: `\s. s sign (church |v|)`, with `sign = false` for `v >= 0`
+/// and `sign = true` for `v < 0`. Normal form; zero is always `\s. s false 0`.
+#[must_use]
+pub fn signed_int(v: i64) -> LambdaTerm {
+    let sign = if v < 0 { tru() } else { fls() };
+    abs("s", app(app(var(0), sign), church(v.unsigned_abs())))
+}
+
+/// `eq_bool = \p.\q. p q (not q)`
+fn eq_bool() -> LambdaTerm {
+    abs("p", abs("q", app(app(var(1), var(0)), app(not(), var(0)))))
+}
+
+/// `xor_bool = \p.\q. p (not q) q`
+fn xor_bool() -> LambdaTerm {
+    abs("p", abs("q", app(app(var(1), app(not(), var(0))), var(0))))
+}
+
+/// `mk_int = \neg.\mag. is_zero mag (\s. s false 0) (\s. s neg mag)`:
+/// enforces canonical zero so `(true, 0)` is unreachable from any reduced combinator.
+fn mk_int() -> LambdaTerm {
+    abs("neg", abs("mag", app(app(app(is_zero(), var(0)), signed_int(0)), abs("s", app(app(var(0), var(2)), var(1))))))
+}
+
+/// Unpack two `Int` operands once each: `\a.\b. a (\sa.\ma. b (\sb.\mb. body))`.
+/// Under `body`, de Bruijn indices are `mb = 0`, `sb = 1`, `ma = 2`, `sa = 3`.
+fn unpack_two_ints(body: LambdaTerm) -> LambdaTerm {
+    abs("a", abs("b", app(var(1), abs("sa", abs("ma", app(var(2), abs("sb", abs("mb", body))))))))
+}
+
+/// Signed addition (`flip_b == false`) or subtraction (`flip_b == true`).
+/// Unpacks `a` and `b` once so normal order never duplicates an unreduced operand.
+fn iadd_sub(flip_b: bool) -> LambdaTerm {
+    let (sa, ma, sb_raw, mb) = (var(3), var(2), var(1), var(0));
+    let sb = if flip_b { app(not(), sb_raw) } else { sb_raw };
+    let same_sign = app(app(eq_bool(), sa.clone()), sb.clone());
+    let sum_branch = app(app(mk_int(), sa.clone()), app(app(plus(), ma.clone()), mb.clone()));
+    let a_ge_b = app(app(mk_int(), sa), app(app(monus(), ma.clone()), mb.clone()));
+    let b_gt_a = app(app(pair(), sb), app(app(monus(), mb.clone()), ma.clone()));
+    let diff_branch = app(app(app(app(le(), mb), ma), a_ge_b), b_gt_a);
+    unpack_two_ints(app(app(same_sign, sum_branch), diff_branch))
+}
+
+fn iadd() -> LambdaTerm {
+    iadd_sub(false)
+}
+
+fn isub() -> LambdaTerm {
+    iadd_sub(true)
+}
+
+/// `imul = \a.\b. a (\sa.\ma. b (\sb.\mb. mk_int (xor_bool sa sb) (mult ma mb)))`
+fn imul() -> LambdaTerm {
+    let sign = app(app(xor_bool(), var(3)), var(1));
+    let mag = app(app(mult(), var(2)), var(0));
+    unpack_two_ints(app(app(mk_int(), sign), mag))
+}
+
+/// Shared zero-divisor guard and sign-magnitude dispatch for `idiv` and `imod`.
+fn idiv_or_imod(sign: LambdaTerm, pick: LambdaTerm) -> LambdaTerm {
+    let zero_div = app(is_zero(), var(0));
+    let q_or_r = app(app(app(div_mod_loop(), var(2)), var(0)), pick);
+    let res = app(app(mk_int(), sign), q_or_r);
+    unpack_two_ints(app(app(zero_div, diverge()), res))
+}
+
+/// `idiv = \a.\b. a (\sa.\ma. b (\sb.\mb. is_zero mb DIVERGE (mk_int (xor_bool sa sb) (div_mod_loop ma mb true))))`
+fn idiv() -> LambdaTerm {
+    idiv_or_imod(app(app(xor_bool(), var(3)), var(1)), tru())
+}
+
+/// `imod = \a.\b. a (\sa.\ma. b (\sb.\mb. is_zero mb DIVERGE (mk_int sa (div_mod_loop ma mb false))))`
+fn imod() -> LambdaTerm {
+    idiv_or_imod(var(3), fls())
+}
+
+/// `ieq = \a.\b. a (\sa.\ma. b (\sb.\mb. and (eq_bool sa sb) (eq ma mb)))`
+fn ieq() -> LambdaTerm {
+    let same_sign = app(app(eq_bool(), var(3)), var(1));
+    let same_mag = app(app(eq(), var(2)), var(0));
+    unpack_two_ints(app(app(and(), same_sign), same_mag))
+}
+
+/// `ine = \a.\b. not (ieq a b)`
+fn ine() -> LambdaTerm {
+    abs("a", abs("b", app(not(), app(app(ieq(), var(1)), var(0)))))
+}
+
+/// `ile = \a.\b. a (\sa.\ma. b (\sb.\mb. sa (sb (le mb ma) true) (sb false (le ma mb))))`
+fn ile() -> LambdaTerm {
+    let neg_a = app(app(var(1), app(app(le(), var(0)), var(2))), tru());
+    let pos_a = app(app(var(1), fls()), app(app(le(), var(2)), var(0)));
+    unpack_two_ints(app(app(var(3), neg_a), pos_a))
+}
+
+/// `ilt = \a.\b. not (ile b a)`
+fn ilt() -> LambdaTerm {
+    abs("a", abs("b", app(not(), app(app(ile(), var(0)), var(1)))))
+}
+
+/// `igt = \a.\b. not (ile a b)`
+fn igt() -> LambdaTerm {
+    abs("a", abs("b", app(not(), app(app(ile(), var(1)), var(0)))))
+}
+
+/// `ige = \a.\b. ile b a`
+fn ige() -> LambdaTerm {
+    abs("a", abs("b", app(app(ile(), var(0)), var(1))))
+}
+
+/// `nat_to_int = \n.\s. s false n`: injects a Church `Nat` into canonical `Int`.
+#[must_use]
+pub fn nat_to_int() -> LambdaTerm {
+    abs("n", abs("s", app(app(var(0), fls()), var(1))))
+}
+
+/// `int_to_nat = \x. x (\s.\m. s DIVERGE m)`: extracts magnitude for non-negative `Int`,
+/// diverging on negative inputs (hitting cap where strict backends fault).
+#[must_use]
+pub fn int_to_nat() -> LambdaTerm {
+    abs("x", app(var(0), abs("s", abs("m", app(app(var(1), diverge()), var(0))))))
+}
+
 /// The lambda-term implementing a Core binary operator.
 #[must_use]
 pub fn binop(op: BinOp) -> LambdaTerm {
@@ -223,17 +358,17 @@ pub fn binop(op: BinOp) -> LambdaTerm {
         BinOp::Ge => abs("m", abs("n", app(app(le(), var(0)), var(1)))),              // n <= m
         BinOp::Div => div(),
         BinOp::Mod => modulo(),
-        BinOp::IAdd
-        | BinOp::ISub
-        | BinOp::IMul
-        | BinOp::IDiv
-        | BinOp::IMod
-        | BinOp::IEq
-        | BinOp::INe
-        | BinOp::ILt
-        | BinOp::ILe
-        | BinOp::IGt
-        | BinOp::IGe => diverge(),
+        BinOp::IAdd => iadd(),
+        BinOp::ISub => isub(),
+        BinOp::IMul => imul(),
+        BinOp::IDiv => idiv(),
+        BinOp::IMod => imod(),
+        BinOp::IEq => ieq(),
+        BinOp::INe => ine(),
+        BinOp::ILt => ilt(),
+        BinOp::ILe => ile(),
+        BinOp::IGt => igt(),
+        BinOp::IGe => ige(),
     }
 }
 
@@ -264,9 +399,21 @@ mod tests {
     }
 
     #[test]
+    fn signed_int_has_canonical_sign_magnitude_shape() {
+        assert_eq!(signed_int(0), abs("s", app(app(var(0), fls()), church(0))));
+        assert_eq!(signed_int(3), abs("s", app(app(var(0), fls()), church(3))));
+        assert_eq!(signed_int(-3), abs("s", app(app(var(0), tru()), church(3))));
+        assert_eq!(signed_int(0).depth(), 5);
+        for n in [1i64, 2, 3, 7] {
+            let expected = u32::try_from(n).unwrap() + 4;
+            assert_eq!(signed_int(n).depth(), expected, "+{n}");
+            assert_eq!(signed_int(-n).depth(), expected, "-{n}");
+        }
+    }
+
+    #[test]
     fn binop_dispatches_arith_and_comparison() {
         use crate::core::BinOp;
-        // Smoke: every operator produces some closed term without panicking.
         for op in [
             BinOp::Add,
             BinOp::Sub,
@@ -279,8 +426,21 @@ mod tests {
             BinOp::Ge,
             BinOp::Div,
             BinOp::Mod,
+            BinOp::IAdd,
+            BinOp::ISub,
+            BinOp::IMul,
+            BinOp::IDiv,
+            BinOp::IMod,
+            BinOp::IEq,
+            BinOp::INe,
+            BinOp::ILt,
+            BinOp::ILe,
+            BinOp::IGt,
+            BinOp::IGe,
         ] {
-            let _ = binop(op);
+            assert_eq!(binop(op).maxfree(), 0, "{op:?} must be closed");
         }
+        assert_eq!(nat_to_int().maxfree(), 0);
+        assert_eq!(int_to_nat().maxfree(), 0);
     }
 }

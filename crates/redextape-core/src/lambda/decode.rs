@@ -32,13 +32,14 @@ use std::rc::Rc;
 pub fn decode(nf: &LambdaTerm, expected: &Value) -> Option<Value> {
     match expected {
         Value::Nat(_) => decode_church(nf).map(Value::Nat),
+        Value::Int(_) => decode_signed_int(nf),
         Value::Bool(_) => decode_bool(nf).map(Value::Bool),
         Value::Nil => decode_nil(nf),
         Value::Cons(h, t) => decode_cons(nf, h, t),
         // Any of the three says "a function here", and all three read the same opaque one.
         Value::Closure { .. } | Value::Builtin(_) | Value::Function => decode_function(nf),
-        // No first-class encoded value to compare against; `Value::Int` has no λ encoding yet.
-        Value::Int(_) | Value::Unit | Value::Box(_) => None,
+        // No first-class encoded value to compare against.
+        Value::Unit | Value::Box(_) => None,
     }
 }
 
@@ -90,6 +91,7 @@ fn decode_at(nf: &LambdaTerm, ty: &Ty, cx: &mut Cx<'_>, depth: usize) -> Option<
     match ty {
         // A `Char` is its code point and a `String` its `List<Char>` here, as on every backend.
         Ty::Nat | Ty::Char => decode_church(nf).map(Value::Nat),
+        Ty::Int => decode_signed_int(nf),
         Ty::Bool => decode_bool(nf).map(Value::Bool),
         // No encoding to read: `Unit` types statements (`while`, assignment), and a program of that
         // type has no value. Declaring it is legitimate, so the normal form is ignored, not rejected.
@@ -109,8 +111,8 @@ fn decode_at(nf: &LambdaTerm, ty: &Ty, cx: &mut Cx<'_>, depth: usize) -> Option<
         Ty::Fun(..) if fns == Functions::Opaque => decode_function(nf),
         // Refused by the plain decode, whose `None` is how `run --backend lambda` knows to print the term.
         // A bare type variable stays refused under `Opaque` too: it names no shape to check the term against.
-        // A `WithDefs` is only ever the root, which `decode_ty` peels; `Ty::Int` has no λ encoding yet.
-        Ty::Int | Ty::Fun(..) | Ty::Var(_) | Ty::WithDefs(..) => None,
+        // A `WithDefs` is only ever the root, which `decode_ty` peels.
+        Ty::Fun(..) | Ty::Var(_) | Ty::WithDefs(..) => None,
     }
 }
 
@@ -199,6 +201,34 @@ fn decode_church(t: &LambdaTerm) -> Option<u64> {
             _ => return None,
         }
     }
+}
+
+/// Convert a `(neg, mag)` sign-magnitude pair into `i64`, rejecting non-canonical `(true, 0)` and
+/// magnitudes outside `i64` range.
+fn signed_int_from_parts(neg: bool, mag: u64) -> Option<i64> {
+    if !neg {
+        return i64::try_from(mag).ok();
+    }
+    if mag == 0 {
+        return None;
+    }
+    if mag == (1u64 << 63) {
+        return Some(i64::MIN);
+    }
+    i64::try_from(mag).ok().map(|m| -m)
+}
+
+/// Canonical sign-magnitude `Int`: `\s. s sign mag` (`Abs(_, App(App(Var(0), sign), mag))`).
+fn decode_signed_int(t: &LambdaTerm) -> Option<Value> {
+    let Node::Abs(_, body) = t.node() else { return None };
+    let Node::App(s_sign, mag_term, _) = body.node() else { return None };
+    let Node::App(s_var, sign_term, _) = s_sign.node() else { return None };
+    if !matches!(s_var.node(), Node::Var(0)) {
+        return None;
+    }
+    let neg = decode_bool(sign_term)?;
+    let mag = decode_church(mag_term)?;
+    signed_int_from_parts(neg, mag).map(Value::Int)
 }
 
 /// Scott bool `\t.\f. t` (true) or `\t.\f. f` (false). `t` is index 1, `f` is index 0.
@@ -445,6 +475,13 @@ mod tests {
             let expected = Value::list_of_nats(&ns);
             prop_assert_eq!(decode(&nf, &expected), Some(expected.clone()));
         }
+
+        #[test]
+        fn signed_int_round_trips(v in -200i64..=200) {
+            let term = signed_int(v);
+            prop_assert_eq!(decode(&term, &Value::Int(0)), Some(Value::Int(v)));
+            prop_assert_eq!(decode_lambda_ty(&term, &Ty::Int), Some(Value::Int(v)));
+        }
     }
 
     /// The normal form of the Scott list of `items`, built directly, as `scott_list_nf` builds one of numerals.
@@ -498,5 +535,65 @@ mod tests {
             })
             .expect("spawns");
         assert_eq!(worker.join().expect("no stack overflow"), (true, false));
+    }
+
+    #[test]
+    fn decodes_signed_ints_and_rejects_non_canonical_negative_zero() {
+        for v in [0i64, 5, -1, -42] {
+            let term = signed_int(v);
+            assert_eq!(decode(&term, &Value::Int(0)), Some(Value::Int(v)), "decode {v}");
+            assert_eq!(decode_lambda_ty(&term, &Ty::Int), Some(Value::Int(v)), "decode_ty {v}");
+        }
+        let neg_zero = abs("s", app(app(var(0), tru()), church(0)));
+        assert_eq!(decode(&neg_zero, &Value::Int(0)), None);
+        assert_eq!(decode_lambda_ty(&neg_zero, &Ty::Int), None);
+
+        for wrong in [church(0), tru(), abs("s", var(0))] {
+            assert_eq!(decode(&wrong, &Value::Int(0)), None);
+            assert_eq!(decode_lambda_ty(&wrong, &Ty::Int), None);
+        }
+    }
+
+    #[test]
+    fn signed_int_from_parts_handles_i64_boundaries() {
+        assert_eq!(signed_int_from_parts(false, 0), Some(0));
+        assert_eq!(signed_int_from_parts(true, 0), None);
+        assert_eq!(signed_int_from_parts(false, i64::MAX.cast_unsigned()), Some(i64::MAX));
+        assert_eq!(signed_int_from_parts(false, 1 << 63), None);
+        assert_eq!(signed_int_from_parts(true, i64::MAX.cast_unsigned()), Some(-i64::MAX));
+        assert_eq!(signed_int_from_parts(true, 1 << 63), Some(i64::MIN));
+        assert_eq!(signed_int_from_parts(true, (1 << 63) + 1), None);
+        assert_eq!(signed_int_from_parts(true, u64::MAX), None);
+    }
+
+    #[test]
+    fn decodes_compound_signed_int_structures() {
+        let cases = [
+            (
+                scott_nf(vec![signed_int(-1), signed_int(0), signed_int(2)]),
+                cons_list(vec![Value::Int(-1), Value::Int(0), Value::Int(2)]),
+                Ty::List(Box::new(Ty::Int)),
+            ),
+            (
+                scott_nf(vec![signed_int(-3), tru()]),
+                cons_list(vec![Value::Int(-3), Value::Bool(true)]),
+                Ty::Tuple(vec![Ty::Int, Ty::Bool]),
+            ),
+            (
+                variant_nf(1, vec![signed_int(-7)]),
+                cons_list(vec![Value::Nat(1), Value::Int(-7)]),
+                crate::ty::declared("Option<Int>", &["enum Option<T> { None, Some(T) }"]),
+            ),
+            (
+                scott_nf(vec![signed_int(-5), fls()]),
+                cons_list(vec![Value::Int(-5), Value::Bool(false)]),
+                crate::ty::declared("Point", &["struct Point { x: Int, y: Bool }"]),
+            ),
+        ];
+        for (term, expected, ty) in cases {
+            assert_eq!(decode(&term, &expected), Some(expected.clone()));
+            assert_eq!(decode_lambda_ty(&term, &ty), Some(expected.clone()));
+            assert_eq!(decode_lambda_ty_opaque(&term, &ty), Some(expected));
+        }
     }
 }

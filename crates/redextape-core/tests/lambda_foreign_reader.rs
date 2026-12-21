@@ -139,7 +139,7 @@
 //! scope ("what it establishes today is narrower than its own title suggests"); the same applies here.
 //!
 //! Imports `lower` and `print_lambda` (the PRODUCER side — this test is about reading what they
-//! write), `run` (the reference), `parse`/`desugar` (the front end) and `Value`. Nothing else from
+//! write), `run`/`interp::eval` (the reference), `parse`/`desugar`/`Core` and `Value`. Nothing else from
 //! `redextape_core::lambda`: no `LambdaTerm`, no `parse_lambda`, no `reduce_*`, no `decode`, no
 //! `decode_lambda_ty`.
 
@@ -148,7 +148,9 @@
 // `#[cfg(test)]` modules, not the free helpers below, so the exemption is stated per target.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::pedantic)]
 
+use redextape_core::core::{BinOp, Core, NodeGen};
 use redextape_core::desugar::desugar;
+use redextape_core::interp;
 use redextape_core::lambda::{lower, print_lambda};
 use redextape_core::parser::parse;
 use redextape_core::ty::Ty;
@@ -493,8 +495,10 @@ fn foreign_reduce(t: &FTerm, src: &str) -> (FTerm, u64) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FTy {
     Nat,
+    Int,
     Bool,
     ListNat,
+    ListInt,
 }
 
 fn decode_nat(t: &FTerm) -> Option<u64> {
@@ -526,7 +530,31 @@ fn decode_bool(t: &FTerm) -> Option<bool> {
     }
 }
 
-fn decode_list_nat(t: &FTerm) -> Option<Value> {
+/// Decode a canonical sign-magnitude `Int` (`\s. s sign mag`), rejecting non-canonical `(true, 0)`.
+fn decode_int(t: &FTerm) -> Option<i64> {
+    // Under `\s.`, index 0 is `s`, and both `sign` and `mag` are closed terms (no shifting).
+    let Abs(body) = t else { return None };
+    let App(s_sign, mag_term) = body.as_ref() else { return None };
+    let App(s, sign_term) = s_sign.as_ref() else { return None };
+    if **s != Var(0) {
+        return None;
+    }
+    let neg = decode_bool(sign_term)?;
+    let mag = decode_nat(mag_term)?;
+    if neg {
+        if mag == 0 {
+            return None;
+        }
+        if mag == i64::MIN.unsigned_abs() {
+            return Some(i64::MIN);
+        }
+        i64::try_from(mag).ok().map(|m| -m)
+    } else {
+        i64::try_from(mag).ok()
+    }
+}
+
+fn decode_list_with(t: &FTerm, decode_elem: fn(&FTerm) -> Option<Value>) -> Option<Value> {
     // `nil = \n.\c. n` is index 1 under two binders. `cons h t = \n.\c. c h t` applies index 0 to
     // the two payloads, left-associated. Both payloads are CLOSED (every encoding above is a closed
     // term), so no shifting is needed to lift them out from under the two binders.
@@ -539,19 +567,29 @@ fn decode_list_nat(t: &FTerm) -> Option<Value> {
             if **c != Var(0) {
                 return None;
             }
-            let h = decode_nat(head)?;
-            let rest = decode_list_nat(tail)?;
-            Some(Value::Cons(Rc::new(Value::Nat(h)), Rc::new(rest)))
+            let h = decode_elem(head)?;
+            let rest = decode_list_with(tail, decode_elem)?;
+            Some(Value::Cons(Rc::new(h), Rc::new(rest)))
         }
         _ => None,
     }
 }
 
+fn decode_list_nat(t: &FTerm) -> Option<Value> {
+    decode_list_with(t, |h| decode_nat(h).map(Value::Nat))
+}
+
+fn decode_list_int(t: &FTerm) -> Option<Value> {
+    decode_list_with(t, |h| decode_int(h).map(Value::Int))
+}
+
 fn foreign_decode(t: &FTerm, ty: FTy) -> Option<Value> {
     match ty {
         FTy::Nat => decode_nat(t).map(Value::Nat),
+        FTy::Int => decode_int(t).map(Value::Int),
         FTy::Bool => decode_bool(t).map(Value::Bool),
         FTy::ListNat => decode_list_nat(t),
+        FTy::ListInt => decode_list_int(t),
     }
 }
 
@@ -567,6 +605,7 @@ fn foreign_decode(t: &FTerm, ty: FTy) -> Option<Value> {
 fn same_value(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Nat(x), Value::Nat(y)) => x == y,
+        (Value::Int(x), Value::Int(y)) => x == y,
         (Value::Bool(x), Value::Bool(y)) => x == y,
         (Value::Nil, Value::Nil) => true,
         (Value::Cons(h1, t1), Value::Cons(h2, t2)) => same_value(h1, h2) && same_value(t1, t2),
@@ -585,51 +624,97 @@ const CORPUS: &[(&str, FTy)] = &[
     ("head(cons(7, nil))", FTy::Nat),
     ("[1, 2, 3]", FTy::ListNat),
     ("is_empty(nil)", FTy::Bool),
+    ("int(5)", FTy::Int),
+    ("nat(int(5))", FTy::Nat),
     // Mutable state: these lower through `$store` binders, so they check those binders print parseably.
     ("let mut x = 1; x = x + 10; x = x * 2; x", FTy::Nat),
     ("let mut n = 4; let mut acc = 0; while n > 0 { acc = acc + 1; n = n - 1; } acc", FTy::Nat),
     ("fn count_down(n) { let mut acc = 0; while n > 0 { acc = acc + 1; n = n - 1; } acc } count_down(4)", FTy::Nat),
 ];
 
+fn assert_foreign_agrees_on_core(label: &str, core: &Core, ty: FTy, want: &Value) {
+    // PRODUCER side: our lowering and printer. Everything after this point is the foreign reader.
+    let term = match lower(core) {
+        Ok(t) => t,
+        Err(_) => panic!("`{label}`: lower failed"),
+    };
+    let text = print_lambda(&term);
+
+    // READER side.
+    let parsed =
+        foreign_parse(&text).unwrap_or_else(|e| panic!("`{label}`: foreign parse failed: {e}\nprinted text:\n{text}"));
+    let (nf, steps) = foreign_reduce(&parsed, label);
+    assert!(
+        steps > 0,
+        "`{label}`: the printed LOWERED term reduced in 0 steps, so this row does not exercise the reducer\nprinted text:\n{text}"
+    );
+    let got = foreign_decode(&nf, ty).unwrap_or_else(|| {
+        panic!("`{label}`: foreign decode as {ty:?} failed\nnormal form: {nf:?}\nprinted text:\n{text}")
+    });
+
+    assert!(
+        same_value(&got, want),
+        "`{label}`: foreign reader disagrees with the reference\n  foreign: {}\n  reference: {}\n  ({steps} β-steps, {} chars of printed text)\nprinted text:\n{text}",
+        format_value_capped(&got, &Ty::Var(0), usize::MAX).unwrap(),
+        format_value_capped(want, &Ty::Var(0), usize::MAX).unwrap(),
+        text.len()
+    );
+
+    println!("ok  {label}  ({steps} β-steps, depth {}, {} chars)", term_depth(&parsed), text.len());
+}
+
 #[test]
 fn foreign_reader_agrees_with_the_reference() {
     for (src, ty) in CORPUS {
-        // PRODUCER side: our front end, our lowering, our printer. Everything after this point is
-        // the foreign reader.
         let (program, diags) = parse(src);
         let program = program.unwrap_or_else(|| panic!("`{src}`: failed to parse: {diags:?}"));
         let core = desugar(&program);
-        let term = match lower(&core) {
-            Ok(t) => t,
-            Err(_) => panic!("`{src}`: lower failed"),
-        };
-        let text = print_lambda(&term);
-
-        // READER side.
-        let parsed = foreign_parse(&text)
-            .unwrap_or_else(|e| panic!("`{src}`: foreign parse failed: {e}\nprinted text:\n{text}"));
-        let (nf, steps) = foreign_reduce(&parsed, src);
-        assert!(
-            steps > 0,
-            "`{src}`: the printed LOWERED term reduced in 0 steps, so this row does not exercise the reducer\nprinted text:\n{text}"
-        );
-        let got = foreign_decode(&nf, *ty).unwrap_or_else(|| {
-            panic!("`{src}`: foreign decode as {ty:?} failed\nnormal form: {nf:?}\nprinted text:\n{text}")
-        });
-
         let want = match redextape_core::run(src) {
             Ok(v) => v,
             Err(e) => panic!("`{src}`: the reference did not produce a value: {e:?}"),
         };
+        assert_foreign_agrees_on_core(src, &core, *ty, &want);
+    }
+}
 
-        assert!(
-            same_value(&got, &want),
-            "`{src}`: foreign reader disagrees with the reference\n  foreign: {}\n  reference: {}\n  ({steps} β-steps, {} chars of printed text)\nprinted text:\n{text}",
-            format_value_capped(&got, &Ty::Var(0), usize::MAX).unwrap(),
-            format_value_capped(&want, &Ty::Var(0), usize::MAX).unwrap(),
-            text.len()
-        );
+#[test]
+fn foreign_reader_agrees_with_the_reference_on_signed_core_fixtures() {
+    // Reject non-canonical negative zero `(true, 0)` while accepting canonical `(false, 0)`.
+    let fls = abs(abs(Var(0)));
+    let tru = abs(abs(Var(1)));
+    let zero = abs(abs(Var(0)));
+    assert_eq!(decode_int(&abs(app(app(Var(0), fls), zero.clone()))), Some(0));
+    assert_eq!(decode_int(&abs(app(app(Var(0), tru), zero))), None);
 
-        println!("ok  {src}  ({steps} β-steps, depth {}, {} chars)", term_depth(&parsed), text.len());
+    let mut g = NodeGen::default();
+    let int = |g: &mut NodeGen, v: i64| Core::Int(g.fresh(), v);
+    let bin = |g: &mut NodeGen, op: BinOp, a: Core, b: Core| Core::BinOp(g.fresh(), op, Box::new(a), Box::new(b));
+    let mut list_core = Core::Var(g.fresh(), "$nil".into());
+    for elem in [-1i64, 0, 2].into_iter().rev() {
+        let head = int(&mut g, elem);
+        list_core = Core::Apply(g.fresh(), Box::new(Core::Var(g.fresh(), "$cons".into())), vec![head, list_core]);
+    }
+
+    let a1 = int(&mut g, -3);
+    let b1 = int(&mut g, 5);
+    let a2 = int(&mut g, 3);
+    let b2 = int(&mut g, 5);
+    let a3 = int(&mut g, -7);
+    let b3 = int(&mut g, 2);
+    let a4 = int(&mut g, -7);
+    let b4 = int(&mut g, 2);
+    let a5 = int(&mut g, -3);
+    let b5 = int(&mut g, 3);
+
+    for (label, core, ty) in [
+        ("-3 + 5", bin(&mut g, BinOp::IAdd, a1, b1), FTy::Int),
+        ("3 - 5", bin(&mut g, BinOp::ISub, a2, b2), FTy::Int),
+        ("-7 / 2", bin(&mut g, BinOp::IDiv, a3, b3), FTy::Int),
+        ("-7 % 2", bin(&mut g, BinOp::IMod, a4, b4), FTy::Int),
+        ("(-3) + 3", bin(&mut g, BinOp::IAdd, a5, b5), FTy::Int),
+        ("[-1, 0, 2]", list_core, FTy::ListInt),
+    ] {
+        let want = interp::eval(&core).unwrap_or_else(|e| panic!("`{label}`: reference failed: {e:?}"));
+        assert_foreign_agrees_on_core(label, &core, ty, &want);
     }
 }

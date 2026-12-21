@@ -34,8 +34,9 @@
 
 use proptest::prelude::*;
 use redextape_core::analysis::{TokenClass, classify};
-use redextape_core::core::Core;
+use redextape_core::core::{BinOp, Core, NodeGen};
 use redextape_core::desugar::desugar;
+use redextape_core::interp;
 use redextape_core::lambda::{LambdaRun, MAX_REDUCTION_STEPS, decode, decode_lambda_ty_opaque, run_lambda};
 use redextape_core::language::{Currying, Language, Options, ParseFor};
 use redextape_core::lexer::lex;
@@ -81,6 +82,40 @@ fn assert_three_way_in(language: Language, src: &str) {
     assert_three_way_with(language, Options::default(), src);
 }
 
+/// Run `core` through λ, Unary TM, and Binary TM and verify every leg's witness and `_opaque`
+/// type decodes agree with `rv`.
+fn assert_core_backends_agree(label: &str, core: &Core, ty: &Ty, rv: &Value) {
+    let lambda = run_lambda(core, MAX_REDUCTION_STEPS);
+    let tm = run_tm_fitted(core, &Unary::default(), TM_DEFAULT_CAPS).0;
+    // Decoded at the width `run_tm_fitted` settled on, a convention
+    // rather than a requirement (see this file's module doc).
+    let (btm, bwidth) = run_tm_fitted(core, &Binary::default(), TM_DEFAULT_CAPS);
+    match (lambda, tm, btm) {
+        (LambdaRun::Reduced(nf), TmRun::Ran { tapes }, TmRun::Ran { tapes: btapes }) => {
+            let want = rv.observable();
+            assert_eq!(decode(&nf, rv), Some(want.clone()), "reference vs λ disagree for: {label}");
+            assert_eq!(decode_lambda_ty_opaque(&nf, ty), Some(want.clone()), "λ's type decode for: {label}");
+            let uenc = Unary::default();
+            assert_eq!(
+                decode_tape_reason(&tapes, rv, &uenc).ok(),
+                Some(want.clone()),
+                "reference vs unary-TM disagree for: {label}"
+            );
+            assert_eq!(decode_tape_ty_opaque(&tapes, ty, &uenc), Some(want.clone()), "unary-TM's type decode: {label}");
+            let benc = Binary::at(bwidth.expect("Binary::field_width() is always Some"));
+            assert_eq!(
+                decode_tape_reason(&btapes, rv, &benc).ok(),
+                Some(want.clone()),
+                "reference vs binary-TM disagree: {label}"
+            );
+            assert_eq!(decode_tape_ty_opaque(&btapes, ty, &benc), Some(want), "binary-TM's type decode: {label}");
+        }
+        (l, t, b) => panic!(
+            "backend oracle mismatch for {label}:\n  reference=Ok({rv:?})\n  lambda={l:?}\n  unary-tm={t:?}\n  binary-tm={b:?}"
+        ),
+    }
+}
+
 /// `assert_three_way_in` with `src` parsed under `options`, on every leg including the reference.
 fn assert_three_way_with(language: Language, options: Options, src: &str) {
     let reference = run_with(language, options, src);
@@ -88,35 +123,15 @@ fn assert_three_way_with(language: Language, options: Options, src: &str) {
     let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in {src:?}: {e:?}"));
     let core = desugar(&prog);
     assert_mints_no_bindable_name(language, src, &core);
-    let lambda = run_lambda(&core, MAX_REDUCTION_STEPS);
-    let tm = run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0;
-    // Decoded at the width `run_tm_fitted` settled on, a convention
-    // rather than a requirement (see this file's module doc).
-    let (btm, bwidth) = run_tm_fitted(&core, &Binary::default(), TM_DEFAULT_CAPS);
-    match (reference, lambda, tm, btm) {
-        (Ok(rv), LambdaRun::Reduced(nf), TmRun::Ran { tapes }, TmRun::Ran { tapes: btapes }) => {
-            let want = rv.observable();
-            assert_eq!(decode(&nf, &rv), Some(want.clone()), "reference vs λ disagree for: {src}");
-            assert_eq!(decode_lambda_ty_opaque(&nf, &ty), Some(want.clone()), "λ's type decode for: {src}");
-            let uenc = Unary::default();
-            assert_eq!(
-                decode_tape_reason(&tapes, &rv, &uenc).ok(),
-                Some(want.clone()),
-                "reference vs unary-TM disagree for: {src}"
-            );
-            assert_eq!(decode_tape_ty_opaque(&tapes, &ty, &uenc), Some(want.clone()), "unary-TM's type decode: {src}");
-            let benc = Binary::at(bwidth.expect("Binary::field_width() is always Some"));
-            assert_eq!(
-                decode_tape_reason(&btapes, &rv, &benc).ok(),
-                Some(want.clone()),
-                "reference vs binary-TM disagree: {src}"
-            );
-            assert_eq!(decode_tape_ty_opaque(&btapes, &ty, &benc), Some(want), "binary-TM's type decode: {src}");
-        }
-        (r, l, t, b) => panic!(
-            "backend oracle mismatch for {src}:\n  reference={r:?}\n  lambda={l:?}\n  unary-tm={t:?}\n  binary-tm={b:?}"
-        ),
-    }
+    let Ok(rv) = &reference else {
+        let lambda = run_lambda(&core, MAX_REDUCTION_STEPS);
+        let tm = run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0;
+        let btm = run_tm_fitted(&core, &Binary::default(), TM_DEFAULT_CAPS).0;
+        panic!(
+            "backend oracle mismatch for {src}:\n  reference={reference:?}\n  lambda={lambda:?}\n  unary-tm={tm:?}\n  binary-tm={btm:?}"
+        );
+    };
+    assert_core_backends_agree(src, &core, &ty, rv);
 }
 
 /// Panics if `core` names anything a program could bind: every `Var`, `Assign` target and binder
@@ -198,6 +213,19 @@ fn assert_three_way_diverges(src: &str) {
     assert_three_way_diverges_in(Language::Redextape, src);
 }
 
+/// Assert λ, Unary TM, and Binary TM all hit cap on a faulting `Core` program.
+fn assert_core_backends_diverge(label: &str, core: &Core) {
+    let lambda = run_lambda(core, 20_000);
+    let tm = run_tm_fitted(core, &Unary::default(), TmCaps { steps: 20_000, cells: 20_000 }).0;
+    let btm = run_tm_fitted(core, &Binary::default(), TmCaps { steps: 20_000, cells: 20_000 }).0;
+    match (lambda, tm, btm) {
+        (LambdaRun::HitCap, TmRun::HitCap, TmRun::HitCap) => {}
+        (l, t, b) => panic!(
+            "expected λ and both TM legs to diverge on {label}:\n  lambda={l:?}\n  unary-tm={t:?}\n  binary-tm={b:?}"
+        ),
+    }
+}
+
 /// `assert_three_way_diverges` over `src` written in `language`.
 fn assert_three_way_diverges_in(language: Language, src: &str) {
     assert_three_way_diverges_with(language, Options::default(), src);
@@ -208,15 +236,15 @@ fn assert_three_way_diverges_with(language: Language, options: Options, src: &st
     let reference = run_with(language, options, src);
     let core = desugar(&parsed_with(language, options, src, &reference));
     assert_mints_no_bindable_name(language, src, &core);
-    let lambda = run_lambda(&core, 20_000);
-    let tm = run_tm_fitted(&core, &Unary::default(), TmCaps { steps: 20_000, cells: 20_000 }).0;
-    let btm = run_tm_fitted(&core, &Binary::default(), TmCaps { steps: 20_000, cells: 20_000 }).0;
-    match (reference, lambda, tm, btm) {
-        (Err(RunError::Runtime(_)), LambdaRun::HitCap, TmRun::HitCap, TmRun::HitCap) => {}
-        (r, l, t, b) => panic!(
-            "expected reference/λ/both TM legs to diverge on {src}:\n  reference={r:?}\n  lambda={l:?}\n  unary-tm={t:?}\n  binary-tm={b:?}"
-        ),
+    if !matches!(reference, Err(RunError::Runtime(_))) {
+        let lambda = run_lambda(&core, 20_000);
+        let tm = run_tm_fitted(&core, &Unary::default(), TmCaps { steps: 20_000, cells: 20_000 }).0;
+        let btm = run_tm_fitted(&core, &Binary::default(), TmCaps { steps: 20_000, cells: 20_000 }).0;
+        panic!(
+            "expected reference/λ/both TM legs to diverge on {src}:\n  reference={reference:?}\n  lambda={lambda:?}\n  unary-tm={tm:?}\n  binary-tm={btm:?}"
+        );
     }
+    assert_core_backends_diverge(src, &core);
 }
 
 /// A program the λ backend refuses to lower in v1 (`LowerError`),
@@ -7078,4 +7106,176 @@ fn ml_option_pipe_as_demos_stay_synced_with_every_copy() {
         ("ML_OPTION_PIPE_AS_LETTER_DEMOS", ML_OPTION_PIPE_AS_LETTER_DEMOS.len()),
         ("ML_OPTION_PIPE_AS_FAULT_DEMOS", ML_OPTION_PIPE_AS_FAULT_DEMOS.len()),
     ]);
+}
+
+mod signed_core {
+    use super::*;
+    use redextape_core::core::NodeId;
+    use std::cell::RefCell;
+
+    #[derive(Default)]
+    pub struct Builder(RefCell<NodeGen>);
+
+    impl Builder {
+        pub fn fresh(&self) -> NodeId {
+            self.0.borrow_mut().fresh()
+        }
+
+        pub fn int(&self, v: i64) -> Core {
+            Core::Int(self.fresh(), v)
+        }
+
+        pub fn nat(&self, v: u64) -> Core {
+            Core::Nat(self.fresh(), v)
+        }
+
+        pub fn bool_(&self, b: bool) -> Core {
+            Core::Bool(self.fresh(), b)
+        }
+
+        pub fn bin(&self, op: BinOp, a: Core, b: Core) -> Core {
+            Core::BinOp(self.fresh(), op, Box::new(a), Box::new(b))
+        }
+
+        pub fn ap(&self, callee: &str, args: Vec<Core>) -> Core {
+            Core::Apply(self.fresh(), Box::new(self.var(callee)), args)
+        }
+
+        pub fn var(&self, name: &str) -> Core {
+            Core::Var(self.fresh(), name.into())
+        }
+
+        pub fn lam(&self, params: &[&str], body: Core) -> Core {
+            Core::Lambda(self.fresh(), params.iter().map(|s| (*s).to_string()).collect(), Box::new(body))
+        }
+
+        pub fn list_of(&self, elems: Vec<Core>) -> Core {
+            let mut acc = self.var("$nil");
+            for elem in elems.into_iter().rev() {
+                acc = self.ap("$cons", vec![elem, acc]);
+            }
+            acc
+        }
+    }
+
+    pub fn check_value(label: &str, core: &Core, ty: &Ty) -> Value {
+        let rv = interp::eval(core).unwrap_or_else(|e| panic!("{label}: reference failed: {e:?}"));
+        assert_core_backends_agree(label, core, ty, &rv);
+        rv
+    }
+
+    pub fn check_fault(label: &str, core: &Core) {
+        let reference = interp::eval(core);
+        assert!(reference.is_err(), "{label}: expected reference RuntimeError, got {reference:?}");
+        assert_core_backends_diverge(label, core);
+    }
+}
+
+#[test]
+fn four_way_oracle_on_signed_core_programs() {
+    use signed_core::{Builder, check_fault, check_value};
+
+    let b = Builder::default();
+
+    // Signed arithmetic, canonical zeros, and truncating `/` and `%` across all four sign quadrants.
+    // Every value and intermediate fits Unary's -32..=31 range.
+    for (label, op, lhs, rhs) in [
+        ("-3 + 5", BinOp::IAdd, -3, 5),
+        ("3 - 5", BinOp::ISub, 3, 5),
+        ("-3 - -5", BinOp::ISub, -3, -5),
+        ("-3 * 4", BinOp::IMul, -3, 4),
+        ("-3 * -4", BinOp::IMul, -3, -4),
+        ("-3 * 0", BinOp::IMul, -3, 0),
+        ("-3 + 3", BinOp::IAdd, -3, 3),
+        ("-5 - -5", BinOp::ISub, -5, -5),
+        ("7 / 2", BinOp::IDiv, 7, 2),
+        ("-7 / 2", BinOp::IDiv, -7, 2),
+        ("7 / -2", BinOp::IDiv, 7, -2),
+        ("-7 / -2", BinOp::IDiv, -7, -2),
+        ("7 % 2", BinOp::IMod, 7, 2),
+        ("-7 % 2", BinOp::IMod, -7, 2),
+        ("7 % -2", BinOp::IMod, 7, -2),
+        ("-7 % -2", BinOp::IMod, -7, -2),
+        ("-1 / 2", BinOp::IDiv, -1, 2),
+        ("-4 % 2", BinOp::IMod, -4, 2),
+    ] {
+        check_value(label, &b.bin(op, b.int(lhs), b.int(rhs)), &Ty::Int);
+    }
+
+    // All six signed comparisons across negative, zero, and positive pairs (including unequal negatives).
+    for op in [BinOp::IEq, BinOp::INe, BinOp::ILt, BinOp::ILe, BinOp::IGt, BinOp::IGe] {
+        for (lhs, rhs) in
+            [(-5, -2), (-3, -3), (-2, -5), (-3, 0), (-3, 2), (0, -2), (0, 0), (0, 2), (2, -3), (2, 2), (2, 5)]
+        {
+            check_value(&format!("{op:?}({lhs}, {rhs})"), &b.bin(op, b.int(lhs), b.int(rhs)), &Ty::Bool);
+        }
+    }
+
+    // `int`/`nat` conversions.
+    for (label, core, ty) in [
+        ("int(0)", b.ap("int", vec![b.nat(0)]), Ty::Int),
+        ("int(6)", b.ap("$int", vec![b.nat(6)]), Ty::Int),
+        ("nat(0)", b.ap("nat", vec![b.int(0)]), Ty::Nat),
+        ("nat(6)", b.ap("$nat", vec![b.int(6)]), Ty::Nat),
+    ] {
+        check_value(label, &core, &ty);
+    }
+
+    // Compound `List<Int>` [-2, 0, 3] and `(Int, Bool)` tuple (-3, true).
+    let list_core = b.list_of(vec![b.int(-2), b.int(0), b.int(3)]);
+    check_value("list_int", &list_core, &Ty::List(Box::new(Ty::Int)));
+    let tuple_core = b.list_of(vec![b.int(-3), b.bool_(true)]);
+    check_value("tuple_int_bool", &tuple_core, &Ty::Tuple(vec![Ty::Int, Ty::Bool]));
+
+    // Recursive `LetRec` signed sum: -3 + -2 + -1 + 0 = -6.
+    let cond = b.bin(BinOp::IEq, b.var("n"), b.int(0));
+    let rec_step = b.bin(BinOp::IAdd, b.var("n"), b.ap("sum", vec![b.bin(BinOp::IAdd, b.var("n"), b.int(1))]));
+    let sum_fn = b.lam(&["n"], Core::If(b.fresh(), Box::new(cond), Box::new(b.int(0)), Box::new(rec_step)));
+    let sum_core = Core::LetRec {
+        id: b.fresh(),
+        name: "sum".into(),
+        value: Box::new(sum_fn),
+        body: Box::new(b.ap("sum", vec![b.int(-3)])),
+    };
+    assert_eq!(check_value("letrec_sum", &sum_core, &Ty::Int), Value::Int(-6));
+
+    // `let mut` / `while` signed accumulator: 1 + (-2 + -1 + 0 + 1) = -1.
+    let loop_cond = b.bin(BinOp::ILe, b.var("i"), b.int(1));
+    let add_acc = Core::Assign(b.fresh(), "acc".into(), Box::new(b.bin(BinOp::IAdd, b.var("acc"), b.var("i"))));
+    let inc_i = Core::Assign(b.fresh(), "i".into(), Box::new(b.bin(BinOp::IAdd, b.var("i"), b.int(1))));
+    let loop_body = Core::Seq(
+        b.fresh(),
+        Box::new(add_acc),
+        Box::new(Core::Seq(b.fresh(), Box::new(inc_i), Box::new(Core::Unit(b.fresh())))),
+    );
+    let while_node = Core::While(b.fresh(), Box::new(loop_cond), Box::new(loop_body));
+    let acc_body = Core::Seq(b.fresh(), Box::new(while_node), Box::new(b.var("acc")));
+    let while_core = Core::Let {
+        id: b.fresh(),
+        name: "i".into(),
+        mutable: true,
+        value: Box::new(b.int(-2)),
+        body: Box::new(Core::Let {
+            id: b.fresh(),
+            name: "acc".into(),
+            mutable: true,
+            value: Box::new(b.int(1)),
+            body: Box::new(acc_body),
+        }),
+    };
+    assert_eq!(check_value("while_acc", &while_core, &Ty::Int), Value::Int(-1));
+
+    // Fault parity: 7 / 0, -7 % 0, nat(-1).
+    for (label, core) in [
+        ("7 / 0", b.bin(BinOp::IDiv, b.int(7), b.int(0))),
+        ("-7 % 0", b.bin(BinOp::IMod, b.int(-7), b.int(0))),
+        ("nat(-1)", b.ap("nat", vec![b.int(-1)])),
+    ] {
+        check_fault(label, &core);
+    }
+
+    // Surface `.rxt` four-way checks.
+    for src in ["int(5)", "nat(int(5))", "int(2) == int(2)", "int(2) != int(3)", "[int(1), int(2)]"] {
+        assert_three_way(src);
+    }
 }

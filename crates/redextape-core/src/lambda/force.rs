@@ -118,8 +118,18 @@ fn build_forcer(shape: &Shape, names: &mut Names, fixes: &mut Vec<Option<String>
             let no = lam(&k2, ap(v(&k2), closed(encode::fls())));
             lam(&val, lam(&k, ap3(v(&val), yes, no, v(&k))))
         }
-        // `Int` has no λ encoding yet, so its forcer passes the value through like `Opaque`.
-        Shape::Int | Shape::Opaque => lam(&val, lam(&k, ap(v(&k), v(&val)))),
+        // `v (\s.\m. F_bool s (\s'. F_nat m (\m'. k (\sel. sel s' m'))))`: walk both the sign and
+        // magnitude of the canonical `(Bool, Church Nat)` pair, so a fault in `v` itself, its sign,
+        // or its magnitude (such as `int(1 / 0)`) happens even when `k` drops the result.
+        Shape::Int => {
+            let (s, m, s2, m2, sel) =
+                (names.fresh("s"), names.fresh("m"), names.fresh("s"), names.fresh("m"), names.fresh("sel"));
+            let rebuilt = lam(&sel, ap2(v(&sel), v(&s2), v(&m2)));
+            let walk_m = ap2(build_forcer(&Shape::Nat, names, fixes), v(&m), lam(&m2, ap(v(&k), rebuilt)));
+            let walk_s = ap2(build_forcer(&Shape::Bool, names, fixes), v(&s), lam(&s2, walk_m));
+            lam(&val, lam(&k, ap(v(&val), lam(&s, lam(&m, walk_s)))))
+        }
+        Shape::Opaque => lam(&val, lam(&k, ap(v(&k), v(&val)))),
         // `fix (\rec.\l.\k. l (\k. k nil) (\h.\t.\k. F h (\h'. rec t (\t'. k (cons h' t')))) k)`.
         Shape::List(elem) => {
             let elem = build_forcer(elem, names, fixes);
@@ -245,11 +255,17 @@ mod tests {
     fn a_forcer_hands_on_the_value_it_walked() {
         let cases = [
             (Shape::Nat, encode::church(3)),
+            (Shape::Int, encode::signed_int(0)),
+            (Shape::Int, encode::signed_int(3)),
+            (Shape::Int, encode::signed_int(-3)),
             (Shape::Bool, encode::fls()),
             (Shape::List(Box::new(Shape::Nat)), list(vec![encode::church(1), encode::church(2)])),
+            (Shape::List(Box::new(Shape::Int)), list(vec![encode::signed_int(-1), encode::signed_int(2)])),
             (Shape::Cells(vec![Shape::Nat, Shape::Bool]), list(vec![encode::church(4), encode::tru()])),
+            (Shape::Cells(vec![Shape::Int, Shape::Bool]), list(vec![encode::signed_int(-2), encode::fls()])),
             (Shape::Cells(vec![]), encode::nil()),
             (Shape::Sum(vec![vec![], vec![Shape::Nat]]), variant(1, vec![encode::church(5)])),
+            (Shape::Sum(vec![vec![], vec![Shape::Int]]), variant(1, vec![encode::signed_int(-4)])),
             (Shape::Sum(vec![vec![], vec![Shape::Nat]]), variant(0, vec![])),
         ];
         for (shape, value) in cases {
@@ -276,17 +292,26 @@ mod tests {
     fn a_forcer_finds_a_fault_anywhere_in_its_value() {
         let nat = || encode::church(2);
         let nats = Shape::List(Box::new(Shape::Nat));
+        let ints = Shape::List(Box::new(Shape::Int));
         assert_walks_to(&Shape::Nat, nat(), |x| app(encode::succ(), x));
+        assert_walks_to(&Shape::Int, encode::signed_int(-2), |x| x);
+        assert_walks_to(&Shape::Int, encode::fls(), |s| abs("sel", app(app(var(0), s), encode::church(2))));
+        assert_walks_to(&Shape::Int, nat(), |m| app(encode::nat_to_int(), m));
         assert_walks_to(&Shape::Bool, encode::tru(), |x| x);
         assert_walks_to(&nats, nat(), |x| list(vec![x, encode::church(1)]));
         assert_walks_to(&nats, nat(), |x| list(vec![encode::church(1), x]));
         assert_walks_to(&nats, encode::nil(), |x| app(app(encode::cons(), encode::church(1)), x));
+        assert_walks_to(&ints, nat(), |m| list(vec![encode::signed_int(-1), app(encode::nat_to_int(), m)]));
         let pair = Shape::Cells(vec![Shape::Nat, Shape::Bool]);
         assert_walks_to(&pair, nat(), |x| list(vec![x, encode::tru()]));
         assert_walks_to(&pair, encode::fls(), |x| list(vec![encode::church(4), x]));
+        let int_pair = Shape::Cells(vec![Shape::Int, Shape::Bool]);
+        assert_walks_to(&int_pair, nat(), |m| list(vec![app(encode::nat_to_int(), m), encode::tru()]));
         let option = Shape::Sum(vec![vec![], vec![Shape::Nat]]);
         assert_walks_to(&option, nat(), |x| variant(1, vec![x]));
         assert_walks_to(&option, variant(0, vec![]), |x| x);
+        let int_option = Shape::Sum(vec![vec![], vec![Shape::Int]]);
+        assert_walks_to(&int_option, encode::signed_int(-1), |x| variant(1, vec![x]));
     }
 
     /// `Tree = Leaf | Node(Tree, Nat, Tree)`, as `desugar` shapes it.
