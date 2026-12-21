@@ -63,7 +63,7 @@ describe('a link at start-up, whole, with no workspace stored', () => {
   it('puts back the first-load views on undo: the source above the TM view', async () => {
     await userEvent.click(undoButton() as HTMLButtonElement)
     expect(noticeText()).toBe('put back the program and the workspace')
-    expect(view.state.doc.toString()).toBe('let x = 40; x + 2')
+    expect(view.state.doc.toString()).toBe('let x: Nat = 40; x + 2')
     expect(mounted()).toEqual(['source', 'tm-0'])
     expect(storedLayout().tree).toEqual({
       kind: 'split',

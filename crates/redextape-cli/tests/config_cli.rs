@@ -284,7 +284,7 @@ fn a_configured_encoding_applies_to_a_tm_emit() {
 #[test]
 fn a_configured_field_width_reaches_the_emitted_header_and_the_flag_beats_it() {
     let root = tree("emit-fw-config", "[emit]\nfield-width = 8\n");
-    std::fs::write(root.join("p.rxt"), "1 + 2\n").unwrap();
+    std::fs::write(root.join("p.rxt"), "let a: Nat = 1; a + 2\n").unwrap();
     let emit = |args: &[&str]| {
         let out = Command::cargo_bin("redextape").unwrap().current_dir(&root).args(args).output().unwrap();
         assert_eq!(
@@ -317,7 +317,7 @@ fn a_configured_field_width_reaches_the_emitted_header_and_the_flag_beats_it() {
 #[test]
 fn an_out_of_range_field_width_flag_is_refused_and_writes_nothing() {
     let root = tree("emit-fw-range", "");
-    std::fs::write(root.join("p.rxt"), "1 + 2\n").unwrap();
+    std::fs::write(root.join("p.rxt"), "let a: Nat = 1; a + 2\n").unwrap();
     // Above the ceiling, and `usize::MAX`: below 1 there is only 0, the auto-fit sentinel.
     for bad in ["65", "18446744073709551615"] {
         let dest = root.join(format!("p-{bad}.tm"));
@@ -373,8 +373,8 @@ fn an_out_of_range_field_width_flag_is_refused_and_writes_nothing() {
 fn a_field_width_below_the_search_floor_emits_a_file_that_reads_back() {
     for (config, src, encoding, width, value) in [
         ("", "0", "unary", "1", "0"),
-        ("", "1 + 2", "binary", "2", "3"),
-        ("", "1 + 2", "binary", "3", "3"),
+        ("", "let a: Nat = 1; a + 2", "binary", "2", "3"),
+        ("", "let a: Nat = 1; a + 2", "binary", "3", "3"),
         ("[emit]\nencoding = \"unary\"\nfield-width = 1\n", "0", "unary", "1", "0"),
     ] {
         let from_key = !config.is_empty();
@@ -444,7 +444,7 @@ fn a_narrow_pin_that_does_not_fit_is_the_overflow_refusal_and_writes_nothing() {
 #[test]
 fn a_pinned_field_width_can_refuse_what_auto_fit_accepts() {
     let root = tree("emit-fw", "");
-    std::fs::write(root.join("p.rxt"), "40 + 2\n").unwrap();
+    std::fs::write(root.join("p.rxt"), "let a: Nat = 40; a + 2\n").unwrap();
     let pinned = Command::cargo_bin("redextape")
         .unwrap()
         .current_dir(&root)

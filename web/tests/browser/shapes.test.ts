@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import init, { compile, tapeNames } from '../../../pkg/redextape_wasm.js'
-import { FRAME_BYTES, SPAN_WIRE_BYTES } from '../../src/protocol'
+import { FRAME_BYTES, RXM_WINDOW, SPAN_WIRE_BYTES } from '../../src/protocol'
 import { decorationRanges } from '../../src/spans'
-import type { LambdaState, TmProgram, TmState } from '../../src/types'
+import type { LambdaState, RxmState, RxmWindow, TmProgram, TmState } from '../../src/types'
 
 /**
  * THE `types.ts` SHAPES THIS FILE READS ARE MEASURED HERE, NOT DESIGNED. `pkg`'s generated declarations
@@ -13,6 +13,12 @@ type Session = {
   lambdaState(byteBudget: number): LambdaState
   tmProgram(): TmProgram
   tmState(radius: number): TmState
+  rxmState(window: RxmWindow): RxmState
+  rxmValue(): unknown
+  stepRxm(): boolean
+  runLambda(budget: number): string
+  lambdaValue(): unknown
+  tmValue(): unknown
   stepTm(): boolean
   free(): void
 }
@@ -28,7 +34,7 @@ describe('wire shapes', () => {
   // `[Span, TokenClass]` tuples would fail the type; bytes of the wrong layout would fail the read.
   it('a λ frame’s spans arrive as one byte string that reads back as ranges', async () => {
     await init()
-    const { session } = compile('let x = 40; x + 2', 'unary') as { session: Session | null }
+    const { session } = compile('let x: Nat = 40; x + 2', 'unary') as { session: Session | null }
     expect(session).not.toBeNull()
     if (!session) return
     const frame = session.lambdaState(FRAME_BYTES)
@@ -43,7 +49,7 @@ describe('wire shapes', () => {
 
   it('tmProgram and tmState arrive in the shapes types.ts declares', async () => {
     await init()
-    const { session } = compile('let x = 40; x + 2', 'unary') as { session: Session | null }
+    const { session } = compile('let x: Nat = 40; x + 2', 'unary') as { session: Session | null }
     expect(session).not.toBeNull()
     if (!session) return
 
@@ -122,6 +128,22 @@ describe('wire shapes', () => {
     expect(second.window.map((tape) => typeof tape)).toEqual(['string', 'string', 'string', 'string', 'string'])
     expect(second.window[0]?.length).toBeGreaterThan(0)
 
+    session.free()
+  })
+
+  it('renders signed Int words and agrees on -42 across λ, rxm and binary TM', async () => {
+    await init()
+    const { session } = compile('let x = -40; x - 2', 'binary') as { session: Session | null }
+    expect(session).not.toBeNull()
+    if (!session) return
+    while (session.stepRxm()) {}
+    const locals = session.rxmState(RXM_WINDOW).locals
+    expect(locals).toContainEqual({ word: '-40', tag: 'Signed' })
+    expect(session.rxmValue()).toEqual({ Value: { text: '-42' } })
+    expect(session.runLambda(10_000)).toBe('Ended')
+    expect(session.lambdaValue()).toEqual({ Value: { text: '-42' } })
+    while (session.stepTm()) {}
+    expect(session.tmValue()).toEqual({ Value: { text: '-42' } })
     session.free()
   })
 })

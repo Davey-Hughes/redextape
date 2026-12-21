@@ -72,7 +72,7 @@ fn stmt<'a>(
         Stmt::Error { .. }
         | Stmt::SumType { .. }
         | Stmt::RecordType { .. }
-        | Stmt::NatConsts { .. }
+        | Stmt::IntConsts { .. }
         | Stmt::TypeAlias { .. } => {}
     }
 }
@@ -84,6 +84,8 @@ fn expr<'a>(e: &'a mut Expr, blocks: &mut Vec<&'a mut Block>, exprs: &mut Vec<&'
         Expr::Field { recv: inner, .. }
         | Expr::Project { recv: inner, .. }
         | Expr::Not { operand: inner, .. }
+        | Expr::Neg { operand: inner, .. }
+        | Expr::Cast { operand: inner, .. }
         | Expr::Lambda { body: inner, .. } => {
             exprs.push(inner);
         }
@@ -120,7 +122,7 @@ fn expr<'a>(e: &'a mut Expr, blocks: &mut Vec<&'a mut Block>, exprs: &mut Vec<&'
         | Expr::Bool { .. }
         | Expr::Var { .. }
         | Expr::Qualified { .. }
-        | Expr::NatConst { .. }
+        | Expr::IntConst { .. }
         | Expr::Char { .. }
         | Expr::Str { .. }
         | Expr::Error { .. }

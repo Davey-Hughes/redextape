@@ -1,6 +1,6 @@
 ;; saturation-02
 ;; source:
-;;   4294967295 * 4294967295 * 4294967295
+;;   let m: Nat = 4294967295; m * m * m
 ;; ==== built: O0 O1 O2 O3 ====
 ; ModuleID = 'redextape'
 source_filename = "redextape"
@@ -65,43 +65,52 @@ prologue:
   store i64 0, ptr %r2, align 8
   %r3 = alloca i64, align 8
   store i64 0, ptr %r3, align 8
+  %r4 = alloca i64, align 8
+  store i64 0, ptr %r4, align 8
   %rr = alloca i64, align 8
   store i64 0, ptr %rr, align 8
   br label %i0
 
 i0:                                               ; preds = %prologue
-  store i64 4294967295, ptr %r1, align 8
+  store i64 4294967295, ptr %r0, align 8
   br label %i1
 
 i1:                                               ; preds = %i0
-  store i64 4294967295, ptr %r2, align 8
+  %r0.v = load i64, ptr %r0, align 8
+  store i64 %r0.v, ptr %r2, align 8
   br label %i2
 
 i2:                                               ; preds = %i1
-  %r1.v = load i64, ptr %r1, align 8
-  %r2.v = load i64, ptr %r2, align 8
-  %mulo = call { i64, i1 } @llvm.umul.with.overflow.i64(i64 %r1.v, i64 %r2.v)
-  %prod = extractvalue { i64, i1 } %mulo, 0
-  %ovf = extractvalue { i64, i1 } %mulo, 1
-  %smul = select i1 %ovf, i64 -1, i64 %prod
-  store i64 %smul, ptr %r0, align 8
+  %r0.v1 = load i64, ptr %r0, align 8
+  store i64 %r0.v1, ptr %r3, align 8
   br label %i3
 
 i3:                                               ; preds = %i2
-  store i64 4294967295, ptr %r3, align 8
+  %r2.v = load i64, ptr %r2, align 8
+  %r3.v = load i64, ptr %r3, align 8
+  %mulo = call { i64, i1 } @llvm.umul.with.overflow.i64(i64 %r2.v, i64 %r3.v)
+  %prod = extractvalue { i64, i1 } %mulo, 0
+  %ovf = extractvalue { i64, i1 } %mulo, 1
+  %smul = select i1 %ovf, i64 -1, i64 %prod
+  store i64 %smul, ptr %r1, align 8
   br label %i4
 
 i4:                                               ; preds = %i3
-  %r0.v = load i64, ptr %r0, align 8
-  %r3.v = load i64, ptr %r3, align 8
-  %mulo1 = call { i64, i1 } @llvm.umul.with.overflow.i64(i64 %r0.v, i64 %r3.v)
-  %prod2 = extractvalue { i64, i1 } %mulo1, 0
-  %ovf3 = extractvalue { i64, i1 } %mulo1, 1
-  %smul4 = select i1 %ovf3, i64 -1, i64 %prod2
-  store i64 %smul4, ptr %rr, align 8
+  %r0.v2 = load i64, ptr %r0, align 8
+  store i64 %r0.v2, ptr %r4, align 8
   br label %i5
 
 i5:                                               ; preds = %i4
+  %r1.v = load i64, ptr %r1, align 8
+  %r4.v = load i64, ptr %r4, align 8
+  %mulo3 = call { i64, i1 } @llvm.umul.with.overflow.i64(i64 %r1.v, i64 %r4.v)
+  %prod4 = extractvalue { i64, i1 } %mulo3, 0
+  %ovf5 = extractvalue { i64, i1 } %mulo3, 1
+  %smul6 = select i1 %ovf5, i64 -1, i64 %prod4
+  store i64 %smul6, ptr %rr, align 8
+  br label %i6
+
+i6:                                               ; preds = %i5
   %rr.v = load i64, ptr %rr, align 8
   ret i64 %rr.v
 
@@ -175,43 +184,52 @@ prologue:
   store i64 0, ptr %r2, align 8
   %r3 = alloca i64, align 8
   store i64 0, ptr %r3, align 8
+  %r4 = alloca i64, align 8
+  store i64 0, ptr %r4, align 8
   %rr = alloca i64, align 8
   store i64 0, ptr %rr, align 8
   br label %i0
 
 i0:                                               ; preds = %prologue
-  store i64 4294967295, ptr %r1, align 8
+  store i64 4294967295, ptr %r0, align 8
   br label %i1
 
 i1:                                               ; preds = %i0
-  store i64 4294967295, ptr %r2, align 8
+  %r0.v = load i64, ptr %r0, align 8
+  store i64 %r0.v, ptr %r2, align 8
   br label %i2
 
 i2:                                               ; preds = %i1
-  %r1.v = load i64, ptr %r1, align 8
-  %r2.v = load i64, ptr %r2, align 8
-  %mulo = call { i64, i1 } @llvm.umul.with.overflow.i64(i64 %r1.v, i64 %r2.v)
-  %prod = extractvalue { i64, i1 } %mulo, 0
-  %ovf = extractvalue { i64, i1 } %mulo, 1
-  %smul = select i1 %ovf, i64 -1, i64 %prod
-  store i64 %smul, ptr %r0, align 8
+  %r0.v1 = load i64, ptr %r0, align 8
+  store i64 %r0.v1, ptr %r3, align 8
   br label %i3
 
 i3:                                               ; preds = %i2
-  store i64 4294967295, ptr %r3, align 8
+  %r2.v = load i64, ptr %r2, align 8
+  %r3.v = load i64, ptr %r3, align 8
+  %mulo = call { i64, i1 } @llvm.umul.with.overflow.i64(i64 %r2.v, i64 %r3.v)
+  %prod = extractvalue { i64, i1 } %mulo, 0
+  %ovf = extractvalue { i64, i1 } %mulo, 1
+  %smul = select i1 %ovf, i64 -1, i64 %prod
+  store i64 %smul, ptr %r1, align 8
   br label %i4
 
 i4:                                               ; preds = %i3
-  %r0.v = load i64, ptr %r0, align 8
-  %r3.v = load i64, ptr %r3, align 8
-  %mulo1 = call { i64, i1 } @llvm.umul.with.overflow.i64(i64 %r0.v, i64 %r3.v)
-  %prod2 = extractvalue { i64, i1 } %mulo1, 0
-  %ovf3 = extractvalue { i64, i1 } %mulo1, 1
-  %smul4 = select i1 %ovf3, i64 -1, i64 %prod2
-  store i64 %smul4, ptr %rr, align 8
+  %r0.v2 = load i64, ptr %r0, align 8
+  store i64 %r0.v2, ptr %r4, align 8
   br label %i5
 
 i5:                                               ; preds = %i4
+  %r1.v = load i64, ptr %r1, align 8
+  %r4.v = load i64, ptr %r4, align 8
+  %mulo3 = call { i64, i1 } @llvm.umul.with.overflow.i64(i64 %r1.v, i64 %r4.v)
+  %prod4 = extractvalue { i64, i1 } %mulo3, 0
+  %ovf5 = extractvalue { i64, i1 } %mulo3, 1
+  %smul6 = select i1 %ovf5, i64 -1, i64 %prod4
+  store i64 %smul6, ptr %rr, align 8
+  br label %i6
+
+i6:                                               ; preds = %i5
   %rr.v = load i64, ptr %rr, align 8
   ret i64 %rr.v
 
@@ -286,43 +304,52 @@ prologue:
   store i64 0, ptr %r2, align 8
   %r3 = alloca i64, align 8
   store i64 0, ptr %r3, align 8
+  %r4 = alloca i64, align 8
+  store i64 0, ptr %r4, align 8
   %rr = alloca i64, align 8
   store i64 0, ptr %rr, align 8
   br label %i0
 
 i0:                                               ; preds = %prologue
-  store i64 4294967295, ptr %r1, align 8
+  store i64 4294967295, ptr %r0, align 8
   br label %i1
 
 i1:                                               ; preds = %i0
-  store i64 4294967295, ptr %r2, align 8
+  %r0.v = load i64, ptr %r0, align 8
+  store i64 %r0.v, ptr %r2, align 8
   br label %i2
 
 i2:                                               ; preds = %i1
-  %r1.v = load i64, ptr %r1, align 8
-  %r2.v = load i64, ptr %r2, align 8
-  %mulo = call { i64, i1 } @llvm.umul.with.overflow.i64(i64 %r1.v, i64 %r2.v)
-  %prod = extractvalue { i64, i1 } %mulo, 0
-  %ovf = extractvalue { i64, i1 } %mulo, 1
-  %smul = select i1 %ovf, i64 -1, i64 %prod
-  store i64 %smul, ptr %r0, align 8
+  %r0.v1 = load i64, ptr %r0, align 8
+  store i64 %r0.v1, ptr %r3, align 8
   br label %i3
 
 i3:                                               ; preds = %i2
-  store i64 4294967295, ptr %r3, align 8
+  %r2.v = load i64, ptr %r2, align 8
+  %r3.v = load i64, ptr %r3, align 8
+  %mulo = call { i64, i1 } @llvm.umul.with.overflow.i64(i64 %r2.v, i64 %r3.v)
+  %prod = extractvalue { i64, i1 } %mulo, 0
+  %ovf = extractvalue { i64, i1 } %mulo, 1
+  %smul = select i1 %ovf, i64 -1, i64 %prod
+  store i64 %smul, ptr %r1, align 8
   br label %i4
 
 i4:                                               ; preds = %i3
-  %r0.v = load i64, ptr %r0, align 8
-  %r3.v = load i64, ptr %r3, align 8
-  %mulo1 = call { i64, i1 } @llvm.umul.with.overflow.i64(i64 %r0.v, i64 %r3.v)
-  %prod2 = extractvalue { i64, i1 } %mulo1, 0
-  %ovf3 = extractvalue { i64, i1 } %mulo1, 1
-  %smul4 = select i1 %ovf3, i64 -1, i64 %prod2
-  store i64 %smul4, ptr %rr, align 8
+  %r0.v2 = load i64, ptr %r0, align 8
+  store i64 %r0.v2, ptr %r4, align 8
   br label %i5
 
 i5:                                               ; preds = %i4
+  %r1.v = load i64, ptr %r1, align 8
+  %r4.v = load i64, ptr %r4, align 8
+  %mulo3 = call { i64, i1 } @llvm.umul.with.overflow.i64(i64 %r1.v, i64 %r4.v)
+  %prod4 = extractvalue { i64, i1 } %mulo3, 0
+  %ovf5 = extractvalue { i64, i1 } %mulo3, 1
+  %smul6 = select i1 %ovf5, i64 -1, i64 %prod4
+  store i64 %smul6, ptr %rr, align 8
+  br label %i6
+
+i6:                                               ; preds = %i5
   %rr.v = load i64, ptr %rr, align 8
   ret i64 %rr.v
 

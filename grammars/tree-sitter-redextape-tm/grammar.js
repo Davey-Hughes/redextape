@@ -135,7 +135,7 @@ module.exports = grammar({
     // type names keywords only where a type can stand, so a name spelled `Nat` elsewhere is still an
     // `identifier`.
     _type: $ => choice($.primitive_type, $.list_type, $.named_type, $.function_type, $.tuple_type),
-    primitive_type: _ => choice('Nat', 'Bool', 'Unit', 'Char', 'String'),
+    primitive_type: _ => choice('Nat', 'Int', 'Bool', 'Unit', 'Char', 'String'),
     list_type: $ => seq('List', '<', field('element', $._type), '>'),
     // A declared type, `Tree` or `Option<Nat>`. Its name is a `type_name`, not an `identifier`, whose pattern would
     // run on through `<Nat>`. Its arguments open with `_open_arguments`, for the reason given there.

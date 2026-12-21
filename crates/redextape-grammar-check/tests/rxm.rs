@@ -144,7 +144,7 @@ fn type_names_on_result_lines(text: &str) -> usize {
     text.lines()
         .filter_map(|l| l.strip_prefix("result "))
         .flat_map(|t| t.split(|c: char| !c.is_ascii_alphabetic()))
-        .filter(|w| matches!(*w, "Nat" | "Bool" | "Unit" | "Char" | "String" | "List"))
+        .filter(|w| matches!(*w, "Nat" | "Int" | "Bool" | "Unit" | "Char" | "String" | "List"))
         .count()
 }
 
@@ -152,11 +152,14 @@ fn type_names_on_result_lines(text: &str) -> usize {
 /// to it per name rather than failing the Ident total with a count that blames the printer.
 #[test]
 fn type_names_on_result_lines_counts_every_type_name() {
-    assert_eq!(type_names_on_result_lines("result (Char, Bool) -> List<String>\nresult Unit\nresult Nat\n"), 6);
+    assert_eq!(
+        type_names_on_result_lines("result (Char, Bool) -> List<String>\nresult Unit\nresult Int\nresult Nat\n"),
+        7
+    );
 }
 
 /// **The whole mnemonic table, reached by LOWERING AND PRINTING rather than by constructing `Instr`
-/// values — the only route in this tree that does.** Not the only check that reaches all 27:
+/// values — the only route in this tree that does.** Not the only check that reaches all 41:
 /// `rxm_syntax.rs` covers the same table by construction three times over, in
 /// `table_agrees_with_the_printer`, `every_table_mnemonic_builds_an_instruction` and
 /// `the_table_has_one_row_per_mnemonic_and_no_duplicates`. What is unique here is that the mnemonics
@@ -173,7 +176,9 @@ fn type_names_on_result_lines_counts_every_type_name() {
 fn the_fixed_corpus_reaches_every_mnemonic() {
     const ALL: &[&str] = &[
         "add", "box", "box_get", "box_set", "call", "cmpeq", "cmpge", "cmpgt", "cmple", "cmplt", "cmpne", "cons",
-        "halt", "head", "isempty", "jmp", "jz", "li", "mov", "mul", "nil", "ret", "sub", "tail", "div", "mod", "fail",
+        "div", "fail", "halt", "head", "i2n", "iadd", "icmpeq", "icmpge", "icmpgt", "icmple", "icmplt", "icmpne",
+        "idiv", "ili", "imod", "imul", "isempty", "isub", "jmp", "jz", "li", "mod", "mov", "mul", "n2i", "nil", "ret",
+        "sub", "tail",
     ];
     let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for src in FIXED_CORPUS {
@@ -191,7 +196,7 @@ fn the_fixed_corpus_reaches_every_mnemonic() {
         }
     }
     let want: std::collections::BTreeSet<String> = ALL.iter().map(|s| (*s).to_string()).collect();
-    assert_eq!(seen, want, "the fixed corpus must print every one of the 27 mnemonics");
+    assert_eq!(seen, want, "the fixed corpus must print every one of the 41 mnemonics");
 }
 
 /// The header-less leg, generated.

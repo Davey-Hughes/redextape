@@ -27,6 +27,13 @@ fn run(src: &str) -> Result<Value, RunError> {
     redextape_core::run_in(Language::C, src)
 }
 
+fn int(src: &str) -> i64 {
+    match run(src) {
+        Ok(Value::Int(n)) => n,
+        other => panic!("{src}: {other:?}"),
+    }
+}
+
 fn nat(src: &str) -> u64 {
     match run(src) {
         Ok(Value::Nat(n)) => n,
@@ -116,7 +123,13 @@ fn a_string_is_a_list_of_codes_each_at_its_spelling() {
 
 #[test]
 fn strings_and_characters_run_as_lists_of_numbers() {
-    assert_eq!(run("list<char> main() { return \"hi\"; }").ok(), Some(Value::list_of_nats(&[104, 105])));
+    assert_eq!(
+        run("list<char> main() { return \"hi\"; }").ok(),
+        Some(Value::Cons(
+            std::rc::Rc::new(Value::Int(104)),
+            std::rc::Rc::new(Value::Cons(std::rc::Rc::new(Value::Int(105)), std::rc::Rc::new(Value::Nil))),
+        ))
+    );
     assert_eq!(run("list<char> main() { return \"\"; }").ok(), Some(Value::list_of_nats(&[])));
     assert!(holds("bool main() { char c = '7'; return c - '0' == 7; }"));
     assert!(holds("bool main() { return \"12\" \"3\" == {'1', 50, '3'}; }"));
@@ -126,21 +139,24 @@ fn strings_and_characters_run_as_lists_of_numbers() {
 
 #[test]
 fn a_char_holds_any_nat_where_c_would_wrap() {
-    assert_eq!(nat("nat main() { char c = 300; return c; }"), 300);
+    assert_eq!(int("int main() { char c = 300; return c; }"), 300);
 }
 
 #[test]
 fn a_char_is_a_nat_in_every_message() {
-    assert_eq!(first_error("nat main() { char c = true; return c; }"), "type mismatch: expected `nat`, found `bool`");
-    assert_eq!(first_error("bool main() { return \"a\" == 'a'; }"), "type mismatch: expected `list<nat>`, found `nat`");
+    assert_eq!(first_error("int main() { char c = true; return c; }"), "type mismatch: expected `int`, found `bool`");
+    assert_eq!(
+        first_error("bool main() { return \"a\" == 'a'; }"),
+        "type mismatch: expected `list<{integer}>`, found `{integer}`"
+    );
 }
 
 #[test]
 fn a_switch_and_an_enum_take_characters() {
     let kind =
-        "nat kind(char c) { switch (c) { case '+': case '-': return 1; case '0': return 2; default: return 3; } }";
-    assert_eq!(nat(&format!("{kind} nat main() {{ return kind('-') * 10 + kind('9'); }}")), 13);
-    assert_eq!(nat("enum { PLUS = '+', NEXT }; nat main() { return PLUS * 100 + NEXT; }"), 4344);
+        "int kind(char c) { switch (c) { case '+': case '-': return 1; case '0': return 2; default: return 3; } }";
+    assert_eq!(int(&format!("{kind} int main() {{ return kind('-') * 10 + kind('9'); }}")), 13);
+    assert_eq!(int("enum { PLUS = '+', NEXT }; int main() { return PLUS * 100 + NEXT; }"), 4344);
 }
 
 #[test]
@@ -224,8 +240,8 @@ fn a_string_type_names_the_list_to_use() {
 /// not run there.
 #[test]
 fn a_long_string_runs_on_the_reference_only() {
-    let src = format!("nat main() {{ return strlen(\"{}\"); }}", "7".repeat(600));
-    assert_eq!(nat(&src), 600);
+    let src = format!("int main() {{ return strlen(\"{}\"); }}", "7".repeat(600));
+    assert_eq!(int(&src), 600);
     let core = analyze_in(Language::C, &src).core.expect("lowers");
     let ran = lower_program(&core).map(|listing| run_rxm(&listing, DEFAULT_CAPS));
     assert!(!matches!(ran, Ok(RxmRun::Ran(_))), "rxm runs 600 characters");
@@ -259,7 +275,10 @@ fn a_conditional_runs_only_the_chosen_value() {
 fn a_conditional_is_typed_as_an_if() {
     assert_eq!(errors("nat main() { return 1 ? 1 : 2; }").len(), 1);
     assert_eq!(errors("nat main() { return 1 ? 1 : 2; }"), errors("nat main() { if (1) { return 1; } return 2; }"));
-    assert_eq!(first_error("nat main() { return true ? 1 : false; }"), "type mismatch: expected `nat`, found `bool`");
+    assert_eq!(
+        first_error("nat main() { return true ? 1 : false; }"),
+        "type mismatch: expected `{integer}`, found `bool`"
+    );
 }
 
 #[test]
@@ -388,7 +407,10 @@ fn c_library_file() -> File {
 fn the_c_library_builds_clean() {
     assert_eq!(Library::build(vec![c_library_file()]).err(), None);
     let names: Vec<&str> = library::c_library().functions().iter().map(|f| f.name.as_str()).collect();
-    assert_eq!(names, ["length", "reverse", "append", "sum", "strlen", "min", "max", "take", "skip", "nth", "strcat"]);
+    assert_eq!(
+        names,
+        ["length", "reverse", "append", "sum", "strlen", "min", "max", "take", "skip", "nth", "strcat", "strcmp"]
+    );
 }
 
 #[test]
@@ -401,17 +423,18 @@ fn the_c_library_aliases_and_schemes_are_pinned() {
     assert_eq!(
         got,
         [
-            "$c_length length : (List<t0>) -> Nat",
+            "$c_length length : (List<t0>) -> Int",
             "$c_reverse reverse : (List<t0>) -> List<t0>",
             "$c_append append : (List<t0>, List<t0>) -> List<t0>",
-            "$c_sum sum : (List<Nat>) -> Nat",
-            "$c_strlen strlen : (List<Nat>) -> Nat",
-            "$c_min min : (Nat, Nat) -> Nat",
-            "$c_max max : (Nat, Nat) -> Nat",
-            "$c_take take : (List<t0>, Nat) -> List<t0>",
-            "$c_skip skip : (List<t0>, Nat) -> List<t0>",
-            "$c_nth nth : (List<t0>, Nat) -> t0",
-            "$c_strcat strcat : (List<Nat>, List<Nat>) -> List<Nat>",
+            "$c_sum sum : (List<Int>) -> Int",
+            "$c_strlen strlen : (List<Int>) -> Int",
+            "$c_min min : (Int, Int) -> Int",
+            "$c_max max : (Int, Int) -> Int",
+            "$c_take take : (List<t0>, Int) -> List<t0>",
+            "$c_skip skip : (List<t0>, Int) -> List<t0>",
+            "$c_nth nth : (List<t0>, Int) -> t0",
+            "$c_strcat strcat : (List<Int>, List<Int>) -> List<Int>",
+            "$c_strcmp strcmp : (List<Int>, List<Int>) -> Int",
         ]
     );
 }
@@ -431,8 +454,9 @@ fn every_c_library_function_has_its_doc_line() {
             "The larger of `a` and `b`.",
             "The first `n` items of `xs`, or all of them when it has fewer.",
             "`xs` without its first `n` items, or `{}` when it has fewer.",
-            "The item of `xs` at index `i`, counting from 0. Past the last item, it faults as `head({})` does.",
+            "The item of `xs` at index `i`, counting from 0. Negative or past the last item, it faults as `head({})` does.",
             "The string `a`, then the string `b`: a new string, as rxC has no pointer to write into.",
+            "Negative when `a` precedes `b`, positive when `b` precedes `a`, and 0 when they are equal.",
         ]
     );
 }
@@ -450,17 +474,17 @@ fn the_library_functions_run() {
     assert!(holds(
         "bool main() { return append(reverse({1, 2}), {length({4, 5, 6}), sum({3, 4}), strlen(\"12\")}) == {2, 1, 3, 7, 2}; }"
     ));
-    assert_eq!(nat("nat main() { return length({{1}, {}}); }"), 2);
+    assert_eq!(int("int main() { return length({{1}, {}}); }"), 2);
 }
 
 #[test]
 fn a_program_s_own_function_wins_over_the_library_s() {
     assert_eq!(
-        nat("nat length(list<nat> xs) { return 7; } nat main() { return strlen(\"12\") * 10 + length({1}); }"),
+        int("int length(list<int> xs) { return 7; } int main() { return strlen(\"12\") * 10 + length({1}); }"),
         27
     );
     assert_eq!(
-        nat("nat main() { return strlen(\"12\") * 10 + length({1}); } nat length(list<nat> xs) { return 7; }"),
+        int("int main() { return strlen(\"12\") * 10 + length({1}); } int length(list<int> xs) { return 7; }"),
         27
     );
 }
@@ -531,4 +555,26 @@ fn a_c_library_local_may_not_be_named_like_a_library_function() {
 #[test]
 fn a_c_library_function_needs_a_doc_line() {
     assert_eq!(c_refusals("nat f(list<nat> xs) { return 0; }\n"), ["`f` has no doc line"]);
+}
+
+#[test]
+fn strcmp_orders_strings_lexicographically() {
+    assert!(holds("bool main() { return strcmp(\"abc\", \"abd\") < 0; }"));
+    assert!(holds("bool main() { return strcmp(\"a\", \"a\") == 0; }"));
+    assert!(holds("bool main() { return strcmp(\"b\", \"a\") > 0; }"));
+    assert!(holds("bool main() { return strcmp(\"ab\", \"a\") > 0; }"));
+    assert!(holds("bool main() { return strcmp(\"a\", \"ab\") < 0; }"));
+}
+
+#[test]
+fn nth_with_negative_index_faults() {
+    let got = run("int main() { return nth({1, 2}, -1); }");
+    assert!(matches!(&got, Err(RunError::Runtime(e)) if e.message == "head of empty list"), "{got:?}");
+}
+
+#[test]
+fn c_casts_round_trip_and_fault_on_negative_to_nat() {
+    assert!(holds("bool main() { return (int)(nat)5 == 5; }"));
+    let got = run("nat main() { return (nat)(-1); }");
+    assert!(matches!(&got, Err(RunError::Runtime(_))), "{got:?}");
 }

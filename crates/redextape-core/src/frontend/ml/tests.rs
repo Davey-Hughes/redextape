@@ -22,6 +22,7 @@ fn shape(e: &Expr) -> String {
         Expr::Binary { op, lhs, rhs, .. } => format!("({op:?} {} {})", shape(lhs), shape(rhs)),
         Expr::Cons { head, tail, .. } => format!("(:: {} {})", shape(head), shape(tail)),
         Expr::Not { operand, .. } => format!("(not {})", shape(operand)),
+        Expr::Neg { operand, .. } => format!("(neg {})", shape(operand)),
         Expr::Call { callee, args, .. } => {
             format!("({} {})", shape(callee), args.iter().map(shape).collect::<Vec<_>>().join(" "))
         }
@@ -173,6 +174,7 @@ fn pattern_shape(p: &Pattern) -> String {
         PatternKind::Wildcard => "_".to_string(),
         PatternKind::Binding(name) => name.clone(),
         PatternKind::Nat(n) => n.to_string(),
+        PatternKind::Int(n) => n.to_string(),
         PatternKind::Bool(b) => b.to_string(),
         PatternKind::List { items, tail } => {
             let mut parts: Vec<_> = items.iter().map(pattern_shape).collect();
@@ -238,7 +240,7 @@ fn top_level_separators_and_a_trailing_semicolon_in_a_list_are_read() {
 }
 
 /// The refusal of a `.` after a number, where a float would start.
-const FLOAT: &str = "unexpected `.`: floats are not supported; numbers are naturals";
+const FLOAT: &str = "unexpected `.`: floats are not supported";
 
 /// Each refusal, with the text it is reported at.
 #[test]
@@ -263,7 +265,6 @@ fn each_construct_outside_the_subset_is_refused_where_it_is_written() {
             "in",
         ),
         ("let main = ()", "`()` is not supported", "()"),
-        ("let main = -1", "unary minus is not supported: numbers are naturals", "-"),
         ("let main = [1, 2]", "separate list items with `;`, or write a tuple in parentheses, `[(a, b)]`", ","),
         ("let main = (f 1; 2)", "sequencing with `;` is not supported", ";"),
         ("let main = if true then 1", "an `if` needs an `else` here: without one it has no value", ""),
@@ -648,7 +649,7 @@ fn each_everyday_refusal_is_reported_where_it_is_written() {
         ("let main = '\\0'", "`\\0` is not an escape in rxML: write `\\u{0}`", "\\0"),
         ("let main = \"\\b\"", "unknown character escape `\\b`", "\\b"),
         ("let main = 'ab'", "a character literal holds one character; use `\"…\"` for a string", "'ab'"),
-        ("let main = 1 ^ 2", "expected `string`, found `nat`", "1"),
+        ("let main = 1 ^ 2", "type mismatch: expected `string`, found `{integer}`", "1"),
         ("let main = \"1\" + \"2\"", "`+` adds numbers: join strings with `^`", "\"1\""),
         ("let main = (function [] -> 0) [1]", "non-exhaustive match: `_ :: _` is not covered", "function"),
         (
@@ -657,7 +658,7 @@ fn each_everyday_refusal_is_reported_where_it_is_written() {
             "len",
         ),
         ("let rec len = fun xs -> 0\nlet main = len []", "`let rec` binds a function: give it a parameter", "len"),
-        ("let main = fst 1", "type mismatch: expected `'a * 'b`, found `nat`", "fst 1"),
+        ("let main = fst 1", "type mismatch: expected `'a * 'b`, found `{integer}`", "fst 1"),
     ] {
         for currying in Currying::ALL {
             let options = crate::language::Options { currying };
@@ -670,8 +671,8 @@ fn each_everyday_refusal_is_reported_where_it_is_written() {
     }
 }
 
-/// `(fun a b -> a + b) "1" "2"` is refused: rxML's `+` settles its operands at `nat` before it is
-/// applied, where the shared rule would wait and join two strings.
+/// `(fun a b -> a + b) "1" "2"` is refused: rxML's `+` constrains its operands to `{integer}` before
+/// it is applied, where the shared rule would wait and join two strings.
 #[test]
 fn plus_settles_at_nat_before_its_operands_are_known() {
     for currying in Currying::ALL {
@@ -679,9 +680,53 @@ fn plus_settles_at_nat_before_its_operands_are_known() {
         let analysis = crate::analyze_with(Language::Ml, options, "let main = (fun a b -> a + b) \"1\" \"2\"");
         assert!(analysis.core.is_none(), "{currying:?}");
         assert!(
-            analysis.diagnostics.iter().any(|d| d.message == "type mismatch: expected `nat`, found `string`"),
+            analysis.diagnostics.iter().any(|d| d.message == "type mismatch: expected `{integer}`, found `string`"),
             "{:?}",
             analysis.diagnostics
         );
     }
+}
+
+#[test]
+fn ml_unary_minus_ocaml_precedence_and_patterns() {
+    for (src, want) in [
+        ("f - 3", "(Sub f 3)"),
+        ("f -3", "(Sub f 3)"),
+        ("f (-3)", "(f (neg 3))"),
+        ("-f x", "(neg (f x))"),
+        ("-2 + 3", "(Add (neg 2) 3)"),
+        ("1 + -2", "(Add 1 (neg 2))"),
+        ("-1 :: xs", "(:: (neg 1) xs)"),
+        ("Some (-1)", "(Some (neg 1))"),
+        ("-a * b", "(Mul (neg a) b)"),
+        ("a * -b", "(Mul a (neg b))"),
+        ("- -3", "(neg (neg 3))"),
+    ] {
+        let src = format!("let main = {src}");
+        assert_eq!(shape(&main_of(&src)), want, "{src}");
+    }
+
+    let matched = main_of("let main = match x with -1 -> 0 | -9223372036854775808 -> 1 | _ -> 2");
+    let Expr::Match { arms, .. } = &matched else { panic!("expected Match") };
+    assert_eq!(pattern_shape(&arms[0].pattern), "-1");
+    assert_eq!(pattern_shape(&arms[1].pattern), i64::MIN.to_string());
+    assert_eq!(pattern_shape(&arms[2].pattern), "_");
+
+    let (bad, diags) = Language::Ml.parse("let main = match x with -9223372036854775809 -> 0 | _ -> 1", ParseFor::Run);
+    assert!(bad.is_none());
+    assert_eq!(diags[0].message, "integer literal `-9223372036854775809` is out of range for `Int`");
+
+    let p = program("let f (x : int) : int = -x\nlet main = f 1");
+    let Stmt::Let { ty: Some(ret), value: Expr::Lambda { params, .. }, .. } = &p.block.stmts[0] else {
+        panic!("{:?}", p.block.stmts[0]);
+    };
+    assert_eq!(type_shape(ret), "(Int -> Int)");
+    assert_eq!(params[0].ty.as_ref().map(type_shape).as_deref(), Some("Int"));
+    let field = crate::ast::Param {
+        name: "x".to_string(),
+        span: crate::span::Span::new(0, 1),
+        ty: params[0].ty.clone(),
+        pattern: None,
+    };
+    assert_eq!(super::display::field_text(&field, &[]), "x : int");
 }

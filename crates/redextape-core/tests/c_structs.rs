@@ -43,7 +43,7 @@ fn switch_arms<'a>(program: &'a Program, name: &str) -> &'a [MatchArm] {
 fn shown(p: &Pattern) -> String {
     match &p.kind {
         PatternKind::Wildcard => "_".to_string(),
-        PatternKind::NatConst { name, value } => format!("{name}={value}"),
+        PatternKind::IntConst { name, value } => format!("{name}={value}"),
         PatternKind::Nat(n) => n.to_string(),
         PatternKind::Or(parts) => parts.iter().map(shown).collect::<Vec<_>>().join(" | "),
         other => panic!("not a `case` label's pattern: {other:?}"),
@@ -54,16 +54,16 @@ fn shown(p: &Pattern) -> String {
 /// reads enumerators declared below it, and the anonymous group counts on from each written value.
 #[test]
 fn declarations_in_any_order_run_in_one_program() {
-    let src = "nat main() { return later() + B + D; } enum { A = 3, B, C = 1, D }; struct point { nat x; }; \
-               nat later() { return A + C; }";
-    assert_eq!(run_in(Language::C, src).ok(), Some(Value::Nat(10)));
+    let src = "int main() { return later() + B + D; } enum { A = 3, B, C = 1, D }; struct point { nat x; }; \
+               int later() { return A + C; }";
+    assert_eq!(run_in(Language::C, src).ok(), Some(Value::Int(10)));
     let program = parse(src);
     let values: Vec<_> = program
         .block
         .stmts
         .iter()
         .find_map(|s| match s {
-            Stmt::NatConsts { name: None, items, .. } => {
+            Stmt::IntConsts { name: None, items, .. } => {
                 Some(items.iter().map(|i| (i.name.as_str(), i.value)).collect::<Vec<_>>())
             }
             _ => None,
@@ -112,7 +112,7 @@ fn an_enumerator_lowers_to_its_value_at_its_use_without_a_binding() {
     let (mut sevens, mut work) = (Vec::new(), vec![&core]);
     while let Some(node) = work.pop() {
         match node {
-            Core::Nat(id, 7) => sevens.push(*id),
+            Core::Int(id, 7) => sevens.push(*id),
             Core::Let { name, .. } | Core::LetRec { name, .. } => assert_ne!(name, "A", "a binding of `A`"),
             Core::LetRecGroup(_, bindings, _) => assert!(bindings.iter().all(|(n, _)| n != "A"), "a binding of `A`"),
             _ => {}
@@ -124,22 +124,31 @@ fn an_enumerator_lowers_to_its_value_at_its_use_without_a_binding() {
     assert_eq!(span, Some((at, at + 1)), "the value sits at the `A` that reads it");
 }
 
-/// The largest `nat` is a value an enumerator may have, written or reached by counting.
+/// The largest `int` is a value an enumerator may have, written or reached by counting, and the
+/// smallest `int` parses as `i64::MIN`.
 #[test]
-fn the_largest_nat_is_an_enumerator_value() {
+fn the_int_bounds_are_enumerator_values() {
     assert_eq!(
-        run_in(Language::C, "enum { A = 18446744073709551615 }; nat main() { return A; }").ok(),
-        Some(Value::Nat(u64::MAX))
+        run_in(Language::C, "enum { A = 9223372036854775807 }; int main() { return A; }").ok(),
+        Some(Value::Int(i64::MAX))
     );
     assert_eq!(
-        run_in(Language::C, "enum { A = 18446744073709551614, B }; nat main() { return B; }").ok(),
-        Some(Value::Nat(u64::MAX))
+        run_in(Language::C, "enum { A = 9223372036854775806, B }; int main() { return B; }").ok(),
+        Some(Value::Int(i64::MAX))
     );
+    let (program, diags) =
+        Language::C.parse("enum { A = -9223372036854775808, B }; nat main() { return 0; }", ParseFor::Run);
+    assert!(diags.is_empty(), "{diags:?}");
+    let Stmt::IntConsts { items, .. } = &program.expect("parsed").block.stmts[0] else {
+        panic!("expected IntConsts");
+    };
+    let got: Vec<_> = items.iter().map(|i| (i.name.as_str(), i.value)).collect();
+    assert_eq!(got, [("A", i64::MIN), ("B", i64::MIN + 1)]);
 }
 
 #[test]
 fn the_largest_nat_is_a_case_value() {
-    let src = "nat main() { switch (18446744073709551615) { \
+    let src = "nat main() { nat x = 18446744073709551615; switch (x) { \
                case 18446744073709551615: return 1; default: return 0; } }";
     assert_eq!(run_in(Language::C, src).ok(), Some(Value::Nat(1)));
 }
@@ -321,7 +330,7 @@ fn each_refusal_is_worded_and_placed() {
             "; default",
             "default",
         ),
-        ("nat main() { switch (true) { default: break; } return 0; }", "expected `nat`, found `bool`", "true", "true"),
+        ("nat main() { switch (true) { default: break; } return 0; }", "expected `int`, found `bool`", "true", "true"),
         (
             "struct p { nat x; }; bool main() { struct p a = {.x = 1}; return a == a; }",
             "cannot compare values of type `struct p` with `==`: C has no `==` on a struct, so compare the members",
@@ -353,10 +362,16 @@ fn each_refusal_is_worded_and_placed() {
             "z",
         ),
         (
-            "enum { A = 18446744073709551616 }; nat main() { return 0; }",
-            "`18446744073709551616` is larger than the largest `nat`, 18446744073709551615",
-            "18446744073709551616",
-            "18446744073709551616",
+            "enum { A = 9223372036854775808 }; nat main() { return 0; }",
+            "`9223372036854775808` is larger than the largest `int`, 9223372036854775807",
+            "9223372036854775808",
+            "9223372036854775808",
+        ),
+        (
+            "enum { A = -9223372036854775809 }; nat main() { return 0; }",
+            "`-9223372036854775809` is smaller than the smallest `int`, -9223372036854775808",
+            "-9223372036854775809",
+            "-9223372036854775809",
         ),
         (
             "nat main() { switch (18446744073709551615) { \
@@ -366,8 +381,8 @@ fn each_refusal_is_worded_and_placed() {
             "18446744073709551616",
         ),
         (
-            "enum { A = 18446744073709551615, B }; nat main() { return 0; }",
-            "`B` would be one past the largest `nat`, 18446744073709551615",
+            "enum { A = 9223372036854775807, B }; nat main() { return 0; }",
+            "`B` would be one past the largest `int`, 9223372036854775807",
             "B }",
             "B",
         ),

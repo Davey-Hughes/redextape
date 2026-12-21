@@ -1,7 +1,7 @@
 import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it, onTestFinished } from 'vitest'
 import { page } from 'vitest/browser'
-import sumTo from '../../src/examples/sum-to.rxt?raw'
+import sumToRaw from '../../src/examples/sum-to.rxt?raw'
 import { LANES, LINE_HEIGHT, NARROW_LANES } from '../../src/lambda-body'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
 import {
@@ -26,6 +26,7 @@ import { lambdaSettled } from './lambda-text'
  * The λ view drawing the worker's tree end to end: the real worker, the real wasm, `draw()` asking
  * `LambdaTrees` for the displayed step (Plan 7 part 4 spec §4).
  */
+const sumTo = sumToRaw.replace('fn sum_to(n)', 'fn sum_to(n: Nat) -> Nat')
 const FACT3 = 'fn fact(n) { if n == 0 { 1 } else { n * fact(n - 1) } }\nfact(3)'
 
 let view: EditorView
@@ -93,7 +94,7 @@ describe('the λ view draws the tree for the step it shows', () => {
    * dropped by the worker, would be waited on forever, and the view would stay on flat text for good.
    */
   it('draws the new program’s tree after a recompile', async () => {
-    await settled('let x = 40; x + 2')
+    await settled('let x: Nat = 40; x + 2')
     await until(
       () =>
         rows().length > 0 &&
@@ -114,13 +115,13 @@ describe('the λ view draws the tree for the step it shows', () => {
       rows().length > 0 &&
       Number(lambdaTerm()?.dataset.step) === stepNumber() &&
       lambdaTerm()?.dataset.stale === undefined
-    await settled('let y = 1; y')
+    await settled('let y: Nat = 1; y')
     // THE NORMAL FORM'S CHIP, AT THE NEWEST STEP.
     toNewest()
     await until(() => drawn() && chip()?.textContent === '1', 'the chip 1')
     chip()?.click()
     await until(() => chip() === null, 'the chip opened by hand')
-    await settled('let x = 40; x + 2')
+    await settled('let x: Nat = 40; x + 2')
     toNewest()
     await until(() => drawn() && chip()?.textContent === '42', 'the next program’s chip, closed again')
   })

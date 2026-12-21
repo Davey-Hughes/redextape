@@ -43,8 +43,8 @@ import {
  * MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
  */
 
-/** `9 + 9` under binary: 18 outgrows a 4-cell field, which holds up to 15, and auto fits it at 8. */
-const SUM = 'let a = 9; let b = 9; a + b'
+/** `9 + 9` as `Nat` under binary: 18 outgrows a 4-cell field, which holds up to 15, and auto fits it at 8. */
+const SUM = 'let a: Nat = 9; let b: Nat = 9; a + b'
 const AUTO_AT_8 = /^TM 18 · [\d,]+ transitions · width 8$/
 
 /** The header bar of `leaf`'s view. */

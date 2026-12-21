@@ -24,9 +24,9 @@ import {
  * boxed where it is on screen. ONE MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
  */
 
-const SUM_TO = EXAMPLES.find((e) => e.id === 'sum-to')?.text ?? ''
+const SUM_TO = (EXAMPLES.find((e) => e.id === 'sum-to')?.text ?? '').replace('fn sum_to(n)', 'fn sum_to(n: Nat) -> Nat')
 /** A program whose result under unary, 42 ones, runs past the 40 cells REG's window holds after its `#`. */
-const PAST = 'let x = 40; x + 2'
+const PAST = 'let x: Nat = 40; x + 2'
 
 /** Each long case's own bound, past every wait in it. */
 const CASE_MS = 60_000

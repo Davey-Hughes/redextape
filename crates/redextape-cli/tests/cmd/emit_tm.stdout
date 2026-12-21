@@ -2,10 +2,10 @@ tapes 5
 start pc0
 version 1
 encoding unary
-width 4
-slots 3
-result Nat
-tape 0 #____#____#____#  ; reg
+width 8
+slots 5
+result Int
+tape 0 #________#________#________#________#________#  ; reg
 
 state halt: accept
 state overflow:
@@ -15,7 +15,7 @@ state pc1:
   [# * * * *] -> write [* * * * *], move [R S S S S], goto wl2s3.s.sk0
 state pc2:
   [* 1 * * *] -> write [* * * * *], move [S R S S S], goto pc2
-  [* _ * * *] -> write [* * * * *], move [S L S S S], goto add4.a.c.cwb
+  [* _ * * *] -> write [* * * * *], move [S L S S S], goto usa4.da.cl.cwb
 state pc3:
   [* * * * *] -> write [* * * * *], move [S S S S S], goto halt
 state wl1s2.s.sk0:
@@ -34,8 +34,10 @@ state wl1s2.back:
 state wl1s2.start:
   [_ * * * *] -> write [1 * * * *], move [R S S S S], goto wl1s2.m0
 state wl1s2.m0:
-  [1 * * * *] -> write [* * * * *], move [L S S S S], goto wl1s2.m0
-  [_ * * * *] -> write [* * * * *], move [L S S S S], goto wl1s2.m0
+  [_ * * * *] -> write [1 * * * *], move [R S S S S], goto wl1s2.m1
+state wl1s2.m1:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto wl1s2.m1
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto wl1s2.m1
   [# * * * *] -> write [* * * * *], move [L S S S S], goto wl1s2.r.rw0
 state wl1s2.r.rw0:
   [1 * * * *] -> write [* * * * *], move [L S S S S], goto wl1s2.r.rw0
@@ -65,8 +67,12 @@ state wl2s3.start:
 state wl2s3.m0:
   [_ * * * *] -> write [1 * * * *], move [R S S S S], goto wl2s3.m1
 state wl2s3.m1:
-  [1 * * * *] -> write [* * * * *], move [L S S S S], goto wl2s3.m1
-  [_ * * * *] -> write [* * * * *], move [L S S S S], goto wl2s3.m1
+  [_ * * * *] -> write [1 * * * *], move [R S S S S], goto wl2s3.m2
+state wl2s3.m2:
+  [_ * * * *] -> write [1 * * * *], move [R S S S S], goto wl2s3.m3
+state wl2s3.m3:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto wl2s3.m3
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto wl2s3.m3
   [# * * * *] -> write [* * * * *], move [L S S S S], goto wl2s3.r.rw1
 state wl2s3.r.rw1:
   [1 * * * *] -> write [* * * * *], move [L S S S S], goto wl2s3.r.rw1
@@ -78,93 +84,1311 @@ state wl2s3.r.rw0:
   [# * * * *] -> write [* * * * *], move [S S S S S], goto wl2s3.r.home
 state wl2s3.r.home:
   [* * * * *] -> write [* * * * *], move [S S S S S], goto pc2
-state add4.a.c.cwb:
-  [* 1 * * *] -> write [* _ * * *], move [S L S S S], goto add4.a.c.cwb
-  [* _ * * *] -> write [* * * * *], move [S R S S S], goto add4.a.c.cwh
-state add4.a.c.cwh:
-  [# * * * *] -> write [* * * * *], move [R S S S S], goto add4.a.s.sk0
-state add4.a.s.sk0:
-  [1 * * * *] -> write [* * * * *], move [R S S S S], goto add4.a.s.sk0
-  [_ * * * *] -> write [* * * * *], move [R S S S S], goto add4.a.s.sk0
-  [# * * * *] -> write [* * * * *], move [R S S S S], goto add4.a.s.sk1
-state add4.a.s.sk1:
-  [* * * * *] -> write [* * * * *], move [S S S S S], goto add4.a.cp
-state add4.a.cp:
-  [1 * * * *] -> write [* 1 * * *], move [R R S S S], goto add4.a.cp
-  [_ * * * *] -> write [* * * * *], move [S S S S S], goto add4.a.rin
-  [# * * * *] -> write [* * * * *], move [S S S S S], goto add4.a.rin
-state add4.a.rin:
-  [1 * * * *] -> write [* * * * *], move [L S S S S], goto add4.a.rin
-  [_ * * * *] -> write [* * * * *], move [L S S S S], goto add4.a.rin
-  [# * * * *] -> write [* * * * *], move [L S S S S], goto add4.a.r.rw0
-state add4.a.r.rw0:
-  [1 * * * *] -> write [* * * * *], move [L S S S S], goto add4.a.r.rw0
-  [_ * * * *] -> write [* * * * *], move [L S S S S], goto add4.a.r.rw0
-  [# * * * *] -> write [* * * * *], move [S S S S S], goto add4.a.r.home
-state add4.a.r.home:
-  [* * * * *] -> write [* * * * *], move [S L S S S], goto add4.a.w.wk
-state add4.a.w.wk:
-  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto add4.a.w.wk
-  [* _ * * *] -> write [* * * * *], move [S R S S S], goto add4.a.w.wkh
-state add4.a.w.wkh:
-  [* 1 * * *] -> write [* * * * *], move [S R S S S], goto add4.a.w.wkh
-  [# * * * *] -> write [* * * * *], move [R S S S S], goto add4.b.s.sk0
-state add4.b.s.sk0:
-  [1 * * * *] -> write [* * * * *], move [R S S S S], goto add4.b.s.sk0
-  [_ * * * *] -> write [* * * * *], move [R S S S S], goto add4.b.s.sk0
-  [# * * * *] -> write [* * * * *], move [R S S S S], goto add4.b.s.sk1
-state add4.b.s.sk1:
-  [1 * * * *] -> write [* * * * *], move [R S S S S], goto add4.b.s.sk1
-  [_ * * * *] -> write [* * * * *], move [R S S S S], goto add4.b.s.sk1
-  [# * * * *] -> write [* * * * *], move [R S S S S], goto add4.b.s.sk2
-state add4.b.s.sk2:
-  [* * * * *] -> write [* * * * *], move [S S S S S], goto add4.b.cp
-state add4.b.cp:
-  [1 * * * *] -> write [* 1 * * *], move [R R S S S], goto add4.b.cp
-  [_ * * * *] -> write [* * * * *], move [S S S S S], goto add4.b.rin
-  [# * * * *] -> write [* * * * *], move [S S S S S], goto add4.b.rin
-state add4.b.rin:
-  [1 * * * *] -> write [* * * * *], move [L S S S S], goto add4.b.rin
-  [_ * * * *] -> write [* * * * *], move [L S S S S], goto add4.b.rin
-  [# * * * *] -> write [* * * * *], move [L S S S S], goto add4.b.r.rw1
-state add4.b.r.rw1:
-  [1 * * * *] -> write [* * * * *], move [L S S S S], goto add4.b.r.rw1
-  [_ * * * *] -> write [* * * * *], move [L S S S S], goto add4.b.r.rw1
-  [# * * * *] -> write [* * * * *], move [L S S S S], goto add4.b.r.rw0
-state add4.b.r.rw0:
-  [1 * * * *] -> write [* * * * *], move [L S S S S], goto add4.b.r.rw0
-  [_ * * * *] -> write [* * * * *], move [L S S S S], goto add4.b.r.rw0
-  [# * * * *] -> write [* * * * *], move [S S S S S], goto add4.b.r.home
-state add4.b.r.home:
-  [* * * * *] -> write [* * * * *], move [S L S S S], goto add4.b.w.wk
-state add4.b.w.wk:
-  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto add4.b.w.wk
-  [* _ * * *] -> write [* * * * *], move [S R S S S], goto add4.b.w.wkh
-state add4.b.w.wkh:
-  [# * * * *] -> write [* * * * *], move [R S S S S], goto add4.d.s.sk0
-state add4.d.s.sk0:
-  [* * * * *] -> write [* * * * *], move [S S S S S], goto add4.d.bl
-state add4.d.bl:
-  [1 * * * *] -> write [_ * * * *], move [R S S S S], goto add4.d.bl
-  [_ * * * *] -> write [_ * * * *], move [R S S S S], goto add4.d.bl
-  [# * * * *] -> write [* * * * *], move [L S S S S], goto add4.d.bk
-state add4.d.bk:
-  [_ * * * *] -> write [* * * * *], move [L S S S S], goto add4.d.bk
-  [# * * * *] -> write [* * * * *], move [R S S S S], goto add4.d.st
-state add4.d.st:
-  [* * * * *] -> write [* * * * *], move [S S S S S], goto add4.d.wr
-state add4.d.wr:
+state usa4.ap:
+  [* 1 * * *] -> write [* * * * *], move [S R S S S], goto usa4.ap
+  [* _ * * *] -> write [* * * * *], move [S L S S S], goto usa4.dbp.cl.cwb
+state usa4.an:
+  [* 1 * * *] -> write [* * * * *], move [S R S S S], goto usa4.an
+  [* _ * * *] -> write [* * * * *], move [S L S S S], goto usa4.dbn.cl.cwb
+state usa4.da.cl.cwb:
+  [* 1 * * *] -> write [* _ * * *], move [S L S S S], goto usa4.da.cl.cwb
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.da.cl.cwh
+state usa4.da.cl.cwh:
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.da.s.sk0
+state usa4.da.s.sk0:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.da.s.sk0
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.da.s.sk0
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.da.s.sk1
+state usa4.da.s.sk1:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.da.ev
+state usa4.da.ev:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.da.od
+  [_ * * * *] -> write [* * * * *], move [S S S S S], goto usa4.da.ed
+state usa4.da.od:
+  [1 * * * *] -> write [* 1 * * *], move [R R S S S], goto usa4.da.ev
+  [_ * * * *] -> write [* * * * *], move [S S S S S], goto usa4.da.odn
+state usa4.da.ed:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.ed
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.ed
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.rp.rw0
+state usa4.da.odn:
+  [* * * * *] -> write [* 1 * * *], move [S R S S S], goto usa4.da.oa
+state usa4.da.oa:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.oa
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.oa
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.rn.rw0
+state usa4.da.rp.rw0:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.rp.rw0
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.rp.rw0
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.da.rp.home
+state usa4.da.rp.home:
+  [* * * * *] -> write [* * * * *], move [S L S S S], goto usa4.da.wp.wk
+state usa4.da.wp.wk:
+  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto usa4.da.wp.wk
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.da.wp.wkh
+state usa4.da.wp.wkh:
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.da.dp.s.sk0
+state usa4.da.dp.s.sk0:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.da.dp.s.sk0
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.da.dp.s.sk0
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.da.dp.s.sk1
+state usa4.da.dp.s.sk1:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.da.dp.s.sk1
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.da.dp.s.sk1
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.da.dp.s.sk2
+state usa4.da.dp.s.sk2:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.da.dp.s.sk2
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.da.dp.s.sk2
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.da.dp.s.sk3
+state usa4.da.dp.s.sk3:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.da.dp.bl
+state usa4.da.dp.bl:
+  [1 * * * *] -> write [_ * * * *], move [R S S S S], goto usa4.da.dp.bl
+  [_ * * * *] -> write [_ * * * *], move [R S S S S], goto usa4.da.dp.bl
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.dp.bk
+state usa4.da.dp.bk:
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.dp.bk
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.da.dp.st
+state usa4.da.dp.st:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.da.dp.wr
+state usa4.da.dp.wr:
   [# * * * *] -> write [* * * * *], move [S S S S S], goto overflow
-  [_ 1 * * *] -> write [1 * * * *], move [R R S S S], goto add4.d.wr
-  [* _ * * *] -> write [* * * * *], move [S S S S S], goto add4.d.rin
-state add4.d.rin:
-  [1 * * * *] -> write [* * * * *], move [L S S S S], goto add4.d.rin
-  [_ * * * *] -> write [* * * * *], move [L S S S S], goto add4.d.rin
-  [# * * * *] -> write [* * * * *], move [S S S S S], goto add4.d.r.home
-state add4.d.r.home:
-  [* * * * *] -> write [* * * * *], move [S L S S S], goto add4.d.w.wk
-state add4.d.w.wk:
-  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto add4.d.w.wk
-  [* _ * * *] -> write [* * * * *], move [S R S S S], goto add4.d.w.wkh
-state add4.d.w.wkh:
+  [_ 1 * * *] -> write [1 * * * *], move [R R S S S], goto usa4.da.dp.wr
+  [* _ * * *] -> write [* * * * *], move [S S S S S], goto usa4.da.dp.rin
+state usa4.da.dp.rin:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.dp.rin
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.dp.rin
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.dp.r.rw2
+state usa4.da.dp.r.rw2:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.dp.r.rw2
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.dp.r.rw2
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.dp.r.rw1
+state usa4.da.dp.r.rw1:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.dp.r.rw1
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.dp.r.rw1
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.dp.r.rw0
+state usa4.da.dp.r.rw0:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.dp.r.rw0
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.dp.r.rw0
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.da.dp.r.home
+state usa4.da.dp.r.home:
+  [* * * * *] -> write [* * * * *], move [S L S S S], goto usa4.da.dp.w.wk
+state usa4.da.dp.w.wk:
+  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto usa4.da.dp.w.wk
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.da.dp.w.wkh
+state usa4.da.dp.w.wkh:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.ap
+state usa4.da.rn.rw0:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.rn.rw0
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.rn.rw0
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.da.rn.home
+state usa4.da.rn.home:
+  [* * * * *] -> write [* * * * *], move [S L S S S], goto usa4.da.wn.wk
+state usa4.da.wn.wk:
+  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto usa4.da.wn.wk
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.da.wn.wkh
+state usa4.da.wn.wkh:
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.da.dn.s.sk0
+state usa4.da.dn.s.sk0:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.da.dn.s.sk0
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.da.dn.s.sk0
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.da.dn.s.sk1
+state usa4.da.dn.s.sk1:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.da.dn.s.sk1
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.da.dn.s.sk1
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.da.dn.s.sk2
+state usa4.da.dn.s.sk2:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.da.dn.s.sk2
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.da.dn.s.sk2
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.da.dn.s.sk3
+state usa4.da.dn.s.sk3:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.da.dn.bl
+state usa4.da.dn.bl:
+  [1 * * * *] -> write [_ * * * *], move [R S S S S], goto usa4.da.dn.bl
+  [_ * * * *] -> write [_ * * * *], move [R S S S S], goto usa4.da.dn.bl
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.dn.bk
+state usa4.da.dn.bk:
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.dn.bk
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.da.dn.st
+state usa4.da.dn.st:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.da.dn.wr
+state usa4.da.dn.wr:
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto overflow
+  [_ 1 * * *] -> write [1 * * * *], move [R R S S S], goto usa4.da.dn.wr
+  [* _ * * *] -> write [* * * * *], move [S S S S S], goto usa4.da.dn.rin
+state usa4.da.dn.rin:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.dn.rin
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.dn.rin
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.dn.r.rw2
+state usa4.da.dn.r.rw2:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.dn.r.rw2
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.dn.r.rw2
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.dn.r.rw1
+state usa4.da.dn.r.rw1:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.dn.r.rw1
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.dn.r.rw1
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.dn.r.rw0
+state usa4.da.dn.r.rw0:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.dn.r.rw0
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.da.dn.r.rw0
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.da.dn.r.home
+state usa4.da.dn.r.home:
+  [* * * * *] -> write [* * * * *], move [S L S S S], goto usa4.da.dn.w.wk
+state usa4.da.dn.w.wk:
+  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto usa4.da.dn.w.wk
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.da.dn.w.wkh
+state usa4.da.dn.w.wkh:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.an
+state usa4.pp:
+  [* 1 * * *] -> write [* * * * *], move [S R S S S], goto usa4.pp
+  [* _ * * *] -> write [* * * * *], move [S L S S S], goto usa4.c0.c.cwb
+state usa4.pn:
+  [* 1 * * *] -> write [* * * * *], move [S R S S S], goto usa4.pn
+  [* _ * * *] -> write [* * * * *], move [S L S S S], goto usa4.m1.c.c.cwb
+state usa4.dbp.cl.cwb:
+  [* 1 * * *] -> write [* _ * * *], move [S L S S S], goto usa4.dbp.cl.cwb
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.dbp.cl.cwh
+state usa4.dbp.cl.cwh:
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.s.sk0
+state usa4.dbp.s.sk0:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.s.sk0
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.s.sk0
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.s.sk1
+state usa4.dbp.s.sk1:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.s.sk1
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.s.sk1
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.s.sk2
+state usa4.dbp.s.sk2:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.dbp.ev
+state usa4.dbp.ev:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.od
+  [_ * * * *] -> write [* * * * *], move [S S S S S], goto usa4.dbp.ed
+state usa4.dbp.od:
+  [1 * * * *] -> write [* 1 * * *], move [R R S S S], goto usa4.dbp.ev
+  [_ * * * *] -> write [* * * * *], move [S S S S S], goto usa4.dbp.odn
+state usa4.dbp.ed:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.ed
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.ed
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.rp.rw1
+state usa4.dbp.odn:
+  [* * * * *] -> write [* 1 * * *], move [S R S S S], goto usa4.dbp.oa
+state usa4.dbp.oa:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.oa
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.oa
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.rn.rw1
+state usa4.dbp.rp.rw1:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.rp.rw1
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.rp.rw1
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.rp.rw0
+state usa4.dbp.rp.rw0:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.rp.rw0
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.rp.rw0
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.dbp.rp.home
+state usa4.dbp.rp.home:
+  [* * * * *] -> write [* * * * *], move [S L S S S], goto usa4.dbp.wp.wk
+state usa4.dbp.wp.wk:
+  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto usa4.dbp.wp.wk
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.dbp.wp.wkh
+state usa4.dbp.wp.wkh:
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.dp.s.sk0
+state usa4.dbp.dp.s.sk0:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.dp.s.sk0
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.dp.s.sk0
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.dp.s.sk1
+state usa4.dbp.dp.s.sk1:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.dp.s.sk1
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.dp.s.sk1
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.dp.s.sk2
+state usa4.dbp.dp.s.sk2:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.dp.s.sk2
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.dp.s.sk2
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.dp.s.sk3
+state usa4.dbp.dp.s.sk3:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.dp.s.sk3
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.dp.s.sk3
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.dp.s.sk4
+state usa4.dbp.dp.s.sk4:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.dbp.dp.bl
+state usa4.dbp.dp.bl:
+  [1 * * * *] -> write [_ * * * *], move [R S S S S], goto usa4.dbp.dp.bl
+  [_ * * * *] -> write [_ * * * *], move [R S S S S], goto usa4.dbp.dp.bl
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dp.bk
+state usa4.dbp.dp.bk:
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dp.bk
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.dp.st
+state usa4.dbp.dp.st:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.dbp.dp.wr
+state usa4.dbp.dp.wr:
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto overflow
+  [_ 1 * * *] -> write [1 * * * *], move [R R S S S], goto usa4.dbp.dp.wr
+  [* _ * * *] -> write [* * * * *], move [S S S S S], goto usa4.dbp.dp.rin
+state usa4.dbp.dp.rin:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dp.rin
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dp.rin
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dp.r.rw3
+state usa4.dbp.dp.r.rw3:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dp.r.rw3
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dp.r.rw3
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dp.r.rw2
+state usa4.dbp.dp.r.rw2:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dp.r.rw2
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dp.r.rw2
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dp.r.rw1
+state usa4.dbp.dp.r.rw1:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dp.r.rw1
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dp.r.rw1
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dp.r.rw0
+state usa4.dbp.dp.r.rw0:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dp.r.rw0
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dp.r.rw0
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.dbp.dp.r.home
+state usa4.dbp.dp.r.home:
+  [* * * * *] -> write [* * * * *], move [S L S S S], goto usa4.dbp.dp.w.wk
+state usa4.dbp.dp.w.wk:
+  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto usa4.dbp.dp.w.wk
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.dbp.dp.w.wkh
+state usa4.dbp.dp.w.wkh:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.pp
+state usa4.dbp.rn.rw1:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.rn.rw1
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.rn.rw1
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.rn.rw0
+state usa4.dbp.rn.rw0:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.rn.rw0
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.rn.rw0
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.dbp.rn.home
+state usa4.dbp.rn.home:
+  [* * * * *] -> write [* * * * *], move [S L S S S], goto usa4.dbp.wn.wk
+state usa4.dbp.wn.wk:
+  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto usa4.dbp.wn.wk
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.dbp.wn.wkh
+state usa4.dbp.wn.wkh:
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.dn.s.sk0
+state usa4.dbp.dn.s.sk0:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.dn.s.sk0
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.dn.s.sk0
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.dn.s.sk1
+state usa4.dbp.dn.s.sk1:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.dn.s.sk1
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.dn.s.sk1
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.dn.s.sk2
+state usa4.dbp.dn.s.sk2:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.dn.s.sk2
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.dn.s.sk2
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.dn.s.sk3
+state usa4.dbp.dn.s.sk3:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.dn.s.sk3
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.dn.s.sk3
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.dn.s.sk4
+state usa4.dbp.dn.s.sk4:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.dbp.dn.bl
+state usa4.dbp.dn.bl:
+  [1 * * * *] -> write [_ * * * *], move [R S S S S], goto usa4.dbp.dn.bl
+  [_ * * * *] -> write [_ * * * *], move [R S S S S], goto usa4.dbp.dn.bl
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dn.bk
+state usa4.dbp.dn.bk:
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dn.bk
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbp.dn.st
+state usa4.dbp.dn.st:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.dbp.dn.wr
+state usa4.dbp.dn.wr:
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto overflow
+  [_ 1 * * *] -> write [1 * * * *], move [R R S S S], goto usa4.dbp.dn.wr
+  [* _ * * *] -> write [* * * * *], move [S S S S S], goto usa4.dbp.dn.rin
+state usa4.dbp.dn.rin:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dn.rin
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dn.rin
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dn.r.rw3
+state usa4.dbp.dn.r.rw3:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dn.r.rw3
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dn.r.rw3
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dn.r.rw2
+state usa4.dbp.dn.r.rw2:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dn.r.rw2
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dn.r.rw2
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dn.r.rw1
+state usa4.dbp.dn.r.rw1:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dn.r.rw1
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dn.r.rw1
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dn.r.rw0
+state usa4.dbp.dn.r.rw0:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dn.r.rw0
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbp.dn.r.rw0
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.dbp.dn.r.home
+state usa4.dbp.dn.r.home:
+  [* * * * *] -> write [* * * * *], move [S L S S S], goto usa4.dbp.dn.w.wk
+state usa4.dbp.dn.w.wk:
+  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto usa4.dbp.dn.w.wk
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.dbp.dn.w.wkh
+state usa4.dbp.dn.w.wkh:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.pn
+state usa4.np:
+  [* 1 * * *] -> write [* * * * *], move [S R S S S], goto usa4.np
+  [* _ * * *] -> write [* * * * *], move [S L S S S], goto usa4.m2.c.c.cwb
+state usa4.nn:
+  [* 1 * * *] -> write [* * * * *], move [S R S S S], goto usa4.nn
+  [* _ * * *] -> write [* * * * *], move [S L S S S], goto usa4.c3.c.cwb
+state usa4.dbn.cl.cwb:
+  [* 1 * * *] -> write [* _ * * *], move [S L S S S], goto usa4.dbn.cl.cwb
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.dbn.cl.cwh
+state usa4.dbn.cl.cwh:
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.s.sk0
+state usa4.dbn.s.sk0:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.s.sk0
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.s.sk0
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.s.sk1
+state usa4.dbn.s.sk1:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.s.sk1
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.s.sk1
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.s.sk2
+state usa4.dbn.s.sk2:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.dbn.ev
+state usa4.dbn.ev:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.od
+  [_ * * * *] -> write [* * * * *], move [S S S S S], goto usa4.dbn.ed
+state usa4.dbn.od:
+  [1 * * * *] -> write [* 1 * * *], move [R R S S S], goto usa4.dbn.ev
+  [_ * * * *] -> write [* * * * *], move [S S S S S], goto usa4.dbn.odn
+state usa4.dbn.ed:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.ed
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.ed
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.rp.rw1
+state usa4.dbn.odn:
+  [* * * * *] -> write [* 1 * * *], move [S R S S S], goto usa4.dbn.oa
+state usa4.dbn.oa:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.oa
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.oa
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.rn.rw1
+state usa4.dbn.rp.rw1:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.rp.rw1
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.rp.rw1
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.rp.rw0
+state usa4.dbn.rp.rw0:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.rp.rw0
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.rp.rw0
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.dbn.rp.home
+state usa4.dbn.rp.home:
+  [* * * * *] -> write [* * * * *], move [S L S S S], goto usa4.dbn.wp.wk
+state usa4.dbn.wp.wk:
+  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto usa4.dbn.wp.wk
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.dbn.wp.wkh
+state usa4.dbn.wp.wkh:
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.dp.s.sk0
+state usa4.dbn.dp.s.sk0:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.dp.s.sk0
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.dp.s.sk0
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.dp.s.sk1
+state usa4.dbn.dp.s.sk1:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.dp.s.sk1
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.dp.s.sk1
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.dp.s.sk2
+state usa4.dbn.dp.s.sk2:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.dp.s.sk2
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.dp.s.sk2
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.dp.s.sk3
+state usa4.dbn.dp.s.sk3:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.dp.s.sk3
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.dp.s.sk3
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.dp.s.sk4
+state usa4.dbn.dp.s.sk4:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.dbn.dp.bl
+state usa4.dbn.dp.bl:
+  [1 * * * *] -> write [_ * * * *], move [R S S S S], goto usa4.dbn.dp.bl
+  [_ * * * *] -> write [_ * * * *], move [R S S S S], goto usa4.dbn.dp.bl
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dp.bk
+state usa4.dbn.dp.bk:
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dp.bk
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.dp.st
+state usa4.dbn.dp.st:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.dbn.dp.wr
+state usa4.dbn.dp.wr:
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto overflow
+  [_ 1 * * *] -> write [1 * * * *], move [R R S S S], goto usa4.dbn.dp.wr
+  [* _ * * *] -> write [* * * * *], move [S S S S S], goto usa4.dbn.dp.rin
+state usa4.dbn.dp.rin:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dp.rin
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dp.rin
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dp.r.rw3
+state usa4.dbn.dp.r.rw3:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dp.r.rw3
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dp.r.rw3
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dp.r.rw2
+state usa4.dbn.dp.r.rw2:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dp.r.rw2
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dp.r.rw2
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dp.r.rw1
+state usa4.dbn.dp.r.rw1:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dp.r.rw1
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dp.r.rw1
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dp.r.rw0
+state usa4.dbn.dp.r.rw0:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dp.r.rw0
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dp.r.rw0
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.dbn.dp.r.home
+state usa4.dbn.dp.r.home:
+  [* * * * *] -> write [* * * * *], move [S L S S S], goto usa4.dbn.dp.w.wk
+state usa4.dbn.dp.w.wk:
+  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto usa4.dbn.dp.w.wk
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.dbn.dp.w.wkh
+state usa4.dbn.dp.w.wkh:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.np
+state usa4.dbn.rn.rw1:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.rn.rw1
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.rn.rw1
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.rn.rw0
+state usa4.dbn.rn.rw0:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.rn.rw0
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.rn.rw0
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.dbn.rn.home
+state usa4.dbn.rn.home:
+  [* * * * *] -> write [* * * * *], move [S L S S S], goto usa4.dbn.wn.wk
+state usa4.dbn.wn.wk:
+  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto usa4.dbn.wn.wk
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.dbn.wn.wkh
+state usa4.dbn.wn.wkh:
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.dn.s.sk0
+state usa4.dbn.dn.s.sk0:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.dn.s.sk0
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.dn.s.sk0
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.dn.s.sk1
+state usa4.dbn.dn.s.sk1:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.dn.s.sk1
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.dn.s.sk1
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.dn.s.sk2
+state usa4.dbn.dn.s.sk2:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.dn.s.sk2
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.dn.s.sk2
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.dn.s.sk3
+state usa4.dbn.dn.s.sk3:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.dn.s.sk3
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.dn.s.sk3
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.dn.s.sk4
+state usa4.dbn.dn.s.sk4:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.dbn.dn.bl
+state usa4.dbn.dn.bl:
+  [1 * * * *] -> write [_ * * * *], move [R S S S S], goto usa4.dbn.dn.bl
+  [_ * * * *] -> write [_ * * * *], move [R S S S S], goto usa4.dbn.dn.bl
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dn.bk
+state usa4.dbn.dn.bk:
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dn.bk
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.dbn.dn.st
+state usa4.dbn.dn.st:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.dbn.dn.wr
+state usa4.dbn.dn.wr:
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto overflow
+  [_ 1 * * *] -> write [1 * * * *], move [R R S S S], goto usa4.dbn.dn.wr
+  [* _ * * *] -> write [* * * * *], move [S S S S S], goto usa4.dbn.dn.rin
+state usa4.dbn.dn.rin:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dn.rin
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dn.rin
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dn.r.rw3
+state usa4.dbn.dn.r.rw3:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dn.r.rw3
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dn.r.rw3
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dn.r.rw2
+state usa4.dbn.dn.r.rw2:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dn.r.rw2
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dn.r.rw2
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dn.r.rw1
+state usa4.dbn.dn.r.rw1:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dn.r.rw1
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dn.r.rw1
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dn.r.rw0
+state usa4.dbn.dn.r.rw0:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dn.r.rw0
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.dbn.dn.r.rw0
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.dbn.dn.r.home
+state usa4.dbn.dn.r.home:
+  [* * * * *] -> write [* * * * *], move [S L S S S], goto usa4.dbn.dn.w.wk
+state usa4.dbn.dn.w.wk:
+  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto usa4.dbn.dn.w.wk
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.dbn.dn.w.wkh
+state usa4.dbn.dn.w.wkh:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.nn
+state usa4.c0.c.cwb:
+  [* 1 * * *] -> write [* _ * * *], move [S L S S S], goto usa4.c0.c.cwb
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.c0.c.cwh
+state usa4.c0.c.cwh:
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.c0.s.sk0
+state usa4.c0.s.sk0:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.c0.s.sk0
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.c0.s.sk0
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.c0.s.sk1
+state usa4.c0.s.sk1:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.c0.s.sk1
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.c0.s.sk1
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.c0.s.sk2
+state usa4.c0.s.sk2:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.c0.s.sk2
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.c0.s.sk2
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.c0.s.sk3
+state usa4.c0.s.sk3:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.c0.cp
+state usa4.c0.cp:
+  [1 * * * *] -> write [* 1 * * *], move [R R S S S], goto usa4.c0.cp
+  [_ * * * *] -> write [* * * * *], move [S S S S S], goto usa4.c0.rin
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.c0.rin
+state usa4.c0.rin:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.c0.rin
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.c0.rin
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.c0.r.rw2
+state usa4.c0.r.rw2:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.c0.r.rw2
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.c0.r.rw2
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.c0.r.rw1
+state usa4.c0.r.rw1:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.c0.r.rw1
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.c0.r.rw1
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.c0.r.rw0
+state usa4.c0.r.rw0:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.c0.r.rw0
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.c0.r.rw0
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.c0.r.home
+state usa4.c0.r.home:
+  [* * * * *] -> write [* * * * *], move [S L S S S], goto usa4.c0.w.wk
+state usa4.c0.w.wk:
+  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto usa4.c0.w.wk
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.c0.w.wkh
+state usa4.c0.w.wkh:
+  [* 1 * * *] -> write [* * * * *], move [S R S S S], goto usa4.c0.w.wkh
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.s0.s.sk0
+state usa4.s0.s.sk0:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.s0.s.sk0
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.s0.s.sk0
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.s0.s.sk1
+state usa4.s0.s.sk1:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.s0.s.sk1
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.s0.s.sk1
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.s0.s.sk2
+state usa4.s0.s.sk2:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.s0.s.sk2
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.s0.s.sk2
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.s0.s.sk3
+state usa4.s0.s.sk3:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.s0.s.sk3
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.s0.s.sk3
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.s0.s.sk4
+state usa4.s0.s.sk4:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.s0.cp
+state usa4.s0.cp:
+  [1 * * * *] -> write [* 1 * * *], move [R R S S S], goto usa4.s0.cp
+  [_ * * * *] -> write [* * * * *], move [S S S S S], goto usa4.s0.rin
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.s0.rin
+state usa4.s0.rin:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.s0.rin
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.s0.rin
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.s0.r.rw3
+state usa4.s0.r.rw3:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.s0.r.rw3
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.s0.r.rw3
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.s0.r.rw2
+state usa4.s0.r.rw2:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.s0.r.rw2
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.s0.r.rw2
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.s0.r.rw1
+state usa4.s0.r.rw1:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.s0.r.rw1
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.s0.r.rw1
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.s0.r.rw0
+state usa4.s0.r.rw0:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.s0.r.rw0
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.s0.r.rw0
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.s0.r.home
+state usa4.s0.r.home:
+  [* * * * *] -> write [* * * * *], move [S L S S S], goto usa4.s0.w.wk
+state usa4.s0.w.wk:
+  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto usa4.s0.w.wk
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.s0.w.wkh
+state usa4.s0.w.wkh:
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.z0.s.sk0
+state usa4.z0.s.sk0:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.z0.bl
+state usa4.z0.bl:
+  [1 * * * *] -> write [_ * * * *], move [R S S S S], goto usa4.z0.bl
+  [_ * * * *] -> write [_ * * * *], move [R S S S S], goto usa4.z0.bl
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.z0.bk
+state usa4.z0.bk:
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.z0.bk
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.z0.st
+state usa4.z0.st:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.z0.wr1
+state usa4.z0.wr1:
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto overflow
+  [_ 1 * * *] -> write [1 * * * *], move [R S S S S], goto usa4.z0.wr2
+  [* _ * * *] -> write [* * * * *], move [S S S S S], goto usa4.z0.rin
+state usa4.z0.wr2:
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto overflow
+  [_ 1 * * *] -> write [1 * * * *], move [R R S S S], goto usa4.z0.wr1
+state usa4.z0.rin:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.z0.rin
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.z0.rin
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.z0.r.home
+state usa4.z0.r.home:
+  [* * * * *] -> write [* * * * *], move [S L S S S], goto usa4.z0.w.wk
+state usa4.z0.w.wk:
+  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto usa4.z0.w.wk
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.z0.w.wkh
+state usa4.z0.w.wkh:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto pc3
+state usa4.m1.c.c.cwb:
+  [* 1 * * *] -> write [* _ * * *], move [S L S S S], goto usa4.m1.c.c.cwb
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.m1.c.c.cwh
+state usa4.m1.c.c.cwh:
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m1.c.s.sk0
+state usa4.m1.c.s.sk0:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m1.c.s.sk0
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m1.c.s.sk0
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m1.c.s.sk1
+state usa4.m1.c.s.sk1:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m1.c.s.sk1
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m1.c.s.sk1
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m1.c.s.sk2
+state usa4.m1.c.s.sk2:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m1.c.s.sk2
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m1.c.s.sk2
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m1.c.s.sk3
+state usa4.m1.c.s.sk3:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m1.c.s.sk3
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m1.c.s.sk3
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m1.c.s.sk4
+state usa4.m1.c.s.sk4:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.m1.c.cp
+state usa4.m1.c.cp:
+  [1 * * * *] -> write [* 1 * * *], move [R R S S S], goto usa4.m1.c.cp
+  [_ * * * *] -> write [* * * * *], move [S S S S S], goto usa4.m1.c.rin
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.m1.c.rin
+state usa4.m1.c.rin:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m1.c.rin
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m1.c.rin
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m1.c.r.rw3
+state usa4.m1.c.r.rw3:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m1.c.r.rw3
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m1.c.r.rw3
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m1.c.r.rw2
+state usa4.m1.c.r.rw2:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m1.c.r.rw2
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m1.c.r.rw2
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m1.c.r.rw1
+state usa4.m1.c.r.rw1:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m1.c.r.rw1
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m1.c.r.rw1
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m1.c.r.rw0
+state usa4.m1.c.r.rw0:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m1.c.r.rw0
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m1.c.r.rw0
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.m1.c.r.home
+state usa4.m1.c.r.home:
+  [* * * * *] -> write [* * * * *], move [S L S S S], goto usa4.m1.c.w.wk
+state usa4.m1.c.w.wk:
+  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto usa4.m1.c.w.wk
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.m1.c.w.wkh
+state usa4.m1.c.w.wkh:
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m1.e.s.sk0
+state usa4.m1.e.s.sk0:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m1.e.s.sk0
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m1.e.s.sk0
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m1.e.s.sk1
+state usa4.m1.e.s.sk1:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m1.e.s.sk1
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m1.e.s.sk1
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m1.e.s.sk2
+state usa4.m1.e.s.sk2:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m1.e.s.sk2
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m1.e.s.sk2
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m1.e.s.sk3
+state usa4.m1.e.s.sk3:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.m1.e.lp
+state usa4.m1.e.lp:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m1.e.ef
+  [_ * * * *] -> write [* * * * *], move [S S S S S], goto usa4.m1.e.rx
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.m1.e.rx
+state usa4.m1.e.ef:
+  [* 1 * * *] -> write [* * * * *], move [S R S S S], goto usa4.m1.e.ef
+  [* _ * * *] -> write [* * * * *], move [S L S S S], goto usa4.m1.e.bk
+state usa4.m1.e.rx:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m1.e.rx
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m1.e.rx
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m1.e.r.rw2
+state usa4.m1.e.bk:
+  [* 1 * * *] -> write [* _ * * *], move [S L S S S], goto usa4.m1.e.hw
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.m1.e.lp
+state usa4.m1.e.hw:
+  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto usa4.m1.e.hw
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.m1.e.lp
+state usa4.m1.e.r.rw2:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m1.e.r.rw2
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m1.e.r.rw2
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m1.e.r.rw1
+state usa4.m1.e.r.rw1:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m1.e.r.rw1
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m1.e.r.rw1
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m1.e.r.rw0
+state usa4.m1.e.r.rw0:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m1.e.r.rw0
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m1.e.r.rw0
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.m1.e.r.home
+state usa4.m1.e.r.home:
+  [* 1 * * *] -> write [* * * * *], move [S S S S S], goto usa4.bw1
+  [* _ * * *] -> write [* * * * *], move [S S S S S], goto usa4.aw1
+state usa4.bw1:
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.zb1.s.sk0
+state usa4.aw1:
+  [* 1 * * *] -> write [* * * * *], move [S R S S S], goto usa4.aw1
+  [* _ * * *] -> write [* * * * *], move [S L S S S], goto usa4.ma1.c.c.cwb
+state usa4.zb1.s.sk0:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.zb1.bl
+state usa4.zb1.bl:
+  [1 * * * *] -> write [_ * * * *], move [R S S S S], goto usa4.zb1.bl
+  [_ * * * *] -> write [_ * * * *], move [R S S S S], goto usa4.zb1.bl
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.zb1.bk
+state usa4.zb1.bk:
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.zb1.bk
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.zb1.st
+state usa4.zb1.st:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.zb1.fst
+state usa4.zb1.wr1:
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto overflow
+  [_ 1 * * *] -> write [1 * * * *], move [R S S S S], goto usa4.zb1.wr2
+  [* _ * * *] -> write [* * * * *], move [S S S S S], goto usa4.zb1.rin
+state usa4.zb1.wr2:
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto overflow
+  [_ 1 * * *] -> write [1 * * * *], move [R R S S S], goto usa4.zb1.wr1
+state usa4.zb1.rin:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.zb1.rin
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.zb1.rin
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.zb1.r.home
+state usa4.zb1.fst:
+  [* _ * * *] -> write [* * * * *], move [S S S S S], goto usa4.zb1.rin
+  [_ 1 * * *] -> write [1 * * * *], move [R R S S S], goto usa4.zb1.wr1
+state usa4.zb1.r.home:
+  [* * * * *] -> write [* * * * *], move [S L S S S], goto usa4.zb1.w.wk
+state usa4.zb1.w.wk:
+  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto usa4.zb1.w.wk
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.zb1.w.wkh
+state usa4.zb1.w.wkh:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.jn1
+state usa4.ma1.c.c.cwb:
+  [* 1 * * *] -> write [* _ * * *], move [S L S S S], goto usa4.ma1.c.c.cwb
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.ma1.c.c.cwh
+state usa4.ma1.c.c.cwh:
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma1.c.s.sk0
+state usa4.ma1.c.s.sk0:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma1.c.s.sk0
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma1.c.s.sk0
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma1.c.s.sk1
+state usa4.ma1.c.s.sk1:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma1.c.s.sk1
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma1.c.s.sk1
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma1.c.s.sk2
+state usa4.ma1.c.s.sk2:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma1.c.s.sk2
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma1.c.s.sk2
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma1.c.s.sk3
+state usa4.ma1.c.s.sk3:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.ma1.c.cp
+state usa4.ma1.c.cp:
+  [1 * * * *] -> write [* 1 * * *], move [R R S S S], goto usa4.ma1.c.cp
+  [_ * * * *] -> write [* * * * *], move [S S S S S], goto usa4.ma1.c.rin
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.ma1.c.rin
+state usa4.ma1.c.rin:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma1.c.rin
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma1.c.rin
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma1.c.r.rw2
+state usa4.ma1.c.r.rw2:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma1.c.r.rw2
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma1.c.r.rw2
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma1.c.r.rw1
+state usa4.ma1.c.r.rw1:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma1.c.r.rw1
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma1.c.r.rw1
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma1.c.r.rw0
+state usa4.ma1.c.r.rw0:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma1.c.r.rw0
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma1.c.r.rw0
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.ma1.c.r.home
+state usa4.ma1.c.r.home:
+  [* * * * *] -> write [* * * * *], move [S L S S S], goto usa4.ma1.c.w.wk
+state usa4.ma1.c.w.wk:
+  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto usa4.ma1.c.w.wk
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.ma1.c.w.wkh
+state usa4.ma1.c.w.wkh:
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma1.e.s.sk0
+state usa4.ma1.e.s.sk0:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma1.e.s.sk0
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma1.e.s.sk0
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma1.e.s.sk1
+state usa4.ma1.e.s.sk1:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma1.e.s.sk1
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma1.e.s.sk1
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma1.e.s.sk2
+state usa4.ma1.e.s.sk2:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma1.e.s.sk2
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma1.e.s.sk2
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma1.e.s.sk3
+state usa4.ma1.e.s.sk3:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma1.e.s.sk3
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma1.e.s.sk3
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma1.e.s.sk4
+state usa4.ma1.e.s.sk4:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.ma1.e.lp
+state usa4.ma1.e.lp:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma1.e.ef
+  [_ * * * *] -> write [* * * * *], move [S S S S S], goto usa4.ma1.e.rx
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.ma1.e.rx
+state usa4.ma1.e.ef:
+  [* 1 * * *] -> write [* * * * *], move [S R S S S], goto usa4.ma1.e.ef
+  [* _ * * *] -> write [* * * * *], move [S L S S S], goto usa4.ma1.e.bk
+state usa4.ma1.e.rx:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma1.e.rx
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma1.e.rx
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma1.e.r.rw3
+state usa4.ma1.e.bk:
+  [* 1 * * *] -> write [* _ * * *], move [S L S S S], goto usa4.ma1.e.hw
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.ma1.e.lp
+state usa4.ma1.e.hw:
+  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto usa4.ma1.e.hw
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.ma1.e.lp
+state usa4.ma1.e.r.rw3:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma1.e.r.rw3
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma1.e.r.rw3
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma1.e.r.rw2
+state usa4.ma1.e.r.rw2:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma1.e.r.rw2
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma1.e.r.rw2
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma1.e.r.rw1
+state usa4.ma1.e.r.rw1:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma1.e.r.rw1
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma1.e.r.rw1
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma1.e.r.rw0
+state usa4.ma1.e.r.rw0:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma1.e.r.rw0
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma1.e.r.rw0
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.ma1.e.r.home
+state usa4.ma1.e.r.home:
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.za1.s.sk0
+state usa4.za1.s.sk0:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.za1.bl
+state usa4.za1.bl:
+  [1 * * * *] -> write [_ * * * *], move [R S S S S], goto usa4.za1.bl
+  [_ * * * *] -> write [_ * * * *], move [R S S S S], goto usa4.za1.bl
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.za1.bk
+state usa4.za1.bk:
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.za1.bk
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.za1.st
+state usa4.za1.st:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.za1.wr1
+state usa4.za1.wr1:
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto overflow
+  [_ 1 * * *] -> write [1 * * * *], move [R S S S S], goto usa4.za1.wr2
+  [* _ * * *] -> write [* * * * *], move [S S S S S], goto usa4.za1.rin
+state usa4.za1.wr2:
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto overflow
+  [_ 1 * * *] -> write [1 * * * *], move [R R S S S], goto usa4.za1.wr1
+state usa4.za1.rin:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.za1.rin
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.za1.rin
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.za1.r.home
+state usa4.za1.r.home:
+  [* * * * *] -> write [* * * * *], move [S L S S S], goto usa4.za1.w.wk
+state usa4.za1.w.wk:
+  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto usa4.za1.w.wk
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.za1.w.wkh
+state usa4.za1.w.wkh:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.jn1
+state usa4.jn1:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto pc3
+state usa4.m2.c.c.cwb:
+  [* 1 * * *] -> write [* _ * * *], move [S L S S S], goto usa4.m2.c.c.cwb
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.m2.c.c.cwh
+state usa4.m2.c.c.cwh:
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m2.c.s.sk0
+state usa4.m2.c.s.sk0:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m2.c.s.sk0
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m2.c.s.sk0
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m2.c.s.sk1
+state usa4.m2.c.s.sk1:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m2.c.s.sk1
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m2.c.s.sk1
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m2.c.s.sk2
+state usa4.m2.c.s.sk2:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m2.c.s.sk2
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m2.c.s.sk2
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m2.c.s.sk3
+state usa4.m2.c.s.sk3:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m2.c.s.sk3
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m2.c.s.sk3
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m2.c.s.sk4
+state usa4.m2.c.s.sk4:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.m2.c.cp
+state usa4.m2.c.cp:
+  [1 * * * *] -> write [* 1 * * *], move [R R S S S], goto usa4.m2.c.cp
+  [_ * * * *] -> write [* * * * *], move [S S S S S], goto usa4.m2.c.rin
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.m2.c.rin
+state usa4.m2.c.rin:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m2.c.rin
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m2.c.rin
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m2.c.r.rw3
+state usa4.m2.c.r.rw3:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m2.c.r.rw3
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m2.c.r.rw3
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m2.c.r.rw2
+state usa4.m2.c.r.rw2:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m2.c.r.rw2
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m2.c.r.rw2
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m2.c.r.rw1
+state usa4.m2.c.r.rw1:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m2.c.r.rw1
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m2.c.r.rw1
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m2.c.r.rw0
+state usa4.m2.c.r.rw0:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m2.c.r.rw0
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m2.c.r.rw0
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.m2.c.r.home
+state usa4.m2.c.r.home:
+  [* * * * *] -> write [* * * * *], move [S L S S S], goto usa4.m2.c.w.wk
+state usa4.m2.c.w.wk:
+  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto usa4.m2.c.w.wk
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.m2.c.w.wkh
+state usa4.m2.c.w.wkh:
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m2.e.s.sk0
+state usa4.m2.e.s.sk0:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m2.e.s.sk0
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m2.e.s.sk0
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m2.e.s.sk1
+state usa4.m2.e.s.sk1:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m2.e.s.sk1
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m2.e.s.sk1
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m2.e.s.sk2
+state usa4.m2.e.s.sk2:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m2.e.s.sk2
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m2.e.s.sk2
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m2.e.s.sk3
+state usa4.m2.e.s.sk3:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.m2.e.lp
+state usa4.m2.e.lp:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.m2.e.ef
+  [_ * * * *] -> write [* * * * *], move [S S S S S], goto usa4.m2.e.rx
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.m2.e.rx
+state usa4.m2.e.ef:
+  [* 1 * * *] -> write [* * * * *], move [S R S S S], goto usa4.m2.e.ef
+  [* _ * * *] -> write [* * * * *], move [S L S S S], goto usa4.m2.e.bk
+state usa4.m2.e.rx:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m2.e.rx
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m2.e.rx
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m2.e.r.rw2
+state usa4.m2.e.bk:
+  [* 1 * * *] -> write [* _ * * *], move [S L S S S], goto usa4.m2.e.hw
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.m2.e.lp
+state usa4.m2.e.hw:
+  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto usa4.m2.e.hw
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.m2.e.lp
+state usa4.m2.e.r.rw2:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m2.e.r.rw2
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m2.e.r.rw2
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m2.e.r.rw1
+state usa4.m2.e.r.rw1:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m2.e.r.rw1
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m2.e.r.rw1
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m2.e.r.rw0
+state usa4.m2.e.r.rw0:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m2.e.r.rw0
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.m2.e.r.rw0
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.m2.e.r.home
+state usa4.m2.e.r.home:
+  [* 1 * * *] -> write [* * * * *], move [S S S S S], goto usa4.bw2
+  [* _ * * *] -> write [* * * * *], move [S S S S S], goto usa4.aw2
+state usa4.bw2:
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.zb2.s.sk0
+state usa4.aw2:
+  [* 1 * * *] -> write [* * * * *], move [S R S S S], goto usa4.aw2
+  [* _ * * *] -> write [* * * * *], move [S L S S S], goto usa4.ma2.c.c.cwb
+state usa4.zb2.s.sk0:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.zb2.bl
+state usa4.zb2.bl:
+  [1 * * * *] -> write [_ * * * *], move [R S S S S], goto usa4.zb2.bl
+  [_ * * * *] -> write [_ * * * *], move [R S S S S], goto usa4.zb2.bl
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.zb2.bk
+state usa4.zb2.bk:
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.zb2.bk
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.zb2.st
+state usa4.zb2.st:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.zb2.wr1
+state usa4.zb2.wr1:
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto overflow
+  [_ 1 * * *] -> write [1 * * * *], move [R S S S S], goto usa4.zb2.wr2
+  [* _ * * *] -> write [* * * * *], move [S S S S S], goto usa4.zb2.rin
+state usa4.zb2.wr2:
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto overflow
+  [_ 1 * * *] -> write [1 * * * *], move [R R S S S], goto usa4.zb2.wr1
+state usa4.zb2.rin:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.zb2.rin
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.zb2.rin
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.zb2.r.home
+state usa4.zb2.r.home:
+  [* * * * *] -> write [* * * * *], move [S L S S S], goto usa4.zb2.w.wk
+state usa4.zb2.w.wk:
+  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto usa4.zb2.w.wk
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.zb2.w.wkh
+state usa4.zb2.w.wkh:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.jn2
+state usa4.ma2.c.c.cwb:
+  [* 1 * * *] -> write [* _ * * *], move [S L S S S], goto usa4.ma2.c.c.cwb
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.ma2.c.c.cwh
+state usa4.ma2.c.c.cwh:
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma2.c.s.sk0
+state usa4.ma2.c.s.sk0:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma2.c.s.sk0
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma2.c.s.sk0
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma2.c.s.sk1
+state usa4.ma2.c.s.sk1:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma2.c.s.sk1
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma2.c.s.sk1
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma2.c.s.sk2
+state usa4.ma2.c.s.sk2:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma2.c.s.sk2
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma2.c.s.sk2
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma2.c.s.sk3
+state usa4.ma2.c.s.sk3:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.ma2.c.cp
+state usa4.ma2.c.cp:
+  [1 * * * *] -> write [* 1 * * *], move [R R S S S], goto usa4.ma2.c.cp
+  [_ * * * *] -> write [* * * * *], move [S S S S S], goto usa4.ma2.c.rin
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.ma2.c.rin
+state usa4.ma2.c.rin:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma2.c.rin
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma2.c.rin
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma2.c.r.rw2
+state usa4.ma2.c.r.rw2:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma2.c.r.rw2
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma2.c.r.rw2
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma2.c.r.rw1
+state usa4.ma2.c.r.rw1:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma2.c.r.rw1
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma2.c.r.rw1
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma2.c.r.rw0
+state usa4.ma2.c.r.rw0:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma2.c.r.rw0
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma2.c.r.rw0
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.ma2.c.r.home
+state usa4.ma2.c.r.home:
+  [* * * * *] -> write [* * * * *], move [S L S S S], goto usa4.ma2.c.w.wk
+state usa4.ma2.c.w.wk:
+  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto usa4.ma2.c.w.wk
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.ma2.c.w.wkh
+state usa4.ma2.c.w.wkh:
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma2.e.s.sk0
+state usa4.ma2.e.s.sk0:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma2.e.s.sk0
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma2.e.s.sk0
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma2.e.s.sk1
+state usa4.ma2.e.s.sk1:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma2.e.s.sk1
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma2.e.s.sk1
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma2.e.s.sk2
+state usa4.ma2.e.s.sk2:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma2.e.s.sk2
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma2.e.s.sk2
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma2.e.s.sk3
+state usa4.ma2.e.s.sk3:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma2.e.s.sk3
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma2.e.s.sk3
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma2.e.s.sk4
+state usa4.ma2.e.s.sk4:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.ma2.e.lp
+state usa4.ma2.e.lp:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.ma2.e.ef
+  [_ * * * *] -> write [* * * * *], move [S S S S S], goto usa4.ma2.e.rx
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.ma2.e.rx
+state usa4.ma2.e.ef:
+  [* 1 * * *] -> write [* * * * *], move [S R S S S], goto usa4.ma2.e.ef
+  [* _ * * *] -> write [* * * * *], move [S L S S S], goto usa4.ma2.e.bk
+state usa4.ma2.e.rx:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma2.e.rx
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma2.e.rx
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma2.e.r.rw3
+state usa4.ma2.e.bk:
+  [* 1 * * *] -> write [* _ * * *], move [S L S S S], goto usa4.ma2.e.hw
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.ma2.e.lp
+state usa4.ma2.e.hw:
+  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto usa4.ma2.e.hw
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.ma2.e.lp
+state usa4.ma2.e.r.rw3:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma2.e.r.rw3
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma2.e.r.rw3
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma2.e.r.rw2
+state usa4.ma2.e.r.rw2:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma2.e.r.rw2
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma2.e.r.rw2
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma2.e.r.rw1
+state usa4.ma2.e.r.rw1:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma2.e.r.rw1
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma2.e.r.rw1
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma2.e.r.rw0
+state usa4.ma2.e.r.rw0:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma2.e.r.rw0
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.ma2.e.r.rw0
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.ma2.e.r.home
+state usa4.ma2.e.r.home:
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.za2.s.sk0
+state usa4.za2.s.sk0:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.za2.bl
+state usa4.za2.bl:
+  [1 * * * *] -> write [_ * * * *], move [R S S S S], goto usa4.za2.bl
+  [_ * * * *] -> write [_ * * * *], move [R S S S S], goto usa4.za2.bl
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.za2.bk
+state usa4.za2.bk:
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.za2.bk
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.za2.st
+state usa4.za2.st:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.za2.fst
+state usa4.za2.wr1:
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto overflow
+  [_ 1 * * *] -> write [1 * * * *], move [R S S S S], goto usa4.za2.wr2
+  [* _ * * *] -> write [* * * * *], move [S S S S S], goto usa4.za2.rin
+state usa4.za2.wr2:
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto overflow
+  [_ 1 * * *] -> write [1 * * * *], move [R R S S S], goto usa4.za2.wr1
+state usa4.za2.rin:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.za2.rin
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.za2.rin
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.za2.r.home
+state usa4.za2.fst:
+  [* _ * * *] -> write [* * * * *], move [S S S S S], goto usa4.za2.rin
+  [_ 1 * * *] -> write [1 * * * *], move [R R S S S], goto usa4.za2.wr1
+state usa4.za2.r.home:
+  [* * * * *] -> write [* * * * *], move [S L S S S], goto usa4.za2.w.wk
+state usa4.za2.w.wk:
+  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto usa4.za2.w.wk
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.za2.w.wkh
+state usa4.za2.w.wkh:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.jn2
+state usa4.jn2:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto pc3
+state usa4.c3.c.cwb:
+  [* 1 * * *] -> write [* _ * * *], move [S L S S S], goto usa4.c3.c.cwb
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.c3.c.cwh
+state usa4.c3.c.cwh:
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.c3.s.sk0
+state usa4.c3.s.sk0:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.c3.s.sk0
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.c3.s.sk0
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.c3.s.sk1
+state usa4.c3.s.sk1:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.c3.s.sk1
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.c3.s.sk1
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.c3.s.sk2
+state usa4.c3.s.sk2:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.c3.s.sk2
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.c3.s.sk2
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.c3.s.sk3
+state usa4.c3.s.sk3:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.c3.cp
+state usa4.c3.cp:
+  [1 * * * *] -> write [* 1 * * *], move [R R S S S], goto usa4.c3.cp
+  [_ * * * *] -> write [* * * * *], move [S S S S S], goto usa4.c3.rin
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.c3.rin
+state usa4.c3.rin:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.c3.rin
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.c3.rin
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.c3.r.rw2
+state usa4.c3.r.rw2:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.c3.r.rw2
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.c3.r.rw2
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.c3.r.rw1
+state usa4.c3.r.rw1:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.c3.r.rw1
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.c3.r.rw1
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.c3.r.rw0
+state usa4.c3.r.rw0:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.c3.r.rw0
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.c3.r.rw0
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.c3.r.home
+state usa4.c3.r.home:
+  [* * * * *] -> write [* * * * *], move [S L S S S], goto usa4.c3.w.wk
+state usa4.c3.w.wk:
+  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto usa4.c3.w.wk
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.c3.w.wkh
+state usa4.c3.w.wkh:
+  [* 1 * * *] -> write [* * * * *], move [S R S S S], goto usa4.c3.w.wkh
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.s3.s.sk0
+state usa4.s3.s.sk0:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.s3.s.sk0
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.s3.s.sk0
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.s3.s.sk1
+state usa4.s3.s.sk1:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.s3.s.sk1
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.s3.s.sk1
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.s3.s.sk2
+state usa4.s3.s.sk2:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.s3.s.sk2
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.s3.s.sk2
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.s3.s.sk3
+state usa4.s3.s.sk3:
+  [1 * * * *] -> write [* * * * *], move [R S S S S], goto usa4.s3.s.sk3
+  [_ * * * *] -> write [* * * * *], move [R S S S S], goto usa4.s3.s.sk3
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.s3.s.sk4
+state usa4.s3.s.sk4:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.s3.cp
+state usa4.s3.cp:
+  [1 * * * *] -> write [* 1 * * *], move [R R S S S], goto usa4.s3.cp
+  [_ * * * *] -> write [* * * * *], move [S S S S S], goto usa4.s3.rin
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.s3.rin
+state usa4.s3.rin:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.s3.rin
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.s3.rin
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.s3.r.rw3
+state usa4.s3.r.rw3:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.s3.r.rw3
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.s3.r.rw3
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.s3.r.rw2
+state usa4.s3.r.rw2:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.s3.r.rw2
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.s3.r.rw2
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.s3.r.rw1
+state usa4.s3.r.rw1:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.s3.r.rw1
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.s3.r.rw1
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.s3.r.rw0
+state usa4.s3.r.rw0:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.s3.r.rw0
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.s3.r.rw0
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.s3.r.home
+state usa4.s3.r.home:
+  [* * * * *] -> write [* * * * *], move [S L S S S], goto usa4.s3.w.wk
+state usa4.s3.w.wk:
+  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto usa4.s3.w.wk
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.s3.w.wkh
+state usa4.s3.w.wkh:
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.z3.s.sk0
+state usa4.z3.s.sk0:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.z3.bl
+state usa4.z3.bl:
+  [1 * * * *] -> write [_ * * * *], move [R S S S S], goto usa4.z3.bl
+  [_ * * * *] -> write [_ * * * *], move [R S S S S], goto usa4.z3.bl
+  [# * * * *] -> write [* * * * *], move [L S S S S], goto usa4.z3.bk
+state usa4.z3.bk:
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.z3.bk
+  [# * * * *] -> write [* * * * *], move [R S S S S], goto usa4.z3.st
+state usa4.z3.st:
+  [* * * * *] -> write [* * * * *], move [S S S S S], goto usa4.z3.fst
+state usa4.z3.wr1:
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto overflow
+  [_ 1 * * *] -> write [1 * * * *], move [R S S S S], goto usa4.z3.wr2
+  [* _ * * *] -> write [* * * * *], move [S S S S S], goto usa4.z3.rin
+state usa4.z3.wr2:
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto overflow
+  [_ 1 * * *] -> write [1 * * * *], move [R R S S S], goto usa4.z3.wr1
+state usa4.z3.rin:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto usa4.z3.rin
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto usa4.z3.rin
+  [# * * * *] -> write [* * * * *], move [S S S S S], goto usa4.z3.r.home
+state usa4.z3.fst:
+  [* _ * * *] -> write [* * * * *], move [S S S S S], goto usa4.z3.rin
+  [_ 1 * * *] -> write [1 * * * *], move [R R S S S], goto usa4.z3.wr1
+state usa4.z3.r.home:
+  [* * * * *] -> write [* * * * *], move [S L S S S], goto usa4.z3.w.wk
+state usa4.z3.w.wk:
+  [* 1 * * *] -> write [* * * * *], move [S L S S S], goto usa4.z3.w.wk
+  [* _ * * *] -> write [* * * * *], move [S R S S S], goto usa4.z3.w.wkh
+state usa4.z3.w.wkh:
   [* * * * *] -> write [* * * * *], move [S S S S S], goto pc3

@@ -1001,8 +1001,11 @@ mod tests {
         use crate::tm::{EncodingKind, TM_DEFAULT_CAPS, run_tm_described};
         use crate::typeck::result_type;
 
-        const SOURCES: [&str; 3] =
-            ["1 + 2 * 3", "cons(1, cons(2, nil))", "fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)"];
+        const SOURCES: [&str; 3] = [
+            "let a: Nat = 1; a + 2 * 3",
+            "cons(1, cons(2, nil))",
+            "fn sum(n: Nat) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)",
+        ];
         // Every row is gated on the shared `CEILING` — see the doc above for why all three, not
         // `sum(5)` alone, are gated against the wildcard-skip regression the toy-fixture gate above
         // cannot see.

@@ -44,7 +44,7 @@ const FAULTS: &[(&str, &str)] = &[
 ];
 
 /// Each program that never faults and the value it ends on.
-const NEVER_FIRES: &[(&str, u64)] = &[
+const NEVER_FIRES: &[(&str, i64)] = &[
     (
         r#"fn get(xs, i) { if is_empty(xs) { panic("index out of range") } else if i == 0 { head(xs) } else { get(tail(xs), i - 1) } } get([4, 5, 6], 2)"#,
         6,
@@ -71,7 +71,7 @@ fn the_reference_and_the_register_machine_say_each_faults_text_verbatim() {
 #[test]
 fn a_program_whose_fault_never_fires_runs_to_its_value() {
     for &(src, want) in NEVER_FIRES {
-        assert_eq!(run(src).map_err(|e| format!("{e:?}")), Ok(Value::Nat(want)), "{src}");
+        assert_eq!(run(src).map_err(|e| format!("{e:?}")), Ok(Value::Int(want)), "{src}");
     }
 }
 
@@ -109,8 +109,8 @@ fn the_lambda_gap_is_pinned() {
     let core = desugar(&parse(src).0.unwrap());
     let LambdaRun::Reduced(nf) = run_lambda(&core, MAX_REDUCTION_STEPS) else { panic!("λ reduces to a value") };
     assert_eq!(
-        redextape_core::lambda::decode(&nf, &Value::Nat(0)),
-        Some(Value::Nat(5)),
+        redextape_core::lambda::decode(&nf, &Value::Int(0)),
+        Some(Value::Int(5)),
         "λ skips the unread argument and answers 5"
     );
     let caps = TmCaps { steps: 20_000, cells: 20_000 };
@@ -121,15 +121,15 @@ fn the_lambda_gap_is_pinned() {
 }
 
 /// The reference, rxm and both TMs stop at `src`'s fault, and λ runs past it to `want`.
-fn assert_lambda_skips(src: &str, message: &str, want: u64) {
+fn assert_lambda_skips(src: &str, message: &str, want: Value) {
     match run(src) {
         Err(RunError::Runtime(e)) => assert_eq!(e.message, message, "{src}"),
         other => panic!("{src}: the reference must fault, got {other:?}"),
     }
     let core = desugar(&parse(src).0.unwrap());
     let LambdaRun::Reduced(nf) = run_lambda(&core, MAX_REDUCTION_STEPS) else { panic!("{src}: λ reduces") };
-    let got = redextape_core::lambda::decode(&nf, &Value::Nat(0));
-    assert_eq!(got, Some(Value::Nat(want)), "{src}: λ skips the fault");
+    let got = redextape_core::lambda::decode(&nf, &want);
+    assert_eq!(got, Some(want), "{src}: λ skips the fault");
     let caps = TmCaps { steps: 20_000, cells: 20_000 };
     assert!(matches!(run_tm_fitted(&core, &Unary::default(), caps).0, TmRun::HitCap), "{src}: unary TM");
     assert!(matches!(run_tm_fitted(&core, &Binary::default(), caps).0, TmRun::HitCap), "{src}: binary TM");
@@ -145,16 +145,16 @@ fn assert_lambda_skips(src: &str, message: &str, want: u64) {
 #[test]
 fn the_unwalked_statements_are_pinned() {
     for (src, message, want) in [
-        ("let mut x = 0; { x = 1; head([]) }; x", "head of empty list", 1),
-        ("let mut n = 3; n += 1; { let mut m = n; m += 1; head([]) }; n", "head of empty list", 4),
-        ("let mut x = 0; if true { x = 1; fn g() { 1 } head([]); } x", "head of empty list", 1),
-        ("for i in 0..2 { fn g(a) { a } let z = head([]); } 5", "head of empty list", 5),
+        ("let mut x = 0; { x = 1; head([]) }; x", "head of empty list", Value::Int(1)),
+        ("let mut n = 3; n += 1; { let mut m = n; m += 1; head([]) }; n", "head of empty list", Value::Int(4)),
+        ("let mut x = 0; if true { x = 1; fn g() { 1 } head([]); } x", "head of empty list", Value::Int(1)),
+        ("for i in 0..2 { fn g(a) { a } let z = head([]); } 5", "head of empty list", Value::Int(5)),
         (
             "fn chk(a) { assert(a > 9); } let mut x = 1; x = 2; chk({ let mut y = x; y += 1; y }); x",
             "assertion failed",
-            2,
+            Value::Int(2),
         ),
-        ("fn f(n) -> Nat { if n > 5 { return 1; } else { head([]) }; 7 } f(0)", "head of empty list", 7),
+        ("fn f(n) -> Nat { if n > 5 { return 1; } else { head([]) }; 7 } f(0)", "head of empty list", Value::Nat(7)),
     ] {
         assert_lambda_skips(src, message, want);
     }
@@ -165,10 +165,10 @@ fn the_unwalked_statements_are_pinned() {
 #[test]
 fn the_unread_parts_and_the_shapeless_values_are_pinned() {
     for (src, message, want) in [
-        ("(1, head([])).0", "head of empty list", 1),
-        ("0 * head([])", "head of empty list", 0),
-        ("fn f<T>(xs: List<T>) -> Nat { let y = head(xs); 3 } f([])", "head of empty list", 3),
-        (r#"fn g(n) { if n == 0 { panic("no") } else { |x| x + n } } let h = g(0); 5"#, "no", 5),
+        ("(1, head([])).0", "head of empty list", Value::Int(1)),
+        ("let z: Nat = 0; z * head([])", "head of empty list", Value::Nat(0)),
+        ("fn f<T>(xs: List<T>) -> Nat { let y = head(xs); 3 } f([])", "head of empty list", Value::Nat(3)),
+        (r#"fn g(n) { if n == 0 { panic("no") } else { |x| x + n } } let h = g(0); 5"#, "no", Value::Int(5)),
     ] {
         assert_lambda_skips(src, message, want);
     }
@@ -186,7 +186,7 @@ fn a_fault_past_the_shape_cap_is_pinned() {
     let lambda = |src: &str| run_lambda(&desugar(&parse(src).0.unwrap()), MAX_REDUCTION_STEPS);
     assert!(matches!(lambda(&record(62, "head([1])")), LambdaRun::Reduced(_)), "λ walks 64 fields in its steps");
     assert!(matches!(lambda(&record(62, "head([])")), LambdaRun::HitCap), "λ walks the last field but one");
-    assert_lambda_skips(&record(63, "head([])"), "head of empty list", 3);
+    assert_lambda_skips(&record(63, "head([])"), "head of empty list", Value::Int(3));
 }
 
 /// A loop that never ends is no fault, and λ runs past one when nothing reads what it assigns and nothing
@@ -199,7 +199,7 @@ fn an_unread_endless_loop_is_pinned() {
         run_lambda(&desugar(&parse(src).0.unwrap()), 20_000)
     };
     let LambdaRun::Reduced(nf) = lambda("let mut x = 0; while true { x = 1; } 3") else { panic!("λ answers 3") };
-    assert_eq!(redextape_core::lambda::decode(&nf, &Value::Nat(0)), Some(Value::Nat(3)));
+    assert_eq!(redextape_core::lambda::decode(&nf, &Value::Int(0)), Some(Value::Int(3)));
     assert!(matches!(lambda("let mut x = 0; while true { x = head([1]); } 3"), LambdaRun::HitCap));
     assert!(matches!(lambda("let mut x = 0; while head([true]) { x = 1; } 3"), LambdaRun::HitCap));
 }
@@ -221,13 +221,13 @@ fn a_statement_lambda_cannot_lower_is_refused_not_skipped() {
 fn the_walk_cost_cap_is_pinned() {
     let mk = "fn mk(n) { if n == 0 { [] } else { cons(n, mk(n - 1)) } }";
     let big = format!("{mk} let xs = mk(200); head(xs)");
-    assert_eq!(run(&big).unwrap(), Value::Nat(200));
+    assert_eq!(run(&big).unwrap(), Value::Int(200));
     let core = desugar(&parse(&big).0.unwrap());
     assert!(matches!(run_lambda(&core, MAX_REDUCTION_STEPS), LambdaRun::HitCap), "λ stops at the cap");
     let small = format!("{mk} let xs = mk(30); head(xs)");
     let core = desugar(&parse(&small).0.unwrap());
     let LambdaRun::Reduced(nf) = run_lambda(&core, MAX_REDUCTION_STEPS) else { panic!("λ answers mk(30)") };
-    assert_eq!(redextape_core::lambda::decode(&nf, &Value::Nat(0)), Some(Value::Nat(30)));
+    assert_eq!(redextape_core::lambda::decode(&nf, &Value::Int(0)), Some(Value::Int(30)));
 }
 
 /// Each malformed fault, the error, and the text its span covers.
@@ -295,10 +295,10 @@ fn faults_format_as_calls_and_stay_put() {
 #[test]
 fn a_panic_takes_any_type_and_an_assert_wants_a_bool() {
     for (src, ty) in [
-        (r#"if true { 1 } else { panic("n") }"#, "Nat"),
+        (r#"if true { 1 } else { panic("n") }"#, "Int"),
         (r#"if true { false } else { panic("b") }"#, "Bool"),
-        (r#"if true { [1] } else { panic("l") }"#, "List<Nat>"),
-        (r#"if true { |x| x + 1 } else { panic("f") }"#, "(Nat) -> Nat"),
+        (r#"if true { [1] } else { panic("l") }"#, "List<Int>"),
+        (r#"if true { |x| x + 1 } else { panic("f") }"#, "(Int) -> Int"),
     ] {
         let prog = parse(src).0.unwrap();
         assert_eq!(show(&result_type(&prog).unwrap()), ty, "{src}");
@@ -330,9 +330,9 @@ fn assert_conditions_can_exit_and_can_panic() {
     assert!(matches!(run("fn f() { assert({ return true; }); false } f()"), Ok(Value::Bool(true))));
     let src = r#"fn f() { assert({ panic("condition"); return true; }); } f()"#;
     assert!(matches!(run(src), Err(RunError::Runtime(e)) if e.message == "condition"));
-    assert!(matches!(run("let mut n = 0; while true { n += 1; assert({ break; }); } n"), Ok(Value::Nat(1))));
+    assert!(matches!(run("let mut n = 0; while true { n += 1; assert({ break; }); } n"), Ok(Value::Int(1))));
     let src = "let mut n = 0; while true { n += 1; if n < 3 { assert({ continue; }); } break; } n";
-    assert!(matches!(run(src), Ok(Value::Nat(3))));
+    assert!(matches!(run(src), Ok(Value::Int(3))));
     let src = r#"assert(panic("condition"), "assertion"); 5"#;
     assert!(matches!(run(src), Err(RunError::Runtime(e)) if e.message == "condition"));
     let diagnostics = redextape_core::analyze(src).diagnostics;
@@ -368,7 +368,7 @@ fn code_discarded_after_panic_still_reports_local_errors() {
         let diagnostics = typecheck(&parse(src).0.unwrap());
         assert_eq!(diagnostics.len(), 1, "{src}: {diagnostics:?}");
         let d = &diagnostics[0];
-        assert_eq!(d.message, "expected `Nat`, found `Bool`", "{src}");
+        assert_eq!(d.message, "expected `Int`, found `Bool`", "{src}");
         assert_eq!(d.span.start, src.find("x + 1").unwrap(), "{src}");
         assert_eq!(&src[d.span.start..d.span.end], "x");
     }

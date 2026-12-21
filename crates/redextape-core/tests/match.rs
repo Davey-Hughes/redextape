@@ -21,49 +21,49 @@ use redextape_core::{RunError, Severity, analyze, format, run};
 const DEMOS: &[(&str, &str, &str)] = &[
     (
         "fn sum(xs) {\n    match xs {\n        [] => 0,\n        [h, t @ ..] => h + sum(t),\n    }\n}\nsum([1, 2, 3])\n",
-        "Nat",
+        "Int",
         "6",
     ),
     (
         "fn c(n) {\n    match n {\n        0 | 1 => 10,\n        x if x > 10 => 20,\n        _ => 30,\n    }\n}\n[c(1), c(11), c(5)]\n",
-        "List<Nat>",
+        "List<Int>",
         "[10, 20, 30]",
     ),
     (
         "fn g(s) {\n    match s {\n        \"12\" => 1,\n        \"\" => 0,\n        _ => 2,\n    }\n}\n[g(\"12\"), g(\"\"), g(\"1\"), g(\"13\"), g(\"123\")]\n",
-        "List<Nat>",
+        "List<Int>",
         "[1, 0, 2, 2, 2]",
     ),
-    ("match '2' {\n    '1' => 1,\n    '2' => 2,\n    _ => 3,\n}\n", "Nat", "2"),
+    ("match '2' {\n    '1' => 1,\n    '2' => 2,\n    _ => 3,\n}\n", "Int", "2"),
     (
         "fn zip(xs, ys) {\n    match (xs, ys) {\n        ([x, xt @ ..], [y, yt @ ..]) => cons((x, y), zip(xt, yt)),\n        _ => [],\n    }\n}\nzip([1, 2, 3], [true, false])\n",
-        "List<(Nat, Bool)>",
+        "List<(Int, Bool)>",
         "[(1, true), (2, false)]",
     ),
     // Alternatives may bind, as long as each binds the same names at the same types.
-    ("match (0, 5) {\n    (x, 0) | (0, x) => x,\n    _ => 9,\n}\n", "Nat", "5"),
+    ("match (0, 5) {\n    (x, 0) | (0, x) => x,\n    _ => 9,\n}\n", "Int", "5"),
     // A guard that fails falls through to the next arm.
-    ("match [3, 4] {\n    [a, ..] if a > 5 => 1,\n    [a, b] => a * b,\n    _ => 0,\n}\n", "Nat", "12"),
+    ("match [3, 4] {\n    [a, ..] if a > 5 => 1,\n    [a, b] => a * b,\n    _ => 0,\n}\n", "Int", "12"),
     // Bool's signature is complete, so four tuple rows cover it with no `_`.
     (
         "fn both(p) {\n    match p {\n        (true, true) => 1,\n        (true, false) | (false, true) => 2,\n        (false, false) => 3,\n    }\n}\n[both((true, true)), both((false, true)), both((false, false))]\n",
-        "List<Nat>",
+        "List<Int>",
         "[1, 2, 3]",
     ),
     // An arm whose body is itself a `match` takes no comma, as a block body does not.
     (
         "fn f(xs) {\n    match xs {\n        [x, ..] => match x {\n            0 => 1,\n            _ => 2,\n        }\n        [] => 0,\n    }\n}\n[f([0]), f([5]), f([])]\n",
-        "List<Nat>",
+        "List<Int>",
         "[1, 2, 0]",
     ),
     // Only the arm taken runs: the faulting body is never reached.
-    ("match 1 {\n    0 => head([]),\n    _ => 7,\n}\n", "Nat", "7"),
-    ("let (a, (b, c)) = (1, (2, 3));\na + b + c\n", "Nat", "6"),
+    ("match 1 {\n    0 => head([]),\n    _ => 7,\n}\n", "Int", "7"),
+    ("let (a, (b, c)) = (1, (2, 3));\na + b + c\n", "Int", "6"),
     // The lowering reaches a list's parts through `$head` and friends, so user functions of the same
     // names do not capture it.
     (
         "fn head(x) {\n    x + 1\n}\nfn tail(x) {\n    x\n}\nfn is_empty(_x) {\n    false\n}\nmatch [7, 8] {\n    [] => 0,\n    [a, b] => a + b,\n    _ => 1,\n}\n",
-        "Nat",
+        "Int",
         "15",
     ),
 ];
@@ -212,7 +212,7 @@ fn recursive_match_results_ignore_unreachable_returns() {
     for (first, second) in [(f, g), (g, f)] {
         let src = format!("{first} {second} (f(true, 2), g(7, 2))");
         let ty = ty_of(&src);
-        assert_eq!(show(&ty), "(Bool, Nat)", "{src}");
+        assert_eq!(show(&ty), "(Bool, Int)", "{src}");
         let value = run(&src).unwrap();
         assert_eq!(format_value_capped(&value, &ty, MAX_PRINT_NODES).as_deref(), Some("(true, 7)"));
         assert_eq!(
@@ -274,11 +274,11 @@ fn unreachable_match_arms_keep_local_type_errors() {
         ),
         (
             "fn f() -> Nat { match 0 { _ => return 7, 0 => { let g = || { if true { return false; } 2 }; } } } f()",
-            "type mismatch: expected `Nat`, found `Bool`",
+            "type mismatch: expected `{integer}`, found `Bool`",
             "false",
         ),
-        ("fn f(x) { let y = match x { _ => x, y if y => y }; y + 1 } f(1)", "expected `Bool`, found `Nat`", "y"),
-        ("match 1 { _ => true, false => 0 }", "type mismatch: expected `Nat`, found `Bool`", "false"),
+        ("fn f(x) { let y = match x { _ => x, y if y => y }; y + 1 } f(1)", "expected `Bool`, found `Int`", "y"),
+        ("match 1 { _ => true, false => 0 }", "type mismatch: expected `Int`, found `Bool`", "false"),
     ] {
         let errors: Vec<_> = analyze(src).diagnostics.into_iter().filter(|d| d.severity == Severity::Error).collect();
         assert_eq!(errors.len(), 1, "{src}: {errors:?}");
@@ -297,7 +297,7 @@ fn shadowed_match_arms_can_replay_projections_in_local_functions() {
                   root()
                } } } f(7)";
     let result = run(src);
-    assert!(matches!(result, Ok(redextape_core::value::Value::Nat(7))), "{result:?}");
+    assert!(matches!(result, Ok(redextape_core::value::Value::Int(7))), "{result:?}");
 }
 
 #[test]
@@ -311,7 +311,7 @@ fn open_if_defers_a_match_tail_type_until_callers_constrain_it() {
     assert_eq!(&src[span.start..span.end], tail);
 
     let src = format!("fn unit() {{}} fn f(x) {{ if true {{ {tail} }} 3 }} f(unit())");
-    assert!(matches!(run(&src), Ok(redextape_core::value::Value::Nat(3))), "{src}");
+    assert!(matches!(run(&src), Ok(redextape_core::value::Value::Int(3))), "{src}");
 }
 
 #[test]
@@ -333,13 +333,13 @@ fn match_statements_continue_and_break_both_kinds_of_for_loop() {
     assert!(formatted.contains("};\n    sum +="), "{formatted}");
     assert_eq!(format(&formatted).unwrap(), formatted);
     for source in [src, &formatted] {
-        assert!(matches!(run(source), Ok(redextape_core::value::Value::Nat(16))));
+        assert!(matches!(run(source), Ok(redextape_core::value::Value::Int(16))));
     }
     let (prog, _) = parse(src);
     let core = desugar(&prog.unwrap());
     let program = lower_program(&core).unwrap();
     let RxmRun::Ran(outcome) = run_rxm(&program, RXM_CAPS) else { panic!("rxm did not halt") };
-    assert_eq!(decode_rxm_ty_opaque(&outcome, &Ty::Nat), Some(redextape_core::value::Value::Nat(16)));
+    assert_eq!(decode_rxm_ty_opaque(&outcome, &Ty::Int), Some(redextape_core::value::Value::Int(16)));
 }
 
 #[test]
@@ -351,7 +351,7 @@ fn match_scrutinee_guards_and_value_matches_can_return() {
         "fn f() { let v = match 0 { _ => return 7 }; v } f()",
     ] {
         let want = if src.contains("f(1)") { 72 } else { 7 };
-        assert!(matches!(run(src), Ok(redextape_core::value::Value::Nat(n)) if n == want), "{src}: {:?}", run(src));
+        assert!(matches!(run(src), Ok(redextape_core::value::Value::Int(n)) if n == want), "{src}: {:?}", run(src));
         let errors: Vec<_> = analyze(src).diagnostics.into_iter().filter(|d| d.severity == Severity::Error).collect();
         assert!(errors.is_empty(), "{src}: {errors:?}");
     }
@@ -386,7 +386,7 @@ const ERROR_DEMOS: &[(&str, &str, &str)] = &[
     // A guarded arm never counts as covering, even when its guard is always true.
     ("match true { true if 1 > 0 => 1, false => 2 }", "non-exhaustive match: `true` is not covered", "true"),
     ("let (a, 0) = (1, 2); a", "refutable pattern in `let`: `(_, 1)` is not covered", "a, 0"),
-    ("match (1, true) { (x, _) | (_, x) => 0 }", "type mismatch: expected `Nat`, found `Bool`", "x"),
+    ("match (1, true) { (x, _) | (_, x) => 0 }", "type mismatch: expected `{integer}`, found `Bool`", "x"),
 ];
 
 #[test]

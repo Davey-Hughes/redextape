@@ -1162,7 +1162,17 @@ impl Parser<'_> {
         // Where the chain's first operand is written, parentheses included, as `|>`'s and `@@`'s calls
         // start where their callee is written.
         let start = self.peek().span;
-        let mut lhs = self.application()?;
+        // Prefix `-` binds tighter than `*`/`/`/`mod` `(14, 15)` and looser than application, so
+        // `-f x` is `-(f x)`, `-a * b` is `(-a) * b`, and `f -3` stays binary because `-` is not in
+        // `starts_atom`.
+        let mut lhs = if self.is(TokenKind::Minus) {
+            let minus = self.bump();
+            let operand = self.infix(15)?;
+            let span = minus.span.merge(self.tokens[self.pos - 1].span);
+            Expr::Neg { operand: Box::new(operand), span }
+        } else {
+            self.application()?
+        };
         let mut bottom = self.height;
         while let Some((op, lbp, rbp)) = binding_power(self.peek().kind)
             && lbp >= min_bp
@@ -1233,9 +1243,6 @@ impl Parser<'_> {
             }
             let span = t.span.merge(operand.span());
             return Ok(Expr::Not { operand: Box::new(operand), span });
-        }
-        if t.kind == TokenKind::Minus {
-            return Err(Diagnostic::error(t.span, "unary minus is not supported: numbers are naturals"));
         }
         if t.kind == TokenKind::Ctor {
             return self.construct();
@@ -1746,6 +1753,7 @@ impl Parser<'_> {
                 | TokenKind::Ident
                 | TokenKind::Ctor
                 | TokenKind::Nat(_)
+                | TokenKind::Minus
                 | TokenKind::Char(_)
                 | TokenKind::Str
                 | TokenKind::LParen
@@ -1762,6 +1770,23 @@ impl Parser<'_> {
             TokenKind::Underscore => PatternKind::Wildcard,
             TokenKind::Ident => PatternKind::Binding(self.text(t.span).to_string()),
             TokenKind::Nat(n) => PatternKind::Nat(n),
+            TokenKind::Minus => {
+                self.bump();
+                let num = self.peek();
+                let TokenKind::Nat(v) = num.kind else {
+                    return Err(self.unexpected("an integer literal after `-`"));
+                };
+                self.bump();
+                let span = t.span.merge(num.span);
+                if v > i64::MIN.unsigned_abs() {
+                    let digits = self.text(num.span);
+                    return Err(Diagnostic::error(
+                        span,
+                        format!("integer literal `-{digits}` is out of range for `Int`"),
+                    ));
+                }
+                return Ok(Pattern { kind: PatternKind::Int(v.cast_signed().wrapping_neg()), span });
+            }
             TokenKind::Char(c) => PatternKind::Char(c),
             TokenKind::Str => PatternKind::Str(self.string_chars(t.span)),
             TokenKind::Keyword(kw @ (Keyword::True | Keyword::False)) => PatternKind::Bool(kw == Keyword::True),

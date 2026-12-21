@@ -218,6 +218,16 @@ impl Value {
         acc
     }
 
+    /// Build a `Value` list from a slice of `Int`s (a test helper).
+    #[must_use]
+    pub fn list_of_ints(ns: &[i64]) -> Value {
+        let mut acc = Value::Nil;
+        for &n in ns.iter().rev() {
+            acc = Value::Cons(Rc::new(Value::Int(n)), Rc::new(acc));
+        }
+        acc
+    }
+
     /// This value as every backend can report it: a `Closure` or a `Builtin`, at the top or inside a
     /// list, becomes the opaque `Function`, and everything else is unchanged. The oracles compare a
     /// decoded result with the reference's through this, because a machine leg or a λ normal form can

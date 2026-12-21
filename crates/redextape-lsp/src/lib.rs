@@ -1180,8 +1180,8 @@ state q1: accept
     #[test]
     fn rxc_chars_and_library_names_hover_and_navigate() {
         let uri = "file:///c.rxc";
-        let src = "nat f(char c) { return c; }\n\
-                   nat main() { nat n = length({1}) + strlen(\"ab\"); return f('7') + n + length({2}); }";
+        let src = "int f(char c) { return c; }\n\
+                   int main() { int n = length({1}) + strlen(\"ab\"); return f('7') + n + length({2}); }";
         let mut server = Server::new();
         init_hierarchical(&mut server);
         let out = did_open(&mut server, uri, "redextape_c", src);
@@ -1191,16 +1191,16 @@ state q1: accept
         };
         let line1 = src.lines().nth(1).expect("two lines");
         let col = |needle: &str| u64::try_from(line1.find(needle).expect("in the line")).expect("fits");
-        assert_eq!(hover(&mut server, 0, 4).as_deref(), Some("nat f(char c)\n1 parameter"));
-        assert_eq!(hover(&mut server, 1, col("'7'") + 1).as_deref(), Some("nat\n55  ·  0x37  ·  0b110111"));
+        assert_eq!(hover(&mut server, 0, 4).as_deref(), Some("int f(char c)\n1 parameter"));
+        assert_eq!(hover(&mut server, 1, col("'7'") + 1).as_deref(), Some("int\n55  ·  0x37  ·  0b110111"));
         assert_eq!(
             hover(&mut server, 1, col("length") + 1).as_deref(),
-            Some("nat length(list<t0>)\nThe number of items in `xs`.\nstandard library")
+            Some("int length(list<t0>)\nThe number of items in `xs`.\nstandard library")
         );
         assert_eq!(
             hover(&mut server, 1, col("strlen") + 1).as_deref(),
             Some(
-                "nat strlen(list<nat>)\nThe number of characters in the string `s`, which has no terminating zero.\n\
+                "int strlen(list<int>)\nThe number of characters in the string `s`, which has no terminating zero.\n\
                  standard library"
             )
         );
@@ -1244,7 +1244,7 @@ state q1: accept
         assert_eq!(published(&opened).diagnostics, Vec::new());
         // A `let` local answers no hover anywhere, so the literal in the break value stands for the walk reaching it.
         let hover = ask_at(&mut server, "textDocument/hover", uri, 2, 12)["contents"]["value"].clone();
-        assert_eq!(hover.as_str(), Some("Nat\n1  ·  0x1  ·  0b1"));
+        assert_eq!(hover.as_str(), Some("Int\n1  ·  0x1  ·  0b1"));
         let def = ask_at(&mut server, "textDocument/definition", uri, 2, 8);
         assert_eq!(
             (def["range"]["start"].clone(), def["range"]["end"].clone()),
@@ -1272,11 +1272,11 @@ state q1: accept
     #[test]
     fn rxc_typedefs_hover_navigate_and_outline() {
         let uri = "file:///t.rxc";
-        let src = "typedef nat u64;\n\
-                   typedef struct { nat x; nat y; } point;\n\
-                   typedef struct { nat w; } coord;\n\
+        let src = "typedef int i64;\n\
+                   typedef struct { int x; int y; } point;\n\
+                   typedef struct { int w; } coord;\n\
                    coord span(list<point> pts) { return (coord){.w = max(head(pts).x, nth(pts, 0).y)}; }\n\
-                   u64 main() { point p = {.x = 1, .y = 2}; u64 a = span({p}).w; return min(a, 3); }";
+                   i64 main() { point p = {.x = 1, .y = 2}; i64 a = span({p}).w; return min(a, 3); }";
         let mut server = Server::new();
         init_hierarchical(&mut server);
         let out = did_open(&mut server, uri, "redextape_c", src);
@@ -1287,30 +1287,30 @@ state q1: accept
         let col = |line: usize, needle: &str| {
             u64::try_from(src.lines().nth(line).expect("a line").find(needle).expect("in the line")).expect("fits")
         };
-        assert_eq!(hover(&mut server, 0, col(0, "u64") + 1).as_deref(), Some("typedef nat u64"));
-        assert_eq!(hover(&mut server, 4, col(4, "u64 a") + 1).as_deref(), Some("typedef nat u64"));
+        assert_eq!(hover(&mut server, 0, col(0, "i64") + 1).as_deref(), Some("typedef int i64"));
+        assert_eq!(hover(&mut server, 4, col(4, "i64 a") + 1).as_deref(), Some("typedef int i64"));
         assert_eq!(
             hover(&mut server, 3, col(3, "span") + 1).as_deref(),
             Some("coord span(list<point> pts)\n1 parameter")
         );
         assert_eq!(
             hover(&mut server, 4, col(4, "point") + 1).as_deref(),
-            Some("typedef struct { … } point\nnat x;\nnat y;")
+            Some("typedef struct { … } point\nint x;\nint y;")
         );
-        assert_eq!(hover(&mut server, 1, col(1, "x;")).as_deref(), Some("nat x\nA member of `point`."));
+        assert_eq!(hover(&mut server, 1, col(1, "x;")).as_deref(), Some("int x\nA member of `point`."));
         assert_eq!(
             hover(&mut server, 4, col(4, "min") + 1).as_deref(),
-            Some("nat min(nat, nat)\nThe smaller of `a` and `b`.\nstandard library")
+            Some("int min(int, int)\nThe smaller of `a` and `b`.\nstandard library")
         );
         assert_eq!(
             hover(&mut server, 3, col(3, "nth") + 1).as_deref(),
             Some(
-                "t0 nth(list<t0>, nat)\nThe item of `xs` at index `i`, counting from 0. Past the last item, it faults \
+                "t0 nth(list<t0>, int)\nThe item of `xs` at index `i`, counting from 0. Negative or past the last item, it faults \
                  as `head({})` does.\nstandard library"
             )
         );
 
-        for (name, def_line, use_line, use_at) in [("u64", 0, 4, col(4, "u64 a")), ("point", 1, 4, col(4, "point"))] {
+        for (name, def_line, use_line, use_at) in [("i64", 0, 4, col(4, "i64 a")), ("point", 1, 4, col(4, "point"))] {
             let def_at = col(def_line, &format!("{name};"));
             let width = u64::try_from(name.len()).expect("fits");
             let def_line = u64::try_from(def_line).expect("fits");
@@ -1341,7 +1341,7 @@ state q1: accept
         // typedef holds the struct it is declared as.
         let tagged = "file:///s.rxc";
         did_open(&mut server, tagged, "redextape_c", "typedef struct s { nat v; } s_t;\nnat main() { return 0; }");
-        assert_eq!(outline_of(&mut server, uri), "u64 point[x y] coord[w] span main[p a]");
+        assert_eq!(outline_of(&mut server, uri), "i64 point[x y] coord[w] span main[p a]");
         assert_eq!(outline_of(&mut server, tagged), "s_t[s[v]] main");
         let kinds = |server: &mut Server| {
             let out = server.handle(request(6, "textDocument/documentSymbol", &json!({"textDocument": {"uri": uri}})));
@@ -2269,7 +2269,7 @@ f(Point { x: 3, y: 4 }) + norm(Point { x: 0, y: 2 })
 
         let out = did_open(&mut server, "file:///b.rxml", "redextape_ml", "let main = 1 + true\n");
         let messages: Vec<_> = published(&out).diagnostics.iter().map(|d| json!(d.message)).collect();
-        assert_eq!(messages, vec![json!("expected `nat`, found `bool`")]);
+        assert_eq!(messages, vec![json!("expected `int`, found `bool`")]);
 
         // A `let rec` binds its name, not the whole item, so a definition lands on the `f` alone.
         did_open(&mut server, "file:///c.rxml", "redextape_ml", "let rec f n = n\nlet main = f 1\n");
@@ -2658,7 +2658,7 @@ f(Point { x: 3, y: 4 }) + norm(Point { x: 0, y: 2 })
         // label grammar reads any colon-terminated line as a label, `state scan` included) and a
         // `scan`-only assertion would not catch that. rxm: the `r` of `ret` on line 2, character 1.
         for (uri, line, character, own_content) in
-            [("file:///a.rxt", 0, 8, "Nat"), ("file:///a.tm", 2, 6, "rule"), ("file:///a.rxm", 2, 1, "ret")]
+            [("file:///a.rxt", 0, 8, "Int"), ("file:///a.tm", 2, 6, "rule"), ("file:///a.rxm", 2, 1, "ret")]
         {
             let out = server.handle(request(
                 7,
@@ -2814,7 +2814,7 @@ f(Point { x: 3, y: 4 }) + norm(Point { x: 0, y: 2 })
             &json!({"textDocument": {"uri": "file:///m.rxt"}, "position": {"line": 0, "character": at}}),
         ));
         let v = success_value(&out);
-        assert!(v["contents"].to_string().contains("Nat"), "{v}");
+        assert!(v["contents"].to_string().contains("Int"), "{v}");
         assert_eq!(v["range"]["start"], json!({"line": 0, "character": at}));
     }
 

@@ -28,7 +28,8 @@ pub(crate) enum Tok {
     Do,
     // The written types.
     NatTy,
-    /// `char`, which names `nat`.
+    IntTy,
+    /// `char`, which names `int`.
     CharTy,
     BoolTy,
     ListTy,
@@ -38,7 +39,7 @@ pub(crate) enum Tok {
     Enum,
     /// `typedef`, which names a type at the top level.
     Typedef,
-    /// A C keyword this front-end refuses wherever it stands: `union`, `int`, `sizeof`.
+    /// A C keyword this front-end refuses wherever it stands: `union`, `sizeof`.
     Reserved,
     // Operators.
     Plus,
@@ -120,6 +121,7 @@ fn word(text: &str) -> Tok {
         "true" => Tok::True,
         "false" => Tok::False,
         "nat" => Tok::NatTy,
+        "int" => Tok::IntTy,
         "char" => Tok::CharTy,
         "bool" => Tok::BoolTy,
         "list" => Tok::ListTy,
@@ -132,8 +134,8 @@ fn word(text: &str) -> Tok {
 /// C's keywords that this front-end has no construct for. Reserved, so none of them can name a variable
 /// and each refusal can name it.
 pub(crate) const RESERVED: &[&str] = &[
-    "auto", "const", "double", "extern", "float", "goto", "inline", "int", "long", "register", "restrict", "short",
-    "signed", "sizeof", "static", "union", "unsigned", "volatile",
+    "auto", "const", "double", "extern", "float", "goto", "inline", "long", "register", "restrict", "short", "signed",
+    "sizeof", "static", "union", "unsigned", "volatile",
 ];
 
 /// `src` as tokens ending in `Eof`, the comment spans in source order, and what could not be lexed.
@@ -322,7 +324,7 @@ mod tests {
         let (toks, _, diags) = lex("$x");
         assert_eq!(diags, [Diagnostic::error(Span::new(0, 1), "unexpected character `$`")]);
         assert_eq!(toks[0].kind, Tok::Ident);
-        assert_eq!(kinds("\"s\" 'c' int"), [Tok::Str, Tok::Char, Tok::Reserved, Tok::Eof]);
+        assert_eq!(kinds("\"s\" 'c' int short"), [Tok::Str, Tok::Char, Tok::IntTy, Tok::Reserved, Tok::Eof]);
         assert_eq!(kinds("#include <x>\n1"), [Tok::Directive, Tok::Nat(1), Tok::Eof]);
     }
 

@@ -134,6 +134,66 @@ fn assert_three_way_with(language: Language, options: Options, src: &str) {
     assert_core_backends_agree(src, &core, &ty, rv);
 }
 
+/// Like `assert_three_way_with`, except Unary TM must stop with the exact expected limit (`HitCap`
+/// when `expect_unary_hit_cap` is set, otherwise `Overflow` because ZigZag cuts Unary's positive
+/// range from `0..=63` to `-31..=31`). Reference, λ, and Binary TM must still agree on both witness
+/// and `_opaque` type decoders, and Unary halting or stopping with the other status fails.
+fn assert_three_way_with_unary_stop(language: Language, options: Options, src: &str, expect_unary_hit_cap: bool) {
+    let reference = run_with(language, options, src);
+    let prog = parsed_with(language, options, src, &reference);
+    let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in {src:?}: {e:?}"));
+    let core = desugar(&prog);
+    assert_mints_no_bindable_name(language, src, &core);
+    let Ok(rv) = &reference else {
+        panic!("reference faulted for {language:?} {src}: {reference:?}");
+    };
+    let want = rv.observable();
+    let lambda = run_lambda(&core, MAX_REDUCTION_STEPS);
+    let tm = run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0;
+    let (btm, bwidth) = run_tm_fitted(&core, &Binary::default(), TM_DEFAULT_CAPS);
+    let LambdaRun::Reduced(nf) = lambda else {
+        panic!("λ did not reduce {src}: {lambda:?}");
+    };
+    assert_eq!(decode(&nf, rv), Some(want.clone()), "reference vs λ disagree for: {src}");
+    assert_eq!(decode_lambda_ty_opaque(&nf, &ty), Some(want.clone()), "λ's type decode for: {src}");
+    let expected_unary = if expect_unary_hit_cap { "HitCap" } else { "Overflow" };
+    let ok_unary = if expect_unary_hit_cap { matches!(tm, TmRun::HitCap) } else { matches!(tm, TmRun::Overflow) };
+    assert!(ok_unary, "expected unary-TM {expected_unary} for {src} ({language:?}, {options:?}), got {tm:?}");
+    let TmRun::Ran { tapes: btapes } = btm else {
+        panic!("binary-TM did not run {src}: {btm:?}");
+    };
+    let benc = Binary::at(bwidth.expect("Binary::field_width() is always Some"));
+    assert_eq!(
+        decode_tape_reason(&btapes, rv, &benc).ok(),
+        Some(want.clone()),
+        "reference vs binary-TM disagree for: {src}"
+    );
+    assert_eq!(decode_tape_ty_opaque(&btapes, &ty, &benc), Some(want), "binary-TM's type decode: {src}");
+}
+
+fn assert_three_way_unary_overflow(src: &str) {
+    assert_three_way_with_unary_stop(Language::Redextape, Options::default(), src, false);
+}
+
+fn assert_three_way_unary_overflow_in(language: Language, src: &str) {
+    assert_three_way_with_unary_stop(language, Options::default(), src, false);
+}
+
+/// Like `assert_tm_legs_match`, except Unary TM must report `Overflow` under ZigZag's `-31..=31` range.
+fn assert_tm_legs_unary_overflow(src: &str, reference: Result<Value, RunError>, core: &Core) {
+    let tm = run_tm_fitted(core, &Unary::default(), TM_DEFAULT_CAPS).0;
+    let (btm, bwidth) = run_tm_fitted(core, &Binary::default(), TM_DEFAULT_CAPS);
+    let Ok(rv) = reference else {
+        panic!("reference faulted for {src}: {reference:?}");
+    };
+    assert!(matches!(tm, TmRun::Overflow), "expected unary-TM Overflow for {src}, got {tm:?}");
+    let TmRun::Ran { tapes: btapes } = btm else {
+        panic!("binary-TM did not run {src}: {btm:?}");
+    };
+    let benc = Binary::at(bwidth.expect("Binary::field_width() is always Some"));
+    assert_eq!(decode_tape_reason(&btapes, &rv, &benc).ok(), Some(rv), "reference vs binary-TM disagree for: {src}");
+}
+
 /// Panics if `core` names anything a program could bind: every `Var`, `Assign` target and binder
 /// name must start with `$` or be an identifier `src` spells in `language`, or one the text of
 /// `language`'s library spells that is neither a builtin nor a library function. Desugar mints only `$`
@@ -416,7 +476,7 @@ fn binary_computes_what_unary_cannot_represent() {
     match btm {
         TmRun::Ran { tapes } => {
             let benc = Binary::at(bwidth.expect("Binary::field_width() is always Some"));
-            assert_eq!(decode_tape_reason(&tapes, &Value::Nat(0), &benc).ok(), Some(Value::Nat(10_000)));
+            assert_eq!(decode_tape_reason(&tapes, &Value::Int(0), &benc).ok(), Some(Value::Int(10_000)));
         }
         other => panic!("binary should compute 100 * 100: {other:?}"),
     }
@@ -426,7 +486,7 @@ fn binary_computes_what_unary_cannot_represent() {
 /// load-bearing all the way through the decode, heap half included.
 #[test]
 fn a_binary_tape_does_not_decode_as_unary() {
-    let (prog, ds) = parse("[1, 2, 3]");
+    let (prog, ds) = parse("let xs: List<Nat> = [1, 2, 3]; xs");
     assert!(ds.is_empty(), "parse errors: {ds:?}");
     let core = desugar(&prog.unwrap());
     let expected = Value::list_of_nats(&[1, 2, 3]);
@@ -452,11 +512,11 @@ const FIRST_ORDER_DEMOS: &[&str] = &[
     "3 - 5",
     "if 2 > 1 { 10 } else { 20 }",
     "if 1 == 2 { 10 } else { 20 }",
-    "let x = 40; x + 2",
+    "let x: Nat = 40; x + 2",
     "let x = 1; let y = x + x; y * 3",
     "let mut x = 1; x = x + 10; x = x * 2; x",
     "let mut n = 4; let mut acc = 0; while n > 0 { acc = acc + 1; n = n - 1; } acc",
-    "let add1 = |x| x + 1; add1(41)",
+    "let add1 = |x: Nat| x + 1; add1(41)",
     "fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)",
     "fn count_down(n) { let mut acc = 0; while n > 0 { acc = acc + 1; n = n - 1; } acc } count_down(4)",
     "fn add1(x) { x + 1 } fn pair_sum(a, b) { a + b } pair_sum(1, add1(2))",
@@ -1190,7 +1250,7 @@ fn the_result_register_is_tagged_by_the_result_type() {
     }
     assert_eq!(
         seen.into_iter().collect::<Vec<_>>(),
-        ["Bool", "Char", "Fun", "List", "Nat", "String", "Tuple", "Unit"],
+        ["Bool", "Char", "Fun", "Int", "List", "Nat", "String", "Tuple", "Unit"],
         "the types the doc names"
     );
 }
@@ -1644,9 +1704,10 @@ fn assert_equiv(lhs: &str, rhs: &str) -> Result<(), TestCaseError> {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 48, ..ProptestConfig::default() })]
 
-    /// Arithmetic laws — commutativity/associativity/identities/monus. Operands `< 8`; `(a+b)+c < 24`.
+    /// Arithmetic laws — commutativity/associativity/identities/subtraction. Operands `< 6` so
+    /// `a * b <= 25` fits Unary TM ZigZag (`0..63`).
     #[test]
-    fn arithmetic_laws(a in 0u64..8, b in 0u64..8, c in 0u64..5) {
+    fn arithmetic_laws(a in 0u64..6, b in 0u64..6, c in 0u64..5) {
         assert_equiv(&format!("{a} + {b}"), &format!("{b} + {a}"))?;
         assert_equiv(&format!("{a} * {b}"), &format!("{b} * {a}"))?;
         assert_equiv(&format!("({a} + {b}) + {c}"), &format!("{a} + ({b} + {c})"))?;
@@ -1657,17 +1718,17 @@ proptest! {
         assert_equiv(&format!("{a} - 0"), &format!("{a}"))?;
     }
 
-    /// Distributivity — tighter bound so `a * (b + c) < 64`.
+    /// Distributivity — tighter bound so `a * (b + c) < 32` fits Unary TM ZigZag (`0..63`).
     #[test]
     fn distributivity(a in 0u64..4, b in 0u64..4, c in 0u64..4) {
         assert_equiv(&format!("{a} * ({b} + {c})"), &format!("{a} * {b} + {a} * {c}"))?;
     }
 
-    /// Monus saturation: `a <= b ⟹ a - b == 0`.
+    /// Monus saturation on `Nat`: `a <= b ⟹ a - b == 0`.
     #[test]
     fn monus_saturates(a in 0u64..8, d in 0u64..8) {
         let b = a + d; // b >= a, both < 16
-        assert_equiv(&format!("{a} - {b}"), "0")?;
+        assert_equiv(&format!("let a: Nat = {a}; a - {b}"), "let z: Nat = 0; z")?;
     }
 
     /// Conditional laws: `a == a` is always true; equal branches collapse.
@@ -1736,7 +1797,7 @@ fn metamorphic_laws_are_non_vacuous() {
         ("3 + 5", "5 + 3"),
         ("2 * 3", "3 * 2"),
         ("7 - 7", "0"),
-        ("4 - 6", "0"),
+        ("let a: Nat = 4; a - 6", "let z: Nat = 0; z"),
         ("if 3 == 3 { 5 } else { 9 }", "5"),
         ("head(cons(6, nil))", "6"),
         ("tail(cons(6, cons(2, nil)))", "cons(2, nil)"),
@@ -1849,8 +1910,12 @@ const FOR_RANGE_DEMOS: &[&str] = &[
 
 #[test]
 fn three_way_oracle_on_for_loops() {
-    for src in FOR_RANGE_DEMOS {
-        assert_three_way(src);
+    for (i, src) in FOR_RANGE_DEMOS.iter().enumerate() {
+        if matches!(i, 2 | 3) {
+            assert_three_way_unary_overflow(src);
+        } else {
+            assert_three_way(src);
+        }
     }
 }
 
@@ -2013,7 +2078,7 @@ const CAPTURE_DEMOS: &[&str] = &[
     // Root tuple patterns, whose `$match{n}` and `$part{n}` binders keep their spelling, and a root `fn` named like a string builtin
     // an earlier `fn` calls.
     "fn ap(g, x) { g(x) } let (a, b) = (1, 2); let (c, d) = (a + 10, b); ap(|y| y + c, d)",
-    "fn enc(c) { code(c) } fn ap(g, x) { g(x) } let k = 0; fn code(x) { x + 1 } ap(enc, char(3)) + code(1)",
+    "fn enc(c) { code(c) } fn ap(g, x) { g(x) } let k = 0; fn code(x) { x + 1 } int(ap(enc, char(3))) + code(1)",
 ];
 
 /// As `CAPTURE_DEMOS`, but the first `fn`'s `head` must stay the builtin, which faults on the empty list.
@@ -2229,7 +2294,7 @@ fn root_let_and_ho_cycle_demos_give_their_values() {
     for (list, wants) in lists {
         assert_eq!(list.len(), wants.len());
         for (src, want) in list.iter().zip(wants) {
-            assert_eq!(run(src).unwrap_or_else(|e| panic!("{src}: {e:?}")), Value::Nat(*want), "{src}");
+            assert_eq!(run(src).unwrap_or_else(|e| panic!("{src}: {e:?}")), Value::Int(*want), "{src}");
         }
     }
 }
@@ -2488,8 +2553,12 @@ const LOOP_VALUE_EXIT_FREE_FAULT_DEMOS: &[&str] = &["fn k(a: Nat) -> Bool { true
 
 #[test]
 fn three_way_oracle_on_loops_and_value_exits() {
-    for src in LOOP_VALUE_EXIT_DEMOS {
-        assert_three_way(src);
+    for (i, src) in LOOP_VALUE_EXIT_DEMOS.iter().enumerate() {
+        if matches!(i, 2 | 6 | 9) {
+            assert_three_way_unary_overflow(src);
+        } else {
+            assert_three_way(src);
+        }
     }
 }
 
@@ -2509,14 +2578,12 @@ fn loop_value_exit_capped_demos_cap_only_the_unary_leg() {
 
 #[test]
 fn the_tm_legs_run_the_value_exit_demos_lambda_cannot_finish() {
-    for src in LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS {
-        let core = desugar(&parse(src).0.expect("parses"));
-        assert!(matches!(run_lambda(&core, MAX_REDUCTION_STEPS), LambdaRun::HitCap), "λ finished {src}");
-        assert_tm_legs_agree(src);
-    }
-    assert_eq!(run(LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS[0]).ok(), Some(Value::Nat(9)));
+    // Both entries finish on λ under signed `Int`, matching the reference and TMs (entry 1 overflows Unary ZigZag).
+    assert_three_way(LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS[0]);
+    assert_three_way_unary_overflow(LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS[1]);
+    assert_eq!(run(LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS[0]).ok(), Some(Value::Int(9)));
     let pair = run(LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS[1]).expect("runs");
-    assert_eq!(format!("{pair:?}"), "Cons(Nat(53), Cons(Nat(10), Nil))");
+    assert_eq!(format!("{pair:?}"), "Cons(Int(53), Cons(Int(10), Nil))");
 }
 
 #[test]
@@ -2574,8 +2641,12 @@ fn a_callee_reassigned_in_a_later_argument_is_the_one_read_first() {
 
 #[test]
 fn three_way_oracle_on_early_exits() {
-    for src in EXIT_DEMOS {
-        assert_three_way(src);
+    for (i, src) in EXIT_DEMOS.iter().enumerate() {
+        if matches!(i, 6..=8) {
+            assert_three_way_unary_overflow(src);
+        } else {
+            assert_three_way(src);
+        }
     }
 }
 
@@ -2750,8 +2821,12 @@ const LOOP_SUGAR_FAULT_DEMOS: &[&str] = &[
 
 #[test]
 fn three_way_oracle_on_loop_sugar() {
-    for src in LOOP_SUGAR_DEMOS {
-        assert_three_way(src);
+    for (i, src) in LOOP_SUGAR_DEMOS.iter().enumerate() {
+        if matches!(i, 10 | 12) {
+            assert_three_way_unary_overflow(src);
+        } else {
+            assert_three_way(src);
+        }
     }
 }
 
@@ -2766,7 +2841,7 @@ fn an_inclusive_range_stops_at_the_binary_tm_ceiling() {
 }
 
 fn assert_inclusive_range_at_tm_ceiling(last: u64, enc: &dyn Encoding) {
-    let src = format!("let mut c = 0; for _ in {last}..={last} {{ c += 1; }} c");
+    let src = format!("let last: Nat = {last}; let mut c: Nat = 0; for _ in last..=last {{ c += 1; }} c");
     let (prog, ds) = parse(&src);
     assert!(ds.is_empty(), "parse errors: {ds:?}");
     let (outcome, width) = run_tm_fitted(&desugar(&prog.expect("parses")), enc, TM_DEFAULT_CAPS);
@@ -2777,8 +2852,20 @@ fn assert_inclusive_range_at_tm_ceiling(last: u64, enc: &dyn Encoding) {
 
 #[test]
 fn loop_sugar_that_assigns_inside_a_value_agrees_reference_and_tm_while_lambda_refuses() {
-    for src in LOOP_SUGAR_TM_ONLY_DEMOS {
-        assert_tm_only(src);
+    for (i, src) in LOOP_SUGAR_TM_ONLY_DEMOS.iter().enumerate() {
+        let reference = run_in(Language::Redextape, src);
+        let core = desugar(&parsed(Language::Redextape, src, &reference));
+        assert_mints_no_bindable_name(Language::Redextape, src, &core);
+        assert!(
+            matches!(run_lambda(&core, MAX_REDUCTION_STEPS), LambdaRun::LowerError(_)),
+            "λ should refuse the v1 latent trap: {src}"
+        );
+        // Entry 0 evaluates to `61`, which overflows Unary TM's signed ZigZag range (`-31..=31`).
+        if i == 0 {
+            assert_tm_legs_unary_overflow(src, reference, &core);
+        } else {
+            assert_tm_legs_match(src, reference, &core);
+        }
     }
 }
 
@@ -2991,7 +3078,14 @@ fn three_way_unread_faults_diverge_on_all_backends() {
     assert_eq!(LAMBDA_UNREAD_FAULT_DEMOS.len(), LAMBDA_UNREAD_HARMLESS_TWINS.len());
     for (src, twin) in LAMBDA_UNREAD_FAULT_DEMOS.iter().zip(LAMBDA_UNREAD_HARMLESS_TWINS) {
         assert_three_way_diverges(src);
-        assert_harmless_twin(Language::Redextape, Options::default(), twin);
+        // `42` overflows Unary TM's signed ZigZag range (`-31..=31`).
+        if *twin == "let mut x = 1; x += head([4]); 42" {
+            assert_three_way_unary_overflow(twin);
+            let core = desugar(&parsed(Language::Redextape, twin, &run(twin)));
+            assert!(matches!(run_lambda(&core, 20_000), LambdaRun::Reduced(_)), "λ is slow, not faulting, on {twin}");
+        } else {
+            assert_harmless_twin(Language::Redextape, Options::default(), twin);
+        }
     }
 }
 
@@ -3089,7 +3183,7 @@ const STDLIB_DEMOS: &[&str] = &[
     "[1, 2, 3].zip([true, false]) == [(1, true), (2, false)]",
     "let mut s = 0; for i in (0..3) { s = s + i; } s == 3",
     "fn len(xs) { 42 } [1, 2].len() == 42",
-    "let n = [1].map(|x| x).len(); fn len(xs) { 40 } n + [5].len() == 41",
+    "let n = [1].map(|x| x).len(); fn len(xs) -> Nat { 40 } n + [5].len() == 41",
     "let k = 0; fn head(x) { x + 10 } [1, 2].map(|x| x * 10) == [10, 20]",
     "fn rev<T>(xs: List<T>) -> List<T> { xs.reverse() } let ys: List<Nat> = rev(1..=3); let mut s = 0; for i in (0..=3) { if i == 1 { continue; } s += i; } match ys { [h, t @ ..] => h + t.sum() + s == 11, [] => false }",
 ];
@@ -3099,9 +3193,13 @@ const STDLIB_FAULT_DEMOS: &[&str] = &["[0, 1].map(|x| head(0..x))"];
 
 #[test]
 fn three_way_oracle_on_the_stdlib_demos() {
-    for src in STDLIB_DEMOS {
+    for (i, src) in STDLIB_DEMOS.iter().enumerate() {
         assert!(matches!(run(src), Ok(Value::Bool(true))), "the reference must read {src} as `true`");
-        assert_three_way(src);
+        if matches!(i, 1 | 9) {
+            assert_three_way_unary_overflow(src);
+        } else {
+            assert_three_way(src);
+        }
     }
     for src in STDLIB_FAULT_DEMOS {
         let reference = run(src);
@@ -3118,8 +3216,11 @@ fn inclusive_list_ranges_stop_at_both_tm_ceilings() {
     for (last, enc) in [(63, &Unary::default() as &dyn Encoding), (u64::MAX, &Binary::default())] {
         let prev = last - 1;
         for (src, literal) in [
-            (format!("{last}..={last}"), format!("[{last}]")),
-            (format!("{prev}..={last}"), format!("[{prev}, {last}]")),
+            (format!("let last: Nat = {last}; last..=last"), format!("let last: Nat = {last}; [last]")),
+            (
+                format!("let prev: Nat = {prev}; let last: Nat = {last}; prev..=last"),
+                format!("let prev: Nat = {prev}; let last: Nat = {last}; [prev, last]"),
+            ),
         ] {
             let expected = run(&literal).expect("the list literal runs");
             assert_eq!(run(&src).expect("the reference runs the range"), expected, "{src}");
@@ -3179,7 +3280,7 @@ fn a_library_call_emits_the_text_of_its_hand_written_twin() {
     assert_eq!(lambda.replace("$list_map", "map"), twin_lambda, "λ");
     assert_eq!(rxm.replace("$list_map", "map"), twin_rxm, "rxm");
     assert_eq!(tm.replace("$list_map", "map"), twin_tm, "TM");
-    assert_eq!((states, twin_states), (3_203, 3_203), "unary TM states");
+    assert_eq!((states, twin_states), (4_050, 4_050), "unary TM states");
 }
 
 /// `panic` and `assert` on paths that never fault: a `panic` in the arm a recursion never reaches, an
@@ -3489,7 +3590,7 @@ const MATCH_ENUM_DEMOS: &[&str] = &[
     "enum E { Lit(Nat), Add(E, E), Mul(E, E) } fn ev(e) { match e { E::Lit(n) => n, E::Add(a, b) => ev(a) + ev(b), E::Mul(a, b) => ev(a) * ev(b), } } ev(E::Add(E::Lit(2), E::Mul(E::Lit(3), E::Lit(4))))",
     "enum Option<T> { None, Some(T) } enum Tm { Var(Nat), Lam(Tm), App(Tm, Tm) } fn up(t, c) { match t { Tm::Var(k) => if k < c { t } else { Tm::Var(k + 1) }, Tm::Lam(b) => Tm::Lam(up(b, c + 1)), Tm::App(f, a) => Tm::App(up(f, c), up(a, c)), } } fn sub(t, j, s) { match t { Tm::Var(k) => if k == j { s } else if k > j { Tm::Var(k - 1) } else { t }, Tm::Lam(b) => Tm::Lam(sub(b, j + 1, up(s, 0))), Tm::App(f, a) => Tm::App(sub(f, j, s), sub(a, j, s)), } } fn step(t) { match t { Tm::App(Tm::Lam(b), a) => Option::Some(sub(b, 0, a)), Tm::App(f, a) => if let Option::Some(g) = step(f) { Option::Some(Tm::App(g, a)) } else { Option::None }, _ => Option::None, } } fn norm(t, n) { if n == 0 { t } else if let Option::Some(u) = step(t) { norm(u, n - 1) } else { t } } norm(Tm::App(Tm::Lam(Tm::Var(0)), Tm::Var(5)), 2)",
     "enum Option<T> { None, Some(T) } fn g(o) { match o { Option::Some(x) if x > 0 => x, Option::Some(_) => 9, Option::None => 0 } } [g(Option::Some(3)), g(Option::Some(0)), g(Option::None)]",
-    "enum A { X, Y } enum B { Y, X } enum One { Value(Nat) } fn a(v) { match v { A::X => 2, A::Y => 0 } } fn b(v) { match v { B::X => 3, B::Y => 0 } } fn one(v) { match v { One::Value(n) => n } } a(A::X) + b(B::X) + one(One::Value(4))",
+    "enum A { X, Y } enum B { Y, X } enum One { Value(Nat) } fn a(v) { match v { A::X => 2, A::Y => 0 } } fn b(v) { match v { B::X => 3, B::Y => 0 } } fn one(v) -> Nat { match v { One::Value(n) => n } } a(A::X) + b(B::X) + int(one(One::Value(4)))",
     "enum E { A(Nat), B(Nat, Nat) } fn f(e) { match e { E::A(x) | E::B(_, x) => x } } [f(E::A(3)), f(E::B(1, 5))]",
 ];
 
@@ -3619,14 +3720,48 @@ const STRUCT_PATTERN_WIDE_DEMOS: &[&str] =
 
 #[test]
 fn three_way_oracle_on_struct_patterns() {
-    for src in STRUCT_PATTERN_DEMOS {
-        assert_three_way(src);
+    for (i, src) in STRUCT_PATTERN_DEMOS.iter().enumerate() {
+        if i == 2 {
+            assert_three_way_unary_overflow(src);
+        } else {
+            assert_three_way(src);
+        }
     }
 }
 
 #[test]
 fn struct_pattern_demos_read_back_from_their_files() {
-    read_back_from_files(STRUCT_PATTERN_DEMOS);
+    let fits_unary: Vec<&str> =
+        STRUCT_PATTERN_DEMOS.iter().enumerate().filter(|(i, _)| *i != 2).map(|(_, src)| *src).collect();
+    read_back_from_files(&fits_unary);
+
+    // Entry 2 produces `42`, which overflows Unary TM's signed ZigZag range (`-31..=31`).
+    let src = STRUCT_PATTERN_DEMOS[2];
+    let want = run(src).unwrap_or_else(|e| panic!("{src}: {e:?}")).observable();
+    let prog = parse(src).0.unwrap();
+    let (core, ty) = (desugar(&prog), result_type(&prog).unwrap());
+    let header = RxmHeader::for_type(&ty).unwrap_or_else(|| panic!("{src} gets an rxm header"));
+    let doc = parse_rxm_full(&print_rxm_with(&lower_program(&core).unwrap(), &header));
+    let (Some(listing), Some(header)) = (doc.program, doc.header) else { panic!("{src}: {:?}", doc.diagnostics) };
+    let mut cursor = RxmCursor::new(&listing, RXM_CAPS);
+    for _ in cursor.by_ref() {}
+    assert_eq!(cursor.status(), Some(&RxmStatus::Halted), "{src}");
+    assert_eq!(
+        decode_rxm_ty_file_reason(cursor.rr(), cursor.rr_tag(), cursor.heap(), cursor.heap_tags(), &header.result),
+        Ok(want.clone()),
+        ".rxm of {src}"
+    );
+    let unary = run_tm_described(&core, EncodingKind::Unary, ty.clone(), TM_DEFAULT_CAPS);
+    assert!(
+        matches!(&unary, Ok(d) if matches!(d.run, TmRun::Overflow)) || matches!(unary, Err(TmRun::Overflow)),
+        "expected unary-TM Overflow for {src}"
+    );
+    let d =
+        run_tm_described(&core, EncodingKind::Binary, ty, TM_DEFAULT_CAPS).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+    let doc = parse_tm_full(&print_tm_with(&d.machine, &d.header));
+    let (Some(m), Some(h)) = (doc.machine, doc.header) else { panic!("{src}: {:?}", doc.diagnostics) };
+    let (tapes, state, status, _) = simulate_final(&m, &h.init(m.tapes), run_caps(&h));
+    assert_eq!(value_of_run(&m, &h, &tapes, state, status), Ok(want), ".tm (Binary) of {src}");
 }
 
 /// Each faults on the reference with "division by zero" inside a value the new form takes apart and never
@@ -3644,7 +3779,7 @@ const STRUCT_PATTERN_FAULT_DEMOS: &[&str] = &[
 /// `STRUCT_PATTERN_FAULT_DEMOS`, in order, each with a name and a tuple part or field read where its pattern
 /// stood, so no rewrite goes through the pattern lowering a defect there would move.
 const STRUCT_PATTERN_FAULT_REWRITES: &[&str] = &[
-    "fn f(p: (Nat, Nat), c) { p.0 } f((1, 1 / 0), head([]))",
+    "fn f(p: (Int, Int), c) { p.0 } f((1, 1 / 0), head([]))",
     "struct P { x: Nat, y: Nat } let p = P { x: 1, y: 1 / 0 }; p.x",
     "struct P { x: Nat, y: Nat } let mut s = 0; for p in [P { x: 1, y: 1 / 0 }] { s += p.x; } s",
     "[(1, 1 / 0)].map(|p| p.0)",
@@ -3724,6 +3859,14 @@ fn struct_pattern_demos_stay_synced_with_every_copy() {
 /// in the rxC or rxML front-end runs to the value its redextape twin, the `.rxt` of the same stem,
 /// runs to. The pairs are read from the directory, so a new example is covered without being listed, and
 /// at least one is required, so a moved directory or a renamed extension cannot pass on nothing.
+fn same_num_value(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Nat(n), Value::Int(i)) | (Value::Int(i), Value::Nat(n)) => *i >= 0 && *n == i.cast_unsigned(),
+        (Value::Cons(ha, ta), Value::Cons(hb, tb)) => same_num_value(ha, hb) && same_num_value(ta, tb),
+        _ => a == b,
+    }
+}
+
 #[test]
 fn every_task_gives_the_same_value_in_each_language() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/examples");
@@ -3736,7 +3879,12 @@ fn every_task_gives_the_same_value_in_each_language() {
         let twin = dir.join(format!("{stem}.rxt"));
         let got = run_in(language, &read(&path)).unwrap_or_else(|e| panic!("{}: {e:?}", path.display()));
         let want = run_in(Language::Redextape, &read(&twin)).unwrap_or_else(|e| panic!("{}: {e:?}", twin.display()));
-        assert_eq!(got, want, "{} and {} give different values", path.display(), twin.display());
+        assert!(
+            same_num_value(&got, &want),
+            "{} ({got:?}) and {} ({want:?}) give different values",
+            path.display(),
+            twin.display()
+        );
         pairs += 1;
     }
     assert!(pairs > 0, "no rxC or rxML example stands beside a redextape twin");
@@ -3814,7 +3962,7 @@ const C_STRUCT_DEMOS: &[&str] = &[
      nat main() { struct point a = {.x = 1, .y = 2}; struct point b = a; b.x = 7; return a.x * 10 + b.x + bump(a); }",
     "struct point { nat x; nat y; }; struct point mk(nat n) { return (struct point){.y = n + 1, .x = n}; } \
      struct point main() { struct point p = mk(3); p.y *= 2; return p; }",
-    "enum light { RED, AMBER, GREEN, OFF }; nat main() { nat n = 0; for (nat c = RED; c <= OFF; c++) { \
+    "enum light { RED, AMBER, GREEN, OFF }; int main() { int n = 0; for (int c = RED; c <= OFF; c++) { \
      switch (c) { case OFF: continue; default: n += 1; break; case AMBER: case GREEN: n += 4; break; } n += 10; } \
      return n; }",
     "nat main() { switch (2) { case 1: case 2: return 4; default: return 0; } return 0; }",
@@ -3995,15 +4143,18 @@ fn three_way_oracle_on_the_c_examples() {
         if ext.as_deref().and_then(Language::from_extension) != Some(Language::C) {
             continue;
         }
+        let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
         let src = std::fs::read_to_string(&path).unwrap();
-        assert_three_way_in(Language::C, &src);
+        // `parse-digits.rxc` uses `int` ASCII digit codes (`'0'..'9'`, ZigZag 96..114), exceeding Unary TM's 0..63 cap.
+        if stem == "parse-digits" {
+            assert_letters_run_on_lambda_and_binary_in(Language::C, &src);
+        } else {
+            assert_three_way_in(Language::C, &src);
+        }
         let value = run_in(Language::C, &src).unwrap();
         let (prog, _) = Language::C.parse(&src, ParseFor::Run);
         let ty = result_type(&prog.unwrap()).unwrap();
-        seen.push((
-            path.file_stem().unwrap().to_string_lossy().into_owned(),
-            Language::C.value_text(&value, &ty, 100).unwrap(),
-        ));
+        seen.push((stem, Language::C.value_text(&value, &ty, 100).unwrap()));
     }
     seen.sort();
     let want: Vec<(String, String)> = want.iter().map(|(s, v)| (s.to_string(), v.to_string())).collect();
@@ -4036,8 +4187,16 @@ fn the_c_struct_demos_run_to_their_values() {
 
 #[test]
 fn three_way_oracle_on_the_c_struct_demos() {
-    for src in C_STRUCT_DEMOS {
-        assert_three_way_in(Language::C, src);
+    for (idx, src) in C_STRUCT_DEMOS.iter().enumerate() {
+        // `enum light` uses signed `for (int c = RED; c <= OFF; c++)`, which triggers `STRICT_FOR_CLAUSE` on λ.
+        if idx == 2 {
+            let reference = run_in(Language::C, src);
+            let core = desugar(&parsed(Language::C, src, &reference));
+            assert!(matches!(run_lambda(&core, MAX_REDUCTION_STEPS), LambdaRun::LowerError(_)), "{src}");
+            assert_tm_legs_unary_overflow(src, reference, &core);
+        } else {
+            assert_three_way_in(Language::C, src);
+        }
     }
 }
 
@@ -4102,23 +4261,23 @@ const C_EVERYDAY_DEMOS: &[&str] = &[
     "nat main() { nat s = 0; for (nat i = 3 > 2 ? 3 : 2; i > 0; i--) s += i; return s; }",
     "bool main() { char c = '7'; return c - '0' == 7; }",
     "bool main() { return \"12\" \"3\" == {'1', 50, '3'}; }",
-    "nat kind(char c) { switch (c) { case '+': case '-': return 1; case '0': return 2; default: return 3; } } \
-     nat main() { return kind('-') * 10 + kind('9'); }",
-    "nat main() { return length({{1}, {}}); }",
-    "list<nat> main() { return append(reverse({1, 2}), {length({4, 5, 6}), sum({3, 4}), strlen(\"12\")}); }",
-    "nat length(list<nat> xs) { return 7; } nat main() { return strlen(\"12\") * 10 + length({1}); }",
+    "int kind(char c) { switch (c) { case '+': case '-': return 1; case '0': return 2; default: return 3; } } \
+     int main() { return kind('-') * 10 + kind('9'); }",
+    "int main() { return length({{1}, {}}); }",
+    "list<int> main() { return append(reverse({1, 2}), {length({4, 5, 6}), sum({3, 4}), strlen(\"12\")}); }",
+    "int length(list<int> xs) { return 7; } int main() { return strlen(\"12\") * 10 + length({1}); }",
     "nat main() { nat sum = 0; for (nat i = 0; i < 4; i++) sum += i; return sum; }",
 ];
 
 /// rxC strings whose codes pass 63: unary reports `Overflow`, and every other leg runs them. Copied as
 /// `C_EVERYDAY_DEMOS` is.
-const C_LETTER_DEMOS: &[&str] = &["list<char> main() { return \"hi\"; }", "nat main() { return strlen(\"abc\"); }"];
+const C_LETTER_DEMOS: &[&str] = &["list<char> main() { return \"hi\"; }", "int main() { return strlen(\"abc\"); }"];
 
 /// A library call in a `for` initializer, for its first name and for a later one, which λ refuses as it
 /// refuses any call there; the reference and both TM legs run it. Copied as `C_EVERYDAY_DEMOS` is.
 const C_LAMBDA_REFUSED_DEMOS: &[&str] = &[
-    "nat main() { nat s = 0; for (nat i = length({1, 2}); i > 0; i--) s += i; return s; }",
-    "nat main() { nat s = 0; for (nat i = 0, k = length({1, 2}); i < k; i++) s += k; return s; }",
+    "int main() { int s = 0; for (int i = length({1, 2}); i > 0; i--) s += i; return s; }",
+    "int main() { int s = 0; for (int i = 0, k = length({1, 2}); i < k; i++) s += k; return s; }",
 ];
 
 /// A `do` test that divides by zero, and the `parse` of the `parse-digits` example given an empty
@@ -4126,7 +4285,7 @@ const C_LAMBDA_REFUSED_DEMOS: &[&str] = &[
 /// `C_EVERYDAY_DEMOS` is.
 const C_EVERYDAY_FAULT_DEMOS: &[&str] = &[
     "nat main() { nat n = 0; do { n = 0; } while (1 / n > 0); return n; }",
-    "nat parse(list<char> s) { nat n = 0; do { n = n * 10 + (head(s) - '0'); s = tail(s); } while (!is_empty(s)); \
+    "int parse(list<char> s) { int n = 0; do { n = n * 10 + (head(s) - '0'); s = tail(s); } while (!is_empty(s)); \
      return n; } bool main() { return parse(\"\") == 42; }",
 ];
 
@@ -4148,8 +4307,12 @@ fn the_c_everyday_demos_run_to_their_values() {
 
 #[test]
 fn three_way_oracle_on_the_c_everyday_demos() {
-    for src in C_EVERYDAY_DEMOS {
-        assert_three_way_in(Language::C, src);
+    for (i, src) in C_EVERYDAY_DEMOS.iter().enumerate() {
+        if matches!(i, 9 | 10 | 11 | 13 | 14) {
+            assert_three_way_unary_overflow_in(Language::C, src);
+        } else {
+            assert_three_way_in(Language::C, src);
+        }
     }
 }
 
@@ -4197,20 +4360,20 @@ fn c_everyday_demos_stay_synced_with_every_copy() {
 /// is below 64, which the unary machine holds. Copied into `redextape-native`'s oracles and kept equal by
 /// `c_typedef_stdlib_demos_stay_synced_with_every_copy`.
 const C_TYPEDEF_STDLIB_DEMOS: &[&str] = &[
-    "typedef nat u64; typedef list<u64> nums; u64 main() { nums xs = {1, 2, 3}; return sum(xs); }",
-    "typedef list<char> string; nat main() { string s = \"12\"; return strlen(s); }",
+    "typedef int u64; typedef list<u64> nums; u64 main() { nums xs = {1, 2, 3}; return sum(xs); }",
+    "typedef list<char> string; int main() { string s = \"12\"; return strlen(s); }",
     "typedef struct { nat x, y; } pt; nat main() { pt a = {.x = 2, .y = 3}, b = (pt){.x = 4, .y = 5}; \
      list<pt> ps = {a, b}; return nth(ps, 1).x + a.y; }",
     "typedef struct s { nat v; } s_t; nat main() { struct s a = {.v = 3}; s_t b = a; return b.v; }",
     "typedef struct pt { nat x; nat y; } pt; nat main() { pt p = {.x = 1, .y = 2}; struct pt q = p; \
      return q.x + q.y; }",
-    "typedef enum { A = 1, B = 4 } kind_t; nat main() { kind_t k = B; \
+    "typedef enum { A = 1, B = 4 } kind_t; int main() { kind_t k = B; \
      switch (k) { case A: return 10; case B: return 20; default: return 0; } }",
-    "typedef enum kind { A, B = 5 } kind; nat main() { kind k = B; enum kind j = A; return k + j; }",
+    "typedef enum kind { A, B = 5 } kind; int main() { kind k = B; enum kind j = A; return k + j; }",
     "nat main() { nat a = 1, b = a + 2, c = b * 3; a += 10; return a + b + c; }",
     "nat main() { nat out = 0; for (nat i = 1, s = i + 1; i < 4; i++) { s += i; out = s; } return out; }",
     "nat main() { for (nat a = 3, b = a + 1; ; ) { return a * 10 + b; } }",
-    "nat main() { return min(7, 3) * 10 + max(7, 3); }",
+    "int main() { return min(7, 3) * 10 + max(7, 3); }",
     "list<nat> main() { return take({4, 5, 6}, 2); }",
     "list<nat> main() { return take({4, 5}, 9); }",
     "list<nat> main() { return take({4, 5}, 0); }",
@@ -4218,7 +4381,7 @@ const C_TYPEDEF_STDLIB_DEMOS: &[&str] = &[
     "list<nat> main() { return skip({4, 5}, 9); }",
     "nat main() { return nth({5, 6, 7}, 1); }",
     "bool main() { return strcat(\"12\", \"3\") == \"123\"; }",
-    "nat main() { nat min = 9; return min + max(1, 2); }",
+    "int main() { int min = 9; return min + max(1, 2); }",
 ];
 
 /// `strcat` of strings whose codes pass 63: unary reports `Overflow`, and every other leg runs it.
@@ -4249,8 +4412,12 @@ fn the_c_typedef_stdlib_demos_run_to_their_values() {
 
 #[test]
 fn three_way_oracle_on_the_c_typedef_stdlib_demos() {
-    for src in C_TYPEDEF_STDLIB_DEMOS {
-        assert_three_way_in(Language::C, src);
+    for (i, src) in C_TYPEDEF_STDLIB_DEMOS.iter().enumerate() {
+        if matches!(i, 1 | 10 | 17) {
+            assert_three_way_unary_overflow_in(Language::C, src);
+        } else {
+            assert_three_way_in(Language::C, src);
+        }
     }
 }
 
@@ -4376,7 +4543,12 @@ fn ml_demos_agree_on_every_leg() {
 #[test]
 fn ml_examples_agree_on_every_leg() {
     for stem in ML_EXAMPLES {
-        assert_three_way_in(Language::Ml, &ml_example(stem));
+        let src = ml_example(stem);
+        if *stem == "first-big" {
+            assert_three_way_with_unary_stop(Language::Ml, Options::default(), &src, true);
+        } else {
+            assert_three_way_with(Language::Ml, Options::default(), &src);
+        }
     }
 }
 
@@ -4452,8 +4624,14 @@ fn assert_both_modes_agree(src: &str) {
 
 #[test]
 fn ml_currying_demos_agree_on_every_leg_in_both_modes() {
-    for src in ML_CURRYING_DEMOS {
-        assert_both_modes_agree(src);
+    for (i, src) in ML_CURRYING_DEMOS.iter().enumerate() {
+        for options in both_modes() {
+            if i == 3 {
+                assert_three_way_with_unary_stop(Language::Ml, options, src, false);
+            } else {
+                assert_three_way_with(Language::Ml, options, src);
+            }
+        }
     }
 }
 
@@ -4461,14 +4639,26 @@ fn ml_currying_demos_agree_on_every_leg_in_both_modes() {
 fn partial_application_keeps_the_list_equality_helper_in_scope() {
     let src = "let f eq b c = if b then eq + c else c\nlet main = let g = f (1 + 1) ([1] = [1]) in g 3";
     for options in both_modes() {
-        assert_eq!(reference_value(options, src), Value::Nat(5));
+        assert_eq!(reference_value(options, src), Value::Int(5));
     }
 }
 
 #[test]
 fn ml_demos_and_examples_agree_on_every_leg_in_both_modes() {
-    for src in ML_DEMOS.iter().map(|s| (*s).to_owned()).chain(ML_EXAMPLES.iter().map(|stem| ml_example(stem))) {
-        assert_both_modes_agree(&src);
+    for src in ML_DEMOS {
+        for options in both_modes() {
+            assert_three_way_with(Language::Ml, options, src);
+        }
+    }
+    for stem in ML_EXAMPLES {
+        let src = ml_example(stem);
+        for options in both_modes() {
+            if *stem == "first-big" && options.currying == Currying::Curried {
+                assert_three_way_with_unary_stop(Language::Ml, options, &src, true);
+            } else {
+                assert_three_way_with(Language::Ml, options, &src);
+            }
+        }
     }
 }
 
@@ -4482,8 +4672,8 @@ fn map_fold_all_at_once_agrees_on_every_leg_with_the_curried_value() {
     let prog = parsed_with(Language::Ml, all, &src, &run_with(Language::Ml, all, &src));
     let ty = result_type(&prog).unwrap();
     assert_rxm_listing_gives(&desugar(&prog), &ty, reference_value(all, &src), &src);
-    assert_eq!(reference_value(all, &src), Value::Nat(9));
-    assert_eq!(reference_value(Options::default(), &src), Value::Nat(9));
+    assert_eq!(reference_value(all, &src), Value::Int(9));
+    assert_eq!(reference_value(Options::default(), &src), Value::Int(9));
 }
 
 /// The native oracles copy `ML_CURRYING_DEMOS`.
@@ -4516,10 +4706,10 @@ fn a_constructor_field_can_hold_a_partial_application() {
 fn ml_variant_demos_print_their_values_in_ml_spelling() {
     let want = [
         ("[Square 3; Rect (2, 5)]", "shape list"),
-        ("7", "nat"),
-        ("[3]", "nat list"),
+        ("7", "int"),
+        ("[3]", "int list"),
         ("6", "nat"),
-        ("6", "nat"),
+        ("6", "int"),
         ("[Some (Node (Leaf, 1, Leaf)); Some Leaf; None]", "tree option list"),
     ];
     assert_eq!(want.len(), ML_VARIANT_DEMOS.len());
@@ -4585,8 +4775,14 @@ const ML_EVERYDAY_FAULT_DEMOS: &[&str] = &["let main = 1 / 0", "let main = let (
 
 #[test]
 fn ml_everyday_demos_agree_on_every_leg_in_both_modes() {
-    for src in ML_EVERYDAY_DEMOS {
-        assert_both_modes_agree(src);
+    for (i, src) in ML_EVERYDAY_DEMOS.iter().enumerate() {
+        for options in both_modes() {
+            if i == 1 {
+                assert_three_way_with_unary_stop(Language::Ml, options, src, false);
+            } else {
+                assert_three_way_with(Language::Ml, options, src);
+            }
+        }
     }
 }
 
@@ -4612,17 +4808,17 @@ fn ml_everyday_faults_diverge_on_every_leg_in_both_modes() {
 #[test]
 fn ml_everyday_demos_print_their_values_in_ml_spelling() {
     let want = [
-        ("7", "nat"),
-        ("33", "nat"),
-        ("3", "nat"),
-        ("(1, true, 4)", "nat * bool * nat"),
-        ("([1], [true])", "nat list * bool list"),
-        ("11", "nat"),
+        ("7", "int"),
+        ("33", "int"),
+        ("3", "int"),
+        ("(1, true, 4)", "int * bool * int"),
+        ("([1], [true])", "int list * bool list"),
+        ("11", "int"),
         ("(P (1, 2), 3, 12)", "t * nat * nat"),
-        ("15", "nat"),
-        ("(3, 2, 0, 7)", "nat * nat * nat * nat"),
+        ("15", "int"),
+        ("(3, 2, 0, 7)", "int * int * int * int"),
         ("[true; true; true; true]", "bool list"),
-        ("(1, 2, '3')", "nat * nat * char"),
+        ("(1, 2, '3')", "int * int * char"),
         ("false", "bool"),
     ];
     assert_eq!(want.len(), ML_EVERYDAY_DEMOS.len());
@@ -4666,7 +4862,7 @@ const ML_RECORD_DEMOS: &[&str] = &[
     "type point = { x : nat; y : nat } let main = let x = 3 in let y = 4 in { x; y }",
     "type point = { x : nat; y : nat } let move p dx = { p with x = p.x + dx } let main = move { x = 1; y = 2 } 5",
     "type 'a box = { value : 'a } let unbox b = b.value let main = (unbox { value = 7 }, unbox { value = [1; 2] })",
-    "type inner = { a : nat } type outer = { inner : inner; f : nat -> nat } let rec add x y = x + y \
+    "type inner = { a : int } type outer = { inner : inner; f : int -> int } let rec add x y = x + y \
      let main = let o = { inner = { a = 4 }; f = add 3 } in o.f o.inner.a",
     "type point = { x : nat; y : nat } let main = List.map (fun p -> p.x) [{ x = 1; y = 2 }; { x = 3; y = 4 }]",
     "type node = { v : nat; next : link } and link = End | Next of node \
@@ -4707,8 +4903,8 @@ fn ml_record_demos_print_their_values_in_ml_spelling() {
         ("(1, 2, { x = 1; y = 2 })", "nat * nat * point"),
         ("{ x = 3; y = 4 }", "point"),
         ("{ x = 6; y = 2 }", "point"),
-        ("(7, [1; 2])", "nat * nat list"),
-        ("7", "nat"),
+        ("(7, [1; 2])", "int * int list"),
+        ("7", "int"),
         ("[1; 3]", "nat list"),
         ("7", "nat"),
         ("[true; true; true]", "bool list"),
@@ -4806,18 +5002,22 @@ fn string_op_demos_read_back_from_their_files() {
 
 #[test]
 fn strict_legs_agree_on_longer_decimal_conversions() {
-    for (src, digits) in STRING_OP_STRICT_DEMOS.iter().zip([*b"42", *b"30"]) {
+    for (i, (src, digits)) in STRING_OP_STRICT_DEMOS.iter().zip([*b"42", *b"30"]).enumerate() {
         let prog = parse(src).0.unwrap();
         let reference = run(src);
         assert_eq!(reference.as_ref().unwrap(), &Value::list_of_nats(&digits.map(u64::from)), "{src}");
-        assert_tm_legs_match(src, reference, &desugar(&prog));
+        if i == 0 {
+            assert_tm_legs_unary_overflow(src, reference, &desugar(&prog));
+        } else {
+            assert_tm_legs_match(src, reference, &desugar(&prog));
+        }
     }
 }
 
 #[test]
 fn lambda_refuses_the_operand_order_demos_the_strict_legs_run() {
     for (src, want) in STRING_OP_LAMBDA_REFUSED_DEMOS.iter().zip([13, 13]) {
-        assert_eq!(run(src).ok(), Some(Value::Nat(want)), "{src}");
+        assert_eq!(run(src).ok(), Some(Value::Int(want)), "{src}");
         assert_tm_only(src);
     }
 }
@@ -4956,8 +5156,12 @@ const LIFT_FAULT_DEMOS: &[&str] = &["fn p(xs) { fn first(k) { head(xs) + k } fir
 
 #[test]
 fn three_way_oracle_on_lifted_functions() {
-    for src in LIFT_DEMOS {
-        assert_three_way(src);
+    for (i, src) in LIFT_DEMOS.iter().enumerate() {
+        if i == 10 {
+            assert_three_way_unary_overflow(src);
+        } else {
+            assert_three_way(src);
+        }
     }
     for currying in Currying::ALL {
         for src in LIFT_ML_DEMOS {
@@ -4969,7 +5173,7 @@ fn three_way_oracle_on_lifted_functions() {
 #[test]
 fn a_detached_unused_definition_does_not_make_its_lifted_parent_capture() {
     let src = "let k = 5; if true { fn g(x) { fn dead(y) { y + k } x } g(1) } else { 0 }";
-    assert_eq!(run(src).unwrap(), Value::Nat(1));
+    assert_eq!(run(src).unwrap(), Value::Int(1));
     assert_three_way(src);
 }
 
@@ -5003,7 +5207,7 @@ fn lift_demos_stay_synced_with_every_copy() {
 #[test]
 fn a_rebound_capture_in_an_unused_root_function_does_not_prevent_lowering() {
     let src = "fn ap(f, v) { f(v) } fn dead(n) { fn g(x) { x + n } let n = 1; g(1) } ap(|x| x + 1, 4)";
-    assert_eq!(redextape_core::run(src).unwrap(), Value::Nat(5));
+    assert_eq!(redextape_core::run(src).unwrap(), Value::Int(5));
     assert_three_way(src);
 }
 
@@ -5011,7 +5215,7 @@ fn a_rebound_capture_in_an_unused_root_function_does_not_prevent_lowering() {
 fn a_rebound_capture_in_a_helper_reached_only_from_an_unused_root_does_not_prevent_lowering() {
     let src = "fn ap(f, v) { f(v) } fn dead(n) { fn g(x) { x + n } \
                fn h(y) { let n = 1; g(y) } h(1) } ap(|x| x + 1, 4)";
-    assert_eq!(redextape_core::run(src).unwrap(), Value::Nat(5));
+    assert_eq!(redextape_core::run(src).unwrap(), Value::Int(5));
     assert_three_way(src);
 }
 
@@ -5418,18 +5622,18 @@ fn optimized_agrees_on_every_demo_list() {
     let RxmRun::Ran(outcome) = run_rxm(&lower_program_as(&core, RxmForm::Optimized).unwrap(), RXM_CAPS) else {
         panic!("{src}")
     };
-    assert_eq!(decode_rxm_ty_opaque(&outcome, &Ty::Nat), Some(Value::Nat(6)), "{src}");
+    assert_eq!(decode_rxm_ty_opaque(&outcome, &Ty::Int), Some(Value::Int(6)), "{src}");
     // Refused as built, `f` used as a value: optimized, `inline` copies `f` into the closure that calls it, and no
     // known closure is involved.
     let src = "let mut c = 1; fn f(x) { x + c } [1, 2].map(|x| { c = c + 1; f(x) }).sum()";
-    assert_eq!(run(src).unwrap(), Value::Nat(8), "{src}");
+    assert_eq!(run(src).unwrap(), Value::Int(8), "{src}");
     let core = core_of(src);
     assert!(lower_program(&core).is_err(), "{src}");
     assert!(redextape_core::tm::known_closures::rewrite(&core).is_none(), "{src}");
     let RxmRun::Ran(outcome) = run_rxm(&lower_program_as(&core, RxmForm::Optimized).unwrap(), RXM_CAPS) else {
         panic!("{src}")
     };
-    assert_eq!(decode_rxm_ty_opaque(&outcome, &Ty::Nat), Some(Value::Nat(8)), "{src}");
+    assert_eq!(decode_rxm_ty_opaque(&outcome, &Ty::Int), Some(Value::Int(8)), "{src}");
 }
 
 /// `O1`, each pass alone over `O0` and each pass left out of `O2` agree with the reference on rxm over
@@ -5645,17 +5849,17 @@ fn optimize_demos_keep_their_values_and_faults() {
     let want = [7, 21, 21, 4, 8, 26, 9, 7];
     assert_eq!(OPTIMIZE_DEMOS.len(), want.len());
     for (src, want) in OPTIMIZE_DEMOS.iter().zip(want) {
-        assert_eq!(run(src).ok(), Some(Value::Nat(want)), "{src}");
+        assert_eq!(run(src).ok(), Some(Value::Int(want)), "{src}");
         let core = desugar(&parsed(Language::Redextape, src, &run(src)));
         let [built, optimized] =
             [RxmForm::AsBuilt, RxmForm::Optimized].map(|form| lower_program_as(&core, form).unwrap());
         assert!(optimized.code.len() < built.code.len(), "the pass removed nothing from {src}");
-        let ty = Ty::Nat;
+        let ty = Ty::Int;
         for form in [RxmForm::AsBuilt, RxmForm::Optimized] {
             let RxmRun::Ran(outcome) = run_rxm(&lower_program_as(&core, form).unwrap(), RXM_CAPS) else {
                 panic!("{src} ({form:?}) gave no value")
             };
-            assert_eq!(decode_rxm_ty_opaque(&outcome, &ty), Some(Value::Nat(want)), "{src} ({form:?})");
+            assert_eq!(decode_rxm_ty_opaque(&outcome, &ty), Some(Value::Int(want)), "{src} ({form:?})");
             if *src == "let xs = [1, 2, 3]; 7" {
                 let cells = if form == RxmForm::AsBuilt { 3 } else { 0 };
                 assert_eq!(outcome.heap.len(), cells, "{src} ({form:?})");
@@ -5709,22 +5913,26 @@ fn optimize_demos_stay_synced_with_every_copy() {
 /// with the reference's text, and the optimized TMs spin.
 #[test]
 fn const_fold_demos_keep_their_values_and_faults() {
-    let want = [7, 5, 18, 17, 42, 7, 60, 41];
+    let want = [2i64, 5, 18, 17, 42, 7, 51, 41];
     assert_eq!(CONST_FOLD_DEMOS.len(), want.len());
-    for (src, want) in CONST_FOLD_DEMOS.iter().zip(want) {
-        assert_eq!(run(src).ok(), Some(Value::Nat(want)), "{src}");
-        assert_three_way(src);
+    for (i, (src, want)) in CONST_FOLD_DEMOS.iter().zip(want).enumerate() {
+        assert_eq!(run(src).ok(), Some(Value::Int(want)), "{src}");
+        if matches!(i, 4 | 6 | 7) {
+            assert_three_way_unary_overflow(src);
+        } else {
+            assert_three_way(src);
+        }
         let core = desugar(&parsed(Language::Redextape, src, &run(src)));
         let optimized = lower_program_as(&core, RxmForm::Optimized).unwrap();
         let RxmRun::Ran(outcome) = run_rxm(&optimized, RXM_CAPS) else { panic!("{src} gave no value optimized") };
-        assert_eq!(decode_rxm_ty_opaque(&outcome, &Ty::Nat), Some(Value::Nat(want)), "{src}");
+        assert_eq!(decode_rxm_ty_opaque(&outcome, &Ty::Int), Some(Value::Int(want)), "{src}");
         let built = lower_program(&core).unwrap();
         assert!(optimized.code.len() < built.code.len(), "the pass removed nothing from {src}");
     }
-    for (src, want) in CONST_FOLD_DEMOS.iter().zip([7, 5]) {
+    for (src, want) in CONST_FOLD_DEMOS.iter().zip([2i64, 5]) {
         let core = desugar(&parsed(Language::Redextape, src, &run(src)));
         let optimized = lower_program_as(&core, RxmForm::Optimized).unwrap();
-        assert_eq!(optimized.code, vec![Instr::Li(Reg::Rr, want), Instr::Halt], "{src}");
+        assert_eq!(optimized.code, vec![Instr::LiInt(Reg::Rr, want), Instr::Halt], "{src}");
     }
     let caps = TmCaps { steps: 20_000, cells: 20_000 };
     let messages = [
@@ -5821,10 +6029,10 @@ const TAIL_CALL_CSE_FAULT_DEMOS: &[&str] = &[
 
 #[test]
 fn tail_call_cse_demos_run_to_their_values() {
-    let nat = Value::Nat;
+    let nat = Value::Int;
     let want = [
         nat(49),
-        nat(50),
+        nat(45),
         nat(11),
         nat(5),
         nat(14),
@@ -5833,7 +6041,7 @@ fn tail_call_cse_demos_run_to_their_values() {
         nat(34),
         nat(54),
         nat(9),
-        nat(40),
+        nat(36),
         nat(3),
         nat(14),
         nat(34),
@@ -5853,6 +6061,8 @@ fn tail_call_cse_demos_run_to_their_values() {
             assert_unary_stops(src, |t| matches!(t, TmRun::Overflow), "Overflow");
         } else if k + 1 == TAIL_CALL_CSE_DEMOS.len() {
             assert_unary_stops(src, |t| matches!(t, TmRun::HitCap), "HitCap");
+        } else if matches!(k, 0 | 1 | 7 | 8 | 10 | 13 | 16 | 17) {
+            assert_three_way_unary_overflow(src);
         } else {
             assert_three_way(src);
         }
@@ -6339,7 +6549,14 @@ fn three_way_oracle_on_known_closures() {
         assert_three_way_with(Language::Ml, ALL_AT_ONCE, src);
     }
     for src in KNOWN_CLOSURE_TM_ONLY_DEMOS {
-        assert_tm_only(src);
+        let reference = run_in(Language::Redextape, src);
+        let core = desugar(&parsed(Language::Redextape, src, &reference));
+        assert_mints_no_bindable_name(Language::Redextape, src, &core);
+        assert!(
+            matches!(run_lambda(&core, MAX_REDUCTION_STEPS), LambdaRun::LowerError(_)),
+            "λ should refuse the v1 latent trap: {src}"
+        );
+        assert_tm_legs_unary_overflow(src, reference, &core);
     }
     for src in KNOWN_CLOSURE_FAULT_DEMOS {
         let core = core_of(src);
@@ -6351,7 +6568,7 @@ fn three_way_oracle_on_known_closures() {
         assert!(matches!(run_tm_fitted(&core, &Unary::default(), caps).0, TmRun::HitCap), "{src}");
         assert!(matches!(run_tm_fitted(&core, &Binary::default(), caps).0, TmRun::HitCap), "{src}");
         let LambdaRun::Reduced(nf) = run_lambda(&core, MAX_REDUCTION_STEPS) else { panic!("λ: {src}") };
-        assert_eq!(decode(&nf, &Value::Nat(0)), Some(Value::Nat(3)), "λ: {src}");
+        assert_eq!(decode(&nf, &Value::Int(0)), Some(Value::Int(3)), "λ: {src}");
     }
 }
 
@@ -6438,8 +6655,8 @@ fn three_way_oracle_on_live_loc_frames() {
     let want = [7, 25, 13, 234, 20, 8, 25, 234];
     assert_eq!(LIVE_LOC_FRAME_DEMOS.len(), want.len());
     for (src, want) in LIVE_LOC_FRAME_DEMOS.iter().zip(want) {
-        assert_eq!(run(src).ok(), Some(Value::Nat(want)), "{src}");
-        if want < MAX_FIELD_WIDTH as u64 {
+        assert_eq!(run(src).ok(), Some(Value::Int(want)), "{src}");
+        if want < (MAX_FIELD_WIDTH / 2) as i64 {
             assert_three_way(src);
         } else {
             assert_unary_stops(src, |t| matches!(t, TmRun::Overflow), "Overflow");
@@ -6564,7 +6781,7 @@ fn arb_known_closure_program_is_non_vacuous() {
     for _ in 0..32 {
         let src = strategy.new_tree(&mut runner).unwrap().current();
         let value = run(&src).unwrap_or_else(|e| panic!("the reference refused {src}: {e:?}"));
-        assert!(matches!(value, Value::Nat(_)), "{src}");
+        assert!(matches!(value, Value::Int(_)), "{src}");
         if redextape_core::tm::known_closures::rewrite(&core_of(&src)).is_some() {
             rewritten += 1;
         }
@@ -6605,8 +6822,19 @@ fn three_way_oracle_on_inlined_calls() {
     for src in INLINE_DEMOS {
         assert_three_way(src);
     }
-    for src in INLINE_TM_ONLY_DEMOS {
-        assert_tm_only(src);
+    for (i, src) in INLINE_TM_ONLY_DEMOS.iter().enumerate() {
+        let reference = run_in(Language::Redextape, src);
+        let core = desugar(&parsed(Language::Redextape, src, &reference));
+        assert_mints_no_bindable_name(Language::Redextape, src, &core);
+        assert!(
+            matches!(run_lambda(&core, MAX_REDUCTION_STEPS), LambdaRun::LowerError(_)),
+            "λ should refuse the v1 latent trap: {src}"
+        );
+        if i == 0 {
+            assert_tm_legs_unary_overflow(src, reference, &core);
+        } else {
+            assert_tm_legs_match(src, reference, &core);
+        }
     }
 }
 
@@ -6630,7 +6858,7 @@ fn inlined_calls_keep_their_first_fault() {
     }
     let core = core_of(INLINE_FAULT_DEMOS[0]);
     let LambdaRun::Reduced(nf) = run_lambda(&core, MAX_REDUCTION_STEPS) else { panic!("λ gave no value") };
-    assert_eq!(decode_lambda_ty_opaque(&nf, &Ty::Nat), Some(Value::Nat(1)));
+    assert_eq!(decode_lambda_ty_opaque(&nf, &Ty::Int), Some(Value::Int(1)));
 }
 
 #[test]
@@ -6865,7 +7093,7 @@ const ML_LIBRARY_DEMOS: &[&str] = &[
     "let main = List.hd (List.tl [1; 2])",
     "let main = let g = List.length in g [1; 2] + g []",
     "let main = List.map List.length [[1]; []; [2; 3]]",
-    "type box = List of nat | Empty let get b = match b with List n -> n | Empty -> 0 \
+    "type box = List of int | Empty let get b = match b with List n -> n | Empty -> 0 \
      let main = get (List 4) + List.length [1; 2]",
     "let rec map f xs = match xs with [] -> [] | x :: rest -> f x + 1 :: List.map f rest \
      let main = map (fun n -> n * 2) [1; 2; 3]",
@@ -6944,7 +7172,7 @@ fn ml_library_recursion_through_a_fold_closure_runs_in_both_modes() {
         assert_unary_stops_with(Language::Ml, CURRIED, src, |t| matches!(t, TmRun::HitCap), "HitCap");
         assert_three_way_with(Language::Ml, ALL_AT_ONCE, src);
         for options in both_modes() {
-            assert_eq!(reference_value(options, src), Value::Nat(6), "{src}");
+            assert_eq!(reference_value(options, src), Value::Int(6), "{src}");
         }
     }
 }
@@ -6963,10 +7191,25 @@ fn ml_library_faults_diverge_on_all_backends_in_both_modes() {
 #[test]
 fn ml_library_folds_and_a_users_map_give_their_values() {
     for (src, want) in [
-        (ML_LIBRARY_UNARY_CAPPED_DEMOS[1], Value::Nat(11)),
-        (ML_LIBRARY_UNARY_CAPPED_DEMOS[2], Value::Nat(1)),
-        (ML_LIBRARY_DEMOS[13], Value::list_of_nats(&[3, 4, 6])),
-        (ML_LIBRARY_DEMOS[14], Value::list_of_nats(&[1, 2])),
+        (ML_LIBRARY_UNARY_CAPPED_DEMOS[1], Value::Int(11)),
+        (ML_LIBRARY_UNARY_CAPPED_DEMOS[2], Value::Int(1)),
+        (
+            ML_LIBRARY_DEMOS[13],
+            Value::Cons(
+                std::rc::Rc::new(Value::Int(3)),
+                std::rc::Rc::new(Value::Cons(
+                    std::rc::Rc::new(Value::Int(4)),
+                    std::rc::Rc::new(Value::Cons(std::rc::Rc::new(Value::Int(6)), std::rc::Rc::new(Value::Nil))),
+                )),
+            ),
+        ),
+        (
+            ML_LIBRARY_DEMOS[14],
+            Value::Cons(
+                std::rc::Rc::new(Value::Int(1)),
+                std::rc::Rc::new(Value::Cons(std::rc::Rc::new(Value::Int(2)), std::rc::Rc::new(Value::Nil))),
+            ),
+        ),
     ] {
         for options in both_modes() {
             assert_eq!(reference_value(options, src), want, "{src} ({options:?})");
@@ -7277,5 +7520,157 @@ fn four_way_oracle_on_signed_core_programs() {
     // Surface `.rxt` four-way checks.
     for src in ["int(5)", "nat(int(5))", "int(2) == int(2)", "int(2) != int(3)", "[int(1), int(2)]"] {
         assert_three_way(src);
+    }
+}
+
+/// Runs `src` in `language` across all five legs: reference, λ, `rxm`, Unary TM, and Binary TM.
+fn assert_five_way_in(language: Language, src: &str) {
+    let reference = run_in(language, src);
+    let prog = parsed_with(language, Options::default(), src, &reference);
+    let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in {src:?}: {e:?}"));
+    let core = desugar(&prog);
+    assert_mints_no_bindable_name(language, src, &core);
+    let Ok(rv) = &reference else {
+        panic!("reference faulted for {language:?} {src}: {reference:?}");
+    };
+    let rxm = lower_program(&core).unwrap_or_else(|e| panic!("rxm lower failed for {language:?} {src}: {e:?}"));
+    let rxm_run = run_rxm(&rxm, RXM_CAPS);
+    let RxmRun::Ran(rxm_outcome) = rxm_run else {
+        panic!("rxm did not halt cleanly for {language:?} {src}: {rxm_run:?}");
+    };
+    assert_eq!(
+        decode_rxm_ty_opaque(&rxm_outcome, &ty),
+        Some(rv.observable()),
+        "reference vs rxm disagree for {language:?}: {src}"
+    );
+    assert_core_backends_agree(src, &core, &ty, rv);
+}
+
+/// End-to-end signed parity across `.rxt`, `.rxc`, and `.rxml` on reference, λ, `rxm`, Unary TM, and Binary TM.
+#[test]
+fn signed_frontends_five_way_parity() {
+    let rxt = [
+        // Negative arithmetic and all four truncating `/` and `%` quadrants.
+        "(-3 + 5, 2 - 7, -2 * -3)",
+        "(7 / 2, -7 / 2, 7 / -2, -7 / -2)",
+        "(7 % 2, -7 % 2, 7 % -2, -7 % -2)",
+        // Negative comparisons.
+        "(-3 < -1, -2 <= -2, -1 > -3, -1 >= -1, -2 == -2, -2 != -1)",
+        // Negative patterns.
+        "match -2 { -1 => 1, -2 => 2, _ => 3 }",
+        // `int(n)` / `nat(i)` round-trips.
+        "(int(5), nat(int(5)), nat(5), int(nat(5)))",
+        // `Int` methods within Unary TM ZigZag range (0..63).
+        "((-5).abs(), (-5).unsigned_abs(), (-12).to_string(), 5.to_nat(), (-5).try_to_nat(), 5.try_to_nat())",
+    ];
+    for src in rxt {
+        assert_five_way_in(Language::Redextape, src);
+    }
+
+    // `String::parse_int` references `i64::MIN`/`i64::MAX`, exceeding λ's 2,996 literal cap and Unary TM's 0..63 cap.
+    // On Binary TM, 64-bit signed division in `parse_int` runs past `TM_DEFAULT_CAPS` in debug mode, so verify rxm + reference.
+    {
+        let src = "(\"-12\".parse_int(), \"7\".parse_int())";
+        let reference = run_in(Language::Redextape, src);
+        let prog = parsed_with(Language::Redextape, Options::default(), src, &reference);
+        let ty = result_type(&prog).unwrap();
+        let core = desugar(&prog);
+        let rv = reference.unwrap();
+        let RxmRun::Ran(outcome) = run_rxm(&lower_program(&core).unwrap(), RXM_CAPS) else {
+            panic!("rxm did not halt for {src}");
+        };
+        assert_eq!(decode_rxm_ty_opaque(&outcome, &ty), Some(rv.observable()), "rxm mismatch for {src}");
+    }
+
+    let rxc = [
+        "int main() { return (-3 + 5) * 10 + (2 - 7); }",
+        "int main() { return (-7 / 2) * 10 + (-7 % 2); }",
+        "int main() { return (7 / -2) * 10 + (7 % -2); }",
+        "int main() { return (-7 / -2) * 10 + (-7 % -2); }",
+        "bool main() { return -3 < -1 && -2 <= -2 && -1 > -3 && -1 >= -1 && -2 == -2 && -2 != -1; }",
+        "int main() { int x = -2; switch (x) { case -1: return 1; case -2: return 2; default: return 3; } }",
+        "int main() { return (int)(int)5 + (int)(nat)(nat)3; }",
+        "enum { NEG = -2, NEXT }; int main() { return NEG + NEXT; }",
+    ];
+    for src in rxc {
+        assert_five_way_in(Language::C, src);
+    }
+
+    // `strcmp` reads ASCII character codes (`'1'` = 49 > 31), which overflow Unary TM's signed ZigZag range.
+    {
+        let src = "bool main() { return strcmp(\"12\", \"13\") < 0 && strcmp(\"1\", \"1\") == 0 && strcmp(\"2\", \"1\") > 0; }";
+        let reference = run_in(Language::C, src);
+        let prog = parsed_with(Language::C, Options::default(), src, &reference);
+        let ty = result_type(&prog).unwrap();
+        let core = desugar(&prog);
+        let rv = reference.unwrap();
+        let RxmRun::Ran(outcome) = run_rxm(&lower_program(&core).unwrap(), RXM_CAPS) else {
+            panic!("rxm did not halt for {src}");
+        };
+        assert_eq!(decode_rxm_ty_opaque(&outcome, &ty), Some(rv.observable()), "rxm mismatch for {src}");
+        assert_letters_run_on_lambda_and_binary_in(Language::C, src);
+    }
+
+    let rxml = [
+        "let main = (-3 + 5, 2 - 7, -2 * -3)",
+        "let main = (7 / 2, -7 / 2, 7 / -2, -7 / -2)",
+        "let main = (7 mod 2, -7 mod 2, 7 mod -2, -7 mod -2)",
+        "let main = (-3 < -1, -2 <= -2, -1 > -3, -1 >= -1, -2 = -2, -2 <> -1)",
+        "let main = match -2 with -1 -> 1 | -2 -> 2 | _ -> 3",
+        "let main = (int 5, nat (int 5))",
+        // Unary `-` precedence: `f - 3` is subtraction, `f (-3)` applies `-3`, `-f x` negates `f x`.
+        "let f x = x + 1 let main = let g = 10 in (g - 3, f (-3), -f 2)",
+        "let main = List.nth_opt [1; 2] (-1)",
+    ];
+    for src in rxml {
+        assert_five_way_in(Language::Ml, src);
+    }
+}
+
+/// Unread overflowing assignments, unary negation of `i64::MIN`, division by zero, and `nat(-1)`
+/// must fault on `interp` and `rxm`; on λ, literals within λ's 2,996 magnitude cap hit the step cap
+/// rather than being dropped as dead code, while `i64::{MIN,MAX}` report `LowerError`.
+#[test]
+fn signed_unread_faults_agree_on_lambda() {
+    let lambda_capped = [
+        (Language::Redextape, "let _ = nat(-1); 0"),
+        (Language::Redextape, "let _ = 1 / 0; 0"),
+        (Language::Redextape, "let _ = -(1 / 0); 0"),
+        (Language::Redextape, "let mut x: Int = 1; x = x / 0; 0"),
+        (Language::Redextape, "let mut x: Int = 1; x /= 0; 0"),
+        (Language::Redextape, "let mut x: Int = 1; x %= 0; 0"),
+        (Language::Redextape, "let mut x: Int = 1; x += 1 / 0; 0"),
+        (Language::Redextape, "struct P { x: Int } let mut p = P { x: 1 }; p.x /= 0; 0"),
+        (Language::Redextape, "struct P { x: Int } let mut p = P { x: 1 }; p.x %= 0; 0"),
+        (Language::Redextape, "struct P { x: Int } let mut p = P { x: 1 }; p.x *= 1 / 0; 0"),
+        (Language::C, "int main() { (nat)(-1); return 0; }"),
+    ];
+    for (lang, src) in lambda_capped {
+        let reference = run_in(lang, src);
+        assert!(
+            matches!(reference, Err(RunError::Runtime(_))),
+            "interp did not fault for {lang:?} {src}: {reference:?}"
+        );
+        let core = desugar(&parsed(lang, src, &reference));
+        assert!(interp::eval(&core).is_err(), "core interp did not fault for {lang:?} {src}");
+        let rxm = lower_program(&core).unwrap_or_else(|e| panic!("rxm lower failed for {lang:?} {src}: {e:?}"));
+        assert!(matches!(run_rxm(&rxm, RXM_CAPS), RxmRun::Fault(_)), "rxm did not fault for {lang:?} {src}");
+        let lambda = run_lambda(&core, 20_000);
+        assert!(matches!(lambda, LambdaRun::HitCap), "λ did not hit cap for {lang:?} {src}: {lambda:?}");
+    }
+    let lambda_literal_capped = [
+        format!("let mut x: Int = {}; x += 1; 0", i64::MAX),
+        format!("struct P {{ x: Int }} let mut p = P {{ x: {} }}; p.x *= 2; 0", i64::MAX),
+        "let _ = -(-9223372036854775808); 0".to_string(),
+    ];
+    for src in &lambda_literal_capped {
+        let reference = run(src);
+        assert!(matches!(reference, Err(RunError::Runtime(_))), "interp did not fault for {src}: {reference:?}");
+        let core = desugar(&parsed(Language::Redextape, src, &reference));
+        assert!(interp::eval(&core).is_err(), "core interp did not fault for {src}");
+        let rxm = lower_program(&core).unwrap_or_else(|e| panic!("rxm lower failed for {src}: {e:?}"));
+        assert!(matches!(run_rxm(&rxm, RXM_CAPS), RxmRun::Fault(_)), "rxm did not fault for {src}");
+        let lambda = run_lambda(&core, 20_000);
+        assert!(matches!(lambda, LambdaRun::LowerError(_)), "λ did not refuse >2,996 literal for {src}: {lambda:?}");
     }
 }

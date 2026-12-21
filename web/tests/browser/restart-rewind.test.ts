@@ -28,7 +28,7 @@ import {
 import { dropStart, pressToEnd, runPast } from './user-event-fixture'
 
 /** The `fact` example, which the CLIF leg builds. */
-const FACT = EXAMPLES.find((e) => e.id === 'fact')?.text ?? ''
+const FACT = (EXAMPLES.find((e) => e.id === 'fact')?.text ?? '').replace('fn fact(n)', 'fn fact(n: Nat) -> Nat')
 
 /** The hidden-recording spec's example, whose rxm run is longer than its first fill. */
 const EXAMPLE = 'let mut n = 100000; while n > 0 { n = n - 1; } n'

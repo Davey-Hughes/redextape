@@ -59,7 +59,7 @@ function askAll(req: RunRequest, timeoutMs = 30_000): Promise<{ replies: RunRepl
 
 describe('session-worker', () => {
   it('sends the program’s rxm listing on compiled, and null with no rxm leg', async () => {
-    const { replies, worker } = await askAll(compile('let x = 40; x + 2'))
+    const { replies, worker } = await askAll(compile('let x: Nat = 40; x + 2'))
     worker.terminate()
     const compiled = replies.find((r) => r.kind === 'compiled')
     expect(compiled?.kind === 'compiled' && compiled.programs.rxm).toEqual({
@@ -93,7 +93,7 @@ describe('session-worker', () => {
       rxm: true,
     })
     expect(example.capped).toEqual({ tm: true, rxm: false })
-    const uncapped = await built('let x = 40; x + 2')
+    const uncapped = await built('let x: Nat = 40; x + 2')
     expect({ available: uncapped.statuses.tm.available, capped: uncapped.capped.tm }).toEqual({
       available: true,
       capped: false,
@@ -111,7 +111,7 @@ describe('session-worker', () => {
   }, 90_000)
 
   it('drives the λ leg to a normal form and decodes the λ and TM legs', async () => {
-    const { replies, worker } = await askAll(compile('let x = 40; x + 2'))
+    const { replies, worker } = await askAll(compile('let x: Nat = 40; x + 2'))
     worker.terminate()
     const reply = replies.at(-1)
     expect(reply?.kind).toBe('result')
@@ -197,7 +197,7 @@ describe('session-worker', () => {
   })
 
   it('carries the generation back unchanged', async () => {
-    const { replies, worker } = await askAll(compile('let x = 40; x + 2', 7))
+    const { replies, worker } = await askAll(compile('let x: Nat = 40; x + 2', 7))
     worker.terminate()
     // Every reply carries `gen`, not only the last one — checking only `replies.at(-1)` would let a
     // mutant that hardcodes the generation in one reply kind survive.
@@ -211,7 +211,7 @@ describe('session-worker', () => {
     const { replies, worker } = await askAll({
       kind: 'compile',
       gen: 1,
-      src: 'let x = 40; x + 2',
+      src: 'let x: Nat = 40; x + 2',
       encoding: 'nonsense',
       clif: null,
       asm: null,
@@ -225,7 +225,7 @@ describe('session-worker', () => {
 
 describe('session-worker recording', () => {
   it('sends compiled first, then frames, then the result', async () => {
-    const { replies, worker } = await askAll(compile('let x = 40; x + 2'))
+    const { replies, worker } = await askAll(compile('let x: Nat = 40; x + 2'))
     worker.terminate()
     expect(replies[0]?.kind).toBe('compiled')
     expect(replies.at(-1)?.kind).toBe('result')
@@ -246,7 +246,7 @@ describe('session-worker recording', () => {
   })
 
   it('records a frame per β-step plus the initial term', async () => {
-    const { replies, worker } = await askAll(compile('let x = 40; x + 2'))
+    const { replies, worker } = await askAll(compile('let x: Nat = 40; x + 2'))
     worker.terminate()
     const frames = builtFrames(replies, 'lambda')
     // The run is 7 β-steps, so 8 frames: step 0 through step 7.
@@ -258,7 +258,7 @@ describe('session-worker recording', () => {
   })
 
   it('sends the TM program and its tape names once, on compiled', async () => {
-    const { replies, worker } = await askAll(compile('let x = 40; x + 2'))
+    const { replies, worker } = await askAll(compile('let x: Nat = 40; x + 2'))
     worker.terminate()
     const compiled = replies.find((r) => r.kind === 'compiled')
     expect(compiled?.kind === 'compiled' && compiled.programs.tm?.tapeNames).toEqual([
@@ -358,7 +358,14 @@ describe('session-worker recording', () => {
       asm: null,
     })
     await gen1Recording
-    worker.postMessage({ kind: 'compile', gen: 2, src: 'let x = 40; x + 2', encoding: 'unary', clif: null, asm: null })
+    worker.postMessage({
+      kind: 'compile',
+      gen: 2,
+      src: 'let x: Nat = 40; x + 2',
+      encoding: 'unary',
+      clif: null,
+      asm: null,
+    })
     await done
     worker.terminate()
     // Generation 2 completed, so nothing from generation 1 may arrive after it — a stale reply here
@@ -382,7 +389,7 @@ describe('session-worker recording', () => {
    * and its reply comes after anything either posted.
    */
   it('an extend or a run of a leg that ended posts nothing', async () => {
-    const { replies: built, worker } = await askAll(compile('let x = 40; x + 2'))
+    const { replies: built, worker } = await askAll(compile('let x: Nat = 40; x + 2'))
     const last = built.filter((r) => r.kind === 'frames' && r.leg === 'lambda').at(-1)
     expect(last?.kind === 'frames' && last.done, 'precondition: the λ leg ended').toBe('ended')
     const replies: RunReply[] = []
@@ -545,7 +552,7 @@ describe('session-worker rewind', () => {
   it('rewinds each leg of a session, and each records what its first fill did', async () => {
     const w = watch()
     try {
-      w.post(compile('let x = 40; x + 2'))
+      w.post(compile('let x: Nat = 40; x + 2'))
       await w.settle(() => w.results().length === 1, 'the run’s result')
       // THE LEGS A RUN RECORDS: CLIF records only while a CLIF view is shown, and no view is shown here.
       for (const leg of EAGER_LEGS) {

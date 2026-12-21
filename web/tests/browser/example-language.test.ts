@@ -74,11 +74,11 @@ describe('an example of another language', () => {
     const at = text(view).indexOf('nat r = 1')
     view.dispatch({ selection: { anchor: at, head: at + 'nat'.length } })
     view.focus()
-    await userEvent.keyboard('int')
+    await userEvent.keyboard('short')
     // THE WHOLE WORD'S, since each letter is an edit of its own and has diagnostics of its own.
-    await until(() => messages().some((m) => m.includes('`int`')), 'the diagnostics of the whole word')
-    expect(messages()).toEqual(['`int` is not supported in rxC: use `nat`'])
-    expect(errors()).toEqual(['int'])
+    await until(() => messages().some((m) => m.includes('`short`')), 'the diagnostics of the whole word')
+    expect(messages()).toEqual(['`short` is not supported in rxC: use `int` or `nat`'])
+    expect(errors()).toEqual(['short'])
   })
 
   it('offers format for redextape alone, and asks for none when the editor is left', async () => {

@@ -74,7 +74,7 @@ const SWAPPED_OPTION: &str = "type 'a option = Some of 'a | None\n";
 
 #[test]
 fn option_and_its_constructors_need_no_declaration() {
-    assert_eq!(spelled("let main = Some 3"), ("nat option".to_string(), "Some 3".to_string()));
+    assert_eq!(spelled("let main = Some 3"), ("int option".to_string(), "Some 3".to_string()));
     assert_eq!(
         spelled("let main = [None; Some true]"),
         ("bool option list".to_string(), "[None; Some true]".to_string())
@@ -118,7 +118,7 @@ fn every_library_constructor_builds_the_library_option() {
     let [option] = redextape_core::library::types(Language::Ml) else { panic!("rxML ships one type") };
     assert_eq!(option.name(), "option");
     assert_eq!(spelled("let main = None").0, "'a option");
-    assert_eq!(spelled("let main = Some 1").0, "nat option");
+    assert_eq!(spelled("let main = Some 1").0, "int option");
 }
 
 // --- `Option` and `String` ---
@@ -307,7 +307,7 @@ fn as_is_looser_than_a_tuples_comma() {
     }
     // The first `a` names the pair, the second one part, as OCaml types them.
     let src = "let main = match (1, 7) with (1, _ as a) | (_ as a, 1) -> 0 | _ -> 1";
-    let mismatch = "type mismatch: expected `nat * nat`, found `nat`";
+    let mismatch = "type mismatch: expected `{integer} * {integer}`, found `{integer}`";
     assert_eq!(errors(src), [(mismatch.to_string(), "a".to_string())]);
 }
 
@@ -508,7 +508,7 @@ fn option_and_string_functions_hover_with_their_types_and_docs() {
     assert!(map.starts_with("Option.map : ('a -> 'b) -> 'a option -> 'b option\n"), "{map}");
     assert!(map.ends_with("\nstandard library"), "{map}");
     let length = hover_at(src, "String.length", 0).expect("hovers");
-    assert!(length.starts_with("String.length : string -> nat\n"), "{length}");
+    assert!(length.starts_with("String.length : string -> int\n"), "{length}");
 }
 
 /// `all` after `as` defines the name its arm's body reads.

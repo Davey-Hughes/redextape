@@ -48,7 +48,7 @@ fn step_to_stop(leg: &mut ClifLeg) -> u64 {
 
 #[test]
 fn the_end_is_found_in_chunks() {
-    for (listing, steps) in [(Listing::AsBuilt, 189), (Listing::Optimized, 131)] {
+    for (listing, steps) in [(Listing::AsBuilt, 185), (Listing::Optimized, 127)] {
         let mut leg = leg(FACT, Ty::Nat, DEFAULT_CAPS, listing);
         assert!(!leg.find_end(100), "{}: the end is past 100 steps", listing.name());
         assert_eq!(
@@ -71,7 +71,7 @@ fn the_end_is_found_in_chunks() {
 /// the recording reaches it needs; a pause under the input's caps gives what a scout run to that cap would.
 #[test]
 fn a_cursor_that_ends_gives_the_length_without_the_scout() {
-    for (listing, steps) in [(Listing::AsBuilt, 189), (Listing::Optimized, 131)] {
+    for (listing, steps) in [(Listing::AsBuilt, 185), (Listing::Optimized, 127)] {
         let mut leg = leg(FACT, Ty::Nat, DEFAULT_CAPS, listing);
         assert_eq!(step_to_stop(&mut leg), steps, "{}", listing.name());
         assert_eq!(
@@ -82,10 +82,10 @@ fn a_cursor_that_ends_gives_the_length_without_the_scout() {
         );
     }
     let mut paused = leg(loop_src(), Ty::Nat, TIGHT, Listing::AsBuilt);
-    assert_eq!(step_to_stop(&mut paused), 1205);
+    assert_eq!(step_to_stop(&mut paused), 1123);
     assert_eq!(
         paused.status(),
-        ClifStatus { run: RunStatus::Capped, cap: Some(RxmCap::Steps), total_steps: Some(1205) },
+        ClifStatus { run: RunStatus::Capped, cap: Some(RxmCap::Steps), total_steps: Some(1123) },
         "the cursor's pause"
     );
 }
@@ -94,7 +94,7 @@ fn a_cursor_that_ends_gives_the_length_without_the_scout() {
 /// does not lose them.
 #[test]
 fn a_rewind_keeps_the_length_the_cursor_found() {
-    for (listing, steps) in [(Listing::AsBuilt, 189), (Listing::Optimized, 131)] {
+    for (listing, steps) in [(Listing::AsBuilt, 185), (Listing::Optimized, 127)] {
         let mut leg = leg(FACT, Ty::Nat, DEFAULT_CAPS, listing);
         assert_eq!(step_to_stop(&mut leg), steps, "{}", listing.name());
         assert_eq!(leg.status().total_steps, Some(steps), "{}: the cursor's end", listing.name());
@@ -114,14 +114,14 @@ fn a_rewind_keeps_the_length_the_cursor_found() {
 #[test]
 fn a_pause_before_any_raise_is_kept() {
     let mut leg = leg(loop_src(), Ty::Nat, TIGHT, Listing::AsBuilt);
-    assert_eq!(step_to_stop(&mut leg), 1205, "the cursor's pause");
-    assert_eq!(leg.status().total_steps, Some(1205), "the cursor's pause");
+    assert_eq!(step_to_stop(&mut leg), 1123, "the cursor's pause");
+    assert_eq!(leg.status().total_steps, Some(1123), "the cursor's pause");
     leg.raise_cap(40);
     let further = step_to_stop(&mut leg);
-    assert!(further > 1205, "the next stop, {further}, is past the first");
+    assert!(further > 1123, "the next stop, {further}, is past the first");
     assert_eq!(leg.status().total_steps, Some(further), "past the pause the total is the cursor's");
     leg.rewind();
-    assert_eq!(leg.status().total_steps, Some(1205), "rewound, the pause under the input's caps");
+    assert_eq!(leg.status().total_steps, Some(1123), "rewound, the pause under the input's caps");
 }
 
 /// A cursor raised before it stops can go where the input's caps do not take the run, so its stop is not
@@ -131,11 +131,11 @@ fn a_raised_end_is_not_the_runs_length() {
     let mut leg = leg(loop_src(), Ty::Nat, TIGHT, Listing::AsBuilt);
     leg.raise_cap(40);
     let raised = step_to_stop(&mut leg);
-    assert!(raised > 1205, "the raised stop, {raised}, is past the input's");
+    assert!(raised > 1123, "the raised stop, {raised}, is past the input's");
     leg.rewind();
     assert_eq!(leg.status().total_steps, None, "rewound, the raised stop is not the run's");
-    assert_eq!(step_to_stop(&mut leg), 1205, "a rewound cursor runs under the input's caps");
-    assert_eq!(leg.status().total_steps, Some(1205), "the stop under the input's caps");
+    assert_eq!(step_to_stop(&mut leg), 1123, "a rewound cursor runs under the input's caps");
+    assert_eq!(leg.status().total_steps, Some(1123), "the stop under the input's caps");
 }
 
 /// A program the leg cannot build is refused with a sentence a page can show after its own words.
@@ -167,13 +167,13 @@ fn the_listing_names_each_function() {
 fn stepping_to_the_end_reads_the_value() {
     let mut leg = leg(FACT, Ty::Nat, DEFAULT_CAPS, Listing::AsBuilt);
     assert_eq!(leg.value(), Decoded::Unfinished, "no end is known before a step");
-    for i in 0..189 {
+    for i in 0..185 {
         assert!(leg.step(), "step {i}");
     }
-    assert!(!leg.step(), "the 190th step");
+    assert!(!leg.step(), "the 186th step");
     assert_eq!(leg.status().run, RunStatus::Ended);
     assert_eq!(leg.value(), Decoded::Value { text: "24".to_string() });
-    assert_eq!(leg.state(WINDOW).step, 189);
+    assert_eq!(leg.state(WINDOW).step, 185);
 }
 
 #[test]
@@ -208,7 +208,7 @@ fn a_panic_faults_with_the_text_of_its_own_site() {
 
 #[test]
 fn a_word_past_two_to_the_53_decodes() {
-    let mut leg = leg("18446744073709551615 + 1", Ty::Nat, DEFAULT_CAPS, Listing::AsBuilt);
+    let mut leg = leg("let n: Nat = 18446744073709551615; n + 1", Ty::Nat, DEFAULT_CAPS, Listing::AsBuilt);
     assert!(leg.find_end(u64::MAX));
     assert_eq!(leg.value(), Decoded::Value { text: "18446744073709551615".to_string() });
 }
@@ -387,17 +387,17 @@ fn a_tuple_result_reads_by_its_type() {
 fn a_raised_step_cap_resumes_and_rewind_restores_the_caps() {
     let mut leg = leg(loop_src(), Ty::Nat, TIGHT, Listing::AsBuilt);
     assert!(leg.find_end(10_000));
-    assert_eq!(leg.status().total_steps, Some(1205), "the scout's stop");
-    assert_eq!(step_to_stop(&mut leg), 1205, "the cursor's stop");
-    assert_eq!(leg.status(), ClifStatus { run: RunStatus::Capped, cap: Some(RxmCap::Steps), total_steps: Some(1205) });
+    assert_eq!(leg.status().total_steps, Some(1123), "the scout's stop");
+    assert_eq!(step_to_stop(&mut leg), 1123, "the cursor's stop");
+    assert_eq!(leg.status(), ClifStatus { run: RunStatus::Capped, cap: Some(RxmCap::Steps), total_steps: Some(1123) });
     assert_eq!(leg.value(), Decoded::Unfinished, "a capped scout defers to the cursor, which is paused");
     leg.raise_cap(40);
     assert_eq!(leg.status().run, RunStatus::Running, "a raised step cap resumes a steps pause");
     let further = step_to_stop(&mut leg);
-    assert!(further > 1205, "the next stop, {further}, is past the first");
+    assert!(further > 1123, "the next stop, {further}, is past the first");
     assert_eq!(leg.status().total_steps, Some(further), "past the scout's stop the total is the cursor's");
     leg.rewind();
-    assert_eq!(step_to_stop(&mut leg), 1205, "a rewound cursor runs under the input's caps");
+    assert_eq!(step_to_stop(&mut leg), 1123, "a rewound cursor runs under the input's caps");
 }
 
 #[test]
@@ -557,7 +557,7 @@ const CAPTURE_DEMOS: &[&str] = &[
     "let nil = 3; let g = |x| { let h = |y| y + nil; h(x) }; g(1)",
     "let nil = 2; let mut s = 0; for i in 0..3 { let f = |x| x + nil; s = s + f(i); } s",
     "fn ap(g, x) { g(x) } let (a, b) = (1, 2); let (c, d) = (a + 10, b); ap(|y| y + c, d)",
-    "fn enc(c) { code(c) } fn ap(g, x) { g(x) } let k = 0; fn code(x) { x + 1 } ap(enc, char(3)) + code(1)",
+    "fn enc(c) { code(c) } fn ap(g, x) { g(x) } let k = 0; fn code(x) { x + 1 } int(ap(enc, char(3))) + code(1)",
 ];
 
 const CAPTURE_FAULT_DEMOS: &[&str] = &[
@@ -741,7 +741,7 @@ const STDLIB_DEMOS: &[&str] = &[
     "[1, 2, 3].zip([true, false]) == [(1, true), (2, false)]",
     "let mut s = 0; for i in (0..3) { s = s + i; } s == 3",
     "fn len(xs) { 42 } [1, 2].len() == 42",
-    "let n = [1].map(|x| x).len(); fn len(xs) { 40 } n + [5].len() == 41",
+    "let n = [1].map(|x| x).len(); fn len(xs) -> Nat { 40 } n + [5].len() == 41",
     "let k = 0; fn head(x) { x + 10 } [1, 2].map(|x| x * 10) == [10, 20]",
     "fn rev<T>(xs: List<T>) -> List<T> { xs.reverse() } let ys: List<Nat> = rev(1..=3); let mut s = 0; for i in (0..=3) { if i == 1 { continue; } s += i; } match ys { [h, t @ ..] => h + t.sum() + s == 11, [] => false }",
 ];

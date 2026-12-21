@@ -564,14 +564,14 @@ Three things worth knowing before taking the Zed route:
 
 ## What the grammar covers
 
-`grammar.js` is **232 lines**, against the mini-language's **537**, rxm's **228** and λ's **77** — what
+`grammar.js` is **232 lines**, against the mini-language's **540**, rxm's **232** and λ's **77** — what
 a fifteen-keyword, line-oriented form with three stage names, a type rule and type declarations costs, plus
 the comments recording what `fold`'s own token admits. `queries/highlights.scm`
 holds **22 patterns** over **13 capture names**, and `tm::CAPTURE_CLASSES` has **13 rows**, checked
 total in both directions (`the_capture_map_is_total_over_the_queries`,
 `every_map_row_is_used_by_a_query`) and each one exercised at least once over the corpus
-(`every_tm_query_pattern_fires_over_the_corpus`). `src/parser.c` is **136,496 bytes** at ABI 15.
-`test/corpus/` holds **28** `tree-sitter test` cases, the last three pinning divergences 4 and 5 — the
+(`every_tm_query_pattern_fires_over_the_corpus`). `src/parser.c` is **137,825 bytes** at ABI 15.
+`test/corpus/` holds **29** `tree-sitter test` cases, the last three pinning divergences 4 and 5 — the
 stage lists and the mid-line `\r` this grammar admits where `parse_tm_full` refuses them — so a change
 in what it accepts there fails a test rather than only staling a sentence. The `\r` case carries a
 literal CR, which `scripts/check-text-bytes.sh` allows: CR, TAB and LF are the C0 bytes on its list.

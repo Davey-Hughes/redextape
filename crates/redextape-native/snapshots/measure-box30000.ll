@@ -232,11 +232,12 @@ i15:                                              ; preds = %cont11
 i16:                                              ; preds = %i15
   %r11.v = load i64, ptr %r11, align 8
   %r13.v = load i64, ptr %r13, align 8
-  %sadd = call i64 @llvm.uadd.sat.i64(i64 %r11.v, i64 %r13.v)
-  store i64 %sadd, ptr %rr, align 8
-  br label %i17
+  %addo = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %r11.v, i64 %r13.v)
+  %res = extractvalue { i64, i1 } %addo, 0
+  %ovf = extractvalue { i64, i1 } %addo, 1
+  br i1 %ovf, label %trap, label %cont12
 
-i17:                                              ; preds = %i16
+i17:                                              ; preds = %cont12
   br label %i20
 
 i18:                                              ; preds = %i7
@@ -245,17 +246,17 @@ i18:                                              ; preds = %i7
 
 i19:                                              ; preds = %i18
   %r14.v = load i64, ptr %r14, align 8
-  %head12 = call i64 @rt_head(ptr %0, i64 %r14.v)
-  store i64 %head12, ptr %rr, align 8
-  %guard13 = call i64 @rt_faulted(ptr %0)
-  %trip14 = icmp ne i64 %guard13, 0
-  br i1 %trip14, label %exit, label %cont15
+  %head14 = call i64 @rt_head(ptr %0, i64 %r14.v)
+  store i64 %head14, ptr %rr, align 8
+  %guard15 = call i64 @rt_faulted(ptr %0)
+  %trip16 = icmp ne i64 %guard15, 0
+  br i1 %trip16, label %exit, label %cont17
 
-i20:                                              ; preds = %cont15, %i17
+i20:                                              ; preds = %cont17, %i17
   %rr.v = load i64, ptr %rr, align 8
   ret i64 %rr.v
 
-exit:                                             ; preds = %i19, %i14, %i11, %i9, %i4
+exit:                                             ; preds = %i19, %trap, %i14, %i11, %i9, %i4
   ret i64 0
 
 cont:                                             ; preds = %i4
@@ -270,7 +271,15 @@ cont8:                                            ; preds = %i11
 cont11:                                           ; preds = %i14
   br label %i15
 
-cont15:                                           ; preds = %i19
+trap:                                             ; preds = %i16
+  %trap13 = call i64 @rt_trap(ptr %0, i64 0)
+  br label %exit
+
+cont12:                                           ; preds = %i16
+  store i64 %res, ptr %rr, align 8
+  br label %i17
+
+cont17:                                           ; preds = %i19
   br label %i20
 }
 
@@ -435,19 +444,20 @@ i39:                                              ; preds = %cont13
 i40:                                              ; preds = %i39
   %r14.v = load i64, ptr %r14, align 8
   %r16.v = load i64, ptr %r16, align 8
-  %sadd = call i64 @llvm.uadd.sat.i64(i64 %r14.v, i64 %r16.v)
-  store i64 %sadd, ptr %r13, align 8
-  br label %i41
+  %addo = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %r14.v, i64 %r16.v)
+  %res = extractvalue { i64, i1 } %addo, 0
+  %ovf = extractvalue { i64, i1 } %addo, 1
+  br i1 %ovf, label %trap, label %cont14
 
-i41:                                              ; preds = %i40
+i41:                                              ; preds = %cont14
   %r12.v = load i64, ptr %r12, align 8
   %r13.v = load i64, ptr %r13, align 8
   call void @rt_box_set(ptr %0, i64 %r12.v, i64 %r13.v)
-  %guard14 = call i64 @rt_faulted(ptr %0)
-  %trip15 = icmp ne i64 %guard14, 0
-  br i1 %trip15, label %exit, label %cont16
+  %guard16 = call i64 @rt_faulted(ptr %0)
+  %trip17 = icmp ne i64 %guard16, 0
+  br i1 %trip17, label %exit, label %cont18
 
-i42:                                              ; preds = %cont16
+i42:                                              ; preds = %cont18
   store i64 0, ptr %r11, align 8
   br label %i43
 
@@ -471,18 +481,18 @@ i46:                                              ; preds = %i45
   br label %i47
 
 i47:                                              ; preds = %i46
-  %guard17 = call i64 @rt_enter(ptr %0)
-  %trip18 = icmp ne i64 %guard17, 0
-  br i1 %trip18, label %exit, label %cont19
+  %guard19 = call i64 @rt_enter(ptr %0)
+  %trip20 = icmp ne i64 %guard19, 0
+  br i1 %trip20, label %exit, label %cont21
 
-i48:                                              ; preds = %cont19
+i48:                                              ; preds = %cont21
   %rr.v = load i64, ptr %rr, align 8
   store i64 %rr.v, ptr %r17, align 8
   br label %i49
 
 i49:                                              ; preds = %i48
-  %r0.v21 = load i64, ptr %r0, align 8
-  store i64 %r0.v21, ptr %r22, align 8
+  %r0.v23 = load i64, ptr %r0, align 8
+  store i64 %r0.v23, ptr %r22, align 8
   br label %i50
 
 i50:                                              ; preds = %i49
@@ -492,37 +502,39 @@ i50:                                              ; preds = %i49
 i51:                                              ; preds = %i50
   %r22.v = load i64, ptr %r22, align 8
   %r23.v = load i64, ptr %r23, align 8
-  %ssub = call i64 @llvm.usub.sat.i64(i64 %r22.v, i64 %r23.v)
-  store i64 %ssub, ptr %r21, align 8
-  br label %i52
+  %subo = call { i64, i1 } @llvm.ssub.with.overflow.i64(i64 %r22.v, i64 %r23.v)
+  %res24 = extractvalue { i64, i1 } %subo, 0
+  %ovf25 = extractvalue { i64, i1 } %subo, 1
+  br i1 %ovf25, label %trap26, label %cont27
 
-i52:                                              ; preds = %i51
+i52:                                              ; preds = %cont27
   %r21.v = load i64, ptr %r21, align 8
   store i64 %r21.v, ptr %a0, align 8
   br label %i53
 
 i53:                                              ; preds = %i52
-  %guard22 = call i64 @rt_enter(ptr %0)
-  %trip23 = icmp ne i64 %guard22, 0
-  br i1 %trip23, label %exit, label %cont24
+  %guard29 = call i64 @rt_enter(ptr %0)
+  %trip30 = icmp ne i64 %guard29, 0
+  br i1 %trip30, label %exit, label %cont31
 
-i54:                                              ; preds = %cont24
-  %rr.v27 = load i64, ptr %rr, align 8
-  store i64 %rr.v27, ptr %r20, align 8
+i54:                                              ; preds = %cont31
+  %rr.v34 = load i64, ptr %rr, align 8
+  store i64 %rr.v34, ptr %r20, align 8
   br label %i55
 
 i55:                                              ; preds = %i54
   %r17.v = load i64, ptr %r17, align 8
   %r20.v = load i64, ptr %r20, align 8
-  %sadd28 = call i64 @llvm.uadd.sat.i64(i64 %r17.v, i64 %r20.v)
-  store i64 %sadd28, ptr %rr, align 8
-  br label %i56
+  %addo35 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %r17.v, i64 %r20.v)
+  %res36 = extractvalue { i64, i1 } %addo35, 0
+  %ovf37 = extractvalue { i64, i1 } %addo35, 1
+  br i1 %ovf37, label %trap38, label %cont39
 
-i56:                                              ; preds = %i55, %i28
-  %rr.v29 = load i64, ptr %rr, align 8
-  ret i64 %rr.v29
+i56:                                              ; preds = %cont39, %i28
+  %rr.v41 = load i64, ptr %rr, align 8
+  ret i64 %rr.v41
 
-exit:                                             ; preds = %i53, %i47, %i41, %i38, %i35, %i34, %i30
+exit:                                             ; preds = %trap38, %i53, %trap26, %i47, %i41, %trap, %i38, %i35, %i34, %i30
   ret i64 0
 
 cont:                                             ; preds = %i30
@@ -537,23 +549,47 @@ cont8:                                            ; preds = %i35
 cont13:                                           ; preds = %i38
   br label %i39
 
-cont16:                                           ; preds = %i41
+trap:                                             ; preds = %i40
+  %trap15 = call i64 @rt_trap(ptr %0, i64 0)
+  br label %exit
+
+cont14:                                           ; preds = %i40
+  store i64 %res, ptr %r13, align 8
+  br label %i41
+
+cont18:                                           ; preds = %i41
   br label %i42
 
-cont19:                                           ; preds = %i47
-  %a0.v20 = load i64, ptr %a0, align 8
+cont21:                                           ; preds = %i47
+  %a0.v22 = load i64, ptr %a0, align 8
   %a1.v = load i64, ptr %a1, align 8
-  %call = call i64 @"$apply1.0"(ptr %0, i64 %a0.v20, i64 %a1.v)
+  %call = call i64 @"$apply1.0"(ptr %0, i64 %a0.v22, i64 %a1.v)
   store i64 %call, ptr %rr, align 8
   call void @rt_leave(ptr %0)
   br label %i48
 
-cont24:                                           ; preds = %i53
-  %a0.v25 = load i64, ptr %a0, align 8
-  %call26 = call i64 @build.4(ptr %0, i64 %a0.v25)
-  store i64 %call26, ptr %rr, align 8
+trap26:                                           ; preds = %i51
+  %trap28 = call i64 @rt_trap(ptr %0, i64 0)
+  br label %exit
+
+cont27:                                           ; preds = %i51
+  store i64 %res24, ptr %r21, align 8
+  br label %i52
+
+cont31:                                           ; preds = %i53
+  %a0.v32 = load i64, ptr %a0, align 8
+  %call33 = call i64 @build.4(ptr %0, i64 %a0.v32)
+  store i64 %call33, ptr %rr, align 8
   call void @rt_leave(ptr %0)
   br label %i54
+
+trap38:                                           ; preds = %i55
+  %trap40 = call i64 @rt_trap(ptr %0, i64 0)
+  br label %exit
+
+cont39:                                           ; preds = %i55
+  store i64 %res36, ptr %rr, align 8
+  br label %i56
 }
 
 attributes #0 = { nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none) }
@@ -790,11 +826,12 @@ i15:                                              ; preds = %cont11
 i16:                                              ; preds = %i15
   %r11.v = load i64, ptr %r11, align 8
   %r13.v = load i64, ptr %r13, align 8
-  %sadd = call i64 @llvm.uadd.sat.i64(i64 %r11.v, i64 %r13.v)
-  store i64 %sadd, ptr %rr, align 8
-  br label %i17
+  %addo = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %r11.v, i64 %r13.v)
+  %res = extractvalue { i64, i1 } %addo, 0
+  %ovf = extractvalue { i64, i1 } %addo, 1
+  br i1 %ovf, label %trap, label %cont12
 
-i17:                                              ; preds = %i16
+i17:                                              ; preds = %cont12
   br label %i20
 
 i18:                                              ; preds = %i7
@@ -803,17 +840,17 @@ i18:                                              ; preds = %i7
 
 i19:                                              ; preds = %i18
   %r14.v = load i64, ptr %r14, align 8
-  %head12 = call i64 @rt_head(ptr %0, i64 %r14.v)
-  store i64 %head12, ptr %rr, align 8
-  %guard13 = call i64 @rt_faulted(ptr %0)
-  %trip14 = icmp ne i64 %guard13, 0
-  br i1 %trip14, label %exit, label %cont15
+  %head14 = call i64 @rt_head(ptr %0, i64 %r14.v)
+  store i64 %head14, ptr %rr, align 8
+  %guard15 = call i64 @rt_faulted(ptr %0)
+  %trip16 = icmp ne i64 %guard15, 0
+  br i1 %trip16, label %exit, label %cont17
 
-i20:                                              ; preds = %cont15, %i17
+i20:                                              ; preds = %cont17, %i17
   %rr.v = load i64, ptr %rr, align 8
   ret i64 %rr.v
 
-exit:                                             ; preds = %i19, %i14, %i11, %i9, %i4
+exit:                                             ; preds = %i19, %trap, %i14, %i11, %i9, %i4
   ret i64 0
 
 cont:                                             ; preds = %i4
@@ -828,7 +865,15 @@ cont8:                                            ; preds = %i11
 cont11:                                           ; preds = %i14
   br label %i15
 
-cont15:                                           ; preds = %i19
+trap:                                             ; preds = %i16
+  %trap13 = call i64 @rt_trap(ptr %0, i64 0)
+  br label %exit
+
+cont12:                                           ; preds = %i16
+  store i64 %res, ptr %rr, align 8
+  br label %i17
+
+cont17:                                           ; preds = %i19
   br label %i20
 }
 
@@ -994,19 +1039,20 @@ i39:                                              ; preds = %cont13
 i40:                                              ; preds = %i39
   %r14.v = load i64, ptr %r14, align 8
   %r16.v = load i64, ptr %r16, align 8
-  %sadd = call i64 @llvm.uadd.sat.i64(i64 %r14.v, i64 %r16.v)
-  store i64 %sadd, ptr %r13, align 8
-  br label %i41
+  %addo = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %r14.v, i64 %r16.v)
+  %res = extractvalue { i64, i1 } %addo, 0
+  %ovf = extractvalue { i64, i1 } %addo, 1
+  br i1 %ovf, label %trap, label %cont14
 
-i41:                                              ; preds = %i40
+i41:                                              ; preds = %cont14
   %r12.v = load i64, ptr %r12, align 8
   %r13.v = load i64, ptr %r13, align 8
   call void @rt_box_set(ptr %0, i64 %r12.v, i64 %r13.v)
-  %guard14 = call i64 @rt_faulted(ptr %0)
-  %trip15 = icmp ne i64 %guard14, 0
-  br i1 %trip15, label %exit, label %cont16
+  %guard16 = call i64 @rt_faulted(ptr %0)
+  %trip17 = icmp ne i64 %guard16, 0
+  br i1 %trip17, label %exit, label %cont18
 
-i42:                                              ; preds = %cont16
+i42:                                              ; preds = %cont18
   store i64 0, ptr %r11, align 8
   br label %i43
 
@@ -1030,18 +1076,18 @@ i46:                                              ; preds = %i45
   br label %i47
 
 i47:                                              ; preds = %i46
-  %guard17 = call i64 @rt_enter(ptr %0)
-  %trip18 = icmp ne i64 %guard17, 0
-  br i1 %trip18, label %exit, label %cont19
+  %guard19 = call i64 @rt_enter(ptr %0)
+  %trip20 = icmp ne i64 %guard19, 0
+  br i1 %trip20, label %exit, label %cont21
 
-i48:                                              ; preds = %cont19
+i48:                                              ; preds = %cont21
   %rr.v = load i64, ptr %rr, align 8
   store i64 %rr.v, ptr %r17, align 8
   br label %i49
 
 i49:                                              ; preds = %i48
-  %r0.v21 = load i64, ptr %r0, align 8
-  store i64 %r0.v21, ptr %r22, align 8
+  %r0.v23 = load i64, ptr %r0, align 8
+  store i64 %r0.v23, ptr %r22, align 8
   br label %i50
 
 i50:                                              ; preds = %i49
@@ -1051,37 +1097,39 @@ i50:                                              ; preds = %i49
 i51:                                              ; preds = %i50
   %r22.v = load i64, ptr %r22, align 8
   %r23.v = load i64, ptr %r23, align 8
-  %ssub = call i64 @llvm.usub.sat.i64(i64 %r22.v, i64 %r23.v)
-  store i64 %ssub, ptr %r21, align 8
-  br label %i52
+  %subo = call { i64, i1 } @llvm.ssub.with.overflow.i64(i64 %r22.v, i64 %r23.v)
+  %res24 = extractvalue { i64, i1 } %subo, 0
+  %ovf25 = extractvalue { i64, i1 } %subo, 1
+  br i1 %ovf25, label %trap26, label %cont27
 
-i52:                                              ; preds = %i51
+i52:                                              ; preds = %cont27
   %r21.v = load i64, ptr %r21, align 8
   store i64 %r21.v, ptr %a0, align 8
   br label %i53
 
 i53:                                              ; preds = %i52
-  %guard22 = call i64 @rt_enter(ptr %0)
-  %trip23 = icmp ne i64 %guard22, 0
-  br i1 %trip23, label %exit, label %cont24
+  %guard29 = call i64 @rt_enter(ptr %0)
+  %trip30 = icmp ne i64 %guard29, 0
+  br i1 %trip30, label %exit, label %cont31
 
-i54:                                              ; preds = %cont24
-  %rr.v27 = load i64, ptr %rr, align 8
-  store i64 %rr.v27, ptr %r20, align 8
+i54:                                              ; preds = %cont31
+  %rr.v34 = load i64, ptr %rr, align 8
+  store i64 %rr.v34, ptr %r20, align 8
   br label %i55
 
 i55:                                              ; preds = %i54
   %r17.v = load i64, ptr %r17, align 8
   %r20.v = load i64, ptr %r20, align 8
-  %sadd28 = call i64 @llvm.uadd.sat.i64(i64 %r17.v, i64 %r20.v)
-  store i64 %sadd28, ptr %rr, align 8
-  br label %i56
+  %addo35 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %r17.v, i64 %r20.v)
+  %res36 = extractvalue { i64, i1 } %addo35, 0
+  %ovf37 = extractvalue { i64, i1 } %addo35, 1
+  br i1 %ovf37, label %trap38, label %cont39
 
-i56:                                              ; preds = %i55, %i28
-  %rr.v29 = load i64, ptr %rr, align 8
-  ret i64 %rr.v29
+i56:                                              ; preds = %cont39, %i28
+  %rr.v41 = load i64, ptr %rr, align 8
+  ret i64 %rr.v41
 
-exit:                                             ; preds = %i53, %i47, %i41, %i38, %i35, %i34, %i30
+exit:                                             ; preds = %trap38, %i53, %trap26, %i47, %i41, %trap, %i38, %i35, %i34, %i30
   ret i64 0
 
 cont:                                             ; preds = %i30
@@ -1096,23 +1144,47 @@ cont8:                                            ; preds = %i35
 cont13:                                           ; preds = %i38
   br label %i39
 
-cont16:                                           ; preds = %i41
+trap:                                             ; preds = %i40
+  %trap15 = call i64 @rt_trap(ptr %0, i64 0)
+  br label %exit
+
+cont14:                                           ; preds = %i40
+  store i64 %res, ptr %r13, align 8
+  br label %i41
+
+cont18:                                           ; preds = %i41
   br label %i42
 
-cont19:                                           ; preds = %i47
-  %a0.v20 = load i64, ptr %a0, align 8
+cont21:                                           ; preds = %i47
+  %a0.v22 = load i64, ptr %a0, align 8
   %a1.v = load i64, ptr %a1, align 8
-  %call = call i64 @"$apply1.0"(ptr %0, i64 %a0.v20, i64 %a1.v)
+  %call = call i64 @"$apply1.0"(ptr %0, i64 %a0.v22, i64 %a1.v)
   store i64 %call, ptr %rr, align 8
   call void @rt_leave(ptr %0)
   br label %i48
 
-cont24:                                           ; preds = %i53
-  %a0.v25 = load i64, ptr %a0, align 8
-  %call26 = call i64 @build.4(ptr %0, i64 %a0.v25)
-  store i64 %call26, ptr %rr, align 8
+trap26:                                           ; preds = %i51
+  %trap28 = call i64 @rt_trap(ptr %0, i64 0)
+  br label %exit
+
+cont27:                                           ; preds = %i51
+  store i64 %res24, ptr %r21, align 8
+  br label %i52
+
+cont31:                                           ; preds = %i53
+  %a0.v32 = load i64, ptr %a0, align 8
+  %call33 = call i64 @build.4(ptr %0, i64 %a0.v32)
+  store i64 %call33, ptr %rr, align 8
   call void @rt_leave(ptr %0)
   br label %i54
+
+trap38:                                           ; preds = %i55
+  %trap40 = call i64 @rt_trap(ptr %0, i64 0)
+  br label %exit
+
+cont39:                                           ; preds = %i55
+  store i64 %res36, ptr %rr, align 8
+  br label %i56
 }
 
 attributes #0 = { nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none) }
@@ -1350,11 +1422,12 @@ i15:                                              ; preds = %cont11
 i16:                                              ; preds = %i15
   %r11.v = load i64, ptr %r11, align 8
   %r13.v = load i64, ptr %r13, align 8
-  %sadd = call i64 @llvm.uadd.sat.i64(i64 %r11.v, i64 %r13.v)
-  store i64 %sadd, ptr %rr, align 8
-  br label %i17
+  %addo = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %r11.v, i64 %r13.v)
+  %res = extractvalue { i64, i1 } %addo, 0
+  %ovf = extractvalue { i64, i1 } %addo, 1
+  br i1 %ovf, label %trap, label %cont12
 
-i17:                                              ; preds = %i16
+i17:                                              ; preds = %cont12
   br label %i20
 
 i18:                                              ; preds = %i7
@@ -1363,17 +1436,17 @@ i18:                                              ; preds = %i7
 
 i19:                                              ; preds = %i18
   %r14.v = load i64, ptr %r14, align 8
-  %head12 = call i64 @rt_head(ptr %0, i64 %r14.v)
-  store i64 %head12, ptr %rr, align 8
-  %guard13 = call i64 @rt_faulted(ptr %0)
-  %trip14 = icmp ne i64 %guard13, 0
-  br i1 %trip14, label %exit, label %cont15
+  %head14 = call i64 @rt_head(ptr %0, i64 %r14.v)
+  store i64 %head14, ptr %rr, align 8
+  %guard15 = call i64 @rt_faulted(ptr %0)
+  %trip16 = icmp ne i64 %guard15, 0
+  br i1 %trip16, label %exit, label %cont17
 
-i20:                                              ; preds = %cont15, %i17
+i20:                                              ; preds = %cont17, %i17
   %rr.v = load i64, ptr %rr, align 8
   ret i64 %rr.v
 
-exit:                                             ; preds = %i19, %i14, %i11, %i9, %i4
+exit:                                             ; preds = %i19, %trap, %i14, %i11, %i9, %i4
   ret i64 0
 
 cont:                                             ; preds = %i4
@@ -1388,7 +1461,15 @@ cont8:                                            ; preds = %i11
 cont11:                                           ; preds = %i14
   br label %i15
 
-cont15:                                           ; preds = %i19
+trap:                                             ; preds = %i16
+  %trap13 = call i64 @rt_trap(ptr %0, i64 0)
+  br label %exit
+
+cont12:                                           ; preds = %i16
+  store i64 %res, ptr %rr, align 8
+  br label %i17
+
+cont17:                                           ; preds = %i19
   br label %i20
 }
 
@@ -1554,19 +1635,20 @@ i39:                                              ; preds = %cont13
 i40:                                              ; preds = %i39
   %r14.v = load i64, ptr %r14, align 8
   %r16.v = load i64, ptr %r16, align 8
-  %sadd = call i64 @llvm.uadd.sat.i64(i64 %r14.v, i64 %r16.v)
-  store i64 %sadd, ptr %r13, align 8
-  br label %i41
+  %addo = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %r14.v, i64 %r16.v)
+  %res = extractvalue { i64, i1 } %addo, 0
+  %ovf = extractvalue { i64, i1 } %addo, 1
+  br i1 %ovf, label %trap, label %cont14
 
-i41:                                              ; preds = %i40
+i41:                                              ; preds = %cont14
   %r12.v = load i64, ptr %r12, align 8
   %r13.v = load i64, ptr %r13, align 8
   call void @rt_box_set(ptr %0, i64 %r12.v, i64 %r13.v)
-  %guard14 = call i64 @rt_faulted(ptr %0)
-  %trip15 = icmp ne i64 %guard14, 0
-  br i1 %trip15, label %exit, label %cont16
+  %guard16 = call i64 @rt_faulted(ptr %0)
+  %trip17 = icmp ne i64 %guard16, 0
+  br i1 %trip17, label %exit, label %cont18
 
-i42:                                              ; preds = %cont16
+i42:                                              ; preds = %cont18
   store i64 0, ptr %r11, align 8
   br label %i43
 
@@ -1590,18 +1672,18 @@ i46:                                              ; preds = %i45
   br label %i47
 
 i47:                                              ; preds = %i46
-  %guard17 = call i64 @rt_enter(ptr %0)
-  %trip18 = icmp ne i64 %guard17, 0
-  br i1 %trip18, label %exit, label %cont19
+  %guard19 = call i64 @rt_enter(ptr %0)
+  %trip20 = icmp ne i64 %guard19, 0
+  br i1 %trip20, label %exit, label %cont21
 
-i48:                                              ; preds = %cont19
+i48:                                              ; preds = %cont21
   %rr.v = load i64, ptr %rr, align 8
   store i64 %rr.v, ptr %r17, align 8
   br label %i49
 
 i49:                                              ; preds = %i48
-  %r0.v21 = load i64, ptr %r0, align 8
-  store i64 %r0.v21, ptr %r22, align 8
+  %r0.v23 = load i64, ptr %r0, align 8
+  store i64 %r0.v23, ptr %r22, align 8
   br label %i50
 
 i50:                                              ; preds = %i49
@@ -1611,37 +1693,39 @@ i50:                                              ; preds = %i49
 i51:                                              ; preds = %i50
   %r22.v = load i64, ptr %r22, align 8
   %r23.v = load i64, ptr %r23, align 8
-  %ssub = call i64 @llvm.usub.sat.i64(i64 %r22.v, i64 %r23.v)
-  store i64 %ssub, ptr %r21, align 8
-  br label %i52
+  %subo = call { i64, i1 } @llvm.ssub.with.overflow.i64(i64 %r22.v, i64 %r23.v)
+  %res24 = extractvalue { i64, i1 } %subo, 0
+  %ovf25 = extractvalue { i64, i1 } %subo, 1
+  br i1 %ovf25, label %trap26, label %cont27
 
-i52:                                              ; preds = %i51
+i52:                                              ; preds = %cont27
   %r21.v = load i64, ptr %r21, align 8
   store i64 %r21.v, ptr %a0, align 8
   br label %i53
 
 i53:                                              ; preds = %i52
-  %guard22 = call i64 @rt_enter(ptr %0)
-  %trip23 = icmp ne i64 %guard22, 0
-  br i1 %trip23, label %exit, label %cont24
+  %guard29 = call i64 @rt_enter(ptr %0)
+  %trip30 = icmp ne i64 %guard29, 0
+  br i1 %trip30, label %exit, label %cont31
 
-i54:                                              ; preds = %cont24
-  %rr.v27 = load i64, ptr %rr, align 8
-  store i64 %rr.v27, ptr %r20, align 8
+i54:                                              ; preds = %cont31
+  %rr.v34 = load i64, ptr %rr, align 8
+  store i64 %rr.v34, ptr %r20, align 8
   br label %i55
 
 i55:                                              ; preds = %i54
   %r17.v = load i64, ptr %r17, align 8
   %r20.v = load i64, ptr %r20, align 8
-  %sadd28 = call i64 @llvm.uadd.sat.i64(i64 %r17.v, i64 %r20.v)
-  store i64 %sadd28, ptr %rr, align 8
-  br label %i56
+  %addo35 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %r17.v, i64 %r20.v)
+  %res36 = extractvalue { i64, i1 } %addo35, 0
+  %ovf37 = extractvalue { i64, i1 } %addo35, 1
+  br i1 %ovf37, label %trap38, label %cont39
 
-i56:                                              ; preds = %i55, %i28
-  %rr.v29 = load i64, ptr %rr, align 8
-  ret i64 %rr.v29
+i56:                                              ; preds = %cont39, %i28
+  %rr.v41 = load i64, ptr %rr, align 8
+  ret i64 %rr.v41
 
-exit:                                             ; preds = %i53, %i47, %i41, %i38, %i35, %i34, %i30
+exit:                                             ; preds = %trap38, %i53, %trap26, %i47, %i41, %trap, %i38, %i35, %i34, %i30
   ret i64 0
 
 cont:                                             ; preds = %i30
@@ -1656,23 +1740,47 @@ cont8:                                            ; preds = %i35
 cont13:                                           ; preds = %i38
   br label %i39
 
-cont16:                                           ; preds = %i41
+trap:                                             ; preds = %i40
+  %trap15 = call i64 @rt_trap(ptr %0, i64 0)
+  br label %exit
+
+cont14:                                           ; preds = %i40
+  store i64 %res, ptr %r13, align 8
+  br label %i41
+
+cont18:                                           ; preds = %i41
   br label %i42
 
-cont19:                                           ; preds = %i47
-  %a0.v20 = load i64, ptr %a0, align 8
+cont21:                                           ; preds = %i47
+  %a0.v22 = load i64, ptr %a0, align 8
   %a1.v = load i64, ptr %a1, align 8
-  %call = call i64 @"$apply1.0"(ptr %0, i64 %a0.v20, i64 %a1.v)
+  %call = call i64 @"$apply1.0"(ptr %0, i64 %a0.v22, i64 %a1.v)
   store i64 %call, ptr %rr, align 8
   call void @rt_leave(ptr %0)
   br label %i48
 
-cont24:                                           ; preds = %i53
-  %a0.v25 = load i64, ptr %a0, align 8
-  %call26 = call i64 @build.4(ptr %0, i64 %a0.v25)
-  store i64 %call26, ptr %rr, align 8
+trap26:                                           ; preds = %i51
+  %trap28 = call i64 @rt_trap(ptr %0, i64 0)
+  br label %exit
+
+cont27:                                           ; preds = %i51
+  store i64 %res24, ptr %r21, align 8
+  br label %i52
+
+cont31:                                           ; preds = %i53
+  %a0.v32 = load i64, ptr %a0, align 8
+  %call33 = call i64 @build.4(ptr %0, i64 %a0.v32)
+  store i64 %call33, ptr %rr, align 8
   call void @rt_leave(ptr %0)
   br label %i54
+
+trap38:                                           ; preds = %i55
+  %trap40 = call i64 @rt_trap(ptr %0, i64 0)
+  br label %exit
+
+cont39:                                           ; preds = %i55
+  store i64 %res36, ptr %rr, align 8
+  br label %i56
 }
 
 attributes #0 = { nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none) }

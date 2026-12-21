@@ -62,16 +62,20 @@
  * `Program::validate()` checks. Name resolution has an owner and it is not this grammar.
  */
 
-// The 27 mnemonics `MNEMONICS` (rxm_syntax) holds, grouped by the `Shape` that decides how many
+// The 41 mnemonics `MNEMONICS` (rxm_syntax) holds, grouped by the `Shape` that decides how many
 // operands follow and what each one IS. The grouping is the whole reason there are eight
 // instruction rules rather than one: an operand's kind comes from its mnemonic, never from its
 // spelling, so a rule that read operands generically could not tell `jz r0, retry` apart from
 // `mov r0, r1` without guessing.
 const NULLARY = ['ret', 'halt'];
 const R       = ['nil'];
-const RR      = ['mov', 'head', 'tail', 'isempty', 'box', 'box_get', 'box_set'];
-const RRR     = ['add', 'sub', 'mul', 'cmpeq', 'cmpne', 'cmplt', 'cmple', 'cmpgt', 'cmpge', 'cons', 'div', 'mod'];
-const RI      = ['li'];
+const RR      = ['mov', 'n2i', 'i2n', 'head', 'tail', 'isempty', 'box', 'box_get', 'box_set'];
+const RRR     = [
+  'add', 'sub', 'mul', 'cmpeq', 'cmpne', 'cmplt', 'cmple', 'cmpgt', 'cmpge',
+  'iadd', 'isub', 'imul', 'idiv', 'imod', 'icmpeq', 'icmpne', 'icmplt', 'icmple', 'icmpgt', 'icmpge',
+  'cons', 'div', 'mod',
+];
+const RI      = ['li', 'ili'];
 const RL      = ['jz'];
 const L       = ['jmp', 'call'];
 const S       = ['fail'];
@@ -137,7 +141,7 @@ module.exports = grammar({
     // type names keywords only where a type can stand, so a name spelled `Nat` elsewhere is still an
     // `identifier`.
     _type: $ => choice($.primitive_type, $.list_type, $.named_type, $.function_type, $.tuple_type),
-    primitive_type: _ => choice('Nat', 'Bool', 'Unit', 'Char', 'String'),
+    primitive_type: _ => choice('Nat', 'Int', 'Bool', 'Unit', 'Char', 'String'),
     list_type: $ => seq('List', '<', field('element', $._type), '>'),
     // A declared type, `Tree` or `Option<Nat>`. Its name is a `type_name`, not an `identifier`, whose pattern would
     // run on through `<Nat>`. Its arguments open with `_open_arguments`, for the reason given there.
@@ -203,10 +207,10 @@ module.exports = grammar({
     // is what an editor colours.
     register: _ => token(/rr|r[0-9]+|a[0-9]+/),
 
-    // ONE TOKEN INCLUDING THE `#`. `operand_str` writes `format!("#{n}")` and the printer pushes a
-    // single `Nat` span over the whole thing; splitting it costs a span-count mismatch at the first
-    // `li`.
-    immediate: _ => token(/#[0-9]+/),
+    // ONE TOKEN INCLUDING THE `#` AND OPTIONAL `-`. `operand_str` writes `format!("#{n}")` /
+    // `format!("#{v}")` and the printer pushes a single `Nat` span over the whole thing; splitting
+    // it costs a span-count mismatch at the first `li` or `ili`.
+    immediate: _ => token(/#-?[0-9]+/),
 
     // ONE TOKEN, QUOTES AND ESCAPES INCLUDED, AND IT HOLDS A `;` OR A `,`. `operand_str` writes the
     // message through the source language's literal writer and the printer pushes one `Str` span over

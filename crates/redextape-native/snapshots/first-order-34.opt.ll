@@ -50,10 +50,10 @@ cont.i.i:                                         ; preds = %cont3.i
   br i1 %trip.not.i.i.i, label %cont.i.i.i, label %"$apply1.0.exit.i.i"
 
 i13.i.i.i:                                        ; preds = %cont.i.i.i
-  %head1.i.i.i = tail call i64 @rt_head(ptr %0, i64 0)
-  %guard2.i.i.i = tail call i64 @rt_faulted(ptr %0)
-  %trip3.not.i.i.i = icmp eq i64 %guard2.i.i.i, 0
-  %spec.select.i.i.i = select i1 %trip3.not.i.i.i, i64 %head1.i.i.i, i64 0
+  %head3.i.i.i = tail call i64 @rt_head(ptr %0, i64 0)
+  %guard4.i.i.i = tail call i64 @rt_faulted(ptr %0)
+  %trip5.not.i.i.i = icmp eq i64 %guard4.i.i.i, 0
+  %spec.select.i.i.i = select i1 %trip5.not.i.i.i, i64 %head3.i.i.i, i64 0
   br label %"$apply1.0.exit.i.i"
 
 cont.i.i.i:                                       ; preds = %cont.i.i
@@ -124,10 +124,10 @@ cont.i.i:                                         ; preds = %cont3.i
   br i1 %trip.not.i.i.i, label %cont.i.i.i, label %"$apply1.0.exit.i.i"
 
 i13.i.i.i:                                        ; preds = %cont.i.i.i
-  %head1.i.i.i = tail call i64 @rt_head(ptr %0, i64 0)
-  %guard2.i.i.i = tail call i64 @rt_faulted(ptr %0)
-  %trip3.not.i.i.i = icmp eq i64 %guard2.i.i.i, 0
-  %spec.select.i.i.i = select i1 %trip3.not.i.i.i, i64 %head1.i.i.i, i64 0
+  %head3.i.i.i = tail call i64 @rt_head(ptr %0, i64 0)
+  %guard4.i.i.i = tail call i64 @rt_faulted(ptr %0)
+  %trip5.not.i.i.i = icmp eq i64 %guard4.i.i.i, 0
+  %spec.select.i.i.i = select i1 %trip5.not.i.i.i, i64 %head3.i.i.i, i64 0
   br label %"$apply1.0.exit.i.i"
 
 cont.i.i.i:                                       ; preds = %cont.i.i
@@ -198,10 +198,10 @@ cont.i.i:                                         ; preds = %cont3.i
   br i1 %trip.not.i.i.i, label %cont.i.i.i, label %"$apply1.0.exit.i.i"
 
 i13.i.i.i:                                        ; preds = %cont.i.i.i
-  %head1.i.i.i = tail call i64 @rt_head(ptr %0, i64 0)
-  %guard2.i.i.i = tail call i64 @rt_faulted(ptr %0)
-  %trip3.not.i.i.i = icmp eq i64 %guard2.i.i.i, 0
-  %spec.select.i.i.i = select i1 %trip3.not.i.i.i, i64 %head1.i.i.i, i64 0
+  %head3.i.i.i = tail call i64 @rt_head(ptr %0, i64 0)
+  %guard4.i.i.i = tail call i64 @rt_faulted(ptr %0)
+  %trip5.not.i.i.i = icmp eq i64 %guard4.i.i.i, 0
+  %spec.select.i.i.i = select i1 %trip5.not.i.i.i, i64 %head3.i.i.i, i64 0
   br label %"$apply1.0.exit.i.i"
 
 cont.i.i.i:                                       ; preds = %cont.i.i
@@ -273,10 +273,10 @@ cont.i.i:                                         ; preds = %cont3.i
   br i1 %trip.not.i.i.i, label %cont.i.i.i, label %"$apply1.0.exit.i.i"
 
 i13.i.i.i:                                        ; preds = %cont.i.i.i
-  %head1.i.i.i = tail call i64 @rt_head(ptr %0, i64 0)
-  %guard2.i.i.i = tail call i64 @rt_faulted(ptr %0)
-  %trip3.not.i.i.i = icmp eq i64 %guard2.i.i.i, 0
-  %spec.select.i.i.i = select i1 %trip3.not.i.i.i, i64 %head1.i.i.i, i64 0
+  %head3.i.i.i = tail call i64 @rt_head(ptr %0, i64 0)
+  %guard4.i.i.i = tail call i64 @rt_faulted(ptr %0)
+  %trip5.not.i.i.i = icmp eq i64 %guard4.i.i.i, 0
+  %spec.select.i.i.i = select i1 %trip5.not.i.i.i, i64 %head3.i.i.i, i64 0
   br label %"$apply1.0.exit.i.i"
 
 cont.i.i.i:                                       ; preds = %cont.i.i
@@ -350,10 +350,10 @@ cont.i.i:                                         ; preds = %cont3.i
   br i1 %trip.not.i.i.i, label %cont.i.i.i, label %"$apply1.0.exit.i.i"
 
 i13.i.i.i:                                        ; preds = %cont.i.i.i
-  %head1.i.i.i = tail call i64 @rt_head(ptr %0, i64 0)
-  %guard2.i.i.i = tail call i64 @rt_faulted(ptr %0)
-  %trip3.not.i.i.i = icmp eq i64 %guard2.i.i.i, 0
-  %spec.select.i.i.i = select i1 %trip3.not.i.i.i, i64 %head1.i.i.i, i64 0
+  %head3.i.i.i = tail call i64 @rt_head(ptr %0, i64 0)
+  %guard4.i.i.i = tail call i64 @rt_faulted(ptr %0)
+  %trip5.not.i.i.i = icmp eq i64 %guard4.i.i.i, 0
+  %spec.select.i.i.i = select i1 %trip5.not.i.i.i, i64 %head3.i.i.i, i64 0
   br label %"$apply1.0.exit.i.i"
 
 cont.i.i.i:                                       ; preds = %cont.i.i

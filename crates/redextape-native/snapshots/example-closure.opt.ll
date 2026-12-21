@@ -1,6 +1,6 @@
 ;; example-closure
 ;; source:
-;;   let n = 2;
+;;   let n: Nat = 2;
 ;;   let add_n = |x| x + n;
 ;;   add_n(40)
 ;; ==== O1 ====

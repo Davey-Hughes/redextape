@@ -292,6 +292,6 @@ fn signed_int_demands_fault_when_unread() {
         let fault_core = desugar(&parse(fault_src).0.expect("parses"));
         assert_core_oracle_faults(fault_src, &fault_core);
         let ok_core = desugar(&parse(ok_src).0.expect("parses"));
-        assert_eq!(assert_core_oracle_agrees(ok_src, &ok_core, &Ty::Nat), Value::Nat(7));
+        assert_eq!(assert_core_oracle_agrees(ok_src, &ok_core, &Ty::Int), Value::Int(7));
     }
 }

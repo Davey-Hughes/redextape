@@ -250,8 +250,16 @@ const inLanguage =
     description: string,
     text: string,
     value: string,
-    outcomes: Outcomes = EVERY_LEG_ENDS,
-  ): Example => ({ id, language, title, description, text, value, outcomes: underEveryEncoding(outcomes) })
+    outcomes: Outcomes | Readonly<Record<ExampleEncoding, Outcomes>> = EVERY_LEG_ENDS,
+  ): Example => ({
+    id,
+    language,
+    title,
+    description,
+    text,
+    value,
+    outcomes: 'unary' in outcomes ? outcomes : underEveryEncoding(outcomes),
+  })
 
 const c = inLanguage('redextape_c')
 /** The rxC examples: tasks redextape has too, in its order. */
@@ -276,10 +284,13 @@ export const C_EXAMPLES: readonly Example[] = [
   c(
     'parse-digits',
     'parse("42") == 42',
-    'a do loop reads a string of digits as a number: rxm, the TM, clif and asm end at true, λ keeps reducing',
+    'a do loop reads a string of digits as a number: rxm, clif and asm end at true, the TM under binary only, λ keeps reducing',
     parseDigitsC,
     'true',
-    { ...EVERY_LEG_ENDS, lambda: 'unfinished' },
+    {
+      unary: { ...EVERY_LEG_ENDS, lambda: 'unfinished', tm: 'declined' },
+      binary: { ...EVERY_LEG_ENDS, lambda: 'unfinished' },
+    },
   ),
   c(
     'box-span',
@@ -348,9 +359,13 @@ export const ML_EXAMPLES: readonly Example[] = [
   ml(
     'first-big',
     'the first big one',
-    'an as pattern, List.find_opt and Option functions joined by pipes; every leg ends at 15',
+    'an as pattern, List.find_opt and Option functions joined by pipes; the TM stops at a cap under unary, every other leg ends at 15',
     firstBigMl,
     '15',
+    {
+      unary: { ...EVERY_LEG_ENDS, tm: 'capped' },
+      binary: EVERY_LEG_ENDS,
+    },
   ),
   ml('sum-to', 'sum_to 0 5', 'recursion carrying the total along; every leg ends at 15', sumToMl, '15'),
 ]

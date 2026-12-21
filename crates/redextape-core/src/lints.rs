@@ -197,7 +197,7 @@ impl Lints {
             Stmt::Error { .. }
             | Stmt::SumType { .. }
             | Stmt::RecordType { .. }
-            | Stmt::NatConsts { .. }
+            | Stmt::IntConsts { .. }
             | Stmt::TypeAlias { .. } => {}
             // The bounds are read before the variable exists. The variable is an immutable local,
             // reported when unused as a `let` is (rustc does the same), and closed with the body.
@@ -287,7 +287,7 @@ impl Lints {
             | Expr::Char { .. }
             | Expr::Str { .. }
             | Expr::Qualified { .. }
-            | Expr::NatConst { .. }
+            | Expr::IntConst { .. }
             | Expr::Continue { .. }
             | Expr::Fail { .. } => {}
             Expr::Var { name, .. } => self.mark_use(name),
@@ -345,7 +345,7 @@ impl Lints {
                 self.expr(start);
                 self.expr(end);
             }
-            Expr::Not { operand, .. } => self.expr(operand),
+            Expr::Not { operand, .. } | Expr::Neg { operand, .. } | Expr::Cast { operand, .. } => self.expr(operand),
             Expr::Return { value, .. } | Expr::Break { value, .. } => {
                 if let Some(value) = value {
                     self.expr(value);

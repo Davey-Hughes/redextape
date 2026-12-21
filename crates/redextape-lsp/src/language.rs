@@ -169,8 +169,8 @@ pub(crate) fn outline_kind(kind: DefKind) -> Option<SymbolKind> {
         DefKind::Let => Some(SymbolKind::Variable),
         // A declared type and its constructors are what the protocol's `Enum` and `EnumMember` name, and a
         // C `enum` and its enumerators, named constants rather than constructors, are listed the same way.
-        DefKind::SumType | DefKind::NatConsts => Some(SymbolKind::Enum),
-        DefKind::Variant | DefKind::NatConst => Some(SymbolKind::EnumMember),
+        DefKind::SumType | DefKind::IntConsts => Some(SymbolKind::Enum),
+        DefKind::Variant | DefKind::IntConst => Some(SymbolKind::EnumMember),
         // A `struct` lists its fields under it, by their extents.
         DefKind::RecordType => Some(SymbolKind::Struct),
         DefKind::Field => Some(SymbolKind::Field),
@@ -498,8 +498,8 @@ f: ; the entry
         assert_eq!(outline_kind(DefKind::Variant), Some(SymbolKind::EnumMember));
         assert_eq!(outline_kind(DefKind::RecordType), Some(SymbolKind::Struct));
         assert_eq!(outline_kind(DefKind::Field), Some(SymbolKind::Field));
-        assert_eq!(outline_kind(DefKind::NatConsts), Some(SymbolKind::Enum));
-        assert_eq!(outline_kind(DefKind::NatConst), Some(SymbolKind::EnumMember));
+        assert_eq!(outline_kind(DefKind::IntConsts), Some(SymbolKind::Enum));
+        assert_eq!(outline_kind(DefKind::IntConst), Some(SymbolKind::EnumMember));
         assert_eq!(outline_kind(DefKind::TypeAlias), Some(SymbolKind::TypeParameter));
     }
 }

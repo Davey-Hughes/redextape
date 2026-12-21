@@ -434,7 +434,7 @@ mod tests {
         assert!(ds.is_empty(), "{ds:?}");
         let prog = prog.expect("a program");
         let ty = crate::typeck::result_type(&prog).expect("typechecks");
-        assert_eq!(ty, Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat)), "the fixture's result is a function");
+        assert_eq!(ty, Ty::Fun(vec![Ty::Int], Box::new(Ty::Int)), "the fixture's result is a function");
         let core = crate::desugar::desugar(&prog);
         let d = crate::tm::run_tm_described(&core, EncodingKind::Unary, ty, crate::tm::TM_DEFAULT_CAPS).expect("runs");
         let (m, h) = reduce(&d, &[StageKind::Fold]).expect("a function result reduces");

@@ -583,3 +583,78 @@ let main = let ((a, b) as p) = q in let (c, d as r) = p in r
                   (identifier)))
               (identifier)))
           (identifier))))))
+
+================================================================================
+unary minus sits between multiplication and application, not in atoms
+================================================================================
+
+let f (x : int) : int = x
+let main = (f - 3, f (-3), -f 3, -1 * 2, -1 :: [])
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (parameters
+        (parameter
+          (identifier)
+          (primitive_type)))
+      (primitive_type)
+      (identifier)))
+  (let_definition
+    (binding
+      (identifier)
+      (tuple
+        (binary_expression
+          (identifier)
+          (number))
+        (application_expression
+          (identifier)
+          (parenthesized_expression
+            (unary_expression
+              (number))))
+        (unary_expression
+          (application_expression
+            (identifier)
+            (number)))
+        (binary_expression
+          (unary_expression
+            (number))
+          (number))
+        (cons_expression
+          (unary_expression
+            (number))
+          (list))))))
+
+================================================================================
+negative integer patterns in match arms and cons heads
+================================================================================
+
+let main = match -1 :: [] with -1 :: r -> 0 | -2 -> 1 | _ -> 2
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (match_expression
+        (cons_expression
+          (unary_expression
+            (number))
+          (list))
+        (match_arm
+          (cons_pattern
+            (negative_number
+              (number))
+            (identifier))
+          (number))
+        (match_arm
+          (negative_number
+            (number))
+          (number))
+        (match_arm
+          (wildcard)
+          (number))))))

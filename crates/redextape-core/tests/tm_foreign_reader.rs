@@ -236,8 +236,9 @@ fn run_unary_list_fixture(relative_path: &str) -> Vec<usize> {
 
 #[test]
 fn foreign_reader_decodes_list_1_2() {
-    let value = run_unary_list_fixture("tests/fixtures/list_1_2.tm");
-    assert_eq!(value, vec![1, 2], "foreign-decoded value must be the list [1, 2]");
+    let words = run_unary_list_fixture("tests/fixtures/list_1_2.tm");
+    let value: Vec<i64> = words.into_iter().map(|w| decode_zigzag(w as u64)).collect();
+    assert_eq!(value, vec![1i64, 2i64], "foreign-decoded value must be the list [1, 2]");
 }
 
 #[test]

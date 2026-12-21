@@ -6,7 +6,7 @@
  * end is enforced by `crates/redextape-grammar-check`, which compares every highlight capture against
  * `analysis::classify(Language::Ml, …)` span for span.
  *
- * It covers what the front-end runs and nothing it refuses: no unit, sequencing with `;`, unary minus
+ * It covers what the front-end runs and nothing it refuses: no unit, sequencing with `;`,
  * or modules of a program's own. Variant types and their constructors are in: `type`, `of`, `Some x`,
  * `Rect (w, h)` and the patterns that match them. So are tuples, `char` and `string` literals, `^`, `/`,
  * `mod` and `function`, and a library function named through its module, `List.map`. So are record types,
@@ -26,9 +26,10 @@ const PREC = {
   cons: 5,
   add: 6,
   multiply: 7,
-  apply: 8,
-  construct: 9,
-  field: 10,
+  neg: 8,
+  apply: 9,
+  construct: 10,
+  field: 11,
 }
 
 // `UNSUPPORTED` in the ML lexer. The type words remain available as names.
@@ -232,7 +233,7 @@ module.exports = grammar({
     // `'a`: only a type declaration's fields name one, which the front end checks.
     type_variable: _ => /'[a-z][A-Za-z0-9_]*/,
 
-    primitive_type: _ => choice('nat', 'bool', 'char', 'string'),
+    primitive_type: _ => choice('int', 'nat', 'bool', 'char', 'string'),
 
     parenthesized_type: $ => seq('(', $._type, ')'),
 
@@ -247,6 +248,7 @@ module.exports = grammar({
       $.match_expression,
       $.binary_expression,
       $.cons_expression,
+      $.unary_expression,
       $.not_expression,
       $.application_expression,
       $.constructor_expression,
@@ -338,6 +340,10 @@ module.exports = grammar({
     )),
 
     constructor_arguments: $ => prec(1, seq('(', $._expression, repeat1(seq(',', $._expression)), ')')),
+
+    // Unary `-` binds tighter than `*`/`/`/`mod` and looser than application, and is not an atom so
+    // `f -3` stays binary subtraction while `-f x` is `-(f x)`.
+    unary_expression: $ => prec(PREC.neg, seq('-', field('operand', $._expression))),
 
     // `not` takes ONE atom: `not (f x)`, never `not f x`, and nothing follows it.
     not_expression: $ => seq('not', field('operand', $._atom)),
@@ -441,6 +447,7 @@ module.exports = grammar({
       $.constructor,
       $.wildcard,
       $.number,
+      $.negative_number,
       $.boolean,
       $.string,
       $.character,
@@ -448,6 +455,8 @@ module.exports = grammar({
       $.tuple_pattern,
       $.list_pattern,
     ),
+
+    negative_number: $ => seq('-', $.number),
 
     parenthesized_pattern: $ => seq(
       '(',

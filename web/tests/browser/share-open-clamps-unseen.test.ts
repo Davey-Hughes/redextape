@@ -20,7 +20,7 @@ import { live, mounted, noticeText, SHELL, sourceBeside, stateIdle, stepTextOf, 
  */
 
 /** The program the page opens on, as `setup.ts` stores it, and its value. */
-const OPENER = 'let x = 40; x + 2'
+const OPENER = 'let x: Nat = 40; x + 2'
 const OTHER = 'let y = 10; y + 5'
 
 /** Whether the run of the program on the page is over with `value`: every leg has stopped by then. */

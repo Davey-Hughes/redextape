@@ -10,9 +10,9 @@ use redextape_core::{Severity, analyze, format, run};
 use redextape_core::{parser::parse, ty, typeck::result_type, value::Value};
 
 /// `src` run by the reference interpreter, as a number.
-fn nat(src: &str) -> u64 {
+fn nat(src: &str) -> i64 {
     match run(src) {
-        Ok(Value::Nat(n)) => n,
+        Ok(Value::Int(n)) => n,
         other => panic!("{src} should run to a number: {other:?}"),
     }
 }
@@ -86,7 +86,7 @@ fn an_exit_span_includes_grouping_but_a_result_type_error_points_at_the_value() 
     assert_eq!(errors("return ((1))"), [("`return` outside a function".into(), "return ((1))".into())]);
     assert_eq!(
         errors("fn f() -> Bool { return (1); } f()"),
-        [("type mismatch: expected `Bool`, found `Nat`".into(), "1".into())]
+        [("type mismatch: expected `Bool`, found `{integer}`".into(), "1".into())]
     );
 }
 
@@ -183,11 +183,11 @@ fn an_exit_where_a_value_is_wanted_leaves_from_there() {
 fn a_return_of_the_wrong_type_is_an_error() {
     assert_eq!(
         errors("fn f(x: Nat) { if x > 0 { return true; } 1 } f(1)"),
-        [("type mismatch: expected `Nat`, found `Bool`".into(), "true".into())]
+        [("type mismatch: expected `{integer}`, found `Bool`".into(), "true".into())]
     );
     assert_eq!(
         errors("let f = |x: Nat| { if x > 0 { return true; } 1 }; f(1)"),
-        [("type mismatch: expected `Nat`, found `Bool`".into(), "true".into())]
+        [("type mismatch: expected `{integer}`, found `Bool`".into(), "true".into())]
     );
 }
 
@@ -217,9 +217,9 @@ fn written_types_and_early_exits_survive_formatting_and_lowering() {
         fn id<T>(x: T) { let local: fn(T) -> T = |y: T| return y; return local(x); } both()";
     let formatted = fmt(src);
     assert_eq!(fmt(&formatted), formatted);
-    assert_eq!(run(&formatted).unwrap().observable(), run("(1, true)").unwrap().observable());
-    assert_eq!(nat("fn f() -> Nat { return 3; false } f()"), 3);
-    assert_eq!(nat("fn f(x: Nat) -> Nat { if x > 0 { return x; } let v: Nat = 3; v } f(0)"), 3);
+    assert_eq!(run(&formatted).unwrap().observable(), run("({ let n: Nat = 1; n }, true)").unwrap().observable());
+    assert_eq!(run("fn f() -> Nat { return 3; false } f()").ok(), Some(Value::Nat(3)));
+    assert_eq!(run("fn f(x: Nat) -> Nat { if x > 0 { return x; } let v: Nat = 3; v } f(0)").ok(), Some(Value::Nat(3)));
 }
 
 #[test]
@@ -275,7 +275,8 @@ fn dead_returns_do_not_determine_the_result_of_the_active_function() {
         let ds = analyze(src).diagnostics;
         assert_eq!(ds.len(), 1, "{src}: {ds:?}");
         assert_eq!((ds[0].severity, ds[0].message.as_str()), (Severity::Warning, "unreachable code"));
-        assert_eq!(nat(src), 1);
+        let want = if src.contains("-> Nat") { Value::Nat(1) } else { Value::Int(1) };
+        assert_eq!(run(src).ok(), Some(want), "{src}");
     }
 }
 
@@ -288,7 +289,7 @@ fn mutually_recursive_generic_siblings_infer_results_from_reachable_returns() {
         let src = format!("{first} {second} (f(true, 2), g(7, 2))");
         let (program, parse_errors) = parse(&src);
         assert!(parse_errors.is_empty(), "{parse_errors:?}");
-        assert_eq!(ty::show(&result_type(&program.unwrap()).unwrap()), "(Bool, Nat)", "{src}");
+        assert_eq!(ty::show(&result_type(&program.unwrap()).unwrap()), "(Bool, Int)", "{src}");
         assert_eq!(run(&src).unwrap().observable(), expected, "{src}");
         let ds = analyze(&src).diagnostics;
         assert_eq!(ds.len(), 2, "{src}: {ds:?}");
@@ -319,7 +320,7 @@ fn dead_code_does_not_constrain_live_parameters_or_captures() {
         "let id = |x| { return x; let _n = !x; }; id(7)",
         "let mut items = []; fn f() { return 7; items = [false]; } fn g() { return 7; items = [1]; } f() + g() - 7",
     ] {
-        assert_eq!(nat(src), 7);
+        assert_eq!(run(src).ok(), Some(Value::Int(7)));
     }
 }
 
@@ -354,7 +355,7 @@ fn functions_in_dead_code_can_replay_their_own_projections() {
                   fn root<T>() -> Nat { let _: (Nat, Bool) = make(); return proj(); } \
                   fn proj() { return make().0; } fn make() { return [].head(); } root(); \
                } early()";
-    assert_eq!(nat(src), 7);
+    assert_eq!(run(src).ok(), Some(Value::Nat(7)));
 }
 
 #[test]
@@ -368,7 +369,7 @@ fn dead_return_values_and_nested_function_bodies_still_typecheck() {
         ),
         (
             "fn f() { return 1; let g = || { if true { return false; } 2 }; } f()",
-            "type mismatch: expected `Nat`, found `Bool`",
+            "type mismatch: expected `{integer}`, found `Bool`",
             "false",
         ),
     ] {
@@ -411,7 +412,8 @@ fn an_unreachable_tail_does_not_determine_the_blocks_type() {
         let ds = analyze(src).diagnostics;
         assert_eq!(ds.len(), 1, "{src}: {ds:?}");
         assert_eq!((ds[0].severity, ds[0].message.as_str()), (Severity::Warning, "unreachable code"));
-        assert_eq!(nat(src), 1);
+        let want = if src.contains("-> Nat") { Value::Nat(1) } else { Value::Int(1) };
+        assert_eq!(run(src).ok(), Some(want), "{src}");
     }
 }
 

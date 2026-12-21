@@ -27,13 +27,13 @@ fn values_and_types_read_as_ml_writes_them() {
     for (src, ty, value) in [
         (
             "let rec countdown n = if n = 0 then [] else n :: countdown (n - 1)\nlet main = countdown 4",
-            "nat list",
+            "int list",
             "[4; 3; 2; 1]",
         ),
-        ("let main = [[1; 2]; 3 :: []]", "nat list list", "[[1; 2]; [3]]"),
-        ("let main = fun x -> x + 1", "nat -> nat", "<fun>"),
-        ("let main = [fun x -> x + 1]", "(nat -> nat) list", "[<fun>]"),
-        ("let add a b = a + b\nlet main = add", "nat -> nat -> nat", "<fun>"),
+        ("let main = [[1; 2]; 3 :: []]", "int list list", "[[1; 2]; [3]]"),
+        ("let main = fun x -> x + 1", "int -> int", "<fun>"),
+        ("let main = [fun x -> x + 1]", "(int -> int) list", "[<fun>]"),
+        ("let add a b = a + b\nlet main = add", "int -> int -> int", "<fun>"),
         ("let main = 1 <> 2", "bool", "true"),
     ] {
         assert_eq!(spelled(src), (ty.to_string(), value.to_string()), "{src}");
@@ -94,7 +94,7 @@ fn type_variables_are_named_in_the_order_the_message_meets_them() {
 fn a_wrong_element_in_a_cons_tail_is_reported_at_the_tail() {
     assert_eq!(
         errors("let main = 1 :: [true]"),
-        [("type mismatch: expected `nat`, found `bool`".to_string(), "[true]")]
+        [("type mismatch: expected `{integer}`, found `bool`".to_string(), "[true]")]
     );
 }
 
@@ -103,7 +103,7 @@ fn rejected_comparisons_name_the_written_ml_operator() {
     for op in ["=", "<>"] {
         let expr = format!("f {op} f");
         let src = format!("let f x = x + 1\nlet main = {expr}");
-        assert_eq!(errors(&src), [(format!("cannot compare values of type `nat -> nat` with `{op}`"), expr.as_str())]);
+        assert_eq!(errors(&src), [(format!("cannot compare values of type `int -> int` with `{op}`"), expr.as_str())]);
     }
 }
 

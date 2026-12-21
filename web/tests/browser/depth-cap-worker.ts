@@ -13,7 +13,7 @@ self.addEventListener('message', async (e: MessageEvent<{ n: number; budget: num
   let msg: { outcome: string; cut?: string | null; second?: string }
   let session: Session | null = null
   try {
-    ;({ session } = compile(`let x = ${n}; x + 1`, 'unary') as { session: Session | null })
+    ;({ session } = compile(`let x: Nat = ${n}; x + 1`, 'unary') as { session: Session | null })
     if (!session) {
       ;(self as unknown as Worker).postMessage({ outcome: 'no-session' })
       return

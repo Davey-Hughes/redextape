@@ -708,3 +708,56 @@ if let true = (a && b) { 1 } else if a { 2 } else if let Tree::Node(l, _, r) = t
           (identifier))
         (block
           (number))))))
+
+================================================================================
+unary minus binds like bang, looser than postfix and tighter than infix
+================================================================================
+
+-x + -5.abs() + -9223372036854775808 + --3
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (binary_expression
+    (binary_expression
+      (binary_expression
+        (unary_expression
+          (identifier))
+        (unary_expression
+          (method_call
+            (number)
+            (identifier))))
+      (unary_expression
+        (number)))
+    (unary_expression
+      (unary_expression
+        (number)))))
+
+================================================================================
+negative integer patterns in match arms
+================================================================================
+
+match x {
+    -1 => 0,
+    -2 | 3 => 1,
+    _ => 2,
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (match_expression
+    (identifier)
+    (match_arm
+      (negative_number
+        (number))
+      (number))
+    (match_arm
+      (or_pattern
+        (negative_number
+          (number))
+        (number))
+      (number))
+    (match_arm
+      (identifier)
+      (number))))

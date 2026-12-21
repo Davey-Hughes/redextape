@@ -6,13 +6,13 @@ use redextape_core::{Severity, analyze, run};
 #[test]
 fn continue_steps_and_break_leaves_a_list_loop() {
     let src = "let mut s = 0; for x in [1, 2, 3, 4] { if x == 2 { continue; } if x == 4 { break; } s += x; } s";
-    assert_eq!(run(src).ok(), Some(Value::Nat(4)));
+    assert_eq!(run(src).ok(), Some(Value::Int(4)));
 }
 
 #[test]
 fn continue_steps_an_inclusive_range() {
     let src = "let mut s = 0; for i in 1..=5 { if i == 3 { continue; } s += i; } s";
-    assert_eq!(run(src).ok(), Some(Value::Nat(12)));
+    assert_eq!(run(src).ok(), Some(Value::Int(12)));
 }
 
 #[test]
@@ -31,7 +31,7 @@ fn a_continue_in_a_list_head_has_no_loop_to_step() {
     assert_eq!(errors[0].message, "`continue` outside a loop");
     assert_eq!(&src[errors[0].span.start..errors[0].span.end], "continue");
     let src = "let mut n = 0; for i in 0..3 { for _ in { if i == 1 { continue; } [i] } { n += 1; } } n";
-    assert_eq!(run(src).ok(), Some(Value::Nat(2)));
+    assert_eq!(run(src).ok(), Some(Value::Int(2)));
 }
 
 #[test]
@@ -77,7 +77,7 @@ fn discarded_loops_keep_captures_for_local_diagnostics() {
     ] {
         let errors: Vec<_> = analyze(src).diagnostics.into_iter().filter(|d| d.severity == Severity::Error).collect();
         assert_eq!(errors.len(), 1, "{src}: {errors:?}");
-        assert_eq!(errors[0].message, "expected `Nat`, found `Bool`", "{src}");
+        assert_eq!(errors[0].message, "expected `Int`, found `Bool`", "{src}");
         assert_eq!(&src[errors[0].span.start..errors[0].span.end], at, "{src}");
     }
 }

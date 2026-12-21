@@ -36,8 +36,8 @@ const letGo = (): void => {
 }
 
 /** The program the page opens on, as `setup.ts` stores it. */
-const OPENER = 'let x = 40; x + 2'
-const LINKED = 'let y = 10; y + 5'
+const OPENER = 'let x: Nat = 40; x + 2'
+const LINKED = 'let y: Nat = 10; y + 5'
 
 /**
  * A link to `program` under `unary`, in the four-view workspace, with `positions`. **FOUR VIEWS, SO EVERY LEG A CASE

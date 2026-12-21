@@ -9,9 +9,9 @@
 ["let" "rec" "and" "in" "fun" "function" "if" "then" "else" "match" "with" "when" "not" "type" "of" "mod" "as"
  (unsupported_keyword)] @keyword
 
-; The written types. The ML lexer reads `nat`, `bool` and `list` as names, so they are `Ident` to the
+; The written types. The ML lexer reads `int`, `nat`, `bool` and `list` as names, so they are `Ident` to the
 ; classifier and these tokens exist only inside a type; outside one the same words are identifiers.
-["nat" "bool" "char" "string" "list"] @type.builtin
+["int" "nat" "bool" "char" "string" "list"] @type.builtin
 
 (boolean) @boolean
 

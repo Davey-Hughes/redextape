@@ -389,6 +389,43 @@ fn assert_four_way_with(language: Language, options: Options, src: &str, kind: E
     }
 }
 
+/// Like `assert_four_way_with`, except Unary TM must stop with `Overflow` (or `HitCap` when
+/// `expect_unary_hit_cap` is true) under ZigZag's `-31..=31` range. Reference, λ, Binary TM, and
+/// native must still agree on both decoders.
+fn assert_four_way_with_unary_stop(
+    language: Language,
+    options: Options,
+    src: &str,
+    kind: EncodingKind,
+    expect_unary_hit_cap: bool,
+) {
+    if kind != EncodingKind::Unary {
+        assert_four_way_with(language, options, src, kind);
+        return;
+    }
+    let reference = run_with(language, options, src);
+    let prog = parsed_with(language, options, src, &reference);
+    let reference = reference.unwrap_or_else(|e| panic!("reference run failed for `{src}`: {e:?}"));
+    let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in `{src}`: {e:?}"));
+    let core = desugar(&prog);
+    let lambda = run_lambda(&core, MAX_REDUCTION_STEPS);
+    let (tm, _) = tm_leg(&core, EncodingKind::Unary);
+    let native = run_native(&core, DEFAULT_CAPS);
+    let want = reference.observable();
+    let LambdaRun::Reduced(nf) = lambda else {
+        panic!("λ did not reduce `{src}`: {lambda:?}");
+    };
+    assert_eq!(decode(&nf, &reference), Some(want.clone()), "reference vs λ disagree for: {src}");
+    let expected = if expect_unary_hit_cap { "HitCap" } else { "Overflow" };
+    let ok = if expect_unary_hit_cap { matches!(tm, TmRun::HitCap) } else { matches!(tm, TmRun::Overflow) };
+    assert!(ok, "expected unary-TM {expected} for `{src}` ({language:?}, {options:?}), got {tm:?}");
+    let NativeRun::Ran(outcome) = native else {
+        panic!("native did not run `{src}`: {native:?}");
+    };
+    assert_eq!(decode_rxm_reason(&outcome, &reference).ok(), Some(want.clone()), "reference vs native disagree: {src}");
+    assert_eq!(decode_rxm_ty_opaque(&outcome, &ty), Some(want), "native's type decode for: {src}");
+}
+
 /// Each twin and helper here reads its program in the language it is given. `1 + 2` is clean redextape
 /// that every one of them passes, so one that read it as redextape would not stop at the refusal: a
 /// twin's reference run that read redextape stops at `parsed_with`'s check that the reference refused too,
@@ -561,8 +598,12 @@ fn four_way_oracle_on_function_results() {
 #[test]
 fn four_way_oracle_on_for_loops() {
     for (_, kind) in encodings() {
-        for src in FOR_RANGE_DEMOS {
-            assert_four_way(src, kind);
+        for (i, src) in FOR_RANGE_DEMOS.iter().enumerate() {
+            if matches!(i, 2 | 3) {
+                assert_four_way_with_unary_stop(Language::Redextape, Options::default(), src, kind, false);
+            } else {
+                assert_four_way(src, kind);
+            }
         }
     }
 }
@@ -1033,7 +1074,7 @@ const CAPTURE_DEMOS: &[&str] = &[
     "let nil = 3; let g = |x| { let h = |y| y + nil; h(x) }; g(1)",
     "let nil = 2; let mut s = 0; for i in 0..3 { let f = |x| x + nil; s = s + f(i); } s",
     "fn ap(g, x) { g(x) } let (a, b) = (1, 2); let (c, d) = (a + 10, b); ap(|y| y + c, d)",
-    "fn enc(c) { code(c) } fn ap(g, x) { g(x) } let k = 0; fn code(x) { x + 1 } ap(enc, char(3)) + code(1)",
+    "fn enc(c) { code(c) } fn ap(g, x) { g(x) } let k = 0; fn code(x) { x + 1 } int(ap(enc, char(3))) + code(1)",
 ];
 
 const CAPTURE_FAULT_DEMOS: &[&str] = &[
@@ -1354,7 +1395,14 @@ fn first_order_demos_desugar_without_exit_flags() {
 #[test]
 fn four_way_oracle_on_early_exits() {
     for (_, kind) in encodings() {
-        for src in EXIT_DEMOS.iter().chain(EXIT_BEFORE_UNREAD_FAULT_DEMOS) {
+        for (i, src) in EXIT_DEMOS.iter().enumerate() {
+            if matches!(i, 6..=8) {
+                assert_four_way_with_unary_stop(Language::Redextape, Options::default(), src, kind, false);
+            } else {
+                assert_four_way(src, kind);
+            }
+        }
+        for src in EXIT_BEFORE_UNREAD_FAULT_DEMOS {
             assert_four_way(src, kind);
         }
     }
@@ -1432,8 +1480,12 @@ const LOOP_VALUE_EXIT_FREE_FAULT_DEMOS: &[&str] = &["fn k(a: Nat) -> Bool { true
 #[test]
 fn four_way_oracle_on_loops_and_value_exits() {
     for (_, kind) in encodings() {
-        for src in LOOP_VALUE_EXIT_DEMOS {
-            assert_four_way(src, kind);
+        for (i, src) in LOOP_VALUE_EXIT_DEMOS.iter().enumerate() {
+            if matches!(i, 2 | 6 | 9) {
+                assert_four_way_with_unary_stop(Language::Redextape, Options::default(), src, kind, false);
+            } else {
+                assert_four_way(src, kind);
+            }
         }
     }
     for src in LOOP_VALUE_EXIT_WIDE_DEMOS.iter().chain(LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS) {
@@ -1577,16 +1629,20 @@ const EXIT_BEFORE_UNREAD_FAULT_DEMOS: &[&str] = &[
 /// Inclusive ranges ending at `u64::MAX`, which does not fit unary TM. `llvm_oracle.rs` copies these,
 /// kept equal by `three_way_oracle.rs`'s `loop_sugar_wide_demos_stay_synced_between_the_native_oracles`.
 const LOOP_SUGAR_WIDE_DEMOS: &[&str] = &[
-    "let mut s = 0; for i in 18446744073709551613..=18446744073709551615 { s += i - 18446744073709551612; } s",
-    "let mut c = 0; for _ in 18446744073709551615..=18446744073709551615 { c += 1; } c",
+    "let lo: Nat = 18446744073709551613; let hi: Nat = 18446744073709551615; let mut s: Nat = 0; for i in lo..=hi { s += i - 18446744073709551612; } s",
+    "let max: Nat = 18446744073709551615; let mut c: Nat = 0; for _ in max..=max { c += 1; } c",
 ];
 
 /// Both encodings in one test, as the function results run.
 #[test]
 fn four_way_oracle_on_loop_sugar() {
     for (_, kind) in encodings() {
-        for src in LOOP_SUGAR_DEMOS {
-            assert_four_way(src, kind);
+        for (i, src) in LOOP_SUGAR_DEMOS.iter().enumerate() {
+            if matches!(i, 10 | 12) {
+                assert_four_way_with_unary_stop(Language::Redextape, Options::default(), src, kind, false);
+            } else {
+                assert_four_way(src, kind);
+            }
         }
     }
 }
@@ -1618,7 +1674,7 @@ const STDLIB_DEMOS: &[&str] = &[
     "[1, 2, 3].zip([true, false]) == [(1, true), (2, false)]",
     "let mut s = 0; for i in (0..3) { s = s + i; } s == 3",
     "fn len(xs) { 42 } [1, 2].len() == 42",
-    "let n = [1].map(|x| x).len(); fn len(xs) { 40 } n + [5].len() == 41",
+    "let n = [1].map(|x| x).len(); fn len(xs) -> Nat { 40 } n + [5].len() == 41",
     "let k = 0; fn head(x) { x + 10 } [1, 2].map(|x| x * 10) == [10, 20]",
     "fn rev<T>(xs: List<T>) -> List<T> { xs.reverse() } let ys: List<Nat> = rev(1..=3); let mut s = 0; for i in (0..=3) { if i == 1 { continue; } s += i; } match ys { [h, t @ ..] => h + t.sum() + s == 11, [] => false }",
 ];
@@ -1628,17 +1684,21 @@ const STDLIB_FAULT_DEMOS: &[&str] = &["[0, 1].map(|x| head(0..x))"];
 /// Ranges at the top of the 64-bit domain. The inclusive range must stop without incrementing the
 /// upper bound, since it has no representable successor.
 const STDLIB_WIDE_DEMOS: &[&str] = &[
-    "(18446744073709551614..=18446744073709551615).len() == 2",
-    "(18446744073709551615..18446744073709551615).len() == 0",
+    "let lo: Nat = 18446744073709551614; let hi: Nat = 18446744073709551615; (lo..=hi).len() == 2",
+    "let max: Nat = 18446744073709551615; (max..max).len() == 0",
 ];
 
 /// Both encodings in one test, as `four_way_oracle_on_the_capture_demos`.
 #[test]
 fn four_way_oracle_on_the_stdlib_demos() {
-    for src in STDLIB_DEMOS {
+    for (i, src) in STDLIB_DEMOS.iter().enumerate() {
         assert!(matches!(run(src), Ok(Value::Bool(true))), "the reference must read {src} as `true`");
         for (_, kind) in encodings() {
-            assert_four_way(src, kind);
+            if matches!(i, 1 | 9) {
+                assert_four_way_with_unary_stop(Language::Redextape, Options::default(), src, kind, false);
+            } else {
+                assert_four_way(src, kind);
+            }
         }
     }
 }
@@ -1798,7 +1858,12 @@ fn four_way_oracle_on_the_ml_demos() {
             assert_four_way_in(Language::Ml, src, kind);
         }
         for stem in ML_EXAMPLES {
-            assert_four_way_in(Language::Ml, &ml_example(stem), kind);
+            let src = ml_example(stem);
+            if *stem == "first-big" {
+                assert_four_way_with_unary_stop(Language::Ml, Options::default(), &src, kind, true);
+            } else {
+                assert_four_way_in(Language::Ml, &src, kind);
+            }
         }
     }
 }
@@ -1876,7 +1941,7 @@ const MATCH_ENUM_DEMOS: &[&str] = &[
     "enum E { Lit(Nat), Add(E, E), Mul(E, E) } fn ev(e) { match e { E::Lit(n) => n, E::Add(a, b) => ev(a) + ev(b), E::Mul(a, b) => ev(a) * ev(b), } } ev(E::Add(E::Lit(2), E::Mul(E::Lit(3), E::Lit(4))))",
     "enum Option<T> { None, Some(T) } enum Tm { Var(Nat), Lam(Tm), App(Tm, Tm) } fn up(t, c) { match t { Tm::Var(k) => if k < c { t } else { Tm::Var(k + 1) }, Tm::Lam(b) => Tm::Lam(up(b, c + 1)), Tm::App(f, a) => Tm::App(up(f, c), up(a, c)), } } fn sub(t, j, s) { match t { Tm::Var(k) => if k == j { s } else if k > j { Tm::Var(k - 1) } else { t }, Tm::Lam(b) => Tm::Lam(sub(b, j + 1, up(s, 0))), Tm::App(f, a) => Tm::App(sub(f, j, s), sub(a, j, s)), } } fn step(t) { match t { Tm::App(Tm::Lam(b), a) => Option::Some(sub(b, 0, a)), Tm::App(f, a) => if let Option::Some(g) = step(f) { Option::Some(Tm::App(g, a)) } else { Option::None }, _ => Option::None, } } fn norm(t, n) { if n == 0 { t } else if let Option::Some(u) = step(t) { norm(u, n - 1) } else { t } } norm(Tm::App(Tm::Lam(Tm::Var(0)), Tm::Var(5)), 2)",
     "enum Option<T> { None, Some(T) } fn g(o) { match o { Option::Some(x) if x > 0 => x, Option::Some(_) => 9, Option::None => 0 } } [g(Option::Some(3)), g(Option::Some(0)), g(Option::None)]",
-    "enum A { X, Y } enum B { Y, X } enum One { Value(Nat) } fn a(v) { match v { A::X => 2, A::Y => 0 } } fn b(v) { match v { B::X => 3, B::Y => 0 } } fn one(v) { match v { One::Value(n) => n } } a(A::X) + b(B::X) + one(One::Value(4))",
+    "enum A { X, Y } enum B { Y, X } enum One { Value(Nat) } fn a(v) { match v { A::X => 2, A::Y => 0 } } fn b(v) { match v { B::X => 3, B::Y => 0 } } fn one(v) -> Nat { match v { One::Value(n) => n } } a(A::X) + b(B::X) + int(one(One::Value(4)))",
     "enum E { A(Nat), B(Nat, Nat) } fn f(e) { match e { E::A(x) | E::B(_, x) => x } } [f(E::A(3)), f(E::B(1, 5))]",
 ];
 
@@ -1953,7 +2018,7 @@ const STRUCT_PATTERN_FAULT_DEMOS: &[&str] = &[
 
 /// See `STRUCT_PATTERN_FAULT_DEMOS`.
 const STRUCT_PATTERN_FAULT_REWRITES: &[&str] = &[
-    "fn f(p: (Nat, Nat), c) { p.0 } f((1, 1 / 0), head([]))",
+    "fn f(p: (Int, Int), c) { p.0 } f((1, 1 / 0), head([]))",
     "struct P { x: Nat, y: Nat } let p = P { x: 1, y: 1 / 0 }; p.x",
     "struct P { x: Nat, y: Nat } let mut s = 0; for p in [P { x: 1, y: 1 / 0 }] { s += p.x; } s",
     "[(1, 1 / 0)].map(|p| p.0)",
@@ -1964,8 +2029,12 @@ const STRUCT_PATTERN_FAULT_REWRITES: &[&str] = &[
 #[test]
 fn four_way_oracle_on_struct_patterns() {
     for (_, kind) in encodings() {
-        for src in STRUCT_PATTERN_DEMOS {
-            assert_four_way(src, kind);
+        for (i, src) in STRUCT_PATTERN_DEMOS.iter().enumerate() {
+            if i == 2 {
+                assert_four_way_with_unary_stop(Language::Redextape, Options::default(), src, kind, false);
+            } else {
+                assert_four_way(src, kind);
+            }
         }
     }
     for src in STRUCT_PATTERN_WIDE_DEMOS {
@@ -2102,7 +2171,7 @@ const C_STRUCT_DEMOS: &[&str] = &[
      nat main() { struct point a = {.x = 1, .y = 2}; struct point b = a; b.x = 7; return a.x * 10 + b.x + bump(a); }",
     "struct point { nat x; nat y; }; struct point mk(nat n) { return (struct point){.y = n + 1, .x = n}; } \
      struct point main() { struct point p = mk(3); p.y *= 2; return p; }",
-    "enum light { RED, AMBER, GREEN, OFF }; nat main() { nat n = 0; for (nat c = RED; c <= OFF; c++) { \
+    "enum light { RED, AMBER, GREEN, OFF }; int main() { int n = 0; for (int c = RED; c <= OFF; c++) { \
      switch (c) { case OFF: continue; default: n += 1; break; case AMBER: case GREEN: n += 4; break; } n += 10; } \
      return n; }",
     "nat main() { switch (2) { case 1: case 2: return 4; default: return 0; } return 0; }",
@@ -2115,8 +2184,32 @@ const C_STRUCT_FAULT_DEMOS: &[&str] = &["struct bag { list<nat> xs; }; \
 #[test]
 fn four_way_oracle_on_the_c_struct_demos() {
     for (_, kind) in encodings() {
-        for src in C_STRUCT_DEMOS {
-            assert_four_way_in(Language::C, src, kind);
+        for (idx, src) in C_STRUCT_DEMOS.iter().enumerate() {
+            // `enum light` uses signed `for (int c = RED; c <= OFF; c++)`, which triggers `STRICT_FOR_CLAUSE` on λ.
+            if idx == 2 {
+                let reference = run_in(Language::C, src);
+                let prog = parsed_with(Language::C, Options::default(), src, &reference);
+                let reference = reference.unwrap_or_else(|e| panic!("reference run failed for `{src}`: {e:?}"));
+                let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in `{src}`: {e:?}"));
+                let core = desugar(&prog);
+                assert!(matches!(run_lambda(&core, MAX_REDUCTION_STEPS), LambdaRun::LowerError(_)), "{src}");
+                let (tm, tm_enc) = tm_leg(&core, kind);
+                let want = reference.observable();
+                match kind {
+                    EncodingKind::Unary => assert!(matches!(tm, TmRun::Overflow), "expected unary Overflow: {src}"),
+                    EncodingKind::Binary => {
+                        let TmRun::Ran { tapes } = tm else { panic!("binary TM did not run {src}: {tm:?}") };
+                        assert_eq!(decode_tape_reason(&tapes, &reference, &*tm_enc).ok(), Some(want.clone()), "{src}");
+                    }
+                }
+                let NativeRun::Ran(outcome) = run_native(&core, DEFAULT_CAPS) else {
+                    panic!("native did not run {src}");
+                };
+                assert_eq!(decode_rxm_reason(&outcome, &reference).ok(), Some(want.clone()), "{src}");
+                assert_eq!(decode_rxm_ty_opaque(&outcome, &ty), Some(want), "{src}");
+            } else {
+                assert_four_way_in(Language::C, src, kind);
+            }
         }
     }
 }
@@ -2166,37 +2259,41 @@ const C_EVERYDAY_DEMOS: &[&str] = &[
     "nat main() { nat s = 0; for (nat i = 3 > 2 ? 3 : 2; i > 0; i--) s += i; return s; }",
     "bool main() { char c = '7'; return c - '0' == 7; }",
     "bool main() { return \"12\" \"3\" == {'1', 50, '3'}; }",
-    "nat kind(char c) { switch (c) { case '+': case '-': return 1; case '0': return 2; default: return 3; } } \
-     nat main() { return kind('-') * 10 + kind('9'); }",
-    "nat main() { return length({{1}, {}}); }",
-    "list<nat> main() { return append(reverse({1, 2}), {length({4, 5, 6}), sum({3, 4}), strlen(\"12\")}); }",
-    "nat length(list<nat> xs) { return 7; } nat main() { return strlen(\"12\") * 10 + length({1}); }",
+    "int kind(char c) { switch (c) { case '+': case '-': return 1; case '0': return 2; default: return 3; } } \
+     int main() { return kind('-') * 10 + kind('9'); }",
+    "int main() { return length({{1}, {}}); }",
+    "list<int> main() { return append(reverse({1, 2}), {length({4, 5, 6}), sum({3, 4}), strlen(\"12\")}); }",
+    "int length(list<int> xs) { return 7; } int main() { return strlen(\"12\") * 10 + length({1}); }",
     "nat main() { nat sum = 0; for (nat i = 0; i < 4; i++) sum += i; return sum; }",
 ];
 
 /// rxC strings whose codes pass 63, which unary cannot hold. A copy of `three_way_oracle.rs`'s
 /// `C_LETTER_DEMOS`, kept equal to it the same way.
-const C_LETTER_DEMOS: &[&str] = &["list<char> main() { return \"hi\"; }", "nat main() { return strlen(\"abc\"); }"];
+const C_LETTER_DEMOS: &[&str] = &["list<char> main() { return \"hi\"; }", "int main() { return strlen(\"abc\"); }"];
 
 /// A library call in a `for` initializer, which λ refuses. A copy of `three_way_oracle.rs`'s
 /// `C_LAMBDA_REFUSED_DEMOS`, kept equal to it the same way.
 const C_LAMBDA_REFUSED_DEMOS: &[&str] = &[
-    "nat main() { nat s = 0; for (nat i = length({1, 2}); i > 0; i--) s += i; return s; }",
-    "nat main() { nat s = 0; for (nat i = 0, k = length({1, 2}); i < k; i++) s += k; return s; }",
+    "int main() { int s = 0; for (int i = length({1, 2}); i > 0; i--) s += i; return s; }",
+    "int main() { int s = 0; for (int i = 0, k = length({1, 2}); i < k; i++) s += k; return s; }",
 ];
 
 /// A copy of `three_way_oracle.rs`'s `C_EVERYDAY_FAULT_DEMOS`, kept equal to it the same way.
 const C_EVERYDAY_FAULT_DEMOS: &[&str] = &[
     "nat main() { nat n = 0; do { n = 0; } while (1 / n > 0); return n; }",
-    "nat parse(list<char> s) { nat n = 0; do { n = n * 10 + (head(s) - '0'); s = tail(s); } while (!is_empty(s)); \
+    "int parse(list<char> s) { int n = 0; do { n = n * 10 + (head(s) - '0'); s = tail(s); } while (!is_empty(s)); \
      return n; } bool main() { return parse(\"\") == 42; }",
 ];
 
 #[test]
 fn four_way_oracle_on_the_c_everyday_demos() {
     for (_, kind) in encodings() {
-        for src in C_EVERYDAY_DEMOS {
-            assert_four_way_in(Language::C, src, kind);
+        for (i, src) in C_EVERYDAY_DEMOS.iter().enumerate() {
+            if matches!(i, 9 | 10 | 11 | 13 | 14) {
+                assert_four_way_with_unary_stop(Language::C, Options::default(), src, kind, false);
+            } else {
+                assert_four_way_in(Language::C, src, kind);
+            }
         }
     }
 }
@@ -2228,20 +2325,20 @@ fn a_c_everyday_fault_diverges_on_native() {
 /// `redextape-core`'s `three_way_oracle.rs` `C_TYPEDEF_STDLIB_DEMOS`, kept equal to it by that file's
 /// `c_typedef_stdlib_demos_stay_synced_with_every_copy`.
 const C_TYPEDEF_STDLIB_DEMOS: &[&str] = &[
-    "typedef nat u64; typedef list<u64> nums; u64 main() { nums xs = {1, 2, 3}; return sum(xs); }",
-    "typedef list<char> string; nat main() { string s = \"12\"; return strlen(s); }",
+    "typedef int u64; typedef list<u64> nums; u64 main() { nums xs = {1, 2, 3}; return sum(xs); }",
+    "typedef list<char> string; int main() { string s = \"12\"; return strlen(s); }",
     "typedef struct { nat x, y; } pt; nat main() { pt a = {.x = 2, .y = 3}, b = (pt){.x = 4, .y = 5}; \
      list<pt> ps = {a, b}; return nth(ps, 1).x + a.y; }",
     "typedef struct s { nat v; } s_t; nat main() { struct s a = {.v = 3}; s_t b = a; return b.v; }",
     "typedef struct pt { nat x; nat y; } pt; nat main() { pt p = {.x = 1, .y = 2}; struct pt q = p; \
      return q.x + q.y; }",
-    "typedef enum { A = 1, B = 4 } kind_t; nat main() { kind_t k = B; \
+    "typedef enum { A = 1, B = 4 } kind_t; int main() { kind_t k = B; \
      switch (k) { case A: return 10; case B: return 20; default: return 0; } }",
-    "typedef enum kind { A, B = 5 } kind; nat main() { kind k = B; enum kind j = A; return k + j; }",
+    "typedef enum kind { A, B = 5 } kind; int main() { kind k = B; enum kind j = A; return k + j; }",
     "nat main() { nat a = 1, b = a + 2, c = b * 3; a += 10; return a + b + c; }",
     "nat main() { nat out = 0; for (nat i = 1, s = i + 1; i < 4; i++) { s += i; out = s; } return out; }",
     "nat main() { for (nat a = 3, b = a + 1; ; ) { return a * 10 + b; } }",
-    "nat main() { return min(7, 3) * 10 + max(7, 3); }",
+    "int main() { return min(7, 3) * 10 + max(7, 3); }",
     "list<nat> main() { return take({4, 5, 6}, 2); }",
     "list<nat> main() { return take({4, 5}, 9); }",
     "list<nat> main() { return take({4, 5}, 0); }",
@@ -2249,7 +2346,7 @@ const C_TYPEDEF_STDLIB_DEMOS: &[&str] = &[
     "list<nat> main() { return skip({4, 5}, 9); }",
     "nat main() { return nth({5, 6, 7}, 1); }",
     "bool main() { return strcat(\"12\", \"3\") == \"123\"; }",
-    "nat main() { nat min = 9; return min + max(1, 2); }",
+    "int main() { int min = 9; return min + max(1, 2); }",
 ];
 
 /// `strcat` of strings whose codes pass 63, which unary cannot hold. A copy of `three_way_oracle.rs`'s
@@ -2263,8 +2360,12 @@ const C_TYPEDEF_STDLIB_FAULT_DEMOS: &[&str] = &["nat main() { return nth({1, 2},
 #[test]
 fn four_way_oracle_on_the_c_typedef_stdlib_demos() {
     for (_, kind) in encodings() {
-        for src in C_TYPEDEF_STDLIB_DEMOS {
-            assert_four_way_in(Language::C, src, kind);
+        for (i, src) in C_TYPEDEF_STDLIB_DEMOS.iter().enumerate() {
+            if matches!(i, 1 | 10 | 17) {
+                assert_four_way_with_unary_stop(Language::C, Options::default(), src, kind, false);
+            } else {
+                assert_four_way_in(Language::C, src, kind);
+            }
         }
     }
 }
@@ -2321,11 +2422,23 @@ fn four_way_oracle_on_the_ml_currying_demos_in_both_modes() {
     let all = Options { currying: Currying::AllAtOnce };
     for (_, kind) in encodings() {
         for options in both_modes() {
-            for src in ML_CURRYING_DEMOS.iter().chain(ML_DEMOS) {
+            for (i, src) in ML_CURRYING_DEMOS.iter().enumerate() {
+                if i == 3 {
+                    assert_four_way_with_unary_stop(Language::Ml, options, src, kind, false);
+                } else {
+                    assert_four_way_with(Language::Ml, options, src, kind);
+                }
+            }
+            for src in ML_DEMOS {
                 assert_four_way_with(Language::Ml, options, src, kind);
             }
             for stem in ML_EXAMPLES {
-                assert_four_way_with(Language::Ml, options, &ml_example(stem), kind);
+                let src = ml_example(stem);
+                if *stem == "first-big" && options.currying == Currying::Curried {
+                    assert_four_way_with_unary_stop(Language::Ml, options, &src, kind, true);
+                } else {
+                    assert_four_way_with(Language::Ml, options, &src, kind);
+                }
             }
         }
         assert_four_way_with(Language::Ml, all, &ml_example("map-fold"), kind);
@@ -2409,8 +2522,12 @@ const ML_EVERYDAY_FAULT_DEMOS: &[&str] = &["let main = 1 / 0", "let main = let (
 fn four_way_oracle_on_the_ml_everyday_demos_in_both_modes() {
     for options in both_modes() {
         for (_, kind) in encodings() {
-            for src in ML_EVERYDAY_DEMOS {
-                assert_four_way_with(Language::Ml, options, src, kind);
+            for (i, src) in ML_EVERYDAY_DEMOS.iter().enumerate() {
+                if i == 1 {
+                    assert_four_way_with_unary_stop(Language::Ml, options, src, kind, false);
+                } else {
+                    assert_four_way_with(Language::Ml, options, src, kind);
+                }
             }
         }
         for src in ML_EVERYDAY_UNARY_STOPS {
@@ -2448,7 +2565,7 @@ const ML_RECORD_DEMOS: &[&str] = &[
     "type point = { x : nat; y : nat } let main = let x = 3 in let y = 4 in { x; y }",
     "type point = { x : nat; y : nat } let move p dx = { p with x = p.x + dx } let main = move { x = 1; y = 2 } 5",
     "type 'a box = { value : 'a } let unbox b = b.value let main = (unbox { value = 7 }, unbox { value = [1; 2] })",
-    "type inner = { a : nat } type outer = { inner : inner; f : nat -> nat } let rec add x y = x + y \
+    "type inner = { a : int } type outer = { inner : inner; f : int -> int } let rec add x y = x + y \
      let main = let o = { inner = { a = 4 }; f = add 3 } in o.f o.inner.a",
     "type point = { x : nat; y : nat } let main = List.map (fun p -> p.x) [{ x = 1; y = 2 }; { x = 3; y = 4 }]",
     "type node = { v : nat; next : link } and link = End | Next of node \
@@ -2622,8 +2739,12 @@ const LIFT_FAULT_DEMOS: &[&str] = &["fn p(xs) { fn first(k) { head(xs) + k } fir
 #[test]
 fn four_way_oracle_on_lifted_functions() {
     for (_, kind) in encodings() {
-        for src in LIFT_DEMOS {
-            assert_four_way(src, kind);
+        for (i, src) in LIFT_DEMOS.iter().enumerate() {
+            if i == 10 {
+                assert_four_way_with_unary_stop(Language::Redextape, Options::default(), src, kind, false);
+            } else {
+                assert_four_way(src, kind);
+            }
         }
         for currying in Currying::ALL {
             for src in LIFT_ML_DEMOS {
@@ -3112,7 +3233,7 @@ fn tail_calls_without_dce_match_rxm_natively() {
 /// saturate the sum to as built.
 #[test]
 fn an_optimized_saturating_sum_matches_rxm() {
-    let src = "18446744073709551615 + 1";
+    let src = "let a: Nat = 18446744073709551615; a + 1";
     let prog = lower_program_as(&core_of(src), RxmForm::Optimized).unwrap();
     assert_eq!(prog.code, [Instr::Li(Reg::Rr, u64::MAX), Instr::Halt]);
     let RxmRun::Ran(outcome) = run_rxm(&prog, DEFAULT_CAPS) else { panic!("{src} gave no value on rxm") };
@@ -3494,7 +3615,7 @@ const ML_LIBRARY_DEMOS: &[&str] = &[
     "let main = List.hd (List.tl [1; 2])",
     "let main = let g = List.length in g [1; 2] + g []",
     "let main = List.map List.length [[1]; []; [2; 3]]",
-    "type box = List of nat | Empty let get b = match b with List n -> n | Empty -> 0 \
+    "type box = List of int | Empty let get b = match b with List n -> n | Empty -> 0 \
      let main = get (List 4) + List.length [1; 2]",
     "let rec map f xs = match xs with [] -> [] | x :: rest -> f x + 1 :: List.map f rest \
      let main = map (fun n -> n * 2) [1; 2; 3]",
@@ -3709,6 +3830,60 @@ fn ml_option_pipe_as_faults_diverge_on_native_in_both_modes() {
                 }
                 (r, x, n) => panic!("expected faults for {src}:\n  reference={r:?}\n  rxm={x:?}\n  native={n:?}"),
             }
+        }
+    }
+}
+
+#[test]
+fn signed_frontends_agree_and_fault() {
+    let value_cases = [
+        (Language::Redextape, "3 - 5", Value::Int(-2)),
+        (Language::Redextape, "-9223372036854775808", Value::Int(i64::MIN)),
+        (Language::Redextape, "(-7 / 2, -7 % 2)", Value::list_of_ints(&[-3, -1])),
+        (Language::Redextape, "match -2 { -1 => 1, -2 => 2, _ => 3 }", Value::Int(2)),
+        (Language::C, "int main() { return 3 - 5; }", Value::Int(-2)),
+        (Language::C, "int main() { return -9223372036854775808; }", Value::Int(i64::MIN)),
+        (Language::C, "int main() { return (-7 / 2) * 10 + (-7 % 2); }", Value::Int(-31)),
+        (
+            Language::C,
+            "int main() { int x = -2; switch (x) { case -1: return 1; case -2: return 2; default: return 3; } }",
+            Value::Int(2),
+        ),
+        (Language::Ml, "let main = 3 - 5", Value::Int(-2)),
+        (Language::Ml, "let main = -9223372036854775808", Value::Int(i64::MIN)),
+        (Language::Ml, "let main = (-7 / 2, -7 mod 2)", Value::list_of_ints(&[-3, -1])),
+        (Language::Ml, "let main = match -2 with -1 -> 1 | -2 -> 2 | _ -> 3", Value::Int(2)),
+    ];
+    for (language, src, want) in value_cases {
+        assert_eq!(run_in(language, src).ok(), Some(want), "{language:?}: {src}");
+        assert_native_matches_rxm_in(language, src);
+    }
+
+    let fault_cases = [
+        (Language::Redextape, "9223372036854775807 + 1", "integer overflow"),
+        (Language::Redextape, "7 / 0", "division by zero"),
+        (Language::Redextape, "7 % 0", "remainder by zero"),
+        (Language::Redextape, "nat(-1)", "cannot convert negative Int to Nat"),
+        (Language::C, "int main() { return 9223372036854775807 + 1; }", "integer overflow"),
+        (Language::C, "int main() { return 7 / 0; }", "division by zero"),
+        (Language::C, "int main() { return 7 % 0; }", "remainder by zero"),
+        (Language::C, "nat main() { return (nat)(-1); }", "cannot convert negative Int to Nat"),
+        (Language::Ml, "let main = 9223372036854775807 + 1", "integer overflow"),
+        (Language::Ml, "let main = 7 / 0", "division by zero"),
+        (Language::Ml, "let main = 7 mod 0", "remainder by zero"),
+        (Language::Ml, "let main = nat (-1)", "cannot convert negative Int to Nat"),
+    ];
+    for (language, src, want) in fault_cases {
+        let reference = run_in(language, src);
+        let core = desugar(&parsed_with(language, Options::default(), src, &reference));
+        let program = lower_program(&core).unwrap_or_else(|e| panic!("lowering failed for `{src}`: {e:?}"));
+        match (reference, run_rxm(&program, DEFAULT_CAPS), run_native(&core, DEFAULT_CAPS)) {
+            (Err(RunError::Runtime(e)), RxmRun::Fault(rxm), NativeRun::Fault(native)) => {
+                assert_eq!(e.message, want, "reference fault for {language:?} `{src}`");
+                assert_eq!(rxm, want, "rxm fault for {language:?} `{src}`");
+                assert_eq!(native, want, "native fault for {language:?} `{src}`");
+            }
+            (r, x, n) => panic!("expected faults for {language:?} `{src}`:\n  ref={r:?}\n  rxm={x:?}\n  native={n:?}"),
         }
     }
 }

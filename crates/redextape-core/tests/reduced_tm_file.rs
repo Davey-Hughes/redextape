@@ -50,7 +50,7 @@ fn round_trip(src: &str, stages: &[StageKind]) {
 
 /// The fast tier's program. Its value is 2, not 0: a decode that goes wrong on a tape whose value is 0
 /// reads 0 anyway.
-const FIVE_MINUS_THREE: &str = "5 - 3";
+const FIVE_MINUS_THREE: &str = "let a: Nat = 5; a - 3";
 
 /// A reduced file checked in exactly as `reduce` writes it. The round trips below hold the text only to what it parses
 /// back to; a change to the text itself fails this test, and the regenerated fixture shows that change in review.
@@ -64,7 +64,7 @@ fn the_single_tape_fixture_is_exactly_the_text_reduce_writes() {
     assert!(
         include_str!("fixtures/five_minus_three_single_tape.tm") == written,
         "regenerate it: `redextape emit five-minus-three.rxt --lang tm --reduce single-tape -o \
-         crates/redextape-core/tests/fixtures/five_minus_three_single_tape.tm`, from a file holding `5 - 3`"
+         crates/redextape-core/tests/fixtures/five_minus_three_single_tape.tm`, from a file holding `{FIVE_MINUS_THREE}`"
     );
 }
 
@@ -109,7 +109,7 @@ fn all_three_stages_decode() {
 #[test]
 #[ignore = "slow tier: run via scripts/check-slow.sh"]
 fn all_three_stages_decode_on_larger_programs() {
-    for src in ["cons(1, cons(2, nil))", "if 2 > 1 { 10 } else { 20 }", "1 + 2 * 3"] {
+    for src in ["cons(1, cons(2, nil))", "if 2 > 1 { 10 } else { 20 }", "let a: Nat = 1; a + 2 * 3"] {
         round_trip(src, &[Fold, SingleTape, TwoSymbol]);
     }
 }
@@ -117,5 +117,5 @@ fn all_three_stages_decode_on_larger_programs() {
 #[test]
 #[ignore = "slow tier: run via scripts/check-slow.sh"]
 fn stage_one_decodes_on_a_recursive_sum() {
-    round_trip("fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)", &[SingleTape]);
+    round_trip("fn sum(n: Nat) -> Nat { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)", &[SingleTape]);
 }

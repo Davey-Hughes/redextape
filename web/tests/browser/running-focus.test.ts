@@ -37,7 +37,7 @@ import {
  *
  * Section citations here are the 5c design's unless they name another.
  */
-const SAMPLE = 'let x = 40; x + 2'
+const SAMPLE = 'let x: Nat = 40; x + 2'
 
 /** Byte offset of the `+`, a position inside `x + 2` that `innermost` resolves to the `BinOp`
  * itself: byte 12 lands on the `x` `Var` and byte 16 on the `2`, both narrower spans that win
@@ -176,7 +176,7 @@ describe('the running focus', () => {
 
     click('▶')
     expect(lambdaStepText()).toContain('step 1')
-    expect(focusReading()).toBe('exact:let x = 40;')
+    expect(focusReading()).toBe('exact:let x: Nat = 40;')
 
     // THE SPAN DOES NOT CHANGE HERE AND THE CLAIM DOES. See `SAMPLE`'s doc: step 2 contracts inside
     // the `BinOp` without contracting the `BinOp`'s own `App`, step 3 contracts the `App` itself.
@@ -239,7 +239,7 @@ describe('the running focus', () => {
 
     const named = seen.filter((s) => s !== '').filter((s, i, a) => s !== a[i - 1])
     expect(named, 'every construct the run named, in the order it named them').toEqual([
-      'exact:let x = 40;',
+      'exact:let x: Nat = 40;',
       'within:x + 2',
       'exact:x + 2',
     ])
@@ -273,7 +273,7 @@ describe('the running focus', () => {
 
     click('◀')
     expect(lambdaStepText()).toContain('step 1')
-    expect(focusReading()).toBe('exact:let x = 40;')
+    expect(focusReading()).toBe('exact:let x: Nat = 40;')
 
     click('◀')
     expect(lambdaStepText()).toContain('step 0')
@@ -296,7 +296,7 @@ describe('the running focus', () => {
     click('▶')
     expect(lambdaStepText()).toContain('step 1')
     expect(linkedSource(), 'a β-step must not clear a pin').toBe('x + 2')
-    expect(focusReading(), 'a pin must not suppress the focus').toBe('exact:let x = 40;')
+    expect(focusReading(), 'a pin must not suppress the focus').toBe('exact:let x: Nat = 40;')
     // Two marks, two spans — not one span that happens to satisfy both queries.
     expect(document.querySelector('.cm-editor .linked')).not.toBe(focusEls()[0])
   }, 30_000)

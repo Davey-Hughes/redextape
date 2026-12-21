@@ -30,7 +30,7 @@ const WINDOW: ClifWindow = ClifWindow { values: 64, frames: 8, cells: 16, boxes:
 const FACT: &str = include_str!("../../../web/src/examples/fact.rxt");
 /// Per listing, the least `caps.mem` `fact.rxt` runs under, which its five `fact` frames fill, and the
 /// steps it takes.
-const FACT_RUNS: [(Listing, u64, u64); 2] = [(Listing::AsBuilt, 6930, 189), (Listing::Optimized, 7260, 131)];
+const FACT_RUNS: [(Listing, u64, u64); 2] = [(Listing::AsBuilt, 7260, 185), (Listing::Optimized, 7920, 127)];
 /// Programs `TIGHT` pauses at each runtime cap with both the steps and the depth count non-zero, so that an
 /// undo of a count other than the refused call's own shows. None of the corpus's pauses has both: its steps
 /// pause is in main, and its stack and heap pauses come before any tick.

@@ -238,13 +238,13 @@ pub enum Stmt {
         span: Span,
         body_first: bool,
     },
-    /// An rxC `enum tag { A, B = 5, C };`: named natural constants, and with a tag, a type name that
-    /// stands for `Nat`. A compile-time declaration of the top level: each use is its value, so the
+    /// An rxC `enum tag { A, B = 5, C };`: named integer constants, and with a tag, a type name that
+    /// stands for `Int`. A compile-time declaration of the top level: each use is its value, so the
     /// declaration itself lowers to nothing.
-    NatConsts {
+    IntConsts {
         /// The tag and its span, or `None` for an anonymous group.
         name: Option<(String, Span)>,
-        items: Vec<NatConstItem>,
+        items: Vec<IntConstItem>,
         span: Span,
     },
     /// An rxC `typedef target name;`: `name` stands for `target` wherever a type is written. A
@@ -257,15 +257,22 @@ pub enum Stmt {
     },
 }
 
-/// One enumerator of a `Stmt::NatConsts`: its name and the value the declaration gives it, written or
+/// One enumerator of a `Stmt::IntConsts`: its name and the value the declaration gives it, written or
 /// counted on from the one before.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NatConstItem {
+pub struct IntConstItem {
     pub name: String,
     pub name_span: Span,
-    pub value: u64,
+    pub value: i64,
     /// The name through its written `= n`, if any.
     pub span: Span,
+}
+
+/// The target type of an explicit rxC integer cast: `(int)e` or `(nat)e`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CastTarget {
+    Int,
+    Nat,
 }
 
 /// One field of a record literal, `x: e`, or the shorthand `x`, which reads the variable `x`: `value`
@@ -378,6 +385,17 @@ pub enum Expr {
         operand: Box<Expr>,
         span: Span,
     },
+    /// `-operand`: unary negation of a signed integer or an integer literal.
+    Neg {
+        operand: Box<Expr>,
+        span: Span,
+    },
+    /// `(int)operand` or `(nat)operand`: an explicit rxC integer conversion.
+    Cast {
+        target: CastTarget,
+        operand: Box<Expr>,
+        span: Span,
+    },
     /// `break`, or `break value` inside a `loop`: leaves the innermost loop of the same fn or closure
     /// body. A `loop` evaluates to the value its `break` carries, `Unit` for a bare one.
     Break {
@@ -449,10 +467,10 @@ pub enum Expr {
         name_span: Span,
         span: Span,
     },
-    /// A use of a declared natural constant, an rxC enumerator: its name as written and its value.
-    NatConst {
+    /// A use of a declared integer constant, an rxC enumerator: its name as written and its value.
+    IntConst {
         name: String,
-        value: u64,
+        value: i64,
         span: Span,
     },
 }
@@ -511,6 +529,7 @@ pub enum PatternKind {
     /// Matches anything and binds it to this name, whatever the name is, a builtin's included.
     Binding(String),
     Nat(u64),
+    Int(i64),
     Bool(bool),
     Char(char),
     /// A string literal, each character with the span that spells it, as `Expr::Str` holds one.
@@ -545,10 +564,10 @@ pub enum PatternKind {
         variant_span: Span,
         fields: Option<Vec<Pattern>>,
     },
-    /// A declared natural constant, an rxC `case` label naming an enumerator: matches its value.
-    NatConst {
+    /// A declared integer constant, an rxC `case` label naming an enumerator: matches its value.
+    IntConst {
         name: String,
-        value: u64,
+        value: i64,
     },
     /// rxML's `p as x`: the value matches `pattern`, and `name` binds the whole of it.
     As {
@@ -623,7 +642,8 @@ impl Pattern {
             }
             PatternKind::Wildcard
             | PatternKind::Nat(_)
-            | PatternKind::NatConst { .. }
+            | PatternKind::Int(_)
+            | PatternKind::IntConst { .. }
             | PatternKind::Bool(_)
             | PatternKind::Char(_)
             | PatternKind::Str(_)
@@ -741,7 +761,7 @@ fn take_expr_children(e: &mut Expr, work: &mut Vec<DropItem>) {
             work.push(DropItem::E(*std::mem::replace(recv, Box::new(leaf_expr()))));
             work.extend(std::mem::take(args).into_iter().map(DropItem::E));
         }
-        Expr::Not { operand, .. } => {
+        Expr::Not { operand, .. } | Expr::Neg { operand, .. } | Expr::Cast { operand, .. } => {
             work.push(DropItem::E(*std::mem::replace(operand, Box::new(leaf_expr()))));
         }
         Expr::Return { value, .. } | Expr::Break { value, .. } => {
@@ -775,7 +795,7 @@ fn take_expr_children(e: &mut Expr, work: &mut Vec<DropItem>) {
         | Expr::Continue { .. }
         | Expr::Fail { .. }
         | Expr::Qualified { .. }
-        | Expr::NatConst { .. } => {}
+        | Expr::IntConst { .. } => {}
     }
 }
 
@@ -808,7 +828,7 @@ fn take_stmt_children(s: &mut Stmt, work: &mut Vec<DropItem>) {
         Stmt::Error { .. }
         | Stmt::SumType { .. }
         | Stmt::RecordType { .. }
-        | Stmt::NatConsts { .. }
+        | Stmt::IntConsts { .. }
         | Stmt::TypeAlias { .. } => {}
         Stmt::For { start, end, body, .. } => {
             work.push(DropItem::E(*std::mem::replace(start, Box::new(leaf_expr()))));
@@ -876,6 +896,8 @@ impl Expr {
             | Expr::Method { span, .. }
             | Expr::Error { span, .. }
             | Expr::Not { span, .. }
+            | Expr::Neg { span, .. }
+            | Expr::Cast { span, .. }
             | Expr::Char { span, .. }
             | Expr::Str { span, .. }
             | Expr::Break { span, .. }
@@ -888,7 +910,7 @@ impl Expr {
             | Expr::Qualified { span, .. }
             | Expr::RecordLit { span, .. }
             | Expr::Field { span, .. }
-            | Expr::NatConst { span, .. } => *span,
+            | Expr::IntConst { span, .. } => *span,
         }
     }
 }
@@ -911,7 +933,7 @@ impl Stmt {
             | Stmt::Assert { span, .. }
             | Stmt::SumType { span, .. }
             | Stmt::RecordType { span, .. }
-            | Stmt::NatConsts { span, .. }
+            | Stmt::IntConsts { span, .. }
             | Stmt::TypeAlias { span, .. }
             | Stmt::StepLoop { span, .. } => *span,
             Stmt::Expr(e) => e.span(),
@@ -1050,5 +1072,21 @@ mod tests {
         let stmts = &parsed.program.block.stmts;
         assert_eq!(fn_run_at(stmts, 0), 0..1);
         assert_eq!(fn_run_at(stmts, 2), 2..3);
+    }
+
+    #[test]
+    fn drop_deep_neg_does_not_overflow() {
+        let s = crate::span::Span::new(0, 1);
+        let worker = std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(move || {
+                let mut e = super::Expr::Nat { value: 1, span: s };
+                for _ in 0..50_000 {
+                    e = super::Expr::Neg { operand: Box::new(e), span: s };
+                }
+                drop(e);
+            })
+            .expect("spawn");
+        worker.join().expect("iterative drop handles deep Neg");
     }
 }

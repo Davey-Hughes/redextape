@@ -2725,7 +2725,7 @@ mod tests {
         use crate::tm::lower_tm::{lower_tm, n_slots_of};
         use crate::value::Value;
 
-        let (prog, ds) = parse("1 + 2 * 3");
+        let (prog, ds) = parse("let a: Nat = 1; a + 2 * 3");
         assert!(ds.is_empty(), "parse errors: {ds:?}");
         let core = desugar(&prog.unwrap());
         let program = lower_rxm(&core).expect("lowers");

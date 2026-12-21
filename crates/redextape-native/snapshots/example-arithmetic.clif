@@ -1,6 +1,6 @@
 ;; example-arithmetic
 ;; source:
-;;   let x = 40;
+;;   let x: Nat = 40;
 ;;   x + 2
 ;; ==== built ====
 function u0:15(i64) -> i64 system_v {

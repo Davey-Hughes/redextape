@@ -37,12 +37,12 @@ fn constructed_values_and_declared_types_read_as_ml_writes_them() {
         (SHAPE, "Rect (2, 5)", "shape", "Rect (2, 5)"),
         (SHAPE, "[Square 3; Rect (2, 5)]", "shape list", "[Square 3; Rect (2, 5)]"),
         (OPTION, "None", "'a option", "None"),
-        (OPTION, "Some 3", "nat option", "Some 3"),
-        (OPTION, "Some (Some 3)", "nat option option", "Some (Some 3)"),
+        (OPTION, "Some 3", "int option", "Some 3"),
+        (OPTION, "Some (Some 3)", "int option option", "Some (Some 3)"),
         (OPTION, "Some None", "'a option option", "Some None"),
-        (OPTION, "Some [1; 2]", "nat list option", "Some [1; 2]"),
-        (OPTION, "Some (fun x -> x + 1)", "(nat -> nat) option", "Some <fun>"),
-        (OPTION, "Some 1 :: [None]", "nat option list", "[Some 1; None]"),
+        (OPTION, "Some [1; 2]", "int list option", "Some [1; 2]"),
+        (OPTION, "Some (fun x -> x + 1)", "(int -> int) option", "Some <fun>"),
+        (OPTION, "Some 1 :: [None]", "int option list", "[Some 1; None]"),
         (TREE, "Node (Leaf, 1, Node (Leaf, 2, Leaf))", "tree", "Node (Leaf, 1, Node (Leaf, 2, Leaf))"),
     ] {
         let src = format!("{decl}let main = {main}");
@@ -85,9 +85,9 @@ fn first_error(src: &str) -> (String, String) {
 #[test]
 fn a_type_mismatch_names_the_declared_type_in_ml_spelling() {
     let src = format!("{SHAPE}let main = if true then Square 1 else 2");
-    assert_eq!(first_error(&src), ("type mismatch: expected `shape`, found `nat`".into(), "2".into()));
+    assert_eq!(first_error(&src), ("type mismatch: expected `shape`, found `{integer}`".into(), "2".into()));
     let src = format!("{OPTION}let main = if true then None else 2");
-    assert_eq!(first_error(&src), ("type mismatch: expected `'a option`, found `nat`".into(), "2".into()));
+    assert_eq!(first_error(&src), ("type mismatch: expected `'a option`, found `{integer}`".into(), "2".into()));
 }
 
 /// `char` and `string` are built-in names a declaration cannot take, so a mismatch names each as
@@ -179,12 +179,12 @@ fn equality_on_a_declared_type_compares_its_fields() {
         ),
         (
             format!("{OPTION}let main = Some (fun x -> x) = None"),
-            "cannot compare values of type `(nat -> nat) option` with `=`: it holds a value of type `nat -> nat`",
+            "cannot compare values of type `(int -> int) option` with `=`: it holds a value of type `int -> int`",
             "Some (fun x -> x) = None",
         ),
         (
             "let main = (fun x -> x) = (fun x -> x)".to_string(),
-            "cannot compare values of type `nat -> nat` with `=`",
+            "cannot compare values of type `int -> int` with `=`",
             // A parenthesised rxML operand's span starts and ends inside its parentheses.
             "fun x -> x) = (fun x -> x",
         ),
@@ -210,7 +210,7 @@ fn a_constructor_is_no_argument_on_its_own() {
         ("the constructor `Some` takes 1 argument; as a function, write `fun x -> Some x`".into(), "Some".into())
     );
     let src = format!("{OPTION}let f o = match o with Some x -> x | None -> 0\nlet main = f (Some 3)");
-    assert_eq!(spelled(&src), ("nat".to_string(), "3".to_string()));
+    assert_eq!(spelled(&src), ("int".to_string(), "3".to_string()));
 }
 
 #[test]

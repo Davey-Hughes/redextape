@@ -44,9 +44,9 @@ pub(crate) fn types_text(tys: &[&Ty], rigid: &HashMap<u32, String>) -> Vec<Strin
     texts
 }
 
-/// A rigid variable's shared name as ML writes it: `A` is `'a`.
+/// A rigid variable's shared name as ML writes it: `A` is `'a`. Inference's `{integer}` constraint keeps its braces.
 fn quoted(name: &str) -> String {
-    if name.starts_with('\'') {
+    if name.starts_with('\'') || name == "{integer}" {
         return name.to_string();
     }
     let mut chars = name.chars();
@@ -208,6 +208,7 @@ fn write_pattern(out: &mut String, p: &Pat, tight: bool) {
                     let wrap = match field {
                         Pat::Ctor(Ctor::Variant(..), inner) => !inner.is_empty(),
                         Pat::Ctor(Ctor::Cons, _) => !closed_list(field),
+                        Pat::Ctor(Ctor::Num(n), _) => *n < 0,
                         Pat::Or(_) => true,
                         _ => false,
                     };
@@ -243,7 +244,7 @@ fn write_pattern(out: &mut String, p: &Pat, tight: bool) {
             }
             out.push('"');
         }
-        other @ Pat::Ctor(Ctor::Nat(_) | Ctor::Bool(_), _) => out.push_str(&crate::pattern::show(other)),
+        other @ Pat::Ctor(Ctor::Num(_) | Ctor::Bool(_), _) => out.push_str(&crate::pattern::show(other)),
         // rxML writes no record pattern, so no witness of its own holds one; one is spelled as a
         // record literal is, `{ x = _; y = _ }`.
         Pat::Ctor(Ctor::Record(rec), fields) => {
@@ -377,6 +378,7 @@ fn write_type_expr(out: &mut String, t: &TypeExpr, params: &[TypeParam], wrap_ar
             match name.as_str() {
                 _ if params.iter().any(|p| p.name == *name) => out.push_str(&quoted(name)),
                 "Nat" => out.push_str("nat"),
+                "Int" => out.push_str("int"),
                 "Bool" => out.push_str("bool"),
                 "List" => out.push_str("list"),
                 "Char" => out.push_str("char"),

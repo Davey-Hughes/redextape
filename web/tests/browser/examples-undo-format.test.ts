@@ -69,7 +69,7 @@ describe('a pick, with format on blur', () => {
     expect(document.activeElement, 'the undo was withdrawn before it could be reached').toBe(undoButton())
 
     await userEvent.click(undoButton() as HTMLButtonElement)
-    expect(view.state.doc.toString()).toBe('let x = 40; x + 2')
+    expect(view.state.doc.toString()).toBe('let x: Nat = 40; x + 2')
     expect(encodingShown()).toBe('unary')
   })
 

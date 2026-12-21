@@ -2,8 +2,8 @@
 // name wins. `T` is the item type of a function that works on any list; a program cannot write it.
 
 // The number of items in `xs`.
-nat length(list<T> xs) {
-    nat n = 0;
+int length(list<T> xs) {
+    int n = 0;
     while (!is_empty(xs)) {
         n++;
         xs = tail(xs);
@@ -32,8 +32,8 @@ list<T> append(list<T> xs, list<T> ys) {
 }
 
 // The total of the numbers in `xs`.
-nat sum(list<nat> xs) {
-    nat total = 0;
+int sum(list<int> xs) {
+    int total = 0;
     while (!is_empty(xs)) {
         total += head(xs);
         xs = tail(xs);
@@ -42,22 +42,22 @@ nat sum(list<nat> xs) {
 }
 
 // The number of characters in the string `s`, which has no terminating zero.
-nat strlen(list<char> s) {
+int strlen(list<char> s) {
     return length(s);
 }
 
 // The smaller of `a` and `b`.
-nat min(nat a, nat b) {
+int min(int a, int b) {
     return a < b ? a : b;
 }
 
 // The larger of `a` and `b`.
-nat max(nat a, nat b) {
+int max(int a, int b) {
     return a > b ? a : b;
 }
 
 // The first `n` items of `xs`, or all of them when it has fewer.
-list<T> take(list<T> xs, nat n) {
+list<T> take(list<T> xs, int n) {
     list<T> out = {};
     while (n > 0 && !is_empty(xs)) {
         out = cons(head(xs), out);
@@ -68,7 +68,7 @@ list<T> take(list<T> xs, nat n) {
 }
 
 // `xs` without its first `n` items, or `{}` when it has fewer.
-list<T> skip(list<T> xs, nat n) {
+list<T> skip(list<T> xs, int n) {
     while (n > 0 && !is_empty(xs)) {
         xs = tail(xs);
         n--;
@@ -76,12 +76,28 @@ list<T> skip(list<T> xs, nat n) {
     return xs;
 }
 
-// The item of `xs` at index `i`, counting from 0. Past the last item, it faults as `head({})` does.
-T nth(list<T> xs, nat i) {
+// The item of `xs` at index `i`, counting from 0. Negative or past the last item, it faults as `head({})` does.
+T nth(list<T> xs, int i) {
+    if (i < 0) return head({});
     return head(skip(xs, i));
 }
 
 // The string `a`, then the string `b`: a new string, as rxC has no pointer to write into.
 list<char> strcat(list<char> a, list<char> b) {
     return append(a, b);
+}
+
+// Negative when `a` precedes `b`, positive when `b` precedes `a`, and 0 when they are equal.
+int strcmp(list<char> a, list<char> b) {
+    while (!is_empty(a) && !is_empty(b)) {
+        int ca = head(a);
+        int cb = head(b);
+        if (ca < cb) return -1;
+        if (ca > cb) return 1;
+        a = tail(a);
+        b = tail(b);
+    }
+    if (!is_empty(b)) return -1;
+    if (!is_empty(a)) return 1;
+    return 0;
 }

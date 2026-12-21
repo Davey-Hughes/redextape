@@ -282,7 +282,7 @@ describe('examples ▾', () => {
     } finally {
       delete (live as { textContent?: unknown }).textContent
     }
-    expect(view.state.doc.toString()).toBe('let x = 40; x + 2')
+    expect(view.state.doc.toString()).toBe('let x: Nat = 40; x + 2')
     expect(encodingShown()).toBe('unary')
     expect(document.activeElement).toBe(view.contentDOM)
     expect(said.map((s) => s.text)).toEqual(['put back the program'])
@@ -331,7 +331,7 @@ describe('examples ▾', () => {
    */
   it('resets the width to auto, and its undo puts back the width it replaced', async () => {
     await chooseEncoding('binary')
-    await settled(view, 'let x = 40; x + 2')
+    await settled(view, 'let x: Nat = 40; x + 2')
     await enterWidth('4')
     await until(stateIdle, 'the compile at width 4')
     expect(tmSegment(), 'precondition: the program runs at width 4').toMatch(/· width 4 \(pinned\)$/)
@@ -344,7 +344,7 @@ describe('examples ▾', () => {
     expect(tmSegment()).toMatch(/^TM 24 · [\d,]+ transitions · width 8$/)
 
     await userEvent.click(undoButton() as HTMLButtonElement)
-    expect(view.state.doc.toString()).toBe('let x = 40; x + 2')
+    expect(view.state.doc.toString()).toBe('let x: Nat = 40; x + 2')
     expect(widthShown()).toBe('4')
     await until(() => stateIdle() && (segments()[0] ?? '').startsWith('λ 42'), 'the program’s compile')
     expect(tmSegment()).toMatch(/· width 4 \(pinned\)$/)

@@ -1762,10 +1762,10 @@ mod tests {
     fn examples_end_first_order() {
         let runs = [
             ("closure.rxt", Language::Redextape, Currying::Curried, 13_857),
-            ("map-fold.rxt", Language::Redextape, Currying::Curried, 121_620),
+            ("map-fold.rxt", Language::Redextape, Currying::Curried, 247_617),
             ("shapes.rxt", Language::Redextape, Currying::Curried, 363_493),
-            ("map-fold.rxml", Language::Ml, Currying::Curried, 233_162),
-            ("map-fold.rxml", Language::Ml, Currying::AllAtOnce, 211_565),
+            ("map-fold.rxml", Language::Ml, Currying::Curried, 468_557),
+            ("map-fold.rxml", Language::Ml, Currying::AllAtOnce, 422_904),
         ];
         for (file, language, currying, steps) in runs {
             let core = core_in(language, currying, &example(file));

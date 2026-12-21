@@ -25,7 +25,7 @@ import { lambdaSettled } from './lambda-text'
  * program's value and counts.
  */
 
-const PROGRAM = 'let x = 40; x + 2'
+const PROGRAM = 'let x: Nat = 40; x + 2'
 let view: EditorView
 
 const state = () => document.querySelector<HTMLElement>('#results')?.dataset.state

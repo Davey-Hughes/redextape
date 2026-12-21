@@ -75,11 +75,11 @@ pub enum DefKind {
     RecordType,
     /// A field a `.rxt` `struct` declares, over its name and type.
     Field,
-    /// An rxC `enum` tag, a type name that stands for `nat`, over the whole declaration, so the
+    /// An rxC `enum` tag, a type name that stands for `int`, over the whole declaration, so the
     /// outline nests its enumerators under it.
-    NatConsts,
-    /// One rxC enumerator, a named natural constant. Extentless, as a variant is.
-    NatConst,
+    IntConsts,
+    /// One rxC enumerator, a named integer constant. Extentless, as a variant is.
+    IntConst,
     /// An rxC `typedef`'s name, another name for the type it is declared as, over the whole
     /// declaration.
     TypeAlias,

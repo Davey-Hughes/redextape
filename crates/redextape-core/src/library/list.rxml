@@ -37,14 +37,14 @@ let rec hd xs = head xs
 (* Every item after the first. Faults on an empty list. *)
 let rec tl xs = tail xs
 
-(* The item at the index, counted from 0. Faults when the list is not longer than the index. *)
-let rec nth xs n = match xs with [] -> head xs | x :: rest -> (match n with 0 -> x | _ -> nth rest (n - 1))
+(* The item at the index, counted from 0. Faults when the index is negative or the list is not longer than it. *)
+let rec nth xs n = if n < 0 then head [] else match xs with [] -> head xs | x :: rest -> (match n with 0 -> x | _ -> nth rest (n - 1))
 
 (* The first item for which the test is true, or `None` when there is none. *)
 let rec find_opt p xs = match xs with [] -> None | x :: rest -> if p x then Some x else find_opt p rest
 
-(* The item at the index, counted from 0, or `None` when the list is not longer than the index. *)
-let rec nth_opt xs n = match xs with [] -> None | x :: rest -> (match n with 0 -> Some x | _ -> nth_opt rest (n - 1))
+(* The item at the index, counted from 0, or `None` when the index is negative or the list is not longer than it. *)
+let rec nth_opt xs n = if n < 0 then None else match xs with [] -> None | x :: rest -> (match n with 0 -> Some x | _ -> nth_opt rest (n - 1))
 
 (* The pairs of items at the same place in the two lists. Faults when their lengths differ. *)
 let rec combine xs ys =

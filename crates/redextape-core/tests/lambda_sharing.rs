@@ -24,7 +24,7 @@ use redextape_core::lambda::{LambdaTerm, MAX_REDUCTION_STEPS, Node, lower, reduc
 use redextape_core::parser::parse;
 
 /// `sum(5)` — row 9 of `three_way_oracle.rs::FIRST_ORDER_DEMOS`.
-const SUBJECT: &str = "fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)";
+const SUBJECT: &str = "fn sum(n: Nat) -> Nat { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)";
 
 /// `let mut n = 4; ...; while ...` — row 7 of the same corpus, and a DELIBERATELY DIFFERENT shape
 /// from `sum(5)`: mutable-variable loop iteration, not recursive self-application. That is the
@@ -38,7 +38,7 @@ const SUBJECT: &str = "fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum
 ///
 /// Two rows, not five: these two paths are what this gate is meant to distinguish between, and more
 /// rows would mostly repeat one of these two facts rather than test something new.
-const SUBJECT_LOOP: &str = "let mut n = 4; let mut acc = 0; while n > 0 { acc = acc + 1; n = n - 1; } acc";
+const SUBJECT_LOOP: &str = "let mut n: Nat = 4; let mut acc: Nat = 0; while n > 0 { acc = acc + 1; n = n - 1; } acc";
 
 /// Every node of `t`, walked iteratively. Recursion would overflow on a deep term, which is exactly
 /// the class of term this file is about.

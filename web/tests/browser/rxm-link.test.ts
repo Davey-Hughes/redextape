@@ -22,7 +22,7 @@ import {
  * links to nothing and the status line says so; and the rxm run's own focus marks its view and meets the pin.
  */
 
-const SAMPLE = 'let x = 40; x + 2'
+const SAMPLE = 'let x: Nat = 40; x + 2'
 /** `map` with a closure: `defunc` rewrites it, and the instructions its dispatch mints have no owner. */
 const MAP =
   'fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } map([3, 1, 2], |x| x + 1)'

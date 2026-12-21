@@ -54,7 +54,7 @@ function u0:15(i64) -> i64 system_v {
 @0001                               jump block3
 
                                 block3:
-@0002                               v9 = icmp.i64 ugt v7, v8  ; v7 = 2, v8 = 1
+@0002                               v9 = icmp.i64 sgt v7, v8  ; v7 = 2, v8 = 1
 @0002                               v10 = uextend.i64 v9
                                     v11 -> v10
 @0002                               jump block4
@@ -131,7 +131,7 @@ function u0:15(i64) -> i64 system_v {
 @0001                               jump block3
 
                                 block3:
-@0002                               v9 = icmp.i64 ugt v5, v6  ; v5 = 2, v6 = 1
+@0002                               v9 = icmp.i64 sgt v5, v6  ; v5 = 2, v6 = 1
 @0002                               v10 = uextend.i64 v9
 @0002                               jump block4
 
@@ -153,7 +153,7 @@ function u0:15(i64) -> i64 system_v {
 @0007                               return v14
 }
 ;; ==== x86_64-unknown-linux-gnu none: machine code ====
-;; function u0:15: 39 bytes, fnv1a64 cbd8fd9f256cc5d6
+;; function u0:15: 39 bytes, fnv1a64 5833938af1f34140
   pushq %rbp
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   movq %rsp, %rbp
@@ -169,7 +169,7 @@ block3:
   jmp     label4
 block4:
   cmpq $0x2, %rsi
-  jb      label6; j label5
+  jl      label6; j label5
 block5:
   movl $0x14, %eax
   jmp     label8
@@ -403,7 +403,7 @@ function u0:15(i64) -> i64 system_v {
 @0001                               jump block3
 
                                 block3:
-@0002                               v9 = icmp.i64 ugt v5, v6  ; v5 = 2, v6 = 1
+@0002                               v9 = icmp.i64 sgt v5, v6  ; v5 = 2, v6 = 1
 @0002                               v10 = uextend.i64 v9
 @0002                               jump block4
 
@@ -425,7 +425,7 @@ function u0:15(i64) -> i64 system_v {
 @0007                               return v14
 }
 ;; ==== aarch64-unknown-linux-gnu none: machine code ====
-;; function u0:15: 28 bytes, fnv1a64 3a41ce78a35258fc
+;; function u0:15: 28 bytes, fnv1a64 2ae0464c8e79d620
 block0:
   b label1
 block1:
@@ -437,7 +437,7 @@ block3:
   b label4
 block4:
   subs xzr, x4, #1
-  b.hi label6 ; b label5
+  b.gt label6 ; b label5
 block5:
   movz x0, #20
   b label8

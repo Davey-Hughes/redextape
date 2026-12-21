@@ -28,13 +28,17 @@ function compiled(src: string): Session {
  * decline names.
  */
 const SATURATION: [src: string, literal: string][] = [
-  ['18446744073709551615 + 1', '18446744073709551615'],
-  ['let n = 18446744073709551615; n + 1', '18446744073709551615'],
-  ['4294967295 * 4294967295 * 4294967295', '4294967295'],
+  ['let a: Nat = 18446744073709551615; a + 1', '18446744073709551615'],
+  ['let n: Nat = 18446744073709551615; n + 1', '18446744073709551615'],
+  ['let m: Nat = 4294967295; m * m * m', '4294967295'],
 ]
 
 describe('a literal past the λ bound', () => {
-  const past: [src: string, literal: string][] = [['33554431 + 1', '33554431'], ['2999', '2999'], ...SATURATION]
+  const past: [src: string, literal: string][] = [
+    ['let n: Nat = 33554431; n + 1', '33554431'],
+    ['let n: Nat = 2999; n', '2999'],
+    ...SATURATION,
+  ]
   for (const [src, literal] of past) {
     it(`declines the λ leg for ${src} and compiles the rxm leg`, () => {
       const session = compiled(`${src}\n`)
@@ -49,11 +53,32 @@ describe('a literal past the λ bound', () => {
     }, 60_000)
   }
 
+  it.each([
+    ['2997', '2997'],
+    ['-2997', '-2997'],
+  ])('declines the λ leg for signed Int %s past magnitude 2,996', (src, literal) => {
+    const session = compiled(`${src}\n`)
+    const lambda = session.lambdaStatus() as LambdaStatus
+    expect(lambda.available, 'the λ leg').toBe(false)
+    expect(lambda.reason).toMatch(/^the λ backend does not support a signed integer literal with magnitude above 2,996/)
+    const span =
+      lambda.node === null ? null : (session.sourceSpan(lambda.node) as { start: number; end: number } | null)
+    expect(span === null ? null : src.slice(span.start, span.end), 'the decline names the literal').toBe(literal)
+    expect((session.rxmStatus() as RxmStatus).available, 'the rxm leg').toBe(true)
+    session.free()
+  })
+
   it('keeps the λ leg of a literal at the bound, and of an ordinary program after the declines', () => {
-    const edge = compiled('2998\n')
-    expect((edge.lambdaStatus() as LambdaStatus).available, 'the λ leg of 2998').toBe(true)
-    edge.free()
-    const session = compiled('let x = 40; x + 2\n')
+    const natEdge = compiled('let n: Nat = 2998; n\n')
+    expect((natEdge.lambdaStatus() as LambdaStatus).available, 'the λ leg of Nat 2998').toBe(true)
+    natEdge.free()
+    const posEdge = compiled('2996\n')
+    expect((posEdge.lambdaStatus() as LambdaStatus).available, 'the λ leg of Int 2996').toBe(true)
+    posEdge.free()
+    const negEdge = compiled('-2996\n')
+    expect((negEdge.lambdaStatus() as LambdaStatus).available, 'the λ leg of Int -2996').toBe(true)
+    negEdge.free()
+    const session = compiled('let x: Nat = 40; x + 2\n')
     expect((session.lambdaStatus() as LambdaStatus).available, 'the λ leg').toBe(true)
     expect(session.runLambda(1_000_000), 'the λ run').toBe('Ended')
     session.free()

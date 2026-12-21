@@ -80,7 +80,7 @@ const CONTROL_FLOW_DEMOS: &[&str] = &[
     "3 - 5",
     "if 2 > 1 { 10 } else { 20 }",
     "if 1 == 2 { 10 } else { 20 }",
-    "let x = 40; x + 2",
+    "let x: Nat = 40; x + 2",
     "let x = 1; let y = x + x; y * 3",
     "let mut x = 1; x = x + 10; x = x * 2; x",
     "let mut n = 4; let mut acc = 0; while n > 0 { acc = acc + 1; n = n - 1; } acc",
@@ -111,7 +111,7 @@ fn rxm_interp_matches_tm_on_control_flow_demos() {
 /// is many TM steps), but these fit `TM_DEFAULT_CAPS` (5,000,000 steps/cells), so
 /// `assert_tm_agrees`/`assert_rxm_interp_matches_tm` are used unmodified — no raised-cap variant needed.
 const CALL_DEMOS: &[&str] = &[
-    "let add1 = |x| x + 1; add1(41)",
+    "let add1 = |x: Nat| x + 1; add1(41)",
     "fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)",
     "fn count_down(n) { let mut acc = 0; while n > 0 { acc = acc + 1; n = n - 1; } acc } count_down(4)",
     "fn add1(x) { x + 1 } fn pair_sum(a, b) { a + b } pair_sum(1, add1(2))",
@@ -244,7 +244,7 @@ fn a_unary_return_tag_past_the_fitted_width_still_returns_to_its_own_call_site()
 fn a_binary_return_tag_that_does_not_fit_a_pinned_width_overflows() {
     let src = many_call_sites_src();
     let reference = run(&src).expect("the reference runs");
-    assert_eq!(reference, redextape_core::value::Value::Nat(3), "the probe's `else` branch answers 3");
+    assert_eq!(reference, redextape_core::value::Value::Int(3), "the probe's `else` branch answers 3");
     let core = desugar(&parse(&src).0.unwrap());
     let at4 = run_tm_at(&core, &Binary::at(4), TM_DEFAULT_CAPS);
     assert!(matches!(at4, TmRun::Overflow), "width 4 cannot hold tag 16, so the run must overflow");

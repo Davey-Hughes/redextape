@@ -26,7 +26,7 @@ beforeAll(async () => {
 
 describe('a link at start-up that cannot be read', () => {
   it('changes nothing: the stored program, under its encoding, in the stored workspace', () => {
-    expect(view.state.doc.toString()).toBe('let x = 40; x + 2')
+    expect(view.state.doc.toString()).toBe('let x: Nat = 40; x + 2')
     // WHAT THE STORED VALUE IS TOLD APART FROM: were `unary` the default encoding, this case would hold nothing.
     expect(DEFAULT_ENCODING, 'precondition: unary is not the default encoding').not.toBe('unary')
     expect(encodingShown()).toBe('unary')

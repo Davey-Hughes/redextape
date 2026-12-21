@@ -263,8 +263,8 @@ fn a_failing_guard_falls_through_to_the_next_arm() {
 #[test]
 fn tags_come_from_the_type_and_the_variant_together() {
     let src = "enum A { X, Y } enum B { Y, X } enum One { Value(Nat) } fn a(v) { match v { A::X => 2, A::Y => 0 } } \
-               fn b(v) { match v { B::X => 3, B::Y => 0 } } fn one(v) { match v { One::Value(n) => n } } \
-               a(A::X) + b(B::X) + one(One::Value(4))";
+               fn b(v) { match v { B::X => 3, B::Y => 0 } } fn one(v) -> Nat { match v { One::Value(n) => n } } \
+               a(A::X) + b(B::X) + int(one(One::Value(4)))";
     assert_eq!(value(src), "9");
 }
 

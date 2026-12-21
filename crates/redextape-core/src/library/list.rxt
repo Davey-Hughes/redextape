@@ -1,5 +1,5 @@
 // The number of items in the list.
-fn len(xs) {
+fn len(xs) -> Nat {
     if is_empty(xs) {
         0
     } else {
@@ -56,15 +56,6 @@ fn fold(xs, acc, f) {
     }
 }
 
-// The total of the items.
-fn sum(xs) {
-    if is_empty(xs) {
-        0
-    } else {
-        head(xs) + sum(tail(xs))
-    }
-}
-
 // Pairs of items at the same place, as long as the shorter list.
 fn zip(xs, ys) {
     if is_empty(xs) || is_empty(ys) {
@@ -75,7 +66,7 @@ fn zip(xs, ys) {
 }
 
 // The first `n` items, or every item when there are fewer.
-fn take(xs, n) {
+fn take(xs, n: Nat) {
     let mut rest = xs;
     let mut left = n;
     let mut out = nil;
@@ -88,7 +79,7 @@ fn take(xs, n) {
 }
 
 // The items after the first `n`, or none when there are fewer.
-fn skip(xs, n) {
+fn skip(xs, n: Nat) {
     let mut rest = xs;
     let mut left = n;
     while left > 0 && !is_empty(rest) {
@@ -126,7 +117,7 @@ fn find(xs, p) {
 }
 
 // The item at index `i`, counting from 0, or `None` past the end.
-fn get(xs, i) {
+fn get(xs, i: Nat) {
     first(skip(xs, i))
 }
 
@@ -161,25 +152,4 @@ fn concat(xss) {
         lists = tail(lists);
     }
     reverse(out)
-}
-
-// The numbers in ascending order.
-fn sort(xs: List<Nat>) {
-    // `ys`, already ascending, with `x` before the first item not below it.
-    fn insert(x, ys) {
-        if is_empty(ys) {
-            cons(x, nil)
-        } else if x > head(ys) {
-            cons(head(ys), insert(x, tail(ys)))
-        } else {
-            cons(x, ys)
-        }
-    }
-    let mut rest = xs;
-    let mut out = nil;
-    while !is_empty(rest) {
-        out = insert(head(rest), out);
-        rest = tail(rest);
-    }
-    out
 }

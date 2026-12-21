@@ -29,8 +29,8 @@ function expressionRules(head) {
       choice('..', '..='),
       field('end', bound($)),
     )),
-    // Prefix `!` binds tighter than infix operators but looser than postfix ones.
-    unary_expression: $ => prec(6, seq('!', field('operand', bound($)))),
+    // Prefix `!` and `-` bind tighter than infix operators but looser than postfix ones.
+    unary_expression: $ => prec(6, seq(choice('!', '-'), field('operand', bound($)))),
     call_expression: $ => prec(10, seq(field('function', bound($)), '(', optional($.arguments), ')')),
 
     // `.name(` is a method call; a called field must be grouped.
@@ -121,6 +121,7 @@ module.exports = grammar({
     _pattern_atom: $ => choice(
       $.identifier,
       $.number,
+      $.negative_number,
       $.boolean,
       $.string,
       $.char,
@@ -130,6 +131,8 @@ module.exports = grammar({
       $.variant_pattern,
       $.struct_pattern,
     ),
+
+    negative_number: $ => seq('-', $.number),
 
     // `Name { field, field: pattern, .. }`, as `record_pattern_fields` reads it: a trailing comma may
     // follow a field, and `..` comes last. The name takes `struct_expression`'s capture. A name with

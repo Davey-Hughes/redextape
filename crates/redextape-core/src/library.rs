@@ -47,10 +47,16 @@ use std::sync::OnceLock;
 const LIST_SRC: &str = include_str!("library/list.rxt");
 /// The two functions a range lowers to: `range` for `a..b`, `range_inclusive` for `a..=b`.
 const RANGE_SRC: &str = include_str!("library/range.rxt");
-/// The `String` methods: `s.len()`, `s.parse_nat()`.
+/// The `String` methods: `s.len()`, `s.parse_nat()`, `s.parse_int()`.
 const STRING_SRC: &str = include_str!("library/string.rxt");
-/// The `Nat` methods: `n.to_string()`.
+/// The `Nat` methods: `n.to_string()`, `n.to_int()`.
 const NAT_SRC: &str = include_str!("library/nat.rxt");
+/// The `Int` methods: `n.to_string()`, `n.to_nat()`, `n.try_to_nat()`, `n.abs()`, `n.unsigned_abs()`.
+const INT_SRC: &str = include_str!("library/int.rxt");
+/// The `List<Int>` methods: `xs.sum()`, `xs.sort()`.
+const LIST_INT_SRC: &str = include_str!("library/list_int.rxt");
+/// The `List<Nat>` methods: `xs.sum()`, `xs.sort()`.
+const LIST_NAT_SRC: &str = include_str!("library/list_nat.rxt");
 /// `enum Option` and its methods: `o.unwrap_or(d)` and the rest.
 const OPTION_SRC: &str = include_str!("library/option.rxt");
 /// rxML's `List` module: `List.map f xs` and the rest.
@@ -70,8 +76,8 @@ const C_LIST_SRC: &str = include_str!("library/list.rxc");
 
 /// The texts of the shipped library files, in the order `std_library` loads them.
 #[must_use]
-pub fn sources() -> [&'static str; 5] {
-    [LIST_SRC, RANGE_SRC, STRING_SRC, NAT_SRC, OPTION_SRC]
+pub fn sources() -> [&'static str; 8] {
+    [LIST_SRC, RANGE_SRC, STRING_SRC, NAT_SRC, OPTION_SRC, INT_SRC, LIST_INT_SRC, LIST_NAT_SRC]
 }
 
 /// A type the library declares.
@@ -161,7 +167,7 @@ pub fn declares_at_top(program: &Program, name: &str) -> bool {
     program.block.stmts.iter().any(|stmt| match stmt {
         Stmt::SumType { name: own, .. }
         | Stmt::RecordType { name: own, .. }
-        | Stmt::NatConsts { name: Some((own, _)), .. }
+        | Stmt::IntConsts { name: Some((own, _)), .. }
         | Stmt::TypeAlias { name: own, .. } => own == name,
         _ => false,
     })
@@ -187,8 +193,11 @@ pub fn c_sources() -> [&'static str; 1] {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Receiver {
     List,
+    ListInt,
+    ListNat,
     String,
     Nat,
+    Int,
     /// The library's own `Option`, or a program's declaration of the same shape, which is the same type.
     Option,
 }
@@ -199,8 +208,11 @@ impl Receiver {
     pub fn name(self) -> &'static str {
         match self {
             Receiver::List => "List",
+            Receiver::ListInt => "List<Int>",
+            Receiver::ListNat => "List<Nat>",
             Receiver::String => "String",
             Receiver::Nat => "Nat",
+            Receiver::Int => "Int",
             Receiver::Option => "Option",
         }
     }
@@ -209,8 +221,11 @@ impl Receiver {
     fn prefix(self) -> &'static str {
         match self {
             Receiver::List => "list",
+            Receiver::ListInt => "list_int",
+            Receiver::ListNat => "list_nat",
             Receiver::String => "string",
             Receiver::Nat => "nat",
+            Receiver::Int => "int",
             Receiver::Option => "option",
         }
     }
@@ -220,8 +235,11 @@ impl Receiver {
     pub fn holds(self, ty: &Ty) -> bool {
         match self {
             Receiver::List => matches!(ty, Ty::List(_)),
+            Receiver::ListInt => matches!(ty, Ty::List(e) if **e == Ty::Int),
+            Receiver::ListNat => matches!(ty, Ty::List(e) if **e == Ty::Nat),
             Receiver::String => matches!(ty, Ty::String),
             Receiver::Nat => matches!(ty, Ty::Nat),
+            Receiver::Int => matches!(ty, Ty::Int),
             Receiver::Option => matches!(ty, Ty::Named(name, _) if name == "Option"),
         }
     }
@@ -256,9 +274,11 @@ impl Kind {
     fn alias(self, name: &str) -> String {
         match self {
             Kind::Methods(receiver) => format!("${}_{name}", receiver.prefix()),
-            // Range syntax calls these two directly. Other library helpers must not alias
+            // Range syntax calls these directly. Other library helpers must not alias
             // compiler-generated names such as `$eq0`.
-            Kind::DesugarOnly if matches!(name, "range" | "range_inclusive") => format!("${name}"),
+            Kind::DesugarOnly if matches!(name, "range" | "range_inclusive" | "range_int" | "range_inclusive_int") => {
+                format!("${name}")
+            }
             Kind::DesugarOnly => format!("$stdlib_{name}"),
             Kind::Module(module) => format!("${}_{name}", module.to_ascii_lowercase()),
             Kind::Functions => format!("$c_{name}"),
@@ -503,6 +523,8 @@ pub struct Library {
     by_alias: HashMap<String, usize>,
     /// Each function source names, by the name it writes: `List.map`.
     by_source: HashMap<String, usize>,
+    /// Each library file's resolved type table, indexed by `Function::file`, for lowering its literals and signed ops.
+    file_types: Vec<NodeTypes>,
 }
 
 impl Library {
@@ -529,8 +551,10 @@ impl Library {
         let mut kept: Vec<(usize, Kind, Stmt, Scheme, String, Vec<usize>)> = Vec::new();
         // Beside each of `kept`: the library types its body names by a path.
         let mut named: Vec<BTreeSet<String>> = Vec::new();
+        let mut file_types: Vec<NodeTypes> = Vec::with_capacity(files.len());
         let every_fn = fn_names(&files);
         for (file_index, file) in files.into_iter().enumerate() {
+            file_types.push(NodeTypes::new());
             let File { program, docs, kind } = file;
             let before = errors.len();
             if program.block.tail.is_some() {
@@ -588,6 +612,9 @@ impl Library {
             if errors.len() > before {
                 continue;
             }
+            if let Some(slot) = file_types.get_mut(file_index) {
+                *slot = types;
+            }
             // Validation checks even discarded syntax; inclusion follows the edges used in lowering.
             let deps = crate::desugar::fn_run_dependencies(&program.block.stmts, &crate::pattern::Sums::of(&program));
             let file_offset = kept.len();
@@ -621,7 +648,7 @@ impl Library {
         if !errors.is_empty() {
             return Err(errors);
         }
-        let library = Library::assemble(kept)?;
+        let library = Library::assemble(kept, file_types)?;
         let hidden = library.hidden_types(&named);
         if hidden.is_empty() { Ok(library) } else { Err(hidden) }
     }
@@ -644,8 +671,11 @@ impl Library {
     }
 
     /// The library of `kept`'s functions, checked, under their Core names.
-    fn assemble(kept: Vec<(usize, Kind, Stmt, Scheme, String, Vec<usize>)>) -> Result<Library, Vec<String>> {
-        let mut library = Library::default();
+    fn assemble(
+        kept: Vec<(usize, Kind, Stmt, Scheme, String, Vec<usize>)>,
+        file_types: Vec<NodeTypes>,
+    ) -> Result<Library, Vec<String>> {
+        let mut library = Library { file_types, ..Library::default() };
         for (file, kind, stmt, scheme, doc, deps) in kept {
             let Stmt::Fn { name, .. } = &stmt else { continue };
             let alias = kind.alias(name);
@@ -762,6 +792,12 @@ impl Library {
         }
         out
     }
+
+    /// The resolved type table produced when checking library file `file`.
+    #[must_use]
+    pub(crate) fn types_in(&self, file: usize) -> Option<&NodeTypes> {
+        self.file_types.get(file)
+    }
 }
 
 /// The shipped redextape library, loaded once. Empty when a shipped file is refused, since no library path
@@ -775,6 +811,9 @@ pub fn std_library() -> &'static Library {
             (STRING_SRC, Kind::Methods(Receiver::String)),
             (NAT_SRC, Kind::Methods(Receiver::Nat)),
             (OPTION_SRC, Kind::Methods(Receiver::Option)),
+            (INT_SRC, Kind::Methods(Receiver::Int)),
+            (LIST_INT_SRC, Kind::Methods(Receiver::ListInt)),
+            (LIST_NAT_SRC, Kind::Methods(Receiver::ListNat)),
         ]
         .into_iter()
         .map(|(src, kind)| File::read(src, kind))
@@ -963,10 +1002,11 @@ impl<'a> Body<'a> {
                 PatternKind::Wildcard
                 | PatternKind::Binding(_)
                 | PatternKind::Nat(_)
+                | PatternKind::Int(_)
                 | PatternKind::Bool(_)
                 | PatternKind::Char(_)
                 | PatternKind::Str(_)
-                | PatternKind::NatConst { .. } => {}
+                | PatternKind::IntConst { .. } => {}
             }
         }
         pattern.bindings().into_iter().fold(scope, |scope, (name, _)| self.bind(scope, name))
@@ -1015,12 +1055,16 @@ impl<'a> Body<'a> {
             | Expr::Continue { .. } => {}
             Expr::Error { .. } => self.refuse("an unparsed expression"),
             Expr::Qualified { ty, .. } => self.path(ty),
-            Expr::NatConst { .. } => self.refuse("an enumerator"),
+            Expr::IntConst { .. } => self.refuse("an enumerator"),
             Expr::Var { name, .. } => self.refer(scope, name),
             Expr::List { items, .. } | Expr::Tuple { items, .. } => {
                 work.extend(items.iter().map(|e| Work::E(e, scope)));
             }
-            Expr::Project { recv, .. } | Expr::Field { recv, .. } | Expr::Not { operand: recv, .. } => {
+            Expr::Project { recv, .. }
+            | Expr::Field { recv, .. }
+            | Expr::Not { operand: recv, .. }
+            | Expr::Neg { operand: recv, .. }
+            | Expr::Cast { operand: recv, .. } => {
                 work.push(Work::E(recv, scope));
             }
             Expr::RecordLit { .. } => self.refuse("a struct literal"),
@@ -1156,7 +1200,7 @@ fn check_body<'a>(
                         Stmt::Error { .. } => b.refuse("an unparsed statement"),
                         Stmt::SumType { .. } => b.refuse("an enum declaration"),
                         Stmt::RecordType { .. } => b.refuse("a struct declaration"),
-                        Stmt::NatConsts { .. } => b.refuse("an rxC `enum` declaration"),
+                        Stmt::IntConsts { .. } => b.refuse("an rxC `enum` declaration"),
                         Stmt::TypeAlias { .. } => b.refuse("a `typedef`"),
                         // Library code loops with `while`, the one loop these checks were written for.
                         Stmt::StepLoop { body_first: false, .. } => b.refuse("an rxC `for` loop"),
@@ -1171,4 +1215,76 @@ fn check_body<'a>(
         }
     }
     (b.refusals, b.paths)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shipped_libraries_build_clean() {
+        let rxt_files = [
+            (LIST_SRC, Kind::Methods(Receiver::List)),
+            (RANGE_SRC, Kind::DesugarOnly),
+            (STRING_SRC, Kind::Methods(Receiver::String)),
+            (NAT_SRC, Kind::Methods(Receiver::Nat)),
+            (OPTION_SRC, Kind::Methods(Receiver::Option)),
+            (INT_SRC, Kind::Methods(Receiver::Int)),
+            (LIST_INT_SRC, Kind::Methods(Receiver::ListInt)),
+            (LIST_NAT_SRC, Kind::Methods(Receiver::ListNat)),
+        ]
+        .into_iter()
+        .map(|(src, kind)| File::read(src, kind).unwrap_or_else(|e| panic!("rxt read failed: {e}")))
+        .collect::<Vec<_>>();
+        assert_eq!(Library::build(rxt_files).err(), None);
+
+        let c_file = File::read_in(C_LIST_SRC, Language::C, Options::default(), Kind::Functions)
+            .unwrap_or_else(|e| panic!("rxc read failed: {e}"));
+        assert_eq!(Library::build(vec![c_file]).err(), None);
+
+        for currying in [Currying::Curried, Currying::AllAtOnce] {
+            let ml_files = ML_FILES
+                .into_iter()
+                .map(|(src, kind)| {
+                    File::read_in(src, Language::Ml, Options { currying }, kind)
+                        .unwrap_or_else(|e| panic!("rxml read failed: {e}"))
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(Library::build(ml_files).err(), None);
+        }
+    }
+
+    #[test]
+    fn stdlib_signed_behavior() {
+        use crate::value::Value;
+        assert_eq!(crate::run("\"-9223372036854775808\".parse_int()").unwrap(), Value::Int(i64::MIN));
+        assert_eq!(crate::run("\"9223372036854775807\".parse_int()").unwrap(), Value::Int(i64::MAX));
+        for bad in ["\"9223372036854775808\"", "\"-9223372036854775809\"", "\"\"", "\"-\"", "\"12a\""] {
+            assert!(crate::run(&format!("{bad}.parse_int()")).is_err(), "{bad} should fault");
+        }
+        assert_eq!(
+            crate::run("(-9223372036854775808).to_string() == \"-9223372036854775808\"").unwrap(),
+            Value::Bool(true)
+        );
+        assert_eq!(crate::run("(-9223372036854775808).unsigned_abs()").unwrap(), Value::Nat(1u64 << 63));
+        assert!(crate::run("(-9223372036854775808).abs()").is_err());
+        assert_eq!(crate::run("(-1).try_to_nat() == Option::None").unwrap(), Value::Bool(true));
+        assert_eq!(crate::run("(5).try_to_nat() == Option::Some(5)").unwrap(), Value::Bool(true));
+        assert!(crate::run("(-3).to_nat()").is_err());
+
+        assert!(crate::run_in(Language::C, "int main() { return nth({1, 2}, -1); }").is_err());
+        assert_eq!(
+            crate::run_in(Language::C, "int main() { return strcmp(\"ab\", \"ac\"); }").unwrap(),
+            Value::Int(-1)
+        );
+        assert_eq!(crate::run_in(Language::C, "int main() { return strcmp(\"ab\", \"ab\"); }").unwrap(), Value::Int(0));
+        assert_eq!(crate::run_in(Language::C, "int main() { return strcmp(\"b\", \"a\"); }").unwrap(), Value::Int(1));
+
+        assert!(crate::run_in(Language::Ml, "let main = List.nth [1; 2] (-1)").is_err());
+        assert_eq!(
+            crate::run_in(Language::Ml, "let main = List.nth_opt [1; 2] (-1) = None").unwrap(),
+            Value::Bool(true)
+        );
+        assert!(crate::run_in(Language::Ml, "let main = String.make (-1) 'a'").is_err());
+    }
 }

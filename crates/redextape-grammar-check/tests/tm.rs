@@ -258,7 +258,7 @@ fn type_names_on_result_lines(text: &str) -> usize {
     text.lines()
         .filter_map(|l| l.strip_prefix("result "))
         .flat_map(|t| t.split(|c: char| !c.is_ascii_alphabetic()))
-        .filter(|w| matches!(*w, "Nat" | "Bool" | "Unit" | "Char" | "String" | "List"))
+        .filter(|w| matches!(*w, "Nat" | "Int" | "Bool" | "Unit" | "Char" | "String" | "List"))
         .count()
 }
 
@@ -266,7 +266,10 @@ fn type_names_on_result_lines(text: &str) -> usize {
 /// to it per name rather than failing the Ident total with a count that blames the printer.
 #[test]
 fn type_names_on_result_lines_counts_every_type_name() {
-    assert_eq!(type_names_on_result_lines("result (Char, Bool) -> List<String>\nresult Unit\nresult Nat\n"), 6);
+    assert_eq!(
+        type_names_on_result_lines("result (Char, Bool) -> List<String>\nresult Unit\nresult Int\nresult Nat\n"),
+        7
+    );
 }
 
 /// The reduced leg: `REDUCED_CORPUS`, printed by the same printer as the headered leg above, for the text only

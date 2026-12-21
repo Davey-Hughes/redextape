@@ -699,11 +699,11 @@ mod tests {
     /// case a guard that also read WORK would silently miss.
     #[test]
     fn a_computed_value_that_does_not_fit_is_reported() {
-        assert!(halts_in_overflow("3 + 3", 4), "6 > 4: overflow with WORK still holding marks");
-        assert!(halts_in_overflow("2 + 2", 4), "4 == 4: no padding blank left, WORK exactly exhausted");
+        assert!(halts_in_overflow("let a: Nat = 3; a + 3", 4), "6 > 4: overflow with WORK still holding marks");
+        assert!(halts_in_overflow("let a: Nat = 2; a + 2", 4), "4 == 4: no padding blank left, WORK exactly exhausted");
         // Sufficient width: no overflow.
-        assert!(!halts_in_overflow("3 + 3", 8));
-        assert!(!halts_in_overflow("2 + 2", 8));
+        assert!(!halts_in_overflow("let a: Nat = 3; a + 3", 8));
+        assert!(!halts_in_overflow("let a: Nat = 2; a + 2", 8));
     }
 
     /// The two cases from the design spec that NO correctness-based test can catch. At width 4 both
@@ -714,10 +714,10 @@ mod tests {
     /// decode succeed.
     #[test]
     fn a_literal_corruption_that_still_decodes_right_is_reported() {
-        assert!(halts_in_overflow("3 - 5", 4), "the literal 5 does not fit a 4-cell field");
-        assert!(halts_in_overflow("0 + 5", 4), "the literal 5 does not fit a 4-cell field");
-        assert!(!halts_in_overflow("3 - 5", 8));
-        assert!(!halts_in_overflow("0 + 5", 8));
+        assert!(halts_in_overflow("let a: Nat = 3; a - 5", 4), "the literal 5 does not fit a 4-cell field");
+        assert!(halts_in_overflow("let a: Nat = 0; a + 5", 4), "the literal 5 does not fit a 4-cell field");
+        assert!(!halts_in_overflow("let a: Nat = 3; a - 5", 8));
+        assert!(!halts_in_overflow("let a: Nat = 0; a + 5", 8));
     }
 
     /// A literal too large for the field is known at BUILD time — `n` is a compile-time constant — so
@@ -726,17 +726,17 @@ mod tests {
     #[test]
     fn an_oversized_literal_is_rejected_statically() {
         for w in [4usize, 8, 16, 32] {
-            assert!(halts_in_overflow("let x = 41; x", w), "41 must not fit a {w}-cell field");
+            assert!(halts_in_overflow("let x: Nat = 41; x", w), "41 must not fit a {w}-cell field");
         }
-        assert!(!halts_in_overflow("let x = 41; x", 64));
+        assert!(!halts_in_overflow("let x: Nat = 41; x", 64));
     }
 
     /// The static check uses the same STRICT bound as the runtime one: a literal exactly equal to the
     /// width does not fit either.
     #[test]
     fn a_literal_exactly_equal_to_the_width_is_rejected() {
-        assert!(halts_in_overflow("let x = 8; x", 8));
-        assert!(!halts_in_overflow("let x = 7; x", 8));
+        assert!(halts_in_overflow("let x: Nat = 8; x", 8));
+        assert!(!halts_in_overflow("let x: Nat = 7; x", 8));
     }
 
     /// The guard fires on a value that reaches the REG bank through a path OTHER than arithmetic, so
@@ -745,8 +745,8 @@ mod tests {
     /// most distinct such paths.
     #[test]
     fn the_guard_covers_non_arithmetic_reg_stores() {
-        assert!(halts_in_overflow("let x = 3 + 3; x", 4), "mov of an oversized value");
-        assert!(!halts_in_overflow("let x = 3 + 3; x", 8));
+        assert!(halts_in_overflow("let x: Nat = 3 + 3; x", 4), "mov of an oversized value");
+        assert!(!halts_in_overflow("let x: Nat = 3 + 3; x", 8));
     }
 
     /// As `halts_in_overflow`, but for a higher-order program that must be defunctionalized first.
@@ -775,7 +775,7 @@ mod tests {
     /// why it is not evidence about the BOX guard.
     #[test]
     fn a_boxing_program_at_too_narrow_a_width_is_reported() {
-        let src = "let mut c = 0; fn ap(f, x) { f(x) } ap(|x| { c = c + x; c }, 5) + c";
+        let src = "let mut c: Nat = 0; fn ap(f, x) { f(x) } ap(|x| { c = c + x; c }, 5) + c";
         assert!(halts_in_overflow_defunc(src, 4), "5 does not fit a 4-cell field");
         assert!(!halts_in_overflow_defunc(src, 16));
     }
@@ -1105,9 +1105,9 @@ mod tests {
         }
         // CAPTURE the actual counts (run once, paste the real numbers). Keep the demos SMALL so the trace
         // stays cheap — avoid step-heavy recursion.
-        assert_eq!(steps("1 + 2 * 3"), 5724);
-        assert_eq!(steps("if 2 > 1 { 10 } else { 20 }"), 2174);
-        assert_eq!(steps("head(cons(7, nil))"), 2300);
+        assert_eq!(steps("let a: Nat = 1; a + 2 * 3"), 8090);
+        assert_eq!(steps("let a: Nat = 2; if a > 1 { 10 } else { 20 }"), 3398);
+        assert_eq!(steps("head(cons(7, nil))"), 2419);
     }
 
     #[test]
@@ -1134,7 +1134,7 @@ mod tests {
         assert_eq!(
             steps(
                 "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } \
-                 fn add1(x) { x + 1 } [1, 2].map(add1)"
+                 fn add1(x: Nat) { x + 1 } [1, 2].map(add1)"
             ),
             239_971
         );
@@ -1163,8 +1163,8 @@ mod tests {
             trace.steps.len()
         }
         // As with the unary goldens above, a gadget-cost re-bless moves these too, deliberately.
-        assert_eq!(steps("1 + 2 * 3"), 58393);
-        assert_eq!(steps("if 2 > 1 { 10 } else { 20 }"), 2495);
+        assert_eq!(steps("let a: Nat = 1; a + 2 * 3"), 68408);
+        assert_eq!(steps("let a: Nat = 2; if a > 1 { 10 } else { 20 }"), 3930);
         assert_eq!(steps("head(cons(7, nil))"), 3949);
     }
 
@@ -1190,7 +1190,7 @@ mod tests {
         assert_eq!(
             steps(
                 "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } \
-                 fn add1(x) { x + 1 } [1, 2].map(add1)"
+                 fn add1(x: Nat) { x + 1 } [1, 2].map(add1)"
             ),
             298_214
         );
@@ -1425,15 +1425,15 @@ mod tests {
         // is recursive, so `inline` keeps its calls; its 234 does not fit the widest unary field, so its
         // unary pair counts two overflowing runs.
         let cases = [
-            (Language::Ml, map_fold.as_str(), [39379, 27851, 16187, 11728]),
+            (Language::Ml, map_fold.as_str(), [89752, 68464, 27941, 20114]),
             (
                 Language::Redextape,
-                "fn fib(n) { if n <= 1 { n } else { fib(n - 1) + fib(n - 2) } } fib(7)",
+                "fn fib(n: Nat) { if n <= 1 { n } else { fib(n - 1) + fib(n - 2) } } fib(7)",
                 [117_708, 83069, 46791, 32598],
             ),
             (
                 Language::Redextape,
-                "fn f(x) { if x > 9 { f(x - 1) } else { x + 1 } } \
+                "fn f(x: Nat) { if x > 9 { f(x - 1) } else { x + 1 } } \
                  let a = f(1); let b = f(2); let c = f(3); a * 100 + b * 10 + c",
                 [26159, 17901, 8007, 6188],
             ),

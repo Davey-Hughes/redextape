@@ -331,19 +331,19 @@ fn a_known_node_maps_to_its_exact_state_block() {
     assert!(matches!(&core, Core::BinOp(2, ..)), "the golden assumes this exact id assignment");
     assert_eq!(
         map.node_to_tm.get(&0).map(Vec::as_slice),
-        Some([2, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].as_slice()),
+        Some([2, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18].as_slice()),
         "the `3` literal"
     );
     assert_eq!(
         map.node_to_tm.get(&1).map(Vec::as_slice),
-        Some([3, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29].as_slice()),
+        Some([3, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37].as_slice()),
         "the `5` literal"
     );
     // The root's block starts with the two states that decode the operands and ends at the `Halt`.
     let root = map.node_to_tm.get(&2).map(Vec::as_slice).expect("the BinOp emits `Bin` and the program's `Halt`");
     assert_eq!(root.first(), Some(&4), "the `Bin` instruction's first state");
-    assert_eq!(root.last(), Some(&59), "the trailing `Halt`");
-    assert_eq!(root.len(), 32, "the `Bin` block plus the `Halt` block");
+    assert_eq!(root.last(), Some(&439), "the trailing `Halt`");
+    assert_eq!(root.len(), 404, "the `Bin` block plus the `Halt` block");
 }
 
 /// Every node the desugar mints resolves to a span, and every span is inside the source. Synthesized
@@ -521,7 +521,7 @@ fn a_for_loops_synthesized_nodes_point_at_the_statement_the_range_and_the_variab
         find_first(&core, pred).unwrap_or_else(|| panic!("no {what} in {core:?}"))
     };
     let while_ = node(&|n| matches!(n, Core::While(..)), "While");
-    let lt = node(&|n| matches!(n, Core::BinOp(_, redextape_core::core::BinOp::Lt, ..)), "Lt");
+    let lt = node(&|n| matches!(n, Core::BinOp(_, redextape_core::core::BinOp::ILt, ..)), "ILt");
     let step = node(&|n| matches!(n, Core::Assign(_, name, _) if name.starts_with("$for")), "step");
     let each = node(&|n| matches!(n, Core::Let { name, .. } if name == "i"), "let i");
     let counter = node(&|n| matches!(n, Core::Let { name, .. } if name.starts_with("$for")), "let $for");
@@ -554,7 +554,7 @@ fn a_for_loops_other_synthesized_nodes_point_at_the_statement_the_range_and_the_
     let end = node(&|n| hidden(n, "$end"), "let $end");
     let outer = node(&|n| matches!(n, Core::Seq(_, a, _) if hidden(a, "$for")), "outer Seq");
     let body_step = node(&|n| matches!(n, Core::Seq(_, _, b) if matches!(b.as_ref(), Core::Assign(..))), "body Seq");
-    let one = node(&|n| matches!(n, Core::Nat(_, 1)), "the step's 1");
+    let one = node(&|n| matches!(n, Core::Int(_, 1)), "the step's 1");
     let end_var = node(&|n| matches!(n, Core::Var(_, name) if name.starts_with("$end")), "Var $end");
     let Core::Let { value: each_value, .. } = node(&|n| matches!(n, Core::Let { name, .. } if name == "i"), "let i")
     else {
@@ -621,8 +621,8 @@ fn an_inclusive_ranges_synthesized_nodes_point_at_the_statement_and_the_range() 
     };
     use redextape_core::core::BinOp;
     let more = node(&|n| matches!(n, Core::Let { name, .. } if name.starts_with("$more")), "let $more");
-    let le = node(&|n| matches!(n, Core::BinOp(_, BinOp::Le, ..)), "Le");
-    let lt = node(&|n| matches!(n, Core::BinOp(_, BinOp::Lt, ..)), "Lt");
+    let le = node(&|n| matches!(n, Core::BinOp(_, BinOp::ILe, ..)), "ILe");
+    let lt = node(&|n| matches!(n, Core::BinOp(_, BinOp::ILt, ..)), "ILt");
     let recheck = node(&|n| matches!(n, Core::Assign(_, name, _) if name.starts_with("$more")), "recheck");
     let advance = node(&|n| matches!(n, Core::Assign(_, name, _) if name.starts_with("$for")), "advance");
     assert_eq!(text(more), "for i in 1..=3 { s += i; }", "let $more");
@@ -655,7 +655,7 @@ fn a_compound_assignments_synthesized_nodes_point_at_the_statement() {
     };
     let rhs = node(&|n| matches!(n, Core::Let { name, .. } if name.starts_with("$rhs")), "let $rhs");
     let store = node(&|n| matches!(n, Core::Assign(_, name, _) if name == "x"), "store");
-    let add = node(&|n| matches!(n, Core::BinOp(_, BinOp::Add, ..)), "Add");
+    let add = node(&|n| matches!(n, Core::BinOp(_, BinOp::IAdd, ..)), "IAdd");
     assert_eq!(text(rhs), "x += 2 * 3;", "let $rhs");
     assert_eq!(text(store), "x += 2 * 3;", "the store");
     assert_eq!(text(add), "x += 2 * 3;", "x + $rhs");

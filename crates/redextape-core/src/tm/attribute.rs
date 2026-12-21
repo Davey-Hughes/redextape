@@ -325,7 +325,7 @@ mod tests {
         "if 2 > 1 { 10 } else { 20 }",
         "fn sum(n){ if n==0 {0} else { n + sum(n-1) } } sum(3)",
         "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } \
-         fn add1(x) { x + 1 } [1, 2].map(add1)",
+         fn add1(x: Nat) { x + 1 } [1, 2].map(add1)",
         // A root `let` a function reads, passed as an extra, and a cycle emitted as one binding group.
         "let base = 10; fn f(x) { x + base } fn ap(g, x) { g(x) } ap(f, 5)",
         "fn inc(x) { x + 1 } fn t(g) { g(3) } fn ap(h, y) { h(y) } t(inc) + ap(t, inc)",
@@ -433,12 +433,12 @@ mod tests {
         assert_eq!(
             a.histogram,
             BTreeMap::from([
-                (StepBucket::Node(lhs.id()), 269), // the literal `2`
-                (StepBucket::Node(rhs.id()), 401), // the literal `3`
-                (StepBucket::Node(*mul), 1066),    // the multiply, plus the trailing `Halt`
+                (StepBucket::Node(lhs.id()), 273), // the literal `2`
+                (StepBucket::Node(rhs.id()), 407), // the literal `3`
+                (StepBucket::Node(*mul), 5401),    // the multiply, plus the trailing `Halt`
             ])
         );
-        assert_eq!(a.total, 1736);
+        assert_eq!(a.total, 6081);
         assert!(!a.capped);
     }
 
@@ -467,7 +467,7 @@ mod tests {
     /// same total landing on different constructs.
     #[test]
     fn attribution_golden_add1_of_5() {
-        const SRC: &str = "fn add1(x) { x + 1 } add1(5)";
+        const SRC: &str = "fn add1(x: Nat) { x + 1 } add1(5)";
         let a = attribute(SRC).expect("attributes");
         let core = desugar(&parse(SRC).0.expect("parses"));
         let Core::LetRec { id: letrec, value, body, .. } = &core else {
@@ -523,7 +523,7 @@ mod tests {
     /// content-driven loop would, so the full-window traversal cost is confined to pinned-64 measurement.
     #[test]
     fn a_boxed_read_and_write_bill_the_source_nodes_they_replace() {
-        const SRC: &str = "let mut n = 1; fn apply0(g) { g(0) } let f = |x| x + n; n = 10; apply0(f)";
+        const SRC: &str = "let mut n: Nat = 1; fn apply0(g) { g(0) } let f = |x| x + n; n = 10; apply0(f)";
         let a = attribute(SRC).expect("attributes");
         let core = desugar(&parse(SRC).0.expect("parses"));
         let nodes = all_nodes(&core);
@@ -797,8 +797,9 @@ mod tests {
         // is also called by name), so its body is re-emitted with its source ids intact — this
         // specific id, not just "some Node bucket", must survive into the attributed histogram.
         let src_nodes = all_nodes(&core);
-        let sub_minus =
-            only(&src_nodes, "the `a - b` subtraction", |n| matches!(n, Core::BinOp(_, crate::core::BinOp::Sub, ..)));
+        let sub_minus = only(&src_nodes, "the `a - b` subtraction", |n| {
+            matches!(n, Core::BinOp(_, crate::core::BinOp::Sub | crate::core::BinOp::ISub, ..))
+        });
 
         let (rewritten, synthetic) = defunc_mapped(&core).expect("defuncs");
 

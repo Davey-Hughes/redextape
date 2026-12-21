@@ -12,9 +12,9 @@ use redextape_core::value::Value;
 use redextape_core::{Severity, analyze, binder::nav_rxt, run};
 
 /// `src` run by the reference interpreter, as a number.
-fn nat(src: &str) -> u64 {
+fn nat(src: &str) -> i64 {
     match run(src) {
-        Ok(Value::Nat(n)) => n,
+        Ok(Value::Int(n)) => n,
         other => panic!("{src} should run to a number: {other:?}"),
     }
 }
@@ -78,8 +78,11 @@ fn a_closure_in_the_body_captures_that_iterations_variable() {
 #[test]
 fn a_range_ending_at_the_largest_number_stops_there() {
     let max = u64::MAX;
-    let src = format!("let mut last = 0; for i in {}..{max} {{ last = i; }} last", max - 2);
-    assert_eq!(nat(&src), max - 1);
+    let src = format!(
+        "let lo: Nat = {}; let hi: Nat = {max}; let mut last: Nat = 0; for i in lo..hi {{ last = i; }} last",
+        max - 2
+    );
+    assert_eq!(run(&src).ok(), Some(Value::Nat(max - 1)));
 }
 
 #[test]
@@ -98,13 +101,13 @@ fn the_loop_variable_is_immutable() {
 #[test]
 fn a_start_that_is_not_a_number_fails_at_the_start() {
     let errs = errors("for i in true..3 { } 0");
-    assert_eq!(errs, vec![("expected `Nat`, found `Bool`".to_string(), "true".to_string())]);
+    assert_eq!(errs, vec![("expected `Int`, found `Bool`".to_string(), "true".to_string())]);
 }
 
 #[test]
 fn an_end_that_is_not_a_number_fails_at_the_end() {
     let errs = errors("for i in 0..false { } 0");
-    assert_eq!(errs, vec![("expected `Nat`, found `Bool`".to_string(), "false".to_string())]);
+    assert_eq!(errs, vec![("expected `Int`, found `Bool`".to_string(), "false".to_string())]);
 }
 
 /// Both bounds are read before the loop variable exists, so a bound naming the variable reads the
@@ -113,7 +116,7 @@ fn an_end_that_is_not_a_number_fails_at_the_end() {
 #[test]
 fn a_bound_reads_the_outer_binding_the_loop_variable_shadows() {
     let errs = errors("let n = true; for n in 0..n { } 0");
-    assert_eq!(errs, vec![("expected `Nat`, found `Bool`".to_string(), "n".to_string())]);
+    assert_eq!(errs, vec![("expected `Int`, found `Bool`".to_string(), "n".to_string())]);
 }
 
 /// The loop variable is a `Nat` from the start, not whatever its first use makes it: a body that
@@ -121,7 +124,7 @@ fn a_bound_reads_the_outer_binding_the_loop_variable_shadows() {
 #[test]
 fn the_loop_variable_is_a_number_in_the_body() {
     let errs = errors("for i in 0..3 { if i { 0 } else { 1 }; } 0");
-    assert_eq!(errs, vec![("expected `Bool`, found `Nat`".to_string(), "i".to_string())]);
+    assert_eq!(errs, vec![("type mismatch: expected `Bool`, found `{integer}`".to_string(), "i".to_string())]);
 }
 
 /// The loop variable is the body's alone: the outer Bool `i` is still a Bool after the loop.
@@ -221,6 +224,6 @@ fn a_range_outside_a_for_header_is_a_list() {
     let program = program.expect("parses");
     assert_eq!(
         redextape_core::typeck::result_type(&program).map(|t| redextape_core::ty::show(&t)),
-        Ok("List<Nat>".to_string())
+        Ok("List<Int>".to_string())
     );
 }

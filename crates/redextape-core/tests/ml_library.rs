@@ -36,8 +36,8 @@ fn errors(options: Options, src: &str) -> Vec<String> {
         .collect()
 }
 
-fn list(items: &[u64]) -> Value {
-    Value::list_of_nats(items)
+fn list_int(items: &[i64]) -> Value {
+    items.iter().rev().fold(Value::Nil, |acc, &v| Value::Cons(Rc::new(Value::Int(v)), Rc::new(acc)))
 }
 
 /// A list of `items`, which may be lists themselves.
@@ -118,7 +118,7 @@ fn each_mode_has_its_own_names_aliases_and_schemes() {
     .chain(["length", "cat", "concat", "make"].map(|n| ("String", n)))
     .collect::<Vec<_>>();
     let curried = [
-        "(List<t0>) -> Nat",
+        "(List<t0>) -> Int",
         "(List<t0>) -> (List<t0>) -> List<t0>",
         "(List<t0>) -> List<t0>",
         "(List<t0>) -> (List<t0>) -> List<t0>",
@@ -131,13 +131,13 @@ fn each_mode_has_its_own_names_aliases_and_schemes() {
         "((t0) -> Bool) -> (List<t0>) -> Bool",
         "(List<t0>) -> t0",
         "(List<t0>) -> List<t0>",
-        "(List<t0>) -> (Nat) -> t0",
+        "(List<t0>) -> (Int) -> t0",
         "((t0) -> Bool) -> (List<t0>) -> option<t0>",
-        "(List<t0>) -> (Nat) -> option<t0>",
+        "(List<t0>) -> (Int) -> option<t0>",
         "(List<t0>) -> (List<t1>) -> List<(t0, t1)>",
         "(List<(t0, t1)>) -> (List<t0>, List<t1>)",
         "((t0) -> Bool) -> (List<t0>) -> (List<t0>, List<t0>)",
-        "((Nat) -> (t0) -> t1) -> (List<t0>) -> List<t1>",
+        "((Int) -> (t0) -> t1) -> (List<t0>) -> List<t1>",
         "((t0) -> t1) -> (option<t0>) -> option<t1>",
         "(option<t0>) -> ((t0) -> option<t1>) -> option<t1>",
         "(t0) -> (option<t0>) -> t0",
@@ -145,13 +145,13 @@ fn each_mode_has_its_own_names_aliases_and_schemes() {
         "(option<t0>) -> Bool",
         "(option<t0>) -> List<t0>",
         "(option<option<t0>>) -> option<t0>",
-        "(String) -> Nat",
+        "(String) -> Int",
         "(String) -> (String) -> String",
         "(String) -> (List<String>) -> String",
-        "(Nat) -> (Char) -> String",
+        "(Int) -> (Char) -> String",
     ];
     let all_at_once = [
-        "(List<t0>) -> Nat",
+        "(List<t0>) -> Int",
         "(List<t0>, List<t0>) -> List<t0>",
         "(List<t0>) -> List<t0>",
         "(List<t0>, List<t0>) -> List<t0>",
@@ -164,13 +164,13 @@ fn each_mode_has_its_own_names_aliases_and_schemes() {
         "((t0) -> Bool, List<t0>) -> Bool",
         "(List<t0>) -> t0",
         "(List<t0>) -> List<t0>",
-        "(List<t0>, Nat) -> t0",
+        "(List<t0>, Int) -> t0",
         "((t0) -> Bool, List<t0>) -> option<t0>",
-        "(List<t0>, Nat) -> option<t0>",
+        "(List<t0>, Int) -> option<t0>",
         "(List<t0>, List<t1>) -> List<(t0, t1)>",
         "(List<(t0, t1)>) -> (List<t0>, List<t1>)",
         "((t0) -> Bool, List<t0>) -> (List<t0>, List<t0>)",
-        "((Nat, t0) -> t1, List<t0>) -> List<t1>",
+        "((Int, t0) -> t1, List<t0>) -> List<t1>",
         "((t0) -> t1, option<t0>) -> option<t1>",
         "(option<t0>, (t0) -> option<t1>) -> option<t1>",
         "(t0, option<t0>) -> t0",
@@ -178,10 +178,10 @@ fn each_mode_has_its_own_names_aliases_and_schemes() {
         "(option<t0>) -> Bool",
         "(option<t0>) -> List<t0>",
         "(option<option<t0>>) -> option<t0>",
-        "(String) -> Nat",
+        "(String) -> Int",
         "(String, String) -> String",
         "(String, List<String>) -> String",
-        "(Nat, Char) -> String",
+        "(Int, Char) -> String",
     ];
     for (curried_flag, schemes) in [(true, &curried[..]), (false, &all_at_once[..])] {
         let library = library::of(Language::Ml, curried_flag);
@@ -291,7 +291,7 @@ fn list_stays_a_built_in_type() {
 fn a_parenthesized_partial_application_runs_in_both_modes() {
     let src = "let main = (List.map List.rev) [[1; 2]; [3]]";
     for options in both_modes() {
-        assert_eq!(value(options, src), list_of(vec![list(&[2, 1]), list(&[3])]), "{options:?}");
+        assert_eq!(value(options, src), list_of(vec![list_int(&[2, 1]), list_int(&[3])]), "{options:?}");
     }
 }
 
@@ -299,7 +299,7 @@ fn a_parenthesized_partial_application_runs_in_both_modes() {
 #[test]
 fn a_partial_library_application_owes_the_rest_all_at_once() {
     let src = "let add a b = a + b let main = let s = List.fold_left add 0 in s [1; 2; 3]";
-    assert_eq!(value(ALL_AT_ONCE, src), Value::Nat(6));
+    assert_eq!(value(ALL_AT_ONCE, src), Value::Int(6));
 }
 
 #[test]
@@ -318,7 +318,7 @@ fn a_library_function_bound_as_a_value_is_its_dollar_name() {
     let src = "let main = let g = List.length in g [1; 2] + g []";
     for options in both_modes() {
         assert_eq!(bound_fns(options, src), ["$list_length"], "{options:?}");
-        assert_eq!(value(options, src), Value::Nat(2));
+        assert_eq!(value(options, src), Value::Int(2));
     }
 }
 
@@ -333,7 +333,7 @@ fn a_program_naming_no_library_function_includes_none() {
 fn fold_left_runs_left_to_right() {
     let src = "let main = List.fold_left (fun acc x -> acc * 2 + x) 0 [1; 0; 1; 1]";
     for options in both_modes() {
-        assert_eq!(value(options, src), Value::Nat(11), "{options:?}");
+        assert_eq!(value(options, src), Value::Int(11), "{options:?}");
     }
 }
 
@@ -341,7 +341,7 @@ fn fold_left_runs_left_to_right() {
 fn fold_right_runs_right_to_left() {
     let src = "let main = List.fold_right (fun x acc -> acc * 2 + x) [1; 0; 0] 0";
     for options in both_modes() {
-        assert_eq!(value(options, src), Value::Nat(1), "{options:?}");
+        assert_eq!(value(options, src), Value::Int(1), "{options:?}");
     }
 }
 
@@ -368,15 +368,32 @@ fn a_users_map_can_call_list_map() {
     let src = "let rec map f xs = match xs with [] -> [] | x :: rest -> f x + 1 :: List.map f rest \
                let main = map (fun n -> n * 2) [1; 2; 3]";
     for options in both_modes() {
-        assert_eq!(value(options, src), list(&[3, 4, 6]), "{options:?}");
+        assert_eq!(value(options, src), list_int(&[3, 4, 6]), "{options:?}");
     }
 }
 
 #[test]
 fn a_constructor_named_list_still_works_beside_the_module() {
-    let src = "type box = List of nat | Empty let get b = match b with List n -> n | Empty -> 0 \
+    let src = "type box = List of int | Empty let get b = match b with List n -> n | Empty -> 0 \
                let main = get (List 4) + List.length [1; 2]";
     for options in both_modes() {
-        assert_eq!(value(options, src), Value::Nat(6), "{options:?}");
+        assert_eq!(value(options, src), Value::Int(6), "{options:?}");
+    }
+}
+
+#[test]
+fn negative_indices_and_counts_guard_in_list_and_string() {
+    for options in both_modes() {
+        let nth_err = run_with(Language::Ml, options, "let main = List.nth [1; 2] (-1)");
+        assert!(
+            matches!(&nth_err, Err(RunError::Runtime(e)) if e.message == "head of empty list"),
+            "{options:?}: {nth_err:?}"
+        );
+        assert_eq!(value(options, "let main = List.nth_opt [1; 2] (-1) = None"), Value::Bool(true), "{options:?}");
+        let make_err = run_with(Language::Ml, options, "let main = String.make (-1) 'a'");
+        assert!(
+            matches!(&make_err, Err(RunError::Runtime(e)) if e.message == "head of empty list"),
+            "{options:?}: {make_err:?}"
+        );
     }
 }

@@ -19,7 +19,7 @@ const FACT = EXAMPLES.find((e) => e.id === 'fact')?.text ?? ''
 /** `first-order-02`: its rxm pc 6, `li rr, #20`, is lowered to rows 68 and 69 as built, and to no optimized row. */
 const IF = 'if 2 > 1 { 10 } else { 20 }'
 /** The rows of `fact.rxt`'s listing as built whose srcloc is 13, `call fact.0`. */
-const PC13_BUILT = [177, 178, 181, 184, 185]
+const PC13_BUILT = [184, 185, 188, 191, 192]
 /** `fact.rxt`'s row with no srcloc, as built: `v1 = iconst.i64 0`. */
 const NO_SRCLOC = 37
 /** The pcs of the construct that owns pc 13, `fact(n - 1)`'s call: 12, 13 and 14. */
@@ -344,7 +344,7 @@ describe('linking through the CLIF view', () => {
           '.view-actions [role="radiogroup"] button[data-value="optimized"]',
         ) as HTMLButtonElement,
       )
-      await until(() => listed(171), 'the CLIF view to list the program optimized')
+      await until(() => listed(184), 'the CLIF view to list the program optimized')
       const rows = await scan(clif(), 'clif')
       expect(where(rows, (r) => r.linked)).toEqual(where(rows, (r) => r.pc === 'pc13'))
       expect(where(rows, (r) => r.linked)).toHaveLength(5)
@@ -361,7 +361,7 @@ describe('linking through the CLIF view', () => {
       linkAt(view, construct.at)
       await until(() => sourceLinked() === construct.text, 'the source to be linked')
       await userEvent.click(toggle('clif'))
-      await until(() => clifView() !== null && listed(203), 'a CLIF view to list the program as built')
+      await until(() => clifView() !== null && listed(216), 'a CLIF view to list the program as built')
       const rows = await scan(clif(), 'clif')
       expect(where(rows, (r) => r.linked)).toEqual(where(rows, (r) => CONSTRUCT_PCS.includes(r.pc)))
       expect(where(rows, (r) => r.linked)).toHaveLength(7)
@@ -383,7 +383,7 @@ describe('linking through the CLIF view', () => {
       linkAt(view, construct.at)
       await until(() => sourceLinked() === construct.text, 'the source to be linked')
       release()
-      await until(() => listed(203), 'the CLIF view to list the program as built')
+      await until(() => listed(216), 'the CLIF view to list the program as built')
       const rows = await scan(clif(), 'clif')
       expect(where(rows, (r) => r.linked)).toEqual(where(rows, (r) => CONSTRUCT_PCS.includes(r.pc)))
       expect(where(rows, (r) => r.linked)).toHaveLength(7)

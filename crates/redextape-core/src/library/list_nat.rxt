@@ -1,0 +1,29 @@
+// The total of the items.
+fn sum(xs: List<Nat>) -> Nat {
+    if is_empty(xs) {
+        0
+    } else {
+        head(xs) + sum(tail(xs))
+    }
+}
+
+// The numbers in ascending order.
+fn sort(xs: List<Nat>) -> List<Nat> {
+    // `ys`, already ascending, with `x` before the first item not below it.
+    fn insert(x: Nat, ys: List<Nat>) {
+        if is_empty(ys) {
+            cons(x, nil)
+        } else if x > head(ys) {
+            cons(head(ys), insert(x, tail(ys)))
+        } else {
+            cons(x, ys)
+        }
+    }
+    let mut rest = xs;
+    let mut out = nil;
+    while !is_empty(rest) {
+        out = insert(head(rest), out);
+        rest = tail(rest);
+    }
+    out
+}

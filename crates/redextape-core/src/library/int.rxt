@@ -1,0 +1,46 @@
+// The number in decimal, with a leading `-` for negatives and no leading zeroes: zero is "0".
+fn to_string(n: Int) -> String {
+    let mut m: Nat = unsigned_abs(n);
+    let mut out = cons(char(code('0') + m % 10), nil);
+    m = m / 10;
+    while m > 0 {
+        out = cons(char(code('0') + m % 10), out);
+        m = m / 10;
+    }
+    if n < 0 {
+        out = cons('-', out);
+    }
+    string(out)
+}
+
+// The same number as a `Nat`. Faults when `n` is negative.
+fn to_nat(n: Int) -> Nat {
+    nat(n)
+}
+
+// The same number as `Some(Nat)`, or `None` when `n` is negative.
+fn try_to_nat(n: Int) -> Option<Nat> {
+    if n < 0 {
+        Option::None
+    } else {
+        Option::Some(nat(n))
+    }
+}
+
+// The absolute value of `n`. Faults on `i64::MIN` overflow.
+fn abs(n: Int) -> Int {
+    if n < 0 {
+        -n
+    } else {
+        n
+    }
+}
+
+// The magnitude of `n` as a `Nat`, total for all `Int` values including `i64::MIN`.
+fn unsigned_abs(n: Int) -> Nat {
+    if n < 0 {
+        nat(-(n + 1)) + 1
+    } else {
+        nat(n)
+    }
+}

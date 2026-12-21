@@ -8,9 +8,9 @@
 ; Keywords. `true`/`false` are NOT here: the C classifier makes them `Bool`.
 ["if" "else" "while" "do" "for" "return" "break" "continue" "switch" "case" "default" "struct" "enum" "typedef" (unsupported_keyword)] @keyword
 
-; The written types. The C lexer reads each as a keyword wherever it stands, so all four are
+; The written types. The C lexer reads each as a keyword wherever it stands, so all five are
 ; `Keyword` to the classifier; the capture lets an editor colour them as types.
-["nat" "char" "bool" "list"] @type.builtin
+["int" "nat" "char" "bool" "list"] @type.builtin
 
 (boolean) @boolean
 

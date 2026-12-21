@@ -10,7 +10,7 @@ import { pressToEnd } from './user-event-fixture'
  * others. `rxm-pane.test.ts` holds the view on its own; this holds the wiring that feeds it.
  */
 
-const SAMPLE = 'let x = 40; x + 2'
+const SAMPLE = 'let x: Nat = 40; x + 2'
 /** 34 ones multiplied: one multiplication past `MAX_MUL_INSTRS`, so the TM refuses the machine; rxm runs 68 instructions. */
 const TOO_LARGE_FOR_TM = Array.from({ length: 34 }, () => '1').join(' * ')
 /** A nested function used as a value where a later `let` rebinds what it reads: λ runs it, rxm and TM decline. */

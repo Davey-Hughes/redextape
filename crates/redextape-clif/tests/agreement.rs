@@ -301,9 +301,9 @@ fn a_nonzero_divisor_answers_the_quotient_and_the_remainder() {
 fn steps_count_every_instruction() {
     let corpus = corpus();
     let cases = [
-        ("example-sum-to", DEFAULT_CAPS, [183, 134]),
-        ("example-fact", DEFAULT_CAPS, [189, 131]),
-        ("measure-loop1000000", TIGHT, [1_205, 985]),
+        ("example-sum-to", DEFAULT_CAPS, [178, 140]),
+        ("example-fact", DEFAULT_CAPS, [185, 127]),
+        ("measure-loop1000000", TIGHT, [1_123, 946]),
     ];
     for (key, caps, steps) in cases {
         let (_, prog) = corpus.iter().find(|(k, _)| k == key).unwrap();

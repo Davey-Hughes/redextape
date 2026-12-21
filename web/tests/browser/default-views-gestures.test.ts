@@ -42,7 +42,7 @@ import {
 // BEFORE THE MOUNT, AT MODULE SCOPE: `main()` reads storage once, when it is imported below.
 localStorage.removeItem(LAYOUT_STORAGE_KEY)
 
-const PROGRAM = `let x = 40;${'\n'.repeat(60)}x + 2`
+const PROGRAM = `let x: Nat = 40;${'\n'.repeat(60)}x + 2`
 
 let view: EditorView
 

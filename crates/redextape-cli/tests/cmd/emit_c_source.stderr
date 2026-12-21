@@ -1,7 +1,7 @@
-Error: `int` is not supported in rxC: use `nat`
+Error: `short` is not supported in rxC: use `int` or `nat`
    ╭─[ p.rxc:1:14 ]
    │
- 1 │ nat main() { int x = 1; return x; }
-   │              ─┬─  
-   │               ╰─── `int` is not supported in rxC: use `nat`
+ 1 │ nat main() { short x = 1; return x; }
+   │              ──┬──  
+   │                ╰──── `short` is not supported in rxC: use `int` or `nat`
 ───╯

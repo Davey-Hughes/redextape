@@ -24,8 +24,10 @@ declare void @rt_leave(ptr) local_unnamed_addr
 
 declare i64 @rt_faulted(ptr) local_unnamed_addr
 
+declare i64 @rt_trap(ptr, i64) local_unnamed_addr
+
 ; Function Attrs: mustprogress nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
-declare i64 @llvm.uadd.sat.i64(i64, i64) #0
+declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64) #0
 
 define i64 @"$main"(ptr %0) local_unnamed_addr {
 prologue:
@@ -34,8 +36,8 @@ prologue:
   %trip.not = icmp eq i64 %guard, 0
   br i1 %trip.not, label %cont, label %common.ret
 
-common.ret:                                       ; preds = %prologue, %cont, %cont4, %cont8, %cont11, %cont14, %cont18, %cont22, %cont26, %cont30, %cont33, %cont41
-  %common.ret.op = phi i64 [ %sadd, %cont41 ], [ 0, %cont33 ], [ 0, %cont30 ], [ 0, %cont26 ], [ 0, %cont22 ], [ 0, %cont18 ], [ 0, %cont14 ], [ 0, %cont11 ], [ 0, %cont8 ], [ 0, %cont4 ], [ 0, %cont ], [ 0, %prologue ]
+common.ret:                                       ; preds = %prologue, %cont, %cont4, %cont8, %cont11, %cont14, %cont18, %cont22, %cont26, %cont30, %cont33, %trap, %cont42
+  %common.ret.op = phi i64 [ %res, %cont42 ], [ 0, %trap ], [ 0, %cont33 ], [ 0, %cont30 ], [ 0, %cont26 ], [ 0, %cont22 ], [ 0, %cont18 ], [ 0, %cont14 ], [ 0, %cont11 ], [ 0, %cont8 ], [ 0, %cont4 ], [ 0, %cont ], [ 0, %prologue ]
   ret i64 %common.ret.op
 
 cont:                                             ; preds = %prologue
@@ -101,7 +103,16 @@ cont33:                                           ; preds = %cont30
   br i1 %trip40.not, label %cont41, label %common.ret
 
 cont41:                                           ; preds = %cont33
-  %sadd = tail call i64 @llvm.uadd.sat.i64(i64 %head, i64 %head38)
+  %addo = tail call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %head, i64 %head38)
+  %ovf = extractvalue { i64, i1 } %addo, 1
+  br i1 %ovf, label %trap, label %cont42
+
+trap:                                             ; preds = %cont41
+  %trap43 = tail call i64 @rt_trap(ptr %0, i64 0)
+  br label %common.ret
+
+cont42:                                           ; preds = %cont41
+  %res = extractvalue { i64, i1 } %addo, 0
   br label %common.ret
 }
 
@@ -133,22 +144,31 @@ cont4:                                            ; preds = %cont
   br i1 %trip.not.i, label %cont.i, label %"$apply1.0.exit"
 
 i8.i:                                             ; preds = %cont.i
-  %sadd.i = tail call i64 @llvm.uadd.sat.i64(i64 %head, i64 1)
-  br label %"$apply1.0.exit"
+  %addo.i = tail call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %head, i64 1)
+  %ovf.i = extractvalue { i64, i1 } %addo.i, 1
+  br i1 %ovf.i, label %trap.i, label %cont1.i
 
 i13.i:                                            ; preds = %cont.i
-  %head1.i = tail call i64 @rt_head(ptr %0, i64 0)
-  %guard2.i = tail call i64 @rt_faulted(ptr %0)
-  %trip3.not.i = icmp eq i64 %guard2.i, 0
-  %spec.select.i = select i1 %trip3.not.i, i64 %head1.i, i64 0
+  %head3.i = tail call i64 @rt_head(ptr %0, i64 0)
+  %guard4.i = tail call i64 @rt_faulted(ptr %0)
+  %trip5.not.i = icmp eq i64 %guard4.i, 0
+  %spec.select.i = select i1 %trip5.not.i, i64 %head3.i, i64 0
   br label %"$apply1.0.exit"
 
 cont.i:                                           ; preds = %cont4
   %cmp.not.i = icmp eq i64 %head.i, 0
   br i1 %cmp.not.i, label %i8.i, label %i13.i
 
-"$apply1.0.exit":                                 ; preds = %cont4, %i8.i, %i13.i
-  %common.ret.op.i = phi i64 [ 0, %cont4 ], [ %spec.select.i, %i13.i ], [ %sadd.i, %i8.i ]
+trap.i:                                           ; preds = %i8.i
+  %trap2.i = tail call i64 @rt_trap(ptr %0, i64 0)
+  br label %"$apply1.0.exit"
+
+cont1.i:                                          ; preds = %i8.i
+  %res.i = extractvalue { i64, i1 } %addo.i, 0
+  br label %"$apply1.0.exit"
+
+"$apply1.0.exit":                                 ; preds = %cont4, %i13.i, %trap.i, %cont1.i
+  %common.ret.op.i = phi i64 [ 0, %cont4 ], [ %spec.select.i, %i13.i ], [ 0, %trap.i ], [ %res.i, %cont1.i ]
   tail call void @rt_leave(ptr %0)
   %tail = tail call i64 @rt_tail(ptr %0, i64 %1)
   %guard8 = tail call i64 @rt_faulted(ptr %0)
@@ -234,8 +254,10 @@ declare void @rt_leave(ptr) local_unnamed_addr
 
 declare i64 @rt_faulted(ptr) local_unnamed_addr
 
+declare i64 @rt_trap(ptr, i64) local_unnamed_addr
+
 ; Function Attrs: mustprogress nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
-declare i64 @llvm.uadd.sat.i64(i64, i64) #0
+declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64) #0
 
 define i64 @"$main"(ptr %0) local_unnamed_addr {
 prologue:
@@ -244,8 +266,8 @@ prologue:
   %trip.not = icmp eq i64 %guard, 0
   br i1 %trip.not, label %cont, label %common.ret
 
-common.ret:                                       ; preds = %prologue, %cont, %cont4, %cont8, %cont11, %cont14, %cont18, %cont22, %cont26, %cont30, %cont33, %cont41
-  %common.ret.op = phi i64 [ %sadd, %cont41 ], [ 0, %cont33 ], [ 0, %cont30 ], [ 0, %cont26 ], [ 0, %cont22 ], [ 0, %cont18 ], [ 0, %cont14 ], [ 0, %cont11 ], [ 0, %cont8 ], [ 0, %cont4 ], [ 0, %cont ], [ 0, %prologue ]
+common.ret:                                       ; preds = %prologue, %cont, %cont4, %cont8, %cont11, %cont14, %cont18, %cont22, %cont26, %cont30, %cont33, %trap, %cont42
+  %common.ret.op = phi i64 [ %res, %cont42 ], [ 0, %trap ], [ 0, %cont33 ], [ 0, %cont30 ], [ 0, %cont26 ], [ 0, %cont22 ], [ 0, %cont18 ], [ 0, %cont14 ], [ 0, %cont11 ], [ 0, %cont8 ], [ 0, %cont4 ], [ 0, %cont ], [ 0, %prologue ]
   ret i64 %common.ret.op
 
 cont:                                             ; preds = %prologue
@@ -311,7 +333,16 @@ cont33:                                           ; preds = %cont30
   br i1 %trip40.not, label %cont41, label %common.ret
 
 cont41:                                           ; preds = %cont33
-  %sadd = tail call i64 @llvm.uadd.sat.i64(i64 %head, i64 %head38)
+  %addo = tail call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %head, i64 %head38)
+  %ovf = extractvalue { i64, i1 } %addo, 1
+  br i1 %ovf, label %trap, label %cont42
+
+trap:                                             ; preds = %cont41
+  %trap43 = tail call i64 @rt_trap(ptr %0, i64 0)
+  br label %common.ret
+
+cont42:                                           ; preds = %cont41
+  %res = extractvalue { i64, i1 } %addo, 0
   br label %common.ret
 }
 
@@ -343,22 +374,31 @@ cont4:                                            ; preds = %cont
   br i1 %trip.not.i, label %cont.i, label %"$apply1.0.exit"
 
 i8.i:                                             ; preds = %cont.i
-  %sadd.i = tail call i64 @llvm.uadd.sat.i64(i64 %head, i64 1)
-  br label %"$apply1.0.exit"
+  %addo.i = tail call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %head, i64 1)
+  %ovf.i = extractvalue { i64, i1 } %addo.i, 1
+  br i1 %ovf.i, label %trap.i, label %cont1.i
 
 i13.i:                                            ; preds = %cont.i
-  %head1.i = tail call i64 @rt_head(ptr %0, i64 0)
-  %guard2.i = tail call i64 @rt_faulted(ptr %0)
-  %trip3.not.i = icmp eq i64 %guard2.i, 0
-  %spec.select.i = select i1 %trip3.not.i, i64 %head1.i, i64 0
+  %head3.i = tail call i64 @rt_head(ptr %0, i64 0)
+  %guard4.i = tail call i64 @rt_faulted(ptr %0)
+  %trip5.not.i = icmp eq i64 %guard4.i, 0
+  %spec.select.i = select i1 %trip5.not.i, i64 %head3.i, i64 0
   br label %"$apply1.0.exit"
 
 cont.i:                                           ; preds = %cont4
   %cmp.not.i = icmp eq i64 %head.i, 0
   br i1 %cmp.not.i, label %i8.i, label %i13.i
 
-"$apply1.0.exit":                                 ; preds = %cont4, %i8.i, %i13.i
-  %common.ret.op.i = phi i64 [ 0, %cont4 ], [ %spec.select.i, %i13.i ], [ %sadd.i, %i8.i ]
+trap.i:                                           ; preds = %i8.i
+  %trap2.i = tail call i64 @rt_trap(ptr %0, i64 0)
+  br label %"$apply1.0.exit"
+
+cont1.i:                                          ; preds = %i8.i
+  %res.i = extractvalue { i64, i1 } %addo.i, 0
+  br label %"$apply1.0.exit"
+
+"$apply1.0.exit":                                 ; preds = %cont4, %i13.i, %trap.i, %cont1.i
+  %common.ret.op.i = phi i64 [ 0, %cont4 ], [ %spec.select.i, %i13.i ], [ 0, %trap.i ], [ %res.i, %cont1.i ]
   tail call void @rt_leave(ptr %0)
   %tail = tail call i64 @rt_tail(ptr %0, i64 %1)
   %guard8 = tail call i64 @rt_faulted(ptr %0)
@@ -444,8 +484,10 @@ declare void @rt_leave(ptr) local_unnamed_addr
 
 declare i64 @rt_faulted(ptr) local_unnamed_addr
 
+declare i64 @rt_trap(ptr, i64) local_unnamed_addr
+
 ; Function Attrs: mustprogress nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
-declare i64 @llvm.uadd.sat.i64(i64, i64) #0
+declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64) #0
 
 define i64 @"$main"(ptr %0) local_unnamed_addr {
 prologue:
@@ -454,8 +496,8 @@ prologue:
   %trip.not = icmp eq i64 %guard, 0
   br i1 %trip.not, label %cont, label %common.ret
 
-common.ret:                                       ; preds = %prologue, %cont, %cont4, %cont8, %cont11, %cont14, %cont18, %cont22, %cont26, %cont30, %cont33, %cont41
-  %common.ret.op = phi i64 [ %sadd, %cont41 ], [ 0, %cont33 ], [ 0, %cont30 ], [ 0, %cont26 ], [ 0, %cont22 ], [ 0, %cont18 ], [ 0, %cont14 ], [ 0, %cont11 ], [ 0, %cont8 ], [ 0, %cont4 ], [ 0, %cont ], [ 0, %prologue ]
+common.ret:                                       ; preds = %prologue, %cont, %cont4, %cont8, %cont11, %cont14, %cont18, %cont22, %cont26, %cont30, %cont33, %trap, %cont42
+  %common.ret.op = phi i64 [ %res, %cont42 ], [ 0, %trap ], [ 0, %cont33 ], [ 0, %cont30 ], [ 0, %cont26 ], [ 0, %cont22 ], [ 0, %cont18 ], [ 0, %cont14 ], [ 0, %cont11 ], [ 0, %cont8 ], [ 0, %cont4 ], [ 0, %cont ], [ 0, %prologue ]
   ret i64 %common.ret.op
 
 cont:                                             ; preds = %prologue
@@ -521,7 +563,16 @@ cont33:                                           ; preds = %cont30
   br i1 %trip40.not, label %cont41, label %common.ret
 
 cont41:                                           ; preds = %cont33
-  %sadd = tail call i64 @llvm.uadd.sat.i64(i64 %head, i64 %head38)
+  %addo = tail call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %head, i64 %head38)
+  %ovf = extractvalue { i64, i1 } %addo, 1
+  br i1 %ovf, label %trap, label %cont42
+
+trap:                                             ; preds = %cont41
+  %trap43 = tail call i64 @rt_trap(ptr %0, i64 0)
+  br label %common.ret
+
+cont42:                                           ; preds = %cont41
+  %res = extractvalue { i64, i1 } %addo, 0
   br label %common.ret
 }
 
@@ -553,22 +604,31 @@ cont4:                                            ; preds = %cont
   br i1 %trip.not.i, label %cont.i, label %"$apply1.0.exit"
 
 i8.i:                                             ; preds = %cont.i
-  %sadd.i = tail call i64 @llvm.uadd.sat.i64(i64 %head, i64 1)
-  br label %"$apply1.0.exit"
+  %addo.i = tail call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %head, i64 1)
+  %ovf.i = extractvalue { i64, i1 } %addo.i, 1
+  br i1 %ovf.i, label %trap.i, label %cont1.i
 
 i13.i:                                            ; preds = %cont.i
-  %head1.i = tail call i64 @rt_head(ptr %0, i64 0)
-  %guard2.i = tail call i64 @rt_faulted(ptr %0)
-  %trip3.not.i = icmp eq i64 %guard2.i, 0
-  %spec.select.i = select i1 %trip3.not.i, i64 %head1.i, i64 0
+  %head3.i = tail call i64 @rt_head(ptr %0, i64 0)
+  %guard4.i = tail call i64 @rt_faulted(ptr %0)
+  %trip5.not.i = icmp eq i64 %guard4.i, 0
+  %spec.select.i = select i1 %trip5.not.i, i64 %head3.i, i64 0
   br label %"$apply1.0.exit"
 
 cont.i:                                           ; preds = %cont4
   %cmp.not.i = icmp eq i64 %head.i, 0
   br i1 %cmp.not.i, label %i8.i, label %i13.i
 
-"$apply1.0.exit":                                 ; preds = %cont4, %i8.i, %i13.i
-  %common.ret.op.i = phi i64 [ 0, %cont4 ], [ %spec.select.i, %i13.i ], [ %sadd.i, %i8.i ]
+trap.i:                                           ; preds = %i8.i
+  %trap2.i = tail call i64 @rt_trap(ptr %0, i64 0)
+  br label %"$apply1.0.exit"
+
+cont1.i:                                          ; preds = %i8.i
+  %res.i = extractvalue { i64, i1 } %addo.i, 0
+  br label %"$apply1.0.exit"
+
+"$apply1.0.exit":                                 ; preds = %cont4, %i13.i, %trap.i, %cont1.i
+  %common.ret.op.i = phi i64 [ 0, %cont4 ], [ %spec.select.i, %i13.i ], [ 0, %trap.i ], [ %res.i, %cont1.i ]
   tail call void @rt_leave(ptr %0)
   %tail = tail call i64 @rt_tail(ptr %0, i64 %1)
   %guard8 = tail call i64 @rt_faulted(ptr %0)
@@ -654,8 +714,10 @@ declare void @rt_leave(ptr) local_unnamed_addr
 
 declare i64 @rt_faulted(ptr) local_unnamed_addr
 
+declare i64 @rt_trap(ptr, i64) local_unnamed_addr
+
 ; Function Attrs: mustprogress nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
-declare i64 @llvm.uadd.sat.i64(i64, i64) #0
+declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64) #0
 
 ; Function Attrs: optsize
 define i64 @"$main"(ptr %0) local_unnamed_addr #1 {
@@ -665,8 +727,8 @@ prologue:
   %trip.not = icmp eq i64 %guard, 0
   br i1 %trip.not, label %cont, label %common.ret
 
-common.ret:                                       ; preds = %prologue, %cont, %cont4, %cont8, %cont11, %cont14, %cont18, %cont22, %cont26, %cont30, %cont33, %cont41
-  %common.ret.op = phi i64 [ %sadd, %cont41 ], [ 0, %cont33 ], [ 0, %cont30 ], [ 0, %cont26 ], [ 0, %cont22 ], [ 0, %cont18 ], [ 0, %cont14 ], [ 0, %cont11 ], [ 0, %cont8 ], [ 0, %cont4 ], [ 0, %cont ], [ 0, %prologue ]
+common.ret:                                       ; preds = %prologue, %cont, %cont4, %cont8, %cont11, %cont14, %cont18, %cont22, %cont26, %cont30, %cont33, %trap, %cont42
+  %common.ret.op = phi i64 [ %res, %cont42 ], [ 0, %trap ], [ 0, %cont33 ], [ 0, %cont30 ], [ 0, %cont26 ], [ 0, %cont22 ], [ 0, %cont18 ], [ 0, %cont14 ], [ 0, %cont11 ], [ 0, %cont8 ], [ 0, %cont4 ], [ 0, %cont ], [ 0, %prologue ]
   ret i64 %common.ret.op
 
 cont:                                             ; preds = %prologue
@@ -732,7 +794,16 @@ cont33:                                           ; preds = %cont30
   br i1 %trip40.not, label %cont41, label %common.ret
 
 cont41:                                           ; preds = %cont33
-  %sadd = tail call i64 @llvm.uadd.sat.i64(i64 %head, i64 %head38)
+  %addo = tail call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %head, i64 %head38)
+  %ovf = extractvalue { i64, i1 } %addo, 1
+  br i1 %ovf, label %trap, label %cont42
+
+trap:                                             ; preds = %cont41
+  %trap43 = tail call i64 @rt_trap(ptr %0, i64 0)
+  br label %common.ret
+
+cont42:                                           ; preds = %cont41
+  %res = extractvalue { i64, i1 } %addo, 0
   br label %common.ret
 }
 
@@ -765,22 +836,31 @@ cont4:                                            ; preds = %cont
   br i1 %trip.not.i, label %cont.i, label %"$apply1.0.exit"
 
 i8.i:                                             ; preds = %cont.i
-  %sadd.i = tail call i64 @llvm.uadd.sat.i64(i64 %head, i64 1)
-  br label %"$apply1.0.exit"
+  %addo.i = tail call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %head, i64 1)
+  %ovf.i = extractvalue { i64, i1 } %addo.i, 1
+  br i1 %ovf.i, label %trap.i, label %cont1.i
 
 i13.i:                                            ; preds = %cont.i
-  %head1.i = tail call i64 @rt_head(ptr %0, i64 0)
-  %guard2.i = tail call i64 @rt_faulted(ptr %0)
-  %trip3.not.i = icmp eq i64 %guard2.i, 0
-  %spec.select.i = select i1 %trip3.not.i, i64 %head1.i, i64 0
+  %head3.i = tail call i64 @rt_head(ptr %0, i64 0)
+  %guard4.i = tail call i64 @rt_faulted(ptr %0)
+  %trip5.not.i = icmp eq i64 %guard4.i, 0
+  %spec.select.i = select i1 %trip5.not.i, i64 %head3.i, i64 0
   br label %"$apply1.0.exit"
 
 cont.i:                                           ; preds = %cont4
   %cmp.not.i = icmp eq i64 %head.i, 0
   br i1 %cmp.not.i, label %i8.i, label %i13.i
 
-"$apply1.0.exit":                                 ; preds = %cont4, %i8.i, %i13.i
-  %common.ret.op.i = phi i64 [ 0, %cont4 ], [ %spec.select.i, %i13.i ], [ %sadd.i, %i8.i ]
+trap.i:                                           ; preds = %i8.i
+  %trap2.i = tail call i64 @rt_trap(ptr %0, i64 0)
+  br label %"$apply1.0.exit"
+
+cont1.i:                                          ; preds = %i8.i
+  %res.i = extractvalue { i64, i1 } %addo.i, 0
+  br label %"$apply1.0.exit"
+
+"$apply1.0.exit":                                 ; preds = %cont4, %i13.i, %trap.i, %cont1.i
+  %common.ret.op.i = phi i64 [ 0, %cont4 ], [ %spec.select.i, %i13.i ], [ 0, %trap.i ], [ %res.i, %cont1.i ]
   tail call void @rt_leave(ptr %0)
   %tail = tail call i64 @rt_tail(ptr %0, i64 %1)
   %guard8 = tail call i64 @rt_faulted(ptr %0)
@@ -868,8 +948,10 @@ declare void @rt_leave(ptr) local_unnamed_addr
 
 declare i64 @rt_faulted(ptr) local_unnamed_addr
 
+declare i64 @rt_trap(ptr, i64) local_unnamed_addr
+
 ; Function Attrs: mustprogress nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
-declare i64 @llvm.uadd.sat.i64(i64, i64) #0
+declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64) #0
 
 ; Function Attrs: minsize optsize
 define i64 @"$main"(ptr %0) local_unnamed_addr #1 {
@@ -879,8 +961,8 @@ prologue:
   %trip.not = icmp eq i64 %guard, 0
   br i1 %trip.not, label %cont, label %common.ret
 
-common.ret:                                       ; preds = %prologue, %cont, %cont4, %cont8, %cont11, %cont14, %cont18, %cont22, %cont26, %cont30, %ap2.12.exit, %cont41
-  %common.ret.op = phi i64 [ %sadd, %cont41 ], [ 0, %ap2.12.exit ], [ 0, %cont30 ], [ 0, %cont26 ], [ 0, %cont22 ], [ 0, %cont18 ], [ 0, %cont14 ], [ 0, %cont11 ], [ 0, %cont8 ], [ 0, %cont4 ], [ 0, %cont ], [ 0, %prologue ]
+common.ret:                                       ; preds = %prologue, %cont, %cont4, %cont8, %cont11, %cont14, %cont18, %cont22, %cont26, %cont30, %ap2.12.exit, %trap, %cont42
+  %common.ret.op = phi i64 [ %res, %cont42 ], [ 0, %trap ], [ 0, %ap2.12.exit ], [ 0, %cont30 ], [ 0, %cont26 ], [ 0, %cont22 ], [ 0, %cont18 ], [ 0, %cont14 ], [ 0, %cont11 ], [ 0, %cont8 ], [ 0, %cont4 ], [ 0, %cont ], [ 0, %prologue ]
   ret i64 %common.ret.op
 
 cont:                                             ; preds = %prologue
@@ -983,7 +1065,16 @@ ap2.12.exit:                                      ; preds = %cont33, %"$apply2.8
   br i1 %trip40.not, label %cont41, label %common.ret
 
 cont41:                                           ; preds = %ap2.12.exit
-  %sadd = tail call i64 @llvm.uadd.sat.i64(i64 %head, i64 %head38)
+  %addo = tail call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %head, i64 %head38)
+  %ovf = extractvalue { i64, i1 } %addo, 1
+  br i1 %ovf, label %trap, label %cont42
+
+trap:                                             ; preds = %cont41
+  %trap43 = tail call i64 @rt_trap(ptr %0, i64 0)
+  br label %common.ret
+
+cont42:                                           ; preds = %cont41
+  %res = extractvalue { i64, i1 } %addo, 0
   br label %common.ret
 }
 
@@ -1016,22 +1107,31 @@ cont4:                                            ; preds = %cont
   br i1 %trip.not.i, label %cont.i, label %"$apply1.0.exit"
 
 i8.i:                                             ; preds = %cont.i
-  %sadd.i = tail call i64 @llvm.uadd.sat.i64(i64 %head, i64 1)
-  br label %"$apply1.0.exit"
+  %addo.i = tail call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %head, i64 1)
+  %ovf.i = extractvalue { i64, i1 } %addo.i, 1
+  br i1 %ovf.i, label %trap.i, label %cont1.i
 
 i13.i:                                            ; preds = %cont.i
-  %head1.i = tail call i64 @rt_head(ptr %0, i64 0)
-  %guard2.i = tail call i64 @rt_faulted(ptr %0)
-  %trip3.not.i = icmp eq i64 %guard2.i, 0
-  %spec.select.i = select i1 %trip3.not.i, i64 %head1.i, i64 0
+  %head3.i = tail call i64 @rt_head(ptr %0, i64 0)
+  %guard4.i = tail call i64 @rt_faulted(ptr %0)
+  %trip5.not.i = icmp eq i64 %guard4.i, 0
+  %spec.select.i = select i1 %trip5.not.i, i64 %head3.i, i64 0
   br label %"$apply1.0.exit"
 
 cont.i:                                           ; preds = %cont4
   %cmp.not.i = icmp eq i64 %head.i, 0
   br i1 %cmp.not.i, label %i8.i, label %i13.i
 
-"$apply1.0.exit":                                 ; preds = %cont4, %i8.i, %i13.i
-  %common.ret.op.i = phi i64 [ 0, %cont4 ], [ %spec.select.i, %i13.i ], [ %sadd.i, %i8.i ]
+trap.i:                                           ; preds = %i8.i
+  %trap2.i = tail call i64 @rt_trap(ptr %0, i64 0)
+  br label %"$apply1.0.exit"
+
+cont1.i:                                          ; preds = %i8.i
+  %res.i = extractvalue { i64, i1 } %addo.i, 0
+  br label %"$apply1.0.exit"
+
+"$apply1.0.exit":                                 ; preds = %cont4, %i13.i, %trap.i, %cont1.i
+  %common.ret.op.i = phi i64 [ 0, %cont4 ], [ %spec.select.i, %i13.i ], [ 0, %trap.i ], [ %res.i, %cont1.i ]
   tail call void @rt_leave(ptr %0)
   %tail = tail call i64 @rt_tail(ptr %0, i64 %1)
   %guard8 = tail call i64 @rt_faulted(ptr %0)

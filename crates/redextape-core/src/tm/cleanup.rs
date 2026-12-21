@@ -1587,11 +1587,11 @@ mod tests {
         cleanup(lower_program_mapped(&desugar(&prog.unwrap())).unwrap()).program
     }
 
-    /// A constant expression, and one behind a branch taken and one never taken, each fold to an `li`.
+    /// A constant expression, and one behind a branch taken and one never taken, each fold to an `ili`.
     #[test]
     fn constant_expression_folds_to_two_instructions() {
         for src in ["1 + 2 * 3", "if is_empty([1]) { 9 } else { 3 + 4 }", "if is_empty(nil) { 3 + 4 } else { 9 }"] {
-            assert_eq!(cleaned_source(src).code, vec![Instr::Li(Reg::Rr, 7), Instr::Halt], "{src}");
+            assert_eq!(cleaned_source(src).code, vec![Instr::LiInt(Reg::Rr, 7), Instr::Halt], "{src}");
         }
     }
 
@@ -1698,30 +1698,30 @@ mod tests {
             std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/src/examples/map-fold.rxml"))
                 .unwrap();
         let cases = [
-            (Language::Redextape, "1 + 2 * 3", [2, 38, 13]),
+            (Language::Redextape, "1 + 2 * 3", [2, 68, 13]),
             (
                 Language::Redextape,
                 "fn go(n, a, b) { if n == 0 { a * 10 + b } else { go(n - 1, b, a) } } go(3, 1, 2)",
-                [56, 37873, 12600],
+                [56, 118643, 15056],
             ),
-            (Language::Redextape, "fn f(x) { x + 1 } let a = f(1); let b = f(5); a * 10 + b", [21, 10048, 3586]),
-            (Language::Ml, map_fold.as_str(), [603, 1035047, 340065]),
+            (Language::Redextape, "fn f(x) { x + 1 } let a = f(1); let b = f(5); a * 10 + b", [21, 39145, 5151]),
+            (Language::Ml, map_fold.as_str(), [603, 1075564, 340191]),
             // The loop's bound is a copy of a known `i`, and stays a copy that shares `i`'s register.
             (
                 Language::Redextape,
-                "let i = 3; let mut s = 0; for i in 0..i { s = s + i; } s + i * 10",
+                "let i: Nat = 3; let mut s = 0; for i in 0..i { s = s + i; } s + i * 10",
                 [33, 35450, 5900],
             ),
             // `List.rev`'s tail call of its helper becomes a jump, and the helper's loop keeps its own
             // registers rather than sharing names with `List.rev`'s.
-            (Language::Ml, "let main = List.rev [1; 2; 3]", [109, 39926, 20813]),
+            (Language::Ml, "let main = List.rev [1; 2; 3]", [109, 40658, 20813]),
             // Two functions that tail-call each other, each called from `$main`, each with a copy of the
             // pair.
             (
                 Language::Redextape,
                 "fn is_even(n) { if n == 0 { true } else { is_odd(n - 1) } } \
                  fn is_odd(n) { if n == 0 { false } else { is_even(n - 1) } } is_even(4) && is_odd(5)",
-                [96, 12044, 7822],
+                [96, 32804, 7957],
             ),
         ];
         let got: Vec<[u64; 3]> = cases.iter().map(|(language, src, _)| steps(*language, src)).collect();
@@ -1778,14 +1778,14 @@ mod tests {
     #[test]
     fn cse_eliminates_duplicate_pure_ops_and_keeps_side_effects() {
         use Instr::{Bin, Box, Call, Cons, Halt, Li, Mov, Nil, Ret};
-        let sum_squared = cleaned_source("fn f(a, b) { (a + b) * (b + a) } f(3, 4)");
+        let sum_squared = cleaned_source("fn f(a: Nat, b: Nat) { (a + b) * (b + a) } f(3, 4)");
         assert_eq!(count(&sum_squared, |i| matches!(i, Bin(BinOp::Add, ..))), 1, "`a + b` and `b + a` are one sum");
         assert_eq!(result_of(&sum_squared), 49);
-        let halves = cleaned_source("fn f(a, b) { a / b + a / b } f(6, 2)");
+        let halves = cleaned_source("fn f(a: Nat, b: Nat) { a / b + a / b } f(6, 2)");
         assert_eq!(count(&halves, |i| matches!(i, Bin(BinOp::Div, ..))), 2, "a `div` can fault");
         assert_eq!(result_of(&halves), 6);
         let turned = cleaned_source(
-            "fn f(x, y) { let a = x > y; let b = y < x; if a { if b { 1 } else { 2 } } else { 3 } } f(3, 2)",
+            "fn f(x: Nat, y: Nat) { let a = x > y; let b = y < x; if a { if b { 1 } else { 2 } } else { 3 } } f(3, 2)",
         );
         assert_eq!(count(&turned, |i| matches!(i, Bin(BinOp::Gt | BinOp::Lt, ..))), 1, "`x > y` is `y < x`");
         assert_eq!(result_of(&turned), 1);

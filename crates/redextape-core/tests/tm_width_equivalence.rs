@@ -56,7 +56,7 @@ const ODD_WIDTHS: &[usize] = &[0, 1, 2, 3, 5, 7, 9, 13, 31, 33, 64, 65, 100];
 /// programs can run the search off the ceiling. Leaves here reach 69, above `MAX_FIELD_WIDTH`, so
 /// `Overflow` is a reachable outcome and must be reported identically by both entry points.
 fn arb_wide_ranging_expr() -> impl Strategy<Value = String> {
-    let leaf = (0u64..70).prop_map(|n| n.to_string());
+    let leaf = (0u64..70).prop_map(|n| format!("{{ let v: Nat = {n}; v }}"));
     leaf.prop_recursive(3, 8, 3, |inner| {
         prop_oneof![
             (inner.clone(), inner.clone()).prop_map(|(a, b)| format!("({a} + {b})")),
@@ -234,17 +234,17 @@ fn the_wide_ranging_generator_for_binary_reaches_more_than_one_width() {
 #[test]
 fn overflow_is_driven_by_stored_values_not_the_result() {
     // Result 0, but the literal 64 must be stored to compare it — and 64 does not fit 64 cells.
-    let core = desugar(&parse("if 64 == 0 { 1 } else { 0 }").0.expect("parses"));
+    let core = desugar(&parse("let a: Nat = 64; if a == 0 { 1 } else { 0 }").0.expect("parses"));
     assert!(matches!(run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0, TmRun::Overflow));
 
     // Result 0, intermediate 60: needs a 64-cell field despite answering 0.
-    let core = desugar(&parse("60 - 60").0.expect("parses"));
+    let core = desugar(&parse("let a: Nat = 60; a - 60").0.expect("parses"));
     let (outcome, width) = run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS);
     assert!(matches!(outcome, TmRun::Ran { .. }));
     assert_eq!(width, Some(64), "the intermediate 60 sets the width, not the answer 0");
 
     // Result 1, intermediate 30: width comes from 30, not from 1.
-    let core = desugar(&parse("if 30 > 29 { 1 } else { 0 }").0.expect("parses"));
+    let core = desugar(&parse("let a: Nat = 30; if a > 29 { 1 } else { 0 }").0.expect("parses"));
     let (_, width) = run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS);
     assert_eq!(width, Some(32), "the operands set the width, not the 0/1 answer");
 }
@@ -389,7 +389,7 @@ fn every_field_width_reaches_a_defined_outcome() {
 /// them and returned nonsense.
 #[test]
 fn degenerate_widths_refuse_rather_than_miscompute() {
-    let core = desugar(&parse("1 + 2").0.expect("parses"));
+    let core = desugar(&parse("let a: Nat = 1; a + 2").0.expect("parses"));
     for w in [0usize, 1, 2] {
         assert!(
             matches!(run_tm_at(&core, &Unary::at(w), TM_DEFAULT_CAPS), TmRun::Overflow),
@@ -400,7 +400,7 @@ fn degenerate_widths_refuse_rather_than_miscompute() {
     assert!(matches!(run_tm_at(&core, &Unary::at(4), TM_DEFAULT_CAPS), TmRun::Ran { .. }));
 
     // At width 1 the only representable value is 0, and a program producing it must still work.
-    let zero = desugar(&parse("3 - 5").0.expect("parses"));
+    let zero = desugar(&parse("let a: Nat = 3; a - 5").0.expect("parses"));
     assert!(
         matches!(run_tm_at(&zero, &Unary::at(1), TM_DEFAULT_CAPS), TmRun::Overflow),
         "the literals 3 and 5 do not fit a 1-cell field even though the RESULT is 0"
@@ -412,7 +412,7 @@ fn degenerate_widths_refuse_rather_than_miscompute() {
 /// (capacity 2) and first succeeds at width 2 (capacity 4) — not width 4, `Unary`'s boundary above.
 #[test]
 fn degenerate_widths_refuse_rather_than_miscompute_binary() {
-    let core = desugar(&parse("1 + 2").0.expect("parses"));
+    let core = desugar(&parse("let a: Nat = 1; a + 2").0.expect("parses"));
     for w in [0usize, 1] {
         assert!(
             matches!(run_tm_at(&core, &Binary::at(w), TM_DEFAULT_CAPS), TmRun::Overflow),
@@ -425,7 +425,7 @@ fn degenerate_widths_refuse_rather_than_miscompute_binary() {
 
     // At width 0 the only representable value is 0 (capacity 1); the literals 3 and 5 do not fit even
     // though the RESULT of `3 - 5` (monus) is 0.
-    let zero = desugar(&parse("3 - 5").0.expect("parses"));
+    let zero = desugar(&parse("let a: Nat = 3; a - 5").0.expect("parses"));
     assert!(
         matches!(run_tm_at(&zero, &Binary::at(0), TM_DEFAULT_CAPS), TmRun::Overflow),
         "the literals 3 and 5 do not fit a 0-cell binary field even though the RESULT is 0"
@@ -708,13 +708,13 @@ fn step_count_is_non_decreasing_in_the_field_width() {
     const PROGRAMS: &[&str] = &[
         "1 + 2 * 3",
         "3 - 5",
-        "if 2 > 1 { 10 } else { 20 }",
+        "if 2 > 1 { let a: Nat = 10; a } else { 20 }",
         "let mut n = 4; let mut acc = 0; while n > 0 { acc = acc + 1; n = n - 1; } acc",
-        "fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)",
+        "fn sum(n: Nat) -> Nat { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)",
         "[1, 2, 3]",
         "head(tail(cons(1, cons(2, nil))))",
         "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } fn add1(x) { x + 1 } [3, 1, 2].map(add1)",
-        "let mut c = 0; fn ap(f, x) { f(x) } ap(|x| { c = c + x; c }, 5) + c",
+        "let mut c: Nat = 0; fn ap(f, x) { f(x) } ap(|x| { c = c + x; c }, 5) + c",
     ];
     for src in PROGRAMS {
         let (prog, ds) = parse(src);
@@ -785,7 +785,7 @@ fn a_capping_program_caps_at_every_width() {
 /// differ on a program whose values do not fit the narrowest width.
 #[test]
 fn run_tm_fitted_and_run_tm_at_are_genuinely_different_entry_points() {
-    let core = desugar(&parse("let x = 40; x + 2").0.expect("parses"));
+    let core = desugar(&parse("let x: Nat = 40; x + 2").0.expect("parses"));
     for (name, enc) in encodings_at(MIN_FIELD_WIDTH) {
         assert!(matches!(run_tm_at(&core, enc.as_ref(), TM_DEFAULT_CAPS), TmRun::Overflow), "{name}");
     }

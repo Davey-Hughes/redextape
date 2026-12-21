@@ -68,10 +68,6 @@
         },
         {
           "type": "STRING",
-          "value": "int"
-        },
-        {
-          "type": "STRING",
           "value": "long"
         },
         {
@@ -219,6 +215,10 @@
                       },
                       {
                         "type": "SYMBOL",
+                        "name": "negative_number"
+                      },
+                      {
+                        "type": "SYMBOL",
                         "name": "char"
                       }
                     ]
@@ -230,6 +230,19 @@
               "type": "BLANK"
             }
           ]
+        }
+      ]
+    },
+    "negative_number": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "-"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "number"
         }
       ]
     },
@@ -637,6 +650,10 @@
     "primitive_type": {
       "type": "CHOICE",
       "members": [
+        {
+          "type": "STRING",
+          "value": "int"
+        },
         {
           "type": "STRING",
           "value": "nat"
@@ -1102,6 +1119,10 @@
               {
                 "type": "SYMBOL",
                 "name": "number"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "negative_number"
               },
               {
                 "type": "SYMBOL",
@@ -2129,6 +2150,14 @@
         },
         {
           "type": "SYMBOL",
+          "name": "neg_expression"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "cast_expression"
+        },
+        {
+          "type": "SYMBOL",
           "name": "member_expression"
         },
         {
@@ -2244,6 +2273,78 @@
                   "name": "list"
                 }
               ]
+            }
+          }
+        ]
+      }
+    },
+    "neg_expression": {
+      "type": "PREC",
+      "value": 7,
+      "content": {
+        "type": "SEQ",
+        "members": [
+          {
+            "type": "STRING",
+            "value": "-"
+          },
+          {
+            "type": "FIELD",
+            "name": "operand",
+            "content": {
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "SYMBOL",
+                  "name": "_operand"
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "list"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "cast_expression": {
+      "type": "PREC",
+      "value": 7,
+      "content": {
+        "type": "SEQ",
+        "members": [
+          {
+            "type": "STRING",
+            "value": "("
+          },
+          {
+            "type": "FIELD",
+            "name": "type",
+            "content": {
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "STRING",
+                  "value": "int"
+                },
+                {
+                  "type": "STRING",
+                  "value": "nat"
+                }
+              ]
+            }
+          },
+          {
+            "type": "STRING",
+            "value": ")"
+          },
+          {
+            "type": "FIELD",
+            "name": "operand",
+            "content": {
+              "type": "SYMBOL",
+              "name": "_operand"
             }
           }
         ]
@@ -2722,6 +2823,10 @@
       },
       {
         "type": "STRING",
+        "value": "int"
+      },
+      {
+        "type": "STRING",
         "value": "nat"
       },
       {
@@ -2775,10 +2880,6 @@
       {
         "type": "STRING",
         "value": "inline"
-      },
-      {
-        "type": "STRING",
-        "value": "int"
       },
       {
         "type": "STRING",

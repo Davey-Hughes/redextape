@@ -41,8 +41,8 @@ type Line = { readonly example: string; readonly name: string; holds(): void }
 /** **THE LINE THE BAR CARRIES.** `sum_to(5)` ends, so its line is the step count alone and no continue button shows. */
 const LINES: readonly Line[] = [
   {
-    example: 'sum-to',
-    name: 'sum_to(5)’s short line',
+    example: 'closure',
+    name: 'a closure’s short line',
     holds: () => {
       expect(stepText(), 'precondition: the short line').toMatch(/^step [\d,]+ of [\d,]+$/)
       expect(isShown(extend()), 'precondition: no continue button').toBe(false)

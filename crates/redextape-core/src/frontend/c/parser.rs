@@ -10,7 +10,7 @@
 //!
 //! `struct` and `enum` declarations stand at the top level, before the functions in the program, so
 //! they never split the functions' run. They are read first, so a tag or an enumerator can be used
-//! above its declaration as a function can: a use of an enumerator is `Expr::NatConst`, its value
+//! above its declaration as a function can: a use of an enumerator is `Expr::IntConst`, its value
 //! already known. A `switch` is a `Match` over its sections, `default` moved last.
 //!
 //! Every refusal names its construct at its span. Recovery skips a statement it cannot read to its
@@ -18,8 +18,8 @@
 
 use super::lexer::{Tok, Token, lex};
 use crate::ast::{
-    BinOp, Block, Expr, FieldInit, MatchArm, MatchForm, NatConstItem, Param, Pattern, PatternKind, Program, Stmt,
-    TypeExpr, TypeExprKind, TypeParam,
+    BinOp, Block, CastTarget, Expr, FieldInit, IntConstItem, MatchArm, MatchForm, Param, Pattern, PatternKind, Program,
+    Stmt, TypeExpr, TypeExprKind, TypeParam,
 };
 use crate::diagnostic::Diagnostic;
 use crate::language::Language;
@@ -45,12 +45,12 @@ const MAX_EXPANDED_DEPTH: u32 = 24;
 
 /// Reserved words that stand where a type does, refused as that type.
 const TYPE_WORDS: &[&str] = &[
-    "auto", "const", "double", "extern", "float", "inline", "int", "long", "register", "restrict", "short", "signed",
+    "auto", "const", "double", "extern", "float", "inline", "long", "register", "restrict", "short", "signed",
     "static", "unsigned", "volatile",
 ];
 
-/// The type words a `nat` replaces, which the refusal suggests.
-const NAT_WORDS: &[&str] = &["int", "long", "short", "signed", "unsigned"];
+/// The type words an `int` or `nat` replaces, which the refusal suggests.
+const NAT_WORDS: &[&str] = &["long", "short", "signed", "unsigned"];
 
 pub(crate) fn parse(src: &str) -> Parsed {
     parse_as(src, false)
@@ -167,7 +167,7 @@ impl TagKind {
 /// A declared enumerator: its value and the tag of its `enum`, `None` for an anonymous one.
 #[derive(Clone)]
 struct Enumerator {
-    value: u64,
+    value: i64,
     owner: Option<String>,
     /// Whether `owner` is the typedef that names an untagged `enum`, rather than its tag.
     by_typedef: bool,
@@ -518,38 +518,48 @@ impl Parser<'_> {
             return Err(unsupported(var.span, "a global variable"));
         }
         let semi = self.expect(Tok::Semi, "`;` after the `}`")?;
-        Ok(Stmt::NatConsts { name, items, span: kw.span.merge(semi.span) })
+        Ok(Stmt::IntConsts { name, items, span: kw.span.merge(semi.span) })
     }
 
-    /// `{ A, B = 5, C = '+' }` at the cursor, the enumerators of the `enum` tagged `owner`.
-    fn enumerators(&mut self, owner: Option<&str>) -> PResult<Vec<NatConstItem>> {
+    /// `{ A, B = -1, C = '+' }` at the cursor, the enumerators of the `enum` tagged `owner`.
+    fn enumerators(&mut self, owner: Option<&str>) -> PResult<Vec<IntConstItem>> {
         let open = self.bump();
         let mut items = Vec::new();
-        let mut next = Some(0u64);
+        let mut next = Some(0i64);
         while !self.at(Tok::RBrace) {
             let id = self.expect(Tok::Ident, "an enumerator name")?;
             let text = self.text(id.span).to_string();
             let (value, span) = if self.eat(Tok::Assign).is_some() {
-                let n = self.peek();
-                let after = self.peek_at(1).kind;
-                if !matches!(n.kind, Tok::Nat(_) | Tok::Char) || !matches!(after, Tok::Comma | Tok::RBrace) {
-                    let mut end = n.span;
+                let minus = self.at(Tok::Minus).then(|| self.peek());
+                let n = if minus.is_some() { self.peek_at(1) } else { self.peek() };
+                let after = if minus.is_some() { self.peek_at(2).kind } else { self.peek_at(1).kind };
+                let valid = if minus.is_some() {
+                    matches!(n.kind, Tok::Nat(_))
+                } else {
+                    matches!(n.kind, Tok::Nat(_) | Tok::Char)
+                };
+                if !valid || !matches!(after, Tok::Comma | Tok::RBrace) {
+                    let start = self.peek().span;
+                    let mut end = start;
                     while !matches!(self.peek().kind, Tok::Comma | Tok::RBrace | Tok::Semi | Tok::Eof) {
                         end = self.bump().span;
                     }
                     return Err(Diagnostic::error(
-                        n.span.merge(end),
+                        start.merge(end),
                         "an enumerator's value is a decimal number or a character: `A = 3`",
                     ));
+                }
+                if minus.is_some() {
+                    self.bump();
                 }
                 self.bump();
                 let value = if n.kind == Tok::Char {
                     // A refused character was reported by the lexer; its enumerator still counts on.
-                    self.literal(n).and_then(|chars| chars.first().map(|(c, _)| u64::from(u32::from(*c)))).unwrap_or(0)
+                    self.literal(n).and_then(|chars| chars.first().map(|(c, _)| i64::from(u32::from(*c)))).unwrap_or(0)
                 } else {
-                    self.checked_decimal(n).unwrap_or_else(|d| {
+                    self.checked_signed_decimal(minus, n).unwrap_or_else(|d| {
                         self.record(d);
-                        u64::MAX
+                        if minus.is_some() { i64::MIN } else { i64::MAX }
                     })
                 };
                 (value, id.span.merge(n.span))
@@ -557,9 +567,9 @@ impl Parser<'_> {
                 let value = next.unwrap_or_else(|| {
                     self.record(Diagnostic::error(
                         id.span,
-                        format!("`{text}` would be one past the largest `nat`, {}", u64::MAX),
+                        format!("`{text}` would be one past the largest `int`, {}", i64::MAX),
                     ));
-                    u64::MAX
+                    i64::MAX
                 });
                 (value, id.span)
             };
@@ -575,7 +585,7 @@ impl Parser<'_> {
                     Enumerator { value, owner: owner.map(str::to_owned), by_typedef: false, at: id.span },
                 );
             }
-            items.push(NatConstItem { name: text, name_span: id.span, value, span });
+            items.push(IntConstItem { name: text, name_span: id.span, value, span });
             if self.eat(Tok::Comma).is_none() {
                 break;
             }
@@ -593,6 +603,23 @@ impl Parser<'_> {
         digits.parse().map_err(|_| {
             Diagnostic::error(token.span, format!("`{digits}` is larger than the largest `nat`, {}", u64::MAX))
         })
+    }
+
+    /// Signed `i64` bounds check for enumerators and negative `case` labels.
+    fn checked_signed_decimal(&self, minus: Option<Token>, token: Token) -> PResult<i64> {
+        let digits = self.text(token.span);
+        let Some(minus) = minus else {
+            return digits.parse().map_err(|_| {
+                Diagnostic::error(token.span, format!("`{digits}` is larger than the largest `int`, {}", i64::MAX))
+            });
+        };
+        match digits.parse::<u64>() {
+            Ok(v) if v <= i64::MIN.unsigned_abs() => Ok(v.cast_signed().wrapping_neg()),
+            _ => Err(Diagnostic::error(
+                minus.span.merge(token.span),
+                format!("`-{digits}` is smaller than the smallest `int`, {}", i64::MIN),
+            )),
+        }
     }
 
     /// `struct tag { T a; U b, c; };`: one type to each member declaration.
@@ -753,7 +780,7 @@ impl Parser<'_> {
                             e.by_typedef = true;
                         }
                     }
-                    Stmt::NatConsts { name: Some((alias, name.span)), items, span }
+                    Stmt::IntConsts { name: Some((alias, name.span)), items, span }
                 }
             }]);
         };
@@ -775,7 +802,7 @@ impl Parser<'_> {
                 }
                 Stmt::RecordType { name: tag_name, name_span: tag.span, type_params: Vec::new(), fields, span }
             }
-            TagKind::Enum => Stmt::NatConsts { name: Some((tag_name, tag.span)), items, span },
+            TagKind::Enum => Stmt::IntConsts { name: Some((tag_name, tag.span)), items, span },
         };
         let mut out = vec![declared];
         out.extend(alias);
@@ -1021,7 +1048,9 @@ impl Parser<'_> {
     fn at_type(&self) -> bool {
         let t = self.peek();
         match t.kind {
-            Tok::NatTy | Tok::CharTy | Tok::BoolTy | Tok::ListTy | Tok::Void | Tok::Struct | Tok::Enum => true,
+            Tok::NatTy | Tok::IntTy | Tok::CharTy | Tok::BoolTy | Tok::ListTy | Tok::Void | Tok::Struct | Tok::Enum => {
+                true
+            }
             Tok::Reserved => {
                 let w = self.text(t.span);
                 TYPE_WORDS.contains(&w) || w == "union"
@@ -1057,7 +1086,7 @@ impl Parser<'_> {
             next += 2;
         }
         let named = self.peek_at(next);
-        if matches!(named.kind, Tok::NatTy | Tok::CharTy | Tok::BoolTy | Tok::Void)
+        if matches!(named.kind, Tok::NatTy | Tok::IntTy | Tok::CharTy | Tok::BoolTy | Tok::Void)
             || (named.kind == Tok::Ident && self.typedefs.contains_key(self.text(named.span)))
         {
             next += 1;
@@ -1104,7 +1133,11 @@ impl Parser<'_> {
                 self.bump();
                 Ok(TypeExpr { kind: named("Nat", Vec::new()), span: t.span })
             }
-            // The tree keeps the written word, which typeck reads as `Nat` and hover writes back.
+            Tok::IntTy => {
+                self.bump();
+                Ok(TypeExpr { kind: named("Int", Vec::new()), span: t.span })
+            }
+            // The tree keeps the written word, which typeck reads as `Int` and hover writes back.
             Tok::CharTy => {
                 self.bump();
                 Ok(TypeExpr { kind: named("char", Vec::new()), span: t.span })
@@ -1185,10 +1218,10 @@ impl Parser<'_> {
                 while self.at(Tok::Reserved) && TYPE_WORDS.contains(&self.text(self.peek().span)) {
                     span = span.merge(self.bump().span);
                 }
-                let hint = if NAT_WORDS.contains(&word.as_str()) { ": use `nat`" } else { "" };
+                let hint = if NAT_WORDS.contains(&word.as_str()) { ": use `int` or `nat`" } else { "" };
                 self.record(Diagnostic::error(t.span, format!("`{word}` is not supported in rxC{hint}")));
                 // A qualifier such as `static` or `const` before a written type leaves that type.
-                if matches!(self.peek().kind, Tok::NatTy | Tok::CharTy | Tok::BoolTy | Tok::ListTy) {
+                if matches!(self.peek().kind, Tok::NatTy | Tok::IntTy | Tok::CharTy | Tok::BoolTy | Tok::ListTy) {
                     return self.ty_inner();
                 }
                 Ok(TypeExpr { kind: TypeExprKind::Infer, span })
@@ -1562,7 +1595,7 @@ impl Parser<'_> {
             return Err(Diagnostic::error(open.span, "block nested too deeply"));
         }
         let mut sections: Vec<Section> = Vec::new();
-        let mut seen: HashSet<u64> = HashSet::new();
+        let mut seen: HashSet<i128> = HashSet::new();
         let mut default: Option<Span> = None;
         while !self.at(Tok::RBrace) && !self.at(Tok::Eof) {
             let t = self.peek();
@@ -1705,9 +1738,11 @@ impl Parser<'_> {
 
     /// The value after `case`: a decimal number, a character or an enumerator, each once in a `switch`.
     /// `None` once refused, the refusal recorded.
-    fn case_label(&mut self, seen: &mut HashSet<u64>) -> Option<Pattern> {
+    fn case_label(&mut self, seen: &mut HashSet<i128>) -> Option<Pattern> {
         let first = self.peek();
+        let second = self.peek_at(1);
         let end = self.pos + 1;
+        let neg_end = self.pos + 2;
         let label = match self.expr() {
             // A character's value is its code, which its token does not spell in digits.
             Ok(Expr::Nat { value, span }) if self.pos == end && first.kind == Tok::Char => {
@@ -1720,10 +1755,24 @@ impl Parser<'_> {
                     return None;
                 }
             },
+            Ok(Expr::Neg { ref operand, span })
+                if self.pos == neg_end
+                    && first.kind == Tok::Minus
+                    && matches!(second.kind, Tok::Nat(_))
+                    && matches!(operand.as_ref(), Expr::Nat { .. }) =>
+            {
+                match self.checked_signed_decimal(Some(first), second) {
+                    Ok(value) => Pattern { kind: PatternKind::Int(value), span },
+                    Err(d) => {
+                        self.record(d);
+                        return None;
+                    }
+                }
+            }
             // A refused character, reported by the lexer.
             Ok(Expr::Error { .. }) if self.pos == end => return None,
-            Ok(Expr::NatConst { ref name, value, span }) if self.pos == end => {
-                Pattern { kind: PatternKind::NatConst { name: name.clone(), value }, span }
+            Ok(Expr::IntConst { ref name, value, span }) if self.pos == end => {
+                Pattern { kind: PatternKind::IntConst { name: name.clone(), value }, span }
             }
             Ok(_) => {
                 let span = Span::new(first.span.start, self.prev_end());
@@ -1735,7 +1784,11 @@ impl Parser<'_> {
                 return None;
             }
         };
-        let (PatternKind::Nat(value) | PatternKind::NatConst { value, .. }) = label.kind else { return None };
+        let value = match label.kind {
+            PatternKind::Nat(value) => i128::from(value),
+            PatternKind::Int(value) | PatternKind::IntConst { value, .. } => i128::from(value),
+            _ => return None,
+        };
         if !seen.insert(value) {
             self.record(Diagnostic::error(label.span, format!("duplicate `case` value `{value}`")));
         }
@@ -1872,24 +1925,45 @@ impl Parser<'_> {
         }
     }
 
+    fn unary_operand(&mut self) -> PResult<Expr> {
+        self.descend();
+        let r = if self.depth > self.depth_limit {
+            Err(Diagnostic::error(self.peek().span, "expression nested too deeply"))
+        } else {
+            self.prefix()
+        };
+        self.depth -= 1;
+        r
+    }
+
     fn prefix(&mut self) -> PResult<Expr> {
         let t = self.peek();
         match t.kind {
             Tok::Bang => {
                 self.bump();
-                self.descend();
-                let r = if self.depth > self.depth_limit {
-                    Err(Diagnostic::error(self.peek().span, "expression nested too deeply"))
-                } else {
-                    self.prefix()
-                };
-                self.depth -= 1;
-                let operand = r?;
+                let operand = self.unary_operand()?;
                 let span = t.span.merge(operand.span());
                 Ok(Expr::Not { operand: Box::new(operand), span })
             }
             Tok::Minus => {
-                Err(Diagnostic::error(t.span, "unary `-` is not supported in rxC: a `nat` is never negative"))
+                self.bump();
+                let operand = self.unary_operand()?;
+                let span = t.span.merge(self.tokens[self.pos - 1].span);
+                Ok(Expr::Neg { operand: Box::new(operand), span })
+            }
+            // Only `(int)e` and `(nat)e` are casts; a following `{` stays refused in `primary`.
+            Tok::LParen
+                if matches!(self.peek_at(1).kind, Tok::IntTy | Tok::NatTy)
+                    && self.peek_at(2).kind == Tok::RParen
+                    && self.peek_at(3).kind != Tok::LBrace =>
+            {
+                self.bump();
+                let ty_tok = self.bump();
+                self.bump();
+                let target = if ty_tok.kind == Tok::IntTy { CastTarget::Int } else { CastTarget::Nat };
+                let operand = self.unary_operand()?;
+                let span = t.span.merge(self.tokens[self.pos - 1].span);
+                Ok(Expr::Cast { target, operand: Box::new(operand), span })
             }
             Tok::Plus => Err(unsupported(t.span, "unary `+`")),
             Tok::Star => Err(unsupported(t.span, "a pointer")),
@@ -2199,7 +2273,7 @@ impl Parser<'_> {
                         let msg = format!("`{name}` is an enumerator of {}, not a function", e.owner_text());
                         return Err(Diagnostic::error(t.span, msg));
                     }
-                    return Ok(Expr::NatConst { name: name.to_string(), value: e.value, span: t.span });
+                    return Ok(Expr::IntConst { name: name.to_string(), value: e.value, span: t.span });
                 }
                 let var = Expr::Var { name: name.to_string(), span: t.span };
                 if !self.at(Tok::LParen) {
@@ -2254,7 +2328,7 @@ impl Parser<'_> {
                 Ok(Expr::List { items, span: t.span.merge(close.span) })
             }
             Tok::Char | Tok::Str => Ok(self.literal_expr(t)),
-            Tok::NatTy | Tok::CharTy | Tok::BoolTy | Tok::ListTy | Tok::Void => {
+            Tok::NatTy | Tok::IntTy | Tok::CharTy | Tok::BoolTy | Tok::ListTy | Tok::Void => {
                 Err(Diagnostic::error(t.span, format!("a type cannot stand in an expression: `{}`", self.text(t.span))))
             }
             Tok::Reserved => Err(unsupported(t.span, &format!("`{}`", self.text(t.span)))),
@@ -2393,7 +2467,11 @@ mod tests {
     fn each_refusal_is_at_its_construct() {
         let unsupported = |what: &str| format!("{what} is not supported in rxC");
         for (src, message, at) in [
-            ("nat main() { int x = 1; return x; }", "`int` is not supported in rxC: use `nat`".to_string(), "int"),
+            (
+                "nat main() { short x = 1; return x; }",
+                "`short` is not supported in rxC: use `int` or `nat`".to_string(),
+                "short",
+            ),
             ("void f() { } nat main() { return 1; }", unsupported("`void`"), "void"),
             ("nat main() { nat *p = 0; return 1; }", unsupported("a pointer"), "*"),
             ("nat main() { nat x = 1; return &x; }", unsupported("taking an address with `&`"), "&"),
@@ -2454,7 +2532,6 @@ mod tests {
                 "true",
             ),
             ("nat main() { nat x = 1; x = 1, 2; return x; }", unsupported("the comma operator"), ","),
-            ("nat main() { return -1; }", unsupported("unary `-`") + ": a `nat` is never negative", "-"),
             ("nat main() { return +1; }", unsupported("unary `+`"), "+"),
             ("nat main() { return 1 | 2; }", unsupported("the bitwise operator `|`"), "|"),
             ("nat main() { return 1 >> 2; }", unsupported("the bitwise operator `>>`"), ">>"),
@@ -2470,7 +2547,7 @@ mod tests {
             ),
             ("nat f(nat n); nat main() { return 1; }", unsupported("a function prototype"), "nat f(nat n);"),
             ("nat g = 1; nat main() { return 1; }", unsupported("a global variable"), "g"),
-            ("nat main() { return (nat) 1; }", unsupported("a cast"), "nat"),
+            ("nat main() { return (bool) 1; }", unsupported("a cast"), "bool"),
             (
                 "nat main() { for (nat i = 0; i < 1; nat j = 1) { } return 1; }",
                 "a `for` step cannot declare a variable".to_string(),
@@ -2488,9 +2565,9 @@ mod tests {
             ("nat main() { return (f)(1); }", "only a named function can be called".to_string(), "("),
             ("nat main() { return nat; }", "a type cannot stand in an expression: `nat`".to_string(), "nat"),
             (
-                "int f() { return 1; } nat main() { return f(); }",
-                "`int` is not supported in rxC: use `nat`".to_string(),
-                "int",
+                "long f() { return 1; } nat main() { return f(); }",
+                "`long` is not supported in rxC: use `int` or `nat`".to_string(),
+                "long",
             ),
             ("static nat f() { return 1; } nat main() { return f(); }", unsupported("`static`"), "static"),
             ("nat main() { nat x = 4; x >>= 1; return x; }", unsupported("the bitwise operator `>>=`"), ">>="),
@@ -2506,9 +2583,9 @@ mod tests {
     /// An error is reported and the parse goes on: the next statement and the next function are read.
     #[test]
     fn the_parse_recovers_after_an_error() {
-        let src = "nat f() { int x = 1; nat y = -1; return y; }\nunion s { };\nnat main() { return f(); }";
+        let src = "nat f() { short x = 1; nat y = +1; return y; }\nunion s { };\nnat main() { return f(); }";
         let at: Vec<_> = refusals(src).into_iter().map(|(_, at)| at).collect();
-        assert_eq!(at, ["int", "-", "union"]);
+        assert_eq!(at, ["short", "+", "union"]);
         let (tree, _) = Language::C.parse(src, ParseFor::Nav);
         let names: Vec<_> = tree
             .expect("a recovered tree")
@@ -2624,5 +2701,98 @@ mod tests {
         assert_eq!(at, [crossing], "{diags:?}");
         let shallow = "struct b { nat v; };\nstruct a { struct b w; };\nnat main() { struct a x = {.w = {.v = 7}}; return ((x.w).v); }";
         assert_eq!(value(shallow), Value::Nat(7));
+    }
+
+    #[test]
+    fn parse_c_int_neg_cast_enum_and_negative_case() {
+        use crate::ast::{CastTarget, Expr, PatternKind, Stmt, TypeExprKind};
+
+        let parsed = super::parse("int f(int x) { return -x; } int main() { return f(1); }");
+        assert!(parsed.diags.is_empty(), "{:?}", parsed.diags);
+        let prog = parsed.program.expect("parsed");
+        let Stmt::Fn { params, ret: Some(ret), body, .. } = &prog.block.stmts[0] else {
+            panic!("expected fn f: {:?}", prog.block.stmts);
+        };
+        assert!(matches!(&ret.kind, TypeExprKind::Named { name, args, .. } if name == "Int" && args.is_empty()));
+        assert!(matches!(
+            params[0].ty.as_ref().map(|t| &t.kind),
+            Some(TypeExprKind::Named { name, args, .. }) if name == "Int" && args.is_empty()
+        ));
+        assert!(matches!(
+            body.stmts.first(),
+            Some(Stmt::Expr(Expr::Return { value: Some(v), .. }))
+                if matches!(v.as_ref(), Expr::Neg { operand, .. } if matches!(operand.as_ref(), Expr::Var { name, .. } if name == "x"))
+        ));
+        let mut spelled = String::new();
+        super::super::type_expr(&mut spelled, ret, &std::collections::HashSet::new());
+        assert_eq!(spelled, "int");
+
+        let parsed = super::parse("int main(int x) { (int)x; (nat)x; return (int)(nat)x; }");
+        assert!(parsed.diags.iter().all(|d| d.message == "`main` takes no parameters"), "{:?}", parsed.diags);
+        let prog = parsed.program.expect("parsed");
+        let Stmt::Fn { body, .. } = &prog.block.stmts[0] else { panic!("expected fn main") };
+        assert!(matches!(
+            &body.stmts[0],
+            Stmt::Expr(Expr::Cast { target: CastTarget::Int, operand, .. })
+                if matches!(operand.as_ref(), Expr::Var { name, .. } if name == "x")
+        ));
+        assert!(matches!(
+            &body.stmts[1],
+            Stmt::Expr(Expr::Cast { target: CastTarget::Nat, operand, .. })
+                if matches!(operand.as_ref(), Expr::Var { name, .. } if name == "x")
+        ));
+        assert!(matches!(
+            &body.stmts[2],
+            Stmt::Expr(Expr::Return { value: Some(v), .. })
+                if matches!(
+                    v.as_ref(),
+                    Expr::Cast { target: CastTarget::Int, operand, .. }
+                        if matches!(operand.as_ref(), Expr::Cast { target: CastTarget::Nat, .. })
+                )
+        ));
+
+        for (src, at) in [
+            ("int main() { bool x = true; return (bool)x; }", "bool"),
+            ("typedef nat u64; int main() { return (u64)1; }", "u64"),
+            ("int main() { return (int){1}; }", "int"),
+        ] {
+            assert_eq!(refusals(src), [("a cast is not supported in rxC".to_string(), at)], "{src}");
+        }
+
+        let parsed = super::parse("enum { ERR = -1, ZERO, ONE }; int main() { return ERR; }");
+        assert!(parsed.diags.is_empty(), "{:?}", parsed.diags);
+        let prog = parsed.program.expect("parsed");
+        let Stmt::IntConsts { items, .. } = &prog.block.stmts[0] else { panic!("expected IntConsts") };
+        let got: Vec<_> = items.iter().map(|i| (i.name.as_str(), i.value)).collect();
+        assert_eq!(got, [("ERR", -1), ("ZERO", 0), ("ONE", 1)]);
+
+        let parsed = super::parse(
+            "int main() { switch (0) { case -1: return 1; case -9223372036854775808: return 2; \
+             case 18446744073709551615: return 3; default: return 0; } }",
+        );
+        assert!(parsed.diags.is_empty(), "{:?}", parsed.diags);
+        let prog = parsed.program.expect("parsed");
+        let Stmt::Fn { body, .. } = &prog.block.stmts[0] else { panic!("expected fn main") };
+        let Stmt::Expr(Expr::Match { arms, .. }) = &body.stmts[0] else { panic!("expected Match") };
+        assert!(matches!(arms[0].pattern.kind, PatternKind::Int(-1)));
+        assert!(matches!(arms[1].pattern.kind, PatternKind::Int(i64::MIN)));
+        assert!(matches!(arms[2].pattern.kind, PatternKind::Nat(u64::MAX)));
+
+        let dup = "int main() { switch (0) { case 0: return 1; case -0: return 2; default: return 0; } }";
+        assert_eq!(refusals(dup), [("duplicate `case` value `0`".to_string(), "-0")]);
+
+        let underflow = "int main() { switch (0) { case -9223372036854775809: return 1; default: return 0; } }";
+        assert_eq!(
+            refusals(underflow),
+            [(
+                "`-9223372036854775809` is smaller than the smallest `int`, -9223372036854775808".to_string(),
+                "-9223372036854775809",
+            )]
+        );
+
+        assert_eq!(
+            refusals("nat main() { short x = 1; return x; }"),
+            [("`short` is not supported in rxC: use `int` or `nat`".to_string(), "short")]
+        );
     }
 }

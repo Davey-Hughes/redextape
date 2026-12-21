@@ -74,7 +74,7 @@ describe('a link carrying a width', () => {
 
   it('puts back the width it replaced, auto, on undo', async () => {
     await userEvent.click(undoButton() as HTMLButtonElement)
-    expect(view.state.doc.toString()).toBe('let x = 40; x + 2')
+    expect(view.state.doc.toString()).toBe('let x: Nat = 40; x + 2')
     expect(widthShown()).toBe('auto')
     await until(() => stateIdle() && tmWidth() !== '4', 'the program’s compile')
     // UNARY HOLDS A VALUE BELOW ITS WIDTH, so auto fits 42 at 64.

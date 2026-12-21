@@ -45,7 +45,7 @@ fn reserved_words_are_not_names_but_longer_words_are() {
 
 #[test]
 fn unsupported_keywords_only_recover_between_top_level_items() {
-    let src = "nat f() { return 1; }\nvoid\nstruct s { nat x; };\nint\nenum e { A };\nnat main() { return f(); }";
+    let src = "nat f() { return 1; }\nvoid\nstruct s { nat x; };\nshort\nenum e { A };\nnat main() { return f(); }";
     assert!(!Language::C.parse(src, ParseFor::Run).1.is_empty());
     let tree = C.parse(src).expect("the grammar must return a tree");
     assert!(C.error_nodes(&tree).is_empty(), "{}", tree.root_node().to_sexp());
@@ -64,7 +64,8 @@ fn unsupported_keywords_only_recover_between_top_level_items() {
     );
     compare(src).unwrap_or_else(|why| panic!("{src}: {why}"));
 
-    for src in ["voided", "int f() { return 1; }", "nat main() { return int; }", "nat main() { return f(int); }"] {
+    for src in ["voided", "short f() { return 1; }", "nat main() { return short; }", "nat main() { return f(short); }"]
+    {
         assert!(!Language::C.parse(src, ParseFor::Run).1.is_empty(), "{src}");
         let tree = C.parse(src).expect("the grammar must return a tree");
         assert!(!C.error_nodes(&tree).is_empty(), "grammar accepted {src}");
@@ -172,7 +173,7 @@ fn every_tree_sitter_corpus_input_is_a_c_program_the_grammar_classifies_as_the_f
             }
         }
     }
-    assert_eq!(cases, 37, "the corpus files changed size; update this count with them");
+    assert_eq!(cases, 39, "the corpus files changed size; update this count with them");
 }
 
 /// The ERROR-node guard: `$` is not C, so the grammar produces an `ERROR` node and the comparison

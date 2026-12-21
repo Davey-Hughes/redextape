@@ -499,7 +499,7 @@ const CAPTURE_DEMOS: &[&str] = &[
     "let nil = 3; let g = |x| { let h = |y| y + nil; h(x) }; g(1)",
     "let nil = 2; let mut s = 0; for i in 0..3 { let f = |x| x + nil; s = s + f(i); } s",
     "fn ap(g, x) { g(x) } let (a, b) = (1, 2); let (c, d) = (a + 10, b); ap(|y| y + c, d)",
-    "fn enc(c) { code(c) } fn ap(g, x) { g(x) } let k = 0; fn code(x) { x + 1 } ap(enc, char(3)) + code(1)",
+    "fn enc(c) { code(c) } fn ap(g, x) { g(x) } let k = 0; fn code(x) { x + 1 } int(ap(enc, char(3))) + code(1)",
 ];
 
 const CAPTURE_FAULT_DEMOS: &[&str] = &[
@@ -958,8 +958,8 @@ const EXIT_BEFORE_UNREAD_FAULT_DEMOS: &[&str] = &[
 /// A copy of `native_oracle.rs`'s `LOOP_SUGAR_WIDE_DEMOS`, kept equal by `three_way_oracle.rs`'s
 /// `loop_sugar_wide_demos_stay_synced_between_the_native_oracles`.
 const LOOP_SUGAR_WIDE_DEMOS: &[&str] = &[
-    "let mut s = 0; for i in 18446744073709551613..=18446744073709551615 { s += i - 18446744073709551612; } s",
-    "let mut c = 0; for _ in 18446744073709551615..=18446744073709551615 { c += 1; } c",
+    "let lo: Nat = 18446744073709551613; let hi: Nat = 18446744073709551615; let mut s: Nat = 0; for i in lo..=hi { s += i - 18446744073709551612; } s",
+    "let max: Nat = 18446744073709551615; let mut c: Nat = 0; for _ in max..=max { c += 1; } c",
 ];
 
 #[test]
@@ -982,7 +982,7 @@ const STDLIB_DEMOS: &[&str] = &[
     "[1, 2, 3].zip([true, false]) == [(1, true), (2, false)]",
     "let mut s = 0; for i in (0..3) { s = s + i; } s == 3",
     "fn len(xs) { 42 } [1, 2].len() == 42",
-    "let n = [1].map(|x| x).len(); fn len(xs) { 40 } n + [5].len() == 41",
+    "let n = [1].map(|x| x).len(); fn len(xs) -> Nat { 40 } n + [5].len() == 41",
     "let k = 0; fn head(x) { x + 10 } [1, 2].map(|x| x * 10) == [10, 20]",
     "fn rev<T>(xs: List<T>) -> List<T> { xs.reverse() } let ys: List<Nat> = rev(1..=3); let mut s = 0; for i in (0..=3) { if i == 1 { continue; } s += i; } match ys { [h, t @ ..] => h + t.sum() + s == 11, [] => false }",
 ];
@@ -1134,7 +1134,7 @@ const MATCH_ENUM_DEMOS: &[&str] = &[
     "enum E { Lit(Nat), Add(E, E), Mul(E, E) } fn ev(e) { match e { E::Lit(n) => n, E::Add(a, b) => ev(a) + ev(b), E::Mul(a, b) => ev(a) * ev(b), } } ev(E::Add(E::Lit(2), E::Mul(E::Lit(3), E::Lit(4))))",
     "enum Option<T> { None, Some(T) } enum Tm { Var(Nat), Lam(Tm), App(Tm, Tm) } fn up(t, c) { match t { Tm::Var(k) => if k < c { t } else { Tm::Var(k + 1) }, Tm::Lam(b) => Tm::Lam(up(b, c + 1)), Tm::App(f, a) => Tm::App(up(f, c), up(a, c)), } } fn sub(t, j, s) { match t { Tm::Var(k) => if k == j { s } else if k > j { Tm::Var(k - 1) } else { t }, Tm::Lam(b) => Tm::Lam(sub(b, j + 1, up(s, 0))), Tm::App(f, a) => Tm::App(sub(f, j, s), sub(a, j, s)), } } fn step(t) { match t { Tm::App(Tm::Lam(b), a) => Option::Some(sub(b, 0, a)), Tm::App(f, a) => if let Option::Some(g) = step(f) { Option::Some(Tm::App(g, a)) } else { Option::None }, _ => Option::None, } } fn norm(t, n) { if n == 0 { t } else if let Option::Some(u) = step(t) { norm(u, n - 1) } else { t } } norm(Tm::App(Tm::Lam(Tm::Var(0)), Tm::Var(5)), 2)",
     "enum Option<T> { None, Some(T) } fn g(o) { match o { Option::Some(x) if x > 0 => x, Option::Some(_) => 9, Option::None => 0 } } [g(Option::Some(3)), g(Option::Some(0)), g(Option::None)]",
-    "enum A { X, Y } enum B { Y, X } enum One { Value(Nat) } fn a(v) { match v { A::X => 2, A::Y => 0 } } fn b(v) { match v { B::X => 3, B::Y => 0 } } fn one(v) { match v { One::Value(n) => n } } a(A::X) + b(B::X) + one(One::Value(4))",
+    "enum A { X, Y } enum B { Y, X } enum One { Value(Nat) } fn a(v) { match v { A::X => 2, A::Y => 0 } } fn b(v) { match v { B::X => 3, B::Y => 0 } } fn one(v) -> Nat { match v { One::Value(n) => n } } a(A::X) + b(B::X) + int(one(One::Value(4)))",
     "enum E { A(Nat), B(Nat, Nat) } fn f(e) { match e { E::A(x) | E::B(_, x) => x } } [f(E::A(3)), f(E::B(1, 5))]",
 ];
 
@@ -1196,7 +1196,7 @@ const STRUCT_PATTERN_FAULT_DEMOS: &[&str] = &[
 
 /// See `STRUCT_PATTERN_FAULT_DEMOS`.
 const STRUCT_PATTERN_FAULT_REWRITES: &[&str] = &[
-    "fn f(p: (Nat, Nat), c) { p.0 } f((1, 1 / 0), head([]))",
+    "fn f(p: (Int, Int), c) { p.0 } f((1, 1 / 0), head([]))",
     "struct P { x: Nat, y: Nat } let p = P { x: 1, y: 1 / 0 }; p.x",
     "struct P { x: Nat, y: Nat } let mut s = 0; for p in [P { x: 1, y: 1 / 0 }] { s += p.x; } s",
     "[(1, 1 / 0)].map(|p| p.0)",
@@ -1316,7 +1316,7 @@ const C_STRUCT_DEMOS: &[&str] = &[
      nat main() { struct point a = {.x = 1, .y = 2}; struct point b = a; b.x = 7; return a.x * 10 + b.x + bump(a); }",
     "struct point { nat x; nat y; }; struct point mk(nat n) { return (struct point){.y = n + 1, .x = n}; } \
      struct point main() { struct point p = mk(3); p.y *= 2; return p; }",
-    "enum light { RED, AMBER, GREEN, OFF }; nat main() { nat n = 0; for (nat c = RED; c <= OFF; c++) { \
+    "enum light { RED, AMBER, GREEN, OFF }; int main() { int n = 0; for (int c = RED; c <= OFF; c++) { \
      switch (c) { case OFF: continue; default: n += 1; break; case AMBER: case GREEN: n += 4; break; } n += 10; } \
      return n; }",
     "nat main() { switch (2) { case 1: case 2: return 4; default: return 0; } return 0; }",
@@ -1374,29 +1374,29 @@ const C_EVERYDAY_DEMOS: &[&str] = &[
     "nat main() { nat s = 0; for (nat i = 3 > 2 ? 3 : 2; i > 0; i--) s += i; return s; }",
     "bool main() { char c = '7'; return c - '0' == 7; }",
     "bool main() { return \"12\" \"3\" == {'1', 50, '3'}; }",
-    "nat kind(char c) { switch (c) { case '+': case '-': return 1; case '0': return 2; default: return 3; } } \
-     nat main() { return kind('-') * 10 + kind('9'); }",
-    "nat main() { return length({{1}, {}}); }",
-    "list<nat> main() { return append(reverse({1, 2}), {length({4, 5, 6}), sum({3, 4}), strlen(\"12\")}); }",
-    "nat length(list<nat> xs) { return 7; } nat main() { return strlen(\"12\") * 10 + length({1}); }",
+    "int kind(char c) { switch (c) { case '+': case '-': return 1; case '0': return 2; default: return 3; } } \
+     int main() { return kind('-') * 10 + kind('9'); }",
+    "int main() { return length({{1}, {}}); }",
+    "list<int> main() { return append(reverse({1, 2}), {length({4, 5, 6}), sum({3, 4}), strlen(\"12\")}); }",
+    "int length(list<int> xs) { return 7; } int main() { return strlen(\"12\") * 10 + length({1}); }",
     "nat main() { nat sum = 0; for (nat i = 0; i < 4; i++) sum += i; return sum; }",
 ];
 
 /// rxC strings whose codes pass 63, which unary cannot hold. A copy of `three_way_oracle.rs`'s
 /// `C_LETTER_DEMOS`, kept equal to it the same way.
-const C_LETTER_DEMOS: &[&str] = &["list<char> main() { return \"hi\"; }", "nat main() { return strlen(\"abc\"); }"];
+const C_LETTER_DEMOS: &[&str] = &["list<char> main() { return \"hi\"; }", "int main() { return strlen(\"abc\"); }"];
 
 /// A library call in a `for` initializer, which λ refuses. A copy of `three_way_oracle.rs`'s
 /// `C_LAMBDA_REFUSED_DEMOS`, kept equal to it the same way.
 const C_LAMBDA_REFUSED_DEMOS: &[&str] = &[
-    "nat main() { nat s = 0; for (nat i = length({1, 2}); i > 0; i--) s += i; return s; }",
-    "nat main() { nat s = 0; for (nat i = 0, k = length({1, 2}); i < k; i++) s += k; return s; }",
+    "int main() { int s = 0; for (int i = length({1, 2}); i > 0; i--) s += i; return s; }",
+    "int main() { int s = 0; for (int i = 0, k = length({1, 2}); i < k; i++) s += k; return s; }",
 ];
 
 /// A copy of `three_way_oracle.rs`'s `C_EVERYDAY_FAULT_DEMOS`, kept equal to it the same way.
 const C_EVERYDAY_FAULT_DEMOS: &[&str] = &[
     "nat main() { nat n = 0; do { n = 0; } while (1 / n > 0); return n; }",
-    "nat parse(list<char> s) { nat n = 0; do { n = n * 10 + (head(s) - '0'); s = tail(s); } while (!is_empty(s)); \
+    "int parse(list<char> s) { int n = 0; do { n = n * 10 + (head(s) - '0'); s = tail(s); } while (!is_empty(s)); \
      return n; } bool main() { return parse(\"\") == 42; }",
 ];
 
@@ -1433,20 +1433,20 @@ fn cranelift_and_llvm_fault_on_a_c_everyday_fault_demo() {
 /// `redextape-core`'s `three_way_oracle.rs` `C_TYPEDEF_STDLIB_DEMOS`, kept equal to it by that file's
 /// `c_typedef_stdlib_demos_stay_synced_with_every_copy`.
 const C_TYPEDEF_STDLIB_DEMOS: &[&str] = &[
-    "typedef nat u64; typedef list<u64> nums; u64 main() { nums xs = {1, 2, 3}; return sum(xs); }",
-    "typedef list<char> string; nat main() { string s = \"12\"; return strlen(s); }",
+    "typedef int u64; typedef list<u64> nums; u64 main() { nums xs = {1, 2, 3}; return sum(xs); }",
+    "typedef list<char> string; int main() { string s = \"12\"; return strlen(s); }",
     "typedef struct { nat x, y; } pt; nat main() { pt a = {.x = 2, .y = 3}, b = (pt){.x = 4, .y = 5}; \
      list<pt> ps = {a, b}; return nth(ps, 1).x + a.y; }",
     "typedef struct s { nat v; } s_t; nat main() { struct s a = {.v = 3}; s_t b = a; return b.v; }",
     "typedef struct pt { nat x; nat y; } pt; nat main() { pt p = {.x = 1, .y = 2}; struct pt q = p; \
      return q.x + q.y; }",
-    "typedef enum { A = 1, B = 4 } kind_t; nat main() { kind_t k = B; \
+    "typedef enum { A = 1, B = 4 } kind_t; int main() { kind_t k = B; \
      switch (k) { case A: return 10; case B: return 20; default: return 0; } }",
-    "typedef enum kind { A, B = 5 } kind; nat main() { kind k = B; enum kind j = A; return k + j; }",
+    "typedef enum kind { A, B = 5 } kind; int main() { kind k = B; enum kind j = A; return k + j; }",
     "nat main() { nat a = 1, b = a + 2, c = b * 3; a += 10; return a + b + c; }",
     "nat main() { nat out = 0; for (nat i = 1, s = i + 1; i < 4; i++) { s += i; out = s; } return out; }",
     "nat main() { for (nat a = 3, b = a + 1; ; ) { return a * 10 + b; } }",
-    "nat main() { return min(7, 3) * 10 + max(7, 3); }",
+    "int main() { return min(7, 3) * 10 + max(7, 3); }",
     "list<nat> main() { return take({4, 5, 6}, 2); }",
     "list<nat> main() { return take({4, 5}, 9); }",
     "list<nat> main() { return take({4, 5}, 0); }",
@@ -1454,7 +1454,7 @@ const C_TYPEDEF_STDLIB_DEMOS: &[&str] = &[
     "list<nat> main() { return skip({4, 5}, 9); }",
     "nat main() { return nth({5, 6, 7}, 1); }",
     "bool main() { return strcat(\"12\", \"3\") == \"123\"; }",
-    "nat main() { nat min = 9; return min + max(1, 2); }",
+    "int main() { int min = 9; return min + max(1, 2); }",
 ];
 
 /// `strcat` of strings whose codes pass 63, which unary cannot hold. A copy of `three_way_oracle.rs`'s
@@ -1641,7 +1641,7 @@ const ML_RECORD_DEMOS: &[&str] = &[
     "type point = { x : nat; y : nat } let main = let x = 3 in let y = 4 in { x; y }",
     "type point = { x : nat; y : nat } let move p dx = { p with x = p.x + dx } let main = move { x = 1; y = 2 } 5",
     "type 'a box = { value : 'a } let unbox b = b.value let main = (unbox { value = 7 }, unbox { value = [1; 2] })",
-    "type inner = { a : nat } type outer = { inner : inner; f : nat -> nat } let rec add x y = x + y \
+    "type inner = { a : int } type outer = { inner : inner; f : int -> int } let rec add x y = x + y \
      let main = let o = { inner = { a = 4 }; f = add 3 } in o.f o.inner.a",
     "type point = { x : nat; y : nat } let main = List.map (fun p -> p.x) [{ x = 1; y = 2 }; { x = 3; y = 4 }]",
     "type node = { v : nat; next : link } and link = End | Next of node \
@@ -2183,7 +2183,7 @@ fn optimized_llvm_matches_rxm_at_every_level() {
 /// `run_rxm` both saturate the sum to as built.
 #[test]
 fn an_optimized_saturating_sum_matches_rxm_at_every_level() {
-    let src = "18446744073709551615 + 1";
+    let src = "let a: Nat = 18446744073709551615; a + 1";
     let prog = lower_program_as(&core_of(src), RxmForm::Optimized).unwrap();
     assert_eq!(prog.code, [Instr::Li(Reg::Rr, u64::MAX), Instr::Halt]);
     let rxm = run_rxm(&prog, DEFAULT_CAPS);
@@ -2512,7 +2512,7 @@ const ML_LIBRARY_DEMOS: &[&str] = &[
     "let main = List.hd (List.tl [1; 2])",
     "let main = let g = List.length in g [1; 2] + g []",
     "let main = List.map List.length [[1]; []; [2; 3]]",
-    "type box = List of nat | Empty let get b = match b with List n -> n | Empty -> 0 \
+    "type box = List of int | Empty let get b = match b with List n -> n | Empty -> 0 \
      let main = get (List 4) + List.length [1; 2]",
     "let rec map f xs = match xs with [] -> [] | x :: rest -> f x + 1 :: List.map f rest \
      let main = map (fun n -> n * 2) [1; 2; 3]",
@@ -2679,6 +2679,61 @@ fn cranelift_and_llvm_fault_on_the_ml_option_pipe_as_fault_demos() {
                 let llvm = run_native_with(&core, DEFAULT_CAPS, Codegen::Llvm { opt });
                 assert!(matches!(&llvm, NativeRun::Fault(m) if *m == fault.message), "llvm {opt:?} `{src}`: {llvm:?}");
             }
+        }
+    }
+}
+
+#[test]
+fn llvm_signed_frontends_agree_and_fault() {
+    let value_cases = [
+        (Language::Redextape, "3 - 5", Value::Int(-2)),
+        (Language::Redextape, "-9223372036854775808", Value::Int(i64::MIN)),
+        (Language::Redextape, "(-7 / 2, -7 % 2)", Value::list_of_ints(&[-3, -1])),
+        (Language::Redextape, "match -2 { -1 => 1, -2 => 2, _ => 3 }", Value::Int(2)),
+        (Language::C, "int main() { return 3 - 5; }", Value::Int(-2)),
+        (Language::C, "int main() { return -9223372036854775808; }", Value::Int(i64::MIN)),
+        (Language::C, "int main() { return (-7 / 2) * 10 + (-7 % 2); }", Value::Int(-31)),
+        (
+            Language::C,
+            "int main() { int x = -2; switch (x) { case -1: return 1; case -2: return 2; default: return 3; } }",
+            Value::Int(2),
+        ),
+        (Language::Ml, "let main = 3 - 5", Value::Int(-2)),
+        (Language::Ml, "let main = -9223372036854775808", Value::Int(i64::MIN)),
+        (Language::Ml, "let main = (-7 / 2, -7 mod 2)", Value::list_of_ints(&[-3, -1])),
+        (Language::Ml, "let main = match -2 with -1 -> 1 | -2 -> 2 | _ -> 3", Value::Int(2)),
+    ];
+    for (language, src, want) in value_cases {
+        assert_eq!(run_in(language, src).ok(), Some(want), "{language:?}: {src}");
+        assert_cross_backend_agree_in(language, src);
+    }
+
+    let fault_cases = [
+        (Language::Redextape, "9223372036854775807 + 1", "integer overflow"),
+        (Language::Redextape, "7 / 0", "division by zero"),
+        (Language::Redextape, "7 % 0", "remainder by zero"),
+        (Language::Redextape, "nat(-1)", "cannot convert negative Int to Nat"),
+        (Language::C, "int main() { return 9223372036854775807 + 1; }", "integer overflow"),
+        (Language::C, "int main() { return 7 / 0; }", "division by zero"),
+        (Language::C, "int main() { return 7 % 0; }", "remainder by zero"),
+        (Language::C, "nat main() { return (nat)(-1); }", "cannot convert negative Int to Nat"),
+        (Language::Ml, "let main = 9223372036854775807 + 1", "integer overflow"),
+        (Language::Ml, "let main = 7 / 0", "division by zero"),
+        (Language::Ml, "let main = 7 mod 0", "remainder by zero"),
+        (Language::Ml, "let main = nat (-1)", "cannot convert negative Int to Nat"),
+    ];
+    for (language, src, want) in fault_cases {
+        let reference = run_in(language, src);
+        let core = desugar(&parsed_with(language, Options::default(), src, &reference));
+        let Err(RunError::Runtime(fault)) = reference else {
+            panic!("the reference must fault on {language:?} `{src}`: {reference:?}");
+        };
+        assert_eq!(fault.message, want, "{language:?} `{src}`");
+        for opt in OPT_LEVELS {
+            let cl = run_native_with(&core, DEFAULT_CAPS, Codegen::Cranelift { opt });
+            assert!(matches!(&cl, NativeRun::Fault(m) if *m == want), "cranelift {opt:?} {language:?} `{src}`: {cl:?}");
+            let ll = run_native_with(&core, DEFAULT_CAPS, Codegen::Llvm { opt });
+            assert!(matches!(&ll, NativeRun::Fault(m) if *m == want), "llvm {opt:?} {language:?} `{src}`: {ll:?}");
         }
     }
 }

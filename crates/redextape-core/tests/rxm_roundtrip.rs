@@ -86,7 +86,7 @@ fn the_demo_corpus_covers_fourteen_of_the_seventeen_instr_variants() {
     seen.dedup();
     assert_eq!(
         seen.len(),
-        14,
+        15,
         "demo corpus reaches these variants: {seen:?}\n\
          If this number moved, say which variants moved and why in the roadmap entry — the corpus is \
          P1's entire evidence base."
@@ -360,7 +360,7 @@ fn every_program_the_web_app_runs_prints_to_text_that_reads_back_unmarked() {
     }
     seen.sort_unstable();
     seen.dedup();
-    assert_eq!(seen.len(), 17, "the corpora reach {seen:?}");
+    assert_eq!(seen.len(), 18, "the corpora reach {seen:?}");
 }
 
 // ---------------------------------------------------------------------------

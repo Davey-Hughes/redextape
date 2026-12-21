@@ -67,7 +67,11 @@ pub fn always_exits(e: &Expr, sums: &Sums) -> bool {
                 work.extend(args);
                 false
             }
-            Expr::Project { recv, .. } | Expr::Field { recv, .. } | Expr::Not { operand: recv, .. } => {
+            Expr::Project { recv, .. }
+            | Expr::Field { recv, .. }
+            | Expr::Not { operand: recv, .. }
+            | Expr::Neg { operand: recv, .. }
+            | Expr::Cast { operand: recv, .. } => {
                 work.push(recv);
                 false
             }
@@ -110,7 +114,7 @@ fn breaks_loop(body: &Block) -> bool {
                     | Stmt::Error { .. }
                     | Stmt::SumType { .. }
                     | Stmt::RecordType { .. }
-                    | Stmt::NatConsts { .. }
+                    | Stmt::IntConsts { .. }
                     | Stmt::TypeAlias { .. } => {}
                 }
             }
@@ -133,7 +137,11 @@ fn breaks_loop(body: &Block) -> bool {
                 }
                 Expr::Block { block, .. } => blocks.push(block),
                 Expr::List { items, .. } | Expr::Tuple { items, .. } => work.extend(items),
-                Expr::Project { recv, .. } | Expr::Field { recv, .. } | Expr::Not { operand: recv, .. } => {
+                Expr::Project { recv, .. }
+                | Expr::Field { recv, .. }
+                | Expr::Not { operand: recv, .. }
+                | Expr::Neg { operand: recv, .. }
+                | Expr::Cast { operand: recv, .. } => {
                     work.push(recv);
                 }
                 Expr::RecordLit { fields, base, .. } => {
@@ -323,7 +331,7 @@ pub fn has_exit(b: &Block) -> bool {
                     | Stmt::Error { .. }
                     | Stmt::SumType { .. }
                     | Stmt::RecordType { .. }
-                    | Stmt::NatConsts { .. }
+                    | Stmt::IntConsts { .. }
                     | Stmt::TypeAlias { .. } => {}
                 }
             }
@@ -348,7 +356,11 @@ pub fn has_exit(b: &Block) -> bool {
                 }
                 Expr::Block { block, .. } => blocks.push((block, looped)),
                 Expr::List { items, .. } | Expr::Tuple { items, .. } => work.extend(items.iter().map(|i| (i, looped))),
-                Expr::Project { recv, .. } | Expr::Field { recv, .. } | Expr::Not { operand: recv, .. } => {
+                Expr::Project { recv, .. }
+                | Expr::Field { recv, .. }
+                | Expr::Not { operand: recv, .. }
+                | Expr::Neg { operand: recv, .. }
+                | Expr::Cast { operand: recv, .. } => {
                     work.push((recv, looped));
                 }
                 Expr::RecordLit { fields, base, .. } => {
@@ -480,7 +492,7 @@ fn stmt<'a>(s: &'a Stmt, cx: Ctx, work: &mut Vec<Work<'a>>) {
         Stmt::Error { .. }
         | Stmt::SumType { .. }
         | Stmt::RecordType { .. }
-        | Stmt::NatConsts { .. }
+        | Stmt::IntConsts { .. }
         | Stmt::TypeAlias { .. } => {}
     }
 }
@@ -533,7 +545,11 @@ fn expr<'a>(e: &'a Expr, cx: Ctx, work: &mut Vec<Work<'a>>, out: &mut Vec<Diagno
         Expr::Block { block, .. } => work.push(Work::B(block, cx)),
         Expr::Lambda { body, .. } => work.push(Work::E(body, cx.body())),
         Expr::List { items, .. } | Expr::Tuple { items, .. } => work.extend(items.iter().map(|i| Work::E(i, cx))),
-        Expr::Project { recv, .. } | Expr::Field { recv, .. } | Expr::Not { operand: recv, .. } => {
+        Expr::Project { recv, .. }
+        | Expr::Field { recv, .. }
+        | Expr::Not { operand: recv, .. }
+        | Expr::Neg { operand: recv, .. }
+        | Expr::Cast { operand: recv, .. } => {
             work.push(Work::E(recv, cx));
         }
         Expr::RecordLit { fields, base, .. } => {
@@ -554,7 +570,7 @@ fn expr<'a>(e: &'a Expr, cx: Ctx, work: &mut Vec<Work<'a>>, out: &mut Vec<Diagno
         | Expr::Bool { .. }
         | Expr::Var { .. }
         | Expr::Qualified { .. }
-        | Expr::NatConst { .. }
+        | Expr::IntConst { .. }
         | Expr::Char { .. }
         | Expr::Str { .. }
         | Expr::Error { .. }
@@ -701,5 +717,24 @@ mod tests {
         assert_eq!((has_exit(body), breaks_loop(body)), (true, true));
         let refused: Vec<_> = check(&program.block).into_iter().map(|d| d.span).collect();
         assert_eq!(refused, [at]);
+    }
+
+    #[test]
+    fn exit_inside_neg_and_cast_is_detected() {
+        let s = crate::span::Span::new(0, 1);
+        let neg_break = Expr::Neg { operand: Box::new(Expr::Break { value: None, span: s }), span: s };
+        let cast_return = Expr::Cast {
+            target: crate::ast::CastTarget::Int,
+            operand: Box::new(Expr::Return { value: None, span: s }),
+            span: s,
+        };
+        let sums = Sums::default();
+        assert!(always_exits(&neg_break, &sums));
+        assert!(always_exits(&cast_return, &sums));
+        let neg_blk = Block { stmts: vec![], tail: Some(Box::new(neg_break)), span: s };
+        let cast_blk = Block { stmts: vec![], tail: Some(Box::new(cast_return)), span: s };
+        assert!(breaks_loop(&neg_blk));
+        assert!(has_exit(&neg_blk));
+        assert!(has_exit(&cast_blk));
     }
 }

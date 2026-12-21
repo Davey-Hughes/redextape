@@ -151,7 +151,7 @@ describe('the listing switch', () => {
     // THE STEP LINE COUNTS THE FRAMES THE RING HOLDS, SO IT READS `step 0` WHATEVER FRAME CAME FIRST: the row about to
     // run tells the optimized listing's step 0, its `jump block1` at `aria-rowindex` 36, from a frame of the run as
     // built, which stands in the loop's body.
-    expect(rowCount(clif())).toBe('114')
+    expect(rowCount(clif())).toBe('126')
     const next = clif().querySelector<HTMLElement>('.clif-row.is-next')
     expect(next?.getAttribute('aria-rowindex'), 'the row about to run').toBe('36')
     expect(textOf(next).endsWith('jump block1')).toBe(true)

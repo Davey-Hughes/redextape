@@ -16,6 +16,7 @@
 //! `aot.rs`'s unit tests (`emits_a_valid_object_with_main_and_rt_run` et al).
 
 use redextape_core::core::BinOp;
+use redextape_core::language::{Language, ParseFor};
 use redextape_core::tm::{DEFAULT_CAPS, Instr, Program, Reg, lower_program};
 use redextape_core::ty::{Ty, TyDef, TyDefKind, TyDefs};
 use redextape_core::typeck::result_type;
@@ -42,7 +43,14 @@ fn run_binary(src: &str, name: &str) -> (String, i32) {
 
 /// `run_binary`'s whole output, stderr with it, for a fault whose text the binary writes there.
 fn run_binary_output(src: &str, name: &str) -> std::process::Output {
-    let ast = parse(src).0.unwrap();
+    run_binary_output_in(Language::Redextape, src, name)
+}
+
+/// `run_binary_output` over `src` parsed in `language`.
+fn run_binary_output_in(language: Language, src: &str, name: &str) -> std::process::Output {
+    let (ast, ds) = language.parse(src, ParseFor::Run);
+    assert!(ds.is_empty(), "{language:?} parse errors for `{src}`: {ds:?}");
+    let ast = ast.unwrap();
     // `result_type` can legitimately return an unresolved type variable for a program whose result
     // type is never pinned down by anything (`head(nil)`: the reference `typeck` module documents this
     // exact case as "nil-typed head is polymorphic but well-typed" in `result_type_infers_top_level`).
@@ -400,6 +408,58 @@ fn aot_binary_decodes_signed_int_values_and_reports_traps() {
         assert_eq!(output.status.code(), Some(2), "{name}: expected exit 2");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(stderr, format!("fault: {expected_msg}\n"), "{name}: stderr");
+        assert!(output.stdout.is_empty(), "{name}: a fault prints no value");
+    }
+}
+
+#[test]
+fn aot_signed_frontends_match_reference_and_fault() {
+    if !cc_available() {
+        eprintln!("SKIP aot_signed_frontends_match_reference_and_fault: no `cc` on PATH");
+        return;
+    }
+
+    let value_cases = [
+        ("rxt_neg", Language::Redextape, "3 - 5", "-2\n"),
+        ("rxt_min", Language::Redextape, "-9223372036854775808", "-9223372036854775808\n"),
+        ("rxt_div_mod", Language::Redextape, "(-7 / 2, -7 % 2)", "(-3, -1)\n"),
+        ("rxc_neg", Language::C, "int main() { return 3 - 5; }", "-2\n"),
+        ("rxc_min", Language::C, "int main() { return -9223372036854775808; }", "-9223372036854775808\n"),
+        ("rxc_div_mod", Language::C, "int main() { return (-7 / 2) * 10 + (-7 % 2); }", "-31\n"),
+        ("rxml_neg", Language::Ml, "let main = 3 - 5", "-2\n"),
+        ("rxml_min", Language::Ml, "let main = -9223372036854775808", "-9223372036854775808\n"),
+        ("rxml_div_mod", Language::Ml, "let main = (-7 / 2, -7 mod 2)", "(-3, -1)\n"),
+    ];
+    for (name, language, src, expected_stdout) in value_cases {
+        let output = run_binary_output_in(language, src, name);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{name} ({src}): expected exit 0, stderr={}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected_stdout, "{name}: stdout");
+        assert!(output.stderr.is_empty(), "{name}: unexpected stderr");
+    }
+
+    let fault_cases = [
+        ("rxt_overflow", Language::Redextape, "9223372036854775807 + 1", "integer overflow"),
+        ("rxt_div_zero", Language::Redextape, "7 / 0", "division by zero"),
+        ("rxt_mod_zero", Language::Redextape, "7 % 0", "remainder by zero"),
+        ("rxt_neg_nat", Language::Redextape, "nat(-1)", "cannot convert negative Int to Nat"),
+        ("rxc_overflow", Language::C, "int main() { return 9223372036854775807 + 1; }", "integer overflow"),
+        ("rxc_div_zero", Language::C, "int main() { return 7 / 0; }", "division by zero"),
+        ("rxc_mod_zero", Language::C, "int main() { return 7 % 0; }", "remainder by zero"),
+        ("rxc_neg_nat", Language::C, "nat main() { return (nat)(-1); }", "cannot convert negative Int to Nat"),
+        ("rxml_overflow", Language::Ml, "let main = 9223372036854775807 + 1", "integer overflow"),
+        ("rxml_div_zero", Language::Ml, "let main = 7 / 0", "division by zero"),
+        ("rxml_mod_zero", Language::Ml, "let main = 7 mod 0", "remainder by zero"),
+        ("rxml_neg_nat", Language::Ml, "let main = nat (-1)", "cannot convert negative Int to Nat"),
+    ];
+    for (name, language, src, expected_msg) in fault_cases {
+        let output = run_binary_output_in(language, src, name);
+        assert_eq!(output.status.code(), Some(2), "{name} ({src}): expected exit 2");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), format!("fault: {expected_msg}\n"), "{name}: stderr");
         assert!(output.stdout.is_empty(), "{name}: a fault prints no value");
     }
 }

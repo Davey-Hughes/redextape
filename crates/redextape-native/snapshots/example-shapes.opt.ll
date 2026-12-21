@@ -102,7 +102,7 @@ cont31:                                           ; preds = %cont28
   br i1 %trip33.not, label %cont34, label %common.ret
 
 cont34:                                           ; preds = %cont31
-  %call36 = tail call fastcc i64 @"$list_sum.10"(ptr %0, i64 %call)
+  %call36 = tail call fastcc i64 @"$list_nat_sum.10"(ptr %0, i64 %call)
   tail call void @rt_leave(ptr %0)
   br label %common.ret
 }
@@ -225,7 +225,7 @@ cont14:                                           ; preds = %cont10
   br label %common.ret32
 }
 
-define private fastcc i64 @"$list_sum.10"(ptr %0, i64 %1) unnamed_addr {
+define private fastcc i64 @"$list_nat_sum.10"(ptr %0, i64 %1) unnamed_addr {
 prologue:
   %isempty = tail call i64 @rt_is_empty(ptr %0, i64 %1)
   %jz = icmp eq i64 %isempty, 0
@@ -253,7 +253,7 @@ cont5:                                            ; preds = %cont
   br i1 %trip7.not, label %cont8, label %common.ret15
 
 cont8:                                            ; preds = %cont5
-  %call = tail call fastcc i64 @"$list_sum.10"(ptr %0, i64 %tail)
+  %call = tail call fastcc i64 @"$list_nat_sum.10"(ptr %0, i64 %tail)
   tail call void @rt_leave(ptr %0)
   %sadd = tail call i64 @llvm.uadd.sat.i64(i64 %head, i64 %call)
   br label %common.ret15
@@ -352,7 +352,7 @@ cont31:                                           ; preds = %cont28
   br i1 %trip33.not, label %cont34, label %common.ret
 
 cont34:                                           ; preds = %cont31
-  %call36 = tail call fastcc i64 @"$list_sum.10"(ptr %0, i64 %call)
+  %call36 = tail call fastcc i64 @"$list_nat_sum.10"(ptr %0, i64 %call)
   tail call void @rt_leave(ptr %0)
   br label %common.ret
 }
@@ -475,7 +475,7 @@ cont14:                                           ; preds = %cont10
   br label %common.ret
 }
 
-define private fastcc i64 @"$list_sum.10"(ptr %0, i64 %1) unnamed_addr {
+define private fastcc i64 @"$list_nat_sum.10"(ptr %0, i64 %1) unnamed_addr {
 prologue:
   %isempty = tail call i64 @rt_is_empty(ptr %0, i64 %1)
   %jz = icmp eq i64 %isempty, 0
@@ -503,7 +503,7 @@ cont5:                                            ; preds = %cont
   br i1 %trip7.not, label %cont8, label %common.ret
 
 cont8:                                            ; preds = %cont5
-  %call = tail call fastcc i64 @"$list_sum.10"(ptr %0, i64 %tail)
+  %call = tail call fastcc i64 @"$list_nat_sum.10"(ptr %0, i64 %tail)
   tail call void @rt_leave(ptr %0)
   %sadd = tail call i64 @llvm.uadd.sat.i64(i64 %head, i64 %call)
   br label %common.ret
@@ -602,7 +602,7 @@ cont31:                                           ; preds = %cont28
   br i1 %trip33.not, label %cont34, label %common.ret
 
 cont34:                                           ; preds = %cont31
-  %call36 = tail call fastcc i64 @"$list_sum.10"(ptr %0, i64 %call)
+  %call36 = tail call fastcc i64 @"$list_nat_sum.10"(ptr %0, i64 %call)
   tail call void @rt_leave(ptr %0)
   br label %common.ret
 }
@@ -725,7 +725,7 @@ cont14:                                           ; preds = %cont10
   br label %common.ret
 }
 
-define private fastcc i64 @"$list_sum.10"(ptr %0, i64 %1) unnamed_addr {
+define private fastcc i64 @"$list_nat_sum.10"(ptr %0, i64 %1) unnamed_addr {
 prologue:
   %isempty = tail call i64 @rt_is_empty(ptr %0, i64 %1)
   %jz = icmp eq i64 %isempty, 0
@@ -753,7 +753,7 @@ cont5:                                            ; preds = %cont
   br i1 %trip7.not, label %cont8, label %common.ret
 
 cont8:                                            ; preds = %cont5
-  %call = tail call fastcc i64 @"$list_sum.10"(ptr %0, i64 %tail)
+  %call = tail call fastcc i64 @"$list_nat_sum.10"(ptr %0, i64 %tail)
   tail call void @rt_leave(ptr %0)
   %sadd = tail call i64 @llvm.uadd.sat.i64(i64 %head, i64 %call)
   br label %common.ret
@@ -853,7 +853,7 @@ cont31:                                           ; preds = %cont28
   br i1 %trip33.not, label %cont34, label %common.ret
 
 cont34:                                           ; preds = %cont31
-  %call36 = tail call fastcc i64 @"$list_sum.10"(ptr %0, i64 %call)
+  %call36 = tail call fastcc i64 @"$list_nat_sum.10"(ptr %0, i64 %call)
   tail call void @rt_leave(ptr %0)
   br label %common.ret
 }
@@ -978,7 +978,7 @@ cont14:                                           ; preds = %cont10
 }
 
 ; Function Attrs: optsize
-define private fastcc i64 @"$list_sum.10"(ptr %0, i64 %1) unnamed_addr #1 {
+define private fastcc i64 @"$list_nat_sum.10"(ptr %0, i64 %1) unnamed_addr #1 {
 prologue:
   %isempty = tail call i64 @rt_is_empty(ptr %0, i64 %1)
   %jz = icmp eq i64 %isempty, 0
@@ -1006,7 +1006,7 @@ cont5:                                            ; preds = %cont
   br i1 %trip7.not, label %cont8, label %common.ret
 
 cont8:                                            ; preds = %cont5
-  %call = tail call fastcc i64 @"$list_sum.10"(ptr %0, i64 %tail)
+  %call = tail call fastcc i64 @"$list_nat_sum.10"(ptr %0, i64 %tail)
   tail call void @rt_leave(ptr %0)
   %sadd = tail call i64 @llvm.uadd.sat.i64(i64 %head, i64 %call)
   br label %common.ret
@@ -1107,7 +1107,7 @@ cont31:                                           ; preds = %cont28
   br i1 %trip33.not, label %cont34, label %common.ret
 
 cont34:                                           ; preds = %cont31
-  %call36 = tail call fastcc i64 @"$list_sum.10"(ptr %0, i64 %call)
+  %call36 = tail call fastcc i64 @"$list_nat_sum.10"(ptr %0, i64 %call)
   tail call void @rt_leave(ptr %0)
   br label %common.ret
 }
@@ -1232,7 +1232,7 @@ cont14:                                           ; preds = %cont10
 }
 
 ; Function Attrs: minsize optsize
-define private fastcc i64 @"$list_sum.10"(ptr %0, i64 %1) unnamed_addr #1 {
+define private fastcc i64 @"$list_nat_sum.10"(ptr %0, i64 %1) unnamed_addr #1 {
 prologue:
   %isempty = tail call i64 @rt_is_empty(ptr %0, i64 %1)
   %jz = icmp eq i64 %isempty, 0
@@ -1260,7 +1260,7 @@ cont5:                                            ; preds = %cont
   br i1 %trip7.not, label %cont8, label %common.ret
 
 cont8:                                            ; preds = %cont5
-  %call = tail call fastcc i64 @"$list_sum.10"(ptr %0, i64 %tail)
+  %call = tail call fastcc i64 @"$list_nat_sum.10"(ptr %0, i64 %tail)
   tail call void @rt_leave(ptr %0)
   %sadd = tail call i64 @llvm.uadd.sat.i64(i64 %head, i64 %call)
   br label %common.ret

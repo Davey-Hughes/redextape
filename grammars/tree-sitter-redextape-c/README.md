@@ -44,7 +44,7 @@ cargo nextest run -p redextape-grammar-check
 
 | layer | what it does |
 |---|---|
-| `tree-sitter test` | `test/corpus/` holds **37** `tree-sitter test` cases, pinning tree shapes the differential cannot see: the dangling `else`, a block against a list, `a == b < c`, left-associative arithmetic, recursive `!`, where a comment ends, the struct, enum and `switch` shapes, where `?:` sits and how it groups, `do`, adjacent strings and characters, and each form of `typedef` with declarations and members of several names |
+| `tree-sitter test` | `test/corpus/` holds **39** `tree-sitter test` cases, pinning tree shapes the differential cannot see: the dangling `else`, a block against a list, `a == b < c`, left-associative arithmetic, recursive `!`, `-`, `(int)` and `(nat)` casts, negative enumerators and `case` labels, where a comment ends, the struct, enum and `switch` shapes, where `?:` sits and how it groups, `do`, adjacent strings and characters, and each form of `typedef` with declarations and members of several names |
 | `c::CORPUS` in `src/c.rs` | eighteen programs: the smallest, the five `C_DEMOS` of `three_way_oracle.rs`, the golden fixture, three more, the four `C_STRUCT_DEMOS`, two with characters, strings, `?:` and `do`, and two with typedefs and declarations of several names, compared span for span; every one must also parse under `Language::C.parse` |
 | `tests/c.rs` | every `.rxc` file in `web/src/examples`, chosen by `Language::from_extension`, and every input the `tree-sitter test` corpus holds, each held to the front end's parser and to the classifier |
 | `tests/golden.rs` | the fixtures *a commented function and its call*, *typedefs and declarations of several names*, *shapes with structs, enumerators and switch* and *a string of digits read by a do loop*, written to `grammars/capture-golden.json` and compared there with the committed `.wasm` by `web/tests/browser/grammar-differential.test.ts` |
@@ -312,25 +312,25 @@ copy adapted.
 
 ## What the grammar covers
 
-`grammar.js` is **382 lines**. `queries/highlights.scm` holds **15 patterns** over **15 capture
+`grammar.js` is **394 lines**. `queries/highlights.scm` holds **15 patterns** over **15 capture
 names**, and `CAPTURE_CLASSES` has **15 rows**, one per name, which project onto **8** distinct
 `TokenClass` values. Both directions are checked: every capture has a row, and every row is used.
 
 A program is typed top-level functions, `struct` declarations of typed members, `enum`
-declarations whose enumerators may take a number or a character, and `typedef`s, each naming one
+declarations whose enumerators may take a number (optionally preceded by `-`) or a character, and `typedef`s, each naming one
 type: `typedef T name;`, or a `struct` or `enum` declared in place, its tag optional. A member
-declaration may name several members of one type, `nat x, y;`. Types are `nat`, `char`, `bool`,
+declaration may name several members of one type, `nat x, y;`. Types are `int`, `nat`, `char`, `bool`,
 `list<T>`, `struct s`, `enum e` and a typedef's name, recursively; a nested
 `>>` is two `>` tokens, as the lexer reads it. Statements are blocks, the empty statement,
 declarations of one or more names, each initialized (`nat a = 1, b = a + 2`), `=` and the five compound assignments to a name or a member path
 such as `p.a.x`, prefix and postfix `++` and `--` on either, `switch` with `case` labels (a number,
-a character or a name), which may stack, and `default`, which can appear before or after `case` sections.
+optionally preceded by `-`, a character or a name), which may stack, and `default`, which can appear before or after `case` sections.
 There are also expression statements, `if` with an optional `else` that binds to the nearest
 `if`, `while`, `do … while`, `for` with every clause optional (only the first may declare, and a clause may start with a list, where a
 statement cannot),
 `return` with or without a value, `break` and `continue`. Expressions are, loosest first: `c ? a : b`,
 which groups to the right, then `||`, `&&`,
-`== !=`, `< <= > >=`, `+ -`, `* / %`, all left-associative, then recursive prefix `!`, member reads `e.x`, calls on a name,
+`== !=`, `< <= > >=`, `+ -`, `* / %`, all left-associative, then recursive prefix `!`, `-` and `(int)`/`(nat)` casts, member reads `e.x`, calls on a name,
 parentheses, names, naturals, booleans, characters such as `'a'` and `'\n'`, strings, of which
 adjacent ones are one value of several `string` tokens, `{…}` lists, `{.x = …}` initializer lists and
 `(struct s){…}` or `(name){…}` compound literals, `name` a typedef's. `a == b < c` is `a == (b < c)`, and a `?:` that is an operand of a
@@ -349,7 +349,7 @@ with a list, so in `{ list<nat> xs = {1, 2}; } {}` both braces that open a state
 reads them, including NUL bytes inside a comment. Both are `extras`, so they may stand between any
 two tokens.
 
-**Top-level recovery.** Unsupported C keywords such as `void` and `int` are reserved everywhere.
+**Top-level recovery.** Unsupported C keywords such as `void` and `short` are reserved everywhere.
 A stand-alone word between top-level items is an `unsupported_keyword` node highlighted as a keyword,
 so the editor can recover at the next declaration or function. The node does not stand for a declaration, expression
 or name. The grammar also accepts a file with no `main`, or a `main` with parameters, so an

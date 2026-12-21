@@ -181,11 +181,12 @@ fn written(p: &Param) -> TypeExpr {
     p.ty.clone().unwrap_or(TypeExpr { kind: TypeExprKind::Infer, span: p.span })
 }
 
-/// The shared name of a built-in written type: `nat`, `bool`, `list`, `char` and `string` are `Nat`,
-/// `Bool`, `List`, `Char` and `String`.
+/// The shared name of a built-in written type: `nat`, `int`, `bool`, `list`, `char` and `string` are
+/// `Nat`, `Int`, `Bool`, `List`, `Char` and `String`.
 pub(super) fn builtin_type_name(name: &str) -> Option<&'static str> {
     match name {
         "nat" => Some("Nat"),
+        "int" => Some("Int"),
         "bool" => Some("Bool"),
         "list" => Some("List"),
         "char" => Some("Char"),

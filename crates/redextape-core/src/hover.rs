@@ -35,8 +35,10 @@ pub struct HoverAnswer {
 }
 
 /// What the cursor landed on, when it landed on a literal.
+#[derive(Clone, Copy)]
 enum Lit {
     Nat(u64),
+    Int(i64),
     Bool(bool),
     Char(char),
     /// A string literal, by its length in characters.
@@ -142,10 +144,10 @@ fn record_c_struct(out: &mut Walked, name: &str, name_span: Span, fields: &[Para
 /// An rxC `enum`: its tag, if it has one, as `enum kind` over a line per enumerator, `SQUARE = 0`,
 /// and each enumerator as that line over the one naming its `enum`. An untagged one a `typedef` names
 /// is `typedef enum { … } kind_t`, and its enumerators are `kind_t`'s.
-fn record_nat_consts(
+fn record_int_consts(
     out: &mut Walked,
     name: Option<&(String, Span)>,
-    items: &[crate::ast::NatConstItem],
+    items: &[crate::ast::IntConstItem],
     untagged: bool,
 ) {
     let lines: Vec<String> = items.iter().map(|item| format!("{} = {}", item.name, item.value)).collect();
@@ -297,8 +299,8 @@ fn walk(program: &Program, offset: usize) -> Walked {
                     }
                     record_struct(&mut out, name, *name_span, type_params, fields);
                 }
-                Stmt::NatConsts { name, items, .. } => {
-                    record_nat_consts(&mut out, name.as_ref(), items, crate::frontend::c::untagged(stmt));
+                Stmt::IntConsts { name, items, .. } => {
+                    record_int_consts(&mut out, name.as_ref(), items, crate::frontend::c::untagged(stmt));
                 }
                 Stmt::TypeAlias { name, name_span, target, .. } => {
                     record_type_alias(&mut out, name, *name_span, target);
@@ -379,11 +381,22 @@ fn walk(program: &Program, offset: usize) -> Walked {
                 }
                 Expr::Qualified { ty, ty_span, variant_span, .. } => record_path(&mut out, ty, *ty_span, *variant_span),
                 Expr::Var { .. }
-                | Expr::NatConst { .. }
+                | Expr::IntConst { .. }
                 | Expr::Error { .. }
                 | Expr::Fail { .. }
                 | Expr::Continue { .. } => {}
-                Expr::Not { operand, .. } => exprs.push(operand),
+                Expr::Not { operand, .. } | Expr::Cast { operand, .. } => {
+                    exprs.push(operand);
+                }
+                Expr::Neg { operand, span } => {
+                    if let Expr::Nat { value, .. } = operand.as_ref() {
+                        if *value <= 1u64 << 63 {
+                            record_literal(&mut out, offset, *span, Lit::Int(value.wrapping_neg().cast_signed()));
+                        }
+                    } else {
+                        exprs.push(operand);
+                    }
+                }
                 Expr::Return { value, .. } | Expr::Break { value, .. } => exprs.extend(value.as_deref()),
                 Expr::Loop { body, .. } => blocks.push(body),
                 Expr::Char { value, span } => record_literal(&mut out, offset, *span, Lit::Char(*value)),
@@ -485,6 +498,7 @@ fn pattern_literal(pattern: &Pattern, offset: usize, out: &mut Walked) {
     while let Some(p) = pats.pop() {
         let lit = match &p.kind {
             PatternKind::Nat(value) => Lit::Nat(*value),
+            PatternKind::Int(value) => Lit::Int(*value),
             PatternKind::Bool(value) => Lit::Bool(*value),
             PatternKind::Char(value) => Lit::Char(*value),
             PatternKind::Str(chars) => Lit::Str(chars.len()),
@@ -512,7 +526,9 @@ fn pattern_literal(pattern: &Pattern, offset: usize, out: &mut Walked) {
             }
             // A path hovers as the variant it names, through the binder's reference; an enumerator as its
             // declaration, through the name index.
-            PatternKind::Wildcard | PatternKind::Binding(_) | PatternKind::NatConst { .. } => continue,
+            PatternKind::Wildcard | PatternKind::Binding(_) | PatternKind::IntConst { .. } => {
+                continue;
+            }
         };
         record_literal(out, offset, p.span, lit);
     }
@@ -602,6 +618,57 @@ fn pair_part(language: Language, name: &str, span: Span) -> Option<HoverAnswer> 
     Some(HoverAnswer { title: format!("{name} : {}", language.type_text(&ty)), lines: vec![line.to_string()], span })
 }
 
+fn literal_answer(
+    language: Language,
+    program: &Program,
+    diags: &[crate::diagnostic::Diagnostic],
+    span: Span,
+    lit: Lit,
+) -> Option<HoverAnswer> {
+    // A literal the lexer refused still stands in the tree, holding what it could read; it has no value to show.
+    let refused = diags.iter().any(|d| d.span.start < span.end && span.start < d.span.end);
+    if refused && matches!(lit, Lit::Char(_) | Lit::Str(_)) {
+        return None;
+    }
+    Some(match lit {
+        Lit::Nat(n) => {
+            let types = crate::typeck::node_types(program);
+            let ty = types.get(&(span, crate::typeck::TypedSite::Literal)).unwrap_or(&Ty::Int);
+            HoverAnswer {
+                title: language.type_text(ty),
+                // Decimal, hex and binary. The source grammar has no radix prefix — `lexer.rs` takes
+                // digits and nothing else — so these are informational and cannot be typed back.
+                lines: vec![format!("{n}  ·  {n:#x}  ·  {n:#b}")],
+                span,
+            }
+        }
+        Lit::Int(i) => HoverAnswer {
+            title: language.type_text(&Ty::Int),
+            lines: vec![format!("{i}  ·  {u:#x}  ·  {u:#b}", u = i.cast_unsigned())],
+            span,
+        },
+        Lit::Bool(b) => HoverAnswer {
+            title: language.type_text(&Ty::Bool),
+            // A Bool has no bases. What it has is a lowering: `lower_rxm`'s `Core::Bool` arm
+            // emits `Li(dst, u64::from(*b))`, so the value below is that arm's and not a
+            // convention invented here.
+            lines: vec![format!("lowers to {} in a register", u64::from(b))],
+            span,
+        },
+        // A character is its code point everywhere it runs, so the code point is what to show.
+        Lit::Char(c) => HoverAnswer {
+            title: language.type_text(&Ty::Char),
+            lines: vec![format!("U+{:04X}  ·  {}", u32::from(c), u32::from(c))],
+            span,
+        },
+        Lit::Str(len) => HoverAnswer {
+            title: language.type_text(&Ty::String),
+            lines: vec![format!("{len} character{}", if len == 1 { "" } else { "s" })],
+            span,
+        },
+    })
+}
+
 /// `rxt` for `src` written in `language`; `nav` is `binder::nav(language, src)`.
 #[must_use]
 pub fn source(language: Language, src: &str, offset: usize, nav: Option<&NameIndex>) -> Option<HoverAnswer> {
@@ -613,39 +680,7 @@ pub fn source(language: Language, src: &str, offset: usize, nav: Option<&NameInd
 
     let walked = walk(&program, offset);
     if let Some((span, lit)) = walked.literal {
-        // A literal the lexer refused still stands in the tree, holding what it could read; it has no value to show.
-        let refused = diags.iter().any(|d| d.span.start < span.end && span.start < d.span.end);
-        if refused && matches!(lit, Lit::Char(_) | Lit::Str(_)) {
-            return None;
-        }
-        return Some(match lit {
-            Lit::Nat(n) => HoverAnswer {
-                title: language.type_text(&Ty::Nat),
-                // Decimal, hex and binary. The source grammar has no radix prefix — `lexer.rs` takes
-                // digits and nothing else — so these are informational and cannot be typed back.
-                lines: vec![format!("{n}  ·  {n:#x}  ·  {n:#b}")],
-                span,
-            },
-            Lit::Bool(b) => HoverAnswer {
-                title: language.type_text(&Ty::Bool),
-                // A Bool has no bases. What it has is a lowering: `lower_rxm`'s `Core::Bool` arm
-                // emits `Li(dst, u64::from(*b))`, so the value below is that arm's and not a
-                // convention invented here.
-                lines: vec![format!("lowers to {} in a register", u64::from(b))],
-                span,
-            },
-            // A character is its code point everywhere it runs, so the code point is what to show.
-            Lit::Char(c) => HoverAnswer {
-                title: language.type_text(&Ty::Char),
-                lines: vec![format!("U+{:04X}  ·  {}", u32::from(c), u32::from(c))],
-                span,
-            },
-            Lit::Str(len) => HoverAnswer {
-                title: language.type_text(&Ty::String),
-                lines: vec![format!("{len} character{}", if len == 1 { "" } else { "s" })],
-                span,
-            },
-        });
+        return literal_answer(language, &program, &diags, span, lit);
     }
 
     // A name, resolved through the index `definition` and `references` already share — the one
@@ -879,7 +914,7 @@ mod tests {
     #[test]
     fn an_ml_literal_hovers_with_its_ml_type() {
         let a = ml_at("let main = 41 + 1\n", "41", 0).expect("a hover");
-        assert_eq!((a.title.as_str(), a.span), ("nat", Span::new(11, 13)));
+        assert_eq!((a.title.as_str(), a.span), ("int", Span::new(11, 13)));
         assert_eq!(ml_at("let main = true\n", "true", 0).map(|a| a.title).as_deref(), Some("bool"));
     }
 
@@ -909,7 +944,7 @@ mod tests {
         let at = src.find("42").expect("fixture holds it");
         let a = rxt(src, at, None).expect("a literal answers");
         assert_eq!(a.span, Span { start: at, end: at + 2 });
-        assert!(text(&a).contains("Nat"), "{}", text(&a));
+        assert!(text(&a).contains("Int"), "{}", text(&a));
         assert!(text(&a).contains("0x2a"), "{}", text(&a));
         assert!(text(&a).contains("0b101010"), "{}", text(&a));
     }
@@ -1259,7 +1294,7 @@ f:
         let at = src.find("0 |").unwrap();
         let a = rxt(src, at, None).expect("a pattern literal answers");
         assert_eq!(a.span, Span { start: at, end: at + 1 });
-        assert!(text(&a).contains("Nat"), "{}", text(&a));
+        assert!(text(&a).contains("Int"), "{}", text(&a));
         let src = "match 'c' { 'c' => 1, _ => 0 }";
         let at = src.rfind("'c'").unwrap();
         assert!(text(&rxt(src, at, None).expect("a char pattern answers")).contains("Char"));
@@ -1312,5 +1347,27 @@ f:
         let src = "enum Option { A } let x: Option = Option::A; x";
         let at = src.match_indices("Option").nth(1).expect("present").0;
         assert_eq!(text(&rxt_with_nav(src, at).expect("hover on the annotation")), "enum Option\nA");
+    }
+
+    #[test]
+    fn hover_shows_inferred_int_or_nat_and_negated_literal() {
+        let int_src = "let x = 5; x";
+        let int_at = int_src.find('5').expect("fixture holds 5");
+        let a = rxt(int_src, int_at, None).expect("hover on 5");
+        assert_eq!(a.title, "Int");
+
+        let nat_src = "let x: Nat = 5; x";
+        let nat_at = nat_src.find('5').expect("fixture holds 5");
+        let a = rxt(nat_src, nat_at, None).expect("hover on 5");
+        assert_eq!(a.title, "Nat");
+
+        let neg_src = "let x = -5; x";
+        let neg_at = neg_src.find("-5").expect("fixture holds -5");
+        let a = rxt(neg_src, neg_at, None).expect("hover on -5");
+        assert_eq!(a.title, "Int");
+        assert_eq!(a.span, Span::new(neg_at, neg_at + 2));
+        let body = text(&a);
+        assert!(body.contains("-5"), "{body}");
+        assert!(body.contains("0xfffffffffffffffb"), "{body}");
     }
 }

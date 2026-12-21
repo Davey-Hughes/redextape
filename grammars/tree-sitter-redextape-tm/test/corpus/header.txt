@@ -403,3 +403,37 @@ state s: accept
         name: (type_name))))
   (state
     name: (identifier)))
+
+================================================================================
+an Int result type
+================================================================================
+
+tapes 1
+start s
+version 1
+encoding binary
+width 4
+slots 1
+result Int
+
+state s: accept
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (tapes
+    (number))
+  (start
+    target: (identifier))
+  (version
+    (number))
+  (encoding
+    name: (identifier))
+  (width
+    (number))
+  (slots
+    (number))
+  (result
+    type: (primitive_type))
+  (state
+    name: (identifier)))

@@ -2423,9 +2423,9 @@ mod tests {
         n
     }
 
-    /// The id of an `Add` `BinOp` node in `core`, or `None`.
+    /// The id of an `Add` or `IAdd` `BinOp` node in `core`, or `None`.
     fn find_add_binop_id(core: &Core) -> Option<NodeId> {
-        find_first(core, &|n| matches!(n, Core::BinOp(_, BinOp::Add, ..))).map(|n| n.id())
+        find_first(core, &|n| matches!(n, Core::BinOp(_, BinOp::Add | BinOp::IAdd, ..))).map(|n| n.id())
     }
 
     /// Every `Apply` in `core` whose callee is `Var(callee)`, by the same iterative walk the rest of
@@ -2721,7 +2721,7 @@ mod tests {
             ("let n = 1; fn f(x) { let g = |y| y + n; g(x) } fn h(n) { f(n) } h(5)", 6),
             ("let n = 1; fn a(x) { if x == 0 { n } else { b(x - 1) } } fn b(n) { a(n) } b(1)", 1),
         ] {
-            lifted_agrees_everywhere(src, &Value::Nat(want));
+            lifted_agrees_everywhere(src, &Value::Int(want));
         }
 
         // A shadowed root `let` a function reads gets a spelling of its own, which the function takes
@@ -2753,32 +2753,32 @@ mod tests {
             items.iter().rev().fold(Value::Nil, |tail, &b| Value::Cons(Rc::new(Value::Bool(b)), Rc::new(tail)))
         };
         for (src, want) in [
-            ("fn inc(x) { x + 1 } fn t(g) { g(3) } fn ap(h, y) { h(y) } t(inc) + ap(t, inc)", Value::Nat(8)),
-            ("fn ap(g, y) { g(y) } fn f(x) { x + 1 } fn q(z) { ap(f, z) } q(1) + ap(q, 2)", Value::Nat(5)),
+            ("fn inc(x) { x + 1 } fn t(g) { g(3) } fn ap(h, y) { h(y) } t(inc) + ap(t, inc)", Value::Int(8)),
+            ("fn ap(g, y) { g(y) } fn f(x) { x + 1 } fn q(z) { ap(f, z) } q(1) + ap(q, 2)", Value::Int(5)),
             (
                 "fn add(a, b) { a + b } fn inc(x) { x + 1 } fn f(g) { g(1, 2) } fn h(p, q) { p(q) } \
                  fn ap1(k, x) { k(x) } fn ap2(k, a, b) { k(a, b) } \
                  f(add) + h(inc, 5) + ap1(f, add) + ap2(h, inc, 5)",
-                Value::Nat(18),
+                Value::Int(18),
             ),
             (
                 "fn ap(f, x) { f(x) } fn inc(x) { x + 1 } fn again(x) { ap(inc, x) } \
                  fn use_it(g, y) { g(y) } use_it(again, 5)",
-                Value::Nat(6),
+                Value::Int(6),
             ),
             (
                 "fn ap(f, x) { f(x) } fn a(n) { if n == 0 { 0 } else { ap(b, n - 1) } } \
                  fn b(n) { if n == 0 { 1 } else { a(n - 1) } } a(4)",
-                Value::Nat(0),
+                Value::Int(0),
             ),
-            ("[1, 2].map(|x| [3, 4].map(|y| x * y).sum()).sum()", Value::Nat(21)),
+            ("[1, 2].map(|x| [3, 4].map(|y| x * y).sum()).sum()", Value::Int(21)),
             ("[[1, 2], [3]].map(|xs| xs.any(|x| x > 2))", list(&[false, true])),
             (
                 "fn ap(head, x) { head(x) } fn mk(x) { [x, x] } \
                  fn nil(xs) { if is_empty(xs) { 5 } else { ap(nil, tail(xs)) } } nil(mk(1))",
-                Value::Nat(5),
+                Value::Int(5),
             ),
-            ("fn p(n, d) { fn go(k) { if k == 0 { d } else { p(k - 1, d) + 1 } } go(n) } p(3, 5)", Value::Nat(8)),
+            ("fn p(n, d) { fn go(k) { if k == 0 { d } else { p(k - 1, d) + 1 } } go(n) } p(3, 5)", Value::Int(8)),
         ] {
             let (out, minted, _) = lifted_agrees_everywhere(src, &want);
             // The cycle's group has a binder of its own: no member's source binder bills its frames.
@@ -3086,7 +3086,7 @@ mod tests {
         assert!(ds.is_empty());
         let core = desugar(&prog.unwrap());
         let reference = crate::interp::eval(&core).unwrap();
-        assert_eq!(reference, crate::value::Value::Nat(10)); // by-reference: 0 + 10
+        assert_eq!(reference, crate::value::Value::Int(10)); // by-reference: 0 + 10
         let d = defunc(&core).expect("boxing lowers");
         assert_eq!(crate::interp::eval(&d).unwrap(), reference); // reference(P) == reference(defunc(P))
     }
@@ -3173,7 +3173,7 @@ mod tests {
             assert!(ds.is_empty(), "{src}: {ds:?}");
             let core = desugar(&prog.unwrap());
             // Sanity: these are meaningful programs the reference evaluates to 14 (0 + 10, plus 3 + 1).
-            assert_eq!(crate::interp::eval(&core).unwrap(), crate::value::Value::Nat(14), "{src}");
+            assert_eq!(crate::interp::eval(&core).unwrap(), crate::value::Value::Int(14), "{src}");
             // MUST be Unsupported — not `Ok` (with a free `$boxh0`), which would be a silent miscompile.
             assert!(
                 matches!(defunc(&core), Err(LowerError::Unsupported { .. })),
@@ -3193,7 +3193,7 @@ mod tests {
         assert!(ds.is_empty(), "{src}: {ds:?}");
         let core = desugar(&prog.unwrap());
         let expected = crate::interp::eval(&core).unwrap();
-        assert_eq!(expected, crate::value::Value::Nat(6), "{src}");
+        assert_eq!(expected, crate::value::Value::Int(6), "{src}");
         let out = defunc(&core).unwrap_or_else(|e| panic!("a boxed mutable and a root fn of its name must run: {e:?}"));
         let prog = crate::tm::lower_rxm(&out).expect("and then lower");
         match crate::tm::run_rxm(&prog, crate::tm::DEFAULT_CAPS) {
@@ -3211,7 +3211,7 @@ mod tests {
         let (prog, ds) = parse(src);
         assert!(ds.is_empty(), "{src}: {ds:?}");
         let core = desugar(&prog.unwrap());
-        assert_eq!(crate::interp::eval(&core).unwrap(), crate::value::Value::Nat(4), "{src}");
+        assert_eq!(crate::interp::eval(&core).unwrap(), crate::value::Value::Int(4), "{src}");
         assert!(
             matches!(defunc(&core), Err(LowerError::Unsupported { .. })),
             "a boxed mutable named like a root fn must be Unsupported: {src}"
@@ -3282,7 +3282,7 @@ mod tests {
         let src = "let mut n = 1; fn ap(g){g(0)} let f = |x| x + n; { let n = 5; n + ap(f) }";
         let core = desugar(&parse(src).0.unwrap());
         let reference = crate::interp::eval(&core).unwrap();
-        assert_eq!(reference, crate::value::Value::Nat(6));
+        assert_eq!(reference, crate::value::Value::Int(6));
         let d = defunc(&core).expect("inner-let shadow of a boxed mutable must still box and lower");
         assert_eq!(crate::interp::eval(&d).unwrap(), reference); // reference(P) == reference(defunc(P))
     }
@@ -3443,7 +3443,7 @@ mod tests {
         let out = defunc(&core).expect("a binding group must defunctionalize");
         let prog = crate::tm::lower_rxm(&out).expect("and then lower");
         let expected = crate::run(src).unwrap();
-        assert_eq!(expected, crate::value::Value::Nat(15), "the members' per-level arithmetic must differ");
+        assert_eq!(expected, crate::value::Value::Int(15), "the members' per-level arithmetic must differ");
         match crate::tm::run_rxm(&prog, crate::tm::DEFAULT_CAPS) {
             crate::tm::RxmRun::Ran(o) => assert_eq!(crate::tm::decode_rxm_reason(&o, &expected).ok(), Some(expected)),
             other => panic!("did not run: {other:?}"),
@@ -3614,8 +3614,7 @@ mod tests {
 
         // The conversion aliases the `String` and `Nat` methods call, inside a program that also passes
         // closures, so defunc's own walk meets each of them.
-        let src =
-            "fn ap(g, x) { g(x) } ap(|s: String| s.len(), \"ab\") + \"7\".parse_nat() + ap(|n| n.to_string(), 3).len()";
+        let src = "fn ap(g, x) { g(x) } ap(|s: String| s.len(), \"ab\") + \"7\".parse_nat() + ap(|n: Nat| n.to_string(), 3).len()";
         defunc_preserves_and_lowers(src);
         let (prog, ds) = parse(src);
         assert!(ds.is_empty(), "{ds:?}");
@@ -3890,6 +3889,6 @@ mod tests {
         let reads_user_head = |c: &Core| matches!(c, Core::Var(_, name) if name == "head$1");
         assert!(find_first(&out, &reads_user_head).is_some(), "main passes the user's `head`");
         assert_eq!(crate::interp::eval(&out).ok(), crate::run(src).ok(), "the renamed Core's value");
-        assert_eq!(crate::run(src).ok(), Some(crate::value::Value::Nat(13)));
+        assert_eq!(crate::run(src).ok(), Some(crate::value::Value::Int(13)));
     }
 }

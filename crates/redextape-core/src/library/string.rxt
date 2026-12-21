@@ -1,7 +1,7 @@
 // The length of `chars(s)`: one per Unicode scalar in text and one per constructed non-scalar `Char`.
-fn len(s: String) {
+fn len(s: String) -> Nat {
     let mut rest = chars(s);
-    let mut count = 0;
+    let mut count: Nat = 0;
     while !is_empty(rest) {
         count = count + 1;
         rest = tail(rest);
@@ -10,20 +10,20 @@ fn len(s: String) {
 }
 
 // The `Nat` the string's decimal digits spell, which must be one or more ASCII digits.
-fn parse_nat(s: String) {
+fn parse_nat(s: String) -> Nat {
     let digits = chars(s);
     if is_empty(digits) {
         panic("parse_nat: empty string")
     } else {
         let mut rest = digits;
-        let mut total = 0;
+        let mut total: Nat = 0;
         while !is_empty(rest) {
             let point = code(head(rest));
             let digit = if point < 48 || point > 57 {
                 panic("parse_nat: not a digit")
             } else {
                 // Counts up to the digit: subtracting 48 from a code point takes minutes on λ.
-                let mut d = 0;
+                let mut d: Nat = 0;
                 while 48 + d < point {
                     d = d + 1;
                 }
@@ -34,4 +34,49 @@ fn parse_nat(s: String) {
         }
         total
     }
+}
+
+// The `Int` the string's decimal digits spell: optional leading `-` followed by one or more ASCII digits.
+fn parse_int(s: String) -> Int {
+    let digits = chars(s);
+    if is_empty(digits) {
+        panic("parse_int: empty string");
+    }
+    let lead = code(head(digits));
+    // `library.rs` forbids `==` and `!=` in library files (`desugar` lowers equality by type).
+    let neg = lead > 44 && lead < 46;
+    let mut rest = if neg {
+        tail(digits)
+    } else {
+        digits
+    };
+    if is_empty(rest) {
+        panic("parse_int: missing digits");
+    }
+    let mut total: Int = 0;
+    while !is_empty(rest) {
+        let point = code(head(rest));
+        if point < 48 || point > 57 {
+            panic("parse_int: not a digit");
+        }
+        // Counts up to the digit: subtracting 48 from a code point takes minutes on λ.
+        let mut d: Nat = 0;
+        while 48 + d < point {
+            d = d + 1;
+        }
+        let digit = int(d);
+        if neg {
+            if total < (-9223372036854775808 + digit) / 10 {
+                panic("parse_int: integer overflow");
+            }
+            total = total * 10 - digit;
+        } else {
+            if total > (9223372036854775807 - digit) / 10 {
+                panic("parse_int: integer overflow");
+            }
+            total = total * 10 + digit;
+        };
+        rest = tail(rest);
+    }
+    total
 }

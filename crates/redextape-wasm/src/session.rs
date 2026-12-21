@@ -1370,7 +1370,7 @@ mod tests {
 
     #[test]
     fn the_tm_run_status_separates_running_from_halted() {
-        let mut s = Session::compile("let x = 40; x + 2", EncodingKind::Unary).session.expect("compiles");
+        let mut s = Session::compile("let x: Nat = 40; x + 2", EncodingKind::Unary).session.expect("compiles");
         assert_eq!(s.tm_status().run, Some(RunStatus::Running));
         while s.step_tm().expect("TM available") {}
         assert_eq!(s.tm_status().run, Some(RunStatus::Ended), "a halted machine has ended, not capped");
@@ -1435,7 +1435,7 @@ mod tests {
     /// that has merely paused, and withholds it from the one run that can actually continue.
     #[test]
     fn a_spent_chunk_budget_is_running_not_capped() {
-        let c = Session::compile("let x = 40; x + 2", EncodingKind::Unary);
+        let c = Session::compile("let x: Nat = 40; x + 2", EncodingKind::Unary);
         let mut s = c.session.expect("compiles");
 
         // 3 of the 7 β-steps this program takes.
@@ -1451,7 +1451,7 @@ mod tests {
     /// does not care about progress.
     #[test]
     fn a_budget_larger_than_the_run_ends_it_in_one_call() {
-        let c = Session::compile("let x = 40; x + 2", EncodingKind::Unary);
+        let c = Session::compile("let x: Nat = 40; x + 2", EncodingKind::Unary);
         let mut s = c.session.expect("compiles");
         assert_eq!(s.run_lambda(1_000_000).expect("present"), RunStatus::Ended);
         assert_eq!(s.lambda_state(1_000_000).expect("present").step, 7);
@@ -1470,7 +1470,7 @@ mod tests {
     /// A run that has already ended stays ended and takes no further steps, however large the budget.
     #[test]
     fn running_an_ended_cursor_is_a_no_op() {
-        let c = Session::compile("let x = 40; x + 2", EncodingKind::Unary);
+        let c = Session::compile("let x: Nat = 40; x + 2", EncodingKind::Unary);
         let mut s = c.session.expect("compiles");
         assert_eq!(s.run_lambda(1_000_000).expect("present"), RunStatus::Ended);
         assert_eq!(s.run_lambda(1_000_000).expect("present"), RunStatus::Ended);
@@ -1792,17 +1792,17 @@ mod tests {
     }
 
     /// The rewind drops a raised cap, the step cap or the cells cap: the leg records what a fresh build does, to the
-    /// cap compile ran under. `[1, 2, 3]` reaches 40 cells long before the step cap, so there the cells cap stops it.
+    /// cap compile ran under. `let xs: List<Nat> = [1, 2, 3]; xs` reaches 45 cells long before the step cap, so there the cells cap stops it.
     #[test]
     fn a_rewound_tm_leg_records_what_a_fresh_one_does() {
         let by_steps = tm::TmCaps { steps: 10, cells: tm::TM_DEFAULT_CAPS.cells };
-        let by_cells = tm::TmCaps { steps: tm::TM_DEFAULT_CAPS.steps, cells: 40 };
-        for (caps, (extra_steps, extra_cells), frames) in [(by_steps, (5, 0), 11), (by_cells, (0, 1), 224)] {
+        let by_cells = tm::TmCaps { steps: tm::TM_DEFAULT_CAPS.steps, cells: 45 };
+        for (caps, (extra_steps, extra_cells), frames) in [(by_steps, (5, 0), 11), (by_cells, (0, 1), 264)] {
             let compile = || {
                 Session::compile_with_caps(
                     Language::Redextape,
                     Options::default(),
-                    "[1, 2, 3]",
+                    "let xs: List<Nat> = [1, 2, 3]; xs",
                     EncodingKind::Unary,
                     None,
                     caps,
@@ -2013,7 +2013,7 @@ mod tests {
 
     #[test]
     fn the_machine_crosses_once_and_the_state_is_windowed() {
-        let mut s = Session::compile("let x = 40; x + 2", EncodingKind::Unary).session.expect("compiles");
+        let mut s = Session::compile("let x: Nat = 40; x + 2", EncodingKind::Unary).session.expect("compiles");
         let p = s.tm_program().expect("TM available");
         assert!(!p.states.is_empty());
         assert!(p.states.get(p.start as usize).is_some(), "the entry state must name a state that exists");
@@ -2035,7 +2035,7 @@ mod tests {
     /// relate the two.
     #[test]
     fn tape_slice_agrees_with_the_window_it_overlaps() {
-        let mut s = Session::compile("let x = 40; x + 2", EncodingKind::Unary).session.expect("compiles");
+        let mut s = Session::compile("let x: Nat = 40; x + 2", EncodingKind::Unary).session.expect("compiles");
         for _ in 0..50 {
             if !s.step_tm().expect("TM available") {
                 break;
@@ -2049,7 +2049,7 @@ mod tests {
 
     #[test]
     fn a_source_span_resolves_for_a_node_the_map_knows() {
-        let s = Session::compile("let x = 40; x + 2", EncodingKind::Unary).session.expect("compiles");
+        let s = Session::compile("let x: Nat = 40; x + 2", EncodingKind::Unary).session.expect("compiles");
         let st = s.tm_state(1).expect("TM available");
         if let Some(node) = st.source_node {
             assert!(s.source_span(node).is_some(), "a node the TM leg named must resolve in the source leg");
@@ -2058,7 +2058,7 @@ mod tests {
 
     #[test]
     fn an_out_of_range_tape_index_is_an_error_not_a_panic() {
-        let s = Session::compile("let x = 40; x + 2", EncodingKind::Unary).session.expect("compiles");
+        let s = Session::compile("let x: Nat = 40; x + 2", EncodingKind::Unary).session.expect("compiles");
         let tapes = s.tm_program().expect("TM available").tapes;
         assert_eq!(
             s.tape_slice(9_999, 0, 10),
@@ -2071,7 +2071,7 @@ mod tests {
     /// and nothing else, so a halted run stays halted rather than restarting.
     #[test]
     fn raising_the_tm_cap_leaves_a_halted_run_halted() {
-        let mut s = Session::compile("let x = 40; x + 2", EncodingKind::Unary).session.expect("compiles");
+        let mut s = Session::compile("let x: Nat = 40; x + 2", EncodingKind::Unary).session.expect("compiles");
         while s.step_tm().unwrap_or(false) {}
         let ended = s.tm_state(0).expect("TM available").step;
         s.raise_tm_cap(1_000_000, 1_000_000).expect("TM available");
@@ -2400,7 +2400,7 @@ mod tests {
     /// answer would simulate the machine a second time.
     #[test]
     fn tm_value_decodes_the_run_compile_already_performed() {
-        let c = Session::compile("let x = 40; x + 2", EncodingKind::Unary);
+        let c = Session::compile("let x: Nat = 40; x + 2", EncodingKind::Unary);
         let s = c.session.expect("compiles");
         // No stepping: the cursor is still at 0 and the value is already known.
         assert_eq!(s.tm_state(1).expect("present").step, 0);
@@ -2410,7 +2410,7 @@ mod tests {
     /// All three legs must agree. This is the three-way oracle asserted at the layer the product reads.
     #[test]
     fn all_three_legs_agree() {
-        for src in ["let x = 40; x + 2", "[1, 2, 3]", "true", "1 + 2 * 3"] {
+        for src in ["let x: Nat = 40; x + 2", "[1, 2, 3]", "true", "1 + 2 * 3"] {
             let c = Session::compile(src, EncodingKind::Unary);
             let mut s = c.session.unwrap_or_else(|| panic!("{src} compiles"));
             assert_eq!(s.run_lambda(1_000_000).expect("λ leg present"), RunStatus::Ended, "{src}");
@@ -2424,7 +2424,7 @@ mod tests {
     /// "step 40 of 2,870" reads both, and they are different numbers about different things.
     #[test]
     fn tm_status_reports_the_whole_runs_length_alongside_the_cursors_position() {
-        let c = Session::compile("let x = 40; x + 2", EncodingKind::Unary);
+        let c = Session::compile("let x: Nat = 40; x + 2", EncodingKind::Unary);
         let mut s = c.session.expect("compiles");
         assert_eq!(s.tm_status().total_steps, Some(2870), "the length of the whole run");
         assert_eq!(s.tm_status().run, Some(RunStatus::Running), "the cursor has not moved");
@@ -2446,7 +2446,7 @@ mod tests {
     /// `available: false` would be describing a run the caller has no cursor to reach.
     #[test]
     fn a_declined_tm_leg_reports_no_total_steps() {
-        let s = Session::compile("let x = 40; x + 2", EncodingKind::Unary).session.expect("compiles");
+        let s = Session::compile("let x: Nat = 40; x + 2", EncodingKind::Unary).session.expect("compiles");
         assert!(s.tm_status().total_steps.is_some(), "an available leg has a length");
 
         // `TooDeep` out of the TM lowering: the program never ran a step, so there is no count at all.
@@ -2483,7 +2483,7 @@ mod tests {
         let mut s = Session::compile_with_caps(
             Language::Redextape,
             Options::default(),
-            "[1, 2, 3]",
+            "let xs: List<Nat> = [1, 2, 3]; xs",
             EncodingKind::Unary,
             None,
             caps,
@@ -2509,7 +2509,8 @@ mod tests {
         );
         // THE ACCEPT STATE'S FRAME, the last a recording takes, where `tm_value` still answers `Unfinished` for a run
         // the cap stopped: it names the list's HEAP cells all the same, as an uncapped run's last frame does.
-        let mut uncapped = Session::compile("[1, 2, 3]", EncodingKind::Unary).session.expect("compiles");
+        let mut uncapped =
+            Session::compile("let xs: List<Nat> = [1, 2, 3]; xs", EncodingKind::Unary).session.expect("compiles");
         let runs =
             last_tm_frames(&mut uncapped).1.result.expect("the uncapped run's last frame names the list's cells");
         assert_eq!(last.result, Some(runs), "the continued run's last recorded frame names the same HEAP cells");
@@ -2557,7 +2558,7 @@ mod tests {
     /// wider one, never a value.
     #[test]
     fn a_raised_tm_cap_driven_into_overflow_reports_no_value() {
-        let s = continued_into_overflow("let a = 9; let b = 9; a + b");
+        let s = continued_into_overflow("let a: Nat = 9; let b: Nat = 9; a + b");
         assert_eq!(s.tm_value(), Ok(Decoded::Fault { message: FITTED_4_OVERFLOW.to_string() }));
     }
 
@@ -2617,8 +2618,8 @@ mod tests {
     #[test]
     fn pinning_the_width_auto_fitted_changes_nothing() {
         for (src, kind) in [
-            ("let x = 40; x + 2", EncodingKind::Binary),
-            ("let x = 40; x + 2", EncodingKind::Unary),
+            ("let x: Nat = 40; x + 2", EncodingKind::Binary),
+            ("let x: Nat = 40; x + 2", EncodingKind::Unary),
             ("[5, 6, 7]", EncodingKind::Unary),
         ] {
             let auto = Session::compile(src, kind).session.expect("compiles");
@@ -2744,7 +2745,7 @@ mod tests {
         let mut s = Session::compile_with_caps(
             Language::Redextape,
             Options::default(),
-            "let a = 9; let b = 9; a + b",
+            "let a: Nat = 9; let b: Nat = 9; a + b",
             EncodingKind::Binary,
             Some(4),
             caps,
@@ -3001,11 +3002,11 @@ mod tests {
         let leg = fact.rxm.as_ref().expect("fact lowers");
         let input = fact.clif_input().expect("fact has an rxm leg");
         assert_eq!(*input.program, *leg.source, "the program the rxm cursor runs");
-        assert_eq!(*input.ty, Ty::Nat);
+        assert_eq!(*input.ty, Ty::Int);
         assert_eq!(fields(input.caps), fields(defaults));
 
         let list = Session::compile("[1, 2, 3]", EncodingKind::Unary).session.expect("compiles");
-        assert_eq!(list.clif_input().map(|i| i.ty.clone()), Some(Ty::List(Box::new(Ty::Nat))));
+        assert_eq!(list.clif_input().map(|i| i.ty.clone()), Some(Ty::List(Box::new(Ty::Int))));
 
         let mut capped = compile_rxm_capped(fact_src, tm::rxm::Caps { steps: 77, ..defaults });
         capped.raise_rxm_cap(1_000).expect("rxm available");
@@ -3263,7 +3264,7 @@ mod tests {
     /// either backend fails HERE first — natively, with a legible diff — rather than in a browser.
     #[test]
     fn the_reference_program_produces_the_figures_the_browser_test_pins() {
-        let mut s = Session::compile("let x = 40; x + 2", EncodingKind::Unary).session.expect("compiles");
+        let mut s = Session::compile("let x: Nat = 40; x + 2", EncodingKind::Unary).session.expect("compiles");
 
         let p = s.tm_program().expect("TM available");
         assert_eq!(p.tapes, 5);
@@ -3278,7 +3279,7 @@ mod tests {
         assert_eq!(delta, 2_870, "δ step count");
         assert_eq!(s.tm_state(3).expect("TM available").step, 2_870);
 
-        let mut s = Session::compile("let x = 40; x + 2", EncodingKind::Unary).session.expect("compiles");
+        let mut s = Session::compile("let x: Nat = 40; x + 2", EncodingKind::Unary).session.expect("compiles");
         let mut beta = 0u64;
         while s.step_lambda().expect("λ available") {
             beta += 1;
@@ -3468,17 +3469,17 @@ mod tests {
         let list20 = format!("[{}]", (1..=20).map(|n| n.to_string()).collect::<Vec<_>>().join(", "));
         let capped = tm::TmCaps { steps: 10, cells: tm::TM_DEFAULT_CAPS.cells };
         let higher = "fn apply2(f, x) { f(x) } fn add1(x) { x + 1 } apply2(add1, 5)";
-        let overflows = "let x = 200; x + 100";
+        let overflows = "let x: Nat = 200; x + 100";
         for (src, kind, pin, caps, widens) in [
-            ("let x = 40; x + 2", EncodingKind::Unary, None, tm::TM_DEFAULT_CAPS, true),
-            ("let x = 40; x + 2", EncodingKind::Binary, None, tm::TM_DEFAULT_CAPS, true),
+            ("let x: Nat = 40; x + 2", EncodingKind::Unary, None, tm::TM_DEFAULT_CAPS, true),
+            ("let x: Nat = 40; x + 2", EncodingKind::Binary, None, tm::TM_DEFAULT_CAPS, true),
             (list20.as_str(), EncodingKind::Unary, None, tm::TM_DEFAULT_CAPS, true),
-            ("let x = 40; x + 2", EncodingKind::Unary, None, capped, false),
+            ("let x: Nat = 40; x + 2", EncodingKind::Unary, None, capped, false),
             (higher, EncodingKind::Unary, None, tm::TM_DEFAULT_CAPS, true),
             // Pinned wider than auto's 8, on and off the widths auto tries, and a pinned run kept although it
             // overflows (300 needs nine bits).
-            ("let x = 40; x + 2", EncodingKind::Binary, Some(16), tm::TM_DEFAULT_CAPS, true),
-            ("let x = 40; x + 2", EncodingKind::Binary, Some(13), tm::TM_DEFAULT_CAPS, true),
+            ("let x: Nat = 40; x + 2", EncodingKind::Binary, Some(16), tm::TM_DEFAULT_CAPS, true),
+            ("let x: Nat = 40; x + 2", EncodingKind::Binary, Some(13), tm::TM_DEFAULT_CAPS, true),
             (overflows, EncodingKind::Binary, Some(8), tm::TM_DEFAULT_CAPS, true),
         ] {
             let s = Session::compile_with_caps(
@@ -3539,6 +3540,43 @@ mod tests {
             assert_eq!(program.listing, s.map.tm_listing, "{src} {kind:?}");
             assert_eq!(program.listing.len(), rxm.code.len(), "{src} {kind:?}: one line per instruction");
             assert_eq!(program.labels, rxm.labels, "{src} {kind:?}");
+        }
+    }
+
+    #[test]
+    fn signed_int_sessions_agree_across_legs_and_surface_faults() {
+        for (src, want) in
+            [("3 - 5", "-2"), ("(-7 / 2, -7 % 2)", "(-3, -1)"), ("match -2 { -1 => 1, -2 => 2, _ => 3 }", "2")]
+        {
+            let mut s = Session::compile(src, EncodingKind::Unary).session.unwrap_or_else(|| panic!("{src} compiles"));
+            assert_eq!(s.run_lambda(1_000_000).expect("λ leg present"), RunStatus::Ended, "{src}");
+            let expected = Decoded::Value { text: want.to_string() };
+            assert_eq!(s.evaluate(), expected, "{src}: reference");
+            assert_eq!(s.lambda_value(), Ok(expected.clone()), "{src}: λ");
+            assert_eq!(s.tm_value(), Ok(expected.clone()), "{src}: unary TM");
+            assert_eq!(s.rxm_value(), Ok(expected), "{src}: rxm");
+        }
+
+        let min_src = "-9223372036854775808";
+        let s = Session::compile(min_src, EncodingKind::Binary).session.expect("i64::MIN compiles");
+        let min_val = Decoded::Value { text: min_src.to_string() };
+        assert_eq!(s.evaluate(), min_val);
+        assert_eq!(s.rxm_value(), Ok(min_val.clone()));
+        assert_eq!(s.tm_value(), Ok(min_val));
+
+        for (src, fault) in [
+            ("9223372036854775807 + 1", "integer overflow"),
+            ("7 / 0", "division by zero"),
+            ("7 % 0", "remainder by zero"),
+            ("nat(-1)", "cannot convert negative Int to Nat"),
+        ] {
+            let s = Session::compile(src, EncodingKind::Binary).session.unwrap_or_else(|| panic!("{src} compiles"));
+            assert_eq!(s.evaluate(), Decoded::Fault { message: fault.to_string() }, "{src}: reference");
+            assert!(
+                matches!(s.rxm_value(), Ok(Decoded::Fault { message }) if message.starts_with(fault) && message.contains(" at pc")),
+                "{src}: rxm got {:?}",
+                s.rxm_value()
+            );
         }
     }
 }

@@ -19,30 +19,30 @@ use redextape_core::{format, run};
 
 /// Each demo in the form the formatter writes it, its type, and its value as the reference prints it.
 const DEMOS: &[(&str, &str, &str)] = &[
-    ("(1, true)\n", "(Nat, Bool)", "(1, true)"),
-    ("let t = ((1, 2), [3]);\nt.0.1 + head(t.1)\n", "Nat", "5"),
+    ("(1, true)\n", "(Int, Bool)", "(1, true)"),
+    ("let t = ((1, 2), [3]);\nt.0.1 + head(t.1)\n", "Int", "5"),
     (
         "fn swap(p) {\n    let (a, b) = p;\n    (b, a)\n}\n(swap((1, true)), swap((false, 2)))\n",
-        "((Bool, Nat), (Nat, Bool))",
+        "((Bool, Int), (Int, Bool))",
         "((true, 1), (2, false))",
     ),
-    ("[(1, 2), (3, 4)]\n", "List<(Nat, Nat)>", "[(1, 2), (3, 4)]"),
+    ("[(1, 2), (3, 4)]\n", "List<(Int, Int)>", "[(1, 2), (3, 4)]"),
     (
         "fn sum(ps) {\n    if is_empty(ps) {\n        0\n    } else {\n        let (a, b) = head(ps);\n        a * b + sum(tail(ps))\n    }\n}\nsum([(1, 2), (3, 4)])\n",
-        "Nat",
+        "Int",
         "14",
     ),
     (
         "let mut p = (0, 1);\nlet mut n = 5;\nwhile n > 0 {\n    let (a, b) = p;\n    p = (b, a + b);\n    n = n - 1;\n}\np\n",
-        "(Nat, Nat)",
+        "(Int, Int)",
         "(5, 8)",
     ),
-    ("(|x| x + 1, 2)\n", "((Nat) -> Nat, Nat)", "(<fn>, 2)"),
+    ("(|x| x + 1, 2)\n", "((Int) -> Int, Int)", "(<fn>, 2)"),
     // The desugar reaches a tuple's parts through `$head`, so a user `fn head` does not capture it.
-    ("fn head(x) {\n    x + 1\n}\n(1, 2).1\n", "Nat", "2"),
-    ("(1, (2, 3))\n", "(Nat, (Nat, Nat))", "(1, (2, 3))"),
-    ("(1, [2])\n", "(Nat, List<Nat>)", "(1, [2])"),
-    ("([(true, 1)], (nil, 2))\n", "(List<(Bool, Nat)>, (List<Nat>, Nat))", "([(true, 1)], ([], 2))"),
+    ("fn head(x) {\n    x + 1\n}\n(1, 2).1\n", "Int", "2"),
+    ("(1, (2, 3))\n", "(Int, (Int, Int))", "(1, (2, 3))"),
+    ("(1, [2])\n", "(Int, List<Int>)", "(1, [2])"),
+    ("([(true, 1)], (nil, 2))\n", "(List<(Bool, Int)>, (List<Nat>, Int))", "([(true, 1)], ([], 2))"),
     // A character and a string print as their literals, as at the top level.
     ("('1', \"2 3\")\n", "(Char, String)", "('1', \"2 3\")"),
 ];
@@ -103,8 +103,8 @@ fn every_typed_decoder_reads_each_demo_as_the_reference_prints_it() {
 /// is refused by every decoder rather than read as a prefix or padded.
 #[test]
 fn a_tuple_type_refuses_a_run_of_another_length() {
-    let pair = parse_ty("(Nat, Nat)").unwrap();
-    let triple = parse_ty("(Nat, Nat, Nat)").unwrap();
+    let pair = parse_ty("(Int, Int)").unwrap();
+    let triple = parse_ty("(Int, Int, Int)").unwrap();
     for (src, ty) in [("(1, 2, 3)", &pair), ("[1, 2, 3]", &pair), ("(1, 2)", &triple), ("[1]", &pair)] {
         assert_eq!(typed_reads(src, ty), [None, None, None], "{src} read as {}", show(ty));
     }

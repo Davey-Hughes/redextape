@@ -2024,13 +2024,13 @@ mod tests {
         let core = desugar(&prog.unwrap());
         let rxm = print_rxm_mapped(&lower_rxm(&core).expect("lowers")).0;
         let expected = concat!(
-            "    li\tr0, #1\n",
+            "    ili\tr0, #1\n",
             "    mov\tr2, r0\n",
             "    mov\tr3, r0\n",
-            "    add\tr1, r2, r3\n",
+            "    iadd\tr1, r2, r3\n",
             "    mov\tr4, r1\n",
-            "    li\tr5, #3\n",
-            "    mul\trr, r4, r5\n",
+            "    ili\tr5, #3\n",
+            "    imul\trr, r4, r5\n",
             "    halt\n",
         );
         assert_eq!(rxm, expected);

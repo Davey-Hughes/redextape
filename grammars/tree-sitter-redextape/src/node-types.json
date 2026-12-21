@@ -1553,6 +1553,10 @@
             "named": true
           },
           {
+            "type": "negative_number",
+            "named": true
+          },
+          {
             "type": "number",
             "named": true
           },
@@ -1718,6 +1722,10 @@
           },
           {
             "type": "list_pattern",
+            "named": true
+          },
+          {
+            "type": "negative_number",
             "named": true
           },
           {
@@ -2078,6 +2086,10 @@
           },
           {
             "type": "list_pattern",
+            "named": true
+          },
+          {
+            "type": "negative_number",
             "named": true
           },
           {
@@ -2512,6 +2524,10 @@
           "named": true
         },
         {
+          "type": "negative_number",
+          "named": true
+        },
+        {
           "type": "number",
           "named": true
         },
@@ -2799,6 +2815,10 @@
             "named": true
           },
           {
+            "type": "negative_number",
+            "named": true
+          },
+          {
             "type": "number",
             "named": true
           },
@@ -3077,6 +3097,21 @@
     }
   },
   {
+    "type": "negative_number",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "number",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "or_pattern",
     "named": true,
     "fields": {},
@@ -3098,6 +3133,10 @@
         },
         {
           "type": "list_pattern",
+          "named": true
+        },
+        {
+          "type": "negative_number",
           "named": true
         },
         {
@@ -3334,6 +3373,10 @@
         },
         {
           "type": "list_pattern",
+          "named": true
+        },
+        {
+          "type": "negative_number",
           "named": true
         },
         {
@@ -4142,6 +4185,10 @@
           "named": true
         },
         {
+          "type": "negative_number",
+          "named": true
+        },
+        {
           "type": "number",
           "named": true
         },
@@ -4402,6 +4449,10 @@
         },
         {
           "type": "list_pattern",
+          "named": true
+        },
+        {
+          "type": "negative_number",
           "named": true
         },
         {

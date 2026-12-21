@@ -1,6 +1,6 @@
 ;; saturation-00
 ;; source:
-;;   18446744073709551615 + 1
+;;   let a: Nat = 18446744073709551615; a + 1
 ;; ==== built: O0 O1 O2 O3 ====
 ; ModuleID = 'redextape'
 source_filename = "redextape"
@@ -61,6 +61,8 @@ prologue:
   store i64 0, ptr %r0, align 8
   %r1 = alloca i64, align 8
   store i64 0, ptr %r1, align 8
+  %r2 = alloca i64, align 8
+  store i64 0, ptr %r2, align 8
   %rr = alloca i64, align 8
   store i64 0, ptr %rr, align 8
   br label %i0
@@ -70,17 +72,22 @@ i0:                                               ; preds = %prologue
   br label %i1
 
 i1:                                               ; preds = %i0
-  store i64 1, ptr %r1, align 8
+  %r0.v = load i64, ptr %r0, align 8
+  store i64 %r0.v, ptr %r1, align 8
   br label %i2
 
 i2:                                               ; preds = %i1
-  %r0.v = load i64, ptr %r0, align 8
-  %r1.v = load i64, ptr %r1, align 8
-  %sadd = call i64 @llvm.uadd.sat.i64(i64 %r0.v, i64 %r1.v)
-  store i64 %sadd, ptr %rr, align 8
+  store i64 1, ptr %r2, align 8
   br label %i3
 
 i3:                                               ; preds = %i2
+  %r1.v = load i64, ptr %r1, align 8
+  %r2.v = load i64, ptr %r2, align 8
+  %sadd = call i64 @llvm.uadd.sat.i64(i64 %r1.v, i64 %r2.v)
+  store i64 %sadd, ptr %rr, align 8
+  br label %i4
+
+i4:                                               ; preds = %i3
   %rr.v = load i64, ptr %rr, align 8
   ret i64 %rr.v
 
@@ -150,6 +157,8 @@ prologue:
   store i64 0, ptr %r0, align 8
   %r1 = alloca i64, align 8
   store i64 0, ptr %r1, align 8
+  %r2 = alloca i64, align 8
+  store i64 0, ptr %r2, align 8
   %rr = alloca i64, align 8
   store i64 0, ptr %rr, align 8
   br label %i0
@@ -159,17 +168,22 @@ i0:                                               ; preds = %prologue
   br label %i1
 
 i1:                                               ; preds = %i0
-  store i64 1, ptr %r1, align 8
+  %r0.v = load i64, ptr %r0, align 8
+  store i64 %r0.v, ptr %r1, align 8
   br label %i2
 
 i2:                                               ; preds = %i1
-  %r0.v = load i64, ptr %r0, align 8
-  %r1.v = load i64, ptr %r1, align 8
-  %sadd = call i64 @llvm.uadd.sat.i64(i64 %r0.v, i64 %r1.v)
-  store i64 %sadd, ptr %rr, align 8
+  store i64 1, ptr %r2, align 8
   br label %i3
 
 i3:                                               ; preds = %i2
+  %r1.v = load i64, ptr %r1, align 8
+  %r2.v = load i64, ptr %r2, align 8
+  %sadd = call i64 @llvm.uadd.sat.i64(i64 %r1.v, i64 %r2.v)
+  store i64 %sadd, ptr %rr, align 8
+  br label %i4
+
+i4:                                               ; preds = %i3
   %rr.v = load i64, ptr %rr, align 8
   ret i64 %rr.v
 
@@ -240,6 +254,8 @@ prologue:
   store i64 0, ptr %r0, align 8
   %r1 = alloca i64, align 8
   store i64 0, ptr %r1, align 8
+  %r2 = alloca i64, align 8
+  store i64 0, ptr %r2, align 8
   %rr = alloca i64, align 8
   store i64 0, ptr %rr, align 8
   br label %i0
@@ -249,17 +265,22 @@ i0:                                               ; preds = %prologue
   br label %i1
 
 i1:                                               ; preds = %i0
-  store i64 1, ptr %r1, align 8
+  %r0.v = load i64, ptr %r0, align 8
+  store i64 %r0.v, ptr %r1, align 8
   br label %i2
 
 i2:                                               ; preds = %i1
-  %r0.v = load i64, ptr %r0, align 8
-  %r1.v = load i64, ptr %r1, align 8
-  %sadd = call i64 @llvm.uadd.sat.i64(i64 %r0.v, i64 %r1.v)
-  store i64 %sadd, ptr %rr, align 8
+  store i64 1, ptr %r2, align 8
   br label %i3
 
 i3:                                               ; preds = %i2
+  %r1.v = load i64, ptr %r1, align 8
+  %r2.v = load i64, ptr %r2, align 8
+  %sadd = call i64 @llvm.uadd.sat.i64(i64 %r1.v, i64 %r2.v)
+  store i64 %sadd, ptr %rr, align 8
+  br label %i4
+
+i4:                                               ; preds = %i3
   %rr.v = load i64, ptr %rr, align 8
   ret i64 %rr.v
 

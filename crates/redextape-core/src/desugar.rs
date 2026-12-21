@@ -142,13 +142,28 @@ fn value_may_fault(g: &Lower<'_>, value: &Expr) -> bool {
     while let Some(expr) = work.pop() {
         match expr {
             Expr::Nat { .. }
-            | Expr::NatConst { .. }
+            | Expr::IntConst { .. }
             | Expr::Bool { .. }
             | Expr::Var { .. }
             | Expr::Char { .. }
             | Expr::Str { .. }
             | Expr::Lambda { .. }
             | Expr::Qualified { .. } => {}
+            Expr::Neg { operand, .. } => {
+                if !matches!(operand.as_ref(), Expr::Nat { .. }) {
+                    return true;
+                }
+            }
+            Expr::Cast { target, operand, span } => {
+                let same = matches!(
+                    (target, g.types.get(&(*span, TypedSite::Cast))),
+                    (ast::CastTarget::Int, Some(Ty::Int)) | (ast::CastTarget::Nat, Some(Ty::Nat))
+                );
+                if !same {
+                    return true;
+                }
+                work.push(operand);
+            }
             Expr::List { items, .. } | Expr::Tuple { items, .. } => work.extend(items),
             Expr::Cons { head, tail, .. } => work.extend([head.as_ref(), tail.as_ref()]),
             Expr::Call { callee, args, .. }
@@ -742,7 +757,7 @@ fn lower_items_at(
             Stmt::Error { .. }
             | Stmt::SumType { .. }
             | Stmt::RecordType { .. }
-            | Stmt::NatConsts { .. }
+            | Stmt::IntConsts { .. }
             | Stmt::TypeAlias { .. } => acc,
             // A bound or list with an exit in it is evaluated first, on the spine.
             Stmt::For { .. } | Stmt::ForEach { .. } if needs_ctl_head(g, stmt) => {
@@ -1108,7 +1123,8 @@ fn lower_for_clause_at(g: &mut Lower<'_>, stmt: &Stmt, rest: Core, spans: &mut V
 
 fn division_may_fault(op: crate::ast::BinOp, rhs: &Expr) -> bool {
     matches!(op, crate::ast::BinOp::Div | crate::ast::BinOp::Mod)
-        && !matches!(rhs, Expr::Nat { value, .. } | Expr::NatConst { value, .. } if *value > 0)
+        && !matches!(rhs, Expr::Nat { value, .. } if *value > 0)
+        && !matches!(rhs, Expr::IntConst { value, .. } if *value > 0)
 }
 
 /// Calls can fault or diverge, even when their results are unused. The other rxC expressions are
@@ -1119,7 +1135,22 @@ fn expr_may_fault(g: &Lower<'_>, expr: &Expr) -> bool {
     let mut work = vec![expr];
     while let Some(expr) = work.pop() {
         match expr {
-            Expr::Nat { .. } | Expr::NatConst { .. } | Expr::Bool { .. } | Expr::Var { .. } => {}
+            Expr::Nat { .. } | Expr::IntConst { .. } | Expr::Bool { .. } | Expr::Var { .. } => {}
+            Expr::Neg { operand, .. } => {
+                if !matches!(operand.as_ref(), Expr::Nat { .. }) {
+                    return true;
+                }
+            }
+            Expr::Cast { target, operand, span } => {
+                let same = matches!(
+                    (target, g.types.get(&(*span, TypedSite::Cast))),
+                    (ast::CastTarget::Int, Some(Ty::Int)) | (ast::CastTarget::Nat, Some(Ty::Nat))
+                );
+                if !same {
+                    return true;
+                }
+                work.push(operand);
+            }
             Expr::List { items, .. } => work.extend(items),
             Expr::If { cond, then_blk, else_blk: Some(else_blk), .. }
                 if then_blk.stmts.is_empty() && else_blk.stmts.is_empty() =>
@@ -1588,7 +1619,7 @@ fn assigned_names(program: &Program) -> BTreeSet<String> {
                 Stmt::Error { .. }
                 | Stmt::SumType { .. }
                 | Stmt::RecordType { .. }
-                | Stmt::NatConsts { .. }
+                | Stmt::IntConsts { .. }
                 | Stmt::TypeAlias { .. } => {}
             }
             continue;
@@ -1617,6 +1648,8 @@ fn assigned_names(program: &Program) -> BTreeSet<String> {
             Expr::Project { recv, .. }
             | Expr::Field { recv, .. }
             | Expr::Not { operand: recv, .. }
+            | Expr::Neg { operand: recv, .. }
+            | Expr::Cast { operand: recv, .. }
             | Expr::Lambda { body: recv, .. } => exprs.push(recv),
             Expr::RecordLit { fields, base, .. } => {
                 exprs.extend(fields.iter().map(|f| &f.value));
@@ -1629,7 +1662,7 @@ fn assigned_names(program: &Program) -> BTreeSet<String> {
             Expr::Return { value, .. } | Expr::Break { value, .. } => exprs.extend(value.as_deref()),
             Expr::Continue { .. }
             | Expr::Nat { .. }
-            | Expr::NatConst { .. }
+            | Expr::IntConst { .. }
             | Expr::Bool { .. }
             | Expr::Var { .. }
             | Expr::Char { .. }
@@ -1713,7 +1746,7 @@ fn block_children<'a>(b: &'a Block, reach: Reach, out: &mut Vec<(&'a Expr, Reach
                 Stmt::Error { .. }
                 | Stmt::SumType { .. }
                 | Stmt::RecordType { .. }
-                | Stmt::NatConsts { .. }
+                | Stmt::IntConsts { .. }
                 | Stmt::TypeAlias { .. } => {}
             }
         }
@@ -1729,7 +1762,11 @@ fn children<'a>(e: &'a Expr, out: &mut Vec<(&'a Expr, Reach)>) {
         Expr::Binary { lhs, rhs, .. }
         | Expr::Cons { head: lhs, tail: rhs, .. }
         | Expr::Range { start: lhs, end: rhs, .. } => out.extend([(lhs.as_ref(), all), (rhs.as_ref(), all)]),
-        Expr::Project { recv, .. } | Expr::Field { recv, .. } | Expr::Not { operand: recv, .. } => {
+        Expr::Project { recv, .. }
+        | Expr::Field { recv, .. }
+        | Expr::Not { operand: recv, .. }
+        | Expr::Neg { operand: recv, .. }
+        | Expr::Cast { operand: recv, .. } => {
             out.push((recv, all));
         }
         Expr::RecordLit { fields, base, .. } => {
@@ -1759,7 +1796,7 @@ fn children<'a>(e: &'a Expr, out: &mut Vec<(&'a Expr, Reach)>) {
         Expr::Lambda { body, .. } => out.push((body, Reach::Nothing)),
         Expr::Continue { .. }
         | Expr::Nat { .. }
-        | Expr::NatConst { .. }
+        | Expr::IntConst { .. }
         | Expr::Bool { .. }
         | Expr::Var { .. }
         | Expr::Char { .. }
@@ -1996,7 +2033,11 @@ fn parts_of(e: &Expr) -> Vec<&Expr> {
         Expr::Call { callee, args, .. } => std::iter::once(callee.as_ref()).chain(args).collect(),
         Expr::Method { recv, args, .. } => std::iter::once(recv.as_ref()).chain(args).collect(),
         Expr::RecordLit { fields, base, .. } => fields.iter().map(|f| &f.value).chain(base.as_deref()).collect(),
-        Expr::Project { recv, .. } | Expr::Field { recv, .. } | Expr::Not { operand: recv, .. } => vec![recv.as_ref()],
+        Expr::Project { recv, .. }
+        | Expr::Field { recv, .. }
+        | Expr::Not { operand: recv, .. }
+        | Expr::Neg { operand: recv, .. }
+        | Expr::Cast { operand: recv, .. } => vec![recv.as_ref()],
         _ => Vec::new(),
     }
 }
@@ -2057,6 +2098,10 @@ fn rebuild(e: &Expr, done: Vec<Expr>) -> Expr {
             Expr::Field { recv: Box::new(next(recv)), name: name.clone(), name_span: *name_span, span: *span }
         }
         Expr::Not { operand, span } => Expr::Not { operand: Box::new(next(operand)), span: *span },
+        Expr::Neg { operand, span } => Expr::Neg { operand: Box::new(next(operand)), span: *span },
+        Expr::Cast { target, operand, span } => {
+            Expr::Cast { target: *target, operand: Box::new(next(operand)), span: *span }
+        }
         _ => e.clone(),
     }
 }
@@ -2072,12 +2117,13 @@ fn keep_at(
     let fixed = match e.as_ref() {
         Expr::Var { name, .. } => name.starts_with('$'),
         Expr::Nat { .. }
-        | Expr::NatConst { .. }
+        | Expr::IntConst { .. }
         | Expr::Bool { .. }
         | Expr::Char { .. }
         | Expr::Str { .. }
         | Expr::Qualified { .. }
         | Expr::Lambda { .. } => true,
+        Expr::Neg { operand, .. } => matches!(operand.as_ref(), Expr::Nat { .. }),
         _ => false,
     };
     if fixed {
@@ -2122,10 +2168,10 @@ fn lower_guarded_match_at(
         let mut flags = Flags::new();
         let mut plan = Plan::default();
         let mut binds = Vec::new();
-        plan.binds(&arm.pattern, ROOT, &mut binds);
+        plan.binds(&arm.pattern, ROOT, g.types, &mut binds);
         let mut test_plan = Plan::default();
         let mut tests = Vec::new();
-        test_plan.test(&arm.pattern, ROOT, &mut tests);
+        test_plan.test(&arm.pattern, ROOT, g.types, &mut tests);
         let mut emit = Emit::new(g, spans, &test_plan, &root);
         let mut steps = Vec::new();
         emit.tests(&tests, &mut steps);
@@ -2400,6 +2446,7 @@ fn lower_for_at(
         id
     }
     let ForParts { var, start, end, body, span } = f;
+    let is_int = g.types.get(&(span, TypedSite::Range)) == Some(&Ty::Int);
     let while_id = at(g, spans, span);
     let counter = format!("$for{while_id}");
     let bound = format!("$end{while_id}");
@@ -2407,17 +2454,18 @@ fn lower_for_at(
     let (start, end) = lower_bounds_at(g, start, end, spans);
     let test = Core::BinOp(
         at(g, spans, range),
-        BinOp::Lt,
+        if is_int { BinOp::ILt } else { BinOp::Lt },
         Box::new(Core::Var(at(g, spans, range), counter.clone())),
         Box::new(Core::Var(at(g, spans, range), bound.clone())),
     );
     let mut inner = Flags::new();
     let body = lower_ctl_block_at(g, body, cx.loop_body(while_id), &mut inner, spans);
+    let step_one = if is_int { Core::Int(at(g, spans, range), 1) } else { Core::Nat(at(g, spans, range), 1) };
     let next = Core::BinOp(
         at(g, spans, range),
-        BinOp::Add,
+        if is_int { BinOp::IAdd } else { BinOp::Add },
         Box::new(Core::Var(at(g, spans, range), counter.clone())),
-        Box::new(Core::Nat(at(g, spans, range), 1)),
+        Box::new(step_one),
     );
     let step = Core::Assign(at(g, spans, range), counter.clone(), Box::new(next));
     // The step runs after the body, so a `continue` still steps the counter.
@@ -2470,6 +2518,7 @@ fn lower_inclusive_for_at(
         id
     }
     let ForParts { var, start, end, body, span } = f;
+    let is_int = g.types.get(&(span, TypedSite::Range)) == Some(&Ty::Int);
     let while_id = at(g, spans, span);
     let counter = format!("$for{while_id}");
     let bound = format!("$end{while_id}");
@@ -2484,16 +2533,17 @@ fn lower_inclusive_for_at(
             Box::new(Core::Var(at(g, spans, range), bound.clone())),
         )
     };
-    let first = compare(g, BinOp::Le);
-    let again = compare(g, BinOp::Lt);
+    let first = compare(g, if is_int { BinOp::ILe } else { BinOp::Le });
+    let again = compare(g, if is_int { BinOp::ILt } else { BinOp::Lt });
     let test = Core::Var(at(g, spans, range), more.clone());
     let mut inner = Flags::new();
     let body = lower_ctl_block_at(g, body, cx.loop_body(while_id), &mut inner, spans);
+    let step_one = if is_int { Core::Int(at(g, spans, range), 1) } else { Core::Nat(at(g, spans, range), 1) };
     let next = Core::BinOp(
         at(g, spans, range),
-        BinOp::Add,
+        if is_int { BinOp::IAdd } else { BinOp::Add },
         Box::new(Core::Var(at(g, spans, range), counter.clone())),
-        Box::new(Core::Nat(at(g, spans, range), 1)),
+        Box::new(step_one),
     );
     let advance = Core::Assign(at(g, spans, range), counter.clone(), Box::new(next));
     let recheck = Core::Assign(at(g, spans, range), more.clone(), Box::new(again));
@@ -2609,7 +2659,7 @@ fn lower_irrefutable_pat_at(
 ) -> Core {
     let mut plan = Plan::default();
     let mut binds = Vec::new();
-    plan.binds(pattern, ROOT, &mut binds);
+    plan.binds(pattern, ROOT, g.types, &mut binds);
     let mut emit = Emit::new(g, spans, &plan, root);
     let mut steps = Vec::new();
     emit.binds(&binds, &mut steps);
@@ -2682,6 +2732,7 @@ fn lower_compound_at(
     spans.push((assign_id, span));
     let rhs = format!("$rhs{assign_id}");
     let divides = division_may_fault(op, value);
+    let int_ops = g.types.get(&(span, TypedSite::Operands)) == Some(&Ty::Int);
     let lowered = lower_expr_at(g, value, spans);
     let value = demand_at(g, value, lowered);
     let lhs = var_at(g, target, span, spans);
@@ -2696,8 +2747,14 @@ fn lower_compound_at(
         }
         None => var_at(g, "$error", span, spans),
     };
-    // `x /= 0` faults at the division, which nothing after it need read.
-    let next = if g.demands && divides { Core::Demand(UNNUMBERED, Shape::Nat, Box::new(next)) } else { next };
+    // Signed ops and `x /= 0` fault at the operation, which nothing after it need read.
+    let next = if g.demands && int_ops {
+        Core::Demand(UNNUMBERED, Shape::Int, Box::new(next))
+    } else if g.demands && divides {
+        Core::Demand(UNNUMBERED, Shape::Nat, Box::new(next))
+    } else {
+        next
+    };
     let store = Core::Assign(assign_id, target.to_string(), Box::new(next));
     let id = g.fresh();
     spans.push((id, span));
@@ -2956,7 +3013,7 @@ fn free_member_refs<'a>(members: Option<&BTreeSet<&str>>, params: &'a [Param], r
                 | Expr::Char { .. }
                 | Expr::Str { .. }
                 | Expr::Qualified { .. }
-                | Expr::NatConst { .. }
+                | Expr::IntConst { .. }
                 | Expr::Continue { .. }
                 | Expr::Fail { .. } => {}
                 Expr::Var { name, .. } => note(&mut out.values, members, &chain, scope, name.as_str()),
@@ -3001,7 +3058,9 @@ fn free_member_refs<'a>(members: Option<&BTreeSet<&str>>, params: &'a [Param], r
                     work.push(Work::E(recv, scope));
                     work.extend(args.iter().map(|e| Work::E(e, scope)));
                 }
-                Expr::Not { operand, .. } => work.push(Work::E(operand, scope)),
+                Expr::Not { operand, .. } | Expr::Neg { operand, .. } | Expr::Cast { operand, .. } => {
+                    work.push(Work::E(operand, scope));
+                }
                 Expr::Return { value, .. } | Expr::Break { value, .. } => {
                     work.extend(value.as_deref().map(|v| Work::E(v, scope)));
                 }
@@ -3105,7 +3164,7 @@ fn free_member_refs<'a>(members: Option<&BTreeSet<&str>>, params: &'a [Param], r
                         Stmt::Error { .. }
                         | Stmt::SumType { .. }
                         | Stmt::RecordType { .. }
-                        | Stmt::NatConsts { .. }
+                        | Stmt::IntConsts { .. }
                         | Stmt::TypeAlias { .. } => {
                             i += 1;
                         }
@@ -3490,14 +3549,16 @@ fn lower_path_assign_at(
     let assign_id = g.fresh();
     spans.push((assign_id, span));
     let rhs = format!("$rhs{assign_id}");
+    let divides = op.is_some_and(|op| division_may_fault(op, value));
     let lowered = lower_expr_at(g, value, spans);
     let value = demand_at(g, value, lowered);
     let root = var_at(g, target, span, spans);
     let mut lets = Vec::new();
-    let rebuilt = rebuild_at(g, root, path, op, &rhs, span, &mut lets, spans);
-    let store = Core::Assign(assign_id, target.to_string(), Box::new(wrap_lets(lets, rebuilt)));
+    let rebuilt = rebuild_at(g, root, path, op, divides, &rhs, span, &mut lets, spans);
+    let store = Core::Assign(assign_id, target.to_string(), Box::new(rebuilt));
     let id = mint(g, span, spans);
-    let with_rhs = Core::Let { id, name: rhs, mutable: false, value: Box::new(value), body: Box::new(store) };
+    let with_rhs =
+        Core::Let { id, name: rhs, mutable: false, value: Box::new(value), body: Box::new(wrap_lets(lets, store)) };
     let seq_id = mint(g, span, spans);
     Core::Seq(seq_id, Box::new(with_rhs), Box::new(acc))
 }
@@ -3511,6 +3572,7 @@ fn rebuild_at(
     src: Core,
     path: &[Param],
     op: Option<ast::BinOp>,
+    divides: bool,
     rhs: &str,
     span: Span,
     lets: &mut Vec<(NodeId, String, Core)>,
@@ -3529,14 +3591,31 @@ fn rebuild_at(
                 None => stored,
                 Some(Some(op)) => {
                     let old = reads.next().unwrap_or_else(|| var_at(g, "$error", span, spans));
-                    Core::BinOp(mint(g, span, spans), op, Box::new(old), Box::new(stored))
+                    let bin = Core::BinOp(mint(g, span, spans), op, Box::new(old), Box::new(stored));
+                    // Signed ops and `p.x /= 0` fault at the operation, which nothing after it need read.
+                    // Bind the demand outside `Assign` so λ forces it even when `target` is never read.
+                    if g.demands && g.types.get(&(span, TypedSite::Operands)) == Some(&Ty::Int) {
+                        let op_id = mint(g, span, spans);
+                        let op_name = format!("$op{op_id}");
+                        let demanded = Core::Demand(UNNUMBERED, Shape::Int, Box::new(bin));
+                        lets.push((op_id, op_name.clone(), demanded));
+                        var_at(g, &op_name, span, spans)
+                    } else if g.demands && divides {
+                        let op_id = mint(g, span, spans);
+                        let op_name = format!("$op{op_id}");
+                        let demanded = Core::Demand(UNNUMBERED, Shape::Nat, Box::new(bin));
+                        lets.push((op_id, op_name.clone(), demanded));
+                        var_at(g, &op_name, span, spans)
+                    } else {
+                        bin
+                    }
                 }
                 // As in `lower_compound_at`, the parser builds a compound only from an operator `map_op` maps.
                 Some(None) => var_at(g, "$error", span, spans),
             }
         } else {
             let read = reads.next().unwrap_or_else(|| var_at(g, "$error", span, spans));
-            if k == place { rebuild_at(g, read, rest, op, rhs, span, lets, spans) } else { read }
+            if k == place { rebuild_at(g, read, rest, op, divides, rhs, span, lets, spans) } else { read }
         };
         cells.push((cell, span));
     }
@@ -3555,7 +3634,8 @@ fn lower_else_at(g: &mut Lower<'_>, else_blk: Option<&Block>, if_span: Span, spa
     }
 }
 
-/// A range, `$range(start, end)` or `$range_inclusive(start, end)`, every node at the range's span.
+/// A range, `$range(start, end)` / `$range_inclusive(start, end)` or their `Int` counterparts, every
+/// node at the range's span.
 fn range_at(
     g: &mut Lower<'_>,
     start: &Expr,
@@ -3564,7 +3644,13 @@ fn range_at(
     at: Span,
     spans: &mut Vec<(NodeId, Span)>,
 ) -> Core {
-    let name = if inclusive { "$range_inclusive" } else { "$range" };
+    let is_int = g.types.get(&(at, TypedSite::Range)) == Some(&Ty::Int);
+    let name = match (inclusive, is_int) {
+        (false, false) => "$range",
+        (true, false) => "$range_inclusive",
+        (false, true) => "$range_int",
+        (true, true) => "$range_inclusive_int",
+    };
     let callee = Box::new(var_at(g, name, at, spans));
     let args = vec![lower_expr_at(g, start, spans), lower_expr_at(g, end, spans)];
     let id = g.fresh();
@@ -3586,10 +3672,19 @@ fn cons_at(g: &mut Lower<'_>, head: &Expr, tail: &Expr, at: Span, spans: &mut Ve
 fn lower_expr_at(g: &mut Lower<'_>, expr: &Expr, spans: &mut Vec<(NodeId, Span)>) -> Core {
     match expr {
         // An enumerator is its value where it is written: the declaration binds nothing at run time.
-        Expr::Nat { value, span } | Expr::NatConst { value, span, .. } => {
+        Expr::Nat { value, span } => {
             let id = g.fresh();
             spans.push((id, *span));
-            Core::Nat(id, *value)
+            if g.types.get(&(*span, TypedSite::Literal)) == Some(&Ty::Nat) {
+                Core::Nat(id, *value)
+            } else {
+                Core::Int(id, value.cast_signed())
+            }
+        }
+        Expr::IntConst { value, span, .. } => {
+            let id = g.fresh();
+            spans.push((id, *span));
+            Core::Int(id, *value)
         }
         Expr::Bool { value, span } => {
             let id = g.fresh();
@@ -3707,6 +3802,30 @@ fn lower_expr_at(g: &mut Lower<'_>, expr: &Expr, spans: &mut Vec<(NodeId, Span)>
             spans.push((id, *span));
             Core::If(id, c, f, t)
         }
+        Expr::Neg { operand, span } => {
+            if let Expr::Nat { value, .. } = operand.as_ref() {
+                Core::Int(mint(g, *span, spans), value.wrapping_neg().cast_signed())
+            } else {
+                let zero = Core::Int(mint(g, *span, spans), 0);
+                let rhs = lower_expr_at(g, operand, spans);
+                Core::BinOp(mint(g, *span, spans), BinOp::ISub, Box::new(zero), Box::new(rhs))
+            }
+        }
+        Expr::Cast { target, operand, span } => {
+            let lowered = lower_expr_at(g, operand, spans);
+            let helper = match (g.types.get(&(*span, TypedSite::Cast)), target) {
+                (Some(Ty::Nat), ast::CastTarget::Int) => Some("$int"),
+                (Some(Ty::Int), ast::CastTarget::Nat) => Some("$nat"),
+                _ => None,
+            };
+            match helper {
+                Some(name) => {
+                    let callee = Box::new(var_at(g, name, *span, spans));
+                    Core::Apply(mint(g, *span, spans), callee, vec![lowered])
+                }
+                None => lowered,
+            }
+        }
         // Rule 9: an exit in a value position, which `exits::check` refused, lowers as an error does.
         // So does a `loop`, which `lower_val_at` takes before it gets here.
         Expr::Break { span, .. } | Expr::Continue { span } | Expr::Return { span, .. } | Expr::Loop { span, .. } => {
@@ -3740,18 +3859,55 @@ fn include_library(g: &mut Lower<'_>, mut core: Core, spans: &[(NodeId, Span)], 
     let mut files: Vec<usize> = reached.iter().map(|f| f.file).collect();
     files.dedup();
     // Innermost first: the last file's run takes `core`, and each earlier one wraps the next.
+    let empty = NodeTypes::new();
     for file in files.into_iter().rev() {
         let run: Vec<Stmt> = reached.iter().filter(|f| f.file == file).map(|f| f.stmt.clone()).collect();
-        core = include_file(g, &run, &library.renames_in(file), core);
+        let file_types = library.types_in(file).unwrap_or(&empty);
+        core = include_file(g, &run, &library.renames_in(file), file_types, core);
     }
     core
 }
 
-/// One file's reached functions, `run`, lowered as one `fn` run with its names renamed by `renames`,
-/// around `core`.
-fn include_file(g: &mut Lower<'_>, run: &[Stmt], renames: &HashMap<&str, &str>, core: Core) -> Core {
-    let mut throwaway = Vec::new();
-    let mut included = lower_fn_run_at(g, run, Core::Unit(0), &mut throwaway);
+/// Rewrite every `Core::BinOp` in a lowered library file whose own `file_types` records `Ty::Int`.
+fn rewrite_library_signed_ops(core: &mut Core, spans: &[(NodeId, Span)], types: &NodeTypes) {
+    let span_of: HashMap<NodeId, Span> = spans.iter().copied().collect();
+    let mut work: Vec<&mut Core> = vec![core];
+    while let Some(node) = work.pop() {
+        if let Core::BinOp(id, op, _, _) = node
+            && let Some(span) = span_of.get(id)
+            && types.get(&(*span, TypedSite::Operands)) == Some(&Ty::Int)
+        {
+            *op = signed_op(*op);
+        }
+        push_children_mut(node, &mut work);
+    }
+}
+
+/// One file's reached functions, `run`, lowered as one `fn` run with its own type table and names renamed
+/// by `renames`, around `core`.
+fn include_file(
+    g: &mut Lower<'_>,
+    run: &[Stmt],
+    renames: &HashMap<&str, &str>,
+    file_types: &NodeTypes,
+    core: Core,
+) -> Core {
+    let mut lib_spans = Vec::new();
+    let mut lib_g = Lower {
+        g: std::mem::take(&mut g.g),
+        types: file_types,
+        defs: g.defs,
+        records: HashMap::new(),
+        program: g.program,
+        assigned: std::cell::OnceCell::new(),
+        ctl: std::cell::OnceCell::new(),
+        owned: Vec::new(),
+        demands: false,
+        binds_cons: std::cell::OnceCell::new(),
+    };
+    let mut included = lower_fn_run_at(&mut lib_g, run, Core::Unit(0), &mut lib_spans);
+    g.g = lib_g.g;
+    rewrite_library_signed_ops(&mut included, &lib_spans, file_types);
     {
         let mut work: Vec<&mut Core> = vec![&mut included];
         while let Some(node) = work.pop() {
@@ -3961,12 +4117,11 @@ fn lower_typed_eq(g: &mut Lower<'_>, mut core: Core, spans: &mut Vec<(NodeId, Sp
                     .and_then(|span| types.get(&(*span, TypedSite::Operands)).map(|ty| (*span, ty)))
                     .filter(|(_, ty)| match op {
                         BinOp::Eq | BinOp::Ne => true,
-                        BinOp::Add | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => **ty == Ty::String,
-                        BinOp::Sub
-                        | BinOp::Mul
-                        | BinOp::Div
-                        | BinOp::Mod
-                        | BinOp::IAdd
+                        BinOp::Add | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                            **ty == Ty::String || **ty == Ty::Int
+                        }
+                        BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => **ty == Ty::Int,
+                        BinOp::IAdd
                         | BinOp::ISub
                         | BinOp::IMul
                         | BinOp::IDiv
@@ -3985,14 +4140,32 @@ fn lower_typed_eq(g: &mut Lower<'_>, mut core: Core, spans: &mut Vec<(NodeId, Sp
                 eqs.span = span;
                 *node = match op {
                     BinOp::Eq | BinOp::Ne => eqs.compare(ty, op, id, l, r),
-                    BinOp::Add => eqs.concat(id, l, r),
-                    _ => eqs.order(op, id, l, r),
+                    BinOp::Add if *ty == Ty::String => eqs.concat(id, l, r),
+                    BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge if *ty == Ty::String => eqs.order(op, id, l, r),
+                    other => Core::BinOp(id, signed_op(other), Box::new(l), Box::new(r)),
                 };
             }
             push_children_mut(node, &mut work);
         }
     }
     eqs.bind_helpers(core)
+}
+
+fn signed_op(op: BinOp) -> BinOp {
+    match op {
+        BinOp::Eq => BinOp::IEq,
+        BinOp::Ne => BinOp::INe,
+        BinOp::Add => BinOp::IAdd,
+        BinOp::Sub => BinOp::ISub,
+        BinOp::Mul => BinOp::IMul,
+        BinOp::Div => BinOp::IDiv,
+        BinOp::Mod => BinOp::IMod,
+        BinOp::Lt => BinOp::ILt,
+        BinOp::Le => BinOp::ILe,
+        BinOp::Gt => BinOp::IGt,
+        BinOp::Ge => BinOp::IGe,
+        other => other,
+    }
 }
 
 /// Move a child out of its box, leaving a placeholder that is dropped with the old node.
@@ -4761,13 +4934,13 @@ fn lower_match_at(
     for (i, arm) in kept.iter().enumerate() {
         let mut plan = Plan::default();
         let mut binds = Vec::new();
-        plan.binds(&arm.pattern, ROOT, &mut binds);
+        plan.binds(&arm.pattern, ROOT, g.types, &mut binds);
         let test = if untested_last && i + 1 == kept.len() {
             None
         } else {
             let mut test_plan = Plan::default();
             let mut tests = Vec::new();
-            test_plan.test(&arm.pattern, ROOT, &mut tests);
+            test_plan.test(&arm.pattern, ROOT, g.types, &mut tests);
             let mut emit = Emit::new(g, spans, &test_plan, &root);
             let mut steps = Vec::new();
             emit.tests(&tests, &mut steps);
@@ -4834,6 +5007,7 @@ enum Check {
     True,
     False,
     Nat(u64),
+    Int(i64),
 }
 
 enum Test<'a> {
@@ -4871,7 +5045,8 @@ fn refutable(p: &Pattern) -> bool {
     match &p.kind {
         PatternKind::Wildcard | PatternKind::Binding(_) => false,
         PatternKind::Nat(_)
-        | PatternKind::NatConst { .. }
+        | PatternKind::Int(_)
+        | PatternKind::IntConst { .. }
         | PatternKind::Bool(_)
         | PatternKind::Char(_)
         | PatternKind::Str(_) => true,
@@ -4925,12 +5100,18 @@ impl<'a> Plan<'a> {
 
     /// The tests `p` makes of the value read at `at`. Recursion is per nested pattern, which the
     /// parser bounds; a list's items are iterated.
-    fn test(&mut self, p: &'a Pattern, at: usize, out: &mut Vec<Test<'a>>) {
+    fn test(&mut self, p: &'a Pattern, at: usize, types: &NodeTypes, out: &mut Vec<Test<'a>>) {
         match &p.kind {
             PatternKind::Wildcard | PatternKind::Binding(_) => {}
-            PatternKind::Nat(n) | PatternKind::NatConst { value: n, .. } => {
-                self.check(Check::Nat(*n), at, p.span, out);
+            PatternKind::Nat(n) => {
+                let check = if types.get(&(p.span, TypedSite::Literal)) == Some(&Ty::Nat) {
+                    Check::Nat(*n)
+                } else {
+                    Check::Int(n.cast_signed())
+                };
+                self.check(check, at, p.span, out);
             }
+            PatternKind::Int(n) | PatternKind::IntConst { value: n, .. } => self.check(Check::Int(*n), at, p.span, out),
             PatternKind::Char(c) => self.check(Check::Nat(u64::from(*c)), at, p.span, out),
             PatternKind::Bool(b) => self.check(if *b { Check::True } else { Check::False }, at, p.span, out),
             PatternKind::Str(chars) => {
@@ -4946,7 +5127,7 @@ impl<'a> Plan<'a> {
                     }
                     if refutable(part) {
                         let head = self.child(cur, "$head", part.span);
-                        self.test(part, head, out);
+                        self.test(part, head, types, out);
                     }
                 }
             }
@@ -4962,7 +5143,7 @@ impl<'a> Plan<'a> {
                     }
                     if refutable(field) {
                         let head = self.child(cur, "$head", field.span);
-                        self.test(field, head, out);
+                        self.test(field, head, types, out);
                     }
                 }
             }
@@ -4975,7 +5156,7 @@ impl<'a> Plan<'a> {
                     self.check(Check::NonEmpty, cur, item.span, out);
                     if refutable(item) {
                         let head = self.child(cur, "$head", item.span);
-                        self.test(item, head, out);
+                        self.test(item, head, types, out);
                     }
                 }
                 if tail.is_none() {
@@ -5000,7 +5181,7 @@ impl<'a> Plan<'a> {
                     cur = self.child(cur, "$tail", field.span);
                     if refutable(field) {
                         let head = self.child(cur, "$head", field.span);
-                        self.test(field, head, out);
+                        self.test(field, head, types, out);
                     }
                 }
             }
@@ -5012,19 +5193,19 @@ impl<'a> Plan<'a> {
                     .iter()
                     .map(|alt| {
                         let mut v = Vec::new();
-                        self.test(alt, at, &mut v);
+                        self.test(alt, at, types, &mut v);
                         v
                     })
                     .collect();
                 out.push(Test::Any(tests, p.span));
             }
             // The name tests nothing; the pattern tests the same value.
-            PatternKind::As { pattern, .. } => self.test(pattern, at, out),
+            PatternKind::As { pattern, .. } => self.test(pattern, at, types, out),
         }
     }
 
     /// The names `p` binds, with where each one's value is read, in the order the pattern writes them.
-    fn binds(&mut self, p: &'a Pattern, at: usize, out: &mut Vec<Binding<'a>>) {
+    fn binds(&mut self, p: &'a Pattern, at: usize, types: &NodeTypes, out: &mut Vec<Binding<'a>>) {
         match &p.kind {
             PatternKind::Binding(name) => {
                 self.read(at);
@@ -5032,11 +5213,12 @@ impl<'a> Plan<'a> {
             }
             PatternKind::Wildcard
             | PatternKind::Nat(_)
-            | PatternKind::NatConst { .. }
+            | PatternKind::Int(_)
+            | PatternKind::IntConst { .. }
             | PatternKind::Bool(_)
             | PatternKind::Char(_)
             | PatternKind::Str(_) => {}
-            PatternKind::Tuple(parts) => self.bind_parts(parts, at, out),
+            PatternKind::Tuple(parts) => self.bind_parts(parts, at, types, out),
             PatternKind::Record { name, fields, .. } => {
                 let slots = record_slots(name, fields);
                 let Some(last) = slots.iter().rposition(|(_, field)| binds_any(field)) else { return };
@@ -5049,7 +5231,7 @@ impl<'a> Plan<'a> {
                     }
                     if binds_any(field) {
                         let head = self.child(cur, "$head", field.span);
-                        self.binds(field, head, out);
+                        self.binds(field, head, types, out);
                     }
                 }
             }
@@ -5061,7 +5243,7 @@ impl<'a> Plan<'a> {
                     cur = self.child(cur, "$tail", field.span);
                     if binds_any(field) {
                         let head = self.child(cur, "$head", field.span);
-                        self.binds(field, head, out);
+                        self.binds(field, head, types, out);
                     }
                 }
             }
@@ -5076,7 +5258,7 @@ impl<'a> Plan<'a> {
                     }
                     if binds_any(item) {
                         let head = self.child(cur, "$head", item.span);
-                        self.binds(item, head, out);
+                        self.binds(item, head, types, out);
                     }
                 }
                 if let Some((binding, rest_span)) = rest {
@@ -5085,10 +5267,10 @@ impl<'a> Plan<'a> {
                     out.push((binding.name.as_str(), end, binding.span));
                 }
             }
-            PatternKind::Or(alternatives) => self.bind_alternatives(alternatives, at, p.span, out),
+            PatternKind::Or(alternatives) => self.bind_alternatives(alternatives, at, p.span, types, out),
             // The pattern's names, then the name for the whole value, as the pattern writes them.
             PatternKind::As { pattern, name, name_span } => {
-                self.binds(pattern, at, out);
+                self.binds(pattern, at, types, out);
                 self.read(at);
                 out.push((name.as_str(), at, *name_span));
             }
@@ -5097,12 +5279,19 @@ impl<'a> Plan<'a> {
 
     /// Names at the same read need no choice. For the other names, choose one binding tuple so all
     /// their reads share the alternative's tests and projections.
-    fn bind_alternatives(&mut self, alternatives: &'a [Pattern], at: usize, span: Span, out: &mut Vec<Binding<'a>>) {
+    fn bind_alternatives(
+        &mut self,
+        alternatives: &'a [Pattern],
+        at: usize,
+        span: Span,
+        types: &NodeTypes,
+        out: &mut Vec<Binding<'a>>,
+    ) {
         let each: Vec<Vec<Binding<'a>>> = alternatives
             .iter()
             .map(|alt| {
                 let mut bindings = Vec::new();
-                self.binds(alt, at, &mut bindings);
+                self.binds(alt, at, types, &mut bindings);
                 bindings
             })
             .collect();
@@ -5133,7 +5322,7 @@ impl<'a> Plan<'a> {
             let mut tests = Vec::new();
             // The last alternative needs no test: these bindings open only after the pattern matched.
             if i + 1 < alternatives.len() {
-                self.test(alt, at, &mut tests);
+                self.test(alt, at, types, &mut tests);
             }
             cases.push(BindingCase { tests, fields });
         }
@@ -5163,7 +5352,7 @@ impl<'a> Plan<'a> {
     }
 
     /// A tuple's parts, read as far along its spine as the last part that binds a name.
-    fn bind_parts(&mut self, parts: &'a [Pattern], at: usize, out: &mut Vec<Binding<'a>>) {
+    fn bind_parts(&mut self, parts: &'a [Pattern], at: usize, types: &NodeTypes, out: &mut Vec<Binding<'a>>) {
         let Some(last) = parts.iter().rposition(binds_any) else { return };
         let mut cur = at;
         for (i, part) in parts.iter().enumerate().take(last + 1) {
@@ -5172,7 +5361,7 @@ impl<'a> Plan<'a> {
             }
             if binds_any(part) {
                 let head = self.child(cur, "$head", part.span);
-                self.binds(part, head, out);
+                self.binds(part, head, types, out);
             }
         }
     }
@@ -5278,6 +5467,10 @@ impl<'g, 'p, 't> Emit<'g, 'p, 't> {
                         Check::Nat(n) => {
                             let k = Core::Nat(self.at(*span), *n);
                             (Core::BinOp(self.at(*span), BinOp::Eq, Box::new(value), Box::new(k)), false)
+                        }
+                        Check::Int(n) => {
+                            let k = Core::Int(self.at(*span), *n);
+                            (Core::BinOp(self.at(*span), BinOp::IEq, Box::new(value), Box::new(k)), false)
                         }
                     };
                     steps.push(Step::Check(cond, negated, *span));
@@ -5508,7 +5701,7 @@ mod tests {
 
         let file = File::read(
             "// An endpoint for this test.\nfn eq0() { 0 }\n\
-             // A range with one item.\nfn range(a, b) { [a + eq0()] }\n",
+             // A range with one item.\nfn range_int(a: Int, b: Int) { [a + eq0()] }\n",
             Kind::DesugarOnly,
         )
         .unwrap();
@@ -5666,7 +5859,7 @@ mod tests {
     #[test]
     fn a_forward_reference_without_a_cycle_runs() {
         // No cycle — but `a` still needs to see `b`, which is defined after it.
-        assert_eq!(crate::run("fn a(n){ b(n) + 1 } fn b(n){ n * 2 } a(3)").unwrap(), crate::value::Value::Nat(7));
+        assert_eq!(crate::run("fn a(n){ b(n) + 1 } fn b(n){ n * 2 } a(3)").unwrap(), crate::value::Value::Int(7));
     }
 
     #[test]
@@ -5675,7 +5868,7 @@ mod tests {
         let src = "fn f(n){ if n == 0 { 0 } else { g(n - 1) } } \
                    fn g(n){ if n == 0 { 1 } else { h(n - 1) } } \
                    fn h(n){ if n == 0 { 2 } else { f(n - 1) } } f(7)";
-        assert_eq!(crate::run(src).unwrap(), crate::value::Value::Nat(1));
+        assert_eq!(crate::run(src).unwrap(), crate::value::Value::Int(1));
     }
 
     #[test]
@@ -5757,17 +5950,17 @@ mod tests {
         // items hoist the same way.
         assert_eq!(
             crate::run("let g = |x| x * 10; fn f(x){ g(x) } fn g(y){ y } f(3)").unwrap(),
-            crate::value::Value::Nat(3),
+            crate::value::Value::Int(3),
             "an enclosing `let` of the same name must lose to the run's `fn`"
         );
         assert_eq!(
             crate::run("fn g(x){ x * 10 } let sep = 0; fn f(x){ g(x) + sep } fn g(y){ y } f(3)").unwrap(),
-            crate::value::Value::Nat(3),
+            crate::value::Value::Int(3),
             "a same-named `fn` from a PREVIOUS run must lose to this run's `fn`"
         );
         assert_eq!(
             crate::run("fn outer(g){ fn f(x){ g(x) } fn g(y){ y } f(3) } outer(|x| x * 10)").unwrap(),
-            crate::value::Value::Nat(3),
+            crate::value::Value::Int(3),
             "an enclosing PARAMETER must lose to the nested run's `fn`"
         );
     }
@@ -5946,7 +6139,7 @@ mod tests {
     #[test]
     fn an_else_if_chain_takes_the_first_branch_whose_condition_holds() {
         let src = "fn sign(n) { if n > 5 { 2 } else if n > 0 { 1 } else { 0 } } sign(0) + sign(3) * 3 + sign(9) * 9";
-        assert_eq!(value_of(src), crate::value::Value::Nat(21));
+        assert_eq!(value_of(src), crate::value::Value::Int(21));
     }
 
     #[test]
@@ -6007,8 +6200,8 @@ mod tests {
 
     #[test]
     fn a_closure_with_no_parameters_runs() {
-        assert_eq!(value_of("let f = || 2; f()"), crate::value::Value::Nat(2));
-        assert_eq!(value_of("(|| 1)()"), crate::value::Value::Nat(1));
+        assert_eq!(value_of("let f = || 2; f()"), crate::value::Value::Int(2));
+        assert_eq!(value_of("(|| 1)()"), crate::value::Value::Int(1));
     }
 
     /// A call in a `for` loop's bound is a reference like any other: `f` calls `g` from its range
@@ -6034,7 +6227,7 @@ mod tests {
     fn a_loop_variable_shadows_a_sibling_fn_in_its_body() {
         let src = "fn f(n) { let mut s = 0; for g in 0..n { s = s + g; } s } fn g(n) { f(n) } g(3)";
         assert!(!contains_group(&core_of(src)), "{:?}", core_of(src));
-        assert!(matches!(crate::run(src), Ok(crate::value::Value::Nat(3))), "{:?}", crate::run(src));
+        assert!(matches!(crate::run(src), Ok(crate::value::Value::Int(3))), "{:?}", crate::run(src));
     }
 
     /// A list loop's variable shadows a sibling `fn` of the same name in the loop's body, as a range
@@ -6043,7 +6236,7 @@ mod tests {
     fn a_list_loop_variable_shadows_a_sibling_fn_in_its_body() {
         let src = "fn f(xs) { let mut s = 0; for g in xs { s += g; } s } fn g(n) { f([n]) } g(3)";
         assert!(!contains_group(&core_of(src)), "{:?}", core_of(src));
-        assert!(matches!(crate::run(src), Ok(crate::value::Value::Nat(3))), "{:?}", crate::run(src));
+        assert!(matches!(crate::run(src), Ok(crate::value::Value::Int(3))), "{:?}", crate::run(src));
     }
 
     /// The list is in the statement's own scope, so a call in it is a reference the `fn` depends on.
@@ -6073,7 +6266,7 @@ mod tests {
         let c = core_of(&format!("let t = ({parts}); let ({names}) = t; a{}", n - 1));
         let tails = count(&c, &|node| matches!(node, Core::Var(_, name) if name == "$tail"));
         assert_eq!(tails, n - 1);
-        assert!(matches!(crate::interp::eval(&c), Ok(crate::value::Value::Nat(v)) if v == (n - 1) as u64));
+        assert!(matches!(crate::interp::eval(&c), Ok(crate::value::Value::Int(v)) if v == (n - 1) as i64));
     }
 
     #[test]
@@ -6132,7 +6325,7 @@ mod tests {
     /// list of `Nat`s share one helper.
     #[test]
     fn a_string_shares_the_helper_of_a_list_of_nats() {
-        let c = core_of("\"1\" == \"1\" && [1] != [2]");
+        let c = core_of("let xs: List<Nat> = [1]; let ys: List<Nat> = [2]; \"1\" == \"1\" && xs != ys");
         let helpers = count(&c, &|n| matches!(n, Core::LetRec { name, .. } if name.starts_with("$eq")));
         assert_eq!(helpers, 1, "{c:?}");
         assert!(matches!(crate::interp::eval(&c), Ok(crate::value::Value::Bool(true))));
@@ -6144,7 +6337,7 @@ mod tests {
         assert!(matches!(eq, Core::BinOp(_, BinOp::IEq, ..)), "expected IEq: {eq:?}");
         let ne = core_of("int(3) != int(4)");
         assert!(matches!(ne, Core::BinOp(_, BinOp::INe, ..)), "expected INe: {ne:?}");
-        let both = core_of("[1] == [2] && [int(3)] == [int(4)]");
+        let both = core_of("let xs: List<Nat> = [1]; let ys: List<Nat> = [2]; xs == ys && [3] == [4]");
         let helpers = count(&both, &|n| matches!(n, Core::LetRec { name, .. } if name.starts_with("$eq")));
         assert_eq!(helpers, 2, "List<Nat> and List<Int> must mint separate helpers: {both:?}");
         assert_eq!(count(&both, &|n| matches!(n, Core::BinOp(_, BinOp::Eq, ..))), 1, "{both:?}");
@@ -6163,7 +6356,7 @@ mod tests {
         let text = |id: &NodeId| &src[span_of[id].start..span_of[id].end];
         let Core::Apply(id, callee, args) = &core else { panic!("{core:?}") };
         let Core::Var(callee_id, name) = callee.as_ref() else { panic!("{callee:?}") };
-        let [Core::Nat(head_id, 1), Core::Var(tail_id, nil)] = args.as_slice() else { panic!("{args:?}") };
+        let [Core::Int(head_id, 1), Core::Var(tail_id, nil)] = args.as_slice() else { panic!("{args:?}") };
         assert_eq!((name.as_str(), nil.as_str()), ("$cons", "$nil"));
         assert_eq!((text(id), text(callee_id)), ("1 :: []", "1 :: []"));
         assert_eq!((text(head_id), text(tail_id)), ("1", "[]"));
@@ -6256,7 +6449,7 @@ mod tests {
     /// Each of `EQUALITY_DEMOS` runs to the answer at its index.
     #[test]
     fn typed_comparisons_run_to_their_answers() {
-        use crate::value::Value::{Bool, Nat};
+        use crate::value::Value::{Bool, Int};
         let answers = [
             Bool(true),
             Bool(true),
@@ -6269,15 +6462,15 @@ mod tests {
             Bool(true),
             Bool(false),
             Bool(true),
-            Nat(2),
-            Nat(5),
+            Int(2),
+            Int(5),
             Bool(true),
             Bool(true),
             Bool(true),
             Bool(true),
             Bool(true),
-            Nat(2),
-            Nat(2),
+            Int(2),
+            Int(2),
             Bool(true),
             Bool(true),
             Bool(true),
@@ -6304,7 +6497,7 @@ mod tests {
     #[test]
     fn a_bool_operand_runs_once_and_in_order() {
         let src = "let mut n = 1; if { n = n + 1; n > 1 } == { n = n * 3; n > 5 } { n } else { 0 }";
-        assert_eq!(crate::run(src).unwrap(), crate::value::Value::Nat(6));
+        assert_eq!(crate::run(src).unwrap(), crate::value::Value::Int(6));
     }
 
     /// The names of the `$eq{n}` helpers the root binds, outermost first, a `LetRecGroup`'s in its order.
@@ -6546,11 +6739,11 @@ mod tests {
     /// join, which sends the program through the rewrite.
     #[test]
     fn nat_addition_and_ordering_stay_direct() {
-        let c = core_of("let mut n = 1 + 2; n += 3; n < 7");
+        let c = core_of("let mut n: Nat = 1 + 2; n += 3; n < 7");
         assert_eq!(count(&c, &|n| matches!(n, Core::Apply(..) | Core::LetRec { .. })), 0, "{c:?}");
         assert_eq!(count(&c, &|n| matches!(n, Core::BinOp(_, BinOp::Add, ..))), 2, "{c:?}");
         assert_eq!(count(&c, &|n| matches!(n, Core::BinOp(_, BinOp::Lt, ..))), 1, "{c:?}");
-        let c = core_of("let s = \"a\" + \"b\"; let mut n = 1 + 2; n += 3; n < 7");
+        let c = core_of("let s = \"a\" + \"b\"; let mut n: Nat = 1 + 2; n += 3; n < 7");
         let Core::LetRec { name, body, .. } = &c else { panic!("expected the join helper at the root, got {c:?}") };
         assert_eq!(name, "$cat0");
         assert_eq!(count(body, &|n| matches!(n, Core::Var(_, f) if f == "$cat0")), 1, "{c:?}");
@@ -6625,7 +6818,7 @@ mod tests {
     #[test]
     fn many_comparisons_of_one_type_nest_no_deeper_than_their_lets() {
         let src = list_comparisons(400);
-        assert_eq!(crate::run(&src).unwrap_or_else(|e| panic!("reference: {e:?}")), crate::value::Value::Nat(0));
+        assert_eq!(crate::run(&src).unwrap_or_else(|e| panic!("reference: {e:?}")), crate::value::Value::Int(0));
         let core = core_of(&src);
         if let Err(e) = crate::lambda::lower(&core) {
             panic!("λ lowering: {e}");
@@ -6640,7 +6833,7 @@ mod tests {
     fn deepest_count(prefix: &str) -> u64 {
         let runs = |n: u64| {
             let src = format!("fn count(n) {{ if n == 0 {{ 0 }} else {{ 1 + count(n - 1) }} }} {prefix}count({n})");
-            matches!(crate::run(&src), Ok(crate::value::Value::Nat(m)) if m == n)
+            matches!(crate::run(&src), Ok(crate::value::Value::Int(m)) if m as u64 == n)
         };
         let (mut lo, mut hi) = (0, 1000);
         assert!(runs(lo) && !runs(hi), "count must run at {lo} and be refused at {hi}");
@@ -6712,7 +6905,7 @@ mod tests {
     }
 
     fn collect_nats(node: &Core, out: &mut Vec<NodeId>) {
-        if let Core::Nat(id, _) = node {
+        if let Core::Nat(id, _) | Core::Int(id, _) = node {
             out.push(*id);
         }
         for c in children(node) {
@@ -6798,7 +6991,7 @@ mod tests {
         let c = core_of(&format!("match [{list}] {{ [{items}, ..] => a{}, _ => 0 }}", n - 1));
         let tails = count(&c, &|node| matches!(node, Core::Var(_, name) if name == "$tail"));
         assert_eq!(tails, 2 * (n - 1), "{n} items: {} in the test, {} in the bindings", n - 1, n - 1);
-        assert!(matches!(crate::interp::eval(&c), Ok(crate::value::Value::Nat(v)) if v == (n - 1) as u64));
+        assert!(matches!(crate::interp::eval(&c), Ok(crate::value::Value::Int(v)) if v == (n - 1) as i64));
     }
 
     #[test]
@@ -6817,8 +7010,8 @@ mod tests {
         let tails = count(&core, &|node| matches!(node, Core::Var(_, name) if name == "$tail"));
         // Two predicate paths, one selection test, two binding paths, and one tuple to unpack.
         assert!(tails <= 6 * n, "two {n}-binding alternatives emitted {tails} tail reads");
-        assert_eq!(count(&core, &|node| matches!(node, Core::Nat(_, 62))), 1, "the arm body is emitted once");
-        assert!(matches!(crate::interp::eval(&core), Ok(crate::value::Value::Nat(63))));
+        assert_eq!(count(&core, &|node| matches!(node, Core::Int(_, 62))), 1, "the arm body is emitted once");
+        assert!(matches!(crate::interp::eval(&core), Ok(crate::value::Value::Int(63))));
         let mut ids = Vec::new();
         collect_ids(&core, &mut ids);
         let mut mapped = HashMap::new();
@@ -6867,8 +7060,8 @@ mod tests {
     #[test]
     fn an_unreachable_arm_is_not_lowered() {
         let c = core_of("match true { true => 0, false => 1, _ => 2 }");
-        assert_eq!(count(&c, &|n| matches!(n, Core::Nat(_, 2))), 0, "{c:?}");
-        assert!(matches!(crate::interp::eval(&c), Ok(crate::value::Value::Nat(0))));
+        assert_eq!(count(&c, &|n| matches!(n, Core::Int(_, 2))), 0, "{c:?}");
+        assert!(matches!(crate::interp::eval(&c), Ok(crate::value::Value::Int(0))));
     }
 
     /// Each arm's `If` carries the arm's span, and the scrutinee's `let` the whole `match`'s.
@@ -6892,6 +7085,7 @@ mod tests {
         };
         match core {
             Core::Nat(id, n) => format!("{n}@{}", at(id)),
+            Core::Int(id, n) => format!("{n}@{}", at(id)),
             Core::Var(id, name) => format!("{name}@{}", at(id)),
             Core::Apply(id, f, args) => {
                 let args: Vec<String> = args.iter().map(|a| shaped(a, src, span_of)).collect();
@@ -6953,5 +7147,76 @@ mod tests {
         block_children(body, Reach::All, &mut children);
         assert_eq!(children.iter().filter(|(e, _)| e.span() == at).count(), 1);
         assert_eq!(assigned_names(&program), BTreeSet::from(["i".to_string(), "x".to_string()]));
+    }
+
+    #[test]
+    fn neg_min_literal_desugars_to_core_int_min() {
+        let s = Span::new(0, 20);
+        let expr = Expr::Neg { operand: Box::new(Expr::Nat { value: 1u64 << 63, span: Span::new(1, 20) }), span: s };
+        let program = Program {
+            block: Block { stmts: Vec::new(), tail: Some(Box::new(expr)), span: s },
+            language: crate::language::Language::Redextape,
+            curried: false,
+        };
+        let core = desugar_mapped(&program).0;
+        assert!(matches!(core, Core::Int(_, i64::MIN)), "expected Core::Int(i64::MIN), got {core:?}");
+    }
+
+    #[test]
+    fn signed_compound_and_path_assign_emit_shape_int_demand() {
+        let program = crate::parser::parse(
+            "struct P { x: Int } fn f(a: Int, y: Int) { let mut x = a; let mut p = P { x: a }; x += y; p.x *= y; } 0",
+        )
+        .0
+        .expect("parses");
+        let (core, _spans) = desugar_mapped(&program);
+        let has_iadd_demand = |node: &Core| matches!(node, Core::Demand(_, Shape::Int, inner) if matches!(inner.as_ref(), Core::BinOp(_, BinOp::IAdd, ..)));
+        let has_imul_demand = |node: &Core| matches!(node, Core::Demand(_, Shape::Int, inner) if matches!(inner.as_ref(), Core::BinOp(_, BinOp::IMul, ..)));
+        assert_eq!(count(&core, &has_iadd_demand), 1, "expected Demand(Shape::Int, IAdd) in {core:?}");
+        assert_eq!(count(&core, &has_imul_demand), 1, "expected Demand(Shape::Int, IMul) in {core:?}");
+    }
+
+    #[test]
+    fn rewrite_library_signed_ops_maps_int_eq_and_ne() {
+        let int_eq_span = Span::new(0, 4);
+        let int_ne_span = Span::new(5, 9);
+        let nat_eq_span = Span::new(10, 14);
+        let nat_ne_span = Span::new(15, 19);
+        let mut core = Core::Seq(
+            0,
+            Box::new(Core::Seq(
+                1,
+                Box::new(Core::BinOp(2, BinOp::Eq, Box::new(Core::Int(3, 1)), Box::new(Core::Int(4, 2)))),
+                Box::new(Core::BinOp(5, BinOp::Ne, Box::new(Core::Int(6, 1)), Box::new(Core::Int(7, 2)))),
+            )),
+            Box::new(Core::Seq(
+                8,
+                Box::new(Core::BinOp(9, BinOp::Eq, Box::new(Core::Nat(10, 1)), Box::new(Core::Nat(11, 2)))),
+                Box::new(Core::BinOp(12, BinOp::Ne, Box::new(Core::Nat(13, 1)), Box::new(Core::Nat(14, 2)))),
+            )),
+        );
+        let spans = [(2, int_eq_span), (5, int_ne_span), (9, nat_eq_span), (12, nat_ne_span)];
+        let mut types = NodeTypes::new();
+        types.insert((int_eq_span, TypedSite::Operands), Ty::Int);
+        types.insert((int_ne_span, TypedSite::Operands), Ty::Int);
+        types.insert((nat_eq_span, TypedSite::Operands), Ty::Nat);
+        types.insert((nat_ne_span, TypedSite::Operands), Ty::Nat);
+
+        rewrite_library_signed_ops(&mut core, &spans, &types);
+
+        let ops = |node: &Core| match node {
+            Core::BinOp(id, op, ..) => Some((*id, *op)),
+            _ => None,
+        };
+        let mut found = Vec::new();
+        let mut stack = vec![&core];
+        while let Some(node) = stack.pop() {
+            if let Some(pair) = ops(node) {
+                found.push(pair);
+            }
+            node.for_each_child(&mut |c| stack.push(c));
+        }
+        found.sort_by_key(|(id, _)| *id);
+        assert_eq!(found, vec![(2, BinOp::IEq), (5, BinOp::INe), (9, BinOp::Eq), (12, BinOp::Ne)]);
     }
 }

@@ -11,11 +11,11 @@ pub const FIRST_ORDER_DEMOS: &[&str] = &[
     "3 - 5",
     "if 2 > 1 { 10 } else { 20 }",
     "if 1 == 2 { 10 } else { 20 }",
-    "let x = 40; x + 2",
+    "let x: Nat = 40; x + 2",
     "let x = 1; let y = x + x; y * 3",
     "let mut x = 1; x = x + 10; x = x * 2; x",
     "let mut n = 4; let mut acc = 0; while n > 0 { acc = acc + 1; n = n - 1; } acc",
-    "let add1 = |x| x + 1; add1(41)",
+    "let add1 = |x: Nat| x + 1; add1(41)",
     "fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)",
     "fn count_down(n) { let mut acc = 0; while n > 0 { acc = acc + 1; n = n - 1; } acc } count_down(4)",
     "fn add1(x) { x + 1 } fn pair_sum(a, b) { a + b } pair_sum(1, add1(2))",
@@ -168,8 +168,11 @@ pub const BEYOND_FIELD_WIDTH_DEMOS: &[&str] = &[
 /// Each of these gives reference `Nat(u64::MAX)`, native `Nat(u64::MAX)`, binary TM `Overflow` (having
 /// widened to 64), unary TM `Overflow`. The 20-digit literal parses with zero diagnostics, so these need
 /// no special construction.
-pub const SATURATION_DEMOS: &[&str] =
-    &["18446744073709551615 + 1", "let n = 18446744073709551615; n + 1", "4294967295 * 4294967295 * 4294967295"];
+pub const SATURATION_DEMOS: &[&str] = &[
+    "let a: Nat = 18446744073709551615; a + 1",
+    "let n: Nat = 18446744073709551615; n + 1",
+    "let m: Nat = 4294967295; m * m * m",
+];
 
 /// Runtime-faulting programs: the reference faults (`RunError::Runtime`) and native reports a
 /// `NativeRun::Fault` — the shared "no value, but not a crash and not a cap" outcome.

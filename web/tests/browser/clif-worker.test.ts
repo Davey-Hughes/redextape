@@ -203,15 +203,15 @@ describe('the CLIF pass', () => {
         expect(firstResult).toBeLessThan(firstListing)
         const [listing] = ofKind(s.replies, 'clif-listing')
         expect(listing?.error).toBeNull()
-        expect(listing?.listing?.rows).toHaveLength(203)
+        expect(listing?.listing?.rows).toHaveLength(216)
         const chunks = chunksOf(s.replies, 'clif')
-        expect(chunks.flatMap((c) => c.frames.map((f) => f.step))).toEqual(Array.from({ length: 190 }, (_, i) => i))
+        expect(chunks.flatMap((c) => c.frames.map((f) => f.step))).toEqual(Array.from({ length: 186 }, (_, i) => i))
         expect(chunks.at(-1)?.done).toBe('ended')
         const lastChunk = s.replies.lastIndexOf(chunks.at(-1) as RunReply)
         const after = ofKind(s.replies.slice(lastChunk), 'result')
         expect(after).toHaveLength(1)
         expect(after[0]?.legs.clif).toEqual({
-          status: { available: true, reason: '', run: 'Ended', cap: null, total_steps: 189 },
+          status: { available: true, reason: '', run: 'Ended', cap: null, total_steps: 185 },
           value: { Value: { text: '24' } },
         })
       } finally {
@@ -340,9 +340,9 @@ describe('the CLIF requests', () => {
         const [listing] = ofKind(s.replies.slice(before), 'clif-listing')
         expect(listing?.epoch).toBe(1)
         expect(listing?.error).toBeNull()
-        expect(listing?.listing?.rows).toHaveLength(171)
+        expect(listing?.listing?.rows).toHaveLength(184)
         const chunks = clifChunks(s.replies, 1)
-        expect(chunks.flatMap((c) => c.frames.map((f) => f.step))).toEqual(Array.from({ length: 132 }, (_, i) => i))
+        expect(chunks.flatMap((c) => c.frames.map((f) => f.step))).toEqual(Array.from({ length: 128 }, (_, i) => i))
         expect(chunks.at(-1)?.done).toBe('ended')
         const at = s.replies.indexOf(listing as RunReply)
         expect(clifChunks(s.replies.slice(at), 0)).toEqual([])
@@ -544,7 +544,7 @@ describe('the CLIF requests', () => {
           { kind: 'clif-load', state: 'ready' },
         ])
         const [listing] = ofKind(s.replies.slice(before), 'clif-listing')
-        expect(listing?.listing?.rows).toHaveLength(203)
+        expect(listing?.listing?.rows).toHaveLength(216)
       } finally {
         s.worker.terminate()
       }
@@ -620,7 +620,7 @@ describe('a CLIF stepper that throws', () => {
         await s.flush()
         const listings = ofKind(s.replies, 'clif-listing')
         expect(listings).toHaveLength(2)
-        expect(listings[0]?.listing?.rows).toHaveLength(203)
+        expect(listings[0]?.listing?.rows).toHaveLength(216)
         expect(listings[1]).toEqual(threw(0))
         // THE THROW CAME IN THE FIRST CHUNK, which is posted whole or not at all, and no `result` follows from the
         // pass.

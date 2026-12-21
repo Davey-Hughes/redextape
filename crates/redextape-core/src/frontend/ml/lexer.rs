@@ -364,7 +364,7 @@ fn unexpected(ch: char) -> String {
     let what = match ch {
         '\'' => "a type variable is a quote and a lowercase name, `'a`, and a character is quoted, `'a'`",
         '%' => "write `mod` for the remainder",
-        '.' => "floats are not supported; numbers are naturals",
+        '.' => "floats are not supported",
         '$' => "`$` cannot appear in a name",
         _ => "this character is not part of rxML",
     };

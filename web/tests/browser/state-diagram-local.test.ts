@@ -22,7 +22,7 @@ import {
 
 let view: EditorView
 
-const FACT3 = 'fn fact(n) { if n == 0 { 1 } else { n * fact(n - 1) } } fact(3)'
+const FACT3 = 'fn fact(n: Nat) -> Nat { if n == 0 { 1 } else { n * fact(n - 1) } } fact(3)'
 
 const nodes = () => [...diagram().querySelectorAll<HTMLElement>('.local-node')]
 async function stepUntilStateChanges(): Promise<void> {

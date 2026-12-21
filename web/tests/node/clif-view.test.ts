@@ -93,8 +93,8 @@ describe('the fixtures', () => {
 describe('the listing', () => {
   it('lists each Inst row and makes every other row a label', () => {
     const { source } = clifRows(listingOf(FACT, 'as-built'))
-    expect(source.listing).toHaveLength(59)
-    expect(source.labels).toHaveLength(144)
+    expect(source.listing).toHaveLength(64)
+    expect(source.labels).toHaveLength(152)
   })
 
   it('puts a label before the Inst row after it, and the rows after the last one at the count', () => {
@@ -103,7 +103,7 @@ describe('the listing', () => {
     expect(l.rows[0]?.kind, 'precondition: row 0 heads a function').toBe('Function')
     expect(labels[0]).toEqual(['0', 0])
     expect(l.rows.at(-1)?.kind, 'precondition: the last row closes a function').toBe('Close')
-    expect(labels.at(-1)).toEqual([String(l.rows.length - 1), 59])
+    expect(labels.at(-1)).toEqual([String(l.rows.length - 1), 64])
   })
 
   it.each(['as-built', 'optimized'])(
@@ -219,7 +219,7 @@ describe('the layouts', () => {
 describe('the values', () => {
   it('has a row per value, with its registers and no marks', () => {
     const view = clifValues(FACT_95, false)
-    expect(view.rows).toHaveLength(17)
+    expect(view.rows).toHaveLength(18)
     expect(view.rows[1]).toEqual({
       name: 'v1',
       text: '2',
@@ -235,8 +235,8 @@ describe('the values', () => {
 
   it('says how many values the window hides, as the rxm registers do', () => {
     const cut = (shown: number) => clifValues({ ...FACT_95, values: FACT_95.values.slice(0, shown) }, false).notes
-    expect(cut(16)).toEqual([{ text: '+1 more value', legend: false }])
-    expect(cut(15)).toEqual([{ text: '+2 more values', legend: false }])
+    expect(cut(16)).toEqual([{ text: '+2 more values', legend: false }])
+    expect(cut(15)).toEqual([{ text: '+3 more values', legend: false }])
   })
 
   it('puts the returned value first by its number', () => {
@@ -366,13 +366,14 @@ const FORMS: readonly (readonly [ClifRowKind, string])[] = [
   ['Blank', ''],
   ['Block', 'block0(v0: i64):'],
   ['Block', 'block1:'],
-  ['Block', 'block3(v18: i64, v48: i64):'],
+  ['Block', 'block3(v18: i64, v50: i64):'],
   ['Alias', 'v5 -> v4'],
   ['Close', '}'],
   ['Inst', 'v4 = iconst.i64 4'],
   ['Inst', 'v12 = iconst.i64 -1'],
   ['Inst', 'v13 = select v11, v12, v10  ; v12 = -1'],
-  ['Inst', 'v35, v36 = umul_overflow.i64 v33, v34'],
+  ['Inst', 'v66, v67 = umul_overflow.i64 v64, v65'],
+  ['Inst', 'v37, v38 = smul_overflow.i64 v35, v36'],
   ['Inst', 'v10, v11 = uadd_overflow v5, v7  ; v5 = 40, v7 = 2'],
   ['Inst', 'v17 = icmp.i64 eq v15, v16  ; v16 = 0'],
   ['Inst', 'brif v6, block6, block7'],
@@ -446,13 +447,13 @@ describe('the tokens of a row', () => {
       'punct )',
       'punct :',
     ])
-    expect(coloured('block3(v18: i64, v48: i64):', 'Block')).toEqual([
+    expect(coloured('block3(v18: i64, v50: i64):', 'Block')).toEqual([
       'sym block3',
       'punct (',
       'reg v18',
       'punct :',
       'punct ,',
-      'reg v48',
+      'reg v50',
       'punct :',
       'punct )',
       'punct :',
@@ -469,15 +470,25 @@ describe('the tokens of a row', () => {
       'mnemonic iconst.i64',
       'imm 0x0001_86a0',
     ])
-    expect(coloured('v35, v36 = umul_overflow.i64 v33, v34', 'Inst')).toEqual([
+    expect(coloured('v66, v67 = umul_overflow.i64 v64, v65', 'Inst')).toEqual([
+      'reg v66',
+      'punct ,',
+      'reg v67',
+      'punct =',
+      'mnemonic umul_overflow.i64',
+      'reg v64',
+      'punct ,',
+      'reg v65',
+    ])
+    expect(coloured('v37, v38 = smul_overflow.i64 v35, v36', 'Inst')).toEqual([
+      'reg v37',
+      'punct ,',
+      'reg v38',
+      'punct =',
+      'mnemonic smul_overflow.i64',
       'reg v35',
       'punct ,',
       'reg v36',
-      'punct =',
-      'mnemonic umul_overflow.i64',
-      'reg v33',
-      'punct ,',
-      'reg v34',
     ])
     expect(coloured('v10, v11 = uadd_overflow v5, v7  ; v5 = 40, v7 = 2', 'Inst')).toEqual([
       'reg v10',
@@ -515,7 +526,7 @@ describe('the tokens of a row', () => {
       'comment ; v16 = 0',
     ])
     // EVERY CONDITION `codegen.rs` WRITES, not only those the examples reach (the every-example case below).
-    for (const condition of ['eq', 'ne', 'ult', 'ule', 'ugt', 'uge'])
+    for (const condition of ['eq', 'ne', 'ult', 'ule', 'ugt', 'uge', 'slt', 'sle', 'sgt', 'sge'])
       expect(coloured(`v3 = icmp.i64 ${condition} v1, v2`, 'Inst'), condition).toEqual([
         'reg v3',
         'punct =',
@@ -611,14 +622,17 @@ describe('the tokens of every example', () => {
       'isub.i64',
       'jump',
       'return',
+      'sadd_overflow.i64',
       'select',
+      'smul_overflow.i64',
+      'ssub_overflow.i64',
       'uadd_overflow',
       'uadd_overflow.i64',
       'uextend.i64',
       'umin.i64',
       'umul_overflow.i64',
     ])
-    expect([...conditions].sort()).toEqual(['eq', 'ne', 'uge', 'ugt', 'ule', 'ult'])
+    expect([...conditions].sort()).toEqual(['eq', 'ne', 'sge', 'sgt', 'ugt', 'ule', 'ult'])
   })
 
   it('reads every value, every name and every integer by its spelling, and nothing else as one', () => {

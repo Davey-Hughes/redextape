@@ -10,7 +10,7 @@ target triple = "x86_64-unknown-linux-gnu"
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define noundef i64 @"$main"(ptr nofree readnone captures(none) %0) local_unnamed_addr #0 {
 prologue:
-  ret i64 0
+  ret i64 -2
 }
 
 attributes #0 = { mustprogress nofree norecurse nosync nounwind willreturn memory(none) }
@@ -23,7 +23,7 @@ target triple = "x86_64-unknown-linux-gnu"
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define noundef i64 @"$main"(ptr nofree readnone captures(none) %0) local_unnamed_addr #0 {
 prologue:
-  ret i64 0
+  ret i64 -2
 }
 
 attributes #0 = { mustprogress nofree norecurse nosync nounwind willreturn memory(none) }
@@ -36,7 +36,7 @@ target triple = "x86_64-unknown-linux-gnu"
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define noundef i64 @"$main"(ptr nofree readnone captures(none) %0) local_unnamed_addr #0 {
 prologue:
-  ret i64 0
+  ret i64 -2
 }
 
 attributes #0 = { mustprogress nofree norecurse nosync nounwind willreturn memory(none) }
@@ -49,7 +49,7 @@ target triple = "x86_64-unknown-linux-gnu"
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind optsize willreturn memory(none)
 define noundef i64 @"$main"(ptr nofree readnone captures(none) %0) local_unnamed_addr #0 {
 prologue:
-  ret i64 0
+  ret i64 -2
 }
 
 attributes #0 = { mustprogress nofree norecurse nosync nounwind optsize willreturn memory(none) }
@@ -62,7 +62,7 @@ target triple = "x86_64-unknown-linux-gnu"
 ; Function Attrs: minsize mustprogress nofree norecurse nosync nounwind optsize willreturn memory(none)
 define noundef i64 @"$main"(ptr nofree readnone captures(none) %0) local_unnamed_addr #0 {
 prologue:
-  ret i64 0
+  ret i64 -2
 }
 
 attributes #0 = { minsize mustprogress nofree norecurse nosync nounwind optsize willreturn memory(none) }

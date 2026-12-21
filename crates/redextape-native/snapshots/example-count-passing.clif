@@ -443,7 +443,7 @@ function u0:17(i64, i64, i64) -> i64 system_v {
 @0019                               jump block11
 
                                 block11:
-@001a                               v31 = icmp.i64 uge v29, v30  ; v30 = 5
+@001a                               v31 = icmp.i64 sge v29, v30  ; v30 = 5
 @001a                               v32 = uextend.i64 v31
 @001a                               jump block12
 
@@ -1112,7 +1112,7 @@ function u0:17(i64, i64, i64) -> i64 system_v {
 @0019                               jump block11
 
                                 block11:
-@001a                               v31 = icmp.i64 uge v2, v28  ; v28 = 5
+@001a                               v31 = icmp.i64 sge v2, v28  ; v28 = 5
 @001a                               v32 = uextend.i64 v31
 @001a                               jump block12
 
@@ -1648,7 +1648,7 @@ block19:
   popq %rbp
   retq
 
-;; function u0:17: 198 bytes, fnv1a64 064750b524465cd0
+;; function u0:17: 198 bytes, fnv1a64 4da01fa1e101b466
   pushq %rbp
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   movq %rsp, %rbp
@@ -1720,7 +1720,7 @@ block16:
 block17:
   movq %r12, %rdx
   cmpq $0x5, %rdx
-  setae %al
+  setge %al
   movzbq %al, %rax
   jmp     label18
 block18:
@@ -2325,7 +2325,7 @@ function u0:17(i64, i64, i64) -> i64 system_v {
 
                                 block12:
 @0019                               v28 = iconst.i64 5
-@001a                               v31 = icmp.i64 uge v2, v28  ; v28 = 5
+@001a                               v31 = icmp.i64 sge v2, v28  ; v28 = 5
 @001a                               v32 = uextend.i64 v31
 @001b                               jump block15(v32)
 
@@ -2819,7 +2819,7 @@ block19:
   popq %rbp
   retq
 
-;; function u0:17: 198 bytes, fnv1a64 064750b524465cd0
+;; function u0:17: 198 bytes, fnv1a64 4da01fa1e101b466
   pushq %rbp
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   movq %rsp, %rbp
@@ -2893,7 +2893,7 @@ block17:
 block18:
   movq %r12, %rdx
   cmpq $0x5, %rdx
-  setae %al
+  setge %al
   movzbq %al, %rax
   jmp     label19
 block19:
@@ -3496,7 +3496,7 @@ function u0:17(i64, i64, i64) -> i64 system_v {
 
                                 block12:
 @0019                               v28 = iconst.i64 5
-@001a                               v31 = icmp.i64 uge v2, v28  ; v28 = 5
+@001a                               v31 = icmp.i64 sge v2, v28  ; v28 = 5
 @001a                               v32 = uextend.i64 v31
 @001b                               jump block15(v32)
 
@@ -3990,7 +3990,7 @@ block19:
   popq %rbp
   retq
 
-;; function u0:17: 198 bytes, fnv1a64 064750b524465cd0
+;; function u0:17: 198 bytes, fnv1a64 4da01fa1e101b466
   pushq %rbp
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   movq %rsp, %rbp
@@ -4064,7 +4064,7 @@ block17:
 block18:
   movq %r12, %rdx
   cmpq $0x5, %rdx
-  setae %al
+  setge %al
   movzbq %al, %rax
   jmp     label19
 block19:
@@ -4702,7 +4702,7 @@ function u0:17(i64, i64, i64) -> i64 system_v {
 @0019                               jump block11
 
                                 block11:
-@001a                               v31 = icmp.i64 uge v2, v28  ; v28 = 5
+@001a                               v31 = icmp.i64 sge v2, v28  ; v28 = 5
 @001a                               v32 = uextend.i64 v31
 @001a                               jump block12
 
@@ -5208,7 +5208,7 @@ block19:
   ldp fp, lr, [sp], #16
   ret
 
-;; function u0:17: 204 bytes, fnv1a64 df73d1798acd81a2
+;; function u0:17: 204 bytes, fnv1a64 0fdf65b17ab5fa22
   stp fp, lr, [sp, #-16]!
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   mov fp, sp
@@ -5275,7 +5275,7 @@ block16:
 block17:
   mov x2, x20
   subs xzr, x2, #5
-  cset x0, hs
+  cset x0, ge
   b label18
 block18:
   b label19
@@ -5849,7 +5849,7 @@ function u0:17(i64, i64, i64) -> i64 system_v {
 
                                 block12:
 @0019                               v28 = iconst.i64 5
-@001a                               v31 = icmp.i64 uge v2, v28  ; v28 = 5
+@001a                               v31 = icmp.i64 sge v2, v28  ; v28 = 5
 @001a                               v32 = uextend.i64 v31
 @001b                               jump block15(v32)
 
@@ -6318,7 +6318,7 @@ block19:
   ldp fp, lr, [sp], #16
   ret
 
-;; function u0:17: 204 bytes, fnv1a64 df73d1798acd81a2
+;; function u0:17: 204 bytes, fnv1a64 0fdf65b17ab5fa22
   stp fp, lr, [sp, #-16]!
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   mov fp, sp
@@ -6387,7 +6387,7 @@ block17:
 block18:
   mov x2, x20
   subs xzr, x2, #5
-  cset x0, hs
+  cset x0, ge
   b label19
 block19:
   ldp x19, x20, [sp], #16
@@ -6959,7 +6959,7 @@ function u0:17(i64, i64, i64) -> i64 system_v {
 
                                 block12:
 @0019                               v28 = iconst.i64 5
-@001a                               v31 = icmp.i64 uge v2, v28  ; v28 = 5
+@001a                               v31 = icmp.i64 sge v2, v28  ; v28 = 5
 @001a                               v32 = uextend.i64 v31
 @001b                               jump block15(v32)
 
@@ -7428,7 +7428,7 @@ block19:
   ldp fp, lr, [sp], #16
   ret
 
-;; function u0:17: 204 bytes, fnv1a64 df73d1798acd81a2
+;; function u0:17: 204 bytes, fnv1a64 0fdf65b17ab5fa22
   stp fp, lr, [sp, #-16]!
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   mov fp, sp
@@ -7497,7 +7497,7 @@ block17:
 block18:
   mov x2, x20
   subs xzr, x2, #5
-  cset x0, hs
+  cset x0, ge
   b label19
 block19:
   ldp x19, x20, [sp], #16

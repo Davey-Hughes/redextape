@@ -125,9 +125,12 @@ impl OptSource {
 /// on each side, and `idiv`/`imod` by non-unit constants introducing `ushr`, `sshr`, `smulhi`, and `imul`.
 /// Every optimized listing the census builds holds only these and `LOWERED`'s.
 const OPTIMIZED: [(Opcode, OptSource); 7] = [
-    (Opcode::Ineg, OptSource::Lambda("fn neg(b) { 0 - b } neg(5)")),
-    (Opcode::Bnot, OptSource::Lambda("fn flip(m) { 18446744073709551615 - m } flip(5)")),
-    (Opcode::Iadd, OptSource::Lambda("fn same(a, b, c, d) { (a - b) == (c - d) } same(1, 2, 3, 4)")),
+    (Opcode::Ineg, OptSource::Lambda("fn neg(b: Nat) -> Nat { 0 - b } neg(5)")),
+    (Opcode::Bnot, OptSource::Lambda("fn flip(m: Nat) -> Nat { 18446744073709551615 - m } flip(5)")),
+    (
+        Opcode::Iadd,
+        OptSource::Lambda("fn same(a: Nat, b: Nat, c: Nat, d: Nat) -> Bool { (a - b) == (c - d) } same(1, 2, 3, 4)"),
+    ),
     (
         Opcode::Ushr,
         OptSource::Rxm(
@@ -310,7 +313,11 @@ const RESULTS: [&str; 5] = ["a + c + head(l)", "b", "l", "map(l, |x| test(x, k))
 fn int_over(vars: &'static [&'static str]) -> BoxedStrategy<String> {
     let number = prop_oneof![
         (0u64..1000).prop_map(|n| n.to_string()),
-        prop::sample::select(&EDGES[..]).prop_map(|n| n.to_string()),
+        prop::sample::select(&EDGES[..]).prop_map(|n| if n == u64::MAX {
+            "max_nat".to_string()
+        } else {
+            n.to_string()
+        }),
     ];
     let leaf = if vars.is_empty() {
         number.boxed()
@@ -342,13 +349,14 @@ fn arb_program() -> impl Strategy<Value = String> {
     (int_over(&["a", "b"]), test, bindings, args, prop::sample::select(&RESULTS[..])).prop_map(
         |(mix, test, (k, m, add, m_again), args, result)| {
             format!(
-                "fn mix(a, b) {{ {mix} }}\n\
-                 fn test(a, b) {{ {test} }}\n\
+                "let max_nat: Nat = 18446744073709551615;\n\
+                 fn mix(a: Nat, b: Nat) -> Nat {{ {mix} }}\n\
+                 fn test(a: Nat, b: Nat) -> Bool {{ {test} }}\n\
                  fn map(xs, f) {{ if is_empty(xs) {{ nil }} else {{ cons(f(head(xs)), map(tail(xs), f)) }} }}\n\
-                 fn count(n) {{ let mut i = 0; let mut t = 0; while i < n {{ t = t + i; i = i + 1; }} t }}\n\
-                 let k = {k};\n\
-                 let mut m = {m};\n\
-                 let add = |x| {add};\n\
+                 fn count(n: Nat) -> Nat {{ let mut i: Nat = 0; let mut t: Nat = 0; while i < n {{ t = t + i; i = i + 1; }} t }}\n\
+                 let k: Nat = {k};\n\
+                 let mut m: Nat = {m};\n\
+                 let add: fn(Nat) -> Nat = |x: Nat| {{ {add} }};\n\
                  m = {m_again};\n\
                  let a = add({});\n\
                  let l = map([{}, {}], add);\n\

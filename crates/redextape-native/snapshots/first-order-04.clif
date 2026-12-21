@@ -1,6 +1,6 @@
 ;; first-order-04
 ;; source:
-;;   let x = 40; x + 2
+;;   let x: Nat = 40; x + 2
 ;; ==== built ====
 function u0:15(i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v

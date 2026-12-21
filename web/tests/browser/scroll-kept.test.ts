@@ -53,7 +53,7 @@ import { userPickWorkspace, userSplit } from './user-event-fixture'
  * hold for a view a toggle takes off the page, and `follow-kept.test.ts` has it for a box that follows the run.
  */
 
-const PROGRAM = `let x = 40;${'\n'.repeat(60)}x + 2${' '.repeat(400)}`
+const PROGRAM = `let x: Nat = 40;${'\n'.repeat(60)}x + 2${' '.repeat(400)}`
 /** A program a link carries: as long and as wide as `PROGRAM`, so the source view could be scrolled as far under it. */
 const LINKED = `let y = 10;${'\n'.repeat(60)}y + 5${' '.repeat(400)}`
 

@@ -379,6 +379,10 @@
         },
         {
           "type": "STRING",
+          "value": "Int"
+        },
+        {
+          "type": "STRING",
           "value": "Bool"
         },
         {
@@ -673,6 +677,24 @@
           "type": "ALIAS",
           "content": {
             "type": "STRING",
+            "value": "n2i"
+          },
+          "named": true,
+          "value": "identifier"
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "STRING",
+            "value": "i2n"
+          },
+          "named": true,
+          "value": "identifier"
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "STRING",
             "value": "head"
           },
           "named": true,
@@ -808,6 +830,105 @@
           "type": "ALIAS",
           "content": {
             "type": "STRING",
+            "value": "iadd"
+          },
+          "named": true,
+          "value": "identifier"
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "STRING",
+            "value": "isub"
+          },
+          "named": true,
+          "value": "identifier"
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "STRING",
+            "value": "imul"
+          },
+          "named": true,
+          "value": "identifier"
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "STRING",
+            "value": "idiv"
+          },
+          "named": true,
+          "value": "identifier"
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "STRING",
+            "value": "imod"
+          },
+          "named": true,
+          "value": "identifier"
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "STRING",
+            "value": "icmpeq"
+          },
+          "named": true,
+          "value": "identifier"
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "STRING",
+            "value": "icmpne"
+          },
+          "named": true,
+          "value": "identifier"
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "STRING",
+            "value": "icmplt"
+          },
+          "named": true,
+          "value": "identifier"
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "STRING",
+            "value": "icmple"
+          },
+          "named": true,
+          "value": "identifier"
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "STRING",
+            "value": "icmpgt"
+          },
+          "named": true,
+          "value": "identifier"
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "STRING",
+            "value": "icmpge"
+          },
+          "named": true,
+          "value": "identifier"
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "STRING",
             "value": "cons"
           },
           "named": true,
@@ -836,6 +957,15 @@
           "content": {
             "type": "STRING",
             "value": "li"
+          },
+          "named": true,
+          "value": "identifier"
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "STRING",
+            "value": "ili"
           },
           "named": true,
           "value": "identifier"
@@ -980,6 +1110,14 @@
             },
             {
               "type": "STRING",
+              "value": "n2i"
+            },
+            {
+              "type": "STRING",
+              "value": "i2n"
+            },
+            {
+              "type": "STRING",
               "value": "head"
             },
             {
@@ -1062,6 +1200,50 @@
             },
             {
               "type": "STRING",
+              "value": "iadd"
+            },
+            {
+              "type": "STRING",
+              "value": "isub"
+            },
+            {
+              "type": "STRING",
+              "value": "imul"
+            },
+            {
+              "type": "STRING",
+              "value": "idiv"
+            },
+            {
+              "type": "STRING",
+              "value": "imod"
+            },
+            {
+              "type": "STRING",
+              "value": "icmpeq"
+            },
+            {
+              "type": "STRING",
+              "value": "icmpne"
+            },
+            {
+              "type": "STRING",
+              "value": "icmplt"
+            },
+            {
+              "type": "STRING",
+              "value": "icmple"
+            },
+            {
+              "type": "STRING",
+              "value": "icmpgt"
+            },
+            {
+              "type": "STRING",
+              "value": "icmpge"
+            },
+            {
+              "type": "STRING",
               "value": "cons"
             },
             {
@@ -1100,8 +1282,17 @@
       "type": "SEQ",
       "members": [
         {
-          "type": "STRING",
-          "value": "li"
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "STRING",
+              "value": "li"
+            },
+            {
+              "type": "STRING",
+              "value": "ili"
+            }
+          ]
         },
         {
           "type": "SYMBOL",
@@ -1196,7 +1387,7 @@
       "type": "TOKEN",
       "content": {
         "type": "PATTERN",
-        "value": "#[0-9]+"
+        "value": "#-?[0-9]+"
       }
     },
     "string": {

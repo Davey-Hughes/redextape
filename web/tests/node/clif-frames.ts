@@ -1,6 +1,6 @@
 import type { ClifState } from '../../src/types'
 
-/** `fact.rxt` as built at step 95: three calls of `fact.0` deep under `$main`, 17 values, no heap. */
+/** `fact.rxt` as built at step 95: three calls of `fact.0` deep under `$main`, 18 values, no heap. */
 export const FACT_95: ClifState = {
   step: 95,
   at: { function: 1, inst: 27 },
@@ -23,15 +23,16 @@ export const FACT_95: ClifState = {
     { value: 17, word: { word: '0', tag: 'Value' }, regs: [] },
     { value: 18, word: { word: '0', tag: 'Value' }, regs: ['r1'] },
     { value: 23, word: { word: '1', tag: 'Value' }, regs: ['r8'] },
-    { value: 26, word: { word: '1', tag: 'Value' }, regs: [] },
+    { value: 26, word: { word: '1', tag: 'Value' }, regs: ['r6'] },
+    { value: 27, word: { word: '0', tag: 'Value' }, regs: [] },
   ],
-  values_len: 17,
+  values_len: 18,
   returned: null,
   depth: 4,
   frames: [
     { function: 1, inst: 27 },
-    { function: 1, inst: 32 },
-    { function: 1, inst: 32 },
+    { function: 1, inst: 35 },
+    { function: 1, inst: 35 },
     { function: 0, inst: 10 },
   ],
   heap_len: 0,

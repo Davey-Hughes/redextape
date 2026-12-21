@@ -22,11 +22,11 @@ pub enum Backend {
     #[default]
     Reference,
     /// Lower to the λ-calculus, reduce, and decode the normal form back to a value. The decode is
-    /// directed by the program's type and covers Nat, Bool, Unit, Char, String, List<T> and tuples; a result that holds a
+    /// directed by the program's type and covers Nat, Int, Bool, Unit, Char, String, List<T> and tuples; a result that holds a
     /// function prints its normal form as λ text instead, since a function is a value there.
     Lambda,
     /// Lower to a Turing machine, simulate it, and decode the final tapes. The decode is directed by
-    /// the program's type: a tape encodes Nat, Bool, Unit, Char, String, List<T> and tuples, and a function prints as `<fn>`,
+    /// the program's type: a tape encodes Nat, Int, Bool, Unit, Char, String, List<T> and tuples, and a function prints as `<fn>`,
     /// as it does under `reference`.
     Tm,
 }
@@ -567,7 +567,7 @@ fn run_lambda_backend(
                 writeln!(
                     err,
                     "error: `--backend lambda` cannot decode a result of type `{}`\n  \
-                       the encodings cover Nat, Bool, Unit, Char, String, List<T> and tuples; this type has none\n  \
+                       the encodings cover Nat, Int, Bool, Unit, Char, String, List<T> and tuples; this type has none\n  \
                          `--backend reference` will evaluate it",
                     language.type_text(&ty)
                 )?;
@@ -1008,7 +1008,7 @@ mod tests {
         assert_eq!(reference_result_ty(Language::Redextape, Options::default(), c), Ty::Var(0));
         assert_eq!(
             reference_result_ty(Language::Redextape, Options::default(), "(1, true)"),
-            Ty::Tuple(vec![Ty::Nat, Ty::Bool])
+            Ty::Tuple(vec![Ty::Int, Ty::Bool])
         );
     }
 
@@ -1091,9 +1091,11 @@ mod tests {
     /// for a bare function: read by the tuple's type, the function part would fail the decode.
     #[test]
     fn a_tuple_holding_a_function_prints_its_lambda_normal_form() {
-        let (out, err, outcome) = run_case("tuple-fn-lambda", "p.rxt", "(|x| x + 1, 2)", Some(Backend::Lambda));
+        let (out, err, outcome) =
+            run_case("tuple-fn-lambda", "p.rxt", "(|x: Nat| x + 1, (2, true).0)", Some(Backend::Lambda));
         assert_eq!(
-            out, "λn. λc. c (λx. λf. λx0. x f (f x0)) (λn0. λc0. c0 (λf. λx. f (f x)) (λn1. λc1. n1))\n",
+            out,
+            "λn. λc. c (λx. λf. λx0. x f (f x0)) (λn0. λc0. c0 (λs. s (λt. λf. f) (λf. λx. f (f x))) (λn1. λc1. n1))\n",
             "stderr: {err}"
         );
         assert_eq!(err, "");
@@ -1124,13 +1126,13 @@ mod tests {
     /// form, the text `parse_lambda` reads back.
     #[test]
     fn a_function_typed_result_prints_its_lambda_normal_form() {
-        let (out, err, outcome) = run_case("closure-lambda", "p.rxt", "|x| x + 1", Some(Backend::Lambda));
+        let (out, err, outcome) = run_case("closure-lambda", "p.rxt", "|x: Nat| x + 1", Some(Backend::Lambda));
         assert_eq!(out, "λx. λf. λx0. x f (f x0)\n", "stderr: {err}");
         assert_eq!(err, "");
         assert!(matches!(outcome, Outcome::Ran));
         let (reparsed, ds) = redextape_core::lambda::parse_lambda(out.trim_end());
         assert!(ds.is_empty(), "the printed term must reparse cleanly: {ds:?}");
-        let core = redextape_core::desugar::desugar(&redextape_core::parser::parse("|x| x + 1").0.unwrap());
+        let core = redextape_core::desugar::desugar(&redextape_core::parser::parse("|x: Nat| x + 1").0.unwrap());
         let redextape_core::lambda::LambdaRun::Reduced(nf) =
             redextape_core::lambda::run_lambda(&core, redextape_core::lambda::MAX_REDUCTION_STEPS)
         else {
@@ -1153,7 +1155,7 @@ mod tests {
     /// cap that fired, and it says why a function can stop there.
     #[test]
     fn a_function_with_no_normal_form_stops_at_the_cap_and_says_why() {
-        let src = "fn fact(n) { if n == 0 { 1 } else { n * fact(n - 1) } } fact";
+        let src = "fn fact(n: Nat) -> Nat { if n == 0 { 1 } else { n * fact(n - 1) } } fact";
         let (out, err, outcome) = run_case("closure-no-nf", "p.rxt", src, Some(Backend::Lambda));
         assert_eq!(out, "");
         assert!(err.contains("MAX_TERM_DEPTH"), "the cap that fired must be named, got: {err}");
@@ -1198,7 +1200,7 @@ mod tests {
     fn a_capped_reduction_names_the_limit_that_stopped_it() {
         let spin = lowered("fn spin(n) { spin(n) } spin(0)");
         assert!(matches!(reduce_capped(&spin, 1_000), Reduction::Steps), "a shallow loop must run out of steps");
-        let fact = lowered("fn fact(n) { if n == 0 { 1 } else { n * fact(n - 1) } } fact");
+        let fact = lowered("fn fact(n: Nat) -> Nat { if n == 0 { 1 } else { n * fact(n - 1) } } fact");
         assert!(
             matches!(reduce_capped(&fact, redextape_core::lambda::MAX_REDUCTION_STEPS), Reduction::Depth),
             "an unfolding function must run out of depth"

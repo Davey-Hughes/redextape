@@ -784,10 +784,10 @@ mod tests {
     fn a_function_valued_program_is_emitted_as_tm_with_its_type() {
         let (text, err, outcome) = emit_case("tm-fun", "|x| x + 1", Lang::Tm, Some(EncodingArg::Unary));
         assert!(matches!(outcome, Outcome::Emitted), "stderr: {err}");
-        assert!(text.contains("result (Nat) -> Nat\n"), "the header names the function type:\n{text}");
+        assert!(text.contains("result (Int) -> Int\n"), "the header names the function type:\n{text}");
         let doc = redextape_core::tm::parse_tm_full(&text);
         assert!(doc.diagnostics.is_empty(), "emitted TM must re-parse cleanly, got: {:?}", doc.diagnostics);
-        let fun = redextape_core::ty::Ty::Fun(vec![redextape_core::ty::Ty::Nat], Box::new(redextape_core::ty::Ty::Nat));
+        let fun = redextape_core::ty::Ty::Fun(vec![redextape_core::ty::Ty::Int], Box::new(redextape_core::ty::Ty::Int));
         assert_eq!(doc.header.map(|h| h.result), Some(fun));
     }
 
@@ -1120,11 +1120,11 @@ mod tests {
         let (text, err, outcome) = emit_case("rxm-header", "1 + 2", Lang::Rxm, None);
         assert!(err.is_empty(), "no stderr: {err}");
         assert!(matches!(outcome, Outcome::Emitted));
-        assert!(text.contains("result Nat"), "the header names the result type:\n{text}");
+        assert!(text.contains("result Int"), "the header names the result type:\n{text}");
         let doc = redextape_core::tm::parse_rxm_full(&text);
         let (prog, header, ds) = (doc.program, doc.header, doc.diagnostics);
         assert!(ds.is_empty(), "the emitted file parses: {ds:?}");
-        assert_eq!(header.map(|h| h.result), Some(redextape_core::ty::Ty::Nat));
+        assert_eq!(header.map(|h| h.result), Some(redextape_core::ty::Ty::Int));
         assert_ne!(prog.expect("parses").code, [] as [redextape_core::tm::Instr; 0]);
     }
 
@@ -1167,18 +1167,21 @@ mod tests {
     /// header names the same type, so `run` decodes either file's result by one type.
     #[test]
     fn a_function_typed_result_is_emitted_as_rxm_with_its_type() {
-        let fun = redextape_core::ty::Ty::Fun(vec![redextape_core::ty::Ty::Nat], Box::new(redextape_core::ty::Ty::Nat));
-        for src in ["|x| x + 1", "|x| x"] {
+        for (src, header, elem) in [
+            ("|x| x + 1", "result (Int) -> Int\n", redextape_core::ty::Ty::Int),
+            ("|x| x", "result (Nat) -> Nat\n", redextape_core::ty::Ty::Nat),
+        ] {
+            let fun = redextape_core::ty::Ty::Fun(vec![elem.clone()], Box::new(elem));
             let (text, err, outcome) = emit_case("rxm-fun", src, Lang::Rxm, None);
             assert!(matches!(outcome, Outcome::Emitted), "{src}: {err}");
             let listing = text.strip_prefix(RXM_PREAMBLE).expect("the preamble comes first");
-            assert!(listing.starts_with("result (Nat) -> Nat\n"), "{src}: the header names the type:\n{text}");
+            assert!(listing.starts_with(header), "{src}: the header names the type:\n{text}");
             let doc = redextape_core::tm::parse_rxm_full(&text);
             assert!(doc.diagnostics.is_empty(), "{src}: {:?}", doc.diagnostics);
             assert_eq!(doc.header.map(|h| h.result), Some(fun.clone()), "{src}");
             let (tm, _, _) = emit_case("rxm-fun-tm", src, Lang::Tm, None);
             let tm_header = redextape_core::tm::parse_tm_full(&tm).header.map(|h| h.result);
-            assert_eq!(tm_header, Some(fun.clone()), "{src}: tm's header names the same type");
+            assert_eq!(tm_header, Some(fun), "{src}: tm's header names the same type");
         }
     }
 
@@ -1190,7 +1193,7 @@ mod tests {
         let max = redextape_core::ty::MAX_TY_DEPTH;
         let depth = max + 2;
         let nested = |inner: &str| format!("{}{inner}{}", "[".repeat(depth), "]".repeat(depth));
-        let ty = format!("{}Nat{}", "List<".repeat(depth), ">".repeat(depth));
+        let ty = format!("{}Int{}", "List<".repeat(depth), ">".repeat(depth));
         for (lang, file) in [(Lang::Rxm, "an rxm file's"), (Lang::Tm, "a TM file's")] {
             let (out, err, outcome) = emit_case("deep-list", &nested("1"), lang, None);
             assert_eq!(out, "", "{lang:?}: nothing may be written");

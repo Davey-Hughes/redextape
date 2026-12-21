@@ -50,17 +50,17 @@ function snapshotted(id: string): string {
 const text = (listing: LlvmListing): string => listing.lines.map((line) => `${line.text}\n`).join('')
 
 /**
- * The pc each line should carry, read off the text alone: `N` in an `i<N>:` block, and in a `cont` block the pc of
- * the block whose guard branches to it, since the walk appends every `cont` after `exit`, away from its instruction;
- * `null` everywhere else. A pane follows a run by these, so a wrong one, or an `undefined` where the type says
- * `number | null`, is a wrong row lit.
+ * The pc each line should carry, read off the text alone: `N` in an `i<N>:` block, and in a `cont` or `trap` block the
+ * pc of the block whose guard branches to it, since the walk appends every `cont` and `trap` after `exit`, away from
+ * its instruction; `null` everywhere else. A pane follows a run by these, so a wrong one, or an `undefined` where the
+ * type says `number | null`, is a wrong row lit.
  */
 function expectedPcs(listing: LlvmListing): (number | null)[] {
   const contPc = new Map<string, number>()
   const labelPc = (label: string): number | null => {
     const instruction = /^i(\d+)$/.exec(label)
     if (instruction) return Number(instruction[1])
-    if (!/^cont\d*$/.test(label)) return null
+    if (!/^(?:cont|trap)\d*$/.test(label)) return null
     const pc = contPc.get(label)
     if (pc === undefined) throw new Error(`no instruction's block branches to ${label} before it`)
     return pc
@@ -74,7 +74,7 @@ function expectedPcs(listing: LlvmListing): (number | null)[] {
       if (!line.startsWith(' ')) {
         block = labelPc(line.slice(0, line.indexOf(':')))
       } else if (block !== null) {
-        for (const [cont] of line.matchAll(/(?<=label %)cont\d*\b/g)) contPc.set(cont, block)
+        for (const [cont] of line.matchAll(/(?<=label %)(?:cont|trap)\d*\b/g)) contPc.set(cont, block)
       }
       return block
     }
@@ -98,11 +98,24 @@ it.each(EXAMPLES)("writes example $id as the snapshot's built module", ({ id, te
 
 /** The program `clif-package.test.ts` carries its word in: `pkg/`'s compile aborts the module on a bare literal that size. */
 it('writes a word of 2^53 or more whole', () => {
-  const input = compiled('{ let mut x = 1; let x = 18446744073709551615; x + 1 }').clifInput()
+  const input = compiled('{ let mut x: Nat = 1; let x: Nat = 18446744073709551615; x + 1 }').clifInput()
   expect(input.program.code, 'precondition: an li of the word').toContainEqual({
     Li: [{ Loc: 1 }, 18446744073709551615n],
   })
   expect(text(llvmIr(input) as LlvmListing)).toMatch(/^ {2}store i64 -1, ptr %/m)
+})
+
+it('writes signed Int negative values and trap blocks with their instruction pcs', () => {
+  const listing = llvmIr(compiled('let x = -40; x - 2\n').clifInput()) as LlvmListing
+  const ir = text(listing)
+  expect(ir).toMatch(/^ {2}store i64 -40, ptr %/m)
+  expect(ir).toMatch(/^trap\d*:/m)
+  expect(ir).toMatch(/call i64 @rt_trap\(ptr %0, i64 0\)/)
+  const want = expectedPcs(listing)
+  expect(listing.lines.map((line) => line.pc)).toStrictEqual(want)
+  const trapLine = listing.lines.find((line) => /^trap\d*:/.test(line.text))
+  expect(trapLine, 'listing contains a trap block').toBeDefined()
+  expect(typeof trapLine?.pc, 'trap block carries its instruction pc').toBe('number')
 })
 
 /** A call to a label nothing defines, which no program `pkg/` compiles can hold, so the input is built by hand, as the clif package's test builds one. */

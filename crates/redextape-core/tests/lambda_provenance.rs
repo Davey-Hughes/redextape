@@ -126,7 +126,7 @@ fn lowering_tags_each_core_construct_at_its_own_root() {
     // tracks whatever the parser actually assigned instead of a number that could silently drift.
     let (let_id, binop_id) = match &core {
         redextape_core::core::Core::Let { id, mutable: false, body, .. } => match body.as_ref() {
-            redextape_core::core::Core::BinOp(binop_id, redextape_core::core::BinOp::Add, ..) => (*id, *binop_id),
+            redextape_core::core::Core::BinOp(binop_id, redextape_core::core::BinOp::IAdd, ..) => (*id, *binop_id),
             other => panic!("expected the let's body to be `x + 2` (a BinOp), got {other:?}"),
         },
         other => panic!("expected a top-level immutable Let, got {other:?}"),

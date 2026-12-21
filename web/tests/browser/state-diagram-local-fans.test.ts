@@ -53,7 +53,7 @@ beforeAll(async () => {
   await until(() => view.state.doc.toString() === IS_EVEN && stateIdle() && tmStatus() !== '', 'is_even(6) to compile')
   tmPane().querySelector<HTMLButtonElement>('[data-panel="rules"] .panel-toggle')?.click()
 })
-/** 11,827 steps from step 0, the first in `STATE`: five parts of 2,000 clicks and the 1,827 left. */
+/** 11,917 steps from step 0, the first in `STATE`: five parts of 2,000 clicks and the 1,917 left. */
 for (const part of walkInParts(
   tmWalk(tmPane, / · bdt35\.q1\.s\.sk0$/, `in ${STATE}`, true),
   Array.from({ length: 5 }, () => 2000),
@@ -62,7 +62,7 @@ for (const part of walkInParts(
 }
 beforeAll(async () => {
   expect(tmState()).toBe(STATE)
-  expect(tmStatus()).toMatch(/ · step 11,827 of /)
+  expect(tmStatus()).toMatch(/ · step 11,917 of /)
   await userEvent.click(diagramChoice('local') as HTMLButtonElement)
   await until(() => nodes().length === 11, `the local level around ${STATE}`)
   // THE SCREENSHOT'S PANEL: the level is 844 px wide, scroll bar room included.

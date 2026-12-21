@@ -101,7 +101,10 @@ fn a_tm_file_becomes_a_value_with_nothing_but_the_file() {
     // 2. Interpret the answer. THIS half needs the encoding's semantics, which the header NAMES but
     //    cannot inline — the gap the spec states rather than pretends to close.
     let got = decode_tape_ty(&tapes, &h.result, &*h.encoding());
-    assert_eq!(got, Some(Value::list_of_nats(&[1, 2])));
+    assert_eq!(
+        got,
+        Some(Value::Cons(Rc::new(Value::Int(1)), Rc::new(Value::Cons(Rc::new(Value::Int(2)), Rc::new(Value::Nil)))))
+    );
 }
 
 /// The binary twin of the test above — the only fixture whose header carries a `tape 1` (WORK) line, so
@@ -119,7 +122,10 @@ fn a_binary_tm_file_becomes_a_value_with_nothing_but_the_file() {
     assert_eq!(status, TmStatus::Halted);
 
     let got = decode_tape_ty(&tapes, &h.result, &*h.encoding());
-    assert_eq!(got, Some(Value::list_of_nats(&[1, 2])));
+    assert_eq!(
+        got,
+        Some(Value::Cons(Rc::new(Value::Int(1)), Rc::new(Value::Cons(Rc::new(Value::Int(2)), Rc::new(Value::Nil)))))
+    );
 }
 
 /// The signed twin of `a_tm_file_becomes_a_value_with_nothing_but_the_file`: exercises `List<Int>`
@@ -225,7 +231,8 @@ fn sabotaging_the_header_is_caught_by_the_end_to_end_decode() {
     let doc = parse_tm_full(file);
     let (m, h) = (doc.machine.expect("a machine"), doc.header.expect("a header"));
     let (tapes, _, _, _) = simulate_final(&m, &h.init(m.tapes), TM_DEFAULT_CAPS);
-    let truth = Some(Value::list_of_nats(&[1, 2]));
+    let truth =
+        Some(Value::Cons(Rc::new(Value::Int(1)), Rc::new(Value::Cons(Rc::new(Value::Int(2)), Rc::new(Value::Nil)))));
     assert_eq!(decode_tape_ty(&tapes, &h.result, &*h.encoding()), truth);
 
     // Wrong encoding: a unary mark run read as binary digits is a different number.

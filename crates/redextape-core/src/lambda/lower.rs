@@ -1789,32 +1789,32 @@ mod tests {
 
     #[test]
     fn arithmetic_matches_the_reference() {
-        assert_eq!(run_lambda("1 + 2 * 3"), Value::Nat(7));
-        assert_eq!(run_lambda("3 - 5"), Value::Nat(0)); // monus
+        assert_eq!(run_lambda("1 + 2 * 3"), Value::Int(7));
+        assert_eq!(run_lambda("let a: Nat = 3; a - 5"), Value::Nat(0)); // monus
     }
 
     #[test]
     fn comparisons_and_if() {
-        assert_eq!(run_lambda("if 2 > 1 { 10 } else { 20 }"), Value::Nat(10));
-        assert_eq!(run_lambda("if 1 == 2 { 10 } else { 20 }"), Value::Nat(20));
+        assert_eq!(run_lambda("if 2 > 1 { 10 } else { 20 }"), Value::Int(10));
+        assert_eq!(run_lambda("if 1 == 2 { 10 } else { 20 }"), Value::Int(20));
     }
 
     #[test]
     fn closures_and_application() {
-        assert_eq!(run_lambda("let add1 = |x| x + 1; add1(41)"), Value::Nat(42));
+        assert_eq!(run_lambda("let add1 = |x| x + 1; add1(41)"), Value::Int(42));
     }
 
     #[test]
     fn list_builtins() {
-        assert_eq!(run_lambda("head(cons(7, nil))"), Value::Nat(7));
+        assert_eq!(run_lambda("head(cons(7, nil))"), Value::Int(7));
         assert_eq!(run_lambda("is_empty(nil)"), Value::Bool(true));
-        assert_eq!(run_lambda("[1, 2, 3]"), Value::list_of_nats(&[1, 2, 3]));
+        assert_eq!(run_lambda("[1, 2, 3]"), Value::list_of_ints(&[1, 2, 3]));
     }
 
     #[test]
     fn recursion_via_fix() {
         let src = "fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)";
-        assert_eq!(run_lambda(src), Value::Nat(15));
+        assert_eq!(run_lambda(src), Value::Int(15));
     }
 
     #[test]
@@ -1843,7 +1843,7 @@ mod tests {
                    fn b(n) { if n == 0 { 8 } else { c(n - 1) } }\n\
                    fn c(n) { if n == 0 { 9 } else { a(n - 1) } }\n\
                    a(4)";
-        assert_eq!(run_lambda(src), Value::Nat(8));
+        assert_eq!(run_lambda(src), Value::Int(8));
     }
 
     #[test]
@@ -1855,7 +1855,7 @@ mod tests {
                    fn f(n) { if n == 0 { k } else { g(n - 1) } }\n\
                    fn g(n) { if n == 0 { 0 } else { f(n - 1) } }\n\
                    f(2)";
-        assert_eq!(run_lambda(src), Value::Nat(10));
+        assert_eq!(run_lambda(src), Value::Int(10));
     }
 
     #[test]
@@ -1878,7 +1878,7 @@ mod tests {
             fn add(a, b) { a + b }\n\
             fn add1(x) { x + 1 }\n\
             fold([3, 1, 2].map(add1), 0, add)";
-        assert_eq!(run_lambda(src), Value::Nat(9));
+        assert_eq!(run_lambda(src), Value::Int(9));
     }
 
     // --- Store helpers (unit-tested via the reducer) ---
@@ -1908,20 +1908,20 @@ mod tests {
     #[test]
     fn single_mutable_binding_and_read() {
         // No loop: one `let mut`, one assignment, then read it back.
-        assert_eq!(run_lambda("{ let mut x = 1; x = x + 4; x }"), Value::Nat(5));
+        assert_eq!(run_lambda("{ let mut x = 1; x = x + 4; x }"), Value::Int(5));
     }
 
     #[test]
     fn while_loop_accumulator() {
         // count-up: increment acc while n > 0.
         let src = "{ let mut acc = 0; let mut n = 3; while n > 0 { acc = acc + 1; n = n - 1; } acc }";
-        assert_eq!(run_lambda(src), Value::Nat(3));
+        assert_eq!(run_lambda(src), Value::Int(3));
     }
 
     #[test]
     fn count_down_matches_the_reference() {
         let src = "fn count_down(n) { let mut acc = 0; while n > 0 { acc = acc + 1; n = n - 1; } acc } count_down(4)";
-        assert_eq!(run_lambda(src), Value::Nat(4));
+        assert_eq!(run_lambda(src), Value::Int(4));
     }
 
     #[test]
@@ -2015,14 +2015,14 @@ mod tests {
     /// of its own.
     #[test]
     fn a_fn_statement_with_no_earlier_mutable_after_it_still_lowers() {
-        assert_eq!(run_lambda("let mut s = 0; for i in 0..3 { s = s + i; fn g(x) { x } } s"), Value::Nat(3));
-        assert_eq!(run_lambda("let mut s = 0; for i in 0..3 { fn g(x) { x } g(i); } s"), Value::Nat(0));
-        assert_eq!(run_lambda("let mut s = 0; s = 1; fn g(x) { x + 10 } g(s)"), Value::Nat(11));
-        assert_eq!(run_lambda("let mut s = 0; s = 1; fn g(x) { x } let mut t = 5; t = t + 1; g(t)"), Value::Nat(6));
-        assert_eq!(run_lambda("let mut s = 0; s = 1; fn g(x) { x } g(1); g(2)"), Value::Nat(2));
+        assert_eq!(run_lambda("let mut s = 0; for i in 0..3 { s = s + i; fn g(x) { x } } s"), Value::Int(3));
+        assert_eq!(run_lambda("let mut s = 0; for i in 0..3 { fn g(x) { x } g(i); } s"), Value::Int(0));
+        assert_eq!(run_lambda("let mut s = 0; s = 1; fn g(x) { x + 10 } g(s)"), Value::Int(11));
+        assert_eq!(run_lambda("let mut s = 0; s = 1; fn g(x) { x } let mut t = 5; t = t + 1; g(t)"), Value::Int(6));
+        assert_eq!(run_lambda("let mut s = 0; s = 1; fn g(x) { x } g(1); g(2)"), Value::Int(2));
         assert_eq!(
             run_lambda("let mut s = 0; for i in 0..3 { fn g(x) { x } let mut t = g(i); t = t + 1; } s"),
-            Value::Nat(0)
+            Value::Int(0)
         );
     }
 
@@ -2210,8 +2210,8 @@ mod tests {
         let Core::BinOp(_, _, a, b) = &core else { panic!("expected a binop at the root, got {core:?}") };
         let pa = path_of(&pairs, a.id()).expect("left operand is mapped");
         let pb = path_of(&pairs, b.id()).expect("right operand is mapped");
-        assert_eq!(subterm_at(&mapped, pa), Some(&encode::church(1)), "left operand path {pa:?}");
-        assert_eq!(subterm_at(&mapped, pb), Some(&encode::church(2)), "right operand path {pb:?}");
+        assert_eq!(subterm_at(&mapped, pa), Some(&encode::signed_int(1)), "left operand path {pa:?}");
+        assert_eq!(subterm_at(&mapped, pb), Some(&encode::signed_int(2)), "right operand path {pb:?}");
         // Every node is recorded exactly once.
         for (i, (id, _)) in pairs.iter().enumerate() {
             assert!(path_of(&pairs[..i], *id).is_none(), "node {id} recorded twice");
@@ -2297,14 +2297,29 @@ mod tests {
             assert!(ds.is_empty(), "parse errors in {src:?}: {ds:?}");
             let core = desugar(&prog.unwrap());
             let (mapped, pairs) = lower_mapped(&core).expect("lowers");
-            let nats = nat_nodes(&core);
-            assert!(!nats.is_empty(), "{src:?}: corpus entry has no Nat node to check");
-            for (id, n) in nats {
-                let path = path_of(&pairs, id).unwrap_or_else(|| panic!("{src:?}: Nat node {id} unmapped"));
-                let sub = subterm_at(&mapped, path)
-                    .unwrap_or_else(|| panic!("{src:?}: Nat node {id} path {path:?} unresolvable"));
-                assert_eq!(*sub, encode::church(n), "{src:?}: Nat node {id} path {path:?} != church({n})");
+            let mut found = false;
+            let mut stack = vec![&core];
+            while let Some(node) = stack.pop() {
+                match node {
+                    Core::Nat(id, n) => {
+                        found = true;
+                        let path = path_of(&pairs, *id).unwrap_or_else(|| panic!("{src:?}: Nat node {id} unmapped"));
+                        let sub = subterm_at(&mapped, path)
+                            .unwrap_or_else(|| panic!("{src:?}: Nat node {id} path {path:?} unresolvable"));
+                        assert_eq!(*sub, encode::church(*n), "{src:?}: Nat node {id} path {path:?} != church({n})");
+                    }
+                    Core::Int(id, n) => {
+                        found = true;
+                        let path = path_of(&pairs, *id).unwrap_or_else(|| panic!("{src:?}: Int node {id} unmapped"));
+                        let sub = subterm_at(&mapped, path)
+                            .unwrap_or_else(|| panic!("{src:?}: Int node {id} path {path:?} unresolvable"));
+                        assert_eq!(*sub, encode::signed_int(*n), "{src:?}: Int node {id} path {path:?} != int({n})");
+                    }
+                    _ => {}
+                }
+                node.for_each_child(&mut |c| stack.push(c));
             }
+            assert!(found, "{src:?}: corpus entry has no integer node to check");
         }
     }
 
@@ -2386,7 +2401,7 @@ mod tests {
     /// 699.
     #[test]
     fn too_deep_names_the_limit_the_guard_holds() {
-        for (what, refused) in [("[0, …]", 700), ("let …; 0", 700), ("[[0], …]", 699), ("1 + 1; … 0", 699)] {
+        for (what, refused) in [("[0, …]", 700), ("let …; 0", 700), ("[[0], …]", 699), ("1 + 1; … 0", 698)] {
             let core = |n: usize| core_of(&crate::tm::test_fixtures::too_deep_shape(what, n));
             assert!(lower(&core(refused - 1)).is_ok(), "{what} of {}", refused - 1);
             let Err(e) = lower(&core(refused)) else { panic!("{what} of {refused} lowered") };
@@ -2419,9 +2434,9 @@ mod tests {
     #[test]
     fn the_corpus_maximum_shared_subterm_is_684() {
         let core = core_of(
-            "fn s0(n){ if n == 0 { 0 } else { 1 + s1(n - 1) } } \
-             fn s1(n){ if n == 0 { 0 } else { 2 + s2(n - 1) } } \
-             fn s2(n){ if n == 0 { 0 } else { 4 + s0(n - 1) } } s0(4)",
+            "fn s0(n: Nat) -> Nat { if n == 0 { 0 } else { 1 + s1(n - 1) } } \
+             fn s1(n: Nat) -> Nat { if n == 0 { 0 } else { 2 + s2(n - 1) } } \
+             fn s2(n: Nat) -> Nat { if n == 0 { 0 } else { 4 + s0(n - 1) } } s0(4)",
         );
         let term = lower(&core).expect("the corpus maximum must lower");
         assert_eq!(crate::lambda::term::max_shared_logical_size(&term), 684, "the corpus maximum, pinned");
@@ -2430,12 +2445,12 @@ mod tests {
     /// The largest literal lowers to a numeral the reducer steps; one more declines, naming the literal.
     #[test]
     fn a_literal_above_the_bound_declines_and_the_bound_itself_lowers() {
-        let at = lower(&core_of(&MAX_LAMBDA_LITERAL.to_string())).expect("the bound itself must lower");
+        let at = lower(&Core::Nat(0, MAX_LAMBDA_LITERAL)).expect("the bound itself must lower");
         assert_eq!(at.depth(), MAX_TERM_DEPTH, "the bound's numeral must be exactly as deep as the reducer steps");
         assert!(!crate::lambda::reduce::depth_exceeds(&at, MAX_TERM_DEPTH));
 
         let above = MAX_LAMBDA_LITERAL + 1;
-        let core = core_of(&format!("1 + {above}"));
+        let core = core_of(&format!("let a: Nat = 1; a + {above}"));
         let Err(LowerError::Unsupported { node, what }) = lower(&core) else {
             panic!("a literal above the bound must decline as unsupported")
         };
@@ -2538,7 +2553,7 @@ mod tests {
 
     #[test]
     fn the_largest_u64_declines() {
-        let what = match lower(&core_of("18446744073709551615")) {
+        let what = match lower(&core_of("let x: Nat = 18446744073709551615; x")) {
             Err(LowerError::Unsupported { what, .. }) => what,
             other => panic!("expected a decline, got {other:?}"),
         };
@@ -2616,7 +2631,7 @@ mod tests {
             ("fn f(x) { if is_empty(nil) { x } else { 0 } }", "nil", "nil"),
         ] {
             let src = format!("{f} fn ap(g, x) {{ g(x) }} let mut {name} = 5; {name} = {name} + 1; ap(f, {arg})");
-            assert_eq!(run_lambda(&src), Value::Nat(6), "{src}");
+            assert_eq!(run_lambda(&src), Value::Int(6), "{src}");
         }
     }
 
@@ -2692,7 +2707,7 @@ mod tests {
     /// still reaches the function.
     #[test]
     fn a_let_mut_shadowing_a_function_it_calls_is_renamed() {
-        assert_eq!(run_lambda("fn n(x) { x + 1 } let mut n = n(5); n"), Value::Nat(6));
+        assert_eq!(run_lambda("fn n(x) { x + 1 } let mut n = n(5); n"), Value::Int(6));
     }
 
     /// A read of a prelude function before a region's `let mut` of its name reads the function: the
@@ -2712,11 +2727,12 @@ mod tests {
             ("nat(int(5))", "int"),
             ("nat(int(5))", "nat"),
         ] {
+            let want = if k.starts_with("code(") || k.starts_with("nat(") { Value::Nat(10) } else { Value::Int(10) };
             let src = format!("let mut a = 1; a = 2; let k = {k}; let mut {name} = 3; {name} = {name} + a; k + {name}");
-            assert_eq!(run_lambda(&src), Value::Nat(10), "{src}");
+            assert_eq!(run_lambda(&src), want, "{src}");
         }
         let src = "fn f(n) { let mut a = 0; a = 1; let r = 1 + { let mut t = head([n]); t = t + 1; t }; let mut head = 2; head = head + a; r + head } f(1)";
-        assert_eq!(run_lambda(src), Value::Nat(6), "the block's `head` is the prelude's, not the outer slot");
+        assert_eq!(run_lambda(src), Value::Int(6), "the block's `head` is the prelude's, not the outer slot");
     }
 
     #[test]
@@ -2734,6 +2750,6 @@ mod tests {
         assert_eq!(vars_named(&renamed, &to).len(), 1, "the tail reads the renamed slot");
         assert_eq!(source_name(&to), "n");
         assert_eq!(source_name("$for12"), "$for12");
-        assert_eq!(run_lambda("fn f(n) { let mut n = n; n } f(3)"), Value::Nat(3));
+        assert_eq!(run_lambda("fn f(n) { let mut n = n; n } f(3)"), Value::Int(3));
     }
 }

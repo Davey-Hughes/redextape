@@ -126,19 +126,19 @@ fn a_loop_that_cannot_fault_pays_nothing_for_the_walk() {
         (
             "while",
             Language::Redextape,
-            |n| format!("let mut n = {n}; let mut s = 0; while n > 0 {{ s = s + 1; n = n - 1; }} s"),
+            |n| format!("let mut n: Nat = {n}; let mut s: Nat = 0; while n > 0 {{ s = s + 1; n = n - 1; }} s"),
             [189, 470, 1_532],
         ),
         (
             "for over a range",
             Language::Redextape,
-            |n| format!("let mut s = 0; for i in 1..{} {{ s += i; }} s", n + 1),
+            |n| format!("let mut s: Nat = 0; for i in 1..{} {{ s += i; }} s", n + 1),
             [258, 677, 2_191],
         ),
         (
             "for over a list",
             Language::Redextape,
-            |n| format!("let mut s = 0; for x in [{}] {{ s += x; }} s", items(n)),
+            |n| format!("let mut s: Nat = 0; for x in [{}] {{ s += x; }} s", items(n)),
             [178, 468, 1_456],
         ),
         (
@@ -146,7 +146,7 @@ fn a_loop_that_cannot_fault_pays_nothing_for_the_walk() {
             Language::Redextape,
             |n| {
                 format!(
-                    "let mut xs = [{}]; let mut s = 0; while let [h, t @ ..] = xs {{ xs = t; s += h; }} s",
+                    "let mut xs: List<Nat> = [{}]; let mut s: Nat = 0; while let [h, t @ ..] = xs {{ xs = t; s += h; }} s",
                     items(n)
                 )
             },
@@ -155,25 +155,29 @@ fn a_loop_that_cannot_fault_pays_nothing_for_the_walk() {
         (
             "a list built",
             Language::Redextape,
-            |n| format!("let mut xs = []; for i in 0..{n} {{ xs = cons(i, xs); }} xs"),
+            |n| format!("let mut xs: List<Nat> = []; for i in 0..{n} {{ xs = cons(i, xs); }} xs"),
             [212, 577, 1_935],
         ),
         (
             "a loop in a loop",
             Language::Redextape,
-            |n| format!("let mut s = 0; for i in 0..{n} {{ for j in 0..2 {{ s += 1; }} }} s"),
-            [1_206, 3_294, 10_294],
+            |n| format!("let mut s: Nat = 0; for i in 0..{n} {{ for j in 0..2 {{ s += 1; }} }} s"),
+            [1_884, 5_227, 16_629],
         ),
         (
             "continue",
             Language::Redextape,
-            |n| format!("let mut s = 0; for i in 0..{n} {{ if i == 1 {{ continue; }} s += 1; }} s"),
-            [603, 3_015, 50_089],
+            |n| format!("let mut s: Nat = 0; for i in 0..{n} {{ if i == 1 {{ continue; }} s += 1; }} s"),
+            [796, 4_407, 79_643],
         ),
         (
             "in a function",
             Language::Redextape,
-            |n| format!("fn sum_to(n) {{ let mut t = 0; for i in 1..=n {{ t = t + i; }} t }} sum_to({n})"),
+            |n| {
+                format!(
+                    "fn sum_to(n: Nat) -> Nat {{ let mut t: Nat = 0; for i in 1..=n {{ t = t + i; }} t }} sum_to({n})"
+                )
+            },
             [716, 4_657, 104_335],
         ),
         (
@@ -202,12 +206,12 @@ fn a_region_that_may_fault_takes_these_steps() {
     for (language, src, want) in [
         (
             Language::Redextape,
-            "let mut s = 0; for i in 1..9 { let mut m = i; m += 1; let y = 6 / m; s += m; } s",
+            "let mut s: Nat = 0; for i in 1..9 { let mut m: Nat = i; m += 1; let y = 6 / m; s += m; } s",
             10_815,
         ),
         (
             Language::Redextape,
-            "let mut a = 1; let y = head([2]); let mut b = a + y; let mut c = b * 2; c = c + head([b]); a + b + c",
+            "let mut a: Nat = 1; let y = head([2]); let mut b: Nat = a + y; let mut c: Nat = b * 2; c = c + head([b]); a + b + c",
             197,
         ),
         (

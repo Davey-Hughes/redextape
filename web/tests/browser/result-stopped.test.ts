@@ -3,7 +3,6 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { EXAMPLES } from '../../src/examples'
 import {
-  atNewestKept,
   barTitle,
   chooseEncoding,
   enterWidth,
@@ -33,7 +32,7 @@ import { runPast, userPickWorkspace, viewKey } from './user-event-fixture'
  * outside its view, in Explorer or in Stage. ONE MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
  */
 
-const SUM_TO = EXAMPLES.find((e) => e.id === 'sum-to')?.text ?? ''
+const SUM_TO = (EXAMPLES.find((e) => e.id === 'sum-to')?.text ?? '').replace('fn sum_to(n)', 'fn sum_to(n: Nat) -> Nat')
 const FACT_12 = EXAMPLES.find((e) => e.id === 'fact-12')?.text ?? ''
 const FUNCTION = '|x| x + 1'
 /**
@@ -43,7 +42,7 @@ const FUNCTION = '|x| x + 1'
 const FUNCTIONS = '[|x| x, |y| y + 1]'
 const UNIT = 'let mut x = 0; x = 1;'
 /** A program no later case runs, so the recording the cut leaves is not taken for one of theirs. */
-const SHORT = 'let x = 40; x + 2'
+const SHORT = 'let x: Nat = 40; x + 2'
 /** `9 + 9`: 18 outgrows a 4-cell binary field, so a TM pinned at 4 halts in `overflow`; the other legs end with 18. */
 const OVERFLOW = 'let a = 9; let b = 9; a + b'
 
@@ -118,8 +117,6 @@ const control = (el: HTMLElement, label: string) =>
   [...el.querySelectorAll<HTMLButtonElement>('.controls button')].find((b) => b.textContent === label)
 /** The step number the step line says. */
 const stepNumber = (el: HTMLElement) => Number((/^step ([\d,]+)/.exec(stepOf(el))?.[1] ?? '').replaceAll(',', ''))
-/** Whether the step line reads the newest step the view keeps, the run's end or a stop short of it. */
-const atNewest = (el: HTMLElement) => atNewestKept(stepOf(el))
 /** Whether the step line reads a step of a run, not a recompile's: read once the run has its result. */
 const recorded = (el: HTMLElement) => /^step [\d,]+/.test(stepOf(el)) && !stepOf(el).includes('— recompiling')
 
@@ -151,13 +148,16 @@ async function treeShown(el: HTMLElement, text = false): Promise<void> {
   )
 }
 
+/** Whether the step line reads the final step of a run (`step N of N`), not a mid-stream frontier. */
+const atFinal = (el: HTMLElement) => /^step ([\d,]+) of \1$/.test(stepOf(el))
+
 /**
- * Press `⏭` in `el`, a view or the step bar that drives `leaf`, and wait for its newest step, and for the λ view the
+ * Press `⏭` in `el`, a view or the step bar that drives `leaf`, and wait for its final step, and for the λ view the
  * tree of it.
  */
 async function toEnd(leaf: Leaf, el: HTMLElement = pane(leaf), text = false): Promise<void> {
-  if (!atNewest(el)) await userEvent.click(el.querySelector('.controls .to-newest') as HTMLButtonElement)
-  await until(() => atNewest(el), `${leaf} to reach its newest step`)
+  if (!atFinal(el)) await userEvent.click(el.querySelector('.controls .to-newest') as HTMLButtonElement)
+  await until(() => atFinal(el), `${leaf} to reach its newest step`)
   if (leaf === 'lambda-0') await treeShown(el, text)
 }
 

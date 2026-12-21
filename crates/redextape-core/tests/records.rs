@@ -56,7 +56,7 @@ const DEMOS: &[(&str, &str, &str)] = &[
     ),
     (
         "struct Pair<A, B> {\n    a: A,\n    b: B,\n}\nfn swap<A, B>(p: Pair<A, B>) -> Pair<B, A> {\n    Pair { a: p.b, b: p.a }\n}\nswap(Pair { a: 1, b: [true] })\n",
-        "Pair<List<Bool>, Nat>",
+        "Pair<List<Bool>, Int>",
         "Pair { a: [true], b: 1 }",
     ),
     // A copy keeps the old fields after the original's path is assigned.
@@ -209,7 +209,7 @@ fn closure_context_accepts_two_large_in_budget_argument_types() {
         )
         .replace("BIG", &big);
         let program = parse(&source).0.unwrap();
-        assert_eq!(result_type(&program).unwrap(), Ty::Nat);
+        assert_eq!(result_type(&program).unwrap(), Ty::Int);
     }
 }
 
@@ -387,7 +387,7 @@ fn a_function_field_and_an_empty_struct_print_as_the_reference_prints_them() {
 /// `(1, [])` are a `T`, the three of `(1, [], 5)` are not.
 #[test]
 fn a_record_is_read_only_from_a_list_of_exactly_its_fields() {
-    let t = ty_of("struct T { v: Nat, kids: List<T> } T { v: 1, kids: [] }");
+    let t = ty_of("struct T { v: Int, kids: List<T> } T { v: 1, kids: [] }");
     let print = |v: Option<redextape_core::value::Value>| v.and_then(|v| format_value_capped(&v, &t, MAX_PRINT_NODES));
     for (src, want) in [("(1, [])", Some("T { v: 1, kids: [] }")), ("(1, [], 5)", None), ("(1,)", None)] {
         if src == "(1,)" {
@@ -411,7 +411,7 @@ fn the_heap_walk_follows_each_field_at_its_own_type() {
     let cells = [(7, 0), (1, 3), (4, 0), (99, 0)];
     assert_eq!(reached_by_ty(2, &out, &cells), [0, 1, 2].into_iter().collect());
     // T { v: 6, kids: [] } at 1 and 2; its list at 3; T { v: 6, kids: [that] } at 4 and 5; unrelated 6.
-    let t = ty_of("struct T { v: Nat, kids: List<T> } T { v: 1, kids: [] }");
+    let t = ty_of("struct T { v: Int, kids: List<T> } T { v: 1, kids: [] }");
     let cells = [(6, 2), (0, 0), (1, 0), (6, 5), (3, 0), (99, 0)];
     assert_eq!(reached_by_ty(4, &t, &cells), [0, 1, 2, 3, 4].into_iter().collect());
 }
@@ -429,13 +429,17 @@ const ERROR_DEMOS: &[(&str, &str, &str)] = &[
     ("Nat { x: 1 }", "`Nat` is not a record type", "Nat"),
     ("enum Option { None } Option {}", "`Option` is not a record type", "Option"),
     ("struct P { x: Nat } P { x: 1 }.z", "`P` has no field `z`", "z"),
-    ("struct P { x: Nat } 1.x", "`Nat` has no field `x`", "x"),
+    (
+        "struct P { x: Nat } 1.x",
+        "the type of this value must be known here to read field `x`; add a type annotation",
+        "x",
+    ),
     ("struct P { x: Nat, y: Nat } P { x: 1 }", "missing field `y` in `P`", "P"),
     ("struct P { x: Nat } P { x: 1, x: 2 }", "field `x` is given twice", "x"),
     ("struct P { x: Nat, x: Nat } 0", "field `x` is declared twice", "x"),
     ("struct P { x: _ } 0", "a field's type must be written out in full: `_` is not allowed here", "_"),
     ("struct P<T> { x: T } let p: P = P { x: 1 }; 0", "`P` takes 1 type argument, found 0", "P"),
-    ("struct P { x: Nat } P { x: 1, ..2 }", "type mismatch: expected `P`, found `Nat`", "2"),
+    ("struct P { x: Nat } P { x: 1, ..2 }", "type mismatch: expected `P`, found `{integer}`", "2"),
     ("let mut t = (1, 2); t.0 = 3; t", "a tuple part cannot be assigned", "0"),
     ("struct P { x: Nat } let p = P { x: 1 }; p.x = 2; p", "cannot assign to immutable variable `p`", "p.x = 2;"),
     (
@@ -542,7 +546,7 @@ fn each_form_spans_what_it_was_written_as() {
 #[test]
 fn rxm_and_tm_headers_read_a_record_type_back() {
     for (src, want) in [
-        ("struct Pair<A, B> { a: A, b: B } Pair { a: 1, b: true }", "Pair<Nat, Bool>"),
+        ("struct Pair<A, B> { a: A, b: B } Pair { a: 1, b: true }", "Pair<Int, Bool>"),
         ("struct T { v: Nat, kids: List<T> } T { v: 1, kids: [T { v: 2, kids: [] }] }", "T"),
         ("struct Empty {} Empty {}", "Empty"),
     ] {

@@ -60,7 +60,7 @@ afterAll(async () => {
 })
 
 /** The program `setup.ts` stores, which the page opens on. */
-const PROGRAM = 'let x = 40; x + 2'
+const PROGRAM = 'let x: Nat = 40; x + 2'
 
 /** `PROGRAM` after 400 lines of TEXT THAT DOES NOT COMPRESS, a number per line from a seeded generator, as a comment. */
 const LONG_PROGRAM = (() => {
@@ -179,7 +179,7 @@ describe('share', () => {
     const opened = await decodeLink(fragmentOf(await openShare()), ENCODINGS, fieldWidths() as number[])
     expect(opened).toEqual({
       kind: 'whole',
-      program: 'let x = 40; x + 2',
+      program: 'let x: Nat = 40; x + 2',
       language: 'redextape',
       currying: 'curried',
       encoding: 'unary',

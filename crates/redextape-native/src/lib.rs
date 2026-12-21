@@ -349,13 +349,14 @@ mod run_native_tests {
 
     #[test]
     fn end_to_end_values() {
-        assert_eq!(native_value("1 + 2 * 3"), Value::Nat(7));
-        assert_eq!(native_value("3 - 5"), Value::Nat(0));
-        assert_eq!(native_value("if 2 > 1 { 10 } else { 20 }"), Value::Nat(10));
-        assert_eq!(native_value("fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)"), Value::Nat(15));
-        assert_eq!(native_value("head(tail([1, 2, 3]))"), Value::Nat(2));
+        assert_eq!(native_value("1 + 2 * 3"), Value::Int(7));
+        assert_eq!(native_value("3 - 5"), Value::Int(-2));
+        assert_eq!(native_value("let a: Nat = 3; a - 5"), Value::Nat(0));
+        assert_eq!(native_value("if 2 > 1 { 10 } else { 20 }"), Value::Int(10));
+        assert_eq!(native_value("fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)"), Value::Int(15));
+        assert_eq!(native_value("head(tail([1, 2, 3]))"), Value::Int(2));
         // Escapes unary's `MAX_FIELD_WIDTH` ceiling: a value the unary TM can't represent (> 64).
-        assert_eq!(native_value("100 * 100"), Value::Nat(10_000));
+        assert_eq!(native_value("100 * 100"), Value::Int(10_000));
     }
 
     #[test]
@@ -365,7 +366,7 @@ mod run_native_tests {
                 "fn map(xs,f){ if is_empty(xs){nil}else{cons(f(head(xs)),map(tail(xs),f))} } fn add1(x){x+1} \
                  head([5,6].map(add1))"
             ),
-            Value::Nat(6)
+            Value::Int(6)
         );
     }
 

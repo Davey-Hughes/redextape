@@ -52,7 +52,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   localStorage.removeItem(LAYOUT_STORAGE_KEY)
   await resetToFourViews()
-  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'let x = 40; x + 2' } })
+  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'let x: Nat = 40; x + 2' } })
   await until(
     () =>
       document.querySelector<HTMLElement>('#results')?.dataset.state === 'idle' &&

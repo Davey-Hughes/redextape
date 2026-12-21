@@ -1,6 +1,6 @@
 // The number in decimal, with no leading zeroes: zero is "0".
-fn to_string(n: Nat) {
-    let mut m = n;
+fn to_string(n: Nat) -> String {
+    let mut m: Nat = n;
     let mut out = cons(char(code('0') + m % 10), nil);
     m = m / 10;
     while m > 0 {
@@ -8,4 +8,9 @@ fn to_string(n: Nat) {
         m = m / 10;
     }
     string(out)
+}
+
+// The same number as an `Int`. Faults when `n` exceeds `i64::MAX`.
+fn to_int(n: Nat) -> Int {
+    int(n)
 }

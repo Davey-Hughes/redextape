@@ -1,6 +1,6 @@
 ;; saturation-02
 ;; source:
-;;   4294967295 * 4294967295 * 4294967295
+;;   let m: Nat = 4294967295; m * m * m
 ;; ==== built ====
 function u0:15(i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
@@ -42,43 +42,48 @@ function u0:15(i64) -> i64 system_v {
                                     v3 = iconst.i64 0
                                     v4 = iconst.i64 0
                                     v5 = iconst.i64 0
+                                    v6 = iconst.i64 0
                                     jump block1
 
                                 block1:
-@0000                               v6 = iconst.i64 0xffff_ffff
-                                    v8 -> v6
+@0000                               v7 = iconst.i64 0xffff_ffff
+                                    v8 -> v7
+                                    v9 -> v7
+                                    v10 -> v7
+                                    v11 -> v7
+                                    v16 -> v7
+                                    v18 -> v7
 @0000                               jump block2
 
                                 block2:
-@0001                               v7 = iconst.i64 0xffff_ffff
-                                    v9 -> v7
 @0001                               jump block3
 
                                 block3:
-@0002                               v10, v11 = umul_overflow.i64 v8, v9  ; v8 = 0xffff_ffff, v9 = 0xffff_ffff
-@0002                               v12 = iconst.i64 -1
-@0002                               v13 = select v11, v12, v10  ; v12 = -1
-                                    v15 -> v13
 @0002                               jump block4
 
                                 block4:
-@0003                               v14 = iconst.i64 0xffff_ffff
-                                    v16 -> v14
+@0003                               v12, v13 = umul_overflow.i64 v10, v11  ; v10 = 0xffff_ffff, v11 = 0xffff_ffff
+@0003                               v14 = iconst.i64 -1
+@0003                               v15 = select v13, v14, v12  ; v14 = -1
+                                    v17 -> v15
 @0003                               jump block5
 
                                 block5:
-@0004                               v17, v18 = umul_overflow.i64 v15, v16  ; v16 = 0xffff_ffff
-@0004                               v19 = iconst.i64 -1
-@0004                               v20 = select v18, v19, v17  ; v19 = -1
-                                    v21 -> v20
 @0004                               jump block6
 
                                 block6:
-@0005                               return v21
+@0005                               v19, v20 = umul_overflow.i64 v17, v18  ; v18 = 0xffff_ffff
+@0005                               v21 = iconst.i64 -1
+@0005                               v22 = select v20, v21, v19  ; v21 = -1
+                                    v23 -> v22
+@0005                               jump block7
 
                                 block7:
-                                    v22 = iconst.i64 0
-                                    return v22  ; v22 = 0
+@0006                               return v23
+
+                                block8:
+                                    v24 = iconst.i64 0
+                                    return v24  ; v24 = 0
 }
 ;; ==== x86_64-unknown-linux-gnu none: optimized ====
 function u0:15(i64) -> i64 system_v {
@@ -121,34 +126,36 @@ function u0:15(i64) -> i64 system_v {
                                     v3 = iconst.i64 0
                                     v4 = iconst.i64 0
                                     v5 = iconst.i64 0
+                                    v6 = iconst.i64 0
                                     jump block1
 
                                 block1:
-@0000                               v6 = iconst.i64 0xffff_ffff
+@0000                               v7 = iconst.i64 0xffff_ffff
 @0000                               jump block2
 
                                 block2:
-@0001                               v7 = iconst.i64 0xffff_ffff
 @0001                               jump block3
 
                                 block3:
-@0002                               v10, v11 = umul_overflow.i64 v6, v7  ; v6 = 0xffff_ffff, v7 = 0xffff_ffff
-@0002                               v12 = iconst.i64 -1
-@0002                               v13 = select v11, v12, v10  ; v12 = -1
 @0002                               jump block4
 
                                 block4:
-@0003                               v14 = iconst.i64 0xffff_ffff
+@0003                               v12, v13 = umul_overflow.i64 v7, v7  ; v7 = 0xffff_ffff, v7 = 0xffff_ffff
+@0003                               v14 = iconst.i64 -1
+@0003                               v15 = select v13, v14, v12  ; v14 = -1
 @0003                               jump block5
 
                                 block5:
-@0004                               v17, v18 = umul_overflow.i64 v13, v14  ; v14 = 0xffff_ffff
-@0004                               v19 = iconst.i64 -1
-@0004                               v20 = select v18, v19, v17  ; v19 = -1
 @0004                               jump block6
 
                                 block6:
-@0005                               return v20
+@0005                               v19, v20 = umul_overflow.i64 v15, v7  ; v7 = 0xffff_ffff
+@0005                               v21 = iconst.i64 -1
+@0005                               v22 = select v20, v21, v19  ; v21 = -1
+@0005                               jump block7
+
+                                block7:
+@0006                               return v22
 }
 ;; ==== x86_64-unknown-linux-gnu none: machine code ====
 ;; function u0:15: 64 bytes, fnv1a64 27e42d5ab4dc7303
@@ -164,16 +171,18 @@ block1:
 block2:
   jmp     label3
 block3:
-  mulq (%rip) ;; implicit: %rax, %rdx
-  cmovoq (%rip), %rax
   jmp     label4
 block4:
-  jmp     label5
-block5:
   mulq (%rip) ;; implicit: %rax, %rdx
   cmovoq (%rip), %rax
+  jmp     label5
+block5:
   jmp     label6
 block6:
+  mulq (%rip) ;; implicit: %rax, %rdx
+  cmovoq (%rip), %rax
+  jmp     label7
+block7:
   movq %rbp, %rsp
   popq %rbp
   retq
@@ -222,24 +231,27 @@ function u0:15(i64) -> i64 system_v {
 @0001                               jump block3
 
                                 block3:
-@0000                               v6 = iconst.i64 0xffff_ffff
-@0002                               v10, v11 = umul_overflow v6, v6  ; v6 = 0xffff_ffff, v6 = 0xffff_ffff
 @0002                               jump block4
 
                                 block4:
+@0000                               v7 = iconst.i64 0xffff_ffff
+@0003                               v12, v13 = umul_overflow v7, v7  ; v7 = 0xffff_ffff, v7 = 0xffff_ffff
 @0003                               jump block5
 
                                 block5:
-@0002                               v12 = iconst.i64 -1
-@0002                               v13 = select v11, v12, v10  ; v12 = -1
-                                    v23 = iconst.i64 0xffff_ffff
-@0004                               v17, v18 = umul_overflow v13, v23  ; v23 = 0xffff_ffff
 @0004                               jump block6
 
                                 block6:
-                                    v24 = iconst.i64 -1
-                                    v25 = select v18, v24, v17  ; v24 = -1
-@0005                               return v25
+@0003                               v14 = iconst.i64 -1
+@0003                               v15 = select v13, v14, v12  ; v14 = -1
+                                    v25 = iconst.i64 0xffff_ffff
+@0005                               v19, v20 = umul_overflow v15, v25  ; v25 = 0xffff_ffff
+@0005                               jump block7
+
+                                block7:
+                                    v26 = iconst.i64 -1
+                                    v27 = select v20, v26, v19  ; v26 = -1
+@0006                               return v27
 }
 ;; ==== x86_64-unknown-linux-gnu speed: machine code ====
 ;; function u0:15: 104 bytes, fnv1a64 516998c911a1e30b
@@ -254,14 +266,16 @@ block1:
 block2:
   jmp     label3
 block3:
+  jmp     label4
+block4:
   movl $0xffffffff, %ecx
   movq %rcx, %rax
   mulq (%rip) ;; implicit: %rax, %rdx
   movq %rax, %rsi
-  jmp     label4
-block4:
   jmp     label5
 block5:
+  jmp     label6
+block6:
   movq %rcx, %rax
   mulq (%rip) ;; implicit: %rax, %rdx
   movq %rsi, %rax
@@ -269,8 +283,8 @@ block5:
   movq %rax, %r11
   mulq (%rip) ;; implicit: %rax, %rdx
   movq %rax, %rcx
-  jmp     label6
-block6:
+  jmp     label7
+block7:
   movq %r11, %rax
   mulq (%rip) ;; implicit: %rax, %rdx
   movq %rcx, %rax
@@ -323,24 +337,27 @@ function u0:15(i64) -> i64 system_v {
 @0001                               jump block3
 
                                 block3:
-@0000                               v6 = iconst.i64 0xffff_ffff
-@0002                               v10, v11 = umul_overflow v6, v6  ; v6 = 0xffff_ffff, v6 = 0xffff_ffff
 @0002                               jump block4
 
                                 block4:
+@0000                               v7 = iconst.i64 0xffff_ffff
+@0003                               v12, v13 = umul_overflow v7, v7  ; v7 = 0xffff_ffff, v7 = 0xffff_ffff
 @0003                               jump block5
 
                                 block5:
-@0002                               v12 = iconst.i64 -1
-@0002                               v13 = select v11, v12, v10  ; v12 = -1
-                                    v23 = iconst.i64 0xffff_ffff
-@0004                               v17, v18 = umul_overflow v13, v23  ; v23 = 0xffff_ffff
 @0004                               jump block6
 
                                 block6:
-                                    v24 = iconst.i64 -1
-                                    v25 = select v18, v24, v17  ; v24 = -1
-@0005                               return v25
+@0003                               v14 = iconst.i64 -1
+@0003                               v15 = select v13, v14, v12  ; v14 = -1
+                                    v25 = iconst.i64 0xffff_ffff
+@0005                               v19, v20 = umul_overflow v15, v25  ; v25 = 0xffff_ffff
+@0005                               jump block7
+
+                                block7:
+                                    v26 = iconst.i64 -1
+                                    v27 = select v20, v26, v19  ; v26 = -1
+@0006                               return v27
 }
 ;; ==== x86_64-unknown-linux-gnu speed_and_size: machine code ====
 ;; function u0:15: 104 bytes, fnv1a64 516998c911a1e30b
@@ -355,14 +372,16 @@ block1:
 block2:
   jmp     label3
 block3:
+  jmp     label4
+block4:
   movl $0xffffffff, %ecx
   movq %rcx, %rax
   mulq (%rip) ;; implicit: %rax, %rdx
   movq %rax, %rsi
-  jmp     label4
-block4:
   jmp     label5
 block5:
+  jmp     label6
+block6:
   movq %rcx, %rax
   mulq (%rip) ;; implicit: %rax, %rdx
   movq %rsi, %rax
@@ -370,8 +389,8 @@ block5:
   movq %rax, %r11
   mulq (%rip) ;; implicit: %rax, %rdx
   movq %rax, %rcx
-  jmp     label6
-block6:
+  jmp     label7
+block7:
   movq %r11, %rax
   mulq (%rip) ;; implicit: %rax, %rdx
   movq %rcx, %rax
@@ -420,63 +439,65 @@ function u0:15(i64) -> i64 system_v {
                                     v3 = iconst.i64 0
                                     v4 = iconst.i64 0
                                     v5 = iconst.i64 0
+                                    v6 = iconst.i64 0
                                     jump block1
 
                                 block1:
-@0000                               v6 = iconst.i64 0xffff_ffff
+@0000                               v7 = iconst.i64 0xffff_ffff
 @0000                               jump block2
 
                                 block2:
-@0001                               v7 = iconst.i64 0xffff_ffff
 @0001                               jump block3
 
                                 block3:
-@0002                               v10, v11 = umul_overflow.i64 v6, v7  ; v6 = 0xffff_ffff, v7 = 0xffff_ffff
-@0002                               v12 = iconst.i64 -1
-@0002                               v13 = select v11, v12, v10  ; v12 = -1
 @0002                               jump block4
 
                                 block4:
-@0003                               v14 = iconst.i64 0xffff_ffff
+@0003                               v12, v13 = umul_overflow.i64 v7, v7  ; v7 = 0xffff_ffff, v7 = 0xffff_ffff
+@0003                               v14 = iconst.i64 -1
+@0003                               v15 = select v13, v14, v12  ; v14 = -1
 @0003                               jump block5
 
                                 block5:
-@0004                               v17, v18 = umul_overflow.i64 v13, v14  ; v14 = 0xffff_ffff
-@0004                               v19 = iconst.i64 -1
-@0004                               v20 = select v18, v19, v17  ; v19 = -1
 @0004                               jump block6
 
                                 block6:
-@0005                               return v20
+@0005                               v19, v20 = umul_overflow.i64 v15, v7  ; v7 = 0xffff_ffff
+@0005                               v21 = iconst.i64 -1
+@0005                               v22 = select v20, v21, v19  ; v21 = -1
+@0005                               jump block7
+
+                                block7:
+@0006                               return v22
 }
 ;; ==== aarch64-unknown-linux-gnu none: machine code ====
-;; function u0:15: 56 bytes, fnv1a64 82d34fe961b31086
+;; function u0:15: 48 bytes, fnv1a64 e6c28f1667994f6e
 block0:
   b label1
 block1:
-  orr x11, xzr, #4294967295
+  orr x9, xzr, #4294967295
   b label2
 block2:
-  orr x12, xzr, #4294967295
   b label3
 block3:
-  madd x13, x11, x12, xzr
-  movn x14, #0
-  umulh x12, x11, x12
-  subs xzr, x12, #0
-  csel x15, x14, x13, ne
   b label4
 block4:
-  orr x0, xzr, #4294967295
+  madd x12, x9, x9, xzr
+  movn x13, #0
+  umulh x11, x9, x9
+  subs xzr, x11, #0
+  csel x14, x13, x12, ne
   b label5
 block5:
-  madd x1, x15, x0, xzr
-  movn x2, #0
-  umulh x15, x15, x0
-  subs xzr, x15, #0
-  csel x0, x2, x1, ne
   b label6
 block6:
+  madd x15, x14, x9, xzr
+  movn x0, #0
+  umulh x14, x14, x9
+  subs xzr, x14, #0
+  csel x0, x0, x15, ne
+  b label7
+block7:
   ret
 ;; ==== aarch64-unknown-linux-gnu speed: optimized ====
 function u0:15(i64) -> i64 system_v {
@@ -523,27 +544,30 @@ function u0:15(i64) -> i64 system_v {
 @0001                               jump block3
 
                                 block3:
-@0000                               v6 = iconst.i64 0xffff_ffff
-@0002                               v10, v11 = umul_overflow v6, v6  ; v6 = 0xffff_ffff, v6 = 0xffff_ffff
 @0002                               jump block4
 
                                 block4:
+@0000                               v7 = iconst.i64 0xffff_ffff
+@0003                               v12, v13 = umul_overflow v7, v7  ; v7 = 0xffff_ffff, v7 = 0xffff_ffff
 @0003                               jump block5
 
                                 block5:
-@0002                               v12 = iconst.i64 -1
-@0002                               v13 = select v11, v12, v10  ; v12 = -1
-                                    v23 = iconst.i64 0xffff_ffff
-@0004                               v17, v18 = umul_overflow v13, v23  ; v23 = 0xffff_ffff
 @0004                               jump block6
 
                                 block6:
-                                    v24 = iconst.i64 -1
-                                    v25 = select v18, v24, v17  ; v24 = -1
-@0005                               return v25
+@0003                               v14 = iconst.i64 -1
+@0003                               v15 = select v13, v14, v12  ; v14 = -1
+                                    v25 = iconst.i64 0xffff_ffff
+@0005                               v19, v20 = umul_overflow v15, v25  ; v25 = 0xffff_ffff
+@0005                               jump block7
+
+                                block7:
+                                    v26 = iconst.i64 -1
+                                    v27 = select v20, v26, v19  ; v26 = -1
+@0006                               return v27
 }
 ;; ==== aarch64-unknown-linux-gnu speed: machine code ====
-;; function u0:15: 52 bytes, fnv1a64 c18495657c3caf64
+;; function u0:15: 52 bytes, fnv1a64 ffb5246e5833b447
 block0:
   b label1
 block1:
@@ -551,24 +575,26 @@ block1:
 block2:
   b label3
 block3:
-  orr x13, xzr, #4294967295
-  madd x12, x13, x13, xzr
   b label4
 block4:
+  orr x14, xzr, #4294967295
+  madd x13, x14, x14, xzr
   b label5
 block5:
-  movn x14, #0
-  umulh x13, x13, x13
-  subs xzr, x13, #0
-  csel x0, x14, x12, ne
-  orr x1, xzr, #4294967295
-  madd x15, x0, x1, xzr
   b label6
 block6:
-  movn x2, #0
-  umulh x0, x0, x1
+  movn x15, #0
+  umulh x14, x14, x14
+  subs xzr, x14, #0
+  csel x0, x15, x13, ne
+  orr x2, xzr, #4294967295
+  madd x1, x0, x2, xzr
+  b label7
+block7:
+  movn x3, #0
+  umulh x0, x0, x2
   subs xzr, x0, #0
-  csel x0, x2, x15, ne
+  csel x0, x3, x1, ne
   ret
 ;; ==== aarch64-unknown-linux-gnu speed_and_size: optimized ====
 function u0:15(i64) -> i64 system_v {
@@ -615,27 +641,30 @@ function u0:15(i64) -> i64 system_v {
 @0001                               jump block3
 
                                 block3:
-@0000                               v6 = iconst.i64 0xffff_ffff
-@0002                               v10, v11 = umul_overflow v6, v6  ; v6 = 0xffff_ffff, v6 = 0xffff_ffff
 @0002                               jump block4
 
                                 block4:
+@0000                               v7 = iconst.i64 0xffff_ffff
+@0003                               v12, v13 = umul_overflow v7, v7  ; v7 = 0xffff_ffff, v7 = 0xffff_ffff
 @0003                               jump block5
 
                                 block5:
-@0002                               v12 = iconst.i64 -1
-@0002                               v13 = select v11, v12, v10  ; v12 = -1
-                                    v23 = iconst.i64 0xffff_ffff
-@0004                               v17, v18 = umul_overflow v13, v23  ; v23 = 0xffff_ffff
 @0004                               jump block6
 
                                 block6:
-                                    v24 = iconst.i64 -1
-                                    v25 = select v18, v24, v17  ; v24 = -1
-@0005                               return v25
+@0003                               v14 = iconst.i64 -1
+@0003                               v15 = select v13, v14, v12  ; v14 = -1
+                                    v25 = iconst.i64 0xffff_ffff
+@0005                               v19, v20 = umul_overflow v15, v25  ; v25 = 0xffff_ffff
+@0005                               jump block7
+
+                                block7:
+                                    v26 = iconst.i64 -1
+                                    v27 = select v20, v26, v19  ; v26 = -1
+@0006                               return v27
 }
 ;; ==== aarch64-unknown-linux-gnu speed_and_size: machine code ====
-;; function u0:15: 52 bytes, fnv1a64 c18495657c3caf64
+;; function u0:15: 52 bytes, fnv1a64 ffb5246e5833b447
 block0:
   b label1
 block1:
@@ -643,22 +672,24 @@ block1:
 block2:
   b label3
 block3:
-  orr x13, xzr, #4294967295
-  madd x12, x13, x13, xzr
   b label4
 block4:
+  orr x14, xzr, #4294967295
+  madd x13, x14, x14, xzr
   b label5
 block5:
-  movn x14, #0
-  umulh x13, x13, x13
-  subs xzr, x13, #0
-  csel x0, x14, x12, ne
-  orr x1, xzr, #4294967295
-  madd x15, x0, x1, xzr
   b label6
 block6:
-  movn x2, #0
-  umulh x0, x0, x1
+  movn x15, #0
+  umulh x14, x14, x14
+  subs xzr, x14, #0
+  csel x0, x15, x13, ne
+  orr x2, xzr, #4294967295
+  madd x1, x0, x2, xzr
+  b label7
+block7:
+  movn x3, #0
+  umulh x0, x0, x2
   subs xzr, x0, #0
-  csel x0, x2, x15, ne
+  csel x0, x3, x1, ne
   ret

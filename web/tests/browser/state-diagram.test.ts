@@ -35,7 +35,7 @@ import {
 
 let view: EditorView
 
-const FACT3 = 'fn fact(n) { if n == 0 { 1 } else { n * fact(n - 1) } } fact(3)'
+const FACT3 = 'fn fact(n: Nat) -> Nat { if n == 0 { 1 } else { n * fact(n - 1) } } fact(3)'
 /** `fact(3)`'s states, `grep -c '^state '` over its emitted machine (spec §14.1). */
 const STATES = 1199
 

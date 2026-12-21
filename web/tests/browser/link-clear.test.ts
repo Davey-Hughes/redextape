@@ -32,7 +32,7 @@ import {
  * In `CAPTURE_FILES`: the local level's pan and a panel boundary's drag each take a pointer capture.
  */
 
-const SAMPLE = 'let x = 40; x + 2'
+const SAMPLE = 'let x: Nat = 40; x + 2'
 
 let view: EditorView
 

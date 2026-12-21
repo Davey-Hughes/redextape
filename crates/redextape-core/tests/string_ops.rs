@@ -74,7 +74,7 @@ fn to_string_writes_decimal_with_zero_as_zero() {
     prints("7.to_string()", "\"7\"");
     prints("42.to_string()", "\"42\"");
     prints("1000.to_string()", "\"1000\"");
-    prints("(9 * 1000000000 * 1000000000 * 2).to_string()", "\"18000000000000000000\"");
+    prints("let big: Nat = 9 * 1000000000 * 1000000000 * 2; big.to_string()", "\"18000000000000000000\"");
 }
 
 #[test]

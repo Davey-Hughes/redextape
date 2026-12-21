@@ -266,7 +266,7 @@ fn the_composed_machine_runs() {
 fn the_two_symbol_cost_table() {
     const CAPS: Caps = Caps { steps: 400_000_000, cells: DEFAULT_CAPS.cells };
     let mut bits_seen: Vec<usize> = Vec::new();
-    for src in ["1 + 2 * 3", "let x = 40; x + 2", "fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)"] {
+    for src in ["1 + 2 * 3", "let x: Nat = 40; x + 2", "fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)"] {
         for enc in [EncodingKind::Unary, EncodingKind::Binary] {
             let (m, inits) = build_machine(src, enc);
             let code = Code::new(&m, &inits);

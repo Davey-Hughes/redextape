@@ -443,7 +443,7 @@ i25:                                              ; preds = %i24
 i26:                                              ; preds = %i25
   %r7.v = load i64, ptr %r7, align 8
   %r8.v = load i64, ptr %r8, align 8
-  %cmp1 = icmp uge i64 %r7.v, %r8.v
+  %cmp1 = icmp sge i64 %r7.v, %r8.v
   %cmpw2 = zext i1 %cmp1 to i64
   store i64 %cmpw2, ptr %rr, align 8
   br label %i27
@@ -1185,7 +1185,7 @@ i25:                                              ; preds = %i24
 i26:                                              ; preds = %i25
   %r7.v = load i64, ptr %r7, align 8
   %r8.v = load i64, ptr %r8, align 8
-  %cmp1 = icmp uge i64 %r7.v, %r8.v
+  %cmp1 = icmp sge i64 %r7.v, %r8.v
   %cmpw2 = zext i1 %cmp1 to i64
   store i64 %cmpw2, ptr %rr, align 8
   br label %i27
@@ -1929,7 +1929,7 @@ i25:                                              ; preds = %i24
 i26:                                              ; preds = %i25
   %r7.v = load i64, ptr %r7, align 8
   %r8.v = load i64, ptr %r8, align 8
-  %cmp1 = icmp uge i64 %r7.v, %r8.v
+  %cmp1 = icmp sge i64 %r7.v, %r8.v
   %cmpw2 = zext i1 %cmp1 to i64
   store i64 %cmpw2, ptr %rr, align 8
   br label %i27

@@ -367,7 +367,7 @@ describe('a list result in the app', () => {
       // LAID OUT AT THE RUN'S START: the λ view lays a term out when it draws a step, not when the window resizes.
       await page.viewport(NO_ROOM, 1000)
       try {
-        await run('[1, 2]', '[1, 2]')
+        await run('let xs: List<Nat> = [1, 2]; xs', '[1, 2]')
         await toEnd(lam())
         await treeShown()
         const term = lambdaTerm() as HTMLElement

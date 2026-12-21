@@ -26,18 +26,18 @@ use std::rc::Rc;
 /// Each demo in the form the formatter writes it, its type, and its value as the reference prints it. The
 /// same programs, one line each, are `three_way_oracle.rs`'s `ENUM_DEMOS`.
 const DEMOS: &[(&str, &str, &str)] = &[
-    ("enum Option<T> { None, Some(T) }\n[Option::None, Option::Some(1)]\n", "List<Option<Nat>>", "[None, Some(1)]"),
+    ("enum Option<T> { None, Some(T) }\n[Option::None, Option::Some(1)]\n", "List<Option<Int>>", "[None, Some(1)]"),
     (
         "enum Tree { Leaf, Node(Tree, Nat, Tree) }\nfn build(n: Nat) -> Tree {\n    if n == 0 {\n        Tree::Leaf\n    } else {\n        Tree::Node(build(n - 1), n, Tree::Leaf)\n    }\n}\nbuild(3)\n",
         "Tree",
         "Node(Node(Node(Leaf, 1, Leaf), 2, Leaf), 3, Leaf)",
     ),
     // A variant with fields is a function where no call follows it.
-    ("enum Option<T> { None, Some(T) }\n[1, 2].map(Option::Some)\n", "List<Option<Nat>>", "[Some(1), Some(2)]"),
+    ("enum Option<T> { None, Some(T) }\n[1, 2].map(Option::Some)\n", "List<Option<Int>>", "[Some(1), Some(2)]"),
     ("enum Shape { Dot, Square(Nat) }\n(Shape::Square(2), Shape::Dot)\n", "(Shape, Shape)", "(Square(2), Dot)"),
     (
         "enum Either<A, B> { Left(A), Right(B) }\n[Either::Left(1), Either::Right(true)]\n",
-        "List<Either<Nat, Bool>>",
+        "List<Either<Int, Bool>>",
         "[Left(1), Right(true)]",
     ),
     // Two enums that name each other, and a variant that shares its type's name.
@@ -54,11 +54,11 @@ const DEMOS: &[(&str, &str, &str)] = &[
     // A path above its declaration, in a program whose own `cons` the lowering must not call.
     (
         "fn cons(a, b) {\n    a\n}\nlet x = Option::Some(1);\nenum Option<T> { None, Some(T) }\nx\n",
-        "Option<Nat>",
+        "Option<Int>",
         "Some(1)",
     ),
     ("enum Op { Inc(fn(Nat) -> Nat), Const(Nat) }\nOp::Inc(|x| x + 1)\n", "Op", "Inc(<fn>)"),
-    ("enum Option<T> { None, Some(T) }\nmatch Option::Some(1) {\n    v => [v],\n}\n", "List<Option<Nat>>", "[Some(1)]"),
+    ("enum Option<T> { None, Some(T) }\nmatch Option::Some(1) {\n    v => [v],\n}\n", "List<Option<Int>>", "[Some(1)]"),
 ];
 
 fn ty_of(src: &str) -> Ty {

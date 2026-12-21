@@ -35,7 +35,7 @@ import { dropStart, pressStop, pressToEnd, viewKey } from './user-event-fixture'
 const EXAMPLE = 'let mut n = 100000; while n > 0 { n = n - 1; } n'
 
 /** The `fact-12` example, whose λ leg records slower than ⏵ plays at its top speed. */
-const FACT12 = EXAMPLES.find((e) => e.id === 'fact-12')?.text ?? ''
+const FACT12 = (EXAMPLES.find((e) => e.id === 'fact-12')?.text ?? '').replace('fn fact(n)', 'fn fact(n: Nat) -> Nat')
 
 const RESTART = 'back to step 0'
 const FORWARD = 'one step forward'

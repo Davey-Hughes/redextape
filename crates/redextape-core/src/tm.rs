@@ -749,10 +749,10 @@ mod run_tm_tests {
                 other => panic!("tm did not run: {other:?}"),
             }
         }
-        assert_eq!(fitted("1 + 2 * 3"), (Value::Nat(7), Some(8)));
-        assert_eq!(fitted("3 - 5"), (Value::Nat(0), Some(8)));
-        assert_eq!(fitted("let x = 40; x + 2"), (Value::Nat(42), Some(64)));
-        assert_eq!(fitted("[1, 2, 3]"), (Value::list_of_nats(&[1, 2, 3]), Some(4)));
+        assert_eq!(fitted("let a: Nat = 1; a + 2 * 3"), (Value::Nat(7), Some(8)));
+        assert_eq!(fitted("let a: Nat = 3; a - 5"), (Value::Nat(0), Some(8)));
+        assert_eq!(fitted("let x: Nat = 40; x + 2"), (Value::Nat(42), Some(64)));
+        assert_eq!(fitted("let xs: List<Nat> = [1, 2, 3]; xs"), (Value::list_of_nats(&[1, 2, 3]), Some(4)));
     }
 
     /// A tape decodes to the same value under an encoding instance of ANY width, for both encodings.
@@ -780,10 +780,10 @@ mod run_tm_tests {
     #[test]
     fn a_tape_decodes_the_same_at_every_reader_width() {
         for src in [
-            "20 + 5",
-            "[20, 25, 30]",
-            "head(tail([20, 25, 30]))",
-            "fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(6)",
+            "let a: Nat = 20; a + 5",
+            "let xs: List<Nat> = [20, 25, 30]; xs",
+            "let xs: List<Nat> = [20, 25, 30]; head(tail(xs))",
+            "fn sum(n: Nat) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(6)",
         ] {
             let core = core_of(src);
             let expected = crate::run(src).expect("reference run failed");
@@ -932,7 +932,7 @@ mod run_tm_tests {
     /// goldens and the attribution survey need in order to stay comparable.
     #[test]
     fn run_tm_at_pins_the_width() {
-        let core = core_of("1 + 2 * 3");
+        let core = core_of("let a: Nat = 1; a + 2 * 3");
         assert!(matches!(run_tm_at(&core, &Unary::at(4), TM_DEFAULT_CAPS), TmRun::Overflow));
         assert!(matches!(run_tm_at(&core, &Unary::at(8), TM_DEFAULT_CAPS), TmRun::Ran { .. }));
     }
@@ -961,27 +961,27 @@ mod run_tm_tests {
 
     #[test]
     fn run_tm_on_control_flow_programs() {
-        assert_eq!(tm_value("1 + 2 * 3"), Value::Nat(7));
-        assert_eq!(tm_value("3 - 5"), Value::Nat(0));
-        assert_eq!(tm_value("if 2 > 1 { 10 } else { 20 }"), Value::Nat(10));
-        assert_eq!(tm_value("let x = 40; x + 2"), Value::Nat(42));
+        assert_eq!(tm_value("1 + 2 * 3"), Value::Int(7));
+        assert_eq!(tm_value("let a: Nat = 3; a - 5"), Value::Nat(0));
+        assert_eq!(tm_value("if 2 > 1 { 10 } else { 20 }"), Value::Int(10));
+        assert_eq!(tm_value("let x: Nat = 40; x + 2"), Value::Nat(42));
         assert_eq!(
             tm_value("let mut n = 3; let mut acc = 0; while n > 0 { acc = acc + 1; n = n - 1; } acc"),
-            Value::Nat(3)
+            Value::Int(3)
         );
     }
 
     /// `run_tm_fitted` defunctionalizes a higher-order program (a function received as a value) before lowering.
     #[test]
     fn run_tm_defunctionalizes_higher_order_programs() {
-        assert_eq!(tm_value("fn apply2(f, x) { f(x) } fn add1(x) { x + 1 } apply2(add1, 5)"), Value::Nat(6));
+        assert_eq!(tm_value("fn apply2(f, x) { f(x) } fn add1(x) { x + 1 } apply2(add1, 5)"), Value::Int(6));
         assert_eq!(
             tm_value(
                 "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } }\n\
                  fn add1(x) { x + 1 }\n\
                  [3, 1, 2].map(add1)"
             ),
-            Value::list_of_nats(&[4, 2, 3])
+            Value::list_of_ints(&[4, 2, 3])
         );
     }
 
@@ -990,7 +990,7 @@ mod run_tm_tests {
     /// recognize) does not fall to `LowerError`.
     #[test]
     fn run_tm_runs_a_directly_applied_let_bound_lambda() {
-        assert_eq!(tm_value("let add1 = |x| x + 1; add1(41)"), Value::Nat(42));
+        assert_eq!(tm_value("let add1 = |x: Nat| x + 1; add1(41)"), Value::Nat(42));
     }
 
     /// Totality: a deep FIRST-order program (a huge list literal desugars to a ~40,000-deep
@@ -1059,7 +1059,7 @@ mod run_tm_tests {
     fn described_run_reports_the_step_count_the_cursor_reaches() {
         use crate::trace::TmCursor;
 
-        let (program, _) = crate::parser::parse("let x = 40; x + 2");
+        let (program, _) = crate::parser::parse("let x: Nat = 40; x + 2");
         let program = program.expect("parses");
         let ty = crate::typeck::result_type(&program).expect("typechecks");
         let core = crate::desugar::desugar(&program);
@@ -1126,7 +1126,7 @@ mod run_tm_tests {
     /// what it should admit.
     #[test]
     fn an_ordinary_program_still_runs_under_the_ceiling() {
-        let core = core_of("let x = 40; x + 2");
+        let core = core_of("let x: Nat = 40; x + 2");
         let described = run_tm_described(&core, EncodingKind::Unary, Ty::Nat, TM_DEFAULT_CAPS)
             .expect("an ordinary program must not be refused");
         assert!(matches!(described.run, TmRun::Ran { .. }), "got {:?}", described.run);
@@ -1153,7 +1153,7 @@ mod run_tm_tests {
     #[test]
     fn a_pinned_width_that_is_too_narrow_returns_ok_with_overflow() {
         // A value needing more than MIN_FIELD_WIDTH cells under unary, pinned at MIN_FIELD_WIDTH.
-        let core = desugar(&crate::parser::parse("40 + 2").0.unwrap());
+        let core = desugar(&crate::parser::parse("let x: Nat = 40; x + 2").0.unwrap());
         let got = run_tm_described_at(&core, EncodingKind::Unary, crate::ty::Ty::Nat, TM_DEFAULT_CAPS, MIN_FIELD_WIDTH)
             .unwrap();
         assert!(matches!(got.run, TmRun::Overflow), "got {:?}", got.run);
@@ -1254,7 +1254,7 @@ mod run_tm_tests {
     /// difference pinning a width exists to express.
     #[test]
     fn the_search_accepts_what_a_narrow_pin_refuses() {
-        let core = desugar(&crate::parser::parse("40 + 2").0.unwrap());
+        let core = desugar(&crate::parser::parse("let x: Nat = 40; x + 2").0.unwrap());
         let fitted = run_tm_described(&core, EncodingKind::Unary, crate::ty::Ty::Nat, TM_DEFAULT_CAPS).unwrap();
         assert!(!matches!(fitted.run, TmRun::Overflow), "the search must widen past the overflow");
         assert!(fitted.header.width > MIN_FIELD_WIDTH, "and must have actually widened");
@@ -1423,8 +1423,8 @@ mod opt_config_tests {
             (OptPass::ConstFold, &["1 + 2 * 3"], &["1 + 2 * 3"]),
             (
                 OptPass::Cse,
-                &["fn f(a, b) { (a + b) * (b + a) } f(3, 4)"],
-                &["fn f(a, b) { if a > 2 { f(a - 1, b) } else { (a + b) * (b + a) } } f(3, 1)"],
+                &["fn f(a: Nat, b: Nat) { (a + b) * (b + a) } f(3, 4)"],
+                &["fn f(a: Nat, b: Nat) { if a > 2 { f(a - 1, b) } else { (a + b) * (b + a) } } f(3, 1)"],
             ),
             (
                 OptPass::JumpThread,
@@ -1539,11 +1539,12 @@ mod opt_config_tests {
             }
         }
 
-        // `tco` alone removes nothing: `dce` is off, so the dead `li` stays.
+        // `tco` alone removes nothing: `dce` is off, so the dead `ili` stays.
         let with_dead =
             "fn go(n, a, b) { let dead = 99; if n == 0 { a * 10 + b } else { go(n - 1, b, a) } } go(3, 1, 2)";
-        let has_99 =
-            |config: OptConfig| lowered(with_dead, config).program.code.iter().any(|i| matches!(i, Instr::Li(_, 99)));
+        let has_99 = |config: OptConfig| {
+            lowered(with_dead, config).program.code.iter().any(|i| matches!(i, Instr::LiInt(_, 99)))
+        };
         assert!(has_99(with(OptLevel::O0, |c| c.enable(OptPass::Tco))));
         assert!(!has_99(with(OptLevel::O0, |c| {
             c.enable(OptPass::Tco);
@@ -1557,7 +1558,7 @@ mod opt_config_tests {
     fn the_last_threading_removes_nothing_without_dce() {
         let src = "let dead = 42; let a = 3; let b = if a == 3 { let t = a; t } else { a }; b";
         let has_42 =
-            |config: OptConfig| lowered(src, config).program.code.iter().any(|i| matches!(i, Instr::Li(_, 42)));
+            |config: OptConfig| lowered(src, config).program.code.iter().any(|i| matches!(i, Instr::LiInt(_, 42)));
         let shared =
             with(OptLevel::O0, |c| [OptPass::JumpThread, OptPass::RegShare].into_iter().for_each(|p| c.enable(p)));
         assert!(has_42(shared));

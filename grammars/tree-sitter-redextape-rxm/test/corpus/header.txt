@@ -285,3 +285,22 @@ struct:
   (label
     name: (identifier))
   (nullary_instruction))
+
+================================================================================
+an Int result type
+================================================================================
+
+result Int
+
+    ili	rr, #-7
+    halt
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (result
+    type: (primitive_type))
+  (imm_instruction
+    (register)
+    (immediate))
+  (nullary_instruction))

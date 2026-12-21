@@ -65,6 +65,16 @@ pub enum TypedSite {
     /// variable nothing constrains is `Nat` here (`Infer::settle_unconstrained`): only a value that never
     /// arrives, like `head([])`'s, can have such a type, and any shape walks that into its fault.
     Value,
+    /// The operand type of an explicit rxC `(int)e` or `(nat)e` cast, at the cast's own span. `desugar`
+    /// reads it to pick `$int`, `$nat`, or a no-op when the operand already has the target type.
+    Cast,
+    /// The resolved type (`Int` or `Nat`) of an unsuffixed integer literal expression or pattern, at its
+    /// own span. `desugar` reads it to emit `Core::Nat`/`Check::Nat` vs `Core::Int`/`Check::Int`, and
+    /// `hover` reads it to show the inferred type.
+    Literal,
+    /// The resolved bound type (`Int` or `Nat`) of an `Expr::Range` or `Stmt::For`, at its own span.
+    /// `desugar` reads it to pick `$range_int`/`$range_inclusive_int` and signed loop ops vs unsigned.
+    Range,
 }
 
 /// The resolved type at each typed site of a program, for `desugar` to read what lowering a node needs.
@@ -109,7 +119,7 @@ struct Decls {
     top: HashSet<Span>,
     /// The accepted `enum`s as coverage reads them: the same table lints and desugar build.
     sums: pattern::Sums,
-    /// Each rxC `enum` tag, a name for `Nat` wherever a type is written.
+    /// Each rxC `enum` tag, a name for `Int` wherever a type is written.
     enums: HashSet<String>,
     /// Each rxC `typedef` name and the type it stands for wherever a type is written.
     aliases: HashMap<String, Ty>,
@@ -203,7 +213,7 @@ fn declare_stmts<'s>(
             }
             continue;
         }
-        if let Stmt::NatConsts { name, span, .. } = stmt {
+        if let Stmt::IntConsts { name, span, .. } = stmt {
             if own {
                 decls.top.insert(*span);
             }
@@ -414,6 +424,36 @@ struct OperandSite {
     compound: bool,
 }
 
+/// An unsuffixed integer literal expression or pattern awaiting final `Int`/`Nat` resolution and
+/// range validation (`<= i64::MAX` when `Int`).
+struct LiteralSite {
+    span: Span,
+    value: u64,
+    ty: Ty,
+}
+
+/// A deferred call to an overloaded numeric/element-typed method (`to_string`, `sum`, `sort`) whose
+/// receiver (`{integer}` or `List<{integer}>`) is still open.
+struct MethodSite {
+    span: Span,
+    recv: Ty,
+    elem_var: u32,
+}
+
+/// A range expression or `for` loop whose bound type is still open.
+struct RangeSite {
+    span: Span,
+    ty: Ty,
+}
+
+/// An rxC cast `(int)e` or `(nat)e` whose operand was an open flexible variable.
+struct CastSite {
+    span: Span,
+    operand_span: Span,
+    ty: Ty,
+    dst: Ty,
+}
+
 struct ProjectionSite {
     recv: Ty,
     result: Ty,
@@ -493,7 +533,7 @@ struct RecursiveParam {
 #[derive(Clone, Copy)]
 enum EqDefault {
     Defer,
-    Nat,
+    Int,
 }
 
 #[derive(Default)]
@@ -568,6 +608,7 @@ struct SettledScrutinee {
 struct SettledDeadCode<'a> {
     code: DeadCode<'a, Rc<SettledScrutinee>>,
     rigid: HashMap<u32, String>,
+    int_vars: HashSet<u32>,
     next: u32,
 }
 
@@ -576,8 +617,19 @@ struct Infer<'a> {
     next: u32,
     diags: Vec<Diagnostic>,
     depth: u32,
+    /// Flexible type variables constrained to be either `Ty::Int` or `Ty::Nat`.
+    /// Never rigid, never quantified in `Scheme::vars`.
+    int_vars: HashSet<u32>,
     /// Typed-operator sites whose operand type is still open. A site leaves once its type is ground.
     operand_pending: Vec<OperandSite>,
+    /// Pending unsuffixed integer literal sites (expressions and patterns).
+    literal_pending: Vec<LiteralSite>,
+    /// Pending overloaded numeric/element-typed method calls (`sum`, `sort`, `to_string`).
+    method_pending: Vec<MethodSite>,
+    /// Pending `Expr::Range` and `Stmt::For` sites whose bound type is still open.
+    range_pending: Vec<RangeSite>,
+    /// Pending rxC casts whose operand was an open flexible variable.
+    cast_pending: Vec<CastSite>,
     /// The typed sites recorded so far. A comparison's enters once its operand type is ground, checked and
     /// final; any other's enters as inferred, and `finish` resolves it once constraints are settled.
     node_types: NodeTypes,
@@ -732,7 +784,12 @@ impl<'a> Infer<'a> {
             next: 1,
             diags: Vec::new(),
             depth: 0,
+            int_vars: HashSet::new(),
             operand_pending: Vec::new(),
+            literal_pending: Vec::new(),
+            method_pending: Vec::new(),
+            range_pending: Vec::new(),
+            cast_pending: Vec::new(),
             node_types: HashMap::new(),
             field_type_work: MAX_FIELD_TYPE_WORK,
             current_span: Span::new(0, 0),
@@ -768,7 +825,20 @@ impl<'a> Infer<'a> {
     }
 
     fn settle_constraints(&mut self) {
+        let open_ints: Vec<u32> = self
+            .int_vars
+            .iter()
+            .copied()
+            .filter(|v| !self.is_rigid(*v) && matches!(self.resolve(&Ty::Var(*v)), Ty::Var(w) if w == *v))
+            .collect();
+        for v in open_ints {
+            self.bind(v, Ty::Int);
+        }
         self.settle_operand_sites();
+        self.settle_method_sites();
+        self.settle_range_sites();
+        self.settle_cast_sites();
+        self.settle_literal_sites();
         self.report_value_tails();
         self.report_variant_spellings();
         for v in std::mem::take(&mut self.unit_tails).into_keys() {
@@ -783,7 +853,7 @@ impl<'a> Infer<'a> {
         if self.expansion_limit.get().is_none() {
             self.prepare_dead_code(&mut pending);
         }
-        while let Some(SettledDeadCode { code, rigid, next }) = pending.pop() {
+        while let Some(SettledDeadCode { code, rigid, int_vars, next }) = pending.pop() {
             // Check against the completed live environment, but keep each discarded region's
             // substitutions and deferred constraints local to it.
             let (_, mut check) = infer_with_replay(|shared| {
@@ -794,6 +864,7 @@ impl<'a> Infer<'a> {
                 check.depth = code.depth;
                 check.dead = true;
                 check.rigid.clone_from(&rigid);
+                check.int_vars.clone_from(&int_vars);
                 if let DeadSite::Arm(_, scrutinee) = &code.site {
                     check.rigid.extend(scrutinee.rigid.clone());
                 }
@@ -905,7 +976,12 @@ impl<'a> Infer<'a> {
                 DeadSite::Arm(arm, index) => DeadSite::Arm(arm, Rc::clone(&scrutinees[index])),
             };
             let code = DeadCode { env, site, depth };
-            pending.push(SettledDeadCode { code, rigid: self.captured_rigids(vars), next: self.next });
+            pending.push(SettledDeadCode {
+                code,
+                rigid: self.captured_rigids(vars),
+                int_vars: self.int_vars.clone(),
+                next: self.next,
+            });
         }
     }
 
@@ -924,8 +1000,27 @@ impl<'a> Infer<'a> {
         self.dead_code.push(DeadCode { env, site, depth: self.depth });
     }
 
+    fn named_vars(&self, tys: &[&Ty]) -> std::borrow::Cow<'_, HashMap<u32, String>> {
+        if self.int_vars.is_empty() {
+            return std::borrow::Cow::Borrowed(&self.rigid);
+        }
+        let mut vars = Vec::new();
+        for ty in tys {
+            self.free_vars(ty, &mut vars);
+        }
+        let ints: Vec<u32> = vars.into_iter().filter(|v| self.int_vars.contains(v) && !self.is_rigid(*v)).collect();
+        if ints.is_empty() {
+            return std::borrow::Cow::Borrowed(&self.rigid);
+        }
+        let mut map = self.rigid.clone();
+        for v in ints {
+            map.insert(v, "{integer}".to_string());
+        }
+        std::borrow::Cow::Owned(map)
+    }
+
     fn type_text(&self, ty: &Ty) -> String {
-        self.language.type_text_named(ty, &self.rigid)
+        self.language.type_text_named(ty, &self.named_vars(&[ty]))
     }
 
     /// A record type's name as a message gives it: C's has its `struct`.
@@ -935,7 +1030,7 @@ impl<'a> Infer<'a> {
 
     /// Two types for one message, so a variable in both has one name: `'a -> 'a` against `'b list`.
     fn type_pair(&self, a: &Ty, b: &Ty) -> (String, String) {
-        let mut texts = self.language.types_text(&[a, b], &self.rigid).into_iter();
+        let mut texts = self.language.types_text(&[a, b], &self.named_vars(&[a, b])).into_iter();
         (texts.next().unwrap_or_default(), texts.next().unwrap_or_default())
     }
 
@@ -1016,6 +1111,13 @@ impl<'a> Infer<'a> {
     }
 
     fn bind(&mut self, v: u32, ty: Ty) {
+        // Keep `{integer}` on the representative variable if a caller binds an `int_var` to another var.
+        if self.int_vars.remove(&v)
+            && let Ty::Var(w) = &ty
+            && !self.is_rigid(*w)
+        {
+            self.int_vars.insert(*w);
+        }
         if let Some(mut tails) = self.unit_tails.remove(&v) {
             match &ty {
                 Ty::Unit => {}
@@ -1078,9 +1180,29 @@ impl<'a> Infer<'a> {
         }
         match (&a, &b) {
             (Ty::Var(v), Ty::Var(w)) if v == w => {}
-            // Only a flexible variable is bound. The guard is tried for each side, so a flexible
-            // variable meeting a rigid one is bound to it.
-            (Ty::Var(v), other) | (other, Ty::Var(v)) if !self.is_rigid(*v) => {
+            // When an `{integer}` variable meets an unconstrained flexible variable, bind the
+            // unconstrained one to the `{integer}` variable so the constraint is preserved.
+            // Otherwise bind the newer (larger id) variable to the older one so chains stay short
+            // in long lists of literals.
+            (Ty::Var(v), Ty::Var(w)) if !self.is_rigid(*v) && !self.is_rigid(*w) => {
+                let v_int = self.int_vars.contains(v);
+                let w_int = self.int_vars.contains(w);
+                if v_int && !w_int {
+                    self.bind(*w, Ty::Var(*v));
+                } else if !v_int && w_int {
+                    self.bind(*v, Ty::Var(*w));
+                } else if *w > *v {
+                    self.bind(*w, Ty::Var(*v));
+                } else {
+                    self.bind(*v, Ty::Var(*w));
+                }
+            }
+            (Ty::Var(v), Ty::Int | Ty::Nat) | (Ty::Int | Ty::Nat, Ty::Var(v)) if !self.is_rigid(*v) => {
+                let concrete = if matches!(a, Ty::Int | Ty::Nat) { a.clone() } else { b.clone() };
+                self.bind(*v, concrete);
+            }
+            // Only a non-`{integer}` flexible variable may bind to an arbitrary type or rigid param.
+            (Ty::Var(v), other) | (other, Ty::Var(v)) if !self.is_rigid(*v) && !self.int_vars.contains(v) => {
                 if Self::occurs(*v, other) {
                     self.error(span, "recursive type (occurs check failed)");
                 } else {
@@ -1193,9 +1315,9 @@ impl<'a> Infer<'a> {
 
     /// Generalize `ty` over the variables not free in `env`.
     ///
-    /// A variable in a comparison operand cannot be quantified: desugar needs one lowering.
-    /// At a provisional function boundary it stays open for callers in the run; at final
-    /// generalization it defaults to `Nat` unless an outer binding still holds it.
+    /// A variable constrained by `{integer}` or an operator/method/range/cast site cannot be
+    /// quantified: desugar needs one lowering. At a local `let` or provisional function boundary it
+    /// stays open; at final `fn` generalization it defaults to `Int` unless an outer binding holds it.
     fn generalize(&mut self, bindings: &[Binding], ty: &Ty, eq_default: EqDefault) -> Scheme {
         self.settle_projections();
         self.report_value_tails();
@@ -1215,20 +1337,36 @@ impl<'a> Infer<'a> {
         for site in &self.operand_pending {
             self.free_vars(&site.ty, &mut site_vars);
         }
+        for site in &self.method_pending {
+            self.free_vars(&site.recv, &mut site_vars);
+            if !site_vars.contains(&site.elem_var) {
+                site_vars.push(site.elem_var);
+            }
+        }
+        for site in &self.range_pending {
+            self.free_vars(&site.ty, &mut site_vars);
+        }
+        for site in &self.cast_pending {
+            self.free_vars(&site.ty, &mut site_vars);
+        }
         let mut vars = Vec::new();
         // A parameter of a `fn` still being checked is not quantified though no binding in `env` holds it:
-        // `|x: T| x` inside `fn f<T>` is `(T) -> T` for that `T` alone. A rigid one is never bound to `Nat`.
+        // `|x: T| x` inside `fn f<T>` is `(T) -> T` for that `T` alone. A rigid one is never bound to `Int`.
         ty_free.retain(|v| !env_free.contains(v) && !self.live_rigid.contains(v) && !projection_vars.contains(v));
         for v in ty_free {
-            if site_vars.contains(&v) && !self.is_rigid(v) {
-                if matches!(eq_default, EqDefault::Nat) {
-                    self.bind(v, Ty::Nat);
+            let constrained = site_vars.contains(&v) || self.int_vars.contains(&v);
+            if constrained && !self.is_rigid(v) {
+                if matches!(eq_default, EqDefault::Int) {
+                    self.bind(v, Ty::Int);
                 }
             } else if !self.unit_tails.contains_key(&v) {
                 vars.push(v);
             }
         }
         self.settle_ground_operand_sites();
+        self.settle_ground_method_sites();
+        self.settle_ground_range_sites();
+        self.settle_ground_cast_sites();
         self.quantified.extend(vars.iter().copied());
         Scheme { vars, ty: self.resolve(ty) }
     }
@@ -1247,7 +1385,7 @@ impl<'a> Infer<'a> {
         }
     }
 
-    /// After the program's block: every variable a site still holds becomes `Nat`, and every site is
+    /// After the program's block: every variable a site still holds becomes `Int`, and every site is
     /// checked and recorded.
     fn settle_operand_sites(&mut self) {
         let pending = std::mem::take(&mut self.operand_pending);
@@ -1256,11 +1394,152 @@ impl<'a> Infer<'a> {
             self.free_vars(&site.ty, &mut vs);
             vs.retain(|v| !self.is_rigid(*v));
             for v in vs {
-                self.bind(v, Ty::Nat);
+                self.bind(v, Ty::Int);
             }
         }
         for site in &pending {
             self.settle_operand_site(site);
+        }
+    }
+
+    fn settle_ground_method_sites(&mut self) {
+        let pending = std::mem::take(&mut self.method_pending);
+        for site in pending {
+            let recv = self.resolve(&site.recv);
+            let mut vs = Vec::new();
+            self.free_vars(&recv, &mut vs);
+            if vs.is_empty() {
+                self.node_types.insert((site.span, TypedSite::Receiver), recv);
+            } else {
+                self.method_pending.push(site);
+            }
+        }
+    }
+
+    fn settle_method_sites(&mut self) {
+        let pending = std::mem::take(&mut self.method_pending);
+        for site in &pending {
+            let mut vs = Vec::new();
+            self.free_vars(&site.recv, &mut vs);
+            if !vs.contains(&site.elem_var) {
+                vs.push(site.elem_var);
+            }
+            for v in vs {
+                if !self.is_rigid(v) && matches!(self.resolve(&Ty::Var(v)), Ty::Var(w) if w == v) {
+                    self.bind(v, Ty::Int);
+                }
+            }
+        }
+        for site in pending {
+            let recv = self.resolve(&site.recv);
+            self.node_types.insert((site.span, TypedSite::Receiver), recv);
+        }
+    }
+
+    fn push_range_site(&mut self, site: RangeSite) {
+        let mut vs = Vec::new();
+        self.free_vars(&site.ty, &mut vs);
+        if vs.is_empty() {
+            self.node_types.insert((site.span, TypedSite::Range), self.resolve(&site.ty));
+        } else {
+            self.range_pending.push(site);
+        }
+    }
+
+    fn settle_ground_range_sites(&mut self) {
+        let pending = std::mem::take(&mut self.range_pending);
+        for site in pending {
+            let ty = self.resolve(&site.ty);
+            let mut vs = Vec::new();
+            self.free_vars(&ty, &mut vs);
+            if vs.is_empty() {
+                self.node_types.insert((site.span, TypedSite::Range), ty);
+            } else {
+                self.range_pending.push(site);
+            }
+        }
+    }
+
+    fn settle_range_sites(&mut self) {
+        let pending = std::mem::take(&mut self.range_pending);
+        for site in &pending {
+            let mut vs = Vec::new();
+            self.free_vars(&site.ty, &mut vs);
+            for v in vs {
+                if !self.is_rigid(v) {
+                    self.bind(v, Ty::Int);
+                }
+            }
+        }
+        for site in pending {
+            let ty = self.resolve(&site.ty);
+            self.node_types.insert((site.span, TypedSite::Range), ty);
+        }
+    }
+
+    fn settle_ground_cast_sites(&mut self) {
+        let pending = std::mem::take(&mut self.cast_pending);
+        for site in pending {
+            let ty = self.resolve(&site.ty);
+            let mut vs = Vec::new();
+            self.free_vars(&ty, &mut vs);
+            if vs.is_empty() {
+                self.settle_cast_site(&site, ty);
+            } else {
+                self.cast_pending.push(site);
+            }
+        }
+    }
+
+    fn settle_cast_sites(&mut self) {
+        let pending = std::mem::take(&mut self.cast_pending);
+        for site in &pending {
+            let mut vs = Vec::new();
+            self.free_vars(&site.ty, &mut vs);
+            for v in vs {
+                if !self.is_rigid(v) {
+                    self.bind(v, Ty::Int);
+                }
+            }
+        }
+        for site in pending {
+            let ty = self.resolve(&site.ty);
+            self.settle_cast_site(&site, ty);
+        }
+    }
+
+    fn settle_cast_site(&mut self, site: &CastSite, resolved: Ty) {
+        match resolved {
+            Ty::Int | Ty::Nat => {
+                self.node_types.insert((site.span, TypedSite::Cast), resolved);
+            }
+            other => {
+                self.error(
+                    site.operand_span,
+                    format!(
+                        "cannot cast value of type `{}` to `{}`",
+                        self.type_text(&other),
+                        self.type_text(&site.dst),
+                    ),
+                );
+            }
+        }
+    }
+
+    fn settle_literal_sites(&mut self) {
+        let pending = std::mem::take(&mut self.literal_pending);
+        for site in pending {
+            let mut ty = self.resolve(&site.ty);
+            if let Ty::Var(v) = ty
+                && !self.is_rigid(v)
+            {
+                self.bind(v, Ty::Int);
+                ty = Ty::Int;
+            }
+            if ty == Ty::Int && site.value > i64::MAX.cast_unsigned() {
+                self.error(site.span, format!("integer literal `{}` is out of range for `Int`", site.value));
+            }
+            self.node_types.insert((site.span, TypedSite::Literal), ty);
         }
     }
 
@@ -1651,7 +1930,7 @@ impl<'a> Infer<'a> {
             let Stmt::Fn { name, .. } = stmt else {
                 continue;
             };
-            let mut scheme = self.generalize(&env.stack, &sig.fun, EqDefault::Nat);
+            let mut scheme = self.generalize(&env.stack, &sig.fun, EqDefault::Int);
             // Quantify escaped parameters for recovery so callers do not repeat the error.
             if !recovered.is_empty() {
                 let mut free = Vec::new();
@@ -1673,6 +1952,21 @@ impl<'a> Infer<'a> {
                 site.ty = subst_vars(&self.resolve(&site.ty), &recovered);
             }
             self.operand_pending = pending;
+            let mut method_pending = std::mem::take(&mut self.method_pending);
+            for site in &mut method_pending {
+                site.recv = subst_vars(&self.resolve(&site.recv), &recovered);
+            }
+            self.method_pending = method_pending;
+            let mut range_pending = std::mem::take(&mut self.range_pending);
+            for site in &mut range_pending {
+                site.ty = subst_vars(&self.resolve(&site.ty), &recovered);
+            }
+            self.range_pending = range_pending;
+            let mut cast_pending = std::mem::take(&mut self.cast_pending);
+            for site in &mut cast_pending {
+                site.ty = subst_vars(&self.resolve(&site.ty), &recovered);
+            }
+            self.cast_pending = cast_pending;
             for v in recovered.into_keys() {
                 let recovery = self.fresh();
                 self.bind(v, recovery);
@@ -1712,7 +2006,7 @@ impl<'a> Infer<'a> {
     }
 
     /// The `Ty` a written type stands for. A name is a type parameter in `scope`, innermost first, then
-    /// rxC's `char`, which is `Nat`, then a built-in from `prelude::BUILTIN_TYPES`, then a declared type; `_` is a fresh flexible variable. A part that names no
+    /// rxC's `char`, which is `Int`, then a built-in from `prelude::BUILTIN_TYPES`, then a declared type; `_` is a fresh flexible variable. A part that names no
     /// type, or gives a name the wrong number of arguments, is reported at the name and becomes a fresh
     /// variable, so one bad name adds no mismatch of its own. Recursive, bounded by the parser's
     /// `MAX_PARSE_DEPTH`, which every written type passed through.
@@ -1733,9 +2027,9 @@ impl<'a> Infer<'a> {
                     self.error(*name_span, format!("type parameter `{name}` takes no type arguments"));
                     return self.fresh();
                 }
-                // rxC's `char` is a number, as C's is: its written word names `Nat`.
+                // rxC's `char` promotes to `int`, matching C.
                 if self.language == Language::C && name == "char" && args.is_empty() {
-                    return Ty::Nat;
+                    return Ty::Int;
                 }
                 let found = arg_tys.len();
                 let arity = if let Some(&(_, arity)) = BUILTIN_TYPES.iter().find(|(n, _)| n == name) {
@@ -1750,7 +2044,7 @@ impl<'a> Infer<'a> {
                     def.params.len()
                 } else if self.decls.enums.contains(name) {
                     if found == 0 {
-                        return Ty::Nat;
+                        return Ty::Int;
                     }
                     0
                 } else if let Some(target) = self.decls.aliases.get(name) {
@@ -2027,7 +2321,18 @@ impl<'a> Infer<'a> {
             let (a, b) = (Self::trial_head(a, vars), Self::trial_head(b, vars));
             match (a, b) {
                 (Ty::Var(v), Ty::Var(w)) if v == w => {}
-                (Ty::Var(v), other) | (other, Ty::Var(v)) if !self.is_rigid(*v) => {
+                (Ty::Var(v), Ty::Var(w)) if !self.is_rigid(*v) && !self.is_rigid(*w) => {
+                    if self.int_vars.contains(v) && !self.int_vars.contains(w) {
+                        local.insert(*w, a);
+                    } else {
+                        local.insert(*v, b);
+                    }
+                }
+                (Ty::Var(v), Ty::Int | Ty::Nat) | (Ty::Int | Ty::Nat, Ty::Var(v)) if !self.is_rigid(*v) => {
+                    let concrete = if matches!(a, Ty::Int | Ty::Nat) { a } else { b };
+                    local.insert(*v, concrete);
+                }
+                (Ty::Var(v), other) | (other, Ty::Var(v)) if !self.is_rigid(*v) && !self.int_vars.contains(v) => {
                     // The occurs walk visits only the type already reserved for this operand.
                     if Self::trial_occurs(*v, other, vars) {
                         return Some(false);
@@ -2144,10 +2449,20 @@ impl<'a> Infer<'a> {
         if let Some(f) = library.methods(name).find(|f| f.receiver().is_some_and(|r| r.holds(&recv_ty))) {
             return Some(f);
         }
-        let msg = if matches!(recv_ty, Ty::Var(v) if !self.is_rigid(v)) {
-            format!("the type of this value must be known here to call `{name}`; add a type annotation")
-        } else {
-            format!("no method `{name}` on `{}`", self.type_text(&recv_ty))
+        let msg = match recv_ty {
+            Ty::Var(v) if !self.is_rigid(v) && self.int_vars.contains(&v) => {
+                let fits_int =
+                    library.methods(name).any(|f| f.receiver().is_some_and(|r| r.holds(&Ty::Int) || r.holds(&Ty::Nat)));
+                if fits_int {
+                    format!("the type of this value must be known here to call `{name}`; add a type annotation")
+                } else {
+                    format!("no method `{name}` on `{}`", self.type_text(&recv_ty))
+                }
+            }
+            Ty::Var(v) if !self.is_rigid(v) => {
+                format!("the type of this value must be known here to call `{name}`; add a type annotation")
+            }
+            _ => format!("no method `{name}` on `{}`", self.type_text(&recv_ty)),
         };
         self.error(span, msg);
         None
@@ -2214,7 +2529,7 @@ impl<'a> Infer<'a> {
                 let scheme = if *mutable {
                     Scheme::mono(self.resolve(&vt))
                 } else {
-                    self.generalize(&env.stack, &vt, EqDefault::Nat)
+                    self.generalize(&env.stack, &vt, EqDefault::Defer)
                 };
                 self.own_vars.extend(scheme.vars.iter().map(|&v| (v, self.body)));
                 env.insert(name.clone(), scheme, *mutable);
@@ -2229,7 +2544,7 @@ impl<'a> Infer<'a> {
                 self.require_value(&vt, value.span());
                 let names = self.infer_irrefutable(pattern, &vt, value.span(), "`let`");
                 for (name, ty, _) in names {
-                    let scheme = self.generalize(&env.stack, &ty, EqDefault::Nat);
+                    let scheme = self.generalize(&env.stack, &ty, EqDefault::Defer);
                     self.own_vars.extend(scheme.vars.iter().map(|&v| (v, self.body)));
                     env.insert(name, scheme, false);
                 }
@@ -2257,22 +2572,21 @@ impl<'a> Infer<'a> {
             Stmt::Error { .. }
             | Stmt::SumType { .. }
             | Stmt::RecordType { .. }
-            | Stmt::NatConsts { .. }
+            | Stmt::IntConsts { .. }
             | Stmt::TypeAlias { .. } => {}
             // Both bounds are checked in the statement's own env, before the variable exists, so a
             // range that names an outer binding of the same name sees that one. The variable is an
             // immutable `Nat` in `inner`, a clone only the body sees, so it cannot leak to the
             // statements after the loop. The body's value is discarded unchecked, as `While`'s is.
-            Stmt::For { var, start, end, body, .. } => {
+            Stmt::For { var, start, end, body, span, .. } => {
                 let st = self.infer_expr(env, start);
-                self.expect(&st, &Ty::Nat, start.span());
                 let et = self.infer_expr(env, end);
-                self.expect(&et, &Ty::Nat, end.span());
-                for bound in [start, end] {
-                    self.record_value(bound.span(), &Ty::Nat);
+                let bound = self.infer_range_bound(&st, start.span(), &et, end.span(), *span);
+                for b in [start, end] {
+                    self.record_value(b.span(), &bound);
                 }
                 let mut inner = clone_env(env);
-                inner.insert(var.name.clone(), Scheme::mono(Ty::Nat), false);
+                inner.insert(var.name.clone(), Scheme::mono(bound), false);
                 self.infer_loop_body(&inner, body);
             }
             // The list is checked as `For`'s bounds are, before the variables exist, and unified with
@@ -2356,44 +2670,64 @@ impl<'a> Infer<'a> {
             self.node_types.insert((site, TypedSite::Operands), Ty::String);
             return Ty::String;
         }
-        // rxML's `+` adds numbers only, so its operands settle at `Nat` here rather than wait to join.
+        if op.is_logical() {
+            self.expect(lt, &Ty::Bool, lhs);
+            self.expect(rt, &Ty::Bool, rhs);
+            return Ty::Bool;
+        }
+        // rxML's `+` adds numbers only, so refuse `String` with a hint toward `^`.
         if op == BinOp::Add && self.language == Language::Ml {
             let string = [(lt, lhs), (rt, rhs)].into_iter().find(|(ty, _)| self.resolve(ty) == Ty::String);
             if let Some((_, at)) = string {
                 self.error(at, "`+` adds numbers: join strings with `^`");
-            } else {
-                self.expect(lt, &Ty::Nat, lhs);
-                self.expect(rt, &Ty::Nat, rhs);
+                self.node_types.insert((site, TypedSite::Operands), Ty::Int);
+                return Ty::Int;
             }
-            self.node_types.insert((site, TypedSite::Operands), Ty::Nat);
-            return Ty::Nat;
         }
         let ordering = matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
-        if op == BinOp::Add || ordering {
-            let (l, r) = (self.resolve(lt), self.resolve(rt));
-            let either = |ty: Ty| (l == ty || r == ty).then_some(ty);
-            let picked = either(Ty::String).or_else(|| if ordering { either(Ty::Char) } else { None });
-            let result = |ty: Ty| if ordering { Ty::Bool } else { ty };
-            if let Some(ty) = picked {
-                self.expect(&l, &ty, lhs);
-                self.expect(&r, &ty, rhs);
-                self.node_types.insert((site, TypedSite::Operands), ty.clone());
-                return result(ty);
-            }
-            let open = |ty: &Ty| matches!(ty, Ty::Var(v) if !self.is_rigid(*v));
-            if open(&l) && open(&r) {
-                self.unify(&l, &r, rhs);
-                self.push_operand_site(OperandSite { span: site, op, ty: l.clone(), check: true, compound });
-                return result(l);
-            }
+        let (l, r) = (self.resolve(lt), self.resolve(rt));
+        let either = |ty: Ty| (l == ty || r == ty).then_some(ty);
+        let picked = if (op == BinOp::Add && self.language != Language::Ml) || ordering {
+            either(Ty::String)
+                .or_else(|| if ordering { either(Ty::Char) } else { None })
+                .or_else(|| either(Ty::Int))
+                .or_else(|| either(Ty::Nat))
+        } else {
+            either(Ty::Int).or_else(|| either(Ty::Nat))
+        };
+        let result = |ty: Ty| if op.is_comparison() { Ty::Bool } else { ty };
+        if let Some(ty) = picked {
+            self.expect(&l, &ty, lhs);
+            self.expect(&r, &ty, rhs);
+            self.node_types.insert((site, TypedSite::Operands), ty.clone());
+            return result(ty);
         }
-        let operand = if op.is_logical() { Ty::Bool } else { Ty::Nat };
-        self.expect(lt, &operand, lhs);
-        self.expect(rt, &operand, rhs);
-        if op == BinOp::Add || ordering {
-            self.node_types.insert((site, TypedSite::Operands), Ty::Nat);
+        let open = |ty: &Ty| matches!(ty, Ty::Var(v) if !self.is_rigid(*v));
+        if open(&l) && open(&r) {
+            let before = self.diags.len();
+            self.unify(&l, &r, rhs);
+            let u = self.resolve(&l);
+            // Arithmetic other than `.rxt`/`.rxc` `+` accepts only `Int` or `Nat`, so promote plain flexible vars.
+            let promote = !(ordering || op == BinOp::Add && self.language != Language::Ml);
+            if promote
+                && let Ty::Var(v) = &u
+                && !self.is_rigid(*v)
+            {
+                self.int_vars.insert(*v);
+            }
+            self.push_operand_site(OperandSite {
+                span: site,
+                op,
+                ty: u.clone(),
+                check: self.diags.len() == before,
+                compound,
+            });
+            return result(u);
         }
-        if op.is_comparison() || op.is_logical() { Ty::Bool } else { Ty::Nat }
+        self.expect(&l, &Ty::Int, lhs);
+        self.expect(&r, &Ty::Int, rhs);
+        self.node_types.insert((site, TypedSite::Operands), Ty::Int);
+        result(Ty::Int)
     }
 
     /// Wraps `infer_expr_inner` with the depth guard so every nesting level (mutually recursive with
@@ -2423,7 +2757,14 @@ impl<'a> Infer<'a> {
     #[allow(clippy::too_many_lines)]
     fn infer_expr_inner(&mut self, env: &TyEnv, expr: &'a Expr) -> Ty {
         match expr {
-            Expr::Nat { .. } | Expr::NatConst { .. } => Ty::Nat,
+            Expr::Nat { value, span } => {
+                let v = self.fresh_id();
+                self.int_vars.insert(v);
+                let ty = Ty::Var(v);
+                self.literal_pending.push(LiteralSite { span: *span, value: *value, ty: ty.clone() });
+                ty
+            }
+            Expr::IntConst { .. } => Ty::Int,
             Expr::Bool { .. } => Ty::Bool,
             Expr::Char { .. } => Ty::Char,
             Expr::Str { .. } => Ty::String,
@@ -2505,6 +2846,7 @@ impl<'a> Infer<'a> {
                 let rt = self.resolve(&rt);
                 if let Ty::Var(v) = rt
                     && !self.is_rigid(v)
+                    && !self.int_vars.contains(&v)
                 {
                     if self.can_defer_projection(env, v) {
                         let result = self.fresh();
@@ -2649,6 +2991,8 @@ impl<'a> Infer<'a> {
                 // `fn len` the user wrote is the `len` a method call reaches.
                 let fun_ty = if let Some(b) = env.lookup(name) {
                     self.instantiate(&b.scheme)
+                } else if let Some(ret) = self.defer_numeric_method(&recv_ty, name, args, env, *span) {
+                    return ret;
                 } else if let Some(f) = self.library_method(recv, &recv_ty, name, *span) {
                     self.node_types.insert((*span, TypedSite::Receiver), recv_ty.clone());
                     self.instantiate_library(&f.scheme)
@@ -2669,6 +3013,55 @@ impl<'a> Infer<'a> {
                 let t = self.infer_expr(env, operand);
                 self.expect(&t, &Ty::Bool, operand.span());
                 Ty::Bool
+            }
+            Expr::Neg { operand, span } => {
+                if let Expr::Nat { value, span: lit_span } = operand.as_ref() {
+                    if *value > 1u64 << 63 {
+                        self.error(*span, format!("integer literal `-{value}` is out of range for `Int`"));
+                    }
+                    self.node_types.insert((*lit_span, TypedSite::Literal), Ty::Int);
+                    return Ty::Int;
+                }
+                let t = self.infer_expr(env, operand);
+                self.expect(&t, &Ty::Int, operand.span());
+                Ty::Int
+            }
+            Expr::Cast { target, operand, span } => {
+                let t = self.infer_expr(env, operand);
+                let resolved = self.resolve(&t);
+                let dst = match target {
+                    crate::ast::CastTarget::Int => Ty::Int,
+                    crate::ast::CastTarget::Nat => Ty::Nat,
+                };
+                match resolved {
+                    Ty::Int | Ty::Nat => {
+                        self.node_types.insert((*span, TypedSite::Cast), resolved);
+                    }
+                    Ty::Var(v) if !self.is_rigid(v) && self.int_vars.contains(&v) => {
+                        self.bind(v, dst.clone());
+                        self.node_types.insert((*span, TypedSite::Cast), dst.clone());
+                    }
+                    Ty::Var(v) if !self.is_rigid(v) => {
+                        self.int_vars.insert(v);
+                        self.cast_pending.push(CastSite {
+                            span: *span,
+                            operand_span: operand.span(),
+                            ty: resolved,
+                            dst: dst.clone(),
+                        });
+                    }
+                    other => {
+                        self.error(
+                            operand.span(),
+                            format!(
+                                "cannot cast value of type `{}` to `{}`",
+                                self.type_text(&other),
+                                self.type_text(&dst),
+                            ),
+                        );
+                    }
+                }
+                dst
             }
             // `return`'s value goes to its fn or closure; outside one, `exits::check` has reported it.
             Expr::Return { value, span } => {
@@ -2721,15 +3114,96 @@ impl<'a> Infer<'a> {
                 self.loops.pop();
                 result
             }
-            // The list of the `Nat`s between two `Nat` bounds, whichever end is left out.
-            Expr::Range { start, end, .. } => {
+            // The list of `Int`s or `Nat`s between two matching bounds, whichever end is left out.
+            Expr::Range { start, end, span, .. } => {
                 let st = self.infer_expr(env, start);
-                self.expect(&st, &Ty::Nat, start.span());
                 let et = self.infer_expr(env, end);
-                self.expect(&et, &Ty::Nat, end.span());
-                Ty::List(Box::new(Ty::Nat))
+                let bound = self.infer_range_bound(&st, start.span(), &et, end.span(), *span);
+                Ty::List(Box::new(bound))
             }
         }
+    }
+
+    /// Defer `to_string` on an `{integer}` receiver and `sum`/`sort` on an open list receiver so
+    /// surrounding context or final defaulting chooses `Int` vs `Nat` without eager failure.
+    fn defer_numeric_method(
+        &mut self,
+        recv_ty: &Ty,
+        name: &str,
+        args: &'a [Expr],
+        env: &TyEnv,
+        span: Span,
+    ) -> Option<Ty> {
+        let library = library::of(self.language, self.curried);
+        if library.methods(name).count() < 2 {
+            return None;
+        }
+        let resolved = self.resolve(recv_ty);
+        let (elem_var, ret) = match (name, &resolved) {
+            ("to_string", Ty::Var(v)) if !self.is_rigid(*v) && self.int_vars.contains(v) => (*v, Ty::String),
+            ("sum" | "sort", Ty::Var(r)) if !self.is_rigid(*r) && !self.int_vars.contains(r) => {
+                let ev = self.fresh_id();
+                self.int_vars.insert(ev);
+                let elem = Ty::Var(ev);
+                self.unify(recv_ty, &Ty::List(Box::new(elem.clone())), span);
+                let ret = if name == "sum" { elem } else { Ty::List(Box::new(elem)) };
+                (ev, ret)
+            }
+            ("sum" | "sort", Ty::List(inner)) => {
+                let elem = self.resolve(inner);
+                let Ty::Var(ev) = elem else { return None };
+                if self.is_rigid(ev) {
+                    return None;
+                }
+                self.int_vars.insert(ev);
+                let ret = if name == "sum" { elem } else { Ty::List(Box::new(elem)) };
+                (ev, ret)
+            }
+            _ => return None,
+        };
+        if !args.is_empty() {
+            for arg in args {
+                self.infer_expr(env, arg);
+            }
+            self.error(span, format!("this function takes 1 argument(s) but {} were supplied", args.len() + 1));
+        }
+        self.method_pending.push(MethodSite { span, recv: recv_ty.clone(), elem_var });
+        self.node_types.insert((span, TypedSite::Receiver), recv_ty.clone());
+        Some(ret)
+    }
+
+    fn infer_range_bound(&mut self, st: &Ty, s_span: Span, et: &Ty, e_span: Span, site: Span) -> Ty {
+        let (s, e) = (self.resolve(st), self.resolve(et));
+        let picked = if s == Ty::Int || e == Ty::Int {
+            Some(Ty::Int)
+        } else if s == Ty::Nat || e == Ty::Nat {
+            Some(Ty::Nat)
+        } else {
+            None
+        };
+        let bound = if let Some(ty) = picked {
+            self.expect(&s, &ty, s_span);
+            self.expect(&e, &ty, e_span);
+            ty
+        } else {
+            let open = |ty: &Ty| matches!(ty, Ty::Var(v) if !self.is_rigid(*v));
+            if open(&s) && open(&e) {
+                self.unify(&s, &e, e_span);
+                let u = self.resolve(&s);
+                if let Ty::Var(v) = &u
+                    && !self.is_rigid(*v)
+                {
+                    self.int_vars.insert(*v);
+                }
+                u
+            } else {
+                self.expect(&s, &Ty::Int, s_span);
+                self.expect(&e, &Ty::Int, e_span);
+                Ty::Int
+            }
+        };
+        self.push_range_site(RangeSite { span: site, ty: bound.clone() });
+        bound
     }
 
     fn finish_return(&mut self, body: &Ty, at: Span, written: bool) {
@@ -2832,7 +3306,7 @@ impl<'a> Infer<'a> {
                 let ty = Ty::Tuple(ps);
                 self.error(span, format!("`.{index}` is out of range: `{}` has no part {index}", self.type_text(&ty)));
             }
-            Ty::Var(v) if !self.is_rigid(v) => self.unknown_projection(index, span),
+            Ty::Var(v) if !self.is_rigid(v) && !self.int_vars.contains(&v) => self.unknown_projection(index, span),
             other => self.error(span, format!("`.{index}` needs a tuple, found `{}`", self.type_text(&other))),
         }
         None
@@ -2854,7 +3328,7 @@ impl<'a> Infer<'a> {
     fn expect(&mut self, actual: &Ty, expected: &Ty, span: Span) {
         let a = self.resolve(actual);
         if matches!(a, Ty::Var(v) if !self.is_rigid(v)) {
-            self.unify(&a, expected, span);
+            self.unify(expected, &a, span);
         } else if a != *expected {
             let (expected, found) = self.type_pair(expected, &a);
             let message = format!("expected `{expected}`, found `{found}`");
@@ -2874,7 +3348,9 @@ impl<'a> Infer<'a> {
     fn require_unit_tail(&mut self, ty: &Ty, span: Span) {
         match self.resolve(ty) {
             Ty::Unit => {}
-            Ty::Var(v) if !self.is_rigid(v) => self.unit_tails.entry(v).or_default().push(span),
+            Ty::Var(v) if !self.is_rigid(v) && !self.int_vars.contains(&v) => {
+                self.unit_tails.entry(v).or_default().push(span);
+            }
             _ => self.error(span, "an `if` without `else` has no value"),
         }
     }
@@ -2885,9 +3361,16 @@ impl<'a> Infer<'a> {
         let st = self.infer_expr(env, scrutinee);
         self.record_value(scrutinee.span(), &st);
         self.require_value(&st, scrutinee.span());
-        // A C `switch` is over a `nat`, its patterns or not: a wildcard alone would take anything.
+        // A C `switch` is over an `int` or `nat` (including `char` and `enum`).
         if self.language == Language::C {
-            self.expect(&st, &Ty::Nat, scrutinee.span());
+            let resolved = self.resolve(&st);
+            match resolved {
+                Ty::Int | Ty::Nat => {}
+                Ty::Var(v) if !self.is_rigid(v) => {
+                    self.int_vars.insert(v);
+                }
+                _ => self.expect(&st, &Ty::Int, scrutinee.span()),
+            }
         }
         let before = self.diags.len();
         let coverage = pattern::check_arms(arms, &self.decls.sums);
@@ -2994,7 +3477,8 @@ impl<'a> Infer<'a> {
                 }
             }
             PatternKind::Record { .. } => self.infer_record_pattern(p, expected, names),
-            PatternKind::Nat(_) | PatternKind::NatConst { .. } => self.unify(expected, &Ty::Nat, p.span),
+            PatternKind::Nat(value) => self.infer_nat_pattern(*value, p.span, expected),
+            PatternKind::Int(_) | PatternKind::IntConst { .. } => self.unify(expected, &Ty::Int, p.span),
             PatternKind::Bool(_) => self.unify(expected, &Ty::Bool, p.span),
             PatternKind::Char(_) => self.unify(expected, &Ty::Char, p.span),
             PatternKind::Str(_) => self.unify(expected, &Ty::String, p.span),
@@ -3051,6 +3535,16 @@ impl<'a> Infer<'a> {
                 }
             }
         }
+    }
+
+    /// Defers a `Nat` literal pattern outside `infer_pattern` so recursive pattern frames stay small.
+    #[inline(never)]
+    fn infer_nat_pattern(&mut self, value: u64, span: Span, expected: &Ty) {
+        let v = self.fresh_id();
+        self.int_vars.insert(v);
+        let ty = Ty::Var(v);
+        self.literal_pending.push(LiteralSite { span, value, ty: ty.clone() });
+        self.unify(expected, &ty, span);
     }
 
     /// The field types of the variant pattern `p` names, its value unified with `expected`; none when
@@ -3276,14 +3770,13 @@ pub fn pair_part(name: &str) -> Option<bool> {
     }
 }
 
-/// Can `+` add values of `ty`? A `Nat` sums and a `String` joins; nothing else adds. Every arm is
+/// Can `+` add values of `ty`? `Nat` and `Int` sum and a `String` joins; nothing else adds. Every arm is
 /// written out, with no `_`, so a new type has to answer here. A declared type parameter cannot reach
 /// a pending `+` but through a later unification, and is not addable either.
 fn addable(ty: &Ty) -> bool {
     match ty {
-        Ty::Nat | Ty::String => true,
-        Ty::Int
-        | Ty::Bool
+        Ty::Nat | Ty::Int | Ty::String => true,
+        Ty::Bool
         | Ty::Char
         | Ty::Unit
         | Ty::Var(_)
@@ -3295,14 +3788,13 @@ fn addable(ty: &Ty) -> bool {
     }
 }
 
-/// Can `<`, `<=`, `>` and `>=` order values of `ty`? `Nat`s and `Char`s by number (a `Char` by its code
+/// Can `<`, `<=`, `>` and `>=` order values of `ty`? `Nat`s, `Int`s and `Char`s by number (a `Char` by its code
 /// point), `String`s by their `Char`s in turn, a proper prefix first. Every arm is written out, with no
 /// `_`, so a new type has to answer here.
 fn orderable(ty: &Ty) -> bool {
     match ty {
-        Ty::Nat | Ty::Char | Ty::String => true,
-        Ty::Int
-        | Ty::Bool
+        Ty::Nat | Ty::Int | Ty::Char | Ty::String => true,
+        Ty::Bool
         | Ty::Unit
         | Ty::Var(_)
         | Ty::List(_)
@@ -3449,7 +3941,7 @@ mod tests {
 
     #[test]
     fn adding_a_bool_to_a_nat_is_an_error() {
-        assert_err("1 + true", "expected `Nat`");
+        assert_err("1 + true", "expected `Int`");
     }
 
     /// The one diagnostic `src` yields, as its message and the source it points at.
@@ -3461,17 +3953,20 @@ mod tests {
 
     #[test]
     fn a_nat_left_of_a_logical_operator_is_an_error_at_that_operand() {
-        assert_eq!(only_error("1 && true"), ("expected `Bool`, found `Nat`".to_string(), "1"));
+        assert_eq!(only_error("1 && true"), ("type mismatch: expected `Bool`, found `{integer}`".to_string(), "1"));
     }
 
     #[test]
     fn a_nat_right_of_a_logical_operator_is_an_error_at_that_operand() {
-        assert_eq!(only_error("true || 1 + 2"), ("expected `Bool`, found `Nat`".to_string(), "1 + 2"));
+        assert_eq!(
+            only_error("true || 1 + 2"),
+            ("type mismatch: expected `Bool`, found `{integer}`".to_string(), "1 + 2")
+        );
     }
 
     #[test]
     fn a_bang_on_a_nat_is_an_error_at_the_operand() {
-        assert_eq!(only_error("!3"), ("expected `Bool`, found `Nat`".to_string(), "3"));
+        assert_eq!(only_error("!3"), ("type mismatch: expected `Bool`, found `{integer}`".to_string(), "3"));
     }
 
     #[test]
@@ -3479,13 +3974,13 @@ mod tests {
         assert_ok("true && 1 > 0");
         assert_ok("if !true || false { 1 } else { 2 }");
         assert_ok("let p = |x| x > 0 && !(x == 3); p(2)");
-        assert_err("(true && false) + 1", "expected `Nat`, found `Bool`");
-        assert_err("!true + 1", "expected `Nat`, found `Bool`");
+        assert_err("(true && false) + 1", "expected `Int`, found `Bool`");
+        assert_err("!true + 1", "expected `Int`, found `Bool`");
     }
 
     #[test]
     fn dividing_a_nat_by_a_bool_is_an_error() {
-        assert_err("1 / true", "expected `Nat`");
+        assert_err("1 / true", "expected `Int`");
         assert_ok("7 / 2 % 3");
     }
 
@@ -3499,13 +3994,13 @@ mod tests {
     #[test]
     fn a_while_condition_that_is_not_a_bool_reports_bool_as_expected() {
         let ms: Vec<String> = diags("while 1 { } 0").into_iter().map(|d| d.message).collect();
-        assert_eq!(ms, vec!["expected `Bool`, found `Nat`".to_string()]);
+        assert_eq!(ms, vec!["type mismatch: expected `Bool`, found `{integer}`".to_string()]);
     }
 
     #[test]
     fn an_if_condition_that_is_not_a_bool_reports_bool_as_expected() {
         let ms: Vec<String> = diags("if 1 { 2 } else { 3 }").into_iter().map(|d| d.message).collect();
-        assert_eq!(ms, vec!["expected `Bool`, found `Nat`".to_string()]);
+        assert_eq!(ms, vec!["type mismatch: expected `Bool`, found `{integer}`".to_string()]);
     }
 
     #[test]
@@ -3633,7 +4128,7 @@ mod tests {
         // Only a duplicate WITHIN one adjacent run is rejected. A non-`fn` statement ends the run, so
         // the second `fn a` is ordinary shadowing and must not be caught by the duplicate check.
         assert_ok("fn a(x){ x } let sep = 0; fn a(y){ y + 1 } a(3)");
-        assert_eq!(crate::run("fn a(x){ x } let sep = 0; fn a(y){ y + 1 } a(3)").unwrap(), crate::value::Value::Nat(4));
+        assert_eq!(crate::run("fn a(x){ x } let sep = 0; fn a(y){ y + 1 } a(3)").unwrap(), crate::value::Value::Int(4));
         // Same name at a different nesting level is likewise untouched.
         assert_ok("fn a(x){ x } fn outer(y){ fn a(z){ z + 1 } a(y) } outer(3)");
     }
@@ -3649,9 +4144,9 @@ mod tests {
     fn result_type_infers_top_level() {
         use crate::parser::parse;
         let ty = |src: &str| super::result_type(&parse(src).0.unwrap());
-        assert_eq!(ty("1 + 2"), Ok(Ty::Nat));
+        assert_eq!(ty("1 + 2"), Ok(Ty::Int));
         assert_eq!(ty("2 > 1"), Ok(Ty::Bool));
-        assert_eq!(ty("[1, 2, 3]"), Ok(Ty::List(Box::new(Ty::Nat))));
+        assert_eq!(ty("[1, 2, 3]"), Ok(Ty::List(Box::new(Ty::Int))));
         assert!(ty("head(nil)").is_ok()); // nil-typed head is polymorphic but well-typed
         assert!(ty("1 + true").is_err()); // ill-typed → diagnostics
     }
@@ -3754,7 +4249,7 @@ mod tests {
         let live = src.find("f() == 1").unwrap();
         let at = |start: usize, end: usize| types.get(&(Span::new(start, end), TypedSite::Operands));
         assert_eq!(at(dead, dead + "true == false".len()), Some(&Ty::Bool));
-        assert_eq!(at(live, src.len()), Some(&Ty::Nat));
+        assert_eq!(at(live, src.len()), Some(&Ty::Int));
     }
 
     #[test]
@@ -3762,7 +4257,7 @@ mod tests {
         let src = "[] == []";
         let types = node_types(&parse(src).0.unwrap());
         assert_eq!(types.len(), 1);
-        assert_eq!(types.get(&(Span::new(0, src.len()), TypedSite::Operands)), Some(&Ty::List(Box::new(Ty::Nat))));
+        assert_eq!(types.get(&(Span::new(0, src.len()), TypedSite::Operands)), Some(&Ty::List(Box::new(Ty::Int))));
     }
 
     #[test]
@@ -3780,31 +4275,31 @@ mod tests {
 
     #[test]
     fn a_return_gives_its_fn_its_type_and_a_block_that_always_exits_takes_any() {
-        assert_eq!(shown("fn f(x) { if x > 0 { return 1; } return 2; } f").as_deref(), Ok("(Nat) -> Nat"));
-        assert_eq!(shown("let f = |x| { if x { return [1]; } nil }; f").as_deref(), Ok("(Bool) -> List<Nat>"));
+        assert_eq!(shown("fn f(x) { if x > 0 { return 1; } return 2; } f").as_deref(), Ok("(Int) -> Int"));
+        assert_eq!(shown("let f = |x| { if x { return [1]; } nil }; f").as_deref(), Ok("(Bool) -> List<Int>"));
         assert_eq!(shown("fn f() { return; } f()").as_deref(), Ok("Unit"));
-        assert_eq!(shown("fn f(x) { while true { if x { break; } } 3 } f(true)").as_deref(), Ok("Nat"));
+        assert_eq!(shown("fn f(x) { while true { if x { break; } } 3 } f(true)").as_deref(), Ok("Int"));
         assert!(shown("fn f(x) { if x > 0 { return true; } 1 } f(1)").is_err());
         assert!(shown("fn f(x) { if x > 0 { return 1; } } f(1)").is_err(), "the fall-through gives `Unit`");
     }
 
     #[test]
     fn a_tuple_has_the_types_of_its_parts_and_a_projection_takes_one() {
-        assert_eq!(shown("(1, true)").as_deref(), Ok("(Nat, Bool)"));
-        assert_eq!(shown("(1, [2], (true, [3]))").as_deref(), Ok("(Nat, List<Nat>, (Bool, List<Nat>))"));
-        assert_eq!(shown("[(1, 2), (3, 4)]").as_deref(), Ok("List<(Nat, Nat)>"));
-        assert_eq!(shown("let t = ((1, 2), [3]); t.0.1 + head(t.1)").as_deref(), Ok("Nat"));
+        assert_eq!(shown("(1, true)").as_deref(), Ok("(Int, Bool)"));
+        assert_eq!(shown("(1, [2], (true, [3]))").as_deref(), Ok("(Int, List<Int>, (Bool, List<Int>))"));
+        assert_eq!(shown("[(1, 2), (3, 4)]").as_deref(), Ok("List<(Int, Int)>"));
+        assert_eq!(shown("let t = ((1, 2), [3]); t.0.1 + head(t.1)").as_deref(), Ok("Int"));
         assert_eq!(shown("(1, true).1").as_deref(), Ok("Bool"));
-        assert_eq!(shown("(|x| x + 1, 2)").as_deref(), Ok("((Nat) -> Nat, Nat)"));
+        assert_eq!(shown("(|x| x + 1, 2)").as_deref(), Ok("((Int) -> Int, Int)"));
         assert_eq!(shown("let (a, b) = (1, [true]); b").as_deref(), Ok("List<Bool>"));
-        assert_eq!(shown("fn head(x) { x + 1 } (1, 2).1").as_deref(), Ok("Nat"));
+        assert_eq!(shown("fn head(x) { x + 1 } (1, 2).1").as_deref(), Ok("Int"));
     }
 
     #[test]
     fn a_destructured_function_is_generalised_at_each_name() {
         // `swap` learns its parameter is a pair from the pattern, and is used at two pair types.
         let src = "fn swap(p) { let (a, b) = p; (b, a) } (swap((1, true)), swap((false, 2)))";
-        assert_eq!(shown(src).as_deref(), Ok("((Bool, Nat), (Nat, Bool))"));
+        assert_eq!(shown(src).as_deref(), Ok("((Bool, Int), (Int, Bool))"));
         // Each name of a pattern is generalised by itself, as a `let` name is.
         assert_ok("let (id, n) = (|x| x, 1); (id(n), id(true))");
         assert_ok("let (_, _) = (1, 2); 0");
@@ -3817,11 +4312,11 @@ mod tests {
         assert_err("let t = (1, 2); let u = (1, 2, 3); if true { t } else { u }", "where 2 were expected");
         assert_err("let (a, b) = 1; a", "type mismatch");
         assert_err("let (a, a) = (1, 2); a", "the name `a` is bound more than once in this pattern");
-        assert_err("(1, 2).2", "`.2` is out of range: `(Nat, Nat)` has no part 2");
+        assert_err("(1, 2).2", "`.2` is out of range: `({integer}, {integer})` has no part 2");
         assert_err("let t = (1, 2); t.18446744073709551615", "has no part 18446744073709551615");
-        assert_err("[1].0", "`.0` needs a tuple, found `List<Nat>`");
-        assert_err("1.0", "`.0` needs a tuple, found `Nat`");
-        assert_err("(1, true).1 + 1", "expected `Nat`");
+        assert_err("[1].0", "`.0` needs a tuple, found `List<{integer}>`");
+        assert_err("1.0", "`.0` needs a tuple, found `{integer}`");
+        assert_err("(1, true).1 + 1", "expected `Int`");
         // NO ROW TYPES: a projection on a value whose type is not yet known is refused, not deferred.
         assert_err("fn first(p) { p.0 } first((1, 2))", "this value's type is not known yet here");
         let map = "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } }";
@@ -3850,16 +4345,16 @@ mod tests {
         assert_ok("[] == []");
         assert_ok("[true] == [false]");
         // The operands must still agree with each other, and the one error is at the right operand.
-        assert_eq!(only_error("1 == true"), ("type mismatch: expected `Nat`, found `Bool`".to_string(), "true"));
+        assert_eq!(only_error("1 == true"), ("type mismatch: expected `{integer}`, found `Bool`".to_string(), "true"));
     }
 
     #[test]
     fn ordering_operators_take_nats_chars_and_strings_only() {
-        assert_err("true < false", "expected `Nat`");
-        assert_err("[1] > [2]", "expected `Nat`");
-        assert_err("true <= false", "expected `Nat`");
-        assert_err("[1] >= [2]", "expected `Nat`");
-        assert_err("(1, 2) <= (1, 2)", "expected `Nat`");
+        assert_err("true < false", "expected `Int`");
+        assert_err("[1] > [2]", "expected `Int`");
+        assert_err("true <= false", "expected `Int`");
+        assert_err("[1] >= [2]", "expected `Int`");
+        assert_err("(1, 2) <= (1, 2)", "expected `Int`");
         assert_ok("'a' < 'b'");
         assert_ok("\"a\" > \"b\"");
     }
@@ -3875,8 +4370,8 @@ mod tests {
 
     #[test]
     fn a_tuple_holding_a_function_cannot_be_compared() {
-        assert_err("let f = |x| x; (1, f) == (1, f)", "cannot compare values of type `(Nat, (Nat) -> Nat)` with `==`");
-        assert_err("let f = |x| x; (f, 1) == (f, 1)", "cannot compare values of type `((Nat) -> Nat, Nat)` with `==`");
+        assert_err("let f = |x| x; (1, f) == (1, f)", "cannot compare values of type `(Int, (Int) -> Int)` with `==`");
+        assert_err("let f = |x| x; (f, 1) == (f, 1)", "cannot compare values of type `((Int) -> Int, Int)` with `==`");
         assert_err("let f = |x| x; [(1, f)] != [(1, f)]", "cannot compare");
         // Past a part that compares, in a tuple inside the tuple.
         assert_err("let f = |x| x; (1, (true, f)) == (1, (true, f))", "cannot compare");
@@ -3884,8 +4379,8 @@ mod tests {
 
     #[test]
     fn functions_cannot_be_compared() {
-        assert_err("let f = |x| x; f == f", "cannot compare values of type `(Nat) -> Nat` with `==`");
-        assert_err("let f = |x| x; f != f", "cannot compare values of type `(Nat) -> Nat` with `!=`");
+        assert_err("let f = |x| x; f == f", "cannot compare values of type `(Int) -> Int` with `==`");
+        assert_err("let f = |x| x; f != f", "cannot compare values of type `(Int) -> Int` with `!=`");
         assert_err("[|x| x] == [|y| y]", "cannot compare");
     }
 
@@ -3909,7 +4404,7 @@ mod tests {
     fn a_comparison_inside_a_fn_defaults_its_operands_to_nat() {
         use crate::parser::parse;
         let ty = super::result_type(&parse("fn same(x, y) { x == y } same").0.unwrap());
-        assert_eq!(ty, Ok(Ty::Fun(vec![Ty::Nat, Ty::Nat], Box::new(Ty::Bool))));
+        assert_eq!(ty, Ok(Ty::Fun(vec![Ty::Int, Ty::Int], Box::new(Ty::Bool))));
     }
 
     #[test]
@@ -3926,19 +4421,19 @@ mod tests {
         assert_ok("let f: fn(Nat, Nat) -> Bool = |a: Nat, b| a == b; f(1, 2)");
         assert_ok("let p: (Nat, (Bool, _)) = (1, (true, 'c')); p.1.1");
         assert_ok("fn id<T>(x: T) -> T { x } (id(1), id(true))");
-        assert_eq!(shown("fn pair<A, B>(a: A, b: B) -> (A, B) { (a, b) } pair(1, true)"), Ok("(Nat, Bool)".into()));
+        assert_eq!(shown("fn pair<A, B>(a: A, b: B) -> (A, B) { (a, b) } pair(1, true)"), Ok("(Int, Bool)".into()));
     }
 
     #[test]
     fn a_wrong_annotation_is_an_error_at_the_value() {
-        assert_eq!(only_error("let x: Bool = 1; x"), ("type mismatch: expected `Bool`, found `Nat`".into(), "1"));
+        assert_eq!(only_error("let x: Bool = 1; x"), ("type mismatch: expected `Bool`, found `{integer}`".into(), "1"));
     }
 
     /// The written result type is unified at the body's tail, so a mismatch points there.
     #[test]
     fn a_body_that_disagrees_with_its_result_type_is_an_error_at_its_tail() {
         let src = "fn f(x) -> Bool { x + 1 } f(1)";
-        assert_eq!(only_error(src), ("type mismatch: expected `Bool`, found `Nat`".into(), "x + 1"));
+        assert_eq!(only_error(src), ("type mismatch: expected `Bool`, found `{integer}`".into(), "x + 1"));
     }
 
     /// A declared parameter is rigid: the body may not pick a type for it, and it prints by its name.
@@ -3946,8 +4441,8 @@ mod tests {
     fn a_type_parameter_cannot_become_a_concrete_type() {
         let src = "fn f<T>(x: T) -> Nat { x } f(1)";
         assert_eq!(only_error(src), ("type mismatch: expected `Nat`, found `T`".into(), "x"));
-        let src = "fn f<T>(x: T) -> Nat { x + 1 } f(1)";
-        assert_eq!(only_error(src), ("expected `Nat`, found `T`".into(), "x"));
+        let src = "fn f<T>(x: T) -> Int { x + 1 } f(1)";
+        assert_eq!(only_error(src), ("expected `Int`, found `T`".into(), "x"));
         let src = "fn f<T, U>(x: T, y: U) -> T { y } f(1, 2)";
         assert_eq!(only_error(src), ("type mismatch: expected `T`, found `U`".into(), "y"));
     }
@@ -3956,7 +4451,7 @@ mod tests {
     #[test]
     fn a_closure_over_a_type_parameter_is_not_generalised_inside_its_fn() {
         let src = "fn f<T>() -> Nat { let g = |y: T| 1; g(2) } f()";
-        assert_eq!(only_error(src), ("type mismatch: expected `T`, found `Nat`".into(), "g(2)"));
+        assert_eq!(only_error(src), ("type mismatch: expected `T`, found `{integer}`".into(), "g(2)"));
     }
 
     /// Equality needs a type it can compare, and a declared parameter is not one: it is not defaulted
@@ -3981,7 +4476,7 @@ mod tests {
     #[test]
     fn a_generic_fn_calls_itself_at_its_own_parameters() {
         let src = "fn f<T>(x: T) -> T { f(1) } f(true)";
-        assert_eq!(only_error(src), ("type mismatch: expected `T`, found `Nat`".into(), "f(1)"));
+        assert_eq!(only_error(src), ("type mismatch: expected `T`, found `{integer}`".into(), "f(1)"));
         assert_ok("fn f<T>(x: T, n: Nat) -> T { if n == 0 { x } else { f(x, n - 1) } } f(true, 3)");
     }
 
@@ -4019,7 +4514,7 @@ mod tests {
     fn a_bad_type_name_adds_no_other_error() {
         assert_eq!(only_error("let x: List<Foo> = [1]; x").0, "unknown type `Foo`");
         let messages: Vec<String> = diags("let x: (Foo, Bool) = (1, 2); x").into_iter().map(|d| d.message).collect();
-        assert_eq!(messages, ["unknown type `Foo`", "type mismatch: expected `Bool`, found `Nat`"]);
+        assert_eq!(messages, ["unknown type `Foo`", "type mismatch: expected `Bool`, found `{integer}`"]);
     }
 
     /// A projection on a value of unknown type asks for an annotation, and one makes it typecheck.
@@ -4118,7 +4613,7 @@ mod tests {
         for src in [format!("{run} caller()"), format!("fn id<T>(x: T) {{ x }} {run} caller()")] {
             let (prog, errors) = parse(&src);
             assert!(errors.is_empty(), "{errors:?}");
-            assert_eq!(result_type(&prog.unwrap()), Ok(Ty::Nat), "{src}");
+            assert_eq!(result_type(&prog.unwrap()), Ok(Ty::Int), "{src}");
         }
     }
 
@@ -4129,7 +4624,7 @@ mod tests {
         for src in [format!("{caller} {proj} f()"), format!("{proj} {caller} f()")] {
             let (prog, errors) = parse(&src);
             assert!(errors.is_empty(), "{errors:?}");
-            assert_eq!(result_type(&prog.unwrap()), Ok(Ty::Nat), "{src}");
+            assert_eq!(result_type(&prog.unwrap()), Ok(Ty::Int), "{src}");
         }
     }
 
@@ -4144,7 +4639,7 @@ mod tests {
             let src = format!("let mut xs = []; {run} f()");
             let (prog, errors) = parse(&src);
             assert!(errors.is_empty(), "{errors:?}");
-            assert_eq!(result_type(&prog.unwrap()), Ok(Ty::Nat), "{src}");
+            assert_eq!(result_type(&prog.unwrap()), Ok(Ty::Int), "{src}");
         }
     }
 
@@ -4219,7 +4714,7 @@ mod tests {
             let src = format!("{run} (f(), g())");
             let (prog, errors) = parse(&src);
             assert!(errors.is_empty(), "{errors:?}");
-            assert_eq!(result_type(&prog.unwrap()), Ok(Ty::Tuple(vec![Ty::Nat, Ty::Nat])), "{src}");
+            assert_eq!(result_type(&prog.unwrap()), Ok(Ty::Tuple(vec![Ty::Int, Ty::Int])), "{src}");
         }
     }
 
@@ -4230,7 +4725,7 @@ mod tests {
                    fn both() { (f(1), f(false)) } both()";
         let (prog, errors) = parse(src);
         assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(result_type(&prog.unwrap()), Ok(Ty::Tuple(vec![Ty::Nat, Ty::Bool])));
+        assert_eq!(result_type(&prog.unwrap()), Ok(Ty::Tuple(vec![Ty::Int, Ty::Bool])));
     }
 
     #[test]
@@ -4321,7 +4816,7 @@ mod tests {
     fn a_match_has_the_type_of_its_arms() {
         assert_eq!(
             shown("fn sum(xs) { match xs { [] => 0, [h, t @ ..] => h + sum(t) } } sum([1])").as_deref(),
-            Ok("Nat")
+            Ok("Int")
         );
         assert_eq!(shown("match (1, [true]) { (_, [b, ..]) => b, _ => false }").as_deref(), Ok("Bool"));
         assert_eq!(shown("match \"ab\" { \"ab\" => 'x', _ => 'y' }").as_deref(), Ok("Char"));
@@ -4330,23 +4825,26 @@ mod tests {
                 "fn f(p) { match p { (true, true) => 1, (true, false) | (false, true) => 2, (false, false) => 3 } } f"
             )
             .as_deref(),
-            Ok("((Bool, Bool)) -> Nat")
+            Ok("((Bool, Bool)) -> Int")
         );
         // A rest binding has the list's type, not the element's.
-        assert_eq!(shown("match [1, 2] { [_, r @ ..] => r, [] => [] }").as_deref(), Ok("List<Nat>"));
+        assert_eq!(shown("match [1, 2] { [_, r @ ..] => r, [] => [] }").as_deref(), Ok("List<Int>"));
     }
 
     #[test]
     fn a_match_refuses_what_it_cannot_type() {
         assert_eq!(
             only_error("match 1 { true => 0, _ => 1 }"),
-            ("type mismatch: expected `Nat`, found `Bool`".to_string(), "true")
+            ("type mismatch: expected `{integer}`, found `Bool`".to_string(), "true")
         );
         assert_eq!(
             only_error("match 1 { 0 => 1, _ => true }"),
-            ("type mismatch: expected `Nat`, found `Bool`".to_string(), "true")
+            ("type mismatch: expected `{integer}`, found `Bool`".to_string(), "true")
         );
-        assert_eq!(only_error("match 1 { x if x => 1, _ => 2 }").0, "expected `Bool`, found `Nat`");
+        assert_eq!(
+            only_error("match 1 { x if x => 1, _ => 2 }").0,
+            "type mismatch: expected `Bool`, found `{integer}`"
+        );
         assert_eq!(
             only_error("match (1, 2) { (x, x) => x }"),
             ("the name `x` is bound more than once in this pattern".to_string(), "x")
@@ -4355,11 +4853,11 @@ mod tests {
             only_error("match (1, 2) { (x, 0) | (0, _) => 1, _ => 2 }"),
             ("the name `x` is not bound in every alternative of this pattern".to_string(), "(0, _)")
         );
-        // The second `x` is a Bool where the first is a Nat.
+        // The second `x` is a Bool where the first is an `{integer}`.
         let src = "match (1, true) { (x, _) | (_, x) => 0 }";
         let ds = diags(src);
         assert_eq!(ds.len(), 1, "{ds:?}");
-        assert_eq!(ds[0].message, "type mismatch: expected `Nat`, found `Bool`");
+        assert_eq!(ds[0].message, "type mismatch: expected `{integer}`, found `Bool`");
         assert_eq!(ds[0].span.start, src.rfind('x').unwrap());
         // The first arm's type is only known to be `()` once the second arm unified with it.
         let value = "match 1 { 0 => h(), _ => { 1; } }";
@@ -4425,10 +4923,10 @@ mod enum_tests {
 
     #[test]
     fn a_constructor_is_generic_in_its_type_s_parameters() {
-        assert_eq!(result(&format!("{OPTION}[Option::None, Option::Some(1)]")), "List<Option<Nat>>");
+        assert_eq!(result(&format!("{OPTION}[Option::None, Option::Some(1)]")), "List<Option<Int>>");
         assert_eq!(
             result("enum Either<A, B> { Left(A), Right(B) } [Either::Left(1), Either::Right(true)]"),
-            "List<Either<Nat, Bool>>"
+            "List<Either<Int, Bool>>"
         );
         assert_eq!(
             result(
@@ -4454,11 +4952,11 @@ mod enum_tests {
         // The arguments are where the two disagree, as for `[[1], [true]]`.
         assert_eq!(
             only(&format!("{OPTION}[Option::Some(1), Option::Some(true)]")),
-            pair("type mismatch: expected `Nat`, found `Bool`", "Option::Some(true)")
+            pair("type mismatch: expected `{integer}`, found `Bool`", "Option::Some(true)")
         );
         assert_eq!(
             only("enum Either<A, B> { Left(A), Right(B) } let x: Either<Nat, Bool> = Either::Right(1); x"),
-            pair("type mismatch: expected `Bool`, found `Nat`", "Either::Right(1)")
+            pair("type mismatch: expected `Bool`, found `{integer}`", "Either::Right(1)")
         );
     }
 
@@ -4560,7 +5058,7 @@ mod enum_tests {
             // Its arguments keep growing, so its fields never end.
             (
                 "enum Nest<A> { End, More(A, Nest<(A, A)>) } Nest::More(1, Nest::End) == Nest::End".to_string(),
-                "cannot compare values of type `Nest<Nat>` with `==`: its fields exceed the type expansion limit",
+                "cannot compare values of type `Nest<Int>` with `==`: its fields exceed the type expansion limit",
                 "Nest::More(1, Nest::End) == Nest::End",
             ),
             // Outside a declared type's fields the message stays as it was.
@@ -4574,15 +5072,15 @@ mod enum_tests {
                 "cannot compare values of type `List<(Nat) -> Nat>` with `==`",
                 "[|x: Nat| x] == []",
             ),
-            // An operand type still open is a `Nat`.
+            // An operand type still open is an `Int`.
             (
                 "enum E { A } fn same(a, b) { a == b } same(E::A, E::A)".to_string(),
-                "type mismatch: expected `Nat`, found `E`",
+                "type mismatch: expected `Int`, found `E`",
                 "same(E::A, E::A)",
             ),
             // Ordering and joining stay refused.
-            ("enum E { A } E::A < E::A".to_string(), "expected `Nat`, found `E`", "E::A"),
-            ("enum E { A } E::A + E::A".to_string(), "expected `Nat`, found `E`", "E::A"),
+            ("enum E { A } E::A < E::A".to_string(), "expected `Int`, found `E`", "E::A"),
+            ("enum E { A } E::A + E::A".to_string(), "expected `Int`, found `E`", "E::A"),
             (
                 "enum E { A } (|a, b| a < b)(E::A, E::A)".to_string(),
                 "cannot order values of type `E` with `<`",
@@ -4628,10 +5126,13 @@ mod enum_tests {
     #[test]
     fn joining_or_ordering_mismatched_operands_names_the_known_type() {
         assert_eq!(typed("\"a\" + 'b'"), Err("expected `String`, found `Char`".into()));
-        assert_eq!(typed("1 < \"b\""), Err("expected `String`, found `Nat`".into()));
-        assert_eq!(typed("'a' < 1"), Err("expected `Char`, found `Nat`".into()));
-        assert_eq!(typed("'a' + 'b'"), Err("expected `Nat`, found `Char`".into()));
-        assert_eq!(typed("let mut s = \"\"; s += 1; s"), Err("expected `String`, found `Nat`".into()));
+        assert_eq!(typed("1 < \"b\""), Err("type mismatch: expected `String`, found `{integer}`".into()));
+        assert_eq!(typed("'a' < 1"), Err("type mismatch: expected `Char`, found `{integer}`".into()));
+        assert_eq!(typed("'a' + 'b'"), Err("expected `Int`, found `Char`".into()));
+        assert_eq!(
+            typed("let mut s = \"\"; s += 1; s"),
+            Err("type mismatch: expected `String`, found `{integer}`".into())
+        );
     }
 
     /// `fold`'s scheme already knows the accumulator is a `String` when the closure is checked.
@@ -4641,17 +5142,17 @@ mod enum_tests {
     }
 
     /// Two open operands defer to the end of checking, where nothing else has fixed them, so they
-    /// default to `Nat` as equality's do.
+    /// default to `Int` as equality's do.
     #[test]
     fn an_unconstrained_addition_stays_on_nats() {
-        assert_eq!(typed("fn add(a, b) { a + b } add"), Ok("(Nat, Nat) -> Nat".into()));
-        assert_eq!(typed("fn less(a, b) { a < b } less"), Ok("(Nat, Nat) -> Bool".into()));
+        assert_eq!(typed("fn add(a, b) { a + b } add"), Ok("(Int, Int) -> Int".into()));
+        assert_eq!(typed("fn less(a, b) { a < b } less"), Ok("(Int, Int) -> Bool".into()));
     }
 
     #[test]
     fn a_deferred_operand_of_another_type_cannot_be_ordered_or_added() {
-        assert_eq!(typed("(|a, b| a < b)([1], [2])"), Err("cannot order values of type `List<Nat>` with `<`".into()));
-        assert_eq!(typed("(|a, b| a + b)([1], [2])"), Err("cannot add values of type `List<Nat>` with `+`".into()));
+        assert_eq!(typed("(|a, b| a < b)([1], [2])"), Err("cannot order values of type `List<Int>` with `<`".into()));
+        assert_eq!(typed("(|a, b| a + b)([1], [2])"), Err("cannot add values of type `List<Int>` with `+`".into()));
         assert_eq!(
             typed("(|a, b| { let mut x = a; x += b; x })(true, false)"),
             Err("cannot add values of type `Bool` with `+=`".into())
@@ -4670,7 +5171,12 @@ mod enum_tests {
         assert_eq!(at("\"a\" + \"b\""), Some(Ty::String));
         assert_eq!(at("s += \"c\";"), Some(Ty::String));
         assert_eq!(at("s < \"d\""), Some(Ty::String));
-        assert_eq!(node_types(&parse("1 + 2 < 3").0.unwrap()).values().collect::<Vec<_>>(), [&Ty::Nat, &Ty::Nat]);
+        let ops: Vec<_> = node_types(&parse("1 + 2 < 3").0.unwrap())
+            .into_iter()
+            .filter(|((_, site), _)| *site == TypedSite::Operands)
+            .map(|(_, ty)| ty)
+            .collect();
+        assert_eq!(ops, [Ty::Int, Ty::Int]);
     }
 
     #[test]
@@ -4682,8 +5188,8 @@ mod enum_tests {
             types.get(&(Span::new(start, start + call.len()), TypedSite::Receiver)).map(crate::ty::show)
         };
         assert_eq!(receiver("\"ab\".len()"), Some("String".into()));
-        assert_eq!(receiver("[1].len()"), Some("List<Nat>".into()));
-        assert_eq!(receiver("3.to_string()"), Some("Nat".into()));
+        assert_eq!(receiver("[1].len()"), Some("List<Int>".into()));
+        assert_eq!(receiver("3.to_string()"), Some("Int".into()));
         assert_eq!(typed(src), Ok("(Nat, Nat, String)".into()));
     }
 
@@ -4693,9 +5199,9 @@ mod enum_tests {
             typed("let f = |s| s.len(); 1"),
             Err("the type of this value must be known here to call `len`; add a type annotation".into())
         );
-        assert_eq!(typed("3.len()"), Err("no method `len` on `Nat`".into()));
+        assert_eq!(typed("3.len()"), Err("no method `len` on `{integer}`".into()));
         assert_eq!(typed("let f = |s: String| s.len(); f"), Ok("(String) -> Nat".into()));
-        assert_eq!(typed("fn len(s) { 7 } \"12\".len()"), Ok("Nat".into()));
+        assert_eq!(typed("fn len(s) { 7 } \"12\".len()"), Ok("Int".into()));
     }
 
     /// Each part a `return` may leave unread has its type recorded, and a tuple around one does not: a
@@ -4743,5 +5249,45 @@ mod enum_tests {
         };
         let (small, large) = (work(40), work(80));
         assert!(large <= 5 * small, "{small} type nodes resolved at 40 levels, {large} at 80");
+    }
+
+    #[test]
+    fn integer_literal_inference_and_defaulting() {
+        assert_eq!(typed("let x = 5; x"), Ok("Int".into()));
+        assert_eq!(typed("let x: Nat = 5; x"), Ok("Nat".into()));
+        assert_eq!(typed("let xs = [1]; let mut i = 0; while i < xs.len() { i += 1; } i"), Ok("Nat".into()));
+        assert!(typed("let x = 5; let a: Nat = x; let b: Int = x; (a, b)").is_err());
+        let b_err = typed("let b: Bool = 5; b").unwrap_err();
+        assert!(b_err.contains("found `{integer}`"), "got: {b_err}");
+        let id_err = typed("fn id<T>(x: T) -> T { 1 } 0").unwrap_err();
+        assert!(id_err.contains("found `{integer}`"), "got: {id_err}");
+        let oor_err = typed("let x = 9223372036854775808; x").unwrap_err();
+        assert!(oor_err.contains("out of range"), "got: {oor_err}");
+        assert_eq!(typed("let x: Nat = 9223372036854775808; x"), Ok("Nat".into()));
+        assert_eq!(typed("let x = -9223372036854775808; x"), Ok("Int".into()));
+    }
+
+    #[test]
+    fn deferred_methods_and_ranges() {
+        assert_eq!(typed("let n: Nat = [1, 2, 3].sum(); n"), Ok("Nat".into()));
+        assert_eq!(typed("fn f(xs) { xs.sum() } f"), Ok("(List<Int>) -> Int".into()));
+        assert_eq!(
+            typed("fn total(xss) { xss.map(|xs| xs.sum()).sum() } total"),
+            Ok("(List<List<Int>>) -> Int".into())
+        );
+        assert_eq!(typed("let xs = [1]; xs.len() + (0..(match 0 { _ => 2 })).sum()"), Ok("Nat".into()));
+        assert_eq!(typed("-3..=3"), Ok("List<Int>".into()));
+        assert_eq!(typed("let xs = [1]; 0..xs.len()"), Ok("List<Nat>".into()));
+    }
+
+    #[test]
+    fn ml_integer_mismatch_does_not_quote_integer() {
+        let (prog, ds) =
+            Language::Ml.parse("let f (x : bool) = x = 1\nlet main = f true\n", crate::language::ParseFor::Run);
+        assert!(ds.is_empty(), "parse errors: {ds:?}");
+        let err = result_type(&prog.unwrap()).unwrap_err();
+        let msg = &err[0].message;
+        assert!(msg.contains("{integer}"), "got: {msg}");
+        assert!(!msg.contains("'{integer}"), "got: {msg}");
     }
 }

@@ -186,16 +186,25 @@ i4:                                               ; preds = %i3
 i5:                                               ; preds = %i4
   %r1.v = load i64, ptr %r1, align 8
   %r2.v = load i64, ptr %r2, align 8
-  %sadd = call i64 @llvm.uadd.sat.i64(i64 %r1.v, i64 %r2.v)
-  store i64 %sadd, ptr %rr, align 8
-  br label %i6
+  %addo = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %r1.v, i64 %r2.v)
+  %res = extractvalue { i64, i1 } %addo, 0
+  %ovf = extractvalue { i64, i1 } %addo, 1
+  br i1 %ovf, label %trap, label %cont
 
-i6:                                               ; preds = %i5
+i6:                                               ; preds = %cont
   %rr.v = load i64, ptr %rr, align 8
   ret i64 %rr.v
 
-exit:                                             ; No predecessors!
+exit:                                             ; preds = %trap
   ret i64 0
+
+trap:                                             ; preds = %i5
+  %trap1 = call i64 @rt_trap(ptr %0, i64 0)
+  br label %exit
+
+cont:                                             ; preds = %i5
+  store i64 %res, ptr %rr, align 8
+  br label %i6
 }
 
 attributes #0 = { nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none) }
@@ -386,16 +395,25 @@ i4:                                               ; preds = %i3
 i5:                                               ; preds = %i4
   %r1.v = load i64, ptr %r1, align 8
   %r2.v = load i64, ptr %r2, align 8
-  %sadd = call i64 @llvm.uadd.sat.i64(i64 %r1.v, i64 %r2.v)
-  store i64 %sadd, ptr %rr, align 8
-  br label %i6
+  %addo = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %r1.v, i64 %r2.v)
+  %res = extractvalue { i64, i1 } %addo, 0
+  %ovf = extractvalue { i64, i1 } %addo, 1
+  br i1 %ovf, label %trap, label %cont
 
-i6:                                               ; preds = %i5
+i6:                                               ; preds = %cont
   %rr.v = load i64, ptr %rr, align 8
   ret i64 %rr.v
 
-exit:                                             ; No predecessors!
+exit:                                             ; preds = %trap
   ret i64 0
+
+trap:                                             ; preds = %i5
+  %trap1 = call i64 @rt_trap(ptr %0, i64 0)
+  br label %exit
+
+cont:                                             ; preds = %i5
+  store i64 %res, ptr %rr, align 8
+  br label %i6
 }
 
 attributes #0 = { nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none) }
@@ -587,16 +605,25 @@ i4:                                               ; preds = %i3
 i5:                                               ; preds = %i4
   %r1.v = load i64, ptr %r1, align 8
   %r2.v = load i64, ptr %r2, align 8
-  %sadd = call i64 @llvm.uadd.sat.i64(i64 %r1.v, i64 %r2.v)
-  store i64 %sadd, ptr %rr, align 8
-  br label %i6
+  %addo = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %r1.v, i64 %r2.v)
+  %res = extractvalue { i64, i1 } %addo, 0
+  %ovf = extractvalue { i64, i1 } %addo, 1
+  br i1 %ovf, label %trap, label %cont
 
-i6:                                               ; preds = %i5
+i6:                                               ; preds = %cont
   %rr.v = load i64, ptr %rr, align 8
   ret i64 %rr.v
 
-exit:                                             ; No predecessors!
+exit:                                             ; preds = %trap
   ret i64 0
+
+trap:                                             ; preds = %i5
+  %trap1 = call i64 @rt_trap(ptr %0, i64 0)
+  br label %exit
+
+cont:                                             ; preds = %i5
+  store i64 %res, ptr %rr, align 8
+  br label %i6
 }
 
 attributes #0 = { nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none) }

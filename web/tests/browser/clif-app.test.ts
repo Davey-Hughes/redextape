@@ -87,7 +87,7 @@ describe('the CLIF view in the app', () => {
 
     // THE FIVE ROWS WHOSE SRCLOC IS 13, read from the listing as built, and no other row of it.
     const pc13 = await rowsShowing('pc13')
-    expect([...pc13.keys()]).toEqual([177, 178, 181, 184, 185])
+    expect([...pc13.keys()]).toEqual([184, 185, 188, 191, 192])
     const rxmRow = rxm().querySelector<HTMLElement>('.rxm-row:has(.rxm-pc)') as HTMLElement
     for (const [row, offset] of pc13) {
       expect(Math.abs(offset - pcOffset(rxmRow)), `row ${row}'s pc column`).toBeLessThanOrEqual(1)
@@ -121,7 +121,7 @@ describe('the CLIF view in the app', () => {
           await waitForStep(step, `the CLIF view to reach step ${step}`)
         }
         const values = [...clif().querySelectorAll<HTMLElement>('.rxm-register')]
-        expect(values).toHaveLength(17)
+        expect(values).toHaveLength(18)
         const v1 = values.find((r) => r.querySelector('dt')?.textContent === 'v1')
         const dd = v1?.querySelector('dd')
         expect(dd?.firstChild?.textContent).toBe('2')
@@ -132,15 +132,15 @@ describe('the CLIF view in the app', () => {
         expect(frames[0]?.querySelector('.rxm-callee')?.textContent).toBe('u0:16 fact.0')
         expect(clif().querySelectorAll('.rxm-cell-line')).toHaveLength(0)
 
-        // THE FRAME'S `next` is the subtraction lowered from pc 11.
+        // THE FRAME'S `next` is the overflow-guard branch of the subtraction lowered from pc 11.
         const next = clif().querySelector<HTMLElement>('.clif-row.is-next')
-        expect(next?.getAttribute('aria-rowindex')).toBe('169')
+        expect(next?.getAttribute('aria-rowindex')).toBe('171')
         expect(pcOf(next)).toBe('pc11')
-        expect(textOf(next).endsWith('v27 = isub.i64 v24, v26')).toBe(true)
+        expect(textOf(next).endsWith('brif v27, block18, block19')).toBe(true)
 
         // AT THE RUN'S END NOTHING RUNS NEXT, though the frame still stands at its last instruction.
         await click(clif().querySelector('.controls .to-newest') as HTMLButtonElement)
-        await waitForStep(189, "the CLIF view to reach the run's end")
+        await waitForStep(185, "the CLIF view to reach the run's end")
         expect(clif().querySelector('.clif-row.is-next')).toBeNull()
       }
       // Drain the body before retry: an in-flight click can outlive the test, but its bound fits the cleanup hook.

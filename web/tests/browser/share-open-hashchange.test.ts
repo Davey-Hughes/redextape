@@ -122,7 +122,7 @@ describe('a whole link pasted into an open page', () => {
   // **THE UNDO IS USED BEFORE ANY WAIT ON THE LINK'S COMPILE**, which would spend the seconds it is offered for.
   it('puts back the program, the workspace and the view the split added, on undo', async () => {
     await userEvent.click(undoButton() as HTMLButtonElement)
-    expect(view.state.doc.toString()).toBe('let x = 40; x + 2')
+    expect(view.state.doc.toString()).toBe('let x: Nat = 40; x + 2')
     expect(encodingShown()).toBe('unary')
     expect(workspaceName()).toBe('Explorer ▾')
     expect(leaves(), 'the undo put back no view the split added').toContain(added)
@@ -169,7 +169,7 @@ describe('a whole link pasted into an open page', () => {
    * `share-open-latest.test.ts`'s case, not this one.
    */
   it('offers the later open’s undo when a second link opens', async () => {
-    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'let x = 40; x + 2' } })
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'let x: Nat = 40; x + 2' } })
     await paste(await encodeLink(LINK), () => view.state.doc.toString() === LINKED, 'the first open')
     await paste(await encodeLink({ ...LINK, program: OTHER }), () => view.state.doc.toString() === OTHER, 'the second')
     await userEvent.click(undoButton() as HTMLButtonElement)

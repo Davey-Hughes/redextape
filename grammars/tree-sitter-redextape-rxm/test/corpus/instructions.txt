@@ -125,3 +125,87 @@ a fail instruction, its message one string holding a comma, a semicolon and a qu
   (comment)
   (fail_instruction
     message: (string)))
+
+================================================================================
+the signed integer instructions and negative immediates
+================================================================================
+
+    ili	r0, #-5
+    ili	r1, #-9223372036854775808
+    ili	r2, #7
+    n2i	r3, r0
+    i2n	r4, r3
+    iadd	r5, r0, r1
+    isub	r5, r0, r1
+    imul	r5, r0, r1
+    idiv	r5, r0, r1
+    imod	r5, r0, r1
+    icmpeq	r5, r0, r1
+    icmpne	r5, r0, r1
+    icmplt	r5, r0, r1
+    icmple	r5, r0, r1
+    icmpgt	r5, r0, r1
+    icmpge	r5, r0, r1
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (imm_instruction
+    (register)
+    (immediate))
+  (imm_instruction
+    (register)
+    (immediate))
+  (imm_instruction
+    (register)
+    (immediate))
+  (reg_reg_instruction
+    (register)
+    (register))
+  (reg_reg_instruction
+    (register)
+    (register))
+  (reg_reg_reg_instruction
+    (register)
+    (register)
+    (register))
+  (reg_reg_reg_instruction
+    (register)
+    (register)
+    (register))
+  (reg_reg_reg_instruction
+    (register)
+    (register)
+    (register))
+  (reg_reg_reg_instruction
+    (register)
+    (register)
+    (register))
+  (reg_reg_reg_instruction
+    (register)
+    (register)
+    (register))
+  (reg_reg_reg_instruction
+    (register)
+    (register)
+    (register))
+  (reg_reg_reg_instruction
+    (register)
+    (register)
+    (register))
+  (reg_reg_reg_instruction
+    (register)
+    (register)
+    (register))
+  (reg_reg_reg_instruction
+    (register)
+    (register)
+    (register))
+  (reg_reg_reg_instruction
+    (register)
+    (register)
+    (register))
+  (reg_reg_reg_instruction
+    (register)
+    (register)
+    (register)))

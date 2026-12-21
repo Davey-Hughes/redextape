@@ -54,7 +54,7 @@ const CORPUS: &[&str] = &[
     "head([1, 2, 3])",
     "tail([1, 2, 3])",
     "is_empty(nil)",
-    "fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)",
+    "fn sum(n: Nat) -> Nat { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)",
     "fn add1(x) { x + 1 } fn pair_sum(a, b) { a + b } pair_sum(1, add1(2))",
     "fn apply2(f, x) { f(x) } fn add1(x) { x + 1 } apply2(add1, 5)",
     "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } fn add1(x) { x + 1 } [3, 1, 2].map(add1)",
@@ -117,7 +117,7 @@ fn the_corpus_leaves_both_tapes_well_formed() {
 fn deep_recursion_leaves_no_stack_residue() {
     for (name, enc) in encodings() {
         for src in [
-            "fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(8)",
+            "fn sum(n: Nat) -> Nat { if n == 0 { 0 } else { n + sum(n - 1) } } sum(8)",
             "fn is_even(n){ if n == 0 { true } else { is_odd(n - 1) } } fn is_odd(n){ if n == 0 { false } else { is_even(n - 1) } } is_even(7)",
             "fn s0(n){ if n == 0 { 0 } else { 1 + s1(n - 1) } } fn s1(n){ if n == 0 { 0 } else { 2 + s2(n - 1) } } fn s2(n){ if n == 0 { 0 } else { 4 + s0(n - 1) } } s0(4)",
         ] {
@@ -149,7 +149,7 @@ const LIVE_LOC_FRAME_DEMOS: &[&str] = &[
 #[test]
 fn live_loc_frames_leave_stack_empty_and_tapes_well_formed() {
     let recursive = [
-        "fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(8)",
+        "fn sum(n: Nat) -> Nat { if n == 0 { 0 } else { n + sum(n - 1) } } sum(8)",
         "fn is_even(n){ if n == 0 { true } else { is_odd(n - 1) } } fn is_odd(n){ if n == 0 { false } else { is_even(n - 1) } } is_even(7)",
         "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } fn add1(x) { x + 1 } [3, 1, 2].map(add1)",
     ];

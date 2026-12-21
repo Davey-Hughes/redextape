@@ -36,7 +36,7 @@ import { userPickWorkspace } from './user-event-fixture'
  * and in any order, and one that fails leaves the next its start.
  */
 
-const PROGRAM = 'fn double(n) { n + n } fn id(n) { n } let x = 20; id(double(x)) + 2'
+const PROGRAM = 'fn double(n: Nat) -> Nat { n + n } fn id(n: Nat) -> Nat { n } let x: Nat = 20; id(double(x)) + 2'
 
 type Box = {
   readonly name: string

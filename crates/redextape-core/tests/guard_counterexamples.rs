@@ -150,12 +150,8 @@ fn a_699_element_list_is_half_a_million_unshared_nodes_and_lowers() {
     let term = lower_src(&src);
 
     // The withdrawn bound was 300,000, so this working program is 1.66x over it.
-    assert_eq!(logical_size(&term), 497_691, "logical nodes in the 699-element list");
-
-    // Exactly 1.000x. Not "approximately": a list literal is a tree, so every denoted node is a real
-    // allocation and the two counts are the same integer. If these ever differ, the LOWERING started
-    // sharing and every number in this file is describing a different program.
-    assert_eq!(physical_size(&term), 497_691, "allocations — equal to the logical count, so 1.000x");
+    assert_eq!(logical_size(&term), 502_584, "logical nodes in the 699-element list");
+    assert_eq!(physical_size(&term), 502_584, "allocations — equal to the logical count, so 1.000x");
 
     // 0, not merely small. The successor guard measured sharing, and this program has none at all; it
     // is invisible to that guard in kind rather than in degree.
@@ -227,8 +223,8 @@ fn two_list_literals_score_four_shared_nodes_and_lower() {
     // Why 4 is so small: there is almost nothing to share. 513,061 denoted nodes over 513,053
     // allocations is 1.000x, within 8 nodes of a tree. A guard on sharing has no signal to read on a
     // term this shape, however expensive stepping it turns out to be.
-    assert_eq!(logical_size(&term), 513_061, "logical nodes in the two-list program");
-    assert_eq!(physical_size(&term), 513_053, "allocations — 8 fewer than the logical count, so 1.000x");
+    assert_eq!(logical_size(&term), 520_286, "logical nodes in the two-list program");
+    assert_eq!(physical_size(&term), 520_269, "allocations — 17 fewer than the logical count, so 1.000x");
 }
 
 /// Source to `Core`, through the same front end `run_tm_described` uses.
@@ -427,7 +423,7 @@ fn a_program_past_the_ceiling_reaches_the_caller_as_too_large() {
 /// subsequent `* 2` or `+ 1` costs one `Li` (the new literal) plus one `Bin`. That is 1 (`Li 300`) +
 /// 32 x 2 (`* 2`) + 194 x 2 (`+ 1`) + 1 (`Halt`) = 454.
 fn width_straddling_witness_src() -> String {
-    let mut s = String::from("300");
+    let mut s = String::from("let a: Nat = 300; a");
     for _ in 0..32 {
         s.push_str(" * 2");
     }

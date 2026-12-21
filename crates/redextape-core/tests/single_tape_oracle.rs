@@ -82,7 +82,7 @@ fn assert_single_tape_agrees_capped(src: &str, caps: Caps) {
 /// doc claims.
 #[test]
 fn the_single_tape_leg_agrees_on_small_programs() {
-    for src in ["3 - 5", "if 2 > 1 { 10 } else { 20 }", "cons(1, cons(2, nil))"] {
+    for src in ["let a: Nat = 3; a - 5", "if 2 > 1 { let a: Nat = 10; a } else { 20 }", "cons(1, cons(2, nil))"] {
         assert_single_tape_agrees(src);
     }
 }
@@ -126,7 +126,11 @@ fn the_single_tape_cost_table() {
     // step count, not the tape length, that this corpus is expensive in.
     const CAPS: Caps = Caps { steps: 400_000_000, cells: DEFAULT_CAPS.cells };
     println!("PAD = {PAD} (see this test's doc: `ratio` is pad-dependent, the last column is not)");
-    for src in ["1 + 2 * 3", "let x = 40; x + 2", "fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)"] {
+    for src in [
+        "1 + 2 * 3",
+        "let x: Nat = 40; x + 2",
+        "fn sum(n: Nat) -> Nat { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)",
+    ] {
         let (multi, single, blocks) = step_counts(src, CAPS);
         let ratio = single as f64 / multi as f64;
         let per_block = ratio / blocks as f64;

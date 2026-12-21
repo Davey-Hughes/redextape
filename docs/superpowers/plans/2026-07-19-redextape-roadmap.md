@@ -59981,3 +59981,38 @@ Five departures from the spec were recorded: no view refuses any pass because `l
 than 256 / 32; `--cranelift-opt` repeats last-wins while `--target` refuses repeats; and the agreement test leaves out
 `--reduce`, `--`, and `-o`. The site itself did not change: PR 2 splits Core-once and per-flag-set lowering/wasm/worker
 legs, and PR 3 adds the box UI, storage, and migration.
+
+#### SIGNED INTEGERS PR 5: FRONTENDS, `{integer}` INFERENCE, STDLIB, GRAMMARS AND WEB (2026-12-21 UTC, lane `signed-ints-pr5`, branched from `main` at `defcab61` (#341))
+
+The fifth leg of the signed-integer design (`docs/superpowers/specs/2026-12-17-signed-ints-design.md`, plan
+`docs/superpowers/plans/2026-12-21-signed-ints-pr5.md`) enables signed `Int` across the three surface languages,
+`{integer}` inference, casts, negative patterns, the standard libraries, hover, all five tree-sitter grammars, the CLI
+and the web app.
+
+##### WHAT LANDED
+
+- **Surface AST, parsing and desugaring.** `Expr::Neg`, `Expr::Cast` (`CastTarget`), `PatternKind::Int`, signed
+  `IntConsts` and `Ctor::Num(i128)` (handling `0`/`-0` collision in exhaustiveness), `i64::MIN` lowering, idempotent
+  casts and signed compound assignment with `Core::Demand` (`lower_compound_at`/`rebuild_at`). All three parsers accept
+  signed `Int`/`int`, unary minus (with OCaml unary `-` precedence in `.rxml`), negative patterns, rxC `(int)`/`(nat)`
+  casts and `char`/`enum` -> `int` conversions, and signed enum discriminants.
+- **`{integer}` inference, stdlib split and hover.** Unannotated integer literals infer as `{integer}`, unifying with
+  `Int` or `Nat` and defaulting to `Int` (`EqDefault::Int`), with deferred `let`, `method_pending`
+  (`sum`/`sort`/`to_string`), `range_pending`, `SettledDeadCode` and literal hover. The stdlib splits `library/int.rxt`
+  and `nat.rxt`, adds `parse_int` in `string.rxt`, splits `list_int.rxt`/`list_nat.rxt`, adds `range_int` in
+  `range.rxt`, adds `strcmp` and the `#336` helpers in `list.rxc`, and adds negative guards in `list.rxml` and
+  `string.rxml`.
+- **Downstream crates, CLI and grammars.** Updated `redextape-lsp`, `redextape-clif`, `redextape-mc`, `redextape-native`
+  snapshots and Linux `size_baseline`, `redextape-cli` (`Backend::{Lambda,Tm}` help and `run_help.stdout`), and all five
+  tree-sitter grammars with rebuilt `.wasm` binaries, `grammars/capture-golden.json` and `grammars/wasm-manifest.json`.
+- **Web packages and tests.** Rebuilt all six `pkg*` WASM bundles and `web/bindings/`, updated `web/src/llvm-view.ts`
+  and `web/tests/node/llvm-package.test.ts` for `trap\d*` block labels beside `cont\d*`, updated node/browser fixtures
+  for default signed `Int` (including `Nat` annotations on unary-42 browser fixtures and `Int` bounds in
+  `big-literals.test.ts`), updated `web/src/examples.ts` outcomes for `parse-digits.rxc` (unary TM declined) and
+  `first-big.rxml` (unary TM capped), and added signed `Int` coverage in `llvm-package.test.ts`, `clif-package.test.ts`
+  and `shapes.test.ts`.
+
+##### WHAT REMAINS FOR LATER SIGNED-INTS PRS
+
+- Examples, language guide and docs pass (`signed-ints-pr6`), including whether `sum-to.rxt` (`FIRST_LOAD`) keeps default
+  `Int` (currently filling the initial `HISTORY_BYTES` λ window before step 1,501) or annotates `Nat`.

@@ -304,7 +304,7 @@ cont31:                                           ; preds = %i96
 
 cont34:                                           ; preds = %i99
   %a0.v35 = load i64, ptr %a0, align 8
-  %call36 = call i64 @"$list_sum.10"(ptr %0, i64 %a0.v35)
+  %call36 = call i64 @"$list_nat_sum.10"(ptr %0, i64 %a0.v35)
   store i64 %call36, ptr %rr, align 8
   call void @rt_leave(ptr %0)
   br label %i100
@@ -800,7 +800,7 @@ cont21:                                           ; preds = %i58
   br label %i59
 }
 
-define private i64 @"$list_sum.10"(ptr %0, i64 %1) {
+define private i64 @"$list_nat_sum.10"(ptr %0, i64 %1) {
 prologue:
   %a0 = alloca i64, align 8
   store i64 %1, ptr %a0, align 8
@@ -915,7 +915,7 @@ cont5:                                            ; preds = %i70
 
 cont8:                                            ; preds = %i72
   %a0.v9 = load i64, ptr %a0, align 8
-  %call = call i64 @"$list_sum.10"(ptr %0, i64 %a0.v9)
+  %call = call i64 @"$list_nat_sum.10"(ptr %0, i64 %a0.v9)
   store i64 %call, ptr %rr, align 8
   call void @rt_leave(ptr %0)
   br label %i73
@@ -1217,7 +1217,7 @@ cont31:                                           ; preds = %i96
 
 cont34:                                           ; preds = %i99
   %a0.v35 = load i64, ptr %a0, align 8
-  %call36 = call i64 @"$list_sum.10"(ptr %0, i64 %a0.v35)
+  %call36 = call i64 @"$list_nat_sum.10"(ptr %0, i64 %a0.v35)
   store i64 %call36, ptr %rr, align 8
   call void @rt_leave(ptr %0)
   br label %i100
@@ -1716,7 +1716,7 @@ cont21:                                           ; preds = %i58
 }
 
 ; Function Attrs: optsize
-define private i64 @"$list_sum.10"(ptr %0, i64 %1) #1 {
+define private i64 @"$list_nat_sum.10"(ptr %0, i64 %1) #1 {
 prologue:
   %a0 = alloca i64, align 8
   store i64 %1, ptr %a0, align 8
@@ -1831,7 +1831,7 @@ cont5:                                            ; preds = %i70
 
 cont8:                                            ; preds = %i72
   %a0.v9 = load i64, ptr %a0, align 8
-  %call = call i64 @"$list_sum.10"(ptr %0, i64 %a0.v9)
+  %call = call i64 @"$list_nat_sum.10"(ptr %0, i64 %a0.v9)
   store i64 %call, ptr %rr, align 8
   call void @rt_leave(ptr %0)
   br label %i73
@@ -2134,7 +2134,7 @@ cont31:                                           ; preds = %i96
 
 cont34:                                           ; preds = %i99
   %a0.v35 = load i64, ptr %a0, align 8
-  %call36 = call i64 @"$list_sum.10"(ptr %0, i64 %a0.v35)
+  %call36 = call i64 @"$list_nat_sum.10"(ptr %0, i64 %a0.v35)
   store i64 %call36, ptr %rr, align 8
   call void @rt_leave(ptr %0)
   br label %i100
@@ -2633,7 +2633,7 @@ cont21:                                           ; preds = %i58
 }
 
 ; Function Attrs: minsize optsize
-define private i64 @"$list_sum.10"(ptr %0, i64 %1) #1 {
+define private i64 @"$list_nat_sum.10"(ptr %0, i64 %1) #1 {
 prologue:
   %a0 = alloca i64, align 8
   store i64 %1, ptr %a0, align 8
@@ -2748,7 +2748,7 @@ cont5:                                            ; preds = %i70
 
 cont8:                                            ; preds = %i72
   %a0.v9 = load i64, ptr %a0, align 8
-  %call = call i64 @"$list_sum.10"(ptr %0, i64 %a0.v9)
+  %call = call i64 @"$list_nat_sum.10"(ptr %0, i64 %a0.v9)
   store i64 %call, ptr %rr, align 8
   call void @rt_leave(ptr %0)
   br label %i73

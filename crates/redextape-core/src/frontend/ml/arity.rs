@@ -158,7 +158,7 @@ impl Resolver {
                 self.expr(tail)?;
                 None
             }
-            Expr::Not { operand, .. } => {
+            Expr::Not { operand, .. } | Expr::Neg { operand, .. } | Expr::Cast { operand, .. } => {
                 self.expr(operand)?;
                 None
             }
@@ -226,7 +226,7 @@ impl Resolver {
             | Expr::Loop { .. }
             | Expr::Range { .. }
             | Expr::Fail { .. }
-            | Expr::NatConst { .. } => None,
+            | Expr::IntConst { .. } => None,
         })
     }
 

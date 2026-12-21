@@ -14,7 +14,7 @@ import { frame, idle, SHELL, stateTable, tmPane, tmWalk, until, walkInParts } fr
 
 let view: EditorView
 
-const SAMPLE = 'let x = 40; x + 2'
+const SAMPLE = 'let x: Nat = 40; x + 2'
 
 const rows = () => [...tmPane().querySelectorAll<HTMLElement>('.state-row')]
 const rowCount = () => Number(stateTable().getAttribute('aria-rowcount'))

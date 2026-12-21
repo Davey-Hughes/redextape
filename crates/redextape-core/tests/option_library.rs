@@ -108,7 +108,7 @@ fn redextape_and_rxml_ship_option_with_its_doc_line() {
 fn the_library_option_prints_and_types_as_a_declared_one() {
     assert_eq!(printed("Option::Some(3)").as_deref(), Ok("Some(3)"));
     let ty = result_type(&parse("[Option::Some(3), Option::None]").0.unwrap()).unwrap();
-    assert_eq!(redextape_core::ty::show(&ty), "List<Option<Nat>>");
+    assert_eq!(redextape_core::ty::show(&ty), "List<Option<Int>>");
 }
 
 #[test]
@@ -224,7 +224,7 @@ fn map_on_an_unknown_receiver_is_the_lists() {
 fn map_on_an_option_is_a_type_mismatch() {
     assert_eq!(
         printed("[4].first().map(|x| x + 1)"),
-        Err("type mismatch: expected `List<Nat>`, found `Option<Nat>`".to_string())
+        Err("type mismatch: expected `List<{integer}>`, found `Option<{integer}>`".to_string())
     );
 }
 
@@ -238,7 +238,7 @@ fn a_field_named_get_meets_the_library_method() {
 
 #[test]
 fn sort_takes_numbers_alone() {
-    assert_eq!(printed("['b', 'a'].sort()"), Err("type mismatch: expected `Nat`, found `Char`".to_string()));
+    assert_eq!(printed("['b', 'a'].sort()"), Err("no method `sort` on `List<Char>`".to_string()));
     assert_eq!(printed("['b', 'a'].map(|c| code(c)).sort().map(|n| char(n))").as_deref(), Ok("['a', 'b']"));
 }
 

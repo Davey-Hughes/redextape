@@ -4,7 +4,7 @@
 //! The checker reads no types. A constructor names its own signature: `true` and `false` make up
 //! `Bool`, a tuple of `n` parts is the only constructor of its type, `[]` and a cons make up a list,
 //! and an `enum`'s variants, in declaration order, make up that `enum`; a `struct` is the only
-//! constructor of its type, with its fields in declaration order. Nat, Char and String literals
+//! constructor of its type, with its fields in declaration order. Integer, Char and String literals
 //! have infinite signatures, so a column of them is complete only with a `_`. Typeck reports what
 //! `check` found only once a `match`'s arms typed cleanly, so a reported column holds constructors of
 //! one type; before then a column may mix types, and the result is dropped.
@@ -157,7 +157,7 @@ impl Sums {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ctor {
     Bool(bool),
-    Nat(u64),
+    Num(i128),
     Char(char),
     Str(String),
     /// A tuple of this many parts.
@@ -177,7 +177,7 @@ impl Ctor {
     #[must_use]
     pub fn arity(&self) -> usize {
         match self {
-            Ctor::Bool(_) | Ctor::Nat(_) | Ctor::Char(_) | Ctor::Str(_) | Ctor::Nil => 0,
+            Ctor::Bool(_) | Ctor::Num(_) | Ctor::Char(_) | Ctor::Str(_) | Ctor::Nil => 0,
             Ctor::Tuple(n) => *n,
             Ctor::Cons => 2,
             Ctor::Variant(sum, i) => sum.variants[*i].1,
@@ -195,7 +195,7 @@ impl Ctor {
             Ctor::Nil | Ctor::Cons => Some(vec![Ctor::Nil, Ctor::Cons]),
             Ctor::Variant(sum, _) => Some((0..sum.variants.len()).map(|i| Ctor::Variant(Arc::clone(sum), i)).collect()),
             Ctor::Record(rec) => Some(vec![Ctor::Record(Arc::clone(rec))]),
-            Ctor::Nat(_) | Ctor::Char(_) | Ctor::Str(_) => None,
+            Ctor::Num(_) | Ctor::Char(_) | Ctor::Str(_) => None,
         }
     }
 }
@@ -263,7 +263,8 @@ fn nodes(p: &Pattern, sums: &Sums) -> usize {
         PatternKind::Wildcard
         | PatternKind::Binding(_)
         | PatternKind::Nat(_)
-        | PatternKind::NatConst { .. }
+        | PatternKind::Int(_)
+        | PatternKind::IntConst { .. }
         | PatternKind::Bool(_)
         | PatternKind::Char(_)
         | PatternKind::Str(_)
@@ -303,7 +304,10 @@ pub fn lower(p: &Pattern, sums: &Sums) -> Option<Pat> {
     };
     Some(match &p.kind {
         PatternKind::Wildcard | PatternKind::Binding(_) => Pat::Wild,
-        PatternKind::Nat(n) | PatternKind::NatConst { value: n, .. } => Pat::Ctor(Ctor::Nat(*n), Vec::new()),
+        PatternKind::Nat(n) => Pat::Ctor(Ctor::Num(i128::from(*n)), Vec::new()),
+        PatternKind::Int(n) | PatternKind::IntConst { value: n, .. } => {
+            Pat::Ctor(Ctor::Num(i128::from(*n)), Vec::new())
+        }
         PatternKind::Bool(b) => Pat::Ctor(Ctor::Bool(*b), Vec::new()),
         PatternKind::Char(c) => Pat::Ctor(Ctor::Char(*c), Vec::new()),
         PatternKind::Str(chars) => Pat::Ctor(Ctor::Str(chars.iter().map(|(c, _)| *c).collect()), Vec::new()),
@@ -612,12 +616,12 @@ fn missed(heads: &[&Ctor]) -> Pat {
             None => Pat::Wild,
         },
         None => match first {
-            Ctor::Nat(_) => {
-                let mut n = 0u64;
-                while heads.contains(&&Ctor::Nat(n)) {
+            Ctor::Num(_) => {
+                let mut n = 0i128;
+                while heads.contains(&&Ctor::Num(n)) {
                     n += 1;
                 }
-                Pat::Ctor(Ctor::Nat(n), Vec::new())
+                Pat::Ctor(Ctor::Num(n), Vec::new())
             }
             _ => Pat::Wild,
         },
@@ -685,7 +689,7 @@ fn write(out: &mut String, p: &Pat) {
         }
         Pat::Ctor(c, fields) => match c {
             Ctor::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-            Ctor::Nat(n) => out.push_str(&n.to_string()),
+            Ctor::Num(n) => out.push_str(&n.to_string()),
             Ctor::Char(ch) => {
                 out.push('\'');
                 crate::escape::write_code(out, u64::from(*ch), '\'');
@@ -962,5 +966,37 @@ mod tests {
         let values = ["true"; 4].join(", ");
         let src = format!("match ({values}) {{ ({parts}) => 1, _ => 2 }}");
         assert_eq!(report(&src).unwrap().unreachable, vec![1]);
+    }
+
+    #[test]
+    fn zero_and_negative_zero_patterns_collide() {
+        let s = crate::span::Span::new(0, 1);
+        let p_nat_zero = Pattern { kind: PatternKind::Nat(0), span: s };
+        let p_int_zero = Pattern { kind: PatternKind::Int(0), span: s };
+        let p_wild = Pattern { kind: PatternKind::Wildcard, span: s };
+        let report =
+            check(&[(&p_nat_zero, false), (&p_int_zero, false), (&p_wild, false)], &Sums::default()).expect("checks");
+        assert_eq!(report.unreachable, vec![1]);
+        assert_eq!(report.missing, None);
+
+        let p_min = Pattern { kind: PatternKind::Int(i64::MIN), span: s };
+        let p_max = Pattern { kind: PatternKind::Nat(u64::MAX), span: s };
+        assert_eq!(lower(&p_min, &Sums::default()), Some(Pat::Ctor(Ctor::Num(i128::from(i64::MIN)), Vec::new())));
+        assert_eq!(lower(&p_max, &Sums::default()), Some(Pat::Ctor(Ctor::Num(i128::from(u64::MAX)), Vec::new())));
+        let distinct = check(&[(&p_min, false), (&p_max, false), (&p_wild, false)], &Sums::default()).expect("checks");
+        assert!(distinct.unreachable.is_empty());
+        assert_eq!(distinct.missing, None);
+
+        let p_const_neg_one = Pattern { kind: PatternKind::IntConst { name: "NEG".into(), value: -1 }, span: s };
+        let p_int_neg_one = Pattern { kind: PatternKind::Int(-1), span: s };
+        assert_eq!(lower(&p_const_neg_one, &Sums::default()), Some(Pat::Ctor(Ctor::Num(-1), Vec::new())));
+        let collides = check(&[(&p_int_neg_one, false), (&p_const_neg_one, false), (&p_wild, false)], &Sums::default())
+            .expect("checks");
+        assert_eq!(collides.unreachable, vec![1]);
+        assert_eq!(collides.missing, None);
+        let vs_max =
+            check(&[(&p_max, false), (&p_const_neg_one, false), (&p_wild, false)], &Sums::default()).expect("checks");
+        assert!(vs_max.unreachable.is_empty());
+        assert_eq!(vs_max.missing, None);
     }
 }

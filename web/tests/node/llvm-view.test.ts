@@ -229,15 +229,15 @@ describe('what the view says while it has no rows', () => {
   })
 
   /**
-   * **A STEP IS ONE RXM INSTRUCTION, ITS BLOCK AND ITS `cont` BLOCKS** (`llvmMarks`): the description says so, ties
-   * the outline to the instruction about to run, since the words *runs next* are for a screen reader alone, and says
-   * the tint is a part of the source's instructions, with no word that every tinted line has run or is a step of its
-   * own.
+   * **A STEP IS ONE RXM INSTRUCTION, ITS BLOCK AND ITS `cont` OR `trap` BLOCKS** (`llvmMarks`): the description says
+   * so, ties the outline to the instruction about to run, since the words *runs next* are for a screen reader alone,
+   * and says the tint is a part of the source's instructions, with no word that every tinted line has run or is a step
+   * of its own.
    */
   it('says that a step is one rxm instruction, what is outlined and what is tinted', () => {
     const steps = LLVM_COPY.steps
     expect(steps).toMatch(/\ba step runs one rxm instruction, not one line\b/i)
-    expect(steps).toMatch(/\bcont block/)
+    expect(steps).toMatch(/\bcont or trap block/)
     expect(steps).toMatch(/the outlined label is the instruction about to run/i)
     expect(steps).toMatch(/tinted lines are those of every rxm instruction written for the same part of the source/)
     expect(steps, 'a sighted reader sees no words runs next').not.toMatch(/reads runs next/i)
@@ -372,7 +372,7 @@ describe('the tokens of a line', () => {
       'imm 0',
     ])
     // EVERY PREDICATE THE WRITER PRINTS, not only those the examples reach (the every-example case below).
-    for (const predicate of ['eq', 'ne', 'ult', 'ule', 'ugt', 'uge'])
+    for (const predicate of ['eq', 'ne', 'ult', 'ule', 'ugt', 'uge', 'slt', 'sle', 'sgt', 'sge'])
       expect(coloured(`  %c = icmp ${predicate} i64 %a, %b`), predicate).toEqual([
         'reg %c',
         'punct =',
@@ -640,7 +640,7 @@ describe('the tokens of every example', () => {
       if (predicate !== undefined) predicates.add(predicate.text)
     }
     expect([...opcodes].sort()).toEqual([...OPCODES].sort())
-    expect([...predicates].sort()).toEqual(['eq', 'ne', 'uge', 'ugt', 'ule', 'ult'])
+    expect([...predicates].sort()).toEqual(['eq', 'ne', 'sge', 'sgt', 'ugt', 'ule', 'ult'])
   })
 
   it('leaves plain only the words this list names, so a form new to the writer shows up here', () => {

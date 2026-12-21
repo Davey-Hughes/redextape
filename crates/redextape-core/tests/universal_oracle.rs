@@ -93,9 +93,8 @@ fn assert_program_agrees(src: &str, enc: EncodingKind, width: Option<usize>, cap
 
 #[test]
 fn the_universal_leg_agrees_on_small_programs() {
-    assert_program_agrees("3 - 5", EncodingKind::Unary, None, DEFAULT_CAPS);
     assert_program_agrees("3 - 5", EncodingKind::Binary, None, DEFAULT_CAPS);
-    assert_program_agrees("if 2 > 1 { 10 } else { 20 }", EncodingKind::Binary, None, DEFAULT_CAPS);
+    assert_program_agrees("-2", EncodingKind::Unary, None, DEFAULT_CAPS);
 }
 
 /// A lowered machine that overflows its field width halts in its rule-less `overflow` state, which is not an
@@ -109,8 +108,12 @@ fn a_program_that_overflows_its_field_width_halts_stuck() {
 }
 
 #[test]
-#[ignore = "slow tier: 2 to 7 seconds each in the dev profile; run via scripts/check-slow.sh"]
+#[ignore = "slow tier: exceeds DEFAULT_CAPS (5M UTM steps) in the dev profile; run via scripts/check-slow.sh"]
 fn the_universal_leg_agrees_on_the_rest_of_the_small_programs() {
+    // Under signed `Int`, these exceed `DEFAULT_CAPS` (5M): `3 - 5` Unary is ~34.5M UTM steps and
+    // `if 2 > 1 { 10 } else { 20 }` Binary is ~12.4M UTM steps.
+    assert_program_agrees("3 - 5", EncodingKind::Unary, None, UTM_CAPS);
+    assert_program_agrees("if 2 > 1 { 10 } else { 20 }", EncodingKind::Binary, None, UTM_CAPS);
     assert_program_agrees("if 2 > 1 { 10 } else { 20 }", EncodingKind::Unary, None, UTM_CAPS);
     for enc in [EncodingKind::Unary, EncodingKind::Binary] {
         assert_program_agrees("cons(1, cons(2, nil))", enc, None, UTM_CAPS);
@@ -122,7 +125,12 @@ fn the_universal_leg_agrees_on_the_rest_of_the_small_programs() {
 #[ignore = "slow tier: 7.3 billion UTM steps under unary; run via scripts/check-slow.sh"]
 fn the_universal_leg_agrees_on_sum_five() {
     for enc in [EncodingKind::Unary, EncodingKind::Binary] {
-        assert_program_agrees("fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)", enc, None, UTM_CAPS);
+        assert_program_agrees(
+            "fn sum(n: Nat) -> Nat { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)",
+            enc,
+            None,
+            UTM_CAPS,
+        );
     }
 }
 

@@ -58,8 +58,8 @@ Three layers, none of which is the same evidence twice: `tree-sitter test`, whic
 
 | layer | what it does |
 |---|---|
-| `tree-sitter test` | fifty-eight tree-shape cases under `test/corpus/`, for structure the differential cannot see |
-| `mini::CORPUS` in `src/mini.rs` | thirty-five hand-written programs, including type annotations, early exits, `loop` with `break` values, list loops, ranges, compound assignment, `match`, `panic`, `assert`, variant patterns, `if let`, `while let` and struct patterns — compared span for span |
+| `tree-sitter test` | sixty tree-shape cases under `test/corpus/`, for structure the differential cannot see |
+| `mini::CORPUS` in `src/mini.rs` | thirty-six hand-written programs, including type annotations, early exits, `loop` with `break` values, list loops, ranges, compound assignment, `match`, `panic`, `assert`, variant patterns, `if let`, `while let`, struct patterns, unary `-` and negative integer patterns — compared span for span |
 | `tests/generated.rs` | proptest over `arb_expr_over`, 256 generated programs per run, same comparison |
 
 A fourth runs in a browser, against the artefact `web/` loads. The crate above compiles `parser.c`
@@ -405,7 +405,7 @@ The grammar table key must be `snake_case`; `redextape` qualifies.
 
 ## What the grammar covers
 
-`grammar.js` is 537 lines. Statements: `let` (with `mut` and an optional `: T`, or a tuple or struct pattern), `fn` (with
+`grammar.js` is 540 lines. Statements: `let` (with `mut` and an optional `: T`, or a tuple or struct pattern), `fn` (with
 optional `<T, …>` type parameters, parameters that are names or tuple, parenthesized or struct patterns, parameter
 types and `-> R`),
 `struct` declarations (with optional type parameters and `name: T` fields), `while` and `while let`, `for` with a name or a pattern over a list or
@@ -414,8 +414,8 @@ expression statements, `assert` with a condition and optional string message, `e
 with no `;` after them (including grouped `match` statements), and blocks.
 Expressions: non-associative ranges (`..` and `..=` below `||`), binary operators (`||`, `&&`,
 comparisons, `+`, `-`, `*`) with the front end's precedence,
-prefix `!`, calls, method calls (UFCS chains), `if` and `if let` with or without `else` and `else if` chains,
-`loop` blocks, `break` and `return` with or without a value, `continue`, `match` with arms, guards and patterns (literals, names,
+prefix `!` and `-`, calls, method calls (UFCS chains), `if` and `if let` with or without `else` and `else if` chains,
+`loop` blocks, `break` and `return` with or without a value, `continue`, `match` with arms, guards and patterns (literals including negative integers, names,
 tuples, lists with a `..` or `name @ ..` rest, enum variants with their fields, struct patterns
 (`P { x, y: p, .. }` and `E {}`), `|` alternatives and parentheses), closures (`|x| …` and
 `|| …`), list literals, tuples of

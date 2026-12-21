@@ -2,7 +2,7 @@ import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it, onTestFinished } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { STORAGE_KEY } from '../../src/appearance'
-import fact from '../../src/examples/fact.rxt?raw'
+import factRaw from '../../src/examples/fact.rxt?raw'
 import { columnsAt, LANES, LINE_HEIGHT } from '../../src/lambda-body'
 import { OVERSCAN, ROW_HEIGHT } from '../../src/tm-pane'
 import { hearSessionWorkers, requestsOf } from './clif-fixture'
@@ -32,6 +32,7 @@ import {
 import { lambdaSettled } from './lambda-text'
 import { pressStop, runPast } from './user-event-fixture'
 
+const fact = factRaw.replace('fn fact(n)', 'fn fact(n: Nat) -> Nat')
 const LAMBDA_DECLINES = 'let mut n = 1; fn apply0(g) { g(0) } let f = |x| x + n; n = 10; apply0(f)'
 
 // Section citations here are the 5a-ii design's unless they name another.
@@ -43,8 +44,8 @@ const LAMBDA_DECLINES = 'let mut n = 1; fn apply0(g) { g(0) } let f = |x| x + n;
 // defunctionalized call sites downstream of it do.
 const BIG = `fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } }
 fn fold(xs, acc, f) { if is_empty(xs) { acc } else { fold(tail(xs), f(acc, head(xs)), f) } }
-fn add(a, b) { a + b }
-fn add1(x) { x + 1 }
+fn add(a: Nat, b: Nat) -> Nat { a + b }
+fn add1(x: Nat) -> Nat { x + 1 }
 fold([3, 1, 2].map(add1), 0, add)`
 
 let view: EditorView
@@ -166,7 +167,7 @@ describe('the app, end to end', () => {
    * end-to-end claim this test is about.
    */
   it('colours keywords once the grammar lands, and reports all three legs', async () => {
-    retype(view, 'let x = 40; x + 2')
+    retype(view, 'let x: Nat = 40; x + 2')
 
     await until(() => document.querySelector('.tok-keyword') !== null, 'the source editor to colour `let`')
     expect(document.querySelector('.tok-keyword')?.textContent).toBe('let')
@@ -276,7 +277,7 @@ describe('the app, end to end', () => {
     expect(resultsText()).not.toContain('declined')
 
     // Leave the buffer as the other tests found it, for the tests after this one.
-    retype(view, 'let x = 40; x + 2')
+    retype(view, 'let x: Nat = 40; x + 2')
     await until(() => resultsText().includes('reductions'))
   })
 
@@ -288,7 +289,7 @@ describe('the app, end to end', () => {
   // offers registered names — this test renames one of its choices to a name it does not, and presses it as a user's
   // own click would, so the choice reaches `main.ts` by the group's real handler, not a synthesized substitute for it.
   it('recovers from a worker-error without killing the editor', async () => {
-    await settled(view, 'let x = 40; x + 2')
+    await settled(view, 'let x: Nat = 40; x + 2')
 
     const choice = encodingGroups()[0]?.querySelector<HTMLButtonElement>('[role="radio"][data-value="binary"]')
     expect(choice).toBeDefined()
@@ -307,7 +308,7 @@ describe('the app, end to end', () => {
     // a compile. Restore a real encoding first — the choice itself is not what this branch is about.
     choice.dataset.value = 'binary'
     encodingGroups()[0]?.querySelector<HTMLButtonElement>('[role="radio"][data-value="unary"]')?.click()
-    retype(view, 'let x = 40; x + 2')
+    retype(view, 'let x: Nat = 40; x + 2')
     await until(() => resultsText().includes('reductions'))
     expect(resultsText()).toContain('7 reductions')
   })
@@ -319,9 +320,9 @@ describe('the app, end to end', () => {
   // stale `.linked` would then be naming a construct resolved against the PREVIOUS compile's index, against
   // a view now showing a different one.
   it('clears the link mark when an encoding chosen recompiles with no document change', async () => {
-    await settled(view, 'let x = 40; x + 2')
+    await settled(view, 'let x: Nat = 40; x + 2')
 
-    linkAt(view, 'let x = 40; x + 2'.indexOf('x + 2'))
+    linkAt(view, 'let x: Nat = 40; x + 2'.indexOf('x + 2'))
     const linked = document.querySelector('.cm-editor .linked')
     expect(linked).not.toBeNull()
     expect(linked?.textContent).not.toBe('')
@@ -343,7 +344,7 @@ describe('the app, end to end', () => {
 
     // Leave the encoding and buffer as the other tests found them.
     encodingGroups()[0]?.querySelector<HTMLButtonElement>('[role="radio"][data-value="unary"]')?.click()
-    await settled(view, 'let x = 40; x + 2')
+    await settled(view, 'let x: Nat = 40; x + 2')
   })
 
   // THE COMMON PATH, NOT AN EDGE CASE. A substantial share of clickable constructs emit no machine states
@@ -361,11 +362,11 @@ describe('the app, end to end', () => {
     // No block can light for a construct that owns none.
     expect(linkedRowCount()).toBe(0)
 
-    await settled(view, 'let x = 40; x + 2')
+    await settled(view, 'let x: Nat = 40; x + 2')
   })
 
   it('clicking a state row lights the source construct that produced it', async () => {
-    await settled(view, 'let x = 40; x + 2')
+    await settled(view, 'let x: Nat = 40; x + 2')
     const table = document.querySelector<HTMLElement>('[data-leaf="tm-0"] .state-table')
     expect(table).not.toBeNull()
     if (!table) return
@@ -405,7 +406,7 @@ describe('the app, end to end', () => {
   // well past its first page before clicking, and proves IDENTITY: the row that lights must be the one
   // whose name was clicked, not merely that some row lit.
   it('a linked row is the row it claims to be, through the virtualized offset', async () => {
-    await settled(view, 'let x = 40; x + 2')
+    await settled(view, 'let x: Nat = 40; x + 2')
     const table = document.querySelector<HTMLElement>('[data-leaf="tm-0"] .state-table')
     expect(table).not.toBeNull()
     if (!table) return
@@ -545,7 +546,7 @@ describe('the app, end to end', () => {
     }
 
     it('steps the λ pane back and shows the same text it showed before', async () => {
-      await settled(view, 'let x = 40; x + 2')
+      await settled(view, 'let x: Nat = 40; x + 2')
       // Recording finished, and ⏭ puts the head on its newest step, 7.
       await toNewest('lambda')
       expect(stepText('lambda')).toContain('step 7')
@@ -601,7 +602,7 @@ describe('the app, end to end', () => {
     // The tree marks by node and has no span to slice, so the conversion from byte offsets to UTF-16 happens
     // only in the flat text a step shows before its tree arrives, and `lambda-body.test.ts` holds it there.
     it('marks the contractum the step produced, and nothing at step 0', async () => {
-      await settled(view, 'let x = 40; x + 2')
+      await settled(view, 'let x: Nat = 40; x + 2')
       await until(() => !stepText('lambda').includes('not run'))
       await toNewest('lambda')
       expect(stepText('lambda')).toContain('step 7')
@@ -633,14 +634,14 @@ describe('the app, end to end', () => {
     })
 
     it('shows five labelled tape rows with the head inside the window', async () => {
-      await settled(view, 'let x = 40; x + 2')
+      await settled(view, 'let x: Nat = 40; x + 2')
       const labels = [...document.querySelectorAll('[data-leaf="tm-0"] .tape-label')].map((e) => e.textContent)
       expect(labels).toEqual(['REG', 'WORK', 'STACK', 'HEAP', 'BOX'])
       expect(document.querySelectorAll('[data-leaf="tm-0"] .cell.head').length).toBe(5)
     })
 
     it('clears both panes when the program stops compiling, and says so rather than reading blank', async () => {
-      await settled(view, 'let x = 40; x + 2')
+      await settled(view, 'let x: Nat = 40; x + 2')
       expect(paneText('lambda')).not.toBe('')
       await settled(view, 'let x = ;')
       expect(paneText('lambda')).toBe('')
@@ -677,7 +678,7 @@ describe('the app, end to end', () => {
       await until(() => linkStatus() !== '')
       expect(linkStatus()).toContain('this program has no λ lowering, so no construct has a λ link')
 
-      await settled(view, 'let x = 40; x + 2')
+      await settled(view, 'let x: Nat = 40; x + 2')
     })
 
     // THE `'too-large'` λ LINK STATE IS NOT COVERED END TO END HERE. The attempt at its predecessor, `'truncated'`,
@@ -687,7 +688,7 @@ describe('the app, end to end', () => {
     // An `'ended'` run has nothing more to record (`controls.ts`'s `canRecordFurther` answers false for it), so
     // a continue button here would offer something that cannot work. There must be no button, not a disabled one.
     it('offers no continue affordance once a run has ended', async () => {
-      await settled(view, 'let x = 40; x + 2')
+      await settled(view, 'let x: Nat = 40; x + 2')
       const extend = document.querySelector<HTMLButtonElement>('[data-leaf="lambda-0"] .controls .extend')
       expect(extend?.hidden).toBe(true)
     })
@@ -696,7 +697,7 @@ describe('the app, end to end', () => {
     // `step-controls.ts`'s `stepControls`. `▶` at the frontier of an `'ended'` run must not ask the worker for
     // anything: the step readout must not move and the extend button must stay hidden.
     it('does nothing when ▶ is pressed at the frontier of a run that already ended', async () => {
-      await settled(view, 'let x = 40; x + 2')
+      await settled(view, 'let x: Nat = 40; x + 2')
       await toNewest('lambda')
       const before = stepText('lambda')
       expect(before).toContain('step 7')
@@ -729,7 +730,7 @@ describe('the app, end to end', () => {
     // **A REAL `Enter` ON `⏭`**, which disables it: the step-controls case drives the update by hand, and this is the
     // gesture that causes it.
     it('keeps the keyboard on the strip when ⏭ takes the head to the newest step', async () => {
-      await settled(view, 'let x = 40; x + 2')
+      await settled(view, 'let x: Nat = 40; x + 2')
       const newest = document.querySelector<HTMLButtonElement>('[data-leaf="lambda-0"] .controls button.to-newest')
       await until(() => pressable(newest), 'the λ view’s ⏭ to be live')
       newest?.focus()
@@ -742,7 +743,7 @@ describe('the app, end to end', () => {
     })
 
     it('restart returns to step 0 and forward walks out again', async () => {
-      await settled(view, 'let x = 40; x + 2')
+      await settled(view, 'let x: Nat = 40; x + 2')
       // `settled` resolves on the RESULTS pane going idle, which is not the same event as the λ pane
       // holding frames.
       await until(() => !stepText('lambda').includes('not run'))
@@ -756,12 +757,12 @@ describe('the app, end to end', () => {
     // step links what reduction has not yet rewritten away — and says so, per step, for what it has.
     // `drawLink()` runs from `draw()`, so the sentence follows the play head without a click.
     it('links a construct at a later step while the term still carries it, and says when it no longer does', async () => {
-      await settled(view, 'let x = 40; x + 2')
+      await settled(view, 'let x: Nat = 40; x + 2')
       click('lambda', '↺')
       click('lambda', '▶')
       expect(stepText('lambda')).toContain('step 1')
       await lambdaSettled()
-      linkAt(view, 'let x = 40; x + 2'.indexOf('+'))
+      linkAt(view, 'let x: Nat = 40; x + 2'.indexOf('+'))
       await until(() => lambdaMark('linked') !== null, 'x + 2 at step 1')
       expect(linkStatus()).not.toContain('no node in the λ term')
 
@@ -776,7 +777,7 @@ describe('the app, end to end', () => {
     // THE PRIMARY-DIRECTION PROOF: 5b design decision 3's "source -> both", the primary direction of the whole
     // feature. A SOURCE-originated link must paint the λ window and the δ table, not only the source echo.
     it('a source-originated link lights both the λ view and the δ table', async () => {
-      await settled(view, 'let x = 40; x + 2')
+      await settled(view, 'let x: Nat = 40; x + 2')
       // STEP 0, WHERE EVERY CONSTRUCT HAS A NODE, and where a run opens (`History`): the frontier, the chip `42`,
       // carries none.
       click('lambda', '↺')
@@ -785,7 +786,7 @@ describe('the app, end to end', () => {
 
       // The second `x` in `x + 2`, a `Var` reference that reads the let-bound value, owns both a λ span and
       // at least one machine state.
-      linkAt(view, 'let x = 40; x + 2'.indexOf('x + 2'))
+      linkAt(view, 'let x: Nat = 40; x + 2'.indexOf('x + 2'))
       await until(() => lambdaMark('linked') !== null)
 
       // `x` is one token, so its mark is the span round it, holding its text.
@@ -799,7 +800,7 @@ describe('the app, end to end', () => {
     // lowers to is in the term twice, and a source link to it marks both copies — one mark per copy, a run
     // inside one row or a bar down several.
     it('a source link marks every copy of a construct that reduction has duplicated', async () => {
-      const src = 'fn double(n) { n + n } double(1 + 2)'
+      const src = 'fn double(n: Nat) -> Nat { n + n } double(1 + 2)'
       await settled(view, src)
       click('lambda', '↺')
       for (let s = 0; s < 7; s += 1) click('lambda', '▶')
@@ -813,7 +814,7 @@ describe('the app, end to end', () => {
       expect(runs, 'the marked stretches of the term').toHaveLength(2)
       expect(runs[0], 'two copies of one construct print alike').toBe(runs[1])
 
-      await settled(view, 'let x = 40; x + 2')
+      await settled(view, 'let x: Nat = 40; x + 2')
     })
 
     // A REAL NESTED LINK: at step 27 of `fact(4)`, in the code layout, a link to `fact(n - 1)` marks one copy
@@ -857,7 +858,7 @@ describe('the app, end to end', () => {
       ).toBe(true)
       expect(outer.length, 'the outer copy has words of its own').toBeGreaterThan(inner.length)
 
-      await settled(view, 'let x = 40; x + 2')
+      await settled(view, 'let x: Nat = 40; x + 2')
     })
 
     // AN EDIT CLEARS ALL THREE PANES. `linkMark` clears its own decoration on `docChanged`, and `main.ts`'s
@@ -866,12 +867,12 @@ describe('the app, end to end', () => {
     // compiles. All the assertions below are checked with no `await` after the edit: a version that needed
     // one would be proving the wrong thing.
     it('clears all three panes on an edit, not only the source echo, and says linking will resume', async () => {
-      await settled(view, 'let x = 40; x + 2')
+      await settled(view, 'let x: Nat = 40; x + 2')
       // Step 0, so this test can prove the λ view was actually painted before the edit, not merely that
       // it stayed unmarked the whole time.
       click('lambda', '↺')
       await lambdaSettled()
-      linkAt(view, 'let x = 40; x + 2'.indexOf('x + 2'))
+      linkAt(view, 'let x: Nat = 40; x + 2'.indexOf('x + 2'))
       await until(() => linkedSource() !== '')
       await until(() => lambdaMark('linked') !== null)
       expect(linkedRowCount()).toBeGreaterThan(0)
@@ -883,17 +884,17 @@ describe('the app, end to end', () => {
       expect(linkedRowCount()).toBe(0)
 
       // Leave the buffer settled, in case a test added after this one assumes it is.
-      await settled(view, 'let x = 40; x + 2')
+      await settled(view, 'let x: Nat = 40; x + 2')
     })
 
     // THE THIRD LINK DIRECTION, λ -> SOURCE: a click on a token links the construct its node belongs to —
     // its own link, or its nearest ancestor's (`Tree.linkedAncestor`, the innermost).
     it('clicking a λ token lights the specific source construct its node belongs to', async () => {
-      await settled(view, 'let x = 40; x + 2')
+      await settled(view, 'let x: Nat = 40; x + 2')
       click('lambda', '↺')
       await lambdaSettled()
 
-      linkAt(view, 12)
+      linkAt(view, 'let x: Nat = 40; x + 2'.indexOf('x + 2'))
       await until(() => lambdaMark('linked') !== null)
       const first = linkedSource()
 
@@ -911,7 +912,7 @@ describe('the app, end to end', () => {
       token?.click()
       await until(() => linkedSource() !== first)
       // THE SPECIFIC CONSTRUCT: the first token is the root application's head, the `let`'s own lowering.
-      expect(linkedSource()).toBe('let x = 40;')
+      expect(linkedSource()).toBe('let x: Nat = 40;')
       expect(view.state.doc.toString()).toContain(linkedSource())
     })
 
@@ -928,7 +929,7 @@ describe('the app, end to end', () => {
     }
     /** Step 1 of `let x = 40; x + 2`, the `40` chip opened, the view scrolled to its end: row 0 is off screen. */
     const scrolledToTheNumeral = async (): Promise<HTMLElement> => {
-      await settled(view, 'let x = 40; x + 2')
+      await settled(view, 'let x: Nat = 40; x + 2')
       click('lambda', '↺')
       click('lambda', '▶')
       expect(stepText('lambda')).toContain('step 1')
@@ -948,7 +949,7 @@ describe('the app, end to end', () => {
     it('a source link scrolls the λ view to the construct when its first node is off screen', async () => {
       const term = await scrolledToTheNumeral()
       const before = term.scrollTop
-      linkAt(view, 'let x = 40; x + 2'.indexOf('+'))
+      linkAt(view, 'let x: Nat = 40; x + 2'.indexOf('+'))
       await until(() => linkedSource() === 'x + 2', 'x + 2 linked from source')
       await frames()
       expect(term.scrollTop).toBeLessThan(before)
@@ -1022,7 +1023,7 @@ describe('the app, end to end', () => {
       expect(reattach.getAttribute('aria-pressed')).toBe('true')
 
       // Leave the buffer settled, in case a test added after this one assumes it is.
-      await settled(view, 'let x = 40; x + 2')
+      await settled(view, 'let x: Nat = 40; x + 2')
     })
 
     /**
@@ -1096,7 +1097,7 @@ describe('the app, end to end', () => {
       expect(reattach.getAttribute('aria-pressed')).toBe('true')
 
       // Leave the buffer settled, in case a test added after this one assumes it is.
-      await settled(view, 'let x = 40; x + 2')
+      await settled(view, 'let x: Nat = 40; x + 2')
     })
 
     it('renders only the visible rows, not the whole machine', async () => {
@@ -1137,7 +1138,7 @@ describe('the app, end to end', () => {
     })
 
     it('highlights the current state and outlines the rule about to fire', async () => {
-      await settled(view, 'let x = 40; x + 2')
+      await settled(view, 'let x: Nat = 40; x + 2')
       await toNewest('tm')
       // `settled` waits for the run's result, after the TM leg's first fill, inside which this program's TM run ends:
       // `toNewest`'s `⏭` goes to its last step, `halt`, and starts no run to stop. `frame.rule` is `null` there, so
@@ -1152,7 +1153,7 @@ describe('the app, end to end', () => {
     })
 
     it('moves the highlight as the machine steps', async () => {
-      await settled(view, 'let x = 40; x + 2')
+      await settled(view, 'let x: Nat = 40; x + 2')
       await toNewest('tm')
       // Same frontier fact as above: `▶` is a no-op here (`transport.ts`'s `forward`, mirroring the λ
       // leg's 'does nothing when ▶ is pressed at the frontier of a run that already ended'), so stepping
@@ -1314,7 +1315,7 @@ describe('the app, end to end', () => {
     // A `scrollTop` write CLAMPS to the current scroll height, so a spacer left at the previous program's
     // size would silently truncate the reopen write.
     it('keeps the scroll range honest across a compile with the table hidden', async () => {
-      await settled(view, 'let x = 40; x + 2')
+      await settled(view, 'let x: Nat = 40; x + 2')
       const toggle = document.querySelector(
         '[data-leaf="tm-0"] [data-panel="rules"] .panel-toggle',
       ) as HTMLButtonElement
@@ -1334,7 +1335,7 @@ describe('the app, end to end', () => {
     })
 
     it('hides and shows the table without losing the play head', async () => {
-      await settled(view, 'let x = 40; x + 2')
+      await settled(view, 'let x: Nat = 40; x + 2')
       await toNewest('tm')
       for (let i = 0; i < 4; i += 1) click('tm', '◀')
       const step = stepText('tm')
@@ -1369,7 +1370,7 @@ describe('the app, end to end', () => {
     // The toggle must not disturb the table's own state either — a reopen that lost the highlight
     // would leave the play head intact and still be wrong, which `stepText` alone cannot see.
     it('keeps the highlight across a hide and show', async () => {
-      await settled(view, 'let x = 40; x + 2')
+      await settled(view, 'let x: Nat = 40; x + 2')
       await toNewest('tm')
       click('tm', '◀')
       const current = document.querySelector('[data-leaf="tm-0"] .state-row.is-current')?.textContent

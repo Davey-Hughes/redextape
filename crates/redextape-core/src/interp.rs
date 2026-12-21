@@ -351,14 +351,14 @@ mod tests {
 
     #[test]
     fn arithmetic_with_monus() {
-        assert_eq!(run("1 + 2 * 3"), Value::Nat(7));
-        assert_eq!(run("3 - 5"), Value::Nat(0)); // monus
+        assert_eq!(run("1 + 2 * 3"), Value::Int(7));
+        assert_eq!(run("let a: Nat = 3; a - 5"), Value::Nat(0)); // monus
     }
 
     #[test]
     fn comparisons_and_if() {
-        assert_eq!(run("if 2 > 1 { 10 } else { 20 }"), Value::Nat(10));
-        assert_eq!(run("if 1 == 2 { 10 } else { 20 }"), Value::Nat(20));
+        assert_eq!(run("if 2 > 1 { 10 } else { 20 }"), Value::Int(10));
+        assert_eq!(run("if 1 == 2 { 10 } else { 20 }"), Value::Int(20));
     }
 
     #[test]
@@ -375,27 +375,27 @@ mod tests {
 
     #[test]
     fn let_closure_application() {
-        assert_eq!(run("let add1 = |x| x + 1; add1(41)"), Value::Nat(42));
+        assert_eq!(run("let add1 = |x| x + 1; add1(41)"), Value::Int(42));
     }
 
     #[test]
     fn list_builtins() {
-        assert_eq!(run("head(cons(7, nil))"), Value::Nat(7));
+        assert_eq!(run("head(cons(7, nil))"), Value::Int(7));
         assert_eq!(run("is_empty(nil)"), Value::Bool(true));
         assert_eq!(run("is_empty(cons(1, nil))"), Value::Bool(false));
-        assert_eq!(run("[1, 2, 3]"), Value::list_of_nats(&[1, 2, 3]));
+        assert_eq!(run("[1, 2, 3]"), Value::list_of_ints(&[1, 2, 3]));
     }
 
     #[test]
     fn recursion_via_fn() {
         let src = "fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)";
-        assert_eq!(run(src), Value::Nat(15));
+        assert_eq!(run(src), Value::Int(15));
     }
 
     #[test]
     fn while_and_mutation() {
         let src = "fn count_down(n) { let mut acc = 0; while n > 0 { acc = acc + 1; n = n - 1; } acc } count_down(4)";
-        assert_eq!(run(src), Value::Nat(4));
+        assert_eq!(run(src), Value::Int(4));
     }
 
     #[test]
@@ -407,7 +407,7 @@ mod tests {
             fn add1(x) { x + 1 }\n\
             fold([3, 1, 2].map(add1), 0, add)";
         // map(add1) -> [4,2,3]; fold add from 0 -> 9
-        assert_eq!(run(src), Value::Nat(9));
+        assert_eq!(run(src), Value::Int(9));
     }
 
     #[test]

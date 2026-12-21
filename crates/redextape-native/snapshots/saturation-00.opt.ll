@@ -1,6 +1,6 @@
 ;; saturation-00
 ;; source:
-;;   18446744073709551615 + 1
+;;   let a: Nat = 18446744073709551615; a + 1
 ;; ==== O1 ====
 ; ModuleID = 'redextape'
 source_filename = "redextape"

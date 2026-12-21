@@ -1043,19 +1043,20 @@ mod tests {
 
     #[test]
     fn arithmetic_and_control_flow() {
-        assert_eq!(llvm_value("1 + 2 * 3"), Value::Nat(7));
-        assert_eq!(llvm_value("3 - 5"), Value::Nat(0)); // monus saturates
-        assert_eq!(llvm_value("if 2 > 1 { 10 } else { 20 }"), Value::Nat(10));
-        assert_eq!(llvm_value("fn sum(n){ if n==0 {0} else { n + sum(n-1) } } sum(5)"), Value::Nat(15));
-        assert_eq!(llvm_value("100 * 100"), Value::Nat(10_000)); // beyond FIELD_WIDTH
+        assert_eq!(llvm_value("1 + 2 * 3"), Value::Int(7));
+        assert_eq!(llvm_value("3 - 5"), Value::Int(-2));
+        assert_eq!(llvm_value("let a: Nat = 3; a - 5"), Value::Nat(0)); // monus saturates
+        assert_eq!(llvm_value("if 2 > 1 { 10 } else { 20 }"), Value::Int(10));
+        assert_eq!(llvm_value("fn sum(n){ if n==0 {0} else { n + sum(n-1) } } sum(5)"), Value::Int(15));
+        assert_eq!(llvm_value("100 * 100"), Value::Int(10_000)); // beyond FIELD_WIDTH
         // Its label, `llvm.0`, takes the prefix LLVM refuses a body under, so it runs only as `$llvm.0`.
-        assert_eq!(llvm_value("fn llvm(n) { n + 1 } llvm(41)"), Value::Nat(42));
+        assert_eq!(llvm_value("fn llvm(n) { n + 1 } llvm(41)"), Value::Int(42));
     }
 
     #[test]
     fn heap_and_higher_order() {
-        assert_eq!(llvm_value("head(tail([1, 2, 3]))"), Value::Nat(2));
-        assert_eq!(llvm_value("[1,2,3]"), Value::list_of_nats(&[1, 2, 3]));
+        assert_eq!(llvm_value("head(tail([1, 2, 3]))"), Value::Int(2));
+        assert_eq!(llvm_value("[1,2,3]"), Value::list_of_ints(&[1, 2, 3]));
         // Higher-order: `lower_rxm` rejects `map` as `Unsupported`, so this only reaches the backend
         // via `defunc` — which lowers the closure to `Cons`/`Head`/`Tail` heap ops plus a dispatcher.
         assert_eq!(
@@ -1063,7 +1064,7 @@ mod tests {
                 "fn map(xs,f){ if is_empty(xs){nil}else{cons(f(head(xs)),map(tail(xs),f))} } fn add1(x){x+1} \
                  head([5,6].map(add1))"
             ),
-            Value::Nat(6)
+            Value::Int(6)
         );
     }
 
@@ -1757,7 +1758,7 @@ mod tests {
         for opt in OPT_LEVELS {
             agree_caps(prog.clone(), DEFAULT_CAPS, opt);
             match compile_and_run(&prog, DEFAULT_CAPS, opt) {
-                NativeRun::Ran(o) => assert_eq!(decode_rxm_reason(&o, &expected).expect("decode"), Value::Nat(42)),
+                NativeRun::Ran(o) => assert_eq!(decode_rxm_reason(&o, &expected).expect("decode"), Value::Int(42)),
                 other => panic!("twice(21) at {opt:?} must Ran(42), got {other:?}"),
             }
         }
@@ -1776,8 +1777,7 @@ mod tests {
     /// The loop cannot simply be folded away despite the program being closed: `rt_tick` is an opaque
     /// external call the lowering emits before every backward branch, so the iterations are
     /// observable and must survive.
-    const SIZE_FIXTURE: &str =
-        "fn f(n){ let mut acc = 0; while n > 0 { acc = acc + n; n = n - 1; } acc } fn g(a){ f(a) + f(a+1) } g(6)";
+    const SIZE_FIXTURE: &str = "fn f(n: Nat) -> Nat { let mut acc: Nat = 0; while n > 0 { acc = acc + n; n = n - 1; } acc } fn g(a: Nat) -> Nat { f(a) + f(a+1) } g(6)";
 
     /// Build `src` at `opt`, run `opt`'s pipeline over it, and report the surviving instruction
     /// count. The whole driver path up to (but not including) the JIT — so what is measured is what

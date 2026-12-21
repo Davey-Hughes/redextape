@@ -1,5 +1,5 @@
 // `a..b`: the `Nat`s from `a` up to `b`, leaving `b` out.
-fn range(a, b) {
+fn range(a: Nat, b: Nat) -> List<Nat> {
     if a < b {
         cons(a, range(a + 1, b))
     } else {
@@ -8,9 +8,29 @@ fn range(a, b) {
 }
 
 // `a..=b`: the `Nat`s from `a` up to `b`, `b` included.
-fn range_inclusive(a, b) {
+fn range_inclusive(a: Nat, b: Nat) -> List<Nat> {
     if a < b {
         cons(a, range_inclusive(a + 1, b))
+    } else if b < a {
+        nil
+    } else {
+        cons(a, nil)
+    }
+}
+
+// `a..b`: the `Int`s from `a` up to `b`, leaving `b` out.
+fn range_int(a: Int, b: Int) -> List<Int> {
+    if a < b {
+        cons(a, range_int(a + 1, b))
+    } else {
+        nil
+    }
+}
+
+// `a..=b`: the `Int`s from `a` up to `b`, `b` included.
+fn range_inclusive_int(a: Int, b: Int) -> List<Int> {
+    if a < b {
+        cons(a, range_inclusive_int(a + 1, b))
     } else if b < a {
         nil
     } else {

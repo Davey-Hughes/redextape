@@ -80,7 +80,7 @@ Object.defineProperty(window, 'localStorage', { value: shim, configurable: true 
  * files were written and measured against. A stored program keeps its own encoding, so a file that keeps this one
  * starts under `unary`; a file that removes it or clears storage starts on the example under the default.
  */
-shim.setItem(PROGRAM_STORAGE_KEY, serializeProgram({ text: 'let x = 40; x + 2', encoding: 'unary' }))
+shim.setItem(PROGRAM_STORAGE_KEY, serializeProgram({ text: 'let x: Nat = 40; x + 2', encoding: 'unary' }))
 
 /**
  * Browser-tier setup, part four: every file starts on all four views, the arrangement it was written against.

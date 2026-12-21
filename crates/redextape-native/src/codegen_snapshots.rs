@@ -561,22 +561,35 @@ fn each_instruction_carries_its_pc() {
                     assert_eq!(func.srcloc(inst), want, "{key} {name} {block}: `{}`", func.dfg.display_inst(inst));
                 }
                 let last = func.layout.last_inst(block).unwrap();
-                if let InstructionData::Brif { blocks: [taken, cont], .. } = &func.dfg.insts[last]
-                    && taken.block(&func.dfg.value_lists) == exit
-                {
-                    owner.insert(cont.block(&func.dfg.value_lists), want);
-                    let call = func.layout.prev_inst(last).unwrap();
-                    let InstructionData::Call { func_ref, .. } = &func.dfg.insts[call] else {
-                        panic!("{key} {name} {block}: a branch to the exit follows no guard call")
-                    };
-                    let ExternalName::User(callee) = &func.dfg.ext_funcs[*func_ref].name else { unreachable!() };
-                    guards.insert(func.params.user_named_funcs()[*callee].index);
+                if let InstructionData::Brif { blocks: [taken, cont], .. } = &func.dfg.insts[last] {
+                    let taken_blk = taken.block(&func.dfg.value_lists);
+                    let cont_blk = cont.block(&func.dfg.value_lists);
+                    if taken_blk == exit {
+                        owner.insert(cont_blk, want);
+                        let call = func.layout.prev_inst(last).unwrap();
+                        let InstructionData::Call { func_ref, .. } = &func.dfg.insts[call] else {
+                            panic!("{key} {name} {block}: a branch to the exit follows no guard call")
+                        };
+                        let ExternalName::User(callee) = &func.dfg.ext_funcs[*func_ref].name else { unreachable!() };
+                        guards.insert(func.params.user_named_funcs()[*callee].index);
+                    } else if let Some(trap_last) = func.layout.last_inst(taken_blk)
+                        && let InstructionData::Jump { destination, .. } = &func.dfg.insts[trap_last]
+                        && destination.block(&func.dfg.value_lists) == exit
+                        && let Some(trap_call) = func.layout.prev_inst(trap_last)
+                        && let InstructionData::Call { func_ref, .. } = &func.dfg.insts[trap_call]
+                        && let ExternalName::User(callee) = &func.dfg.ext_funcs[*func_ref].name
+                        && func.params.user_named_funcs()[*callee].index == RtFn::Trap as u32
+                    {
+                        owner.insert(taken_blk, want);
+                        owner.insert(cont_blk, want);
+                        guards.insert(RtFn::Trap as u32);
+                    }
                 }
             }
             assert_eq!(laid_out, owner.len(), "{key} {name}: a block of `body` or a guard's is not laid out");
         }
     }
-    for guard in [RtFn::Tick, RtFn::Enter, RtFn::Faulted] {
+    for guard in [RtFn::Tick, RtFn::Enter, RtFn::Faulted, RtFn::Trap] {
         assert!(guards.contains(&(guard as u32)), "no corpus program has a {} guard", guard.symbol());
     }
     assert!(a_position_is_not_its_pc, "no function tells a `body` position from its code index");

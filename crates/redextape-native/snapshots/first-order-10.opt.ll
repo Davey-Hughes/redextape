@@ -20,32 +20,32 @@ prologue:
   br i1 %trip.not, label %cont, label %common.ret
 
 common.ret:                                       ; preds = %prologue, %count_down.0.exit
-  %common.ret.op = phi i64 [ %common.ret.op.i, %count_down.0.exit ], [ 0, %prologue ]
+  %common.ret.op = phi i64 [ %common.ret.op.ph.i, %count_down.0.exit ], [ 0, %prologue ]
   ret i64 %common.ret.op
 
 cont:                                             ; preds = %prologue
   %guard.i = tail call i64 @rt_tick(ptr %0)
   %trip.not.i = icmp eq i64 %guard.i, 0
-  br i1 %trip.not.i, label %i7.1.i, label %count_down.0.exit
+  br i1 %trip.not.i, label %cont6.1.i, label %count_down.0.exit
 
-i7.1.i:                                           ; preds = %cont
+cont6.1.i:                                        ; preds = %cont
   %guard.1.i = tail call i64 @rt_tick(ptr %0)
   %trip.not.1.i = icmp eq i64 %guard.1.i, 0
-  br i1 %trip.not.1.i, label %i7.2.i, label %count_down.0.exit
+  br i1 %trip.not.1.i, label %cont6.2.i, label %count_down.0.exit
 
-i7.2.i:                                           ; preds = %i7.1.i
+cont6.2.i:                                        ; preds = %cont6.1.i
   %guard.2.i = tail call i64 @rt_tick(ptr %0)
   %trip.not.2.i = icmp eq i64 %guard.2.i, 0
-  br i1 %trip.not.2.i, label %i7.3.i, label %count_down.0.exit
+  br i1 %trip.not.2.i, label %cont6.3.i, label %count_down.0.exit
 
-i7.3.i:                                           ; preds = %i7.2.i
+cont6.3.i:                                        ; preds = %cont6.2.i
   %guard.3.i = tail call i64 @rt_tick(ptr %0)
   %trip.not.3.i = icmp eq i64 %guard.3.i, 0
   %spec.select.i = select i1 %trip.not.3.i, i64 4, i64 0
   br label %count_down.0.exit
 
-count_down.0.exit:                                ; preds = %cont, %i7.1.i, %i7.2.i, %i7.3.i
-  %common.ret.op.i = phi i64 [ 0, %cont ], [ 0, %i7.2.i ], [ %spec.select.i, %i7.3.i ], [ 0, %i7.1.i ]
+count_down.0.exit:                                ; preds = %cont, %cont6.1.i, %cont6.2.i, %cont6.3.i
+  %common.ret.op.ph.i = phi i64 [ 0, %cont ], [ 0, %cont6.2.i ], [ %spec.select.i, %cont6.3.i ], [ 0, %cont6.1.i ]
   tail call void @rt_leave(ptr %0)
   br label %common.ret
 }
@@ -68,32 +68,32 @@ prologue:
   br i1 %trip.not, label %cont, label %common.ret
 
 common.ret:                                       ; preds = %prologue, %count_down.0.exit
-  %common.ret.op = phi i64 [ %common.ret.op.i, %count_down.0.exit ], [ 0, %prologue ]
+  %common.ret.op = phi i64 [ %common.ret.op.ph.i, %count_down.0.exit ], [ 0, %prologue ]
   ret i64 %common.ret.op
 
 cont:                                             ; preds = %prologue
   %guard.i = tail call i64 @rt_tick(ptr %0)
   %trip.not.i = icmp eq i64 %guard.i, 0
-  br i1 %trip.not.i, label %i3.1.i, label %count_down.0.exit
+  br i1 %trip.not.i, label %cont6.1.i, label %count_down.0.exit
 
-i3.1.i:                                           ; preds = %cont
+cont6.1.i:                                        ; preds = %cont
   %guard.1.i = tail call i64 @rt_tick(ptr %0)
   %trip.not.1.i = icmp eq i64 %guard.1.i, 0
-  br i1 %trip.not.1.i, label %i3.2.i, label %count_down.0.exit
+  br i1 %trip.not.1.i, label %cont6.2.i, label %count_down.0.exit
 
-i3.2.i:                                           ; preds = %i3.1.i
+cont6.2.i:                                        ; preds = %cont6.1.i
   %guard.2.i = tail call i64 @rt_tick(ptr %0)
   %trip.not.2.i = icmp eq i64 %guard.2.i, 0
-  br i1 %trip.not.2.i, label %i3.3.i, label %count_down.0.exit
+  br i1 %trip.not.2.i, label %cont6.3.i, label %count_down.0.exit
 
-i3.3.i:                                           ; preds = %i3.2.i
+cont6.3.i:                                        ; preds = %cont6.2.i
   %guard.3.i = tail call i64 @rt_tick(ptr %0)
   %trip.not.3.i = icmp eq i64 %guard.3.i, 0
   %spec.select.i = select i1 %trip.not.3.i, i64 4, i64 0
   br label %count_down.0.exit
 
-count_down.0.exit:                                ; preds = %cont, %i3.1.i, %i3.2.i, %i3.3.i
-  %common.ret.op.i = phi i64 [ 0, %cont ], [ 0, %i3.2.i ], [ %spec.select.i, %i3.3.i ], [ 0, %i3.1.i ]
+count_down.0.exit:                                ; preds = %cont, %cont6.1.i, %cont6.2.i, %cont6.3.i
+  %common.ret.op.ph.i = phi i64 [ 0, %cont ], [ 0, %cont6.2.i ], [ %spec.select.i, %cont6.3.i ], [ 0, %cont6.1.i ]
   tail call void @rt_leave(ptr %0)
   br label %common.ret
 }
@@ -116,32 +116,32 @@ prologue:
   br i1 %trip.not, label %cont, label %common.ret
 
 common.ret:                                       ; preds = %prologue, %count_down.0.exit
-  %common.ret.op = phi i64 [ %common.ret.op.i, %count_down.0.exit ], [ 0, %prologue ]
+  %common.ret.op = phi i64 [ %common.ret.op.ph.i, %count_down.0.exit ], [ 0, %prologue ]
   ret i64 %common.ret.op
 
 cont:                                             ; preds = %prologue
   %guard.i = tail call i64 @rt_tick(ptr %0)
   %trip.not.i = icmp eq i64 %guard.i, 0
-  br i1 %trip.not.i, label %i3.1.i, label %count_down.0.exit
+  br i1 %trip.not.i, label %cont6.1.i, label %count_down.0.exit
 
-i3.1.i:                                           ; preds = %cont
+cont6.1.i:                                        ; preds = %cont
   %guard.1.i = tail call i64 @rt_tick(ptr %0)
   %trip.not.1.i = icmp eq i64 %guard.1.i, 0
-  br i1 %trip.not.1.i, label %i3.2.i, label %count_down.0.exit
+  br i1 %trip.not.1.i, label %cont6.2.i, label %count_down.0.exit
 
-i3.2.i:                                           ; preds = %i3.1.i
+cont6.2.i:                                        ; preds = %cont6.1.i
   %guard.2.i = tail call i64 @rt_tick(ptr %0)
   %trip.not.2.i = icmp eq i64 %guard.2.i, 0
-  br i1 %trip.not.2.i, label %i3.3.i, label %count_down.0.exit
+  br i1 %trip.not.2.i, label %cont6.3.i, label %count_down.0.exit
 
-i3.3.i:                                           ; preds = %i3.2.i
+cont6.3.i:                                        ; preds = %cont6.2.i
   %guard.3.i = tail call i64 @rt_tick(ptr %0)
   %trip.not.3.i = icmp eq i64 %guard.3.i, 0
   %spec.select.i = select i1 %trip.not.3.i, i64 4, i64 0
   br label %count_down.0.exit
 
-count_down.0.exit:                                ; preds = %cont, %i3.1.i, %i3.2.i, %i3.3.i
-  %common.ret.op.i = phi i64 [ 0, %cont ], [ 0, %i3.2.i ], [ %spec.select.i, %i3.3.i ], [ 0, %i3.1.i ]
+count_down.0.exit:                                ; preds = %cont, %cont6.1.i, %cont6.2.i, %cont6.3.i
+  %common.ret.op.ph.i = phi i64 [ 0, %cont ], [ 0, %cont6.2.i ], [ %spec.select.i, %cont6.3.i ], [ 0, %cont6.1.i ]
   tail call void @rt_leave(ptr %0)
   br label %common.ret
 }
@@ -157,41 +157,35 @@ declare i64 @rt_enter(ptr) local_unnamed_addr
 
 declare void @rt_leave(ptr) local_unnamed_addr
 
-; Function Attrs: mustprogress nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
-declare i64 @llvm.uadd.sat.i64(i64, i64) #0
-
 ; Function Attrs: optsize
-define i64 @"$main"(ptr %0) local_unnamed_addr #1 {
+define range(i64 0, 5) i64 @"$main"(ptr %0) local_unnamed_addr #0 {
 prologue:
   %guard = tail call i64 @rt_enter(ptr %0)
   %trip.not = icmp eq i64 %guard, 0
-  br i1 %trip.not, label %i7.i, label %common.ret
+  br i1 %trip.not, label %cont6.i, label %common.ret
 
 common.ret:                                       ; preds = %prologue, %count_down.0.exit
-  %common.ret.op = phi i64 [ %common.ret.op.i, %count_down.0.exit ], [ 0, %prologue ]
+  %common.ret.op = phi i64 [ %common.ret.op.ph.i, %count_down.0.exit ], [ 0, %prologue ]
   ret i64 %common.ret.op
 
-i3.i:                                             ; preds = %i7.i
-  %sadd.i = tail call i64 @llvm.uadd.sat.i64(i64 %r1.0.i2, i64 1)
-  %ssub.i = add nsw i64 %r0.0.i1, -1
-  %cmp.not.i = icmp eq i64 %ssub.i, 0
-  br i1 %cmp.not.i, label %count_down.0.exit, label %i7.i
+i3.i:                                             ; preds = %cont6.i
+  %1 = add nuw nsw i64 %r1.0.i1, 1
+  %exitcond.i = icmp eq i64 %1, 4
+  br i1 %exitcond.i, label %count_down.0.exit, label %cont6.i
 
-i7.i:                                             ; preds = %prologue, %i3.i
-  %r1.0.i2 = phi i64 [ %sadd.i, %i3.i ], [ 0, %prologue ]
-  %r0.0.i1 = phi i64 [ %ssub.i, %i3.i ], [ 4, %prologue ]
+cont6.i:                                          ; preds = %prologue, %i3.i
+  %r1.0.i1 = phi i64 [ %1, %i3.i ], [ 0, %prologue ]
   %guard.i = tail call i64 @rt_tick(ptr %0)
   %trip.not.i = icmp eq i64 %guard.i, 0
   br i1 %trip.not.i, label %i3.i, label %count_down.0.exit
 
-count_down.0.exit:                                ; preds = %i3.i, %i7.i
-  %common.ret.op.i = phi i64 [ 0, %i7.i ], [ %sadd.i, %i3.i ]
+count_down.0.exit:                                ; preds = %i3.i, %cont6.i
+  %common.ret.op.ph.i = phi i64 [ 0, %cont6.i ], [ 4, %i3.i ]
   tail call void @rt_leave(ptr %0)
   br label %common.ret
 }
 
-attributes #0 = { mustprogress nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none) }
-attributes #1 = { optsize }
+attributes #0 = { optsize }
 ;; ==== Oz ====
 ; ModuleID = 'redextape'
 source_filename = "redextape"
@@ -204,38 +198,32 @@ declare i64 @rt_enter(ptr) local_unnamed_addr
 
 declare void @rt_leave(ptr) local_unnamed_addr
 
-; Function Attrs: mustprogress nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
-declare i64 @llvm.uadd.sat.i64(i64, i64) #0
-
 ; Function Attrs: minsize optsize
-define i64 @"$main"(ptr %0) local_unnamed_addr #1 {
+define range(i64 0, 5) i64 @"$main"(ptr %0) local_unnamed_addr #0 {
 prologue:
   %guard = tail call i64 @rt_enter(ptr %0)
   %trip.not = icmp eq i64 %guard, 0
   br i1 %trip.not, label %i3.i, label %common.ret
 
 common.ret:                                       ; preds = %prologue, %count_down.0.exit
-  %common.ret.op = phi i64 [ %common.ret.op.i, %count_down.0.exit ], [ 0, %prologue ]
+  %common.ret.op = phi i64 [ %common.ret.op.ph.i, %count_down.0.exit ], [ 0, %prologue ]
   ret i64 %common.ret.op
 
-i3.i:                                             ; preds = %prologue, %i7.i
-  %r0.0.i = phi i64 [ %ssub.i, %i7.i ], [ 4, %prologue ]
-  %r1.0.i = phi i64 [ %sadd.i, %i7.i ], [ 0, %prologue ]
-  %cmp.not.i = icmp eq i64 %r0.0.i, 0
-  br i1 %cmp.not.i, label %count_down.0.exit, label %i7.i
+i3.i:                                             ; preds = %prologue, %cont6.i
+  %r1.0.i = phi i64 [ %1, %cont6.i ], [ 0, %prologue ]
+  %exitcond.i = icmp eq i64 %r1.0.i, 4
+  br i1 %exitcond.i, label %count_down.0.exit, label %cont6.i
 
-i7.i:                                             ; preds = %i3.i
-  %sadd.i = tail call i64 @llvm.uadd.sat.i64(i64 %r1.0.i, i64 1)
-  %ssub.i = add nsw i64 %r0.0.i, -1
+cont6.i:                                          ; preds = %i3.i
+  %1 = add nuw nsw i64 %r1.0.i, 1
   %guard.i = tail call i64 @rt_tick(ptr %0)
   %trip.not.i = icmp eq i64 %guard.i, 0
   br i1 %trip.not.i, label %i3.i, label %count_down.0.exit
 
-count_down.0.exit:                                ; preds = %i3.i, %i7.i
-  %common.ret.op.i = phi i64 [ 0, %i7.i ], [ %r1.0.i, %i3.i ]
+count_down.0.exit:                                ; preds = %i3.i, %cont6.i
+  %common.ret.op.ph.i = phi i64 [ 0, %cont6.i ], [ 4, %i3.i ]
   tail call void @rt_leave(ptr %0)
   br label %common.ret
 }
 
-attributes #0 = { mustprogress nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none) }
-attributes #1 = { minsize optsize }
+attributes #0 = { minsize optsize }

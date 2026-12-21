@@ -97,7 +97,7 @@ fn depth(tree: &JsValue) -> u32 {
 
 #[wasm_bindgen_test]
 fn compile_step_and_read_both_legs() {
-    let (diagnostics, session) = compile("let x = 40; x + 2");
+    let (diagnostics, session) = compile("let x: Nat = 40; x + 2");
     assert_eq!(diagnostics.length(), 0, "a clean program has no diagnostics");
     assert!(!session.is_null(), "a clean program has a session");
 
@@ -286,7 +286,7 @@ fn compile_step_and_read_both_legs() {
 /// key is present, and that its value is a number.
 #[wasm_bindgen_test]
 fn lambda_state_owner_takes_every_shape_across_a_real_reduction() {
-    let (_, session) = compile("let x = 40; x + 2");
+    let (_, session) = compile("let x: Nat = 40; x + 2");
 
     let s0 = call(&session, "lambdaState", &[JsValue::from_f64(1_000_000.0)]);
     assert_eq!(get(&s0, "owner").as_string().as_deref(), Some("None"), "no step taken yet, no owner claim");
@@ -347,7 +347,7 @@ fn lambda_state_owner_takes_every_shape_across_a_real_reduction() {
 /// `spans` fields go through, not a re-assertion of what the native tests already cover.
 #[wasm_bindgen_test]
 fn lambda_state_carries_the_redex_span_in_its_own_frame() {
-    let (_, session) = compile("let x = 40; x + 2");
+    let (_, session) = compile("let x: Nat = 40; x + 2");
 
     let s0 = call(&session, "lambdaState", &[JsValue::from_f64(1_000_000.0)]);
     assert_eq!(get(&s0, "redex_span"), JsValue::NULL, "step 0 precedes any contraction, so there is no span");
@@ -770,7 +770,8 @@ fn v8_native_limits_on_a_nested_plain_js_object() {
 /// methods, because there is nothing to look either of them up on.
 #[wasm_bindgen_test]
 fn the_free_exports_need_no_session() {
-    let clean: Array = redextape_wasm::analyze("let x = 40; x + 2", None, None).expect("marshals").unchecked_into();
+    let clean: Array =
+        redextape_wasm::analyze("let x: Nat = 40; x + 2", None, None).expect("marshals").unchecked_into();
     assert_eq!(clean.length(), 0, "a clean program has no diagnostics");
     let errs: Array = redextape_wasm::analyze("let x = ;", None, None).expect("marshals").unchecked_into();
     assert!(errs.length() > 0, "a parse error is reported");
@@ -798,7 +799,7 @@ fn the_free_exports_need_no_session() {
 /// read rather than only its presence.
 #[wasm_bindgen_test]
 fn all_three_legs_agree_across_the_boundary() {
-    let (_, session) = compile("let x = 40; x + 2");
+    let (_, session) = compile("let x: Nat = 40; x + 2");
 
     // Before the λ run, its value is `Unfinished`: a unit variant, which serde renders as a bare
     // string rather than an object.
@@ -891,7 +892,7 @@ fn encodings_lists_every_name_compile_accepts() {
     for i in 0..names.length() {
         let name = names.get(i).as_string().expect("each encoding name marshals as a string");
         assert!(
-            redextape_wasm::compile("let x = 40; x + 2", &name, None, None, None).is_ok(),
+            redextape_wasm::compile("let x: Nat = 40; x + 2", &name, None, None, None).is_ok(),
             "`compile` rejected {name:?}, which `encodings()` advertises"
         );
         seen.push(name);
@@ -923,7 +924,7 @@ fn tape_names_are_five_strings_in_tape_order() {
 /// for a `length`.
 #[wasm_bindgen_test]
 fn link_index_crosses_as_typed_arrays() {
-    let (diagnostics, session) = compile("let x = 40; x + 2");
+    let (diagnostics, session) = compile("let x: Nat = 40; x + 2");
     assert_eq!(diagnostics.length(), 0, "a clean program has no diagnostics");
     assert!(!session.is_null(), "a clean program has a session");
 
@@ -1073,7 +1074,7 @@ fn rxm_window(locals: u32, args: u32, frames: u32, cells: u32, boxes: u32, resul
 /// `BigInt`); and `rxmState` takes the window as a JS object, which a malformed one makes it throw.
 #[wasm_bindgen_test]
 fn the_rxm_leg_crosses_the_boundary() {
-    let (_, session) = compile("let x = 40; x + 2");
+    let (_, session) = compile("let x: Nat = 40; x + 2");
 
     let status = call(&session, "rxmStatus", &[]);
     assert_eq!(get(&status, "available"), JsValue::TRUE);
@@ -1146,11 +1147,11 @@ fn a_list_result_crosses_as_numbers() {
     while call(&session, "stepTm", &[]) == JsValue::TRUE {}
     let runs: Array = get(&call(&session, "tmState", &[JsValue::from_f64(3.0)]), "result").unchecked_into();
     assert_eq!(runs.length(), 1, "the five cells touch, so they are one run");
-    assert_eq!((num(&runs.get(0), "from"), num(&runs.get(0), "to")), (1.0, 27.0));
+    assert_eq!((num(&runs.get(0), "from"), num(&runs.get(0), "to")), (1.0, 33.0));
 }
 
 /// `x` squared seven times: 2^128, which `mul` saturates to `u64::MAX` on its seventh square.
-const SATURATES: &str = "let mut x = 2; let mut i = 0; while i < 7 { x = x * x; i = i + 1; } x";
+const SATURATES: &str = "let mut x: Nat = 2; let mut i = 0; while i < 7 { x = x * x; i = i + 1; } x";
 
 /// A saturated register crosses whole. `x` squares itself seven times, past 2^64, where `mul` saturates at
 /// `u64::MAX`; as a JS number that word would not survive `serde-wasm-bindgen`, which refuses a `u64` above
@@ -1204,7 +1205,7 @@ fn a_declined_rxm_leg_reports_why_and_its_methods_throw() {
 /// The declined TM leg's `tmCompileCapped` throws too, as `rxmCompileCapped` does in the second of those loops.
 #[wasm_bindgen_test]
 fn the_rewind_bindings_cross_on_a_session() {
-    let (_, session) = compile("let x = 40; x + 2");
+    let (_, session) = compile("let x: Nat = 40; x + 2");
     let legs = [
         ("stepLambda", "rewindLambda", "lambdaState", JsValue::from_f64(1_000_000.0)),
         ("stepTm", "rewindTm", "tmState", JsValue::from_f64(3.0)),
@@ -1230,7 +1231,7 @@ fn the_rewind_bindings_cross_on_a_session() {
 /// tell a missing method from one that throws.
 #[wasm_bindgen_test]
 fn a_halting_program_crosses_neither_leg_as_capped() {
-    let (_, session) = compile("let x = 40; x + 2");
+    let (_, session) = compile("let x: Nat = 40; x + 2");
     for method in ["tmCompileCapped", "rxmCompileCapped"] {
         assert_eq!(call(&session, method, &[]), JsValue::FALSE, "{method}");
     }
@@ -1240,7 +1241,7 @@ fn a_halting_program_crosses_neither_leg_as_capped() {
 /// it is in the glue; the throw on a declined leg is in `a_lambda_limitation_program_reports_a_tm_only_session`'s loop.
 #[wasm_bindgen_test]
 fn forget_lambda_before_crosses_on_a_session() {
-    let (_, session) = compile("let x = 40; x + 2");
+    let (_, session) = compile("let x: Nat = 40; x + 2");
     assert_eq!(call(&session, "stepLambda", &[]), JsValue::TRUE, "the λ leg takes a step");
     assert!(call(&session, "forgetLambdaBefore", &[JsValue::from_f64(1.0)]).is_undefined());
 }
@@ -1249,8 +1250,9 @@ fn forget_lambda_before_crosses_on_a_session() {
 /// legs under the default caps, stops at a step cap of three on each.
 #[wasm_bindgen_test]
 fn compile_with_caps_stops_both_legs_at_its_step_cap() {
-    let out = redextape_wasm::compile_with_caps("let x = 40; x + 2", "unary", None, 3, None, None, None, None, None)
-        .expect("compile must not throw");
+    let out =
+        redextape_wasm::compile_with_caps("let x: Nat = 40; x + 2", "unary", None, 3, None, None, None, None, None)
+            .expect("compile must not throw");
     let session = get(&out, "session");
     for method in ["tmCompileCapped", "rxmCompileCapped"] {
         assert_eq!(call(&session, method, &[]), JsValue::TRUE, "{method}");

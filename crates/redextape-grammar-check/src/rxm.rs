@@ -73,6 +73,10 @@ pub const CORPUS: &[(&str, &str)] = &[
         "result (String) -> List<Char>\n\n    li\trr, #0\n    halt\n",
     ),
     ("a fail whose message holds a comma, a semicolon and a quote", "    fail\t\"a, b; \\\"c\"\t; why\n"),
+    (
+        "an Int result type and the signed integer instructions",
+        "result Int\n\n    ili\tr0, #-5\n    n2i\tr1, r0\n    i2n\tr2, r1\n    iadd\trr, r0, r1\n    halt\n",
+    ),
 ];
 
 /// Rxm's highlight queries, compiled into the binary so the test needs no file I/O and cannot read
@@ -227,6 +231,33 @@ pub const FIXED_CORPUS: &[&str] = &[
     // `DEMOS`'s thirteenth, after this crate's additions: it reaches `fail`, with a message holding a `,`,
     // a `;` and a `"`, the three characters the line reader must step over inside the quotes.
     r#"let x = 2; assert(x > 1, "a, b; \"c\""); x"#,
+    // Signed integer programs reaching `ili`, `n2i`, `i2n`, `iadd..=imod`, and `icmpeq..=icmpge`,
+    // plus `Nat`-typed programs keeping all ten `Nat` arithmetic/comparison mnemonics reached because
+    // unconstrained integer literals default to `Int`.
+    "let x: Int = -5; x",
+    "let n: Nat = 3; int(n)",
+    "let x: Int = 3; nat(x)",
+    "let a: Int = 1; let b: Int = 2; a + b",
+    "let a: Int = 1; let b: Int = 2; a - b",
+    "let a: Int = 1; let b: Int = 2; a * b",
+    "let a: Int = 7; let b: Int = 2; a / b",
+    "let a: Int = 7; let b: Int = 2; a % b",
+    "let a: Int = 1; let b: Int = 2; if a == b { 1 } else { 0 }",
+    "let a: Int = 1; let b: Int = 2; if a != b { 1 } else { 0 }",
+    "let a: Int = 1; let b: Int = 2; if a < b { 1 } else { 0 }",
+    "let a: Int = 1; let b: Int = 2; if a <= b { 1 } else { 0 }",
+    "let a: Int = 1; let b: Int = 2; if a > b { 1 } else { 0 }",
+    "let a: Int = 1; let b: Int = 2; if a >= b { 1 } else { 0 }",
+    "let a: Nat = 1; let b: Nat = 2; a + b",
+    "let a: Nat = 3; let b: Nat = 5; a - b",
+    "let a: Nat = 2; let b: Nat = 3; a * b",
+    "let a: Nat = 17; let b: Nat = 5; a / b",
+    "let a: Nat = 17; let b: Nat = 5; a % b",
+    "let a: Nat = 1; let b: Nat = 2; if a != b { 1 } else { 0 }",
+    "let a: Nat = 1; let b: Nat = 2; if a < b { 1 } else { 0 }",
+    "let a: Nat = 1; let b: Nat = 2; if a <= b { 1 } else { 0 }",
+    "let a: Nat = 1; let b: Nat = 2; if a > b { 1 } else { 0 }",
+    "let a: Nat = 1; let b: Nat = 2; if a >= b { 1 } else { 0 }",
 ];
 
 #[cfg(test)]

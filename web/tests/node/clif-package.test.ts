@@ -74,8 +74,8 @@ function section(file: string, title: string): string {
 
 describe('a CLIF session built from clifInput()', () => {
   it.each([
-    ['as-built', 189],
-    ['optimized', 131],
+    ['as-built', 185],
+    ['optimized', 127],
   ])("runs fact.rxt %s in %i steps to the rxm leg's value", (listing, steps) => {
     const session = compiled(FACT)
     const clif = ended(session, listing)
@@ -99,7 +99,7 @@ describe('a CLIF session built from clifInput()', () => {
   })
 
   it.each(['as-built', 'optimized'])('carries a word past 2^53 across both builds, %s', (listing) => {
-    const session = compiled('{ let mut x = 1; let x = 18446744073709551615; x + 1 }')
+    const session = compiled('{ let mut x: Nat = 1; let x: Nat = 18446744073709551615; x + 1 }')
     expect(session.clifInput().program.code, 'precondition: an li of the word').toContainEqual({
       Li: [{ Loc: 1 }, 18446744073709551615n],
     })
@@ -109,7 +109,7 @@ describe('a CLIF session built from clifInput()', () => {
 
   /** The window crosses in through `state()`'s deserializer and the word comes back out as a string. */
   it('shows a word past 2^53 in the state', () => {
-    const big = '{ let mut x = 1; let x = 18446744073709551615; x + 1 }'
+    const big = '{ let mut x: Nat = 1; let x: Nat = 18446744073709551615; x + 1 }'
     const clif = new ClifSession(compiled(big).clifInput(), 'as-built')
     const window: ClifWindow = { values: 1000, frames: 0, cells: 0, boxes: 0, result: 0 }
     const words = (): string[] =>
@@ -117,6 +117,12 @@ describe('a CLIF session built from clifInput()', () => {
     let held = words()
     while (!held.includes('18446744073709551615') && clif.step()) held = words()
     expect(held).toContain('18446744073709551615')
+  })
+
+  it.each(['as-built', 'optimized'])('runs a signed Int negative result and agrees with rxm, %s', (listing) => {
+    const session = compiled('let x = -40; x - 2')
+    expect(ended(session, listing).value()).toEqual(session.rxmValue())
+    expect(session.rxmValue()).toEqual({ Value: { text: '-42' } })
   })
 
   /** A filled `result` comes back out of `state()` at the run's end as numbers, the window's `result` crossing in. */

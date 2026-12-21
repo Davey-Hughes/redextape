@@ -85,7 +85,7 @@ fn a_later_steps_redex_path_is_not_a_coordinate_into_the_initial_term() {
     // alongside it by `lambda_fixture`, built from the same `core`) records its paths against.
     // `LambdaCursor::new` only borrows it, so it stays in scope as that fixed coordinate space to
     // check every redex path against, even once the cursor itself has stepped past it.
-    let (term, _map) = lambda_fixture("let x = 40; x + 2");
+    let (term, _map) = lambda_fixture("let x: Nat = 40; x + 2");
     let mut cursor = redextape_core::trace::LambdaCursor::new(&term, 1_000);
 
     let Some(redextape_core::trace::StepEvent::Beta { redex: first_redex, .. }) = cursor.next() else {
@@ -126,7 +126,7 @@ fn walk(term: &redextape_core::lambda::LambdaTerm, path: &[redextape_core::lambd
 
 #[test]
 fn the_window_is_bounded_by_its_radius_and_clamped_at_tape_ends() {
-    let (machine, init) = tm_fixture("let x = 40; x + 2");
+    let (machine, init) = tm_fixture("let x: Nat = 40; x + 2");
     let mut cursor = redextape_core::trace::TmCursor::new(&machine, &init, tm_caps());
     cursor.by_ref().take(50).count();
 
@@ -228,7 +228,7 @@ fn tm_program_projects_the_machine_and_agrees_with_its_alphabet() {
 /// renderer calling it per drag would reintroduce the cost one layer out.
 #[test]
 fn a_tape_can_be_sliced_in_the_same_coordinates_the_window_reports() {
-    let (machine, init) = tm_fixture("let x = 40; x + 2");
+    let (machine, init) = tm_fixture("let x: Nat = 40; x + 2");
     let mut c = redextape_core::trace::TmCursor::new(&machine, &init, tm_caps());
     c.by_ref().take(50).count();
 
@@ -350,13 +350,13 @@ fn an_absent_map_zeroes_the_source_node_and_leaves_every_other_field_alone() {
 #[cfg(feature = "serde")]
 #[test]
 fn every_view_model_round_trips_through_json() {
-    let (term, _map) = lambda_fixture("let x = 40; x + 2");
+    let (term, _map) = lambda_fixture("let x: Nat = 40; x + 2");
     let cursor = redextape_core::trace::LambdaCursor::new(&term, 1_000);
     let ls = LambdaState::render(&cursor, usize::MAX, MAX_TERM_DEPTH);
     let back: LambdaState = serde_json::from_str(&serde_json::to_string(&ls).expect("serialize")).expect("deserialize");
     assert_eq!(ls, back);
 
-    let (machine, init) = tm_fixture("let x = 40; x + 2");
+    let (machine, init) = tm_fixture("let x: Nat = 40; x + 2");
     let p = TmProgram::of(&machine, 64, None);
     let back: TmProgram = serde_json::from_str(&serde_json::to_string(&p).expect("serialize")).expect("deserialize");
     assert_eq!(p, back);
@@ -375,7 +375,7 @@ fn every_view_model_round_trips_through_json() {
 #[cfg(feature = "serde")]
 #[test]
 fn a_lambda_frame_puts_its_spans_on_the_wire_as_one_byte_string() {
-    let (term, _map) = lambda_fixture("let x = 40; x + 2");
+    let (term, _map) = lambda_fixture("let x: Nat = 40; x + 2");
     let cursor = redextape_core::trace::LambdaCursor::new(&term, 1_000);
     let ls = LambdaState::render(&cursor, usize::MAX, MAX_TERM_DEPTH);
     assert!(ls.spans.len() > 3, "precondition: a frame with spans to carry");
@@ -498,7 +498,7 @@ fn tm_caps() -> redextape_core::tm::TmCaps {
 /// `None` everywhere would pass a one-directional test while silently disabling the whole feature.
 #[test]
 fn rule_names_the_transition_the_next_step_actually_takes() {
-    let (machine, init) = tm_fixture("let x = 40; x + 2");
+    let (machine, init) = tm_fixture("let x: Nat = 40; x + 2");
     let mut cursor = redextape_core::trace::TmCursor::new(&machine, &init, tm_caps());
 
     let mut checked = 0usize;
@@ -542,7 +542,7 @@ fn link_index_resolves_tm_owners_by_name_at_the_width_the_run_fitted() {
     // So the map is built at the width the run fitted, as `compile` builds it, and `tm_owner` is
     // built by name — the same resolution `TmState::window` performs per step. At the fitted width
     // every state the sample bills resolves.
-    let src = "let x = 40; x + 2";
+    let src = "let x: Nat = 40; x + 2";
     let (program, diags) = redextape_core::parser::parse(src);
     let program = program.expect("the sample must parse");
     assert!(diags.is_empty(), "diagnostics: {diags:?}");
@@ -929,7 +929,7 @@ fn redex_span_is_none_when_the_step_it_names_falls_past_the_truncation_cut() {
 /// of them checks `redex_span` at step 0), and only this one would catch it.
 #[test]
 fn redex_span_is_none_before_any_step() {
-    let (term, _map) = lambda_fixture("let x = 40; x + 2");
+    let (term, _map) = lambda_fixture("let x: Nat = 40; x + 2");
     let c = redextape_core::trace::LambdaCursor::new(&term, 1_000);
     let f = redextape_core::viewmodel::LambdaState::render(&c, 65536, MAX_TERM_DEPTH);
     assert_eq!(f.step, 0);
@@ -1381,7 +1381,7 @@ fn rxm_program_is_the_printers_listing_and_the_programs_labels() {
     let (prog, map) = rxm_fact();
     let p = RxmProgram::of(&prog);
     assert_eq!(p.listing, prog.code.iter().map(print_instr).collect::<Vec<_>>());
-    assert_eq!(p.listing.get(4).map(String::as_str), Some("cmpeq\tr1, r2, r3"));
+    assert_eq!(p.listing.get(4).map(String::as_str), Some("icmpeq\tr1, r2, r3"));
     assert!(!prog.labels.is_empty(), "`fact` has labels, or the next line compares two empty lists");
     assert_eq!(p.labels, prog.labels);
     assert_eq!((&p.listing, &p.labels), (&map.tm_listing, &map.tm_labels), "the two views list one program");

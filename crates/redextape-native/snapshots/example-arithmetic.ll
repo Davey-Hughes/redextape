@@ -1,6 +1,6 @@
 ;; example-arithmetic
 ;; source:
-;;   let x = 40;
+;;   let x: Nat = 40;
 ;;   x + 2
 ;; ==== built: O0 O1 O2 O3 ====
 ; ModuleID = 'redextape'

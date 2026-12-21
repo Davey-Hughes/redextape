@@ -1,6 +1,6 @@
 ;; first-order-04
 ;; source:
-;;   let x = 40; x + 2
+;;   let x: Nat = 40; x + 2
 ;; ==== built: O0 O1 O2 O3 ====
 ; ModuleID = 'redextape'
 source_filename = "redextape"

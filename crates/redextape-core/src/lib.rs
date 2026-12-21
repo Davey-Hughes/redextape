@@ -282,7 +282,7 @@ mod api_tests {
     fn analyze_reports_type_errors() {
         let a = analyze("1 + true");
         assert!(a.core.is_none());
-        assert!(a.diagnostics.iter().any(|d| d.message.contains("Nat")));
+        assert!(a.diagnostics.iter().any(|d| d.message.contains("Int")));
     }
 
     #[test]
@@ -294,7 +294,7 @@ mod api_tests {
 
     #[test]
     fn run_returns_value_for_valid_program() {
-        assert_eq!(run("let x = 40; x + 2").unwrap(), value::Value::Nat(42));
+        assert_eq!(run("let x = 40; x + 2").unwrap(), value::Value::Int(42));
     }
 
     #[test]

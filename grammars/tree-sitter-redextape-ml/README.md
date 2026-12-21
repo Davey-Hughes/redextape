@@ -44,7 +44,7 @@ cargo nextest run -p redextape-grammar-check
 
 | layer | what it does |
 |---|---|
-| `tree-sitter test` | `test/corpus/` holds **43** `tree-sitter test` cases, pinning tree shapes the differential cannot see: `::` to the right, comparisons and `|>` to the left, `^` and `@@` to the right, application over atoms, `not` taking one atom, how far `let`, `fun`, `function`, `if` and `match` reach, where a comment ends, how a constructor takes its payload, how a tuple and a tuple type group, where `List.map` stands, how a record, an update and a field read group, and how far an `as` pattern reaches, a tuple's parts, a parameter and a `let` included |
+| `tree-sitter test` | `test/corpus/` holds **45** `tree-sitter test` cases, pinning tree shapes the differential cannot see: `::` to the right, comparisons and `|>` to the left, `^` and `@@` to the right, unary `-` between multiplication and application, negative integer patterns, application over atoms, `not` taking one atom, how far `let`, `fun`, `function`, `if` and `match` reach, where a comment ends, how a constructor takes its payload, how a tuple and a tuple type group, where `List.map` stands, how a record, an update and a field read group, and how far an `as` pattern reaches, a tuple's parts, a parameter and a `let` included |
 | `ml::CORPUS` in `src/ml.rs` | thirty-two programs: the smallest, the six `ML_DEMOS` of `three_way_oracle.rs`, the golden fixture, two more, the six `ML_VARIANT_DEMOS`, one with a two-parameter type, an `and` group and an arrow field, the eleven `ML_EVERYDAY_DEMOS`, one with annotated tuple and text types and escapes, one naming the `List` module, one with a record type and one naming `Option` and `String` with `|>`, `@@` and `as`, compared span for span; every one must also parse under `Language::Ml.parse` |
 | `tests/ml.rs` | every `.rxml` file in `web/src/examples`, chosen by `Language::from_extension`, and every input the `tree-sitter test` corpus holds but one, each held to the front end's parser and to the classifier |
 | `tests/golden.rs` | the fixtures *a commented function and its call*, *tuples, strings and characters*, *a library function and its arguments*, *a record type, an update and a field read*, *the Option and String modules, pipes and an as pattern* and `shapes.rxml`, written to `grammars/capture-golden.json` and compared there with the committed `.wasm` by `web/tests/browser/grammar-differential.test.ts` |
@@ -65,7 +65,7 @@ to its answer.
 `@variable.parameter`, `@type.builtin`, `@type`, `@constructor` and `@module` all project to `Ident`, so the differential asserts *that* a
 span is a name and never *which role* it has. The roles rest on `tree-sitter test` and on review.
 `@type.builtin` is `Ident` here and `Keyword` in the C table because the two lexers disagree: the ML
-lexer reads `nat`, `bool`, `char`, `string` and `list` as names, and they are names everywhere but a type.
+lexer reads `int`, `nat`, `bool`, `char`, `string` and `list` as names, and they are names everywhere but a type.
 
 ## Regenerating
 
@@ -316,7 +316,7 @@ and drift from this file, and Zed's capture vocabulary may need the copy adapted
 
 ## What the grammar covers
 
-`grammar.js` is **509 lines**. `queries/highlights.scm` holds **20 patterns** over **17 capture
+`grammar.js` is **518 lines**. `queries/highlights.scm` holds **20 patterns** over **17 capture
 names** (`@variable` is captured twice, on a name and on `_`, and `@type` twice, on a declared type's
 name and on a type variable), and `CAPTURE_CLASSES` has **17 rows**, one per name, which project onto
 **8** distinct `TokenClass` values. Both directions are checked:
@@ -328,8 +328,7 @@ item is `let x = e`, `let f p … = e`, `let (a, (b, _)) = e` or one of `(x as y
 where `and` follows `rec` only and a recursive binding takes at least one parameter or is
 `let rec f = function …`. A parameter is a name, `_` or a tuple of patterns, bare or in parentheses
 with an optional annotation: `x`, `_`, `(a, b)`, `(x)`, `(x : t)`, `((a, b) : t)`, and in parentheses
-any of those named whole by `as`: `(x as y)`, `((a, b) as p)`, `(a, b as p)`. Types are `nat`,
-`bool`, `char`, `string`, `_`, a declared type's name and a type variable `'a`, grouping, postfix `list`
+any of those named whole by `as`: `(x as y)`, `((a, b) as p)`, `(a, b as p)`. Types are `int`, `nat`, `bool`, `char`, `string`, `_`, a declared type's name and a type variable `'a`, grouping, postfix `list`
 and declared types, `(t, u) name` for a type of several arguments, `*` between a tuple's parts, looser
 than a suffix, and `->` to the right, looser than `*`.
 
@@ -346,7 +345,7 @@ program.
 
 Expressions are, loosest first: `let … in`, `fun`, `function`, `if … then … else` and `match`, each
 reaching as far right as it can; `||` and `&&`, to the right; `= <> < <= > >=` and `|>`, to the left;
-`^` and `@@`, to the right; `::`, to the right; `+ -` and `* / mod`, to the left; then application, an atom applied to
+`^` and `@@`, to the right; `::`, to the right; `+ -` and `* / mod`, to the left; unary `-` (not an atom, so `f -3` stays binary subtraction while `-f x` is `-(f x)`); then application, an atom applied to
 atoms, left to right. `not` takes one atom, so `not (f x)` is written with the parentheses. Atoms are
 names, naturals, booleans, strings `"…"`, characters `'a'`, groups, tuples `(a, b, …)`, constructors,
 library functions, `[a; b; …]` lists, a final `;` allowed, records and field reads. A record is
@@ -375,7 +374,7 @@ alternative, `(p as x, q)` and `1 as n | n`. A bare inner
 it. A `::` tail can be a name, `_`, a list pattern or another `::` pattern; grouping does not make a
 literal or an alternative into a valid tail.
 
-**`nat`, `bool`, `char`, `string` and `list` are names, not keywords**, because the lexer reads them
+**`int`, `nat`, `bool`, `char`, `string` and `list` are names, not keywords**, because the lexer reads them
 that way. They are `@type.builtin` in a type and names everywhere else, so `let list = 1` is a binding.
 `nat list` is a type; `natlist` is a single name.
 

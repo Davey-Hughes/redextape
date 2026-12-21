@@ -50,7 +50,7 @@ describe('views off the page', () => {
     document.body.innerHTML = SHELL
     view = await (await import('../../src/main')).ready
     const setProgram = vi.spyOn(TmPane.prototype, 'setProgram')
-    await compile(view, 'let x = 40; x + 2')
+    await compile(view, 'let x: Nat = 40; x + 2')
     const seeded = setProgram.mock.calls.at(-1)?.[0] ?? null
     baselineSize = seeded === null ? -1 : sizeOf(seeded)
     setProgram.mockRestore()
@@ -123,10 +123,10 @@ describe('views off the page', () => {
     // hidden at all.
     stageTab('tm-0')?.click()
     await tick()
-    await compile(view, 'let v = 41; v + 2')
+    await compile(view, 'let v: Nat = 41; v + 2')
     stageTab('lambda-0')?.click()
     await tick()
-    linkAt(view, 'let v = 41; v + 2'.indexOf('v + 2'))
+    linkAt(view, 'let v: Nat = 41; v + 2'.indexOf('v + 2'))
     await tick()
     stageTab('tm-0')?.click()
     await tick()
@@ -134,7 +134,7 @@ describe('views off the page', () => {
   })
 
   it('shows the current pin, not one left over from before it was hidden, once shown', async () => {
-    const src = 'let u = 43; u + 2'
+    const src = 'let u: Nat = 43; u + 2'
     const p1 = src.indexOf('43')
     const p2 = src.indexOf('u + 2')
     stageTab('tm-0')?.click()

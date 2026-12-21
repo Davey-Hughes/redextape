@@ -168,3 +168,98 @@ block and line comments end where the lexer ends them
         (number))
       (comment)))
   (comment))
+
+================================================================================
+int type, unary minus, casts, negative enumerator and negative case label
+================================================================================
+
+enum sign { NEG = -1, ZERO = 0 };
+int main() {
+    int x = -5;
+    nat n = (nat)-x;
+    int y = (int)n + NEG;
+    switch (y) {
+        case -1: return -y;
+        default: return 0;
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (enum_declaration
+    (identifier)
+    (enumerator
+      (identifier)
+      (negative_number
+        (number)))
+    (enumerator
+      (identifier)
+      (number)))
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (block
+      (declaration
+        (primitive_type)
+        (identifier)
+        (neg_expression
+          (number)))
+      (declaration
+        (primitive_type)
+        (identifier)
+        (cast_expression
+          (neg_expression
+            (identifier))))
+      (declaration
+        (primitive_type)
+        (identifier)
+        (binary_expression
+          (cast_expression
+            (identifier))
+          (identifier)))
+      (switch_statement
+        (identifier)
+        (switch_section
+          (case_label
+            (negative_number
+              (number)))
+          (return_statement
+            (neg_expression
+              (identifier))))
+        (switch_section
+          (default_label)
+          (return_statement
+            (number)))))))
+
+================================================================================
+unary minus and casts stack at prefix precedence above multiplication
+================================================================================
+
+int main() {
+    int a = 3;
+    return -(int)(nat)-a + -1 * 2;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (block
+      (declaration
+        (primitive_type)
+        (identifier)
+        (number))
+      (return_statement
+        (binary_expression
+          (neg_expression
+            (cast_expression
+              (cast_expression
+                (neg_expression
+                  (identifier)))))
+          (binary_expression
+            (neg_expression
+              (number))
+            (number)))))))

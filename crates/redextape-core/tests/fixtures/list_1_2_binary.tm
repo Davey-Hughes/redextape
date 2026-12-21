@@ -4,7 +4,7 @@ version 1
 encoding binary
 width 4
 slots 5
-result List<Nat>
+result List<Int>
 tape 0 #0000#0000#0000#0000#0000#  ; reg
 tape 1 #0000#  ; work
 
@@ -27,11 +27,11 @@ state bwl1s2.s.sk0:
   [1 * * * *] -> write [* * * * *], move [R S S S S], goto bwl1s2.s.sk0
   [# * * * *] -> write [* * * * *], move [R S S S S], goto bwl1s2.s.sk1
 state bwl1s2.s.sk1:
-  [0 * * * *] -> write [1 * * * *], move [R S S S S], goto bwl1s2.b0
-  [1 * * * *] -> write [1 * * * *], move [R S S S S], goto bwl1s2.b0
+  [0 * * * *] -> write [0 * * * *], move [R S S S S], goto bwl1s2.b0
+  [1 * * * *] -> write [0 * * * *], move [R S S S S], goto bwl1s2.b0
 state bwl1s2.b0:
-  [0 * * * *] -> write [0 * * * *], move [R S S S S], goto bwl1s2.b1
-  [1 * * * *] -> write [0 * * * *], move [R S S S S], goto bwl1s2.b1
+  [0 * * * *] -> write [1 * * * *], move [R S S S S], goto bwl1s2.b1
+  [1 * * * *] -> write [1 * * * *], move [R S S S S], goto bwl1s2.b1
 state bwl1s2.b1:
   [0 * * * *] -> write [0 * * * *], move [R S S S S], goto bwl1s2.b2
   [1 * * * *] -> write [0 * * * *], move [R S S S S], goto bwl1s2.b2
@@ -66,11 +66,11 @@ state bwl3s3.s.sk3:
   [0 * * * *] -> write [0 * * * *], move [R S S S S], goto bwl3s3.b0
   [1 * * * *] -> write [0 * * * *], move [R S S S S], goto bwl3s3.b0
 state bwl3s3.b0:
-  [0 * * * *] -> write [1 * * * *], move [R S S S S], goto bwl3s3.b1
-  [1 * * * *] -> write [1 * * * *], move [R S S S S], goto bwl3s3.b1
+  [0 * * * *] -> write [0 * * * *], move [R S S S S], goto bwl3s3.b1
+  [1 * * * *] -> write [0 * * * *], move [R S S S S], goto bwl3s3.b1
 state bwl3s3.b1:
-  [0 * * * *] -> write [0 * * * *], move [R S S S S], goto bwl3s3.b2
-  [1 * * * *] -> write [0 * * * *], move [R S S S S], goto bwl3s3.b2
+  [0 * * * *] -> write [1 * * * *], move [R S S S S], goto bwl3s3.b2
+  [1 * * * *] -> write [1 * * * *], move [R S S S S], goto bwl3s3.b2
 state bwl3s3.b2:
   [0 * * * *] -> write [0 * * * *], move [R S S S S], goto bwl3s3.b3
   [1 * * * *] -> write [0 * * * *], move [R S S S S], goto bwl3s3.b3

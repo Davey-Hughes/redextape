@@ -78,7 +78,7 @@ i1:                                               ; preds = %i0
 i2:                                               ; preds = %i1
   %r1.v = load i64, ptr %r1, align 8
   %r2.v = load i64, ptr %r2, align 8
-  %cmp = icmp ugt i64 %r1.v, %r2.v
+  %cmp = icmp sgt i64 %r1.v, %r2.v
   %cmpw = zext i1 %cmp to i64
   store i64 %cmpw, ptr %r0, align 8
   br label %i3
@@ -186,7 +186,7 @@ i1:                                               ; preds = %i0
 i2:                                               ; preds = %i1
   %r1.v = load i64, ptr %r1, align 8
   %r2.v = load i64, ptr %r2, align 8
-  %cmp = icmp ugt i64 %r1.v, %r2.v
+  %cmp = icmp sgt i64 %r1.v, %r2.v
   %cmpw = zext i1 %cmp to i64
   store i64 %cmpw, ptr %r0, align 8
   br label %i3
@@ -295,7 +295,7 @@ i1:                                               ; preds = %i0
 i2:                                               ; preds = %i1
   %r1.v = load i64, ptr %r1, align 8
   %r2.v = load i64, ptr %r2, align 8
-  %cmp = icmp ugt i64 %r1.v, %r2.v
+  %cmp = icmp sgt i64 %r1.v, %r2.v
   %cmpw = zext i1 %cmp to i64
   store i64 %cmpw, ptr %r0, align 8
   br label %i3

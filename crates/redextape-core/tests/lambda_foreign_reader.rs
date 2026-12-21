@@ -614,22 +614,25 @@ fn same_value(a: &Value, b: &Value) -> bool {
 }
 
 const CORPUS: &[(&str, FTy)] = &[
-    ("1 + 2 * 3", FTy::Nat),
-    ("3 - 5", FTy::Nat),
-    ("if 2 > 1 { 10 } else { 20 }", FTy::Nat),
+    ("let a: Nat = 1; a + 2 * 3", FTy::Nat),
+    ("let a: Nat = 3; a - 5", FTy::Nat),
+    ("if 2 > 1 { let a: Nat = 10; a } else { 20 }", FTy::Nat),
     ("2 > 1", FTy::Bool),
-    ("let x = 1; let y = x + x; y * 3", FTy::Nat),
-    ("let add1 = |x| x + 1; add1(41)", FTy::Nat),
-    ("fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)", FTy::Nat),
-    ("head(cons(7, nil))", FTy::Nat),
-    ("[1, 2, 3]", FTy::ListNat),
+    ("let x: Nat = 1; let y = x + x; y * 3", FTy::Nat),
+    ("let add1 = |x: Nat| x + 1; add1(41)", FTy::Nat),
+    ("fn sum(n: Nat) -> Nat { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)", FTy::Nat),
+    ("let a: Nat = 7; head(cons(a, nil))", FTy::Nat),
+    ("let xs: List<Nat> = [1, 2, 3]; xs", FTy::ListNat),
     ("is_empty(nil)", FTy::Bool),
     ("int(5)", FTy::Int),
     ("nat(int(5))", FTy::Nat),
     // Mutable state: these lower through `$store` binders, so they check those binders print parseably.
-    ("let mut x = 1; x = x + 10; x = x * 2; x", FTy::Nat),
-    ("let mut n = 4; let mut acc = 0; while n > 0 { acc = acc + 1; n = n - 1; } acc", FTy::Nat),
-    ("fn count_down(n) { let mut acc = 0; while n > 0 { acc = acc + 1; n = n - 1; } acc } count_down(4)", FTy::Nat),
+    ("let mut x: Nat = 1; x = x + 10; x = x * 2; x", FTy::Nat),
+    ("let mut n: Nat = 4; let mut acc: Nat = 0; while n > 0 { acc = acc + 1; n = n - 1; } acc", FTy::Nat),
+    (
+        "fn count_down(n: Nat) -> Nat { let mut acc: Nat = 0; while n > 0 { acc = acc + 1; n = n - 1; } acc } count_down(4)",
+        FTy::Nat,
+    ),
 ];
 
 fn assert_foreign_agrees_on_core(label: &str, core: &Core, ty: FTy, want: &Value) {

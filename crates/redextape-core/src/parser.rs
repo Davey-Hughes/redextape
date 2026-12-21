@@ -1010,14 +1010,15 @@ impl Parser<'_> {
         Ok(lhs)
     }
 
-    /// Any run of prefix `!` before a postfix expression: looser than calls and method calls, tighter
-    /// than every infix operator, so `!f(x)` is `!(f(x))` and `!a && b` is `(!a) && b`.
+    /// Any run of prefix `!` or `-` before a postfix expression: looser than calls and method calls,
+    /// tighter than every infix operator, so `!f(x)` is `!(f(x))`, `-5.abs()` is `-(5.abs())`, and
+    /// `!a && b` is `(!a) && b`.
     ///
-    /// Each `!` recurses here without passing through `parse_binary`, so each one counts against
-    /// `MAX_PARSE_DEPTH` itself, with the same wrapper/inner split; a run of `!` the guard did not see
-    /// would recurse past the native stack limit, in the printer and typeck as well as here.
+    /// Each prefix operator recurses here without passing through `parse_binary`, so each one counts
+    /// against `MAX_PARSE_DEPTH` itself, with the same wrapper/inner split; a run the guard did not
+    /// see would recurse past the native stack limit, in the printer and typeck as well as here.
     fn parse_prefix(&mut self) -> PResult<Expr> {
-        if self.peek().kind != TokenKind::Bang {
+        if !matches!(self.peek().kind, TokenKind::Bang | TokenKind::Minus) {
             return self.parse_postfix();
         }
         self.descend();
@@ -1025,18 +1026,23 @@ impl Parser<'_> {
             self.depth -= 1;
             return Err(Diagnostic::error(self.peek().span, "expression nested too deeply"));
         }
-        let r = self.parse_not();
+        let r = self.parse_unary();
         self.depth -= 1;
         r
     }
 
-    fn parse_not(&mut self) -> PResult<Expr> {
-        let bang = self.expect(TokenKind::Bang, "`!`")?;
+    fn parse_unary(&mut self) -> PResult<Expr> {
+        let op = self.bump();
         let operand = self.parse_prefix()?;
         // To the last token consumed, not to `operand.span()`: a parenthesised operand's span stops
-        // inside its `)`, and `!(a)` should cover the `)` it was written with.
-        let span = bang.span.merge(self.tokens[self.pos - 1].span);
-        Ok(Expr::Not { operand: Box::new(operand), span })
+        // inside its `)`, and `!(a)` / `-(a)` should cover the `)` it was written with.
+        let span = op.span.merge(self.tokens[self.pos - 1].span);
+        let operand = Box::new(operand);
+        Ok(match op.kind {
+            TokenKind::Bang => Expr::Not { operand, span },
+            TokenKind::Minus => Expr::Neg { operand, span },
+            _ => unreachable!("guarded by parse_prefix"),
+        })
     }
 
     /// One level deeper. Every tree level a recursive pass descends into costs a parse level here or in
@@ -1838,6 +1844,23 @@ impl Parser<'_> {
                 self.bump();
                 PatternKind::Nat(value)
             }
+            TokenKind::Minus => {
+                self.bump();
+                let num = self.peek();
+                let TokenKind::Nat(v) = num.kind else {
+                    return Err(Diagnostic::error(num.span, "expected an integer literal after `-`"));
+                };
+                self.bump();
+                let span = t.span.merge(num.span);
+                if v > i64::MIN.unsigned_abs() {
+                    let digits = self.text(num.span);
+                    return Err(Diagnostic::error(
+                        span,
+                        format!("integer literal `-{digits}` is out of range for `Int`"),
+                    ));
+                }
+                return Ok(Pattern { kind: PatternKind::Int(v.cast_signed().wrapping_neg()), span });
+            }
             TokenKind::True | TokenKind::False => {
                 self.bump();
                 PatternKind::Bool(t.kind == TokenKind::True)
@@ -2031,6 +2054,7 @@ fn starts_pattern(kind: TokenKind) -> bool {
         kind,
         TokenKind::Ident
             | TokenKind::Nat(_)
+            | TokenKind::Minus
             | TokenKind::True
             | TokenKind::False
             | TokenKind::Char(_)
@@ -2305,7 +2329,7 @@ mod tests {
                 "fn f(t: (Nat, Nat)) -> Nat { BODY }\n0",
                 ".0",
                 "projection chain nested too deeply",
-                "let t = (((1, 2), 3), 4); ((t.0).0).0",
+                "let a: Nat = 1; let t = (((a, 2), 3), 4); ((t.0).0).0",
                 1,
             ),
             (
@@ -3559,5 +3583,93 @@ mod enum_tests {
             first_error("Option::<Nat>::None"),
             ("type arguments are not written in a path; annotate the binding".to_string(), "<".to_string())
         );
+    }
+
+    #[test]
+    fn parse_unary_neg_precedence_and_min() {
+        let expr = |src: &str| {
+            let prog = program(src);
+            assert!(prog.block.stmts.is_empty(), "expected a single tail expression");
+            *prog.block.tail.expect("expected a tail expression")
+        };
+        match &expr("-5.abs()") {
+            Expr::Neg { operand, .. } => match operand.as_ref() {
+                Expr::Method { recv, name, args, .. } => {
+                    assert!(matches!(recv.as_ref(), Expr::Nat { value: 5, .. }));
+                    assert_eq!(name, "abs");
+                    assert!(args.is_empty());
+                }
+                other => panic!("expected Method inside Neg, got {other:?}"),
+            },
+            other => panic!("expected Neg, got {other:?}"),
+        }
+        match &expr("(-5).abs()") {
+            Expr::Method { recv, name, args, .. } => {
+                assert!(
+                    matches!(recv.as_ref(), Expr::Neg { operand, .. } if matches!(operand.as_ref(), Expr::Nat { value: 5, .. }))
+                );
+                assert_eq!(name, "abs");
+                assert!(args.is_empty());
+            }
+            other => panic!("expected Method, got {other:?}"),
+        }
+        match &expr("- -3") {
+            Expr::Neg { operand, .. } => {
+                assert!(
+                    matches!(operand.as_ref(), Expr::Neg { operand, .. } if matches!(operand.as_ref(), Expr::Nat { value: 3, .. }))
+                );
+            }
+            other => panic!("expected Neg(Neg(3)), got {other:?}"),
+        }
+        match &expr("break -1") {
+            Expr::Break { value: Some(value), .. } => {
+                assert!(
+                    matches!(value.as_ref(), Expr::Neg { operand, .. } if matches!(operand.as_ref(), Expr::Nat { value: 1, .. }))
+                );
+            }
+            other => panic!("expected Break(Some(Neg(1))), got {other:?}"),
+        }
+        match &expr("return -1") {
+            Expr::Return { value: Some(value), .. } => {
+                assert!(
+                    matches!(value.as_ref(), Expr::Neg { operand, .. } if matches!(operand.as_ref(), Expr::Nat { value: 1, .. }))
+                );
+            }
+            other => panic!("expected Return(Some(Neg(1))), got {other:?}"),
+        }
+        match &expr("-9223372036854775808") {
+            Expr::Neg { operand, .. } => {
+                assert!(matches!(operand.as_ref(), Expr::Nat { value: 9_223_372_036_854_775_808, .. }));
+            }
+            other => panic!("expected Neg(Nat(1<<63)), got {other:?}"),
+        }
+        let prog = program("match x { -9223372036854775808 => 1, _ => 0 }");
+        match prog.block.tail.as_deref() {
+            Some(Expr::Match { arms, .. }) => {
+                assert!(matches!(arms[0].pattern.kind, PatternKind::Int(i64::MIN)));
+            }
+            other => panic!("expected Match, got {other:?}"),
+        }
+        let (bad, diags) = parse("match x { -9223372036854775809 => 1, _ => 0 }");
+        assert!(bad.is_none());
+        assert_eq!(diags[0].message, "integer literal `-9223372036854775809` is out of range for `Int`");
+
+        let (parsed, diags) = parse_full("-(-x)");
+        assert!(diags.is_empty(), "{diags:?}");
+        let printed = crate::printer::print(&parsed.expect("clean parse"));
+        assert!(!printed.contains("--"), "printed `{printed}` must not form `--`");
+        match &expr(&printed) {
+            Expr::Neg { operand, .. } => {
+                assert!(
+                    matches!(operand.as_ref(), Expr::Neg { operand, .. } if matches!(operand.as_ref(), Expr::Var { name, .. } if name == "x"))
+                );
+            }
+            other => panic!("round-tripped `{printed}` as {other:?}"),
+        }
+
+        let deep = format!("{}1", "-".repeat((MAX_PARSE_DEPTH + 10) as usize));
+        let (parsed, diags) = parse(&deep);
+        assert!(parsed.is_none());
+        assert_eq!(diags[0].message, "expression nested too deeply");
     }
 }

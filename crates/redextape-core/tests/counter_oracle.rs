@@ -99,7 +99,7 @@ fn a_call_runs_as_a_counter_machine() {
 #[test]
 #[ignore = "slow tier: run via scripts/check-slow.sh"]
 fn a_binding_runs_as_a_counter_machine() {
-    agrees_at_stage_one("let x = 40; x + 2");
+    agrees_at_stage_one("let x: Nat = 40; x + 2");
 }
 
 #[test]
@@ -143,7 +143,9 @@ fn a_lowered_literal_agrees_literally() {
 #[test]
 #[ignore = "slow tier: run via scripts/check-slow.sh"]
 fn a_lowered_sum_agrees_literally() {
-    let steps = literal_and_accelerated_agree("1 + 1");
+    // `code('\u{1}')` has type `Nat` with no extra `let`/`mov` slot, keeping the lowered `add` machine at
+    // width 4 and 3 slots so its initial counter fits `u64` and its literal run stays under the step cap.
+    let steps = literal_and_accelerated_agree("code('\\u{1}') + 1");
     println!("1 + 1 lowered: {steps} literal steps");
 }
 

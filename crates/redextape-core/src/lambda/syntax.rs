@@ -784,7 +784,7 @@ mod tests {
     /// enough to be a hazard in its own right.
     #[test]
     fn the_depth_cap_is_the_callers_number() {
-        let t = lowered("10");
+        let t = lowered("let x: Nat = 10; x");
 
         let (_, _, uncapped) = print_lambda_capped(&t, usize::MAX, MAX_TERM_DEPTH);
         assert!(uncapped.is_none(), "an unreachable budget and an unreachable depth must not report truncation");
@@ -1175,7 +1175,7 @@ mod tests {
     /// shorter term. `trace.rs`'s `depth_capped` draws exactly this distinction for `HitCap`.
     #[test]
     fn a_cut_names_the_limit_that_fired() {
-        let t = lowered("10");
+        let t = lowered("let x: Nat = 10; x");
 
         let (_, _, none) = print_lambda_capped(&t, usize::MAX, MAX_TERM_DEPTH);
         assert_eq!(none, None, "a walk that ran to completion was not cut");
@@ -1202,7 +1202,7 @@ mod tests {
     /// depth, so bytes is the answer.
     #[test]
     fn when_both_limits_fire_the_byte_cause_is_the_one_reported() {
-        let t = lowered("10");
+        let t = crate::lambda::lower::lower(&crate::core::Core::Nat(0, 10)).expect("lowers");
 
         // Both true at the same bail() call: see the doc comment above for the byte/depth trace.
         let (_, _, both) = print_lambda_capped(&t, 8, 1);

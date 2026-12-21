@@ -37,19 +37,19 @@ fn records_and_their_types_read_as_ml_writes_them() {
         (POINT, "let x = 3 in { x; y = 4 }", "point", "{ x = 3; y = 4 }"),
         (POINT, "[{ x = 1; y = 2 }]", "point list", "[{ x = 1; y = 2 }]"),
         (POINT, "{ x = 1; y = 2 }.y", "nat", "2"),
-        (BOX, "{ value = [1; 2] }", "nat list box", "{ value = [1; 2] }"),
+        (BOX, "{ value = [1; 2] }", "int list box", "{ value = [1; 2] }"),
         (BOX, "{ value = { value = true } }", "bool box box", "{ value = { value = true } }"),
         (
             "type 'a box = { value : 'a }\ntype 'a opt = Nothing | Just of 'a\n",
             "Just { value = 3 }",
-            "nat box opt",
+            "int box opt",
             "Just { value = 3 }",
         ),
-        (BOX, "{ value = fun x -> x + 1 }", "(nat -> nat) box", "{ value = <fun> }"),
+        (BOX, "{ value = fun x -> x + 1 }", "(int -> int) box", "{ value = <fun> }"),
         (
             "type ('a, 'b) pair = { left : 'a; right : 'b }\n",
             "{ left = 1; right = 'c' }",
-            "(nat, char) pair",
+            "(int, char) pair",
             "{ left = 1; right = 'c' }",
         ),
         (
@@ -80,7 +80,7 @@ fn a_field_read_names_its_record_type_without_an_annotation() {
     for (src, ty, value) in [
         (
             format!("{BOX}let unbox b = b.value\nlet main = (unbox {{ value = 7 }}, unbox {{ value = [1; 2] }})"),
-            "nat * nat list",
+            "int * int list",
             "(7, [1; 2])",
         ),
         (
@@ -153,7 +153,7 @@ fn each_refused_record_names_what_is_wrong() {
             "x",
         ),
         ("type point = { mutable x : nat }\nlet main = 0".to_string(), "`mutable` is not supported in rxML", "mutable"),
-        ("let main = 1.5".to_string(), "unexpected `.`: floats are not supported; numbers are naturals", "."),
+        ("let main = 1.5".to_string(), "unexpected `.`: floats are not supported", "."),
         (format!("{POINT}let f p = p.0\nlet main = 0"), "expected a field name after `.`, found `0`", "0"),
         (
             format!("{POINT}let f p = p.X\nlet main = 0"),
@@ -175,8 +175,8 @@ fn each_refused_record_names_what_is_wrong() {
             "`point` has no field `z`",
             "z",
         ),
-        (format!("{POINT}let main = (3).x"), "`nat` has no field `x`", "x"),
-        ("let xs = [1]\nlet main = xs.map".to_string(), "`nat list` has no field `map`", "map"),
+        (format!("{POINT}let main = (3).x"), "type mismatch: expected `{integer}`, found `point`", "3).x"),
+        ("let xs = [1]\nlet main = xs.map".to_string(), "`{integer} list` has no field `map`", "map"),
         (
             format!("{POINT}let main = match {{ x = 1; y = 2 }} with {{ x; y }} -> x"),
             "record patterns are not supported",

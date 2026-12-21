@@ -39,8 +39,8 @@ export type LlvmRows = {
   /**
    * The block following keeps in view while `pc` is about to run or once the run has ended on it, or `null` for a pc
    * with no line: **THE PC'S FIRST UNBROKEN RUN OF ITEMS, ITS `i<pc>` BLOCK, NOT ALL OF THEM.** The writer puts each
-   * `cont` block a guard opens after its function's `exit`, so a block from a pc's first item to its last could take
-   * the whole function in; its `cont` items are marked all the same.
+   * `cont` or `trap` block a guard opens after its function's `exit`, so a block from a pc's first item to its last
+   * could take the whole function in; its `cont` and `trap` items are marked all the same.
    */
   followOf(pc: number): LlvmFollow | null
 }
@@ -108,7 +108,8 @@ export type LlvmMarks = {
 
 /**
  * The marks at a frame whose instruction about to run is `next` and whose last is `pc` (`RxmState`'s). Mid-run,
- * `next`'s `i<pc>` item reads *runs next*, every item of its pc is current, its `cont` items too, and its `i<pc>` block
+ * `next`'s `i<pc>` item reads *runs next*, every item of its pc is current, its `cont` and `trap` items too, and its
+ * `i<pc>` block
  * is kept in view. **ONCE THE RUN HAS ENDED `next` IS `null`**: nothing is marked, and `pc`'s block, where it stopped,
  * is kept in view, as the rxm listing follows `pc` unmarked. A pc with no line follows nothing.
  */
@@ -139,16 +140,16 @@ export const LLVM_COPY = {
   /**
    * What a step and the listing's marks are, said of the listing's disclosure while the view is on the page, whatever
    * the listing holds. **A STEP IS ONE RXM INSTRUCTION, NOT ONE LINE**: the view draws the rxm leg's frames, and an
-   * instruction is its `i<pc>` block and every `cont` block its guards open (`llvmRows`). **THE TINT IS THE RUNNING
-   * FOCUS**, every rxm instruction of the construct the run is in, which can be several instructions' blocks, some run
-   * and some not; the rows `llvmMarks` marks current have no tint of their own. The next row's outline is what a
-   * sighted reader sees of *runs next*, which is the cell's clipped generated content, so the copy names the outline.
-   * The help page says the same at length.
+   * instruction is its `i<pc>` block and every `cont` or `trap` block its guards open (`llvmRows`). **THE TINT IS
+   * THE RUNNING FOCUS**, every rxm instruction of the construct the run is in, which can be several instructions'
+   * blocks, some run and some not; the rows `llvmMarks` marks current have no tint of their own. The next row's
+   * outline is what a sighted reader sees of *runs next*, which is the cell's clipped generated content, so the copy
+   * names the outline. The help page says the same at length.
    */
   steps:
-    'A step runs one rxm instruction, not one line: its block, such as i10:, and any cont block. The outlined label' +
-    ' is the instruction about to run; the tinted lines are those of every rxm instruction written for the same part' +
-    ' of the source as that instruction.',
+    'A step runs one rxm instruction, not one line: its block, such as i10:, and any cont or trap block. The outlined' +
+    ' label is the instruction about to run; the tinted lines are those of every rxm instruction written for the same' +
+    ' part of the source as that instruction.',
 } as const
 
 export type LlvmNotice =

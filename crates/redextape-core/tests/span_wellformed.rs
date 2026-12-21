@@ -213,7 +213,7 @@ fn tm_spans_attribute_to_the_source_constructs_that_produced_them() {
 #[test]
 fn the_multiplication_owns_exactly_the_states_its_own_lowering_produced() {
     let core = core_of("1 + 2 * 3");
-    let muls = binops(&core, BinOp::Mul);
+    let muls = binops(&core, BinOp::IMul);
     assert_eq!(muls.len(), 1, "this program has exactly one multiplication");
     let mul = muls[0];
 

@@ -136,7 +136,7 @@ fn literals_and_conversions_have_their_types() {
         ("97.char()", Ty::Char),
         ("if true { 'a' } else { 'b' }", Ty::Char),
         ("let s = \"\"; if is_empty(chars(s)) { s } else { \"x\" }", Ty::String),
-        ("fn code(c) { 7 } code('a')", Ty::Nat),
+        ("fn code(c) { 7 } code('a')", Ty::Int),
     ];
     for (src, want) in cases {
         assert_eq!(type_of(src), Ok(want), "{src:?}");

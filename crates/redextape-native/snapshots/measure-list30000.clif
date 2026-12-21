@@ -117,8 +117,8 @@ function u0:16(i64, i64) -> i64 system_v {
                                     v21 -> v1
                                     v22 -> v1
                                     v24 -> v1
-                                    v39 -> v1
-                                    v33 -> v39
+                                    v41 -> v1
+                                    v35 -> v41
                                     v2 = iconst.i64 0
                                     v3 = iconst.i64 0
                                     v4 = iconst.i64 0
@@ -170,23 +170,30 @@ function u0:16(i64, i64) -> i64 system_v {
 @000a                               jump block11
 
                                 block11:
-@000b                               v26 = umin.i64 v24, v25  ; v25 = 1
-@000b                               v27 = isub.i64 v24, v26
-                                    v28 -> v27
-                                    v30 -> v27
+@000b                               v26, v27 = ssub_overflow.i64 v24, v25  ; v25 = 1
+                                    v30 -> v26
+                                    v32 -> v26
+@000b                               brif v27, block18, block19
+
+                                block18:
+@000b                               v28 = iconst.i64 0
+@000b                               v29 = call fn14(v0, v28)  ; v28 = 0
+@000b                               jump block17
+
+                                block19:
 @000b                               jump block12
 
                                 block12:
 @000c                               jump block13
 
                                 block13:
-@000d                               v29 = call fn8(v0)
-@000d                               brif v29, block17, block18
+@000d                               v31 = call fn8(v0)
+@000d                               brif v31, block17, block20
 
-                                block18:
-@000d                               v31 = call fn16(v0, v30)
-                                    v32 -> v31
-                                    v34 -> v31
+                                block20:
+@000d                               v33 = call fn16(v0, v32)
+                                    v34 -> v33
+                                    v36 -> v33
 @000d                               call fn9(v0)
 @000d                               jump block14
 
@@ -194,20 +201,20 @@ function u0:16(i64, i64) -> i64 system_v {
 @000e                               jump block15
 
                                 block15:
-@000f                               v35 = call fn0(v0, v33, v34)
-                                    v40 -> v35
-@000f                               v36 = call fn10(v0)
-@000f                               brif v36, block17, block19
+@000f                               v37 = call fn0(v0, v35, v36)
+                                    v42 -> v37
+@000f                               v38 = call fn10(v0)
+@000f                               brif v38, block17, block21
 
-                                block19:
-@000f                               jump block16(v40)
+                                block21:
+@000f                               jump block16(v42)
 
-                                block16(v37: i64):
-@0010                               return v37
+                                block16(v39: i64):
+@0010                               return v39
 
                                 block17:
-                                    v38 = iconst.i64 0
-                                    return v38  ; v38 = 0
+                                    v40 = iconst.i64 0
+                                    return v40  ; v40 = 0
 }
 ;; ==== x86_64-unknown-linux-gnu none: optimized ====
 function u0:15(i64) -> i64 system_v {
@@ -364,19 +371,26 @@ function u0:16(i64, i64) -> i64 system_v {
 @000a                               jump block11
 
                                 block11:
-@000b                               v26 = umin.i64 v1, v23  ; v23 = 1
-@000b                               v27 = isub.i64 v1, v26
+@000b                               v26, v27 = ssub_overflow.i64 v1, v23  ; v23 = 1
+@000b                               brif v27, block18, block19
+
+                                block18:
+@000b                               v28 = iconst.i64 0
+@000b                               v29 = call fn14(v0, v28)  ; v28 = 0
+@000b                               jump block17
+
+                                block19:
 @000b                               jump block12
 
                                 block12:
 @000c                               jump block13
 
                                 block13:
-@000d                               v29 = call fn8(v0)
-@000d                               brif v29, block17, block18
+@000d                               v31 = call fn8(v0)
+@000d                               brif v31, block17, block20
 
-                                block18:
-@000d                               v31 = call fn16(v0, v27)
+                                block20:
+@000d                               v33 = call fn16(v0, v26)
 @000d                               call fn9(v0)
 @000d                               jump block14
 
@@ -384,19 +398,19 @@ function u0:16(i64, i64) -> i64 system_v {
 @000e                               jump block15
 
                                 block15:
-@000f                               v35 = call fn0(v0, v1, v31)
-@000f                               v36 = call fn10(v0)
-@000f                               brif v36, block17, block19
+@000f                               v37 = call fn0(v0, v1, v33)
+@000f                               v38 = call fn10(v0)
+@000f                               brif v38, block17, block21
 
-                                block19:
-@000f                               jump block16(v35)
+                                block21:
+@000f                               jump block16(v37)
 
-                                block16(v37: i64):
-@0010                               return v37
+                                block16(v39: i64):
+@0010                               return v39
 
                                 block17:
-                                    v38 = iconst.i64 0
-                                    return v38  ; v38 = 0
+                                    v40 = iconst.i64 0
+                                    return v40  ; v40 = 0
 }
 ;; ==== x86_64-unknown-linux-gnu none: machine code ====
 ;; function u0:15: 136 bytes, fnv1a64 848bd87c2cb7b922
@@ -456,7 +470,7 @@ block7:
   popq %rbp
   retq
 
-;; function u0:16: 222 bytes, fnv1a64 39bffa9f1c31ed8b
+;; function u0:16: 237 bytes, fnv1a64 eecf878493d6d615
   pushq %rbp
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   movq %rsp, %rbp
@@ -481,34 +495,34 @@ block4:
   jmp     label5
 block5:
   testq %rsi, %rsi
-  jz      label19; j label6
+  jz      label21; j label6
 block6:
   jmp     label7
 block7:
   jmp     label8
 block8:
-  movl $0x1, %eax
   jmp     label9
 block9:
-  cmpq %rsi, %rax
-  movq %rsi, %rcx
-  cmovbq %rax, %rcx
   movq %rsi, %rax
-  subq %rcx, %rax
+  subq $0x1, %rax
   movq %rsi, %r12
   movq %rax, %r13
-  jmp     label10
+  seto %al
+  testb %al, %al
+  jnz     label19; j label10
 block10:
   jmp     label11
 block11:
+  jmp     label12
+block12:
   load_ext_name userextname8+0, %rax
   movq %rbx, %rdi
   call    *%rax
   testq %rax, %rax
-  jnz     label12; j label13
-block12:
-  jmp     label18
+  jnz     label13; j label14
 block13:
+  jmp     label20
+block14:
   movq %r13, %rsi
   movq %rbx, %rdi
   call    User(userextname16)
@@ -516,10 +530,10 @@ block13:
   load_ext_name userextname9+0, %rax
   movq %rbx, %rdi
   call    *%rax
-  jmp     label14
-block14:
   jmp     label15
 block15:
+  jmp     label16
+block16:
   load_ext_name userextname0+0, %rax
   movq %r13, %rdx
   movq %r12, %rsi
@@ -530,13 +544,20 @@ block15:
   movq %rbx, %rdi
   call    *%rcx
   testq %rax, %rax
-  jnz     label16; j label17
-block16:
-  jmp     label18
+  jnz     label17; j label18
 block17:
-  movq %r12, %rax
-  jmp     label21
+  jmp     label20
 block18:
+  movq %r12, %rax
+  jmp     label23
+block19:
+  uninit  %rsi
+  xorq %rsi, %rsi
+  load_ext_name userextname14+0, %rax
+  movq %rbx, %rdi
+  call    *%rax
+  jmp     label20
+block20:
   uninit  %rax
   xorq %rax, %rax
   movq (%rsp), %rbx
@@ -546,13 +567,13 @@ block18:
   movq %rbp, %rsp
   popq %rbp
   retq
-block19:
+block21:
   uninit  %rax
   xorq %rax, %rax
-  jmp     label20
-block20:
-  jmp     label21
-block21:
+  jmp     label22
+block22:
+  jmp     label23
+block23:
   movq (%rsp), %rbx
   movq 8(%rsp), %r12
   movq 0x10(%rsp), %r13
@@ -687,8 +708,8 @@ function u0:16(i64, i64) -> i64 system_v {
 @0006                               jump block7
 
                                 block7:
-                                    v42 = iconst.i64 0
-@0007                               jump block16(v42)  ; v42 = 0
+                                    v45 = iconst.i64 0
+@0007                               jump block16(v45)  ; v45 = 0
 
                                 block8:
 @0008                               jump block9
@@ -700,20 +721,27 @@ function u0:16(i64, i64) -> i64 system_v {
 @000a                               jump block11
 
                                 block11:
+@000a                               v23 = iconst.i64 1
+@000b                               v26, v27 = ssub_overflow.i64 v1, v23  ; v23 = 1
+@000b                               brif v27, block18, block19
+
+                                block18:
+                                    v43 = iconst.i64 0
+@000b                               v29 = call fn14(v0, v43)  ; v43 = 0
+@000b                               jump block17
+
+                                block19:
 @000b                               jump block12
 
                                 block12:
 @000c                               jump block13
 
                                 block13:
-@000d                               v29 = call fn8(v0)
-@000d                               brif v29, block17, block18
+@000d                               v31 = call fn8(v0)
+@000d                               brif v31, block17, block20
 
-                                block18:
-@000a                               v23 = iconst.i64 1
-@000b                               v26 = umin.i64 v1, v23  ; v23 = 1
-@000b                               v27 = isub.i64 v1, v26
-@000d                               v31 = call fn16(v0, v27)
+                                block20:
+@000d                               v33 = call fn16(v0, v26)
 @000d                               call fn9(v0)
 @000d                               jump block14
 
@@ -721,19 +749,19 @@ function u0:16(i64, i64) -> i64 system_v {
 @000e                               jump block15
 
                                 block15:
-@000f                               v35 = call fn0(v0, v1, v31)
-@000f                               v36 = call fn10(v0)
-@000f                               brif v36, block17, block19
+@000f                               v37 = call fn0(v0, v1, v33)
+@000f                               v38 = call fn10(v0)
+@000f                               brif v38, block17, block21
 
-                                block19:
-@000f                               jump block16(v35)
+                                block21:
+@000f                               jump block16(v37)
 
-                                block16(v37: i64):
-@0010                               return v37
+                                block16(v39: i64):
+@0010                               return v39
 
                                 block17:
-                                    v41 = iconst.i64 0
-                                    return v41  ; v41 = 0
+                                    v44 = iconst.i64 0
+                                    return v44  ; v44 = 0
 }
 ;; ==== x86_64-unknown-linux-gnu speed: machine code ====
 ;; function u0:15: 117 bytes, fnv1a64 74cca27d049ca4de
@@ -788,7 +816,7 @@ block7:
   popq %rbp
   retq
 
-;; function u0:16: 216 bytes, fnv1a64 fef08ab3f2268fab
+;; function u0:16: 237 bytes, fnv1a64 eecf878493d6d615
   pushq %rbp
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   movq %rsp, %rbp
@@ -801,7 +829,7 @@ block7:
   movq %r13, 0x10(%rsp)
   unwind SaveReg { clobber_offset: 16, reg: p13i }
 block0:
-  movq %rdi, %r12
+  movq %rdi, %rbx
   jmp     label1
 block1:
   jmp     label2
@@ -813,8 +841,7 @@ block4:
   jmp     label5
 block5:
   testq %rsi, %rsi
-  movq %rsi, %rbx
-  jz      label19; j label6
+  jz      label21; j label6
 block6:
   jmp     label7
 block7:
@@ -822,51 +849,61 @@ block7:
 block8:
   jmp     label9
 block9:
-  jmp     label10
+  movq %rsi, %rax
+  subq $0x1, %rax
+  movq %rsi, %r12
+  movq %rax, %r13
+  seto %al
+  testb %al, %al
+  jnz     label19; j label10
 block10:
   jmp     label11
 block11:
+  jmp     label12
+block12:
   load_ext_name userextname8+0, %rax
-  movq %r12, %rdi
+  movq %rbx, %rdi
   call    *%rax
   testq %rax, %rax
-  jnz     label12; j label13
-block12:
-  jmp     label18
+  jnz     label13; j label14
 block13:
-  movl $0x1, %eax
-  cmpq %rbx, %rax
-  movq %rbx, %rcx
-  cmovbq %rax, %rcx
-  movq %rbx, %rsi
-  subq %rcx, %rsi
-  movq %r12, %rdi
+  jmp     label20
+block14:
+  movq %r13, %rsi
+  movq %rbx, %rdi
   call    User(userextname16)
   movq %rax, %r13
   load_ext_name userextname9+0, %rax
-  movq %r12, %rdi
+  movq %rbx, %rdi
   call    *%rax
-  jmp     label14
-block14:
   jmp     label15
 block15:
+  jmp     label16
+block16:
   load_ext_name userextname0+0, %rax
   movq %r13, %rdx
-  movq %rbx, %rsi
-  movq %r12, %rdi
+  movq %r12, %rsi
+  movq %rbx, %rdi
   call    *%rax
-  movq %rax, %rbx
+  movq %rax, %r12
   load_ext_name userextname10+0, %rcx
-  movq %r12, %rdi
+  movq %rbx, %rdi
   call    *%rcx
   testq %rax, %rax
-  jnz     label16; j label17
-block16:
-  jmp     label18
+  jnz     label17; j label18
 block17:
-  movq %rbx, %rax
-  jmp     label21
+  jmp     label20
 block18:
+  movq %r12, %rax
+  jmp     label23
+block19:
+  uninit  %rsi
+  xorq %rsi, %rsi
+  load_ext_name userextname14+0, %rax
+  movq %rbx, %rdi
+  call    *%rax
+  jmp     label20
+block20:
   uninit  %rax
   xorq %rax, %rax
   movq (%rsp), %rbx
@@ -876,13 +913,13 @@ block18:
   movq %rbp, %rsp
   popq %rbp
   retq
-block19:
-  jmp     label20
-block20:
+block21:
+  jmp     label22
+block22:
   uninit  %rax
   xorq %rax, %rax
-  jmp     label21
-block21:
+  jmp     label23
+block23:
   movq (%rsp), %rbx
   movq 8(%rsp), %r12
   movq 0x10(%rsp), %r13
@@ -1017,8 +1054,8 @@ function u0:16(i64, i64) -> i64 system_v {
 @0006                               jump block7
 
                                 block7:
-                                    v42 = iconst.i64 0
-@0007                               jump block16(v42)  ; v42 = 0
+                                    v45 = iconst.i64 0
+@0007                               jump block16(v45)  ; v45 = 0
 
                                 block8:
 @0008                               jump block9
@@ -1030,20 +1067,27 @@ function u0:16(i64, i64) -> i64 system_v {
 @000a                               jump block11
 
                                 block11:
+@000a                               v23 = iconst.i64 1
+@000b                               v26, v27 = ssub_overflow.i64 v1, v23  ; v23 = 1
+@000b                               brif v27, block18, block19
+
+                                block18:
+                                    v43 = iconst.i64 0
+@000b                               v29 = call fn14(v0, v43)  ; v43 = 0
+@000b                               jump block17
+
+                                block19:
 @000b                               jump block12
 
                                 block12:
 @000c                               jump block13
 
                                 block13:
-@000d                               v29 = call fn8(v0)
-@000d                               brif v29, block17, block18
+@000d                               v31 = call fn8(v0)
+@000d                               brif v31, block17, block20
 
-                                block18:
-@000a                               v23 = iconst.i64 1
-@000b                               v26 = umin.i64 v1, v23  ; v23 = 1
-@000b                               v27 = isub.i64 v1, v26
-@000d                               v31 = call fn16(v0, v27)
+                                block20:
+@000d                               v33 = call fn16(v0, v26)
 @000d                               call fn9(v0)
 @000d                               jump block14
 
@@ -1051,19 +1095,19 @@ function u0:16(i64, i64) -> i64 system_v {
 @000e                               jump block15
 
                                 block15:
-@000f                               v35 = call fn0(v0, v1, v31)
-@000f                               v36 = call fn10(v0)
-@000f                               brif v36, block17, block19
+@000f                               v37 = call fn0(v0, v1, v33)
+@000f                               v38 = call fn10(v0)
+@000f                               brif v38, block17, block21
 
-                                block19:
-@000f                               jump block16(v35)
+                                block21:
+@000f                               jump block16(v37)
 
-                                block16(v37: i64):
-@0010                               return v37
+                                block16(v39: i64):
+@0010                               return v39
 
                                 block17:
-                                    v41 = iconst.i64 0
-                                    return v41  ; v41 = 0
+                                    v44 = iconst.i64 0
+                                    return v44  ; v44 = 0
 }
 ;; ==== x86_64-unknown-linux-gnu speed_and_size: machine code ====
 ;; function u0:15: 117 bytes, fnv1a64 74cca27d049ca4de
@@ -1118,7 +1162,7 @@ block7:
   popq %rbp
   retq
 
-;; function u0:16: 216 bytes, fnv1a64 fef08ab3f2268fab
+;; function u0:16: 237 bytes, fnv1a64 eecf878493d6d615
   pushq %rbp
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   movq %rsp, %rbp
@@ -1131,7 +1175,7 @@ block7:
   movq %r13, 0x10(%rsp)
   unwind SaveReg { clobber_offset: 16, reg: p13i }
 block0:
-  movq %rdi, %r12
+  movq %rdi, %rbx
   jmp     label1
 block1:
   jmp     label2
@@ -1143,8 +1187,7 @@ block4:
   jmp     label5
 block5:
   testq %rsi, %rsi
-  movq %rsi, %rbx
-  jz      label19; j label6
+  jz      label21; j label6
 block6:
   jmp     label7
 block7:
@@ -1152,51 +1195,61 @@ block7:
 block8:
   jmp     label9
 block9:
-  jmp     label10
+  movq %rsi, %rax
+  subq $0x1, %rax
+  movq %rsi, %r12
+  movq %rax, %r13
+  seto %al
+  testb %al, %al
+  jnz     label19; j label10
 block10:
   jmp     label11
 block11:
+  jmp     label12
+block12:
   load_ext_name userextname8+0, %rax
-  movq %r12, %rdi
+  movq %rbx, %rdi
   call    *%rax
   testq %rax, %rax
-  jnz     label12; j label13
-block12:
-  jmp     label18
+  jnz     label13; j label14
 block13:
-  movl $0x1, %eax
-  cmpq %rbx, %rax
-  movq %rbx, %rcx
-  cmovbq %rax, %rcx
-  movq %rbx, %rsi
-  subq %rcx, %rsi
-  movq %r12, %rdi
+  jmp     label20
+block14:
+  movq %r13, %rsi
+  movq %rbx, %rdi
   call    User(userextname16)
   movq %rax, %r13
   load_ext_name userextname9+0, %rax
-  movq %r12, %rdi
+  movq %rbx, %rdi
   call    *%rax
-  jmp     label14
-block14:
   jmp     label15
 block15:
+  jmp     label16
+block16:
   load_ext_name userextname0+0, %rax
   movq %r13, %rdx
-  movq %rbx, %rsi
-  movq %r12, %rdi
+  movq %r12, %rsi
+  movq %rbx, %rdi
   call    *%rax
-  movq %rax, %rbx
+  movq %rax, %r12
   load_ext_name userextname10+0, %rcx
-  movq %r12, %rdi
+  movq %rbx, %rdi
   call    *%rcx
   testq %rax, %rax
-  jnz     label16; j label17
-block16:
-  jmp     label18
+  jnz     label17; j label18
 block17:
-  movq %rbx, %rax
-  jmp     label21
+  jmp     label20
 block18:
+  movq %r12, %rax
+  jmp     label23
+block19:
+  uninit  %rsi
+  xorq %rsi, %rsi
+  load_ext_name userextname14+0, %rax
+  movq %rbx, %rdi
+  call    *%rax
+  jmp     label20
+block20:
   uninit  %rax
   xorq %rax, %rax
   movq (%rsp), %rbx
@@ -1206,13 +1259,13 @@ block18:
   movq %rbp, %rsp
   popq %rbp
   retq
-block19:
-  jmp     label20
-block20:
+block21:
+  jmp     label22
+block22:
   uninit  %rax
   xorq %rax, %rax
-  jmp     label21
-block21:
+  jmp     label23
+block23:
   movq (%rsp), %rbx
   movq 8(%rsp), %r12
   movq 0x10(%rsp), %r13
@@ -1375,19 +1428,26 @@ function u0:16(i64, i64) -> i64 system_v {
 @000a                               jump block11
 
                                 block11:
-@000b                               v26 = umin.i64 v1, v23  ; v23 = 1
-@000b                               v27 = isub.i64 v1, v26
+@000b                               v26, v27 = ssub_overflow.i64 v1, v23  ; v23 = 1
+@000b                               brif v27, block18, block19
+
+                                block18:
+@000b                               v28 = iconst.i64 0
+@000b                               v29 = call fn14(v0, v28)  ; v28 = 0
+@000b                               jump block17
+
+                                block19:
 @000b                               jump block12
 
                                 block12:
 @000c                               jump block13
 
                                 block13:
-@000d                               v29 = call fn8(v0)
-@000d                               brif v29, block17, block18
+@000d                               v31 = call fn8(v0)
+@000d                               brif v31, block17, block20
 
-                                block18:
-@000d                               v31 = call fn16(v0, v27)
+                                block20:
+@000d                               v33 = call fn16(v0, v26)
 @000d                               call fn9(v0)
 @000d                               jump block14
 
@@ -1395,19 +1455,19 @@ function u0:16(i64, i64) -> i64 system_v {
 @000e                               jump block15
 
                                 block15:
-@000f                               v35 = call fn0(v0, v1, v31)
-@000f                               v36 = call fn10(v0)
-@000f                               brif v36, block17, block19
+@000f                               v37 = call fn0(v0, v1, v33)
+@000f                               v38 = call fn10(v0)
+@000f                               brif v38, block17, block21
 
-                                block19:
-@000f                               jump block16(v35)
+                                block21:
+@000f                               jump block16(v37)
 
-                                block16(v37: i64):
-@0010                               return v37
+                                block16(v39: i64):
+@0010                               return v39
 
                                 block17:
-                                    v38 = iconst.i64 0
-                                    return v38  ; v38 = 0
+                                    v40 = iconst.i64 0
+                                    return v40  ; v40 = 0
 }
 ;; ==== aarch64-unknown-linux-gnu none: machine code ====
 ;; function u0:15: 120 bytes, fnv1a64 63e86b39c43d6645
@@ -1453,21 +1513,19 @@ block7:
   ldp fp, lr, [sp], #16
   ret
 
-;; function u0:16: 240 bytes, fnv1a64 c9f39816d5fcb78e
+;; function u0:16: 260 bytes, fnv1a64 805d13cfe08e823f
   stp fp, lr, [sp, #-16]!
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   mov fp, sp
-  unwind DefineNewFrame { offset_upward_to_caller_sp: 16, offset_downward_to_clobbers: 48 }
-  str x28, [sp, #-16]!
-  unwind SaveReg { clobber_offset: 32, reg: p28i }
-  stp x23, x26, [sp, #-16]!
-  unwind SaveReg { clobber_offset: 16, reg: p23i }
-  unwind SaveReg { clobber_offset: 24, reg: p26i }
+  unwind DefineNewFrame { offset_upward_to_caller_sp: 16, offset_downward_to_clobbers: 32 }
+  stp x22, x27, [sp, #-16]!
+  unwind SaveReg { clobber_offset: 16, reg: p22i }
+  unwind SaveReg { clobber_offset: 24, reg: p27i }
   stp x19, x20, [sp, #-16]!
   unwind SaveReg { clobber_offset: 0, reg: p19i }
   unwind SaveReg { clobber_offset: 8, reg: p20i }
 block0:
-  mov x19, x0
+  mov x20, x0
   b label1
 block1:
   b label2
@@ -1478,7 +1536,7 @@ block3:
 block4:
   b label5
 block5:
-  cbz x1, label19 ; b label6
+  cbz x1, label21 ; b label6
 block6:
   b label7
 block7:
@@ -1487,64 +1545,70 @@ block8:
   movz x0, #1
   b label9
 block9:
-  subs xzr, x1, #1
-  csel x0, x1, x0, lo
-  sub x0, x1, x0
-  mov x20, x1
-  mov x23, x0
-  b label10
+  subs x0, x1, x0
+  mov x22, x1
+  mov x27, x0
+  cset x0, vs
+  ands wzr, w0, #255
+  b.ne label19 ; b label10
 block10:
   b label11
 block11:
-  load_ext_name_far x1, User(userextname8)+0
-  mov x0, x19
-  blr x1
-  cbnz x0, label12 ; b label13
+  b label12
 block12:
-  b label18
-block13:
-  mov x1, x23
-  mov x0, x19
-  bl 0
-  mov x26, x0
-  load_ext_name_far x1, User(userextname9)+0
-  mov x0, x19
+  load_ext_name_far x1, User(userextname8)+0
+  mov x0, x20
   blr x1
-  b label14
+  cbnz x0, label13 ; b label14
+block13:
+  b label20
 block14:
+  mov x1, x27
+  mov x0, x20
+  bl 0
+  mov x19, x0
+  load_ext_name_far x1, User(userextname9)+0
+  mov x0, x20
+  blr x1
   b label15
 block15:
-  load_ext_name_far x3, User(userextname0)+0
-  mov x1, x20
-  mov x2, x26
-  mov x0, x19
-  blr x3
-  mov x28, x0
-  load_ext_name_far x1, User(userextname10)+0
-  mov x0, x19
-  blr x1
-  cbnz x0, label16 ; b label17
+  b label16
 block16:
-  b label18
+  load_ext_name_far x3, User(userextname0)+0
+  mov x1, x22
+  mov x2, x19
+  mov x0, x20
+  blr x3
+  mov x19, x0
+  load_ext_name_far x1, User(userextname10)+0
+  mov x0, x20
+  blr x1
+  cbnz x0, label17 ; b label18
 block17:
-  mov x0, x28
-  b label21
+  b label20
 block18:
-  movz x0, #0
-  ldp x19, x20, [sp], #16
-  ldp x23, x26, [sp], #16
-  ldr x28, [sp], #16
-  ldp fp, lr, [sp], #16
-  ret
+  mov x0, x19
+  b label23
 block19:
-  movz x0, #0
+  movz x1, #0
+  load_ext_name_far x2, User(userextname14)+0
+  mov x0, x20
+  blr x2
   b label20
 block20:
-  b label21
-block21:
+  movz x0, #0
   ldp x19, x20, [sp], #16
-  ldp x23, x26, [sp], #16
-  ldr x28, [sp], #16
+  ldp x22, x27, [sp], #16
+  ldp fp, lr, [sp], #16
+  ret
+block21:
+  movz x0, #0
+  b label22
+block22:
+  b label23
+block23:
+  ldp x19, x20, [sp], #16
+  ldp x22, x27, [sp], #16
   ldp fp, lr, [sp], #16
   ret
 ;; ==== aarch64-unknown-linux-gnu speed: optimized ====
@@ -1674,8 +1738,8 @@ function u0:16(i64, i64) -> i64 system_v {
 @0006                               jump block7
 
                                 block7:
-                                    v42 = iconst.i64 0
-@0007                               jump block16(v42)  ; v42 = 0
+                                    v45 = iconst.i64 0
+@0007                               jump block16(v45)  ; v45 = 0
 
                                 block8:
 @0008                               jump block9
@@ -1687,20 +1751,27 @@ function u0:16(i64, i64) -> i64 system_v {
 @000a                               jump block11
 
                                 block11:
+@000a                               v23 = iconst.i64 1
+@000b                               v26, v27 = ssub_overflow.i64 v1, v23  ; v23 = 1
+@000b                               brif v27, block18, block19
+
+                                block18:
+                                    v43 = iconst.i64 0
+@000b                               v29 = call fn14(v0, v43)  ; v43 = 0
+@000b                               jump block17
+
+                                block19:
 @000b                               jump block12
 
                                 block12:
 @000c                               jump block13
 
                                 block13:
-@000d                               v29 = call fn8(v0)
-@000d                               brif v29, block17, block18
+@000d                               v31 = call fn8(v0)
+@000d                               brif v31, block17, block20
 
-                                block18:
-@000a                               v23 = iconst.i64 1
-@000b                               v26 = umin.i64 v1, v23  ; v23 = 1
-@000b                               v27 = isub.i64 v1, v26
-@000d                               v31 = call fn16(v0, v27)
+                                block20:
+@000d                               v33 = call fn16(v0, v26)
 @000d                               call fn9(v0)
 @000d                               jump block14
 
@@ -1708,19 +1779,19 @@ function u0:16(i64, i64) -> i64 system_v {
 @000e                               jump block15
 
                                 block15:
-@000f                               v35 = call fn0(v0, v1, v31)
-@000f                               v36 = call fn10(v0)
-@000f                               brif v36, block17, block19
+@000f                               v37 = call fn0(v0, v1, v33)
+@000f                               v38 = call fn10(v0)
+@000f                               brif v38, block17, block21
 
-                                block19:
-@000f                               jump block16(v35)
+                                block21:
+@000f                               jump block16(v37)
 
-                                block16(v37: i64):
-@0010                               return v37
+                                block16(v39: i64):
+@0010                               return v39
 
                                 block17:
-                                    v41 = iconst.i64 0
-                                    return v41  ; v41 = 0
+                                    v44 = iconst.i64 0
+                                    return v44  ; v44 = 0
 }
 ;; ==== aarch64-unknown-linux-gnu speed: machine code ====
 ;; function u0:15: 116 bytes, fnv1a64 1754568abd07c85e
@@ -1765,13 +1836,13 @@ block7:
   ldp fp, lr, [sp], #16
   ret
 
-;; function u0:16: 220 bytes, fnv1a64 3e490bba10fdbabf
+;; function u0:16: 260 bytes, fnv1a64 805d13cfe08e823f
   stp fp, lr, [sp, #-16]!
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   mov fp, sp
   unwind DefineNewFrame { offset_upward_to_caller_sp: 16, offset_downward_to_clobbers: 32 }
-  stp x25, x27, [sp, #-16]!
-  unwind SaveReg { clobber_offset: 16, reg: p25i }
+  stp x22, x27, [sp, #-16]!
+  unwind SaveReg { clobber_offset: 16, reg: p22i }
   unwind SaveReg { clobber_offset: 24, reg: p27i }
   stp x19, x20, [sp, #-16]!
   unwind SaveReg { clobber_offset: 0, reg: p19i }
@@ -1788,69 +1859,79 @@ block3:
 block4:
   b label5
 block5:
-  cbz x1, label19 ; b label6
+  cbz x1, label21 ; b label6
 block6:
-  mov x19, x1
   b label7
 block7:
   b label8
 block8:
   b label9
 block9:
-  b label10
+  movz x0, #1
+  subs x0, x1, x0
+  mov x22, x1
+  mov x27, x0
+  cset x0, vs
+  ands wzr, w0, #255
+  b.ne label19 ; b label10
 block10:
   b label11
 block11:
+  b label12
+block12:
   load_ext_name_far x1, User(userextname8)+0
   mov x0, x20
   blr x1
-  cbnz x0, label12 ; b label13
-block12:
-  b label18
+  cbnz x0, label13 ; b label14
 block13:
-  movz x0, #1
-  subs xzr, x19, #1
-  csel x0, x19, x0, lo
-  sub x1, x19, x0
+  b label20
+block14:
+  mov x1, x27
   mov x0, x20
   bl 0
-  mov x25, x0
+  mov x19, x0
   load_ext_name_far x1, User(userextname9)+0
   mov x0, x20
   blr x1
-  b label14
-block14:
   b label15
 block15:
+  b label16
+block16:
   load_ext_name_far x3, User(userextname0)+0
-  mov x1, x19
-  mov x2, x25
+  mov x1, x22
+  mov x2, x19
   mov x0, x20
   blr x3
-  mov x27, x0
+  mov x19, x0
   load_ext_name_far x1, User(userextname10)+0
   mov x0, x20
   blr x1
-  cbnz x0, label16 ; b label17
-block16:
-  b label18
+  cbnz x0, label17 ; b label18
 block17:
-  mov x0, x27
-  b label21
+  b label20
 block18:
-  movz x0, #0
-  ldp x19, x20, [sp], #16
-  ldp x25, x27, [sp], #16
-  ldp fp, lr, [sp], #16
-  ret
+  mov x0, x19
+  b label23
 block19:
+  movz x1, #0
+  load_ext_name_far x2, User(userextname14)+0
+  mov x0, x20
+  blr x2
   b label20
 block20:
   movz x0, #0
-  b label21
-block21:
   ldp x19, x20, [sp], #16
-  ldp x25, x27, [sp], #16
+  ldp x22, x27, [sp], #16
+  ldp fp, lr, [sp], #16
+  ret
+block21:
+  b label22
+block22:
+  movz x0, #0
+  b label23
+block23:
+  ldp x19, x20, [sp], #16
+  ldp x22, x27, [sp], #16
   ldp fp, lr, [sp], #16
   ret
 ;; ==== aarch64-unknown-linux-gnu speed_and_size: optimized ====
@@ -1980,8 +2061,8 @@ function u0:16(i64, i64) -> i64 system_v {
 @0006                               jump block7
 
                                 block7:
-                                    v42 = iconst.i64 0
-@0007                               jump block16(v42)  ; v42 = 0
+                                    v45 = iconst.i64 0
+@0007                               jump block16(v45)  ; v45 = 0
 
                                 block8:
 @0008                               jump block9
@@ -1993,20 +2074,27 @@ function u0:16(i64, i64) -> i64 system_v {
 @000a                               jump block11
 
                                 block11:
+@000a                               v23 = iconst.i64 1
+@000b                               v26, v27 = ssub_overflow.i64 v1, v23  ; v23 = 1
+@000b                               brif v27, block18, block19
+
+                                block18:
+                                    v43 = iconst.i64 0
+@000b                               v29 = call fn14(v0, v43)  ; v43 = 0
+@000b                               jump block17
+
+                                block19:
 @000b                               jump block12
 
                                 block12:
 @000c                               jump block13
 
                                 block13:
-@000d                               v29 = call fn8(v0)
-@000d                               brif v29, block17, block18
+@000d                               v31 = call fn8(v0)
+@000d                               brif v31, block17, block20
 
-                                block18:
-@000a                               v23 = iconst.i64 1
-@000b                               v26 = umin.i64 v1, v23  ; v23 = 1
-@000b                               v27 = isub.i64 v1, v26
-@000d                               v31 = call fn16(v0, v27)
+                                block20:
+@000d                               v33 = call fn16(v0, v26)
 @000d                               call fn9(v0)
 @000d                               jump block14
 
@@ -2014,19 +2102,19 @@ function u0:16(i64, i64) -> i64 system_v {
 @000e                               jump block15
 
                                 block15:
-@000f                               v35 = call fn0(v0, v1, v31)
-@000f                               v36 = call fn10(v0)
-@000f                               brif v36, block17, block19
+@000f                               v37 = call fn0(v0, v1, v33)
+@000f                               v38 = call fn10(v0)
+@000f                               brif v38, block17, block21
 
-                                block19:
-@000f                               jump block16(v35)
+                                block21:
+@000f                               jump block16(v37)
 
-                                block16(v37: i64):
-@0010                               return v37
+                                block16(v39: i64):
+@0010                               return v39
 
                                 block17:
-                                    v41 = iconst.i64 0
-                                    return v41  ; v41 = 0
+                                    v44 = iconst.i64 0
+                                    return v44  ; v44 = 0
 }
 ;; ==== aarch64-unknown-linux-gnu speed_and_size: machine code ====
 ;; function u0:15: 116 bytes, fnv1a64 1754568abd07c85e
@@ -2071,13 +2159,13 @@ block7:
   ldp fp, lr, [sp], #16
   ret
 
-;; function u0:16: 220 bytes, fnv1a64 3e490bba10fdbabf
+;; function u0:16: 260 bytes, fnv1a64 805d13cfe08e823f
   stp fp, lr, [sp, #-16]!
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   mov fp, sp
   unwind DefineNewFrame { offset_upward_to_caller_sp: 16, offset_downward_to_clobbers: 32 }
-  stp x25, x27, [sp, #-16]!
-  unwind SaveReg { clobber_offset: 16, reg: p25i }
+  stp x22, x27, [sp, #-16]!
+  unwind SaveReg { clobber_offset: 16, reg: p22i }
   unwind SaveReg { clobber_offset: 24, reg: p27i }
   stp x19, x20, [sp, #-16]!
   unwind SaveReg { clobber_offset: 0, reg: p19i }
@@ -2094,68 +2182,78 @@ block3:
 block4:
   b label5
 block5:
-  cbz x1, label19 ; b label6
+  cbz x1, label21 ; b label6
 block6:
-  mov x19, x1
   b label7
 block7:
   b label8
 block8:
   b label9
 block9:
-  b label10
+  movz x0, #1
+  subs x0, x1, x0
+  mov x22, x1
+  mov x27, x0
+  cset x0, vs
+  ands wzr, w0, #255
+  b.ne label19 ; b label10
 block10:
   b label11
 block11:
+  b label12
+block12:
   load_ext_name_far x1, User(userextname8)+0
   mov x0, x20
   blr x1
-  cbnz x0, label12 ; b label13
-block12:
-  b label18
+  cbnz x0, label13 ; b label14
 block13:
-  movz x0, #1
-  subs xzr, x19, #1
-  csel x0, x19, x0, lo
-  sub x1, x19, x0
+  b label20
+block14:
+  mov x1, x27
   mov x0, x20
   bl 0
-  mov x25, x0
+  mov x19, x0
   load_ext_name_far x1, User(userextname9)+0
   mov x0, x20
   blr x1
-  b label14
-block14:
   b label15
 block15:
+  b label16
+block16:
   load_ext_name_far x3, User(userextname0)+0
-  mov x1, x19
-  mov x2, x25
+  mov x1, x22
+  mov x2, x19
   mov x0, x20
   blr x3
-  mov x27, x0
+  mov x19, x0
   load_ext_name_far x1, User(userextname10)+0
   mov x0, x20
   blr x1
-  cbnz x0, label16 ; b label17
-block16:
-  b label18
+  cbnz x0, label17 ; b label18
 block17:
-  mov x0, x27
-  b label21
+  b label20
 block18:
-  movz x0, #0
-  ldp x19, x20, [sp], #16
-  ldp x25, x27, [sp], #16
-  ldp fp, lr, [sp], #16
-  ret
+  mov x0, x19
+  b label23
 block19:
+  movz x1, #0
+  load_ext_name_far x2, User(userextname14)+0
+  mov x0, x20
+  blr x2
   b label20
 block20:
   movz x0, #0
-  b label21
-block21:
   ldp x19, x20, [sp], #16
-  ldp x25, x27, [sp], #16
+  ldp x22, x27, [sp], #16
+  ldp fp, lr, [sp], #16
+  ret
+block21:
+  b label22
+block22:
+  movz x0, #0
+  b label23
+block23:
+  ldp x19, x20, [sp], #16
+  ldp x22, x27, [sp], #16
   ldp fp, lr, [sp], #16
   ret

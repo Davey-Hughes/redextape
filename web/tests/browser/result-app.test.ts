@@ -119,7 +119,7 @@ describe('the result in the app', () => {
 
   it("marks the returned value, not v3, at the clif view's last step", async () => {
     await toEnd(clif())
-    expect(stepOf(clif())).toBe('step 183 of 183')
+    expect(stepOf(clif())).toBe('step 178 of 178')
     const v3 = register(clif(), 'v3') as HTMLElement
     expect(ddOf(v3).firstChild?.textContent, 'precondition: v3 reads 0').toBe('0')
     expect(v3.querySelector('.value-regs')?.textContent, 'precondition: v3 stands for rr').toBe('rr')
@@ -142,12 +142,12 @@ describe('the result in the app', () => {
     "marks the new listing's returned value after a switch",
     async () => {
       await toEnd(clif())
-      expect(stepOf(clif()), 'precondition: as built at its end').toBe('step 183 of 183')
+      expect(stepOf(clif()), 'precondition: as built at its end').toBe('step 178 of 178')
       await showListing('optimized')
       try {
         await toEnd(clif())
         // BOTH LISTINGS RETURN v8, so the row marked does not tell them apart: the run's own total and values do.
-        expect(stepOf(clif()), "precondition: the optimized run's own end").toBe('step 134 of 134')
+        expect(stepOf(clif()), "precondition: the optimized run's own end").toBe('step 140 of 140')
         expect(registers(clif()).length, 'precondition: the optimized values').toBe(4)
         expect(marked(clif()).map(nameOf), 'the rows marked').toEqual(['v8'])
       } finally {

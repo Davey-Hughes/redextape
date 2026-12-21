@@ -100,6 +100,10 @@ pub const CORPUS: &[(&str, &str)] = &[
          let r = loop {\n    i += 1;\n    if i == 3 { break i * 10; }\n};\nlet k = match r { 30 => loop { break 1 } _ => 2 };\n\
          r + k + first_big([1, 7])",
     ),
+    (
+        "unary minus and negative integer patterns",
+        "let x: Int = -5;\nlet y = -x + -5.abs();\nmatch y { -1 | -2 => 0, _ => -9223372036854775808 }",
+    ),
 ];
 
 /// The mini-language's highlight queries, compiled into the binary so the test needs no file I/O and

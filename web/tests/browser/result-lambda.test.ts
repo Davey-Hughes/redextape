@@ -16,8 +16,10 @@ import { mountLambdaBody } from './lambda-body-fixture'
  * results design). The view the app builds, then a body built by hand for what the app cannot pin.
  */
 
-const SUM_TO = EXAMPLES.find((e) => e.id === 'sum-to')?.text ?? ''
-const IS_EVEN = EXAMPLES.find((e) => e.id === 'is-even')?.text ?? ''
+const SUM_TO = (EXAMPLES.find((e) => e.id === 'sum-to')?.text ?? '').replace('fn sum_to(n)', 'fn sum_to(n: Nat) -> Nat')
+const IS_EVEN = (EXAMPLES.find((e) => e.id === 'is-even')?.text ?? '')
+  .replace('fn is_even(n)', 'fn is_even(n: Nat)')
+  .replace('fn is_odd(n)', 'fn is_odd(n: Nat)')
 
 /** Each long case's own bound, past every wait in it. */
 const CASE_MS = 60_000

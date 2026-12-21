@@ -191,17 +191,17 @@ fn the_lambda_grammar_agrees_with_the_printer_on_every_corpus_program() {
 /// A query that captures only parens leaves every binder and identifier uncaptured, so the grammar
 /// side is short and the length branch must fire.
 ///
-/// The mini source is `"1"`, not `"let f = |x| x; f(1)"`: that program's printed term DOES contain
+/// The mini source is `"true"`, not `"let f = |x| x; f(1)"`: that program's printed term DOES contain
 /// literal parens (`"(λf. f (λf0. λx. f0 x)) (λx. x)"`), and one of them sits at `want`'s second
 /// element, so `compare_classified`'s PER-INDEX loop finds a mismatch (a `Binder` at `want[1]` against
-/// a `Punct` at `got[1]`) before the lengths are ever compared — the wrong branch. Church numeral `1`
-/// prints as `"λf. λx. f x"`, with NO literal parentheses anywhere, so `["(" ")"] @punctuation.bracket`
-/// captures nothing at all here: `got` is empty, the per-index loop (zipped against an empty iterator)
-/// runs zero times, and every one of `want`'s 8 spans becomes an extra span on the authority side — the
-/// length branch, unambiguously.
+/// a `Punct` at `got[1]`) before the lengths are ever compared — the wrong branch. Church boolean `true`
+/// prints without any literal parentheses, so `["(" ")"] @punctuation.bracket` captures nothing at all
+/// here: `got` is empty, the per-index loop (zipped against an empty iterator) runs zero times, and
+/// every one of `want`'s spans becomes an extra span on the authority side — the length branch,
+/// unambiguously.
 #[test]
 fn the_lambda_comparison_can_fail() {
-    let (text, want) = printed_term("1").expect("this program lowers");
+    let (text, want) = printed_term("true").expect("this program lowers");
     let err = redextape_grammar_check::compare_classified(&LAMBDA, "[\"(\" \")\"] @punctuation.bracket", &text, &want)
         .expect_err("a strict-subset query must not compare equal");
     assert!(err.contains("more span(s)"), "expected a length mismatch, got: {err}");

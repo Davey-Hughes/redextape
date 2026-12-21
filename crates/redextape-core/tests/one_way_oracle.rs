@@ -143,7 +143,7 @@ fn the_origin_watcher_counts_left_growth_and_nothing_else() {
 #[test]
 #[ignore = "slow tier: run via cargo nextest run -p redextape-core --test one_way_oracle --run-ignored all"]
 fn the_one_way_cost_table() {
-    for src in ["1 + 2 * 3", "let x = 40; x + 2", "fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)"] {
+    for src in ["1 + 2 * 3", "let x: Nat = 40; x + 2", "fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)"] {
         for enc in [EncodingKind::Unary, EncodingKind::Binary] {
             let (m, inits) = build_machine(src, enc);
             let label = format!("{src} ({enc:?})");
@@ -324,7 +324,7 @@ fn stages_one_and_two_never_step_left_of_cell_zero() {
 #[ignore = "slow tier: run via cargo nextest run -p redextape-core --test one_way_oracle --run-ignored all"]
 fn all_three_stages_compose_into_one_tape_two_symbols_one_way() {
     const CAPS: Caps = Caps { steps: 100_000_000, cells: DEFAULT_CAPS.cells };
-    let src = "3 - 5";
+    let src = "let a: Nat = 3; a - 5";
     let (m, inits) = build_machine(src, EncodingKind::Unary);
     let folded = to_one_way(&m);
     let z = zigzag(&inits, m.tapes).expect("no initial tape holds LEFT_END");

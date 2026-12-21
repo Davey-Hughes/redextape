@@ -317,46 +317,47 @@ i14:                                              ; preds = %i13
 i15:                                              ; preds = %i14
   %r11.v = load i64, ptr %r11, align 8
   %r12.v = load i64, ptr %r12, align 8
-  %sadd = call i64 @llvm.uadd.sat.i64(i64 %r11.v, i64 %r12.v)
-  store i64 %sadd, ptr %rr, align 8
-  br label %i16
+  %addo = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %r11.v, i64 %r12.v)
+  %res = extractvalue { i64, i1 } %addo, 0
+  %ovf = extractvalue { i64, i1 } %addo, 1
+  br i1 %ovf, label %trap, label %cont9
 
-i16:                                              ; preds = %i15
+i16:                                              ; preds = %cont9
   br label %i31
 
 i17:                                              ; preds = %i7
-  %r0.v9 = load i64, ptr %r0, align 8
-  store i64 %r0.v9, ptr %r15, align 8
+  %r0.v11 = load i64, ptr %r0, align 8
+  store i64 %r0.v11, ptr %r15, align 8
   br label %i18
 
 i18:                                              ; preds = %i17
   %r15.v = load i64, ptr %r15, align 8
-  %head10 = call i64 @rt_head(ptr %0, i64 %r15.v)
-  store i64 %head10, ptr %r14, align 8
-  %guard11 = call i64 @rt_faulted(ptr %0)
-  %trip12 = icmp ne i64 %guard11, 0
-  br i1 %trip12, label %exit, label %cont13
+  %head12 = call i64 @rt_head(ptr %0, i64 %r15.v)
+  store i64 %head12, ptr %r14, align 8
+  %guard13 = call i64 @rt_faulted(ptr %0)
+  %trip14 = icmp ne i64 %guard13, 0
+  br i1 %trip14, label %exit, label %cont15
 
-i19:                                              ; preds = %cont13
+i19:                                              ; preds = %cont15
   store i64 0, ptr %r16, align 8
   br label %i20
 
 i20:                                              ; preds = %i19
   %r14.v = load i64, ptr %r14, align 8
   %r16.v = load i64, ptr %r16, align 8
-  %cmp14 = icmp eq i64 %r14.v, %r16.v
-  %cmpw15 = zext i1 %cmp14 to i64
-  store i64 %cmpw15, ptr %r13, align 8
+  %cmp16 = icmp eq i64 %r14.v, %r16.v
+  %cmpw17 = zext i1 %cmp16 to i64
+  store i64 %cmpw17, ptr %r13, align 8
   br label %i21
 
 i21:                                              ; preds = %i20
   %r13.v = load i64, ptr %r13, align 8
-  %jz16 = icmp eq i64 %r13.v, 0
-  br i1 %jz16, label %i29, label %i22
+  %jz18 = icmp eq i64 %r13.v, 0
+  br i1 %jz18, label %i29, label %i22
 
 i22:                                              ; preds = %i21
-  %r1.v17 = load i64, ptr %r1, align 8
-  store i64 %r1.v17, ptr %r17, align 8
+  %r1.v19 = load i64, ptr %r1, align 8
+  store i64 %r1.v19, ptr %r17, align 8
   br label %i23
 
 i23:                                              ; preds = %i22
@@ -377,20 +378,20 @@ i26:                                              ; preds = %i25
   %r21.v = load i64, ptr %r21, align 8
   %cons = call i64 @rt_cons(ptr %0, i64 %r20.v, i64 %r21.v)
   store i64 %cons, ptr %r19, align 8
-  %guard18 = call i64 @rt_faulted(ptr %0)
-  %trip19 = icmp ne i64 %guard18, 0
-  br i1 %trip19, label %exit, label %cont20
+  %guard20 = call i64 @rt_faulted(ptr %0)
+  %trip21 = icmp ne i64 %guard20, 0
+  br i1 %trip21, label %exit, label %cont22
 
-i27:                                              ; preds = %cont20
+i27:                                              ; preds = %cont22
   %r18.v = load i64, ptr %r18, align 8
   %r19.v = load i64, ptr %r19, align 8
-  %cons21 = call i64 @rt_cons(ptr %0, i64 %r18.v, i64 %r19.v)
-  store i64 %cons21, ptr %rr, align 8
-  %guard22 = call i64 @rt_faulted(ptr %0)
-  %trip23 = icmp ne i64 %guard22, 0
-  br i1 %trip23, label %exit, label %cont24
+  %cons23 = call i64 @rt_cons(ptr %0, i64 %r18.v, i64 %r19.v)
+  store i64 %cons23, ptr %rr, align 8
+  %guard24 = call i64 @rt_faulted(ptr %0)
+  %trip25 = icmp ne i64 %guard24, 0
+  br i1 %trip25, label %exit, label %cont26
 
-i28:                                              ; preds = %cont24
+i28:                                              ; preds = %cont26
   br label %i31
 
 i29:                                              ; preds = %i21
@@ -399,17 +400,17 @@ i29:                                              ; preds = %i21
 
 i30:                                              ; preds = %i29
   %r22.v = load i64, ptr %r22, align 8
-  %head25 = call i64 @rt_head(ptr %0, i64 %r22.v)
-  store i64 %head25, ptr %rr, align 8
-  %guard26 = call i64 @rt_faulted(ptr %0)
-  %trip27 = icmp ne i64 %guard26, 0
-  br i1 %trip27, label %exit, label %cont28
+  %head27 = call i64 @rt_head(ptr %0, i64 %r22.v)
+  store i64 %head27, ptr %rr, align 8
+  %guard28 = call i64 @rt_faulted(ptr %0)
+  %trip29 = icmp ne i64 %guard28, 0
+  br i1 %trip29, label %exit, label %cont30
 
-i31:                                              ; preds = %cont28, %i28, %i16
+i31:                                              ; preds = %cont30, %i28, %i16
   %rr.v = load i64, ptr %rr, align 8
   ret i64 %rr.v
 
-exit:                                             ; preds = %i30, %i27, %i26, %i18, %i11, %i9, %i4
+exit:                                             ; preds = %i30, %i27, %i26, %i18, %trap, %i11, %i9, %i4
   ret i64 0
 
 cont:                                             ; preds = %i4
@@ -421,16 +422,24 @@ cont4:                                            ; preds = %i9
 cont8:                                            ; preds = %i11
   br label %i12
 
-cont13:                                           ; preds = %i18
+trap:                                             ; preds = %i15
+  %trap10 = call i64 @rt_trap(ptr %0, i64 0)
+  br label %exit
+
+cont9:                                            ; preds = %i15
+  store i64 %res, ptr %rr, align 8
+  br label %i16
+
+cont15:                                           ; preds = %i18
   br label %i19
 
-cont20:                                           ; preds = %i26
+cont22:                                           ; preds = %i26
   br label %i27
 
-cont24:                                           ; preds = %i27
+cont26:                                           ; preds = %i27
   br label %i28
 
-cont28:                                           ; preds = %i30
+cont30:                                           ; preds = %i30
   br label %i31
 }
 
@@ -822,46 +831,47 @@ i14:                                              ; preds = %i13
 i15:                                              ; preds = %i14
   %r11.v = load i64, ptr %r11, align 8
   %r12.v = load i64, ptr %r12, align 8
-  %sadd = call i64 @llvm.uadd.sat.i64(i64 %r11.v, i64 %r12.v)
-  store i64 %sadd, ptr %rr, align 8
-  br label %i16
+  %addo = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %r11.v, i64 %r12.v)
+  %res = extractvalue { i64, i1 } %addo, 0
+  %ovf = extractvalue { i64, i1 } %addo, 1
+  br i1 %ovf, label %trap, label %cont9
 
-i16:                                              ; preds = %i15
+i16:                                              ; preds = %cont9
   br label %i31
 
 i17:                                              ; preds = %i7
-  %r0.v9 = load i64, ptr %r0, align 8
-  store i64 %r0.v9, ptr %r15, align 8
+  %r0.v11 = load i64, ptr %r0, align 8
+  store i64 %r0.v11, ptr %r15, align 8
   br label %i18
 
 i18:                                              ; preds = %i17
   %r15.v = load i64, ptr %r15, align 8
-  %head10 = call i64 @rt_head(ptr %0, i64 %r15.v)
-  store i64 %head10, ptr %r14, align 8
-  %guard11 = call i64 @rt_faulted(ptr %0)
-  %trip12 = icmp ne i64 %guard11, 0
-  br i1 %trip12, label %exit, label %cont13
+  %head12 = call i64 @rt_head(ptr %0, i64 %r15.v)
+  store i64 %head12, ptr %r14, align 8
+  %guard13 = call i64 @rt_faulted(ptr %0)
+  %trip14 = icmp ne i64 %guard13, 0
+  br i1 %trip14, label %exit, label %cont15
 
-i19:                                              ; preds = %cont13
+i19:                                              ; preds = %cont15
   store i64 0, ptr %r16, align 8
   br label %i20
 
 i20:                                              ; preds = %i19
   %r14.v = load i64, ptr %r14, align 8
   %r16.v = load i64, ptr %r16, align 8
-  %cmp14 = icmp eq i64 %r14.v, %r16.v
-  %cmpw15 = zext i1 %cmp14 to i64
-  store i64 %cmpw15, ptr %r13, align 8
+  %cmp16 = icmp eq i64 %r14.v, %r16.v
+  %cmpw17 = zext i1 %cmp16 to i64
+  store i64 %cmpw17, ptr %r13, align 8
   br label %i21
 
 i21:                                              ; preds = %i20
   %r13.v = load i64, ptr %r13, align 8
-  %jz16 = icmp eq i64 %r13.v, 0
-  br i1 %jz16, label %i29, label %i22
+  %jz18 = icmp eq i64 %r13.v, 0
+  br i1 %jz18, label %i29, label %i22
 
 i22:                                              ; preds = %i21
-  %r1.v17 = load i64, ptr %r1, align 8
-  store i64 %r1.v17, ptr %r17, align 8
+  %r1.v19 = load i64, ptr %r1, align 8
+  store i64 %r1.v19, ptr %r17, align 8
   br label %i23
 
 i23:                                              ; preds = %i22
@@ -882,20 +892,20 @@ i26:                                              ; preds = %i25
   %r21.v = load i64, ptr %r21, align 8
   %cons = call i64 @rt_cons(ptr %0, i64 %r20.v, i64 %r21.v)
   store i64 %cons, ptr %r19, align 8
-  %guard18 = call i64 @rt_faulted(ptr %0)
-  %trip19 = icmp ne i64 %guard18, 0
-  br i1 %trip19, label %exit, label %cont20
+  %guard20 = call i64 @rt_faulted(ptr %0)
+  %trip21 = icmp ne i64 %guard20, 0
+  br i1 %trip21, label %exit, label %cont22
 
-i27:                                              ; preds = %cont20
+i27:                                              ; preds = %cont22
   %r18.v = load i64, ptr %r18, align 8
   %r19.v = load i64, ptr %r19, align 8
-  %cons21 = call i64 @rt_cons(ptr %0, i64 %r18.v, i64 %r19.v)
-  store i64 %cons21, ptr %rr, align 8
-  %guard22 = call i64 @rt_faulted(ptr %0)
-  %trip23 = icmp ne i64 %guard22, 0
-  br i1 %trip23, label %exit, label %cont24
+  %cons23 = call i64 @rt_cons(ptr %0, i64 %r18.v, i64 %r19.v)
+  store i64 %cons23, ptr %rr, align 8
+  %guard24 = call i64 @rt_faulted(ptr %0)
+  %trip25 = icmp ne i64 %guard24, 0
+  br i1 %trip25, label %exit, label %cont26
 
-i28:                                              ; preds = %cont24
+i28:                                              ; preds = %cont26
   br label %i31
 
 i29:                                              ; preds = %i21
@@ -904,17 +914,17 @@ i29:                                              ; preds = %i21
 
 i30:                                              ; preds = %i29
   %r22.v = load i64, ptr %r22, align 8
-  %head25 = call i64 @rt_head(ptr %0, i64 %r22.v)
-  store i64 %head25, ptr %rr, align 8
-  %guard26 = call i64 @rt_faulted(ptr %0)
-  %trip27 = icmp ne i64 %guard26, 0
-  br i1 %trip27, label %exit, label %cont28
+  %head27 = call i64 @rt_head(ptr %0, i64 %r22.v)
+  store i64 %head27, ptr %rr, align 8
+  %guard28 = call i64 @rt_faulted(ptr %0)
+  %trip29 = icmp ne i64 %guard28, 0
+  br i1 %trip29, label %exit, label %cont30
 
-i31:                                              ; preds = %cont28, %i28, %i16
+i31:                                              ; preds = %cont30, %i28, %i16
   %rr.v = load i64, ptr %rr, align 8
   ret i64 %rr.v
 
-exit:                                             ; preds = %i30, %i27, %i26, %i18, %i11, %i9, %i4
+exit:                                             ; preds = %i30, %i27, %i26, %i18, %trap, %i11, %i9, %i4
   ret i64 0
 
 cont:                                             ; preds = %i4
@@ -926,16 +936,24 @@ cont4:                                            ; preds = %i9
 cont8:                                            ; preds = %i11
   br label %i12
 
-cont13:                                           ; preds = %i18
+trap:                                             ; preds = %i15
+  %trap10 = call i64 @rt_trap(ptr %0, i64 0)
+  br label %exit
+
+cont9:                                            ; preds = %i15
+  store i64 %res, ptr %rr, align 8
+  br label %i16
+
+cont15:                                           ; preds = %i18
   br label %i19
 
-cont20:                                           ; preds = %i26
+cont22:                                           ; preds = %i26
   br label %i27
 
-cont24:                                           ; preds = %i27
+cont26:                                           ; preds = %i27
   br label %i28
 
-cont28:                                           ; preds = %i30
+cont30:                                           ; preds = %i30
   br label %i31
 }
 
@@ -1329,46 +1347,47 @@ i14:                                              ; preds = %i13
 i15:                                              ; preds = %i14
   %r11.v = load i64, ptr %r11, align 8
   %r12.v = load i64, ptr %r12, align 8
-  %sadd = call i64 @llvm.uadd.sat.i64(i64 %r11.v, i64 %r12.v)
-  store i64 %sadd, ptr %rr, align 8
-  br label %i16
+  %addo = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %r11.v, i64 %r12.v)
+  %res = extractvalue { i64, i1 } %addo, 0
+  %ovf = extractvalue { i64, i1 } %addo, 1
+  br i1 %ovf, label %trap, label %cont9
 
-i16:                                              ; preds = %i15
+i16:                                              ; preds = %cont9
   br label %i31
 
 i17:                                              ; preds = %i7
-  %r0.v9 = load i64, ptr %r0, align 8
-  store i64 %r0.v9, ptr %r15, align 8
+  %r0.v11 = load i64, ptr %r0, align 8
+  store i64 %r0.v11, ptr %r15, align 8
   br label %i18
 
 i18:                                              ; preds = %i17
   %r15.v = load i64, ptr %r15, align 8
-  %head10 = call i64 @rt_head(ptr %0, i64 %r15.v)
-  store i64 %head10, ptr %r14, align 8
-  %guard11 = call i64 @rt_faulted(ptr %0)
-  %trip12 = icmp ne i64 %guard11, 0
-  br i1 %trip12, label %exit, label %cont13
+  %head12 = call i64 @rt_head(ptr %0, i64 %r15.v)
+  store i64 %head12, ptr %r14, align 8
+  %guard13 = call i64 @rt_faulted(ptr %0)
+  %trip14 = icmp ne i64 %guard13, 0
+  br i1 %trip14, label %exit, label %cont15
 
-i19:                                              ; preds = %cont13
+i19:                                              ; preds = %cont15
   store i64 0, ptr %r16, align 8
   br label %i20
 
 i20:                                              ; preds = %i19
   %r14.v = load i64, ptr %r14, align 8
   %r16.v = load i64, ptr %r16, align 8
-  %cmp14 = icmp eq i64 %r14.v, %r16.v
-  %cmpw15 = zext i1 %cmp14 to i64
-  store i64 %cmpw15, ptr %r13, align 8
+  %cmp16 = icmp eq i64 %r14.v, %r16.v
+  %cmpw17 = zext i1 %cmp16 to i64
+  store i64 %cmpw17, ptr %r13, align 8
   br label %i21
 
 i21:                                              ; preds = %i20
   %r13.v = load i64, ptr %r13, align 8
-  %jz16 = icmp eq i64 %r13.v, 0
-  br i1 %jz16, label %i29, label %i22
+  %jz18 = icmp eq i64 %r13.v, 0
+  br i1 %jz18, label %i29, label %i22
 
 i22:                                              ; preds = %i21
-  %r1.v17 = load i64, ptr %r1, align 8
-  store i64 %r1.v17, ptr %r17, align 8
+  %r1.v19 = load i64, ptr %r1, align 8
+  store i64 %r1.v19, ptr %r17, align 8
   br label %i23
 
 i23:                                              ; preds = %i22
@@ -1389,20 +1408,20 @@ i26:                                              ; preds = %i25
   %r21.v = load i64, ptr %r21, align 8
   %cons = call i64 @rt_cons(ptr %0, i64 %r20.v, i64 %r21.v)
   store i64 %cons, ptr %r19, align 8
-  %guard18 = call i64 @rt_faulted(ptr %0)
-  %trip19 = icmp ne i64 %guard18, 0
-  br i1 %trip19, label %exit, label %cont20
+  %guard20 = call i64 @rt_faulted(ptr %0)
+  %trip21 = icmp ne i64 %guard20, 0
+  br i1 %trip21, label %exit, label %cont22
 
-i27:                                              ; preds = %cont20
+i27:                                              ; preds = %cont22
   %r18.v = load i64, ptr %r18, align 8
   %r19.v = load i64, ptr %r19, align 8
-  %cons21 = call i64 @rt_cons(ptr %0, i64 %r18.v, i64 %r19.v)
-  store i64 %cons21, ptr %rr, align 8
-  %guard22 = call i64 @rt_faulted(ptr %0)
-  %trip23 = icmp ne i64 %guard22, 0
-  br i1 %trip23, label %exit, label %cont24
+  %cons23 = call i64 @rt_cons(ptr %0, i64 %r18.v, i64 %r19.v)
+  store i64 %cons23, ptr %rr, align 8
+  %guard24 = call i64 @rt_faulted(ptr %0)
+  %trip25 = icmp ne i64 %guard24, 0
+  br i1 %trip25, label %exit, label %cont26
 
-i28:                                              ; preds = %cont24
+i28:                                              ; preds = %cont26
   br label %i31
 
 i29:                                              ; preds = %i21
@@ -1411,17 +1430,17 @@ i29:                                              ; preds = %i21
 
 i30:                                              ; preds = %i29
   %r22.v = load i64, ptr %r22, align 8
-  %head25 = call i64 @rt_head(ptr %0, i64 %r22.v)
-  store i64 %head25, ptr %rr, align 8
-  %guard26 = call i64 @rt_faulted(ptr %0)
-  %trip27 = icmp ne i64 %guard26, 0
-  br i1 %trip27, label %exit, label %cont28
+  %head27 = call i64 @rt_head(ptr %0, i64 %r22.v)
+  store i64 %head27, ptr %rr, align 8
+  %guard28 = call i64 @rt_faulted(ptr %0)
+  %trip29 = icmp ne i64 %guard28, 0
+  br i1 %trip29, label %exit, label %cont30
 
-i31:                                              ; preds = %cont28, %i28, %i16
+i31:                                              ; preds = %cont30, %i28, %i16
   %rr.v = load i64, ptr %rr, align 8
   ret i64 %rr.v
 
-exit:                                             ; preds = %i30, %i27, %i26, %i18, %i11, %i9, %i4
+exit:                                             ; preds = %i30, %i27, %i26, %i18, %trap, %i11, %i9, %i4
   ret i64 0
 
 cont:                                             ; preds = %i4
@@ -1433,16 +1452,24 @@ cont4:                                            ; preds = %i9
 cont8:                                            ; preds = %i11
   br label %i12
 
-cont13:                                           ; preds = %i18
+trap:                                             ; preds = %i15
+  %trap10 = call i64 @rt_trap(ptr %0, i64 0)
+  br label %exit
+
+cont9:                                            ; preds = %i15
+  store i64 %res, ptr %rr, align 8
+  br label %i16
+
+cont15:                                           ; preds = %i18
   br label %i19
 
-cont20:                                           ; preds = %i26
+cont22:                                           ; preds = %i26
   br label %i27
 
-cont24:                                           ; preds = %i27
+cont26:                                           ; preds = %i27
   br label %i28
 
-cont28:                                           ; preds = %i30
+cont30:                                           ; preds = %i30
   br label %i31
 }
 

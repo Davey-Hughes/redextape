@@ -681,9 +681,13 @@ mod tests {
     fn small_direct_calls_eliminate_call_instructions() {
         // (source, value, [unary, binary] steps of the optimized form)
         let cases: [(Core, u64, [u64; 2]); 3] = [
-            (core_of("fn sq(x) { x * x } fn sum_sq(a, b) { sq(a) + sq(b) } sum_sq(3, 4)"), 25, [122, 21]),
-            (core_of("fn inc(x) { x + 1 } fn dbl(x) { x * 2 } dbl(inc(dbl(3)))"), 14, [68, 13]),
-            (map_fold(), 9, [27709, 12271]),
+            (
+                core_of("fn sq(x: Nat) { x * x } fn sum_sq(a: Nat, b: Nat) { sq(a) + sq(b) } sum_sq(3, 4)"),
+                25,
+                [122, 21],
+            ),
+            (core_of("fn inc(x: Nat) { x + 1 } fn dbl(x: Nat) { x * 2 } dbl(inc(dbl(3)))"), 14, [68, 13]),
+            (map_fold(), 9, [64374, 20985]),
         ];
         for (core, value, steps) in cases {
             let before = known_closures::rewrite(&core).map_or_else(|| core.clone(), |kc| kc.core);
@@ -704,10 +708,16 @@ mod tests {
     #[test]
     fn strict_order_and_mutables_are_preserved() {
         let cases = [
-            (core_of("fn sq(x) { x * x } let mut n = 1; sq({ n = n + 1; n }) * 10 + n"), Ok(Value::Nat(42))),
-            (core_of("fn swap_sub(a, b) { b - a } let mut n = 1; swap_sub(n, { n = n + 5; n })"), Ok(Value::Nat(5))),
-            (core_of("fn k(a, b) { a } let mut n = 1; let r = k(10, { n = n + 4; n }); r + n"), Ok(Value::Nat(15))),
-            (core_of("fn k(a, b) { a } k(1, 1 / 0)"), Err("division by zero".to_owned())),
+            (core_of("fn sq(x: Nat) { x * x } let mut n: Nat = 1; sq({ n = n + 1; n }) * 10 + n"), Ok(Value::Nat(42))),
+            (
+                core_of("fn swap_sub(a: Nat, b: Nat) { b - a } let mut n: Nat = 1; swap_sub(n, { n = n + 5; n })"),
+                Ok(Value::Nat(5)),
+            ),
+            (
+                core_of("fn k(a: Nat, b: Nat) { a } let mut n: Nat = 1; let r = k(10, { n = n + 4; n }); r + n"),
+                Ok(Value::Nat(15)),
+            ),
+            (core_of("fn k(a: Nat, b: Nat) { a } k(1, 1 / 0)"), Err("division by zero".to_owned())),
             (core_of("fn second(a, b) { b } second(head(nil), 1 / 0)"), Err("head of empty list".to_owned())),
             (
                 core_in(Language::C, "nat f(nat x) { x = x + 1; return x; } nat main() { return f(4); }"),
@@ -746,9 +756,9 @@ mod tests {
     #[test]
     fn budgets_prevent_blowup_and_too_large() {
         // (a) Each of f1..f8 calls the next twice: copied out in full, 2^8 copies of f9's body.
-        let mut src = String::from("fn f9(x) { x + 1 } ");
+        let mut src = String::from("fn f9(x: Nat) { x + 1 } ");
         for i in (1..9).rev() {
-            src += &format!("fn f{i}(x) {{ f{}(x) + f{}(x) }} ", i + 1, i + 1);
+            src += &format!("fn f{i}(x: Nat) {{ f{}(x) + f{}(x) }} ", i + 1, i + 1);
         }
         src += "f1(1)";
         let core = core_of(&src);
@@ -758,7 +768,7 @@ mod tests {
         assert_eq!(rxm_run(&program), Ok(Value::Nat(512)));
         // The body bound stops that chain first; 30 calls of a 15-node body meet the growth bound.
         let calls_h: Vec<String> = (1..=30).map(|i| format!("h({i})")).collect();
-        let core = core_of(&format!("fn h(x) {{ x + 1 + 2 + 3 + 4 + 5 + 6 + 7 }} {}", calls_h.join(" + ")));
+        let core = core_of(&format!("fn h(x: Nat) {{ x + 1 + 2 + 3 + 4 + 5 + 6 + 7 }} {}", calls_h.join(" + ")));
         let out = rewrite(&core).expect("some calls inlined");
         assert!(measure(&out.core).nodes <= SIZE_FACTOR * measure(&core).nodes);
         let program = lower_program_as(&core, RxmForm::Optimized).unwrap();
@@ -767,7 +777,7 @@ mod tests {
 
         // (b) 35 copies of `x * x` would pass `lower_tm`'s bound on multiplications.
         let calls_m: Vec<String> = (1..=35).map(|i| format!("m({i})")).collect();
-        let core = core_of(&format!("fn m(x) {{ x * x }} {}", calls_m.join(" + ")));
+        let core = core_of(&format!("fn m(x: Nat) {{ x * x }} {}", calls_m.join(" + ")));
         let program = lower_program_as(&core, RxmForm::Optimized).unwrap();
         assert_eq!(tm_nat(&program), Ok(Value::Nat((1..=35).map(|i| i * i).sum())));
         let muls = program.code.iter().filter(|i| matches!(i, Instr::Bin(BinOp::Mul, ..))).count();
@@ -775,7 +785,7 @@ mod tests {
         assert!(measure(&rewrite(&core).expect("some calls inlined").core).muls <= MAX_MUL_INSTRS as usize);
         // ... and 25 copies of `x / 2` its bound on divisions.
         let calls_d: Vec<String> = (1..=25).map(|i| format!("d({i})")).collect();
-        let core = core_of(&format!("fn d(x) {{ x / 2 }} {}", calls_d.join(" + ")));
+        let core = core_of(&format!("fn d(x: Nat) {{ x / 2 }} {}", calls_d.join(" + ")));
         let program = lower_program_as(&core, RxmForm::Optimized).unwrap();
         assert_eq!(tm_nat(&program), Ok(Value::Nat((1..=25).map(|i| i / 2).sum())));
         let divs = program.code.iter().filter(|i| matches!(i, Instr::Bin(BinOp::Div | BinOp::Mod, ..))).count();

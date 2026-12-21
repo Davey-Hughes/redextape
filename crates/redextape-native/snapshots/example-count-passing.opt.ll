@@ -150,7 +150,7 @@ cont4:                                            ; preds = %cont
   br i1 %trip.not.i, label %cont.i, label %i58.critedge
 
 i23.i:                                            ; preds = %cont.i
-  %cmp1.i = icmp ult i64 %head, 5
+  %cmp1.i = icmp slt i64 %head, 5
   br label %"$apply1.4.exit"
 
 i28.i:                                            ; preds = %cont.i
@@ -346,7 +346,7 @@ cont4:                                            ; preds = %cont
   br i1 %trip.not.i, label %cont.i, label %"$apply1.4.exit.thread"
 
 i23.i:                                            ; preds = %cont.i
-  %cmp1.i = icmp ugt i64 %head, 4
+  %cmp1.i = icmp sgt i64 %head, 4
   %cmpw2.i = zext i1 %cmp1.i to i64
   br label %"$apply1.4.exit"
 
@@ -546,7 +546,7 @@ cont4:                                            ; preds = %cont
   br i1 %trip.not.i, label %cont.i, label %"$apply1.4.exit.thread"
 
 i23.i:                                            ; preds = %cont.i
-  %cmp1.i = icmp ugt i64 %head, 4
+  %cmp1.i = icmp sgt i64 %head, 4
   %cmpw2.i = zext i1 %cmp1.i to i64
   br label %"$apply1.4.exit"
 
@@ -749,7 +749,7 @@ cont4:                                            ; preds = %cont
   br i1 %trip.not.i, label %cont.i, label %"$apply1.4.exit.thread"
 
 i23.i:                                            ; preds = %cont.i
-  %cmp1.i = icmp ugt i64 %head, 4
+  %cmp1.i = icmp sgt i64 %head, 4
   %cmpw2.i = zext i1 %cmp1.i to i64
   br label %"$apply1.4.exit"
 
@@ -957,7 +957,7 @@ cont4:                                            ; preds = %cont
   br i1 %trip.not.i, label %cont.i, label %i58.critedge
 
 i23.i:                                            ; preds = %cont.i
-  %cmp1.i = icmp ult i64 %head, 5
+  %cmp1.i = icmp slt i64 %head, 5
   br label %"$apply1.4.exit"
 
 i28.i:                                            ; preds = %cont.i

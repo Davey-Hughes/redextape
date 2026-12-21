@@ -90,7 +90,7 @@ struct Binder<'a> {
     /// The event of each assignment's target, in walk order.
     assigned: Vec<usize>,
     /// Each rxC enumerator's definition event, by name: a use names its value, through no scope.
-    nat_consts: HashMap<&'a str, usize>,
+    int_consts: HashMap<&'a str, usize>,
     /// The library types the program sees (`library::types_for`): an annotation naming one that nothing
     /// in scope binds is an unresolved mention, as a path through it is.
     library_types: HashSet<&'static str>,
@@ -156,7 +156,7 @@ impl<'a> Binder<'a> {
     fn bind(&mut self, scope: usize, name: &'a str, span: Span, kind: DefKind, extent: Option<Span>) -> usize {
         let ns = if matches!(
             kind,
-            DefKind::TypeParam | DefKind::SumType | DefKind::RecordType | DefKind::NatConsts | DefKind::TypeAlias
+            DefKind::TypeParam | DefKind::SumType | DefKind::RecordType | DefKind::IntConsts | DefKind::TypeAlias
         ) {
             Ns::Type
         } else {
@@ -225,7 +225,7 @@ impl<'a> Binder<'a> {
     /// mentions that first one, as a `match` arm's does.
     fn bind_pattern(&mut self, scope: usize, pattern: &'a Pattern, kind: DefKind, extent: Option<Span>) -> usize {
         self.pattern_paths(pattern);
-        self.pattern_nat_consts(pattern);
+        self.pattern_int_consts(pattern);
         let mut cur = scope;
         let mut bound: Vec<&str> = Vec::new();
         for (name, name_span) in pattern.bindings() {
@@ -259,8 +259,8 @@ impl<'a> Binder<'a> {
     fn declare_types(&mut self, stmts: &'a [Stmt]) -> usize {
         let mut cur = ROOT;
         for stmt in stmts {
-            if let Stmt::NatConsts { name, items, span } = stmt {
-                cur = self.declare_nat_consts(cur, name.as_ref(), items, *span);
+            if let Stmt::IntConsts { name, items, span } = stmt {
+                cur = self.declare_int_consts(cur, name.as_ref(), items, *span);
                 continue;
             }
             let (name, name_span, span, kind) = match stmt {
@@ -311,25 +311,25 @@ impl<'a> Binder<'a> {
 
     /// An rxC `enum`: its tag, if it has one and the tag namespace has no such name yet, then each
     /// enumerator, the first declaration of a name keeping it, as the parser keeps it.
-    fn declare_nat_consts(
+    fn declare_int_consts(
         &mut self,
         mut cur: usize,
         name: Option<&'a (String, Span)>,
-        items: &'a [crate::ast::NatConstItem],
+        items: &'a [crate::ast::IntConstItem],
         span: Span,
     ) -> usize {
         if let Some((name, name_span)) = name
             && self.resolve(cur, name, Ns::Type).is_none()
         {
-            cur = self.bind(cur, name.as_str(), *name_span, DefKind::NatConsts, Some(span));
+            cur = self.bind(cur, name.as_str(), *name_span, DefKind::IntConsts, Some(span));
         }
         for item in items {
-            if let std::collections::hash_map::Entry::Vacant(entry) = self.nat_consts.entry(item.name.as_str()) {
+            if let std::collections::hash_map::Entry::Vacant(entry) = self.int_consts.entry(item.name.as_str()) {
                 entry.insert(self.events.len());
                 self.events.push(Ev::Def {
                     name: &item.name,
                     span: item.name_span,
-                    kind: DefKind::NatConst,
+                    kind: DefKind::IntConst,
                     extent: None,
                 });
             }
@@ -338,8 +338,8 @@ impl<'a> Binder<'a> {
     }
 
     /// A use of an rxC enumerator, at its name.
-    fn note_nat_const(&mut self, name: &'a str, span: Span) {
-        let def = self.nat_consts.get(name).copied();
+    fn note_int_const(&mut self, name: &'a str, span: Span) {
+        let def = self.int_consts.get(name).copied();
         self.events.push(Ev::Ref { name, span, def });
     }
 
@@ -387,7 +387,8 @@ impl<'a> Binder<'a> {
                 PatternKind::Wildcard
                 | PatternKind::Binding(_)
                 | PatternKind::Nat(_)
-                | PatternKind::NatConst { .. }
+                | PatternKind::Int(_)
+                | PatternKind::IntConst { .. }
                 | PatternKind::Bool(_)
                 | PatternKind::Char(_)
                 | PatternKind::Str(_) => {}
@@ -447,12 +448,12 @@ impl<'a> Binder<'a> {
     }
 
     /// Each enumerator a pattern names, as a use. A worklist over its alternatives and parts.
-    fn pattern_nat_consts(&mut self, pattern: &'a crate::ast::Pattern) {
+    fn pattern_int_consts(&mut self, pattern: &'a crate::ast::Pattern) {
         use crate::ast::PatternKind;
         let mut work = vec![pattern];
         while let Some(p) = work.pop() {
             match &p.kind {
-                PatternKind::NatConst { name, .. } => self.note_nat_const(name, p.span),
+                PatternKind::IntConst { name, .. } => self.note_int_const(name, p.span),
                 PatternKind::Variant { fields, .. } => work.extend(fields.iter().flatten()),
                 PatternKind::Record { fields, .. } => work.extend(fields.iter().map(|f| &f.pattern)),
                 PatternKind::Tuple(parts) | PatternKind::Or(parts) => work.extend(parts),
@@ -461,6 +462,7 @@ impl<'a> Binder<'a> {
                 PatternKind::Wildcard
                 | PatternKind::Binding(_)
                 | PatternKind::Nat(_)
+                | PatternKind::Int(_)
                 | PatternKind::Bool(_)
                 | PatternKind::Char(_)
                 | PatternKind::Str(_) => {}
@@ -493,7 +495,7 @@ impl<'a> Binder<'a> {
             // A minted `$` name stands where its pattern is written, over the names the pattern binds.
             Expr::Var { name, .. } if name.starts_with('$') => {}
             Expr::Var { name, span } => self.note(scope, name.as_str(), *span),
-            Expr::NatConst { name, span, .. } => self.note_nat_const(name, *span),
+            Expr::IntConst { name, span, .. } => self.note_int_const(name, *span),
             Expr::Qualified { ty, ty_span, variant, variant_span, .. } => {
                 self.path(ty, *ty_span, variant, *variant_span);
             }
@@ -558,7 +560,9 @@ impl<'a> Binder<'a> {
                 work.push(Work::E(recv, scope));
                 work.extend(args.iter().map(|a| Work::E(a, scope)));
             }
-            Expr::Not { operand, .. } => work.push(Work::E(operand, scope)),
+            Expr::Not { operand, .. } | Expr::Neg { operand, .. } | Expr::Cast { operand, .. } => {
+                work.push(Work::E(operand, scope));
+            }
             Expr::Return { value, .. } | Expr::Break { value, .. } => {
                 work.extend(value.as_deref().map(|v| Work::E(v, scope)));
             }
@@ -571,7 +575,7 @@ impl<'a> Binder<'a> {
                 work.push(Work::E(scrutinee, scope));
                 for arm in arms {
                     self.pattern_paths(&arm.pattern);
-                    self.pattern_nat_consts(&arm.pattern);
+                    self.pattern_int_consts(&arm.pattern);
                     let mut inner = scope;
                     let mut bound: Vec<&str> = Vec::new();
                     for (name, span) in arm.pattern.bindings() {
@@ -647,7 +651,7 @@ impl<'a> Binder<'a> {
                 }
                 // An error statement binds nothing and mentions nothing: the source it covers is
                 // the source the parser could not read. An `enum`'s names were defined before the walk.
-                Stmt::Error { .. } | Stmt::NatConsts { .. } => {
+                Stmt::Error { .. } | Stmt::IntConsts { .. } => {
                     i += 1;
                 }
                 // An rxC `typedef`'s name was defined before the walk; the type it stands for mentions

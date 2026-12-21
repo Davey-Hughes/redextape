@@ -722,48 +722,48 @@ mod tests {
 
     #[test]
     fn arithmetic_and_monus() {
-        assert_eq!(run("1 + 2 * 3"), Value::Nat(7));
-        assert_eq!(run("3 - 5"), Value::Nat(0));
+        assert_eq!(run("1 + 2 * 3"), Value::Int(7));
+        assert_eq!(run("let a: Nat = 3; a - 5"), Value::Nat(0));
     }
 
     #[test]
     fn comparisons_and_if() {
-        assert_eq!(run("if 2 > 1 { 10 } else { 20 }"), Value::Nat(10));
-        assert_eq!(run("if 1 == 2 { 10 } else { 20 }"), Value::Nat(20));
+        assert_eq!(run("if 2 > 1 { 10 } else { 20 }"), Value::Int(10));
+        assert_eq!(run("if 1 == 2 { 10 } else { 20 }"), Value::Int(20));
     }
 
     #[test]
     fn let_bindings() {
-        assert_eq!(run("let x = 40; x + 2"), Value::Nat(42));
-        assert_eq!(run("let x = 1; let y = x + x; y * 3"), Value::Nat(6));
+        assert_eq!(run("let x = 40; x + 2"), Value::Int(42));
+        assert_eq!(run("let x = 1; let y = x + x; y * 3"), Value::Int(6));
     }
 
     #[test]
     fn while_loop_and_mutation() {
         // count_down's loop body inlined.
         let inline = "let mut n = 4; let mut acc = 0; while n > 0 { acc = acc + 1; n = n - 1; } acc";
-        assert_eq!(run(inline), Value::Nat(4));
+        assert_eq!(run(inline), Value::Int(4));
     }
 
     #[test]
     fn assignment_updates_in_place() {
-        assert_eq!(run("let mut x = 1; x = x + 10; x = x * 2; x"), Value::Nat(22));
+        assert_eq!(run("let mut x = 1; x = x + 10; x = x * 2; x"), Value::Int(22));
     }
 
     #[test]
     fn recursion_via_fn() {
-        assert_eq!(run("fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)"), Value::Nat(15));
+        assert_eq!(run("fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)"), Value::Int(15));
     }
 
     #[test]
     fn count_down_with_a_call() {
         let src = "fn count_down(n) { let mut acc = 0; while n > 0 { acc = acc + 1; n = n - 1; } acc } count_down(4)";
-        assert_eq!(run(src), Value::Nat(4));
+        assert_eq!(run(src), Value::Int(4));
     }
 
     #[test]
     fn directly_applied_lambda_is_a_named_subroutine() {
-        assert_eq!(run("let add1 = |x| x + 1; add1(41)"), Value::Nat(42));
+        assert_eq!(run("let add1 = |x| x + 1; add1(41)"), Value::Int(42));
     }
 
     #[test]
@@ -781,15 +781,15 @@ mod tests {
         // A regression test for argument staging: evaluating `add1(2)` for the second argument must
         // not clobber the first argument (`1`).
         let src = "fn add1(x) { x + 1 } fn pair_sum(a, b) { a + b } pair_sum(1, add1(2))";
-        assert_eq!(run(src), Value::Nat(4));
+        assert_eq!(run(src), Value::Int(4));
     }
 
     #[test]
     fn list_builtins_and_literals() {
-        assert_eq!(run("head(cons(7, nil))"), Value::Nat(7));
+        assert_eq!(run("head(cons(7, nil))"), Value::Int(7));
         assert_eq!(run("is_empty(nil)"), Value::Bool(true));
         assert_eq!(run("is_empty(cons(1, nil))"), Value::Bool(false));
-        assert_eq!(run("[1, 2, 3]"), Value::list_of_nats(&[1, 2, 3]));
+        assert_eq!(run("[1, 2, 3]"), Value::list_of_ints(&[1, 2, 3]));
     }
 
     #[test]
@@ -829,12 +829,12 @@ mod tests {
     /// which no binding can capture, so `[x]` reads no bare `nil` at all.
     #[test]
     fn a_nil_no_binding_encloses_is_the_empty_list() {
-        assert_eq!(run("fn f(x) { cons(x, nil) } let nil = 3; head(f(4)) + nil"), Value::Nat(7));
+        assert_eq!(run("fn f(x) { cons(x, nil) } let nil = 3; head(f(4)) + nil"), Value::Int(7));
         assert_eq!(
             run("fn k(nil) { let g = |y| y + 1; g(nil) } fn m(x) { cons(x, nil) } head(m(k(3)))"),
-            Value::Nat(4)
+            Value::Int(4)
         );
-        assert_eq!(run("let g = |nil| nil + 1; g(3)"), Value::Nat(4));
+        assert_eq!(run("let g = |nil| nil + 1; g(3)"), Value::Int(4));
     }
 
     /// The headline: a mutually recursive `fn` pair lowers and computes the reference's answer.
@@ -868,7 +868,7 @@ mod tests {
     fn each_call_in_a_group_reaches_the_member_it_names() {
         let src = "fn even_step(n){ if n == 0 { 0 } else { 1 + odd_step(n - 1) } } \
                    fn odd_step(n){ if n == 0 { 0 } else { 10 + even_step(n - 1) } } even_step(3)";
-        assert_eq!(run(src), Value::Nat(12));
+        assert_eq!(run(src), Value::Int(12));
     }
 
     /// THREE members, not two: every guard above this one uses a PAIR, and an n-ary bug can happen to
@@ -891,14 +891,14 @@ mod tests {
         let src = "fn s0(n){ if n == 0 { 0 } else { 1 + s1(n - 1) } } \
                    fn s1(n){ if n == 0 { 0 } else { 2 + s2(n - 1) } } \
                    fn s2(n){ if n == 0 { 0 } else { 4 + s0(n - 1) } } s0(4)";
-        assert_eq!(run(src), Value::Nat(8));
+        assert_eq!(run(src), Value::Int(8));
         // Entering at a DIFFERENT member walks the same cycle from a different phase, so a lowering
         // that collapsed the group to one body (or bound every name to one label) cannot satisfy
         // both: `s1(4) = 2 + 4 + 1 + 2 + 0 = 9`.
         let from_s1 = "fn s0(n){ if n == 0 { 0 } else { 1 + s1(n - 1) } } \
                        fn s1(n){ if n == 0 { 0 } else { 2 + s2(n - 1) } } \
                        fn s2(n){ if n == 0 { 0 } else { 4 + s0(n - 1) } } s1(4)";
-        assert_eq!(run(from_s1), Value::Nat(9));
+        assert_eq!(run(from_s1), Value::Int(9));
     }
 
     /// `reject_fn_value` must run for EVERY member, not just the first: any member used as a bare

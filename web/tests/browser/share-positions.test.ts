@@ -151,14 +151,17 @@ describe("a link's positions", () => {
     expect(stepTextOf('lambda-0')).toBe('step 3,000')
   })
 
-  it("clamps sum_to(5)'s λ step 5,000 to its last, 951, and says so with the open's undo", async () => {
+  it("clamps sum_to(5)'s λ step 5,000 to its last, 1,501, and says so with the open's undo", async () => {
     const before = await open(SUM_TO, { lambda: 5000 })
     await until(() => noticeText().startsWith("the link's λ step"), 'the clamp')
-    expect(noticeText()).toBe("the link's λ step 5,000 is past the end of this run — showing step 951")
+    expect(noticeText()).toBe("the link's λ step 5,000 is past the end of this run — showing step 1,501")
     expect(undoButton()?.textContent).toBe('undo')
-    expect(stepTextOf('lambda-0')).toBe('step 951 of 951')
-    await resultsReach(before.results + 1, 'the run')
-    expect(lambdaRuns(before)).toEqual([])
+    expect(stepTextOf('lambda-0')).toBe('step 1,501 of 1,501')
+    // Under default signed `Int`, `sum_to(5)` fills its initial λ window before ending, so the clamp's run posts a
+    // second `result` (once at the fill's stop, once at step 1,501).
+    await resultsReach(before.results + 2, 'the run')
+    // Under default signed `Int`, `sum_to(5)` fills its initial λ window before ending, so the link sends a run to 5,000.
+    expect(lambdaRuns(before)).toEqual([5000])
   })
 })
 

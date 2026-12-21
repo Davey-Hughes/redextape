@@ -89,7 +89,7 @@ let view: EditorView
 beforeAll(async () => {
   document.body.innerHTML = SHELL
   view = await (await import('../../src/main')).ready
-  await until(() => stateIdle() && view.state.doc.toString() === 'let x = 40; x + 2', 'the first compile')
+  await until(() => stateIdle() && view.state.doc.toString() === 'let x: Nat = 40; x + 2', 'the first compile')
 })
 
 describe("share's popover through an open", () => {

@@ -33,8 +33,8 @@ import { pressStop } from './user-event-fixture'
  */
 const BIG = `fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } }
 fn fold(xs, acc, f) { if is_empty(xs) { acc } else { fold(tail(xs), f(acc, head(xs)), f) } }
-fn add(a, b) { a + b }
-fn add1(x) { x + 1 }
+fn add(a: Nat, b: Nat) -> Nat { a + b }
+fn add1(x: Nat) -> Nat { x + 1 }
 fold([3, 1, 2].map(add1), 0, add)`
 /** On the call's `(`, which no narrower child span covers, so it resolves to the call itself. */
 const PIN = BIG.indexOf('f(acc, head(xs))') + 1

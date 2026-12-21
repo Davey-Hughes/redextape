@@ -10,9 +10,9 @@ use redextape_core::value::Value;
 use redextape_core::{RunError, Severity, analyze, run};
 
 /// `src` run by the reference interpreter, as a number.
-fn nat(src: &str) -> u64 {
+fn nat(src: &str) -> i64 {
     match run(src) {
-        Ok(Value::Nat(n)) => n,
+        Ok(Value::Int(n)) => n,
         other => panic!("{src} should run to a number: {other:?}"),
     }
 }
@@ -129,14 +129,15 @@ fn an_inclusive_range_nests_in_a_list_loop() {
 /// after the iteration that sees `u64::MAX`.
 #[test]
 fn an_inclusive_range_ending_at_the_largest_number_stops_there() {
-    let src =
-        "let mut s = 0; for i in 18446744073709551613..=18446744073709551615 { s += i - 18446744073709551612; } s";
-    assert_eq!(nat(src), 6);
+    let src = "let lo: Nat = 18446744073709551613; let hi: Nat = 18446744073709551615; \
+               let mut s: Nat = 0; for i in lo..=hi { s += i - 18446744073709551612; } s";
+    assert_eq!(run(src).ok(), Some(Value::Nat(6)));
 }
 
 #[test]
 fn an_inclusive_range_of_the_largest_number_alone_runs_once() {
-    assert_eq!(nat("let mut c = 0; for _ in 18446744073709551615..=18446744073709551615 { c += 1; } c"), 1);
+    let src = "let hi: Nat = 18446744073709551615; let mut c: Nat = 0; for _ in hi..=hi { c += 1; } c";
+    assert_eq!(run(src).ok(), Some(Value::Nat(1)));
 }
 
 // --- Compound assignment ---
@@ -155,7 +156,7 @@ fn a_compound_assignment_reads_its_target_after_its_value() {
 /// `-=` is monus, as `-` is.
 #[test]
 fn minus_assign_stops_at_zero() {
-    assert_eq!(nat("let mut x = 2; x -= 5; x"), 0);
+    assert_eq!(run("let mut x: Nat = 2; x -= 5; x").ok(), Some(Value::Nat(0)));
 }
 
 #[test]
@@ -206,7 +207,7 @@ fn a_compound_assignment_needs_a_bound_target() {
 #[test]
 fn a_compound_assignment_takes_numbers() {
     let errs = errors("let mut b = true; b += 1; 0");
-    assert_eq!(errs, vec![("expected `Nat`, found `Bool`".to_string(), "b".to_string())]);
+    assert_eq!(errs, vec![("expected `Int`, found `Bool`".to_string(), "b".to_string())]);
 }
 
 /// The list is unified with `List<t>` before the body is checked, so `p.0` meets a known tuple.
@@ -251,8 +252,8 @@ fn an_unused_list_loop_variable_warns() {
 
 #[test]
 fn plus_assign_and_times_assign_saturate() {
-    runs_like("let mut x = 18446744073709551615; x += 1; x", "18446744073709551615");
-    runs_like("let mut x = 9223372036854775808; x *= 2; x", "18446744073709551615");
+    runs_like("let mut x: Nat = 18446744073709551615; x += 1; x", "let max: Nat = 18446744073709551615; max");
+    runs_like("let mut x: Nat = 9223372036854775808; x *= 2; x", "let max: Nat = 18446744073709551615; max");
 }
 
 #[test]

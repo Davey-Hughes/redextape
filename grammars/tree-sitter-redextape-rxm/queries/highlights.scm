@@ -31,8 +31,9 @@
 (field_declaration name: (type_name) @property)
 
 [
-  "li" "mov"
+  "li" "ili" "n2i" "i2n" "mov"
   "add" "sub" "mul" "cmpeq" "cmpne" "cmplt" "cmple" "cmpgt" "cmpge"
+  "iadd" "isub" "imul" "idiv" "imod" "icmpeq" "icmpne" "icmplt" "icmple" "icmpgt" "icmpge"
   "jz" "jmp" "call"
   "ret" "halt"
   "nil" "cons" "head" "tail" "isempty"

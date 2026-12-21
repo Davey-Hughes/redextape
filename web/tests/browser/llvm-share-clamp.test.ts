@@ -15,7 +15,7 @@ import { SOURCE_AND_LLVM } from './llvm-fixture'
  */
 
 /** The program the page opens on, as `setup.ts` stores it, and its value. */
-const OPENER = 'let x = 40; x + 2'
+const OPENER = 'let x: Nat = 40; x + 2'
 
 /** Whether the run of the program on the page is over with `value`: every leg has stopped by then. */
 const runOver = (value: number): boolean =>

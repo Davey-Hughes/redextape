@@ -411,9 +411,10 @@ mod tests {
                 // What each kind of instruction the pass writes can stand for.
                 let stands_for: &[&str] = match instr {
                     crate::tm::Instr::Jmp(_) => &["call", "jz"],
-                    crate::tm::Instr::Li(..) | crate::tm::Instr::Mov(..) => &[
+                    crate::tm::Instr::Li(..) | crate::tm::Instr::LiInt(..) | crate::tm::Instr::Mov(..) => &[
                         "add", "sub", "mul", "div", "mod", "cmpeq", "cmpne", "cmplt", "cmple", "cmpgt", "cmpge",
-                        "isempty", "mov",
+                        "iadd", "isub", "imul", "idiv", "imod", "icmpeq", "icmpne", "icmplt", "icmple", "icmpgt",
+                        "icmpge", "isempty", "mov",
                     ],
                     _ => &[],
                 };
@@ -442,10 +443,10 @@ mod tests {
             (line, text)
         };
         for (i, line, owner) in [
-            (4, "cmpeq\tr1, r2, r3", "n == 0"),
-            (11, "sub\tr6, r7, r8", "n - 1"),
-            (15, "mul\trr, r4, r5", "n * fact(n - 1)"),
-            (17, "li\tr0, #3", "3"),
+            (4, "icmpeq\tr1, r2, r3", "n == 0"),
+            (11, "isub\tr6, r7, r8", "n - 1"),
+            (15, "imul\trr, r4, r5", "n * fact(n - 1)"),
+            (17, "ili\tr0, #3", "3"),
             (19, "call\tfact.0", "fact(3)"),
         ] {
             assert_eq!(row(i), (Some(line.to_string()), Some(owner)), "instruction {i}");

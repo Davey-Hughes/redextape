@@ -63,8 +63,8 @@ fn a_file_reduced_to_one_tape_runs_to_the_reference_answer() {
 #[ignore = "slow tier: run via scripts/check-slow.sh"]
 fn a_file_reduced_through_all_three_stages_runs_to_the_reference_answer() {
     let (reduced, reference) =
-        reduced_and_reference_answers("roundtrip-all-three", "5 - 3", "fold, single-tape, two-symbol");
-    assert_eq!(reference, "2\n", "the reference answer for `5 - 3`");
+        reduced_and_reference_answers("roundtrip-all-three", "let a: Nat = 5; a - 3", "fold, single-tape, two-symbol");
+    assert_eq!(reference, "2\n", "the reference answer for `let a: Nat = 5; a - 3`");
     assert_eq!(reduced, reference);
 }
 
@@ -203,10 +203,10 @@ fn a_reduced_file_keeps_a_narrow_pinned_width_and_runs_back() {
         (1, "binary", "0", "0"),
         (2, "unary", "0", "0"),
         (2, "binary", "0", "0"),
-        (2, "binary", "1 + 2", "3"),
+        (2, "binary", "let a: Nat = 1; a + 2", "3"),
         (3, "unary", "0", "0"),
         (3, "binary", "0", "0"),
-        (3, "binary", "1 + 2", "3"),
+        (3, "binary", "let a: Nat = 1; a + 2", "3"),
     ];
     assert_no_misses(STAGES.into_iter().flat_map(|stage| {
         cases.map(|(width, encoding, program, value)| reduced_at_width_keeps_it(stage, width, encoding, program, value))
@@ -561,9 +561,11 @@ fn a_function_header_over_words_no_closure_was_made_from_is_refused() {
 /// `[1, 2]` one capturing 2), and a `.tm` tape carries no tags, so an `li`-made word passes there.
 #[test]
 fn a_function_header_over_a_list_of_values_reads_as_a_function() {
-    for (case, src, lang) in
-        [("fn-miss-one", "[1]", "rxm"), ("fn-miss-two", "[1, 2]", "rxm"), ("fn-miss-tm", "let xs = [1, 2]; 1", "tm")]
-    {
+    for (case, src, lang) in [
+        ("fn-miss-one", "let a: Nat = 1; [a]", "rxm"),
+        ("fn-miss-two", "let a: Nat = 1; [a, 2]", "rxm"),
+        ("fn-miss-tm", "let xs = [1, 2]; 1", "tm"),
+    ] {
         let (code, stdout, stderr) = run_with_result_edited(case, src, lang, "(Nat) -> Nat");
         assert_eq!((code, stdout.as_str()), (Some(0), "<fn>\n"), "`{src}` as .{lang}: {stderr}");
     }

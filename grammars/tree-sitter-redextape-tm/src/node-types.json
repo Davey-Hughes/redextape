@@ -758,6 +758,10 @@
     "named": false
   },
   {
+    "type": "Int",
+    "named": false
+  },
+  {
     "type": "List",
     "named": false
   },

@@ -1,6 +1,6 @@
 ;; saturation-01
 ;; source:
-;;   let n = 18446744073709551615; n + 1
+;;   let n: Nat = 18446744073709551615; n + 1
 ;; ==== built ====
 function u0:15(i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v

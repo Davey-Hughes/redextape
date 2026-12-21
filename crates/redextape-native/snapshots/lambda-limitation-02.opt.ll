@@ -88,7 +88,7 @@ i8.i:                                             ; preds = %cont.i
   br i1 %trip3.not.i, label %cont4.i, label %"$apply1.0.exit"
 
 i18.i:                                            ; preds = %cont.i
-  %head12.i = tail call i64 @rt_head(ptr %0, i64 0)
+  %head14.i = tail call i64 @rt_head(ptr %0, i64 0)
   br label %"$apply1.0.exit.sink.split"
 
 cont.i:                                           ; preds = %cont
@@ -106,14 +106,14 @@ cont8.i:                                          ; preds = %cont4.i
   br label %"$apply1.0.exit.sink.split"
 
 "$apply1.0.exit.sink.split":                      ; preds = %cont8.i, %i18.i
-  %head12.i.sink = phi i64 [ %head12.i, %i18.i ], [ %boxget.i, %cont8.i ]
-  %guard13.i = tail call i64 @rt_faulted(ptr %0)
-  %trip14.not.i = icmp eq i64 %guard13.i, 0
-  %spec.select17.i = select i1 %trip14.not.i, i64 %head12.i.sink, i64 0
+  %head14.i.sink = phi i64 [ %head14.i, %i18.i ], [ %boxget.i, %cont8.i ]
+  %guard15.i = tail call i64 @rt_faulted(ptr %0)
+  %trip16.not.i = icmp eq i64 %guard15.i, 0
+  %spec.select.i = select i1 %trip16.not.i, i64 %head14.i.sink, i64 0
   br label %"$apply1.0.exit"
 
 "$apply1.0.exit":                                 ; preds = %"$apply1.0.exit.sink.split", %cont, %i8.i, %cont4.i
-  %common.ret.op.i = phi i64 [ 0, %cont ], [ 0, %cont4.i ], [ 0, %i8.i ], [ %spec.select17.i, %"$apply1.0.exit.sink.split" ]
+  %common.ret.op.i = phi i64 [ 0, %i8.i ], [ 0, %cont4.i ], [ 0, %cont ], [ %spec.select.i, %"$apply1.0.exit.sink.split" ]
   tail call void @rt_leave(ptr %0)
   br label %common.ret
 }
@@ -204,14 +204,14 @@ i8.i:                                             ; preds = %cont.i
   br i1 %trip3.not.i, label %cont4.i, label %"$apply1.0.exit"
 
 i18.i:                                            ; preds = %cont.i
-  %head12.i = tail call i64 @rt_head(ptr %0, i64 0)
+  %head14.i = tail call i64 @rt_head(ptr %0, i64 0)
   br label %common.ret.sink.split.i
 
 common.ret.sink.split.i:                          ; preds = %cont8.i, %i18.i
-  %head12.sink.i = phi i64 [ %head12.i, %i18.i ], [ %boxget.i, %cont8.i ]
-  %guard13.i = tail call i64 @rt_faulted(ptr %0)
-  %trip14.not.i = icmp eq i64 %guard13.i, 0
-  %spec.select17.i = select i1 %trip14.not.i, i64 %head12.sink.i, i64 0
+  %boxget.sink.i = phi i64 [ %boxget.i, %cont8.i ], [ %head14.i, %i18.i ]
+  %guard9.i = tail call i64 @rt_faulted(ptr %0)
+  %trip10.not.i = icmp eq i64 %guard9.i, 0
+  %spec.select19.i = select i1 %trip10.not.i, i64 %boxget.sink.i, i64 0
   br label %"$apply1.0.exit"
 
 cont.i:                                           ; preds = %cont
@@ -229,7 +229,7 @@ cont8.i:                                          ; preds = %cont4.i
   br label %common.ret.sink.split.i
 
 "$apply1.0.exit":                                 ; preds = %cont, %i8.i, %common.ret.sink.split.i, %cont4.i
-  %common.ret.op.i = phi i64 [ 0, %cont ], [ 0, %cont4.i ], [ 0, %i8.i ], [ %spec.select17.i, %common.ret.sink.split.i ]
+  %common.ret.op.i = phi i64 [ 0, %i8.i ], [ 0, %cont4.i ], [ 0, %cont ], [ %spec.select19.i, %common.ret.sink.split.i ]
   tail call void @rt_leave(ptr %0)
   br label %common.ret
 }
@@ -320,14 +320,14 @@ i8.i:                                             ; preds = %cont.i
   br i1 %trip3.not.i, label %cont4.i, label %"$apply1.0.exit"
 
 i18.i:                                            ; preds = %cont.i
-  %head12.i = tail call i64 @rt_head(ptr %0, i64 0)
+  %head14.i = tail call i64 @rt_head(ptr %0, i64 0)
   br label %common.ret.sink.split.i
 
 common.ret.sink.split.i:                          ; preds = %cont8.i, %i18.i
-  %head12.sink.i = phi i64 [ %head12.i, %i18.i ], [ %boxget.i, %cont8.i ]
-  %guard13.i = tail call i64 @rt_faulted(ptr %0)
-  %trip14.not.i = icmp eq i64 %guard13.i, 0
-  %spec.select17.i = select i1 %trip14.not.i, i64 %head12.sink.i, i64 0
+  %boxget.sink.i = phi i64 [ %boxget.i, %cont8.i ], [ %head14.i, %i18.i ]
+  %guard9.i = tail call i64 @rt_faulted(ptr %0)
+  %trip10.not.i = icmp eq i64 %guard9.i, 0
+  %spec.select19.i = select i1 %trip10.not.i, i64 %boxget.sink.i, i64 0
   br label %"$apply1.0.exit"
 
 cont.i:                                           ; preds = %cont
@@ -345,7 +345,7 @@ cont8.i:                                          ; preds = %cont4.i
   br label %common.ret.sink.split.i
 
 "$apply1.0.exit":                                 ; preds = %cont, %i8.i, %common.ret.sink.split.i, %cont4.i
-  %common.ret.op.i = phi i64 [ 0, %cont ], [ 0, %cont4.i ], [ 0, %i8.i ], [ %spec.select17.i, %common.ret.sink.split.i ]
+  %common.ret.op.i = phi i64 [ 0, %i8.i ], [ 0, %cont4.i ], [ 0, %cont ], [ %spec.select19.i, %common.ret.sink.split.i ]
   tail call void @rt_leave(ptr %0)
   br label %common.ret
 }
@@ -438,14 +438,14 @@ i8.i:                                             ; preds = %cont.i
   br i1 %trip3.not.i, label %cont4.i, label %"$apply1.0.exit"
 
 i18.i:                                            ; preds = %cont.i
-  %head12.i = tail call i64 @rt_head(ptr %0, i64 0)
+  %head14.i = tail call i64 @rt_head(ptr %0, i64 0)
   br label %common.ret.sink.split.i
 
 common.ret.sink.split.i:                          ; preds = %cont8.i, %i18.i
-  %head12.sink.i = phi i64 [ %head12.i, %i18.i ], [ %boxget.i, %cont8.i ]
-  %guard13.i = tail call i64 @rt_faulted(ptr %0)
-  %trip14.not.i = icmp eq i64 %guard13.i, 0
-  %spec.select17.i = select i1 %trip14.not.i, i64 %head12.sink.i, i64 0
+  %boxget.sink.i = phi i64 [ %boxget.i, %cont8.i ], [ %head14.i, %i18.i ]
+  %guard9.i = tail call i64 @rt_faulted(ptr %0)
+  %trip10.not.i = icmp eq i64 %guard9.i, 0
+  %spec.select19.i = select i1 %trip10.not.i, i64 %boxget.sink.i, i64 0
   br label %"$apply1.0.exit"
 
 cont.i:                                           ; preds = %cont
@@ -463,7 +463,7 @@ cont8.i:                                          ; preds = %cont4.i
   br label %common.ret.sink.split.i
 
 "$apply1.0.exit":                                 ; preds = %cont, %i8.i, %common.ret.sink.split.i, %cont4.i
-  %common.ret.op.i = phi i64 [ 0, %cont ], [ 0, %cont4.i ], [ 0, %i8.i ], [ %spec.select17.i, %common.ret.sink.split.i ]
+  %common.ret.op.i = phi i64 [ 0, %i8.i ], [ 0, %cont4.i ], [ 0, %cont ], [ %spec.select19.i, %common.ret.sink.split.i ]
   tail call void @rt_leave(ptr %0)
   br label %common.ret
 }
@@ -546,14 +546,14 @@ i8.i.i:                                           ; preds = %cont.i.i
   br i1 %trip3.not.i.i, label %cont4.i.i, label %"$apply1.0.exit.i"
 
 i18.i.i:                                          ; preds = %cont.i.i
-  %head12.i.i = tail call i64 @rt_head(ptr %0, i64 0)
+  %head14.i.i = tail call i64 @rt_head(ptr %0, i64 0)
   br label %common.ret.sink.split.i.i
 
 common.ret.sink.split.i.i:                        ; preds = %cont8.i.i, %i18.i.i
-  %head12.sink.i.i = phi i64 [ %head12.i.i, %i18.i.i ], [ %boxget.i.i, %cont8.i.i ]
-  %guard13.i.i = tail call i64 @rt_faulted(ptr %0)
-  %trip14.not.i.i = icmp eq i64 %guard13.i.i, 0
-  %spec.select17.i.i = select i1 %trip14.not.i.i, i64 %head12.sink.i.i, i64 0
+  %boxget.sink.i.i = phi i64 [ %boxget.i.i, %cont8.i.i ], [ %head14.i.i, %i18.i.i ]
+  %guard9.i.i = tail call i64 @rt_faulted(ptr %0)
+  %trip10.not.i.i = icmp eq i64 %guard9.i.i, 0
+  %spec.select19.i.i = select i1 %trip10.not.i.i, i64 %boxget.sink.i.i, i64 0
   br label %"$apply1.0.exit.i"
 
 cont.i.i:                                         ; preds = %cont.i
@@ -571,7 +571,7 @@ cont8.i.i:                                        ; preds = %cont4.i.i
   br label %common.ret.sink.split.i.i
 
 "$apply1.0.exit.i":                               ; preds = %cont4.i.i, %common.ret.sink.split.i.i, %i8.i.i, %cont.i
-  %common.ret.op.i.i = phi i64 [ 0, %cont.i ], [ 0, %cont4.i.i ], [ 0, %i8.i.i ], [ %spec.select17.i.i, %common.ret.sink.split.i.i ]
+  %common.ret.op.i.i = phi i64 [ 0, %i8.i.i ], [ 0, %cont4.i.i ], [ 0, %cont.i ], [ %spec.select19.i.i, %common.ret.sink.split.i.i ]
   tail call void @rt_leave(ptr %0)
   br label %apply0.4.exit
 

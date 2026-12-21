@@ -39,12 +39,12 @@ const DEMOS: &[(&str, &str, &str)] = &[
         "Nat",
         "14",
     ),
-    ("let xs: List<_> = [1, 2];\nlet f: fn(_) -> _ = |x| x;\nf(xs.tail().head())\n", "Nat", "2"),
-    ("fn outer<U>(y: U) -> U {\n    let keep = |x: U| x;\n    let z: U = keep(y);\n    z\n}\nouter(5)\n", "Nat", "5"),
+    ("let xs: List<_> = [1, 2];\nlet f: fn(_) -> _ = |x| x;\nf(xs.tail().head())\n", "Int", "2"),
+    ("fn outer<U>(y: U) -> U {\n    let keep = |x: U| x;\n    let z: U = keep(y);\n    z\n}\nouter(5)\n", "Int", "5"),
     // Not oracle demos: results whose type comes from an annotation's structure.
     (
         "fn swap<A, B>(p: (A, B)) -> (B, A) {\n    (p.1, p.0)\n}\nswap((1, [true]))\n",
-        "(List<Bool>, Nat)",
+        "(List<Bool>, Int)",
         "([true], 1)",
     ),
     ("let e: List<(Bool, Char)> = [];\ne\n", "List<(Bool, Char)>", "[]"),

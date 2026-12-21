@@ -14,8 +14,8 @@ import { fourViewWorkspace, noticeText, SHELL, stepTextOf, undoButton, until } f
  * (`setup.ts`). ONE MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
  */
 
-const STORED = 'let x = 40; x + 2'
-const LINKED = 'let y = 10; y + 5'
+const STORED = 'let x: Nat = 40; x + 2'
+const LINKED = 'let y: Nat = 10; y + 5'
 
 let view: EditorView
 

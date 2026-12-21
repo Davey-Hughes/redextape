@@ -99,7 +99,7 @@ describe('a link at start-up', () => {
 
   it('puts back the stored program, its encoding and the workspace on undo', async () => {
     await userEvent.click(undoButton() as HTMLButtonElement)
-    expect(view.state.doc.toString()).toBe('let x = 40; x + 2')
+    expect(view.state.doc.toString()).toBe('let x: Nat = 40; x + 2')
     expect(encodingShown()).toBe('unary')
     expect(document.querySelector('#workspace')?.textContent).toBe('Explorer ▾')
     expect(document.querySelector<HTMLElement>('#step-bar')?.hidden).toBe(true)

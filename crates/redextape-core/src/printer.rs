@@ -18,8 +18,8 @@
 use std::borrow::Borrow;
 
 use crate::ast::{
-    BinOp, Block, Expr, FieldInit, IfLetElse, MatchArm, MatchForm, Message, NatConstItem, Param, Pattern, PatternKind,
-    Program, Stmt, TypeExpr, TypeExprKind, TypeParam, Variant,
+    BinOp, Block, CastTarget, Expr, FieldInit, IfLetElse, IntConstItem, MatchArm, MatchForm, Message, Param, Pattern,
+    PatternKind, Program, Stmt, TypeExpr, TypeExprKind, TypeParam, Variant,
 };
 use crate::parser::Parsed;
 use crate::span::Span;
@@ -302,7 +302,7 @@ impl<'a> Printer<'a> {
                 self.out.push('"');
             }
             // Only the rxC front-end builds one, and C is not formatted: its name stands for it.
-            Expr::Var { name, .. } | Expr::NatConst { name, .. } => self.out.push_str(name),
+            Expr::Var { name, .. } | Expr::IntConst { name, .. } => self.out.push_str(name),
             Expr::Qualified { ty, variant, .. } => {
                 self.out.push_str(ty);
                 self.out.push_str("::");
@@ -361,10 +361,7 @@ impl<'a> Printer<'a> {
                 let text = self.src.get(span.start..span.end).unwrap_or("");
                 self.out.push_str(text);
             }
-            Expr::Not { operand, .. } => {
-                self.out.push('!');
-                self.expr_prec(operand, NOT_BP);
-            }
+            Expr::Not { .. } | Expr::Neg { .. } | Expr::Cast { .. } => self.unary(e),
             Expr::Fail { message, span } => {
                 let msg = message_expr(message);
                 self.fault_args("panic", &[&msg], *span, span.end);
@@ -382,6 +379,33 @@ impl<'a> Printer<'a> {
             }
             Expr::Match { scrutinee, arms, span, .. } => self.match_arms(scrutinee, arms, *span),
             Expr::Range { start, end, inclusive, .. } => self.range(start, end, *inclusive),
+        }
+    }
+
+    fn unary(&mut self, e: &Expr) {
+        match e {
+            Expr::Not { operand, .. } => {
+                self.out.push('!');
+                self.expr_prec(operand, NOT_BP);
+            }
+            Expr::Neg { operand, .. } => {
+                self.out.push('-');
+                if matches!(operand.as_ref(), Expr::Neg { .. }) {
+                    self.out.push('(');
+                    self.expr_prec(operand, 0);
+                    self.out.push(')');
+                } else {
+                    self.expr_prec(operand, NOT_BP);
+                }
+            }
+            Expr::Cast { target, operand, .. } => {
+                self.out.push_str(match target {
+                    CastTarget::Int => "(int)",
+                    CastTarget::Nat => "(nat)",
+                });
+                self.expr_prec(operand, NOT_BP);
+            }
+            _ => {}
         }
     }
 
@@ -1007,7 +1031,7 @@ fn message_expr(m: &Message) -> Expr {
 fn bp_of(e: &Expr) -> u8 {
     match e {
         Expr::Binary { op, .. } => bp_of_op(*op),
-        Expr::Not { .. } => NOT_BP,
+        Expr::Not { .. } | Expr::Neg { .. } | Expr::Cast { .. } => NOT_BP,
         // A lambda body runs as far as it can, and a range binds below every operator.
         Expr::Lambda { .. } | Expr::Range { .. } => 0,
         // An open `if` takes no operator, call or method after it, so in any of those it parenthesises.
@@ -1362,12 +1386,12 @@ impl Printer<'_> {
                 self.record_type(name, params, fields, *span);
             }
             // Only the rxC front-end builds one, and C is not formatted: written as C declares it.
-            Stmt::NatConsts { name, items, .. } => self.nat_consts(name.as_ref().map(|(n, _)| n.as_str()), items),
+            Stmt::IntConsts { name, items, .. } => self.int_consts(name.as_ref().map(|(n, _)| n.as_str()), items),
         }
     }
 
     /// An rxC `enum` as C declares it, each enumerator with its value.
-    fn nat_consts(&mut self, name: Option<&str>, items: &[NatConstItem]) {
+    fn int_consts(&mut self, name: Option<&str>, items: &[IntConstItem]) {
         self.out.push_str("enum ");
         if let Some(name) = name {
             self.out.push_str(name);
@@ -1589,8 +1613,9 @@ fn type_expr(out: &mut String, ty: &TypeExpr) {
 fn pattern(out: &mut String, p: &Pattern) {
     match &p.kind {
         PatternKind::Wildcard => out.push('_'),
-        PatternKind::Binding(name) | PatternKind::NatConst { name, .. } => out.push_str(name),
+        PatternKind::Binding(name) | PatternKind::IntConst { name, .. } => out.push_str(name),
         PatternKind::Nat(value) => out.push_str(&value.to_string()),
+        PatternKind::Int(value) => out.push_str(&value.to_string()),
         PatternKind::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
         PatternKind::Char(value) => {
             out.push('\'');

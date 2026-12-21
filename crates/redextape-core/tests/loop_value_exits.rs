@@ -150,12 +150,12 @@ fn every_break_value_of_a_loop_has_one_type() {
     let c = "let c = true; ";
     refused(
         &format!("{c}loop {{ if c {{ break 1 }} else {{ break true }} }}"),
-        "type mismatch: expected `Nat`, found `Bool`",
+        "type mismatch: expected `{integer}`, found `Bool`",
         "true",
     );
     refused(
         &format!("{c}loop {{ if c {{ break 1 }} else {{ break }} }}"),
-        "type mismatch: expected `Nat`, found `Unit`",
+        "type mismatch: expected `{integer}`, found `Unit`",
         "break",
     );
 }

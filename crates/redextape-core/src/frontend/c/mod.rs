@@ -79,6 +79,7 @@ fn class_of(kind: Tok) -> Option<TokenClass> {
         | Tok::Enum
         | Tok::Typedef
         | Tok::NatTy
+        | Tok::IntTy
         | Tok::CharTy
         | Tok::BoolTy
         | Tok::ListTy
@@ -190,7 +191,7 @@ pub(crate) fn enum_tags(program: &Program) -> HashSet<String> {
         .stmts
         .iter()
         .filter_map(|s| match s {
-            Stmt::NatConsts { name: Some((name, _)), .. } => Some(name.clone()),
+            Stmt::IntConsts { name: Some((name, _)), .. } => Some(name.clone()),
             _ => None,
         })
         .collect()
@@ -200,7 +201,7 @@ pub(crate) fn enum_tags(program: &Program) -> HashSet<String> {
 pub(crate) fn untagged(stmt: &Stmt) -> bool {
     match stmt {
         Stmt::RecordType { name_span, fields, .. } => fields.first().is_some_and(|f| f.span.start < name_span.start),
-        Stmt::NatConsts { name: Some((_, name_span)), items, .. } => {
+        Stmt::IntConsts { name: Some((_, name_span)), items, .. } => {
             items.first().is_some_and(|i| i.name_span.start < name_span.start)
         }
         _ => false,
@@ -213,6 +214,7 @@ pub(crate) fn type_expr(out: &mut String, ty: &TypeExpr, enums: &HashSet<String>
     match &ty.kind {
         TypeExprKind::Named { name, name_span, args } => match (name.as_str(), args.as_slice()) {
             ("Nat", []) => out.push_str("nat"),
+            ("Int", []) => out.push_str("int"),
             ("char", []) => out.push_str("char"),
             ("Bool", []) => out.push_str("bool"),
             ("List", [item]) => {

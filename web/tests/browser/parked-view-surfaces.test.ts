@@ -155,7 +155,7 @@ describe('the surfaces the views share, with a view parked', () => {
     lambdaButton('one step forward').click()
     expect(lambdaStep(), 'precondition: the λ leg is at step 1').toContain('step 1 of ')
     expect(sourceFocus(), 'precondition: the source editor marks the construct the λ leg is at').toBe(
-      'exact:let x = 40;',
+      'exact:let x: Nat = 40;',
     )
 
     await clickToggle('lambda')
@@ -164,7 +164,7 @@ describe('the surfaces the views share, with a view parked', () => {
 
     await clickToggle('lambda')
     expect(lambdaStep(), 'the λ leg moved while its view was parked').toContain('step 1 of ')
-    expect(sourceFocus(), 'the mark did not come back with the view').toBe('exact:let x = 40;')
+    expect(sourceFocus(), 'the mark did not come back with the view').toBe('exact:let x: Nat = 40;')
   })
 
   /**

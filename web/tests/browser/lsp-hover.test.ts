@@ -122,7 +122,7 @@ describe('hover, through the app', () => {
     await caretTo(view, NAT_OFFSET)
 
     await retryUntilTooltipOpens(view, () => userEvent.keyboard('{F2}'))
-    expect(tooltipTextOf(view)).toContain('Nat')
+    expect(tooltipTextOf(view)).toContain('Int')
     // Same content a pointer hover over the same literal answers with, not merely the same title.
     expect(tooltipTextOf(view)).toContain('0x')
 
@@ -154,7 +154,7 @@ describe('hover, through the app', () => {
       await userEvent.unhover(natSpan)
       await userEvent.hover(natSpan)
     })
-    expect(tooltipTextOf(view)).toContain('Nat')
+    expect(tooltipTextOf(view)).toContain('Int')
 
     // Dismiss before the next case reuses this same editor — matching case 1's own pattern, above.
     await userEvent.unhover(natSpan)

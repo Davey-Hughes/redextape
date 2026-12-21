@@ -570,6 +570,10 @@
     "named": false
   },
   {
+    "type": "Int",
+    "named": false
+  },
+  {
     "type": "List",
     "named": false
   },
@@ -659,15 +663,67 @@
     "named": false
   },
   {
+    "type": "i2n",
+    "named": false
+  },
+  {
+    "type": "iadd",
+    "named": false
+  },
+  {
+    "type": "icmpeq",
+    "named": false
+  },
+  {
+    "type": "icmpge",
+    "named": false
+  },
+  {
+    "type": "icmpgt",
+    "named": false
+  },
+  {
+    "type": "icmple",
+    "named": false
+  },
+  {
+    "type": "icmplt",
+    "named": false
+  },
+  {
+    "type": "icmpne",
+    "named": false
+  },
+  {
     "type": "identifier",
     "named": true
+  },
+  {
+    "type": "idiv",
+    "named": false
+  },
+  {
+    "type": "ili",
+    "named": false
   },
   {
     "type": "immediate",
     "named": true
   },
   {
+    "type": "imod",
+    "named": false
+  },
+  {
+    "type": "imul",
+    "named": false
+  },
+  {
     "type": "isempty",
+    "named": false
+  },
+  {
+    "type": "isub",
     "named": false
   },
   {
@@ -692,6 +748,10 @@
   },
   {
     "type": "mul",
+    "named": false
+  },
+  {
+    "type": "n2i",
     "named": false
   },
   {

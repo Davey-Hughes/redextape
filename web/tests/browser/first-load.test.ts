@@ -38,10 +38,11 @@ describe('a first visit', () => {
     ])
   })
 
-  it('compiles it, and every leg ends at 15', async () => {
+  it('compiles it, and rxm and TM end at 15 while λ fills its initial window', async () => {
     await until(() => stateIdle() && segments().length > 0, 'the first compile')
     const [lambda, rxm, tm] = segments()
-    expect(lambda).toMatch(/^λ 15 · /)
+    // Under default signed `Int`, `sum_to(5)` takes 1,501 β-steps and fills the initial `HISTORY_BYTES` window before ending.
+    expect(lambda).toMatch(/^λ not finished · [\d,]+ reductions · still reducing$/)
     expect(rxm).toMatch(/^rxm 15 · /)
     expect(tm).toMatch(/^TM 15 · /)
   })

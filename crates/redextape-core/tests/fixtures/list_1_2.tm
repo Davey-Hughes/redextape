@@ -2,10 +2,10 @@ tapes 5
 start pc0
 version 1
 encoding unary
-width 4
+width 8
 slots 5
-result List<Nat>
-tape 0 #____#____#____#____#____#  ; reg
+result List<Int>
+tape 0 #________#________#________#________#________#  ; reg
 
 state halt: accept
 state overflow:
@@ -39,8 +39,10 @@ state wl1s2.back:
 state wl1s2.start:
   [_ * * * *] -> write [1 * * * *], move [R S S S S], goto wl1s2.m0
 state wl1s2.m0:
-  [1 * * * *] -> write [* * * * *], move [L S S S S], goto wl1s2.m0
-  [_ * * * *] -> write [* * * * *], move [L S S S S], goto wl1s2.m0
+  [_ * * * *] -> write [1 * * * *], move [R S S S S], goto wl1s2.m1
+state wl1s2.m1:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto wl1s2.m1
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto wl1s2.m1
   [# * * * *] -> write [* * * * *], move [L S S S S], goto wl1s2.r.rw0
 state wl1s2.r.rw0:
   [1 * * * *] -> write [* * * * *], move [L S S S S], goto wl1s2.r.rw0
@@ -74,8 +76,12 @@ state wl3s3.start:
 state wl3s3.m0:
   [_ * * * *] -> write [1 * * * *], move [R S S S S], goto wl3s3.m1
 state wl3s3.m1:
-  [1 * * * *] -> write [* * * * *], move [L S S S S], goto wl3s3.m1
-  [_ * * * *] -> write [* * * * *], move [L S S S S], goto wl3s3.m1
+  [_ * * * *] -> write [1 * * * *], move [R S S S S], goto wl3s3.m2
+state wl3s3.m2:
+  [_ * * * *] -> write [1 * * * *], move [R S S S S], goto wl3s3.m3
+state wl3s3.m3:
+  [1 * * * *] -> write [* * * * *], move [L S S S S], goto wl3s3.m3
+  [_ * * * *] -> write [* * * * *], move [L S S S S], goto wl3s3.m3
   [# * * * *] -> write [* * * * *], move [L S S S S], goto wl3s3.r.rw2
 state wl3s3.r.rw2:
   [1 * * * *] -> write [* * * * *], move [L S S S S], goto wl3s3.r.rw2

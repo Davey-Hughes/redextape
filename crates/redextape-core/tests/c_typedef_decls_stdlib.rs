@@ -268,15 +268,15 @@ fn too_deep(src: &str) -> usize {
 #[test]
 fn a_typedef_costs_the_levels_of_the_type_it_stands_for() {
     let written =
-        |n: usize| format!("nat main() {{ {}nat{} x = {{}}; return length(x); }}", "list<".repeat(n), ">".repeat(n));
+        |n: usize| format!("int main() {{ {}nat{} x = {{}}; return length(x); }}", "list<".repeat(n), ">".repeat(n));
     let chained = |n: usize| {
         let links: String = (0..n).map(|i| format!("typedef list<t{i}> t{}; ", i + 1)).collect();
-        format!("typedef nat t0; {links}nat main() {{ t{n} x = {{}}; return length(x); }}")
+        format!("typedef nat t0; {links}int main() {{ t{n} x = {{}}; return length(x); }}")
     };
     for (n, refusals) in [(298, 0), (299, 1)] {
         assert_eq!((too_deep(&written(n)), too_deep(&chained(n))), (refusals, refusals), "{n} levels");
     }
-    assert_eq!(value(&chained(298)), Ok(Value::Nat(0)));
+    assert_eq!(value(&chained(298)), Ok(Value::Int(0)));
 }
 
 /// A member chain costs the same read from a typedef's parameter, and in a declaration's second value, as

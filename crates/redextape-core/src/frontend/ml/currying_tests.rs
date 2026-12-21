@@ -30,6 +30,7 @@ fn shape(e: &Expr) -> String {
         Expr::List { items, .. } => format!("[{}]", list(items)),
         Expr::Binary { op, lhs, rhs, .. } => format!("({op:?} {} {})", shape(lhs), shape(rhs)),
         Expr::Cons { head, tail, .. } => format!("(:: {} {})", shape(head), shape(tail)),
+        Expr::Neg { operand, .. } => format!("(neg {})", shape(operand)),
         Expr::Call { callee, args, .. } => format!("({} {})", shape(callee), list(args)),
         Expr::Lambda { params, body, .. } => {
             let names: Vec<_> = params.iter().map(|p| p.name.as_str()).collect();
@@ -341,7 +342,7 @@ fn navigation_still_lowers_partial_applications_after_recovering_a_declaration()
 #[test]
 fn a_received_function_given_more_arguments_than_it_takes_is_an_arity_error() {
     let src = "let apply1 g = g 1 let add a b = a + b let main = apply1 add 2";
-    assert_eq!(crate::run_in(Language::Ml, src).unwrap(), crate::value::Value::Nat(3));
+    assert_eq!(crate::run_in(Language::Ml, src).unwrap(), crate::value::Value::Int(3));
     let analysis = crate::analyze_with(Language::Ml, ALL, src);
     let messages: Vec<_> = analysis.diagnostics.iter().map(|d| d.message.as_str()).collect();
     assert_eq!(messages, ["this function takes 1 argument(s) but 2 were supplied"]);

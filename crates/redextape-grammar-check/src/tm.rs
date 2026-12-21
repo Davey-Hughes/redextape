@@ -111,6 +111,10 @@ pub const CORPUS: &[(&str, &str)] = &[
         "a string and a list of characters as result types",
         "tapes 1\nstart s\nversion 1\nencoding binary\nwidth 4\nslots 1\nresult (String) -> List<Char>\n\nstate s: accept\n",
     ),
+    (
+        "an Int result type",
+        "tapes 1\nstart s\nversion 1\nencoding binary\nwidth 4\nslots 1\nresult Int\n\nstate s: accept\n",
+    ),
 ];
 
 /// TM's highlight queries, compiled into the binary so the test needs no file I/O and cannot read a

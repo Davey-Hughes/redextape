@@ -198,7 +198,7 @@ impl Encoding for Unbounded {
 
 #[test]
 fn an_unbounded_encoding_makes_exactly_one_attempt() {
-    let (prog, ds) = parse("1 + 2 * 3");
+    let (prog, ds) = parse("let a: Nat = 1; a + 2 * 3");
     assert!(ds.is_empty(), "parse errors: {ds:?}");
     let core = desugar(&prog.unwrap());
     let (run, width) = run_tm_fitted(&core, &Unbounded(Unary::default()), TM_DEFAULT_CAPS);

@@ -6,7 +6,7 @@
  * end is enforced by `crates/redextape-grammar-check`, which compares every highlight capture against
  * `analysis::classify(Language::C, …)` span for span.
  *
- * It covers what the front-end runs and nothing it refuses: no `void`, pointers, arrays, casts, `->`,
+ * It covers what the front-end runs and nothing it refuses: no `void`, pointers, arrays, `->`,
  * nested designators, the comma operator, an increment inside an expression, or an escape C reads but
  * the front-end refuses. See "What the grammar covers" in the README.
  */
@@ -27,7 +27,7 @@ const LEVELS = [
 
 // `Void` and `RESERVED` in the C lexer.
 const UNSUPPORTED = [
-  'void', 'auto', 'const', 'double', 'extern', 'float', 'goto', 'inline', 'int', 'long', 'register',
+  'void', 'auto', 'const', 'double', 'extern', 'float', 'goto', 'inline', 'long', 'register',
   'restrict', 'short', 'signed', 'sizeof', 'static', 'union', 'unsigned', 'volatile',
 ]
 
@@ -68,7 +68,7 @@ module.exports = grammar({
   reserved: {
     global: _ => [
       'if', 'else', 'while', 'for', 'return', 'break', 'continue', 'switch', 'case', 'default', 'struct', 'enum',
-      'true', 'false', 'nat', 'bool', 'list', 'char', 'do', 'typedef',
+      'true', 'false', 'int', 'nat', 'bool', 'list', 'char', 'do', 'typedef',
       ...UNSUPPORTED,
     ],
   },
@@ -96,8 +96,8 @@ module.exports = grammar({
     // Keep unsupported words reserved inside functions and recover at the next top-level item.
     unsupported_keyword: _ => choice(...UNSUPPORTED),
 
-    // `enum tag { A, B = 5, C };`, the tag optional and a trailing comma allowed, as `enum_decl` reads it.
-    // A value is a decimal natural or a character, never an expression.
+    // `enum tag { A, B = -1, C = '+' };`, the tag optional and a trailing comma allowed, as `enum_decl` reads it.
+    // A value is a decimal integer or a character, never a general expression.
     enum_declaration: $ => seq(
       'enum',
       optional(field('name', $.identifier)),
@@ -108,7 +108,12 @@ module.exports = grammar({
       ';',
     ),
 
-    enumerator: $ => seq(field('name', $.identifier), optional(seq('=', field('value', choice($.number, $.char))))),
+    enumerator: $ => seq(
+      field('name', $.identifier),
+      optional(seq('=', field('value', choice($.number, $.negative_number, $.char)))),
+    ),
+
+    negative_number: $ => seq('-', $.number),
 
     // `struct tag { T member; … };`: a tag, and its members.
     struct_declaration: $ => seq('struct', field('name', $.identifier), '{', repeat1($.member_declaration), '}', ';'),
@@ -154,7 +159,7 @@ module.exports = grammar({
 
     parameter: $ => seq(field('type', $._type), field('name', $.identifier)),
 
-    // `nat`, `char`, `bool`, `list<T>`, `struct tag`, `enum tag` and a typedef's name. `>>` lexes as two
+    // `int`, `nat`, `char`, `bool`, `list<T>`, `struct tag`, `enum tag` and a typedef's name. `>>` lexes as two
     // `>`, so `list<list<nat>>` closes twice: this grammar has no `>>` token at all.
     _type: $ => choice($.primitive_type, $.list_type, $.struct_type, $.enum_type, $._type_name),
 
@@ -162,7 +167,7 @@ module.exports = grammar({
 
     enum_type: $ => seq('enum', field('name', $.identifier)),
 
-    primitive_type: _ => choice('nat', 'char', 'bool'),
+    primitive_type: _ => choice('int', 'nat', 'char', 'bool'),
 
     list_type: $ => seq('list', '<', field('item', $._type), '>'),
 
@@ -241,8 +246,8 @@ module.exports = grammar({
       repeat($._statement),
     )),
 
-    // A label is a decimal number, a character or an enumerator, never an expression.
-    case_label: $ => seq('case', field('value', choice($.number, $.char, $.identifier)), ':'),
+    // A label is a decimal integer, a character or an enumerator, never a general expression.
+    case_label: $ => seq('case', field('value', choice($.number, $.negative_number, $.char, $.identifier)), ':'),
 
     default_label: _ => seq('default', ':'),
 
@@ -304,10 +309,12 @@ module.exports = grammar({
 
     _lead_conditional_expression: conditionalRule($ => $._lead_expression),
 
-    // What a binary operand can start with besides a list: prefix `!` stacks, and binds tighter than
-    // every infix operator; a member read binds tighter still.
+    // What a binary operand can start with besides a list: prefix `!`, `-`, `(int)` and `(nat)` stack,
+    // and bind tighter than every infix operator; a member read binds tighter still.
     _operand: $ => choice(
       $.not_expression,
+      $.neg_expression,
+      $.cast_expression,
       $.member_expression,
       $._primary,
       $.number,
@@ -330,6 +337,11 @@ module.exports = grammar({
     )),
 
     not_expression: $ => prec(7, seq('!', field('operand', choice($._operand, $.list)))),
+
+    neg_expression: $ => prec(7, seq('-', field('operand', choice($._operand, $.list)))),
+
+    // Only `(int)e` and `(nat)e` are casts; a following `{` stays refused as in `prefix`.
+    cast_expression: $ => prec(7, seq('(', field('type', choice('int', 'nat')), ')', field('operand', $._operand))),
 
     // `(struct tag){.x = e, …}` or `(name){…}` through a typedef: a struct's value wherever an expression
     // stands.

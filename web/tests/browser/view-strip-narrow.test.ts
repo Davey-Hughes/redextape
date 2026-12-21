@@ -99,8 +99,8 @@ type Line = { readonly example: string; readonly name: string; holds(): void }
  */
 const LINES: readonly Line[] = [
   {
-    example: 'sum-to',
-    name: 'sum_to(5)’s short lines',
+    example: 'closure',
+    name: 'a closure’s short lines',
     holds: () => {
       for (const leaf of STEPPED) {
         expect(stepText(leaf), `precondition: ${leaf}’s short line`).toMatch(SHORT)

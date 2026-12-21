@@ -113,8 +113,8 @@ fn a_method_on_a_range_is_a_list_loop_head() {
     let (program, diags) = parser::parse(src);
     assert!(diags.is_empty(), "{diags:?}");
     assert!(matches!(program.unwrap().block.stmts[1], Stmt::ForEach { .. }));
-    assert_eq!(redextape_core::run(src).unwrap(), redextape_core::value::Value::Nat(9));
-    assert_eq!(bound_fns(src), ["$list_map", "$range_inclusive"]);
+    assert_eq!(redextape_core::run(src).unwrap(), redextape_core::value::Value::Int(9));
+    assert_eq!(bound_fns(src), ["$list_map", "$range_inclusive_int"]);
 }
 
 #[test]
@@ -128,7 +128,7 @@ fn exits_can_leave_either_list_range_bound() {
 #[test]
 fn a_parenthesized_inclusive_counter_steps_on_continue() {
     let src = "let mut n = 0; for i in (1..=3) { if i == 2 { continue; } n += i; } n";
-    assert_eq!(redextape_core::run(src).unwrap(), redextape_core::value::Value::Nat(4));
+    assert_eq!(redextape_core::run(src).unwrap(), redextape_core::value::Value::Int(4));
 }
 
 #[test]
@@ -136,7 +136,7 @@ fn methods_instantiate_on_annotated_and_generic_receivers() {
     let src = "fn rev<T>(xs: List<T>) -> List<T> { xs.map(|x| x).reverse() }\n\
                let ns: List<Nat> = 1..=3;\n\
                (rev(ns), rev([true, false]))";
-    let expected = redextape_core::run("([3, 2, 1], [false, true])").unwrap();
+    let expected = redextape_core::run("({ let ns: List<Nat> = [3, 2, 1]; ns }, [false, true])").unwrap();
     assert_eq!(redextape_core::run(src).unwrap(), expected);
     assert_eq!(redextape_core::run(&formatted(src)).unwrap(), expected);
 }
@@ -199,7 +199,7 @@ const STDLIB_DEMOS: &[&str] = &[
     "[1, 2, 3].zip([true, false]) == [(1, true), (2, false)]",
     "let mut s = 0; for i in (0..3) { s = s + i; } s == 3",
     "fn len(xs) { 42 } [1, 2].len() == 42",
-    "let n = [1].map(|x| x).len(); fn len(xs) { 40 } n + [5].len() == 41",
+    "let n = [1].map(|x| x).len(); fn len(xs) -> Nat { 40 } n + [5].len() == 41",
     "let k = 0; fn head(x) { x + 10 } [1, 2].map(|x| x * 10) == [10, 20]",
     "fn rev<T>(xs: List<T>) -> List<T> { xs.reverse() } let ys: List<Nat> = rev(1..=3); let mut s = 0; for i in (0..=3) { if i == 1 { continue; } s += i; } match ys { [h, t @ ..] => h + t.sum() + s == 11, [] => false }",
 ];
@@ -208,7 +208,16 @@ const STDLIB_DEMOS: &[&str] = &[
 
 #[test]
 fn the_shipped_library_builds_clean() {
-    let kinds = [LIST, Kind::DesugarOnly, STRING, NAT, Kind::Methods(Receiver::Option)];
+    let kinds = [
+        LIST,
+        Kind::DesugarOnly,
+        STRING,
+        NAT,
+        Kind::Methods(Receiver::Option),
+        Kind::Methods(Receiver::Int),
+        Kind::Methods(Receiver::ListInt),
+        Kind::Methods(Receiver::ListNat),
+    ];
     let files = sources().iter().zip(kinds).map(|(src, kind)| File::read(src, kind).unwrap()).collect();
     assert_eq!(Library::build(files).err(), None);
     let names: Vec<&str> = std_library().functions().iter().map(|f| f.name.as_str()).collect();
@@ -221,7 +230,6 @@ fn the_shipped_library_builds_clean() {
             "map",
             "filter",
             "fold",
-            "sum",
             "zip",
             "take",
             "skip",
@@ -232,16 +240,28 @@ fn the_shipped_library_builds_clean() {
             "first",
             "last",
             "concat",
-            "sort",
             "range",
             "range_inclusive",
+            "range_int",
+            "range_inclusive_int",
             "len",
             "parse_nat",
+            "parse_int",
             "to_string",
+            "to_int",
             "unwrap_or",
             "is_some",
             "is_none",
-            "and_then"
+            "and_then",
+            "to_string",
+            "to_nat",
+            "try_to_nat",
+            "abs",
+            "unsigned_abs",
+            "sum",
+            "sort",
+            "sum",
+            "sort",
         ]
     );
 }
@@ -266,7 +286,6 @@ fn the_library_schemes_are_pinned() {
             "map : (List<t0>, (t0) -> t1) -> List<t1>",
             "filter : (List<t0>, (t0) -> Bool) -> List<t0>",
             "fold : (List<t0>, t1, (t1, t0) -> t1) -> t1",
-            "sum : (List<Nat>) -> Nat",
             "zip : (List<t0>, List<t1>) -> List<(t0, t1)>",
             "take : (List<t0>, Nat) -> List<t0>",
             "skip : (List<t0>, Nat) -> List<t0>",
@@ -277,16 +296,28 @@ fn the_library_schemes_are_pinned() {
             "first : (List<t0>) -> Option<t0>",
             "last : (List<t0>) -> Option<t0>",
             "concat : (List<List<t0>>) -> List<t0>",
-            "sort : (List<Nat>) -> List<Nat>",
             "range : (Nat, Nat) -> List<Nat>",
             "range_inclusive : (Nat, Nat) -> List<Nat>",
+            "range_int : (Int, Int) -> List<Int>",
+            "range_inclusive_int : (Int, Int) -> List<Int>",
             "len : (String) -> Nat",
             "parse_nat : (String) -> Nat",
+            "parse_int : (String) -> Int",
             "to_string : (Nat) -> String",
+            "to_int : (Nat) -> Int",
             "unwrap_or : (Option<t0>, t0) -> t0",
             "is_some : (Option<t0>) -> Bool",
             "is_none : (Option<t0>) -> Bool",
             "and_then : (Option<t0>, (t0) -> Option<t1>) -> Option<t1>",
+            "to_string : (Int) -> String",
+            "to_nat : (Int) -> Nat",
+            "try_to_nat : (Int) -> Option<Nat>",
+            "abs : (Int) -> Int",
+            "unsigned_abs : (Int) -> Nat",
+            "sum : (List<Int>) -> Int",
+            "sort : (List<Int>) -> List<Int>",
+            "sum : (List<Nat>) -> Nat",
+            "sort : (List<Nat>) -> List<Nat>",
         ]
     );
 }
@@ -298,15 +329,26 @@ fn the_aliases_are_the_type_and_name() {
     assert_eq!(
         aliases[18..],
         [
-            "$range",
-            "$range_inclusive",
+            "$range_int",
+            "$range_inclusive_int",
             "$string_len",
             "$string_parse_nat",
+            "$string_parse_int",
             "$nat_to_string",
+            "$nat_to_int",
             "$option_unwrap_or",
             "$option_is_some",
             "$option_is_none",
-            "$option_and_then"
+            "$option_and_then",
+            "$int_to_string",
+            "$int_to_nat",
+            "$int_try_to_nat",
+            "$int_abs",
+            "$int_unsigned_abs",
+            "$list_int_sum",
+            "$list_int_sort",
+            "$list_nat_sum",
+            "$list_nat_sort",
         ]
     );
 }
@@ -496,7 +538,7 @@ fn build_refuses_a_type_error_in_discarded_code() {
     {
         let file = File::read(src, Kind::DesugarOnly).unwrap();
         let errors = Library::build(vec![file]).unwrap_err();
-        assert!(says(&errors, "expected `Nat`, found `Bool`"), "{errors:?}");
+        assert!(says(&errors, "expected `Int`, found `Bool`"), "{errors:?}");
     }
 }
 
@@ -513,12 +555,12 @@ fn library_schemes_replay_projection_constraints_from_siblings() {
 
 #[test]
 fn a_library_method_types_its_receiver() {
-    assert_eq!(type_of("fn f(xs) { xs.sum() } f"), Ok("(List<Nat>) -> Nat".into()));
+    assert_eq!(type_of("fn f(xs) { xs.sum() } f"), Ok("(List<Int>) -> Int".into()));
 }
 
 #[test]
 fn a_library_scheme_uses_fresh_variables_even_after_inference_has_bound_its_ids() {
-    assert_eq!(type_of("[1, 2].zip([true])"), Ok("List<(Nat, Bool)>".into()));
+    assert_eq!(type_of("[1, 2].zip([true])"), Ok("List<(Int, Bool)>".into()));
 }
 
 #[test]
@@ -533,12 +575,12 @@ fn a_user_function_in_scope_wins_over_the_library() {
 
 #[test]
 fn a_range_bound_must_be_a_nat() {
-    assert_eq!(type_of("true..2"), Err("expected `Nat`, found `Bool`".into()));
+    assert_eq!(type_of("true..2"), Err("expected `Int`, found `Bool`".into()));
 }
 
 #[test]
 fn a_range_is_a_list_of_nats() {
-    assert_eq!(type_of("3..=1"), Ok("List<Nat>".into()));
+    assert_eq!(type_of("3..=1"), Ok("List<Int>".into()));
 }
 
 // --- Desugaring ---
@@ -555,7 +597,7 @@ fn a_counting_loop_includes_nothing() {
 
 #[test]
 fn a_range_includes_its_function() {
-    assert_eq!(bound_fns("(0..=2).sum()"), ["$list_sum", "$range_inclusive"]);
+    assert_eq!(bound_fns("(0..=2).sum()"), ["$list_int_sum", "$range_inclusive_int"]);
 }
 
 #[test]
@@ -569,7 +611,8 @@ fn a_shared_method_includes_the_one_its_receiver_picks() {
     assert_eq!(bound_fns("\"ab\".len()"), ["$string_len"]);
     assert_eq!(bound_fns("[1].len()"), ["$list_len"]);
     assert_eq!(bound_fns("[1].len() + \"ab\".len()"), ["$list_len", "$string_len"]);
-    assert_eq!(bound_fns("3.to_string().parse_nat()"), ["$nat_to_string", "$string_parse_nat"]);
+    assert_eq!(bound_fns("let n: Nat = 3; n.to_string().parse_nat()"), ["$nat_to_string", "$string_parse_nat"]);
+    assert_eq!(bound_fns("3.to_string().parse_nat()"), ["$int_to_string", "$int_unsigned_abs", "$string_parse_nat"]);
 }
 
 #[test]
@@ -684,4 +727,55 @@ fn a_shared_method_with_an_unknown_receiver_hovers_every_row() {
              non-scalar `Char`.\nstandard library"
         )
     );
+}
+
+// --- Signed `Int`, `parse_int`, and `List<Int>`/`List<Nat>` methods ---
+
+#[test]
+fn parse_int_handles_valid_negative_min_overflow_empty_and_bare_minus() {
+    use redextape_core::RunError;
+    use redextape_core::value::Value;
+    for (src, want) in [
+        ("\"0\".parse_int()", 0i64),
+        ("\"42\".parse_int()", 42),
+        ("\"-42\".parse_int()", -42),
+        ("\"9223372036854775807\".parse_int()", i64::MAX),
+        ("\"-9223372036854775808\".parse_int()", i64::MIN),
+    ] {
+        assert_eq!(redextape_core::run(src).ok(), Some(Value::Int(want)), "{src}");
+    }
+    for (src, needle) in [
+        ("\"9223372036854775808\".parse_int()", "integer overflow"),
+        ("\"-9223372036854775809\".parse_int()", "integer overflow"),
+        ("\"\".parse_int()", "empty string"),
+        ("\"-\".parse_int()", "missing digits"),
+        ("\"12a\".parse_int()", "not a digit"),
+    ] {
+        let got = redextape_core::run(src);
+        assert!(matches!(&got, Err(RunError::Runtime(e)) if e.message.contains(needle)), "{src}: {got:?}");
+    }
+}
+
+#[test]
+fn int_min_methods_handle_magnitude_string_and_abs_overflow() {
+    use redextape_core::RunError;
+    use redextape_core::value::Value;
+    let abs_mag = redextape_core::run("(-9223372036854775808).unsigned_abs()");
+    assert_eq!(abs_mag.ok(), Some(Value::Nat(9_223_372_036_854_775_808)));
+    let as_str = redextape_core::run("(-9223372036854775808).to_string()");
+    let want_str = redextape_core::run("\"-9223372036854775808\"").unwrap();
+    assert_eq!(as_str.ok(), Some(want_str));
+    let abs_err = redextape_core::run("(-9223372036854775808).abs()");
+    assert!(matches!(&abs_err, Err(RunError::Runtime(e)) if e.message.contains("integer overflow")), "{abs_err:?}");
+}
+
+#[test]
+fn list_int_and_list_nat_sum_and_sort_dispatch_by_element_type() {
+    use redextape_core::value::Value;
+    assert_eq!(redextape_core::run("[-3, 1, -1, 2].sum()").ok(), Some(Value::Int(-1)));
+    assert_eq!(redextape_core::run("[-3, 1, -1, 2].sort()").ok(), redextape_core::run("[-3, -1, 1, 2]").ok());
+    let nat_sum = redextape_core::run("let xs: List<Nat> = [3, 1, 2]; xs.sum()");
+    assert_eq!(nat_sum.ok(), Some(Value::Nat(6)));
+    let nat_sort = redextape_core::run("let xs: List<Nat> = [3, 1, 2]; xs.sort()");
+    assert_eq!(nat_sort.ok(), redextape_core::run("let ys: List<Nat> = [1, 2, 3]; ys").ok());
 }
