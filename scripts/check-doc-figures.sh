@@ -225,6 +225,10 @@ derive() {
     grammar_count)      n=$(find grammars -mindepth 2 -maxdepth 2 -name tree-sitter.json | wc -l) ;;
     precommit_hooks)    n=$(grep -c '^      - id: ' .pre-commit-config.yaml) ;;
     wasm_browser_tests) n=$(grep -c '#\[wasm_bindgen_test\]' crates/redextape-wasm/tests/browser.rs) ;;
+    # A floor that does not read as a plain whole number is echoed as text, not returned as a failure: under
+    # `set -e` a failing `derive` would end the scan at this row instead of listing it with the others.
+    coverage_floor)     n=$(sed -nE 's/^[[:space:]]*(run:[[:space:]]+)?cargo llvm-cov nextest .*--fail-under-lines[= ]([0-9][0-9.]*).*/\2/p' .forgejo/workflows/ci.yml)
+                        [[ "$n" =~ ^[1-9][0-9]*$ ]] || { echo "not a plain whole number: '${n//$'\n'/ }'"; return 0; } ;;
     wasm_exports)       n=$(wasm_export_names | wc -l) ;;
     # 1-based, and 0 if `tapeNames` is not an export at all — which fails the comparison loudly rather
     # than passing as "no position". `list_position` is the same logic `--self-test` runs over a
@@ -270,6 +274,7 @@ derive_cmd() {
     grammar_count)      echo "find grammars -mindepth 2 -maxdepth 2 -name tree-sitter.json | wc -l" ;;
     precommit_hooks)    echo "grep -c '^      - id: ' .pre-commit-config.yaml" ;;
     wasm_browser_tests) echo "grep -c '#\[wasm_bindgen_test\]' crates/redextape-wasm/tests/browser.rs" ;;
+    coverage_floor)     echo "sed -nE 's/^[[:space:]]*(run:[[:space:]]+)?cargo llvm-cov nextest .*--fail-under-lines[= ]([0-9][0-9.]*).*/\\2/p' .forgejo/workflows/ci.yml" ;;
     wasm_exports)       echo "scripts/check-doc-figures.sh's wasm_export_names | wc -l  # over $WASM_LIB" ;;
     wasm_tapenames_ordinal) echo "scripts/check-doc-figures.sh's wasm_export_names | grep -n '^tapeNames\$'  # over $WASM_LIB" ;;
     rxm_lower_depth)    echo "grep -n 'const MAX_LOWER_DEPTH' crates/redextape-core/src/tm/lower_rxm.rs" ;;
@@ -346,6 +351,7 @@ docs/language.md|.|tm_unary_max|the largest number a unary field holds|In unary 
 docs/development.md|.|precommit_hooks|pre-commit hooks (1 of 2: "There are N")|There are \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} pre-commit hooks
 docs/development.md|.|precommit_hooks|pre-commit hooks (2 of 2: "All N are fast enough")|All \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} are fast enough
 docs/development.md|.|wasm_browser_tests|wasm browser tests|has \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} browser tests
+docs/development.md|.|coverage_floor|the CI line-coverage floor|against a \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2}% line floor
 docs/architecture.md|.|wasm_exports|redextape-wasm free exports|to WASM through \*{0,2}([0-9,]+|[A-Za-z]+) exported functions
 docs/architecture.md|.|wasm_tapenames_ordinal|tapeNames' position among them (1 of 2: docs/architecture.md)|exported functions\*{0,2} — the ([0-9,]+|[A-Za-z]+), `tapeNames\(\)`
 crates/redextape-wasm/src/lib.rs|.|wasm_tapenames_ordinal|tapeNames' position among them (2 of 2: its own doc comment)|in tape order\. The ([0-9,]+|[A-Za-z]+) export\.
@@ -530,7 +536,7 @@ self_test() {
       echo "  FAIL derive($k) returned '$v'" >&2; fails=$((fails + 1))
     fi
   done
-  for k in wasm_exports wasm_tapenames_ordinal rxm_lower_depth lambda_lower_depth rxm_refused_zeros rxm_lowered_zeros rxm_refused_lists lambda_max_literal lambda_shape_nodes tm_field_width tm_unary_max; do
+  for k in wasm_exports wasm_tapenames_ordinal rxm_lower_depth lambda_lower_depth rxm_refused_zeros rxm_lowered_zeros rxm_refused_lists lambda_max_literal lambda_shape_nodes tm_field_width tm_unary_max coverage_floor; do
     v="$(derive "." "$k")"
     if [ "$v" -gt 0 ] 2>/dev/null; then
       echo "  ok   derive($k) = $v"

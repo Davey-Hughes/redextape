@@ -41,10 +41,11 @@ Run the gate before merging. It's the script CI runs:
 | `--no-llvm` | skips the LLVM configurations, for a machine without LLVM 23 |
 | `--no-browser` | skips the browser leg |
 
-It runs `cargo fmt`, then clippy and tests for each feature configuration, the wasm32 builds, the
-grammars, the native runtime's exported names (`scripts/check-native-rt-symbols.sh`) and the browser
-leg. The grammar leg needs Node.js with any flag, because `tree-sitter generate` loads each
-`grammar.js` with `node`, or with the runtime `TREE_SITTER_JS_RUNTIME` names.
+It runs `cargo fmt`, then clippy and tests for each feature configuration (the workspace tests are
+core's `serde` tests too), the wasm32 builds, the grammars, the native runtime's exported names
+(`scripts/check-native-rt-symbols.sh`) and the browser leg. The grammar leg needs Node.js with any
+flag, because `tree-sitter generate` loads each `grammar.js` with `node`, or with the runtime
+`TREE_SITTER_JS_RUNTIME` names.
 
 CI also runs a line-coverage floor, the slow tier and the web tests, so a green gate here isn't all of
 CI.
@@ -163,11 +164,12 @@ CI is Forgejo Actions. The jobs in `.forgejo/workflows/ci.yml`:
 |---|---|
 | `detect` | works out which of the others a change needs |
 | `linear-history` | the repository scans, except the licence checks, and on `main` rejects a merge commit |
-| `rust` | `check-all.sh --no-llvm --no-browser`, then `cargo llvm-cov nextest` against a 90% line floor |
+| `rust` | `check-all.sh --no-llvm --no-browser` |
+| `rust-coverage` | the workspace tests again under `cargo llvm-cov nextest`, against a 90% line floor |
 | `rust-llvm` | `check-all.sh --llvm-only` with LLVM 23, then an informational optimization report |
 | `rust-browser` | the wasm boundary under headless Chrome |
 | `rust-slow` | `check-slow.sh` |
-| `rust-scoped` | a cheaper check for a draft PR, in place of the four above |
+| `rust-scoped` | a cheaper check for a draft PR, in place of the full Rust jobs above |
 | `web` | Biome, typecheck, the licence checks, the Node and Chromium tests under a coverage gate, and the build |
 | `gate` | the required check, red unless every job the change needs passed |
 | `docker` | builds and pushes the site's image |

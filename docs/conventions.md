@@ -56,7 +56,7 @@ Read it once before merging, and take out anything that only made sense while re
 CI runs against the PR's head when a PR is opened, reopened or pushed to.
 [Development](development.md#ci) lists the jobs.
 
-- **A draft gets `rust-scoped`** in place of the four full Rust jobs. It covers the whole branch diff,
+- **A draft gets `rust-scoped`** in place of the full Rust jobs. It covers the whole branch diff,
   and it gates nothing. `gate` stays red until the PR leaves draft and a push, or a close and reopen,
   runs the full jobs.
 - **A PR into `main` that changes only `docs/`** skips the Rust and web jobs, and `gate` passes
@@ -71,8 +71,8 @@ Branch protection:
 
 - Direct pushes are off, so a PR is the only way in.
 - `ci / gate (pull_request)` and `pr-title / check (pull_request)` are required. Don't require
-  `rust`, `rust-slow`, `rust-llvm` or `rust-browser` directly: Forgejo lets a skipped job satisfy a
-  required check, and `gate` doesn't.
+  `rust`, `rust-coverage`, `rust-slow`, `rust-llvm` or `rust-browser` directly: Forgejo lets a skipped
+  job satisfy a required check, and `gate` doesn't.
 - `block_on_outdated_branch` is on, so a PR that was green against an older `main` can't merge.
 - `apply_to_admins` is on, so the rules bind the repository's owner too.
 

@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Install cargo-nextest for CI, from a pinned and checksummed release asset.
 #
-# Called by the `rust-scoped`, `rust` and `rust-llvm` jobs (.forgejo/workflows/ci.yml), because each reaches
-# a gate that hard-fails when the runner is missing — by design, see scripts/check-all.sh's cargo-nextest
-# note. One file instead of three copies: the version and its checksum are the kind of pair that drifts
-# silently once duplicated, and a second job quietly installing a different runner than the first is the
-# same class of defect as a gate that covers less than its name claims.
+# Called by the `rust-scoped`, `rust`, `rust-coverage` and `rust-llvm` jobs (.forgejo/workflows/ci.yml): the
+# coverage job runs nextest itself, and each of the others reaches a gate that hard-fails when the runner is
+# missing — by design, see scripts/check-all.sh's cargo-nextest note. One file instead of four copies: the
+# version and its checksum are the kind of pair that drifts silently once duplicated, and a second job quietly
+# installing a different runner than the first is the same class of defect as a gate that covers less than its
+# name claims.
 #
 # PINNED to an exact version and an exact release asset, and checksummed BEFORE it reaches PATH.
 # This binary executes every test in CI with full repo access, so the documented one-liner —

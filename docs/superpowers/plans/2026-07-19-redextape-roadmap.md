@@ -60236,3 +60236,46 @@ the checks a test makes of its own fixtures.
 - **An undefined label, a `call` to one and running off the end halt here**, as on unary and binary, where rxm faults;
   a register index of `MAX_REGISTERS` or more runs here, where rxm faults and unary and binary refuse it. No oracle
   program reaches either.
+
+#### THE GATE DROPS A TEST ROW THAT REPEATED THE WORKSPACE ROW, AND CI MEASURES COVERAGE IN A JOB OF ITS OWN (2026-12-21 UTC, branch `ci-split-coverage`, branched from `main` at `6a78a1d0` (#342), rebased onto `a4bca3c7` (#344))
+
+CI's `rust` job ran `redextape-core`'s whole suite four times. These are the medians over its eight runs on the unraid
+runner among CI runs 1636 to 1656 (2026-12-21), each leg with its compile time:
+
+| Leg | Median | Tests the first leg does not run |
+| --- | --- | --- |
+| `nextest --workspace` | 10m33 | |
+| `nextest -p redextape-core --features serde` | 8m48 | 0 |
+| `nextest -p redextape-core --features ts` | 8m41 | 26 |
+| `llvm-cov nextest --workspace` | 12m57 | 10, from `redextape-mc/arm64` |
+| the whole job | 45m58 | |
+
+##### WHAT LANDED
+
+- **The `serde` test row is gone.** Other members turn core's `serde` on in any workspace build, so the row ran the
+  workspace row's core tests again with the same core features. Only features unified onto shared dependencies
+  differed, each on in the workspace build alone: `serde_json`'s `alloc`, `indexmap` and `preserve_order`,
+  `num-traits`'s `libm`, `memchr`'s `default`, `serde_core`'s `alloc`, and five of `syn`'s. The `ts` test row
+  turns `serde` on and builds `serde_json`, `num-traits`, `memchr` and `serde_core` as core alone does, so core's
+  suite still runs once with those features off. The workspace row now asks for `redextape-core/serde` by name, so no
+  change to another crate's manifest can drop those tests. The clippy and wasm32 rows for `serde` stay.
+- **`rust-coverage` holds the coverage run**, and `gate` and `docker` require it as they require `rust`. It restores no
+  cargo cache, so the report cannot read a stale instrumented tree, the failure of 2026-11-15; the step that cleared
+  that tree is gone with it. It names `redextape-core/serde` as the workspace test row does.
+- **The cargo cache salt is `v3`**, because the `rust` job's cache still held the instrumented tree, which cargo never
+  removes. The salt is shared, so the first run on the new keys is cold in every Rust job, the three whose caches never
+  held that tree among them.
+- **`docs/development.md`'s 90% floor has a row in `scripts/check-doc-figures.sh`**, read from `--fail-under-lines`.
+
+##### WHAT WAS NOT DONE
+
+- **The `ts` test row stays.** It runs core's whole suite with `ts` on, 26 tests beyond the workspace row's. Cutting it
+  to those 26, or turning `ts` on in the workspace row, is safe only while `ts` gates nothing but ts-rs attributes and
+  the `ts_bindings` target, as at `3182c397`: 29 attribute lines in `src/` and the target's own `#![cfg]`. Review
+  found holes in each scan tried for that, and a comment alone would not hold it.
+- **No `nextest --partition`.** `rust-slow` had a median of 22.8 minutes on the Arch runner in the same runs, so
+  splitting `rust` further would not end a run sooner. Neither runner held more than two jobs at once in them, and each
+  added job pays its own setup and compile.
+- **No row runs core's tests without `serde`**, as none did before: a workspace build always has it on.
+- **`rust-coverage` caches no crate registry either.** The job already fetches the toolchain, `llvm-tools-preview`,
+  cargo-llvm-cov and nextest on every run, and building every dependency instrumented costs far more than the download.

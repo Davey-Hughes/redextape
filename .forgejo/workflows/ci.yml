@@ -72,7 +72,7 @@ concurrency:
 env:
   CARGO_INCREMENTAL: "0"
 
-# THE `v2` IN THE FIVE CARGO CACHE KEYS BELOW IS A GENERATION SALT, AND IT IS WHAT MAKES A PROFILE
+# THE `v3` IN THE FIVE CARGO CACHE KEYS BELOW IS A GENERATION SALT, AND IT IS WHAT MAKES A PROFILE
 # CHANGE TAKE EFFECT AT ALL. Those keys are `hashFiles('**/Cargo.lock')`, which a profile change does
 # not move, so every one of them would hit EXACTLY — and on an exact primary-key hit the cache action
 # skips saving altogether ("Cache hit occurred on the primary key ..., not saving cache", its own
@@ -437,10 +437,10 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: cargo-v2-${{ steps.rustc.outputs.version }}-scoped-${{ hashFiles('**/Cargo.lock') }}
+          key: cargo-v3-${{ steps.rustc.outputs.version }}-scoped-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            cargo-v2-${{ steps.rustc.outputs.version }}-scoped-
-            cargo-v2-${{ steps.rustc.outputs.version }}-
+            cargo-v3-${{ steps.rustc.outputs.version }}-scoped-
+            cargo-v3-${{ steps.rustc.outputs.version }}-
       - name: Scoped check (NOT the merge gate)
         env:
           BEFORE: ${{ github.event.before }}
@@ -474,20 +474,16 @@ jobs:
     runs-on: docker                    # -> catthehacker/ubuntu:act-latest (node+git+curl)
     steps:
       - uses: https://code.forgejo.org/actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-      - name: Install Rust (respects rust-toolchain.toml) + coverage tooling
+      - name: Install Rust (respects rust-toolchain.toml)
         run: |
           curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 --retry-all-errors https://sh.rustup.rs | sh -s -- -y --default-toolchain none
           . "$HOME/.cargo/env"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           rustup show                        # installs the toolchain + rustfmt/clippy from rust-toolchain.toml
           rustup target add wasm32-unknown-unknown   # scripts/check-all.sh's wasm leg checks against it
-          rustup component add llvm-tools-preview
-          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.8.7/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz \
-            | tar xzf - -C "$HOME/.cargo/bin"
-      # cargo-nextest is the runner scripts/check-all.sh requires. Prebuilt binary, same pattern as
-      # cargo-llvm-cov above — building it from source would cost more than it saves. The pin and
-      # its checksum live in the script, which `rust-llvm` runs too: both jobs invoke check-all.sh,
-      # so both need the same runner.
+      # cargo-nextest is the runner scripts/check-all.sh requires. Prebuilt binary: building it from
+      # source would cost more than it saves. The pin and its checksum live in the script, which every
+      # job that runs nextest calls, so all of them use the same runner.
       - name: Install cargo-nextest (pinned + checksummed)
         run: ./scripts/install-nextest-ci.sh
       # This job runs check-all.sh --no-llvm --no-browser (below), whose base tier has a grammar leg
@@ -508,43 +504,64 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: cargo-v2-${{ steps.rustc.outputs.version }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: cargo-v2-${{ steps.rustc.outputs.version }}-
+          key: cargo-v3-${{ steps.rustc.outputs.version }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: cargo-v3-${{ steps.rustc.outputs.version }}-
       # BOTH opt-outs, not just --no-llvm. A bare --no-llvm runs the browser tier too — which would make
       # this job the only one needing Chrome while `rust-browser` below already installs it. Same
       # union-invariant split as LLVM, one tier wider.
       - name: Feature matrix (non-LLVM, non-browser configs)
         run: ./scripts/check-all.sh --no-llvm --no-browser
-      # ALL OF cargo-llvm-cov's BUILD TREE GOES, NOT ONLY WHAT ITS OWN PRE-RUN CLEAN TAKES. That clean,
-      # which `clean --workspace` repeats, is `cargo clean --package` per member: it looks only where the
-      # running Cargo's layout puts artifacts, yet the report reads every executable in the tree named
-      # like a workspace target, and one this run did not build counts its lines as missed. The toolchain
-      # in the cache key should keep another Cargo's tree out; this step holds the report if one gets in.
-      # The cost is that the instrumented dependencies build cold on every run.
-      - name: Clear cargo-llvm-cov's build tree
-        run: cargo llvm-cov clean --verbose
-      # `llvm-cov nextest`, not `llvm-cov --all-targets`, for the same reason the gate above uses nextest.
+
+  # LINE COVERAGE, in its own job because it runs the whole workspace suite again, instrumented: inside
+  # `rust` it would add its full length to that job, and the two share no build artifacts.
+  rust-coverage:
+    needs: detect
+    # The same condition as `rust`, for the reasons given there.
+    if: >-
+      needs.detect.outputs.has_rust == 'true'
+      && needs.detect.outputs.docs_only != 'true'
+      && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    runs-on: docker
+    steps:
+      - uses: https://code.forgejo.org/actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - name: Install Rust (respects rust-toolchain.toml) + coverage tooling
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 --retry-all-errors https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+          . "$HOME/.cargo/env"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          rustup show
+          rustup component add llvm-tools-preview
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.8.7/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz \
+            | tar xzf - -C "$HOME/.cargo/bin"
+      - name: Install cargo-nextest (pinned + checksummed)
+        run: ./scripts/install-nextest-ci.sh
+      # NO CARGO CACHE, DELIBERATELY. The report reads every executable in cargo-llvm-cov's build tree that is
+      # named like a workspace target, and one this run did not build counts its lines as missed. A restored
+      # `target` can hold such a tree, left by another Cargo's layout; an empty one cannot. The cost is that the
+      # crates download and the instrumented dependencies build on every run. A cache added here needs a step that
+      # clears the whole tree first, `cargo llvm-cov clean`: `--workspace` looks only where this Cargo puts artifacts.
+      #
+      # `llvm-cov nextest`, not `llvm-cov --all-targets`, for the same reason scripts/check-all.sh uses nextest.
       #
       # It is NOT bit-identical coverage: `--all-targets` instruments example targets and nextest's
       # default does not, so the two report slightly different line totals.
       #
       # Neither runner covers DOCTESTS: `--all-targets` excludes them and nextest cannot run them at
       # all, and `cargo llvm-cov --doctests` is nightly-only. The doctest in `ty::show` is EXECUTED by
-      # scripts/check-all.sh above, just not instrumented here.
+      # scripts/check-all.sh in `rust`, just not instrumented here.
       #
-      # 90 IS CHOSEN, NOT DERIVED, and saying so is the point of this comment. The tree measured
-      # 95.64% lines; a floor at `floor(measured) - 1` would be 94, and 90 was picked over that
-      # deliberately, to leave room for the workspace to take on hard-to-cover surface — a new
-      # backend, platform-conditional code — without a floor bump in every such PR.
-      #
-      # The five points of headroom are a deliberate trade, not an oversight.
+      # 90 IS CHOSEN, NOT DERIVED, and saying so is the point of this comment. It sits well below what
+      # the tree measures, to leave room for the workspace to take on hard-to-cover surface — a new
+      # backend, platform-conditional code — without a floor bump in every such PR. The headroom is a
+      # deliberate trade, not an oversight.
       - name: Test + coverage
         # `redextape-mc/arm64` because `--workspace` turns on no feature: the crate gets `x86` alone, by
         # `redextape-mc-wasm`'s default, and its arm64 reader and tests would be in no figure. `redextape-mc-wasm` reads
         # its own features, so it still builds as the x86-64 package, and `redextape-native`'s tests already turn on
         # Cranelift's arm64 ISA, so the flag adds the crate's arm64 code and, as `cargo tree` lists them, `yaxpeax-arm`,
-        # `yaxpeax-arch`, `bitvec`, `funty`, `radium`, `tap` and `wyz`.
-        run: cargo llvm-cov nextest --workspace --features redextape-mc/arm64 --fail-under-lines 90
+        # `yaxpeax-arch`, `bitvec`, `funty`, `radium`, `tap` and `wyz`. `redextape-core/serde` because
+        # scripts/check-all.sh's workspace `test` row names it, so the figure covers the config that row tests.
+        run: cargo llvm-cov nextest --workspace --features redextape-mc/arm64,redextape-core/serde --fail-under-lines 90
 
   # The SLOW test tier: exhaustive sweeps marked `#[ignore = "slow tier: ..."]`, which `cargo test`
   # skips by default. In its own job for the same reason as `rust-llvm` — a multi-minute sweep must
@@ -583,8 +600,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: cargo-v2-${{ steps.rustc.outputs.version }}-slow-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: cargo-v2-${{ steps.rustc.outputs.version }}-slow-
+          key: cargo-v3-${{ steps.rustc.outputs.version }}-slow-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: cargo-v3-${{ steps.rustc.outputs.version }}-slow-
       - name: Slow tier (exhaustive sweeps)
         run: ./scripts/check-slow.sh
 
@@ -679,8 +696,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: cargo-v2-${{ steps.rustc.outputs.version }}-llvm-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: cargo-v2-${{ steps.rustc.outputs.version }}-llvm-
+          key: cargo-v3-${{ steps.rustc.outputs.version }}-llvm-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: cargo-v3-${{ steps.rustc.outputs.version }}-llvm-
       # --llvm-only, NOT the bare invocation. Bare `check-all.sh` is `--no-llvm` plus the LLVM configs
       # by construction, so it would re-run every non-LLVM config the `rust` job has already run, at
       # 50.1s warm (`T_llvm_repeat`). That cost is not compilation: warm, the repeated legs cost
@@ -746,9 +763,9 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           rustup show
           rustup target add wasm32-unknown-unknown
-      # NO cargo-nextest here, and that is deliberate rather than an omission: `--browser-only`
-      # selects no `test` legs, so check-all.sh does not demand the runner. `rust` and `rust-llvm`
-      # both install it because their tiers do have `test` rows.
+      # NO cargo-nextest here, and that is deliberate rather than an omission: `--browser-only` selects no
+      # `test` legs, so check-all.sh does not demand the runner. `rust` and `rust-llvm` install it for their
+      # tiers' `test` rows, and `rust-coverage` for its own `llvm-cov nextest`.
       - name: Install wasm-pack (the browser leg drives the boundary through it)
         run: |
           curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors https://github.com/rustwasm/wasm-pack/releases/download/v0.15.1/wasm-pack-v0.15.1-x86_64-unknown-linux-musl.tar.gz \
@@ -797,8 +814,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: cargo-v2-${{ steps.rustc.outputs.version }}-browser-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: cargo-v2-${{ steps.rustc.outputs.version }}-browser-
+          key: cargo-v3-${{ steps.rustc.outputs.version }}-browser-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: cargo-v3-${{ steps.rustc.outputs.version }}-browser-
       # Chrome runs as root in this container, which it refuses to do sandboxed, and the container's
       # /dev/shm is too small for it. Both are handled by `crates/redextape-wasm/webdriver.json`
       # (`goog:chromeOptions.args`), which wasm-bindgen-test reads from the crate root — so this step
@@ -809,8 +826,8 @@ jobs:
   # THE ONE REQUIRED STATUS CHECK. Nothing else in this workflow should be one.
   #
   # FORGEJO'S MERGE CHECK PASSES A SKIPPED JOB. A skipped job posts `skipped`, which the merge check
-  # ranks above `success`. When the draft gating skips `rust`, `rust-slow`, `rust-llvm` and
-  # `rust-browser`, a required context naming those jobs directly would pass a pull request on which
+  # ranks above `success`. When the draft gating skips `rust`, `rust-coverage`, `rust-slow`, `rust-llvm`
+  # and `rust-browser`, a required context naming those jobs directly would pass a pull request on which
   # none of them ran — on ANY pull request, draft or not. A `detect` emitting `has_rust=false` would do
   # the same thing on a non-draft PR.
   #
@@ -824,7 +841,7 @@ jobs:
   #
   # See docs/superpowers/specs/2026-08-04-ci-scope-filters-design.md §4.4.
   gate:
-    needs: [detect, linear-history, rust, rust-slow, rust-llvm, rust-browser, web]
+    needs: [detect, linear-history, rust, rust-coverage, rust-slow, rust-llvm, rust-browser, web]
     if: always()
     runs-on: docker
     steps:
@@ -833,6 +850,7 @@ jobs:
           R_DETECT: ${{ needs.detect.result }}
           R_LINEAR: ${{ needs.linear-history.result }}
           R_RUST: ${{ needs.rust.result }}
+          R_COVERAGE: ${{ needs.rust-coverage.result }}
           R_SLOW: ${{ needs.rust-slow.result }}
           R_LLVM: ${{ needs.rust-llvm.result }}
           R_BROWSER: ${{ needs.rust-browser.result }}
@@ -847,7 +865,7 @@ jobs:
         run: |
           set -eu
           echo "detect=$R_DETECT linear-history=$R_LINEAR has_rust=$HAS_RUST has_web=$HAS_WEB docs_only=$DOCS_ONLY"
-          echo "rust=$R_RUST rust-slow=$R_SLOW rust-llvm=$R_LLVM rust-browser=$R_BROWSER web=$R_WEB"
+          echo "rust=$R_RUST rust-coverage=$R_COVERAGE rust-slow=$R_SLOW rust-llvm=$R_LLVM rust-browser=$R_BROWSER web=$R_WEB"
 
           fail=0
           require() {
@@ -879,6 +897,7 @@ jobs:
             # and is exactly what the `else` branches below are for — it is not the case the claim covers.
             if [ "$HAS_RUST" = true ]; then
               require rust "$R_RUST"
+              require rust-coverage "$R_COVERAGE"
               require rust-slow "$R_SLOW"
               require rust-llvm "$R_LLVM"
               # Gated on has_rust rather than has_web on purpose: the browser tier tests the RUST
@@ -990,13 +1009,14 @@ jobs:
 
   # Build + push the static-site image — only after rust + web pass, never on a PR.
   docker:
-    needs: [detect, rust, rust-llvm, rust-slow, web]
+    needs: [detect, rust, rust-coverage, rust-llvm, rust-slow, web]
     if: >-
       !cancelled()
       && github.event_name != 'pull_request'
       && needs.detect.outputs.has_rust == 'true'
       && needs.detect.outputs.has_web == 'true'
       && needs.rust.result == 'success'
+      && needs.rust-coverage.result == 'success'
       && needs.rust-llvm.result == 'success'
       && needs.rust-slow.result == 'success'
       && needs.web.result == 'success'

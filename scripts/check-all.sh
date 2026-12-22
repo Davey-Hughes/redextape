@@ -139,7 +139,7 @@ esac
 # formatting slip fails in seconds rather than after a feature matrix.
 #
 # Every config gets clippy AND tests; a config that is built but never tested is a blind spot. The
-# default (`cranelift`) config is covered by the --workspace pair.
+# default (`cranelift`) config is covered by the --workspace pair, and core's `serde` tests by its test row.
 #
 # `--features llvm` is additive to the default `cranelift`, so it is NOT a distinct build from
 # `--features "cranelift llvm"`; the genuinely LLVM-only config is --no-default-features --features llvm.
@@ -149,9 +149,13 @@ LEGS=(
   "base|grammarwasm|"
   "base|wasmprobe|"
   "base|clippy|--workspace --all-targets"
-  "base|test|--workspace"
+  # THIS ROW IS CORE'S `serde` TEST ROW TOO: other members turn the feature on in any workspace build, so a
+  # `-p redextape-core --features serde` test row would run the same tests with the same core features. Only
+  # shared dependencies' features would differ, `serde_json`'s `preserve_order` among them, and the core `ts`
+  # test row, whose `ts` turns `serde` on, already builds `serde_json` as core alone does. The flag asks for the
+  # feature by name, so those members' manifests cannot drop core's serde tests from the gate.
+  "base|test|--workspace --features redextape-core/serde"
   "base|clippy|-p redextape-core --features serde --all-targets"
-  "base|test|-p redextape-core --features serde"
   "base|wasm|-p redextape-core --lib"
   "base|wasm|-p redextape-core --lib --features serde"
   "base|clippy|-p redextape-core --features ts --all-targets"
