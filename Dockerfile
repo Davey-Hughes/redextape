@@ -11,11 +11,11 @@
 ########  1. WASM (Rust -> wasm32) → /app/pkg, /app/pkg-lsp, /app/pkg-clif, /app/pkg-mc-*, /app/pkg-llvm  ####
 FROM rust:slim-bookworm AS wasm
 WORKDIR /app
+COPY scripts/install-wasm-pack-ci.sh /tmp/
 RUN apt-get update && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/* \
     && rustup target add wasm32-unknown-unknown \
-    && curl -fsSL https://github.com/rustwasm/wasm-pack/releases/download/v0.15.1/wasm-pack-v0.15.1-x86_64-unknown-linux-musl.tar.gz \
-       | tar xzf - --strip-components=1 -C /usr/local/bin --wildcards '*/wasm-pack'
+    && /tmp/install-wasm-pack-ci.sh
 # Manifests + sources only; nothing is read at runtime.
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ ./crates/

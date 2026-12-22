@@ -188,7 +188,7 @@ The `Dockerfile` builds the WASM packages, then the web app, then an nginx image
 files. `docker-compose.yml` and `deploy/nginx.conf` run it.
 
 Every push to `main` that changes anything outside `docs/` builds an image and pushes it to
-`forge.daveynet.xyz`, once the jobs it needs pass. A push that changes only `docs/` starts no run.
+`forge.daveynet.xyz`, once `gate` passes. A push that changes only `docs/` starts no run.
 
 The build also runs every Sunday and on a manual dispatch:
 

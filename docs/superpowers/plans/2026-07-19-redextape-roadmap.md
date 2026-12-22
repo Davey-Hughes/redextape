@@ -60352,3 +60352,44 @@ the copy downloaded on 2026-12-22 hashed to it. Run locally with a scratch `HOME
 binary; with one digit of the hash changed they exited 1 and installed nothing.
 
 The downloaded file stays in the job container, which is discarded after the run.
+
+#### THE IMAGE WAITS FOR `gate`, THE `rust` CACHE KEY NAMES ITS JOB, AND CI CHECKS WASM-PACK, THE DOCKER CLI AND BUILDX BEFORE INSTALLING THEM (2026-12-22 UTC, branch `ci-image-gate-cache-checksums`, branched from `main` at `25a8e5aa` (#347))
+
+Three gaps that #345 and #347 left open in `.forgejo/workflows/ci.yml`.
+
+##### WHAT LANDED
+
+- **`docker` needs `gate` instead of its own list of jobs.** The list repeated `gate`'s and had left out `rust-browser`,
+  so a `main` whose browser tier failed would still have published its image. The one list now serves both. The image
+  waits for `linear-history` too, which it didn't before.
+- **The `rust` job's cargo cache key and fallback carry `-rust-`.** The key had no job name, so its fallback,
+  `cargo-v3-<version>-`, was a prefix of all five jobs' keys, and so was `rust-scoped`'s second one. `rust-scoped` now
+  falls back to `rust`'s tree alone, as its 2026-08-04 plan meant. The salt stays `v3`: only `rust`'s key changed, and
+  its first run on each cache starts cold.
+- **`rust` is where a cross-job restore was seen.** On the Arch runner, under the `cargo-v2-` keys of the time, runs
+  1458, 1463, 1499, 1502, 1504 and 1507 (2026-12-16 to 2026-12-17) each restored `rust-llvm`'s 1,056 MB tree into
+  `rust` and saved 4,776 to 4,824 MB under `rust`'s own key. How much of that was `rust-llvm`'s was not measured.
+  `rust-scoped` was skipped in all 161 CI runs from 1298 to 1695, because none of the 86 for a PR was for a draft.
+- **wasm-pack, the docker CLI and buildx are checked against a SHA-256 before they are installed.** wasm-pack goes
+  through `scripts/install-wasm-pack-ci.sh`, which `rust-browser`, `web` and the `Dockerfile` share, and comes from
+  `wasm-bindgen/wasm-pack`, where the old `rustwasm` URL redirects. The versions are unchanged.
+
+| Download | SHA-256 | Checked against |
+| --- | --- | --- |
+| wasm-pack v0.15.1 | `410101009739b9d01c7d5affaaad6e9c9a24b4cba6791a4805db8e89b9bf7af2` | the digest GitHub's release API lists |
+| docker 27.5.1, static | `4f798b3ee1e0140eab5bf30b0edc4e84f4cdb53255a429dc3bbae9524845d640` | its `docker` is byte for byte the one in the `docker:27.5.1-cli` image |
+| buildx v0.19.3 | `32ed111e941e385c2fb8261eba06a4056915718fd606f8278834ac1931d261a2` | the release's `checksums.txt` |
+
+With one digit of a hash changed, each install step exited 1 and installed nothing. No PR run builds the image, so it
+was built locally from `3a44ae2b`, the last commit to change anything it copies: it started, reported healthy and
+served the index page. `docker`'s wait on `gate` first runs in the push to `main` that merges this.
+
+##### WHAT WAS NOT DONE
+
+- **wasm-pack's own downloads are unchecked.** It fetches `wasm-bindgen` and Binaryen's `wasm-opt` at run time and
+  checks no hash, and both write the wasm the site ships. Checked installs on `PATH` would close this, but it takes a
+  `wasm-bindgen` from there only at the exact version it wants, so that install has to follow `Cargo.lock`.
+- **rustup's installer and `llvm.sh` still run unchecked.** Both are scripts at unversioned URLs, so a pinned hash would
+  break on each upstream edit. The gate's chromedriver is chosen at run time to match Chrome.
+- **Some cache restores fail part way.** In `rust` runs 1448, 1460, 1484 and 1551 `tar` exited 2 while unpacking the
+  cache, and the job built over what had been unpacked, then saved it. The cause is not known.

@@ -90,9 +90,12 @@ env:
 # THE TOOLCHAIN'S VERSION FOLLOWS THE SALT IN EVERY CARGO KEY AND EVERY restore-keys PREFIX. The toolchain
 # tracks `stable`, so a release changes all of `target` without moving Cargo.lock: without the version an
 # exact hit would keep restoring the old toolchain's `target`, never saving over it, and a prefix without it
-# would fall back to another toolchain's `target`. Ahead of the job's tag, it keeps the cross-job fallbacks
-# within one toolchain. Each job reads it from `rustc -V` in a step after its toolchain is installed and
-# before its cargo cache, so a toolchain release needs no salt bump.
+# would fall back to another toolchain's `target`. Each job reads it from `rustc -V` in a step after its
+# toolchain is installed and before its cargo cache, so a toolchain release needs no salt bump.
+#
+# EVERY KEY AND PREFIX THEN NAMES A JOB, `rust`'s too. A prefix that stops at the version matches all five
+# jobs' keys, and a job that restores another's `target` saves all of it under its own key, since cargo removes
+# none of it. Only `rust-scoped` falls back to another job's tree, and it names `rust`.
 
 jobs:
   # Detect what exists so each tier runs only when its files exist.
@@ -429,8 +432,8 @@ jobs:
           set -eu
           rv=$(rustc -V)
           echo "version=$(printf '%s\n' "$rv" | tr -d '()' | awk '{print $2 "-" $3}')" >> "$GITHUB_OUTPUT"
-      # Falls back to any other job's cache of this toolchain, so a scoped run on a fresh branch starts
-      # warm rather than compiling the workspace from scratch to run one test binary.
+      # Falls back to the `rust` job's tree, whose tier `check-scoped.sh` escalates to, so a scoped run on a
+      # fresh branch starts warm rather than compiling the workspace from scratch to run one test binary.
       - uses: https://code.forgejo.org/actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
@@ -440,7 +443,7 @@ jobs:
           key: cargo-v3-${{ steps.rustc.outputs.version }}-scoped-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             cargo-v3-${{ steps.rustc.outputs.version }}-scoped-
-            cargo-v3-${{ steps.rustc.outputs.version }}-
+            cargo-v3-${{ steps.rustc.outputs.version }}-rust-
       - name: Scoped check (NOT the merge gate)
         env:
           BEFORE: ${{ github.event.before }}
@@ -504,8 +507,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: cargo-v3-${{ steps.rustc.outputs.version }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: cargo-v3-${{ steps.rustc.outputs.version }}-
+          key: cargo-v3-${{ steps.rustc.outputs.version }}-rust-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: cargo-v3-${{ steps.rustc.outputs.version }}-rust-
       # BOTH opt-outs, not just --no-llvm. A bare --no-llvm runs the browser tier too — which would make
       # this job the only one needing Chrome while `rust-browser` below already installs it. Same
       # union-invariant split as LLVM, one tier wider.
@@ -772,10 +775,9 @@ jobs:
       # NO cargo-nextest here, and that is deliberate rather than an omission: `--browser-only` selects no
       # `test` legs, so check-all.sh does not demand the runner. `rust` and `rust-llvm` install it for their
       # tiers' `test` rows, and `rust-coverage` for its own `llvm-cov nextest`.
-      - name: Install wasm-pack (the browser leg drives the boundary through it)
+      - name: Install wasm-pack (pinned + checksummed; the browser leg drives the boundary through it)
         run: |
-          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors https://github.com/rustwasm/wasm-pack/releases/download/v0.15.1/wasm-pack-v0.15.1-x86_64-unknown-linux-musl.tar.gz \
-            | tar xzf - --strip-components=1 -C /usr/local/bin --wildcards '*/wasm-pack'
+          ./scripts/install-wasm-pack-ci.sh
           wasm-pack --version
       - name: Cache the Chrome apt archive (avoids re-downloading the .deb every run)
         uses: https://code.forgejo.org/actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -838,8 +840,8 @@ jobs:
   # the same thing on a non-draft PR.
   #
   # `needs.<job>.result` CAN BE HELD TO `success`, WHERE THE MERGE CHECK CANNOT: it reports a skip as
-  # `skipped`, and the `docker` job below relies on that. This job is the bridge: it reads the
-  # internal results and publishes ONE external context that a skip cannot fake.
+  # `skipped`. This job is the bridge: it reads the internal results and publishes ONE external context
+  # that a skip cannot fake. The `docker` job below waits for it too.
   #
   # `if: always()` IS LOAD-BEARING, NOT DEFENSIVE. Without it this job would itself be skipped
   # whenever its `needs` were skipped, and a skipped `gate` passes the merge check — reproducing the
@@ -954,8 +956,7 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           rustup show
           rustup target add wasm32-unknown-unknown
-          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors https://github.com/rustwasm/wasm-pack/releases/download/v0.15.1/wasm-pack-v0.15.1-x86_64-unknown-linux-musl.tar.gz \
-            | tar xzf - --strip-components=1 -C /usr/local/bin --wildcards '*/wasm-pack'
+          ./scripts/install-wasm-pack-ci.sh
       - name: Install pnpm
         run: npm install -g pnpm@11.20.0
       - uses: https://code.forgejo.org/actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -1013,28 +1014,36 @@ jobs:
       - name: Build the app
         run: pnpm run build:app
 
-  # Build + push the static-site image — only after rust + web pass, never on a PR.
+  # Build + push the static-site image, never on a PR. It waits for `gate` rather than naming the jobs again, so
+  # a job `gate` requires can't be missing here.
   docker:
-    needs: [detect, rust, rust-coverage, rust-llvm, rust-slow, web]
+    needs: [detect, gate]
     if: >-
       !cancelled()
       && github.event_name != 'pull_request'
       && needs.detect.outputs.has_rust == 'true'
       && needs.detect.outputs.has_web == 'true'
-      && needs.rust.result == 'success'
-      && needs.rust-coverage.result == 'success'
-      && needs.rust-llvm.result == 'success'
-      && needs.rust-slow.result == 'success'
-      && needs.web.result == 'success'
+      && needs.gate.result == 'success'
     runs-on: docker                    # -> catthehacker/ubuntu:act-latest + the host docker socket the runner mounts
     steps:
       - uses: https://code.forgejo.org/actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-      - name: Install the docker CLI + buildx plugin
+      # Both checked before they are installed: they run with the registry token and the host's docker socket.
+      # Docker publishes no checksum for the 27.5.1 static tarball, so that hash is the file's own; its `docker`
+      # is the same binary as the official `docker:27.5.1-cli` image's. buildx's hash is from its release's
+      # `checksums.txt`. Update each version and its hash together.
+      - name: Install the docker CLI + buildx plugin (pinned + checksummed)
         run: |
-          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors https://download.docker.com/linux/static/stable/x86_64/docker-27.5.1.tgz | tar xz -C /usr/local/bin --strip-components=1 docker/docker
+          set -eu
+          dl="$(mktemp -d)"
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -o "$dl/docker.tgz" https://download.docker.com/linux/static/stable/x86_64/docker-27.5.1.tgz
+          echo "4f798b3ee1e0140eab5bf30b0edc4e84f4cdb53255a429dc3bbae9524845d640  $dl/docker.tgz" | sha256sum -c - \
+            || { echo "docker CLI checksum mismatch, refusing to install" >&2; exit 1; }
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -o "$dl/docker-buildx" https://github.com/docker/buildx/releases/download/v0.19.3/buildx-v0.19.3.linux-amd64
+          echo "32ed111e941e385c2fb8261eba06a4056915718fd606f8278834ac1931d261a2  $dl/docker-buildx" | sha256sum -c - \
+            || { echo "buildx checksum mismatch, refusing to install" >&2; exit 1; }
+          tar xzf "$dl/docker.tgz" -C /usr/local/bin --strip-components=1 docker/docker
           mkdir -p "$HOME/.docker/cli-plugins"
-          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors https://github.com/docker/buildx/releases/download/v0.19.3/buildx-v0.19.3.linux-amd64 -o "$HOME/.docker/cli-plugins/docker-buildx"
-          chmod +x "$HOME/.docker/cli-plugins/docker-buildx"
+          install -m 0755 "$dl/docker-buildx" "$HOME/.docker/cli-plugins/docker-buildx"
       - name: Log in to the Forgejo registry
         run: echo "${{ secrets.REGISTRY_TOKEN }}" | docker login forge.daveynet.xyz -u "${{ secrets.REGISTRY_USER }}" --password-stdin
       # Build in an isolated docker-container builder, NOT the daemon's default driver, so CI never
