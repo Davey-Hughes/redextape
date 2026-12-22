@@ -330,7 +330,14 @@ fn grow_set<T: Copy + Default>(v: &mut Vec<T>, i: usize, val: T) {
     }
 }
 
-fn eval_bin(op: BinOp, a: u64, b: u64) -> Result<u64, ArithFault> {
+/// rxm's arithmetic: `add` and `mul` saturate at `u64::MAX`, `sub` stops at 0, a signed operator reads its
+/// words as two's complement, and a comparison gives 0 or 1. The symbolic machine evaluates its
+/// expressions through this one function, so it cannot drift from rxm.
+///
+/// # Errors
+/// `DivByZero` or `ModByZero` when `op` divides and `b` is 0, `Overflow` when a signed result does not fit
+/// an `i64`.
+pub(crate) fn eval_bin(op: BinOp, a: u64, b: u64) -> Result<u64, ArithFault> {
     let (sa, sb) = (a.cast_signed(), b.cast_signed());
     Ok(match op {
         BinOp::Add => a.saturating_add(b),

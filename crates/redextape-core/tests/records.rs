@@ -557,6 +557,7 @@ fn rxm_and_tm_headers_read_a_record_type_back() {
         let doc = parse_rxm_full(&print_rxm_with(&lower_program(&core).unwrap(), &header));
         assert_eq!(doc.diagnostics, vec![], "{src}");
         assert_eq!(doc.header.map(|h| h.result), Some(ty.clone()), ".rxm of {src}");
+        // A `.tm` file describes a char machine; the symbolic machine has no text form.
         for kind in [EncodingKind::Unary, EncodingKind::Binary] {
             let d = run_tm_described(&core, kind, ty.clone(), TM_DEFAULT_CAPS).unwrap();
             let doc = parse_tm_full(&print_tm_with(&d.machine, &d.header));

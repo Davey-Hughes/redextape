@@ -1,19 +1,24 @@
 //! The backend oracle (spec §12.1) — FOUR-WAY: for every first-order demo, the reference tree-walker's
 //! value, the decoded λ normal form, and the decoded TM final tape — compiled and simulated under BOTH
-//! `Unary` and `Binary` — all agree: reference == λ == unary-TM == binary-TM. The two TM legs are
+//! `Unary` and `Binary` — all agree: reference == λ == unary-TM == binary-TM. Those two TM legs are
 //! DIFFERENT MACHINES compiled from the same Core (a different encoding lowers to a genuinely
 //! different bank layout and gadget set), not the same machine read two ways -- which is what makes
 //! this a real fourth leg rather than a restatement of the third. Runtime faults are the shared "no
-//! value" outcome (reference Runtime, λ HitCap, both TM legs HitCap). Higher-order programs (map/fold,
+//! value" outcome (reference Runtime, λ HitCap, every TM leg HitCap). Higher-order programs (map/fold,
 //! a function-valued argument) are four-way too: `run_tm_fitted` defunctionalizes -- rewrites higher-order
 //! Core into the first-order subset `lower_rxm` already handles -- before lowering, so they run on the
 //! TM like everything else, under either encoding. The dual case is the λ-refuses side
 //! (`LAMBDA_LIMITATION_DEMOS`/`assert_tm_only`): latent traps that λ v1 REJECTS (`LowerError`) while
-//! the reference and both TM legs run them to a value. The per-category oracles (tm_oracle.rs's
+//! the reference and every TM leg run them to a value. The per-category oracles (tm_oracle.rs's
 //! reference==TM / rxm-interp==TM, lambda_oracle.rs's reference==λ) stay for localization; this file is
 //! the unified capstone.
 //!
-//! This file keeps the name `three_way_oracle.rs` even though the oracle it drives is four-way:
+//! The symbolic machine (`tm::symbolic`) runs beside the two char machines as a third TM leg, with the
+//! register tapes `RegTapes::Auto` gives. It has no `Encoding`: its run ends as an `RxmOutcome`, which
+//! rxm's decoders read. Each machine `symbolic_leg`, `tm_end` and `live_frames_keep_the_outcome` run is first
+//! checked by `Machine::validate`; the other symbolic runs here are not.
+//!
+//! This file keeps the name `three_way_oracle.rs` even though the oracle it drives is no longer three-way:
 //! renaming it would break `first_order_demos_stay_synced_across_every_copy`'s path-based
 //! extraction of `FIRST_ORDER_DEMOS` (by `CARGO_MANIFEST_DIR`-relative path, not by module name) for no
 //! gain, so the filename/doc mismatch is a deliberate decision, not an oversight.
@@ -43,11 +48,15 @@ use redextape_core::lexer::lex;
 use redextape_core::library;
 use redextape_core::parser::parse;
 use redextape_core::prelude::BUILTIN_NAMES;
+use redextape_core::tm::symbolic::{
+    RegTapes, SymbolicRun, TapeRole, lower as lower_symbolic, lower_with as lower_symbolic_with, resolve_reg_tapes,
+    run_symbolic, run_symbolic_program, run_symbolic_program_with, simulate as simulate_symbolic,
+};
 use redextape_core::tm::{
-    Binary, DEFAULT_CAPS as RXM_CAPS, DescribedRun, Encoding, EncodingKind, MAX_FIELD_WIDTH, RxmHeader, RxmRun,
-    TM_DEFAULT_CAPS, TmCaps, TmRun, TmStatus, Unary, decode_rxm_ty_file_reason, decode_rxm_ty_opaque,
-    decode_tape_reason, decode_tape_ty_opaque, lower_program, parse_rxm_full, parse_tm_full, print_rxm_with,
-    print_tm_with, run_caps, run_rxm, run_tm_described, run_tm_fitted, simulate_final, value_of_run,
+    Binary, DEFAULT_CAPS as RXM_CAPS, DescribedRun, Encoding, EncodingKind, MAX_FIELD_WIDTH, MachineKind, RxmHeader,
+    RxmRun, TM_DEFAULT_CAPS, TmCaps, TmRun, TmStatus, Unary, decode_rxm_reason, decode_rxm_ty_file_reason,
+    decode_rxm_ty_opaque, decode_tape_reason, decode_tape_ty_opaque, lower_program, parse_rxm_full, parse_tm_full,
+    print_rxm_with, print_tm_with, run_caps, run_rxm, run_tm_described, run_tm_fitted, simulate_final, value_of_run,
 };
 use redextape_core::token::TokenKind;
 use redextape_core::trace::{RxmCursor, RxmStatus, StepEvent, TmCursor, WordTag};
@@ -65,14 +74,15 @@ use redextape_core::tm::{
 };
 use std::collections::BTreeSet;
 
-/// reference == λ == unary-TM == binary-TM, guided by the reference value's type. All four must run
-/// to a value that decodes equal. A function in the result is compared as the opaque `Value::Function`,
-/// the one thing every leg can report of it (see `FUNCTION_RESULT_DEMOS`). Each leg is read twice, by
-/// the witness decoder and by its `_opaque` type decoder, and both must agree. The TM legs' is the one
-/// `run --backend tm` prints from; `run --backend lambda` prints a function as its normal form instead.
+/// reference == λ == unary-TM == binary-TM == symbolic-TM, guided by the reference value's type. All five
+/// must run to a value that decodes equal. A function in the result is compared as the opaque
+/// `Value::Function`, the one thing every leg can report of it (see `FUNCTION_RESULT_DEMOS`). Each leg is
+/// read twice, by the witness decoder and by its `_opaque` type decoder, and both must agree. The char
+/// TM legs' is the one `run --backend tm` prints from; `run --backend lambda` prints a function as its
+/// normal form instead.
 ///
-/// The two TM legs are DIFFERENT MACHINES compiled from the same Core, not the same machine read two
-/// ways — which is what makes this a real fourth leg rather than a restatement of the third.
+/// The TM legs are DIFFERENT MACHINES compiled from the same Core, not the same machine read several
+/// ways — which is what makes each a real leg rather than a restatement of another.
 fn assert_three_way(src: &str) {
     assert_three_way_in(Language::Redextape, src);
 }
@@ -82,16 +92,22 @@ fn assert_three_way_in(language: Language, src: &str) {
     assert_three_way_with(language, Options::default(), src);
 }
 
-/// Run `core` through λ, Unary TM, and Binary TM and verify every leg's witness and `_opaque`
-/// type decodes agree with `rv`.
+/// Run `core` through λ and the unary, binary and symbolic TMs and verify every leg's witness and
+/// `_opaque` type decodes agree with `rv`.
 fn assert_core_backends_agree(label: &str, core: &Core, ty: &Ty, rv: &Value) {
     let lambda = run_lambda(core, MAX_REDUCTION_STEPS);
     let tm = run_tm_fitted(core, &Unary::default(), TM_DEFAULT_CAPS).0;
     // Decoded at the width `run_tm_fitted` settled on, a convention
     // rather than a requirement (see this file's module doc).
     let (btm, bwidth) = run_tm_fitted(core, &Binary::default(), TM_DEFAULT_CAPS);
-    match (lambda, tm, btm) {
-        (LambdaRun::Reduced(nf), TmRun::Ran { tapes }, TmRun::Ran { tapes: btapes }) => {
+    let stm = symbolic_leg(label, core, TM_DEFAULT_CAPS);
+    match (lambda, tm, btm, stm) {
+        (
+            LambdaRun::Reduced(nf),
+            TmRun::Ran { tapes },
+            TmRun::Ran { tapes: btapes },
+            SymbolicRun::Ran { outcome, .. },
+        ) => {
             let want = rv.observable();
             assert_eq!(decode(&nf, rv), Some(want.clone()), "reference vs λ disagree for: {label}");
             assert_eq!(decode_lambda_ty_opaque(&nf, ty), Some(want.clone()), "λ's type decode for: {label}");
@@ -108,10 +124,21 @@ fn assert_core_backends_agree(label: &str, core: &Core, ty: &Ty, rv: &Value) {
                 Some(want.clone()),
                 "reference vs binary-TM disagree: {label}"
             );
-            assert_eq!(decode_tape_ty_opaque(&btapes, ty, &benc), Some(want), "binary-TM's type decode: {label}");
+            assert_eq!(
+                decode_tape_ty_opaque(&btapes, ty, &benc),
+                Some(want.clone()),
+                "binary-TM's type decode: {label}"
+            );
+            assert_eq!(
+                decode_rxm_reason(&outcome, rv).ok(),
+                Some(want.clone()),
+                "reference vs symbolic-TM disagree: {label}"
+            );
+            assert_eq!(decode_rxm_ty_opaque(&outcome, ty), Some(want), "symbolic-TM's type decode: {label}");
         }
-        (l, t, b) => panic!(
-            "backend oracle mismatch for {label}:\n  reference=Ok({rv:?})\n  lambda={l:?}\n  unary-tm={t:?}\n  binary-tm={b:?}"
+        (l, t, b, s) => panic!(
+            "backend oracle mismatch for {label}:\n  reference=Ok({rv:?})\n  lambda={l:?}\n  unary-tm={t:?}\n  \
+             binary-tm={b:?}\n  symbolic-tm={s:?}"
         ),
     }
 }
@@ -127,8 +154,10 @@ fn assert_three_way_with(language: Language, options: Options, src: &str) {
         let lambda = run_lambda(&core, MAX_REDUCTION_STEPS);
         let tm = run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0;
         let btm = run_tm_fitted(&core, &Binary::default(), TM_DEFAULT_CAPS).0;
+        let stm = symbolic_leg(src, &core, TM_DEFAULT_CAPS);
         panic!(
-            "backend oracle mismatch for {src}:\n  reference={reference:?}\n  lambda={lambda:?}\n  unary-tm={tm:?}\n  binary-tm={btm:?}"
+            "backend oracle mismatch for {src}:\n  reference={reference:?}\n  lambda={lambda:?}\n  unary-tm={tm:?}\n  binary-tm={btm:?}\n  \
+             symbolic-tm={stm:?}"
         );
     };
     assert_core_backends_agree(src, &core, &ty, rv);
@@ -136,8 +165,8 @@ fn assert_three_way_with(language: Language, options: Options, src: &str) {
 
 /// Like `assert_three_way_with`, except Unary TM must stop with the exact expected limit (`HitCap`
 /// when `expect_unary_hit_cap` is set, otherwise `Overflow` because ZigZag cuts Unary's positive
-/// range from `0..=63` to `-31..=31`). Reference, λ, and Binary TM must still agree on both witness
-/// and `_opaque` type decoders, and Unary halting or stopping with the other status fails.
+/// range from `0..=63` to `-31..=31`). Reference, λ, and the binary and symbolic TMs must still agree on
+/// both witness and `_opaque` type decoders, and Unary halting or stopping with the other status fails.
 fn assert_three_way_with_unary_stop(language: Language, options: Options, src: &str, expect_unary_hit_cap: bool) {
     let reference = run_with(language, options, src);
     let prog = parsed_with(language, options, src, &reference);
@@ -151,6 +180,7 @@ fn assert_three_way_with_unary_stop(language: Language, options: Options, src: &
     let lambda = run_lambda(&core, MAX_REDUCTION_STEPS);
     let tm = run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0;
     let (btm, bwidth) = run_tm_fitted(&core, &Binary::default(), TM_DEFAULT_CAPS);
+    let stm = symbolic_leg(src, &core, TM_DEFAULT_CAPS);
     let LambdaRun::Reduced(nf) = lambda else {
         panic!("λ did not reduce {src}: {lambda:?}");
     };
@@ -168,7 +198,16 @@ fn assert_three_way_with_unary_stop(language: Language, options: Options, src: &
         Some(want.clone()),
         "reference vs binary-TM disagree for: {src}"
     );
-    assert_eq!(decode_tape_ty_opaque(&btapes, &ty, &benc), Some(want), "binary-TM's type decode: {src}");
+    assert_eq!(decode_tape_ty_opaque(&btapes, &ty, &benc), Some(want.clone()), "binary-TM's type decode: {src}");
+    let SymbolicRun::Ran { outcome, .. } = stm else {
+        panic!("symbolic-TM did not run {src}: {stm:?}");
+    };
+    assert_eq!(
+        decode_rxm_reason(&outcome, rv).ok(),
+        Some(want.clone()),
+        "reference vs symbolic-TM disagree for: {src}"
+    );
+    assert_eq!(decode_rxm_ty_opaque(&outcome, &ty), Some(want), "symbolic-TM's type decode: {src}");
 }
 
 fn assert_three_way_unary_overflow(src: &str) {
@@ -183,6 +222,7 @@ fn assert_three_way_unary_overflow_in(language: Language, src: &str) {
 fn assert_tm_legs_unary_overflow(src: &str, reference: Result<Value, RunError>, core: &Core) {
     let tm = run_tm_fitted(core, &Unary::default(), TM_DEFAULT_CAPS).0;
     let (btm, bwidth) = run_tm_fitted(core, &Binary::default(), TM_DEFAULT_CAPS);
+    let stm = symbolic_leg(src, core, TM_DEFAULT_CAPS);
     let Ok(rv) = reference else {
         panic!("reference faulted for {src}: {reference:?}");
     };
@@ -191,7 +231,36 @@ fn assert_tm_legs_unary_overflow(src: &str, reference: Result<Value, RunError>, 
         panic!("binary-TM did not run {src}: {btm:?}");
     };
     let benc = Binary::at(bwidth.expect("Binary::field_width() is always Some"));
-    assert_eq!(decode_tape_reason(&btapes, &rv, &benc).ok(), Some(rv), "reference vs binary-TM disagree for: {src}");
+    assert_eq!(
+        decode_tape_reason(&btapes, &rv, &benc).ok(),
+        Some(rv.clone()),
+        "reference vs binary-TM disagree for: {src}"
+    );
+    let SymbolicRun::Ran { outcome, .. } = stm else {
+        panic!("symbolic-TM did not run {src}: {stm:?}");
+    };
+    assert_eq!(decode_rxm_reason(&outcome, &rv).ok(), Some(rv), "reference vs symbolic-TM disagree for: {src}");
+}
+
+/// Why `RegTapes::Auto` never errs: it picks a count `resolve_reg_tapes` accepts.
+const AUTO_RESOLVES: &str = "`RegTapes::Auto` resolves for every program";
+
+/// Panics unless the symbolic machine `prog` lowers to with `tapes`' register tapes and the `Call` frames
+/// `config` picks passes `Machine::validate`.
+fn assert_symbolic_machine_is_valid(src: &str, prog: &Program, config: OptConfig, tapes: RegTapes) {
+    let reg_tapes = resolve_reg_tapes(prog, tapes).expect("every count here is in range");
+    if let Some(lowering) = lower_symbolic_with(prog, reg_tapes, config.frame_mode()) {
+        assert_eq!(lowering.machine.validate(), Vec::<String>::new(), "the symbolic machine of {src} at {tapes:?}");
+    }
+}
+
+/// The symbolic TM leg: `core` as built, run by `run_symbolic` under `caps` with the register tapes
+/// `RegTapes::Auto` gives, once its machine is valid.
+fn symbolic_leg(src: &str, core: &Core, caps: TmCaps) -> SymbolicRun {
+    if let Ok(prog) = lower_program_as(core, RxmForm::AsBuilt) {
+        assert_symbolic_machine_is_valid(src, &prog, OptConfig::default(), RegTapes::Auto);
+    }
+    run_symbolic(core, RxmForm::AsBuilt, RegTapes::Auto, caps).expect(AUTO_RESOLVES)
 }
 
 /// Panics if `core` names anything a program could bind: every `Var`, `Assign` target and binder
@@ -267,21 +336,23 @@ fn assert_mints_no_bindable_name(language: Language, src: &str, core: &Core) {
 }
 
 /// A runtime-faulting program: the reference faults (Runtime), λ's head/tail of nil is Ω (no normal
-/// form), and both TM legs' deref fault state spins — all the same "no value" outcome. Small caps keep
+/// form), and every TM leg's fault state spins — all the same "no value" outcome. Small caps keep
 /// the divergences fast.
 fn assert_three_way_diverges(src: &str) {
     assert_three_way_diverges_in(Language::Redextape, src);
 }
 
-/// Assert λ, Unary TM, and Binary TM all hit cap on a faulting `Core` program.
+/// Assert λ and the unary, binary and symbolic TMs all hit cap on a faulting `Core` program.
 fn assert_core_backends_diverge(label: &str, core: &Core) {
     let lambda = run_lambda(core, 20_000);
     let tm = run_tm_fitted(core, &Unary::default(), TmCaps { steps: 20_000, cells: 20_000 }).0;
     let btm = run_tm_fitted(core, &Binary::default(), TmCaps { steps: 20_000, cells: 20_000 }).0;
-    match (lambda, tm, btm) {
-        (LambdaRun::HitCap, TmRun::HitCap, TmRun::HitCap) => {}
-        (l, t, b) => panic!(
-            "expected λ and both TM legs to diverge on {label}:\n  lambda={l:?}\n  unary-tm={t:?}\n  binary-tm={b:?}"
+    let stm = symbolic_leg(label, core, TmCaps { steps: 20_000, cells: 20_000 });
+    match (lambda, tm, btm, stm) {
+        (LambdaRun::HitCap, TmRun::HitCap, TmRun::HitCap, SymbolicRun::HitCap) => {}
+        (l, t, b, s) => panic!(
+            "expected λ and every TM leg to diverge on {label}:\n  lambda={l:?}\n  unary-tm={t:?}\n  binary-tm={b:?}\n  \
+             symbolic-tm={s:?}"
         ),
     }
 }
@@ -300,15 +371,17 @@ fn assert_three_way_diverges_with(language: Language, options: Options, src: &st
         let lambda = run_lambda(&core, 20_000);
         let tm = run_tm_fitted(&core, &Unary::default(), TmCaps { steps: 20_000, cells: 20_000 }).0;
         let btm = run_tm_fitted(&core, &Binary::default(), TmCaps { steps: 20_000, cells: 20_000 }).0;
+        let stm = symbolic_leg(src, &core, TmCaps { steps: 20_000, cells: 20_000 });
         panic!(
-            "expected reference/λ/both TM legs to diverge on {src}:\n  reference={reference:?}\n  lambda={lambda:?}\n  unary-tm={tm:?}\n  binary-tm={btm:?}"
+            "expected reference/λ/every TM leg to diverge on {src}:\n  reference={reference:?}\n  lambda={lambda:?}\n  unary-tm={tm:?}\n  binary-tm={btm:?}\n  \
+             symbolic-tm={stm:?}"
         );
     }
     assert_core_backends_diverge(src, &core);
 }
 
 /// A program the λ backend refuses to lower in v1 (`LowerError`),
-/// while the reference and both TM legs agree on the value.
+/// while the reference and every TM leg agree on the value.
 fn assert_tm_only(src: &str) {
     assert_tm_only_in(Language::Redextape, src);
 }
@@ -325,7 +398,7 @@ fn assert_tm_only_in(language: Language, src: &str) {
     assert_tm_legs_match(src, reference, &core);
 }
 
-/// The reference and both TM legs agree on the value, and λ gives no other: a λ refusal, a cap or a normal form
+/// The reference and every TM leg agree on the value, and λ gives no other: a λ refusal, a cap or a normal form
 /// that does not decode passes, a different value fails.
 fn assert_tm_legs_agree(src: &str) {
     assert_tm_legs_agree_in(Language::Redextape, src);
@@ -343,12 +416,13 @@ fn assert_tm_legs_agree_in(language: Language, src: &str) {
     assert_tm_legs_match(src, reference, &core);
 }
 
-/// Both TM legs run `core` to the reference's value.
+/// Every TM leg runs `core` to the reference's value.
 fn assert_tm_legs_match(src: &str, reference: Result<Value, RunError>, core: &Core) {
     let tm = run_tm_fitted(core, &Unary::default(), TM_DEFAULT_CAPS).0;
     let (btm, bwidth) = run_tm_fitted(core, &Binary::default(), TM_DEFAULT_CAPS);
-    match (reference, tm, btm) {
-        (Ok(rv), TmRun::Ran { tapes }, TmRun::Ran { tapes: btapes }) => {
+    let stm = symbolic_leg(src, core, TM_DEFAULT_CAPS);
+    match (reference, tm, btm, stm) {
+        (Ok(rv), TmRun::Ran { tapes }, TmRun::Ran { tapes: btapes }, SymbolicRun::Ran { outcome, .. }) => {
             assert_eq!(
                 decode_tape_reason(&tapes, &rv, &Unary::default()).ok(),
                 Some(rv.clone()),
@@ -360,10 +434,15 @@ fn assert_tm_legs_match(src: &str, reference: Result<Value, RunError>, core: &Co
                 Some(rv.clone()),
                 "reference vs binary-TM disagree for: {src}"
             );
+            assert_eq!(
+                decode_rxm_reason(&outcome, &rv).ok(),
+                Some(rv.clone()),
+                "reference vs symbolic-TM disagree for: {src}"
+            );
         }
-        (r, t, b) => {
-            panic!("reference vs TM mismatch for {src}:\n  reference={r:?}\n  unary-tm={t:?}\n  binary-tm={b:?}")
-        }
+        (r, t, b, s) => panic!(
+            "reference vs TM mismatch for {src}:\n  reference={r:?}\n  unary-tm={t:?}\n  binary-tm={b:?}\n  symbolic-tm={s:?}"
+        ),
     }
 }
 
@@ -468,6 +547,7 @@ fn binary_computes_what_unary_cannot_represent() {
     let (prog, ds) = parse("100 * 100");
     assert!(ds.is_empty(), "parse errors: {ds:?}");
     let core = desugar(&prog.unwrap());
+    // The encodings' field ranges only: the symbolic machine has no field.
     assert!(
         matches!(run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0, TmRun::Overflow),
         "unary must still report Overflow — otherwise this test proves nothing about binary"
@@ -490,6 +570,7 @@ fn a_binary_tape_does_not_decode_as_unary() {
     assert!(ds.is_empty(), "parse errors: {ds:?}");
     let core = desugar(&prog.unwrap());
     let expected = Value::list_of_nats(&[1, 2, 3]);
+    // One char encoding's tape read as the other's; the symbolic machine's cells are read by no encoding.
     let (btm, bwidth) = run_tm_fitted(&core, &Binary::default(), TM_DEFAULT_CAPS);
     let TmRun::Ran { tapes } = btm else { panic!("binary should run a list literal") };
     let benc = Binary::at(bwidth.expect("Binary::field_width() is always Some"));
@@ -683,7 +764,7 @@ const TUPLE_DEMOS: &[&str] = &[
     "('1', \"2 3\")",
 ];
 
-/// Runtime-faulting programs: the reference faults, both other backends diverge — all "no value".
+/// Runtime-faulting programs: the reference faults, λ and every TM leg diverge — all "no value".
 const FAULT_DEMOS: &[&str] = &["head(nil)", "tail(nil)"];
 
 /// `/` and `%` on `Nat`, truncating: a quotient, a remainder, a gcd by repeated `%`, and a call whose caller
@@ -770,8 +851,8 @@ const STRING_DEMOS: &[&str] = &[
 
 /// Latent-trap programs the λ backend REJECTS in v1 (an immutable `let` shadowing a mutable
 /// variable; a `fn` inside a mutation region — λ returns `LowerError` rather than silently
-/// miscompile; and the two closures over a mutable commented below), while the reference and the TM
-/// both run them to a value. Asserted reference == TM, and λ is `LowerError`.
+/// miscompile; and the two closures over a mutable commented below), while the reference and every
+/// TM leg run them to a value. Asserted reference == each TM leg, and λ is `LowerError`.
 const LAMBDA_LIMITATION_DEMOS: &[&str] = &[
     "let mut x = 1; x = x + 1; let x = x + 10; x",
     "let mut acc = 0; fn bump(n) { n + 1 } acc = bump(acc); acc = bump(acc); acc",
@@ -827,25 +908,25 @@ fn three_way_oracle_on_strings_and_chars() {
     }
 }
 
-/// Letters, whose code points are 64 and up: reference == λ == binary-TM, each machine read by both
-/// decoders, while unary reports `Overflow` as the control, as `binary_computes_what_unary_cannot_represent`
-/// does for `100 * 100`. Without that half, this would pass as well if a String were somehow stored
-/// below the unary ceiling.
+/// Letters, whose code points are 64 and up: reference == λ == binary-TM == symbolic-TM, each machine
+/// read by both decoders, while unary reports `Overflow` as the control, as
+/// `binary_computes_what_unary_cannot_represent` does for `100 * 100`. Without that half, this would pass
+/// as well if a String were somehow stored below the unary ceiling.
 #[test]
-fn letters_run_on_lambda_and_binary_while_unary_overflows() {
+fn letters_run_on_every_leg_but_unary() {
     for src in ["\"hi\"", "'z'", "chars(\"Ab\")", "code('a')", "[\"ok\", \"\"]", "char(code('a') + 1)"] {
-        assert_letters_run_on_lambda_and_binary(src);
+        assert_letters_run_on_every_leg_but_unary(src);
     }
 }
 
-/// Reference == λ == binary-TM on `src`, each machine read by both decoders, and unary's `Overflow` as the
-/// control `letters_run_on_lambda_and_binary_while_unary_overflows` describes.
-fn assert_letters_run_on_lambda_and_binary(src: &str) {
-    assert_letters_run_on_lambda_and_binary_in(Language::Redextape, src);
+/// Reference == λ == binary-TM == symbolic-TM on `src`, each machine read by both decoders, and unary's
+/// `Overflow` as the control `letters_run_on_every_leg_but_unary` describes.
+fn assert_letters_run_on_every_leg_but_unary(src: &str) {
+    assert_letters_run_on_every_leg_but_unary_in(Language::Redextape, src);
 }
 
-/// `assert_letters_run_on_lambda_and_binary` over `src` written in `language`.
-fn assert_letters_run_on_lambda_and_binary_in(language: Language, src: &str) {
+/// `assert_letters_run_on_every_leg_but_unary` over `src` written in `language`.
+fn assert_letters_run_on_every_leg_but_unary_in(language: Language, src: &str) {
     {
         let reference = run_in(language, src);
         let prog = parsed(language, src, &reference);
@@ -868,7 +949,18 @@ fn assert_letters_run_on_lambda_and_binary_in(language: Language, src: &str) {
             Some(want.clone()),
             "reference vs binary-TM for: {src}"
         );
-        assert_eq!(decode_tape_ty_opaque(&tapes, &ty, &benc), Some(want), "binary-TM's type decode for: {src}");
+        assert_eq!(decode_tape_ty_opaque(&tapes, &ty, &benc), Some(want.clone()), "binary-TM's type decode for: {src}");
+        // The symbolic machine has no field, so it runs them too.
+        let symbolic = symbolic_leg(src, &core, TM_DEFAULT_CAPS);
+        let SymbolicRun::Ran { outcome, .. } = symbolic else {
+            panic!("the symbolic TM did not run {src}: {symbolic:?}")
+        };
+        assert_eq!(
+            decode_rxm_reason(&outcome, &reference).ok(),
+            Some(want.clone()),
+            "reference vs symbolic-TM for: {src}"
+        );
+        assert_eq!(decode_rxm_ty_opaque(&outcome, &ty), Some(want), "symbolic-TM's type decode for: {src}");
     }
 }
 
@@ -901,6 +993,7 @@ fn read_back_from_files(demos: &[&str]) {
         let got =
             decode_rxm_ty_file_reason(cursor.rr(), cursor.rr_tag(), cursor.heap(), cursor.heap_tags(), &header.result);
         assert_eq!(got, Ok(want.clone()), ".rxm of {src}");
+        // Only the char machines have a `.tm` text form to write and read back.
         for kind in [EncodingKind::Unary, EncodingKind::Binary] {
             let d =
                 run_tm_described(&core, kind, ty.clone(), TM_DEFAULT_CAPS).unwrap_or_else(|e| panic!("{src}: {e:?}"));
@@ -1175,7 +1268,27 @@ fn rxm_run(src: &str) -> (redextape_core::core::Core, Ty, RxmCursor<redextape_co
     (core, ty, RxmCursor::new(program, RXM_CAPS))
 }
 
-/// THE RXM CURSOR RUNS THE INSTRUCTIONS THE TM RUNS, STEP FOR STEP, under both encodings. `run_rxm` is a
+/// The instructions the symbolic machine runs on `prog`, in order, read off the `pc{i}` states it enters:
+/// `Lowering::entries` names them, and the machine enters `pc{i}` once each time instruction `i` runs.
+fn symbolic_instructions(src: &str, prog: &Program) -> Vec<usize> {
+    let lowering = lower_symbolic(prog, resolve_reg_tapes(prog, RegTapes::Auto).expect(AUTO_RESOLVES))
+        .unwrap_or_else(|| panic!("{src} is too large for the symbolic machine"));
+    let mut pc_of = vec![None; lowering.machine.states.len()];
+    for (i, &state) in lowering.entries.iter().enumerate() {
+        pc_of[state as usize] = Some(i);
+    }
+    let mut entered = Vec::new();
+    let end = simulate_symbolic(&lowering.machine, TM_DEFAULT_CAPS, &mut |state| entered.extend(pc_of[state as usize]));
+    assert_eq!(end.status, TmStatus::Halted, "{src} must complete on the symbolic machine");
+    entered
+}
+
+/// The `EncodingKind` of a char machine's kind.
+fn char_encoding(kind: MachineKind) -> EncodingKind {
+    kind.encoding().unwrap_or_else(|| panic!("{kind:?} is not a char machine"))
+}
+
+/// THE RXM CURSOR RUNS THE INSTRUCTIONS THE TM RUNS, STEP FOR STEP, on every machine kind. `run_rxm` is a
 /// loop over `RxmCursor`, so checking one against the other could not fail; the TM is a second
 /// implementation of every instruction, sharing no stepping code with the cursor (both do resolve labels
 /// through `Program::label_index`), and it enters `pc{i}` exactly when it begins instruction `i`. Every
@@ -1187,8 +1300,12 @@ fn rxm_steps_are_the_instructions_the_tm_enters() {
         let (core, ty, mut cursor) = rxm_run(src);
         let rxm: Vec<usize> = cursor.by_ref().map(|s| s.pc).collect();
         assert_eq!(cursor.status(), Some(&RxmStatus::Halted), "{src} must halt on the rxm cursor");
-        for kind in [EncodingKind::Unary, EncodingKind::Binary] {
-            assert_eq!(tm_instructions(src, &core, &ty, kind), rxm, "rxm and TM step apart for {src} under {kind:?}");
+        for &kind in MachineKind::ALL {
+            let entered = match kind {
+                MachineKind::Unary | MachineKind::Binary => tm_instructions(src, &core, &ty, char_encoding(kind)),
+                MachineKind::Symbolic => symbolic_instructions(src, &lower_program(&core).unwrap()),
+            };
+            assert_eq!(entered, rxm, "rxm and TM step apart for {src} under {kind:?}");
         }
     }
 }
@@ -1348,9 +1465,22 @@ fn three_way_value(src: &str) -> Result<(), TestCaseError> {
     // Decodes at the width `run_tm_fitted` settled on. Not required (both decoders are structural); see
     // this file's module doc.
     let (btm, bwidth) = run_tm_fitted(&core, &Binary::default(), TM_DEFAULT_CAPS);
-    match (reference, lambda, tm, btm) {
-        (Ok(rv), LambdaRun::Reduced(nf), TmRun::Ran { tapes }, TmRun::Ran { tapes: btapes }) => {
+    let stm = symbolic_leg(src, &core, TM_DEFAULT_CAPS);
+    match (reference, lambda, tm, btm, stm) {
+        (
+            Ok(rv),
+            LambdaRun::Reduced(nf),
+            TmRun::Ran { tapes },
+            TmRun::Ran { tapes: btapes },
+            SymbolicRun::Ran { outcome, .. },
+        ) => {
             prop_assert_eq!(decode(&nf, &rv), Some(rv.clone()), "reference vs λ disagree: {}", src);
+            prop_assert_eq!(
+                decode_rxm_reason(&outcome, &rv).ok(),
+                Some(rv.clone()),
+                "reference vs symbolic-TM disagree: {}",
+                src
+            );
             prop_assert_eq!(
                 decode_tape_reason(&tapes, &rv, &Unary::default()).ok(),
                 Some(rv.clone()),
@@ -1366,15 +1496,16 @@ fn three_way_value(src: &str) -> Result<(), TestCaseError> {
             );
             Ok(())
         }
-        (r, l, t, b) => {
+        (r, l, t, b, s) => {
             prop_assert!(
                 false,
-                "four-way mismatch for {}:\n ref={:?}\n λ={:?}\n unary-tm={:?}\n binary-tm={:?}",
+                "five-way mismatch for {}:\n ref={:?}\n λ={:?}\n unary-tm={:?}\n binary-tm={:?}\n symbolic-tm={:?}",
                 src,
                 r,
                 l,
                 t,
-                b
+                b,
+                s
             );
             Ok(())
         }
@@ -1396,12 +1527,19 @@ fn two_way_tm_only(src: &str) -> Result<(), TestCaseError> {
     );
     let tm = run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0;
     let (btm, bwidth) = run_tm_fitted(&core, &Binary::default(), TM_DEFAULT_CAPS);
-    match (reference, tm, btm) {
-        (Ok(rv), TmRun::Ran { tapes }, TmRun::Ran { tapes: btapes }) => {
+    let stm = symbolic_leg(src, &core, TM_DEFAULT_CAPS);
+    match (reference, tm, btm, stm) {
+        (Ok(rv), TmRun::Ran { tapes }, TmRun::Ran { tapes: btapes }, SymbolicRun::Ran { outcome, .. }) => {
             prop_assert_eq!(
                 decode_tape_reason(&tapes, &rv, &Unary::default()).ok(),
                 Some(rv.clone()),
                 "reference vs unary-TM disagree: {}",
+                src
+            );
+            prop_assert_eq!(
+                decode_rxm_reason(&outcome, &rv).ok(),
+                Some(rv.clone()),
+                "reference vs symbolic-TM disagree: {}",
                 src
             );
             let benc = Binary::at(bwidth.unwrap_or(64));
@@ -1413,14 +1551,15 @@ fn two_way_tm_only(src: &str) -> Result<(), TestCaseError> {
             );
             Ok(())
         }
-        (r, t, b) => {
+        (r, t, b, s) => {
             prop_assert!(
                 false,
-                "two-way (tm-only) mismatch for {}:\n ref={:?}\n unary-tm={:?}\n binary-tm={:?}",
+                "two-way (tm-only) mismatch for {}:\n ref={:?}\n unary-tm={:?}\n binary-tm={:?}\n symbolic-tm={:?}",
                 src,
                 r,
                 t,
-                b
+                b,
+                s
             );
             Ok(())
         }
@@ -1662,6 +1801,19 @@ fn tm_val_with(src: &str, enc: &dyn Encoding) -> Option<Value> {
     }
 }
 
+/// `src`'s value on the symbolic machine, read against the reference's, or `None` where either gives none.
+fn symbolic_val(src: &str) -> Option<Value> {
+    let expected = run(src).ok()?;
+    let (prog, ds) = parse(src);
+    if !ds.is_empty() {
+        return None;
+    }
+    match symbolic_leg(src, &desugar(&prog?), TM_DEFAULT_CAPS) {
+        SymbolicRun::Ran { outcome, .. } => decode_rxm_reason(&outcome, &expected).ok(),
+        _ => None,
+    }
+}
+
 /// A metamorphic law: `lhs` and `rhs` must compute the SAME value — checked on the reference
 /// (`reference(lhs) == reference(rhs)`: the front-end + reference respect the law) AND on the TM (which
 /// must agree with the reference on each side, so the law holds through the whole TM pipeline too).
@@ -1679,6 +1831,7 @@ fn assert_equiv(lhs: &str, rhs: &str) -> Result<(), TestCaseError> {
             // `at(MAX_FIELD_WIDTH)`, not a default: identical to `{Unary,Binary}::default()` today, and
             // stated explicitly so a future encoding whose default differs cannot silently re-width this
             // test.
+            // `at` instantiates an `Encoding`, which the symbolic machine has none of, so it runs after them.
             let encs: Vec<(&'static str, Box<dyn Encoding>)> =
                 EncodingKind::ALL.iter().map(|&k| (k.name(), k.at(MAX_FIELD_WIDTH))).collect();
             for (name, enc) in encs.iter().map(|(n, e)| (*n, e.as_ref())) {
@@ -1686,6 +1839,9 @@ fn assert_equiv(lhs: &str, rhs: &str) -> Result<(), TestCaseError> {
                 prop_assert_eq!(tl.as_ref(), Some(vl), "{}-TM violates the law (lhs): {}", name, lhs);
                 prop_assert_eq!(tr.as_ref(), Some(vr), "{}-TM violates the law (rhs): {}", name, rhs);
             }
+            let (sl, sr) = (symbolic_val(lhs), symbolic_val(rhs));
+            prop_assert_eq!(sl.as_ref(), Some(vl), "symbolic-TM violates the law (lhs): {}", lhs);
+            prop_assert_eq!(sr.as_ref(), Some(vr), "symbolic-TM violates the law (rhs): {}", rhs);
         }
         // A metamorphic law here is between two VALUE-producing programs; any fault (or a one-sided
         // fault) is a law violation or a generator bug, so fail rather than silently accept it.
@@ -2146,7 +2302,7 @@ const CAPTURE_LITERAL_DEMOS: &[&str] = &[
     "fn ap(f, x) { f(x) } fn k(z) { let mut nil = z; nil = nil + 1; nil } ap(|y| head([y]), 1) + k(1) == 3",
 ];
 
-/// The reference runs `src`, λ gives no other value, and both TM legs refuse it.
+/// The reference runs `src`, λ gives no other value, and every TM leg refuses it.
 fn assert_tm_legs_refuse(src: &str) {
     assert_tm_legs_refuse_in(Language::Redextape, src);
 }
@@ -2171,6 +2327,8 @@ fn assert_tm_legs_refuse_with(language: Language, options: Options, src: &str) {
     for (leg, tm) in [("unary", unary), ("binary", binary)] {
         assert!(matches!(tm, TmRun::LowerError(_)), "{leg}-TM did not refuse {src}: {tm:?}");
     }
+    let symbolic = symbolic_leg(src, &core, TM_DEFAULT_CAPS);
+    assert!(matches!(symbolic, SymbolicRun::LowerError(_)), "symbolic-TM did not refuse {src}: {symbolic:?}");
 }
 
 #[test]
@@ -2260,7 +2418,7 @@ const ROOT_LET_WIDE_DEMOS: &[&str] =
 
 /// Root `let mut`s a function reads or writes, which `defunc` boxes and passes as the box's handle: directly,
 /// shadowed by a parameter, after a loop that mutates it, and through a function used as a value. The
-/// reference and both TM legs agree; λ refuses a `let mut` a function reaches.
+/// reference and every TM leg agree; λ refuses a `let mut` a function reaches.
 const ROOT_LET_MUT_DEMOS: &[&str] = &[
     "let mut nil = 3; fn f(x) { nil + x } f(1)",
     "let mut c = 0; fn inc(x) { c = c + x; c } inc(2) + inc(3) + c",
@@ -2330,7 +2488,7 @@ fn root_let_and_ho_cycle_demos_stay_synced_with_every_copy() {
 
 /// Programs that use a mutable variable where λ cannot reach its store: in a closure or local
 /// function, in a nested block, after a local function in the same block, or under a function named
-/// like it. λ refuses each; the reference and both TM legs agree on the value.
+/// like it. λ refuses each; the reference and every TM leg agree on the value.
 /// `redextape-native/tests/native_oracle.rs` and `llvm_oracle.rs` copy this list; see
 /// `mutable_demos_stay_synced_with_every_copy`.
 const MUTABLE_TM_ONLY_DEMOS: &[&str] = &[
@@ -2530,7 +2688,7 @@ const LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS: &[&str] = &[
 ];
 
 /// Loops whose value-position exits λ cannot finish under `MAX_REDUCTION_STEPS`, while the reference and
-/// both TM legs run them. Each turn's store holds that turn's unforced test, and normal order forces it
+/// every TM leg run them. Each turn's store holds that turn's unforced test, and normal order forces it
 /// again on every later read, so λ's cost multiplies with each turn. The same loops written with
 /// statement exits (`if i % 2 == 0 { continue }`, or `if i == x { return 50 + i }` in a `while true`)
 /// already stop at the cap, so this is λ's limit and not the lowering's. `LOOP_VALUE_EXIT_DEMOS` runs
@@ -2611,6 +2769,8 @@ fn a_statement_that_always_faults_leaves_the_program_type_free() {
             let result = run_tm_fitted(&core, enc, TmCaps { steps: 20_000, cells: 20_000 }).0;
             assert!(matches!(result, TmRun::HitCap), "{src}: expected TM fault loop, got {result:?}");
         }
+        let result = symbolic_leg(src, &core, TmCaps { steps: 20_000, cells: 20_000 });
+        assert!(matches!(result, SymbolicRun::HitCap), "{src}: expected symbolic TM fault loop, got {result:?}");
     }
 }
 
@@ -2631,7 +2791,7 @@ fn a_fault_in_a_binding_that_ends_its_block_faults_on_every_leg() {
 }
 
 /// A callee reassigned by a later argument is called as it was read before that argument ran. λ declines
-/// `g`, a mutable variable used in a nested block, so the reference and both TM legs answer.
+/// `g`, a mutable variable used in a nested block, so the reference and every TM leg answer.
 #[test]
 fn a_callee_reassigned_in_a_later_argument_is_the_one_read_first() {
     assert_tm_only(
@@ -2799,7 +2959,7 @@ const LOOP_SUGAR_DEMOS: &[&str] = &[
 ];
 
 /// Loop sugar that assigns a mutable inside a value, a list loop's head or a compound's right-hand side,
-/// which λ refuses as it does `MUTABLE_TM_ONLY_DEMOS`; the reference and both TM legs agree on the value.
+/// which λ refuses as it does `MUTABLE_TM_ONLY_DEMOS`; the reference and every TM leg agree on the value.
 /// Copied as `LOOP_SUGAR_DEMOS` is.
 const LOOP_SUGAR_TM_ONLY_DEMOS: &[&str] = &[
     "let mut n = 0; let mut s = 0; for x in { n += 1; [1, 2, 3] } { s += x; } s * 10 + n",
@@ -2830,6 +2990,12 @@ fn three_way_oracle_on_loop_sugar() {
     }
 }
 
+/// A loop over the one-item range at `last` that counts its items, which is 1 when the range stops at
+/// `last` rather than run past it.
+fn count_range_at(last: u64) -> String {
+    format!("let last: Nat = {last}; let mut c: Nat = 0; for _ in last..=last {{ c += 1; }} c")
+}
+
 #[test]
 fn an_inclusive_range_stops_at_the_unary_tm_ceiling() {
     assert_inclusive_range_at_tm_ceiling(63, &Unary::default());
@@ -2840,8 +3006,19 @@ fn an_inclusive_range_stops_at_the_binary_tm_ceiling() {
     assert_inclusive_range_at_tm_ceiling(u64::MAX, &Binary::default());
 }
 
+/// The symbolic machine's cells hold a whole `u64`, so its ceiling is binary's at the widest field. The
+/// count is 1 on a cell narrower than that too, so the range's item is read back as well.
+#[test]
+fn an_inclusive_range_stops_at_the_symbolic_tm_ceiling() {
+    let last = u64::MAX;
+    let src = count_range_at(last);
+    assert_eq!(symbolic_val(&src), Some(Value::Nat(1)), "{src}");
+    let item = format!("let last: Nat = {last}; let mut v: Nat = 0; for x in last..=last {{ v = x; }} v");
+    assert_eq!(symbolic_val(&item), Some(Value::Nat(last)), "{item}");
+}
+
 fn assert_inclusive_range_at_tm_ceiling(last: u64, enc: &dyn Encoding) {
-    let src = format!("let last: Nat = {last}; let mut c: Nat = 0; for _ in last..=last {{ c += 1; }} c");
+    let src = count_range_at(last);
     let (prog, ds) = parse(&src);
     assert!(ds.is_empty(), "parse errors: {ds:?}");
     let (outcome, width) = run_tm_fitted(&desugar(&prog.expect("parses")), enc, TM_DEFAULT_CAPS);
@@ -3212,8 +3389,18 @@ fn three_way_oracle_on_the_stdlib_demos() {
 }
 
 #[test]
-fn inclusive_list_ranges_stop_at_both_tm_ceilings() {
-    for (last, enc) in [(63, &Unary::default() as &dyn Encoding), (u64::MAX, &Binary::default())] {
+fn inclusive_list_ranges_stop_at_every_tm_ceiling() {
+    for &kind in MachineKind::ALL {
+        // Each machine's largest value: a unary field's at its widest, and a whole `u64` on the others.
+        let last = match kind {
+            MachineKind::Unary => 63,
+            MachineKind::Binary | MachineKind::Symbolic => u64::MAX,
+        };
+        let tm_val = |src: &str| match kind {
+            MachineKind::Unary => tm_val_with(src, &Unary::default()),
+            MachineKind::Binary => tm_val_with(src, &Binary::default()),
+            MachineKind::Symbolic => symbolic_val(src),
+        };
         let prev = last - 1;
         for (src, literal) in [
             (format!("let last: Nat = {last}; last..=last"), format!("let last: Nat = {last}; [last]")),
@@ -3224,7 +3411,7 @@ fn inclusive_list_ranges_stop_at_both_tm_ceilings() {
         ] {
             let expected = run(&literal).expect("the list literal runs");
             assert_eq!(run(&src).expect("the reference runs the range"), expected, "{src}");
-            assert_eq!(tm_val_with(&src, enc), Some(expected), "{src} on the TM");
+            assert_eq!(tm_val(&src), Some(expected), "{src} on the {kind:?} TM");
         }
     }
 }
@@ -3295,7 +3482,7 @@ const PANIC_DEMOS: &[&str] = &[
 ];
 
 /// Programs that fault through a `panic` or a failed `assert`: the reference's `RuntimeError` with the
-/// fault's own text, λ's Ω and both TM legs' fault spin, so each runs as `FAULT_DEMOS` is. Each reaches
+/// fault's own text, λ's Ω and every TM leg's fault spin, so each runs as `FAULT_DEMOS` is. Each reaches
 /// its fault a different way: at the top, through recursion, a bare `assert`, inside a loop, the second
 /// of two sites, and with a value after it. The texts are pinned in `tests/panic_assert.rs`.
 const PANIC_FAULT_DEMOS: &[&str] = &[
@@ -3327,7 +3514,8 @@ fn panic_fault_demos_fault_from_their_files() {
     }
 }
 
-/// `src`'s `.rxm` file faults with the reference's own text, and both `.tm` files spin in a fault state.
+/// `src`'s `.rxm` file faults with the reference's own text, both `.tm` files spin in a fault state, and
+/// the symbolic machine spins in the `fail` instruction's `pc{i}.fault`.
 fn assert_faults_from_its_files(src: &str) {
     {
         let Err(RunError::Runtime(fault)) = run(src) else { panic!("{src} must fault in the reference") };
@@ -3341,14 +3529,38 @@ fn assert_faults_from_its_files(src: &str) {
         assert_eq!(cursor.status(), Some(&RxmStatus::Faulted(fault.message)), ".rxm of {src}");
 
         let caps = TmCaps { steps: 20_000, cells: 20_000 };
-        for kind in [EncodingKind::Unary, EncodingKind::Binary] {
-            let d = run_tm_described(&core, kind, ty.clone(), caps).unwrap_or_else(|e| panic!("{src}: {e:?}"));
-            let doc = parse_tm_full(&print_tm_with(&d.machine, &d.header));
-            let (Some(m), Some(h)) = (doc.machine, doc.header) else { panic!("{src}: {:?}", doc.diagnostics) };
-            let (_, state, status, _) = simulate_final(&m, &h.init(m.tapes), run_caps(&h));
-            assert_eq!(status, TmStatus::HitCap, ".tm ({kind:?}) of {src}");
-            let name = &m.states[state as usize].name;
-            assert!(name.starts_with("fl") && name.ends_with(".fault"), ".tm ({kind:?}) of {src} stopped at {name}");
+        for &kind in MachineKind::ALL {
+            match kind {
+                MachineKind::Unary | MachineKind::Binary => {
+                    let d = run_tm_described(&core, char_encoding(kind), ty.clone(), caps)
+                        .unwrap_or_else(|e| panic!("{src}: {e:?}"));
+                    let doc = parse_tm_full(&print_tm_with(&d.machine, &d.header));
+                    let (Some(m), Some(h)) = (doc.machine, doc.header) else { panic!("{src}: {:?}", doc.diagnostics) };
+                    let (_, state, status, _) = simulate_final(&m, &h.init(m.tapes), run_caps(&h));
+                    assert_eq!(status, TmStatus::HitCap, ".tm ({kind:?}) of {src}");
+                    let name = &m.states[state as usize].name;
+                    assert!(
+                        name.starts_with("fl") && name.ends_with(".fault"),
+                        ".tm ({kind:?}) of {src} stopped at {name}"
+                    );
+                }
+                // It has no `.tm` text form, so it runs from its lowering.
+                MachineKind::Symbolic => {
+                    let prog = lower_program(&core).unwrap();
+                    let lowering =
+                        lower_symbolic(&prog, resolve_reg_tapes(&prog, RegTapes::Auto).expect(AUTO_RESOLVES))
+                            .unwrap_or_else(|| panic!("{src} is too large for the symbolic machine"));
+                    let end = simulate_symbolic(&lowering.machine, caps, &mut |_| {});
+                    assert_eq!(end.status, TmStatus::HitCap, "the symbolic machine of {src}");
+                    let name = &lowering.machine.states[end.state as usize].name;
+                    let at =
+                        name.strip_prefix("pc").and_then(|n| n.strip_suffix(".fault")).and_then(|i| i.parse().ok());
+                    assert!(
+                        matches!(at.and_then(|i: usize| prog.code.get(i)), Some(Instr::Fail(_))),
+                        "the symbolic machine of {src} stopped at {name}"
+                    );
+                }
+            }
         }
     }
 }
@@ -3382,7 +3594,7 @@ const RECORD_DEMOS: &[&str] = &[
     "struct P { x: Nat, y: Nat } [P { x: 1, y: 2 }, P { x: 3, y: 4 }].map(|p| p.x)",
 ];
 
-/// A field read feeding a fault: the reference's `head of empty list`, λ's Ω and both TM legs' fault
+/// A field read feeding a fault: the reference's `head of empty list`, λ's Ω and every TM leg's fault
 /// spin, as `FAULT_DEMOS` runs.
 const RECORD_FAULT_DEMOS: &[&str] = &["struct Q { xs: List<Nat> } head(Q { xs: [] }.xs)"];
 
@@ -3443,7 +3655,7 @@ const ROOT_FN_DEMOS: &[&str] = &[
 ];
 
 /// A root function after a statement whose program faults, at a `head` inside it and at an `assert`
-/// before it: the reference's text, λ's cap and both TM legs' fault spin.
+/// before it: the reference's text, λ's cap and every TM leg's fault spin.
 const ROOT_FN_FAULT_DEMOS: &[&str] = &[
     "fn first(xs) { head(xs) } let e = tail([1]); is_empty(e); fn ap(g, x) { g(x) } ap(first, e)",
     "fn ap(g, v) { g(v) } assert(ap(|x| x, false), \"no\"); fn inc(x) { x + 1 } ap(inc, 2)",
@@ -3489,6 +3701,10 @@ fn a_dead_root_fn_at_the_end_returns_unit_on_every_backend() {
             TmRun::Ran { tapes } => assert_eq!(decode_tape_ty_opaque(&tapes, &ty, enc), Some(Value::Unit)),
             other => panic!("the TM must run {src}: {other:?}"),
         }
+    }
+    match symbolic_leg(src, &core, TM_DEFAULT_CAPS) {
+        SymbolicRun::Ran { outcome, .. } => assert_eq!(decode_rxm_ty_opaque(&outcome, &ty), Some(Value::Unit)),
+        other => panic!("the symbolic TM must run {src}: {other:?}"),
     }
 }
 
@@ -3608,7 +3824,7 @@ const MATCH_ENUM_UNARY_CAPPED_DEMOS: &[&str] = &[
     "enum Option<T> { None, Some(T) } enum Tm { Var(Nat), Lam(Tm), App(Tm, Tm) } fn up(t, c) { match t { Tm::Var(k) => if k < c { t } else { Tm::Var(k + 1) }, Tm::Lam(b) => Tm::Lam(up(b, c + 1)), Tm::App(f, a) => Tm::App(up(f, c), up(a, c)), } } fn sub(t, j, s) { match t { Tm::Var(k) => if k == j { s } else if k > j { Tm::Var(k - 1) } else { t }, Tm::Lam(b) => Tm::Lam(sub(b, j + 1, up(s, 0))), Tm::App(f, a) => Tm::App(sub(f, j, s), sub(a, j, s)), } } fn step(t) { match t { Tm::App(Tm::Lam(b), a) => Option::Some(sub(b, 0, a)), Tm::App(f, a) => if let Option::Some(g) = step(f) { Option::Some(Tm::App(g, a)) } else { Option::None }, _ => Option::None, } } fn norm(t, n) { if n == 0 { t } else if let Option::Some(u) = step(t) { norm(u, n - 1) } else { t } } norm(Tm::App(Tm::App(Tm::Lam(Tm::Lam(Tm::Var(1))), Tm::Var(5)), Tm::Var(3)), 5)",
 ];
 
-/// An arm whose body panics, taken: each strict leg faults with `empty`, and λ and both TM legs run to
+/// An arm whose body panics, taken: each strict leg faults with `empty`, and λ and every TM leg run to
 /// their caps, as `FAULT_DEMOS` do. Copied with `MATCH_ENUM_DEMOS`.
 const MATCH_ENUM_FAULT_DEMOS: &[&str] = &[
     "enum Option<T> { None, Some(T) } fn un(o) { match o { Option::Some(x) => x, Option::None => panic(\"empty\") } } un(Option::None)",
@@ -3626,10 +3842,10 @@ fn match_enum_demos_read_back_from_their_files() {
     read_back_from_files(MATCH_ENUM_DEMOS);
 }
 
-/// The reference, λ and the binary leg agree on each program, while the unary leg stops as `unary`
-/// says: `Overflow` for a value too wide for its fitted field, `HitCap` for one it cannot reach within
-/// `TM_DEFAULT_CAPS`. Without the unary half, a demo that slipped under the ceiling would pass here
-/// while proving nothing about it.
+/// The reference, λ, the binary leg and the symbolic leg agree on each program, while the unary leg
+/// stops as `unary` says: `Overflow` for a value too wide for its fitted field, `HitCap` for one it
+/// cannot reach within `TM_DEFAULT_CAPS`. Without the unary half, a demo that slipped under the ceiling
+/// would pass here while proving nothing about it.
 fn assert_unary_stops(src: &str, unary: fn(&TmRun) -> bool, why: &str) {
     assert_unary_stops_with(Language::Redextape, Options::default(), src, unary, why);
 }
@@ -3652,7 +3868,11 @@ fn assert_unary_stops_with(language: Language, options: Options, src: &str, unar
     let TmRun::Ran { tapes } = btm else { panic!("binary did not run {src}: {btm:?}") };
     let benc = Binary::at(bwidth.expect("Binary::field_width() is always Some"));
     assert_eq!(decode_tape_reason(&tapes, &reference, &benc).ok(), Some(want.clone()), "binary-TM for: {src}");
-    assert_eq!(decode_tape_ty_opaque(&tapes, &ty, &benc), Some(want), "binary-TM's type decode for: {src}");
+    assert_eq!(decode_tape_ty_opaque(&tapes, &ty, &benc), Some(want.clone()), "binary-TM's type decode for: {src}");
+    let symbolic = symbolic_leg(src, &core, TM_DEFAULT_CAPS);
+    let SymbolicRun::Ran { outcome, .. } = symbolic else { panic!("the symbolic TM did not run {src}: {symbolic:?}") };
+    assert_eq!(decode_rxm_reason(&outcome, &reference).ok(), Some(want.clone()), "symbolic-TM for: {src}");
+    assert_eq!(decode_rxm_ty_opaque(&outcome, &ty), Some(want), "symbolic-TM's type decode for: {src}");
 }
 
 #[test]
@@ -3751,6 +3971,7 @@ fn struct_pattern_demos_read_back_from_their_files() {
         Ok(want.clone()),
         ".rxm of {src}"
     );
+    // Only the char machines have a `.tm` text form to write and read back.
     let unary = run_tm_described(&core, EncodingKind::Unary, ty.clone(), TM_DEFAULT_CAPS);
     assert!(
         matches!(&unary, Ok(d) if matches!(d.run, TmRun::Overflow)) || matches!(unary, Err(TmRun::Overflow)),
@@ -3785,9 +4006,9 @@ const STRUCT_PATTERN_FAULT_REWRITES: &[&str] = &[
     "[(1, 1 / 0)].map(|p| p.0)",
 ];
 
-/// What `src` comes to on the reference, λ, rxm and both TMs, each as text two programs of one type can
+/// What `src` comes to on the reference, λ, rxm and every TM, each as text two programs of one type can
 /// compare: a value decoded by type, a fault's message, or which way a leg stopped short.
-fn leg_outcomes(src: &str) -> [String; 5] {
+fn leg_outcomes(src: &str) -> [String; 6] {
     let reference = run(src);
     let prog = parsed(Language::Redextape, src, &reference);
     let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in {src:?}: {e:?}"));
@@ -3820,7 +4041,11 @@ fn leg_outcomes(src: &str) -> [String; 5] {
         }
         (other, _) => stopped(&std::mem::discriminant(&other)),
     };
-    [reference, lambda, rxm, unary, binary]
+    let symbolic = match symbolic_leg(src, &core, caps) {
+        SymbolicRun::Ran { outcome, .. } => format!("value {:?}", decode_rxm_ty_opaque(&outcome, &ty)),
+        other => stopped(&std::mem::discriminant(&other)),
+    };
+    [reference, lambda, rxm, unary, binary, symbolic]
 }
 
 /// The new forms add no fault behaviour of their own: on every leg each `STRUCT_PATTERN_FAULT_DEMOS` program
@@ -3925,13 +4150,13 @@ const C_DEMOS: &[&str] = &[
 
 /// An rxC program λ cannot finish under `MAX_REDUCTION_STEPS`: an inner loop that reads the outer
 /// loop's mutable counter and returns from inside both. The redextape `while` loops it lowers to cost λ
-/// the same, so it is the λ backend's limit and not the front-end's; the reference and both TM legs
+/// the same, so it is the λ backend's limit and not the front-end's; the reference and every TM leg
 /// run it.
 const C_LAMBDA_CAPPED_DEMOS: &[&str] = &["nat pair(nat n) { for (nat i = 0; i < n; i++) { \
      for (nat j = 0; j < n; j++) { if (i * j == 2) return i * 10 + j; } } return 0; } \
      nat main() { return pair(3); }"];
 
-/// An rxC program that takes the head of an empty list: the reference faults, and λ and both TM legs
+/// An rxC program that takes the head of an empty list: the reference faults, and λ and every TM leg
 /// run to their caps.
 const C_FAULT_DEMOS: &[&str] = &["nat main() { list<nat> xs = {}; return head(xs); }"];
 
@@ -3969,7 +4194,7 @@ const C_STRUCT_DEMOS: &[&str] = &[
 ];
 
 /// An rxC struct member that holds an empty list, whose head is taken: the reference faults, and λ
-/// and both TM legs run to their caps. Copied as `C_STRUCT_DEMOS` is.
+/// and every TM leg run to their caps. Copied as `C_STRUCT_DEMOS` is.
 const C_STRUCT_FAULT_DEMOS: &[&str] = &["struct bag { list<nat> xs; }; \
      nat main() { struct bag b = {.xs = {}}; return head(b.xs); }"];
 
@@ -4007,6 +4232,7 @@ fn assert_c_for_clause_faults(cases: impl IntoIterator<Item = (&'static str, &'s
         let caps = TmCaps { steps: 20_000, cells: 20_000 };
         assert!(matches!(run_tm_fitted(&core, &Unary::default(), caps).0, TmRun::HitCap), "{src}");
         assert!(matches!(run_tm_fitted(&core, &Binary::default(), caps).0, TmRun::HitCap), "{src}");
+        assert!(matches!(symbolic_leg(src, &core, caps), SymbolicRun::HitCap), "{src}");
         match run_lambda(&core, MAX_REDUCTION_STEPS) {
             LambdaRun::LowerError(e) => assert!(e.to_string().contains("rxC `for`"), "{e}"),
             LambdaRun::Reduced(term) => panic!("λ produced {:?} for {src}", decode(&term, &Value::Nat(1))),
@@ -4147,7 +4373,7 @@ fn three_way_oracle_on_the_c_examples() {
         let src = std::fs::read_to_string(&path).unwrap();
         // `parse-digits.rxc` uses `int` ASCII digit codes (`'0'..'9'`, ZigZag 96..114), exceeding Unary TM's 0..63 cap.
         if stem == "parse-digits" {
-            assert_letters_run_on_lambda_and_binary_in(Language::C, &src);
+            assert_letters_run_on_every_leg_but_unary_in(Language::C, &src);
         } else {
             assert_three_way_in(Language::C, &src);
         }
@@ -4221,6 +4447,7 @@ fn c_switch_faults_on_its_scrutinee_on_every_leg_even_when_no_case_tests_it() {
         let caps = TmCaps { steps: 20_000, cells: 20_000 };
         assert!(matches!(run_tm_fitted(&core, &Unary::default(), caps).0, TmRun::HitCap), "{src}");
         assert!(matches!(run_tm_fitted(&core, &Binary::default(), caps).0, TmRun::HitCap), "{src}");
+        assert!(matches!(symbolic_leg(&src, &core, caps), SymbolicRun::HitCap), "{src}");
         assert!(matches!(run_lambda(&core, 20_000), LambdaRun::HitCap), "λ skipped the scrutinee of {src}");
     }
 }
@@ -4274,14 +4501,14 @@ const C_EVERYDAY_DEMOS: &[&str] = &[
 const C_LETTER_DEMOS: &[&str] = &["list<char> main() { return \"hi\"; }", "int main() { return strlen(\"abc\"); }"];
 
 /// A library call in a `for` initializer, for its first name and for a later one, which λ refuses as it
-/// refuses any call there; the reference and both TM legs run it. Copied as `C_EVERYDAY_DEMOS` is.
+/// refuses any call there; the reference and every TM leg run it. Copied as `C_EVERYDAY_DEMOS` is.
 const C_LAMBDA_REFUSED_DEMOS: &[&str] = &[
     "int main() { int s = 0; for (int i = length({1, 2}); i > 0; i--) s += i; return s; }",
     "int main() { int s = 0; for (int i = 0, k = length({1, 2}); i < k; i++) s += k; return s; }",
 ];
 
 /// A `do` test that divides by zero, and the `parse` of the `parse-digits` example given an empty
-/// string: the reference faults, and λ and both TM legs run to their caps. Copied as
+/// string: the reference faults, and λ and every TM leg run to their caps. Copied as
 /// `C_EVERYDAY_DEMOS` is.
 const C_EVERYDAY_FAULT_DEMOS: &[&str] = &[
     "nat main() { nat n = 0; do { n = 0; } while (1 / n > 0); return n; }",
@@ -4317,9 +4544,9 @@ fn three_way_oracle_on_the_c_everyday_demos() {
 }
 
 #[test]
-fn c_letters_run_on_lambda_and_binary_while_unary_overflows() {
+fn c_letters_run_on_every_leg_but_unary() {
     for src in C_LETTER_DEMOS {
-        assert_letters_run_on_lambda_and_binary_in(Language::C, src);
+        assert_letters_run_on_every_leg_but_unary_in(Language::C, src);
     }
 }
 
@@ -4388,7 +4615,7 @@ const C_TYPEDEF_STDLIB_DEMOS: &[&str] = &[
 /// Copied as `C_TYPEDEF_STDLIB_DEMOS` is.
 const C_TYPEDEF_STDLIB_LETTER_DEMOS: &[&str] = &["list<char> main() { return strcat(\"hi\", \"!\"); }"];
 
-/// `nth` past a list's end: the reference faults, and λ and both TM legs run to their caps. Copied as
+/// `nth` past a list's end: the reference faults, and λ and every TM leg run to their caps. Copied as
 /// `C_TYPEDEF_STDLIB_DEMOS` is.
 const C_TYPEDEF_STDLIB_FAULT_DEMOS: &[&str] = &["nat main() { return nth({1, 2}, 5); }"];
 
@@ -4422,9 +4649,9 @@ fn three_way_oracle_on_the_c_typedef_stdlib_demos() {
 }
 
 #[test]
-fn c_typedef_stdlib_letters_run_on_lambda_and_binary_while_unary_overflows() {
+fn c_typedef_stdlib_letters_run_on_every_leg_but_unary() {
     for src in C_TYPEDEF_STDLIB_LETTER_DEMOS {
-        assert_letters_run_on_lambda_and_binary_in(Language::C, src);
+        assert_letters_run_on_every_leg_but_unary_in(Language::C, src);
     }
 }
 
@@ -4498,7 +4725,7 @@ fn ml_example(stem: &str) -> String {
 
 /// The reference, λ and the decoded rxm listing agree on `src`'s value, and both fitted TMs stop at
 /// `TM_DEFAULT_CAPS`. A program that later fits the caps fails here, so its stem moves to the
-/// uncapped list rather than staying exempt.
+/// uncapped list rather than staying exempt. The symbolic machine finishes within them with the value.
 fn assert_tm_capped_in(language: Language, src: &str) {
     assert_tm_capped_with(language, Options::default(), src);
 }
@@ -4513,11 +4740,16 @@ fn assert_tm_capped_with(language: Language, options: Options, src: &str) {
     let want = reference.unwrap_or_else(|e| panic!("the reference refused {src}: {e:?}")).observable();
     let LambdaRun::Reduced(nf) = run_lambda(&core, MAX_REDUCTION_STEPS) else { panic!("λ gave no value: {src}") };
     assert_eq!(decode_lambda_ty_opaque(&nf, &ty), Some(want.clone()), "reference vs λ disagree for: {src}");
-    assert_rxm_listing_gives(&core, &ty, want, src);
+    assert_rxm_listing_gives(&core, &ty, want.clone(), src);
     for enc in [&Unary::default() as &dyn Encoding, &Binary::default()] {
         let run = run_tm_fitted(&core, enc, TM_DEFAULT_CAPS).0;
         assert!(matches!(run, TmRun::HitCap), "{src}: expected the fitted TM to stop at its caps, got {run:?}");
     }
+    let symbolic = symbolic_leg(src, &core, TM_DEFAULT_CAPS);
+    let SymbolicRun::Ran { outcome, .. } = symbolic else {
+        panic!("the symbolic TM did not finish {src}: {symbolic:?}")
+    };
+    assert_eq!(decode_rxm_ty_opaque(&outcome, &ty), Some(want), "symbolic-TM's type decode for: {src}");
 }
 
 /// The rxm listing `core` lowers to, printed with its header, read back and run, halts with `want`.
@@ -4662,7 +4894,7 @@ fn ml_demos_and_examples_agree_on_every_leg_in_both_modes() {
     }
 }
 
-/// Curried, map-fold stays in `ML_TM_CAPPED`; all at once, both fitted TMs and the decoded rxm listing
+/// Curried, map-fold stays in `ML_TM_CAPPED`; all at once, every TM leg and the decoded rxm listing
 /// give the reference's `9` too.
 #[test]
 fn map_fold_all_at_once_agrees_on_every_leg_with_the_curried_value() {
@@ -4724,7 +4956,7 @@ fn ml_variant_demos_print_their_values_in_ml_spelling() {
     }
 }
 
-/// `shapes.rxml` gives 19 in both modes, and both its fitted TMs finish within the default caps.
+/// `shapes.rxml` gives 19 in both modes, and every TM leg finishes within the default caps.
 #[test]
 fn shapes_gives_nineteen_in_both_modes() {
     let src = ml_example("shapes");
@@ -4769,8 +5001,8 @@ const ML_EVERYDAY_DEMOS: &[&str] = &[
 /// other leg gives `"abc"`. Copied with `ML_EVERYDAY_DEMOS`.
 const ML_EVERYDAY_UNARY_STOPS: &[&str] = &["let main = \"ab\" ^ \"c\""];
 
-/// A zero divisor and a zero modulus: the reference faults, λ reaches no normal form and both TM legs
-/// spin, as `FAULT_DEMOS` do. Copied with `ML_EVERYDAY_DEMOS`.
+/// A zero divisor and a zero modulus: the reference faults, λ reaches no normal form and every TM leg
+/// spins, as `FAULT_DEMOS` do. Copied with `ML_EVERYDAY_DEMOS`.
 const ML_EVERYDAY_FAULT_DEMOS: &[&str] = &["let main = 1 / 0", "let main = let (a, b) = (1, 0) in a mod b"];
 
 #[test]
@@ -4875,7 +5107,7 @@ const ML_RECORD_DEMOS: &[&str] = &[
 ];
 
 /// An update whose base faults on `head` and whose written field divides by zero: rxML runs the base
-/// first, so the reference's fault is `head`'s. λ and both TM legs diverge, as `FAULT_DEMOS` do. Copied
+/// first, so the reference's fault is `head`'s. λ and every TM leg diverge, as `FAULT_DEMOS` do. Copied
 /// with `ML_RECORD_DEMOS`.
 const ML_RECORD_FAULT_DEMOS: &[&str] = &["type point = { x : nat; y : nat } let main = { head [] with x = 1 / 0 }"];
 
@@ -4981,7 +5213,7 @@ const STRING_OP_LAMBDA_REFUSED_DEMOS: &[&str] = &[
 ];
 
 /// `parse_nat` faults: a character just past `'9'`, a sign, and the empty string. The reference's text,
-/// λ's divergence and both TM legs' fault spin.
+/// λ's divergence and every TM leg's fault spin.
 const STRING_OP_FAULT_DEMOS: &[&str] = &["\"4:\".parse_nat()", "\"-1\".parse_nat()", "\"\".parse_nat()"];
 
 /// `u64::MAX` and one past it, which saturates on the reference and rxm. At default caps the unary TM
@@ -5023,9 +5255,9 @@ fn lambda_refuses_the_operand_order_demos_the_strict_legs_run() {
 }
 
 #[test]
-fn string_op_letters_run_on_lambda_and_binary_while_unary_overflows() {
+fn string_op_letters_run_on_every_leg_but_unary() {
     for src in ["\"hello\" + \" \" + \"world\"", "\"ab\" < \"b\"", "'a' < 'b'", "\"héllo\".len()"] {
-        assert_letters_run_on_lambda_and_binary(src);
+        assert_letters_run_on_every_leg_but_unary(src);
     }
 }
 
@@ -5094,6 +5326,13 @@ fn wide_parses_overflow_unary_and_exhaust_binary_steps() {
             .unwrap_or_else(|outcome| panic!("binary TM did not start on {src}: {outcome:?}"));
         assert!(matches!(binary.run, TmRun::HitCap), "binary TM on {src}: {:?}", binary.run);
         assert_eq!(binary.steps, TM_DEFAULT_CAPS.steps, "binary TM on {src}");
+        // A cell holds a whole `u64` and the arithmetic is rxm's, so the symbolic TM saturates as the reference does.
+        let reference = run(src).unwrap_or_else(|e| panic!("the reference refused {src}: {e:?}"));
+        let symbolic = symbolic_leg(src, &core, TM_DEFAULT_CAPS);
+        let SymbolicRun::Ran { outcome, .. } = symbolic else {
+            panic!("the symbolic TM did not run {src}: {symbolic:?}")
+        };
+        assert_eq!(decode_rxm_reason(&outcome, &reference).ok(), Some(reference), "symbolic TM on {src}");
     }
 }
 
@@ -5223,7 +5462,7 @@ fn a_rebound_capture_in_a_helper_reached_only_from_an_unused_root_does_not_preve
 // The optimized form
 //
 // `RxmForm::Optimized` runs `tm::known_closures` and `tm::inline` before `defunc`, then `tm::cleanup`. It promises the
-// same value and the same first fault, so every list in this file is swept through it on rxm and both TMs.
+// same value and the same first fault, so every list in this file is swept through it on rxm and every TM.
 // ============================================================================================
 
 /// Programs the cleanup pass rewrites: a call to a later function, a self tail call that swaps its
@@ -5507,37 +5746,76 @@ enum Came {
     Static,
 }
 
-/// The legs `optimized_legs` runs, in its answer's order.
-const LEGS: [&str; 3] = ["rxm", "unary", "binary"];
+/// The legs `optimized_legs` runs, in its answer's order: rxm, then each machine kind in `MachineKind::ALL`'s
+/// order, which `optimized_agrees_on_every_demo_list` checks.
+const LEGS: [&str; 1 + MachineKind::ALL.len()] = ["rxm", "unary", "binary", "symbolic"];
 
-/// Runs `src`'s optimized program on rxm and both TMs and panics unless each leg gives the reference's
+/// Runs `src`'s optimized program on rxm and every TM and panics unless each leg gives the reference's
 /// value or, on rxm, its fault text. A leg may stop short of the reference only where the program as
 /// built stops short too, and never with another value. A faulting program's TMs get 20,000 steps.
-fn optimized_legs(language: Language, options: Options, src: &str) -> [Came; 3] {
+fn optimized_legs(language: Language, options: Options, src: &str) -> [Came; LEGS.len()] {
     let reference = run_with(language, options, src);
     let want = match reference {
         Ok(ref v) => Ok(v.observable()),
         Err(RunError::Runtime(ref e)) => Err(e.message.clone()),
-        Err(RunError::Static(_)) => return [Came::Static; 3],
+        Err(RunError::Static(_)) => return [Came::Static; LEGS.len()],
     };
     let prog = parsed_with(language, options, src, &reference);
     let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in {src:?}: {e:?}"));
-    let core = desugar(&prog);
+    optimized_core_legs(src, &desugar(&prog), &ty, &want)
+}
+
+/// How a TM run ends: the value, read by the program's type, and the steps, or what stopped it short.
+type TmEnd = Result<(Option<Value>, u64), Came>;
+
+/// How `prog`, of type `ty`, ends on `kind`'s machine under `caps`, laid out with the `Call` frames `config`
+/// picks. The symbolic machine has `RegTapes::Auto`'s register tapes and must be valid.
+fn tm_end(src: &str, prog: &Program, config: OptConfig, kind: MachineKind, ty: &Ty, caps: TmCaps) -> TmEnd {
+    match kind {
+        MachineKind::Unary | MachineKind::Binary => {
+            match run_tm_described_program_with(prog, config, char_encoding(kind), ty.clone(), caps) {
+                Ok(d) => match &d.run {
+                    TmRun::Ran { tapes } => Ok((decode_tape_ty_opaque(tapes, ty, &*d.header.encoding()), d.steps)),
+                    TmRun::HitCap => Err(Came::Capped),
+                    TmRun::Overflow => Err(Came::Overflow),
+                    other => panic!("{src}: the {kind:?} TM ran to {other:?} under {config:?}"),
+                },
+                Err(TmRun::TooLarge) => Err(Came::TooLarge),
+                Err(other) => panic!("{src}: the {kind:?} TM refused with {other:?} under {config:?}"),
+            }
+        }
+        MachineKind::Symbolic => {
+            assert_symbolic_machine_is_valid(src, prog, config, RegTapes::Auto);
+            match run_symbolic_program_with(prog, config, RegTapes::Auto, caps).expect(AUTO_RESOLVES) {
+                SymbolicRun::Ran { outcome, steps } => Ok((decode_rxm_ty_opaque(&outcome, ty), steps)),
+                SymbolicRun::HitCap => Err(Came::Capped),
+                SymbolicRun::Overflow => Err(Came::Overflow),
+                SymbolicRun::TooLarge => Err(Came::TooLarge),
+                SymbolicRun::LowerError(e) => panic!("{src}: the {kind:?} TM refused a program with {e:?}"),
+            }
+        }
+    }
+}
+
+/// `optimized_legs` on `core`, of type `ty`, where `want` is the reference's value as `observable` gives it or
+/// its fault's text, and `src` names the program in a failure.
+fn optimized_core_legs(src: &str, core: &Core, ty: &Ty, want: &Result<Value, String>) -> [Came; LEGS.len()] {
     // A program refused as built may run optimized (known closures can lift the refusal), and then counts
     // as stopping short as built.
     let (built, optimized) =
-        match (lower_program_as(&core, RxmForm::AsBuilt), lower_program_as(&core, RxmForm::Optimized)) {
+        match (lower_program_as(core, RxmForm::AsBuilt), lower_program_as(core, RxmForm::Optimized)) {
             (Ok(built), Ok(optimized)) => (Some(built), optimized),
             (Err(_), Ok(optimized)) => (None, optimized),
             (Err(b), Err(o)) => {
                 assert_eq!(o, b, "refused optimized with another error than as built: {src}");
-                return [Came::Refused; 3];
+                return [Came::Refused; LEGS.len()];
             }
             (b, o) => panic!("{src}: lowers as built and not optimized:\n  as built={b:?}\n  optimized={o:?}"),
         };
     let rxm = match run_rxm(&optimized, RXM_CAPS) {
         RxmRun::Ran(outcome) => {
-            let got = decode_rxm_ty_opaque(&outcome, &ty);
+            assert!(want.is_ok(), "optimized rxm ran where the reference faults: {src}");
+            let got = decode_rxm_ty_opaque(&outcome, ty);
             assert_eq!(got.as_ref(), want.as_ref().ok(), "optimized rxm vs reference for: {src}");
             Came::Value
         }
@@ -5554,30 +5832,28 @@ fn optimized_legs(language: Language, options: Options, src: &str) -> [Came; 3] 
         }
     };
     let caps = if want.is_ok() { TM_DEFAULT_CAPS } else { TmCaps { steps: 20_000, cells: 20_000 } };
-    let mut legs = [rxm, Came::Capped, Came::Capped];
-    for (leg, kind) in legs.iter_mut().skip(1).zip([EncodingKind::Unary, EncodingKind::Binary]) {
-        let run = run_tm_described_program_as(&optimized, RxmForm::Optimized, kind, ty.clone(), caps);
-        *leg = match &run {
-            Ok(d) => match &d.run {
-                TmRun::Ran { tapes } => {
-                    let got = decode_tape_ty_opaque(tapes, &ty, &*d.header.encoding());
-                    assert_eq!(got.as_ref(), want.as_ref().ok(), "optimized {kind:?} TM vs reference for: {src}");
-                    Came::Value
-                }
-                TmRun::HitCap => Came::Capped,
-                TmRun::Overflow => Came::Overflow,
-                other => panic!("{src}: the optimized {kind:?} TM ran to {other:?}"),
-            },
-            Err(TmRun::TooLarge) => Came::TooLarge,
-            Err(other) => panic!("{src}: the optimized {kind:?} TM refused with {other:?}"),
-        };
+    // What `kind`'s machine comes to on `prog` in `form`, any value it gives checked against the reference's.
+    let came = |prog: &Program, form: RxmForm, kind: MachineKind| {
+        let config = OptConfig::for_level(form.level());
+        match tm_end(src, prog, config, kind, ty, caps) {
+            Ok((got, _)) => {
+                assert!(want.is_ok(), "the {form:?} {kind:?} TM halted where the reference faults: {src}");
+                assert_eq!(got.as_ref(), want.as_ref().ok(), "{form:?} {kind:?} TM vs reference for: {src}");
+                Came::Value
+            }
+            Err(short) => short,
+        }
+    };
+    let mut legs = [rxm; LEGS.len()];
+    for (leg, &kind) in legs.iter_mut().skip(1).zip(MachineKind::ALL) {
+        *leg = came(&optimized, RxmForm::Optimized, kind);
         if *leg != Came::Value && want.is_ok() {
             let built = built.as_ref().unwrap_or_else(|| {
                 panic!("the optimized {kind:?} TM came to {leg:?} on program refused as built: {src}")
             });
-            let as_built = run_tm_described_program(built, kind, ty.clone(), caps);
-            assert!(
-                !matches!(&as_built, Ok(d) if matches!(d.run, TmRun::Ran { .. })),
+            assert_ne!(
+                came(built, RxmForm::AsBuilt, kind),
+                Came::Value,
                 "the optimized {kind:?} TM came to {leg:?} where the program as built ran: {src}"
             );
         }
@@ -5585,11 +5861,13 @@ fn optimized_legs(language: Language, options: Options, src: &str) -> [Came; 3] 
     legs
 }
 
-/// Every list, optimized, agrees with the reference on rxm and both TMs, and the outcomes the pass is
+/// Every list, optimized, agrees with the reference on rxm and every TM, and the outcomes the pass is
 /// meant to move do move: a program that caps or overflows as built finishes optimized. The summary it
 /// prints is what each list does optimized on each leg.
 #[test]
 fn optimized_agrees_on_every_demo_list() {
+    let kinds = MachineKind::ALL.iter().map(|k| k.name());
+    assert!(LEGS[1..].iter().copied().eq(kinds), "`LEGS` names {LEGS:?}, not rxm and every machine kind in order");
     let mut seen: std::collections::BTreeMap<(&str, &str), std::collections::BTreeMap<Came, usize>> =
         std::collections::BTreeMap::new();
     let mut order: Vec<&str> = Vec::new();
@@ -5614,6 +5892,15 @@ fn optimized_agrees_on_every_demo_list() {
     only("ML_TM_CAPPED", "unary", &[(Came::Value, 2 * ML_TM_CAPPED.len())]);
     only("ML_TM_CAPPED", "binary", &[(Came::Value, 2 * ML_TM_CAPPED.len())]);
     only("STRING_OP_WIDE_DEMOS", "binary", &[(Came::Value, 1), (Came::Overflow, 1)]);
+    // The symbolic machine has no field to overflow and finishes every swept program rxm finishes, so it
+    // comes to rxm's outcome on every list, a fault spinning to its cap as a fault does on every TM.
+    for list in &order {
+        let mut want: std::collections::BTreeMap<Came, usize> = std::collections::BTreeMap::new();
+        for (&came, &n) in &seen[&(*list, "rxm")] {
+            *want.entry(if came == Came::Fault { Came::Capped } else { came }).or_default() += n;
+        }
+        assert_eq!(seen[&(*list, "symbolic")], want, "{list} on symbolic");
+    }
     // Refused as built, a nested function used as a value where its extra is rebound: optimized, `known_closures`
     // calls the known closure directly, with the value it read.
     let src = "fn ap(f, v) { f(v) } fn p(n) { fn g(x) { x + n } let n = 100; ap(g, 1) } p(5)";
@@ -5638,10 +5925,10 @@ fn optimized_agrees_on_every_demo_list() {
 
 /// `O1`, each pass alone over `O0` and each pass left out of `O2` agree with the reference on rxm over
 /// every swept program, as `optimized_agrees_on_every_demo_list` holds `O2` to, and `live-frames` alone
-/// does on the binary TM. A run may stop short only where the program as built does. Neither `O1` nor any
-/// of its passes alone adds an instruction, nor they or `tco` alone a register; `cse` alone finds nothing
-/// as built, where each operand is lowered into a register of its own, and `cycle-copies` finds nothing
-/// without `tco`. `O2` with and without `live-frames` lower to the same rxm program: the copy check reads
+/// does on the binary and symbolic TMs. A run may stop short only where the program as built does. Neither
+/// `O1` nor any of its passes alone adds an instruction, nor they or `tco` alone a register; `cse` alone
+/// finds nothing as built, where each operand is lowered into a register of its own, and `cycle-copies`
+/// finds nothing without `tco`. `O2` with and without `live-frames` lower to the same rxm program: the copy check reads
 /// the frames, but no swept program's copies fit one layout's machine and not the other's.
 #[test]
 fn every_pass_alone_and_left_out_agrees_with_the_reference() {
@@ -5653,7 +5940,7 @@ fn every_pass_alone_and_left_out_agrees_with_the_reference() {
         let mut left_out = OptConfig::for_level(OptLevel::O2);
         left_out.disable(pass);
         let o2 = pass.level() == OptLevel::O2;
-        // `live-frames` alone rewrites no rxm, so it lowers as built; it runs on the binary TM below.
+        // `live-frames` alone rewrites no rxm, so it lowers as built; it runs on two TMs below.
         if pass != OptPass::LiveFrames {
             configs.push((format!("{} alone", pass.name()), alone, o2, o2 && pass != OptPass::Tco));
         }
@@ -5669,7 +5956,8 @@ fn every_pass_alone_and_left_out_agrees_with_the_reference() {
     });
     let mut live_frames = OptConfig::default();
     live_frames.enable(OptPass::LiveFrames);
-    let (mut rxm_runs, mut tm_runs) = (0, 0);
+    let tm_kinds = [MachineKind::Binary, MachineKind::Symbolic];
+    let (mut rxm_runs, mut tm_runs) = (0, [0; 2]);
     for program in swept_programs() {
         let src = &program.src;
         let reference = run_with(program.language, program.options, src);
@@ -5709,6 +5997,7 @@ fn every_pass_alone_and_left_out_agrees_with_the_reference() {
             }
             match run_rxm(&lowered, RXM_CAPS) {
                 RxmRun::Ran(outcome) => {
+                    assert!(want.is_ok(), "{name} ran on rxm where the reference faults: {src}");
                     let got = decode_rxm_ty_opaque(&outcome, &ty);
                     assert_eq!(got.as_ref(), want.as_ref().ok(), "{name} on rxm vs reference for: {src}");
                 }
@@ -5724,32 +6013,38 @@ fn every_pass_alone_and_left_out_agrees_with_the_reference() {
             continue;
         }
         let caps = if want.is_ok() { TM_DEFAULT_CAPS } else { TmCaps { steps: 20_000, cells: 20_000 } };
-        let kind = EncodingKind::Binary;
-        let live = run_tm_described_program_with(built, live_frames, kind, ty.clone(), caps);
-        if let Ok(DescribedRun { run: TmRun::Ran { tapes }, header, .. }) = &live {
-            let got = decode_tape_ty_opaque(tapes, &ty, &*header.encoding());
-            assert_eq!(got.as_ref(), want.as_ref().ok(), "live-frames alone on the binary TM vs reference for: {src}");
-        } else {
-            let full = run_tm_described_program(built, kind, ty.clone(), caps);
-            assert!(
-                !matches!(&full, Ok(d) if matches!(d.run, TmRun::Ran { .. })),
-                "live-frames alone stops short on the binary TM where full-bank frames run: {src}"
-            );
+        for (runs, kind) in tm_runs.iter_mut().zip(tm_kinds) {
+            match tm_end(src, built, live_frames, kind, &ty, caps) {
+                Ok((got, _)) => {
+                    assert!(
+                        want.is_ok(),
+                        "live-frames alone, the {kind:?} TM halted where the reference faults: {src}"
+                    );
+                    assert_eq!(got.as_ref(), want.as_ref().ok(), "live-frames alone, {kind:?} vs reference for: {src}");
+                }
+                Err(_) => assert!(
+                    tm_end(src, built, OptConfig::default(), kind, &ty, caps).is_err(),
+                    "live-frames alone stops short on the {kind:?} TM where full-bank frames run: {src}"
+                ),
+            }
+            *runs += 1;
         }
-        tm_runs += 1;
     }
-    eprintln!("{rxm_runs} rxm runs over {} configs, {tm_runs} binary TM runs with live-frames alone", configs.len());
-    assert!(rxm_runs > 10_000 && tm_runs > 100, "{rxm_runs} rxm runs, {tm_runs} TM runs");
+    let tm_runs: Vec<_> = tm_kinds.iter().map(|k| k.name()).zip(tm_runs).collect();
+    eprintln!("{rxm_runs} rxm runs over {} configs, {tm_runs:?} TM runs with live-frames alone", configs.len());
+    assert!(rxm_runs > 10_000 && tm_runs.iter().all(|&(_, n)| n > 100), "{rxm_runs} rxm runs, {tm_runs:?} TM runs");
 }
 
-/// `O1`, `O2`, each pass alone over `O0` and each pass left out of `O2` agree with the reference on both TMs
+/// `O1`, `O2`, each pass alone over `O0` and each pass left out of `O2` agree with the reference on every TM
 /// over every swept program, each machine laid out with its config's frames, as
 /// `every_pass_alone_and_left_out_agrees_with_the_reference` holds them to on rxm. A run may stop short only
 /// where the program as built stops short too. `O1`, each `O1` pass alone, `O2` with its live-`Loc` frames
 /// and `O2` without `live-frames` take no more steps than as built: the program as built is held to one step
-/// fewer than the config's run took, each at its own fitted width, and must not end.
+/// fewer than the config's run took, each at its own fitted width, and must not end. `copy-prop` alone is
+/// held only to 5% more on the symbolic machine where registers share a tape: a forwarded copy's reads move
+/// to another register, which can cost a walk along that tape, and change which registers share it.
 #[test]
-#[ignore = "slow tier: every pass config on both TMs over every swept program"]
+#[ignore = "slow tier: every pass config on every TM over every swept program"]
 fn every_pass_alone_and_left_out_agrees_on_the_tms() {
     // `(name, config, whether it may take more steps than as built)`
     let mut configs = vec![
@@ -5764,8 +6059,16 @@ fn every_pass_alone_and_left_out_agrees_on_the_tms() {
         configs.push((format!("{} alone", pass.name()), alone, pass.level() == OptLevel::O2));
         configs.push((format!("O2 without {}", pass.name()), left_out, pass != OptPass::LiveFrames));
     }
-    let ends = |run: &Result<DescribedRun, TmRun>| matches!(run, Ok(d) if matches!(d.run, TmRun::Ran { .. }));
-    let (mut runs, mut held) = (0, 0);
+    let mut copy_prop = OptConfig::default();
+    copy_prop.enable(OptPass::CopyProp);
+    let shares_a_tape = |prog: &Program| {
+        let reg_tapes = resolve_reg_tapes(prog, RegTapes::Auto).expect(AUTO_RESOLVES);
+        let machine = lower_symbolic(prog, reg_tapes).expect("under the state ceiling").machine;
+        machine.tapes.iter().any(|role| matches!(role, TapeRole::Shared(_)))
+    };
+    // The machines run and those held to the steps as built, for each kind.
+    let (mut runs, mut held) = ([0; MachineKind::ALL.len()], [0; MachineKind::ALL.len()]);
+    let mut slower = 0;
     for program in swept_programs() {
         let src = &program.src;
         let reference = run_with(program.language, program.options, src);
@@ -5781,46 +6084,60 @@ fn every_pass_alone_and_left_out_agrees_on_the_tms() {
         // A faulting program's machine spins on the fault, so it gets 20,000 steps.
         let caps = if want.is_ok() { TM_DEFAULT_CAPS } else { TmCaps { steps: 20_000, cells: 20_000 } };
         // Each machine once: configs that lower to the same program in the same frames share a run.
-        let mut seen: Vec<(Program, bool, EncodingKind, Result<DescribedRun, TmRun>)> = Vec::new();
+        let mut seen: Vec<(Program, bool, MachineKind, TmEnd)> = Vec::new();
         for (name, config, may_slow) in &configs {
             let Ok(lowered) = lower_program_with(&core, *config) else { continue };
             let live = config.is_enabled(OptPass::LiveFrames);
-            for kind in [EncodingKind::Unary, EncodingKind::Binary] {
+            for ((runs, held), &kind) in runs.iter_mut().zip(&mut held).zip(MachineKind::ALL) {
                 let known = seen.iter().position(|(p, l, k, _)| *p == lowered && *l == live && *k == kind);
                 let at = known.unwrap_or_else(|| {
-                    let run = run_tm_described_program_with(&lowered, *config, kind, ty.clone(), caps);
-                    seen.push((lowered.clone(), live, kind, run));
+                    let end = tm_end(src, &lowered, *config, kind, &ty, caps);
+                    seen.push((lowered.clone(), live, kind, end));
                     seen.len() - 1
                 });
-                let run = &seen[at].3;
-                runs += usize::from(known.is_none());
-                if let Ok(DescribedRun { run: TmRun::Ran { tapes }, header, .. }) = run {
-                    let got = decode_tape_ty_opaque(tapes, &ty, &*header.encoding());
+                let end = &seen[at].3;
+                *runs += usize::from(known.is_none());
+                if let Ok((got, _)) = end {
+                    assert!(want.is_ok(), "{name}: the {kind:?} TM halted where the reference faults: {src}");
                     assert_eq!(got.as_ref(), want.as_ref().ok(), "{name} on the {kind:?} TM vs reference for: {src}");
                 }
                 let Some(built) = &built else { continue };
-                match run {
-                    Ok(d) if ends(run) && want.is_ok() && !may_slow && lowered != *built => {
-                        let caps = TmCaps { steps: d.steps - 1, ..TM_DEFAULT_CAPS };
-                        let before = run_tm_described_program(built, kind, ty.clone(), caps);
+                let as_built = |caps| tm_end(src, built, OptConfig::default(), kind, &ty, caps);
+                match end {
+                    Ok((_, steps)) if want.is_ok() && !may_slow && lowered != *built => {
+                        let before = as_built(TmCaps { steps: steps - 1, ..TM_DEFAULT_CAPS });
+                        if kind == MachineKind::Symbolic && *config == copy_prop && shares_a_tape(built) {
+                            if let Ok((_, before)) = before {
+                                slower += 1;
+                                assert!(
+                                    steps * 100 <= before * 105,
+                                    "{name}: {steps} steps on the {kind:?} TM, over 5% more than the {before} as built: {src}"
+                                );
+                            }
+                            continue;
+                        }
                         assert!(
-                            !ends(&before),
-                            "{name}: the {kind:?} TM as built ends in fewer than {} steps: {src}",
-                            d.steps
+                            before.is_err(),
+                            "{name}: the {kind:?} TM as built ends in fewer than {steps} steps: {src}"
                         );
-                        held += 1;
+                        *held += 1;
                     }
-                    _ if ends(run) => {}
-                    _ => {
-                        let before = run_tm_described_program(built, kind, ty.clone(), caps);
-                        assert!(!ends(&before), "{name} stops short on the {kind:?} TM where as built it ends: {src}");
+                    Ok(_) => {}
+                    Err(_) => {
+                        let before = as_built(caps);
+                        assert!(before.is_err(), "{name} stops short on the {kind:?} TM where as built it ends: {src}");
                     }
                 }
             }
         }
     }
-    eprintln!("{runs} TM runs over {} configs, {held} held to the steps as built", configs.len());
-    assert!(runs > 10_000 && held > 1_000, "{runs} TM runs, {held} held");
+    let tally: Vec<_> = MachineKind::ALL.iter().map(|k| k.name()).zip(runs.into_iter().zip(held)).collect();
+    eprintln!("(runs, held to the steps as built) over {} configs: {tally:?}; {slower} slower", configs.len());
+    assert!(tally.iter().all(|&(_, (runs, held))| runs > 10_000 && held > 1_000), "{tally:?}");
+    assert!(
+        slower > 0,
+        "`copy-prop` alone costs no step where registers share a tape, so hold it as every other config is"
+    );
 }
 
 /// `SWEPT` names every `&[&str]` constant in this file, each once, so a list added later is swept too,
@@ -5873,9 +6190,22 @@ fn optimize_demos_keep_their_values_and_faults() {
         let core = desugar(&parsed(Language::Redextape, src, &reference));
         let optimized = lower_program_as(&core, RxmForm::Optimized).unwrap();
         assert_eq!(run_rxm(&optimized, RXM_CAPS), RxmRun::Fault(message.to_owned()), "{src}");
-        for kind in [EncodingKind::Unary, EncodingKind::Binary] {
-            let run = run_tm_described_program_as(&optimized, RxmForm::Optimized, kind, Ty::Nat, caps).unwrap().run;
-            assert!(matches!(run, TmRun::HitCap), "{src} on the {kind:?} TM: {run:?}");
+        for &kind in MachineKind::ALL {
+            let (spins, run) = match kind {
+                MachineKind::Unary | MachineKind::Binary => {
+                    let run =
+                        run_tm_described_program_as(&optimized, RxmForm::Optimized, char_encoding(kind), Ty::Nat, caps)
+                            .unwrap()
+                            .run;
+                    (matches!(run, TmRun::HitCap), format!("{run:?}"))
+                }
+                MachineKind::Symbolic => {
+                    let config = OptConfig::for_level(OptLevel::O2);
+                    let run = run_symbolic_program_with(&optimized, config, RegTapes::Auto, caps).expect(AUTO_RESOLVES);
+                    (matches!(run, SymbolicRun::HitCap), format!("{run:?}"))
+                }
+            };
+            assert!(spins, "{src} on the {kind:?} TM: {run}");
         }
         assert!(matches!(run_lambda(&core, 20_000), LambdaRun::HitCap), "λ gave a value: {src}");
     }
@@ -5910,7 +6240,7 @@ fn optimize_demos_stay_synced_with_every_copy() {
 
 /// The constant-folding demos agree on every leg as built, and optimized keep their values on rxm, the
 /// two constant expressions folding to an `li` and a `halt`. The fault demos fault on rxm in both forms
-/// with the reference's text, and the optimized TMs spin.
+/// with the reference's text, and every optimized TM spins.
 #[test]
 fn const_fold_demos_keep_their_values_and_faults() {
     let want = [2i64, 5, 18, 17, 42, 7, 51, 41];
@@ -5958,9 +6288,9 @@ fn const_fold_demos_keep_their_values_and_faults() {
             assert_eq!(run_rxm(&prog, RXM_CAPS), RxmRun::Fault(message.to_owned()), "{src} ({form:?})");
         }
         let optimized = lower_program_as(&core, RxmForm::Optimized).unwrap();
-        for kind in [EncodingKind::Unary, EncodingKind::Binary] {
-            let run = run_tm_described_program(&optimized, kind, Ty::Nat, caps).unwrap().run;
-            assert!(matches!(run, TmRun::HitCap), "{src} on the {kind:?} TM: {run:?}");
+        for &kind in MachineKind::ALL {
+            let end = tm_end(src, &optimized, OptConfig::default(), kind, &Ty::Nat, caps);
+            assert_eq!(end, Err(Came::Capped), "{src} on the {kind:?} TM");
         }
     }
 }
@@ -6180,27 +6510,47 @@ fn optimized_never_takes_more_steps() {
         let reference = run_with(program.language, program.options, src);
         let Ok(_) = reference else { continue };
         let ty = result_type(&parsed_with(program.language, program.options, src, &reference)).unwrap();
-        for kind in [EncodingKind::Unary, EncodingKind::Binary] {
-            let ends = |run: &Result<redextape_core::tm::DescribedRun, TmRun>| matches!(run, Ok(d) if matches!(d.run, TmRun::Ran { .. }));
-            let after = run_tm_described_program(&cleaned, kind, ty.clone(), TM_DEFAULT_CAPS);
-            let (before, why) = match &after {
-                Ok(d) if ends(&after) => {
-                    let caps = TmCaps { steps: d.steps - 1, ..TM_DEFAULT_CAPS };
-                    let before = run_tm_described_program(&built.program, kind, ty.clone(), caps);
-                    (before, format!("ends in fewer than the {} steps cleaned", d.steps))
+        for &kind in MachineKind::ALL {
+            let (ends, why) = match kind {
+                MachineKind::Unary | MachineKind::Binary => {
+                    let encoding = char_encoding(kind);
+                    let ends = |run: &Result<redextape_core::tm::DescribedRun, TmRun>| matches!(run, Ok(d) if matches!(d.run, TmRun::Ran { .. }));
+                    let after = run_tm_described_program(&cleaned, encoding, ty.clone(), TM_DEFAULT_CAPS);
+                    let (before, why) = match &after {
+                        Ok(d) if ends(&after) => {
+                            let caps = TmCaps { steps: d.steps - 1, ..TM_DEFAULT_CAPS };
+                            let before = run_tm_described_program(&built.program, encoding, ty.clone(), caps);
+                            (before, format!("ends in fewer than the {} steps cleaned", d.steps))
+                        }
+                        _ => (
+                            run_tm_described_program(&built.program, encoding, ty.clone(), TM_DEFAULT_CAPS),
+                            "ends where the cleaned program does not".to_owned(),
+                        ),
+                    };
+                    (ends(&before), why)
                 }
-                _ => (
-                    run_tm_described_program(&built.program, kind, ty.clone(), TM_DEFAULT_CAPS),
-                    "ends where the cleaned program does not".to_owned(),
-                ),
+                MachineKind::Symbolic => {
+                    let run =
+                        |prog: &Program, caps| run_symbolic_program(prog, RegTapes::Auto, caps).expect(AUTO_RESOLVES);
+                    let (before, why) = match run(&cleaned, TM_DEFAULT_CAPS) {
+                        SymbolicRun::Ran { steps, .. } => (
+                            run(&built.program, TmCaps { steps: steps - 1, ..TM_DEFAULT_CAPS }),
+                            format!("ends in fewer than the {steps} steps cleaned"),
+                        ),
+                        _ => {
+                            (run(&built.program, TM_DEFAULT_CAPS), "ends where the cleaned program does not".to_owned())
+                        }
+                    };
+                    (matches!(before, SymbolicRun::Ran { .. }), why)
+                }
             };
-            assert!(!ends(&before), "{kind:?}: the program as built {why}: {src}");
+            assert!(!ends, "{kind:?}: the program as built {why}: {src}");
         }
     }
 }
 
 /// Copying a cycle costs no step on any leg: over every swept program a copy changes, the cleanup with
-/// `cycle-copies` takes no more rxm steps than without, and no more on either TM, at `O2` with live-`Loc`
+/// `cycle-copies` takes no more rxm steps than without, and no more on any TM, at `O2` with live-`Loc`
 /// frames and without `live-frames` with full-bank ones, each program at its own fitted width. A copy holds
 /// no call, since a copied call is a new call site, which the TMs pay for.
 #[test]
@@ -6228,20 +6578,11 @@ fn copies_cost_no_step_on_any_leg() {
             }
             let Ok(_) = reference else { continue };
             let ty = result_type(&parsed_with(program.language, program.options, src, &reference)).unwrap();
-            for kind in [EncodingKind::Unary, EncodingKind::Binary] {
-                let steps = |prog: &Program| match run_tm_described_program_with(
-                    prog,
-                    config,
-                    kind,
-                    ty.clone(),
-                    TM_DEFAULT_CAPS,
-                ) {
-                    Ok(d) if matches!(d.run, TmRun::Ran { .. }) => Some(d.steps),
-                    _ => None,
-                };
-                if let Some(before) = steps(&without) {
-                    let after =
-                        steps(&with).unwrap_or_else(|| panic!("{kind:?} {config:?}: the copies do not end: {src}"));
+            for &kind in MachineKind::ALL {
+                let steps = |prog: &Program| tm_end(src, prog, config, kind, &ty, TM_DEFAULT_CAPS).map(|(_, n)| n);
+                if let Ok(before) = steps(&without) {
+                    let after = steps(&with)
+                        .unwrap_or_else(|came| panic!("{kind:?} {config:?}: the copies come to {came:?}: {src}"));
                     assert!(after <= before, "{kind:?} {config:?}: {after} steps with copies, {before} without: {src}");
                 }
             }
@@ -6254,7 +6595,8 @@ fn copies_cost_no_step_on_any_leg() {
 /// A TM's states never fall as the field widens, which lets `cleanup` check its copies at one width: over
 /// the tail-call and constant-folding demos optimized, each encoding in each frame layout at each width the
 /// fitted search tries builds at least the states it built at the width before, and once a width is refused
-/// so is every wider.
+/// so is every wider. Nor does the symbolic machine, on a shared tape or on tapes of their own, build more
+/// states than an encoding at its narrowest, which lets `cleanup` check its copies on the encodings alone.
 #[test]
 fn tm_states_never_fall_as_the_width_grows() {
     use redextape_core::tm::build::{MAX_FIELD_WIDTH, MIN_FIELD_WIDTH};
@@ -6263,6 +6605,7 @@ fn tm_states_never_fall_as_the_width_grows() {
         std::iter::successors(Some(MIN_FIELD_WIDTH), |w| (w * 2 <= MAX_FIELD_WIDTH).then_some(w * 2)).collect();
     for src in TAIL_CALL_CSE_DEMOS.iter().chain(CONST_FOLD_DEMOS) {
         let prog = lower_program_as(&core_of(src), RxmForm::Optimized).unwrap();
+        // A field width is a char machine's; the symbolic machine has none.
         for (&kind, mode) in
             EncodingKind::ALL.iter().flat_map(|k| [FrameMode::FullBank, FrameMode::LiveLocs].map(|m| (k, m)))
         {
@@ -6271,6 +6614,14 @@ fn tm_states_never_fall_as_the_width_grows() {
                 .map(|&w| lower_tm_guarded_with(&prog, &*kind.at(w), mode).map_or(usize::MAX, |(m, _)| m.states.len()))
                 .collect();
             assert!(states.windows(2).all(|p| p[0] <= p[1]), "{kind:?} {mode:?} {states:?}: {src}");
+            for reg_tapes in [resolve_reg_tapes(&prog, RegTapes::Auto).expect(AUTO_RESOLVES), 1] {
+                let symbolic = lower_symbolic_with(&prog, reg_tapes, mode).expect("under the ceiling").machine.states;
+                assert!(
+                    symbolic.len() <= states[0],
+                    "{} at {reg_tapes}, {kind:?} {mode:?} {states:?}: {src}",
+                    symbolic.len()
+                );
+            }
         }
     }
 }
@@ -6467,7 +6818,7 @@ fn optimized_keeps_faulting_instructions_in_order() {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
 
-    /// This file's generators, optimized, agree with the reference on rxm and both TMs.
+    /// This file's generators, optimized, agree with the reference on rxm and every TM.
     #[test]
     fn optimized_agrees_on_generated_programs(src in prop_oneof![
         arb_expr_below(8),
@@ -6567,6 +6918,7 @@ fn three_way_oracle_on_known_closures() {
         let caps = TmCaps { steps: 20_000, cells: 20_000 };
         assert!(matches!(run_tm_fitted(&core, &Unary::default(), caps).0, TmRun::HitCap), "{src}");
         assert!(matches!(run_tm_fitted(&core, &Binary::default(), caps).0, TmRun::HitCap), "{src}");
+        assert!(matches!(symbolic_leg(src, &core, caps), SymbolicRun::HitCap), "{src}");
         let LambdaRun::Reduced(nf) = run_lambda(&core, MAX_REDUCTION_STEPS) else { panic!("λ: {src}") };
         assert_eq!(decode(&nf, &Value::Int(0)), Some(Value::Int(3)), "λ: {src}");
     }
@@ -6583,12 +6935,12 @@ fn known_closure_demos_stay_synced_with_every_copy() {
     ]);
 }
 
-/// Neither TM takes more steps on the optimized program than on the as-built one, wherever the as-built
-/// one runs to a value. rxm's own count is not held: a copy can run more rxm instructions than the
+/// No TM takes more steps on the optimized program than on the as-built one, wherever the as-built one
+/// runs to a value. rxm's own count is not held: a copy can run more rxm instructions than the
 /// dispatch it replaces and still take fewer TM steps.
 #[test]
 fn known_closures_never_take_more_steps() {
-    let mut compared = 0;
+    let mut compared = [0; MachineKind::ALL.len()];
     for program in swept_programs() {
         let src = &program.src;
         let reference = run_with(program.language, program.options, src);
@@ -6604,27 +6956,41 @@ fn known_closures_never_take_more_steps() {
         if built == optimized {
             continue;
         }
-        for kind in [EncodingKind::Unary, EncodingKind::Binary] {
-            let Ok(before @ DescribedRun { run: TmRun::Ran { .. }, .. }) =
-                run_tm_described_program(&built, kind, ty.clone(), TM_DEFAULT_CAPS)
-            else {
-                continue;
+        for (compared, &kind) in compared.iter_mut().zip(MachineKind::ALL) {
+            let (before, after) = match kind {
+                MachineKind::Unary | MachineKind::Binary => {
+                    let encoding = char_encoding(kind);
+                    let Ok(before @ DescribedRun { run: TmRun::Ran { .. }, .. }) =
+                        run_tm_described_program(&built, encoding, ty.clone(), TM_DEFAULT_CAPS)
+                    else {
+                        continue;
+                    };
+                    let after = run_tm_described_program(&optimized, encoding, ty.clone(), TM_DEFAULT_CAPS)
+                        .unwrap_or_else(|e| panic!("{kind:?}: {src}: {e:?}"));
+                    assert!(matches!(after.run, TmRun::Ran { .. }), "{kind:?}: {src}: {:?}", after.run);
+                    (before.steps, after.steps)
+                }
+                MachineKind::Symbolic => {
+                    let run = |prog: &Program| {
+                        run_symbolic_program(prog, RegTapes::Auto, TM_DEFAULT_CAPS).expect(AUTO_RESOLVES)
+                    };
+                    let SymbolicRun::Ran { steps: before, .. } = run(&built) else { continue };
+                    let after = run(&optimized);
+                    let SymbolicRun::Ran { steps: after, .. } = after else { panic!("{kind:?}: {src}: {after:?}") };
+                    (before, after)
+                }
             };
-            let after = run_tm_described_program(&optimized, kind, ty.clone(), TM_DEFAULT_CAPS)
-                .unwrap_or_else(|e| panic!("{kind:?}: {src}: {e:?}"));
-            assert!(matches!(after.run, TmRun::Ran { .. }), "{kind:?}: {src}: {:?}", after.run);
             assert!(
-                after.steps <= before.steps,
-                "{kind:?} ({:?}, {:?}): {} steps optimized, {} as built, for: {src}",
+                after <= before,
+                "{kind:?} ({:?}, {:?}): {after} steps optimized, {before} as built, for: {src}",
                 program.language,
                 program.options,
-                after.steps,
-                before.steps
             );
-            compared += 1;
+            *compared += 1;
         }
     }
-    assert!(compared > 50, "only {compared} programs changed");
+    eprintln!("runs compared on each of {:?}: {compared:?}", MachineKind::ALL);
+    assert!(compared.iter().all(|&n| n > 50), "too few programs changed: {compared:?} of {:?}", MachineKind::ALL);
 }
 
 /// Programs whose call sites keep few of their function's locals live, so live-`Loc` frames save part
@@ -6675,15 +7041,16 @@ fn live_loc_frame_demos_stay_synced_with_every_copy() {
     );
 }
 
-/// Live-`Loc` frames take no more steps than full-bank frames on either TM, wherever a program runs to a
-/// value with full-bank frames, at the width full-bank frames fit: both the cleaned program as built and
-/// the optimized one, whose `inline` leaves other calls. Measured over every swept program: a frame
-/// that saves fewer fields does less work, but each field's cost depends on its slot.
+/// Live-`Loc` frames take no more steps than full-bank frames on any TM, wherever a program runs to a
+/// value with full-bank frames, on a char machine at the width full-bank frames fit: both the cleaned
+/// program as built and the optimized one, whose `inline` leaves other calls. Measured over every swept
+/// program: a frame that saves fewer fields does less work, but each field's cost depends on its slot.
 #[test]
 fn live_loc_frames_never_take_more_steps() {
-    // For the cleaned then the optimized program: the runs compared, those that took fewer steps, and
-    // the total steps over the compared runs, `[full-bank, live]` for unary then binary.
-    let mut tally = [(0, 0, [[0u64; 2]; 2]); 2];
+    // For the cleaned then the optimized program, on each machine kind: the runs compared, those that took
+    // fewer steps, and the total steps over the compared runs, `[full-bank, live]`.
+    let mut tally = [[(0, 0, [0u64; 2]); MachineKind::ALL.len()]; 2];
+    let live_frames = OptConfig::for_level(OptLevel::O2);
     for program in swept_programs() {
         let Some(built) = swept_lowering(&program) else { continue };
         let src = &program.src;
@@ -6692,41 +7059,121 @@ fn live_loc_frames_never_take_more_steps() {
         let ty = result_type(&parsed_with(program.language, program.options, src, &reference)).unwrap();
         let (ast, _) = program.language.parse_with(src, ParseFor::Run, program.options);
         let optimized = lower_program_as(&desugar(&ast.unwrap()), RxmForm::Optimized).unwrap();
-        for ((compared, fewer, totals), prog) in tally.iter_mut().zip([cleanup(built).program, optimized]) {
-            for (total, kind) in totals.iter_mut().zip([EncodingKind::Unary, EncodingKind::Binary]) {
-                let Ok(full @ DescribedRun { run: TmRun::Ran { .. }, .. }) =
-                    run_tm_described_program(&prog, kind, ty.clone(), TM_DEFAULT_CAPS)
-                else {
-                    continue;
+        for (kinds, prog) in tally.iter_mut().zip([cleanup(built).program, optimized]) {
+            for ((compared, fewer, total), &kind) in kinds.iter_mut().zip(MachineKind::ALL) {
+                // The full-bank run's steps, and the live-`Loc` run's where it ends within them.
+                let (full, live) = match kind {
+                    MachineKind::Unary | MachineKind::Binary => {
+                        let encoding = char_encoding(kind);
+                        let Ok(full @ DescribedRun { run: TmRun::Ran { .. }, .. }) =
+                            run_tm_described_program(&prog, encoding, ty.clone(), TM_DEFAULT_CAPS)
+                        else {
+                            continue;
+                        };
+                        let caps = TmCaps { steps: full.steps, ..TM_DEFAULT_CAPS };
+                        let live = run_tm_described_program_at_as(
+                            &prog,
+                            RxmForm::Optimized,
+                            encoding,
+                            ty.clone(),
+                            caps,
+                            full.header.width,
+                        )
+                        .unwrap_or_else(|e| panic!("{kind:?}: {src}: {e:?}"));
+                        (full.steps, matches!(live.run, TmRun::Ran { .. }).then_some(live.steps))
+                    }
+                    MachineKind::Symbolic => {
+                        let run = |config, caps| tm_end(src, &prog, config, kind, &ty, caps).map(|(_, steps)| steps);
+                        let Ok(full) = run(OptConfig::default(), TM_DEFAULT_CAPS) else { continue };
+                        (full, run(live_frames, TmCaps { steps: full, ..TM_DEFAULT_CAPS }).ok())
+                    }
                 };
-                let caps = TmCaps { steps: full.steps, ..TM_DEFAULT_CAPS };
-                let live = run_tm_described_program_at_as(
-                    &prog,
-                    RxmForm::Optimized,
-                    kind,
-                    ty.clone(),
-                    caps,
-                    full.header.width,
-                )
-                .unwrap_or_else(|e| panic!("{kind:?}: {src}: {e:?}"));
-                assert!(
-                    matches!(live.run, TmRun::Ran { .. }),
-                    "{kind:?}: live-`Loc` frames take more than the {} steps full-bank frames do: {src}",
-                    full.steps
-                );
+                let live = live.unwrap_or_else(|| {
+                    panic!("{kind:?}: live-`Loc` frames take more than the {full} steps full-bank frames do: {src}")
+                });
                 *compared += 1;
-                if live.steps < full.steps {
+                if live < full {
                     *fewer += 1;
                 }
-                *total = [total[0] + full.steps, total[1] + live.steps];
+                *total = [total[0] + full, total[1] + live];
             }
         }
     }
-    for (form, (compared, fewer, totals)) in ["cleaned", "optimized"].into_iter().zip(tally) {
-        eprintln!(
-            "{form}: {fewer} of {compared} runs took fewer steps; [full-bank, live] unary {:?}, binary {:?}",
-            totals[0], totals[1]
-        );
+    for (form, kinds) in ["cleaned", "optimized"].into_iter().zip(tally) {
+        for (kind, (compared, fewer, total)) in MachineKind::ALL.iter().zip(kinds) {
+            let of = format!("{form} on {kind:?}: {fewer} of {compared} runs took fewer steps");
+            eprintln!("{of}; [full-bank, live] {total:?}");
+            assert!(fewer > 100, "only {of}");
+        }
+    }
+}
+
+/// Live-`Loc` frames end every swept program as full-bank frames do on the symbolic machine, and take no
+/// more steps where it runs to a value, as built and optimized: with a tape per register, as far as `Auto`
+/// goes, with every register on one shared tape, and with half as many register tapes as `Auto` gives. Both
+/// layouts' machines pass `Machine::validate`, and the full-bank run ends as rxm does: a fault spins to the
+/// cap and an integer overflow halts in `overflow`. A machine too large at any count fails the test, since
+/// that is the state growth at low counts the roadmap records, and it should show. Measured, not proved: on
+/// a short shared tape a call can cost a step more, since the tag a full-bank frame pushes on the way to its
+/// first `Loc` goes on last in a live-`Loc` frame.
+#[test]
+fn live_frames_keep_the_outcome() {
+    let mut live_alone = OptConfig::default();
+    live_alone.enable(OptPass::LiveFrames);
+    let forms = [(RxmForm::AsBuilt, live_alone), (RxmForm::Optimized, OptConfig::for_level(OptLevel::O2))];
+    // For the program as built, then optimized: the runs compared, those that took fewer steps, and the
+    // total steps over them, full-bank then live.
+    let mut tally = [(0, 0, [0u64; 2]); 2];
+    for program in swept_programs() {
+        let src = &program.src;
+        let reference = run_with(program.language, program.options, src);
+        if matches!(reference, Err(RunError::Static(_))) {
+            continue;
+        }
+        let core = desugar(&parsed_with(program.language, program.options, src, &reference));
+        // A faulting program's machine spins on the fault, so it gets 20,000 steps.
+        let caps = if reference.is_ok() { TM_DEFAULT_CAPS } else { TmCaps { steps: 20_000, cells: 20_000 } };
+        for ((compared, fewer, totals), (form, config)) in tally.iter_mut().zip(forms) {
+            let Ok(prog) = lower_program_as(&core, form) else { continue };
+            let rxm = run_rxm(&prog, RXM_CAPS);
+            let half = resolve_reg_tapes(&prog, RegTapes::Auto).expect(AUTO_RESOLVES).div_ceil(2);
+            let mut counts = vec![RegTapes::Auto, RegTapes::Count(1)];
+            if half > 1 {
+                counts.push(RegTapes::Count(half));
+            }
+            for tapes in counts {
+                for frames in [OptConfig::default(), config] {
+                    assert_symbolic_machine_is_valid(src, &prog, frames, tapes);
+                }
+                let run = |config, caps| run_symbolic_program_with(&prog, config, tapes, caps).unwrap();
+                let full = run(OptConfig::default(), caps);
+                match (&full, &rxm) {
+                    (SymbolicRun::Ran { outcome, .. }, RxmRun::Ran(want)) => {
+                        assert_eq!(outcome, want, "{form:?} at {tapes:?} against rxm: {src}");
+                    }
+                    (SymbolicRun::Overflow, RxmRun::Fault(why)) if why == "integer overflow" => {}
+                    (SymbolicRun::HitCap, RxmRun::Fault(why)) if why != "integer overflow" => {}
+                    (SymbolicRun::HitCap, RxmRun::HitCap) => {}
+                    _ => panic!("{form:?} at {tapes:?}: {full:?} where rxm gives {rxm:?}: {src}"),
+                }
+                let SymbolicRun::Ran { outcome: want, steps: before } = &full else {
+                    assert_eq!(run(config, caps), full, "{form:?} at {tapes:?}: {src}");
+                    continue;
+                };
+                // A run that takes more steps ends as `HitCap`.
+                let live = run(config, TmCaps { steps: *before, ..caps });
+                let SymbolicRun::Ran { outcome, steps } = live else {
+                    panic!("{form:?} at {tapes:?}: {live:?} in the {before} steps full-bank frames take: {src}")
+                };
+                assert_eq!(outcome, *want, "{form:?} at {tapes:?}: {src}");
+                *compared += 1;
+                *fewer += usize::from(steps < *before);
+                *totals = [totals[0] + before, totals[1] + steps];
+            }
+        }
+    }
+    for (form, (compared, fewer, totals)) in ["as built", "optimized"].into_iter().zip(tally) {
+        eprintln!("{form}: {fewer} of {compared} runs took fewer steps; [full-bank, live] {totals:?}");
         assert!(fewer > 100, "{form}: only {fewer} of {compared} runs took fewer steps");
     }
 }
@@ -6763,7 +7210,7 @@ fn arb_known_closure_program() -> impl Strategy<Value = String> {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 16, ..ProptestConfig::default() })]
 
-    /// The generators above, and one nesting known closures, run optimized on rxm and both TMs.
+    /// The generators above, and one nesting known closures, run optimized on rxm and every TM.
     #[test]
     fn known_closures_agree_on_generated_programs(
         src in prop_oneof![arb_mutable_capture(), arb_map_fold(), arb_capturing_closure(), arb_known_closure_program()]
@@ -6838,7 +7285,7 @@ fn three_way_oracle_on_inlined_calls() {
     }
 }
 
-/// Each fault demo faults with the reference's text on rxm as built and optimized, and spins on both TMs
+/// Each fault demo faults with the reference's text on rxm as built and optimized, and spins on every TM
 /// in both forms.
 #[test]
 fn inlined_calls_keep_their_first_fault() {
@@ -6850,9 +7297,9 @@ fn inlined_calls_keep_their_first_fault() {
         for form in [RxmForm::AsBuilt, RxmForm::Optimized] {
             let program = lower_program_as(&core, form).unwrap();
             assert_eq!(run_rxm(&program, RXM_CAPS), RxmRun::Fault(message.to_owned()), "{src} ({form:?})");
-            for kind in [EncodingKind::Unary, EncodingKind::Binary] {
-                let run = run_tm_described_program(&program, kind, Ty::Nat, caps).unwrap().run;
-                assert!(matches!(run, TmRun::HitCap), "{src} ({form:?}) on the {kind:?} TM: {run:?}");
+            for &kind in MachineKind::ALL {
+                let end = tm_end(src, &program, OptConfig::default(), kind, &Ty::Nat, caps);
+                assert_eq!(end, Err(Came::Capped), "{src} ({form:?}) on the {kind:?} TM");
             }
         }
     }
@@ -6962,6 +7409,11 @@ fn lambda_can_skip_a_field_named_equality_never_demands() {
             let result = run_tm_fitted(&core, enc, TmCaps { steps: 20_000, cells: 20_000 }).0;
             assert!(matches!(result, TmRun::HitCap), "{src}: expected TM fault loop, got {result:?}");
         }
+        let symbolic = symbolic_leg(src, &core, TmCaps { steps: 20_000, cells: 20_000 });
+        assert!(
+            matches!(symbolic, SymbolicRun::HitCap),
+            "{src}: expected the symbolic TM's fault loop, got {symbolic:?}"
+        );
     }
 }
 
@@ -7011,8 +7463,8 @@ const OPTION_DEMOS: &[&str] = &[
     "Option::Some(1) == Option::None",
 ];
 
-/// λ stops at `MAX_REDUCTION_STEPS` on eight items of `sort` and sixteen of `concat`; the reference, both
-/// TM legs and the rxm interpreter finish.
+/// λ stops at `MAX_REDUCTION_STEPS` on eight items of `sort` and sixteen of `concat`; the reference, every
+/// TM leg and the rxm interpreter finish.
 const OPTION_LAMBDA_CAPPED_DEMOS: &[&str] =
     &["[1, 2, 3, 4, 5, 6, 7, 8].sort()", "[[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16]].concat()"];
 
@@ -7109,8 +7561,8 @@ const ML_LIBRARY_UNARY_CAPPED_DEMOS: &[&str] = &[
     "let add a b = a + b let main = let g = List.fold_left in let s = g add 0 in s [1; 2; 3]",
 ];
 
-/// A fold over a map: curried, both TMs stop at `TM_DEFAULT_CAPS` while every other leg answers; all at
-/// once, every leg answers.
+/// A fold over a map: curried, both char TMs stop at `TM_DEFAULT_CAPS` while every other leg answers; all
+/// at once, every leg answers.
 const ML_LIBRARY_TM_CAPPED_DEMOS: &[&str] =
     &["let add a b = a + b let main = List.fold_left add 0 (List.map (add 1) [3; 1; 2])"];
 
@@ -7152,7 +7604,7 @@ fn ml_library_folds_cap_only_the_unary_leg_curried_and_run_everywhere_all_at_onc
 }
 
 #[test]
-fn ml_library_fold_over_a_map_caps_both_tms_curried_and_runs_everywhere_all_at_once() {
+fn ml_library_fold_over_a_map_caps_both_char_tms_curried_and_runs_everywhere_all_at_once() {
     for src in ML_LIBRARY_TM_CAPPED_DEMOS {
         assert_tm_capped_with(Language::Ml, CURRIED, src);
         assert_three_way_with(Language::Ml, ALL_AT_ONCE, src);
@@ -7404,19 +7856,38 @@ mod signed_core {
     pub fn check_value(label: &str, core: &Core, ty: &Ty) -> Value {
         let rv = interp::eval(core).unwrap_or_else(|e| panic!("{label}: reference failed: {e:?}"));
         assert_core_backends_agree(label, core, ty, &rv);
+        assert_eq!(optimized_core_legs(label, core, ty, &Ok(rv.observable())), [Came::Value; LEGS.len()], "{label}");
         rv
     }
 
     pub fn check_fault(label: &str, core: &Core) {
         let reference = interp::eval(core);
-        assert!(reference.is_err(), "{label}: expected reference RuntimeError, got {reference:?}");
+        let Err(fault) = reference else { panic!("{label}: expected reference RuntimeError, got {reference:?}") };
         assert_core_backends_diverge(label, core);
+        let legs = optimized_core_legs(label, core, &Ty::Int, &Err(fault.message));
+        assert_eq!(legs, [Came::Fault, Came::Capped, Came::Capped, Came::Capped], "{label}");
+    }
+
+    /// `core` makes a number no `i64` holds: the reference and rxm fault, and every TM halts in its
+    /// overflow state, as built and optimized. λ refuses to lower a literal this large.
+    pub fn check_overflow(label: &str, core: &Core) {
+        let reference = interp::eval(core);
+        let Err(fault) = reference else { panic!("{label}: expected reference RuntimeError, got {reference:?}") };
+        assert_eq!(fault.message, "integer overflow", "{label}");
+        assert!(matches!(run_lambda(core, MAX_REDUCTION_STEPS), LambdaRun::LowerError(_)), "λ lowers {label}");
+        for enc in [&Unary::default() as &dyn Encoding, &Binary::default()] {
+            let run = run_tm_fitted(core, enc, TM_DEFAULT_CAPS).0;
+            assert!(matches!(run, TmRun::Overflow), "{label} on a char TM: {run:?}");
+        }
+        assert_eq!(symbolic_leg(label, core, TM_DEFAULT_CAPS), SymbolicRun::Overflow, "{label}");
+        let legs = optimized_core_legs(label, core, &Ty::Int, &Err(fault.message));
+        assert_eq!(legs, [Came::Fault, Came::Overflow, Came::Overflow, Came::Overflow], "{label}");
     }
 }
 
 #[test]
 fn four_way_oracle_on_signed_core_programs() {
-    use signed_core::{Builder, check_fault, check_value};
+    use signed_core::{Builder, check_fault, check_overflow, check_value};
 
     let b = Builder::default();
 
@@ -7517,13 +7988,22 @@ fn four_way_oracle_on_signed_core_programs() {
         check_fault(label, &core);
     }
 
-    // Surface `.rxt` four-way checks.
+    // One past `i64::MAX`, by arithmetic and by conversion.
+    for (label, core) in [
+        ("i64::MAX + 1", b.bin(BinOp::IAdd, b.int(i64::MAX), b.int(1))),
+        ("int(i64::MAX + 1)", b.ap("int", vec![b.nat(i64::MAX.cast_unsigned() + 1)])),
+    ] {
+        check_overflow(label, &core);
+    }
+
+    // Surface `.rxt` checks, as built and optimized.
     for src in ["int(5)", "nat(int(5))", "int(2) == int(2)", "int(2) != int(3)", "[int(1), int(2)]"] {
         assert_three_way(src);
+        assert_eq!(optimized_legs(Language::Redextape, Options::default(), src), [Came::Value; LEGS.len()], "{src}");
     }
 }
 
-/// Runs `src` in `language` across all five legs: reference, λ, `rxm`, Unary TM, and Binary TM.
+/// Runs `src` in `language` on every leg: reference, λ, `rxm`, and the unary, binary and symbolic TMs.
 fn assert_five_way_in(language: Language, src: &str) {
     let reference = run_in(language, src);
     let prog = parsed_with(language, Options::default(), src, &reference);
@@ -7546,7 +8026,7 @@ fn assert_five_way_in(language: Language, src: &str) {
     assert_core_backends_agree(src, &core, &ty, rv);
 }
 
-/// End-to-end signed parity across `.rxt`, `.rxc`, and `.rxml` on reference, λ, `rxm`, Unary TM, and Binary TM.
+/// End-to-end signed parity across `.rxt`, `.rxc`, and `.rxml` on reference, λ, `rxm` and every TM.
 #[test]
 fn signed_frontends_five_way_parity() {
     let rxt = [
@@ -7568,7 +8048,8 @@ fn signed_frontends_five_way_parity() {
     }
 
     // `String::parse_int` references `i64::MIN`/`i64::MAX`, exceeding λ's 2,996 literal cap and Unary TM's 0..63 cap.
-    // On Binary TM, 64-bit signed division in `parse_int` runs past `TM_DEFAULT_CAPS` in debug mode, so verify rxm + reference.
+    // On Binary TM, 64-bit signed division in `parse_int` runs past `TM_DEFAULT_CAPS` in debug mode, so verify rxm,
+    // the reference and the symbolic TM, whose cells hold the whole `i64`.
     {
         let src = "(\"-12\".parse_int(), \"7\".parse_int())";
         let reference = run_in(Language::Redextape, src);
@@ -7580,6 +8061,11 @@ fn signed_frontends_five_way_parity() {
             panic!("rxm did not halt for {src}");
         };
         assert_eq!(decode_rxm_ty_opaque(&outcome, &ty), Some(rv.observable()), "rxm mismatch for {src}");
+        let symbolic = symbolic_leg(src, &core, TM_DEFAULT_CAPS);
+        let SymbolicRun::Ran { outcome, .. } = symbolic else {
+            panic!("the symbolic TM did not run {src}: {symbolic:?}")
+        };
+        assert_eq!(decode_rxm_ty_opaque(&outcome, &ty), Some(rv.observable()), "symbolic-TM mismatch for {src}");
     }
 
     let rxc = [
@@ -7608,7 +8094,7 @@ fn signed_frontends_five_way_parity() {
             panic!("rxm did not halt for {src}");
         };
         assert_eq!(decode_rxm_ty_opaque(&outcome, &ty), Some(rv.observable()), "rxm mismatch for {src}");
-        assert_letters_run_on_lambda_and_binary_in(Language::C, src);
+        assert_letters_run_on_every_leg_but_unary_in(Language::C, src);
     }
 
     let rxml = [

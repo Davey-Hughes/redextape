@@ -87,8 +87,8 @@ fn cleaned(program: &Program, origins: &[NodeId], config: OptConfig) -> Option<(
         }
     }
     // Copies can take the program past `MAX_CLEANUP_LIVE`, which the checks after them would refuse, or
-    // past what the TMs build with the frames `config` picks; the cleanup then finishes without any copy
-    // rather than giving the whole program back or a program the TMs refuse.
+    // past what the char machines build with the frames `config` picks; the cleanup then finishes without
+    // any copy rather than giving the whole program back or one they refuse and would build without copies.
     let without = finished(work.clone(), config, false);
     if on(OptPass::Tco)
         && on(OptPass::CycleCopies)
@@ -100,9 +100,13 @@ fn cleaned(program: &Program, origins: &[NodeId], config: OptConfig) -> Option<(
     without
 }
 
-/// Whether every TM the program `without` copies builds in `mode`'s frames, `with` builds too: no more
+/// Whether every char machine the program `without` copies builds in `mode`'s frames, `with` builds too: no more
 /// `Mul`s, `Div`s and `Mod`s than `lower_tm` takes, and, by `states_still_fit`, no more states. A copy
 /// repeats its cycle's instructions, so each bound can fall to it.
+///
+/// The symbolic machine is not asked: it builds fewer states than a char machine, so it builds `with` wherever
+/// one does. Where both char machines refuse `without`, `with` passes unchecked, so there a copy could take the
+/// symbolic machine past `MAX_MACHINE_STATES` on a program it builds without copies.
 fn tms_still_build(with: &Program, without: &Program, mode: FrameMode) -> bool {
     let counted = |p: &Program| !mul_count_unrepresentable(p) && !div_count_unrepresentable(p);
     if !counted(with) {
@@ -116,8 +120,9 @@ fn tms_still_build(with: &Program, without: &Program, mode: FrameMode) -> bool {
 /// `without`'s does. Live-`Loc` frames fall back to full-bank ones past the ceiling, so a live-`Loc` machine
 /// builds wherever the full-bank one does. A machine's states never fall as the field widens: a gadget walks
 /// a field or shifts it in a chain of a state a cell, and a literal too wide for the field is a jump to the
-/// one overflow state. So `without` failing at the narrowest width fails at all, `with` building at the
-/// widest builds at all, and otherwise `with` need only build at the widest width `without` builds at.
+/// one overflow state. So `without` failing at the narrowest width fails at all, and `with` then passes
+/// whatever its size; `with` building at the widest builds at all; and otherwise `with` need only build at the
+/// widest width `without` builds at.
 fn states_still_fit(with: &Program, without: &Program, kind: EncodingKind, mode: FrameMode) -> bool {
     let widths: Vec<usize> =
         std::iter::successors(Some(MIN_FIELD_WIDTH), |w| (w * 2 <= MAX_FIELD_WIDTH).then_some(w * 2)).collect();
@@ -1415,6 +1420,7 @@ mod tests {
     use crate::language::{Language, ParseFor};
     use crate::tm::lower_tm::lower_tm_guarded_with;
     use crate::tm::rxm::{DEFAULT_CAPS, run_rxm};
+    use crate::tm::symbolic::{RegTapes, SymbolicRun, run_symbolic_program, run_symbolic_program_with};
     use crate::tm::{EncodingKind, TM_DEFAULT_CAPS, TmRun, lower_program_mapped, run_tm_described_program};
     use crate::typeck::result_type;
 
@@ -1673,8 +1679,9 @@ mod tests {
         assert_eq!(outcome.result, 2);
     }
 
-    /// Steps to the end of `src`'s cleaned program, on rxm and the unary and binary TMs.
-    fn steps(language: Language, src: &str) -> [u64; 3] {
+    /// Steps to the end of `src`'s cleaned program, on rxm and the unary, binary and symbolic TMs, each TM
+    /// with full-bank frames.
+    fn steps(language: Language, src: &str) -> [u64; 4] {
         let (prog, ds) = language.parse(src, ParseFor::Run);
         assert!(ds.is_empty(), "{ds:?}");
         let prog = prog.unwrap();
@@ -1688,7 +1695,9 @@ mod tests {
             assert!(matches!(d.run, TmRun::Ran { .. }), "{src}: {:?}", d.run);
             d.steps
         };
-        [cursor.steps_taken(), tm(EncodingKind::Unary), tm(EncodingKind::Binary)]
+        let run = run_symbolic_program(&cleaned, RegTapes::Auto, TM_DEFAULT_CAPS);
+        let Ok(SymbolicRun::Ran { steps: symbolic, .. }) = run else { panic!("{src}: {run:?}") };
+        [cursor.steps_taken(), tm(EncodingKind::Unary), tm(EncodingKind::Binary), symbolic]
     }
 
     /// What the pass makes a few programs cost: a move here is a change in what it does.
@@ -1698,34 +1707,34 @@ mod tests {
             std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/src/examples/map-fold.rxml"))
                 .unwrap();
         let cases = [
-            (Language::Redextape, "1 + 2 * 3", [2, 68, 13]),
+            (Language::Redextape, "1 + 2 * 3", [2, 68, 13, 2]),
             (
                 Language::Redextape,
                 "fn go(n, a, b) { if n == 0 { a * 10 + b } else { go(n - 1, b, a) } } go(3, 1, 2)",
-                [56, 118643, 15056],
+                [56, 118643, 15056, 67],
             ),
-            (Language::Redextape, "fn f(x) { x + 1 } let a = f(1); let b = f(5); a * 10 + b", [21, 39145, 5151]),
-            (Language::Ml, map_fold.as_str(), [603, 1075564, 340191]),
+            (Language::Redextape, "fn f(x) { x + 1 } let a = f(1); let b = f(5); a * 10 + b", [21, 39145, 5151, 35]),
+            (Language::Ml, map_fold.as_str(), [603, 1075564, 340191, 3841]),
             // The loop's bound is a copy of a known `i`, and stays a copy that shares `i`'s register.
             (
                 Language::Redextape,
                 "let i: Nat = 3; let mut s = 0; for i in 0..i { s = s + i; } s + i * 10",
-                [33, 35450, 5900],
+                [33, 35450, 5900, 33],
             ),
             // `List.rev`'s tail call of its helper becomes a jump, and the helper's loop keeps its own
             // registers rather than sharing names with `List.rev`'s.
-            (Language::Ml, "let main = List.rev [1; 2; 3]", [109, 40658, 20813]),
+            (Language::Ml, "let main = List.rev [1; 2; 3]", [109, 40658, 20813, 482]),
             // Two functions that tail-call each other, each called from `$main`, each with a copy of the
             // pair.
             (
                 Language::Redextape,
                 "fn is_even(n) { if n == 0 { true } else { is_odd(n - 1) } } \
                  fn is_odd(n) { if n == 0 { false } else { is_even(n - 1) } } is_even(4) && is_odd(5)",
-                [96, 32804, 7957],
+                [96, 32804, 7957, 110],
             ),
         ];
-        let got: Vec<[u64; 3]> = cases.iter().map(|(language, src, _)| steps(*language, src)).collect();
-        let want: Vec<[u64; 3]> = cases.iter().map(|case| case.2).collect();
+        let got: Vec<[u64; 4]> = cases.iter().map(|(language, src, _)| steps(*language, src)).collect();
+        let want: Vec<[u64; 4]> = cases.iter().map(|case| case.2).collect();
         assert_eq!(got, want);
     }
 
@@ -1733,6 +1742,14 @@ mod tests {
     fn result_of(prog: &Program) -> u64 {
         match run_rxm(prog, DEFAULT_CAPS) {
             crate::tm::rxm::RxmRun::Ran(outcome) => outcome.result,
+            other => panic!("ran to {other:?}"),
+        }
+    }
+
+    /// `prog`'s result on the symbolic machine, laid out with the frames `config` picks.
+    fn symbolic_result_of(prog: &Program, config: OptConfig) -> u64 {
+        match run_symbolic_program_with(prog, config, RegTapes::Auto, TM_DEFAULT_CAPS) {
+            Ok(SymbolicRun::Ran { outcome, .. }) => outcome.result,
             other => panic!("ran to {other:?}"),
         }
     }
@@ -2015,7 +2032,7 @@ mod tests {
     /// A config keeps copies its own frames build: with 270 locals held and 800 doublings a member, the copies
     /// take the binary machine past `MAX_MACHINE_STATES` with live-`Loc` frames at a width it builds at
     /// without them, and not with full-bank ones. So `O2` drops them, and `O2` without `live-frames` keeps
-    /// them.
+    /// them. The symbolic machine builds the copied program with either frames.
     #[test]
     fn copies_are_held_to_the_frames_the_config_picks() {
         let (code, labels) = frames_against_copies(270, 800);
@@ -2027,6 +2044,9 @@ mod tests {
         let calls = |config: OptConfig| {
             let out = cleanup_with(lowered(code.clone(), &labels), config).program;
             assert_eq!(result_of(&out), 276, "{config:?}");
+            for prog in [&out, &with] {
+                assert_eq!(symbolic_result_of(prog, config), 276, "{config:?}");
+            }
             count(&out, |i| matches!(i, Instr::Call(_)))
         };
         assert_eq!(calls(o2), 5, "no copy, so both tail calls stay calls");
@@ -2068,10 +2088,12 @@ mod tests {
             .expect("the copies are made");
         assert_eq!(count(&copied, |i| matches!(i, Call(_))), 2, "copied, both tail calls are jumps");
         assert!(lower_tm_guarded(&copied, &*wide).is_none(), "copied, the machine passes the ceiling");
+        assert_eq!(symbolic_result_of(&copied, OptConfig::default()), 3, "copied, the symbolic machine is built");
         let out = cleanup(lowered(code, &labels)).program;
         assert_eq!(count(&out, |i| matches!(i, Call(_))), 4, "no copy, so both tail calls stay calls");
         assert!(lower_tm_guarded(&out, &*wide).is_some(), "the machine without copies is built");
         assert_eq!(result_of(&out), 3);
+        assert_eq!(symbolic_result_of(&out, OptConfig::default()), 3);
     }
 
     #[test]

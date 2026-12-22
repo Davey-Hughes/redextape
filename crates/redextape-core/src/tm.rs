@@ -22,6 +22,7 @@ pub mod rxm;
 pub mod rxm_syntax;
 pub mod sim;
 pub mod single_tape;
+pub mod symbolic;
 pub mod syntax;
 #[cfg(test)]
 pub(crate) mod test_fixtures;
@@ -40,8 +41,8 @@ pub use decode::{
 pub use defunc::{defunc, defunc_mapped};
 pub use encoding::{Binary, Encoding, Unary};
 pub use header::{
-    EncodingKind, HEADER_VERSION, MAX_REDUCED_STEPS, REDUCED_HEADER_VERSION, Reduction, Stage, StageKind, TmHeader,
-    is_stage_list,
+    EncodingKind, HEADER_VERSION, MAX_REDUCED_STEPS, MachineKind, REDUCED_HEADER_VERSION, Reduction, Stage, StageKind,
+    TmHeader, is_stage_list,
 };
 pub use lower_rxm::{LowerError, lower_rxm, lower_rxm_mapped};
 pub use lower_tm::{
@@ -207,7 +208,8 @@ pub enum RxmForm {
 
 impl RxmForm {
     /// The level whose passes this form runs: none as built, every one optimized.
-    const fn level(self) -> OptLevel {
+    #[must_use]
+    pub const fn level(self) -> OptLevel {
         match self {
             RxmForm::AsBuilt => OptLevel::O0,
             RxmForm::Optimized => OptLevel::O2,
@@ -787,6 +789,7 @@ mod run_tm_tests {
         ] {
             let core = core_of(src);
             let expected = crate::run(src).expect("reference run failed");
+            // A reader's field width is a char machine's; the symbolic machine has none.
             for enc in [&Unary::default() as &dyn Encoding, &Binary::default()] {
                 let (run, width) = run_tm_fitted(&core, enc, TM_DEFAULT_CAPS);
                 let TmRun::Ran { tapes } = run else { panic!("`{src}` did not run: {run:?}") };
@@ -920,6 +923,7 @@ mod run_tm_tests {
             .iter()
             .flat_map(|src| {
                 let prog = lower_program(&core_of(src)).expect("both lower to rxm");
+                // `sized`'s limits are the char lowering's; the symbolic machine's are `symbolic::lower`'s.
                 [EncodingKind::Unary, EncodingKind::Binary].map(|kind| {
                     format!("{:?}", run_tm_described_program(&prog, kind, Ty::Nat, TM_DEFAULT_CAPS).map(|d| d.run))
                 })
@@ -1214,6 +1218,7 @@ mod run_tm_tests {
     #[test]
     fn a_pinned_program_width_that_is_too_narrow_returns_ok_with_overflow() {
         let prog = lower_program(&core_of("40 + 2")).unwrap();
+        // A pinned field width is a char machine's; the symbolic machine has none.
         for kind in [EncodingKind::Unary, EncodingKind::Binary] {
             let got = run_tm_described_program_at(&prog, kind, Ty::Nat, TM_DEFAULT_CAPS, MIN_FIELD_WIDTH).unwrap();
             assert!(matches!(got.run, TmRun::Overflow), "{kind:?}: got {:?}", got.run);
@@ -1226,6 +1231,7 @@ mod run_tm_tests {
     #[test]
     fn a_pinned_program_width_outside_the_encodings_range_is_refused_rather_than_panicking() {
         let prog = lower_program(&core_of("1 + 2")).unwrap();
+        // A pinned field width is a char machine's; the symbolic machine has none.
         for kind in [EncodingKind::Unary, EncodingKind::Binary] {
             for width in [PINNED_FIELD_WIDTHS.start() - 1, MAX_FIELD_WIDTH + 1, usize::MAX] {
                 let got = run_tm_described_program_at(&prog, kind, Ty::Nat, TM_DEFAULT_CAPS, width);
@@ -1240,6 +1246,7 @@ mod run_tm_tests {
     #[test]
     fn the_pinned_program_width_bounds_themselves_are_accepted() {
         let prog = lower_program(&core_of("0")).unwrap();
+        // A pinned field width is a char machine's; the symbolic machine has none.
         for kind in [EncodingKind::Unary, EncodingKind::Binary] {
             for width in [*PINNED_FIELD_WIDTHS.start(), MIN_FIELD_WIDTH, MAX_FIELD_WIDTH] {
                 let got = run_tm_described_program_at(&prog, kind, Ty::Nat, TM_DEFAULT_CAPS, width)
@@ -1272,6 +1279,7 @@ mod run_tm_tests {
     fn the_two_entry_points_fit_the_same_width() {
         for src in ["1 + 2", "40 + 2", "1 + 2 * 3", "sum(4)", "head(nil)"] {
             let core = core_of(src);
+            // A fitted field width is a char machine's; the symbolic machine has none.
             for (name, kind, enc) in [
                 ("unary", EncodingKind::Unary, Box::new(Unary::default()) as Box<dyn Encoding>),
                 ("binary", EncodingKind::Binary, Box::new(Binary::default()) as Box<dyn Encoding>),
@@ -1313,6 +1321,7 @@ mod rxm_form_tests {
 mod opt_config_tests {
     use super::*;
     use crate::tm::rxm::{DEFAULT_CAPS, RxmRun, run_rxm};
+    use crate::tm::symbolic::{RegTapes, SymbolicRun, run_symbolic_program_with};
     use crate::tm::test_fixtures::core_of;
 
     const GO: &str = "fn go(n, a, b) { if n == 0 { a * 10 + b } else { go(n - 1, b, a) } } go(3, 1, 2)";
@@ -1348,12 +1357,23 @@ mod opt_config_tests {
         cursor.steps_taken()
     }
 
-    /// The steps the binary machine for `src` under `config` takes, laid out with `config`'s frames.
-    fn tm_steps(src: &str, config: OptConfig) -> u64 {
+    /// The steps `kind`'s machine for `src` under `config` takes to a value, laid out with `config`'s frames.
+    fn tm_steps(src: &str, config: OptConfig, kind: MachineKind) -> u64 {
         let prog = lowered(src, config).program;
-        let d = run_tm_described_program_with(&prog, config, EncodingKind::Binary, Ty::Nat, TM_DEFAULT_CAPS).unwrap();
-        assert!(matches!(d.run, TmRun::Ran { .. }), "{src} under {config:?}: {:?}", d.run);
-        d.steps
+        match kind {
+            MachineKind::Unary | MachineKind::Binary => {
+                let encoding = kind.encoding().unwrap();
+                let d = run_tm_described_program_with(&prog, config, encoding, Ty::Nat, TM_DEFAULT_CAPS).unwrap();
+                assert!(matches!(d.run, TmRun::Ran { .. }), "{src} under {config:?} on {kind:?}: {:?}", d.run);
+                d.steps
+            }
+            MachineKind::Symbolic => {
+                let run = run_symbolic_program_with(&prog, config, RegTapes::Auto, TM_DEFAULT_CAPS).unwrap();
+                let SymbolicRun::Ran { outcome, steps } = run else { panic!("{src} under {config:?}: {run:?}") };
+                assert_eq!(outcome.result, value(&prog), "{src} under {config:?} on {kind:?}");
+                steps
+            }
+        }
     }
 
     /// The calls `go`'s own body makes to `go`: those before the root's code, which the program's
@@ -1491,7 +1511,10 @@ mod opt_config_tests {
         }
         assert_eq!(cases.len() + 1, OptPass::ALL.len(), "a case per pass, and `live-frames` below");
 
-        let frames = |config: OptConfig| (lowered(FIB, config).program, tm_steps(FIB, config));
+        let frames = |config: OptConfig| {
+            let steps: Vec<u64> = MachineKind::ALL.iter().map(|&kind| tm_steps(FIB, config, kind)).collect();
+            (lowered(FIB, config).program, steps)
+        };
         let pairs = [
             ("over O0", OptConfig::default(), with(OptLevel::O0, |c| c.enable(OptPass::LiveFrames))),
             ("under O2", with(OptLevel::O2, |c| c.disable(OptPass::LiveFrames)), OptConfig::for_level(OptLevel::O2)),
@@ -1499,8 +1522,10 @@ mod opt_config_tests {
         for (what, full, live) in pairs {
             let ((full_prog, full_steps), (live_prog, live_steps)) = (frames(full), frames(live));
             assert_eq!(live_prog, full_prog, "live-frames {what} leaves the program alone");
-            if live_steps >= full_steps {
-                failed.push(format!("live-frames {what}: {live_steps} steps against {full_steps}"));
+            for ((kind, full), live) in MachineKind::ALL.iter().zip(full_steps).zip(live_steps) {
+                if live >= full {
+                    failed.push(format!("live-frames {what} on {kind:?}: {live} steps against {full}"));
+                }
             }
         }
         assert!(failed.is_empty(), "{failed:#?}");
@@ -1532,10 +1557,8 @@ mod opt_config_tests {
         // A jump with `dce` off strands the call's return path, unreachable; the machines still run it.
         for config in [with(OptLevel::O0, |c| c.enable(OptPass::Tco)), with(OptLevel::O2, |c| c.disable(OptPass::Dce))]
         {
-            let prog = lowered(GO, config).program;
-            for kind in [EncodingKind::Unary, EncodingKind::Binary] {
-                let d = run_tm_described_program_with(&prog, config, kind, Ty::Nat, TM_DEFAULT_CAPS).unwrap();
-                assert!(matches!(d.run, TmRun::Ran { .. }), "{config:?} on {kind:?}: {:?}", d.run);
+            for &kind in MachineKind::ALL {
+                tm_steps(GO, config, kind);
             }
         }
 

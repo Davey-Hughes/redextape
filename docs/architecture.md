@@ -161,33 +161,33 @@ has the four designs that were dropped.
 
 `src/tm/` lowers Core to rxm and rxm to a multi-tape Turing machine. Functions used as values are
 defunctionalized. Numbers are stored in fixed-width fields in one of two encodings, `Unary` or
-`Binary`. The opt-in optimized form that `RxmForm::Optimized`, `-O 2` and `--optimize` ask for first turns
-each call of a known closure into a direct call (`known_closures.rs`) and copies small
-non-recursive functions into their calls (`inline.rs`) before defunctionalization, then runs a
-cleanup pass (`cleanup.rs`) over rxm: copies forwarded, constants, identities and branches on known
-values folded and repeated pure computations reused within a block, jumps threaded, dead code
-removed, tail calls turned into jumps and registers shared, keeping the same value and the same first
-fault. A tail call becomes a jump to the caller's own entry, or to a callee whose every way in is a
-tail call reached from one externally called function. In every other cycle of tail calls the tail
-calls between its functions become jumps, and each function a call still enters gets its own copy
-of the whole cycle. A cycle is copied only when its bodies hold no other call, since a copied call
-would be a new call site and the TMs pay for each site, and a cycle whose copies would pass
-`MAX_CLEANUP_INSTRS` keeps its calls. If the copies take the program past `MAX_CLEANUP_LIVE`, or
-past what `lower_tm` builds (its `*`, `/` and `%` counts, or its state ceiling, in the frames the
-machine will be laid out with, at a width the program without copies builds at), no cycle in the
-program is copied.
+`Binary`, except on the symbolic machine below. The opt-in optimized form that `RxmForm::Optimized`,
+`-O 2` and `--optimize` ask for first turns each call of a known closure into a direct call
+(`known_closures.rs`) and copies small non-recursive functions into their calls (`inline.rs`) before
+defunctionalization, then runs a cleanup pass (`cleanup.rs`) over rxm: copies forwarded, constants,
+identities and branches on known values folded and repeated pure computations reused within a block,
+jumps threaded, dead code removed, tail calls turned into jumps and registers shared, keeping the
+same value and the same first fault. A tail call becomes a jump to the caller's own entry, or to a
+callee whose every way in is a tail call reached from one externally called function. In every other
+cycle of tail calls the tail calls between its functions become jumps, and each function a call
+still enters gets its own copy of the whole cycle. A cycle is copied only when its bodies hold no
+other call, since a copied call would be a new call site and the TMs pay for each site, and a cycle
+whose copies would pass `MAX_CLEANUP_INSTRS` keeps its calls. If the copies take the program past
+`MAX_CLEANUP_LIVE`, or past what `lower_tm` builds (its `*`, `/` and `%` counts, or its state
+ceiling, in the frames the machine will be laid out with, at a width the program without copies
+builds at), no cycle in the program is copied.
 
 `OptConfig::from_flags` is where a level and its `--opt` and `--no-opt` flags resolve, for `run` and
 `emit` alike. `flags.rs` reads the same flags, with `--encoding`, `--field-width`, `--cranelift-opt`
 and `--target`, as one view's flags line (`parse_line`), and a CLI test holds it to what `emit`
 accepts.
 
-The optimized form's machines also use live-`Loc` frames (`FrameMode::LiveLocs` in `lower_tm.rs`).
-As built, a `Call` pushes its return tag and then every local, and `Ret` restores them all before it
-reads the tag; a live-`Loc` frame holds only the locals the caller reads after the call, with the
-tag on top, so `Ret` reads the tag first and restores just that call site's locals. A program the
-liveness analysis declines, or whose per-site restores pass the state ceiling, keeps full-bank
-frames.
+The optimized form's machines, the symbolic one below among them, also use live-`Loc` frames
+(`FrameMode::LiveLocs` in `lower_tm.rs`). As built, a `Call` pushes its return tag and then every
+local, and `Ret` restores them all before it reads the tag; a live-`Loc` frame holds only the locals
+the caller reads after the call, with the tag on top, so `Ret` reads the tag first and restores just
+that call site's locals. A program the liveness analysis declines keeps full-bank frames, and so does
+a machine whose per-site restores pass the state ceiling, whatever the program's other machines do.
 
 Each of those rewrites, the cycle copies apart from the tail calls they serve, and the live-`Loc`
 frames, is an `OptPass` (`tm/opt.rs`), which an `OptConfig` turns on or off.
@@ -203,6 +203,26 @@ run the file knowing nothing about this project. Three reductions rewrite a fini
 one-way tapes (`one_way.rs`), to one tape (`single_tape.rs`) and to two symbols (`two_symbol.rs`).
 `universal.rs` is a universal machine that runs any guest machine, and `src/counter/` reduces a Turing
 machine to a counter machine.
+
+`src/tm/symbolic/` is a third machine, the symbolic one, with its own machine type, rules and simulator.
+A cell holds the blank, the mark `#`, a `u64` or an `i64`, and a rule has a guard, writes and a move
+for each tape, so `add rr, r0, r1` is the one rule `rr := r0 + r1`. A cell holds an `i64` where rxm
+tags the word signed, so `-3` is `-3` on the tape, with no ZigZag code. The machine is lowered from
+the rxm `Program`, as built or optimized, and never reads Core. Its final tapes become an
+`RxmOutcome` for rxm's decoders, so it has no decoder of its own. Its arithmetic is `eval_bin`, the
+function `run_rxm` uses, so `add` and `mul` saturate at `u64::MAX` where the unary and binary machines
+overflow. As on those two, a fault spins until the step cap, here in its instruction's `pc{i}.fault`
+state, and a signed result no `i64` holds halts in the state `overflow`. `MachineKind` lists all three
+machines; `EncodingKind` still lists the two whose cells are characters.
+
+By default each register has a tape of its own whose head never moves, so an instruction that touches
+only registers takes one step; `pairs`, `boxes`, `work`, `stack`, `heap` and `box` follow. The number
+of register tapes is a compile parameter, `RegTapes`, and `resolve_reg_tapes` is the one place `Auto`
+is decided: a tape per register, capped at `MAX_REG_TAPES` so the machine stays within `MAX_TAPES`.
+Below a tape per register, the registers the code names most keep their own tapes and the rest share
+one, whose head the lowering tracks and walks back to its first cell at every label and every call.
+Nothing outside the core crate and the test suites runs the machine so far;
+[Not built yet](#not-built-yet) has the rest.
 
 ### Shared layers
 
@@ -431,8 +451,11 @@ reuse shared cells even when the cells are reached at different nesting depths.
 
 Every backend is checked against every other on a shared corpus of programs:
 
-- `redextape-core`'s `tests/three_way_oracle.rs` holds the reference, λ, the unary Turing machine and
-  the binary one to the same answer. The last two are different machines compiled from the same Core.
+- `redextape-core`'s `tests/three_way_oracle.rs` holds the reference, λ and the three Turing machines,
+  unary, binary and symbolic, to the same answer. All three are built from the same rxm program.
+- Beside it, `tests/symbolic_tm.rs` holds the symbolic machine to `run_rxm` alone: every instruction,
+  its faults, the pointers 0, newest and one past newest for pairs and boxes, and on a sample of
+  programs every register tape count up to a tape per register, with full-bank and live-`Loc` frames.
 - `redextape-native`'s `tests/native_oracle.rs` adds native code. `tests/llvm_oracle.rs` holds
   Cranelift and LLVM to the same answer at every optimization level, and `tests/aot_oracle.rs` links a
   standalone binary and runs it as a subprocess.
@@ -440,6 +463,10 @@ Every backend is checked against every other on a shared corpus of programs:
   `tests/tm_foreign_reader.rs`): an independent parser, reducer or simulator, and decoder, written from
   the doc comments alone. It is the only check that the printed formats are documented well enough to
   reimplement.
+
+The oracles' sweeps walk `MachineKind::ALL`, so a new machine joins them. A test that needs a field
+width, an `Encoding` or a `.tm` file, which only unary and binary have, walks `EncodingKind::ALL`
+instead or names the two char machines.
 
 You can run the raw backends without the command-line tool or a browser:
 
@@ -466,6 +493,11 @@ that cap is `MAX_TERM_DEPTH` and not `MAX_REDUCTION_STEPS`, because the term gro
 
 ## Not built yet
 
+- **The symbolic machine outside the core crate.** Two more PRs bring it out: the first adds its `.tm`
+  text form and grammar, `--encoding symbolic` and `--reg-tapes` in the command-line tool and in a view's
+  flags line, binary as the tool's default encoding, and errors from the reductions that name it; the
+  second puts it in the site's Turing machine view.
+  [The spec](superpowers/specs/2026-12-18-symbolic-tm-design.md) has the design.
 - **The site's accessibility pass.** It waits until the controls stop changing shape, and is the last
   part of the roadmap's Plan 7.
 - **In the language server:** rename, and navigation and hover for `.rxlambda`, whose de Bruijn terms

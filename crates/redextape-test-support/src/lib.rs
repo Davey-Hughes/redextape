@@ -57,7 +57,7 @@ use proptest::prelude::*;
 ///
 /// DO NOT change the recursion parameters or the arm set without re-measuring every caller that records
 /// a rate or a fire count against them.
-/// `binary_tm_agrees_while_unary_tm_is_never_wrong_on_random_programs` (in `redextape-native`)
+/// `binary_and_symbolic_tms_agree_while_unary_tm_is_never_wrong_on_random_programs` (in `redextape-native`)
 /// documents a unary fire rate that is a property of THIS shape combined with its leaf strategy. The
 /// stronger stake is `redextape-core`'s `three_way_oracle.rs` (the comment on its `arb_expr_below(8)`):
 /// its whole `MAX_FIELD_WIDTH`-safety argument — every generated value staying under the TM's

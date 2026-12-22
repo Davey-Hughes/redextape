@@ -2645,12 +2645,13 @@ mod tests {
     }
 
     /// Run `src` through `defunc` and every first-order leg: the reference must give `want`,
-    /// `eval(defunc(core))` and the rxm interpreter the same value, and both TM encodings that value
-    /// (unary may instead find a value too wide for its field). The output must carry no id twice, and
+    /// `eval(defunc(core))` and the rxm interpreter the same value, and every TM that value (unary may
+    /// instead find a value too wide for its field). The output must carry no id twice, and
     /// every id in it must be a source id or one `defunc_mapped` minted. Returns the output, its
     /// minted ids and the input's ids.
     fn lifted_agrees_everywhere(src: &str, want: &crate::value::Value) -> (Core, BTreeSet<NodeId>, BTreeSet<NodeId>) {
-        use crate::tm::{Binary, Encoding, TM_DEFAULT_CAPS, TmRun, Unary, decode_tape_reason, run_tm_fitted};
+        use crate::tm::symbolic::{RegTapes, SymbolicRun, run_symbolic};
+        use crate::tm::{Binary, Encoding, RxmForm, TM_DEFAULT_CAPS, TmRun, Unary, decode_tape_reason, run_tm_fitted};
         let (prog, ds) = parse(src);
         assert!(ds.is_empty(), "{src}: {ds:?}");
         let core = desugar(&prog.unwrap());
@@ -2673,6 +2674,13 @@ mod tests {
                 TmRun::Overflow if name == "unary" => {}
                 other => panic!("{src}: the {name} TM did not run: {other:?}"),
             }
+        }
+        match run_symbolic(&core, RxmForm::AsBuilt, RegTapes::Auto, TM_DEFAULT_CAPS) {
+            Ok(SymbolicRun::Ran { outcome, .. }) => {
+                let got = crate::tm::decode_rxm_reason(&outcome, want).ok();
+                assert_eq!(got.as_ref(), Some(want), "{src}: symbolic TM");
+            }
+            other => panic!("{src}: the symbolic TM did not run: {other:?}"),
         }
         assert_eq!(count_nodes(&out), all_node_ids(&out).len(), "{src}: an output id labels two nodes");
         let input = all_node_ids(&core);

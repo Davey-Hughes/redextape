@@ -225,6 +225,7 @@ fn a_tree_s_tape_lights_its_own_cells_and_no_others() {
     let (TmRun::Ran { tapes: binary }, Some(width)) = run_tm_fitted(&core, &Binary::default(), TM_DEFAULT_CAPS) else {
         panic!("{src} did not run on the binary tape")
     };
+    // `parse_heap_cells` reads a char machine's HEAP; the symbolic machine's holds two cells a pair.
     // Each tape is read at the width `run_tm_fitted` settled on, as `three_way_oracle.rs` reads it.
     for (tapes, enc) in
         [(unary, Box::new(Unary::default()) as Box<dyn Encoding>), (binary, Box::new(Binary::at(width)))]

@@ -30,11 +30,14 @@ use proptest::prelude::*;
 use redextape_core::desugar::desugar;
 use redextape_core::parser::parse;
 use redextape_core::run;
+use redextape_core::tm::symbolic::{Cell, RegTapes, TapeRole, lower, lower_with, outcome, resolve_reg_tapes, simulate};
 use redextape_core::tm::{
-    AT, BLANK, Binary, Encoding, EncodingKind, HEAP, Instr, MARK, RxmForm, SEP, STACK, TM_DEFAULT_CAPS, TmRun, Unary,
-    decode_tape_reason, lower_program_mapped_as, run_tm_described_program, run_tm_described_program_as, run_tm_fitted,
+    AT, BLANK, Binary, DEFAULT_CAPS, Encoding, EncodingKind, FrameMode, HEAP, Instr, MARK, Program, RxmForm, RxmRun,
+    SEP, STACK, TM_DEFAULT_CAPS, TmRun, TmStatus, Unary, decode_rxm_reason, decode_tape_reason,
+    lower_program_mapped_as, run_rxm, run_tm_described_program, run_tm_described_program_as, run_tm_fitted,
 };
 use redextape_core::typeck::result_type;
+use redextape_core::value::Value;
 
 mod common;
 // `encodings`: EVERY encoding. `run_tm_fitted` is used everywhere below, decoding at its width, but NOT because
@@ -142,9 +145,32 @@ const LIVE_LOC_FRAME_DEMOS: &[&str] = &[
     "fn f(x) { if x > 9 { f(x - 1) } else { x + 1 } } let a = f(1); let b = f(2); let c = f(3); a * 100 + b * 10 + c",
 ];
 
+/// Runs `prog` on the symbolic machine with `reg_tapes` register tapes and live-`Loc` frames, requires rxm's
+/// outcome and `expected`, and checks both tapes: HEAP is rxm's pairs from cell 0 with nothing outside them,
+/// STACK is blank, and each head is back on the blank the next push writes. Returns whether the frames are
+/// live-`Loc` ones rather than the full-bank fallback.
+fn check_symbolic(src: &str, prog: &Program, reg_tapes: usize, expected: &Value) -> bool {
+    let machine = lower_with(prog, reg_tapes, FrameMode::LiveLocs).expect("under the state ceiling").machine;
+    assert_eq!(machine.validate(), Vec::<String>::new(), "`{src}` (symbolic at {reg_tapes})");
+    let end = simulate(&machine, TM_DEFAULT_CAPS, &mut |_| {});
+    assert_eq!(end.status, TmStatus::Halted, "`{src}` (symbolic at {reg_tapes})");
+    let got = outcome(&machine, &end.tapes);
+    let RxmRun::Ran(rxm) = run_rxm(prog, DEFAULT_CAPS) else { panic!("`{src}` must run to a value on rxm") };
+    assert_eq!(got, rxm, "`{src}` (symbolic at {reg_tapes}) against rxm");
+    assert_eq!(decode_rxm_reason(&got, expected).as_ref(), Ok(expected), "`{src}` (symbolic at {reg_tapes})");
+    for (role, held) in [(TapeRole::Heap, 2 * rxm.heap.len() as i64), (TapeRole::Stack, 0)] {
+        let tape = &end.tapes[machine.tapes.iter().position(|r| *r == role).expect("every machine has the tape")];
+        let visited = tape.cells() as i64;
+        let filled: Vec<i64> = (-visited..visited).filter(|&k| tape.cell(k) != Cell::Blank).collect();
+        assert_eq!(filled, (0..held).collect::<Vec<i64>>(), "`{src}` (symbolic at {reg_tapes}): {role:?}'s cells");
+        assert_eq!(tape.head(), held, "`{src}` (symbolic at {reg_tapes}): {role:?}'s head");
+    }
+    lower(prog, reg_tapes).expect("under the state ceiling").machine != machine
+}
+
 /// Live-`Loc` frames, which save each call site's own locals under its return tag, pop every frame
 /// they push and leave HEAP well formed, on the live-`Loc` demos and this file's recursive programs,
-/// optimized as `--optimize` runs them; and no rule of those machines can write over a REG, BOX or
+/// optimized as `--optimize` runs them; and no rule of the char machines can write over a REG, BOX or
 /// WORK delimiter. Here rather than beside `lower_tm`, because the tape checkers live in `common`.
 #[test]
 fn live_loc_frames_leave_stack_empty_and_tapes_well_formed() {
@@ -196,6 +222,11 @@ fn live_loc_frames_leave_stack_empty_and_tapes_well_formed() {
                 panic!("`{src}` ({kind:?}): {why}");
             }
             ran += 1;
+        }
+        // The symbolic machine has no field and no delimiter, so it needs checks of its own.
+        for reg_tapes in [resolve_reg_tapes(&optimized, RegTapes::Auto).expect("`Auto` resolves"), 1] {
+            let uses_live = check_symbolic(src, &optimized, reg_tapes, &expected);
+            assert!(uses_live || !must, "`{src}` (symbolic at {reg_tapes}) keeps a call but not live-`Loc` frames");
         }
     }
     // Non-vacuity: `fib`, `deep` and the three recursive repeats keep a call once optimized, and all but

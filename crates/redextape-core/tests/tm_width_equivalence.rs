@@ -461,6 +461,8 @@ fn signed_core_auto_fit_agrees_with_pinned_64_and_is_total_at_degenerate_widths(
     assert_eq!(decode_tape_reason(&min4_tapes, &Value::Int(0), &Binary::at(8)).ok(), Some(Value::Int(0)));
 
     let spin_caps = TmCaps { steps: 5_000, cells: 30_000 };
+    // A field width is a char machine's, here and in the loop below; the symbolic machine has none, and
+    // `tests/symbolic_tm.rs` holds its signed runs to rxm's.
     for (name, enc) in encodings() {
         assert!(matches!(run_tm_fitted(&mod_i64_min, enc.as_ref(), TM_DEFAULT_CAPS).0, TmRun::Overflow), "{name}");
         assert!(matches!(run_tm_at(&mod_i64_min, enc.as_ref(), TM_DEFAULT_CAPS), TmRun::Overflow), "{name}");
@@ -672,6 +674,7 @@ fn every_example_pinned_below_the_search_gives_its_answer_or_overflows() {
             redextape_core::interp::eval(&core).unwrap_or_else(|e| panic!("{name}: the reference run failed: {e:?}"));
         let prog = lower_program(&core).unwrap_or_else(|e| panic!("{name}: no rxm lowering: {e:?}"));
         for width in narrow.clone() {
+            // A field width is a char machine's; the symbolic machine has none.
             for &kind in EncodingKind::ALL {
                 let at = format!("{name} under {} pinned at {width}", kind.name());
                 let d = run_tm_described_program_at(&prog, kind, ty.clone(), TM_DEFAULT_CAPS, width)
@@ -721,6 +724,7 @@ fn step_count_is_non_decreasing_in_the_field_width() {
         assert!(ds.is_empty(), "parse errors in `{src}`: {ds:?}");
         let core = desugar(&prog.unwrap());
         let program = lower_program(&core).expect("lowers");
+        // A field width is a char machine's; the symbolic machine has none.
         for &kind in EncodingKind::ALL {
             let name = kind.name();
             let mut previous: Option<(usize, u64)> = None;

@@ -201,7 +201,7 @@ impl SlotMap {
 }
 
 /// The register operands of an instruction (for sizing the bank). Read and write operands alike.
-fn instr_regs(i: &Instr) -> Vec<Reg> {
+pub(crate) fn instr_regs(i: &Instr) -> Vec<Reg> {
     match i {
         Instr::Li(rd, _) | Instr::LiInt(rd, _) | Instr::Jz(rd, _) | Instr::Nil(rd) => vec![*rd],
         Instr::Mov(a, b)
@@ -233,7 +233,7 @@ fn is_arith(op: BinOp) -> bool {
 }
 
 /// True for signed arithmetic `BinOp`s (dispatch to `enc.signed_arith`).
-fn is_signed_arith(op: BinOp) -> bool {
+pub(crate) fn is_signed_arith(op: BinOp) -> bool {
     matches!(op, BinOp::IAdd | BinOp::ISub | BinOp::IMul | BinOp::IDiv | BinOp::IMod)
 }
 
@@ -1326,7 +1326,19 @@ mod tests {
     /// liveness would save nothing and hand `g` the `1` that `f` left behind instead of `7`.
     #[test]
     fn live_loc_frames_fall_back_on_malformed_programs() {
+        use crate::tm::symbolic::{self, RegTapes, SymbolicRun, resolve_reg_tapes, run_symbolic_program_with};
+        use crate::tm::{OptConfig, OptPass, TM_DEFAULT_CAPS};
         use Instr::{Call, Halt, Li, Mov, Ret};
+        let mut live_frames = OptConfig::default();
+        live_frames.enable(OptPass::LiveFrames);
+        // The symbolic machine falls back too, on a tape per register and on one shared tape.
+        let symbolic_falls_back = |prog: &Program| {
+            for reg_tapes in [resolve_reg_tapes(prog, RegTapes::Auto).expect("`Auto` resolves"), 1] {
+                let live = symbolic::lower_with(prog, reg_tapes, FrameMode::LiveLocs);
+                assert!(live.is_some(), "at {reg_tapes}: {:?}", prog.labels);
+                assert!(live == symbolic::lower(prog, reg_tapes), "at {reg_tapes}: {:?}", prog.labels);
+            }
+        };
         let (rr, r0) = (Reg::Rr, Reg::Loc(0));
         let reads_callers_loc =
             Program { code: vec![Li(r0, 7), Call("f".into()), Halt, Mov(rr, r0), Ret], labels: vec![("f".into(), 3)] };
@@ -1338,6 +1350,14 @@ mod tests {
             for enc in [&Unary::default() as &dyn Encoding, &Binary::default()] {
                 assert_eq!(run_in(prog, enc, FrameMode::LiveLocs), (Status::Halted, Some(7), false), "{prog:?}");
                 assert_eq!(lower_tm_with(prog, enc, FrameMode::LiveLocs), lower_tm(prog, enc), "{prog:?}");
+            }
+            symbolic_falls_back(prog);
+            for reg_tapes in [RegTapes::Auto, RegTapes::Count(1)] {
+                let run = run_symbolic_program_with(prog, live_frames, reg_tapes, TM_DEFAULT_CAPS);
+                assert!(
+                    matches!(&run, Ok(SymbolicRun::Ran { outcome, .. }) if outcome.result == 7),
+                    "{run:?}: {prog:?}"
+                );
             }
             assert_eq!(cleanup::live_locs_at_calls(prog), None, "liveness must decline {prog:?}");
         }
@@ -1376,6 +1396,7 @@ mod tests {
             for enc in [&Unary::default() as &dyn Encoding, &Binary::default()] {
                 assert_eq!(lower_tm_with(prog, enc, FrameMode::LiveLocs), lower_tm(prog, enc), "{:?}", prog.labels);
             }
+            symbolic_falls_back(prog);
         }
     }
 
@@ -1411,31 +1432,34 @@ mod tests {
     }
 
     /// What live-`Loc` frames make three optimized programs cost on each encoding at its fitted
-    /// width, against full-bank frames on the same program: a move here is a change in what they do.
+    /// width and on the symbolic machine, against full-bank frames on the same program: a move here is a
+    /// change in what they do.
     #[test]
     fn live_loc_frame_step_goldens() {
         use crate::language::Language;
+        use crate::tm::symbolic::{RegTapes, SymbolicRun, run_symbolic_program_with};
         use crate::tm::{
-            EncodingKind, RxmForm, TM_DEFAULT_CAPS, run_tm_described_program, run_tm_described_program_as,
+            EncodingKind, OptConfig, OptLevel, RxmForm, TM_DEFAULT_CAPS, run_tm_described_program,
+            run_tm_described_program_as,
         };
         let map_fold =
             std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/src/examples/map-fold.rxml"))
                 .unwrap();
-        // Steps as [full-bank unary, live unary, full-bank binary, live binary]. The last program's `f`
-        // is recursive, so `inline` keeps its calls; its 234 does not fit the widest unary field, so its
-        // unary pair counts two overflowing runs.
+        // Steps as [full-bank unary, live unary, full-bank binary, live binary, full-bank symbolic, live
+        // symbolic]. The last program's `f` is recursive, so `inline` keeps its calls; its 234 does not fit
+        // the widest unary field, so its unary pair counts two overflowing runs.
         let cases = [
-            (Language::Ml, map_fold.as_str(), [89752, 68464, 27941, 20114]),
+            (Language::Ml, map_fold.as_str(), [89752, 68464, 27941, 20114, 301, 239]),
             (
                 Language::Redextape,
                 "fn fib(n: Nat) { if n <= 1 { n } else { fib(n - 1) + fib(n - 2) } } fib(7)",
-                [117_708, 83069, 46791, 32598],
+                [117_708, 83069, 46791, 32598, 841, 593],
             ),
             (
                 Language::Redextape,
                 "fn f(x: Nat) { if x > 9 { f(x - 1) } else { x + 1 } } \
                  let a = f(1); let b = f(2); let c = f(3); a * 100 + b * 10 + c",
-                [26159, 17901, 8007, 6188],
+                [26159, 17901, 8007, 6188, 68, 50],
             ),
         ];
         let mut got = Vec::new();
@@ -1443,7 +1467,7 @@ mod tests {
             let (ast, _) = language.parse(src, crate::language::ParseFor::Run);
             let ty = crate::typeck::result_type(&ast.unwrap()).unwrap();
             let prog = optimized(*language, src);
-            let mut row = [0; 4];
+            let mut row = [0; 6];
             for (j, kind) in [EncodingKind::Unary, EncodingKind::Binary].into_iter().enumerate() {
                 let full = run_tm_described_program(&prog, kind, ty.clone(), TM_DEFAULT_CAPS).unwrap();
                 let live =
@@ -1461,9 +1485,17 @@ mod tests {
                 row[2 * j] = full.steps;
                 row[2 * j + 1] = live.steps;
             }
+            let symbolic = |level| {
+                let run =
+                    run_symbolic_program_with(&prog, OptConfig::for_level(level), RegTapes::Auto, TM_DEFAULT_CAPS);
+                let Ok(SymbolicRun::Ran { steps, .. }) = run else { panic!("{src} on symbolic: {run:?}") };
+                steps
+            };
+            (row[4], row[5]) = (symbolic(OptLevel::O0), symbolic(OptLevel::O2));
+            assert!(row[5] < row[4], "{src} on symbolic: {} live against {} full-bank", row[5], row[4]);
             got.push(row);
         }
-        let want: Vec<[u64; 4]> = cases.iter().map(|case| case.2).collect();
+        let want: Vec<[u64; 6]> = cases.iter().map(|case| case.2).collect();
         assert_eq!(got, want);
     }
 
@@ -1471,6 +1503,7 @@ mod tests {
     /// empty-stack check, dispatch and every per-site restore, to scaffolding: a `ret` is its entry alone.
     #[test]
     fn live_loc_frames_bill_ret_restores_to_scaffolding() {
+        use crate::tm::symbolic::{self, RegTapes, resolve_reg_tapes};
         let prog = optimized(
             crate::language::Language::Redextape,
             "fn leaf(n) { if n > 30 { leaf(n - 1) } else { n * 2 } } fn work(n) { if n > 4 { work(n - 1) } else { \
@@ -1524,6 +1557,33 @@ mod tests {
                 assert_eq!(billed, [format!("pc{i}")], "the states billed to `ret` at {i}");
             }
         }
+
+        // On the symbolic machine, with a tape per register, a push or a pop is one state: `pc{i}` makes a
+        // `Call`'s first push, and `ret` tests for empty and takes the ordinal off before the pops. The
+        // program's `Int` arithmetic can overflow, so its `overflow` halt is scaffolding too.
+        let reg_tapes = resolve_reg_tapes(&prog, RegTapes::Auto).expect("`Auto` resolves");
+        let lowering = symbolic::lower_with(&prog, reg_tapes, FrameMode::LiveLocs).expect("not refused");
+        assert!(Some(&lowering) != symbolic::lower(&prog, reg_tapes).as_ref(), "live-`Loc` frames must be used");
+        let billed_to = |origin: Option<usize>| -> Vec<&str> {
+            let states = lowering.machine.states.iter().zip(&lowering.origins);
+            states.filter(|(_, o)| **o == origin).map(|(s, _)| s.name.as_str()).collect()
+        };
+        let saved = cleanup::live_locs_at_calls(&prog).expect("liveness takes the program");
+        let calls = (0..prog.code.len()).filter(|&i| matches!(prog.code[i], Instr::Call(_)));
+        for (i, locs) in calls.zip(&saved) {
+            let pushes = locs.iter().map(|k| format!("pc{i}.push.r{k}")).chain([format!("pc{i}.push")]).skip(1);
+            let want: Vec<String> = [format!("pc{i}")].into_iter().chain(pushes).collect();
+            assert_eq!(billed_to(Some(i)), want, "the states billed to call {i}");
+        }
+        for i in (0..prog.code.len()).filter(|&i| matches!(prog.code[i], Instr::Ret)) {
+            assert_eq!(billed_to(Some(i)), [format!("pc{i}")], "the states billed to `ret` at {i}");
+        }
+        let pops = saved
+            .iter()
+            .enumerate()
+            .flat_map(|(ordinal, locs)| locs.iter().rev().map(move |k| format!("ret.pop{ordinal}.r{k}")));
+        let want: Vec<String> = ["halt", "overflow", "ret"].map(str::to_owned).into_iter().chain(pops).collect();
+        assert_eq!(billed_to(None), want, "the scaffolding");
     }
 
     #[test]
@@ -1624,6 +1684,7 @@ mod tests {
             Program { code, labels: vec![] }
         };
 
+        // The caps bound the gadgets of the char machines; the symbolic machine computes in one rule.
         for enc in [&Unary::default() as &dyn Encoding, &Binary::default()] {
             assert!(lower_tm_guarded(&imul_chain(MAX_MUL_INSTRS + 1), enc).is_none());
             assert!(lower_tm_guarded(&imul_chain(MAX_MUL_INSTRS), enc).is_some());
@@ -1674,6 +1735,7 @@ mod tests {
         use crate::core::Core;
         use crate::interp::eval;
         use crate::tm::rxm::{DEFAULT_CAPS as RXM_DEFAULT_CAPS, RxmRun, decode_rxm_ty_reason, run_rxm};
+        use crate::tm::symbolic::{RegTapes, SymbolicRun, run_symbolic_program_with};
         use crate::tm::{
             EncodingKind, OptConfig, OptLevel, RxmForm, TM_DEFAULT_CAPS, TmRun, decode_tape_ty, lower_program_with,
             run_tm_described_program_as,
@@ -1784,5 +1846,19 @@ mod tests {
                 o2_full.steps
             );
         }
+
+        let symbolic = |label: &str, prog: &Program, level: OptLevel| {
+            let run = run_symbolic_program_with(prog, OptConfig::for_level(level), RegTapes::Auto, TM_DEFAULT_CAPS)
+                .expect("`Auto` resolves");
+            let SymbolicRun::Ran { outcome, steps } = run else {
+                panic!("symbolic {label}: expected Ran, got {run:?}")
+            };
+            assert_eq!(decode_rxm_ty_reason(&outcome, &Ty::Int), Ok(expected.clone()), "symbolic {label}");
+            steps
+        };
+        symbolic("O0", &prog_o0, OptLevel::O0);
+        let full = symbolic("O2 full", &prog_o2, OptLevel::O0);
+        let live = symbolic("O2 live", &prog_o2, OptLevel::O2);
+        assert!(live < full, "symbolic: live frames ({live}) must beat full-bank ({full})");
     }
 }

@@ -88,6 +88,7 @@ fn widths_for(kind: EncodingKind) -> &'static [usize] {
 /// `widths_for`, so the pairing itself cannot omit an encoding — only the width VALUES in `widths_for`
 /// are hand-chosen, not the enumeration of which encodings get swept.
 fn sweep_targets() -> Vec<(EncodingKind, &'static [usize])> {
+    // A register bank is a char machine's; the symbolic machine has none.
     EncodingKind::ALL.iter().map(|&kind| (kind, widths_for(kind))).collect()
 }
 

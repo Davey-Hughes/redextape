@@ -60016,3 +60016,223 @@ and the web app.
 
 - Examples, language guide and docs pass (`signed-ints-pr6`), including whether `sum-to.rxt` (`FIRST_LOAD`) keeps default
   `Int` (currently filling the initial `HISTORY_BYTES` λ window before step 1,501) or annotates `Nat`.
+
+#### THE SYMBOLIC TURING MACHINE RUNS rxm WITH A WHOLE NUMBER IN EACH CELL (2026-12-18 to 2026-12-21 UTC, branch `symbolic-tm-pr1`, on `main` at `3182c397` (#343))
+
+Unary and binary spend most of their steps walking the tape. `tm::symbolic` is a third Turing machine whose cells hold
+the blank, the mark `#`, a `u64` or an `i64`, and whose rules carry guards and expressions, so `add rr, r0, r1` is the
+one rule `rr := r0 + r1`. `lower` builds it from an rxm `Program`, as built or optimized, with a tape per register,
+and one shared tape for the registers named least when they outnumber `MAX_REG_TAPES` or the count asked for;
+`simulate` runs it, and `outcome` hands its final tapes to rxm's decoders. The oracles that check unary and binary
+check it too, through `MachineKind`, a list of machine kinds that `encoding_kinds!` builds beside the unchanged
+`EncodingKind`. This is the first of three PRs. The design is
+`docs/superpowers/specs/2026-12-18-symbolic-tm-design.md` and the plan
+`docs/superpowers/plans/2026-12-18-symbolic-tm-pr1.md`.
+
+##### WHAT A PERSON SEES
+
+- **Nothing in the command-line tool or the site yet.** `--encoding`, on the command line and in a view's flags line,
+  takes `unary` and `binary`; the `.tm` form and the WASM build know those two, and `EncodingKind::ALL` lists exactly
+  them. No unary or binary machine, step golden or snapshot changed.
+- **PR 2** adds the symbolic `.tm` form and its grammar, `--encoding symbolic` and `--reg-tapes` on `emit` and `run`
+  and in the flags parser, binary as the CLI's default encoding, and errors from the reductions that name the
+  machine. **PR 3** puts it in the site's Turing machine view, with the one-cell register tapes drawn as one `regs`
+  row, and opens a first visit on it.
+- From Rust, `run_symbolic(&core, RxmForm::Optimized, RegTapes::Auto, caps)` runs `sum(3)` in 55 steps on the tapes
+  `rr r0 r1 r2 a0 pairs boxes work stack heap box`.
+
+##### WHAT IT MEASURED
+
+With a tape per register and a `Call` that saves every `Loc` (full-bank frames), on `main` at `4e4edf05` (#319):
+
+| Fixture | Tapes as built | Steps as built | Tapes optimized | Steps optimized |
+| --- | --- | --- | --- | --- |
+| `sum(10)` | 17 | 362 | 11 | 199 |
+| `fib(10)` | 20 | 6,814 | 12 | 3,629 |
+| loop to 50 | 20 | 709 | 11 | 507 |
+| `map` of `add1` over five items | 23 | 738 | 15 | 422 |
+| `fact(5)` | 17 | 197 | 11 | 109 |
+| `1000 + 2000` | 9 | 4 | 9 | 4 |
+
+With every register on the shared tape, the same twelve runs take 2.26 to 7.31 times as many steps.
+`web/src/examples/map-fold.rxml` as built names 92 registers, so `auto` caps it at 58 register tapes; it takes 38,126
+steps at a count of 1 and 11,803 at 58. Every count's steps and states are in
+`docs/superpowers/notes/2026-12-18-symbolic-reg-tape-counts.md`.
+
+The optimized form's calls save only the `Loc`s read after them (live-`Loc` frames). With a tape per register, on
+`main` at `defcab61` (#341), whose optimizer also makes a shorter program of the `map` fixture:
+
+| Fixture | Full-bank steps, optimized | Live-`Loc` steps, optimized |
+| --- | --- | --- |
+| `sum(3)` | 73 | 55 |
+| `sum(10)` | 199 | 153 |
+| `fib(10)` | 3,629 | 2,565 |
+| `map` of `add1` over five items | 321 | 247 |
+| `fact(5)` | 109 | 83 |
+| `map-fold.rxml` | 301 | 239 |
+
+At every register tape count from 1 to `auto`'s, over every swept program that runs to a value, live-`Loc` frames gave
+the full-bank outcome in no more steps: 17,023 of 20,226 runs as built took fewer, and 3,993 of 6,199 optimized.
+`live_frames_keep_the_outcome` holds it at three counts, `auto`, 1 and half of `auto`'s, and holds the full-bank run
+at each to rxm's outcome.
+
+Over every swept demo list in `three_way_oracle.rs`, the symbolic machine ends each optimized program as rxm does, a
+fault counting as a cap, and neither the whole `cleanup` nor `known_closures` adds a step to any; the tests that hold
+unary and binary to that now hold it too.
+
+##### DECISIONS
+
+- **A machine type of its own.** `tm::symbolic::Machine` has its own `Cell`, `Rule`, simulator and `validate`;
+  `tm::Machine`, the encodings and the reductions are untouched. A rule tests a cell for the blank, the mark or a
+  number; the plan's `NotBlank` is left out, since no rule tests for it.
+- **Arithmetic is rxm's function, not a copy.** The simulator's `Bin` calls `trace::eval_bin`, now `pub(crate)`, so
+  `add` and `mul` saturate at `u64::MAX` where unary and binary overflow.
+  `past_the_u64_ceiling_the_backends_diverge_by_design` expects rxm's `u64::MAX` from it.
+- **A fault spins in `pc{i}.fault` until the step cap**, as on unary and binary, so the oracles put it in the same
+  bucket. The prototype halted on a fault.
+- **A signed cell says so.** `Cell::Int` holds an `i64` exactly where `RxmCursor` tags the word `WordTag::Signed`,
+  since a tag has no place on a tape; `mov`, frames, pairs and boxes copy the cell whole, and `outcome` hands rxm's
+  decoders its two's-complement word. With a tape per register `ili`, `n2i`, `i2n` and every `I*` operator take one
+  step. A signed result no `i64` holds, or a `Nat` over `i64::MAX` turned into an `Int`, halts in `overflow`, one
+  state without rules that a machine has only when an instruction can reach it, and the run is
+  `SymbolicRun::Overflow`; a zero divisor and a negative `Int` turned into a `Nat` spin, each where unary and binary
+  do the same.
+- **Only named registers get tapes**: `rr` and every `Loc` and `Arg` an instruction names, read through
+  `lower_tm::instr_regs`, now `pub(crate)` so both layouts use one list. `Loc(900_000)` gets one tape. Counted
+  this way, `map-fold.rxml` as built has 92 registers, not the spec's 98: the prototype counted every slot up to the
+  highest index.
+- **`auto` caps at `MAX_REG_TAPES`**, `MAX_TAPES` (64) less the six fixed tapes, and `resolve_reg_tapes` is the one
+  place it is decided. `RegTapes::Count(n)` outside 1 to 58 is refused: "the register tape count must be between 1
+  and 58, not 59".
+- **Below a tape per register**, the `n - 1` registers the code names most, a tie going to the earlier slot, keep
+  their own tapes, and the rest share one tape in slot order. Its head follows the prototype's lazy mode: home at
+  `pc0`, at every label and after a call, and otherwise where the last instruction left it. Two shared operands on
+  different cells pass the first through WORK; on one cell they are read once.
+- **Folds beyond the prototype's.** A step that touches no shared cell moves the shared head toward the next one
+  needed; `ret`'s routine starts on the highest shared cell any of its pops writes; `head`, `tail`, `box` and
+  `box_get` walk to a shared destination before the HEAP or BOX loop, whose last rule writes it. BOX's walk loops in
+  `pc{i}.walk`, not in `pc{i}`, so `pc{i}` is entered once each time rxm runs instruction `i`.
+- **Frames follow `OptConfig::frame_mode`**, as the char machines' do: `run_symbolic_program_with` takes a config,
+  `run_symbolic` takes the form's, and `run_symbolic_program` has full-bank frames. A live-`Loc` frame is laid out as
+  theirs, the `Loc`s `cleanup::live_locs_at_calls` lists in slot order and the call's ordinal on top, so `ret`
+  dispatches first and pops what that call saved. It falls back to full-bank frames where the analysis declines the
+  program, where no call saves fewer than every named `Loc`, and where the machine would pass `MAX_MACHINE_STATES`.
+- **One list of kinds.** `encoding_kinds!` takes a second section of rows that build only `MachineKind`, and
+  `MachineKind::encoding()` is `None` for the symbolic machine. The oracles walk `MachineKind::ALL`; a test that needs
+  a field width, an `Encoding` or a `.tm` file walks `EncodingKind::ALL` or names the two char machines. The
+  two-kind lists spec §Checking names in `tm.rs`, `cleanup.rs`, `tm_header.rs` and `HEADERED_CORPUS` say why, as do
+  those in the decode, attribution, function-result, enum, record and source-map tests; the wasm `session.rs` tests
+  are left to PRs 2 and 3.
+
+##### THE SABOTAGES
+
+Each was applied alone to a saved copy, run with `--no-fail-fast`, and restored by copying the saved file back and
+comparing it with `cmp`; every copy compared equal. "And more" stands for tests of the same kind.
+
+| Broken | Failed |
+| --- | --- |
+| one rule of the simulator or its tapes at a time: rules tried last first, a write that does not evaluate writing a blank, a blank write writing 0, a stuck state ending at the cap, the step or cell cap one late, the accept test after the cap, no cell left of the first, BOX without its mark, `boxes` named `box` | the unit test of that rule in `sim.rs` or `machine.rs`, for each |
+| a rule's writes applied one by one, each reading the live tapes | `a_rule_reads_every_cell_before_it_writes` |
+| the step cap tested after the rules; a rule to a missing state writing before it halts | `the_step_cap_comes_before_a_state_with_no_matching_rule`; `a_rule_to_no_state_halts_before_it_writes` |
+| `Bin`'s operands swapped in the simulator | `arithmetic_is_rxms` |
+| `validate` without its moved-twice check, or not reading the tapes under a conversion | `validate_names_each_violation`, for each |
+| BOX's walk looping on `pc{i}`, as the prototype's does | `pc_entries_follow_rxm`, on all six box programs |
+| `head` and `tail` calling a pointer dangling at `>=` the count | `pointers_at_the_count_read_and_one_past_fault` and four more |
+| `box_get` and `box_set` without the dangling test on the shared tape | `every_tape_count_gives_the_same_outcome`, `repeated_registers_match_rxm_boxes` |
+| a fault state that halts | `faults_spin_until_the_step_cap`, `pointers_at_the_count_read_and_one_past_fault`, `c_for_initializers_cannot_hide_a_fault`, `a_dropped_call_faults_on_lambda_too` and more in `three_way_oracle.rs` and `panic_assert.rs` |
+| a fault state that halts where the instruction's index mod 8 is 4 or more | `struct_pattern_faults_end_as_their_rewrites_do` |
+| a fault state named `pc{i+1}.fault` | `panic_fault_demos_fault_from_their_files`, `parse_nat_faults_fault_from_their_files` |
+| `entries` 0 and 1 swapped | `rxm_steps_are_the_instructions_the_tm_enters` |
+| every unbilled state billed to instruction 0 | `states_are_billed_to_the_instruction_that_built_them` |
+| registers counted as the highest index plus one | `every_lowered_machine_is_a_turing_machine`: 900,008 tapes |
+| `mov` in two steps; `jmp` in two steps | `register_instructions_take_one_step` and `sum_3_optimized_takes_55_steps`, for each; `optimized_step_goldens` for `jmp` |
+| `jmp` in 20 steps | `copies_cost_no_step_on_any_leg`, `optimized_never_takes_more_steps`, `small_direct_calls_eliminate_call_instructions`, `live_loc_frame_step_goldens`, `every_pass_alone_and_left_out_agrees_on_the_tms` |
+| 40 spare states an instruction | `tm_states_never_fall_as_the_width_grows`, `live_loc_frames_bill_ret_restores_to_scaffolding` |
+| ties ranked to the later slot | `busiest_registers_get_their_own_tapes`, at its tie program |
+| `auto` without its cap | `resolve_reg_tapes_bounds`; `map_fold_as_built_shares_a_tape`: 98 tapes, past `MAX_TAPES` |
+| a count out of range seen only after the lowering | `a_count_out_of_range_is_refused_before_the_program_lowers` |
+| a register without a tape reading tape 0 | `a_register_with_no_place_refuses_the_machine` |
+| no walk home before a label | `every_tape_count_gives_the_same_outcome` (`sum(10)` at 3 gives 0 for 55) and two more |
+| a two-cell `Bin` reading its second operand from WORK too | `aliased_operands_on_the_shared_tape`, at its two `sub`s, and three more; `live_frames_keep_the_outcome`, which passed it before it checked rxm (`a(3)` at a count of 1 gave 18 for 7) |
+| a shared destination written on the last operand's cell | 15 in `tm_repeated_registers.rs`, each on a shared tape, and 5 in `symbolic_tm.rs` |
+| `outcome` reading `rr` only from a tape of its own | `rr_on_the_shared_tape_is_the_result` and more |
+| `ret` dispatching before its walk home; a call pushing a shared `Loc` without walking to it | `every_tape_count_gives_the_same_outcome`, `pc_entries_and_billing_hold_at_every_tape_count`, for each |
+| `sub` lowered with its operands swapped | `repeated_registers_match_rxm_sub` and one more, 47 in `three_way_oracle.rs` with `arithmetic_laws`, 9 in `symbolic_tm.rs` and 24 in `native_oracle.rs` with `binary_and_symbolic_tms_agree_while_unary_tm_is_never_wrong_on_random_programs`, whose unary and binary rows stayed green |
+| `add` giving one too many | `the_toggled_passes_do_what_they_name`, `budgets_prevent_blowup_and_too_large`, `root_lets_captured_by_fns_lower_and_run`, `ml_examples_past_the_tm_caps_agree_on_every_other_leg` and more |
+| `li` keeping six bits | `letters_run_on_every_leg_but_unary` and more |
+| `li` keeping 32 bits | `an_inclusive_range_stops_at_the_symbolic_tm_ceiling`, `inclusive_list_ranges_stop_at_every_tm_ceiling` |
+| the simulator's `add` wrapping | `optimized_agrees_on_every_demo_list`, `saturation_matches_rxm`, `past_the_u64_ceiling_the_backends_diverge_by_design`, `wide_parses_overflow_unary_and_exhaust_binary_steps` |
+| every write made twice | the three tests run, `three_way_oracle_on_the_first_order_suite`, `optimized_agrees_on_every_demo_list` and `live_frames_keep_the_outcome`, each at the `validate` check before its first symbolic run |
+| `halt` without its rule, so the run stops in the state before it | `pc_entries_follow_rxm` and `pc_entries_and_billing_hold_at_every_tape_count`, at their check of the accept state, and two step counts; without that check only the step counts |
+| `lower` taking more register tapes than `MAX_REG_TAPES` | `map_fold_as_built_shares_a_tape` |
+| a `halt` that loops | `a_dead_root_fn_at_the_end_returns_unit_on_every_backend` and more |
+| `head` and `tail` zeroing the half they read | `live_loc_frames_leave_stack_empty_and_tapes_well_formed`, `cyclic_higher_order_call_graphs_lower_and_run` and more |
+| `run_symbolic` turning a lowering error into `HitCap` | `three_way_oracle_on_the_capture_demos` |
+| the `Symbolic` row dropped from `encoding_kinds!` | the lib tests fail to compile at `machine_kinds_list_every_kind` |
+| `MachineKind::ALL` without the second section | `machine_kinds_list_every_kind`, `every_machine_kind_has_a_four_way_test`; `three_way_oracle.rs` fails to compile at `LEGS` |
+| `isub` writing a `Nat` cell | `a_signed_result_is_a_signed_cell`, `arithmetic_is_rxms`, `signed_isub_matches_rxm` |
+| signed arithmetic's overflow, or `n2i`'s, sent to `pc{i}.fault` | `signed_edges_end_as_rxm_does`, `every_tape_count_gives_the_same_outcome`, `four_way_oracle_on_signed_core_programs`, for each, and the `tm_repeated_registers.rs` tests of those instructions |
+| `i2n`'s fault sent to `overflow` | the same three, `signed_conversions_match_rxm` and `faults_spin_until_the_step_cap` |
+| `n2i` wrapping past `i64::MAX` | `conversions_are_rxms` and four more |
+| every fault halting in an `overflow` state | `optimized_agrees_on_every_demo_list`, at its bucket comparison: `{Overflow: 2}` for `{Capped: 2}` on `OPTIMIZE_FAULT_DEMOS`; `live_frames_keep_the_outcome`, at its last arm: `Overflow` where rxm gives "head of empty list" |
+| a halt in `overflow` reported as `Ran` | `signed_edges_end_as_rxm_does` and two more |
+| `Pat::Number` refusing an `Int` | `each_pattern_tests_the_cell_under_its_head`, `each_instruction_matches_rxm`, `signed_tm_agrees_across_o0_and_o2_live_frames` and five more |
+| `outcome` stopping at an `Int` in HEAP | `each_instruction_matches_rxm`, `four_way_oracle_on_signed_core_programs` and one more |
+| the overflow rule left out where `rd` is on another shared cell | `every_tape_count_gives_the_same_outcome` and six in `tm_repeated_registers.rs` |
+| `idiv` and `imod` without their zero test, or testing the dividend | `faults_spin_until_the_step_cap` and more, for each |
+| an `overflow` state in every machine | `a_machine_has_one_overflow_state_when_it_can_overflow` |
+| `ret` restoring one `Loc` fewer than a live-`Loc` frame holds | `live_frames_keep_the_outcome`, `a_live_loc_frame_holds_what_the_call_site_reads_after_it`, `every_pass_alone_and_left_out_agrees_with_the_reference` and more |
+| `ret` popping a live `Loc` without writing it; a live-`Loc` frame with its ordinal at the bottom | the first two of the row above and more, for each |
+| `ret` popping a `Loc` without erasing its cell | `live_loc_frames_leave_stack_empty_and_tapes_well_formed` alone; every answer stays right |
+| `ret` idling 20 steps before a live-`Loc` frame's pops | `live_loc_frames_never_take_more_steps`, `live_frames_keep_the_outcome`, `every_pass_toggle_changes_output_on_over_o0_and_off_under_o2` and four more |
+| `ret` reached with the shared head home where its routine starts on a pop's cell | `live_frames_keep_the_outcome`, `every_tape_count_gives_the_same_outcome`, `pc_entries_and_billing_hold_at_every_tape_count` |
+| a list of live frames that misses a call accepted | `live_frames_that_miss_a_call_refuse_the_machine` |
+| live-`Loc` frames kept where every call saves every `Loc` | `live_frames_that_save_every_loc_are_full_bank_frames` |
+| a machine past the ceiling refused without trying full-bank frames | `live_frames_fall_back_at_the_state_ceiling` |
+| a program the liveness analysis declines saving nothing | `live_loc_frames_fall_back_on_malformed_programs` |
+| `run_symbolic` ignoring its form's frames | `sum_3_optimized_takes_55_steps` |
+| the state ceiling at 2,000 | `copies_are_held_to_the_frames_the_config_picks`, `copies_past_the_tm_state_ceiling_are_dropped` |
+| 18 register tapes at most instead of 58 | `every_pass_alone_and_left_out_agrees_on_the_tms`, at its bound on `copy-prop` alone: 1,250 steps against 1,124 |
+| `MAX_TAPES` at 128, a tape for every register | the same test, at its check that `copy-prop` alone still needs that bound |
+
+Five did not fire as first written. `eval_bin` broken cannot fail `arithmetic_is_rxms`, whose reference runs it too, so
+the simulator's operands are swapped instead. The tie sabotage found no tie at the boundary in its test's first
+program, and the WORK one no difference in five aliased forms whose operands all hold one value, so each test gained
+a program on which its sabotage fails. Register tapes given out by slot left the pass sweep green: `copy-prop` alone
+was still slower on four programs, so the ranking is only part of that cost. Faults that halt where the index mod 4 is
+2 or 3 fell alike on each struct pattern and its rewrite; mod 8 splits a pair.
+
+Every test this branch added or gave a symbolic leg went red under some sabotage but one, the symbolic leg of
+`known_closures_never_take_more_steps`, which `jmp` in 20 steps leaves green. A leg in a shared helper counts as red
+when one test that reaches it failed. Some checks inside these tests never fired themselves: the checks that no leg
+halts where the reference faults, the "symbolic must run" arm of the random-program test in `native_oracle.rs`, and
+the checks a test makes of its own fixtures.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **The text form, the CLI, the foreign reader and the site** are PRs 2 and 3. Until the text form exists, the
+  fault-state check runs the symbolic machine from the lowering, not from a file.
+- **A live-`Loc` call can cost a step more on a short shared tape.** A full-bank frame pushes its ordinal while the
+  shared head walks to the first `Loc`, and a live-`Loc` frame pushes it last. A hand-built program whose one `Loc` five
+  calls keep and a sixth does not takes 87 steps against 83 at a count of 1, 50 against 48 at 2, and 43 against 45 with
+  a tape per register. No swept program takes more at any count.
+- **`copy-prop` alone can cost steps where registers share a tape.** A forwarded copy's reads move to another
+  register, which can cost a walk along the shared tape, and the new use counts change which registers share it. Of
+  the 20 swept programs whose registers share a tape and which `copy-prop` alone changes, six took more steps, from
+  456 to 472 at worst. `every_pass_alone_and_left_out_agrees_on_the_tms` holds those 20 to 5% over the program as
+  built, and fails once none of them is slower.
+- **`cleanup`'s check on cycle copies does not cover the symbolic machine where both char machines refuse the program
+  without copies.** The copies then go in unchecked, and could in principle take the symbolic machine past
+  `MAX_MACHINE_STATES` on a program it builds without them. No such program is known.
+- **`auto` sees only the program.** Spec §Tapes has `auto` resolved by a function that also sees the other compile
+  flags; `resolve_reg_tapes(prog, ask)`, as the plan set it, sees only the program. PR 2 decides before the CLI depends
+  on it.
+- **States grow fast at low counts**, since each instruction builds its own walk states: `map-fold.rxml` as built
+  has 9,307 states at a count of 1 against 2,500 at 58. That is far under `MAX_MACHINE_STATES`, but a long program
+  at a low `--reg-tapes` could be refused as too large.
+- **`validate` checks only what the lowering can break.** It does not check that state names are unique or that an
+  accept state has no rules, as `tm::Machine::validate` does for the text form, and `Expr` depth is unbounded, so
+  PR 2's parser must bound it.
+- **An undefined label, a `call` to one and running off the end halt here**, as on unary and binary, where rxm faults;
+  a register index of `MAX_REGISTERS` or more runs here, where rxm faults and unary and binary refuse it. No oracle
+  program reaches either.

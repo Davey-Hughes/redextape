@@ -621,9 +621,10 @@ mod tests {
     use crate::language::{Language, Options, ParseFor};
     use crate::tm::decode::decode_tape_ty;
     use crate::tm::rxm::{DEFAULT_CAPS, Instr, Program, RxmRun, decode_rxm_ty_opaque, run_rxm};
+    use crate::tm::symbolic::{RegTapes, SymbolicRun, run_symbolic_program};
     use crate::tm::{
-        EncodingKind, RxmForm, TM_DEFAULT_CAPS, TmRun, cleanup, known_closures, lower_program, lower_program_as,
-        lower_program_mapped, lower_program_mapped_as, run_tm_described_program,
+        EncodingKind, MachineKind, RxmForm, TM_DEFAULT_CAPS, TmRun, cleanup, known_closures, lower_program,
+        lower_program_as, lower_program_mapped, lower_program_mapped_as, run_tm_described_program,
     };
     use crate::ty::Ty;
     use crate::value::Value;
@@ -642,11 +643,24 @@ mod tests {
         program.code.iter().filter(|i| matches!(i, Instr::Call(_))).count()
     }
 
-    fn tm_steps(program: &Program, kind: EncodingKind) -> u64 {
-        let d = run_tm_described_program(program, kind, Ty::Nat, TM_DEFAULT_CAPS)
-            .unwrap_or_else(|why| panic!("no machine: {why:?}"));
-        assert!(matches!(d.run, TmRun::Ran { .. }), "{:?}", d.run);
-        d.steps
+    fn tm_steps(program: &Program, kind: MachineKind) -> u64 {
+        match kind {
+            MachineKind::Unary | MachineKind::Binary => {
+                let encoding = kind.encoding().expect("a char machine");
+                let d = run_tm_described_program(program, encoding, Ty::Nat, TM_DEFAULT_CAPS)
+                    .unwrap_or_else(|why| panic!("no machine: {why:?}"));
+                assert!(matches!(d.run, TmRun::Ran { .. }), "{:?}", d.run);
+                d.steps
+            }
+            MachineKind::Symbolic => symbolic_run(program).1,
+        }
+    }
+
+    /// `program`'s value and steps on the symbolic TM.
+    fn symbolic_run(program: &Program) -> (Value, u64) {
+        let run = run_symbolic_program(program, RegTapes::Auto, TM_DEFAULT_CAPS).expect("`Auto` resolves");
+        let SymbolicRun::Ran { outcome, steps } = run else { panic!("{run:?}") };
+        (decode_rxm_ty_opaque(&outcome, &Ty::Nat).expect("a Nat"), steps)
     }
 
     fn rxm_run(program: &Program) -> Result<Value, String> {
@@ -657,12 +671,16 @@ mod tests {
         }
     }
 
-    /// `program`'s result as a `Nat`, or its fault.
+    /// `program`'s result as a `Nat` on the binary TM, which the symbolic one must give too, or its fault.
     fn tm_nat(program: &Program) -> Result<Value, String> {
         let d = run_tm_described_program(program, EncodingKind::Binary, Ty::Nat, TM_DEFAULT_CAPS)
             .unwrap_or_else(|why| panic!("no machine: {why:?}"));
         match d.run {
-            TmRun::Ran { tapes } => Ok(decode_tape_ty(&tapes, &Ty::Nat, &*EncodingKind::Binary.at(64)).expect("a Nat")),
+            TmRun::Ran { tapes } => {
+                let value = decode_tape_ty(&tapes, &Ty::Nat, &*EncodingKind::Binary.at(64)).expect("a Nat");
+                assert_eq!(symbolic_run(program).0, value, "symbolic against binary");
+                Ok(value)
+            }
             other => Err(format!("{other:?}")),
         }
     }
@@ -679,15 +697,15 @@ mod tests {
 
     #[test]
     fn small_direct_calls_eliminate_call_instructions() {
-        // (source, value, [unary, binary] steps of the optimized form)
-        let cases: [(Core, u64, [u64; 2]); 3] = [
+        // (source, value, [unary, binary, symbolic] steps of the optimized form)
+        let cases: [(Core, u64, [u64; 3]); 3] = [
             (
                 core_of("fn sq(x: Nat) { x * x } fn sum_sq(a: Nat, b: Nat) { sq(a) + sq(b) } sum_sq(3, 4)"),
                 25,
-                [122, 21],
+                [122, 21, 2],
             ),
-            (core_of("fn inc(x: Nat) { x + 1 } fn dbl(x: Nat) { x * 2 } dbl(inc(dbl(3)))"), 14, [68, 13]),
-            (map_fold(), 9, [64374, 20985]),
+            (core_of("fn inc(x: Nat) { x + 1 } fn dbl(x: Nat) { x * 2 } dbl(inc(dbl(3)))"), 14, [68, 13, 2]),
+            (map_fold(), 9, [64374, 20985, 275]),
         ];
         for (core, value, steps) in cases {
             let before = known_closures::rewrite(&core).map_or_else(|| core.clone(), |kc| kc.core);
@@ -697,7 +715,7 @@ mod tests {
             assert_eq!(rxm_run(&with), Ok(Value::Nat(value)));
             assert_eq!(rxm_run(&without), Ok(Value::Nat(value)));
             assert!(calls(&with) < calls(&without), "calls {} vs {} without inline", calls(&with), calls(&without));
-            for (kind, pinned) in [EncodingKind::Unary, EncodingKind::Binary].into_iter().zip(steps) {
+            for (&kind, pinned) in MachineKind::ALL.iter().zip(steps) {
                 let (with, without) = (tm_steps(&with, kind), tm_steps(&without, kind));
                 assert_eq!(with, pinned, "{kind:?} steps");
                 assert!(with < without, "{kind:?}: {with} steps, {without} without inline");

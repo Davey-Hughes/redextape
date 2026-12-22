@@ -4,10 +4,11 @@
 //! these programs are built by hand, as an optimizer would write them. Some gadgets write `rd` before
 //! they have finished reading `ra` and `rb`, and `lower_tm` runs those into a spare REG field and copies
 //! it to `rd` (`lower_tm::writes_through_spare`). Every instruction is tried over every choice of its
-//! registers from `rr`, `r0`, `r1` and `a0`, under both encodings, and ALL FOUR registers are compared,
-//! not only `rr`, together with the heap and every box a later instruction reads back.
+//! registers from `rr`, `r0`, `r1` and `a0`, on every machine kind, and ALL FOUR registers are
+//! compared, not only `rr`, together with the heap and every box a later instruction reads back.
 //!
-//! What counts as agreement, per run: a value too big for the width the machine ran at is `Overflow`;
+//! What counts as agreement, per run: a value too big for the width a char machine ran at is
+//! `Overflow`, and so is a signed overflow in `run_rxm` on the symbolic machine, which has no width;
 //! otherwise a fault in `run_rxm` is `HitCap` on the tape (a fault spins); otherwise every compared
 //! register and the heap are equal.
 
@@ -18,9 +19,13 @@
 
 use proptest::prelude::*;
 use redextape_core::core::BinOp;
+use redextape_core::tm::symbolic::{
+    Cell, Machine, RegTapes, SymbolicRun, Tape, TapeRole, lower, outcome, resolve_reg_tapes, run_symbolic_program,
+    simulate,
+};
 use redextape_core::tm::{
-    DEFAULT_CAPS, EncodingKind, HEAP, Instr, MAX_FIELD_WIDTH, Program, REG, Reg, RxmRun, TmCaps, TmRun,
-    lower_tm_guarded, lower_tm_mapped, n_slots_of, parse_tm_full, print_instr, print_tm_with, run_rxm,
+    DEFAULT_CAPS, EncodingKind, HEAP, Instr, MAX_FIELD_WIDTH, MachineKind, Program, REG, Reg, RxmRun, TmCaps, TmRun,
+    TmStatus, lower_tm_guarded, lower_tm_mapped, n_slots_of, parse_tm_full, print_instr, print_tm_with, run_rxm,
     run_tm_described_program, run_tm_described_program_at,
 };
 use redextape_core::trace::{RxmCursor, RxmStatus, WordTag};
@@ -121,6 +126,9 @@ struct Rxm {
     /// `(a, b)` operands of executed non-zero-divisor `IMod` instructions: `Binary` overflows on
     /// `(-2^(w-1)) % (-1)` at every width `w <= 64`.
     imod_ops: Vec<(i64, i64)>,
+    /// Whether it faulted with "integer overflow", the one fault that ends the symbolic machine in
+    /// `Overflow`.
+    overflowed: bool,
 }
 
 fn with_halt(body: &[Instr]) -> Program {
@@ -213,6 +221,7 @@ fn rxm_of(body: &[Instr], observe: &[Reg]) -> Rxm {
         }
     }
     let halted = cursor.status() == Some(&RxmStatus::Halted);
+    let overflowed = matches!(cursor.status(), Some(RxmStatus::Faulted(why)) if why == "integer overflow");
     let mut regs = Vec::new();
     let mut heap = Vec::new();
     let end = "$end".to_string();
@@ -236,27 +245,63 @@ fn rxm_of(body: &[Instr], observe: &[Reg]) -> Rxm {
                 regs.push(val);
                 heap = out.heap;
             }
-            RxmRun::Fault(_) => return Rxm { regs: None, heap: Vec::new(), max_word, imod_ops },
+            RxmRun::Fault(_) => return Rxm { regs: None, heap: Vec::new(), max_word, imod_ops, overflowed },
             RxmRun::HitCap => panic!("run_rxm capped on a straight-line program"),
         }
     }
-    Rxm { regs: Some(regs), heap, max_word, imod_ops }
+    Rxm { regs: Some(regs), heap, max_word, imod_ops, overflowed }
 }
 
-/// Whether `word` fits a field `width` cells wide: unary holds `0..width`, binary `0..2^width`.
-fn fits(kind: EncodingKind, width: usize, word: u128) -> bool {
-    match kind {
-        EncodingKind::Unary => word < width as u128,
-        EncodingKind::Binary => width >= 128 || word < 1u128 << width,
+/// Whether `word` fits a field `width` cells wide: unary holds `0..width`, binary `0..2^width`. The
+/// symbolic machine has no field, so it runs at no width and every word fits.
+fn fits(kind: MachineKind, width: Option<usize>, word: u128) -> bool {
+    match (kind, width) {
+        (MachineKind::Unary, Some(width)) => word < width as u128,
+        (MachineKind::Binary, Some(width)) => width >= 128 || word < 1u128 << width,
+        (MachineKind::Symbolic, None) => true,
+        (kind, width) => panic!("{kind:?} ran at width {width:?}"),
     }
 }
 
-/// What the machine must report at `width`, given what `run_rxm` said.
-fn expected(rxm: &Rxm, kind: EncodingKind, width: usize) -> Seen {
-    let binary_imod_min = kind == EncodingKind::Binary
-        && (1..=64).contains(&width)
-        && rxm.imod_ops.iter().any(|&(a, b)| b == -1 && i128::from(a) == -(1i128 << (width - 1)));
-    if !fits(kind, width, rxm.max_word) || binary_imod_min {
+/// The `EncodingKind` of a char machine's kind.
+fn char_encoding(kind: MachineKind) -> EncodingKind {
+    kind.encoding().unwrap_or_else(|| panic!("{kind:?} is not a char machine"))
+}
+
+/// Where a run happens: a char machine at a field width (`None`: the fitted one), or the symbolic
+/// machine, which has no width, with its register tapes.
+#[derive(Clone, Copy, Debug)]
+enum At {
+    Width(Option<usize>),
+    Tapes(RegTapes),
+}
+
+/// The register tapes the symbolic machine runs every program here with. `Auto` gives each register a
+/// tape of its own, whose head never moves; `Count(1)` puts every register on the shared tape, and
+/// `Count(2)` gives the busiest its own tape and shares the rest, so aliased operands are also read and
+/// written by a head that walks between their cells.
+const SYMBOLIC_TAPES: [RegTapes; 3] = [RegTapes::Auto, RegTapes::Count(1), RegTapes::Count(2)];
+
+/// Where a failure says the run happened: a char machine's width, fitted or pinned, or the symbolic
+/// machine's register tapes.
+fn at_label(at: At, width: Option<usize>) -> String {
+    match (at, width) {
+        (At::Width(None), Some(width)) => format!(" at width {width} (fitted)"),
+        (At::Width(Some(_)), Some(width)) => format!(" at width {width} (pinned)"),
+        (At::Tapes(tapes), None) => format!(" with register tapes {tapes:?}"),
+        (at, width) => format!(" {at:?}, run at width {width:?}"),
+    }
+}
+
+/// What the machine must report at `width`, or at none on the symbolic machine, given what `run_rxm`
+/// said.
+fn expected(rxm: &Rxm, kind: MachineKind, width: Option<usize>) -> Seen {
+    let binary_imod_min = kind == MachineKind::Binary
+        && width.is_some_and(|w| {
+            (1..=64).contains(&w) && rxm.imod_ops.iter().any(|&(a, b)| b == -1 && i128::from(a) == -(1i128 << (w - 1)))
+        });
+    let signed_overflow = kind == MachineKind::Symbolic && rxm.overflowed;
+    if !fits(kind, width, rxm.max_word) || binary_imod_min || signed_overflow {
         return Seen::Overflow;
     }
     match &rxm.regs {
@@ -299,10 +344,56 @@ fn regs_of(i: &Instr) -> Vec<Reg> {
     }
 }
 
-/// Run `prog` on the machine at `width` (`None`: the fitted width), reading `observe` off the REG tape
-/// and the heap off the HEAP tape. Returns the width it ran at too.
-fn tm_of(prog: &Program, kind: EncodingKind, width: Option<usize>, steps: u64, observe: &[Reg]) -> (Seen, usize) {
+/// The number in `r`'s cell at the end of a run of `m`, where `Machine::reg_cell` puts it, a signed one
+/// ZigZag encoded as `rxm_of` encodes a register rxm tags signed. Read here because `outcome` reads only
+/// `rr`.
+fn symbolic_reg(m: &Machine, tapes: &[Tape], r: Reg) -> Option<u64> {
+    let (t, k) = m.reg_cell(r)?;
+    match tapes[t].cell(k) {
+        Cell::Nat(v) => Some(v),
+        Cell::Int(v) => Some(zigzag_encode(v)),
+        Cell::Blank | Cell::Mark => None,
+    }
+}
+
+/// Run `prog` on `kind`'s machine `at` a width or with register tapes, reading `observe` off the
+/// registers and the heap off HEAP. Returns the width it ran at too, or `None` on the symbolic machine,
+/// which has none.
+fn tm_of(prog: &Program, kind: MachineKind, at: At, steps: u64, observe: &[Reg]) -> (Seen, Option<usize>) {
     let caps = TmCaps { steps, cells: 1_000_000 };
+    let (kind, width) = match (kind, at) {
+        (MachineKind::Unary | MachineKind::Binary, At::Width(width)) => (char_encoding(kind), width),
+        (MachineKind::Symbolic, At::Tapes(ask)) => {
+            let tapes = resolve_reg_tapes(prog, ask).unwrap_or_else(|e| panic!("{ask:?}: {e}"));
+            let lowering = lower(prog, tapes).unwrap_or_else(|| panic!("refused: too large\n{}", listing(prog)));
+            assert_eq!(lowering.machine.validate(), Vec::<String>::new(), "{}", listing(prog));
+            // Every program here names at least the four `REGS`, so a count below that shares a tape.
+            let own = lowering.machine.tapes.iter().filter(|t| matches!(t, TapeRole::Reg(_))).count();
+            let shared = lowering.machine.tapes.iter().any(|t| matches!(t, TapeRole::Shared(_)));
+            let want = match ask {
+                RegTapes::Auto => (false, own),
+                RegTapes::Count(n) => (true, n - 1),
+            };
+            assert_eq!((shared, own), want, "{ask:?}: (shared, own tapes)\n{}", listing(prog));
+            let end = simulate(&lowering.machine, caps, &mut |_| {});
+            let seen = match end.status {
+                TmStatus::Halted if lowering.machine.is_overflow(end.state) => Seen::Overflow,
+                TmStatus::Halted => {
+                    let regs = observe
+                        .iter()
+                        .map(|&r| {
+                            symbolic_reg(&lowering.machine, &end.tapes, r)
+                                .unwrap_or_else(|| panic!("no number in the cell of {r:?}\n{}", listing(prog)))
+                        })
+                        .collect();
+                    Seen::Ran { regs, heap: outcome(&lowering.machine, &end.tapes).heap }
+                }
+                TmStatus::HitCap => Seen::HitCap,
+            };
+            return (seen, None);
+        }
+        (kind, at) => panic!("{kind:?} does not run {at:?}"),
+    };
     let described = match width {
         None => run_tm_described_program(prog, kind, Ty::Nat, caps),
         Some(w) => run_tm_described_program_at(prog, kind, Ty::Nat, caps, w),
@@ -327,38 +418,44 @@ fn tm_of(prog: &Program, kind: EncodingKind, width: Option<usize>, steps: u64, o
         TmRun::HitCap => Seen::HitCap,
         other => panic!("unexpected {other:?}\n{}", listing(prog)),
     };
-    (seen, ran_at)
+    (seen, Some(ran_at))
 }
 
 fn listing(prog: &Program) -> String {
     prog.code.iter().map(|i| print_instr(i).replace('\t', " ")).collect::<Vec<_>>().join("; ")
 }
 
-/// Hold the machine to `run_rxm` on `body` at one width under one encoding.
-fn check_at(body: &[Instr], observe: &[Reg], rxm: &Rxm, kind: EncodingKind, width: Option<usize>, steps: u64) {
+/// Hold `kind`'s machine to `run_rxm` on `body` at one width or with one count of register tapes.
+fn check_at(body: &[Instr], observe: &[Reg], rxm: &Rxm, kind: MachineKind, at: At, steps: u64) {
     let prog = with_halt(body);
-    let (seen, ran_at) = tm_of(&prog, kind, width, steps, observe);
+    let (seen, ran_at) = tm_of(&prog, kind, at, steps, observe);
     let want = expected(rxm, kind, ran_at);
-    assert_eq!(
-        seen,
-        want,
-        "{kind:?} at width {ran_at} ({}): registers {observe:?}\n  {}",
-        if width.is_some() { "pinned" } else { "fitted" },
-        listing(&prog)
-    );
+    assert_eq!(seen, want, "{kind:?}{}: registers {observe:?}\n  {}", at_label(at, ran_at), listing(&prog));
 }
 
-/// Hold both machines to `run_rxm` on `body` at the fitted width and at 16, and at 4 and 64 too when
-/// `edge` is set.
+/// Where `kind`'s machine runs each program: the char machines at the fitted width and at 16, and at 4
+/// and 64 too when `edge` is set, and the symbolic machine, which has no width, with each of
+/// `SYMBOLIC_TAPES`. Each place comes with its step cap; the fitted width takes `fitted_steps`.
+fn places(kind: MachineKind, edge: bool, fitted_steps: u64) -> Vec<(At, u64)> {
+    match kind {
+        MachineKind::Unary | MachineKind::Binary => {
+            let mut at = vec![(At::Width(None), fitted_steps), (At::Width(Some(16)), STEPS)];
+            if edge {
+                at.extend([(At::Width(Some(4)), STEPS), (At::Width(Some(MAX_FIELD_WIDTH)), WIDE_STEPS)]);
+            }
+            at
+        }
+        MachineKind::Symbolic => SYMBOLIC_TAPES.iter().map(|&tapes| (At::Tapes(tapes), STEPS)).collect(),
+    }
+}
+
+/// Hold every machine to `run_rxm` on `body`, everywhere `places` puts it.
 fn check(body: &[Instr], observe: &[Reg], edge: bool) {
     let rxm = rxm_of(body, observe);
     let fitted_steps = if rxm.max_word >= (1u128 << 32) { WIDE_STEPS } else { STEPS };
-    for kind in [EncodingKind::Unary, EncodingKind::Binary] {
-        check_at(body, observe, &rxm, kind, None, fitted_steps);
-        check_at(body, observe, &rxm, kind, Some(16), STEPS);
-        if edge {
-            check_at(body, observe, &rxm, kind, Some(4), STEPS);
-            check_at(body, observe, &rxm, kind, Some(MAX_FIELD_WIDTH), WIDE_STEPS);
+    for &kind in MachineKind::ALL {
+        for (at, steps) in places(kind, edge, fitted_steps) {
+            check_at(body, observe, &rxm, kind, at, steps);
         }
     }
 }
@@ -656,9 +753,25 @@ fn a_repeated_register_inside_a_call() {
     let prog = a_program_with_calls();
     let RxmRun::Ran(out) = run_rxm(&prog, DEFAULT_CAPS) else { panic!("run_rxm did not run") };
     assert_eq!(out.result, 23, "run_rxm");
-    for kind in [EncodingKind::Unary, EncodingKind::Binary] {
-        let d = run_tm_described_program(&prog, kind, Ty::Nat, TmCaps { steps: 5_000_000, cells: 5_000_000 })
-            .unwrap_or_else(|e| panic!("{kind:?}: refused: {e:?}"));
+    let caps = TmCaps { steps: 5_000_000, cells: 5_000_000 };
+    for &kind in MachineKind::ALL {
+        let kind = match kind {
+            MachineKind::Unary | MachineKind::Binary => char_encoding(kind),
+            // No spare: each register is a cell of its own, read whole, wherever its cell lies.
+            MachineKind::Symbolic => {
+                // Six registers, so the two counts share a tape and `Auto` does not.
+                let counts = SYMBOLIC_TAPES.map(|tapes| resolve_reg_tapes(&prog, tapes).ok());
+                assert_eq!(counts, [Some(6), Some(1), Some(2)], "{SYMBOLIC_TAPES:?}");
+                for tapes in SYMBOLIC_TAPES {
+                    let run = run_symbolic_program(&prog, tapes, caps).unwrap_or_else(|e| panic!("{tapes:?}: {e}"));
+                    let SymbolicRun::Ran { outcome, .. } = run else { panic!("{kind:?} with {tapes:?}: {run:?}") };
+                    assert_eq!(outcome.result, 23, "{kind:?} with {tapes:?}: rr");
+                }
+                continue;
+            }
+        };
+        let d =
+            run_tm_described_program(&prog, kind, Ty::Nat, caps).unwrap_or_else(|e| panic!("{kind:?}: refused: {e:?}"));
         let TmRun::Ran { tapes } = &d.run else { panic!("{kind:?}: {:?}", d.run) };
         let (reg, _) = tapes[REG].snapshot();
         assert_eq!(kind.at(d.header.width).decode_nat(&reg, 0), Some(23), "{kind:?}: rr");
@@ -742,6 +855,7 @@ fn the_copy_belongs_to_its_instruction() {
     ];
     for (body, has_spare_copy) in cases {
         let prog = with_halt(&body);
+        // The spare is a char machine's field at a pinned width; the symbolic machine has neither.
         for kind in [EncodingKind::Unary, EncodingKind::Binary] {
             let enc = kind.at(16);
             let (m, origins) = lower_tm_mapped(&prog, enc.as_ref()).expect("not refused");
@@ -807,15 +921,21 @@ proptest! {
         body.extend(code);
         let rxm = rxm_of(&body, &REGS);
         let prog = with_halt(&body);
-        for kind in [EncodingKind::Unary, EncodingKind::Binary] {
-            let (mut seen, mut ran_at) = tm_of(&prog, kind, None, STEPS, &REGS);
-            let want = expected(&rxm, kind, ran_at);
-            // A program that runs on `run_rxm` may still need more steps than `STEPS` on a tape; only a
-            // cap that holds at a far larger budget is a disagreement.
-            if seen == Seen::HitCap && want != Seen::HitCap {
-                (seen, ran_at) = tm_of(&prog, kind, None, 5_000_000, &REGS);
+        let places_of = |kind| match kind {
+            MachineKind::Unary | MachineKind::Binary => vec![At::Width(None)],
+            MachineKind::Symbolic => SYMBOLIC_TAPES.map(At::Tapes).to_vec(),
+        };
+        for &kind in MachineKind::ALL {
+            for at in places_of(kind) {
+                let (mut seen, mut ran_at) = tm_of(&prog, kind, at, STEPS, &REGS);
+                let want = expected(&rxm, kind, ran_at);
+                // A program that runs on `run_rxm` may still need more steps than `STEPS` on a tape; only
+                // a cap that holds at a far larger budget is a disagreement.
+                if seen == Seen::HitCap && want != Seen::HitCap {
+                    (seen, ran_at) = tm_of(&prog, kind, at, 5_000_000, &REGS);
+                }
+                prop_assert_eq!(&seen, &expected(&rxm, kind, ran_at), "{:?}{}: {}", kind, at_label(at, ran_at), listing(&prog));
             }
-            prop_assert_eq!(&seen, &expected(&rxm, kind, ran_at), "{:?} at width {}: {}", kind, ran_at, listing(&prog));
         }
     }
 }

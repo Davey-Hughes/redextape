@@ -290,6 +290,7 @@ mod tests {
         use crate::tm::encoding::{Binary, Unary};
         use crate::tm::lower_tm::{SlotMap, lower_tm};
         for src in ["1 + 2 * 3", "fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)"] {
+            // `lower_tm_mapped` bills a char machine's states; the symbolic machine's are in `Lowering::origins`.
             for (name, enc) in
                 [("Unary", Box::new(Unary::default()) as Box<dyn Encoding>), ("Binary", Box::new(Binary::default()))]
             {

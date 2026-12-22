@@ -235,6 +235,8 @@ pub fn printed_reduced(src: &str, stages: &[StageKind]) -> Option<(String, Vec<(
 /// line at all.
 ///
 /// The last two are function-valued, so their headers name function types the way `emit` writes them.
+///
+/// Only unary and binary have a `.tm` text form, so the symbolic machine has no entry.
 pub const HEADERED_CORPUS: &[(&str, EncodingKind)] = &[
     ("1 + 2", EncodingKind::Unary),
     ("1 + 2", EncodingKind::Binary),

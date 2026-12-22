@@ -84,6 +84,7 @@ fn both_tm_encodings_decode_a_function_as_the_opaque_function() {
     for &(src, _) in PROGRAMS {
         let rv = run(src).unwrap();
         let (core, ty) = compile(src);
+        // Tape decoders read a char machine's tapes; the symbolic machine's outcome is rxm's, read above.
         let encodings: [&dyn Encoding; 2] = [&Unary::default(), &Binary::default()];
         for enc in encodings {
             let (tm, width) = run_tm_fitted(&core, enc, TM_DEFAULT_CAPS);

@@ -510,6 +510,7 @@ mod tests {
         };
         let nested = Ty::List(Box::new(Ty::List(Box::new(Ty::Nat))));
         let flat = Ty::List(Box::new(Ty::Nat));
+        // `result_heap_runs` indexes a char machine's HEAP; the symbolic machine's holds two cells a pair.
         for enc in [Box::new(Unary::default()) as Box<dyn Encoding>, Box::new(Binary::default())] {
             let mut init = vec![Vec::new(); TAPES];
             init[REG] = enc.init_reg(SlotMap::of(&prog).n_slots());
@@ -562,6 +563,7 @@ mod tests {
         };
         let pair = Ty::Tuple(vec![Ty::Nat, Ty::List(Box::new(Ty::Nat))]);
         let flat = Ty::Tuple(vec![Ty::Nat, Ty::Nat]);
+        // `result_heap_runs` indexes a char machine's HEAP; the symbolic machine's holds two cells a pair.
         for enc in [Box::new(Unary::default()) as Box<dyn Encoding>, Box::new(Binary::default())] {
             let mut init = vec![Vec::new(); TAPES];
             init[REG] = enc.init_reg(SlotMap::of(&prog).n_slots());
@@ -659,6 +661,7 @@ mod tests {
         let small = [-1, 0, 1, -2];
         let small_prog = build_int_list_prog(&small);
         let small_want = list_of_ints(&small);
+        // These decoders read a char machine's tapes; the symbolic machine's outcome goes to rxm's decoders.
         for enc in [Box::new(Unary::at(16)) as Box<dyn Encoding>, Box::new(Binary::at(8))] {
             let tapes = run_with_enc(&small_prog, &*enc);
             assert_eq!(decode_tape_reason(&tapes, &small_want, &*enc), Ok(small_want.clone()));
@@ -699,6 +702,7 @@ mod tests {
             labels: vec![],
         };
         let ty = Ty::List(Box::new(Ty::Int));
+        // `result_heap_runs` indexes a char machine's HEAP; the symbolic machine's holds two cells a pair.
         for enc in [Box::new(Unary::default()) as Box<dyn Encoding>, Box::new(Binary::default())] {
             let tapes = run_with_enc(&prog, &*enc);
             let heap = tapes[HEAP].snapshot().0;

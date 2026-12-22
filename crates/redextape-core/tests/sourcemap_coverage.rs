@@ -1010,6 +1010,7 @@ fn tm_instr_is_the_instruction_each_state_was_built_for() {
     for src in BOTH_BACKENDS.iter().chain(HIGHER_ORDER) {
         let core = core_of(src);
         let prog = rxm_of(&core);
+        // A source map is built at an encoding's width; the symbolic machine's states are in `Lowering::origins`.
         for kind in [EncodingKind::Unary, EncodingKind::Binary] {
             for width in [MIN_FIELD_WIDTH, 64] {
                 let enc = kind.at(width);

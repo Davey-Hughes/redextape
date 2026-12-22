@@ -16,8 +16,9 @@ use redextape_core::core::Core;
 use redextape_core::desugar::desugar;
 use redextape_core::lambda::{LambdaRun, MAX_REDUCTION_STEPS, run_lambda};
 use redextape_core::parser::parse;
+use redextape_core::tm::symbolic::{RegTapes, SymbolicRun, run_symbolic};
 use redextape_core::tm::{
-    Binary, DEFAULT_CAPS as RXM_CAPS, RxmRun, TmCaps, TmRun, Unary, lower_program, run_rxm, run_tm_fitted,
+    Binary, DEFAULT_CAPS as RXM_CAPS, RxmForm, RxmRun, TmCaps, TmRun, Unary, lower_program, run_rxm, run_tm_fitted,
 };
 use redextape_core::ty::show;
 use redextape_core::typeck::{result_type, typecheck};
@@ -76,7 +77,7 @@ fn a_program_whose_fault_never_fires_runs_to_its_value() {
 }
 
 /// `check(0)`'s value is dropped by the `;`, so normal order alone would never reduce it: λ walks the
-/// statement's value first and faults, as the reference and both TMs do.
+/// statement's value first and faults, as the reference and every TM do.
 #[test]
 fn a_dropped_call_faults_on_lambda_too() {
     let src = "fn check(x) { assert(x > 0); } check(0); 5";
@@ -92,13 +93,17 @@ fn a_dropped_call_faults_on_lambda_too() {
     let caps = TmCaps { steps: 20_000, cells: 20_000 };
     assert!(matches!(run_tm_fitted(&core, &Unary::default(), caps).0, TmRun::HitCap), "unary TM faults");
     assert!(matches!(run_tm_fitted(&core, &Binary::default(), caps).0, TmRun::HitCap), "binary TM faults");
+    assert!(
+        matches!(run_symbolic(&core, RxmForm::AsBuilt, RegTapes::Auto, caps), Ok(SymbolicRun::HitCap)),
+        "symbolic TM faults"
+    );
     let prog = lower_program(&core).unwrap();
     assert!(matches!(run_rxm(&prog, RXM_CAPS), RxmRun::Fault(ref t) if t == "assertion failed"));
 }
 
 /// λ passes an argument unworked, as normal order does: walking each one at every call would cost each
 /// recursive call over a list the whole list again. So one the callee never reads never faults there,
-/// while the reference and both TMs are strict and fault. Pinned, not fixed: the ruling allows it.
+/// while the reference and every TM are strict and fault. Pinned, not fixed: the ruling allows it.
 #[test]
 fn the_lambda_gap_is_pinned() {
     let src = r#"fn k(x, y) { x } k(5, panic("b"))"#;
@@ -116,11 +121,15 @@ fn the_lambda_gap_is_pinned() {
     let caps = TmCaps { steps: 20_000, cells: 20_000 };
     assert!(matches!(run_tm_fitted(&core, &Unary::default(), caps).0, TmRun::HitCap), "unary TM faults");
     assert!(matches!(run_tm_fitted(&core, &Binary::default(), caps).0, TmRun::HitCap), "binary TM faults");
+    assert!(
+        matches!(run_symbolic(&core, RxmForm::AsBuilt, RegTapes::Auto, caps), Ok(SymbolicRun::HitCap)),
+        "symbolic TM faults"
+    );
     let prog = lower_program(&core).unwrap();
     assert!(matches!(run_rxm(&prog, RXM_CAPS), RxmRun::Fault(ref t) if t == "b"));
 }
 
-/// The reference, rxm and both TMs stop at `src`'s fault, and λ runs past it to `want`.
+/// The reference, rxm and every TM stop at `src`'s fault, and λ runs past it to `want`.
 fn assert_lambda_skips(src: &str, message: &str, want: Value) {
     match run(src) {
         Err(RunError::Runtime(e)) => assert_eq!(e.message, message, "{src}"),
@@ -133,6 +142,10 @@ fn assert_lambda_skips(src: &str, message: &str, want: Value) {
     let caps = TmCaps { steps: 20_000, cells: 20_000 };
     assert!(matches!(run_tm_fitted(&core, &Unary::default(), caps).0, TmRun::HitCap), "{src}: unary TM");
     assert!(matches!(run_tm_fitted(&core, &Binary::default(), caps).0, TmRun::HitCap), "{src}: binary TM");
+    assert!(
+        matches!(run_symbolic(&core, RxmForm::AsBuilt, RegTapes::Auto, caps), Ok(SymbolicRun::HitCap)),
+        "{src}: symbolic TM"
+    );
     let prog = lower_program(&core).unwrap();
     assert!(matches!(run_rxm(&prog, RXM_CAPS), RxmRun::Fault(ref t) if t == message), "{src}");
 }

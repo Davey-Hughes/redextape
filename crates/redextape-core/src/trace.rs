@@ -24,6 +24,7 @@ use std::borrow::Borrow;
 mod rxm_cursor;
 mod zipper;
 
+pub(crate) use rxm_cursor::eval_bin;
 pub use rxm_cursor::{
     ArithFault, RxmCap, RxmCursor, RxmFrame, RxmStatus, RxmStep, WordTag, checked_div, checked_iadd, checked_idiv,
     checked_imod, checked_imul, checked_int_to_nat, checked_isub, checked_mod, checked_nat_to_int,
