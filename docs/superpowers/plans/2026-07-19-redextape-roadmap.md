@@ -60341,3 +60341,14 @@ series.
 - rxML prints a negative argument without its parentheses, as `Some -1`, which it can't read back.
 - Run-time messages, and the one for a literal out of range, say `Int` and `Nat` in rxC and rxML too, where the source
   says `int` and `nat`.
+
+#### CI CHECKS CARGO-LLVM-COV'S CHECKSUM BEFORE INSTALLING IT (2026-12-22 UTC, branch `llvm-cov-checksum`, branched from `main` at `6639466f` (#345), rebased onto `76ef40fe` (#346))
+
+`rust-coverage` piped the cargo-llvm-cov v0.8.7 release asset from GitHub straight into `tar`, a step #345 moved over
+from `rust` unchanged. It now downloads `cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz` to a file and checks it
+against SHA-256 `9a75fe29538d3800b3da57f6f6efb64cba5c720a257bf0cb8b51f39d495a9168` before extracting it, as
+`scripts/install-nextest-ci.sh` does for nextest. That hash is the digest GitHub's release API lists for the asset, and
+the copy downloaded on 2026-12-22 hashed to it. Run locally with a scratch `HOME`, the step's lines installed the
+binary; with one digit of the hash changed they exited 1 and installed nothing.
+
+The downloaded file stays in the job container, which is discarded after the run.

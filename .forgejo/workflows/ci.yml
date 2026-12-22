@@ -531,8 +531,14 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           rustup show
           rustup component add llvm-tools-preview
-          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.8.7/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz \
-            | tar xzf - -C "$HOME/.cargo/bin"
+          # PINNED AND CHECKED BEFORE IT REACHES PATH: cargo-llvm-cov runs every workspace test with the
+          # checkout's access, as nextest does (scripts/install-nextest-ci.sh). The hash is the digest GitHub
+          # lists for this release asset; update the version and the hash together.
+          llvm_cov_tgz="$(mktemp)"
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -o "$llvm_cov_tgz" https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.8.7/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz
+          echo "9a75fe29538d3800b3da57f6f6efb64cba5c720a257bf0cb8b51f39d495a9168  $llvm_cov_tgz" | sha256sum -c - \
+            || { echo "cargo-llvm-cov checksum mismatch, refusing to install" >&2; exit 1; }
+          tar xzf "$llvm_cov_tgz" -C "$HOME/.cargo/bin"
       - name: Install cargo-nextest (pinned + checksummed)
         run: ./scripts/install-nextest-ci.sh
       # NO CARGO CACHE, DELIBERATELY. The report reads every executable in cargo-llvm-cov's build tree that is
