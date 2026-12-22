@@ -31,7 +31,41 @@ The command-line tool and the language server need only Rust:
 
 ## Run the checks
 
-Run the gate before merging. It's the script CI runs:
+Before you push, commit, rebase onto the latest `origin/main`, and check what the branch changed:
+
+    scripts/check-scoped.sh origin/main..HEAD
+
+Rebase first because the script compares the two trees: on a branch behind `main`, it counts what `main`
+added as the branch's own change. It runs `cargo fmt`, clippy on the workspace, and the tests each changed
+path calls for:
+
+| Changed path | Tests it runs |
+|---|---|
+| a crate's `src/`, `build.rs` or `Cargo.toml` | that crate's, and those of every crate that depends on it |
+| a file in a crate's `tests/` | that test binary, or the whole crate's for a shared helper or a fixture |
+| a crate's `examples/` or `benches/` | none |
+| `docs/`, Markdown and the licence files | none, and with nothing else changed it skips `cargo fmt` and clippy too |
+| anything else, such as `web/`, `grammars/`, `scripts/` or `Cargo.lock` | the whole gate below, except the LLVM and browser tiers |
+
+A change that stays in the first three rows therefore leaves the wasm32 builds and the other feature
+configurations to CI.
+
+Then add what the change calls for:
+
+| If the branch changes | Also run |
+|---|---|
+| web code | the Vitest files that cover it: `pnpm exec vitest run --project <project> <path>` in `web/` |
+| a Rust type exported to TypeScript | `pnpm run typecheck` in `web/`, which regenerates the bindings first |
+| `redextape-native`, the rxm or `BinOp` it compiles, `inkwell`, or a program in `web/src/examples/` | `scripts/check-all.sh --llvm-only`, which needs LLVM 23 |
+| `redextape-wasm`, `redextape-wire`, `wasm-bindgen` or `serde-wasm-bindgen` | `scripts/check-all.sh --browser-only`, which needs Chrome |
+| `Dockerfile`, `.dockerignore`, `deploy/nginx.conf`, `scripts/install-wasm-pack-ci.sh`, or which build outputs the web app imports | build the Docker image and start it, because CI's `docker` job never runs on a PR |
+
+Leave the rest to CI. Its `gate` job blocks the merge until every job the change needs has passed.
+
+### The gate
+
+The gate is one script, which CI runs as `rust`, `rust-llvm` and `rust-browser`. You don't need to run
+all of it before a push:
 
     scripts/check-all.sh
 
@@ -40,6 +74,8 @@ Run the gate before merging. It's the script CI runs:
 | `--list` | prints every leg |
 | `--no-llvm` | skips the LLVM configurations, for a machine without LLVM 23 |
 | `--no-browser` | skips the browser leg |
+| `--llvm-only` | runs `cargo fmt` and the LLVM configurations |
+| `--browser-only` | runs `cargo fmt` and the browser leg |
 
 It runs `cargo fmt`, then clippy and tests for each feature configuration (the workspace tests are
 core's `serde` tests too), the wasm32 builds, the grammars, the native runtime's exported names

@@ -8,9 +8,13 @@ side by side in a web app. Read `docs/architecture.md` first.
 
 - Run `scripts/setup-dev.sh` once per clone, then the one-time `web/` build in
   `docs/development.md`; nothing in `web/` typechecks or runs before it.
-- `scripts/check-all.sh` is the gate CI runs (`--list` prints its legs;
-  `--no-llvm` and `--no-browser` skip tiers). CI adds more, among it a
-  line-coverage floor and `scripts/check-slow.sh`; see `docs/development.md`.
+- Before a push, rebase, then run `scripts/check-scoped.sh origin/main..HEAD`
+  and the Vitest files for the web code you changed. Add the LLVM tier, the
+  browser tier or a Docker image build only for the changes
+  `docs/development.md` lists under "Run the checks".
+- Leave the rest to CI, whose `gate` job blocks the merge: all of
+  `scripts/check-all.sh` (`--list` prints its legs), `scripts/check-slow.sh`,
+  and the Rust and web coverage runs. See `docs/development.md`.
 - The pre-commit hooks run clippy with `-D warnings` and the `check-*` scans
   `.pre-commit-config.yaml` lists.
   Never pass `--no-verify`: if a commit would add code before its first

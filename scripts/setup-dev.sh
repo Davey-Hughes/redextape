@@ -137,4 +137,4 @@ else
 fi
 
 echo
-echo "setup complete. Before merging, run: scripts/check-all.sh"
+echo "setup complete. Before a push, run the checks docs/development.md lists under 'Run the checks'."

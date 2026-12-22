@@ -60393,3 +60393,20 @@ served the index page. `docker`'s wait on `gate` first runs in the push to `main
   break on each upstream edit. The gate's chromedriver is chosen at run time to match Chrome.
 - **Some cache restores fail part way.** In `rust` runs 1448, 1460, 1484 and 1551 `tar` exited 2 while unpacking the
   cache, and the job built over what had been unpacked, then saved it. The cause is not known.
+
+#### THE FULL GATE IS LEFT TO CI, AND A PUSH NEEDS ONLY THE SCOPED CHECK (2026-12-22 UTC, branch `trim-local-gate`, branched from `main` at `25a8e5aa` (#347), rebased onto `ecc0a461` (#348))
+
+`docs/development.md` said to run all of `scripts/check-all.sh` before merging. CI runs every leg of it again, in `rust`,
+`rust-llvm` and `rust-browser`, and `main` can't take a PR until `gate` passes, so the local run protected nothing. It
+took 11m37s on 2026-12-20, before #345 dropped a test row that was 171 s of it.
+
+Before a push, the documented check is now `scripts/check-scoped.sh origin/main..HEAD` on a rebased branch, the Vitest
+files for the web code that changed, and `--llvm-only`, `--browser-only` or a Docker image build for the changes
+`docs/development.md` lists. `AGENTS.md`, the headers of `check-all.sh` and `check-scoped.sh` and the last line
+`setup-dev.sh` prints agree with it. No leg, hook or CI job changed.
+
+The cost is that a break in a wasm32 build or a feature configuration can surface only in CI. The ten
+`ci.yml` runs for PRs that passed among runs 1636 to 1692 took 45 to 68 minutes each.
+
+**Not done:** `check-scoped.sh` still runs the whole base tier for a change to `web/`. Narrowing that needs a list of
+the Rust tests that read files there.

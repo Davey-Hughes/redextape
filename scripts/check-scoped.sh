@@ -4,8 +4,8 @@
 #   scripts/check-scoped.sh main..HEAD
 #   scripts/check-scoped.sh "$BEFORE..$SHA"
 #
-# THIS IS NOT THE MERGE GATE. scripts/check-all.sh is. This exists so a WIP push that only touched a
-# test does not pay for the whole feature matrix, and CI wires it to DRAFT pull requests only
+# THIS IS NOT THE MERGE GATE. scripts/check-all.sh is. This is the check to run before a push, so one that
+# only touched a test does not pay for the whole feature matrix, and CI wires it to DRAFT pull requests only
 # (.forgejo/workflows/ci.yml, the `rust-scoped` job). Once a PR is out of draft, every push runs the
 # full-tier jobs. See docs/superpowers/specs/2026-08-04-ci-scope-filters-design.md §4.2.
 #

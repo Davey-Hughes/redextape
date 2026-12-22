@@ -8,7 +8,8 @@
 # (control bytes, `file:line` citations, symbol-citation attributions, documented figures, shared doc
 # regions, colour literals, grammar `.wasm`, third-party licences, comment history, block size and
 # share) on every commit; count them in `.pre-commit-config.yaml`'s `always_run: true` entries, not in
-# this comment. This script is the before-a-merge check.
+# this comment. This script is the merge gate, and CI's `gate` job holds a merge to it. Before a push, run
+# scripts/check-scoped.sh and the tiers the diff touches: docs/development.md lists them.
 #
 #   scripts/check-all.sh                  # everything: base, LLVM and browser configs
 #   scripts/check-all.sh --no-llvm        # skip LLVM (no toolchain installed)
@@ -34,7 +35,7 @@
 #
 # This gate runs the FAST test tier only. The slow tier (exhaustive sweeps, marked
 # `#[ignore = "slow tier: ..."]`) has its own script and its own CI job: scripts/check-slow.sh.
-# Kept separate deliberately — a merge gate that takes minutes stops being run before merges.
+# Kept separate deliberately, so CI can run the two side by side.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
