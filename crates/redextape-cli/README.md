@@ -233,13 +233,15 @@ a value, such as `head` on its own.
 
 ### The program has no λ-term
 
-Some programs that use `let mut`, and any with a literal above 2,998:
+Some programs that use `let mut`, and any with a `Nat` literal above 2,998 or an `Int` literal more than
+2,996 from zero:
 
     $ redextape emit p.rxt --lang lambda    # p.rxt is `2999`
-    error: this program has no lambda lowering: the λ backend does not support a literal above 2,998 (this one is 2999)
+    error: this program has no lambda lowering: the λ backend does not support a signed integer literal with magnitude above 2,996 (this one is 2999)
 
-The λ backend also refuses an rxC `for` whose initializer or step may be reached and calls a function,
-or divides by something that could be zero. Reducing in normal order could skip the error.
+The λ backend also refuses an rxC `for` whose initializer or step may be reached and could stop the
+program: one that calls a function, divides by something that could be zero, casts between `int` and
+`nat`, or does arithmetic on an `int`, which can overflow. Reducing in normal order could skip the error.
 
 ### A program that nests too deep has no lowering
 
@@ -265,8 +267,8 @@ calls and each top-level `fn` is a level too.
     $ redextape emit p.rxt --lang tm --encoding binary -o p.tm && redextape run p.tm
     300
 
-Unary at 64 cells holds numbers up to 63. `run --backend tm` always uses unary, so it stops at the same
-place.
+Unary at 64 cells holds a `Nat` up to 63, and an `Int` from -32 to 31. `run --backend tm` always uses
+unary, so it stops at the same place.
 
 If you set a width with `--field-width` or `emit.field-width`, that width is the limit, and the message
 names the setting. Raise it, or drop it and let the tool find one. `--encoding binary` doesn't lift a

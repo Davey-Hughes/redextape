@@ -45,7 +45,8 @@ fn main() {
     println!("   {}", "─".repeat(94));
     for src in [
         "1 + 2 * 3",
-        "3 - 5", // monus: truncated subtraction, 3 - 5 = 0
+        "3 - 5",                 // an Int, so -2
+        "let a: Nat = 3; a - 5", // a Nat stops at 0
         "if 2 > 1 { 10 } else { 20 }",
         "let mut n = 4; let mut acc = 0; while n > 0 { acc = acc + 1; n = n - 1; } acc",
         "fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)",
@@ -66,8 +67,8 @@ fn main() {
 
     // 3. The native headline: real 64-bit registers, no unary-tape ceiling.
     println!("\n3. The native headline: values the TM's UNARY tape CANNOT represent\n");
-    println!("   The TM backend's unary encoding stores a value as that many MARKS in a fixed-width field");
-    println!("   (`MAX_FIELD_WIDTH = 64` cells), so a result that exceeds 64 cannot even be decoded off the");
+    println!("   The TM backend's unary encoding stores a `Nat` as that many MARKS in a fixed-width field");
+    println!("   (`MAX_FIELD_WIDTH = 64` cells), so a result of 64 or more cannot even be decoded off the");
     println!("   tape. Native compiles to real 64-bit machine registers, so it has no such ceiling.\n");
     println!("   The TM backend also has a `Binary` encoding — a `w`-cell binary field holds `0..2^w`, so");
     println!("   at the 64-cell ceiling it covers the entire `u64` range, exactly like native's registers.");
@@ -79,7 +80,11 @@ fn main() {
     println!("   vs. everything else, not native vs. the TM backend as a whole.\n");
     println!("   {:<64} {:>10}  {}", "program", "result", "oracle");
     println!("   {}", "─".repeat(94));
-    for src in ["100 * 100", "999 + 1", "fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(100)"] {
+    for src in [
+        "let a: Nat = 100; a * 100",
+        "let a: Nat = 999; a + 1",
+        "fn sum(n: Nat) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(100)",
+    ] {
         report(src);
     }
 

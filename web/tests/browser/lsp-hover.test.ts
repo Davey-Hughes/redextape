@@ -7,7 +7,7 @@ import { idle, retryUntilTooltipOpens, SHELL, tooltipTextOf, until } from './har
  * **HOVER, THROUGH THE APP** — Plan 7 part 3c, design §8.6 and §11.2.
  *
  * Every case runs through the real app rather than a unit around `Language::hover`, among them pointer
- * hover over a `.rxt` `Nat` literal and `F2` at the caret opening the same tooltip a pointer would.
+ * hover over a `.rxt` `Int` literal and `F2` at the caret opening the same tooltip a pointer would.
  *
  * **KEYS ARRIVE THROUGH `userEvent`, NOT A SYNTHETIC `KeyboardEvent`.** `lsp-navigation.test.ts`
  * dispatches its own `KeyboardEvent` and this file deliberately does not copy it: a synthetic event
@@ -36,14 +36,14 @@ let view: EditorView
 /**
  * The exact fixture and offset `redextape-lsp`'s own
  * `hover_over_the_three_text_forms_that_dispatch_answers_each_documents_own_content` test uses for
- * `.rxt`, so both F2 and a pointer hover here answer something containing `Nat` for a reason already
+ * `.rxt`, so both F2 and a pointer hover here answer something containing `Int` for a reason already
  * proven server-side rather than guessed at from this file.
  */
 const PROGRAM = 'let x = 1;\nx'
 const NAT_OFFSET = 8
 
 /**
- * The same `.rxt` Nat-literal fixture as `PROGRAM` above, one digit wider: `42` is TWO characters,
+ * The same `.rxt` `Int`-literal fixture as `PROGRAM` above, one digit wider: `42` is TWO characters,
  * where `PROGRAM`'s `1` is one. The move case below needs a token the pointer can move WITHIN without
  * leaving it, which a one-character literal cannot offer.
  */
@@ -106,7 +106,7 @@ describe('hover, through the app', () => {
     await until(idle, 'the program to compile')
   })
 
-  it('pointer hover over a Nat literal answers with the other-bases row', async () => {
+  it('pointer hover over an Int literal answers with the other-bases row', async () => {
     const natSpan = view.dom.querySelector<HTMLElement>('.tok-nat')
     if (natSpan === null) throw new Error('no .tok-nat span to hover over — the program did not highlight')
 

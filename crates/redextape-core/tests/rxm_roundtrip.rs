@@ -11,7 +11,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use proptest::prelude::*;
-use redextape_test_support::arb_expr_over;
+use redextape_test_support::{arb_expr_over, nat_program};
 
 use redextape_core::desugar::desugar;
 use redextape_core::parser::parse;
@@ -152,10 +152,10 @@ fn lowered_programs_survive_print_then_parse() {
 // keeps that from being an untested claim.
 //
 // **What this generator reaches, and what it does not.** Its arms are `+`, `-` and three `if`
-// shapes, so it exercises `Li`, `Mov`, `Bin`, `Jz`, `Jmp` and `Halt` broadly. It emits no list
-// literal and no `fn`, so `Nil`, `Cons`, `Head`, `Tail`, `IsEmpty` and `Call` reach P2 only through
-// the demo corpus above — and so does `Ret`, for the same reason: it too needs `fn`, which
-// `arb_expr_over` never emits. `Box`, `BoxGet` and `BoxSet` are unreachable even there: they come
+// shapes, so on `Int` and on `Nat` it exercises `LiInt`, `Li`, `Mov`, `Bin`, `Jz`, `Jmp` and `Halt`
+// broadly. It emits no list literal and no `fn`, so `Nil`, `Cons`, `Head`, `Tail`, `IsEmpty` and
+// `Call` reach P2 only through the demo corpus above — and so does `Ret`, for the same reason: it too
+// needs `fn`, which `arb_expr_over` never emits. `Box`, `BoxGet` and `BoxSet` are unreachable even there: they come
 // only from `defunc`'s mutable-capture rewrite, and this file's `lower` helper calls `lower_rxm`
 // directly on `desugar`'s output without ever invoking `defunc` (see the doc comment on
 // `the_demo_corpus_covers_fourteen_of_the_seventeen_instr_variants`). Breadth here, coverage there —
@@ -167,15 +167,17 @@ proptest! {
     fn p2_holds_on_random_first_order_programs(
         src in arb_expr_over((0u64..1500).prop_map(|n| n.to_string()))
     ) {
-        let (ast, ds) = parse(&src);
-        prop_assume!(ds.is_empty());
-        let core = desugar(&ast.unwrap());
-        // Unsupported/TooDeep: outside this property's scope.
-        let Ok(prog) = lower_rxm(&core) else { return Ok(()) };
-        prop_assert!(in_p2_domain(&prog), "lower_rxm produced a program outside P2's domain");
-        let (back, ds) = parse_rxm(&print_rxm_mapped(&prog).0);
-        prop_assert!(ds.is_empty(), "diagnostics: {:?}", ds);
-        prop_assert_eq!(back.unwrap(), prog);
+        for src in [nat_program(&src), src] {
+            let (ast, ds) = parse(&src);
+            prop_assume!(ds.is_empty());
+            let core = desugar(&ast.unwrap());
+            // Unsupported/TooDeep: outside this property's scope.
+            let Ok(prog) = lower_rxm(&core) else { return Ok(()) };
+            prop_assert!(in_p2_domain(&prog), "lower_rxm produced a program outside P2's domain");
+            let (back, ds) = parse_rxm(&print_rxm_mapped(&prog).0);
+            prop_assert!(ds.is_empty(), "diagnostics: {:?}", ds);
+            prop_assert_eq!(back.unwrap(), prog);
+        }
     }
 }
 

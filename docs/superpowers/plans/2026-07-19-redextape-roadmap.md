@@ -60279,3 +60279,65 @@ runner among CI runs 1636 to 1656 (2026-12-21), each leg with its compile time:
 - **No row runs core's tests without `serde`**, as none did before: a workspace build always has it on.
 - **`rust-coverage` caches no crate registry either.** The job already fetches the toolchain, `llvm-tools-preview`,
   cargo-llvm-cov and nextest on every run, and building every dependency instrumented costs far more than the download.
+
+#### SIGNED INTEGERS PR 6: MEASUREMENTS, EXAMPLES AND DOCS (2026-12-22 UTC, lane `signed-ints-pr6`, on `main` at `6639466f` (#345))
+
+The last leg of the signed-integer design (`docs/superpowers/specs/2026-12-17-signed-ints-design.md`, plan
+`docs/superpowers/plans/2026-12-21-signed-ints-pr6.md`) measures the shipped examples under `Int` and `Nat`, moves the
+ones that fit to `Int`, adds a signed example in each language, and brings the guides up to date. It closes the six-PR
+series.
+
+##### WHAT LANDED
+
+- **Measurement gate.** `docs/superpowers/notes/2026-12-21-signed-ints-measurements.md` runs all 33 existing examples
+  as `Int` and as `Nat` on the unary and binary Turing machines and on λ. Its results decided which type each example
+  uses.
+- **Nine examples moved to `Int`.** `box-span.rxt`, `countdown.rxt`, `is-even.rxc`, `map-fold.rxc`, `rect-move.rxt`,
+  `rect-move.rxml` and all three `shapes` finish on every leg as `Int`.
+- **Seven examples are annotated `Nat`, each with a comment saying why.** `arithmetic.rxt` and `closure.rxt` compute
+  with 40, past the 31 a unary `Int` field holds. `countdown.rxc`, `fact.rxc` and `sum-to.rxc` count with `i++` in
+  a `for`, which λ refuses on an `int` (`STRICT_FOR_CLAUSE`). `first-big.rxml` reaches the unary machine's
+  5,000,000-step cap as `int` and finishes in 2,623,135 steps as `nat`. `sum-to.rxt` (`FIRST_LOAD`) takes 1,501 λ
+  steps as `Int`, more than the first `HISTORY_BYTES` window holds, and 951 as `Nat`.
+- **A signed example.** `signed.{rxt,rxc,rxml}` add up differences that cross zero and end at `-5` on every leg.
+- **Snapshots and tests.** Refreshed the `.clif`, `.ll` and `.opt.ll` snapshots of the changed examples,
+  `grammars/capture-golden.json`, the oracles' example lists and the web tests. With `sum-to.rxt` back on `Nat`, the
+  first-load λ assertions and the tests PR 5 had moved off that example are restored.
+- **`Nat` coverage and developer examples restored.** Literals defaulting to `Int` had left `Nat` out of the generated
+  programs and most fold demos, so both now run as `Int` and as `Nat`. 2 million generated `Int` programs stayed within
+  -24 to 27, inside unary's -32 to 31. Under `crates/redextape-core/examples`, `tm_demo` prints the right value again,
+  `list_reduction_probe` no longer panics, `frame_cost_probe` has back the rows that overflowed unary as `Int`, and
+  `step_survey`, which had stopped on Core's `Demand` nodes since #337, runs to its end with current figures.
+- **Docs.** `docs/language.md` covers `Int` and `Nat`, literal inference, overflow, division, conversions, negative
+  patterns, rxC casts, rxML's unary `-` and each backend's range. `README.md`, `docs/architecture.md`,
+  `crates/redextape-cli/README.md` and `grammars/tree-sitter-redextape-rxm/README.md` match it, and the site's
+  help page says how a negative `Int` looks in the machine views. `scripts/check-doc-figures.sh` derives λ's `Int`
+  literal limit (2,996) and the unary `Int` range (-32 to 31) from the source, with nine new rows.
+
+##### GATE
+
+- **Before the rebase onto #344,** at `bce0fcdc` on `3182c397`: `scripts/check-all.sh` exits 0 with 3,975 workspace
+  tests, 2,886 for core with `serde`, 2,912 with `ts`, 322, 55 and 66 for LLVM and 29 in the browser.
+  `scripts/check-slow.sh` passes its 38. CI's `cargo llvm-cov` command covers 95.92% of lines, and the web coverage
+  run passes 5,036 tests and covers 99.39%.
+- **After that,** still before the rebase, one commit corrected comments, this entry and the text `step_survey` prints,
+  and gave `optimized_agrees_on_generated_programs` 72 cases for its nine generators. The core suite passes on it,
+  2,875 tests.
+- **After the rebase onto #344,** at `438da985`: `scripts/check-all.sh` exits 0 with 4,023 workspace tests, 2,933 for
+  core with `serde`, 2,959 with `ts`, 323, 55 and 66 for LLVM and 29 in the browser. Coverage, the web tests and the
+  rest of `scripts/check-slow.sh` were left to CI. A second rebase, onto #345, changed no Rust or web file.
+- **On the symbolic machine,** which #344's oracles also run, every demo row, `Int` or `Nat`, ends as on rxm, a fault
+  counting as a cap. Run once by hand, every shipped example gives its value there too, as built and optimized. The
+  slow tier's `every_pass_alone_and_left_out_agrees_on_the_tms` passes. That test counts seven programs `copy-prop`
+  alone slows where registers share a tape, to #344's six: the `Nat` copy of a `CONST_FOLD_DEMOS` row goes from 456
+  steps to 472, as its `Int` row does.
+
+##### WHAT V1 LEAVES OUT
+
+- The spec's non-goals: wrapping, saturating or unchecked `Int` methods, literal type suffixes, bitwise operators and
+  `0x`/`0b` literals, rxML's `~-`, and floating-point or narrower integer types.
+- `parse_int` on λ and on the unary Turing machine, because its overflow check holds the smallest `Int`. On the binary
+  machine, as built, it reads one digit within the step limit.
+- rxML prints a negative argument without its parentheses, as `Some -1`, which it can't read back.
+- Run-time messages, and the one for a literal out of range, say `Int` and `Nat` in rxC and rxML too, where the source
+  says `int` and `nat`.

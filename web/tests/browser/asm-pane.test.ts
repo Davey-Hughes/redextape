@@ -9,6 +9,7 @@ import { AsmPane, type AsmPanels } from '../../src/asm-pane'
 import { ASM_COPY, type AsmCompiled, type AsmConfig, type AsmState, DEFAULT_ASM_CONFIG } from '../../src/asm-view'
 import { INTENT_MS } from '../../src/clif-intent'
 import { DEFAULT_ENCODING, EXAMPLES } from '../../src/examples'
+import { mcListingMetrics, splitAsm } from '../../src/mc-view'
 import type { ClifLoad } from '../../src/protocol'
 import type { McListing, McTarget } from '../../src/types'
 import { type AsmDisplay, DEFAULT_ASM_DISPLAY } from '../../src/workspace'
@@ -677,21 +678,26 @@ describe('AsmPane column alignment and syntax colouring', () => {
     const attCalleeLefts = ['movabsq $0x0, %rcx', 'callq *%rcx', 'callq sum_to.0'].map((t) => calleeLeftOf(attRows, t))
     for (const left of attCalleeLefts) expect(Math.abs(left - (attCalleeLefts[0] as number))).toBeLessThanOrEqual(0.5)
 
-    // Widest instruction in sum-to.rxt (`movq %r14, 0x10(%rsp)`, 22ch) shares the exact
+    // Widest instruction in sum-to.rxt (`cmovbq 0x00a8(%rip), %rax`, 27ch including `' '` separator) shares the exact
     // `.mc-instr` right edge as shorter instructions (`movabsq $0x0, %rcx`).
     const movabsInstr = attRows
       .find((r) => r.querySelector('.mc-instr')?.textContent === 'movabsq $0x0, %rcx')
       ?.querySelector<HTMLElement>('.mc-instr')
     expect(movabsInstr).toBeDefined()
     const movabsRight = (movabsInstr as HTMLElement).getBoundingClientRect().right
-    const widestRowIdx = sumToX86.rows.findIndex((r) => r.kind === 'Inst' && r.text === 'movq %r14, 0x10(%rsp)')
-    expect(widestRowIdx).toBeGreaterThanOrEqual(0)
-    listingBox(host).scrollTop = widestRowIdx * 24
+    const cmovRowIdx = sumToX86.rows.findIndex(
+      (r) => r.kind === 'Inst' && /^cmovbq 0x[0-9a-f]{4}\(%rip\), %rax$/.test(r.text),
+    )
+    expect(cmovRowIdx).toBeGreaterThanOrEqual(0)
+    const { mnemonicCh, instrCh } = mcListingMetrics(sumToX86, 'att')
+    const { operands } = splitAsm(sumToX86.rows[cmovRowIdx]?.text ?? '')
+    expect(mnemonicCh + 1 + operands.length, 'precondition: the row picked is the widest').toBe(instrCh)
+    listingBox(host).scrollTop = cmovRowIdx * 24
     listingBox(host).dispatchEvent(new Event('scroll'))
     await frames()
-    const widestInstr = host.querySelector<HTMLElement>(`.asm-row[aria-rowindex="${widestRowIdx + 1}"] .mc-instr`)
-    expect(widestInstr).not.toBeNull()
-    expect(Math.abs((widestInstr as HTMLElement).getBoundingClientRect().right - movabsRight)).toBeLessThanOrEqual(0.5)
+    const cmovInstr = host.querySelector<HTMLElement>(`.asm-row[aria-rowindex="${cmovRowIdx + 1}"] .mc-instr`)
+    expect(cmovInstr).not.toBeNull()
+    expect(Math.abs((cmovInstr as HTMLElement).getBoundingClientRect().right - movabsRight)).toBeLessThanOrEqual(0.5)
     listingBox(host).scrollTop = 0
     listingBox(host).dispatchEvent(new Event('scroll'))
     await frames()

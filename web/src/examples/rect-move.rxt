@@ -1,8 +1,8 @@
 struct Rect {
-    x: Nat,
-    y: Nat,
-    w: Nat,
-    h: Nat,
+    x: Int,
+    y: Int,
+    w: Int,
+    h: Int,
 }
 
 fn move_right(r: Rect) -> Rect {

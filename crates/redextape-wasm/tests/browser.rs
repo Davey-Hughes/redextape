@@ -22,7 +22,7 @@
 //!
 //! THE EXPECTED VALUES ARE PINNED IN `session.rs`'s NATIVE TESTS TOO, deliberately: "the values that
 //! come back are the ones a native run produces" is only a claim if both sides name the same numbers.
-//! `let x = 40; x + 2` reduces in 7 β-steps to Church 42, runs 2,870 δ-steps on a 5-tape machine of
+//! `let x: Nat = 40; x + 2` reduces in 7 β-steps to Church 42, runs 2,870 δ-steps on a 5-tape machine of
 //! 123 states fitted to width 64, and runs 5 rxm instructions.
 
 // Test target: `wasm_bindgen_test` functions are not `#[test]` functions, so `clippy.toml`'s
@@ -259,7 +259,7 @@ fn compile_step_and_read_both_legs() {
 
 /// `owner` at step 7 (the previous test) proves `Owner::None` crosses intact, but that read alone never
 /// exercises `Exact` or `Within` — a bug that mis-marshaled every non-`None` variant could still leave
-/// step 7 looking right. This walks the first three β-steps of `let x = 40; x + 2` instead:
+/// step 7 looking right. This walks the first three β-steps of `let x: Nat = 40; x + 2` instead:
 ///
 ///   * step 1 owner={"Exact":4} redex=[]
 ///   * step 2 owner={"Within":2} redex=["AppL"]

@@ -91,9 +91,11 @@ fn us(d: Duration) -> f64 {
 /// bound, and that a cost claim is not established until a program picked to defeat it has been run.
 fn programs() -> Vec<(String, String)> {
     let list20 = format!("[{}]", (1..=20).map(|n| n.to_string()).collect::<Vec<_>>().join(", "));
-    let list60 = format!("[{}]", (1..=60).map(|n| n.to_string()).collect::<Vec<_>>().join(", "));
+    // On `Nat`, as `while40` is: a unary field holds no `Int` past 31.
+    let list60 =
+        format!("let xs: List<Nat> = [{}]; xs", (1..=60).map(|n| n.to_string()).collect::<Vec<_>>().join(", "));
     let mut v: Vec<(String, String)> = [
-        ("sample", "let x = 40; x + 2"),
+        ("sample", "let x: Nat = 40; x + 2"),
         ("list2", "[1, 2]"),
         ("while4", "let mut n = 4; let mut acc = 0; while n > 0 { acc = acc + 1; n = n - 1; } acc"),
         ("sum5", "fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)"),
@@ -124,7 +126,7 @@ fn programs() -> Vec<(String, String)> {
     // large term, and this is the corpus's longest run in β-steps. `while4` is the same shape at n=4.
     v.push((
         "while40".to_string(),
-        "let mut n = 40; let mut acc = 0; while n > 0 { acc = acc + 1; n = n - 1; } acc".to_string(),
+        "let mut n: Nat = 40; let mut acc: Nat = 0; while n > 0 { acc = acc + 1; n = n - 1; } acc".to_string(),
     ));
     v
 }
@@ -324,7 +326,7 @@ fn section_compile(progs: &[(String, String)]) {
     line("  This is the whole pipeline INCLUDING the TM run, which `compile` performs eagerly.");
     line("");
     line("  `states`/`rules` size the TM pane's virtualized rule table; the `list_1_2.tm` fixture is");
-    line("  146 states and 309 rules for `[1, 2]`. `rows` is what the table flattens to — one per state");
+    line("  149 states and 312 rules for `[1, 2]`. `rows` is what the table flattens to — one per state");
     line("  plus one per rule — and is what `rowHeight` and `overscan` have to be chosen against.");
     line("");
     line(&format!(

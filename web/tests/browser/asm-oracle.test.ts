@@ -71,8 +71,8 @@ async function runStepperToStop(
 }
 
 describe('AsmStepper browser oracle (Chromium & Firefox)', () => {
-  it('covers all 15 web examples at both as-built and optimized matching Session', async () => {
-    expect(EXAMPLES).toHaveLength(15)
+  it('covers all 16 web examples at both as-built and optimized matching Session', async () => {
+    expect(EXAMPLES).toHaveLength(16)
     for (const example of EXAMPLES) {
       const { input, rxmValue } = compileProgram(example.text)
       expect(rxmValue).toEqual({ Value: { text: example.value } })

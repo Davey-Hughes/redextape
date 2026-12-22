@@ -674,7 +674,7 @@ fn each_everyday_refusal_is_reported_where_it_is_written() {
 /// `(fun a b -> a + b) "1" "2"` is refused: rxML's `+` constrains its operands to `{integer}` before
 /// it is applied, where the shared rule would wait and join two strings.
 #[test]
-fn plus_settles_at_nat_before_its_operands_are_known() {
+fn plus_settles_at_integer_before_its_operands_are_known() {
     for currying in Currying::ALL {
         let options = crate::language::Options { currying };
         let analysis = crate::analyze_with(Language::Ml, options, "let main = (fun a b -> a + b) \"1\" \"2\"");

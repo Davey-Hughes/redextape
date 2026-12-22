@@ -1,6 +1,6 @@
-enum Shape { Square(Nat), Rect(Nat, Nat) }
+enum Shape { Square(Int), Rect(Int, Int) }
 
-fn area(s: Shape) -> Nat {
+fn area(s: Shape) -> Int {
     match s {
         Shape::Square(n) => n * n,
         Shape::Rect(w, h) => w * h,

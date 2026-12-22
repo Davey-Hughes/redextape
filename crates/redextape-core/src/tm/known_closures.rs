@@ -1763,7 +1763,7 @@ mod tests {
         let runs = [
             ("closure.rxt", Language::Redextape, Currying::Curried, 13_857),
             ("map-fold.rxt", Language::Redextape, Currying::Curried, 247_617),
-            ("shapes.rxt", Language::Redextape, Currying::Curried, 363_493),
+            ("shapes.rxt", Language::Redextape, Currying::Curried, 765_640),
             ("map-fold.rxml", Language::Ml, Currying::Curried, 468_557),
             ("map-fold.rxml", Language::Ml, Currying::AllAtOnce, 422_904),
         ];

@@ -1,6 +1,6 @@
 //! Reference tree-walker over the Core AST — the oracle later backends are checked against. Every
 //! binding is a mutable `Rc<RefCell<Value>>` slot so `while`/assignment and closures share one
-//! mechanism. Subtraction is monus (saturating). A step budget guards against nontermination.
+//! mechanism. `Nat` subtraction is monus (saturating). A step budget guards against nontermination.
 
 use crate::core::{BinOp, Core};
 use crate::prelude::runtime_env;
@@ -44,7 +44,7 @@ type EResult = Result<Value, RuntimeError>;
 /// Returns `RuntimeError` when the program cannot finish evaluating — the step budget or
 /// `MAX_EVAL_DEPTH` recursion guard was exceeded — or when it is dynamically ill-typed: an unbound
 /// variable, a non-`Bool` `if`/`while` condition, a closure called with the wrong argument count, a
-/// call to a non-function, arithmetic on non-`Nat` operands, or `head`/`tail` of an empty list. The
+/// call to a non-function, arithmetic on operands that are not numbers, or `head`/`tail` of an empty list. The
 /// message names which case occurred. A caller wanting a higher step budget should call
 /// `eval_with_budget` instead.
 pub fn eval(core: &Core) -> EResult {

@@ -51,8 +51,11 @@
           with the word after it when the line has room for it, or as one tinted block when it runs over several, the
           word after its first row, which has room for it wherever the view shows eleven columns. A character is marked
           as a number is, and a string as the list of its characters is. The results line at the foot of the page writes
-          them as 'a' and "hi", while the registers, heaps, tapes and the λ-term still show their code points. The
-          results line gives a function's value as &lt;fn&gt;, or [&lt;fn&gt;, &lt;fn&gt;] for a list of two, for every
+          them as 'a' and "hi", while the registers, heaps, tapes and the λ-term still show their code points. An Int
+          does not look the same in every view: the TM's tapes hold n as 2n, or as -2n - 1 when it is negative, so a
+          result of -5 is 9 there. The rxm view writes -5, while the clif view and the asm view's heap write the
+          unsigned 64-bit number with the same bits, 18446744073709551611, and the asm view's registers write those
+          bits in hex. The results line gives a function's value as &lt;fn&gt;, or [&lt;fn&gt;, &lt;fn&gt;] for a list of two, for every
           leg; in an rxML program it is &lt;fun&gt;. At the end of such a run each view marks it as it marks a number, the
           term, the first field of the REG tape, rr, the value main returns and rax, and tints none of the heap cells it
           reaches, as &lt;fn&gt; shows nothing of them. A run that ends with () or with a value too large to print has

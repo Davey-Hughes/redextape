@@ -1,10 +1,10 @@
-nat add1(nat x) {
+int add1(int x) {
     return x + 1;
 }
 
-nat main() {
-    list<nat> xs = {3, 1, 2};
-    nat total = 0;
+int main() {
+    list<int> xs = {3, 1, 2};
+    int total = 0;
     while (!is_empty(xs)) {
         total += add1(head(xs));
         xs = tail(xs);

@@ -39,6 +39,7 @@ Comments start with `//` and run to the end of the line.
 
 | Type | Values |
 |---|---|
+| `Int` | `-5`, `0`, `42` |
 | `Nat` | `0`, `1`, `42` |
 | `Bool` | `true`, `false` |
 | `Char` | `'a'`, `'\n'`, `'\u{41}'` |
@@ -47,15 +48,22 @@ Comments start with `//` and run to the end of the line.
 | `(A, B)` | `(1, true)`, with two or more parts |
 | `fn(A) -> B` | functions and closures |
 
-The checker works types out for itself, and you can write them where you want them. Functions can
-take type parameters.
+`Int` is a signed 64-bit integer, like Rust's `i64`: it holds whole numbers from -9223372036854775808
+to 9223372036854775807. `Nat` is an unsigned one, like `u64`, and is the type of lengths, indices and
+code points. A number like `42` can be either: it's a `Nat` where the code around it needs one, and an
+`Int` otherwise. While its type is still open, an error message calls it `{integer}`.
+
+The checker works types out for itself, and you can write them where you want them. A `fn` with no
+types written that does arithmetic or compares works on `Int`s, so `fn same(a, b) { a == b }` refuses
+two strings. For another type, write it: `n: Nat` or `a: String`. You don't need to when the body
+shows the type, as `a == "hi"` does. Functions can take type parameters.
 
 ```rust
-fn twice(f: fn(Nat) -> Nat, x: Nat) -> Nat { f(f(x)) }
+fn twice(f: fn(Int) -> Int, x: Int) -> Int { f(f(x)) }
 fn id<T>(x: T) -> T { x }
 
-let xs: List<Nat> = [];
-let first = |p: (Nat, Nat)| p.0;
+let xs: List<Int> = [];
+let first = |p: (Int, Int)| p.0;
 
 (twice(|x| x * 3, 2), id(true), first((7, 8)))
 // => (18, true, 7)
@@ -63,8 +71,15 @@ let first = |p: (Nat, Nat)| p.0;
 
 ### Operators
 
-- Arithmetic is `+`, `-`, `*`, `/` and `%`. There are no negative numbers: `3 - 5` is `0`. Dividing by
-  zero stops the program.
+- Arithmetic is `+`, `-`, `*`, `/` and `%`, on two `Int`s or two `Nat`s. Mixing them is a type error;
+  [`to_int` and `to_nat`](#lists-strings-and-numbers) convert.
+- `Int` division rounds toward zero, and a remainder has the sign of the number divided: `-7 / 2` is
+  `-3` and `-7 % 2` is `-1`. A result too large or too small for an `Int` stops the program with
+  `integer overflow`.
+- A `Nat` can't go below 0, so `3 - 5` is `0` on `Nat`s. A result too large for a `Nat` becomes the
+  largest `Nat`.
+- Dividing by zero stops the program for both types, and so does taking a remainder by zero.
+- `-x` negates an `Int`. A method call goes first, so `-3.abs()` is `-3` and `(-3).abs()` is `3`.
 - `&&`, `||` and `!` work on booleans.
 - `==` and `!=` compare numbers, booleans, characters, strings, lists, tuples, enums and structs by
   structure. They refuse functions, `Unit`, and any enum or struct whose fields could hold a function
@@ -72,6 +87,12 @@ let first = |p: (Nat, Nat)| p.0;
 - `<`, `<=`, `>` and `>=` order two numbers, two characters by code point, or two strings character by
   character. A string that starts another comes before it.
 - `+` also joins two strings.
+
+```rust
+let n: Nat = 3;
+(3 - 5, n - 5, -7 / 2, -7 % 2, -(2 + 3))
+// => (-2, 0, -3, -1, -5)
+```
 
 ### Variables and functions
 
@@ -117,7 +138,7 @@ Anything to their left has already run, and anything to their right doesn't run.
 condition, `break` and `continue` belong to the loop around the `while`.
 
 ```rust
-fn first_even(xs: List<Nat>) -> Nat {
+fn first_even(xs: List<Int>) -> Int {
     let mut i = 0;
     loop {
         let x = if i < xs.len() { xs.get(i).unwrap_or(0) } else { return 0 };
@@ -142,7 +163,7 @@ first_even([3, 4, 6]) + first_even([1])
 | `xs.map(f)` | `f` applied to each item |
 | `xs.filter(p)` | the items `p` is true for |
 | `xs.fold(start, f)` | `f(acc, x)` applied to each item in turn, left to right |
-| `xs.sum()` | the total |
+| `xs.sum()` | the total of a list of `Int`s or of `Nat`s |
 | `xs.zip(ys)` | pairs of items, as long as the shorter list |
 | `xs.take(n)` | the first `n` items, or every item when there are fewer |
 | `xs.skip(n)` | the items after the first `n`, or `[]` when there are fewer |
@@ -152,13 +173,19 @@ first_even([3, 4, 6]) + first_even([1])
 | `xs.get(i)` | the item at index `i` (from `0`) as `Option`, or `Option::None` past the end |
 | `xs.first()`, `xs.last()` | the first or last item as `Option`, or `Option::None` when empty |
 | `xss.concat()` | the items of each list in turn |
-| `xs.sort()` | a `List<Nat>` in ascending order |
+| `xs.sort()` | a list of `Int`s or of `Nat`s in ascending order |
 | `o.unwrap_or(d)` | the value inside `Option::Some`, or `d` for `Option::None` |
 | `o.is_some()`, `o.is_none()` | whether an `Option` holds a value or not |
 | `o.and_then(f)` | `f` applied to the value inside `Option::Some`, or `Option::None` |
 | `s.len()` | the number of characters in a string |
-| `s.parse_nat()` | the number a string of decimal digits spells; anything else stops the program |
-| `n.to_string()` | a number in decimal |
+| `s.parse_nat()` | the `Nat` a string of decimal digits spells; anything else stops the program |
+| `s.parse_int()` | the `Int` a string spells in decimal digits, with a `-` in front if it's negative; anything else, or a number too large or small, stops the program |
+| `n.to_string()` | an `Int` or a `Nat` in decimal |
+| `n.to_int()` | a `Nat` as an `Int`; one too large for an `Int` stops the program |
+| `i.to_nat()` | an `Int` as a `Nat`; a negative one stops the program |
+| `i.try_to_nat()` | an `Int` as a `Nat` in `Option::Some`, or `Option::None` for a negative one |
+| `i.abs()` | an `Int` without its sign; the lowest `Int` has no positive counterpart and stops the program |
+| `i.unsigned_abs()` | the same as a `Nat`, which every `Int` has |
 
 | Function | What it gives |
 |---|---|
@@ -168,6 +195,28 @@ first_even([3, 4, 6]) + first_even([1])
 | `nil` | the empty list, the same as `[]` |
 | `chars(s)`, `string(cs)` | a string as a list of characters, and back |
 | `code(c)`, `char(n)` | a character's code point, and the character with that code point |
+| `int(n)`, `nat(i)` | the same as `n.to_int()` and `i.to_nat()` |
+
+`xs.len()`, `s.len()` and `code(c)` give a `Nat`, and `xs.take(n)`, `xs.skip(n)`, `xs.get(i)` and
+`char(n)` take one. So with three items `xs.len() - 5` is `0`, and `xs.len().to_int() - 5` is `-2`. A
+counter you compare with `xs.len()` becomes a `Nat` too, so `i - 5` stops at `0`. Compared with a
+plain `3` it's an `Int`, and `i - 5` can be `-2`.
+
+```rust
+let xs = [4, -9, 2];
+let n = xs.sum();
+(xs.sort(), xs.len().to_int() - 5, n, n.abs(), n.try_to_nat())
+// => ([-9, 2, 4], -2, -3, 3, None)
+```
+
+`parse_nat` and `parse_int` read a number from a string. `parse_nat` works on every backend for small
+numbers. `parse_int` doesn't run on the λ-calculus, and without `-O` the Turing machine manages only one
+digit, in binary; [what each backend can run](#what-each-backend-can-run) says why.
+
+```rust
+("40".parse_nat(), "-12".parse_int())
+// => (40, -12)
+```
 
 You can call your own functions as methods too: `x.f(y)` is `f(x, y)`.
 
@@ -179,8 +228,9 @@ let words = ["one", "three"];
 // => (8, "cba", 8)
 ```
 
-The type has to be known where you call a method with more than one version, such as `len`, which
-lists and strings both have, and where you read a struct field or a tuple part. Bound with `let`,
+Some methods have more than one version: lists and strings both have `len`, and `Int` and `Nat` both
+have `to_string`. The type has to be known where you call one, and where you read a struct field or a
+tuple part. So `fn show(n) { n.to_string() }` needs `n: Int` or `n: Nat`. Bound with `let`,
 `|xs| xs.len()` needs an annotation on `xs`, and `|p| p.0` needs one on `p`. Passed to `xs.map`, they
 don't, because the list gives the type.
 
@@ -202,10 +252,10 @@ fn score(xs) {
 // => (1, 40, 24)
 ```
 
-A pattern can be a literal, a name, `_`, a tuple, a list, an enum variant, a struct, or several of
-these nested. `..` stands for the rest of a list or for the fields a struct pattern leaves out, and
-has to come last. The compiler rejects a `match` that misses a case and names a value it misses. It
-warns about an arm that can never be taken.
+A pattern can be a literal, such as `"hi"` or `-1`, a name, `_`, a tuple, a list, an enum variant, a
+struct, or several of these nested. `..` stands for the rest of a list or for the fields a struct
+pattern leaves out, and has to come last. The compiler rejects a `match` that misses a case and names
+a value it misses. It warns about an arm that can never be taken.
 
 `if let` and `while let` test one pattern. Put parentheses around a `&&` or `||` on the right of the
 `=`.
@@ -229,7 +279,7 @@ declared at the top level of a program.
 ```rust
 enum Tree<T> { Leaf, Node(Tree<T>, T, Tree<T>) }
 
-fn total(t: Tree<Nat>) -> Nat {
+fn total(t: Tree<Int>) -> Int {
     match t {
         Tree::Leaf => 0,
         Tree::Node(left, n, right) => total(left) + n + total(right),
@@ -255,7 +305,7 @@ let next = found.and_then(|x| Option::Some(x + 1));
 ### Structs
 
 ```rust
-struct Point { x: Nat, y: Nat }
+struct Point { x: Int, y: Int }
 
 let mut p = Point { x: 1, y: 2 };
 let x = 9;
@@ -274,9 +324,9 @@ for the fields left out. Without `..`, the pattern names every field. A `let`, `
 pattern has to match every value of its type.
 
 ```rust
-struct Point { x: Nat, y: Nat }
+struct Point { x: Int, y: Int }
 
-fn norm2(Point { x, y }: Point) -> Nat { x * x + y * y }
+fn norm2(Point { x, y }: Point) -> Int { x * x + y * y }
 
 let Point { x: a, .. } = Point { x: 3, y: 4 };
 let on_axis = match (Point { x: 0, y: 5 }) {
@@ -295,7 +345,7 @@ Enums and structs compare by structure with `==` and `!=`, unless a type's field
 function or `Unit`:
 
 ```rust
-struct Point { x: Nat, y: Nat }
+struct Point { x: Int, y: Int }
 
 let a = Option::Some(Point { x: 1, y: 2 });
 let b = Option::Some(Point { x: 1, y: 3 });
@@ -313,7 +363,7 @@ ends its block the way a `return` does: the compiler warns that any code after i
 a block that ends that way fits where a value of any type is wanted.
 
 ```rust
-fn at(xs: List<Nat>, i: Nat) -> Nat {
+fn at(xs: List<Int>, i: Nat) -> Int {
     match xs.get(i) {
         Option::Some(x) => x,
         Option::None => { let _ = panic("past the end"); }
@@ -325,13 +375,14 @@ at([4, 5], 1)
 
 ## rxC
 
-rxC has the types `nat`, `char`, `bool`, `list<T>`, `struct` and `enum`, and `typedef` names any of them. The answer is what `main` returns.
+rxC has the types `int`, `nat`, `char`, `bool`, `list<T>`, `struct` and `enum`, and `typedef` names
+any of them. The answer is what `main` returns.
 
 ```c
 enum kind { SQUARE, RECT };
-struct shape { enum kind kind; nat w; nat h; };
+struct shape { enum kind kind; int w; int h; };
 
-nat area(struct shape s) {
+int area(struct shape s) {
     switch (s.kind) {
     case SQUARE: return s.w * s.w;
     case RECT: return s.w * s.h;
@@ -339,12 +390,12 @@ nat area(struct shape s) {
     return 0;
 }
 
-nat main() {
+int main() {
     list<struct shape> shapes = {
         {.kind = SQUARE, .w = 3, .h = 0},
         {.kind = RECT, .w = 2, .h = 5}
     };
-    nat total = 0;
+    int total = 0;
     while (!is_empty(shapes)) {
         total += area(head(shapes));
         shapes = tail(shapes);
@@ -358,8 +409,33 @@ It has `if`, `while`, `do { ... } while (...);`, `for`, `switch`, `?:`, `break`,
 `return`, compound assignment, `++` and `--`. Lists use `cons`, `head`, `tail`, `is_empty` and
 `nil`. `do` runs its body once before the first test (`continue` goes to the test; `break` and
 `return` skip it), and `c ? a : b` evaluates only the chosen arm. Character literals (`'a'`, `'\n'`)
-and string literals (`"hi"`, with adjacent literals joined) work in expressions, and characters can
-also be `case` labels or enumerator values.
+and string literals (`"hi"`, with adjacent literals joined) work in expressions. A `case` label is a
+number, a character or an enumerator, and an enumerator's value is a number or a character. The numbers
+can be negative.
+
+`int` and `nat` are redextape's [`Int` and `Nat`](#types), with the same arithmetic: `int` is signed,
+and `3 - 5` is `-2`, while a `nat` stops at `0`. An `int` that overflows stops the program. The two
+don't mix without a cast: `(int)n` makes a `nat` an `int`, and `(nat)i` makes an `int` a `nat`. A
+cast stops the program when the number doesn't fit, such as `(nat)i` when `i` is negative. There are
+no other casts, not even to a `typedef` name: after `typedef nat u64;`, write `(nat)i`, not `(u64)i`.
+
+```c
+enum sign { MINUS = -1, ZERO, PLUS };
+
+enum sign sign_of(int x) {
+    switch (x) {
+    case 0: return ZERO;
+    case -1: return MINUS;
+    default: return x < 0 ? MINUS : PLUS;
+    }
+}
+
+list<int> main() {
+    nat n = 3;
+    return {(int)n - 5, (int)(n - 5), -7 / 2, -7 % 2, sign_of(-4)};
+}
+// => {-2, 0, -3, -1, -1}
+```
 
 A `typedef` gives a type another name, and one declaration can declare several variables or members
 of the same type:
@@ -384,20 +460,22 @@ u64 main() {
 `typedef struct { … } range;` declares a struct that is only called `range`, and `typedef enum { … }
 kind;` does the same for an enum. With a tag, `typedef struct box { … } box_t;` declares both `struct
 box` and `box_t`. A name declared later in a declaration can use an earlier one, as in
-`nat a = 1, b = a + 2;`.
+`int a = 1, b = a + 2;`.
 
 Where it differs from C:
 
-- There are no pointers, arrays, `int`, `void`, global variables, prototypes or `#include`. A
-  function can call one written below it.
-- `char` is another name for `nat` and doesn't wrap (`'a'` is `97`, `c - '0'` needs no cast, and
+- There are no pointers, arrays, `void`, global variables, prototypes or `#include`. A function can
+  call one written below it.
+- `int` is 64 bits wide, and `nat` takes the place of the unsigned types. There's no `short`, `long`,
+  `signed`, `unsigned`, `float` or `double`.
+- `char` is another name for `int` and doesn't wrap (`'a'` is `97`, `c - '0'` needs no cast, and
   `char c = 300;` holds `300`). A string literal has type `list<char>` with no terminating zero, so
   `"hi"` prints as `{104, 105}`; only ASCII characters and C's simple escapes are supported (no
   `\0`, octal, hex or Unicode escapes).
-- A variable needs a value when it's declared, also each one in `nat a = 1, b = 2;`, and a struct
+- A variable needs a value when it's declared, also each one in `int a = 1, b = 2;`, and a struct
   initializer names every member: `{.x = 1, .y = 2}`.
 - A variable can be declared again in the same block or declaration, which C refuses, and the later one
-  wins: after `nat a = 1, a = 2;`, `a` is `2`.
+  wins: after `int a = 1, a = 2;`, `a` is `2`.
 - A `typedef` is declared at the top level and names one type, which can't be a pointer, an array or
   a function type. A function can use one declared below it. Its name can't be used again for a
   variable, function or enumerator, or be the tag of another `struct` or `enum`.
@@ -405,35 +483,36 @@ Where it differs from C:
 - A condition has to be a `bool`, so write `n != 0` and not `n`.
 - `case` labels can share a section, but a section can't fall through into the next. End it with
   `break;` or `return`.
-- An `enum` is a set of named `nat` constants.
+- An `enum` is a set of named `int` constants.
 
 ### Standard library
 
 rxC provides these library functions by name; a program's own function or local variable of the same
-name wins:
+name wins. The numbers they take and return are `int`s, so cast a `nat` before you pass it to one:
 
 | Function | What it gives |
 |---|---|
 | `length(xs)` | the number of items in `xs` |
 | `reverse(xs)` | the items of `xs` in the opposite order |
 | `append(xs, ys)` | the items of `xs`, then those of `ys` |
-| `sum(xs)` | the total of the numbers in `xs` |
+| `sum(xs)` | the total of the `int`s in `xs` |
 | `strlen(s)` | the number of characters in the string `s` (`list<char>`) |
 | `min(a, b)` | the smaller of `a` and `b` |
 | `max(a, b)` | the larger of `a` and `b` |
 | `take(xs, n)` | the first `n` items of `xs`, or all of them if it has fewer |
 | `skip(xs, n)` | the items of `xs` after the first `n`, or `{}` if it has no more |
-| `nth(xs, i)` | the item of `xs` at index `i`, counting from 0; past the end it stops with an error |
+| `nth(xs, i)` | the item of `xs` at index `i`, counting from 0; a negative index, or one past the end, stops the program |
 | `strcat(a, b)` | the string `a`, then the string `b`, as a new string |
+| `strcmp(a, b)` | `-1` when the string `a` comes before `b`, `1` when it comes after, and `0` when they're equal |
 
 ```c
-nat digit(char c) {
+int digit(char c) {
     return c >= '0' && c <= '9' ? c - '0' : 0;
 }
 
-list<nat> main() {
+list<int> main() {
     list<char> s = "4" "2";
-    nat n = 0;
+    int n = 0;
     list<char> cur = s;
     do {
         n = n * 10 + digit(head(cur));
@@ -445,12 +524,12 @@ list<nat> main() {
 ```
 
 ```c
-list<nat> main() {
-    list<nat> xs = {5, 8, 3, 9};
+list<int> main() {
+    list<int> xs = {5, 8, 3, 9};
     list<char> s = strcat("ab", "c");
-    return append(take(xs, 2), {nth(xs, 2), length(skip(xs, 1)), min(4, 7), max(4, 7), strlen(s)});
+    return append(take(xs, 2), {nth(xs, 2), length(skip(xs, 1)), min(-4, 7), max(-4, 7), strcmp(s, "b")});
 }
-// => {5, 8, 3, 3, 4, 7, 3}
+// => {5, 8, 3, 3, -4, 7, -1}
 ```
 
 ## rxML
@@ -459,8 +538,8 @@ In rxML, the answer is the value of `main`, which comes last.
 
 ```ocaml
 type shape =
-  | Square of nat
-  | Rect of nat * nat
+  | Square of int
+  | Rect of int * int
 
 let area s =
   match s with
@@ -477,11 +556,11 @@ let main = total [Square 3; Rect (2, 5)]
 ```
 
 It has `let` (including `let (a, b) = ...`), `let rec` with `and`, `fun`, `function`, `if`, `match`
-with guards and `|` patterns, lists with `::`, tuples written in parentheses (type `nat * bool`, with
+with guards and `|` patterns, lists with `::`, tuples written in parentheses (type `int * bool`, with
 `fst` and `snd`), strings (`"hi"`, joined with `^`, converted with `chars` and `string`), characters
 (`'a'`, converted with `code` and `char`; write `\u{0}` for NUL), and `type` declarations that can
-take parameters (`'a`) and refer to each other with `and`. Numbers are `nat`, with `+`, `-`, `*`, `/`
-and `mod`. Equality is `=` and `<>`, including on tuples and variant types whose fields hold no
+take parameters (`'a`) and refer to each other with `and`. Numbers have `+`, `-`, `*`, `/` and `mod`.
+Equality is `=` and `<>`, including on tuples and variant types whose fields hold no
 functions; `<`, `<=`, `>`, `>=` order numbers, characters and strings.
 
 ```ocaml
@@ -497,7 +576,35 @@ let main =
 (* => ([3; 2], "hi!", ['a'; 'b'], 65) *)
 ```
 
-A record type names its fields, `type point = { x : nat; y : nat }`, and takes parameters as a
+A number is an `int`, or a `nat` where the code around it needs one. They are redextape's
+[`Int` and `Nat`](#types), with the same arithmetic: `3 - 5` is `-2` on `int`s and `0` on `nat`s, and
+an `int` that overflows stops the program. `int n` makes a `nat` an `int`, and `nat i` makes an `int`
+a `nat`. Either stops the program when the number doesn't fit, such as `nat i` when `i` is negative.
+
+Lengths, indices and counts in the `List` and `String` functions are `int`s, as in OCaml, so
+`List.length [1; 2] - 5` is `-3`. If your index or count is a `nat`, write `int n`. `code` gives a
+`nat`, and `char` takes one.
+
+`-` before a value negates it, and binds as OCaml's does: looser than a call and tighter than `*`. So
+`-f x` is `-(f x)`, and a negative argument needs parentheses: `f (-3)` calls `f`, while `f -3` takes
+3 away from `f`. `Some (-1)` needs them too. A pattern can be a negative number.
+
+```ocaml
+let double x = x * 2
+
+let sign n =
+  match n with
+  | 0 -> "zero"
+  | -1 -> "minus one"
+  | n -> if n < 0 then "negative" else "positive"
+
+let main =
+  let n : nat = 3 in
+  (double (-3), -double 3, double 5 - 3, n - 5, -7 / 2, -7 mod 2, sign (-1))
+(* => (-6, -6, 7, 0, -3, -1, "minus one") *)
+```
+
+A record type names its fields, `type point = { x : int; y : int }`, and takes parameters as a
 variant type does, `type 'a box = { value : 'a }`. `{ x = 1; y = 2 }` builds one, its fields in any
 order, `{ x; y }` takes each field's value from the variable of the same name, and
 `{ p with x = 3 }` copies `p` with the fields written replaced, `p` first and then each field in the
@@ -508,7 +615,7 @@ Records compare with `=` and `<>` when their fields hold no functions, and
 print with their fields in the order the type declares them.
 
 ```ocaml
-type point = { x : nat; y : nat }
+type point = { x : int; y : int }
 
 let move p dx = { p with x = p.x + dx }
 
@@ -561,8 +668,8 @@ let main = span (3, 8)
 (* => (5, (3, 8)) *)
 ```
 
-It has no `()`, `ref`, `mutable` fields, record patterns, type abbreviations, unary minus, `open` or
-user-defined modules.
+It has no `()`, `ref`, `mutable` fields, record patterns, type abbreviations, `open` or user-defined
+modules.
 
 ### The `List` module
 
@@ -582,8 +689,8 @@ The standard library provides a `List` module:
 | `List.exists p xs` | whether `p` is true for some item |
 | `List.for_all p xs` | whether `p` is true for every item |
 | `List.hd xs`, `List.tl xs` | the first item, and the rest; an empty list stops the program |
-| `List.nth xs n` | the item at index `n` (from `0`); an index past the end stops the program |
-| `List.nth_opt xs n` | `Some` of the item at index `n`, or `None` past the end |
+| `List.nth xs n` | the item at index `n` (from `0`); a negative index, or one past the end, stops the program |
+| `List.nth_opt xs n` | `Some` of the item at index `n`, or `None` when it's negative or past the end |
 | `List.find_opt p xs` | `Some` of the first item `p` is true for, or `None` |
 | `List.combine xs ys` | the pairs of items at the same place; lists of different lengths stop the program |
 | `List.split ps` | the first parts of the pairs and their second parts, as two lists |
@@ -620,7 +727,7 @@ of another shape uses its own, and can't then call the `Option` functions, `List
 | `String.length s` | the number of characters |
 | `String.cat s t` | `s ^ t`, as a function |
 | `String.concat sep ss` | the strings joined in order, `sep` between each two |
-| `String.make n c` | `n` copies of the character `c` |
+| `String.make n c` | `n` copies of the character `c`; a negative `n` stops the program |
 
 `Option.value` takes the default first, where OCaml's takes a labelled `~default`, so
 `o |> Option.value 0` pipes as OCaml's `o |> Option.value ~default:0` does.
@@ -656,17 +763,23 @@ them. The site and the command-line tool then say why.
 
 ### λ
 
-- A number above 2,998 written in the program is refused, because its Church numeral is too deep for
-  the reducer. So is a character with a code point above that, such as `'€'`.
+- A `Nat` above 2,998 written in the program is refused, because its Church numeral is too deep for
+  the reducer. So is a character with a code point above that, such as `'€'`. An `Int` carries its sign
+  as well, so its limit is 2,996 on either side of zero.
+- Any program that uses `parse_int` is refused, and the message names a number you didn't write.
+  `parse_int` holds the largest and smallest `Int`, to tell when a number doesn't fit, and both are far
+  past that limit. `parse_nat` runs.
 - Some programs with `let mut` have no λ-term. The common case is a closure that uses a `let mut`
   variable from outside itself.
-- An rxC `for` loop is refused when its first or last clause calls a function, or divides by something
-  that could be zero.
+- An rxC `for` loop is refused when its first or last clause calls a function, divides by something
+  that could be zero, casts between `int` and `nat`, or does arithmetic on an `int`, which could
+  overflow. `i++` is arithmetic, so give the loop a `nat` counter, or write a `while`.
 - Normal order only works out what the answer needs, so the λ-calculus works out each statement's value
   before it goes on, and stops where the interpreter reports an error: `let x = 1 / 0; 3` has no answer
   in either. It can still skip an error the answer doesn't need:
   - an argument the function never reads, as in `fn k(x, y) { x } k(5, 1 / 0)`;
-  - part of a calculation the result doesn't depend on, as in `0 * head([])` or `(1, head([])).0`;
+  - part of a calculation the result doesn't depend on, as in `(1, head([])).0`, or `z * head([])` where
+    `z` is a `Nat` of `0`. `Int` arithmetic reads both numbers, so `0 * head([])` on `Int`s does stop;
   - a value that is a function, or whose type the function leaves open, such as a `T` parameter's;
   - whatever lies past the first 64 parts of a value's type, counting the type itself, such as the last
     field of a struct that has 64;
@@ -684,13 +797,18 @@ them. The site and the command-line tool then say why.
 
 ### Turing machine
 
-- Numbers have to fit a tape field, which is 64 cells at most. In unary that's a number up to 63, so
-  even the string `"hi"` is too big. Binary holds far larger numbers.
+- Numbers have to fit a tape field, which is 64 cells at most. In unary that's a `Nat` up to 63, so
+  even the string `"hi"` is too big. An `Int` is stored as its place in the order 0, -1, 1, -2, 2 and
+  so on, so in unary it runs from -32 to 31. Binary holds far larger numbers.
+- `parse_int` never fits in unary, because it holds the largest and smallest `Int`. In binary it does a
+  slow division of a huge number for every digit, so without `-O`, `"-3"` finishes but `"-12"` passes the
+  step limit. `parse_nat` runs in both.
 - The machine's own heap addresses have to fit too, so a long list can be too big in unary.
 
 ### Both
 
 - Neither can report an error such as a division by zero or a `panic`. A run that reaches one goes on
-  until it hits a limit, and its message isn't shown.
+  until it hits a limit, and its message isn't shown. An `Int` that overflows is the exception on the
+  Turing machine, which stops because the number doesn't fit the tape.
 - A run stops at a step limit, and on the site you can carry on past it. A λ-term that nests too deep
   stops for good. Division is slow in the λ-calculus, and even a small one can reach either limit.

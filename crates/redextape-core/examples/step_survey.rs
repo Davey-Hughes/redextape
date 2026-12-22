@@ -68,7 +68,7 @@ mod allocator;
 // ================================================================================================
 
 /// Verbatim copy of `tests/three_way_oracle.rs::FIRST_ORDER_DEMOS`: the full first-order demo suite —
-/// arithmetic, monus, comparison, if, let/let-mut/assign/while/seq, calls & recursion, list construction
+/// arithmetic, comparison, if, let/let-mut/assign/while/seq, calls & recursion, list construction
 /// & access, higher-order programs that `run_tm_fitted` defunctionalizes before lowering (a function passed as
 /// a value, `map`/`fold`), MUTUALLY RECURSIVE / FORWARD-REFERENCING `fn`s (`Core::LetRecGroup`), and fns
 /// both CALLED BY NAME and USED AS A VALUE (forwarding through a shared `$applyN` dispatcher). Every
@@ -225,12 +225,12 @@ const LAMBDA_LIMITATION_DEMOS: &[&str] = &[
 /// pin, paired with the committed step counts. Independent of `FIRST_ORDER_DEMOS` above (this survey's
 /// own attribution totals are cross-checked against them, not derived from them).
 const GOLDENS: &[(&str, u64)] = &[
-    ("1 + 2 * 3", 5724),
-    ("if 2 > 1 { 10 } else { 20 }", 2174),
-    ("head(cons(7, nil))", 2300),
+    ("let a: Nat = 1; a + 2 * 3", 8090),
+    ("let a: Nat = 2; if a > 1 { 10 } else { 20 }", 3398),
+    ("head(cons(7, nil))", 2419),
     (
         "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } \
-         fn add1(x) { x + 1 } [1, 2].map(add1)",
+         fn add1(x: Nat) { x + 1 } [1, 2].map(add1)",
         239_971,
     ),
 ];
@@ -239,14 +239,15 @@ const GOLDENS: &[(&str, u64)] = &[
 /// produce, written out by hand. The delta is that pass's ceiling on this shape.
 /// Every program here must complete under `DEFAULT_CAPS`: TM arithmetic is unary, so keep them small.
 ///
-/// These six shapes are `2026-07-24-core-source-map-and-step-survey.md`'s, VERBATIM. Two of them
+/// These six shapes are `2026-07-24-core-source-map-and-step-survey.md`'s, with a 5 for its 6 in const
+/// propagation: an `Int` 36 is past what a unary field holds, so `run_probe` would refuse it. Two of them
 /// measure more than their label claims, and `SUPPLEMENTARY_PROBES` below carries the unbundled
 /// replacements — see `PROBE_CAVEATS`.
 const PROBES: [(&str, &str, &str); 6] = [
     ("constant folding", "2 * 3 + 4 * 5", "26"),
     ("algebraic identities", "let x = 7; x * 1 + x * 0 + (x + 0)", "let x = 7; x + x"),
     ("dead-code elimination", "let a = 3; let b = 4; a", "let a = 3; a"),
-    ("const propagation", "let x = 6; x * x", "36"),
+    ("const propagation", "let x = 5; x * x", "25"),
     ("common subexpressions", "let n = 4; (n + n) + (n + n)", "let n = 4; let t = n + n; t + t"),
     ("inlining", "fn id(x){ x } id(5) + id(6)", "5 + 6"),
 ];
@@ -255,7 +256,7 @@ const PROBES: [(&str, &str, &str); 6] = [
 const PROBE_CAVEATS: &[(&str, &str)] = &[
     (
         "const propagation",
-        "`let x = 6; x * x` -> `36` BUNDLES folding: const-prop alone yields `6 * 6`, and reaching `36` \
+        "`let x = 5; x * x` -> `25` BUNDLES folding: const-prop alone yields `5 * 5`, and reaching `25` \
          needs constant folding on top. The row is const-prop PLUS folding.",
     ),
     (
@@ -291,8 +292,8 @@ const SUPPLEMENTARY_PROBES: &[(&str, &str, &str, &str)] = &[
          builds a cons(tag,env) closure and routes the call through the `$apply1` dispatcher; the \
          optimized form is `ap` SPECIALIZED to its statically-known callee. Note what the optimized \
          form deliberately does NOT do: it keeps `ap_add1` as a real function, still CALLS it, and \
-         still calls `add1` inside it. Deleting `ap` outright (`fn add1(x){ x + 1 } add1(5)`, 6022 \
-         steps) would read 90.1% — but that bundles inlining and dead-function elimination on top of \
+         still calls `add1` inside it. Deleting `ap` outright (`fn add1(x){ x + 1 } add1(5)`) would \
+         read higher — but that bundles inlining and dead-function elimination on top of \
          devirtualization, the exact conflation PROBE_CAVEATS criticizes in PROBES' own rows.",
     ),
     (
@@ -323,8 +324,8 @@ fn main() {
 
     println!("\nHow to read the buckets (established by measurement):");
     println!("  • MachineScaffold is the CALL/RETURN ABI, not noise: zero for call-free programs,");
-    println!("    ~7.2k steps per return on sum(3), and it scales O(n_loc^2) over the Loc bank in");
-    println!("    `Ret`'s frame-restore. It is a LEVER, not a floor — do not read it as unattributable.");
+    println!("    and it scales O(n_loc^2) over the Loc bank in `Ret`'s frame-restore. It is a LEVER,");
+    println!("    not a floor — do not read it as unattributable.");
     println!("  • ClosureScaffold is genuine defunctionalization overhead (dispatcher tag tests, its");
     println!("    param-binding Lets, the cons(tag,env) representation) — NOT the user's calls");
     println!("    relabelled: defunc reuses the user's own Apply id when routing through $applyN.");
@@ -778,6 +779,10 @@ fn run_probe(label: &str, written: &str, optimized: &str) -> (bool, f64) {
     let oa = attribute(optimized).unwrap_or_else(|e| panic!("probe {label}: hand-optimized form: {e:?}"));
     let capped = wa.capped || oa.capped;
     assert!(!capped, "probe {label}: hit the step cap — not a usable ceiling");
+    // A value the field cannot hold halts the machine early, which would read as a near-total cut.
+    for (src, total) in [(written, wa.total), (optimized, oa.total)] {
+        assert_eq!(steps_at(src, &Unary::default()), Some(total), "probe {label}: did not run to its value: {src}");
+    }
 
     let delta = wa.total.saturating_sub(oa.total);
     let cut = pct(delta, wa.total);
@@ -838,12 +843,13 @@ fn print_abi_scaling() -> bool {
     capped
 }
 
-/// `fn g(y) { y } fn f(n) { let a0 = 0; .. let a{k-1} = 0; let r = g(n); r + a0 + .. } f(3)` — K locals
-/// live across the call to `g`, and a result (3) independent of K so the comparison is like-for-like.
+/// `fn g(y: Nat) { y } fn f(n: Nat) { let a0: Nat = 0; .. let r = g(n); r + a0 + .. } f(3)` — K locals live
+/// across the call to `g`, and a result (3) independent of K so the comparison is like-for-like. On `Nat`,
+/// as the goldens are: an `Int`'s growth is not exactly quadratic, which the conclusion says it is.
 fn abi_scaling_program(k: usize) -> String {
-    let decls: String = (0..k).map(|i| format!("let a{i} = 0; ")).collect();
+    let decls: String = (0..k).map(|i| format!("let a{i}: Nat = 0; ")).collect();
     let sums: String = (0..k).map(|i| format!(" + a{i}")).collect();
-    format!("fn g(y) {{ y }} fn f(n) {{ {decls}let r = g(n); r{sums} }} f(3)")
+    format!("fn g(y: Nat) {{ y }} fn f(n: Nat) {{ {decls}let r = g(n); r{sums} }} f(3)")
 }
 
 /// Print one corpus program's attribution: total steps, capped status, and its buckets sorted by
@@ -1086,6 +1092,12 @@ impl Rollup {
         self.programs.iter().map(|p| pct(get(p), p.total)).sum::<f64>() / self.programs.len() as f64
     }
 
+    /// The median over programs of each program's own percentage.
+    fn median_share(&self, get: fn(&ProgramRow) -> u64) -> f64 {
+        let shares: Vec<f64> = self.programs.iter().map(|p| pct(get(p), p.total)).collect();
+        median(&shares)
+    }
+
     /// How concentrated the corpus is. A step-weighted share is only as representative as the spread
     /// of the programs behind it.
     fn print_concentration(&self) {
@@ -1111,14 +1123,16 @@ impl Rollup {
             if min == 0 { 0.0 } else { top1 as f64 / min as f64 }
         );
         println!(
-            "    programs with ZERO MachineScaffold   {:>2} of {:<2}   (median per-program share 0.0%)",
+            "    programs with ZERO MachineScaffold   {:>2} of {:<2}   (median per-program share {:.1}%)",
             zero_machine,
-            self.programs.len()
+            self.programs.len(),
+            self.median_share(|p| p.machine)
         );
         println!(
-            "    programs with ZERO ClosureScaffold   {:>2} of {:<2}   (median per-program share 0.0%)",
+            "    programs with ZERO ClosureScaffold   {:>2} of {:<2}   (median per-program share {:.1}%)",
             zero_closure,
-            self.programs.len()
+            self.programs.len(),
+            self.median_share(|p| p.closure)
         );
         println!("\n    Per-program share of the corpus, largest first:\n");
         let mut rows: Vec<&ProgramRow> = self.programs.iter().collect();
@@ -1155,7 +1169,7 @@ impl Rollup {
             );
         }
         println!("\n  `Apply` SURVIVES re-weighting — \"Apply is big\" holds however you count it. The two");
-        println!("  scaffold buckets DO NOT: both have a median of zero, i.e. MOST programs pay neither.");
+        println!("  scaffold buckets DO NOT: averaged over programs, each falls well below its step-weighted share.");
         println!("  Any claim of the form \"X% is call/apply\" is a statement about the longest-running");
         println!("  programs in this bag, and the first-order sensitivity block below shows it inverting.");
     }
@@ -1330,7 +1344,8 @@ fn classify_callee(callee: &Core, rec: &[&str]) -> ApplyClass {
 fn core_for_display(src: &str) -> (Core, bool) {
     let (prog, ds) = redextape_core::parser::parse(src);
     assert!(ds.is_empty(), "corpus program does not parse/typecheck: {src}: {ds:?}");
-    let core = redextape_core::desugar::desugar(&prog.expect("parses"));
+    // As `lower_program_mapped` does before either attempt: `defunc` numbers its nodes past a `Demand`.
+    let core = redextape_core::desugar::desugar(&prog.expect("parses")).without_demands().into_owned();
     match lower_rxm(&core) {
         Ok(_) => (core, true),
         // Propagate loudly rather than falling back to the un-defunc'd Core: a silent fallback would
@@ -1669,7 +1684,7 @@ fn print_width_caveat() {
     println!("\n\n  ── What the width result does and does not settle ──\n");
     for line in wrap(
         "SETTLED: the bucket ordering does not depend on the field width. Re-attributing the whole \
-         corpus at each program's own fitted width moves every share by at most 2.5 percentage points \
+         corpus at each program's own fitted width moves every share by less than three percentage points \
          and leaves the order of the two pass targets unchanged. The shares are not an artifact of \
          measuring at width 64, where 91% to 97% of every step is padding traversal.",
         96,
@@ -1680,11 +1695,11 @@ fn print_width_caveat() {
     for line in wrap(
         "NOT SETTLED, and more important than the width question: the two pass targets are \
          within about one percentage point of each other, at either width. That is not a ranking. It \
-         is a tie inside the noise of a 50-program corpus whose largest single member is 17.7% of all \
-         steps, and it means the choice between devirtualization and the frame-restore ABI cannot be \
-         made on these aggregate shares at all — the tie-breakers are the ones Part B already names: \
-         devirtualization ENABLES inlining (nothing inlines through `$apply1`), while the ABI cost is \
-         superlinear in locals live across a call and has no pass-ceiling probe.",
+         is a tie inside the noise of a corpus that a few large programs dominate, and it means the \
+         choice between devirtualization and the frame-restore ABI cannot be made on these aggregate \
+         shares at all — the tie-breakers are the ones Part B already names: devirtualization ENABLES \
+         inlining (nothing inlines through `$apply1`), while the ABI cost is superlinear in locals \
+         live across a call and has no pass-ceiling probe.",
         96,
     ) {
         println!("  {line}");

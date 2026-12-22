@@ -97,7 +97,7 @@ fn the_loop_variable_is_immutable() {
     assert!(errs.iter().any(|(m, _)| m == "cannot assign to immutable variable `i`"), "{errs:?}");
 }
 
-/// A bound that is not a number is reported at that bound, naming `Nat` as the type expected.
+/// A bound that is not a number is reported at that bound, naming `Int` as the type expected.
 #[test]
 fn a_start_that_is_not_a_number_fails_at_the_start() {
     let errs = errors("for i in true..3 { } 0");
@@ -112,14 +112,14 @@ fn an_end_that_is_not_a_number_fails_at_the_end() {
 
 /// Both bounds are read before the loop variable exists, so a bound naming the variable reads the
 /// outer binding: here a `Bool`, which the end rejects. Checking the bounds with the variable
-/// already in scope would read the loop's `Nat` and accept a program the desugar runs on a `Bool`.
+/// already in scope would read the loop's `Int` and accept a program the desugar runs on a `Bool`.
 #[test]
 fn a_bound_reads_the_outer_binding_the_loop_variable_shadows() {
     let errs = errors("let n = true; for n in 0..n { } 0");
     assert_eq!(errs, vec![("expected `Int`, found `Bool`".to_string(), "n".to_string())]);
 }
 
-/// The loop variable is a `Nat` from the start, not whatever its first use makes it: a body that
+/// The loop variable is a number from the start, not whatever its first use makes it: a body that
 /// branches on it is a type error, not a program that branches on a number at run time.
 #[test]
 fn the_loop_variable_is_a_number_in_the_body() {

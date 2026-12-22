@@ -19,9 +19,9 @@ import {
 
 /**
  * **A LINK OPENED AT START-UP, WHOLE, AND ITS UNDO** — Plan 7 part 6a spec §5.3 and §5.5. The page is a returning
- * visitor's: `let x = 40; x + 2` under `unary` (`setup.ts`), and Explorer. The link carries `let y = 10; y + 5` under
- * `binary` and the Debugger preset's workspace, whose λ view is drawn as an outline. A link takes precedence over both
- * stores: the page opens on it and clears the fragment; its `undo` puts back the stored program and workspace. ONE
+ * visitor's: `let x: Nat = 40; x + 2` under `unary` (`setup.ts`), and Explorer. The link carries `let y = 10; y + 5`
+ * under `binary` and the Debugger preset's workspace, whose λ view is drawn as an outline. A link takes precedence over
+ * both stores: the page opens on it and clears the fragment; its `undo` puts back the stored program and workspace. ONE
  * MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
  *
  * **THE LINK CARRIES `binary` OVER A PROGRAM STORED UNDER `unary`, SO A START-UP THAT TOOK STORAGE'S ENCODING, OR THE

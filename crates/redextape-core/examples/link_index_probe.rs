@@ -58,9 +58,11 @@ use web_budget::WEB_BYTE_BUDGET;
 /// probe's. The standing lesson is that a corpus chosen to be representative cannot break a bound.
 fn programs() -> Vec<(String, String)> {
     let list20 = format!("[{}]", (1..=20).map(|n| n.to_string()).collect::<Vec<_>>().join(", "));
-    let list60 = format!("[{}]", (1..=60).map(|n| n.to_string()).collect::<Vec<_>>().join(", "));
+    // On `Nat`, to stay the programs `frame_cost_probe` measures, which also runs them in unary.
+    let list60 =
+        format!("let xs: List<Nat> = [{}]; xs", (1..=60).map(|n| n.to_string()).collect::<Vec<_>>().join(", "));
     let mut v: Vec<(String, String)> = [
-        ("sample", "let x = 40; x + 2"),
+        ("sample", "let x: Nat = 40; x + 2"),
         ("list2", "[1, 2]"),
         ("while4", "let mut n = 4; let mut acc = 0; while n > 0 { acc = acc + 1; n = n - 1; } acc"),
         ("sum5", "fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)"),
@@ -85,7 +87,7 @@ fn programs() -> Vec<(String, String)> {
     v.push(("list60".to_string(), list60));
     v.push((
         "while40".to_string(),
-        "let mut n = 40; let mut acc = 0; while n > 0 { acc = acc + 1; n = n - 1; } acc".to_string(),
+        "let mut n: Nat = 40; let mut acc: Nat = 0; while n > 0 { acc = acc + 1; n = n - 1; } acc".to_string(),
     ));
     // --- picked to defeat THIS bound, not to represent the corpus -------------------------------
     // The step-0 term is proportional to PROGRAM size, so the way to attack it is a big program.

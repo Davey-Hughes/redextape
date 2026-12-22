@@ -1007,8 +1007,8 @@ export const sourceLinked = () => document.querySelector('.cm-editor .linked')?.
  * to `Mod-'` rather than synthesizing a `mouseup` at a computed pixel — real Chromium under Playwright
  * would make that work too, but the keyboard path resolves against the caret alone and needs no
  * `posAtCoords` layout to line up. `Mod` is `Ctrl` on this platform (`@codemirror/view`'s
- * `normalizeKeyName`: `mac ? meta : ctrl`), and the callers' fixtures are ASCII, so a UTF-16 position and
- * a byte offset coincide for them — the conversion `main.ts` itself does is not what their tests are for.
+ * `normalizeKeyName`: `mac ? meta : ctrl`). A UTF-16 position and a byte offset coincide only in an ASCII
+ * fixture; a caller whose text has a `λ` converts the index's byte offsets first (`byteToIndex`).
  */
 export function linkAt(v: EditorView, pos: number): void {
   v.dispatch({ selection: { anchor: pos } })

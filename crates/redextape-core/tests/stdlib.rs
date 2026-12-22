@@ -574,12 +574,12 @@ fn a_user_function_in_scope_wins_over_the_library() {
 }
 
 #[test]
-fn a_range_bound_must_be_a_nat() {
+fn a_range_bound_must_be_a_number() {
     assert_eq!(type_of("true..2"), Err("expected `Int`, found `Bool`".into()));
 }
 
 #[test]
-fn a_range_is_a_list_of_nats() {
+fn a_range_is_a_list_of_ints() {
     assert_eq!(type_of("3..=1"), Ok("List<Int>".into()));
 }
 

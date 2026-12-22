@@ -1,5 +1,6 @@
 ;; example-arithmetic
 ;; source:
+;;   // A Nat of 42 fits on the unary tape. An Int there only goes up to 31.
 ;;   let x: Nat = 40;
 ;;   x + 2
 ;; ==== built: O0 O1 O2 O3 ====

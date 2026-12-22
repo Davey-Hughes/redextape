@@ -3171,7 +3171,7 @@ mod tests {
     #[test]
     fn boxed_mutable_reused_as_a_parameter_is_unsupported() {
         use crate::tm::lower_rxm::LowerError;
-        // Both are well-typed programs the full pipeline evaluates to Nat(14); a lambda param `n` (first
+        // Both are well-typed programs the full pipeline evaluates to Int(14); a lambda param `n` (first
         // case) / fn param `n` (second case) shadows the outer boxed `let mut n`.
         for src in [
             "let mut n = 1; fn ap(g){g(0)} let f = |x| x + n; let t = |n| n + 1; n = 10; ap(f) + t(3)",

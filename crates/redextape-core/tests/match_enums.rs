@@ -311,7 +311,7 @@ fn an_if_let_binder_is_seen_in_then_and_not_in_else() {
 #[test]
 fn an_arm_after_full_variant_coverage_adds_no_dependency_between_generic_functions() {
     // The `_` arm is unreachable, so `first` does not call `second`: the two type on their own, as
-    // they do when the scrutinee is a `Bool`. Grouping them would give `T` the `Nat` of `first(1, …)`.
+    // they do when the scrutinee is a `Bool`. Grouping them would give `T` the `Int` of `first(1, …)`.
     let src = format!(
         "{OPTION}fn first<T>(x: T, o: Option<Nat>) -> T {{ match o {{ Option::Some(_) => x, Option::None => x, _ => second(x) }} }} \
          fn second<U>(y: U) -> U {{ let a = first(1, Option::None); first(y, Option::None) }} second(true)"

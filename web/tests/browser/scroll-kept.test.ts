@@ -35,7 +35,7 @@ import { userPickWorkspace, userSplit } from './user-event-fixture'
  * **THREE SCROLLERS ARE HELD TO IT, EACH ONE OF A KIND**: the TM view's rule table, a box inside a view, with the
  * active row its keys move; the TM view's host, which is the view's own scroll box, scrolled where the view's tile
  * is shorter than the floors of what it shows; and the source editor, down and sideways. A TM tape row has a case of
- * its own. The program is `let x = 40; x + 2` with blank lines to make it longer than its view and trailing spaces
+ * its own. The program is `let x: Nat = 40; x + 2` with blank lines to make it longer than its view and trailing spaces
  * to make it wider, so every leg is what it is without them.
  *
  * **THE SOURCE VIEW'S HOST IS NOT ONE OF THEM**: its editor takes a share of the view and scrolls inside it (the

@@ -1112,7 +1112,7 @@ mod tests {
         assert_eq!(out, "(1, false)\n");
     }
 
-    /// Design §6, as revised. `|x| x + 1` types as `(Nat) -> Nat`. The tape holds the closure's heap
+    /// Design §6, as revised. `|x| x + 1` types as `(Int) -> Int`. The tape holds the closure's heap
     /// cell, so `tm` reports a function, `<fn>`, as the reference does, and the run succeeds.
     #[test]
     fn a_function_typed_result_prints_fn_under_tm() {

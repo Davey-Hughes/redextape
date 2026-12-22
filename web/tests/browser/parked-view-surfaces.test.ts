@@ -145,9 +145,9 @@ describe('the surfaces the views share, with a view parked', () => {
   })
 
   /**
-   * The mark is the λ leg's: `let x = 40; x + 2` at step 1 contracts the `let`, which `running-focus.test.ts` measured
-   * and holds. The leg does not move while its view is parked, so the mark that comes back with the view is the one
-   * that left.
+   * The mark is the λ leg's: `let x: Nat = 40; x + 2` at step 1 contracts the `let`, which `running-focus.test.ts`
+   * measured and holds. The leg does not move while its view is parked, so the mark that comes back with the view is
+   * the one that left.
    */
   it('takes the λ leg’s running focus off the source editor while the λ view is parked', async () => {
     start()
@@ -168,8 +168,8 @@ describe('the surfaces the views share, with a view parked', () => {
   })
 
   /**
-   * THE TM LEG'S RUNNING FOCUS. `let x = 40; x + 2` is 2,870 steps of the machine, and at step 2,868 it is inside the
-   * block `x + 2` was lowered to (`running-focus.test.ts` measured both). With `x + 2` pinned, the status line says
+   * THE TM LEG'S RUNNING FOCUS. `let x: Nat = 40; x + 2` is 2,870 steps of the machine, and at step 2,868 it is inside
+   * the block `x + 2` was lowered to (`running-focus.test.ts` measured both). With `x + 2` pinned, the status line says
    * the machine is there, and it says so of a machine some view shows.
    */
   it('stops saying the machine is at the pin while the TM view is parked', async () => {

@@ -426,7 +426,7 @@ pub enum Expr {
         form: MatchForm,
         span: Span,
     },
-    /// The natural numbers between `start` and `end`, including `end` only when `inclusive`.
+    /// The numbers between `start` and `end`, including `end` only when `inclusive`.
     Range {
         start: Box<Expr>,
         end: Box<Expr>,

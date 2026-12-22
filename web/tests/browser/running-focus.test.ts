@@ -13,7 +13,7 @@ import {
 } from './harness'
 
 /**
- * `let x = 40; x + 2` — the program `setup.ts` stores for every browser test file, and a corpus program whose
+ * `let x: Nat = 40; x + 2` — the program `setup.ts` stores for every browser test file, and a corpus program whose
  * entire `Owner` sequence is short enough to assert step by step.
  *
  * MEASURED, NOT ASSUMED. Driving `trace::LambdaCursor` over this source and printing `last_owner()`
@@ -21,9 +21,9 @@ import {
  * per-step rather than aggregated) gives exactly:
  *
  * ```text
- *   step 1   Exact    bytes  0..11   "let x = 40;"
- *   step 2   Within   bytes 12..17   "x + 2"
- *   step 3   Exact    bytes 12..17   "x + 2"
+ *   step 1   Exact    bytes  0..16   "let x: Nat = 40;"
+ *   step 2   Within   bytes 17..22   "x + 2"
+ *   step 3   Exact    bytes 17..22   "x + 2"
  *   steps 4..7        None
  * ```
  *
@@ -40,8 +40,8 @@ import {
 const SAMPLE = 'let x: Nat = 40; x + 2'
 
 /** Byte offset of the `+`, a position inside `x + 2` that `innermost` resolves to the `BinOp`
- * itself: byte 12 lands on the `x` `Var` and byte 16 on the `2`, both narrower spans that win
- * `link.ts`'s smallest-containing-span rule. `app.test.ts` links at 12 deliberately, for the opposite
+ * itself: byte 17 lands on the `x` `Var` and byte 21 on the `2`, both narrower spans that win
+ * `link.ts`'s smallest-containing-span rule. `app.test.ts` links at the `x` deliberately, for the opposite
  * reason. */
 const PLUS = SAMPLE.indexOf('+')
 
@@ -355,7 +355,7 @@ describe('the running focus', () => {
   // assertion below the frontier here would fail.
   //
   // MEASURED AGAINST THE RUNNING APP, NOT ASSUMED, the same way `SAMPLE`'s own owner sequence above
-  // was. `let x = 40; x + 2` is 2,870 δ-steps, and its tail reads:
+  // was. `let x: Nat = 40; x + 2` is 2,870 δ-steps, and its tail reads:
   //
   // ```text
   //   step 2,870   halt (accept)   no focus — `halt` is scaffolding, owned by no construct

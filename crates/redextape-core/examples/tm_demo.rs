@@ -46,7 +46,8 @@ fn main() {
     println!("   {}", "─".repeat(96));
     let first_order = [
         "1 + 2 * 3",
-        "3 - 5", // monus: truncated subtraction, 3 - 5 = 0
+        "3 - 5",                 // an Int, so -2
+        "let a: Nat = 3; a - 5", // a Nat stops at 0
         "if 2 > 1 { 10 } else { 20 }",
         "let x = 1; let y = x + x; y * 3",
         "let mut x = 1; x = x + 10; x = x * 2; x",
@@ -103,8 +104,9 @@ fn main() {
 
     // 4. Peek inside the machine — the Church–Turing thesis, made literal. Take one small program and
     //    show the rxm it compiles to, the size of the Turing machine, and the final unary tape.
-    println!("\n4. Peek inside the machine:  `1 + 2 * 3`\n");
-    let core = core_of("1 + 2 * 3");
+    let src = "let a: Nat = 1; a + 2 * 3";
+    println!("\n4. Peek inside the machine:  `{src}`\n");
+    let core = core_of(src);
     let prog = lower_rxm(&core).expect("first-order, lowers directly");
     println!("   rxm IR:\n");
     for line in print_rxm_mapped(&prog).0.lines() {
@@ -117,19 +119,21 @@ fn main() {
             let (cells, head) = tapes[REG].snapshot();
             println!("   → simulated to a halt. Final REG tape (the fixed-width unary register bank):\n");
             println!("       {}", tape_excerpt(&cells, head, 88));
-            let value = decode_tape_reason(&tapes, &Value::Nat(7), &Unary::default()).ok();
+            let reference = run(src).expect("reference run failed");
+            let value = decode_tape_reason(&tapes, &reference, &Unary::default()).ok();
             println!(
-                "\n   → decodes to {}   (reference says {}, they agree ✓)",
+                "\n   → decodes to {}   (reference says {}, {})",
                 fmt_opt(&value),
-                format_value_capped(&Value::Nat(7), &Ty::Var(0), usize::MAX).unwrap()
+                format_value_capped(&reference, &Ty::Var(0), usize::MAX).unwrap(),
+                if value.as_ref() == Some(&reference) { "they agree ✓" } else { "✗ DISAGREE" }
             );
         }
         other => println!("   → unexpected: {other:?}"),
     }
 
-    println!("\n   Each of those states is a δ-transition; the unary tape is why even `1 + 2 * 3` takes");
-    println!("   thousands of TM steps (the goldens pin 5,724 steps for this program, and 239,971 to");
-    println!("   map (+1) over a two-element list). Verbose on purpose — that IS the Church–Turing thesis.\n");
+    println!("\n   Each of those states is a δ-transition; the unary tape is why even this program takes");
+    println!("   thousands of TM steps (the goldens pin 8,090 steps for it, and 239,971 to map (+1) over");
+    println!("   a two-element list of `Nat`). Verbose on purpose — that IS the Church–Turing thesis.\n");
 }
 
 /// Parse + desugar `src` to Core (panicking on a static error — every demo string is known-good).

@@ -366,13 +366,13 @@ const FORMS: readonly (readonly [ClifRowKind, string])[] = [
   ['Blank', ''],
   ['Block', 'block0(v0: i64):'],
   ['Block', 'block1:'],
-  ['Block', 'block3(v18: i64, v50: i64):'],
+  ['Block', 'block3(v18: i64, v48: i64):'],
   ['Alias', 'v5 -> v4'],
   ['Close', '}'],
   ['Inst', 'v4 = iconst.i64 4'],
   ['Inst', 'v12 = iconst.i64 -1'],
   ['Inst', 'v13 = select v11, v12, v10  ; v12 = -1'],
-  ['Inst', 'v66, v67 = umul_overflow.i64 v64, v65'],
+  ['Inst', 'v40, v41 = umul_overflow.i64 v38, v39  ; v39 = 10'],
   ['Inst', 'v37, v38 = smul_overflow.i64 v35, v36'],
   ['Inst', 'v10, v11 = uadd_overflow v5, v7  ; v5 = 40, v7 = 2'],
   ['Inst', 'v17 = icmp.i64 eq v15, v16  ; v16 = 0'],
@@ -447,13 +447,13 @@ describe('the tokens of a row', () => {
       'punct )',
       'punct :',
     ])
-    expect(coloured('block3(v18: i64, v50: i64):', 'Block')).toEqual([
+    expect(coloured('block3(v18: i64, v48: i64):', 'Block')).toEqual([
       'sym block3',
       'punct (',
       'reg v18',
       'punct :',
       'punct ,',
-      'reg v50',
+      'reg v48',
       'punct :',
       'punct )',
       'punct :',
@@ -470,15 +470,16 @@ describe('the tokens of a row', () => {
       'mnemonic iconst.i64',
       'imm 0x0001_86a0',
     ])
-    expect(coloured('v66, v67 = umul_overflow.i64 v64, v65', 'Inst')).toEqual([
-      'reg v66',
+    expect(coloured('v40, v41 = umul_overflow.i64 v38, v39  ; v39 = 10', 'Inst')).toEqual([
+      'reg v40',
       'punct ,',
-      'reg v67',
+      'reg v41',
       'punct =',
       'mnemonic umul_overflow.i64',
-      'reg v64',
+      'reg v38',
       'punct ,',
-      'reg v65',
+      'reg v39',
+      'comment ; v39 = 10',
     ])
     expect(coloured('v37, v38 = smul_overflow.i64 v35, v36', 'Inst')).toEqual([
       'reg v37',
@@ -588,7 +589,7 @@ describe('the tokens of every example', () => {
     listings().flatMap(({ name, listing }) => listing.rows.map((row) => ({ name, row })))
 
   it('has each example as built and optimized, and loses nothing of any row', () => {
-    expect(listings().length, 'precondition: every example, both listings').toBe(30)
+    expect(listings().length, 'precondition: every example, both listings').toBe(32)
     for (const { name, listing } of listings())
       expect(listing.rows.length, `precondition: ${name} has rows`).toBeGreaterThan(0)
     for (const { name, row } of rows()) {
@@ -599,7 +600,7 @@ describe('the tokens of every example', () => {
     }
   })
 
-  it('colours an opcode on each Inst row and on no other, and each opcode and condition the lowering uses', () => {
+  it('colours an opcode on each Inst row and on no other, and each opcode and condition the examples reach', () => {
     const opcodes = new Set<string>()
     const conditions = new Set<string>()
     for (const { name, row } of rows()) {
@@ -632,7 +633,7 @@ describe('the tokens of every example', () => {
       'umin.i64',
       'umul_overflow.i64',
     ])
-    expect([...conditions].sort()).toEqual(['eq', 'ne', 'sge', 'sgt', 'ugt', 'ule', 'ult'])
+    expect([...conditions].sort()).toEqual(['eq', 'sge', 'sgt', 'sle', 'slt', 'ugt'])
   })
 
   it('reads every value, every name and every integer by its spelling, and nothing else as one', () => {

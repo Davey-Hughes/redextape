@@ -469,7 +469,7 @@ fn part_g() {
         100.0 * t_prefix as f64 / t_len.max(1) as f64,
     );
     println!("    rows shown for programs with >= 25 β-steps; ALL is every program that lowers");
-    println!("    run>=2/meanrun  same-redex-path runs — the TM analogue. COMPARE TO PART E's 99.3% / 37.09.");
+    println!("    run>=2/meanrun  same-redex-path runs — the TM analogue. COMPARE TO PART E's in>=2 and meanrun.");
     println!("    root            steps in a run of >= 2 consecutive ROOT redexes (the n-ary β surface)");
     println!("    prefix          descent that RETRACES the previous step's path — the zipper's target\n");
     flush();

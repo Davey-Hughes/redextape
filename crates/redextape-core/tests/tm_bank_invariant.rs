@@ -28,10 +28,12 @@ use redextape_core::tm::{
     AT, BLANK, Binary, Builder, Encoding, MARK, Move, REG, RuleSpec, SEP, TAPES, TM_DEFAULT_CAPS, Tape, TmCaps, TmRun,
     TmStatus, Unary, WORK, ZERO, lower_program, lower_tm_guarded, n_slots_of, run_tm_at, simulate_watched,
 };
+use redextape_test_support::nat_program;
 
-/// A representative spread of the survey corpus: arithmetic, monus, comparison, `if`, `let`/assign,
-/// `while`, recursion, list construction and access, defunctionalized higher-order, mutual recursion,
-/// a fn both called-by-name and value-used, and mutable capture (the BOX tape).
+/// A representative spread of the survey corpus: arithmetic, a difference below zero, comparison, `if`,
+/// `let`/assign, `while`, recursion, list construction and access, defunctionalized higher-order, mutual
+/// recursion, a fn both called-by-name and value-used, and mutable capture (the BOX tape); then arithmetic,
+/// comparison and a call on `Nat`, whose gadgets are their own.
 const CORPUS: &[&str] = &[
     "1 + 2 * 3",
     "3 - 5",
@@ -52,6 +54,11 @@ const CORPUS: &[&str] = &[
     "fn a(n){ b(n) + 1 } fn b(n){ n * 2 } a(3)",
     "fn sub(a, b) { a - b } fn ap2(g, a, b) { g(a, b) } sub(9, 4) + ap2(sub, 10, 3)",
     "let mut c = 0; fn ap(f, x) { f(x) } ap(|x| { c = c + x; c }, 5) + c",
+    "let a: Nat = 1; a + 2 * 3",
+    "let a: Nat = 3; a - 5",
+    "let x: Nat = 40; x + 2",
+    "let a: Nat = 2; if a > 1 { 10 } else { 20 }",
+    "let add1 = |x: Nat| x + 1; add1(41)",
 ];
 
 /// One (program, width, encoding) unit of the corpus invariant: lower, simulate, and check the REG
@@ -178,7 +185,7 @@ fn the_split_covers_the_whole_cross_product() {
 // ================================================================================================
 // The same invariant, over GENERATED programs rather than a fixed corpus.
 //
-// The corpus test above is 19 hand-picked programs. It cannot say anything about program #20, which
+// The corpus test above is a few hand-picked programs. It cannot say anything about any other, which
 // is the whole limitation of this layer. Running the identical checker over generated programs does
 // not turn it into a proof, but it raises the sample by three orders of magnitude WITHOUT adding
 // anything new to trust: it is the same dumb tape check, looking at the same actual tape.
@@ -268,14 +275,16 @@ fn first_violation(src: &str, width: usize, name: &str, enc: &dyn Encoding) -> O
 proptest! {
     #![proptest_config(ProptestConfig { cases: 48, ..ProptestConfig::default() })]
 
-    /// The bank invariant over generated arithmetic, at the narrow widths where an overflow is most
-    /// likely and the tape is cheapest to check every step, over BOTH encodings.
+    /// The bank invariant over generated arithmetic, on `Int` and on `Nat`, at the narrow widths where an
+    /// overflow is most likely and the tape is cheapest to check every step, over BOTH encodings.
     #[test]
     fn generated_expressions_never_corrupt_the_bank(src in arb_expr()) {
-        for &width in NARROW_WIDTHS {
-            for (name, enc) in encodings_at(width) {
-                if let Some(why) = first_violation(&src, width, name, enc.as_ref()) {
-                    prop_assert!(false, "{}", why);
+        for src in [nat_program(&src), src] {
+            for &width in NARROW_WIDTHS {
+                for (name, enc) in encodings_at(width) {
+                    if let Some(why) = first_violation(&src, width, name, enc.as_ref()) {
+                        prop_assert!(false, "{}", why);
+                    }
                 }
             }
         }

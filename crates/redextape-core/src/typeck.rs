@@ -47,7 +47,7 @@ pub enum TypedSite {
     /// The operand type of an `==`, `!=`, `+` or ordering, at the operator's own span (no two `Binary`
     /// nodes share one), or of a compound `+=` at its statement's span. `desugar` reads it to lower a
     /// comparison of `Bool`s, strings, lists, tuples or declared types, which the backends cannot compare
-    /// as `Nat`s, and a `+` or ordering of `String`s.
+    /// as numbers, and a `+` or ordering of `String`s.
     Operands,
     /// The record type a field is read from or stored into: at a `p.x` access's own span, or at a field's
     /// name span in the path of `p.x = e`. `desugar` reads it to find the field's place among the cells.
@@ -81,7 +81,7 @@ pub enum TypedSite {
 pub type NodeTypes = HashMap<(Span, TypedSite), Ty>;
 
 /// Infer `program` and return the resolved type at each of its typed sites. An ill-typed program still
-/// gets a table: a comparison whose type stayed open reads `Nat`, as on a well-typed one.
+/// gets a table: a comparison whose type stayed open reads `Int`, as on a well-typed one.
 #[must_use]
 pub fn node_types(program: &Program) -> NodeTypes {
     infer_program(program).node_types
@@ -2576,7 +2576,7 @@ impl<'a> Infer<'a> {
             | Stmt::TypeAlias { .. } => {}
             // Both bounds are checked in the statement's own env, before the variable exists, so a
             // range that names an outer binding of the same name sees that one. The variable is an
-            // immutable `Nat` in `inner`, a clone only the body sees, so it cannot leak to the
+            // immutable number in `inner`, a clone only the body sees, so it cannot leak to the
             // statements after the loop. The body's value is discarded unchecked, as `While`'s is.
             Stmt::For { var, start, end, body, span, .. } => {
                 let st = self.infer_expr(env, start);
@@ -2648,14 +2648,14 @@ impl<'a> Infer<'a> {
     }
 
     /// The type of `lhs op rhs` for an operator other than `==` and `!=`, once its operands are checked:
-    /// `&&` and `||` take `Bool`s, every other operator here `Nat`s, but for two. `+` also joins
-    /// `String`s, and an ordering also takes two `Char`s or two `String`s. Shared by `Binary` and a
+    /// `&&` and `||` take `Bool`s, every other operator here two `Int`s or two `Nat`s, but for two. `+` also
+    /// joins `String`s, and an ordering also takes two `Char`s or two `String`s. Shared by `Binary` and a
     /// compound assignment, so the two accept the same operands. `site` is the operator's span, or the
     /// whole statement's for a compound one, which is where `desugar` finds the operand type.
     ///
-    /// An operand already known to be a `String` (or, for an ordering, a `Char`) picks that type and
-    /// the other must match. Two operands both still open meet at one type that waits, as an `==`'s
-    /// does, and defaults to `Nat` where an `==`'s would; anything else is checked as `Nat`, as before.
+    /// An operand already known to be a `String`, an `Int` or a `Nat` (or, for an ordering, a `Char`) picks
+    /// that type and the other must match. Two operands both still open meet at one type that waits, as an
+    /// `==`'s does, and defaults to `Int` where an `==`'s would; anything else is checked as `Int`.
     fn operator_type(
         &mut self,
         op: BinOp,
@@ -3324,7 +3324,7 @@ impl<'a> Infer<'a> {
     }
 
     /// Unify but phrase the failure as "expected `expected`" (used for operator operands). A rigid
-    /// variable is a concrete type here, so `x + 1` with `x: T` expects `Nat` and finds `T`.
+    /// variable is a concrete type here, so `x + 1` with `x: T` expects `Int` and finds `T`.
     fn expect(&mut self, actual: &Ty, expected: &Ty, span: Span) {
         let a = self.resolve(actual);
         if matches!(a, Ty::Var(v) if !self.is_rigid(v)) {
@@ -3940,7 +3940,7 @@ mod tests {
     }
 
     #[test]
-    fn adding_a_bool_to_a_nat_is_an_error() {
+    fn adding_a_bool_to_a_number_is_an_error() {
         assert_err("1 + true", "expected `Int`");
     }
 
@@ -3952,12 +3952,12 @@ mod tests {
     }
 
     #[test]
-    fn a_nat_left_of_a_logical_operator_is_an_error_at_that_operand() {
+    fn a_number_left_of_a_logical_operator_is_an_error_at_that_operand() {
         assert_eq!(only_error("1 && true"), ("type mismatch: expected `Bool`, found `{integer}`".to_string(), "1"));
     }
 
     #[test]
-    fn a_nat_right_of_a_logical_operator_is_an_error_at_that_operand() {
+    fn a_number_right_of_a_logical_operator_is_an_error_at_that_operand() {
         assert_eq!(
             only_error("true || 1 + 2"),
             ("type mismatch: expected `Bool`, found `{integer}`".to_string(), "1 + 2")
@@ -3965,7 +3965,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bang_on_a_nat_is_an_error_at_the_operand() {
+    fn a_bang_on_a_number_is_an_error_at_the_operand() {
         assert_eq!(only_error("!3"), ("type mismatch: expected `Bool`, found `{integer}`".to_string(), "3"));
     }
 
@@ -3979,7 +3979,7 @@ mod tests {
     }
 
     #[test]
-    fn dividing_a_nat_by_a_bool_is_an_error() {
+    fn dividing_a_number_by_a_bool_is_an_error() {
         assert_err("1 / true", "expected `Int`");
         assert_ok("7 / 2 % 3");
     }
@@ -3990,7 +3990,7 @@ mod tests {
     }
 
     /// A condition that is not a `Bool` names `Bool` as the type expected and its own as the type
-    /// found, as an operand of `+` names `Nat` and its own.
+    /// found, as an operand of `+` names `Int` and its own.
     #[test]
     fn a_while_condition_that_is_not_a_bool_reports_bool_as_expected() {
         let ms: Vec<String> = diags("while 1 { } 0").into_iter().map(|d| d.message).collect();
@@ -4031,13 +4031,13 @@ mod tests {
     #[test]
     fn closure_applies_at_its_argument_type() {
         assert_ok("let add1 = |x| x + 1; add1(41)");
-        // add1 wants a Nat; handing it a List is a mismatch.
+        // add1 wants an Int; handing it a List is a mismatch.
         assert_err("let add1 = |x| x + 1; add1(cons(1, nil))", "type mismatch");
     }
 
     #[test]
     fn fn_bindings_are_let_polymorphic() {
-        // `id` is used at both Bool and Nat — only sound if generalized at the `fn` binding.
+        // `id` is used at both Bool and Int — only sound if generalized at the `fn` binding.
         assert_ok("fn id(x) { x } if id(true) { id(1) } else { id(2) }");
     }
 
@@ -4105,7 +4105,7 @@ mod tests {
         //
         // The unsound shape this closes: this program typechecks as `Bool` (last-wins picks the
         // second `a`) but, since `b` needs `a` bound OUTSIDE it, evaluates through the FIRST `a` to
-        // `Nat(3)` — a well-typed program producing a value of the wrong type. No ordering can
+        // `Int(3)` — a well-typed program producing a value of the wrong type. No ordering can
         // satisfy both constraints, which is why the answer is rejection and not a better ordering.
         assert_err("fn b(z){ a(z) } fn a(x){ x } fn a(y){ true } a(3)", "the name `a` is defined multiple times");
         // Without the rejection, `b(3)` is 3 if the first `a` wins and 4 if the second does. Both
@@ -4154,7 +4154,7 @@ mod tests {
     #[test]
     fn an_error_expression_types_as_a_fresh_variable_and_adds_no_type_error() {
         use crate::ast::{BinOp, Block, Expr, Program};
-        // `1 + <error>`. A fresh variable unifies with Nat, so the ONLY diagnostic a user sees for
+        // `1 + <error>`. A fresh variable unifies with Int, so the ONLY diagnostic a user sees for
         // a broken file is the parse error — not a type error stacked on top of it. An arm answering
         // `Ty::Bool` fails this.
         let program = Program {
@@ -4177,11 +4177,11 @@ mod tests {
     #[test]
     fn an_error_expression_in_a_bool_position_also_adds_no_type_error() {
         use crate::ast::{Block, Expr, Program};
-        // The sibling of the test above, in a position the `Nat`-expecting one above cannot probe:
-        // an `if` condition unifies against `Ty::Bool`. An arm that answered a hardcoded `Ty::Nat`
+        // The sibling of the test above, in a position the `Int`-expecting one above cannot probe:
+        // an `if` condition unifies against `Ty::Bool`. An arm that answered a hardcoded `Ty::Int`
         // instead of `self.fresh()` would still pass the test above (a fresh `Var` unifies with
-        // `Nat` too, same as it does here), while it would cascade a spurious "expected `Nat`,
-        // found `Bool`" type-mismatch diagnostic on this one. An arm answering `Ty::Nat` fails this.
+        // `Int` too, same as it does here), while it would cascade a spurious "expected `Int`,
+        // found `Bool`" type-mismatch diagnostic on this one. An arm answering `Ty::Int` fails this.
         let then_blk = Block {
             stmts: Vec::new(),
             tail: Some(Box::new(Expr::Nat { value: 1, span: Span::new(4, 5) })),
@@ -4349,7 +4349,7 @@ mod tests {
     }
 
     #[test]
-    fn ordering_operators_take_nats_chars_and_strings_only() {
+    fn ordering_operators_take_numbers_chars_and_strings_only() {
         assert_err("true < false", "expected `Int`");
         assert_err("[1] > [2]", "expected `Int`");
         assert_err("true <= false", "expected `Int`");
@@ -4401,7 +4401,7 @@ mod tests {
     }
 
     #[test]
-    fn a_comparison_inside_a_fn_defaults_its_operands_to_nat() {
+    fn a_comparison_inside_a_fn_defaults_its_operands_to_int() {
         use crate::parser::parse;
         let ty = super::result_type(&parse("fn same(x, y) { x == y } same").0.unwrap());
         assert_eq!(ty, Ok(Ty::Fun(vec![Ty::Int, Ty::Int], Box::new(Ty::Bool))));
@@ -4455,7 +4455,7 @@ mod tests {
     }
 
     /// Equality needs a type it can compare, and a declared parameter is not one: it is not defaulted
-    /// to `Nat` the way an inferred operand is.
+    /// to `Int` the way an inferred operand is.
     #[test]
     fn values_of_a_type_parameter_cannot_be_compared() {
         let src = "fn eq<T>(x: T, y: T) -> Bool { x == y } eq(1, 2)";
@@ -5144,7 +5144,7 @@ mod enum_tests {
     /// Two open operands defer to the end of checking, where nothing else has fixed them, so they
     /// default to `Int` as equality's do.
     #[test]
-    fn an_unconstrained_addition_stays_on_nats() {
+    fn an_unconstrained_addition_stays_on_ints() {
         assert_eq!(typed("fn add(a, b) { a + b } add"), Ok("(Int, Int) -> Int".into()));
         assert_eq!(typed("fn less(a, b) { a < b } less"), Ok("(Int, Int) -> Bool".into()));
     }

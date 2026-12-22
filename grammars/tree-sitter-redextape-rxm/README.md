@@ -207,8 +207,8 @@ token's value, which this grammar's rules do not make:
   (header directives come first) ``.
 - a second `result`: `` duplicate `result` directive ``.
 - a `result` type nested more than 64 deep (`ty::MAX_TY_DEPTH`), such as `List<` 65 times around
-  `Nat`: `` `result` must name a type (Nat | Bool | Unit | Char | String | List<T> | (T, ...) -> T |
-  (T, T, ...) | Name<T, ...>) nested at most 64 deep, found `…` ``.
+  `Nat`: `` `result` must name a type (Nat | Int | Bool | Unit | Char | String | List<T> |
+  (T, ...) -> T | (T, T, ...) | Name<T, ...>) nested at most 64 deep, found `…` ``.
 - a type declaration the header cannot carry: a name declared twice (`` the type `Tree` is declared
   twice ``), a name no declaration defines (`` unknown type `Foo` ``), a name given the wrong count of
   arguments (`` `Tree` takes 1 type argument, found 0 ``), a declaration `result` does not reach

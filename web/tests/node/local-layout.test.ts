@@ -207,7 +207,7 @@ const CLIP: Local = {
 const CLIP_NAMES = ['q', 'r', 'p', 's', 't', 'u', 'v']
 
 /**
- * Fans of sloping edges from and into one node: `is_even(6)` under binary at step 11,827, the current state
+ * Fans of sloping edges from and into one node: `is_even(6)` under binary at step 11,917, the current state
  * `bdt35.q1.s.sk0`. Four edges come into `bdt35.n0`, one along its row and three rising to it, and two fall from
  * `bdt35.q1.e0` while one rises across them from `bdt35.q1.x0`.
  */
@@ -229,7 +229,7 @@ const FANS: Local = {
   ],
 }
 /**
- * A fan of three from one node, to the row above, its own row and the row below: `fact(12)` under binary in
+ * A fan of three from one node, to the row above, its own and the row below: `fact(12)` with `n: Nat` under binary in
  * `bmul17.s31.up31`. The middle edge's line runs between the other two, which leave it only as they near their rows.
  */
 const FAN3: Local = {
@@ -254,7 +254,7 @@ const FAN3_NAMES = [
   'bmul17.s31.wr1',
   'bmul17.s31.zlo',
 ]
-/** The same level in `fact(4)`, `bmul17.s7.up7`: its names are shown whole, so its boxes are wider and gaps narrower. */
+/** The same level in `fact(4)` with `n: Nat`, `bmul17.s7.up7`: names shown whole, so wider boxes and narrower gaps. */
 const FAN3_WHOLE_NAMES = [
   'bmul17.s7.up5',
   'bmul17.s7.up6',
@@ -266,8 +266,8 @@ const FAN3_WHOLE_NAMES = [
   'bmul17.s7.zlo',
 ]
 /**
- * The same level in `fact(12)`, `bmul17.s9.up31`: its names are as long as the cap shows whole, so the level is wider
- * than its panel and no gap is wider than its labels need.
+ * The same level in `fact(12)` with `n: Nat`, `bmul17.s9.up31`: its names are as long as the cap shows whole, so the
+ * level is wider than its panel and no gap is wider than its labels need.
  */
 const FAN3_CAP_NAMES = [
   'bmul17.s9.up29',
@@ -336,8 +336,8 @@ const COLUMN_LOOP_NAMES = [
 ]
 /**
  * An edge rising to a node that a line along its row also comes into, from a node a backward edge curves under:
- * `fact(12)` under binary in `bmul17.p31.fin`. Its source's end of the line has the backward edge and its label
- * below and the source's self-loop label above, and its target's end is shared.
+ * `fact(12)` with `n: Nat` under binary in `bmul17.p31.fin`. Its source's end of the line has the backward edge and
+ * its label below and the source's self-loop label above, and its target's end is shared.
  */
 const RISE: Local = {
   nodes: [-2, -2, -1, 0, 1, 2].map((column, state) => ({ state, column })),

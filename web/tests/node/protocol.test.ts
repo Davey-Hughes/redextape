@@ -180,8 +180,8 @@ describe('rxmFrameBytes', () => {
 /**
  * Two frames as `ClifSession.state` returned them under `CLIF_WINDOW`, both of programs as built. The first is
  * `let xs = cons(1, cons(2, nil)); let mut v = 2; let get = |x| v + x; get(head(xs))` at step 64: three values, two
- * call-stack entries, four cells and a box. The second is `fact.rxt` at step 95: seventeen values, four entries and
- * no heap, so a charge that drops the call stack is told apart from one that drops the heap.
+ * call-stack entries, four cells and a box. The second is `fact.rxt` with `n: Nat` at step 95: seventeen values, four
+ * entries and no heap, so a charge that drops the call stack is told apart from one that drops the heap.
  */
 const CELLS_AND_BOX: ClifState = {
   step: 64,

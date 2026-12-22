@@ -1,9 +1,9 @@
 struct Point {
-    x: Nat,
-    y: Nat,
+    x: Int,
+    y: Int,
 }
 
-fn span(pts: List<Point>) -> Nat {
+fn span(pts: List<Point>) -> Int {
     let mut lo = head(pts).x;
     let mut hi = lo;
     for p in pts.skip(1) {

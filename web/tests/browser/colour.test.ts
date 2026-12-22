@@ -57,7 +57,7 @@ describe('the source editor colours from its grammar', () => {
 
   it('colours the source editor from the mini-language grammar, in the palette', async () => {
     const op = await colouredIn(paneOrThrow('source'), '.tok-operator', 'the source editor to colour an operator')
-    // `let x = 40; x + 2` carries two: `=` and `+`, both in the mini-language's `@operator` set. The
+    // `let x: Nat = 40; x + 2` carries two: `=` and `+`, both in the mini-language's `@operator` set. The
     // first in document order is the one `querySelector` returns.
     expect(op.textContent).toBe('=')
   })

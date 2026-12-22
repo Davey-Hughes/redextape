@@ -1,4 +1,4 @@
-bool is_even(nat n) {
+bool is_even(int n) {
     while (n > 0) {
         if (n == 1) return false;
         n -= 2;

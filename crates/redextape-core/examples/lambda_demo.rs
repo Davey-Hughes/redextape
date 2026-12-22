@@ -30,7 +30,8 @@ fn main() {
     println!("\n1. Run each program TWO ways and check they agree\n");
     let demos = [
         "1 + 2 * 3",
-        "3 - 5", // monus: truncated subtraction, 3 - 5 = 0
+        "3 - 5",                 // an Int, so -2
+        "let a: Nat = 3; a - 5", // a Nat stops at 0
         "if 2 > 1 { 10 } else { 20 }",
         "let add1 = |x| x + 1; add1(41)",
         "[1, 2, 3]",
@@ -78,9 +79,9 @@ fn main() {
 
     // 4. The lambda text form round-trips (print ∘ parse is stable).
     println!("\n4. The λ text form is real: parse ∘ print round-trips\n");
-    let church_two = lower(&desugar(&parse("2").0.unwrap())).unwrap();
-    let printed = print_lambda(&church_two);
+    let two = lower(&desugar(&parse("2").0.unwrap())).unwrap();
+    let printed = print_lambda(&two);
     let (reparsed, diags) = parse_lambda(&printed);
     println!("   `2` compiles to        {}", printed);
-    println!("   re-parses identically: {}   (diagnostics: {})", reparsed.as_ref() == Some(&church_two), diags.len(),);
+    println!("   re-parses identically: {}   (diagnostics: {})", reparsed.as_ref() == Some(&two), diags.len(),);
 }

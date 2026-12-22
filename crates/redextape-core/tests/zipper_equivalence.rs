@@ -36,7 +36,7 @@ use redextape_core::lambda::term::{abs, app, var};
 use redextape_core::lambda::{LambdaTerm, Owner, Status, lower};
 use redextape_core::parser::parse;
 use redextape_core::trace::{LambdaCursor, StepEvent, ZipperCursor};
-use redextape_test_support::arb_expr_over;
+use redextape_test_support::{arb_expr_over, nat_program};
 
 /// The desugared `Core` a source string lowers from, kept separate from `term_of` so a caller can
 /// walk `Core` for a construct's own `NodeId` (`ids_where`, below) without re-parsing — the same
@@ -71,7 +71,7 @@ fn ids_where(core: &Core, pred: &dyn Fn(&Core) -> bool) -> BTreeSet<NodeId> {
     out
 }
 
-/// Not `MAX_REDUCTION_STEPS`. `arb_expr_over` generates only `+`, monus `-`, `>`, `==` and `if` over integer
+/// Not `MAX_REDUCTION_STEPS`. `arb_expr_over` generates only `+`, `-`, `>`, `==` and `if` over integer
 /// leaves — no recursion, no functions, no loops (`arb_expr_below(8)` in `three_way_oracle.rs`, whose comment
 /// covers this same generator: "every generated program terminates to a value"), so none of the generated
 /// programs reaches this cap. The four CURATED capping cases in `curated_shapes_agree_step_for_step` below —
@@ -238,7 +238,7 @@ fn curated_shapes_agree_step_for_step() {
         "none of the six curated shapes produced Owner::Within; the owner comparison is vacuous: {census:?}"
     );
 
-    // The region path. The six shapes above are all functional, and `arb_expr_over` emits only `+`, monus
+    // The region path. The six shapes above are all functional, and `arb_expr_over` emits only `+`,
     // `-`, `>`, `==` and `if` over integer leaves — so without this shape `while`, `let mut` and assignment
     // would never be executed by the strongest gate in the crate. That matters beyond coverage arithmetic:
     // `ZipperCursor` derives `Owner` from a reverse scan of its context stack where `reduce_step_go` carries
@@ -342,8 +342,8 @@ fn curated_shapes_agree_step_for_step() {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
-    /// The property over generated programs. `arb_expr_over` is the shared first-order generator —
-    /// signature `arb_expr_over(leaf: impl Strategy<Value = String> + 'static) -> impl Strategy<Value
+    /// The property over generated programs, on `Int` and on `Nat`. `arb_expr_over` is the shared first-order
+    /// generator — signature `arb_expr_over(leaf: impl Strategy<Value = String> + 'static) -> impl Strategy<Value
     /// = String>`, so it takes a leaf *strategy* and yields source text directly.
     ///
     /// **The leaf range (`0u64..8`) was chosen by measurement, not to mirror any call site — it does NOT
@@ -359,21 +359,23 @@ proptest! {
     fn generated_programs_agree_step_for_step(
         src in arb_expr_over((0u64..8).prop_map(|n| n.to_string()))
     ) {
-        if let Some(t) = term_of(&src) {
-            let census = assert_cursors_agree(&t, &src);
-            // **PER CASE, NOT ACCUMULATED, AND IT HOLDS FOR A STRUCTURAL REASON.** `arb_expr_over`
-            // emits `+`, monus `-`, `>`, `==` and `if` over integer leaves. A program that is a bare
-            // leaf lowers to a Church numeral with no redex and takes no step at all — nothing to
-            // attribute. Every other generated program has a `BinOp` or `If` at its root, which
-            // `lower.rs` tags at its own root `App`, so the first redex is that node or lies beneath
-            // it and cannot report `Owner::None`. Later steps legitimately can, once the tagged root
-            // has itself been contracted away — hence "at least one", not "all".
-            prop_assert!(
-                census.total() == 0 || census.tagged() > 0,
-                "{src:?} stepped {} times without a single tagged owner — the owner half of this \
-                 gate is vacuous on it: {census:?}",
-                census.total()
-            );
+        for src in [nat_program(&src), src] {
+            if let Some(t) = term_of(&src) {
+                let census = assert_cursors_agree(&t, &src);
+                // **PER CASE, NOT ACCUMULATED, AND IT HOLDS FOR A STRUCTURAL REASON.** `arb_expr_over`
+                // emits `+`, `-`, `>`, `==` and `if` over integer leaves. A program that is a bare leaf
+                // lowers to a literal with no redex and takes no step at all — nothing to attribute. Every
+                // other generated program has a `BinOp` or `If` at its root, or one of `nat_program`'s
+                // `let`s, and `lower.rs` tags each at its own root `App`, so the first redex is that node or
+                // lies beneath it and cannot report `Owner::None`. Later steps legitimately can, once the
+                // tagged root has itself been contracted away — hence "at least one", not "all".
+                prop_assert!(
+                    census.total() == 0 || census.tagged() > 0,
+                    "{src:?} stepped {} times without a single tagged owner — the owner half of this \
+                     gate is vacuous on it: {census:?}",
+                    census.total()
+                );
+            }
         }
     }
 }

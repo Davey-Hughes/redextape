@@ -75,8 +75,8 @@ describe('session-worker', () => {
 
   /**
    * **ONLY A LEG THAT IS THERE IS ASKED**: each method throws for a declined leg, which would drop the session.
-   * `EXAMPLE`'s TM run stops at compile's cap and its rxm run halts, and `let x = 40; x + 2`'s TM run halts short of
-   * it; `let x = 200; x + 1` declines the TM leg, and a list of 2,048 items the rxm leg.
+   * `EXAMPLE`'s TM run stops at compile's cap and its rxm run halts, and `let x: Nat = 40; x + 2`'s TM run halts short
+   * of it; `let x = 200; x + 1` declines the TM leg, and a list of 2,048 items the rxm leg.
    */
   it('says on compiled whether compile stopped the TM and rxm runs at a cap, and false for a leg not there', async () => {
     const built = async (src: string, encoding = 'unary') => {

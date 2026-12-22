@@ -12,9 +12,9 @@ move of the machine. Click part of the source and the matching part of each view
 ## The language
 
 ```rust
-enum Shape { Square(Nat), Rect(Nat, Nat) }
+enum Shape { Square(Int), Rect(Int, Int) }
 
-fn area(s: Shape) -> Nat {
+fn area(s: Shape) -> Int {
     match s {
         Shape::Square(n) => n * n,
         Shape::Rect(w, h) => w * h,
@@ -53,11 +53,11 @@ covers all three.
 The compiler is written in Rust. It parses a program, infers its types with Hindley–Milner and lowers
 it to a small core language. From there it goes two ways.
 
-The λ backend builds one term for the whole program. Numbers are Church numerals, booleans and lists
-are Scott-encoded, recursion goes through the Y combinator, and `mut` and `while` are compiled in
-store-passing style. The term is reduced in normal order, because under call-by-value the Y
-combinator never stops unfolding. The answer is read back from the normal form using the program's
-type.
+The λ backend builds one term for the whole program. Numbers are Church numerals (an `Int` is a sign
+and a numeral), booleans and lists are Scott-encoded, recursion goes through the Y combinator, and
+`mut` and `while` are compiled in store-passing style. The term is reduced in normal order, because
+under call-by-value the Y combinator never stops unfolding. The answer is read back from the normal
+form using the program's type.
 
 The Turing machine backend first compiles the program to rxm, a register machine with instructions
 for arithmetic, jumps, calls, pairs and mutable cells. Each rxm instruction then becomes a block of

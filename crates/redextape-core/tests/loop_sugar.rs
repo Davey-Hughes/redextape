@@ -153,7 +153,7 @@ fn a_compound_assignment_reads_its_target_after_its_value() {
     assert_eq!(nat("let mut x = 1; x += { x = 10; 2 }; x"), 12);
 }
 
-/// `-=` is monus, as `-` is.
+/// On a `Nat`, `-=` is monus, as `-` is.
 #[test]
 fn minus_assign_stops_at_zero() {
     assert_eq!(run("let mut x: Nat = 2; x -= 5; x").ok(), Some(Value::Nat(0)));

@@ -18,7 +18,7 @@ import {
 
 /**
  * Fans of sloping edges on the state diagram's local level (`docs/superpowers/specs/2026-11-16-state-diagram-tidy-design.md`,
- * "Placing labels"): the level of `is_even(6)` under the binary encoding at step 11,827, the first step in
+ * "Placing labels"): the level of `is_even(6)` under the binary encoding at step 11,917, the first step in
  * `bdt35.q1.s.sk0`, in the 844 px panel of the user's screenshot. Four edges come into `bdt35.n0`, three of them
  * rising to it, and two fall from `bdt35.q1.e0` while one rises across them. A reader takes a label to belong to the
  * line nearest it, so each label must be nearer its own edge's line than any other's, as the browser draws them.

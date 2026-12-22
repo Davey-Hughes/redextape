@@ -1,6 +1,6 @@
 type shape =
-  | Square of nat
-  | Rect of nat * nat
+  | Square of int
+  | Rect of int * int
 
 let area s =
   match s with

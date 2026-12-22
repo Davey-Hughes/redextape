@@ -1,5 +1,6 @@
 ;; example-closure
 ;; source:
+;;   // A Nat of 42 fits on the unary tape. An Int there only goes up to 31.
 ;;   let n: Nat = 2;
 ;;   let add_n = |x| x + n;
 ;;   add_n(40)

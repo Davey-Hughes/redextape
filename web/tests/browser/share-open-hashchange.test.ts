@@ -26,12 +26,12 @@ import { userSplit } from './user-event-fixture'
 
 /**
  * **A LINK PASTED INTO AN OPEN PAGE, AND ITS UNDO** — Plan 7 part 6a spec §5.3 and §5.5, heard as `hashchange`. The
- * page opens on `let x = 40; x + 2` in Explorer, and a second λ view is split off the λ view first, a view the link's
- * tree lacks. A whole link replaces the program and the workspace and builds every view again on the program — the λ
- * view its tree shares too, so it is drawn as the link says; its `undo` puts back the program, the workspace and the
- * view the split added, and goes at the next edit or encoding chosen. A link whose workspace cannot be read opens the
- * program alone; one that cannot be read at all changes nothing; any other fragment is left alone. ONE MOUNT FOR THE
- * FILE, for the reason `app.test.ts` gives.
+ * page opens on `let x: Nat = 40; x + 2` in Explorer, and a second λ view is split off the λ view first, a view the
+ * link's tree lacks. A whole link replaces the program and the workspace and builds every view again on the program —
+ * the λ view its tree shares too, so it is drawn as the link says; its `undo` puts back the program, the workspace and
+ * the view the split added, and goes at the next edit or encoding chosen. A link whose workspace cannot be read opens
+ * the program alone; one that cannot be read at all changes nothing; any other fragment is left alone. ONE MOUNT FOR
+ * THE FILE, for the reason `app.test.ts` gives.
  *
  * **THE LINKS CARRY SHORT PROGRAMS, NOT EXAMPLES**: no case here is about a recording, and at a tenth of a core,
  * taking in an example's λ frames would hold the page's main thread past the seconds the open's `undo` is offered for.

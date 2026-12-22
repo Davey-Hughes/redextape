@@ -1,3 +1,4 @@
+// λ only runs a for loop whose step can't fail: an int's i++ can overflow, a nat's can't.
 list<nat> countdown(nat n) {
     list<nat> xs = {};
     for (nat i = 1; i <= n; i++) {

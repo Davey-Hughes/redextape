@@ -138,12 +138,12 @@ fn strings_and_characters_run_as_lists_of_numbers() {
 }
 
 #[test]
-fn a_char_holds_any_nat_where_c_would_wrap() {
+fn a_char_holds_a_code_past_255_where_c_would_wrap() {
     assert_eq!(int("int main() { char c = 300; return c; }"), 300);
 }
 
 #[test]
-fn a_char_is_a_nat_in_every_message() {
+fn a_char_is_an_int_in_every_message() {
     assert_eq!(first_error("int main() { char c = true; return c; }"), "type mismatch: expected `int`, found `bool`");
     assert_eq!(
         first_error("bool main() { return \"a\" == 'a'; }"),

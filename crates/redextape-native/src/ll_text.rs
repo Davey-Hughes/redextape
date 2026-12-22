@@ -1083,7 +1083,7 @@ mod tests {
         use inkwell::memory_buffer::MemoryBuffer;
         use inkwell::targets::{InitializationConfig, Target, TargetTriple};
         use proptest::prelude::*;
-        use redextape_test_support::arb_expr_below;
+        use redextape_test_support::{arb_expr_below, nat_program};
 
         use super::*;
         use crate::{OptLevel, llvm};
@@ -1197,10 +1197,12 @@ mod tests {
 
             #[test]
             fn llvm_parses_a_random_programs_text_into_inkwells_module(src in arb_expr_below(1000)) {
-                let (ast, diagnostics) = parse(&src);
-                prop_assume!(diagnostics.is_empty());
-                let Ok(prog) = lower_program(&desugar(&ast.unwrap())) else { return Ok(()) };
-                check(&src, &prog);
+                for src in [nat_program(&src), src] {
+                    let (ast, diagnostics) = parse(&src);
+                    prop_assume!(diagnostics.is_empty());
+                    let Ok(prog) = lower_program(&desugar(&ast.unwrap())) else { return Ok(()) };
+                    check(&src, &prog);
+                }
             }
         }
     }

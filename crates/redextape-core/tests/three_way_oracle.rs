@@ -64,7 +64,7 @@ use redextape_core::ty::Ty;
 use redextape_core::typeck::result_type;
 use redextape_core::value::Value;
 use redextape_core::{RunError, run, run_in, run_with};
-use redextape_test_support::{arb_expr_below, panic_message};
+use redextape_test_support::{arb_expr_below, nat_program, panic_message};
 
 use redextape_core::tm::cleanup::{cleanup, cleanup_with};
 use redextape_core::tm::{
@@ -165,7 +165,7 @@ fn assert_three_way_with(language: Language, options: Options, src: &str) {
 
 /// Like `assert_three_way_with`, except Unary TM must stop with the exact expected limit (`HitCap`
 /// when `expect_unary_hit_cap` is set, otherwise `Overflow` because ZigZag cuts Unary's positive
-/// range from `0..=63` to `-31..=31`). Reference, λ, and the binary and symbolic TMs must still agree on
+/// range from `0..=63` to `-32..=31`). Reference, λ, and the binary and symbolic TMs must still agree on
 /// both witness and `_opaque` type decoders, and Unary halting or stopping with the other status fails.
 fn assert_three_way_with_unary_stop(language: Language, options: Options, src: &str, expect_unary_hit_cap: bool) {
     let reference = run_with(language, options, src);
@@ -218,7 +218,7 @@ fn assert_three_way_unary_overflow_in(language: Language, src: &str) {
     assert_three_way_with_unary_stop(language, Options::default(), src, false);
 }
 
-/// Like `assert_tm_legs_match`, except Unary TM must report `Overflow` under ZigZag's `-31..=31` range.
+/// Like `assert_tm_legs_match`, except Unary TM must report `Overflow` under ZigZag's `-32..=31` range.
 fn assert_tm_legs_unary_overflow(src: &str, reference: Result<Value, RunError>, core: &Core) {
     let tm = run_tm_fitted(core, &Unary::default(), TM_DEFAULT_CAPS).0;
     let (btm, bwidth) = run_tm_fitted(core, &Binary::default(), TM_DEFAULT_CAPS);
@@ -582,7 +582,7 @@ fn a_binary_tape_does_not_decode_as_unary() {
     );
 }
 
-/// The full first-order demo suite — arithmetic, monus, comparison, if, let/let-mut/assign/while/seq,
+/// The full first-order demo suite — arithmetic, comparison, if, let/let-mut/assign/while/seq,
 /// calls & recursion, list construction & access, higher-order programs that `run_tm_fitted` defunctionalizes
 /// before lowering (a function passed as a value, `map`/`fold`), and MUTUALLY RECURSIVE /
 /// FORWARD-REFERENCING `fn`s (`Core::LetRecGroup`). Every value stays « MAX_FIELD_WIDTH (64) and every
@@ -767,8 +767,8 @@ const TUPLE_DEMOS: &[&str] = &[
 /// Runtime-faulting programs: the reference faults, λ and every TM leg diverge — all "no value".
 const FAULT_DEMOS: &[&str] = &["head(nil)", "tail(nil)"];
 
-/// `/` and `%` on `Nat`, truncating: a quotient, a remainder, a gcd by repeated `%`, and a call whose caller
-/// reads a local after it, run three-way
+/// `/` and `%`, truncating: a quotient, a remainder, a gcd by repeated `%`, and a call whose caller reads a
+/// local after it, on `Int` and then on `Nat`, whose instructions are their own, run three-way
 /// as `FIRST_ORDER_DEMOS` is. `redextape-native/tests/native_oracle.rs` and
 /// `redextape-native/tests/llvm_oracle.rs` copy this list; see `div_mod_demos_stay_synced_with_every_copy`.
 const DIV_MOD_DEMOS: &[&str] = &[
@@ -779,11 +779,15 @@ const DIV_MOD_DEMOS: &[&str] = &[
     // The caller reads `a` after the call, so a gadget that leaves the STACK other than it found it
     // shifts the caller's frame and the sum comes out wrong.
     "fn f(n) { n % 3 + n / 2 } let a = 7; f(a) + a",
+    "let a: Nat = 17; a / 5",
+    "let a: Nat = 17; a % 5",
+    "fn gcd(a: Nat, b) { if b == 0 { a } else { gcd(b, a % b) } } gcd(9, 6)",
+    "fn f(n: Nat) { n % 3 + n / 2 } let a = 7; f(a) + a",
 ];
 
 /// A zero divisor faults as `head(nil)` does: the reference's `RuntimeError`, λ's Ω and the TM's
 /// `.fault` spin, so it runs as `FAULT_DEMOS` is. Copied with `DIV_MOD_DEMOS`.
-const DIV_MOD_FAULT_DEMOS: &[&str] = &["7 / 0", "7 % 0"];
+const DIV_MOD_FAULT_DEMOS: &[&str] = &["7 / 0", "7 % 0", "let a: Nat = 7; a / 0", "let a: Nat = 7; a % 0"];
 
 /// `match`: list, number, string, character, tuple, boolean and nested patterns, alternatives that
 /// bind, guards that fall through, an arm whose faulting body is never taken, a nested `let` pattern,
@@ -1401,44 +1405,69 @@ fn latent_traps_agree_reference_and_tm_while_lambda_refuses() {
 }
 
 // `arb_expr_below(8)`:
-// A first-order expression generator whose value — AND every intermediate — stays under MAX_FIELD_WIDTH
-// (64), so the TM's fixed-width unary fields never overflow. It only supplies the LEAF
-// range (`< 8`); the recursion cap and the arm set that make the bound hold both live in
-// `redextape-test-support`'s `arb_expr_over`, which it calls — see that function's doc for
-// where the safety lever actually is. Summarized here because it is why this generator is safe to use
-// on the TM at all: the `depth=3` recursion cap plus value-non-growing ops keep every value under the
-// bound (measured max 27 over 2M samples); the node budget keeps the total leaf-sum small; and the arm
-// set emits only value-non-growing ops — `+` (bounded by the leaf-sum), monus `-` (shrinks),
-// comparisons and `if` (yield 0/1 or select one branch) — deliberately OMITTING `*` (blows values up)
-// and value-reusing `let` (`let q = v; q + q` doubles); the curated demos cover `*`/`let`/`while`/
-// calls/lists, so this property stresses the arithmetic / comparison / if structure three ways. Every
-// generated program terminates to a value (no loops, no functions, no faults), so the value arm always
-// fires. SAFETY LEVER: it is `depth=3` (`arb_expr_over`'s `prop_recursive` first argument, the
-// recursion-depth cap — NOT set here), not `desired_size` (the second argument), that bounds the worst
-// case — a future editor raising the leaf range below (`arb_expr_below(8)`) must keep `arb_expr_over`'s depth cap
-// to preserve this bound.
+// A first-order expression generator whose value — AND every intermediate — stays inside the TM's
+// fixed-width unary fields: below MAX_FIELD_WIDTH (64) for a `Nat`, -32 to 31 for an `Int`. Its arms keep
+// a value within the sum of its leaves, deliberately OMITTING `*` and value-reusing `let`, which the
+// curated demos cover, and `arb_expr_over`'s `depth=3` lets one value sum at most eight leaves, 56 in
+// all. That proves the `Nat` bound and makes the `Int` one very likely, since few programs sum enough large
+// leaves to pass 31. A wider leaf range or a deeper cap needs both redone. Every generated program
+// terminates to a value.
 proptest! {
     #![proptest_config(ProptestConfig { cases: 200, ..ProptestConfig::default() })]
 
-    /// Random TM-safe first-order programs must agree three ways: a value that decodes equal on both
-    /// λ and TM. (The generator produces no loops/functions/faults, so a shared cap/fault never arises
-    /// here — a `HitCap`/`LowerError` would itself be a bug and trips the catch-all.)
+    /// Random TM-safe first-order programs, on `Int` and on `Nat`, must agree three ways: a value that
+    /// decodes equal on both λ and TM. (The generator produces no loops/functions/faults, so a shared
+    /// cap/fault never arises here — a `HitCap`/`LowerError` would itself be a bug and trips the catch-all.)
     #[test]
     fn three_way_agrees_on_random_first_order_programs(src in arb_expr_below(8)) {
-        let reference = run(&src);
-        let (prog, ds) = parse(&src);
-        prop_assume!(ds.is_empty()); // skip anything that does not parse
-        let core = desugar(&prog.unwrap());
-        let lambda = run_lambda(&core, MAX_REDUCTION_STEPS);
-        let tm = run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0;
-        match (reference, lambda, tm) {
-            (Ok(rv), LambdaRun::Reduced(nf), TmRun::Ran { tapes }) => {
-                prop_assert_eq!(decode(&nf, &rv), Some(rv.clone()));
-                prop_assert_eq!(decode_tape_reason(&tapes, &rv, &Unary::default()).ok(), Some(rv));
+        for src in [nat_program(&src), src] {
+            let reference = run(&src);
+            let (prog, ds) = parse(&src);
+            prop_assume!(ds.is_empty()); // skip anything that does not parse
+            let core = desugar(&prog.unwrap());
+            let lambda = run_lambda(&core, MAX_REDUCTION_STEPS);
+            let tm = run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0;
+            match (reference, lambda, tm) {
+                (Ok(rv), LambdaRun::Reduced(nf), TmRun::Ran { tapes }) => {
+                    prop_assert_eq!(decode(&nf, &rv), Some(rv.clone()));
+                    prop_assert_eq!(decode_tape_reason(&tapes, &rv, &Unary::default()).ok(), Some(rv));
+                }
+                (r, l, t) => {
+                    prop_assert!(false, "three-way mismatch for {}:\n ref={:?}\n λ={:?}\n tm={:?}", src, r, l, t)
+                }
             }
-            (r, l, t) => prop_assert!(false, "three-way mismatch for {}:\n ref={:?}\n λ={:?}\n tm={:?}", src, r, l, t),
         }
     }
+}
+
+/// The random tests that run `nat_program` reach `Nat` instructions on their backends only if it makes the
+/// whole program `Nat`, and reach `Int` ones only if the program as written is all `Int`. Between them, the
+/// programs of each kind hold every operator the generator has.
+#[test]
+fn random_programs_are_all_int_as_written_and_all_nat_through_nat_program() {
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+
+    let mut runner = TestRunner::new_with_rng(Config::default(), TestRng::deterministic_rng(RngAlgorithm::ChaCha));
+    let (mut on_int, mut on_nat) = (BTreeSet::new(), BTreeSet::new());
+    for _ in 0..200 {
+        let src = arb_expr_below(8).new_tree(&mut runner).unwrap().current();
+        for (src, signed, ops) in [(nat_program(&src), false, &mut on_nat), (src, true, &mut on_int)] {
+            for instr in &lower_program(&core_of(&src)).unwrap().code {
+                match instr {
+                    Instr::Bin(op, ..) => {
+                        assert_eq!(op.is_signed(), signed, "{op:?} in {src}");
+                        ops.insert(format!("{op:?}"));
+                    }
+                    Instr::Li(..) => assert!(!signed, "a Nat literal in {src}"),
+                    Instr::LiInt(..) => assert!(signed, "an Int literal in {src}"),
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert_eq!(on_nat.into_iter().collect::<Vec<_>>(), ["Add", "Eq", "Gt", "Sub"]);
+    assert_eq!(on_int.into_iter().collect::<Vec<_>>(), ["IAdd", "IEq", "IGt", "ISub"]);
 }
 
 // ============================================================================================
@@ -1447,9 +1476,9 @@ proptest! {
 // `arb_expr_below(8)` above randomizes ONLY arithmetic/comparison/if. These generators extend the
 // oracle to the features otherwise covered only by curated demos — the hardest, most bug-prone code:
 // mutable capture (boxing), higher-order (defunc), lists + access, bounded recursion, and bounded
-// imperative loops. Every operand is `< 8` and every generated value AND intermediate is provably
-// `< MAX_FIELD_WIDTH` (64) — the only arithmetic is a small number of bounded `+`s (worst case ~17)
-// plus monus/comparison, so the TM's fixed-width unary fields never overflow.
+// imperative loops. Every operand is `< 8` and every generated value AND intermediate provably fits an
+// `Int` in a unary field (-32 to 31) — the only arithmetic is a small number of bounded `+`s (worst case
+// ~17), `- 1` and comparison, so the TM's fixed-width unary fields never overflow.
 // Each generator carries a non-vacuity meta-test proving it actually reaches its target oracle bucket.
 // ============================================================================================
 
@@ -1568,7 +1597,7 @@ fn two_way_tm_only(src: &str) -> Result<(), TestCaseError> {
 
 /// Mutable capture. A value-USED closure captures a MUTABLE `n`, which is reassigned AFTER the closure
 /// is built and observed by-reference. λ rejects; reference == boxed TM. Operands `< 8` ⇒
-/// `x + n < 16 < 64`. Three structural variants stress box alloc/get/set over the value space (incl.
+/// `x + n < 16 < 32`. Three structural variants stress box alloc/get/set over the value space (incl.
 /// the box_set grow/shrink quadrants).
 fn arb_mutable_capture() -> impl Strategy<Value = String> {
     prop_oneof![
@@ -1778,7 +1807,7 @@ fn broadened_generators_are_non_vacuous() {
 // value and "agree." These tests assert MATHEMATICAL LAWS any correct implementation must satisfy — two
 // structurally-different programs that must compute the same value — checked on the reference AND the
 // TM. A law violation is a real bug REGARDLESS of backend agreement, so this is complementary to (not
-// subsumed by) the differential oracle above. All operands bounded so every value is `< MAX_FIELD_WIDTH`.
+// subsumed by) the differential oracle above. All operands bounded so every value fits a unary field.
 // ============================================================================================
 
 /// Run `src` on the TM under ONE encoding and decode against its reference value; `None` if the
@@ -2157,7 +2186,7 @@ const EQUALITY_DEMOS: &[&str] = &[
     "(\"1\", '2') == (\"1\", '3')",
     "(2, \"1\") == (1, \"1\")",
     "(1, [2]) == (1, [2]) && (true, 1) != (true, 2)",
-    "if \"1\" == \"1\" { [1] == [2] } else { true }",
+    "if \"1\" == \"1\" { let xs: List<Nat> = [1]; xs == [2] } else { true }",
     "fn swap(p) { let (a, b) = p; (b, a) } swap((1, '!')) == ('!', 1)",
     "fn ap(g, x) { g(x) } ap(|p| p == (1, \"2\"), (1, \"2\"))",
 ];
@@ -2621,7 +2650,8 @@ fn three_way_oracle_on_mutable_variables() {
 }
 
 /// `break`, `continue`, `return` and `if` without `else`, which desugar into flags, guards and loop
-/// tests every leg runs. Copied like `MUTABLE_DEMOS`; values stay below 64, unary's ceiling.
+/// tests. Every leg runs each, except that three reach an `Int` past 31, where the unary leg overflows.
+/// Copied like `MUTABLE_DEMOS`.
 const EXIT_DEMOS: &[&str] = &[
     "fn pick<T>(yes: Bool, x: T, y: T) -> T { while yes { return x; } y } let f: fn(Nat) -> Nat = |n: Nat| { if n > 0 { return n + 1; } 0 }; (pick(true, f(3), 1), pick(false, true, false))",
     "fn f(n) { if n == 0 { return 7; } n + 1 } f(0) + f(4) * 2",
@@ -3037,7 +3067,7 @@ fn loop_sugar_that_assigns_inside_a_value_agrees_reference_and_tm_while_lambda_r
             matches!(run_lambda(&core, MAX_REDUCTION_STEPS), LambdaRun::LowerError(_)),
             "λ should refuse the v1 latent trap: {src}"
         );
-        // Entry 0 evaluates to `61`, which overflows Unary TM's signed ZigZag range (`-31..=31`).
+        // Entry 0 evaluates to `61`, which overflows Unary TM's signed ZigZag range (`-32..=31`).
         if i == 0 {
             assert_tm_legs_unary_overflow(src, reference, &core);
         } else {
@@ -3255,7 +3285,7 @@ fn three_way_unread_faults_diverge_on_all_backends() {
     assert_eq!(LAMBDA_UNREAD_FAULT_DEMOS.len(), LAMBDA_UNREAD_HARMLESS_TWINS.len());
     for (src, twin) in LAMBDA_UNREAD_FAULT_DEMOS.iter().zip(LAMBDA_UNREAD_HARMLESS_TWINS) {
         assert_three_way_diverges(src);
-        // `42` overflows Unary TM's signed ZigZag range (`-31..=31`).
+        // `42` overflows Unary TM's signed ZigZag range (`-32..=31`).
         if *twin == "let mut x = 1; x += head([4]); 42" {
             assert_three_way_unary_overflow(twin);
             let core = desugar(&parsed(Language::Redextape, twin, &run(twin)));
@@ -3955,7 +3985,7 @@ fn struct_pattern_demos_read_back_from_their_files() {
         STRUCT_PATTERN_DEMOS.iter().enumerate().filter(|(i, _)| *i != 2).map(|(_, src)| *src).collect();
     read_back_from_files(&fits_unary);
 
-    // Entry 2 produces `42`, which overflows Unary TM's signed ZigZag range (`-31..=31`).
+    // Entry 2 produces `42`, which overflows Unary TM's signed ZigZag range (`-32..=31`).
     let src = STRUCT_PATTERN_DEMOS[2];
     let want = run(src).unwrap_or_else(|e| panic!("{src}: {e:?}")).observable();
     let prog = parse(src).0.unwrap();
@@ -4080,10 +4110,8 @@ fn struct_pattern_demos_stay_synced_with_every_copy() {
     ]);
 }
 
-/// **THE SAME TASK GIVES THE SAME VALUE IN EVERY LANGUAGE.** Each example under `web/src/examples` written
-/// in the rxC or rxML front-end runs to the value its redextape twin, the `.rxt` of the same stem,
-/// runs to. The pairs are read from the directory, so a new example is covered without being listed, and
-/// at least one is required, so a moved directory or a renamed extension cannot pass on nothing.
+/// Language twins may pick `Int` vs `Nat` for backend step, width, or `for`-clause budgets, so
+/// numeric values compare equal when they represent the same non-negative number.
 fn same_num_value(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Nat(n), Value::Int(i)) | (Value::Int(i), Value::Nat(n)) => *i >= 0 && *n == i.cast_unsigned(),
@@ -4092,6 +4120,10 @@ fn same_num_value(a: &Value, b: &Value) -> bool {
     }
 }
 
+/// **THE SAME TASK GIVES THE SAME VALUE IN EVERY LANGUAGE.** Each example under `web/src/examples` written
+/// in the rxC or rxML front-end runs to the value its redextape twin, the `.rxt` of the same stem,
+/// runs to. The pairs are read from the directory, so a new example is covered without being listed, and
+/// at least one is required, so a moved directory or a renamed extension cannot pass on nothing.
 #[test]
 fn every_task_gives_the_same_value_in_each_language() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/examples");
@@ -4361,6 +4393,7 @@ fn three_way_oracle_on_the_c_examples() {
         ("map-fold", "9"),
         ("parse-digits", "true"),
         ("shapes", "19"),
+        ("signed", "-5"),
         ("sum-to", "15"),
     ];
     let mut seen = Vec::new();
@@ -4467,13 +4500,14 @@ fn c_struct_demos_stay_synced_with_every_copy() {
     ]);
 }
 
-/// rxC's everyday pieces on every leg: a `do … while` that runs its body before the first test, whose
+/// rxC's everyday pieces: a `do … while` that runs its body before the first test, whose
 /// `continue` goes to the test, whose `break` skips a test that would fault, whose test calls, nested,
 /// and left by `return`; `?:` chained, guarding a division and in a `for` initializer; characters and
 /// strings, compared rather than returned (λ prints a number slowly); a `switch` over characters; and the
-/// list library, which a program's own `length` and a local `sum` shadow. Every code is below 64, which
-/// the unary machine holds. Copied into `redextape-native`'s oracles and kept equal by
-/// `c_everyday_demos_stay_synced_with_every_copy`.
+/// list library, which a program's own `length` and a local `sum` shadow. A `char` is an `int`, so a
+/// printable character's code is past the 31 the unary machine holds;
+/// `three_way_oracle_on_the_c_everyday_demos` names the rows it overflows on. Copied into
+/// `redextape-native`'s oracles and kept equal by `c_everyday_demos_stay_synced_with_every_copy`.
 const C_EVERYDAY_DEMOS: &[&str] = &[
     "nat main() { nat n = 5; do { n++; } while (n < 3); return n; }",
     "nat main() { nat n = 0; do { n++; if (n < 9) continue; n = 50; } while (false); return n; }",
@@ -4583,9 +4617,9 @@ fn c_everyday_demos_stay_synced_with_every_copy() {
 /// designated initializer, a compound literal and a list, a tagged struct's typedef beside its tag, one
 /// named as its tag, untagged and tagged `enum` typedefs, declarators that read the ones before them,
 /// two `for` variables, the second read from the first, in a loop that turns and in one that leaves on its
-/// first turn, and `min`, `max`, `take`, `skip`, `nth` and `strcat`, which a local `min` shadows. Every code
-/// is below 64, which the unary machine holds. Copied into `redextape-native`'s oracles and kept equal by
-/// `c_typedef_stdlib_demos_stay_synced_with_every_copy`.
+/// first turn, and `min`, `max`, `take`, `skip`, `nth` and `strcat`, which a local `min` shadows. The test
+/// names the rows that pass the 31 unary holds for an `int`, as a printable character's code does. The native
+/// oracles copy this list, kept equal by `c_typedef_stdlib_demos_stay_synced_with_every_copy`.
 const C_TYPEDEF_STDLIB_DEMOS: &[&str] = &[
     "typedef int u64; typedef list<u64> nums; u64 main() { nums xs = {1, 2, 3}; return sum(xs); }",
     "typedef list<char> string; int main() { string s = \"12\"; return strlen(s); }",
@@ -4694,8 +4728,18 @@ const ML_DEMOS: &[&str] = &[
 ];
 
 /// The `.rxml` examples in `web/src/examples` that run to a value on every leg, by stem.
-const ML_EXAMPLES: &[&str] =
-    &["fact", "sum-to", "countdown", "is-even", "shapes", "run-lengths", "count-passing", "rect-move", "first-big"];
+const ML_EXAMPLES: &[&str] = &[
+    "fact",
+    "sum-to",
+    "countdown",
+    "is-even",
+    "shapes",
+    "run-lengths",
+    "count-passing",
+    "rect-move",
+    "first-big",
+    "signed",
+];
 
 /// The `.rxml` examples whose fitted TMs stop at `TM_DEFAULT_CAPS` while every other leg answers.
 const ML_TM_CAPPED: &[&str] = &["map-fold"];
@@ -4776,11 +4820,7 @@ fn ml_demos_agree_on_every_leg() {
 fn ml_examples_agree_on_every_leg() {
     for stem in ML_EXAMPLES {
         let src = ml_example(stem);
-        if *stem == "first-big" {
-            assert_three_way_with_unary_stop(Language::Ml, Options::default(), &src, true);
-        } else {
-            assert_three_way_with(Language::Ml, Options::default(), &src);
-        }
+        assert_three_way_with(Language::Ml, Options::default(), &src);
     }
 }
 
@@ -4885,11 +4925,7 @@ fn ml_demos_and_examples_agree_on_every_leg_in_both_modes() {
     for stem in ML_EXAMPLES {
         let src = ml_example(stem);
         for options in both_modes() {
-            if *stem == "first-big" && options.currying == Currying::Curried {
-                assert_three_way_with_unary_stop(Language::Ml, options, &src, true);
-            } else {
-                assert_three_way_with(Language::Ml, options, &src);
-            }
+            assert_three_way_with(Language::Ml, options, &src);
         }
     }
 }
@@ -4962,7 +4998,7 @@ fn shapes_gives_nineteen_in_both_modes() {
     let src = ml_example("shapes");
     for options in both_modes() {
         assert_three_way_with(Language::Ml, options, &src);
-        assert_eq!(reference_value(options, &src), Value::Nat(19), "{options:?}");
+        assert_eq!(reference_value(options, &src), Value::Int(19), "{options:?}");
     }
 }
 
@@ -5485,13 +5521,13 @@ const OPTIMIZE_DEMOS: &[&str] = &[
 /// native give the reference's text, and the TMs and λ, which walks each bound value, spin.
 const OPTIMIZE_FAULT_DEMOS: &[&str] = &["let x = head(nil); 5", "let a = 1 / 0; let b = head(nil); 3"];
 
-/// Programs whose arithmetic, identities and branches the optimized form folds: a clamping monus, a `/`
-/// and a `%` by a known nonzero divisor, `is_empty` of a `nil` and of a `cons` past a dead `head(nil)`,
+/// Programs whose arithmetic, identities and branches the optimized form folds: a difference below zero, a
+/// `/` and a `%` by a known nonzero divisor, `is_empty` of a `nil` and of a `cons` past a dead `head(nil)`,
 /// and nested constant `if`s whose jumps thread. Inlining makes `f(9)`'s parameter a constant, and
 /// `cmp(5)`'s only until its first `if` joins; their recursive twins are never inlined and keep it
 /// unknown, so `f` reaches every 0-or-1 identity `folded_bin` folds and `x - x`, and `cmp` the six
-/// comparisons of a register with itself. `redextape-native/tests/native_oracle.rs` and `llvm_oracle.rs`
-/// copy this list and the one below; see `const_fold_demos_stay_synced_with_every_copy`.
+/// comparisons of a register with itself. All but the nested `if`s run again on `Nat`, whose arm of
+/// `folded_bin` also folds `0 - x` and `x` compared with 0. The native oracles copy this list and the next.
 const CONST_FOLD_DEMOS: &[&str] = &[
     "1 + 2 * 3 + (10 - 15)",
     "17 / 5 + 17 % 5",
@@ -5507,13 +5543,26 @@ const CONST_FOLD_DEMOS: &[&str] = &[
     "fn cmp(x) { if x > 9 { cmp(x - 1) } else { (if x == x { 10 } else { 0 }) + (if x != x { 100 } else { 1 }) + \
      (if x < x { 100 } else { 2 }) + (if x <= x { 4 } else { 0 }) + (if x >= x { 8 } else { 0 }) + \
      (if x > x { 100 } else { 16 }) } } cmp(10)",
+    "let a: Nat = 1; a + 2 * 3 + (10 - 15)",
+    "let a: Nat = 17; a / 5 + a % 5",
+    "fn f(x: Nat) { (x + 0) * 1 + (x * 0) + (x - x) + (x / 1) + (x % 1) } f(9)",
+    "fn cmp(x: Nat) -> Nat { (if x == x { 10 } else { 0 }) + (if x != x { 100 } else { 1 }) + \
+     (if x < x { 100 } else { 2 }) + (if x <= x { 4 } else { 0 }) } cmp(5)",
+    "let r: Nat = if is_empty(nil) { if is_empty([1, 2]) { 99 } else { 42 } } else { head(nil) }; r",
+    "fn f(x: Nat) { if x > 9 { f(x - 1) } else { (x + 0) * 1 + (0 + x) + (1 * x) + (x * 0) + (0 * x) + \
+     (x - x) + (0 - x) + (x - 0) + (x / 1) + (x % 1) + (if x < 0 { 100 } else { 1 }) + \
+     (if x >= 0 { 2 } else { 100 }) + (if 0 > x { 100 } else { 4 }) + \
+     (if 0 <= x { 8 } else { 100 }) } } f(10)",
+    "fn cmp(x: Nat) -> Nat { if x > 9 { cmp(x - 1) } else { (if x == x { 10 } else { 0 }) + \
+     (if x != x { 100 } else { 1 }) + (if x < x { 100 } else { 2 }) + (if x <= x { 4 } else { 0 }) + \
+     (if x >= x { 8 } else { 0 }) + (if x > x { 100 } else { 16 }) } } cmp(10)",
 ];
 
 /// A `/` or `%` the optimized form must not fold, since it faults: by a constant 0; `0 / x` and `x / x`
 /// on a parameter that inlining makes a known 0; a division by 0 ahead of a `head(nil)`, whose fault
 /// stays first; and, in recursive functions, which are never inlined, so `x` stays unknown, `0 / x`,
-/// `x / x`, `0 % x`, `x % x`, `x / 0` and `x % 0`. rxm and native fault where the reference does, and
-/// the TMs spin.
+/// `x / x`, `0 % x`, `x % x`, `x / 0` and `x % 0`; then each again on `Nat`. rxm and native fault where the
+/// reference does, and the TMs spin.
 const CONST_FOLD_FAULT_DEMOS: &[&str] = &[
     "let x = 1 / 0; 5",
     "let x = 1 % 0; 5",
@@ -5526,6 +5575,17 @@ const CONST_FOLD_FAULT_DEMOS: &[&str] = &[
     "fn n(x) { if x > 0 { n(x - 1) } else { x % x } } n(2)",
     "fn d(x) { if x > 0 { d(x - 1) } else { x / 0 } } d(2)",
     "fn r(x) { if x > 0 { r(x - 1) } else { x % 0 } } r(2)",
+    "let x: Nat = 1 / 0; 5",
+    "let x: Nat = 1 % 0; 5",
+    "fn z(x: Nat) { 0 / x } z(0)",
+    "fn s(x: Nat) { x / x } s(0)",
+    "let a: Nat = 7 / 0; let b = head(nil); 1",
+    "fn z(x: Nat) { if x > 0 { z(x - 1) } else { 0 / x } } z(2)",
+    "fn s(x: Nat) { if x > 0 { s(x - 1) } else { x / x } } s(2)",
+    "fn m(x: Nat) { if x > 0 { m(x - 1) } else { 0 % x } } m(2)",
+    "fn n(x: Nat) { if x > 0 { n(x - 1) } else { x % x } } n(2)",
+    "fn d(x: Nat) { if x > 0 { d(x - 1) } else { x / 0 } } d(2)",
+    "fn r(x: Nat) { if x > 0 { r(x - 1) } else { x % 0 } } r(2)",
 ];
 
 /// How a swept list's entries are read.
@@ -6216,14 +6276,14 @@ fn optimize_demos_keep_their_values_and_faults() {
 #[test]
 fn optimized_self_tail_calls_run_past_the_stack_cap_on_rxm() {
     let go = "fn go(n, acc) { if n == 0 { acc } else { go(n - 1, acc + 1) } } go(150000, 0)";
-    let core = desugar(&parsed(Language::Redextape, go, &Ok(Value::Nat(150_000))));
+    let core = desugar(&parsed(Language::Redextape, go, &Ok(Value::Int(150_000))));
     assert_eq!(run_rxm(&lower_program_as(&core, RxmForm::AsBuilt).unwrap(), RXM_CAPS), RxmRun::HitCap);
     let RxmRun::Ran(outcome) = run_rxm(&lower_program_as(&core, RxmForm::Optimized).unwrap(), RXM_CAPS) else {
         panic!("the optimized loop gave no value")
     };
-    assert_eq!(decode_rxm_ty_opaque(&outcome, &Ty::Nat), Some(Value::Nat(150_000)));
+    assert_eq!(decode_rxm_ty_opaque(&outcome, &Ty::Int), Some(Value::Int(150_000)));
     let spin = "fn spin(n) { spin(n) } spin(0)";
-    let core = desugar(&parsed(Language::Redextape, spin, &Ok(Value::Nat(0))));
+    let core = desugar(&parsed(Language::Redextape, spin, &Ok(Value::Int(0))));
     for form in [RxmForm::AsBuilt, RxmForm::Optimized] {
         assert_eq!(run_rxm(&lower_program_as(&core, form).unwrap(), RXM_CAPS), RxmRun::HitCap, "{form:?}");
     }
@@ -6243,11 +6303,14 @@ fn optimize_demos_stay_synced_with_every_copy() {
 /// with the reference's text, and every optimized TM spins.
 #[test]
 fn const_fold_demos_keep_their_values_and_faults() {
-    let want = [2i64, 5, 18, 17, 42, 7, 51, 41];
+    let ints = [2, 5, 18, 17, 42, 7, 51, 41].map(Value::Int);
+    let nats = [7, 5, 18, 17, 42, 60, 41].map(Value::Nat);
+    let want: Vec<Value> = ints.into_iter().chain(nats).collect();
     assert_eq!(CONST_FOLD_DEMOS.len(), want.len());
-    for (i, (src, want)) in CONST_FOLD_DEMOS.iter().zip(want).enumerate() {
-        assert_eq!(run(src).ok(), Some(Value::Int(want)), "{src}");
-        if matches!(i, 4 | 6 | 7) {
+    for (src, want) in CONST_FOLD_DEMOS.iter().zip(want) {
+        assert_eq!(run(src).ok().as_ref(), Some(&want), "{src}");
+        // A unary field holds an `Int` up to 31 and a `Nat` up to 63.
+        if matches!(want, Value::Int(v) if v > 31) {
             assert_three_way_unary_overflow(src);
         } else {
             assert_three_way(src);
@@ -6255,14 +6318,20 @@ fn const_fold_demos_keep_their_values_and_faults() {
         let core = desugar(&parsed(Language::Redextape, src, &run(src)));
         let optimized = lower_program_as(&core, RxmForm::Optimized).unwrap();
         let RxmRun::Ran(outcome) = run_rxm(&optimized, RXM_CAPS) else { panic!("{src} gave no value optimized") };
-        assert_eq!(decode_rxm_ty_opaque(&outcome, &Ty::Int), Some(Value::Int(want)), "{src}");
+        let ty = if matches!(want, Value::Int(_)) { Ty::Int } else { Ty::Nat };
+        assert_eq!(decode_rxm_ty_opaque(&outcome, &ty), Some(want), "{src}");
         let built = lower_program(&core).unwrap();
         assert!(optimized.code.len() < built.code.len(), "the pass removed nothing from {src}");
     }
-    for (src, want) in CONST_FOLD_DEMOS.iter().zip([2i64, 5]) {
+    let (rr, nats) = (Reg::Rr, &CONST_FOLD_DEMOS[8..]);
+    for (src, want) in CONST_FOLD_DEMOS
+        .iter()
+        .zip([Instr::LiInt(rr, 2), Instr::LiInt(rr, 5)])
+        .chain(nats.iter().zip([Instr::Li(rr, 7), Instr::Li(rr, 5)]))
+    {
         let core = desugar(&parsed(Language::Redextape, src, &run(src)));
         let optimized = lower_program_as(&core, RxmForm::Optimized).unwrap();
-        assert_eq!(optimized.code, vec![Instr::LiInt(Reg::Rr, want), Instr::Halt], "{src}");
+        assert_eq!(optimized.code, vec![want, Instr::Halt], "{src}");
     }
     let caps = TmCaps { steps: 20_000, cells: 20_000 };
     let messages = [
@@ -6278,8 +6347,9 @@ fn const_fold_demos_keep_their_values_and_faults() {
         "division by zero",
         "remainder by zero",
     ];
-    assert_eq!(CONST_FOLD_FAULT_DEMOS.len(), messages.len());
-    for (src, message) in CONST_FOLD_FAULT_DEMOS.iter().zip(messages) {
+    // The `Int` rows, then the same on `Nat`.
+    assert_eq!(CONST_FOLD_FAULT_DEMOS.len(), 2 * messages.len());
+    for (src, message) in CONST_FOLD_FAULT_DEMOS.iter().zip(messages.iter().cycle().copied()) {
         let reference = run(src);
         assert!(matches!(&reference, Err(RunError::Runtime(e)) if e.message == message), "{src}: {reference:?}");
         let core = desugar(&parsed(Language::Redextape, src, &reference));
@@ -6346,50 +6416,64 @@ const TAIL_CALL_CSE_DEMOS: &[&str] = &[
     "fn h(x) { if x > 9 { h(x - 1) } else { x } } fn a(n) { if n == 0 { 0 } else { b(n - 1) } } \
      fn b(n) { if n == 0 { h(1) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + \
      h(0) + h(0) + h(0) } else { a(n - 1) } } a(0) + b(0) + b(0) + b(0)",
+    // On `Nat`, whose repeated `+` or `-` is merged; an `Int`'s can fault, so it is not.
+    "fn f(a: Nat, b) { let mut x = a; x = x + b; let y = x + b; y } f(3, 4)",
+    "fn f(a: Nat, b) { if a > 2 { f(a - 1, b) } else { (a + b) * (b + a) } } f(3, 1)",
+    "fn f(a: Nat, b) { if a > 6 { f(a - 1, b) } else { let x = a - b; let y = b - a; x * 10 + y } } f(7, 2)",
+    "fn bump(x: Nat) { if x > 9 { bump(x - 1) } else { let a = x + 1; let b = x + 1; a + b } } \
+     fn step(n) { if n > 3 { step(n - 1) } else { bump(n * 2) } } step(4)",
+    "fn f(x: Nat, y) { if x > 5 { f(x - 1, y) } else { let a = x > y; let b = x < y; let c = x >= y; let d = x <= y; \
+     (if a { 1 } else { 0 }) + (if b { 2 } else { 0 }) + (if c { 4 } else { 0 }) + (if d { 8 } else { 0 }) } } f(6, 9)",
 ];
 
-/// A division repeated on the same registers, which faults at the first, as the reference does, and a
-/// `head(nil)` inside the copy of a cycle that `b(1, nil)` enters, ahead of a `7 / 0`. The native
-/// oracles copy this list too.
+/// A division repeated on the same registers, on `Int` and on `Nat`, which faults at the first, as the
+/// reference does, and a `head(nil)` inside the copy of a cycle that `b(1, nil)` enters, ahead of a
+/// `7 / 0`. The native oracles copy this list too.
 const TAIL_CALL_CSE_FAULT_DEMOS: &[&str] = &[
     "fn f(a, b) { let x = a / b; let y = a / b; x + y } f(1, 0)",
+    "fn f(a: Nat, b) { let x = a / b; let y = a / b; x + y } f(1, 0)",
     "fn a(n, xs) { if n == 0 { head(xs) } else { b(n - 1, xs) } } \
      fn b(n, xs) { if n == 0 { 1 / n } else { a(n - 1, xs) } } a(2, [5]) + b(1, nil) + 7 / 0",
 ];
 
 #[test]
 fn tail_call_cse_demos_run_to_their_values() {
-    let nat = Value::Int;
+    let (int, nat) = (Value::Int, Value::Nat);
     let want = [
-        nat(49),
-        nat(45),
-        nat(11),
-        nat(5),
-        nat(14),
+        int(49),
+        int(45),
+        int(11),
+        int(5),
+        int(14),
         Value::Bool(true),
-        nat(120),
-        nat(34),
-        nat(54),
+        int(120),
+        int(34),
+        int(54),
+        int(9),
+        int(36),
+        int(3),
+        int(14),
+        int(34),
+        int(10),
+        int(16),
+        int(51),
+        int(44),
+        int(1),
+        int(3),
+        nat(11),
         nat(9),
-        nat(36),
-        nat(3),
+        nat(40),
         nat(14),
-        nat(34),
-        nat(10),
-        nat(16),
-        nat(51),
-        nat(44),
-        nat(1),
-        nat(3),
+        int(10),
     ];
     assert_eq!(TAIL_CALL_CSE_DEMOS.len(), want.len());
     for (k, (src, want)) in TAIL_CALL_CSE_DEMOS.iter().zip(want).enumerate() {
         assert_eq!(run(src).ok(), Some(want.clone()), "{src}");
         // 120 is wider than the unary leg's fitted field, and the sixteen calls of `h` run the unary leg
         // past the three-way caps.
-        if want == nat(120) {
+        if want == int(120) {
             assert_unary_stops(src, |t| matches!(t, TmRun::Overflow), "Overflow");
-        } else if k + 1 == TAIL_CALL_CSE_DEMOS.len() {
+        } else if k == 19 {
             assert_unary_stops(src, |t| matches!(t, TmRun::HitCap), "HitCap");
         } else if matches!(k, 0 | 1 | 7 | 8 | 10 | 13 | 16 | 17) {
             assert_three_way_unary_overflow(src);
@@ -6397,7 +6481,7 @@ fn tail_call_cse_demos_run_to_their_values() {
             assert_three_way(src);
         }
     }
-    let faults = ["division by zero", "empty list"];
+    let faults = ["division by zero", "division by zero", "empty list"];
     assert_eq!(TAIL_CALL_CSE_FAULT_DEMOS.len(), faults.len());
     for (src, fault) in TAIL_CALL_CSE_FAULT_DEMOS.iter().zip(faults) {
         let reference = run(src);
@@ -6410,7 +6494,7 @@ fn tail_call_cse_demos_run_to_their_values() {
         }
     }
     // The `head(nil)` faults in the copy, which starts at the first label named after another.
-    let optimized = lower_program_as(&core_of(TAIL_CALL_CSE_FAULT_DEMOS[1]), RxmForm::Optimized).unwrap();
+    let optimized = lower_program_as(&core_of(TAIL_CALL_CSE_FAULT_DEMOS[2]), RxmForm::Optimized).unwrap();
     let names: BTreeSet<&str> = optimized.labels.iter().map(|(l, _)| l.as_str()).collect();
     let named_after =
         |l: &str| l.rsplit_once('.').is_some_and(|(stem, k)| names.contains(stem) && k.parse::<u32>().is_ok());
@@ -6816,12 +6900,13 @@ fn optimized_keeps_faulting_instructions_in_order() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: 72, ..ProptestConfig::default() })]
 
     /// This file's generators, optimized, agree with the reference on rxm and every TM.
     #[test]
     fn optimized_agrees_on_generated_programs(src in prop_oneof![
         arb_expr_below(8),
+        arb_expr_below(8).prop_map(|src| nat_program(&src)),
         arb_mutable_capture(),
         arb_map_fold(),
         arb_capturing_closure(),

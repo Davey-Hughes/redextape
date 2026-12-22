@@ -407,7 +407,7 @@ mod tests {
     /// shift introduced inside the composition COMPOSES with the rotation instead of cancelling it, so
     /// the histogram still differs and `assert_ne!` still holds.
     ///
-    /// `2 * 3` desugars to a `BinOp` over two `Nat`s, so the three buckets are the two literals and
+    /// `2 * 3` desugars to a `BinOp` over two `Int`s, so the three buckets are the two literals and
     /// the multiply — and the multiply's bucket also carries the trailing `Halt`, which
     /// `lower_rxm_mapped` bills to the top-level node. Note the literal `3` costs more than the
     /// literal `2`: the tape is unary.
@@ -807,7 +807,7 @@ mod tests {
         // Locate the forwarding arm STRUCTURALLY rather than by a hardcoded id (a hardcoded id is a
         // brittle golden that breaks on any unrelated id-numbering change): it is the unique `Apply`
         // whose callee is `Var(_, "sub")` and whose arguments are ALL dispatcher slots (`$a1`, `$a2`,
-        // ...). The user's own call site `sub(9, 4)` has `Nat` arguments, so this is unambiguous.
+        // ...). The user's own call site `sub(9, 4)` has literal arguments, so this is unambiguous.
         fn is_dispatch_slot(name: &str) -> bool {
             name.strip_prefix("$a").is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
         }

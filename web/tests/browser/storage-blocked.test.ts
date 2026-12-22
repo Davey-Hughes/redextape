@@ -93,7 +93,7 @@ describe('with site data blocked', () => {
     ])
     expect(text(view), 'a first visit opens on the first-load example').toBe(FIRST_LOAD.text)
     expect(resultsText()).toContain('reductions')
-    // Under default signed `Int`, `sum_to(5)` fills the initial `HISTORY_BYTES` λ window before ending.
+    expect(resultsText()).toContain(`λ ${FIRST_LOAD.value} · `)
     expect(resultsText()).toContain(`rxm ${FIRST_LOAD.value} · `)
     expect(resultsText()).toContain(`TM ${FIRST_LOAD.value} · `)
     const strip = byId('results').getBoundingClientRect()
@@ -111,7 +111,7 @@ describe('with site data blocked', () => {
     await userEvent.keyboard(' + 1')
     expect(text(view)).toBe(`${FIRST_LOAD.text.slice(0, -1)} + 1\n`)
     const value = String(Number(FIRST_LOAD.value) + 1)
-    await until(() => stateIdle() && resultsText().includes(`rxm ${value} · `), 'the edited program to compile')
+    await until(() => stateIdle() && resultsText().includes(`λ ${value} · `), 'the edited program to compile')
     expect(errors).toEqual([])
   })
 

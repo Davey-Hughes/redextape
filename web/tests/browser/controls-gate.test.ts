@@ -90,8 +90,8 @@ const isGlyph = (s: string) => !/[\p{L}\p{N}]/u.test(s)
  * A symbol a reader would have to name aloud, inside a name that otherwise reads as words — `◐system`,
  * where a decorative glyph sits in a text node beside the word instead of being hidden from the name.
  *
- * **`+` IS AN EXCEPTION, AND IT IS PROGRAM TEXT, AS `=` IS BELOW**: the example titled `let x = 40; x + 2` names
- * itself by the program, whose `+` a reader says as "plus". Every other symbol this app draws as decoration is an
+ * **`+` IS AN EXCEPTION, AND IT IS PROGRAM TEXT, AS `=` IS BELOW**: the example titled `let x: Nat = 40; x + 2`
+ * names itself by the program, whose `+` a reader says as "plus". Every other symbol this app draws as decoration is an
  * `icons.ts` SVG, which carries `aria-hidden` and so never reaches a name at all.
  *
  * **THE CHECK IS BOUNDED TO `\p{So}` AND `\p{Sm}`, AND NAMING WHAT THAT EXCLUDES IS THE POINT OF THIS
@@ -103,7 +103,7 @@ const isGlyph = (s: string) => !/[\p{L}\p{N}]/u.test(s)
  * class to catch `·` would fail on names the design asked for rather than on a defect.
  *
  * **`=` IS THE SECOND EXCEPTION, AND IT IS PROGRAM TEXT (Plan 7 part 6a spec §6).** An example in `examples ▾`
- * is named by its title, and one title is the program `let x = 40; x + 2`: its `=` is not a glyph standing in for
+ * is named by its title, and one title is the program `let x: Nat = 40; x + 2`: its `=` is not a glyph standing in for
  * a word but the program's own operator, which a reader says as "equals", as they say its `+`.
  */
 const straySymbol = (s: string) => /[\p{So}\p{Sm}]/u.test(s.replaceAll('+', '').replaceAll('=', ''))

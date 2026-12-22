@@ -115,10 +115,10 @@ fn a_full_reduction_never_produces_a_tag_that_was_not_in_the_source_term() {
 
 #[test]
 fn lowering_tags_each_core_construct_at_its_own_root() {
-    // `let x = 40; x + 2` is the app's own sample program and the one `viewmodel_contract.rs` uses to
-    // pin that `node_to_lambda` never named `x + 2`. Both constructs must be tagged, EACH ON ITS OWN
-    // root App, not merely somewhere in the term (`owners()` alone cannot tell "wrong node" from
-    // "right node": `core.id()` resolves through the source map identically wherever it lands).
+    // `let x = 40; x + 2` is the program `viewmodel_contract.rs` uses to pin that `node_to_lambda`
+    // never named `x + 2`. Both constructs must be tagged, EACH ON ITS OWN root App, not merely
+    // somewhere in the term (`owners()` alone cannot tell "wrong node" from "right node": `core.id()`
+    // resolves through the source map identically wherever it lands).
     let src = "let x = 40; x + 2";
     let (core, map, term) = lower_with_map(src);
 

@@ -6,11 +6,11 @@ import { mountTmFixture } from './tm-fixture'
 
 /**
  * A fan whose middle line runs along its row (`docs/superpowers/specs/2026-11-16-state-diagram-tidy-design.md`, the
- * fans): `fact(12)`'s level under binary in `bmul17.s9.up31`, laid out over 829 px, the 844 px panel less a classic
- * scroll bar's room. Its names are as long as the cap shows whole, so in either engine's font the level is wider than
- * that and its gaps no wider than their labels need, where a row is set furthest apart for the label along it to sit
- * by its own line, the line a reader takes it to belong to. The view is given the states around that state, `LEVEL`,
- * rather than a run walked there, a walk too long for a test.
+ * fans): the level of `fact(12)` with `n: Nat` under binary in `bmul17.s9.up31`, laid out over 829 px, the 844 px panel
+ * less a classic scroll bar's room. Its names are as long as the cap shows whole, so in either engine's font the level
+ * is wider than that and its gaps no wider than their labels need, where a row is set furthest apart for the label
+ * along it to sit by its own line, the line a reader takes it to belong to. The view is given the states around that
+ * state, `LEVEL`, rather than a run walked there, a walk too long for a test.
  */
 
 const STATE = 'bmul17.s9.up31'
@@ -26,7 +26,7 @@ const work = (read: string, move: 'L' | 'R' | 'S', next: number) => ({
 })
 
 /**
- * The states within two rules of `STATE` in `fact(12)`'s machine under binary, and their rules among them, as it
+ * The states within two rules of `STATE` in that `fact(12)`'s machine under binary, and their rules among them, as it
  * compiles: the level is drawn from these alone. In the machine's order, which orders the states of a column. All but
  * `overflow` are billed to one instruction, which the local level does not draw; `overflow` to none, as the core
  * builds it.

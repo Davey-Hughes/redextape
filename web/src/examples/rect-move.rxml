@@ -1,4 +1,4 @@
-type rect = { x : nat; y : nat; w : nat; h : nat }
+type rect = { x : int; y : int; w : int; h : int }
 
 let move_right r = { r with x = r.x + 2 }
 

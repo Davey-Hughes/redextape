@@ -320,9 +320,9 @@ fn higher_order_programs_exercise_the_defunc_branch() {
 /// here checks *whether* a node has a block; this checks *which states* it has, so an off-by-one in
 /// `origins.get(*code_index)` — the exact inversion this module exists to perform — fails a test.
 ///
-/// `3 - 5` lowers to `Li(l0,3); Li(l1,5); Bin(Sub,rr,l0,l1); Halt`, so `origins` is
-/// `[Nat(3), Nat(5), BinOp, BinOp]` and shifting the lookup by one silently re-bills every state to
-/// the next instruction's node (and drops `Nat(3)` from the map entirely).
+/// `3 - 5` lowers to `LiInt(l0,3); LiInt(l1,5); Bin(ISub,rr,l0,l1); Halt`, so `origins` is
+/// `[Int(3), Int(5), BinOp, BinOp]` and shifting the lookup by one silently re-bills every state to
+/// the next instruction's node (and drops `Int(3)` from the map entirely).
 #[test]
 fn a_known_node_maps_to_its_exact_state_block() {
     let core = core_of("3 - 5");
@@ -1045,13 +1045,13 @@ fn the_listing_is_print_rxm_mapped_line_for_line() {
 }
 
 /// **NAMES DEPEND ON THE WIDTH, WHICH IS WHY `tm_instr` ANSWERS ONLY FOR THE WIDTH THE MAP WAS BUILT AT.**
-/// `let x = 40; x + 2` fits at width 64 under unary, and its width-64 machine has states whose names no
+/// `let x: Nat = 40; x + 2` fits at width 64 under unary, and its width-64 machine has states whose names no
 /// width-4 machine has: a map built at width 4 resolves none of them, and one built at 64 resolves all.
 /// This is the premise that makes `compile` build its map at the width the run fitted
 /// (Plan 7 part 4 spec amendment 14).
 #[test]
 fn a_map_built_at_another_width_misses_the_states_only_this_width_names() {
-    let core = core_of("let x = 40; x + 2");
+    let core = core_of("let x: Nat = 40; x + 2");
     let prog = rxm_of(&core);
     let (machine, origins) = lower_tm_mapped(&prog, &*EncodingKind::Unary.at(64)).expect("lays out");
     let narrow = SourceMap::build(&core, &*EncodingKind::Unary.at(MIN_FIELD_WIDTH));

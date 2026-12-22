@@ -8,8 +8,8 @@ import { encodingShown, SHELL, segments, stateIdle, until } from './harness'
 
 /**
  * **A FIRST VISIT OPENS ON `sum_to(5)`, UNDER THE DEFAULT ENCODING, IN EXPLORER** — Plan 7 part 6a spec §4.4 and
- * row 3. `setup.ts` stores `let x = 40; x + 2` for every file, so this one removes it at module scope, before `main()`
- * runs: nothing stored is what a first visit has. ONE MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
+ * row 3. `setup.ts` stores `let x: Nat = 40; x + 2` for every file, so this one removes it at module scope, before
+ * `main()` runs: nothing stored is what a first visit has. ONE MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
  *
  * **AND ON THE SOURCE AND THE TM VIEW** (the view layouts spec §8). `setup.ts` stores a four-view workspace for every
  * file too, so that goes with the program; `first-load-views.test.ts` has what the two views look like.
@@ -38,11 +38,10 @@ describe('a first visit', () => {
     ])
   })
 
-  it('compiles it, and rxm and TM end at 15 while λ fills its initial window', async () => {
+  it('compiles it, and every view ends at 15', async () => {
     await until(() => stateIdle() && segments().length > 0, 'the first compile')
     const [lambda, rxm, tm] = segments()
-    // Under default signed `Int`, `sum_to(5)` takes 1,501 β-steps and fills the initial `HISTORY_BYTES` window before ending.
-    expect(lambda).toMatch(/^λ not finished · [\d,]+ reductions · still reducing$/)
+    expect(lambda).toBe('λ 15 · 951 reductions')
     expect(rxm).toMatch(/^rxm 15 · /)
     expect(tm).toMatch(/^TM 15 · /)
   })

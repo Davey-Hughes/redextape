@@ -32,7 +32,7 @@ import { runPast, userPickWorkspace, viewKey } from './user-event-fixture'
  * outside its view, in Explorer or in Stage. ONE MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
  */
 
-const SUM_TO = (EXAMPLES.find((e) => e.id === 'sum-to')?.text ?? '').replace('fn sum_to(n)', 'fn sum_to(n: Nat) -> Nat')
+const SUM_TO = EXAMPLES.find((e) => e.id === 'sum-to')?.text ?? ''
 const FACT_12 = EXAMPLES.find((e) => e.id === 'fact-12')?.text ?? ''
 const FUNCTION = '|x| x + 1'
 /**

@@ -73,11 +73,13 @@ fn assert_rxm_interp_matches_tm(src: &str, enc: &dyn Encoding) {
     assert_eq!(rxm, tm, "rxm-interp vs TM disagree for: {src}");
 }
 
-/// The control-flow demo subset: arithmetic, monus, comparisons, if, let/let mut, assign, while, seq.
+/// The control-flow demo subset: arithmetic, a difference below zero on `Int` and on `Nat`, comparisons, if,
+/// let/let mut, assign, while, seq.
 /// No `call`/`ret`, no list/heap ops. Values stay well under MAX_FIELD_WIDTH.
 const CONTROL_FLOW_DEMOS: &[&str] = &[
     "1 + 2 * 3",
     "3 - 5",
+    "let a: Nat = 3; a - 5",
     "if 2 > 1 { 10 } else { 20 }",
     "if 1 == 2 { 10 } else { 20 }",
     "let x: Nat = 40; x + 2",
@@ -155,7 +157,7 @@ fn rxm_interp_matches_tm_on_list_build_demos() {
     }
 }
 
-/// The list-ACCESS demo subset: head/tail deref on real (non-nil) lists — head -> a Nat, tail -> nil or
+/// The list-ACCESS demo subset: head/tail deref on real (non-nil) lists — head -> an Int, tail -> nil or
 /// a sub-list pointer, and a nested head(tail(...)). NO faulting access (head/tail of nil).
 /// Values/lengths « MAX_FIELD_WIDTH.
 const LIST_ACCESS_DEMOS: &[&str] = &[
@@ -199,7 +201,7 @@ fn tm_cap_matches_a_reference_nonterminating_program() {
     // every binary field is the same length and both digits are content, so there is no "padding blank
     // must remain" invariant to corrupt. A binary leg here would not be testing the same thing.
     use redextape_core::tm::TmCaps;
-    let src = "let mut n = 1; while n > 0 { n = n + 1; } n";
+    let src = "let mut n: Nat = 1; while n > 0 { n = n + 1; } n";
     let (prog, ds) = parse(src);
     assert!(ds.is_empty(), "parse errors: {ds:?}");
     let core = desugar(&prog.unwrap());

@@ -1,4 +1,4 @@
-fn countdown(n: Nat) -> List<Nat> {
+fn countdown(n: Int) -> List<Int> {
     let mut xs = nil;
     for i in 1..=n {
         xs = cons(i, xs);

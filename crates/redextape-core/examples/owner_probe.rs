@@ -49,9 +49,11 @@ use text_underlined::{head, line};
 /// to defeat bounds, not to represent the corpus — see that file's comment on `num200`/`list20`/`list60`.
 fn programs() -> Vec<(String, String)> {
     let list20 = format!("[{}]", (1..=20).map(|n| n.to_string()).collect::<Vec<_>>().join(", "));
-    let list60 = format!("[{}]", (1..=60).map(|n| n.to_string()).collect::<Vec<_>>().join(", "));
+    // On `Nat`, to match that file, which also runs these programs in unary.
+    let list60 =
+        format!("let xs: List<Nat> = [{}]; xs", (1..=60).map(|n| n.to_string()).collect::<Vec<_>>().join(", "));
     let mut v: Vec<(String, String)> = [
-        ("sample", "let x = 40; x + 2"),
+        ("sample", "let x: Nat = 40; x + 2"),
         ("list2", "[1, 2]"),
         ("while4", "let mut n = 4; let mut acc = 0; while n > 0 { acc = acc + 1; n = n - 1; } acc"),
         ("sum5", "fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)"),

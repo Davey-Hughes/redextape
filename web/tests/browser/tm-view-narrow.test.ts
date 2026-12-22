@@ -26,9 +26,9 @@ import {
 
 /**
  * **THE TM VIEW ON A PHONE'S SCREEN** — Explorer at 320px and 390px, on `sum_to(5)`, the example a first visit opens,
- * picked from `examples ▾` (every browser file starts on `let x = 40; x + 2`, `setup.ts`), with the state diagram open
- * at its program level, drawn as arcs, and its runtime column beside the rows. (The view's 189px on a 390px page and
- * 154px on a 320px one are the browser tier's: headless, it draws no scrollbar.)
+ * picked from `examples ▾` (every browser file starts on `let x: Nat = 40; x + 2`, `setup.ts`), with the state diagram
+ * open at its program level, drawn as arcs, and its runtime column beside the rows. (The view's 189px on a 390px page
+ * and 154px on a 320px one are the browser tier's: headless, it draws no scrollbar.)
  *
  * What is held is that at a phone's width no box in the TM view lies past its edge, but those inside a box that scrolls
  * by design (`SCROLLS`); that no other box clips text; that every panel header in Explorer, the TM view's and every
@@ -259,7 +259,7 @@ const recorded = (): number => tmHeard(hearing.heard)
  * past each of `marks` steps, and the result.
  *
  * **A WAIT FOR EACH STRETCH OF A LONG RUN, EACH WITH ITS OWN NAME AND ITS OWN 10S**, as `view-strip-narrow.test.ts`
- * splits its two. `map and fold`'s binary TM first fill reaches step 69,008, with both marks in that history.
+ * splits its two. `map and fold`'s binary TM first fill reaches step 68,513, with both marks in that history.
  */
 async function pick(id: string, marks: readonly number[]): Promise<void> {
   await page.viewport(1280, 800)
@@ -309,7 +309,7 @@ const stepOf = (leaf: string) => leafEl(leaf).querySelector('.view-steps .step, 
 
 /**
  * Mount, and pick `sum_to(5)` from `examples ▾`; wait for its text in the editor, then for the λ and TM views' lines
- * to leave the ones `let x = 40; x + 2` drew, then for the run's result, so nothing on the page moves while it is
+ * to leave the ones `let x: Nat = 40; x + 2` drew, then for the run's result, so nothing on the page moves while it is
  * measured. **THREE WAITS, NOT ONE**, each with its own name and its own 10s, for the reason
  * `view-strip-narrow.test.ts` gives for its two.
  */
@@ -963,19 +963,19 @@ function mayDraw(room: number, number: number, unit: number, character: number):
  * count whole, with the unit cut, as the number alone, and not at all, as measured on the web fonts and on the machines
  * these two programs compile to: a change to either moves them. At 390px `map and fold` draws 97 counts with the unit
  * cut, `53 st…`, and in Debugger at 1024px 97, `53 s…`. Two programs, since their rows differ in what they leave a
- * count: `fact(4)` at 320px draws 15 numbers alone, `map and fold`, with the widest arcs' gutter (75px), 14, each of
- * one digit, and 83 counts not at all. In *arcs* and in *chips*, whose rows hold their chips before their count.
+ * count: `fact(4)` at 320px draws 14 numbers alone, `map and fold`, with the widest arcs' gutter (75px), 13, each of
+ * one digit, and 84 counts not at all. In *arcs* and in *chips*, whose rows hold their chips before their count.
  *
  * **THE ROWS WITH A ⚠ ARE TALLIED APART**, so that a change to the ⚠ alone moves only their tally. The ⚠ is U+26A0,
  * which Hack lacks: `fonts.css`'s STIX Two Math draws it, after Hack in the rows' font list, so it is as wide on every
- * machine, and wider than a digit, which leaves its row's count less room. Their number is held too, 2 and 10, the
+ * machine, and wider than a digit, which leaves its row's count less room. Their number is held too, 3 and 10, the
  * compiled program's, and the tallies are said on the console with the ⚠'s width and a digit's, for whoever reads a
  * failure. **THE ROWS' FONT IS A PRECONDITION**: Hack loaded, in the hook, and first in the rows' font list, in each
  * case, since a page that could not load it would fail on its tallies with nothing to say why.
  *
  * **THE EXAMPLE IS PICKED IN A HOOK, AND EACH LAYOUT IS A CASE**: under a 25% CPU quota `map and fold`'s pick and two
  * sweeps in one case took 11,582ms of a case's 15,000. Its pick waits past two marks, a third and two thirds of the TM
- * leg's 69,008 steps (`pick`). **LAST IN THE FILE**: they open other programs.
+ * leg's first fill of 68,513 steps (`pick`). **LAST IN THE FILE**: they open other programs.
  */
 const COUNTED: readonly {
   readonly title: string

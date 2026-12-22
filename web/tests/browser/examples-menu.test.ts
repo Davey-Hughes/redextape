@@ -24,8 +24,8 @@ import {
 /**
  * **`examples ▾`: THE MENU, A PICK AND ITS UNDO** — Plan 7 part 6a spec §4.2, §4.5 and §6. Driven by real pointer
  * clicks and by keys, because a synthetic `.click()` is not the gesture. The page opens on the program `setup.ts`
- * stores, `let x = 40; x + 2` under `unary`, which is redextape. ONE MOUNT FOR THE FILE, for the reason `app.test.ts`
- * gives.
+ * stores, `let x: Nat = 40; x + 2` under `unary`, which is redextape. ONE MOUNT FOR THE FILE, for the reason
+ * `app.test.ts` gives.
  */
 
 const menu = () => document.querySelector<HTMLElement>('#examples-menu') as HTMLElement
@@ -399,8 +399,8 @@ describe('examples ▾', () => {
     expect(document.activeElement).toBe(items()[1])
     await userEvent.keyboard('{Enter}')
     expect(open()).toBe(false)
-    expect(view.state.doc.toString()).toBe(example('closure').text)
-    expect(noticeText()).toBe('opened the example a closure')
+    expect(view.state.doc.toString()).toBe(example('signed').text)
+    expect(noticeText()).toBe('opened the example signed deltas')
     expect(document.activeElement).toBe(examplesButton())
   })
 

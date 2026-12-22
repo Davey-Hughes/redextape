@@ -22,7 +22,7 @@ Options:
           Tape encoding, defaulting to unary. `--lang tm` only: passing it with any other target is an error rather than a silent no-op. `binary` packs a far larger value into the same field width, so it can express programs unary refuses
 
           Possible values:
-          - unary:  One cell per unit. The default, and the narrower of the two: the widest field there is holds values up to 63 (measured, not supposed)
+          - unary:  One cell per unit. The default, and the narrower of the two: the widest field there is holds a `Nat` up to 63, or an `Int` from -32 to 31
           - binary: Packed digits. Holds a far larger value in the same field, so it expresses programs unary refuses
 
       --no-config

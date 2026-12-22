@@ -242,12 +242,15 @@ derive() {
     rxm_refused_zeros)  n=$(too_deep_refused '[0, …]') ;;
     rxm_lowered_zeros)  n=$(( $(too_deep_refused '[0, …]') - 1 )) ;;
     rxm_refused_lists)  n=$(too_deep_refused '[[0], …]') ;;
-    # The language guide's limits. The λ literal is `MAX_LAMBDA_LITERAL`, `MAX_TERM_DEPTH` less an offset, so both
-    # are read; a unary field holds one less than its width.
+    # The language guide's limits. Each λ literal limit is `MAX_TERM_DEPTH` less an offset, so both are read. A unary
+    # field holds one less than its width, and ZigZag gives the odd codes to the negative numbers.
     lambda_max_literal) n=$(( $(sed -nE 's/^pub const MAX_TERM_DEPTH: [a-z0-9]+ = ([0-9_]+);$/\1/p' crates/redextape-core/src/lambda/reduce.rs | tr -d _) - $(sed -nE 's/^pub const MAX_LAMBDA_LITERAL: u64 = MAX_TERM_DEPTH as u64 - ([0-9]+);$/\1/p' crates/redextape-core/src/lambda/lower.rs) )) ;;
+    lambda_max_int_literal) n=$(( $(sed -nE 's/^pub const MAX_TERM_DEPTH: [a-z0-9]+ = ([0-9_]+);$/\1/p' crates/redextape-core/src/lambda/reduce.rs | tr -d _) - $(sed -nE 's/^pub const MAX_LAMBDA_INT_LITERAL: u64 = MAX_TERM_DEPTH as u64 - ([0-9]+);$/\1/p' crates/redextape-core/src/lambda/lower.rs) )) ;;
     lambda_shape_nodes) n=$(sed -nE 's/^const MAX_SHAPE_NODES: usize = ([0-9]+);$/\1/p' crates/redextape-core/src/desugar.rs) ;;
     tm_field_width)     n=$(sed -nE 's/^pub const MAX_FIELD_WIDTH: usize = ([0-9]+);$/\1/p' crates/redextape-core/src/tm/build.rs) ;;
     tm_unary_max)       n=$(( $(sed -nE 's/^pub const MAX_FIELD_WIDTH: usize = ([0-9]+);$/\1/p' crates/redextape-core/src/tm/build.rs) - 1 )) ;;
+    tm_unary_int_min)   n=$(( $(sed -nE 's/^pub const MAX_FIELD_WIDTH: usize = ([0-9]+);$/\1/p' crates/redextape-core/src/tm/build.rs) / 2 )) ;;
+    tm_unary_int_max)   n=$(( ($(sed -nE 's/^pub const MAX_FIELD_WIDTH: usize = ([0-9]+);$/\1/p' crates/redextape-core/src/tm/build.rs) - 1) / 2 )) ;;
     *) echo "check-doc-figures: unknown key '$key'" >&2; return 1 ;;
   esac
   echo "$((n))"
@@ -282,9 +285,12 @@ derive_cmd() {
     rxm_refused_zeros|rxm_refused_lists) echo "grep -n 'for (what, refused) in' crates/redextape-core/src/tm.rs" ;;
     rxm_lowered_zeros)  echo "grep -n 'for (what, refused) in' crates/redextape-core/src/tm.rs  # the [0, …] row's count, less one" ;;
     lambda_max_literal) echo "grep -nE 'const MAX_(TERM_DEPTH|LAMBDA_LITERAL)' crates/redextape-core/src/lambda/{reduce,lower}.rs" ;;
+    lambda_max_int_literal) echo "grep -nE 'const MAX_(TERM_DEPTH|LAMBDA_INT_LITERAL)' crates/redextape-core/src/lambda/{reduce,lower}.rs" ;;
     lambda_shape_nodes) echo "grep -n 'const MAX_SHAPE_NODES' crates/redextape-core/src/desugar.rs" ;;
     tm_field_width)     echo "grep -n 'const MAX_FIELD_WIDTH' crates/redextape-core/src/tm/build.rs" ;;
     tm_unary_max)       echo "grep -n 'const MAX_FIELD_WIDTH' crates/redextape-core/src/tm/build.rs  # less one" ;;
+    tm_unary_int_min)   echo "grep -n 'const MAX_FIELD_WIDTH' crates/redextape-core/src/tm/build.rs  # halved" ;;
+    tm_unary_int_max)   echo "grep -n 'const MAX_FIELD_WIDTH' crates/redextape-core/src/tm/build.rs  # less one, halved" ;;
   esac
 }
 
@@ -344,10 +350,13 @@ find_claim() {
 claims() {
   cat <<'ROWS'
 docs/architecture.md|.|workspace_crates|workspace crates under crates/|([0-9,]+|[A-Za-z]+) crates under
-docs/language.md|.|lambda_max_literal|the largest literal λ takes|A number above \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} written in the program
+docs/language.md|.|lambda_max_literal|the largest `Nat` literal λ takes|A `Nat` above \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} written in the program
+docs/language.md|.|lambda_max_int_literal|the largest `Int` literal λ takes|its limit is \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} on either side of zero
 docs/language.md|.|lambda_shape_nodes|the parts of a value's type λ walks|lies past the first \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} parts
 docs/language.md|.|tm_field_width|the widest tape field|a tape field, which is \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} cells at most
-docs/language.md|.|tm_unary_max|the largest number a unary field holds|In unary that's a number up to \*{0,2}([0-9,]+|[A-Za-z]+)
+docs/language.md|.|tm_unary_max|the largest `Nat` a unary field holds|In unary that's a `Nat` up to \*{0,2}([0-9,]+|[A-Za-z]+)
+docs/language.md|.|tm_unary_int_min|the lowest `Int` a unary field holds, without its sign|in unary it runs from -\*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} to
+docs/language.md|.|tm_unary_int_max|the highest `Int` a unary field holds|in unary it runs from -[0-9]+ to \*{0,2}([0-9,]+|[A-Za-z]+)
 docs/development.md|.|precommit_hooks|pre-commit hooks (1 of 2: "There are N")|There are \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} pre-commit hooks
 docs/development.md|.|precommit_hooks|pre-commit hooks (2 of 2: "All N are fast enough")|All \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} are fast enough
 docs/development.md|.|wasm_browser_tests|wasm browser tests|has \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} browser tests
@@ -411,6 +420,12 @@ crates/redextape-cli/README.md|.|rxm_lower_depth|the rxm lowering's limit (2 of 
 crates/redextape-cli/README.md|.|rxm_refused_zeros|the transcript's list literal of 0s, refused|p\.rxt is a list literal of \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} `0`s
 crates/redextape-cli/README.md|.|rxm_lowered_zeros|a list literal of 0s that lowers to rxm|a list literal of \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} `0`s lowers to rxm
 crates/redextape-cli/README.md|.|rxm_refused_lists|a list literal of [0]s that does not lower|one of \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} `\[0\]`s does not
+crates/redextape-cli/README.md|.|lambda_max_literal|the largest `Nat` literal λ takes|any with a `Nat` literal above \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} or
+crates/redextape-cli/README.md|.|lambda_max_int_literal|the largest `Int` literal λ takes (1 of 2: the prose)|an `Int` literal more than \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} from zero
+crates/redextape-cli/README.md|.|lambda_max_int_literal|the largest `Int` literal λ takes (2 of 2: the transcript)|literal with magnitude above \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} \(this one is 2999\)
+crates/redextape-cli/README.md|.|tm_unary_max|the largest `Nat` a unary field holds|a `Nat` up to \*{0,2}([0-9,]+|[A-Za-z]+)
+crates/redextape-cli/README.md|.|tm_unary_int_min|the lowest `Int` a unary field holds, without its sign|an `Int` from -\*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} to
+crates/redextape-cli/README.md|.|tm_unary_int_max|the highest `Int` a unary field holds|an `Int` from -[0-9]+ to \*{0,2}([0-9,]+|[A-Za-z]+)
 ROWS
 }
 
@@ -536,7 +551,7 @@ self_test() {
       echo "  FAIL derive($k) returned '$v'" >&2; fails=$((fails + 1))
     fi
   done
-  for k in wasm_exports wasm_tapenames_ordinal rxm_lower_depth lambda_lower_depth rxm_refused_zeros rxm_lowered_zeros rxm_refused_lists lambda_max_literal lambda_shape_nodes tm_field_width tm_unary_max coverage_floor; do
+  for k in wasm_exports wasm_tapenames_ordinal rxm_lower_depth lambda_lower_depth rxm_refused_zeros rxm_lowered_zeros rxm_refused_lists lambda_max_literal lambda_max_int_literal lambda_shape_nodes tm_field_width tm_unary_max tm_unary_int_min tm_unary_int_max coverage_floor; do
     v="$(derive "." "$k")"
     if [ "$v" -gt 0 ] 2>/dev/null; then
       echo "  ok   derive($k) = $v"

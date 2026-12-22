@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import init, { compile as compileInPage } from '../../../pkg/redextape_wasm.js'
 import { LinkIndex, type LinkIndexWire } from '../../src/link'
+import { byteIndexAt, byteToIndex } from '../../src/spans'
 import { CASE_MS, FACT, SUM_TO } from './asm-fixture'
 import { compile, host, linkAt, linkStatus, SHELL, scrollHeldAt, sourceLinked, stateIdle, until } from './harness'
 import { viewKey } from './user-event-fixture'
@@ -79,11 +80,15 @@ async function followListing(pane: HTMLElement): Promise<void> {
   }
 }
 
+/** A place in `src` a link to `node` can be made from, and the text it marks: the index's bytes as UTF-16 positions. */
 function linkable(index: LinkIndex, node: number, src: string): { readonly at: number; readonly text: string } | null {
   const span = index.linkFor(node).source
   if (span === null) return null
+  const map = byteToIndex(src)
   for (let at = span.start; at < span.end; at += 1) {
-    if (index.nodeAtSource(at) === node) return { at, text: src.slice(span.start, span.end) }
+    if (index.nodeAtSource(at) === node) {
+      return { at: byteIndexAt(map, at), text: src.slice(byteIndexAt(map, span.start), byteIndexAt(map, span.end)) }
+    }
   }
   return null
 }

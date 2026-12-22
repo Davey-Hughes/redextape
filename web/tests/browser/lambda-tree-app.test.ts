@@ -1,7 +1,7 @@
 import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it, onTestFinished } from 'vitest'
 import { page } from 'vitest/browser'
-import sumToRaw from '../../src/examples/sum-to.rxt?raw'
+import sumTo from '../../src/examples/sum-to.rxt?raw'
 import { LANES, LINE_HEIGHT, NARROW_LANES } from '../../src/lambda-body'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
 import {
@@ -26,7 +26,6 @@ import { lambdaSettled } from './lambda-text'
  * The λ view drawing the worker's tree end to end: the real worker, the real wasm, `draw()` asking
  * `LambdaTrees` for the displayed step (Plan 7 part 4 spec §4).
  */
-const sumTo = sumToRaw.replace('fn sum_to(n)', 'fn sum_to(n: Nat) -> Nat')
 const FACT3 = 'fn fact(n) { if n == 0 { 1 } else { n * fact(n - 1) } }\nfact(3)'
 
 let view: EditorView

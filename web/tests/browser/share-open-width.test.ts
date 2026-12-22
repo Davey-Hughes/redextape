@@ -23,7 +23,7 @@ import {
 /**
  * **A LINK CARRYING A WIDTH OPENS AT IT, AND THE LINK THE PAGE THEN SHARES CARRIES IT** (the TM width design,
  * decisions 6 and 16): a link's TM position is a step of one run, and the same program at another width is another
- * run. The page is `setup.ts`'s, `let x = 40; x + 2` under `unary` at auto, in Explorer. The link carries
+ * run. The page is `setup.ts`'s, `let x: Nat = 40; x + 2` under `unary` at auto, in Explorer. The link carries
  * `let y = 20; y + 5` under `binary` at width 4, with the Debugger preset's workspace: 25 outgrows a 4-cell field and
  * auto fits it at 8, so the TM's own line tells the link's width from auto. ONE MOUNT FOR THE FILE, for the reason
  * `app.test.ts` gives.

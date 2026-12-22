@@ -1,3 +1,4 @@
+// λ only runs a for loop whose step can't fail: an int's i++ can overflow, a nat's can't.
 nat sum_to(nat n) {
     nat acc = 0;
     for (nat i = 1; i <= n; i++) {

@@ -3,8 +3,8 @@ import type { RxmProgram, RxmState, RxmStatus, RxmWord } from '../../src/types'
 
 /**
  * `fact(3)`'s rxm listing and labels, as `redextape --no-config emit fact.rxt --lang rxm` prints them for
- * `fn fact(n) { if n == 0 { 1 } else { n * fact(n - 1) } } fact(3)` — 21 instructions and 4 labels (spec §2.5). Each
- * line is `print_instr`'s, a tab between mnemonic and operands.
+ * `fn fact(n: Nat) { if n == 0 { 1 } else { n * fact(n - 1) } } fact(3)` — 21 instructions and 4 labels (spec §2.5).
+ * Each line is `print_instr`'s, a tab between mnemonic and operands.
  */
 export const FACT3: RxmProgram = {
   listing: [

@@ -60,7 +60,7 @@ use proptest::prelude::*;
 /// `binary_and_symbolic_tms_agree_while_unary_tm_is_never_wrong_on_random_programs` (in `redextape-native`)
 /// documents a unary fire rate that is a property of THIS shape combined with its leaf strategy. The
 /// stronger stake is `redextape-core`'s `three_way_oracle.rs` (the comment on its `arb_expr_below(8)`):
-/// its whole `MAX_FIELD_WIDTH`-safety argument — every generated value staying under the TM's
+/// its whole `MAX_FIELD_WIDTH`-safety argument — every generated value fitting the TM's
 /// fixed-width unary fields — rests on `depth=3` (this function's `prop_recursive` first argument, not
 /// `desired_size`) bounding the worst case. Raising the depth here silently raises that worst case too.
 #[cfg(feature = "proptest")]
@@ -80,6 +80,26 @@ pub fn arb_expr_over(leaf: impl Strategy<Value = String> + 'static) -> impl Stra
 #[cfg(feature = "proptest")]
 pub fn arb_expr_below(upper: u64) -> impl Strategy<Value = String> {
     arb_expr_over((0u64..upper).prop_map(|n| n.to_string()))
+}
+
+/// `src`, a program `arb_expr_over` made, on `Nat`: each literal becomes a variable a `let` binds at that
+/// type. Without this every literal defaults to `Int`. Giving the result a type would not be enough, since a
+/// comparison's operands are not tied to it.
+#[cfg(feature = "proptest")]
+#[must_use]
+pub fn nat_program(src: &str) -> String {
+    let mut lets = std::collections::BTreeSet::new();
+    let (mut body, mut rest) = (String::new(), src);
+    while let Some(start) = rest.find(|c: char| c.is_ascii_digit()) {
+        let (before, tail) = rest.split_at(start);
+        let (digits, after) = tail.split_at(tail.find(|c: char| !c.is_ascii_digit()).unwrap_or(tail.len()));
+        lets.insert(format!("let n{digits}: Nat = {digits}; "));
+        body += before;
+        body += "n";
+        body += digits;
+        rest = after;
+    }
+    lets.into_iter().collect::<String>() + &body + rest
 }
 
 /// A uniquely-named directory under the system temp directory, removed on [`Drop`] — but only when the

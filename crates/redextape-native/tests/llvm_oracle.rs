@@ -36,7 +36,7 @@ use redextape_core::{RunError, run, run_in, run_with};
 use redextape_native::{Codegen, NativeRun, OptLevel, jit, llvm, run_native_with};
 
 use redextape_core::tm::{Instr, Program, Reg, RxmForm, lower_program_as};
-use redextape_test_support::arb_expr_below;
+use redextape_test_support::{arb_expr_below, nat_program};
 
 mod common;
 use common::{assert_refused_at, core_of, core_of_in, parsed_with};
@@ -180,7 +180,7 @@ fn reference_cranelift_llvm_agree_on_for_loops() {
     }
 }
 
-/// `/` and `%` on `Nat`. A copy of `redextape-core`'s `three_way_oracle.rs` `DIV_MOD_DEMOS`, kept equal
+/// `/` and `%` on `Int` and on `Nat`. A copy of `redextape-core`'s `three_way_oracle.rs` `DIV_MOD_DEMOS`, kept equal
 /// to it by that file's `div_mod_demos_stay_synced_with_every_copy`, and run as `CASES` is.
 const DIV_MOD_DEMOS: &[&str] = &[
     "17 / 5",
@@ -190,11 +190,15 @@ const DIV_MOD_DEMOS: &[&str] = &[
     // The caller reads `a` after the call, so a gadget that leaves the STACK other than it found it
     // shifts the caller's frame and the sum comes out wrong.
     "fn f(n) { n % 3 + n / 2 } let a = 7; f(a) + a",
+    "let a: Nat = 17; a / 5",
+    "let a: Nat = 17; a % 5",
+    "fn gcd(a: Nat, b) { if b == 0 { a } else { gcd(b, a % b) } } gcd(9, 6)",
+    "fn f(n: Nat) { n % 3 + n / 2 } let a = 7; f(a) + a",
 ];
 
 /// A zero divisor, faulting as `head(nil)` does. A copy of `three_way_oracle.rs`'s `DIV_MOD_FAULT_DEMOS`,
 /// kept equal the same way, and run in `llvm_faults_and_caps_match`.
-const DIV_MOD_FAULT_DEMOS: &[&str] = &["7 / 0", "7 % 0"];
+const DIV_MOD_FAULT_DEMOS: &[&str] = &["7 / 0", "7 % 0", "let a: Nat = 7; a / 0", "let a: Nat = 7; a % 0"];
 
 #[test]
 fn reference_cranelift_llvm_agree_on_div_mod() {
@@ -406,47 +410,51 @@ fn llvm_faults_and_caps_match() {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 12, ..ProptestConfig::default() })]
 
-    /// The literal cross-backend leg on randomized first-order programs: `cranelift == llvm` at
-    /// every opt level, AND both against `reference`. Bounded to 12 cases (rather than the 64 the
-    /// single-backend generator in `native_oracle.rs` uses) because each case here JIT-compiles
-    /// thirteen times: one Cranelift pivot run (which establishes the reference/native outcome
-    /// pairing the match below is built on), then BOTH backends at all six opt levels.
+    /// The literal cross-backend leg on randomized first-order programs, on `Int` and on `Nat`:
+    /// `cranelift == llvm` at every opt level, AND both against `reference`. As written a literal is an
+    /// `Int`, so without the `Nat` run no random program would compare the backends' unsigned instructions.
+    /// Bounded to 12 cases (rather than the 64 the single-backend generator in `native_oracle.rs` uses)
+    /// because each program here JIT-compiles thirteen times: one Cranelift pivot run (which establishes
+    /// the reference/native outcome pairing the match below is built on), then BOTH backends at all six
+    /// opt levels.
     #[test]
     fn cranelift_and_llvm_agree_on_random_first_order_programs(src in arb_expr_below(1000)) {
-        let (prog, ds) = parse(&src);
-        prop_assume!(ds.is_empty()); // skip anything that does not parse
-        let core = desugar(&prog.unwrap());
-        let reference = run(&src);
-        let cl = run_native_with(&core, DEFAULT_CAPS, Codegen::Cranelift { opt: OptLevel::default() });
-        match (reference, cl) {
-            (Ok(rv), NativeRun::Ran(cl_outcome)) => {
-                let cl_value = decode_rxm_reason(&cl_outcome, &rv).unwrap_or_else(|e| panic!("decode cranelift: {e:?}"));
-                prop_assert_eq!(&cl_value, &rv, "cranelift vs reference disagree: {}", src);
-                for opt in OPT_LEVELS {
-                    match run_native_with(&core, DEFAULT_CAPS, Codegen::Cranelift { opt }) {
-                        NativeRun::Ran(o) => {
-                            let cl_at = decode_rxm_reason(&o, &rv).unwrap_or_else(|e| panic!("decode cranelift: {e:?}"));
-                            prop_assert_eq!(&cl_at, &rv, "cranelift {:?} vs reference disagree: {}", opt, src);
+        for src in [nat_program(&src), src] {
+            let (prog, ds) = parse(&src);
+            prop_assume!(ds.is_empty()); // skip anything that does not parse
+            let core = desugar(&prog.unwrap());
+            let reference = run(&src);
+            let cl = run_native_with(&core, DEFAULT_CAPS, Codegen::Cranelift { opt: OptLevel::default() });
+            match (reference, cl) {
+                (Ok(rv), NativeRun::Ran(cl_outcome)) => {
+                    let cl_value = decode_rxm_reason(&cl_outcome, &rv).unwrap_or_else(|e| panic!("decode cranelift: {e:?}"));
+                    prop_assert_eq!(&cl_value, &rv, "cranelift vs reference disagree: {}", src);
+                    for opt in OPT_LEVELS {
+                        match run_native_with(&core, DEFAULT_CAPS, Codegen::Cranelift { opt }) {
+                            NativeRun::Ran(o) => {
+                                let cl_at = decode_rxm_reason(&o, &rv).unwrap_or_else(|e| panic!("decode cranelift: {e:?}"));
+                                prop_assert_eq!(&cl_at, &rv, "cranelift {:?} vs reference disagree: {}", opt, src);
+                            }
+                            other => prop_assert!(false, "cranelift {:?} did not run {}: {:?}", opt, src, other),
                         }
-                        other => prop_assert!(false, "cranelift {:?} did not run {}: {:?}", opt, src, other),
-                    }
-                    match run_native_with(&core, DEFAULT_CAPS, Codegen::Llvm { opt }) {
-                        NativeRun::Ran(o) => {
-                            let llvm_value = decode_rxm_reason(&o, &rv).unwrap_or_else(|e| panic!("decode llvm: {e:?}"));
-                            prop_assert_eq!(&llvm_value, &rv, "llvm {:?} vs reference disagree: {}", opt, src);
-                            prop_assert_eq!(&llvm_value, &cl_value, "llvm {:?} vs cranelift disagree: {}", opt, src);
+                        match run_native_with(&core, DEFAULT_CAPS, Codegen::Llvm { opt }) {
+                            NativeRun::Ran(o) => {
+                                let llvm_value = decode_rxm_reason(&o, &rv).unwrap_or_else(|e| panic!("decode llvm: {e:?}"));
+                                prop_assert_eq!(&llvm_value, &rv, "llvm {:?} vs reference disagree: {}", opt, src);
+                                prop_assert_eq!(&llvm_value, &cl_value, "llvm {:?} vs cranelift disagree: {}", opt, src);
+                            }
+                            other => prop_assert!(false, "llvm {:?} did not run {}: {:?}", opt, src, other),
                         }
-                        other => prop_assert!(false, "llvm {:?} did not run {}: {:?}", opt, src, other),
                     }
                 }
+                // Unreachable with THIS generator, and deliberately strict about it: `arb_expr_below(1000)`
+                // emits only `+`, `-`, comparisons and `if` over `0..1000` literals, none of which
+                // can error in the reference or fault/cap natively, so `(Ok, Ran)` is the only legitimate
+                // pairing. If the generator ever gains a PARTIAL operation (`head`/`tail`, division, a
+                // recursive `fn`), a "reference errors AND the backend faults" pairing becomes a legitimate
+                // agreement and this arm must grow a case for it rather than staying a blanket failure.
+                (r, n) => prop_assert!(false, "mismatch for {}:\n  reference={:?}\n  cranelift={:?}", src, r, n),
             }
-            // Unreachable with THIS generator, and deliberately strict about it: `arb_expr_below(1000)`
-            // emits only `+`, monus `-`, comparisons and `if` over `0..1000` literals, none of which
-            // can error in the reference or fault/cap natively, so `(Ok, Ran)` is the only legitimate
-            // pairing. If the generator ever gains a PARTIAL operation (`head`/`tail`, division, a
-            // recursive `fn`), a "reference errors AND the backend faults" pairing becomes a legitimate
-            // agreement and this arm must grow a case for it rather than staying a blanket failure.
-            (r, n) => prop_assert!(false, "mismatch for {}:\n  reference={:?}\n  cranelift={:?}", src, r, n),
         }
     }
 }
@@ -1336,7 +1344,7 @@ fn reference_cranelift_llvm_agree_on_the_c_struct_demos() {
 #[test]
 fn reference_cranelift_llvm_agree_on_the_c_shapes_example() {
     let src = include_str!("../../../web/src/examples/shapes.rxc");
-    assert_eq!(run_in(Language::C, src).ok(), Some(Value::Nat(19)));
+    assert_eq!(run_in(Language::C, src).ok(), Some(Value::Int(19)));
     assert_cross_backend_agree_in(Language::C, src);
 }
 
@@ -1504,8 +1512,18 @@ const ML_DEMOS: &[&str] = &[
 ];
 
 /// A copy of `three_way_oracle.rs`'s `ML_EXAMPLES`: `.rxml` stems in `web/src/examples`.
-const ML_EXAMPLES: &[&str] =
-    &["fact", "sum-to", "countdown", "is-even", "shapes", "run-lengths", "count-passing", "rect-move", "first-big"];
+const ML_EXAMPLES: &[&str] = &[
+    "fact",
+    "sum-to",
+    "countdown",
+    "is-even",
+    "shapes",
+    "run-lengths",
+    "count-passing",
+    "rect-move",
+    "first-big",
+    "signed",
+];
 
 /// A copy of `three_way_oracle.rs`'s `ML_TM_CAPPED`. Only the TM caps them, so both native backends
 /// take them with the rest.
@@ -1888,6 +1906,19 @@ const CONST_FOLD_DEMOS: &[&str] = &[
     "fn cmp(x) { if x > 9 { cmp(x - 1) } else { (if x == x { 10 } else { 0 }) + (if x != x { 100 } else { 1 }) + \
      (if x < x { 100 } else { 2 }) + (if x <= x { 4 } else { 0 }) + (if x >= x { 8 } else { 0 }) + \
      (if x > x { 100 } else { 16 }) } } cmp(10)",
+    "let a: Nat = 1; a + 2 * 3 + (10 - 15)",
+    "let a: Nat = 17; a / 5 + a % 5",
+    "fn f(x: Nat) { (x + 0) * 1 + (x * 0) + (x - x) + (x / 1) + (x % 1) } f(9)",
+    "fn cmp(x: Nat) -> Nat { (if x == x { 10 } else { 0 }) + (if x != x { 100 } else { 1 }) + \
+     (if x < x { 100 } else { 2 }) + (if x <= x { 4 } else { 0 }) } cmp(5)",
+    "let r: Nat = if is_empty(nil) { if is_empty([1, 2]) { 99 } else { 42 } } else { head(nil) }; r",
+    "fn f(x: Nat) { if x > 9 { f(x - 1) } else { (x + 0) * 1 + (0 + x) + (1 * x) + (x * 0) + (0 * x) + \
+     (x - x) + (0 - x) + (x - 0) + (x / 1) + (x % 1) + (if x < 0 { 100 } else { 1 }) + \
+     (if x >= 0 { 2 } else { 100 }) + (if 0 > x { 100 } else { 4 }) + \
+     (if 0 <= x { 8 } else { 100 }) } } f(10)",
+    "fn cmp(x: Nat) -> Nat { if x > 9 { cmp(x - 1) } else { (if x == x { 10 } else { 0 }) + \
+     (if x != x { 100 } else { 1 }) + (if x < x { 100 } else { 2 }) + (if x <= x { 4 } else { 0 }) + \
+     (if x >= x { 8 } else { 0 }) + (if x > x { 100 } else { 16 }) } } cmp(10)",
 ];
 
 /// A copy of `three_way_oracle.rs`'s `CONST_FOLD_FAULT_DEMOS`.
@@ -1903,6 +1934,17 @@ const CONST_FOLD_FAULT_DEMOS: &[&str] = &[
     "fn n(x) { if x > 0 { n(x - 1) } else { x % x } } n(2)",
     "fn d(x) { if x > 0 { d(x - 1) } else { x / 0 } } d(2)",
     "fn r(x) { if x > 0 { r(x - 1) } else { x % 0 } } r(2)",
+    "let x: Nat = 1 / 0; 5",
+    "let x: Nat = 1 % 0; 5",
+    "fn z(x: Nat) { 0 / x } z(0)",
+    "fn s(x: Nat) { x / x } s(0)",
+    "let a: Nat = 7 / 0; let b = head(nil); 1",
+    "fn z(x: Nat) { if x > 0 { z(x - 1) } else { 0 / x } } z(2)",
+    "fn s(x: Nat) { if x > 0 { s(x - 1) } else { x / x } } s(2)",
+    "fn m(x: Nat) { if x > 0 { m(x - 1) } else { 0 % x } } m(2)",
+    "fn n(x: Nat) { if x > 0 { n(x - 1) } else { x % x } } n(2)",
+    "fn d(x: Nat) { if x > 0 { d(x - 1) } else { x / 0 } } d(2)",
+    "fn r(x: Nat) { if x > 0 { r(x - 1) } else { x % 0 } } r(2)",
 ];
 
 /// A copy of `three_way_oracle.rs`'s `TAIL_CALL_CSE_DEMOS`, kept equal to it by that file's
@@ -1941,11 +1983,19 @@ const TAIL_CALL_CSE_DEMOS: &[&str] = &[
     "fn h(x) { if x > 9 { h(x - 1) } else { x } } fn a(n) { if n == 0 { 0 } else { b(n - 1) } } \
      fn b(n) { if n == 0 { h(1) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + \
      h(0) + h(0) + h(0) } else { a(n - 1) } } a(0) + b(0) + b(0) + b(0)",
+    "fn f(a: Nat, b) { let mut x = a; x = x + b; let y = x + b; y } f(3, 4)",
+    "fn f(a: Nat, b) { if a > 2 { f(a - 1, b) } else { (a + b) * (b + a) } } f(3, 1)",
+    "fn f(a: Nat, b) { if a > 6 { f(a - 1, b) } else { let x = a - b; let y = b - a; x * 10 + y } } f(7, 2)",
+    "fn bump(x: Nat) { if x > 9 { bump(x - 1) } else { let a = x + 1; let b = x + 1; a + b } } \
+     fn step(n) { if n > 3 { step(n - 1) } else { bump(n * 2) } } step(4)",
+    "fn f(x: Nat, y) { if x > 5 { f(x - 1, y) } else { let a = x > y; let b = x < y; let c = x >= y; let d = x <= y; \
+     (if a { 1 } else { 0 }) + (if b { 2 } else { 0 }) + (if c { 4 } else { 0 }) + (if d { 8 } else { 0 }) } } f(6, 9)",
 ];
 
 /// A copy of `three_way_oracle.rs`'s `TAIL_CALL_CSE_FAULT_DEMOS`.
 const TAIL_CALL_CSE_FAULT_DEMOS: &[&str] = &[
     "fn f(a, b) { let x = a / b; let y = a / b; x + y } f(1, 0)",
+    "fn f(a: Nat, b) { let x = a / b; let y = a / b; x + y } f(1, 0)",
     "fn a(n, xs) { if n == 0 { head(xs) } else { b(n - 1, xs) } } \
      fn b(n, xs) { if n == 0 { 1 / n } else { a(n - 1, xs) } } a(2, [5]) + b(1, nil) + 7 / 0",
 ];

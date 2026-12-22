@@ -93,7 +93,7 @@ use redextape_core::tm::{
     Instr, OptConfig as RxmConfig, OptLevel as RxmLevel, OptPass as RxmPass, Program, Reg, RxmForm, lower_program_as,
     lower_program_with,
 };
-use redextape_test_support::{arb_expr_below, arb_expr_over};
+use redextape_test_support::{arb_expr_below, arb_expr_over, nat_program};
 
 mod common;
 use common::{assert_refused_at, core_of, core_of_in, parsed_with};
@@ -142,7 +142,7 @@ const FOR_RANGE_DEMOS: &[&str] = &[
     "let mut s = 0; for i in 0..3 { let f = |x| x + i; s = s + f(1); } s",
 ];
 
-/// `/` and `%` on `Nat`. A copy of `three_way_oracle.rs`'s `DIV_MOD_DEMOS`, kept equal to it by that
+/// `/` and `%` on `Int` and on `Nat`. A copy of `three_way_oracle.rs`'s `DIV_MOD_DEMOS`, kept equal to it by that
 /// file's `div_mod_demos_stay_synced_with_every_copy`; here and not in `common/corpus.rs` for the
 /// reason `FUNCTION_RESULT_DEMOS` gives.
 const DIV_MOD_DEMOS: &[&str] = &[
@@ -153,11 +153,15 @@ const DIV_MOD_DEMOS: &[&str] = &[
     // The caller reads `a` after the call, so a gadget that leaves the STACK other than it found it
     // shifts the caller's frame and the sum comes out wrong.
     "fn f(n) { n % 3 + n / 2 } let a = 7; f(a) + a",
+    "let a: Nat = 17; a / 5",
+    "let a: Nat = 17; a % 5",
+    "fn gcd(a: Nat, b) { if b == 0 { a } else { gcd(b, a % b) } } gcd(9, 6)",
+    "fn f(n: Nat) { n % 3 + n / 2 } let a = 7; f(a) + a",
 ];
 
 /// A zero divisor, which native reports in the reference's words. A copy of `three_way_oracle.rs`'s
 /// `DIV_MOD_FAULT_DEMOS`, kept equal the same way.
-const DIV_MOD_FAULT_DEMOS: &[&str] = &["7 / 0", "7 % 0"];
+const DIV_MOD_FAULT_DEMOS: &[&str] = &["7 / 0", "7 % 0", "let a: Nat = 7; a / 0", "let a: Nat = 7; a % 0"];
 
 /// Strings and characters, every code point below 64 so the unary leg holds them. A copy of
 /// `redextape-core`'s `three_way_oracle.rs` `STRING_DEMOS`, kept equal to it by that file's
@@ -284,7 +288,7 @@ const EQUALITY_DEMOS: &[&str] = &[
     "(\"1\", '2') == (\"1\", '3')",
     "(2, \"1\") == (1, \"1\")",
     "(1, [2]) == (1, [2]) && (true, 1) != (true, 2)",
-    "if \"1\" == \"1\" { [1] == [2] } else { true }",
+    "if \"1\" == \"1\" { let xs: List<Nat> = [1]; xs == [2] } else { true }",
     "fn swap(p) { let (a, b) = p; (b, a) } swap((1, '!')) == ('!', 1)",
     "fn ap(g, x) { g(x) } ap(|p| p == (1, \"2\"), (1, \"2\"))",
 ];
@@ -416,7 +420,7 @@ fn assert_four_way_with(language: Language, options: Options, src: &str, kind: M
 }
 
 /// Like `assert_four_way_with`, except Unary TM must stop with `Overflow` (or `HitCap` when
-/// `expect_unary_hit_cap` is true) under ZigZag's `-31..=31` range. Reference, λ, native and every
+/// `expect_unary_hit_cap` is true) under ZigZag's `-32..=31` range. Reference, λ, native and every
 /// other machine kind must still agree on both decoders.
 fn assert_four_way_with_unary_stop(
     language: Language,
@@ -883,29 +887,33 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
 
     /// Random wide-range (no `MAX_FIELD_WIDTH` bound) arithmetic/comparison/if programs: `native ==
-    /// reference` AND `native == rxm-interp`. The generator produces no loops/functions/faults, so a
+    /// reference` AND `native == rxm-interp`, on `Int` and on `Nat`. As written a literal is an `Int`, so
+    /// without the `Nat` run no random program would reach the unsigned instructions, whose bounds the wide
+    /// leaves are here for. The generator produces no loops/functions/faults, so a
     /// `HitCap`/`LowerError`/`Fault` would itself be a bug and trips the catch-all.
     #[test]
     fn native_agrees_with_reference_and_rxm_on_random_programs(src in arb_expr_below(1000)) {
-        let reference = run(&src);
-        let (prog, ds) = parse(&src);
-        prop_assume!(ds.is_empty()); // skip anything that does not parse
-        let core = desugar(&prog.unwrap());
-        let native = run_native(&core, DEFAULT_CAPS);
-        match (reference, native) {
-            (Ok(rv), NativeRun::Ran(outcome)) => {
-                let native_value = decode_rxm_reason(&outcome, &rv).ok();
-                prop_assert_eq!(native_value, Some(rv.clone()), "native vs reference disagree: {}", src);
-                let lowered = lower_program(&core).expect("first-order arithmetic/if must lower to rxm");
-                match run_rxm(&lowered, DEFAULT_CAPS) {
-                    RxmRun::Ran(rxm_outcome) => {
-                        let rxm_value = decode_rxm_reason(&rxm_outcome, &rv).ok();
-                        prop_assert_eq!(rxm_value, Some(rv), "native vs rxm-interp disagree: {}", src);
+        for src in [nat_program(&src), src] {
+            let reference = run(&src);
+            let (prog, ds) = parse(&src);
+            prop_assume!(ds.is_empty()); // skip anything that does not parse
+            let core = desugar(&prog.unwrap());
+            let native = run_native(&core, DEFAULT_CAPS);
+            match (reference, native) {
+                (Ok(rv), NativeRun::Ran(outcome)) => {
+                    let native_value = decode_rxm_reason(&outcome, &rv).ok();
+                    prop_assert_eq!(native_value, Some(rv.clone()), "native vs reference disagree: {}", src);
+                    let lowered = lower_program(&core).expect("first-order arithmetic/if must lower to rxm");
+                    match run_rxm(&lowered, DEFAULT_CAPS) {
+                        RxmRun::Ran(rxm_outcome) => {
+                            let rxm_value = decode_rxm_reason(&rxm_outcome, &rv).ok();
+                            prop_assert_eq!(rxm_value, Some(rv), "native vs rxm-interp disagree: {}", src);
+                        }
+                        other => prop_assert!(false, "rxm-interp did not run {}: {:?}", src, other),
                     }
-                    other => prop_assert!(false, "rxm-interp did not run {}: {:?}", src, other),
                 }
+                (r, n) => prop_assert!(false, "native mismatch for {}:\n  reference={:?}\n  native={:?}", src, r, n),
             }
-            (r, n) => prop_assert!(false, "native mismatch for {}:\n  reference={:?}\n  native={:?}", src, r, n),
         }
     }
 }
@@ -918,19 +926,19 @@ proptest! {
 /// What differs, and all this generator supplies, is a MIXED leaf: `prop_oneof!` over a small range
 /// unary can represent (`0..8`, reused verbatim from
 /// `redextape-core`'s `arb_expr_below(8)` in `three_way_oracle.rs` — that generator uses these exact
-/// recursion parameters and its comment records a measured max value of 27 over 2M samples, well
-/// under the 64-cell ceiling) and the wide `0..1000` range, weighted 4:1 toward the small range.
+/// recursion parameters and its comment says why its values fit a 64-cell unary field, as an `Int` and as
+/// a `Nat`) and the wide `0..1000` range, weighted 4:1 toward the small range.
 ///
 /// `arb_expr_below(1000)` keeps its pure `0..1000` leaves
 /// (`native_agrees_with_reference_and_rxm_on_random_programs` depends on them); this is a separate
 /// generator for the TM-legs proptest only.
 ///
-/// Do not read `0..8` as "sitting at 64 minus a little room" — it is nowhere near the ceiling. The
-/// headroom is the point: `+` on two leaves can exceed a bound either leaf alone satisfies, so the small
-/// range has to stay far enough below 64 that a handful of small leaves summed together (this
-/// generator's recursion can sum several) still lands under it. `0..8` is the same range
-/// `arb_expr_below(8)` already proved safe under IDENTICAL recursion parameters, so reusing it verbatim
-/// carries that proof over rather than re-deriving a new bound.
+/// Do not read `0..8` as sitting just under a field's bound (63 for a `Nat`, 31 for an `Int`) — it is
+/// nowhere near it. The headroom is the point: `+` on two leaves can exceed a bound either leaf alone
+/// satisfies, so the small range has to stay far enough below that a handful of small leaves summed
+/// together (this generator's recursion can sum several) still lands under it. `0..8` is the same range
+/// `arb_expr_below(8)` uses under IDENTICAL recursion parameters, so reusing it verbatim carries that
+/// reasoning over rather than re-deriving a new bound.
 fn arb_tm_mixed_range_expr() -> impl Strategy<Value = String> {
     let small = 0u64..8;
     let wide = 0u64..1000;
@@ -940,7 +948,8 @@ fn arb_tm_mixed_range_expr() -> impl Strategy<Value = String> {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
 
-    /// The TM legs over `arb_tm_mixed_range_expr` — and they are ASYMMETRIC BY NECESSITY, which is
+    /// The TM legs over `arb_tm_mixed_range_expr`, on `Int` and on `Nat` — and they are ASYMMETRIC BY
+    /// NECESSITY, which is
     /// the whole reason this test has its own doc comment.
     ///
     /// THE NAME SAYS "AGREE" FOR BINARY AND SYMBOLIC AND "NEVER WRONG" FOR UNARY BECAUSE THOSE ARE
@@ -964,72 +973,69 @@ proptest! {
     /// is caught, a refusal is not a failure. That is weaker than the binary and symbolic legs, and it is
     /// stated rather than left for a reader to infer from the code.
     ///
-    /// FIRE RATE: unary's `Ran` branch fired on ~60.4% of cases over 30 unseeded 64-case runs, with
-    /// between 29 and 45 hits per run and none of the 30 runs seeing zero. So the unary half exercised
-    /// its assertion on a clear majority of cases, on every run measured, rather than being live only
-    /// in aggregate.
+    /// FIRE RATE: unary's `Ran` branch fires on more than half of the cases of each type, so the unary
+    /// half exercises its assertion on most of a run rather than being live only in aggregate.
+    /// `the_unary_leg_of_the_random_test_actually_fires` holds a floor under that.
     #[test]
     fn binary_and_symbolic_tms_agree_while_unary_tm_is_never_wrong_on_random_programs(
         src in arb_tm_mixed_range_expr()
     ) {
-        let reference = run(&src);
-        prop_assume!(reference.is_ok());
-        let rv = reference.unwrap();
-        let (prog, ds) = parse(&src);
-        prop_assume!(ds.is_empty());
-        let core = desugar(&prog.unwrap());
+        for src in [nat_program(&src), src] {
+            let reference = run(&src);
+            prop_assume!(reference.is_ok());
+            let rv = reference.unwrap();
+            let (prog, ds) = parse(&src);
+            prop_assume!(ds.is_empty());
+            let core = desugar(&prog.unwrap());
 
-        match tm_leg(&core, MachineKind::Binary, &rv) {
-            TmEnd::Ran(tm) => prop_assert_eq!(tm, Some(rv.clone()), "binary-TM vs reference disagree: {}", src),
-            other => prop_assert!(false, "binary must run {}: {:?}", src, other),
-        }
-        match tm_leg(&core, MachineKind::Symbolic, &rv) {
-            TmEnd::Ran(tm) => prop_assert_eq!(tm, Some(rv.clone()), "symbolic-TM vs reference disagree: {}", src),
-            other => prop_assert!(false, "symbolic must run {}: {:?}", src, other),
-        }
+            match tm_leg(&core, MachineKind::Binary, &rv) {
+                TmEnd::Ran(tm) => prop_assert_eq!(tm, Some(rv.clone()), "binary-TM vs reference disagree: {}", src),
+                other => prop_assert!(false, "binary must run {}: {:?}", src, other),
+            }
+            match tm_leg(&core, MachineKind::Symbolic, &rv) {
+                TmEnd::Ran(tm) => prop_assert_eq!(tm, Some(rv.clone()), "symbolic-TM vs reference disagree: {}", src),
+                other => prop_assert!(false, "symbolic must run {}: {:?}", src, other),
+            }
 
-        // The weaker half. A refusal is fine; a WRONG ANSWER is not.
-        if let TmEnd::Ran(tm) = tm_leg(&core, MachineKind::Unary, &rv) {
-            prop_assert_eq!(tm, Some(rv.clone()), "unary-TM RAN and produced the WRONG answer: {}", src);
+            // The weaker half. A refusal is fine; a WRONG ANSWER is not.
+            if let TmEnd::Ran(tm) = tm_leg(&core, MachineKind::Unary, &rv) {
+                prop_assert_eq!(tm, Some(rv.clone()), "unary-TM RAN and produced the WRONG answer: {}", src);
+            }
         }
     }
 }
 
-/// The 60.4% figure in `binary_and_symbolic_tms_agree_while_unary_tm_is_never_wrong_on_random_programs`'s
-/// doc is LOAD-BEARING: it is the whole reason that test's unary half is not near-vacuous.
+/// The fire rate `binary_and_symbolic_tms_agree_while_unary_tm_is_never_wrong_on_random_programs`'s doc
+/// gives is LOAD-BEARING: it is the whole reason that test's unary half is not near-vacuous.
 ///
 /// A leaf-range or weight edit that walked that back would otherwise leave the doc comment simply
-/// false. This pins a FLOOR, deterministically (fixed RNG, so it cannot flake), well below the
-/// measured value: the point is to catch a regression to near-zero, not to pin 60.4% exactly, which
-/// would break on any legitimate retuning.
+/// false. This pins a FLOOR on each type's rate, deterministically (fixed RNG, so it cannot flake),
+/// well below the measured value: the point is to catch a regression to near-zero, not to pin the rate
+/// exactly, which would break on any legitimate retuning.
 #[test]
 fn the_unary_leg_of_the_random_test_actually_fires() {
     use proptest::strategy::{Strategy, ValueTree};
     use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 
     const SAMPLES: usize = 200;
-    // 30% of SAMPLES. TWO measurements, deliberately distinguished because they come from different
-    // sampling and a reader should not have to guess which this floor is set against: the neighbouring
-    // proptest's doc records ~60.4% (1920 cases across 30 RANDOMISED runs), while THIS test's own
-    // fixed-seed run measures 126/200 = 63.0%. The floor sits far below both and far above the 1/200
-    // (0.5%) the sabotage produces, so it discriminates the two regimes under either figure.
+    // 30% of SAMPLES, about half of what each type measures here, and far above the near-zero rate that
+    // wide leaves alone give.
     const FLOOR: usize = 60;
 
     let mut runner = TestRunner::new_with_rng(Config::default(), TestRng::deterministic_rng(RngAlgorithm::ChaCha));
     let strat = arb_tm_mixed_range_expr();
-    let mut ran = 0usize;
+    let (mut on_int, mut on_nat) = (0usize, 0usize);
     for _ in 0..SAMPLES {
         let src = strat.new_tree(&mut runner).expect("generator produces a value").current();
-        let core = core_of(&src);
-        let reference = run(&src).unwrap_or_else(|e| panic!("the generator writes no fault, but `{src}`: {e:?}"));
-        if matches!(tm_leg(&core, MachineKind::Unary, &reference), TmEnd::Ran(_)) {
-            ran += 1;
+        for (src, ran) in [(nat_program(&src), &mut on_nat), (src, &mut on_int)] {
+            let reference = run(&src).unwrap_or_else(|e| panic!("the generator writes no fault, but `{src}`: {e:?}"));
+            *ran += usize::from(matches!(tm_leg(&core_of(&src), MachineKind::Unary, &reference), TmEnd::Ran(_)));
         }
     }
     assert!(
-        ran >= FLOOR,
-        "the unary leg ran on only {ran}/{SAMPLES} generated programs (floor {FLOOR}); the mixed-range \
-         generator's small-leaf weight was probably reduced, which would make the ~60.4% figure in \
+        on_int >= FLOOR && on_nat >= FLOOR,
+        "the unary leg ran on only {on_int} `Int` and {on_nat} `Nat` programs of {SAMPLES} (floor {FLOOR}); \
+         the mixed-range generator's small-leaf weight was probably reduced, which would make the rate in \
          `binary_and_symbolic_tms_agree_while_unary_tm_is_never_wrong_on_random_programs`'s doc comment false"
     );
 }
@@ -1866,8 +1872,18 @@ const ML_DEMOS: &[&str] = &[
 ];
 
 /// A copy of `three_way_oracle.rs`'s `ML_EXAMPLES`: `.rxml` stems in `web/src/examples`.
-const ML_EXAMPLES: &[&str] =
-    &["fact", "sum-to", "countdown", "is-even", "shapes", "run-lengths", "count-passing", "rect-move", "first-big"];
+const ML_EXAMPLES: &[&str] = &[
+    "fact",
+    "sum-to",
+    "countdown",
+    "is-even",
+    "shapes",
+    "run-lengths",
+    "count-passing",
+    "rect-move",
+    "first-big",
+    "signed",
+];
 
 /// A copy of `three_way_oracle.rs`'s `ML_TM_CAPPED`. These stop at the TM's caps, which this file's
 /// four-way needs, so they take only the native-against-rxm check.
@@ -1887,11 +1903,7 @@ fn four_way_oracle_on_the_ml_demos() {
         }
         for stem in ML_EXAMPLES {
             let src = ml_example(stem);
-            if *stem == "first-big" {
-                assert_four_way_with_unary_stop(Language::Ml, Options::default(), &src, kind, true);
-            } else {
-                assert_four_way_in(Language::Ml, &src, kind);
-            }
+            assert_four_way_in(Language::Ml, &src, kind);
         }
     }
 }
@@ -2255,7 +2267,7 @@ fn native_matches_rxm_interp_on_the_c_struct_demos() {
 #[test]
 fn native_matches_rxm_interp_on_the_c_shapes_example() {
     let src = include_str!("../../../web/src/examples/shapes.rxc");
-    assert_eq!(run_in(Language::C, src).ok(), Some(Value::Nat(19)));
+    assert_eq!(run_in(Language::C, src).ok(), Some(Value::Int(19)));
     assert_native_matches_rxm_in(Language::C, src);
     for (_, kind) in machine_kinds() {
         assert_four_way_in(Language::C, src, kind);
@@ -2465,11 +2477,7 @@ fn four_way_oracle_on_the_ml_currying_demos_in_both_modes() {
             }
             for stem in ML_EXAMPLES {
                 let src = ml_example(stem);
-                if *stem == "first-big" && options.currying == Currying::Curried {
-                    assert_four_way_with_unary_stop(Language::Ml, options, &src, kind, true);
-                } else {
-                    assert_four_way_with(Language::Ml, options, &src, kind);
-                }
+                assert_four_way_with(Language::Ml, options, &src, kind);
             }
         }
         assert_four_way_with(Language::Ml, all, &ml_example("map-fold"), kind);
@@ -2936,6 +2944,19 @@ const CONST_FOLD_DEMOS: &[&str] = &[
     "fn cmp(x) { if x > 9 { cmp(x - 1) } else { (if x == x { 10 } else { 0 }) + (if x != x { 100 } else { 1 }) + \
      (if x < x { 100 } else { 2 }) + (if x <= x { 4 } else { 0 }) + (if x >= x { 8 } else { 0 }) + \
      (if x > x { 100 } else { 16 }) } } cmp(10)",
+    "let a: Nat = 1; a + 2 * 3 + (10 - 15)",
+    "let a: Nat = 17; a / 5 + a % 5",
+    "fn f(x: Nat) { (x + 0) * 1 + (x * 0) + (x - x) + (x / 1) + (x % 1) } f(9)",
+    "fn cmp(x: Nat) -> Nat { (if x == x { 10 } else { 0 }) + (if x != x { 100 } else { 1 }) + \
+     (if x < x { 100 } else { 2 }) + (if x <= x { 4 } else { 0 }) } cmp(5)",
+    "let r: Nat = if is_empty(nil) { if is_empty([1, 2]) { 99 } else { 42 } } else { head(nil) }; r",
+    "fn f(x: Nat) { if x > 9 { f(x - 1) } else { (x + 0) * 1 + (0 + x) + (1 * x) + (x * 0) + (0 * x) + \
+     (x - x) + (0 - x) + (x - 0) + (x / 1) + (x % 1) + (if x < 0 { 100 } else { 1 }) + \
+     (if x >= 0 { 2 } else { 100 }) + (if 0 > x { 100 } else { 4 }) + \
+     (if 0 <= x { 8 } else { 100 }) } } f(10)",
+    "fn cmp(x: Nat) -> Nat { if x > 9 { cmp(x - 1) } else { (if x == x { 10 } else { 0 }) + \
+     (if x != x { 100 } else { 1 }) + (if x < x { 100 } else { 2 }) + (if x <= x { 4 } else { 0 }) + \
+     (if x >= x { 8 } else { 0 }) + (if x > x { 100 } else { 16 }) } } cmp(10)",
 ];
 
 /// A copy of `three_way_oracle.rs`'s `CONST_FOLD_FAULT_DEMOS`.
@@ -2951,6 +2972,17 @@ const CONST_FOLD_FAULT_DEMOS: &[&str] = &[
     "fn n(x) { if x > 0 { n(x - 1) } else { x % x } } n(2)",
     "fn d(x) { if x > 0 { d(x - 1) } else { x / 0 } } d(2)",
     "fn r(x) { if x > 0 { r(x - 1) } else { x % 0 } } r(2)",
+    "let x: Nat = 1 / 0; 5",
+    "let x: Nat = 1 % 0; 5",
+    "fn z(x: Nat) { 0 / x } z(0)",
+    "fn s(x: Nat) { x / x } s(0)",
+    "let a: Nat = 7 / 0; let b = head(nil); 1",
+    "fn z(x: Nat) { if x > 0 { z(x - 1) } else { 0 / x } } z(2)",
+    "fn s(x: Nat) { if x > 0 { s(x - 1) } else { x / x } } s(2)",
+    "fn m(x: Nat) { if x > 0 { m(x - 1) } else { 0 % x } } m(2)",
+    "fn n(x: Nat) { if x > 0 { n(x - 1) } else { x % x } } n(2)",
+    "fn d(x: Nat) { if x > 0 { d(x - 1) } else { x / 0 } } d(2)",
+    "fn r(x: Nat) { if x > 0 { r(x - 1) } else { x % 0 } } r(2)",
 ];
 
 /// A copy of `three_way_oracle.rs`'s `TAIL_CALL_CSE_DEMOS`, kept equal to it by that file's
@@ -2989,11 +3021,19 @@ const TAIL_CALL_CSE_DEMOS: &[&str] = &[
     "fn h(x) { if x > 9 { h(x - 1) } else { x } } fn a(n) { if n == 0 { 0 } else { b(n - 1) } } \
      fn b(n) { if n == 0 { h(1) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + h(0) + \
      h(0) + h(0) + h(0) } else { a(n - 1) } } a(0) + b(0) + b(0) + b(0)",
+    "fn f(a: Nat, b) { let mut x = a; x = x + b; let y = x + b; y } f(3, 4)",
+    "fn f(a: Nat, b) { if a > 2 { f(a - 1, b) } else { (a + b) * (b + a) } } f(3, 1)",
+    "fn f(a: Nat, b) { if a > 6 { f(a - 1, b) } else { let x = a - b; let y = b - a; x * 10 + y } } f(7, 2)",
+    "fn bump(x: Nat) { if x > 9 { bump(x - 1) } else { let a = x + 1; let b = x + 1; a + b } } \
+     fn step(n) { if n > 3 { step(n - 1) } else { bump(n * 2) } } step(4)",
+    "fn f(x: Nat, y) { if x > 5 { f(x - 1, y) } else { let a = x > y; let b = x < y; let c = x >= y; let d = x <= y; \
+     (if a { 1 } else { 0 }) + (if b { 2 } else { 0 }) + (if c { 4 } else { 0 }) + (if d { 8 } else { 0 }) } } f(6, 9)",
 ];
 
 /// A copy of `three_way_oracle.rs`'s `TAIL_CALL_CSE_FAULT_DEMOS`.
 const TAIL_CALL_CSE_FAULT_DEMOS: &[&str] = &[
     "fn f(a, b) { let x = a / b; let y = a / b; x + y } f(1, 0)",
+    "fn f(a: Nat, b) { let x = a / b; let y = a / b; x + y } f(1, 0)",
     "fn a(n, xs) { if n == 0 { head(xs) } else { b(n - 1, xs) } } \
      fn b(n, xs) { if n == 0 { 1 / n } else { a(n - 1, xs) } } a(2, [5]) + b(1, nil) + 7 / 0",
 ];

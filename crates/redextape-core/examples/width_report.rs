@@ -6,9 +6,9 @@
 //! and because the overflow guard exists, the fitted width is something the machine DETERMINES rather
 //! than something a human infers from whether the answer looked right.
 //!
-//! Answer agreement is an unsound detector of the fitted width: at width 4 the program `3 - 5` destroys
-//! a field delimiter and still returns 0, and `0 + 5` merges two 4-cell fields into a 9-cell run and
-//! still returns 5. The numbers below come from the guard instead.
+//! Answer agreement is an unsound detector of the fitted width: on `Nat` at width 4 the program `3 - 5`
+//! destroys a field delimiter and still returns 0, and `0 + 5` merges two 4-cell fields into a 9-cell run
+//! and still returns 5. The numbers below come from the guard instead.
 //!
 //! Four sections:
 //!   A. the affine fit `steps(W) = a + b*W` per program, and the share of width-driven padding at 64;
@@ -40,7 +40,7 @@ mod allocator;
 /// The corpus: `tests/tm_bank_invariant.rs`'s `CORPUS`, less `is_empty(cons(1, nil))`.
 const CORPUS: &[(&str, &str)] = &[
     ("arith", "1 + 2 * 3"),
-    ("monus", "3 - 5"),
+    ("below-zero", "3 - 5"),
     ("if", "if 2 > 1 { 10 } else { 20 }"),
     ("let", "let x = 40; x + 2"),
     ("let-chain", "let x = 1; let y = x + x; y * 3"),
@@ -63,6 +63,11 @@ const CORPUS: &[(&str, &str)] = &[
     ("forward-ref", "fn a(n){ b(n) + 1 } fn b(n){ n * 2 } a(3)"),
     ("both", "fn sub(a, b) { a - b } fn ap2(g, a, b) { g(a, b) } sub(9, 4) + ap2(sub, 10, 3)"),
     ("mut-capture", "let mut c = 0; fn ap(f, x) { f(x) } ap(|x| { c = c + x; c }, 5) + c"),
+    ("nat-arith", "let a: Nat = 1; a + 2 * 3"),
+    ("nat-monus", "let a: Nat = 3; a - 5"),
+    ("nat-let", "let x: Nat = 40; x + 2"),
+    ("nat-if", "let a: Nat = 2; if a > 1 { 10 } else { 20 }"),
+    ("nat-call", "let add1 = |x: Nat| x + 1; add1(41)"),
 ];
 
 /// Steps taken at a PINNED width, and whether the run completed. `None` means the run did not reach a

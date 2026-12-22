@@ -68,11 +68,11 @@ const shim: Storage = {
 Object.defineProperty(window, 'localStorage', { value: shim, configurable: true })
 
 /**
- * Browser-tier setup, part three: every file starts on `let x = 40; x + 2`, the program it was written against.
+ * Browser-tier setup, part three: every file starts on `let x: Nat = 40; x + 2`, the program it was written against.
  *
  * **A FIRST VISIT OPENS ON THE FIRST-LOAD EXAMPLE** (Plan 7 part 6a spec §4.4), and every file's storage above
  * starts empty, so every file that mounts the app would start on `sum_to(5)`: a longer first compile in all of
- * them, and a different program in the ones that never type one of their own. `let x = 40; x + 2` is stored here
+ * them, and a different program in the ones that never type one of their own. `let x: Nat = 40; x + 2` is stored here
  * instead, as a returning visitor's would be. `first-load.test.ts` removes it before it mounts, and a file that
  * clears storage before its mount starts on the example too.
  *

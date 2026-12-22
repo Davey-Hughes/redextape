@@ -56,13 +56,13 @@ fn the_headers_recipe_reproduces_its_literal_tapes() {
             // Optionality property 2, on the combination with the most moving parts — which is
             // `cons(1, cons(2, nil))` under `Binary`: a 5-tape COMPILED machine (every compiled
             // machine is 5-tape, since `build::TAPES` is fixed), a header with a NON-EMPTY WORK tape
-            // line (only `Binary` has one — `Unary::init_work()` is empty), `result List<Nat>`, at a
+            // line (only `Binary` has one — `Unary::init_work()` is empty), `result List<Int>`, at a
             // fitted width. Property 2's own test uses a hand-built 2-state machine with one 6-cell
             // unary tape — so without these two lines the spec's Testing §2 ("both encodings, at
             // their fitted widths") is asserted nowhere.
             //
             // Naming the program matters: this comment describes `cons(1, cons(2, nil))`, not a
-            // different corpus entry such as `sum(5)` (which is `result Nat`); an unnamed
+            // different corpus entry such as `sum(5)` (which is `result Int`); an unnamed
             // "combination" invites exactly that misreading.
             assert_eq!(doc.machine.as_ref(), Some(&d.machine), "{src} under {kind:?}: machine must round-trip");
             assert_eq!(h, d.header, "{src} under {kind:?}: header must round-trip");

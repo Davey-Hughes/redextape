@@ -67,7 +67,7 @@ mod corpus;
 
 /// The site's examples, by file stem. `corpus_holds_every_web_example` keeps this list equal to the
 /// directory, so a new example fails a test until it is snapshotted.
-const WEB_EXAMPLES: [(&str, &str); 15] = [
+const WEB_EXAMPLES: [(&str, &str); 16] = [
     ("arithmetic", include_str!("../../../web/src/examples/arithmetic.rxt")),
     ("box-span", include_str!("../../../web/src/examples/box-span.rxt")),
     ("closure", include_str!("../../../web/src/examples/closure.rxt")),
@@ -82,6 +82,7 @@ const WEB_EXAMPLES: [(&str, &str); 15] = [
     ("rect-move", include_str!("../../../web/src/examples/rect-move.rxt")),
     ("run-lengths", include_str!("../../../web/src/examples/run-lengths.rxt")),
     ("shapes", include_str!("../../../web/src/examples/shapes.rxt")),
+    ("signed", include_str!("../../../web/src/examples/signed.rxt")),
     ("sum-to", include_str!("../../../web/src/examples/sum-to.rxt")),
 ];
 

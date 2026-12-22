@@ -24,7 +24,7 @@ import {
  * boxed where it is on screen. ONE MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
  */
 
-const SUM_TO = (EXAMPLES.find((e) => e.id === 'sum-to')?.text ?? '').replace('fn sum_to(n)', 'fn sum_to(n: Nat) -> Nat')
+const SUM_TO = EXAMPLES.find((e) => e.id === 'sum-to')?.text ?? ''
 /** A program whose result under unary, 42 ones, runs past the 40 cells REG's window holds after its `#`. */
 const PAST = 'let x: Nat = 40; x + 2'
 

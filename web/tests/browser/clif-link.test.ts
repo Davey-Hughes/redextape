@@ -456,7 +456,7 @@ describe('linking through the CLIF view', () => {
       await until(() => sourceLinked() === construct.text, 'the source to be linked')
       expect(linkStatus(), 'precondition: the CLIF run is elsewhere').not.toContain('the clif run is here right now')
       for (let step = 1; nextPc() !== 'pc13'; step += 1) {
-        if (step > 189) throw new Error('the CLIF run never reached pc 13')
+        if (step > 185) throw new Error('the CLIF run never reached pc 13')
         await userEvent.click(control(clif(), '▶') as HTMLButtonElement)
         await until(() => stepOf(clif()).startsWith(`step ${step} of`), `the CLIF view to reach step ${step}`)
       }

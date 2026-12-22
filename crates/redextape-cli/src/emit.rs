@@ -42,7 +42,7 @@ const RXM_PREAMBLE: &str = "\
 #[serde(rename_all = "lowercase", deny_unknown_fields)]
 pub enum EncodingArg {
     /// One cell per unit. The default, and the narrower of the two: the widest field there is holds
-    /// values up to 63 (measured, not supposed).
+    /// a `Nat` up to 63, or an `Int` from -32 to 31.
     #[default]
     Unary,
     /// Packed digits. Holds a far larger value in the same field, so it expresses programs unary
@@ -778,7 +778,7 @@ mod tests {
         );
     }
 
-    /// `|x| x + 1` types as `(Nat) -> Nat`, and its `.tm` header names that in its `result` line, in
+    /// `|x| x + 1` types as `(Int) -> Int`, and its `.tm` header names that in its `result` line, in
     /// `ty::show`'s form, which `parse_tm_full` reads back: `run` decodes the file's result by it.
     #[test]
     fn a_function_valued_program_is_emitted_as_tm_with_its_type() {

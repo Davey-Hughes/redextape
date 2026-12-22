@@ -25,7 +25,7 @@ import {
  * **`share`: THE POPOVER, ITS LINK AND ITS COPY** — Plan 7 part 6a spec §5.1, §5.2 and §6. Driven by real pointer
  * clicks, because a synthetic `.click()` is not the gesture, but where a case needs what the popover holds before its
  * link is made, which a click that awaits the browser is too slow to see. The page opens on the program `setup.ts`
- * stores, `let x = 40; x + 2`, whose legs end at λ 7, rxm 5 and TM 2,870 (spec §2.7). ONE MOUNT FOR THE FILE, for
+ * stores, `let x: Nat = 40; x + 2`, whose legs end at λ 7, rxm 5 and TM 2,870 (spec §2.7). ONE MOUNT FOR THE FILE, for
  * the reason `app.test.ts` gives.
  */
 

@@ -169,7 +169,7 @@ fn lowered_list_term(n: usize) -> LambdaTerm {
 
 /// The term `lower` WOULD produce for `[0, 1, ..., n-1]`, built directly with the same combinators
 /// `lower_expr`'s `Core::Apply(cons, [elem, acc])` arm and `resolve`'s `"cons"`/`"nil"` cases use
-/// (`encode::cons`, `encode::nil`, `encode::church`, all `pub`) — `cons(0, cons(1, ..., cons(n-1,
+/// (`encode::cons`, `encode::nil`, `encode::signed_int`, all `pub`) — `cons(0, cons(1, ..., cons(n-1,
 /// nil)))`, built from the right exactly as the `Expr::List` arm in `desugar.rs` does.
 ///
 /// WHY THIS BYPASSES `lower` RATHER THAN GOING THROUGH IT WITH A DIRECTLY-BUILT `Core`: a list literal
@@ -182,8 +182,8 @@ fn lowered_list_term(n: usize) -> LambdaTerm {
 /// `lower` with a deep `Core`.
 fn direct_list_term(n: u64) -> LambdaTerm {
     let mut acc = encode::nil();
-    for i in (0..n).rev() {
-        acc = app(app(encode::cons(), encode::church(i)), acc);
+    for i in (0..n as i64).rev() {
+        acc = app(app(encode::cons(), encode::signed_int(i)), acc);
     }
     acc
 }

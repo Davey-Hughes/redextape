@@ -12,6 +12,7 @@ use redextape_core::desugar::desugar;
 use redextape_core::parser::parse;
 use redextape_core::tm::{DEFAULT_CAPS, RxmRun, decode_rxm_reason, lower_rxm, run_rxm};
 use redextape_core::{RunError, run};
+use redextape_test_support::nat_program;
 
 /// Every program the reference runs to a value, the rxm backend must run to an outcome that decodes
 /// (guided by that value's type) to the SAME value. Reference faults/caps match rxm non-`Ran`.
@@ -63,7 +64,7 @@ fn head_of_empty_matches_a_reference_fault() {
     assert_rxm_agrees("head(nil)");
 }
 
-/// A tiny first-order expression generator that stays within every backend's caps: `Nat` literals
+/// A tiny first-order expression generator that stays within every backend's caps: literals
 /// are bounded (< 1500, the λ-representability bound), nesting is shallow, and it emits only
 /// first-order constructs (no function-as-a-value, no closures passed as arguments).
 fn arb_expr() -> impl Strategy<Value = String> {
@@ -88,19 +89,22 @@ proptest! {
 
     #[test]
     fn rxm_agrees_with_reference_on_random_first_order_programs(src in arb_expr()) {
-        // Both must reach the same place: a value that decodes equal, or a shared cap/fault.
-        let reference = run(&src);
-        let (prog, ds) = parse(&src);
-        prop_assume!(ds.is_empty()); // skip anything that does not parse
-        let core = desugar(&prog.unwrap());
-        let program = match lower_rxm(&core) {
-            Ok(p) => p,
-            Err(_) => return Ok(()), // Unsupported/TooDeep: outside this property's scope
-        };
-        match (reference, run_rxm(&program, DEFAULT_CAPS)) {
-            (Ok(rv), RxmRun::Ran(o)) => prop_assert_eq!(decode_rxm_reason(&o, &rv).ok(), Some(rv)),
-            (Err(RunError::Runtime(_)), RxmRun::HitCap | RxmRun::Fault(_)) => {}
-            (r, a) => prop_assert!(false, "mismatch for {}:\n ref={:?}\n rxm={:?}", src, r, a),
+        // Both must reach the same place, on `Int` and on `Nat`: a value that decodes equal, or a shared
+        // cap/fault.
+        for src in [nat_program(&src), src] {
+            let reference = run(&src);
+            let (prog, ds) = parse(&src);
+            prop_assume!(ds.is_empty()); // skip anything that does not parse
+            let core = desugar(&prog.unwrap());
+            let program = match lower_rxm(&core) {
+                Ok(p) => p,
+                Err(_) => return Ok(()), // Unsupported/TooDeep: outside this property's scope
+            };
+            match (reference, run_rxm(&program, DEFAULT_CAPS)) {
+                (Ok(rv), RxmRun::Ran(o)) => prop_assert_eq!(decode_rxm_reason(&o, &rv).ok(), Some(rv)),
+                (Err(RunError::Runtime(_)), RxmRun::HitCap | RxmRun::Fault(_)) => {}
+                (r, a) => prop_assert!(false, "mismatch for {}:\n ref={:?}\n rxm={:?}", src, r, a),
+            }
         }
     }
 }

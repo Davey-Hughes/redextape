@@ -28,6 +28,9 @@ import runLengths from './examples/run-lengths.rxt?raw'
 import shapesC from './examples/shapes.rxc?raw'
 import shapesMl from './examples/shapes.rxml?raw'
 import shapes from './examples/shapes.rxt?raw'
+import signedC from './examples/signed.rxc?raw'
+import signedMl from './examples/signed.rxml?raw'
+import signed from './examples/signed.rxt?raw'
 import sumToC from './examples/sum-to.rxc?raw'
 import sumToMl from './examples/sum-to.rxml?raw'
 import sumTo from './examples/sum-to.rxt?raw'
@@ -106,10 +109,19 @@ export const EXAMPLES: readonly Example[] = [
   {
     id: 'arithmetic',
     language: 'redextape',
-    title: 'let x = 40; x + 2',
+    title: 'let x: Nat = 40; x + 2',
     description: 'a binding and a sum; every leg ends at 42',
     text: arithmetic,
     value: '42',
+    outcomes: underEveryEncoding(EVERY_LEG_ENDS),
+  },
+  {
+    id: 'signed',
+    language: 'redextape',
+    title: 'signed deltas',
+    description: 'subtraction crossing zero and negative numbers; every leg ends at -5',
+    text: signed,
+    value: '-5',
     outcomes: underEveryEncoding(EVERY_LEG_ENDS),
   },
   {
@@ -264,6 +276,7 @@ const inLanguage =
 const c = inLanguage('redextape_c')
 /** The rxC examples: tasks redextape has too, in its order. */
 export const C_EXAMPLES: readonly Example[] = [
+  c('signed', 'signed deltas', 'subtraction crossing zero and negative numbers; every leg ends at -5', signedC, '-5'),
   c('is-even', 'is_even(6)', 'a while loop with an early return; every leg ends at true', isEvenC, 'true'),
   c('fact', 'fact(4)', 'a for loop multiplying a running product; every leg ends at 24', factC, '24'),
   c('map-fold', 'map and fold', 'one loop that does the work of both; every leg ends at 9', mapFoldC, '9'),
@@ -305,6 +318,13 @@ export const C_EXAMPLES: readonly Example[] = [
 const ml = inLanguage('redextape_ml')
 /** The rxML examples, as `C_EXAMPLES`. */
 export const ML_EXAMPLES: readonly Example[] = [
+  ml(
+    'signed',
+    'signed deltas',
+    'subtraction crossing zero and negative arguments; every leg ends at -5',
+    signedMl,
+    '-5',
+  ),
   ml(
     'is-even',
     'is_even 6',
@@ -359,13 +379,9 @@ export const ML_EXAMPLES: readonly Example[] = [
   ml(
     'first-big',
     'the first big one',
-    'an as pattern, List.find_opt and Option functions joined by pipes; the TM stops at a cap under unary, every other leg ends at 15',
+    'an as pattern, List.find_opt and Option functions joined by pipes; every leg ends at 15',
     firstBigMl,
     '15',
-    {
-      unary: { ...EVERY_LEG_ENDS, tm: 'capped' },
-      binary: EVERY_LEG_ENDS,
-    },
   ),
   ml('sum-to', 'sum_to 0 5', 'recursion carrying the total along; every leg ends at 15', sumToMl, '15'),
 ]

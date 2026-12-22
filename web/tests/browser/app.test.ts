@@ -349,7 +349,7 @@ describe('the app, end to end', () => {
 
   // THE COMMON PATH, NOT AN EDGE CASE. A substantial share of clickable constructs emit no machine states
   // at all (`link-status.ts`'s module doc) — the transparent `let`/`seq` binders, the `Lambda`s, and
-  // statically-resolved callee `Var`s. `let x = 40; x + 2` does not exercise this: every one of ITS
+  // statically-resolved callee `Var`s. `let x: Nat = 40; x + 2` does not exercise this: every one of ITS
   // constructs owns at least one state. `BIG`'s `fn map(xs, f) { ... }` at offset 0 does — a function
   // definition's own span never gets an instruction, only the defunctionalized call sites downstream of it do.
   it('reports the absence when a construct emits no instructions or machine states', async () => {
@@ -927,7 +927,7 @@ describe('the app, end to end', () => {
       const box = term.getBoundingClientRect()
       return r.top >= box.top - 1 && r.bottom <= box.bottom + 1
     }
-    /** Step 1 of `let x = 40; x + 2`, the `40` chip opened, the view scrolled to its end: row 0 is off screen. */
+    /** Step 1 of `let x: Nat = 40; x + 2`, the `40` chip opened, the view scrolled to its end: row 0 is off screen. */
     const scrolledToTheNumeral = async (): Promise<HTMLElement> => {
       await settled(view, 'let x: Nat = 40; x + 2')
       click('lambda', '↺')

@@ -939,7 +939,7 @@ mod tests {
     }
 
     #[test]
-    fn a_nat_literal_hovers_with_its_other_bases() {
+    fn a_number_literal_hovers_with_its_other_bases() {
         let src = "let x = 42;\nx\n";
         let at = src.find("42").expect("fixture holds it");
         let a = rxt(src, at, None).expect("a literal answers");

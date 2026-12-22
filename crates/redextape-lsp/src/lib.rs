@@ -396,7 +396,7 @@ impl Server {
     /// that contains it where the form records one, flat where it does not.
     ///
     /// **RULES NEVER NEST UNDER THEIR STATE.** A `.tm` document mixes states and rules, but the
-    /// demo suite contains a machine of **7,353 states carrying 18,499 rules**, and an outline
+    /// demo suite contains a machine with **thousands of states and more rules**, and an outline
     /// nesting the second under the first is not one a human uses — so no `.tm` parser records a
     /// state's extent, and `outline` therefore never nests a rule under one.
     ///
@@ -1174,7 +1174,7 @@ state q1: accept
     }
 
     /// rxC's characters, `char` and library names in the editor: a function hovers with `char` as written,
-    /// a character as the `nat` it is, a refused literal with nothing, and a library name as a C
+    /// a character as the `int` it is, a refused literal with nothing, and a library name as a C
     /// declaration with its doc line; it has no definition, its references group by spelling, and it adds
     /// no outline row.
     #[test]
@@ -1736,7 +1736,10 @@ state q1: accept
             syms[0]["selectionRange"],
             json!({"start": {"line": 2, "character": 6}, "end": {"line": 2, "character": 10}})
         );
-        assert!(syms[0]["children"].is_null(), "flat, not nested: 18,499 rules under 7,353 states is not an outline");
+        assert!(
+            syms[0]["children"].is_null(),
+            "flat, not nested: thousands of rules under their states is not an outline"
+        );
     }
 
     #[test]
@@ -2651,7 +2654,7 @@ f(Point { x: 3, y: 4 }) + norm(Point { x: 0, y: 2 })
         did_open(&mut server, "file:///a.tm", "redextape_tm", NAV_TM);
         did_open(&mut server, "file:///a.rxm", "redextape_rxm", "result Nat\nf:\n\tret\n");
 
-        // rxt: the literal `1` on line 0 — its own "Nat" row. tm: the DEFINITION of state `scan` on
+        // rxt: the literal `1` on line 0 — its own "Int" row. tm: the DEFINITION of state `scan` on
         // line 2, character 6 (`state scan:` — the keyword itself has nothing to say) — its own rule
         // count, asserted by the word "rule" rather than by the name `scan`, since a crossed dispatch into
         // `hover::rxm`'s label fallback would answer "label state scan" for this position (`.rxm`'s

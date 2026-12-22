@@ -613,8 +613,8 @@ impl Session {
     /// Parse, typecheck, and build whichever legs the backends accept, the TM at a fitted or a pinned `width`.
     ///
     /// **THE MACHINE RUNS FIRST, AND THE MAP IS BUILT AT THE WIDTH IT RAN AT.** The map keys the TM half on
-    /// state NAMES, and names depend on the field width: the sample, `let x = 40; x + 2`, fits at 64 under
-    /// unary, and 47 of its 123 states have names no width-4 machine has. Built at `MIN_FIELD_WIDTH` before the
+    /// state NAMES, and names depend on the field width: the sample, `let x: Nat = 40; x + 2`, fits at 64
+    /// under unary, and 47 of its 123 states have names no width-4 machine has. Built at `MIN_FIELD_WIDTH` before the
     /// run, the map would leave `tm_owner` resolving only 74 of the 121 states the run bills to an instruction.
     /// `every_billed_state_resolves_at_the_width_the_run_fitted` below holds all of them. One `Prepared` holds
     /// the desugar and the lowering, so the run reads the lowering before the width is known and the map is
@@ -1515,7 +1515,7 @@ mod tests {
     /// is that it is one. The λ leg does not print its normal form here, as `run --backend lambda` does: the λ
     /// view and the inspector already show the term, and the readout's strip leaves it out.
     ///
-    /// `|x| x + 1` types as `Fun([Nat], Nat)` and both backends lower it and run it to an end. The availability
+    /// `|x| x + 1` types as `Fun([Int], Int)` and both backends lower it and run it to an end. The availability
     /// assertions are load-bearing: against a program either backend refused, this test would pass while
     /// exercising nothing.
     #[test]

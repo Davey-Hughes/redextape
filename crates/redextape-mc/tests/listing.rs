@@ -246,21 +246,37 @@ fn machine_executable_matches_machine_listing_and_exposes_raw_bytes_and_relocs()
     assert_eq!(exec.listing, listed);
     assert_eq!(exec.functions.len(), 2);
     assert_eq!(exec.functions[0].bytes.len(), 136);
-    assert_eq!(exec.functions[1].bytes.len(), 203);
+    assert_eq!(exec.functions[1].bytes.len(), 176);
     assert_eq!(exec.rt_imports.len(), redextape_native::RtFn::ALL.len());
     assert!(exec.safe_depth > 0 && exec.safe_depth < 100_000);
-    // Verify rt_enter (8), sum_to.0 (16), rt_leave (9) in $main and rt_tick (7) + two rt_trap (14) in sum_to.0.
+    // Verify rt_enter (8), sum_to.0 (16), rt_leave (9) in $main and rt_tick (7) in Nat sum_to.0.
     let main_callees: Vec<(u32, bool)> = exec.functions[0].relocs.iter().map(|r| (r.callee, r.absolute)).collect();
     assert_eq!(main_callees, [(8, true), (16, false), (9, true)]);
     let sum_callees: Vec<(u32, bool)> = exec.functions[1].relocs.iter().map(|r| (r.callee, r.absolute)).collect();
-    assert_eq!(sum_callees, [(7, true), (14, true), (14, true)]);
+    assert_eq!(sum_callees, [(7, true)]);
+
+    // Signed arithmetic in signed.rxt keeps rt_trap (14) relocations pinned.
+    let signed_src = include_str!("../../../web/src/examples/signed.rxt");
+    let signed_ast = redextape_core::parser::parse(signed_src).0.unwrap();
+    let signed_prog = redextape_core::tm::lower_program(&redextape_core::desugar::desugar(&signed_ast)).unwrap();
+    let signed_exec = redextape_mc::machine_executable(
+        &signed_prog,
+        redextape_native::Listing::AsBuilt,
+        redextape_mc::Target::X86_64,
+    )
+    .unwrap();
+    assert_eq!(
+        signed_exec.functions.iter().flat_map(|f| &f.relocs).filter(|r| r.callee == 14 && r.absolute).count(),
+        2,
+        "expected rt_trap relocations for signed addition and subtraction in signed.rxt"
+    );
 }
 
 #[cfg(feature = "x86")]
 #[test]
 fn sum_to_x86_disassembly_uses_clean_symbols_hex_and_rip_relative() {
-    let src = include_str!("../../../web/src/examples/sum-to.rxt").replace("fn sum_to(n)", "fn sum_to(n: Nat) -> Nat");
-    let ast = redextape_core::parser::parse(&src).0.unwrap();
+    let src = include_str!("../../../web/src/examples/sum-to.rxt");
+    let ast = redextape_core::parser::parse(src).0.unwrap();
     let prog = redextape_core::tm::lower_program(&redextape_core::desugar::desugar(&ast)).unwrap();
     let listed = machine_listing(&prog, Listing::AsBuilt, Target::X86_64).unwrap();
     let insts: Vec<(&str, &str, Option<&str>)> = listed

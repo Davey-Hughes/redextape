@@ -2,7 +2,7 @@
 //! `common/mod.rs`, so a target that uses `common` but not these lists does not compile them as dead code.
 
 /// The first-order demo suite (a subset of `redextape-core`'s `three_way_oracle.rs`
-/// `FIRST_ORDER_DEMOS`) — arithmetic, monus, comparison, if, let/let-mut/assign/while, calls &
+/// `FIRST_ORDER_DEMOS`) — arithmetic, comparison, if, let/let-mut/assign/while, calls &
 /// recursion, list construction & access, higher-order programs (`defunc`), and mutually recursive /
 /// forward-referencing `fn`s (`Core::LetRecGroup`) — every value stays « MAX_FIELD_WIDTH (64) so the TM
 /// leg can participate too.

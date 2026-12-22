@@ -1070,7 +1070,7 @@ mod run_tm_tests {
 
         let d = run_tm_described(&core, EncodingKind::Unary, ty, TM_DEFAULT_CAPS).expect("runs");
         assert!(matches!(d.run, TmRun::Ran { .. }), "this program halts, got {:?}", d.run);
-        assert_eq!(d.steps, 2870, "the pinned δ-count for `let x = 40; x + 2` under Unary");
+        assert_eq!(d.steps, 2870, "the pinned δ-count for `let x: Nat = 40; x + 2` under Unary");
 
         let init = d.header.init(d.machine.tapes);
         let mut cursor = TmCursor::new(&d.machine, &init, TM_DEFAULT_CAPS);

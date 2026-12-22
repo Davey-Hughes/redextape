@@ -1,4 +1,5 @@
-let big x = x > 10
+(* nat keeps unary TM inside its default step cap. *)
+let big (x : nat) = x > 10
 
 let main =
   (match [12; 4] with

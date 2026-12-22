@@ -71,8 +71,10 @@ produced. `compileWithCaps` lowers the step caps and is for tests alone.
 
 redextape, rxC and rxML each have a lexer and a hand-written Pratt parser. All three produce the same
 surface AST, which goes through Hindley–Milner inference (Algorithm W) and is then desugared to Core.
-Malformed input gives `Diagnostic`s with spans, never a panic: the workspace lints warn on `unwrap`,
-`expect`, `panic`, `todo` and `unimplemented`, and CI makes warnings fatal.
+An integer literal starts as an `{integer}` variable, which unifies with `Int` or `Nat` alone and
+becomes `Int` when nothing decides it. Malformed input gives `Diagnostic`s with spans, never a panic:
+the workspace lints warn on `unwrap`, `expect`, `panic`, `todo` and `unimplemented`, and CI makes
+warnings fatal.
 
 Desugaring leaves the backends little to know about:
 
@@ -126,9 +128,10 @@ Desugaring leaves the backends little to know about:
 
 ### λ backend
 
-`src/lambda/` lowers Core to de Bruijn terms: Church `Nat`, Scott `Bool` and `List`, the call-by-name
-Y for recursion, and store-passing for `mut` and `while`. The normal-order reducer reports the redex
-path at each step, and the answer is decoded by type. The λ text form round-trips.
+`src/lambda/` lowers Core to de Bruijn terms: Church `Nat`, `Int` as a Scott pair of a sign (a `Bool`,
+true below zero) and a Church numeral, Scott `Bool` and `List`, the call-by-name Y for recursion, and
+store-passing for `mut` and `while`. The normal-order reducer reports the redex path at each step, and
+the answer is decoded by type. The λ text form round-trips.
 
 Normal order skips a fault that nothing reads, which every strict backend reaches. So `desugar` wraps each
 value that may fault and may go unread in `Core::Demand`, with the shape `typeck` gives its type: a
@@ -161,21 +164,22 @@ has the four designs that were dropped.
 
 `src/tm/` lowers Core to rxm and rxm to a multi-tape Turing machine. Functions used as values are
 defunctionalized. Numbers are stored in fixed-width fields in one of two encodings, `Unary` or
-`Binary`, except on the symbolic machine below. The opt-in optimized form that `RxmForm::Optimized`,
-`-O 2` and `--optimize` ask for first turns each call of a known closure into a direct call
-(`known_closures.rs`) and copies small non-recursive functions into their calls (`inline.rs`) before
-defunctionalization, then runs a cleanup pass (`cleanup.rs`) over rxm: copies forwarded, constants,
-identities and branches on known values folded and repeated pure computations reused within a block,
-jumps threaded, dead code removed, tail calls turned into jumps and registers shared, keeping the
-same value and the same first fault. A tail call becomes a jump to the caller's own entry, or to a
-callee whose every way in is a tail call reached from one externally called function. In every other
-cycle of tail calls the tail calls between its functions become jumps, and each function a call
-still enters gets its own copy of the whole cycle. A cycle is copied only when its bodies hold no
-other call, since a copied call would be a new call site and the TMs pay for each site, and a cycle
-whose copies would pass `MAX_CLEANUP_INSTRS` keeps its calls. If the copies take the program past
-`MAX_CLEANUP_LIVE`, or past what `lower_tm` builds (its `*`, `/` and `%` counts, or its state
-ceiling, in the frames the machine will be laid out with, at a width the program without copies
-builds at), no cycle in the program is copied.
+`Binary`, except on the symbolic machine below. Both encodings ZigZag-code an `Int` first, 0, -1, 1,
+-2, 2 … as 0, 1, 2, 3, 4 …, so their machines still store only naturals. The opt-in optimized form
+that `RxmForm::Optimized`, `-O 2` and `--optimize` ask for first turns each call of a known closure
+into a direct call (`known_closures.rs`) and copies small non-recursive functions into their calls
+(`inline.rs`) before defunctionalization, then runs a cleanup pass (`cleanup.rs`) over rxm: copies
+forwarded, constants, identities and branches on known values folded and repeated pure computations
+reused within a block, jumps threaded, dead code removed, tail calls turned into jumps and registers
+shared, keeping the same value and the same first fault. A tail call becomes a jump to the caller's
+own entry, or to a callee whose every way in is a tail call reached from one externally called
+function. In every other cycle of tail calls the tail calls between its functions become jumps, and
+each function a call still enters gets its own copy of the whole cycle. A cycle is copied only when
+its bodies hold no other call, since a copied call would be a new call site and the TMs pay for each
+site, and a cycle whose copies would pass `MAX_CLEANUP_INSTRS` keeps its calls. If the copies take
+the program past `MAX_CLEANUP_LIVE`, or past what `lower_tm` builds (its `*`, `/` and `%` counts, or
+its state ceiling, in the frames the machine will be laid out with, at a width the program without
+copies builds at), no cycle in the program is copied.
 
 `OptConfig::from_flags` is where a level and its `--opt` and `--no-opt` flags resolve, for `run` and
 `emit` alike. `flags.rs` reads the same flags, with `--encoding`, `--field-width`, `--cranelift-opt`
@@ -290,11 +294,11 @@ out the shortcut. An initializer or potentially reached step that may fault or d
 for λ lowering. The strict backends evaluate the clause normally; λ declines it, because normal-order
 reduction could discard its result or store update.
 
-**Structs and enums.** `struct` uses the shared record representation, with copies and arguments passed
-by value. Initializers evaluate in written order and results print in member declaration order. An
-`enum` tag names `nat`, and its enumerators are compile-time constants. C allows `_` as a struct tag or
-member name, but a result that needs such a declaration can't be emitted to `.tm` or `.rxm`, whose type
-headers reserve `_`.
+**Structs and enums.** `struct` uses the shared record representation, with copies and arguments
+passed by value. Initializers evaluate in written order and results print in member declaration order.
+An `enum` tag names `int`, and its enumerators are compile-time constants, which can be negative. C
+allows `_` as a struct tag or member name, but a result that needs such a declaration can't be emitted
+to `.tm` or `.rxm`, whose type headers reserve `_`.
 
 **`typedef` and declarations of several names.** `typedef T name;` parses to `Stmt::TypeAlias`, which
 the type checker resolves to `T` wherever `name` stands, before any struct's members are read; it binds
@@ -309,11 +313,11 @@ as written, and type errors name the type it stands for. `T a = e, b = f;` and `
 of `T` so navigation finds `T` once; a `for` holds its declarations in `StepLoop.init`, scoped to the
 loop.
 
-**`switch`.** A `switch` on a `nat` lowers to a match, with stacked `case` labels sharing an arm and
-`default` tried last. A section that is followed by another must leave on all paths or end in a direct
-`break;`. A `continue` inside a switch targets the enclosing loop, including its `for` step. Exit
-checking and lowering follow the taken branch of a literal `if` in a section. Numeric `case` labels and
-explicit enumerator values must fit in a `nat`.
+**`switch`.** A `switch` on an `int` or a `nat` lowers to a match, with stacked `case` labels sharing
+an arm and `default` tried last. A section that is followed by another must leave on all paths or end
+in a direct `break;`. A `continue` inside a switch targets the enclosing loop, including its `for`
+step. Exit checking and lowering follow the taken branch of a literal `if` in a section. A numeric
+`case` label must fit the type switched on, and an enumerator's value must fit in an `int`.
 
 Every backend evaluates a `switch` scrutinee once, including for empty and default-only switches:
 `switch (head({})) { default: return 19; }` faults on every one, with λ and the Turing machines stopping
@@ -322,8 +326,8 @@ at their caps. λ walks the scrutinee before the cases, as it does any statement
 **Characters and strings.** A character literal lowers to its ASCII code (`Expr::Nat` at its source
 span) and a string literal to an `Expr::List` of codes, with adjacent literals joined into one list
 and no terminating zero. Only C's simple escapes are read (`escape::scan_in` with `Language::C`);
-`\0`, octal, hex and universal escapes, and characters past ASCII are refused. `char` names `nat`
-wherever a type stands (values and diagnostics say `nat`; hover keeps the written word), and a
+`\0`, octal, hex and universal escapes, and characters past ASCII are refused. `char` names `int`
+wherever a type stands (values and diagnostics say `int`; hover keeps the written word), and a
 `case` label or enumerator value may be a character.
 
 **`?:` and `do` loops.** `c ? a : b` lowers to an `Expr::If` whose blocks hold only a tail, so only
@@ -404,7 +408,8 @@ records no `$` name, so navigation sees only what the source writes.
 `'a * 'b -> 'a` (or `'b`) and records a `TypedSite::PairPart`, which desugar lowers to a lambda over
 `project_at`. Characters and strings read through `escape::scan_in` with `Language::Ml`, which refuses
 `\0` and prints NUL as `\u{0}`; `^` is `BinOp::Concat`, typed `string` on both sides and lowered to
-the string `Add`, while rxML's `+` stays on `nat`. `/` and `mod` are the shared `Div` and `Mod`.
+the string `Add`, while rxML's `+` stays on numbers, `int` or `nat`. `/` and `mod` are the shared
+`Div` and `Mod`.
 
 **Editor recovery.** In the outline, a declaration's range includes parentheses around its body and the
 selection range covers only the name. When an unfinished declaration reads the next `let` as a local

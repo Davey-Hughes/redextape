@@ -4085,7 +4085,7 @@ fn pick_method<'l>(library: &'l Library, name: &str, receiver: Option<&Ty>) -> O
     library.methods(name).find(|f| f.receiver().is_some_and(|r| r.holds(receiver)))
 }
 
-/// Rewrite every `==`/`!=` typed other than `Nat`, and every `String` `+` or ordering: `l + r` becomes
+/// Rewrite every `==`/`!=` typed other than `Nat` or `Int`, and every `String` `+` or ordering: `l + r` becomes
 /// `$cat0(l, r)` and `l < r` becomes `$cmp0(l, r) < 1` (`$cmp0` answers 0, 1 or 2), keeping the
 /// operator's id. `eq` is keyed by a `Core::BinOp`'s span (a `+=`'s is its statement's) and must match
 /// the operator, so a `Nat` `+` or a numeric test desugar mints keeps its shape.
@@ -6441,7 +6441,7 @@ mod tests {
         "(\"1\", '2') == (\"1\", '3')",
         "(2, \"1\") == (1, \"1\")",
         "(1, [2]) == (1, [2]) && (true, 1) != (true, 2)",
-        "if \"1\" == \"1\" { [1] == [2] } else { true }",
+        "if \"1\" == \"1\" { let xs: List<Nat> = [1]; xs == [2] } else { true }",
         "fn swap(p) { let (a, b) = p; (b, a) } swap((1, '!')) == ('!', 1)",
         "fn ap(g, x) { g(x) } ap(|p| p == (1, \"2\"), (1, \"2\"))",
     ];
@@ -6538,8 +6538,8 @@ mod tests {
         }
     }
 
-    /// One helper per instantiated declared type, however many comparisons use it: `Option<Nat>`'s, used
-    /// three times, once directly and twice through `List<Option<Nat>>`'s, `Option<Bool>`'s, and the list's.
+    /// One helper per instantiated declared type, however many comparisons use it: `Option<Int>`'s, used
+    /// three times, once directly and twice through `List<Option<Int>>`'s, `Option<Bool>`'s, and the list's.
     /// Each sits in a `LetRec` of its own, as none calls itself back through another.
     #[test]
     fn a_declared_type_has_one_helper_however_many_comparisons_use_it() {
@@ -6652,7 +6652,7 @@ mod tests {
 
     #[test]
     fn a_type_has_one_helper_however_many_comparisons_use_it() {
-        // Two comparisons of `List<Nat>`, two of `List<List<Nat>>`, whose helper calls `List<Nat>`'s,
+        // Two comparisons of `List<Int>`, two of `List<List<Int>>`, whose helper calls `List<Int>`'s,
         // and two of `List<Bool>`, the last over the five answers.
         let src = "let a = [1] == [1]; let b = [2] != [3]; let c = [[1]] == [[1]]; let d = [[2]] != [[2]]; \
                    let e = [true] == [false]; [a, b, c, d, e] == [true, true, true, false, false]";
@@ -6661,7 +6661,7 @@ mod tests {
         let helpers = count(&core, &|n| matches!(n, Core::LetRec { name, .. } if name.starts_with("$eq")));
         assert_eq!(helpers, 3, "every helper is bound at the root");
         assert_eq!(crate::run(src).unwrap(), crate::value::Value::Bool(true));
-        // Two comparisons of `(Nat, List<Nat>)`: the tuple's helper and the `List<Nat>` one it calls.
+        // Two comparisons of `(Int, List<Int>)`: the tuple's helper and the `List<Int>` one it calls.
         let src = "let a = (1, [2]) == (1, [2]); let b = (3, [4]) != (3, [5]); a == b";
         assert_eq!(root_helpers(&core_of(src)), ["$eq0", "$eq1"], "one helper per tuple type");
         assert_eq!(crate::run(src).unwrap(), crate::value::Value::Bool(true));
@@ -6669,7 +6669,7 @@ mod tests {
 
     #[test]
     fn a_shared_helper_takes_the_span_of_the_first_comparison_that_uses_it() {
-        // Both comparisons use `List<Nat>`'s helper, and the second also `List<List<Nat>>`'s.
+        // Both comparisons use `List<Int>`'s helper, and the second also `List<List<Int>>`'s.
         let src = "let a = [1] == [1]; let b = [[2]] == [[2]]; a == b";
         let program = crate::parser::parse(src).0.unwrap();
         let (core, spans) = desugar_mapped(&program);
@@ -6683,7 +6683,7 @@ mod tests {
         let Core::LetRec { id: inner_id, value: inner, .. } = body.as_ref() else {
             panic!("expected a second LetRec, got {body:?}")
         };
-        // `List<Nat>`'s helper is bound outermost, as `List<List<Nat>>`'s calls it.
+        // `List<Int>`'s helper is bound outermost, as `List<List<Int>>`'s calls it.
         for (binder, helper, site) in [(outer_id, outer, first), (inner_id, inner, second)] {
             assert_eq!(span_of[binder], site, "the LetRec {binder} takes its helper's span");
             let mut ids = Vec::new();
@@ -6849,16 +6849,16 @@ mod tests {
     }
 
     /// Every recursion runs under the root binders, so list comparisons of one type may take from its
-    /// depth no more than one `count` call beyond what as many `Nat` comparisons take: their helper's
+    /// depth no more than one `count` call beyond what as many `Int` comparisons take: their helper's
     /// `LetRec` is one level.
     #[test]
-    fn list_comparisons_leave_a_recursion_the_depth_nat_comparisons_leave() {
+    fn list_comparisons_leave_a_recursion_the_depth_int_comparisons_leave() {
         let lists: String = (0..50).map(|i| format!("let c{i} = [{i}] == [{i}]; ")).collect();
-        let nats: String = (0..50).map(|i| format!("let c{i} = {i} < {i}; ")).collect();
-        let (with_lists, with_nats) = (deepest_count(&lists), deepest_count(&nats));
+        let ints: String = (0..50).map(|i| format!("let c{i} = {i} < {i}; ")).collect();
+        let (with_lists, with_ints) = (deepest_count(&lists), deepest_count(&ints));
         assert!(
-            with_lists + 1 >= with_nats,
-            "count ran to {with_lists} after the lists, to {with_nats} after the Nats"
+            with_lists + 1 >= with_ints,
+            "count ran to {with_lists} after the lists, to {with_ints} after the Ints"
         );
     }
 
@@ -6872,7 +6872,7 @@ mod tests {
         assert_eq!(named, 0, "{core:?}");
     }
 
-    /// No node is lowered twice: each number in the source becomes exactly one `Nat`.
+    /// No node is lowered twice: each number in the source becomes exactly one `Nat` or `Int`.
     #[test]
     fn each_literal_of_an_exiting_program_maps_to_one_node() {
         for src in [
@@ -6882,7 +6882,7 @@ mod tests {
         ] {
             let (core, spans) = desugar_mapped(&crate::parser::parse(src).0.unwrap());
             let mut nats = Vec::new();
-            collect_nats(&core, &mut nats);
+            collect_numbers(&core, &mut nats);
             let mut at: Vec<Span> =
                 nats.iter().map(|id| spans.iter().find(|(i, _)| i == id).expect("a span").1).collect();
             at.sort_by_key(|s| s.start);
@@ -6904,12 +6904,12 @@ mod tests {
         }
     }
 
-    fn collect_nats(node: &Core, out: &mut Vec<NodeId>) {
+    fn collect_numbers(node: &Core, out: &mut Vec<NodeId>) {
         if let Core::Nat(id, _) | Core::Int(id, _) = node {
             out.push(*id);
         }
         for c in children(node) {
-            collect_nats(c, out);
+            collect_numbers(c, out);
         }
     }
 

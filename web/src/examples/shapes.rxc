@@ -1,7 +1,7 @@
 enum kind { SQUARE, RECT };
-struct shape { enum kind kind; nat w; nat h; };
+struct shape { enum kind kind; int w; int h; };
 
-nat area(struct shape s) {
+int area(struct shape s) {
     switch (s.kind) {
     case SQUARE: return s.w * s.w;
     case RECT: return s.w * s.h;
@@ -9,12 +9,12 @@ nat area(struct shape s) {
     return 0;
 }
 
-nat main() {
+int main() {
     list<struct shape> shapes = {
         {.kind = SQUARE, .w = 3, .h = 0},
         {.kind = RECT, .w = 2, .h = 5}
     };
-    nat total = 0;
+    int total = 0;
     while (!is_empty(shapes)) {
         total += area(head(shapes));
         shapes = tail(shapes);

@@ -10,9 +10,9 @@ import { fourViewWorkspace, liveText, noticeText, pageCentreOf, SHELL, stateIdle
  * **AN OPEN'S CLAMPS, AND A REAL PRESS ON ITS `undo` ACROSS ONE** — Plan 7 part 6a spec §5.5, and §5.4's note of
  * 2026-10-01: a clamp redraws the open's notice with the open's `undo`, and the open's clamps share that one notice,
  * which names every leg stopped short so far; and an edit withdraws the `undo` the clamp's notice carries, as it does
- * the open's. Each link is pasted into the open page, a `hashchange`, and carries a light program, `let y = 10; y + 5`
- * or `let x = 40; x + 2`, whose run ends long before the link's steps, so each position clamps at once. ONE MOUNT FOR
- * THE FILE, for the reason `app.test.ts` gives.
+ * the open's. Each link is pasted into the open page, a `hashchange`, and carries a light program,
+ * `let y: Nat = 10; y + 5` or `let x: Nat = 40; x + 2`, whose run ends long before the link's steps, so each position
+ * clamps at once. ONE MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
  *
  * **THE PRESS IS REAL INPUT, THROUGH CDP**: Chrome dispatches `click` only where the press and the release land on the
  * same element, so a synthetic `.click()`, which has no press, cannot fail where a user's click would. **AND THE

@@ -114,7 +114,7 @@ describe('wire shapes', () => {
       // SOUND ONLY BECAUSE THIS RUN NEVER APPROACHES `TM_DEFAULT_CAPS`. `viewmodel.rs`'s doc on `rule`
       // says plainly that `Some` does not promise the cursor will step — the step/cell caps are checked
       // before the rule match, so at a spent cap this field can name a transition that never fires. `let
-      // x = 40; x + 2` halts in a couple thousand δ-steps, far short of the default caps, so `stepTm()`
+      // x: Nat = 40; x + 2` halts in a couple thousand δ-steps, far short of the default caps, so `stepTm()`
       // below always takes the named rule in practice. A fixture that grew toward the caps, or caps
       // tightened below its step count, could make this branch's assumption false without `rule` itself
       // being wrong.

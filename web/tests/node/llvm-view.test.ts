@@ -640,7 +640,7 @@ describe('the tokens of every example', () => {
       if (predicate !== undefined) predicates.add(predicate.text)
     }
     expect([...opcodes].sort()).toEqual([...OPCODES].sort())
-    expect([...predicates].sort()).toEqual(['eq', 'ne', 'sge', 'sgt', 'ugt', 'ule', 'ult'])
+    expect([...predicates].sort()).toEqual(['eq', 'ne', 'sge', 'sgt', 'sle', 'slt', 'ugt'])
   })
 
   it('leaves plain only the words this list names, so a form new to the writer shows up here', () => {

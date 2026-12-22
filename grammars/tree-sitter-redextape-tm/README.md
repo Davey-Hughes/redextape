@@ -60,8 +60,8 @@ and the header `Option` is the only difference between the entry points:
 | `print_tm_mapped` | `None` | 7 — `Keyword`, `Label`, `Move`, `Nat`, `Punct`, `StateName`, `TapeSymbol` |
 | `print_tm_with_mapped` | `Some(h)` | 9 — those, plus `Comment` and `Ident` |
 
-Measured on `1 + 2`: 3,163 spans header-less, as `tm::printed_machine` lowers it at `Unary::at(8)`,
-and 3,177 headered, as `run_tm_described` prints it under its own `width 4` header.
+Measured on `1 + 2` on 2026-12-21: 28,035 spans header-less, as `tm::printed_machine` lowers it at
+`Unary::at(8)`, and 28,049 headered, as `run_tm_described` prints it under its own `width 8` header.
 
 **A reduced header's `fold` needs a token `identifier` cannot swallow.** `identifier` is
 `[^\s;*:\[\]]+` — it admits `,` and stops only at whitespace, so a stage name survives exactly when

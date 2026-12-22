@@ -20,7 +20,7 @@ use redextape_core::tm::{Caps, DEFAULT_CAPS, RxmOutcome, RxmRun, lower_program, 
 use redextape_core::trace::{RxmCap, WordTag};
 use redextape_core::viewmodel::RxmWord;
 use redextape_native::{Listing, NativeRun, OptLevel, build_listing, jit};
-use redextape_test_support::arb_expr_below;
+use redextape_test_support::{arb_expr_below, nat_program};
 
 const LISTINGS: [Listing; 2] = [Listing::AsBuilt, Listing::Optimized];
 
@@ -104,7 +104,7 @@ fn compare(caps: Caps, keep: impl Fn(&str) -> bool) -> Tally {
 #[test]
 fn the_corpus_is_the_snapshot_corpus() {
     let corpus = corpus();
-    assert_eq!(corpus.len(), 80);
+    assert_eq!(corpus.len(), 81);
     for (key, prog) in &corpus {
         let built = listing_text(&build_listing(prog, Listing::AsBuilt).unwrap());
         assert_eq!(section(&snapshot(key), "built"), Some(built.as_str()), "{key}");
@@ -114,7 +114,7 @@ fn the_corpus_is_the_snapshot_corpus() {
 #[test]
 fn the_stepper_ends_where_the_jit_does_at_tight_caps() {
     let tally = compare(TIGHT, |_| true);
-    assert_eq!(tally.jit, [58, 2, 20], "the JIT's Ran, Fault and HitCap");
+    assert_eq!(tally.jit, [59, 2, 20], "the JIT's Ran, Fault and HitCap");
     for (i, listing) in LISTINGS.into_iter().enumerate() {
         assert_eq!(tally.capped_at(i, RxmCap::Heap), HEAP_CAPPED, "{}", listing.name());
         assert_eq!(tally.capped_at(i, RxmCap::Stack), STACK_CAPPED, "{}", listing.name());
@@ -125,7 +125,7 @@ fn the_stepper_ends_where_the_jit_does_at_tight_caps() {
 #[test]
 fn the_stepper_ends_where_the_jit_does_at_default_caps() {
     let tally = compare(DEFAULT_CAPS, |key| !key.starts_with("measure-"));
-    assert_eq!(tally.jit, [73, 2, 0], "the JIT's Ran, Fault and HitCap");
+    assert_eq!(tally.jit, [74, 2, 0], "the JIT's Ran, Fault and HitCap");
 }
 
 /// The measure programs end where the JIT's do at default caps, except those the frame-memory list names,
@@ -145,20 +145,22 @@ fn the_measure_programs_end_where_the_jit_does_at_default_caps() {
     }
 }
 
-// The native oracle's random programs, filtered as `native_agrees_with_reference_and_rxm_on_random_programs`
-// filters them.
+// The native oracle's random programs, on `Int` and on `Nat`, filtered as
+// `native_agrees_with_reference_and_rxm_on_random_programs` filters them.
 proptest! {
     #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
 
     #[test]
     fn the_stepper_ends_where_the_jit_does_on_random_programs(src in arb_expr_below(1000)) {
-        let (ast, ds) = parse(&src);
-        prop_assume!(ds.is_empty());
-        let prog = lower_program(&desugar(&ast.unwrap())).unwrap();
-        let jit = jit::compile_and_run(&prog, DEFAULT_CAPS, OptLevel::O0);
-        for listing in LISTINGS {
-            let (end, _) = run_to_end(&build_listing(&prog, listing).unwrap(), DEFAULT_CAPS);
-            prop_assert!(agrees(&end, &jit), "{} {}: {}; the JIT {}", src, listing.name(), short(&end), short(&jit));
+        for src in [nat_program(&src), src] {
+            let (ast, ds) = parse(&src);
+            prop_assume!(ds.is_empty());
+            let prog = lower_program(&desugar(&ast.unwrap())).unwrap();
+            let jit = jit::compile_and_run(&prog, DEFAULT_CAPS, OptLevel::O0);
+            for listing in LISTINGS {
+                let (end, _) = run_to_end(&build_listing(&prog, listing).unwrap(), DEFAULT_CAPS);
+                prop_assert!(agrees(&end, &jit), "{} {}: {}; the JIT {}", src, listing.name(), short(&end), short(&jit));
+            }
         }
     }
 }
@@ -301,7 +303,7 @@ fn a_nonzero_divisor_answers_the_quotient_and_the_remainder() {
 fn steps_count_every_instruction() {
     let corpus = corpus();
     let cases = [
-        ("example-sum-to", DEFAULT_CAPS, [178, 140]),
+        ("example-sum-to", DEFAULT_CAPS, [183, 134]),
         ("example-fact", DEFAULT_CAPS, [185, 127]),
         ("measure-loop1000000", TIGHT, [1_123, 946]),
     ];
