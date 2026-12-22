@@ -509,6 +509,17 @@ jobs:
             target
           key: cargo-v3-${{ steps.rustc.outputs.version }}-rust-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: cargo-v3-${{ steps.rustc.outputs.version }}-rust-
+      # HOLDS `check-scoped.sh` TO ITS LIST OF WHAT RUST READS IN web/. For any other web/ file it runs no Rust
+      # test, so this job runs its tests without them: one that needs such a file fails here, on the PR that
+      # adds it, until `rust_reads_web` lists the file. `rust-coverage` runs the workspace tests on the
+      # whole tree, for one that passes when a file is missing.
+      - name: Delete the web/ files check-scoped.sh says no Rust test reads
+        run: |
+          set -eu
+          unread="$(mktemp)"
+          ./scripts/check-scoped.sh --list-unread-web > "$unread"
+          test -s "$unread"
+          xargs -0 rm -- < "$unread"
       # BOTH opt-outs, not just --no-llvm. A bare --no-llvm runs the browser tier too — which would make
       # this job the only one needing Chrome while `rust-browser` below already installs it. Same
       # union-invariant split as LLVM, one tier wider.

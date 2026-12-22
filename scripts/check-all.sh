@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The full feature-matrix gate: every config the crate supports, in one command.
 #
-# CI invokes this same script (.forgejo/workflows/ci.yml), so the local and CI gates cannot drift.
+# CI invokes this same script (.forgejo/workflows/ci.yml), so the local and CI gates run the same legs. Its
+# `rust` job first deletes the web/ files that `scripts/check-scoped.sh --list-unread-web` prints.
 # The pre-commit hooks deliberately do NOT run it — they stay fast: fmt and clippy on a Rust change, biome
 # and tsc on a web/ one, the Lua/parser check on a grammar one, the word check on a change to either
 # edition of the licence, plus the `always_run` tree-wide gates

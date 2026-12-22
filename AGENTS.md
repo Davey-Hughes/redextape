@@ -81,6 +81,8 @@ side by side in a web app. Read `docs/architecture.md` first.
   needs a `Dockerfile` edit: build and run the image locally before merging.
 - A dependency or import change fails `scripts/check-licences.sh` until
   `cd web && node scripts/licences.ts` regenerates the JSON; never hand-edit it.
+- A Rust test that needs a file in `web/` which `rust_reads_web` in
+  `scripts/check-scoped.sh` doesn't list passes locally and fails in CI's `rust` job.
 - `pnpm test:node -- <name>` still runs every file; scope with
   `pnpm exec vitest run --project node <path>`. `VITEST_MAX_WORKERS` limits
   browser tabs; `--maxWorkers` does not.

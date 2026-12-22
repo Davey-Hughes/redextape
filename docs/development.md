@@ -42,25 +42,35 @@ path calls for:
 | Changed path | Tests it runs |
 |---|---|
 | a crate's `src/`, `build.rs` or `Cargo.toml` | that crate's, and those of every crate that depends on it |
-| a file in a crate's `tests/` | that test binary, or the whole crate's for a shared helper or a fixture |
-| a crate's `examples/` or `benches/` | none |
-| `docs/`, Markdown and the licence files | none, and with nothing else changed it skips `cargo fmt` and clippy too |
-| anything else, such as `web/`, `grammars/`, `scripts/` or `Cargo.lock` | the whole gate below, except the LLVM and browser tiers |
+| a Rust file directly in a crate's `tests/` | that test binary |
+| anything else in a crate's `tests/`, such as a shared helper or a fixture | that crate's |
+| a Rust file in a crate's `tests/` or `examples/` | also `three_way_oracle`'s `stay_synced` tests, which compare the demo lists such files copy, and `option_library` for `three_way_oracle.rs` |
+| a `.rxt` file outside `docs/`, or a fixture in `redextape-core` | also those of `redextape-lsp` or `redextape-cli`, which read them |
+| a crate's `examples/` or `benches/` | none of its own |
+| `docs/`, the licence files, other Markdown, and `web/` except the files below | none, and with nothing else changed it skips `cargo fmt` and clippy too |
+| what Rust tests read in `web/`: `src/examples/`, `src/examples.ts` and any `.rxt` file | the whole gate below, except the LLVM and browser tiers |
+| anything else, such as `grammars/`, `scripts/` or `Cargo.lock` | the same |
 
-A change that stays in the first three rows therefore leaves the wasm32 builds and the other feature
-configurations to CI.
+A changed test file can have no test in the default build, because it needs a feature, a browser or the slow
+tier. The script then says that the file has no test in this build, or runs the whole gate as in the last row.
+After Rust checks, its closing lines say what is still to run and what is left to CI.
 
-Then add what the change calls for:
+A Rust test that needs another file in `web/` passes locally and fails in CI's `rust` job, which first deletes
+every `web/` file the script says no Rust test reads. Add the file to `rust_reads_web` in
+`scripts/check-scoped.sh`. The LLVM and slow tests run in other jobs, which keep the whole tree.
+
+Then add what the change calls for. The script ends by naming what it can tell from the diff:
 
 | If the branch changes | Also run |
 |---|---|
-| web code | the Vitest files that cover it: `pnpm exec vitest run --project <project> <path>` in `web/` |
-| a Rust type exported to TypeScript | `pnpm run typecheck` in `web/`, which regenerates the bindings first |
-| `redextape-native`, the rxm or `BinOp` it compiles, `inkwell`, or a program in `web/src/examples/` | `scripts/check-all.sh --llvm-only`, which needs LLVM 23 |
+| web code | the Vitest files that cover it: `pnpm exec vitest run --project <project> <path>` in `web/`, then `pnpm run typecheck`. If code that goes into the wasm packages changed too, build them again first |
+| a Rust type exported to TypeScript, or the source of a wasm crate | `pnpm run typecheck` in `web/`, which regenerates the bindings first. For a wasm crate, build its package again before it |
+| `redextape-native`, `redextape-native-rt`, the rxm or `BinOp` that `redextape-native` compiles, `inkwell`, or a program in `web/src/examples/` | `scripts/check-all.sh --llvm-only`, which needs LLVM 23 |
 | `redextape-wasm`, `redextape-wire`, `wasm-bindgen` or `serde-wasm-bindgen` | `scripts/check-all.sh --browser-only`, which needs Chrome |
 | `Dockerfile`, `.dockerignore`, `deploy/nginx.conf`, `scripts/install-wasm-pack-ci.sh`, or which build outputs the web app imports | build the Docker image and start it, because CI's `docker` job never runs on a PR |
 
-Leave the rest to CI. Its `gate` job blocks the merge until every job the change needs has passed.
+Leave the rest to CI, the slow tier included. Its `gate` job blocks the merge until every job the change needs has
+passed.
 
 ### The gate
 
@@ -200,7 +210,7 @@ CI is Forgejo Actions. The jobs in `.forgejo/workflows/ci.yml`:
 |---|---|
 | `detect` | works out which of the others a change needs |
 | `linear-history` | the repository scans, except the licence checks, and on `main` rejects a merge commit |
-| `rust` | `check-all.sh --no-llvm --no-browser` |
+| `rust` | `check-all.sh --no-llvm --no-browser`, without the `web/` files no Rust test should read |
 | `rust-coverage` | the workspace tests again under `cargo llvm-cov nextest`, against a 90% line floor |
 | `rust-llvm` | `check-all.sh --llvm-only` with LLVM 23, then an informational optimization report |
 | `rust-browser` | the wasm boundary under headless Chrome |

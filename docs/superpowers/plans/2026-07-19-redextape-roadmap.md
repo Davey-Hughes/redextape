@@ -60410,3 +60410,47 @@ The cost is that a break in a wasm32 build or a feature configuration can surfac
 
 **Not done:** `check-scoped.sh` still runs the whole base tier for a change to `web/`. Narrowing that needs a list of
 the Rust tests that read files there.
+
+#### A `web/` CHANGE RUNS ONLY THE RUST CHECKS IT CAN AFFECT, AND THE SCOPED CHECK STOPS FAILING ON ORDINARY EDITS (2026-12-22 UTC, branch `check-scoped-web`, branched from `main` at `7ddd313b` (#349))
+
+`scripts/check-scoped.sh` ran the whole base tier for any change in `web/` other than Markdown, though Rust tests read
+only 37 of the 640 files tracked there. Replayed over the last 80 commits on `main` (`ca6ba056` to `ecc0a461`), 58 ran
+that tier under the old rule and 45 would under this one; 9 of the 13 saved need no Rust check at all.
+
+##### WHAT LANDED
+
+- **`web/` escalates only for `src/examples/`, `src/examples.ts` and any `.rxt` file.** For the rest the script runs no
+  Rust check, and a run that touches `web/` ends by naming the Vitest files and the typecheck as still to run.
+- **CI holds that list to the truth.** The `rust` job deletes the other 603 files before the base tier, so a test there
+  that needs one fails on the PR that adds it. `rust-coverage` runs the workspace tests on the whole tree, for a test
+  that passes when a file is missing.
+- **A file that another target's test reads runs that test too.** Any `.rxt` outside `docs/` runs `redextape-lsp`'s
+  tests, a core fixture runs `redextape-cli`'s, a test or example source runs `three_way_oracle`'s `stay_synced` tests,
+  and `three_way_oracle.rs` runs `option_library`.
+- **Edits that failed the script now pass.** `redextape-cli` and the clif, llvm and mc wasm crates have no library with
+  doctests, and those three wasm crates have no test, which nextest reports as a failure. A deleted or renamed test file
+  put a name nextest can't find in its filter.
+- **Runs that passed without checking now check or say so.** A rename listed only its new path. `a..` was read as a
+  range that doesn't resolve, and on `main` that passed. Markdown that a test reads, among the examples or in a crate's
+  `tests/`, ran nothing.
+- **A changed test file has to list a test.** The script asks `cargo nextest list`, since a file that needs a feature, a
+  browser or the slow tier may have none in the default build. It then says that the file has none, or runs the base tier.
+- **A green run ends by naming what is left.** That is the web, LLVM, browser and image checks the changed files show a
+  need for. After Rust checks it also says what every run leaves to CI, such as the slow tier: working that out from the
+  diff kept missing cases, because a feature gate can be in another file, or another crate, than the change.
+- **`redextape-lsp`'s outline test leaves out `docs/`**, where its walk for `.rxt` files made the docs-only rule's claim
+  that no Rust test reads `docs/` untrue.
+
+At `98127d8a`, the first of the branch's commits, the base tier passed on a tree without the 603 files, and a test added
+to read `web/src/link.ts` failed there. At `a1371d3b` the script passed on eleven real edits of one file each. Among them
+were the `src/` of a crate that has tests and of one that has none, test files that are wholly in the LLVM, browser or
+slow tier, one that mixes slow and fast tests, one with tests behind `arm64`, and a new `.rxt` file. The longest took
+57 s on a warm build.
+
+##### WHAT WAS NOT DONE
+
+- **`grammars/` still runs the whole tier.** Narrowing it too would take 13 more of the 80 commits off the tier, but all
+  13 also change `redextape-core/src`, whose `rdeps()` is nearly every workspace test.
+- **The script has no self-test.** Its arms were checked with 113 cases on throwaway commits, with `cargo` and
+  `check-all.sh` stubbed, and those cases are not in the repository.
+- **bash 3.2 was not run**, only read for.

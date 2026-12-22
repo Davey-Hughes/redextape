@@ -559,7 +559,8 @@ mod tests {
     #[test]
     fn every_listed_definition_appears_in_the_tree_exactly_once() {
         // The walk starts at the repo root, and several of the `.rxt` files it reaches are
-        // deliberately broken fixtures — which is the population this pass exists for.
+        // deliberately broken fixtures — which is the population this pass exists for. It leaves out
+        // docs/, because a change to docs/ alone runs no Rust test in CI (`scripts/ci-docs-only.sh`).
         let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
         // The one corpus file whose node count and depth the assertions after the loop pin.
         let nested_fixture = root.join("crates/redextape-cli/tests/cmd/run_nested_scopes.in/p.rxt");
@@ -569,7 +570,7 @@ mod tests {
             for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
                 let path = entry.path();
                 let name = entry.file_name();
-                if name == "target" || name == ".git" || name == "node_modules" {
+                if name == "target" || name == ".git" || name == "node_modules" || path == root.join("docs") {
                     continue;
                 }
                 if path.is_dir() {

@@ -28,8 +28,8 @@
 # **`--no-renames`, BECAUSE A RENAME LISTS ONLY ITS DESTINATION OTHERWISE.** Moving `crates/x.rs` to
 # `docs/x.rs` would read as one path under docs/ and pass, with the code gone.
 #
-# `check-scoped.sh` has its own `docs/*|*.md|LICENSE*|COPYING` arm, and it answers a different question: which
-# parts of the Rust tier a draft needs, where the licence texts really are irrelevant. Both stay.
+# `check-scoped.sh` skips Markdown and the licence texts as well as docs/, and it answers a different question:
+# which Rust checks a change needs, where most of those files really are irrelevant. Both stay.
 set -euo pipefail
 
 # **THE ONE CLASSIFIER.** The real run and `--self-test` both call this, so the self-test exercises it
