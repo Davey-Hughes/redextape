@@ -36,7 +36,7 @@ pub enum RunStatus {
 ///
 /// **FIVE STATES RATHER THAN `Option<String>`, for the reason `RunStatus` has four rather than
 /// three.** `decode_lambda_ty_opaque` and `decode_tape_ty_opaque` both answer `Option<Value>`, and "the run has
-/// not finished" and "it finished and the result is not a recognizable encoding" are different facts
+/// not finished" and "it finished and its value is past a limit on decoding" are different facts
 /// about the program. A renderer that flattens them shows one blank field for two situations that
 /// call for different words.
 ///
@@ -44,9 +44,9 @@ pub enum RunStatus {
 ///
 /// | | `Value` | `TooLargeToPrint` | `Undecodable` | `Unfinished` | `Fault` |
 /// | --- | --- | --- | --- | --- | --- |
-/// | `lambda_value` | ✅ | ✅ | none known | the cursor has not reached `Ended` | — |
-/// | `tm_value` | ✅ | ✅ | none known | a capped compile whose cursor has not since halted | a pinned width, or a raised cap, ran it into `overflow` |
-/// | `rxm_value` | ✅ | ✅ | none known | a capped compile whose cursor has not since ended | ✅ |
+/// | `lambda_value` | ✅ | ✅ | ✅ | the cursor has not reached `Ended` | — |
+/// | `tm_value` | ✅ | ✅ | ✅ | a capped compile whose cursor has not since halted | a pinned width, or a raised cap, ran it into `overflow` |
+/// | `rxm_value` | ✅ | ✅ | ✅ | a capped compile whose cursor has not since ended | ✅ |
 /// | `evaluate` | ✅ | ✅ | — | — | ✅ |
 ///
 /// `tm_value`'s `Unfinished` is NOT λ-specific: `compile` gives both `Ran` and `HitCap` a working
@@ -61,20 +61,19 @@ pub enum RunStatus {
 /// "head of empty list at pc1", and not a status. Each ✅ in its row has a test of
 /// its own in `redextape-wasm`'s session tests, by the program that reaches it.
 ///
-/// **NO PROGRAM IS KNOWN TO REACH `Undecodable` ON THE λ, TM OR rxm LEG.** A function reads as `<fn>` on each.
-/// What is left is a bare type variable, which no halting program has (`head([])` faults on rxm and runs to its
-/// cap on λ and TM), and a TM or rxm decode past `MAX_DECODE_NODES`, which the `_opaque` decoders answer `None` for.
+/// **`Undecodable` IS A DECODE STOPPED BY A LIMIT OF ITS OWN**, for which the `_opaque` decoders answer `None`: a value
+/// nested past `MAX_VALUE_DEPTH`, one whose named types nest too deep or cost too much to expand, or, on TM and rxm,
+/// one past `MAX_DECODE_NODES`. No program is known to reach its other causes, a bare type variable and a result that
+/// does not fit its type. A function is no cause, reading as an opaque value on each leg.
 ///
-/// **`TooLargeToPrint` IS A DIFFERENT FACT THAN `Undecodable`.** `Undecodable` means the decode itself found
-/// no value of a representable type. `TooLargeToPrint` means the decode SUCCEEDED — `decode_lambda_ty_opaque`/
-/// `decode_tape_ty_opaque` answered `Some(v)`, or the reference interpreter answered `Ok(v)` — and only the PRINT
-/// refused, because `v`'s LOGICAL size (an `Rc` DAG's printed size, not its allocation count — see
-/// `redextape_core::value::MAX_PRINT_NODES`'s doc) exceeds what `format_value_capped` will walk. Collapsing
-/// the two into one `Undecodable` would tell a renderer the value has no encoding when it is, in fact, a
-/// real answer this tool merely cannot afford to print — the same distinction `redextape-cli`'s
-/// `Outcome::ToolFailed` draws against `Outcome::ProgramFailed` for the identical hazard on the CLI's own
-/// five print sites (`run.rs`). Each producer's own test in `redextape-wasm`'s session tests pins that this
-/// state is reachable from a small-in-memory, logically enormous fixture, the same one `run.rs`'s tests use.
+/// **`TooLargeToPrint` IS A DIFFERENT FACT THAN `Undecodable`.** `Undecodable` means the decode built no value;
+/// `TooLargeToPrint` means one is in hand — a decoder answered `Some(v)`, or the reference interpreter `Ok(v)` — and
+/// only the PRINT refused, because `v`'s LOGICAL size (an `Rc` DAG's printed size, not its allocation count — see
+/// `redextape_core::value::MAX_PRINT_NODES`'s doc) exceeds what `format_value_capped` will walk, or because `v` nests
+/// past `MAX_VALUE_DEPTH` or its named types nest too deep or cost too much to expand. The decoders hold the same
+/// limits on depth and types, so a value past one of those is `Undecodable` on the decoded legs and `TooLargeToPrint`
+/// only from `evaluate`, which decodes nothing. Each producer's own test in `redextape-wasm`'s session tests reaches
+/// this state from a small-in-memory, logically enormous fixture, the one `redextape-cli`'s `run.rs` tests use.
 ///
 /// `text` IS `format_value_capped` OUTPUT, AND `Value` ITSELF CANNOT CROSS. `Value::Closure { params,
 /// body: Rc<Core>, env: Env }` carries an environment and a Core subtree; it has no serde derive and
@@ -85,9 +84,9 @@ pub enum Decoded {
     Value {
         text: String,
     },
-    /// Decoded to a real value, but its logical size exceeds
-    /// `redextape_core::value::MAX_PRINT_NODES` — this tool's limit on the PRINT, not a fact about
-    /// whether the program's answer exists. See this enum's own doc for why it is not `Undecodable`.
+    /// A real value past one of the printer's limits, on its logical size
+    /// (`redextape_core::value::MAX_PRINT_NODES`), its depth or its types — a limit on the PRINT, not a fact
+    /// about whether the program's answer exists. See this enum's own doc for why it is not `Undecodable`.
     TooLargeToPrint,
     Undecodable,
     Unfinished,

@@ -3,8 +3,8 @@
 //! **THE EXIT-CODE RULE IS "WHOSE FAULT IS IT".** `Outcome::ProgramFailed` (exit 1) means the input
 //! is at fault: it did not parse, did not typecheck, or ran and faulted. `Outcome::ToolFailed`
 //! (exit 2) means this tool could not answer a question about a perfectly good program — a backend
-//! that cannot lower it, a result type with no encoding, or an unreadable file. Collapsing the two
-//! would tell a script the program failed when it did not.
+//! that cannot lower it, a value past a limit on decoding or printing it, or an unreadable file.
+//! Collapsing the two would tell a script the program failed when it did not.
 
 use crate::form::{Form, source_language};
 use crate::input::Input;
@@ -14,20 +14,24 @@ use redextape_core::RunError;
 use redextape_core::language::{Language, Options, ParseFor};
 use redextape_core::tm::OptConfig;
 
-/// Which evaluator runs a `.rxt` program. A `.tm` file is already a machine and takes none of these.
+/// Which evaluator runs a `.rxt`, `.rxc` or `.rxml` program. A `.tm` or `.rxm` file is already compiled and takes
+/// none of these.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum Backend {
-    /// The tree-walking interpreter, and the only backend that can answer for every program that
-    /// evaluates — a program whose value is a function prints as `<fn>` rather than failing.
+    /// The tree-walking interpreter, and the only backend that takes every program that typechecks. It
+    /// has limits of its own on steps and depth, so another backend can finish a program that this one
+    /// does not. A function prints as `<fn>`, or as `<fun>` in rxML.
     #[default]
     Reference,
     /// Lower to the λ-calculus, reduce, and decode the normal form back to a value. The decode is
-    /// directed by the program's type and covers Nat, Int, Bool, Unit, Char, String, List<T> and tuples; a result that holds a
-    /// function prints its normal form as λ text instead, since a function is a value there.
+    /// directed by the program's type and covers Nat, Int, Bool, Unit, Char, String, List<T>, tuples and
+    /// declared types; a result that holds a function prints its normal form as λ text instead, since a
+    /// function is a value there, unless its type names a declared type outside any function type and no
+    /// limit stops the decode: then it prints as it does under `reference`.
     Lambda,
     /// Lower to a Turing machine, simulate it, and decode the final tapes. The decode is directed by
-    /// the program's type: a tape encodes Nat, Int, Bool, Unit, Char, String, List<T> and tuples, and a function prints as `<fn>`,
-    /// as it does under `reference`.
+    /// the program's type: a tape encodes Nat, Int, Bool, Unit, Char, String, List<T>, tuples and declared
+    /// types, and a function prints as it does under `reference`.
     Tm,
 }
 
@@ -42,7 +46,7 @@ pub enum Outcome {
 }
 
 /// Run `input` on `backend` and print the value to `out`. `None` is an omitted `--backend`, which
-/// runs a `.rxt` program on `Backend::Reference`; any `Some` on a `.tm` or `.rxm` file is refused.
+/// runs a program on `Backend::Reference`; any `Some` on a `.tm` or `.rxm` file is refused.
 /// `opt` is the rxm optimization `Backend::Tm` runs with; any flag that asked for it is refused with any
 /// other backend and on a `.tm` or `.rxm` file.
 ///
@@ -230,19 +234,42 @@ fn run_artifact_text(
         Ok(v) => Ok(v),
     };
     // **TWO CAUSES REACH THIS DECODE, WITH OPPOSITE FAULT ATTRIBUTIONS — SEE `DecodeFailure`.**
-    // `HeaderParts::directive` (D5) already refuses every `result` type this decode has no reading for, but
-    // `MAX_DECODE_NODES` bounds how many `Value` nodes a single decode may build (nested list types
-    // multiply the count; see that constant's doc), and a completely TRUTHFUL header can still exhaust
-    // it. So there are two causes, not one: `DecodeFailure::Mismatch` — the tapes disagree with the
-    // type the file itself declares — is the file's fault, exit 1. `DecodeFailure::BudgetExhausted` is
-    // this tool's limit on an otherwise-good file, exit 2 — the SAME distinction `run_rxm_artifact`
-    // draws for the identical two causes on the `.rxm` form.
+    // `HeaderParts::directive` (D5) already refuses every `result` type this decode has no reading for, but a
+    // decode has limits of its own (`DecodeFailure::BudgetExhausted` lists them), and a completely TRUTHFUL
+    // header can still pass one. So there are two causes, not one: `DecodeFailure::Mismatch` — the tapes
+    // disagree with the type the file itself declares — is the file's fault, exit 1.
+    // `DecodeFailure::BudgetExhausted` is this tool's limit on an otherwise-good file, exit 2 — the SAME
+    // distinction `run_rxm_artifact` draws for the identical two causes on the `.rxm` form.
     report_tm_decode(decoded, label, &header.result, out, err)
+}
+
+/// The second line of a refusal at a limit on `doing`, "Printing" or "Decoding" a value. The printer and the machines'
+/// decoders each report every limit alike, so the line names them all. `whose` names what is not at fault.
+fn limits(doing: &str, whose: &str) -> String {
+    format!(
+        "{doing} limits how large and how deep a result and its types can get; the value may be entirely valid — this \
+         is the tool's limit, not the {whose}'s"
+    )
+}
+
+/// The end of a refusal to `verb`, "print" or "decode", a value past a limit, after what produced the value: the rest
+/// of the first line, and `limits`.
+fn past_limits(verb: &str, doing: &str, whose: &str) -> String {
+    format!("but it or its type is too large or too deep to {verb}\n  {}", limits(doing, whose))
+}
+
+/// The end of a refusal to print a decoded value, after what decoded it. The decoders hold the printer's limits on
+/// depth and types too, so only the size of a value that decoded can stop its print.
+fn too_large_to_print(whose: &str) -> String {
+    format!(
+        "but it is too large to print\n  Printing limits how large a result can get; the value may be entirely valid — \
+         this is the tool's limit, not the {whose}'s"
+    )
 }
 
 /// `run_artifact_text`'s final `match`, on the two `DecodeFailure` causes — extracted so the MAPPING
 /// (which message, which `Outcome`) can be pinned directly, without paying for a decode that actually
-/// reaches `BudgetExhausted`. See `an_rxm_artifact_that_exhausts_the_decode_budget_is_the_tools_limit`'s
+/// runs out of nodes. See `an_rxm_artifact_that_exhausts_the_decode_budget_is_the_tools_limit`'s
 /// doc (the `.rxm` sibling test) for what that would cost and why this seam exists instead.
 fn report_tm_decode(
     result: Result<redextape_core::value::Value, redextape_core::tm::DecodeFailure>,
@@ -259,12 +286,7 @@ fn report_tm_decode(
                 writeln!(out, "{text}")?;
                 Ok(Outcome::Ran)
             } else {
-                writeln!(
-                    err,
-                    "error: `{label}`'s tapes decoded to a value, but it is too large to print\n  \
-                     `MAX_PRINT_NODES` limits how many nodes a printed value may walk; the decoded \
-                     value may be entirely valid — this is the tool's limit, not the file's"
-                )?;
+                writeln!(err, "error: `{label}`'s tapes decoded to a value, {}", too_large_to_print("file"))?;
                 Ok(Outcome::ToolFailed)
             }
         }
@@ -278,12 +300,7 @@ fn report_tm_decode(
             Ok(Outcome::ProgramFailed)
         }
         Err(redextape_core::tm::DecodeFailure::BudgetExhausted) => {
-            writeln!(
-                err,
-                "error: `{label}`'s tapes ran out of decode budget before finishing\n  \
-                 Decoding limits result size, depth and type instantiation; the header's \
-                 declared result type may be entirely truthful — this is the tool's limit, not the file's"
-            )?;
+            writeln!(err, "error: `{label}`'s tapes hold a result, {}", past_limits("decode", "Decoding", "file"))?;
             Ok(Outcome::ToolFailed)
         }
     }
@@ -312,11 +329,10 @@ fn report_tm_decode(
 /// **THE FINAL DECODE HAS TWO FAILURE CAUSES WITH OPPOSITE FAULT ATTRIBUTIONS, MIRRORING
 /// `run_artifact_text`'s.** A `result` directive the decode finds untrue of `rr` (and its heap) is
 /// `DecodeFailure::Mismatch`, the file's fault: exit 1 (the README names the lies a function passes).
-/// `MAX_DECODE_NODES` exhaustion on an otherwise-truthful header is `DecodeFailure::BudgetExhausted` —
-/// this tool's limit: exit 2, naming the budget, never the type. `emit`'s own output can reach the
-/// second cause on a completely honest header: a program that nests list types over a large,
-/// heavily-shared heap (sharing spread across all `MAX_TY_DEPTH` depths — see the `BudgetExhausted`
-/// tests' docs below) can exhaust the budget without the type or the file being at fault in any way.
+/// A decode past a limit under an otherwise-truthful header is `DecodeFailure::BudgetExhausted` — this
+/// tool's limit: exit 2, naming the limits, never the header's type. `emit`'s own output can reach the
+/// second cause on a completely honest header: a value nested past `MAX_VALUE_DEPTH` does, without the
+/// type or the file being at fault in any way.
 /// Both runners are driven by the SAME `DecodeFailure` rather than guessing an answer from which
 /// artifact form asked.
 fn run_rxm_artifact(
@@ -398,12 +414,7 @@ fn report_rxm_decode(
                 writeln!(out, "{text}")?;
                 Ok(Outcome::Ran)
             } else {
-                writeln!(
-                    err,
-                    "error: `{label}` ran and decoded to a value, but it is too large to print\n  \
-                     `MAX_PRINT_NODES` limits how many nodes a printed value may walk; the decoded \
-                     value may be entirely valid — this is the tool's limit, not the file's"
-                )?;
+                writeln!(err, "error: `{label}` ran and decoded to a value, {}", too_large_to_print("file"))?;
                 Ok(Outcome::ToolFailed)
             }
         }
@@ -418,14 +429,7 @@ fn report_rxm_decode(
             Ok(Outcome::ProgramFailed)
         }
         Err(redextape_core::tm::DecodeFailure::BudgetExhausted) => {
-            writeln!(
-                err,
-                "error: `{label}` ran, but decoding its result ran out of decode budget before \
-                 finishing\n  \
-                 Decoding limits result size, depth and type instantiation; the \
-                 declared result type may be entirely truthful — this is the tool's limit, not \
-                 the file's"
-            )?;
+            writeln!(err, "error: `{label}` ran and computed a result, {}", past_limits("decode", "Decoding", "file"))?;
             Ok(Outcome::ToolFailed)
         }
     }
@@ -494,12 +498,7 @@ fn print_reference_value(
         writeln!(out, "{text}")?;
         Ok(Outcome::Ran)
     } else {
-        writeln!(
-            err,
-            "error: `{label}` ran and computed a value, but it is too large to print\n  \
-             `MAX_PRINT_NODES` limits how many nodes a printed value may walk; the computed \
-             value may be entirely valid — this is the tool's limit, not the program's"
-        )?;
+        writeln!(err, "error: `{label}` ran and computed a value, {}", past_limits("print", "Printing", "program"))?;
         Ok(Outcome::ToolFailed)
     }
 }
@@ -556,19 +555,21 @@ fn run_lambda_backend(
             } else if let Some(v) =
                 mentions_named(&ty).then(|| redextape_core::lambda::decode_lambda_ty_opaque(&nf, &ty)).flatten()
             {
-                // A declared type holding a function prints as its value does, the function as `<fn>`:
+                // A declared type holding a function prints as its value does, the function opaque:
                 // `Inc(<fn>)` names the variant, which the normal form's λ text would hide.
                 print_lambda_value(language, &v, &ty, label, out, err)
             } else if has_function(&ty) {
                 print_normal_form(&nf, label, MAX_NORMAL_FORM_BYTES, out, err)
             } else {
-                // Left for a bare type variable that still normalizes, or a normal form that does not
-                // match its own type, which is a lowering defect rather than a missing encoding.
+                // Left for a value nested past `MAX_VALUE_DEPTH` or one whose named types nest too deep or cost too
+                // much to expand, which the decoder folds into `None`, for a bare type variable that still
+                // normalizes, and for a normal form that does not match its own type, which is a lowering defect.
+                // The line names no limit on the result's size, since this decoder has none.
                 writeln!(
                     err,
-                    "error: `--backend lambda` cannot decode a result of type `{}`\n  \
-                       the encodings cover Nat, Int, Bool, Unit, Char, String, List<T> and tuples; this type has none\n  \
-                         `--backend reference` will evaluate it",
+                    "error: `--backend lambda` reduced `{label}` to a normal form, but cannot decode it as `{}`\n  \
+                     Decoding limits how deep a result, and how large and how deep its types, can get; the value may \
+                     be entirely valid — this is the tool's limit, not the program's",
                     language.type_text(&ty)
                 )?;
                 Ok(Outcome::ToolFailed)
@@ -585,12 +586,17 @@ fn run_lambda_backend(
     };
     writeln!(err, "error: {stopped}")?;
     if has_function(&ty) {
+        // Printed rather than written out, since rxML spells a function its own way.
+        let function = language
+            .value_text(&redextape_core::value::Value::Function, &redextape_core::ty::Ty::Var(0), usize::MAX)
+            .unwrap_or_default();
         writeln!(
             err,
             "  a function is reduced under its binders, so a body that recurses or loops, or takes the head \
              or tail of a list it is given, even behind an `is_empty` test, may have no normal form, \
              and a function that has one can still pass this limit first\n  \
-             `--backend reference` will evaluate it"
+             `--backend reference` does not reduce under a function: it prints one as `{function}`, if the program \
+             ends without an error and within that backend's own limits"
         )?;
     }
     Ok(Outcome::ProgramFailed)
@@ -655,21 +661,21 @@ fn print_normal_form(
 ) -> std::io::Result<Outcome> {
     let (text, _, cut) =
         redextape_core::lambda::print_lambda_capped(nf, budget, redextape_core::lambda::reduce::MAX_TERM_DEPTH);
-    let limit = match cut {
+    let (size, limit) = match cut {
         None => {
             writeln!(out, "{text}")?;
             return Ok(Outcome::Ran);
         }
         Some(redextape_core::lambda::Cut::Bytes) => {
-            format!("`MAX_NORMAL_FORM_BYTES` limits a printed normal form to {budget} bytes")
+            ("large", format!("`MAX_NORMAL_FORM_BYTES` limits a printed normal form to {budget} bytes"))
         }
         Some(redextape_core::lambda::Cut::Depth) => {
-            "`MAX_TERM_DEPTH` limits how deeply a printed normal form may nest".to_string()
+            ("deep", "`MAX_TERM_DEPTH` limits how deeply a printed normal form may nest".to_string())
         }
     };
     writeln!(
         err,
-        "error: `--backend lambda` reduced `{label}` to a normal form, but it is too large to print\n  \
+        "error: `--backend lambda` reduced `{label}` to a normal form, but it is too {size} to print\n  \
          {limit}; the term may be entirely valid — this is the tool's limit, not the program's"
     )?;
     Ok(Outcome::ToolFailed)
@@ -679,14 +685,14 @@ fn print_normal_form(
 /// `print_reference_value`'s doc for why this is its own function rather than inline code.
 ///
 /// **Mechanism present, unaddressed — capped precautionarily, not because reaching the cap here is
-/// proven.** `decode_lambda_ty`'s own doc argues no decode budget is needed because a normal form is
-/// "a finite tree already in memory" — true of the walk `decode_lambda_ty` itself performs, but
-/// `lambda/term.rs`'s `subst` shares rather than copies (`Node::Var(k) if *k == j => s.clone()`, a
-/// refcount bump), and that module's own doc calls `LambdaTerm` "STRUCTURALLY SHARED, AND THAT IS THE
-/// POINT" — the same graph-reduction mechanism `Instr::Tail` uses, at the term level rather than the
-/// heap level. Whether that mechanism can build a normal form whose decoded `Value` is logically
-/// enormous, the way a `.tm`/`.rxm` heap can, has never been derived either way; this cap exists
-/// because that bound is UNESTABLISHED, not because a program reaching it is known.
+/// proven.** `decode_lambda_ty` counts no nodes, since a normal form is a finite tree already in memory.
+/// That holds for the walk it performs, but `lambda/term.rs`'s `subst` shares rather than copies
+/// (`Node::Var(k) if *k == j => s.clone()`, a refcount bump), and that module's own doc calls
+/// `LambdaTerm` "STRUCTURALLY SHARED, AND THAT IS THE POINT" — the same graph-reduction mechanism
+/// `Instr::Tail` uses, at the term level rather than the heap level. Whether that mechanism can build a
+/// normal form whose decoded `Value` is logically enormous, the way a `.tm`/`.rxm` heap can, has never
+/// been derived either way; this cap exists because that bound is UNESTABLISHED, not because a program
+/// reaching it is known.
 fn print_lambda_value(
     language: Language,
     v: &redextape_core::value::Value,
@@ -699,12 +705,7 @@ fn print_lambda_value(
         writeln!(out, "{text}")?;
         Ok(Outcome::Ran)
     } else {
-        writeln!(
-            err,
-            "error: `--backend lambda` decoded `{label}` to a value, but it is too large to print\n  \
-             `MAX_PRINT_NODES` limits how many nodes a printed value may walk; the decoded \
-             value may be entirely valid — this is the tool's limit, not the program's"
-        )?;
+        writeln!(err, "error: `--backend lambda` decoded `{label}` to a value, {}", too_large_to_print("program"))?;
         Ok(Outcome::ToolFailed)
     }
 }
@@ -742,20 +743,22 @@ fn run_tm_backend(
     .map_or_else(|refused| refused, |d| d.run);
     match outcome {
         redextape_core::tm::TmRun::Ran { tapes } => {
-            // `_opaque`, so a function reads as `<fn>`: the tape holds its heap cell, but nothing
+            // `_opaque`, so a function reads as one opaque value: the tape holds its heap cell, but nothing
             // another backend could name it by.
             if let Some(v) = redextape_core::tm::decode_tape_ty_opaque(&tapes, &ty, &enc) {
                 print_tm_value(language, &v, &ty, label, out, err)
             } else {
                 // Left for tapes that do not match their own type, which is a lowering defect, and for a
-                // decode past `MAX_DECODE_NODES`, which `decode_tape_ty_opaque` folds into `None`: a
-                // function reads as `<fn>` above. Code 2, where `run_artifact_text` answers 1 on the same
-                // expression — that asymmetry is deliberate and its reasoning is written out at that site.
+                // value past `MAX_DECODE_NODES` or `MAX_VALUE_DEPTH`, or one whose named types nest too deep or
+                // cost too much to expand, which `decode_tape_ty_opaque` folds into `None`: a function reads as
+                // a value above. No other backend is suggested, since `reference` prints under the same kinds of
+                // limit. Code 2, where `run_artifact_text` answers 1 on the same expression — that asymmetry is
+                // deliberate and its reasoning is written out at that site.
                 writeln!(
                     err,
-                    "error: `--backend tm` cannot decode a result of type `{}` from the final tapes\n  \
-                         `--backend reference` will evaluate it",
-                    language.type_text(&ty)
+                    "error: `--backend tm` cannot decode a result of type `{}` from the final tapes\n  {}",
+                    language.type_text(&ty),
+                    limits("Decoding", "program")
                 )?;
                 Ok(Outcome::ToolFailed)
             }
@@ -770,8 +773,8 @@ fn run_tm_backend(
             write_curried_hint(err, curried)?;
             Ok(Outcome::ProgramFailed)
         }
-        // The tool's limit, not the program's fault: the reference backend evaluates the same program,
-        // and `emit` answers 2 on this overflow too.
+        // The tool's limit, not the program's fault: a number outgrew the field, which says nothing
+        // against the program, and `emit` answers 2 on this overflow too.
         redextape_core::tm::TmRun::Overflow => {
             writeln!(
                 err,
@@ -855,12 +858,7 @@ fn print_tm_value(
         writeln!(out, "{text}")?;
         Ok(Outcome::Ran)
     } else {
-        writeln!(
-            err,
-            "error: `--backend tm` decoded `{label}` to a value, but it is too large to print\n  \
-             `MAX_PRINT_NODES` limits how many nodes a printed value may walk; the decoded \
-             value may be entirely valid — this is the tool's limit, not the program's"
-        )?;
+        writeln!(err, "error: `--backend tm` decoded `{label}` to a value, {}", too_large_to_print("program"))?;
         Ok(Outcome::ToolFailed)
     }
 }
@@ -871,6 +869,17 @@ mod tests {
     use redextape_core::ty::Ty;
     use redextape_core::value::Value;
     use std::rc::Rc;
+
+    /// How `reference`'s refusal to print ends, up to whose limit it is not.
+    const PRINT_LIMITS: &str = "but it or its type is too large or too deep to print\n  Printing limits how large and \
+                                how deep a result and its types can get; the value may be entirely valid — this is the \
+                                tool's limit, not";
+    /// How every refusal to print a decoded value ends, up to whose limit it is not.
+    const PRINT_SIZE: &str = "but it is too large to print\n  Printing limits how large a result can get; the value \
+                              may be entirely valid — this is the tool's limit, not";
+    /// The second line of every refusal to decode a machine's result, up to whose limit it is not.
+    const DECODE_LIMITS: &str = "Decoding limits how large and how deep a result and its types can get; the value may \
+                                 be entirely valid — this is the tool's limit, not";
 
     /// The shape the `value::tests` fixture uses: 64 levels of self-sharing, 65
     /// allocations, 2^64 logical nodes — small enough to build here, but far too large for
@@ -1012,8 +1021,8 @@ mod tests {
         );
     }
 
-    /// `format_value_capped` renders a closure as `<fn>`, which is a RESULT rather than a failure: the
-    /// program evaluated to a function, and `<fn>` is what every backend that can report one prints.
+    /// `Language::value_text` renders a closure as `<fn>` here, which is a RESULT rather than a failure:
+    /// the program evaluated to a function, and an opaque value is how a backend reports one.
     #[test]
     fn a_function_typed_program_runs_and_prints_fn() {
         let (out, _err, outcome) = run_case("closure", "p.rxt", "|x| x + 1", None);
@@ -1150,6 +1159,115 @@ mod tests {
         assert!(matches!(outcome, Outcome::Ran));
     }
 
+    /// A type with an encoding can hold a value nested too deep to decode, or one whose types nest too deep or cost too
+    /// much to expand, so the refusal names those limits.
+    #[test]
+    fn a_lambda_value_past_a_decode_limit_is_the_tools_limit() {
+        let (rxt, rxml) = (doubling_type(Language::Redextape), doubling_type(Language::Ml));
+        let nested = nesting_type(1, 64);
+        let cases = [
+            (
+                "p.rxt",
+                "T",
+                "struct T { kids: List<T> } fn w(t: T) -> T { T { kids: [t] } } fn w4(t: T) -> T { w(w(w(w(t)))) } \
+                 fn w16(t: T) -> T { w4(w4(w4(w4(t)))) } fn w64(t: T) -> T { w16(w16(w16(w16(t)))) } \
+                 w64(w64(w64(w64(T { kids: [] }))))",
+            ),
+            (
+                "p.rxc",
+                "struct t",
+                "struct t { list<struct t> kids; }; struct t w(struct t a) { return (struct t){.kids = {a}}; } \
+                 struct t w4(struct t a) { return w(w(w(w(a)))); } \
+                 struct t w16(struct t a) { return w4(w4(w4(w4(a)))); } \
+                 struct t w64(struct t a) { return w16(w16(w16(w16(a)))); } \
+                 struct t main() { return w64(w64(w64(w64((struct t){.kids = {}})))); }",
+            ),
+            (
+                "p.rxml",
+                "t",
+                "type t = { kids : t list } let w (a : t) = { kids = [a] } let w4 a = w (w (w (w a))) \
+                 let w16 a = w4 (w4 (w4 (w4 a))) let w64 a = w16 (w16 (w16 (w16 a))) \
+                 let main = w64 (w64 (w64 (w64 { kids = [] })))",
+            ),
+            ("p.rxt", "P<Nat>", rxt.as_str()),
+            ("p.rxml", "'a p", rxml.as_str()),
+            ("p.rxt", "P<Nat>", nested.as_str()),
+        ];
+        for (filename, ty, src) in cases {
+            let (out, err, outcome) = run_case("lambda-decode-limit", filename, src, Some(Backend::Lambda));
+            assert_eq!(out, "", "{filename}");
+            assert!(
+                err.starts_with("error: `--backend lambda` reduced `")
+                    && err.ends_with(&format!(
+                        "to a normal form, but cannot decode it as `{ty}`\n  Decoding limits how deep a result, and \
+                         how large and how deep its types, can get; the value may be entirely valid — this is the \
+                         tool's limit, not the program's\n"
+                    )),
+                "{filename}: {err}"
+            );
+            assert!(matches!(outcome, Outcome::ToolFailed), "{filename}: the tool's limit, not the program's: exit 2");
+        }
+    }
+
+    /// A value small and shallow enough for every other limit, whose type doubles with each `S` until expanding it
+    /// costs too much.
+    fn doubling_type(language: Language) -> String {
+        let close = ")".repeat(12);
+        if language == Language::Ml {
+            let open = "S (".repeat(12);
+            format!("type 'a p = Z of 'a list | S of ('a * 'a) p let main = {open}Z []{close}")
+        } else {
+            let open = "P::S(".repeat(12);
+            format!("enum P<T> {{ Z(List<T>), S(P<(T, T)>) }} let p: P<Nat> = {open}P::Z([]){close}; p")
+        }
+    }
+
+    /// A value small and shallow enough for every other limit, whose type nests `lists` deeper with each of `layers`
+    /// `S`. It is refused where `lists` times `layers` reaches `MAX_TY_DEPTH`, 64.
+    fn nesting_type(lists: usize, layers: usize) -> String {
+        let deeper = format!("{}T{}", "List<".repeat(lists), ">".repeat(lists));
+        let (open, close) = ("P::S(".repeat(layers), ")".repeat(layers));
+        format!("enum P<T> {{ Z(List<T>), S(P<{deeper}>) }} let p: P<Nat> = {open}P::Z([]){close}; p")
+    }
+
+    /// The printer stops at the limit on depth or at either one on types as it does at the one on size, so the refusal
+    /// names them all.
+    #[test]
+    fn a_reference_value_past_the_depth_or_a_type_limit_is_refused_by_every_limits_name() {
+        let deep = "enum N { Z, S(N) } let mut n = N::Z; for _i in 0..512 { n = N::S(n); } n";
+        for src in [deep.to_string(), doubling_type(Language::Redextape), nesting_type(1, 64)] {
+            let (out, err, outcome) = run_case("reference-print-limit", "p.rxt", &src, None);
+            assert_eq!(out, "", "{src}");
+            assert!(
+                err.ends_with(&format!(" ran and computed a value, {PRINT_LIMITS} the program's\n")),
+                "{src}: {err}"
+            );
+            assert!(matches!(outcome, Outcome::ToolFailed), "{src}: the tool's limit, not the program's: exit 2");
+        }
+        let (out, err, _) = run_case("reference-print-limit", "p.rxt", &nesting_type(1, 63), None);
+        assert_eq!(out, format!("{}Z([]){}\n", "S(".repeat(63), ")".repeat(63)), "one level less prints: {err}");
+    }
+
+    /// `reference` refuses to print a value past a limit that stops the tape's decode, so the refusal does not send the
+    /// reader there. Both programs are past a limit on types: a value nested past `MAX_VALUE_DEPTH` holds more heap
+    /// cells than a unary address can count, so this backend overflows on one before it decodes.
+    #[test]
+    fn a_tm_value_past_a_decode_limit_is_not_promised_from_another_backend() {
+        for src in [doubling_type(Language::Redextape), nesting_type(4, 16)] {
+            let (out, err, outcome) = run_case("tm-decode-limit", "p.rxt", &src, Some(Backend::Tm));
+            assert_eq!(out, "", "{src}");
+            assert_eq!(
+                err,
+                format!(
+                    "error: `--backend tm` cannot decode a result of type `P<Nat>` from the final tapes\n  \
+                     {DECODE_LIMITS} the program's\n"
+                ),
+                "{src}"
+            );
+            assert!(matches!(outcome, Outcome::ToolFailed), "{src}: the tool's limit, not the program's: exit 2");
+        }
+    }
+
     /// Normal order reduces under binders, so `fact` returned unapplied unfolds without end, each
     /// unfolding a level deeper. It stops at a cap as any program does, exit 1, the message names the
     /// cap that fired, and it says why a function can stop there.
@@ -1161,6 +1279,34 @@ mod tests {
         assert!(err.contains("MAX_TERM_DEPTH"), "the cap that fired must be named, got: {err}");
         assert!(err.contains("reduced under its binders"), "a function's cap must say why, got: {err}");
         assert!(matches!(outcome, Outcome::ProgramFailed));
+    }
+
+    /// The hint may not promise an answer from `reference`: that backend prints `fact` as a function, in the language's
+    /// own spelling, but gives up on a recursion that never ends and stops at an error.
+    #[test]
+    fn the_hint_after_a_capped_function_holds_where_reference_gives_no_answer() {
+        let cases = [
+            ("p.rxt", "fn fact(n: Nat) -> Nat { if n == 0 { 1 } else { n * fact(n - 1) } } fact", "<fn>", true),
+            ("p.rxt", "fn f(n: Nat) -> fn(Nat) -> Nat { f(n) } f(0)", "<fn>", false),
+            ("p.rxt", "let f: fn(Nat) -> Nat = head([]); f", "<fn>", false),
+            ("p.rxml", "let rec f (x : int) : int list = x :: f x let main = f", "<fun>", true),
+        ];
+        for (filename, src, function, answered) in cases {
+            let (out, err, outcome) = run_case("function-hint-lambda", filename, src, Some(Backend::Lambda));
+            assert_eq!(out, "", "{src}");
+            assert!(
+                err.ends_with(&format!(
+                    "\n  `--backend reference` does not reduce under a function: it prints one as `{function}`, if the \
+                     program ends without an error and within that backend's own limits\n"
+                )),
+                "{src}: {err}"
+            );
+            assert!(matches!(outcome, Outcome::ProgramFailed), "{src}");
+            let answer = if answered { format!("{function}\n") } else { String::new() };
+            let (out, err, outcome) = run_case("function-hint-reference", filename, src, Some(Backend::Reference));
+            assert_eq!(out, answer, "{src}: {err}");
+            assert_eq!(matches!(outcome, Outcome::Ran), answered, "{src}: {err}");
+        }
     }
 
     /// `head` and `tail` hold a diverging term in their nil branch, which reduction under a binder
@@ -1217,7 +1363,7 @@ mod tests {
                    if d { 2500 } else { if e { 2500 } else { if g { 2500 } else { 2500 } } } } } }";
         let (out, err, outcome) = run_case("closure-too-large", "p.rxt", src, Some(Backend::Lambda));
         assert_eq!(out, "", "a refused normal form must print nothing");
-        assert!(err.contains("too large to print"), "got: {err}");
+        assert!(err.contains("but it is too large to print\n"), "got: {err}");
         assert!(err.contains("MAX_NORMAL_FORM_BYTES"), "the message must name the tool's own limit, got: {err}");
         assert!(matches!(outcome, Outcome::ToolFailed), "the tool's limit, not the program's: exit 2");
     }
@@ -1233,7 +1379,7 @@ mod tests {
         let err = String::from_utf8(err).unwrap();
         assert!(out.is_empty(), "a refused normal form must print nothing");
         assert!(matches!(outcome, Outcome::ToolFailed), "the tool's limit, not the program's: exit 2");
-        assert!(err.contains("MAX_TERM_DEPTH"), "the message must name the depth cap, got: {err}");
+        assert!(err.contains("but it is too deep to print\n  `MAX_TERM_DEPTH`"), "the message must name depth: {err}");
     }
 
     /// The checked-in fixture is a real 464-line machine written by `examples/regen_fixtures.rs`
@@ -1533,24 +1679,24 @@ mod tests {
         );
     }
 
-    /// BUDGET, `.rxm` form — calls `report_rxm_decode` directly rather than driving a real decode to
-    /// `BudgetExhausted`. **Why this test does not pay for a real decode:** the `(pointer, type)` memo
+    /// BUDGET, `.rxm` form — calls `report_rxm_decode` directly rather than driving a real decode past
+    /// `MAX_DECODE_NODES`. **Why this test does not pay for a real decode:** the `(pointer, type)` memo
     /// collapses a heap of `n` cells sharing one spine across two nesting levels to linear regardless
     /// of the order the outer spine's heads arrive in — both PASS 1 and PASS 2 stop at a memo hit
     /// mid-spine, not only at nil (see `decode_word_ty`'s doc on `budget`), so neither the favorable
     /// (longest-suffix-first, `tails`-shaped) order nor the adversarial (increasing) order reaches the
     /// budget cheaply — see `a_nested_type_over_a_shared_spine_decodes_instead_of_refusing`'s own doc,
     /// which pins both. Reaching `MAX_DECODE_NODES` instead needs sharing spread ACROSS all
-    /// `MAX_TY_DEPTH` nesting depths, which takes roughly 312,000 heap cells. Reaching
-    /// `BudgetExhausted` at all means `spend` ran `MAX_DECODE_NODES` = 20,000,000 times, so
-    /// ~20,000,000 live `Value` nodes exist at the moment of refusal regardless of how few heap cells
-    /// built them — that memory cost is inherent to reaching the budget at all, not a property of any
-    /// fixture's cell count, so shrinking the CELL COUNT would not shrink it.
+    /// `MAX_TY_DEPTH` nesting depths, which takes roughly 312,000 heap cells. Running out of nodes
+    /// means `spend` ran `MAX_DECODE_NODES` = 20,000,000 times, so ~20,000,000 live `Value` nodes
+    /// exist at the moment of refusal regardless of how few heap cells built them — that memory cost is
+    /// inherent to reaching this limit, not a property of any fixture's cell count, so shrinking the
+    /// CELL COUNT would not shrink it.
     ///
     /// **What this costs:** the end-to-end path — a real file whose decode actually exhausts
     /// `MAX_DECODE_NODES` — is exercised nowhere in CI. This test pins only the mapping from
-    /// `DecodeFailure::BudgetExhausted` to this message and to `Outcome::ToolFailed`; it says nothing
-    /// about whether the decoder can still be driven to return that error at all.
+    /// `DecodeFailure::BudgetExhausted` to this message and to `Outcome::ToolFailed`. The limits on
+    /// depth and types answer the same error for a small file, and `tests/roundtrip.rs` drives those.
     #[test]
     fn an_rxm_artifact_that_exhausts_the_decode_budget_is_the_tools_limit() {
         let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -1565,9 +1711,13 @@ mod tests {
         let err = String::from_utf8(err).unwrap();
         assert!(out.is_empty(), "a budget-exhausted decode must print no value");
         assert!(matches!(outcome, Outcome::ToolFailed), "the tool's limit, not the program's: exit 2");
-        assert!(
-            err.contains("ran, but decoding its result ran out of decode budget"),
-            "the message must be this SITE's own wording, not merged with the `.tm` site's, got: {err}"
+        assert_eq!(
+            err,
+            format!(
+                "error: `p.rxm` ran and computed a result, but it or its type is too large or too deep to decode\n  \
+                 {DECODE_LIMITS} the file's\n"
+            ),
+            "the message must be this SITE's own wording, not merged with the `.tm` site's"
         );
         assert!(!err.contains("List<Nat>"), "the message must not blame the type, got: {err}");
     }
@@ -1592,10 +1742,9 @@ mod tests {
         assert!(out.is_empty(), "a too-large-to-print value must print no output");
         assert!(matches!(outcome, Outcome::ToolFailed), "the tool's limit, not the program's: exit 2");
         assert!(
-            err.contains("too large to print"),
-            "the message must say the value decoded but is too large to print, got: {err}"
+            err.ends_with(&format!(" decoded to a value, {PRINT_SIZE} the file's\n")),
+            "the message must name size alone, got: {err}"
         );
-        assert!(err.contains("MAX_PRINT_NODES"), "the message must name the tool's own limit, got: {err}");
         assert!(!err.contains("List<Nat>"), "the message must not blame the type, got: {err}");
     }
 
@@ -1619,16 +1768,16 @@ mod tests {
     }
 
     /// BUDGET, `.tm` form — the `.tm` sibling of the `.rxm` case above: calls `report_tm_decode`
-    /// directly with `Err(DecodeFailure::BudgetExhausted)` rather than driving a real decode there. See
-    /// that test's doc for why: the memo collapses a spine reached from any suffix, regardless of
-    /// order, so reaching `MAX_DECODE_NODES` needs sharing spread across all `MAX_TY_DEPTH` depths
-    /// instead — roughly 312,000 heap cells. Reaching the budget at all means ~20,000,000 live `Value`
+    /// directly with `Err(DecodeFailure::BudgetExhausted)` rather than driving a real decode past
+    /// `MAX_DECODE_NODES`. See that test's doc for why: the memo collapses a spine reached from any
+    /// suffix, regardless of order, so running out of nodes needs sharing spread across all
+    /// `MAX_TY_DEPTH` depths instead — roughly 312,000 heap cells — and means ~20,000,000 live `Value`
     /// nodes exist at that moment, however few heap cells built them.
     ///
     /// **What this costs:** as with the `.rxm` case, the end-to-end path — a real `.tm` file whose
     /// decode actually exhausts `MAX_DECODE_NODES` — is exercised nowhere in CI. This test pins only
     /// the mapping from `DecodeFailure::BudgetExhausted` to this message and to `Outcome::ToolFailed`,
-    /// not the threshold itself.
+    /// not the threshold itself. `tests/roundtrip.rs` drives the limits on types.
     #[test]
     fn a_tm_artifact_that_exhausts_the_decode_budget_is_the_tools_limit() {
         let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -1643,9 +1792,13 @@ mod tests {
         let err = String::from_utf8(err).unwrap();
         assert!(out.is_empty(), "a budget-exhausted decode must print no value");
         assert!(matches!(outcome, Outcome::ToolFailed), "the tool's limit, not the program's: exit 2");
-        assert!(
-            err.contains("tapes ran out of decode budget"),
-            "the message must be this SITE's own wording, not merged with the `.rxm` site's, got: {err}"
+        assert_eq!(
+            err,
+            format!(
+                "error: `m.tm`'s tapes hold a result, but it or its type is too large or too deep to decode\n  \
+                 {DECODE_LIMITS} the file's\n"
+            ),
+            "the message must be this SITE's own wording, not merged with the `.rxm` site's"
         );
         assert!(!err.contains("List<Nat>"), "the message must not blame the type, got: {err}");
     }
@@ -1667,10 +1820,9 @@ mod tests {
         assert!(out.is_empty(), "a too-large-to-print value must print no output");
         assert!(matches!(outcome, Outcome::ToolFailed), "the tool's limit, not the program's: exit 2");
         assert!(
-            err.contains("too large to print"),
-            "the message must say the value decoded but is too large to print, got: {err}"
+            err.ends_with(&format!(" decoded to a value, {PRINT_SIZE} the file's\n")),
+            "the message must name size alone, got: {err}"
         );
-        assert!(err.contains("MAX_PRINT_NODES"), "the message must name the tool's own limit, got: {err}");
         assert!(!err.contains("List<Nat>"), "the message must not blame the type, got: {err}");
     }
 
@@ -1700,10 +1852,9 @@ mod tests {
         assert!(out.is_empty(), "a too-large-to-print value must print no output");
         assert!(matches!(outcome, Outcome::ToolFailed), "the tool's limit, not the program's: exit 2");
         assert!(
-            err.contains("too large to print"),
-            "the message must say the value was computed but is too large to print, got: {err}"
+            err.ends_with(&format!(" computed a value, {PRINT_LIMITS} the program's\n")),
+            "the message must name every cause and limit, got: {err}"
         );
-        assert!(err.contains("MAX_PRINT_NODES"), "the message must name the tool's own limit, got: {err}");
     }
 
     /// `run_lambda_backend` sibling of the test above. See `print_lambda_value`'s doc: this site is
@@ -1725,10 +1876,9 @@ mod tests {
         assert!(out.is_empty(), "a too-large-to-print value must print no output");
         assert!(matches!(outcome, Outcome::ToolFailed), "the tool's limit, not the program's: exit 2");
         assert!(
-            err.contains("too large to print"),
-            "the message must say the value was decoded but is too large to print, got: {err}"
+            err.ends_with(&format!(" to a value, {PRINT_SIZE} the program's\n")),
+            "the message must name size alone, got: {err}"
         );
-        assert!(err.contains("MAX_PRINT_NODES"), "the message must name the tool's own limit, got: {err}");
     }
 
     /// `run_tm_backend` sibling of the test above. See `print_tm_value`'s doc: `decode_tape_ty_opaque` calls
@@ -1751,9 +1901,8 @@ mod tests {
         assert!(out.is_empty(), "a too-large-to-print value must print no output");
         assert!(matches!(outcome, Outcome::ToolFailed), "the tool's limit, not the program's: exit 2");
         assert!(
-            err.contains("too large to print"),
-            "the message must say the value was decoded but is too large to print, got: {err}"
+            err.ends_with(&format!(" to a value, {PRINT_SIZE} the program's\n")),
+            "the message must name size alone, got: {err}"
         );
-        assert!(err.contains("MAX_PRINT_NODES"), "the message must name the tool's own limit, got: {err}");
     }
 }

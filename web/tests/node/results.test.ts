@@ -184,7 +184,7 @@ describe('resultRows — refusals', () => {
     expect(
       find(resultRows({ lambda: undec, rxm: rxmOk, tm: tmOk, clif: CLIF_ABSENT, asm: ASM_ABSENT }), 'λ', 'value')
         ?.value,
-    ).toBe('no encoding for this type')
+    ).toBe('value or its type too large or too deep to decode')
   })
 })
 

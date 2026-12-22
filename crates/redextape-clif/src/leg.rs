@@ -191,7 +191,7 @@ impl ClifLeg {
 
     /// The run's answer: from the scout's end, else from the cursor's once it has ended, else `Unfinished`.
     /// A scout that paused has no answer, and the cursor may since have gone past it under a raised cap.
-    /// A function, bare or in a list, reads as `<fn>`, as the reference prints it.
+    /// A function, bare or in a list, reads as an opaque value, as the reference prints it.
     #[must_use]
     pub fn value(&self) -> Decoded {
         let runs = self.runs.borrow_dependent();

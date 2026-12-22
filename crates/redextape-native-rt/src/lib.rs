@@ -675,7 +675,7 @@ fn print_value_or_refuse(
     } else {
         // Too-large-to-print is a diagnostic → `err` (stderr), NOT `out`, for the same reason a decode
         // failure is: a caller grepping stdout for the result must never mistake a refusal for one.
-        let _ = writeln!(err, "internal: decoded result is too large to print");
+        let _ = writeln!(err, "the result is too large to print");
         4
     }
 }
@@ -707,13 +707,15 @@ pub(crate) fn print_outcome(
     // before ever calling `print_outcome`, and only ever passes `Some(outcome)` here) — kept as a
     // defensive exit-4 so `print_outcome` is total for any caller.
     let Some(o) = outcome else { return 4 };
-    // A function, bare or in a list, prints as `<fn>`, as `run --backend reference` prints it.
+    // A function, bare or in a list, prints as `<fn>`: every value here prints in redextape's spelling, whatever
+    // language it was compiled from.
     if let Some(v) = redextape_core::tm::decode_rxm_ty_opaque(&o, ty) {
         print_value_or_refuse(&v, ty, out, err)
     } else {
         // Decode failure is a diagnostic → `err` (stderr), NOT `out`, so it can't be mistaken
-        // for a value by a caller grepping stdout — exit 4.
-        let _ = writeln!(err, "internal: could not decode result");
+        // for a value by a caller grepping stdout — exit 4. "May", because the decoder answers `None`
+        // for a result that does not fit its type too, which is a compiler defect.
+        let _ = writeln!(err, "the result could not be decoded: it or its type may be too large or too deep");
         4
     }
 }
@@ -1266,7 +1268,38 @@ mod tests {
             super::print_outcome(Some(RxmOutcome { result: 7, heap: vec![] }), false, &Ty::Bool, &mut out, &mut err);
         assert_eq!(code, 4);
         assert!(out.is_empty(), "decode failure must write NOTHING to stdout");
-        assert_eq!(String::from_utf8(err).unwrap(), "internal: could not decode result\n");
+        assert_eq!(
+            String::from_utf8(err).unwrap(),
+            "the result could not be decoded: it or its type may be too large or too deep\n"
+        );
+    }
+
+    /// A value nested past `MAX_VALUE_DEPTH`, one whose types cost too much to expand and one whose types nest past
+    /// `MAX_TY_DEPTH` each stop the decode, so nothing reaches `out` and the line names size and depth.
+    #[test]
+    fn print_outcome_refuses_a_value_past_each_decode_limit() {
+        use redextape_core::tm::{RxmRun, lower_program, run_rxm};
+        let layered = |field: &str, layers: usize| {
+            let (open, close) = ("P::S(".repeat(layers), ")".repeat(layers));
+            format!("enum P<T> {{ Z(List<T>), S(P<{field}>) }} let p: P<Nat> = {open}P::Z([]){close}; p")
+        };
+        let deep = "enum N { Z, S(N) } let mut n = N::Z; for _i in 0..512 { n = N::S(n); } n".to_string();
+        for (src, code, refused) in [
+            (deep, 4, true),
+            (layered("(T, T)", 12), 4, true),
+            (layered("List<T>", 64), 4, true),
+            (layered("List<T>", 63), 0, false),
+        ] {
+            let program = redextape_core::parser::parse(&src).0.unwrap();
+            let ty = redextape_core::typeck::result_type(&program).unwrap();
+            let rxm = lower_program(&redextape_core::desugar::desugar(&program)).unwrap();
+            let RxmRun::Ran(outcome) = run_rxm(&rxm, DEFAULT_CAPS) else { panic!("{src} must run to its end") };
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            assert_eq!(super::print_outcome(Some(outcome), false, &ty, &mut out, &mut err), code, "{src}");
+            assert_eq!(out.is_empty(), refused, "{src}");
+            let want = "the result could not be decoded: it or its type may be too large or too deep\n";
+            assert_eq!(String::from_utf8(err).unwrap(), if refused { want } else { "" }, "{src}");
+        }
     }
 
     /// The same fixture `redextape-cli/src/run.rs` and `redextape-wasm`'s `session.rs` tests use: 64
@@ -1297,7 +1330,7 @@ mod tests {
         let code = super::print_value_or_refuse(&tiny_but_logically_enormous_dag(), &Ty::Var(0), &mut out, &mut err);
         assert_eq!(code, 4);
         assert!(out.is_empty(), "a too-large-to-print value must write nothing to stdout");
-        assert_eq!(String::from_utf8(err).unwrap(), "internal: decoded result is too large to print\n");
+        assert_eq!(String::from_utf8(err).unwrap(), "the result is too large to print\n");
     }
     /// `rt_fail` latches the message at its ordinal, the program's `k`th `fail` in pc order, and
     /// answers the word a faulted call answers.
@@ -1367,7 +1400,7 @@ mod tests {
             (0, "integer overflow"),
             (1, "division by zero"),
             (2, "remainder by zero"),
-            (3, "cannot convert negative Int to Nat"),
+            (3, "cannot convert a negative integer to a natural number"),
             (99, "unknown trap code 99"),
         ] {
             let mut r = rt();

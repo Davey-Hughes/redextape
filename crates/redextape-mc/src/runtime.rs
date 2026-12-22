@@ -317,7 +317,7 @@ mod tests {
             (0, "integer overflow"),
             (1, "division by zero"),
             (2, "remainder by zero"),
-            (3, "cannot convert negative Int to Nat"),
+            (3, "cannot convert a negative integer to a natural number"),
         ] {
             let mut rt = NativeRuntime::new(DEFAULT_CAPS, 16, Ty::Int, Language::Redextape);
             let trapped = rt.call(14, code, 0).unwrap();

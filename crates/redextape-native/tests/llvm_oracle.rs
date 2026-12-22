@@ -1855,11 +1855,15 @@ fn llvm_signed_rxm_matches_cranelift_and_rxm_at_every_opt_level() {
             assert_ends_alike(&ll, &rxm, &format!("llvm {label} at {opt:?}"));
         }
     }
-    let want_faults: BTreeSet<String> =
-        ["cannot convert negative Int to Nat", "division by zero", "integer overflow", "remainder by zero"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
+    let want_faults: BTreeSet<String> = [
+        "cannot convert a negative integer to a natural number",
+        "division by zero",
+        "integer overflow",
+        "remainder by zero",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
     assert_eq!(seen_faults, want_faults, "all four rt_trap fault texts must be exercised");
 
     for (label, prog) in common::signed_repeated_register_programs() {
@@ -2738,6 +2742,7 @@ fn llvm_signed_frontends_agree_and_fault() {
     let value_cases = [
         (Language::Redextape, "3 - 5", Value::Int(-2)),
         (Language::Redextape, "-9223372036854775808", Value::Int(i64::MIN)),
+        (Language::Redextape, "\"-9223372036854775808\".parse_int()", Value::Int(i64::MIN)),
         (Language::Redextape, "(-7 / 2, -7 % 2)", Value::list_of_ints(&[-3, -1])),
         (Language::Redextape, "match -2 { -1 => 1, -2 => 2, _ => 3 }", Value::Int(2)),
         (Language::C, "int main() { return 3 - 5; }", Value::Int(-2)),
@@ -2762,15 +2767,18 @@ fn llvm_signed_frontends_agree_and_fault() {
         (Language::Redextape, "9223372036854775807 + 1", "integer overflow"),
         (Language::Redextape, "7 / 0", "division by zero"),
         (Language::Redextape, "7 % 0", "remainder by zero"),
-        (Language::Redextape, "nat(-1)", "cannot convert negative Int to Nat"),
+        (Language::Redextape, "nat(-1)", "cannot convert a negative integer to a natural number"),
+        (Language::Redextape, "\"9223372036854775808\".parse_int()", "integer overflow"),
+        (Language::Redextape, "\"-9223372036854775809\".parse_int()", "integer overflow"),
+        (Language::Redextape, "\"99999999999999999999\".parse_int()", "integer overflow"),
         (Language::C, "int main() { return 9223372036854775807 + 1; }", "integer overflow"),
         (Language::C, "int main() { return 7 / 0; }", "division by zero"),
         (Language::C, "int main() { return 7 % 0; }", "remainder by zero"),
-        (Language::C, "nat main() { return (nat)(-1); }", "cannot convert negative Int to Nat"),
+        (Language::C, "nat main() { return (nat)(-1); }", "cannot convert a negative integer to a natural number"),
         (Language::Ml, "let main = 9223372036854775807 + 1", "integer overflow"),
         (Language::Ml, "let main = 7 / 0", "division by zero"),
         (Language::Ml, "let main = 7 mod 0", "remainder by zero"),
-        (Language::Ml, "let main = nat (-1)", "cannot convert negative Int to Nat"),
+        (Language::Ml, "let main = nat (-1)", "cannot convert a negative integer to a natural number"),
     ];
     for (language, src, want) in fault_cases {
         let reference = run_in(language, src);

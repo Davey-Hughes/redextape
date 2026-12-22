@@ -883,9 +883,9 @@ pub(crate) const MAX_DECODE_NODES: usize = 4 * DEFAULT_CAPS.heap as usize;
 ///
 /// **Mismatch is a claim about the DATA, never about the budget — and vice versa.** `Ty::Nat` and
 /// `Ty::Unit` never mismatch (any word is a valid `Nat`; `Unit` ignores the word entirely), so every
-/// failure they can produce is `BudgetExhausted`. Every OTHER failure arm — an out-of-range `Bool` word, an
-/// unrepresentable or out-of-bounds heap pointer (a function's too), a chain that never reaches nil (a cyclic heap or
-/// env), a closure check failing, a `Fun` a refusing decode meets, a `Var` — is `Mismatch`, none touching `budget`.
+/// failure they can produce is `BudgetExhausted`. Every OTHER arm but the limits on depth and types — an out-of-range
+/// `Bool` word, a bad heap pointer (a function's too), a chain that never reaches nil (a cyclic heap or env), a closure
+/// check failing, a `Fun` a refusing decode meets, a `Var` — is `Mismatch`, none touching `budget`.
 ///
 /// **Tagged at the point of detection, not inferred from `budget` afterward.** Returning
 /// `Option<Value>` from `decode_word_ty` and having the caller read `budget` after a `None` —
@@ -904,8 +904,9 @@ pub enum DecodeFailure {
     /// file's lie. Read from the tool's own runs, by an `_opaque` decode or under a function witness,
     /// a word that addresses no heap cell would be a lowering defect.
     Mismatch,
-    /// The decode's node, container depth or named-type instantiation limit was reached.
-    /// The declared type may be entirely truthful: this is the tool's limit.
+    /// The decode built past `MAX_DECODE_NODES`, or met a value nested past `MAX_VALUE_DEPTH` or one whose named
+    /// types nest too deep or cost too much to expand. The declared type may be entirely truthful: this is the
+    /// tool's limit.
     BudgetExhausted,
 }
 
@@ -926,8 +927,8 @@ fn spend(budget: &mut usize) -> Result<(), DecodeFailure> {
 /// # Errors
 ///
 /// `DecodeFailure::Mismatch` if `outcome`'s data does not have the shape `ty` claims — the file's own
-/// fault. `DecodeFailure::BudgetExhausted` if `MAX_DECODE_NODES` ran out on an otherwise-truthful
-/// decode — this tool's limit, not the file's.
+/// fault. `DecodeFailure::BudgetExhausted` if an otherwise-truthful decode passed one of the limits that
+/// variant lists — this tool's limit, not the file's.
 pub fn decode_rxm_ty_reason(outcome: &RxmOutcome, ty: &Ty) -> Result<Value, DecodeFailure> {
     let mut budget = MAX_DECODE_NODES;
     decode_word_ty(outcome.result, &outcome.heap, ty, Functions::Refuse, SignedRepr::TwosComplement, &mut budget)
@@ -947,7 +948,7 @@ pub fn decode_rxm_ty_opaque(outcome: &RxmOutcome, ty: &Ty) -> Option<Value> {
 /// What `redextape run` decodes a `.rxm` file's result with: a halted run's `rr` and heap, each word
 /// with the tag the run gave it (`trace::RxmCursor`'s `rr_tag` and `heap_tags`). A function prints as
 /// `<fn>` once `decode_closure` finds it laid out, and made, as a compiled closure is; a header that
-/// lies is still told apart from this tool's budget running out.
+/// lies is still told apart from a value past one of this tool's limits.
 ///
 /// # Errors
 ///
@@ -1066,12 +1067,12 @@ struct DecodeCx<'a> {
 ///   `budget` to `0` before this cyclic `List` is ever reached, `decode_word_ty` returns
 ///   `BudgetExhausted` for THAT element and the whole decode fails there, via `?`, without this arm
 ///   ever running: the cycle is never walked, so it cannot "win" a `Mismatch` it never gets to claim.
-///   That is the only route: a sibling that leaves `budget` merely LOW rather than fully exhausted does
-///   not stop this arm from reaching its own cycle bound, because PASS 1's own exhaustion, if any, is
-///   deferred until the walk finishes — so a cycle reached with any amount of budget remaining,
-///   including exactly `0`, still wins its `Mismatch`. A cycle is guaranteed to win against its own
-///   cost always; the only way to see `BudgetExhausted` instead is for an earlier sibling to exhaust
-///   `budget` completely first (driving it negative via `?`), so this arm never runs at all.
+///   A sibling that leaves `budget` merely LOW does not stop this arm from reaching its own cycle bound,
+///   because PASS 1's own exhaustion, if any, is deferred until the walk finishes — so a cycle reached
+///   with any amount of budget remaining, including exactly `0`, still wins its `Mismatch`.
+///   `BudgetExhausted` answers instead only where the decode stops before that walk: at an earlier
+///   sibling, or a value around the list, that exhausts `budget` or is past a limit on depth or types,
+///   or at a cyclic list that is itself nested past `MAX_VALUE_DEPTH`.
 /// - `budget` bounds SIZE. It is decremented once per constructed `Value` node (every `Nat`/`Bool`/
 ///   `Unit`/function leaf and every `Cons`), via `spend`; a memo hit (see `TyMemo`) returns a clone
 ///   of a node already paid for and spends nothing. Decode fails with `BudgetExhausted` once `budget`

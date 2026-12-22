@@ -60454,3 +60454,49 @@ slow tier, one that mixes slow and fast tests, one with tests behind `arm64`, an
 - **The script has no self-test.** Its arms were checked with 113 cases on throwaway commits, with `cargo` and
   `check-all.sh` stubbed, and those cases are not in the repository.
 - **bash 3.2 was not run**, only read for.
+
+#### `parse_int` RUNS ON λ AND UNARY, AND MESSAGES NAME THE RIGHT TYPES AND LIMITS (2026-12-22 UTC, branch `signed-ints-followups`, branched from `main` at `76ef40fe` (#346), rebased onto `ebf91060` (#350))
+
+PR 1 of `docs/superpowers/plans/2026-12-21-signed-ints-followups.md` (design
+`docs/superpowers/specs/2026-12-21-signed-ints-followups-design.md`) closes three gaps that signed integers PR 6 listed.
+
+##### WHAT LANDED
+
+- **`parse_int` runs on λ and the unary machine.** Both refused its overflow check, which held the smallest and largest
+  `Int`. The check is gone, and `Int` arithmetic stops with `integer overflow`, now the whole message. Tests run six
+  values and four refusals on the interpreter, λ and every Turing machine, and the smallest `Int` and three numbers past
+  the range on the native backends.
+- **The design's figures, from 2026-12-21 at `0cf582bb`.** `"-12"` parses on the interpreter, λ, unary and binary at
+  `-O0`. `"-123"` does on λ and binary, and overflows unary's field. The smallest and largest `Int` parse on the
+  interpreter, where one past either is `integer overflow`. In binary, both and the largest plus one hit the step limit.
+- **Still out of reach:** unary holds -32 to 31, and λ stops on a number a little under its 2,996 literal limit
+  (`"2800"` parses, `"2900"` doesn't). In binary, `"123456789"` passes the step limit without `-O`, and numbers of 16
+  digits or more do even at `-O 2`. Without `-O`, a few short calls in one program can in unary.
+- **rxML prints `Some (-1)`,** which reads back. `Some -1` is a subtraction to its parser.
+- **Messages no longer misname number types.** At run time every language says "cannot convert a negative integer to a
+  natural number", and the message for a literal out of range says `int` in rxC and rxML. The `int` and `nat` hovers of
+  redextape and rxML say "integer" and "natural number"; both are keywords in rxC, with no hover. rxC says `Nat` "is
+  reserved by compiled headers", not that it is a built-in type.
+- **The reviews added work the design did not ask for.** Messages about a value that can't be shown name the limits that
+  can cause it (size, depth, types, or size alone once it has decoded) in the CLI and its README, native executables and
+  the site. Help and README show a function as `<fn>`, or `<fun>` in rxML. A capped λ run's hint promises no answer from
+  `reference`.
+- **Two comment budgets went down,** `crates/redextape-core` from 0.3078 to 0.2116 and `crates/redextape-wire` from
+  0.6812 to 0.6604. `check-comments` asks this of a branch that removes comment lines from an area well under its
+  budget. Core's share was already 0.2116 on `main`.
+
+##### CHECKS
+
+At `bf1daf31`, each exits 0. `scripts/check-scoped.sh origin/main..HEAD` ran the whole base tier: 4,034 workspace tests
+and 2,964 for core with `ts`. `check-all.sh --llvm-only` ran 323, 55 and 66, and `--browser-only` 29. In `web/`, six
+wasm builds, the typecheck, 80 node tests and the 35 of `worker.test.ts` pass. CI runs the slow tier.
+
+##### WHAT WAS NOT DONE
+
+- **PR 2 of the plan,** which covers unary's tests, two examples on every leg and `state_cost_probe`.
+- **A λ result past a decode limit whose type holds a function** prints λ text with exit 0.
+- **`run --backend tm` says "the program is fine"** when a program that never ends overflows the tape.
+- **Docs and messages:** `docs/language.md` doesn't name the interpreter's step and depth limits. `docs/architecture.md`
+  says `if let _ = panic("head") { 1 } else { 2 }` gives 1 on λ, where the CLI stops at the step limit. `lint` and
+  `emit` name `.rxt` alone as a program.
+- **No end-to-end test has a `.tm` file whose value is past the depth limit.** The one tried hits the step limit.

@@ -637,8 +637,8 @@ impl Session {
     /// # Errors
     ///
     /// Returns `Err` only if `to_value` cannot marshal the decoded result; not expected for the
-    /// types this crate marshals. The interpreter's own failure modes (budget exhaustion, a value too
-    /// logically large to print) are not errors here — they arrive as `Decoded::Fault`/
+    /// types this crate marshals. The interpreter's own failure modes (budget exhaustion, a value past
+    /// a limit on printing) are not errors here — they arrive as `Decoded::Fault`/
     /// `Decoded::TooLargeToPrint`.
     #[wasm_bindgen]
     pub fn evaluate(&self) -> Result<JsValue, JsValue> {

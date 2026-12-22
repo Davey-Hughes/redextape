@@ -46,7 +46,7 @@ pub enum Value {
     Builtin(Builtin),
     /// A function as a backend that cannot look inside one reports it. A machine leg holds a closure as
     /// a tag and an environment, and the λ backend as a term, and neither names the source function in
-    /// a form the other legs share, so every backend reports the same opaque `<fn>`. The reference
+    /// a form the other legs share, so every backend reports this one opaque value. The reference
     /// interpreter never builds one: `observable` turns its `Closure` or `Builtin` into this, which is
     /// what lets the oracles compare a function-typed result across backends.
     Function,
@@ -280,10 +280,10 @@ impl Value {
 /// changeable and bound different quantities.
 pub const MAX_PRINT_NODES: usize = 20_000_000;
 
-/// The most values of declared types one path from a value's root may pass through, counting the outermost: a chain
-/// of 511 `S` around a `Z` is read and printed, and one of 512 is refused.
+/// The most containers one path from a value's root may pass through, counting the outermost: a chain of 511 `S`
+/// around a `Z` is read and printed, and one of 512 is refused.
 ///
-/// A container costs one level whether it is a named value, list or tuple. Walking along a spine
+/// A container is a named value, a list or a tuple, and each costs one level. Walking along a spine
 /// is iterative and adds no depth; descending into its elements or fields does.
 pub const MAX_VALUE_DEPTH: usize = 512;
 
@@ -310,7 +310,8 @@ pub(crate) fn type_bounds_value_depth(root: &Ty) -> bool {
 /// Canonical text shared by all backends. `ty` distinguishes values with the same representation,
 /// such as a string and a list, or a variant and the pair that stores it. A shape that does not
 /// fit `ty` prints untyped. Function values are always opaque (`<fn>`).
-/// Returns `None` if the size, container depth or named-type instantiation exceeds its budget.
+/// Returns `None` for a value past `budget` or nested past `MAX_VALUE_DEPTH`, or one whose named types nest too deep
+/// or cost too much to expand.
 #[must_use]
 pub fn format_value_capped(v: &Value, ty: &Ty, budget: usize) -> Option<String> {
     format_value_spelled(v, ty, budget, &Spelling::REDEXTAPE)
@@ -454,8 +455,8 @@ fn fmt_into(
     true
 }
 
-/// A value of the named type `ty` as its variant or record, `Some(false)` when `budget` runs out or a field nests too
-/// deep. `None` when the value does not fit the definition (no definition, a tag with no variant, a field count
+/// A value of the named type `ty` as its variant or record, `Some(false)` past any limit `format_value_capped` names.
+/// `None` when the value does not fit the definition (no definition, a tag with no variant, a field count
 /// other than the variant's), so the caller prints it untyped, nothing written and nothing more charged.
 #[expect(clippy::too_many_arguments, reason = "the walk's state, as `fmt_into` takes it")]
 fn fmt_named(
@@ -527,8 +528,12 @@ fn fmt_named(
             if !fmt_into(h, parts.get(i), out, budget, unfold, depth + 1, fields_spelling) {
                 return Some(false);
             }
-            // A lone field that is itself an application keeps it whole: `Some (Some 3)`.
-            if single && out[start..].starts_with(|c: char| c.is_ascii_uppercase()) && out[start..].contains(' ') {
+            // A lone field that is an application or a negative number stays one argument only in
+            // parentheses: `Some (Some 3)`, `Some (-1)`.
+            let text = &out[start..];
+            if single
+                && (text.starts_with('-') || (text.starts_with(|c: char| c.is_ascii_uppercase()) && text.contains(' ')))
+            {
                 out.insert(start, '(');
                 out.push(')');
             }

@@ -522,7 +522,12 @@ fn signed_rxm_programs_agree_with_rxm_and_keep_unsigned_clif_display() {
     }
     assert_eq!(
         seen_faults.into_iter().collect::<Vec<_>>(),
-        ["cannot convert negative Int to Nat", "division by zero", "integer overflow", "remainder by zero",]
+        [
+            "cannot convert a negative integer to a natural number",
+            "division by zero",
+            "integer overflow",
+            "remainder by zero",
+        ]
     );
 
     let neg3 = parse_ok("ili-neg3-state", "\tili\trr, #-3\n\thalt\n");

@@ -714,7 +714,7 @@ fn ml_unary_minus_ocaml_precedence_and_patterns() {
 
     let (bad, diags) = Language::Ml.parse("let main = match x with -9223372036854775809 -> 0 | _ -> 1", ParseFor::Run);
     assert!(bad.is_none());
-    assert_eq!(diags[0].message, "integer literal `-9223372036854775809` is out of range for `Int`");
+    assert_eq!(diags[0].message, "integer literal `-9223372036854775809` is out of range for `int`");
 
     let p = program("let f (x : int) : int = -x\nlet main = f 1");
     let Stmt::Let { ty: Some(ret), value: Expr::Lambda { params, .. }, .. } = &p.block.stmts[0] else {

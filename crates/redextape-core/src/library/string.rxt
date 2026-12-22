@@ -65,15 +65,10 @@ fn parse_int(s: String) -> Int {
             d = d + 1;
         }
         let digit = int(d);
+        // Built on its own side of zero: the smallest `Int` has no positive counterpart to negate.
         if neg {
-            if total < (-9223372036854775808 + digit) / 10 {
-                panic("parse_int: integer overflow");
-            }
             total = total * 10 - digit;
         } else {
-            if total > (9223372036854775807 - digit) / 10 {
-                panic("parse_int: integer overflow");
-            }
             total = total * 10 + digit;
         };
         rest = tail(rest);

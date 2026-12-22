@@ -741,18 +741,20 @@ fn parse_int_handles_valid_negative_min_overflow_empty_and_bare_minus() {
         ("\"-42\".parse_int()", -42),
         ("\"9223372036854775807\".parse_int()", i64::MAX),
         ("\"-9223372036854775808\".parse_int()", i64::MIN),
+        ("\"-0\".parse_int()", 0),
+        ("\"007\".parse_int()", 7),
     ] {
         assert_eq!(redextape_core::run(src).ok(), Some(Value::Int(want)), "{src}");
     }
-    for (src, needle) in [
+    for (src, want) in [
         ("\"9223372036854775808\".parse_int()", "integer overflow"),
         ("\"-9223372036854775809\".parse_int()", "integer overflow"),
-        ("\"\".parse_int()", "empty string"),
-        ("\"-\".parse_int()", "missing digits"),
-        ("\"12a\".parse_int()", "not a digit"),
+        ("\"\".parse_int()", "parse_int: empty string"),
+        ("\"-\".parse_int()", "parse_int: missing digits"),
+        ("\"12a\".parse_int()", "parse_int: not a digit"),
     ] {
         let got = redextape_core::run(src);
-        assert!(matches!(&got, Err(RunError::Runtime(e)) if e.message.contains(needle)), "{src}: {got:?}");
+        assert!(matches!(&got, Err(RunError::Runtime(e)) if e.message == want), "{src}: {got:?}");
     }
 }
 

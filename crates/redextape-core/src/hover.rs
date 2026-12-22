@@ -553,8 +553,8 @@ fn builtin(language: Language, name: &str) -> Option<(String, &'static str)> {
         "string" => "The string a list of characters spells.",
         "code" => "A character's code point, as a number.",
         "char" => "The character with a code point. Any number is accepted, including one no character has.",
-        "int" => "Converts a Nat to an Int. Faults on overflow.",
-        "nat" => "Converts an Int to a Nat. Faults on a negative Int.",
+        "int" => "Converts a natural number to an integer. Faults on overflow.",
+        "nat" => "Converts an integer to a natural number. Faults on a negative one.",
         _ => return None,
     };
     let signature = match language {
@@ -1094,6 +1094,18 @@ c\n";
             let src = format!("{name}\n");
             let a = rxt_with_nav(&src, 0).unwrap_or_else(|| panic!("no hover for builtin `{name}`"));
             assert!(!a.lines.is_empty(), "builtin `{name}` has a signature and no line");
+        }
+    }
+
+    #[test]
+    fn the_conversions_hover_with_the_same_words_in_redextape_and_rxml() {
+        for (name, line) in [
+            ("int", "Converts a natural number to an integer. Faults on overflow."),
+            ("nat", "Converts an integer to a natural number. Faults on a negative one."),
+        ] {
+            let rxt = rxt_with_nav(&format!("{name}(3)\n"), 0).expect("a hover in redextape");
+            let ml = ml_at(&format!("let main = {name} 3\n"), name, 0).expect("a hover in rxML");
+            assert_eq!((rxt.lines, ml.lines), (vec![line.to_string()], vec![line.to_string()]), "{name}");
         }
     }
 

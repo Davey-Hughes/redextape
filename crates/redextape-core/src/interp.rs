@@ -634,11 +634,11 @@ mod tests {
         assert_eq!(apply_builtin(Builtin::IntToNat, &[Value::Int(i64::MAX)]), Ok(Value::Nat(i64::MAX as u64)));
         assert_eq!(
             apply_builtin(Builtin::IntToNat, &[Value::Int(-1)]),
-            Err(RuntimeError::new("cannot convert negative Int to Nat"))
+            Err(RuntimeError::new("cannot convert a negative integer to a natural number"))
         );
         assert_eq!(
             apply_builtin(Builtin::IntToNat, &[Value::Int(i64::MIN)]),
-            Err(RuntimeError::new("cannot convert negative Int to Nat"))
+            Err(RuntimeError::new("cannot convert a negative integer to a natural number"))
         );
         let roundtrip = Core::Apply(
             g.fresh(),

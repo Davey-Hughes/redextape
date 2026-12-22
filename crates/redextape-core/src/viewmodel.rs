@@ -370,9 +370,9 @@ pub struct RxmBox {
 /// following a cell's head and its tail wherever that word is tagged `List` (the list results design). A heap panel
 /// lights them: each cell's tail and, for a list of lists, its head. A closure is a list-tagged cons too, of its tag
 /// and its environment, so from a function the walk also takes in its closure's cell, its environment's and the lists
-/// it captures, none of which the opaque `<fn>` shows. A view marks only a result its leg decodes and prints, so not
-/// a list too large to print, and cells for a result no view marks would sit unlit with nothing to say why. So a leg
-/// carries the cells only for a result it decodes and prints, whose type holds no function (`cells_light`).
+/// it captures, none of which the opaque function value shows. A view marks only a result its leg decodes and prints,
+/// so not a list too large to print, and cells for a result no view marks would sit unlit with nothing to say why. So a
+/// leg carries the cells only for a result it decodes and prints, whose type holds no function (`cells_light`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -848,10 +848,10 @@ fn walk_by_ty(root: u64, ty: &Ty, cells: &[(u64, u64)]) -> (BTreeSet<usize>, usi
 }
 
 /// Whether a result of type `ty` may light the heap cells it reaches: a type that holds a function nowhere, bare or as
-/// a list's element or a tuple's part at any depth. A function reads as one `<fn>`, which names no cell, while the walk from it reaches
-/// its closure's cell, its environment's and every list the environment holds (`ResultCells`): lit, they would point at
-/// what the readout does not show. So such a result's word is marked and no cell of it lit, a list of functions' spine
-/// included. The rxm, TM, clif and asm legs each ask it before they carry a result's cells.
+/// a list's element or a tuple's part at any depth. A function reads as one opaque value, which names no cell, while
+/// the walk from it reaches its closure's cell, its environment's and every list the environment holds (`ResultCells`):
+/// lit, they would point at what the readout does not show. So such a result's word is marked and no cell of it lit, a
+/// list of functions' spine included. The rxm, TM, clif and asm legs each ask it before they carry a result's cells.
 #[must_use]
 ///
 /// A named type's definitions are read from `ty`'s own `WithDefs`, each once, as `ty::holds_function` says.

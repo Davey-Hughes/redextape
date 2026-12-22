@@ -344,10 +344,15 @@ fn assert_three_way_diverges(src: &str) {
 
 /// Assert λ and the unary, binary and symbolic TMs all hit cap on a faulting `Core` program.
 fn assert_core_backends_diverge(label: &str, core: &Core) {
-    let lambda = run_lambda(core, 20_000);
-    let tm = run_tm_fitted(core, &Unary::default(), TmCaps { steps: 20_000, cells: 20_000 }).0;
-    let btm = run_tm_fitted(core, &Binary::default(), TmCaps { steps: 20_000, cells: 20_000 }).0;
-    let stm = symbolic_leg(label, core, TmCaps { steps: 20_000, cells: 20_000 });
+    assert_core_backends_diverge_within(label, core, 20_000, TmCaps { steps: 20_000, cells: 20_000 });
+}
+
+/// `assert_core_backends_diverge` with λ stopped after `reductions` steps and every TM at `caps`.
+fn assert_core_backends_diverge_within(label: &str, core: &Core, reductions: u64, caps: TmCaps) {
+    let lambda = run_lambda(core, reductions);
+    let tm = run_tm_fitted(core, &Unary::default(), caps).0;
+    let btm = run_tm_fitted(core, &Binary::default(), caps).0;
+    let stm = symbolic_leg(label, core, caps);
     match (lambda, tm, btm, stm) {
         (LambdaRun::HitCap, TmRun::HitCap, TmRun::HitCap, SymbolicRun::HitCap) => {}
         (l, t, b, s) => panic!(
@@ -364,20 +369,25 @@ fn assert_three_way_diverges_in(language: Language, src: &str) {
 
 /// `assert_three_way_diverges_in` with `src` parsed under `options`.
 fn assert_three_way_diverges_with(language: Language, options: Options, src: &str) {
+    assert_three_way_diverges_within(language, options, src, 20_000, TmCaps { steps: 20_000, cells: 20_000 });
+}
+
+/// `assert_three_way_diverges_with` with λ stopped after `reductions` steps and every TM at `caps`.
+fn assert_three_way_diverges_within(language: Language, options: Options, src: &str, reductions: u64, caps: TmCaps) {
     let reference = run_with(language, options, src);
     let core = desugar(&parsed_with(language, options, src, &reference));
     assert_mints_no_bindable_name(language, src, &core);
     if !matches!(reference, Err(RunError::Runtime(_))) {
-        let lambda = run_lambda(&core, 20_000);
-        let tm = run_tm_fitted(&core, &Unary::default(), TmCaps { steps: 20_000, cells: 20_000 }).0;
-        let btm = run_tm_fitted(&core, &Binary::default(), TmCaps { steps: 20_000, cells: 20_000 }).0;
-        let stm = symbolic_leg(src, &core, TmCaps { steps: 20_000, cells: 20_000 });
+        let lambda = run_lambda(&core, reductions);
+        let tm = run_tm_fitted(&core, &Unary::default(), caps).0;
+        let btm = run_tm_fitted(&core, &Binary::default(), caps).0;
+        let stm = symbolic_leg(src, &core, caps);
         panic!(
             "expected reference/λ/every TM leg to diverge on {src}:\n  reference={reference:?}\n  lambda={lambda:?}\n  unary-tm={tm:?}\n  binary-tm={btm:?}\n  \
              symbolic-tm={stm:?}"
         );
     }
-    assert_core_backends_diverge(src, &core);
+    assert_core_backends_diverge_within(src, &core, reductions, caps);
 }
 
 /// A program the λ backend refuses to lower in v1 (`LowerError`),
@@ -5256,6 +5266,10 @@ const STRING_OP_FAULT_DEMOS: &[&str] = &["\"4:\".parse_nat()", "\"-1\".parse_nat
 /// overflows and the binary TM hits the step cap.
 const STRING_OP_WIDE_DEMOS: &[&str] = &["\"18446744073709551615\".parse_nat()", "\"18446744073709551616\".parse_nat()"];
 
+/// `parse_int` faults: a sign it does not read, a bare `-`, the empty string and a character just past `'9'`.
+const PARSE_INT_FAULT_DEMOS: &[&str] =
+    &["\"+5\".parse_int()", "\"-\".parse_int()", "\"\".parse_int()", "\"1:\".parse_int()"];
+
 #[test]
 fn three_way_oracle_on_string_operators_and_methods() {
     for src in STRING_OP_DEMOS {
@@ -5327,6 +5341,32 @@ fn parse_nat_faults_fault_from_their_files() {
         "parse_nat: not a digit",
         "parse_nat: not a digit",
         "parse_nat: empty string",
+    ]) {
+        assert!(matches!(run(src), Err(RunError::Runtime(e)) if e.message == want), "{src}");
+        assert_faults_from_its_files(src);
+    }
+}
+
+/// A parse that is only slow stops at the caps just as a fault does, so valid inputs as long as these have to
+/// finish within the same caps.
+#[test]
+fn parse_int_faults_diverge_on_all_backends() {
+    for src in ["\"-5\".parse_int()", "\"5\".parse_int()", "\"19\".parse_int()"] {
+        assert_three_way(src);
+    }
+    for src in PARSE_INT_FAULT_DEMOS {
+        let (language, options) = (Language::Redextape, Options::default());
+        assert_three_way_diverges_within(language, options, src, MAX_REDUCTION_STEPS, TM_DEFAULT_CAPS);
+    }
+}
+
+#[test]
+fn parse_int_faults_fault_from_their_files() {
+    for (src, want) in PARSE_INT_FAULT_DEMOS.iter().zip([
+        "parse_int: not a digit",
+        "parse_int: missing digits",
+        "parse_int: empty string",
+        "parse_int: not a digit",
     ]) {
         assert!(matches!(run(src), Err(RunError::Runtime(e)) if e.message == want), "{src}");
         assert_faults_from_its_files(src);
@@ -5695,6 +5735,7 @@ const SWEPT: &[(&str, &[&str], Read)] = &[
     ("STRING_OP_LAMBDA_REFUSED_DEMOS", STRING_OP_LAMBDA_REFUSED_DEMOS, Read::Rxt),
     ("STRING_OP_FAULT_DEMOS", STRING_OP_FAULT_DEMOS, Read::Rxt),
     ("STRING_OP_WIDE_DEMOS", STRING_OP_WIDE_DEMOS, Read::Rxt),
+    ("PARSE_INT_FAULT_DEMOS", PARSE_INT_FAULT_DEMOS, Read::Rxt),
     ("LIFT_DEMOS", LIFT_DEMOS, Read::Rxt),
     ("LIFT_ML_DEMOS", LIFT_ML_DEMOS, Read::Ml),
     ("LIFT_TM_ONLY_DEMOS", LIFT_TM_ONLY_DEMOS, Read::Rxt),
@@ -8127,30 +8168,16 @@ fn signed_frontends_five_way_parity() {
         "(int(5), nat(int(5)), nat(5), int(nat(5)))",
         // `Int` methods within Unary TM ZigZag range (0..63).
         "((-5).abs(), (-5).unsigned_abs(), (-12).to_string(), 5.to_nat(), (-5).try_to_nat(), 5.try_to_nat())",
+        // `parse_int`, up to both ends of what Unary TM holds.
+        "\"-12\".parse_int()",
+        "\"7\".parse_int()",
+        "\"-32\".parse_int()",
+        "\"31\".parse_int()",
+        "\"-0\".parse_int()",
+        "\"007\".parse_int()",
     ];
     for src in rxt {
         assert_five_way_in(Language::Redextape, src);
-    }
-
-    // `String::parse_int` references `i64::MIN`/`i64::MAX`, exceeding λ's 2,996 literal cap and Unary TM's 0..63 cap.
-    // On Binary TM, 64-bit signed division in `parse_int` runs past `TM_DEFAULT_CAPS` in debug mode, so verify rxm,
-    // the reference and the symbolic TM, whose cells hold the whole `i64`.
-    {
-        let src = "(\"-12\".parse_int(), \"7\".parse_int())";
-        let reference = run_in(Language::Redextape, src);
-        let prog = parsed_with(Language::Redextape, Options::default(), src, &reference);
-        let ty = result_type(&prog).unwrap();
-        let core = desugar(&prog);
-        let rv = reference.unwrap();
-        let RxmRun::Ran(outcome) = run_rxm(&lower_program(&core).unwrap(), RXM_CAPS) else {
-            panic!("rxm did not halt for {src}");
-        };
-        assert_eq!(decode_rxm_ty_opaque(&outcome, &ty), Some(rv.observable()), "rxm mismatch for {src}");
-        let symbolic = symbolic_leg(src, &core, TM_DEFAULT_CAPS);
-        let SymbolicRun::Ran { outcome, .. } = symbolic else {
-            panic!("the symbolic TM did not run {src}: {symbolic:?}")
-        };
-        assert_eq!(decode_rxm_ty_opaque(&outcome, &ty), Some(rv.observable()), "symbolic-TM mismatch for {src}");
     }
 
     let rxc = [

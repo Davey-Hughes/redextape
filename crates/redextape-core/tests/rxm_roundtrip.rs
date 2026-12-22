@@ -737,8 +737,8 @@ mod signed_parity {
             ("mod_zero", bin(g, BinOp::IMod, a6, b6), "remainder by zero"),
             ("n2i_overflow", ap(g, "int", vec![a7]), "integer overflow"),
             ("n2i_u64_max", ap(g, "int", vec![a10]), "integer overflow"),
-            ("i2n_negative", ap(g, "nat", vec![a8]), "cannot convert negative Int to Nat"),
-            ("i2n_min", ap(g, "nat", vec![a11]), "cannot convert negative Int to Nat"),
+            ("i2n_negative", ap(g, "nat", vec![a8]), "cannot convert a negative integer to a natural number"),
+            ("i2n_min", ap(g, "nat", vec![a11]), "cannot convert a negative integer to a natural number"),
         ];
         for (label, fault_core, want_msg) in faults {
             let zero = nat(g, 0);

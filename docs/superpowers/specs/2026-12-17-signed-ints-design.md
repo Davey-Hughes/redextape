@@ -730,3 +730,4 @@ All locked decisions from Davey (including bare `int`/`nat` + `.rxt` methods, id
 3. **`.rxt` `Int` & `String` library set:** `library/int.rxt` provides `to_string`, `abs`, `unsigned_abs`, `to_nat`, `try_to_nat`; `library/string.rxt` adds `parse_int`; `library/list.rxt` supports `sum` and `sort` on both `List<Int>` and `List<Nat>`.
 4. **rxML `~-` omitted in v1:** Support unary `-` with exact OCaml precedence (`f (-3)` vs `f - 3`); defer `~-`.
 5. **Negative `Int -> Nat` fault text:** `"cannot convert negative Int to Nat"`.
+   Changed 2026-12-21 to `"cannot convert a negative integer to a natural number"`: `2026-12-21-signed-ints-followups-design.md`, section 3.

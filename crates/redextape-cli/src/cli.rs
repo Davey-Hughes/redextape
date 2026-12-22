@@ -58,14 +58,14 @@ pub enum Command {
     },
     /// Run a program and print its value.
     Run {
-        /// The file to run. `.rxt` is a program; `.tm` is a machine and `.rxm` is a register-machine
-        /// listing, both already compiled. `-` reads standard input as a program.
+        /// The file to run. `.rxt`, `.rxc` and `.rxml` are programs; `.tm` is a machine and `.rxm` is a
+        /// register-machine listing, both already compiled. `-` reads standard input as a `.rxt` program.
         path: PathBuf,
-        /// Which backend evaluates a `.rxt` program, `reference` when omitted. All three agree on any
-        /// program all three can answer for; `lambda` and `tm` decode their result by type. A
-        /// function-typed result prints as `<fn>` under `reference` and `tm`, and as its λ normal form
-        /// under `lambda`. Rejected with any value, `reference` included, for a `.tm` or `.rxm` file,
-        /// which is already compiled.
+        /// Which backend evaluates a `.rxt`, `.rxc` or `.rxml` program, `reference` when omitted. All
+        /// three agree on any program all three can answer for; `lambda` and `tm` decode their result by
+        /// type. A function-typed result prints as `<fn>` (`<fun>` in rxML) under `reference` and `tm`,
+        /// and as its λ normal form under `lambda`. Rejected with any value, `reference` included, for a
+        /// `.tm` or `.rxm` file, which is already compiled.
         // An `Option` with no `default_value_t`: a default would make a typed `--backend reference`
         // indistinguishable from an omitted flag, and `run` could not refuse it on an artifact.
         #[arg(long, value_enum)]

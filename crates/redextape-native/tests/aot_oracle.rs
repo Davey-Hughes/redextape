@@ -342,7 +342,7 @@ fn aot_binary_decodes_signed_int_values_and_reports_traps() {
             "trap_neg_nat",
             Program { code: vec![Instr::LiInt(r0, -1), Instr::IntToNat(Reg::Rr, r0), Instr::Halt], labels: Vec::new() },
             Ty::Nat,
-            "cannot convert negative Int to Nat",
+            "cannot convert a negative integer to a natural number",
         ),
         (
             "trap_callee_then_caller_traps",
@@ -422,6 +422,7 @@ fn aot_signed_frontends_match_reference_and_fault() {
     let value_cases = [
         ("rxt_neg", Language::Redextape, "3 - 5", "-2\n"),
         ("rxt_min", Language::Redextape, "-9223372036854775808", "-9223372036854775808\n"),
+        ("rxt_parse_int_min", Language::Redextape, "\"-9223372036854775808\".parse_int()", "-9223372036854775808\n"),
         ("rxt_div_mod", Language::Redextape, "(-7 / 2, -7 % 2)", "(-3, -1)\n"),
         ("rxc_neg", Language::C, "int main() { return 3 - 5; }", "-2\n"),
         ("rxc_min", Language::C, "int main() { return -9223372036854775808; }", "-9223372036854775808\n"),
@@ -446,15 +447,23 @@ fn aot_signed_frontends_match_reference_and_fault() {
         ("rxt_overflow", Language::Redextape, "9223372036854775807 + 1", "integer overflow"),
         ("rxt_div_zero", Language::Redextape, "7 / 0", "division by zero"),
         ("rxt_mod_zero", Language::Redextape, "7 % 0", "remainder by zero"),
-        ("rxt_neg_nat", Language::Redextape, "nat(-1)", "cannot convert negative Int to Nat"),
+        ("rxt_neg_nat", Language::Redextape, "nat(-1)", "cannot convert a negative integer to a natural number"),
+        ("rxt_parse_int_overflow", Language::Redextape, "\"9223372036854775808\".parse_int()", "integer overflow"),
+        ("rxt_parse_int_below_min", Language::Redextape, "\"-9223372036854775809\".parse_int()", "integer overflow"),
+        ("rxt_parse_int_20_digits", Language::Redextape, "\"99999999999999999999\".parse_int()", "integer overflow"),
         ("rxc_overflow", Language::C, "int main() { return 9223372036854775807 + 1; }", "integer overflow"),
         ("rxc_div_zero", Language::C, "int main() { return 7 / 0; }", "division by zero"),
         ("rxc_mod_zero", Language::C, "int main() { return 7 % 0; }", "remainder by zero"),
-        ("rxc_neg_nat", Language::C, "nat main() { return (nat)(-1); }", "cannot convert negative Int to Nat"),
+        (
+            "rxc_neg_nat",
+            Language::C,
+            "nat main() { return (nat)(-1); }",
+            "cannot convert a negative integer to a natural number",
+        ),
         ("rxml_overflow", Language::Ml, "let main = 9223372036854775807 + 1", "integer overflow"),
         ("rxml_div_zero", Language::Ml, "let main = 7 / 0", "division by zero"),
         ("rxml_mod_zero", Language::Ml, "let main = 7 mod 0", "remainder by zero"),
-        ("rxml_neg_nat", Language::Ml, "let main = nat (-1)", "cannot convert negative Int to Nat"),
+        ("rxml_neg_nat", Language::Ml, "let main = nat (-1)", "cannot convert a negative integer to a natural number"),
     ];
     for (name, language, src, expected_msg) in fault_cases {
         let output = run_binary_output_in(language, src, name);

@@ -209,9 +209,8 @@ let n = xs.sum();
 // => ([-9, 2, 4], -2, -3, 3, None)
 ```
 
-`parse_nat` and `parse_int` read a number from a string. `parse_nat` works on every backend for small
-numbers. `parse_int` doesn't run on the λ-calculus, and without `-O` the Turing machine manages only one
-digit, in binary; [what each backend can run](#what-each-backend-can-run) says why.
+`parse_nat` and `parse_int` read a number from a string. Both work on every backend for small numbers,
+within the limits [what each backend can run](#what-each-backend-can-run) gives.
 
 ```rust
 ("40".parse_nat(), "-12".parse_int())
@@ -765,10 +764,8 @@ them. The site and the command-line tool then say why.
 
 - A `Nat` above 2,998 written in the program is refused, because its Church numeral is too deep for
   the reducer. So is a character with a code point above that, such as `'€'`. An `Int` carries its sign
-  as well, so its limit is 2,996 on either side of zero.
-- Any program that uses `parse_int` is refused, and the message names a number you didn't write.
-  `parse_int` holds the largest and smallest `Int`, to tell when a number doesn't fit, and both are far
-  past that limit. `parse_nat` runs.
+  as well, so its limit is 2,996 on either side of zero. A number that `parse_nat` or `parse_int` reads
+  has to be somewhat smaller, or the run stops.
 - Some programs with `let mut` have no λ-term. The common case is a closure that uses a `let mut`
   variable from outside itself.
 - An rxC `for` loop is refused when its first or last clause calls a function, divides by something
@@ -800,9 +797,10 @@ them. The site and the command-line tool then say why.
 - Numbers have to fit a tape field, which is 64 cells at most. In unary that's a `Nat` up to 63, so
   even the string `"hi"` is too big. An `Int` is stored as its place in the order 0, -1, 1, -2, 2 and
   so on, so in unary it runs from -32 to 31. Binary holds far larger numbers.
-- `parse_int` never fits in unary, because it holds the largest and smallest `Int`. In binary it does a
-  slow division of a huge number for every digit, so without `-O`, `"-3"` finishes but `"-12"` passes the
-  step limit. `parse_nat` runs in both.
+- `parse_nat` and `parse_int` run in both unary and binary, but they take many steps. Without
+  [`-O`](../crates/redextape-cli/README.md#run), a few short `parse_int` calls in one program can pass
+  the step limit in unary, and one long number can in binary. `-O` cuts the steps, but the longest
+  numbers can still pass it.
 - The machine's own heap addresses have to fit too, so a long list can be too big in unary.
 
 ### Both

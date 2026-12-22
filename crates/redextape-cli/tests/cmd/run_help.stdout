@@ -4,16 +4,16 @@ Usage: redextape run [OPTIONS] <PATH>
 
 Arguments:
   <PATH>
-          The file to run. `.rxt` is a program; `.tm` is a machine and `.rxm` is a register-machine listing, both already compiled. `-` reads standard input as a program
+          The file to run. `.rxt`, `.rxc` and `.rxml` are programs; `.tm` is a machine and `.rxm` is a register-machine listing, both already compiled. `-` reads standard input as a `.rxt` program
 
 Options:
       --backend <BACKEND>
-          Which backend evaluates a `.rxt` program, `reference` when omitted. All three agree on any program all three can answer for; `lambda` and `tm` decode their result by type. A function-typed result prints as `<fn>` under `reference` and `tm`, and as its λ normal form under `lambda`. Rejected with any value, `reference` included, for a `.tm` or `.rxm` file, which is already compiled
+          Which backend evaluates a `.rxt`, `.rxc` or `.rxml` program, `reference` when omitted. All three agree on any program all three can answer for; `lambda` and `tm` decode their result by type. A function-typed result prints as `<fn>` (`<fun>` in rxML) under `reference` and `tm`, and as its λ normal form under `lambda`. Rejected with any value, `reference` included, for a `.tm` or `.rxm` file, which is already compiled
 
           Possible values:
-          - reference: The tree-walking interpreter, and the only backend that can answer for every program that evaluates — a program whose value is a function prints as `<fn>` rather than failing
-          - lambda:    Lower to the λ-calculus, reduce, and decode the normal form back to a value. The decode is directed by the program's type and covers Nat, Int, Bool, Unit, Char, String, List<T> and tuples; a result that holds a function prints its normal form as λ text instead, since a function is a value there
-          - tm:        Lower to a Turing machine, simulate it, and decode the final tapes. The decode is directed by the program's type: a tape encodes Nat, Int, Bool, Unit, Char, String, List<T> and tuples, and a function prints as `<fn>`, as it does under `reference`
+          - reference: The tree-walking interpreter, and the only backend that takes every program that typechecks. It has limits of its own on steps and depth, so another backend can finish a program that this one does not. A function prints as `<fn>`, or as `<fun>` in rxML
+          - lambda:    Lower to the λ-calculus, reduce, and decode the normal form back to a value. The decode is directed by the program's type and covers Nat, Int, Bool, Unit, Char, String, List<T>, tuples and declared types; a result that holds a function prints its normal form as λ text instead, since a function is a value there, unless its type names a declared type outside any function type and no limit stops the decode: then it prints as it does under `reference`
+          - tm:        Lower to a Turing machine, simulate it, and decode the final tapes. The decode is directed by the program's type: a tape encodes Nat, Int, Bool, Unit, Char, String, List<T>, tuples and declared types, and a function prints as it does under `reference`
 
       --config <PATH>
           Read settings from this file instead of searching for one. Naming a file that does not exist is an error, where finding no file during the search is not

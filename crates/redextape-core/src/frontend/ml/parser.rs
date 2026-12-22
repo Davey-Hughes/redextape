@@ -1782,7 +1782,7 @@ impl Parser<'_> {
                     let digits = self.text(num.span);
                     return Err(Diagnostic::error(
                         span,
-                        format!("integer literal `-{digits}` is out of range for `Int`"),
+                        format!("integer literal `-{digits}` is out of range for `int`"),
                     ));
                 }
                 return Ok(Pattern { kind: PatternKind::Int(v.cast_signed().wrapping_neg()), span });

@@ -135,9 +135,10 @@ struct Decls {
 /// One accepted declaration: its name, its definition and its constructors' schemes.
 type Declared = (String, TyDef, Vec<(String, Scheme)>);
 
-/// Why a type cannot be declared as `name`: a built-in type's, a compiled header's or a declared type's.
-fn taken_type_name(decls: &Decls, name: &str) -> Option<String> {
-    if BUILTIN_TYPES.iter().any(|(b, _)| *b == name) {
+/// Why a type cannot be declared as `name`: a built-in type's, a compiled header's or a declared type's. Only
+/// redextape spells its built-in types as headers do, so in another language such a name is the header's.
+fn taken_type_name(language: Language, decls: &Decls, name: &str) -> Option<String> {
+    if language == Language::Redextape && BUILTIN_TYPES.iter().any(|(b, _)| *b == name) {
         Some(format!("`{name}` is a built-in type and cannot be declared"))
     } else if HEADER_TYPE_NAMES.contains(&name) {
         Some(format!("`{name}` is reserved by compiled headers"))
@@ -204,7 +205,7 @@ fn declare_stmts<'s>(
     let mut aliases: Vec<(&String, &TypeExpr)> = Vec::new();
     for (stmt, own) in stmts {
         if let Stmt::TypeAlias { name, name_span, target, .. } = stmt {
-            if let Some(msg) = taken_type_name(&decls, name) {
+            if let Some(msg) = taken_type_name(language, &decls, name) {
                 diags.push(Diagnostic::error(*name_span, msg));
             } else {
                 // What it stands for is read once every name is declared. The parser has refused a typedef
@@ -218,7 +219,7 @@ fn declare_stmts<'s>(
                 decls.top.insert(*span);
             }
             if let Some((name, name_span)) = name {
-                match taken_type_name(&decls, name) {
+                match taken_type_name(language, &decls, name) {
                     Some(msg) => diags.push(Diagnostic::error(*name_span, msg)),
                     None => {
                         decls.enums.insert(name.clone());
@@ -239,7 +240,7 @@ fn declare_stmts<'s>(
         if own {
             decls.top.insert(*span);
         }
-        let refusal = taken_type_name(&decls, name).or_else(|| {
+        let refusal = taken_type_name(language, &decls, name).or_else(|| {
             matches!(stmt, Stmt::SumType { variants, .. } if variants.is_empty())
                 .then(|| format!("`{name}` declares no variants"))
         });
@@ -1537,7 +1538,8 @@ impl<'a> Infer<'a> {
                 ty = Ty::Int;
             }
             if ty == Ty::Int && site.value > i64::MAX.cast_unsigned() {
-                self.error(site.span, format!("integer literal `{}` is out of range for `Int`", site.value));
+                let ty_text = self.type_text(&Ty::Int);
+                self.error(site.span, format!("integer literal `{}` is out of range for `{ty_text}`", site.value));
             }
             self.node_types.insert((site.span, TypedSite::Literal), ty);
         }
@@ -3017,7 +3019,8 @@ impl<'a> Infer<'a> {
             Expr::Neg { operand, span } => {
                 if let Expr::Nat { value, span: lit_span } = operand.as_ref() {
                     if *value > 1u64 << 63 {
-                        self.error(*span, format!("integer literal `-{value}` is out of range for `Int`"));
+                        let ty_text = self.type_text(&Ty::Int);
+                        self.error(*span, format!("integer literal `-{value}` is out of range for `{ty_text}`"));
                     }
                     self.node_types.insert((*lit_span, TypedSite::Literal), Ty::Int);
                     return Ty::Int;
@@ -5265,6 +5268,31 @@ mod enum_tests {
         assert!(oor_err.contains("out of range"), "got: {oor_err}");
         assert_eq!(typed("let x: Nat = 9223372036854775808; x"), Ok("Nat".into()));
         assert_eq!(typed("let x = -9223372036854775808; x"), Ok("Int".into()));
+    }
+
+    #[test]
+    fn a_literal_out_of_range_names_the_type_as_its_language_does() {
+        let cases = [
+            (Language::Redextape, "9223372036854775808", "9223372036854775808", "Int"),
+            (Language::C, "int main() { return 9223372036854775808; }", "9223372036854775808", "int"),
+            (Language::C, "int main() { return -9223372036854775809; }", "-9223372036854775809", "int"),
+            (
+                Language::C,
+                "int main() { switch (1) { case 9223372036854775808: return 0; default: return 1; } }",
+                "9223372036854775808",
+                "int",
+            ),
+            (Language::Ml, "let main = 9223372036854775808", "9223372036854775808", "int"),
+            (Language::Ml, "let main = -9223372036854775809", "-9223372036854775809", "int"),
+            (Language::Ml, "let main = match 1 with 9223372036854775808 -> 0 | _ -> 1", "9223372036854775808", "int"),
+        ];
+        let want = cases.map(|(_, _, n, ty)| vec![format!("integer literal `{n}` is out of range for `{ty}`")]);
+        let got = cases.map(|(language, src, ..)| {
+            let (prog, ds) = language.parse(src, crate::language::ParseFor::Run);
+            assert!(ds.is_empty(), "{src}: {ds:?}");
+            typecheck(&prog.expect("parses")).into_iter().map(|d| d.message).collect::<Vec<_>>()
+        });
+        assert_eq!(got, want);
     }
 
     #[test]

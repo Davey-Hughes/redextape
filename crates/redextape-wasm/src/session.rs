@@ -873,12 +873,12 @@ impl Session {
     /// reduced `40 + 2` passes through terms that decode — so decoding whatever the cursor currently
     /// holds would report an answer that is not the program's.
     ///
-    /// A FUNCTION READS AS `<fn>`, as on every leg, not as its normal form, which the λ view already shows.
-    /// `Undecodable`, a normal form without its type's shape, is a fact the UI says rather than show an empty field.
+    /// A FUNCTION READS AS AN OPAQUE VALUE, as on every leg, not as its normal form, which the λ view already shows.
+    /// `Undecodable`, a value nested too deep or one whose named types nest too deep or cost too much to expand, is a
+    /// fact the UI says rather than show an empty field.
     ///
     /// `TooLargeToPrint` IS A THIRD OUTCOME, DISTINCT FROM BOTH: `decode_lambda_ty_opaque` answered
-    /// `Some(v)` — the decode succeeded — and only `decoded_value`'s capped print refused, because
-    /// `v`'s logical size exceeds `MAX_PRINT_NODES`. See `Decoded`'s own doc.
+    /// `Some(v)` — the decode succeeded — and only `decoded_value`'s capped print refused. See `Decoded`'s own doc.
     pub fn lambda_value(&self) -> Result<Decoded, SessionError> {
         let leg = self.lambda.as_ref().map_err(|_| SessionError::LambdaAbsent)?;
         if self.lambda_status().run != Some(RunStatus::Ended) {
@@ -1138,9 +1138,9 @@ impl Session {
     /// since ended. For a run a stack, heap or memory cap stopped that is permanent, since no raise resumes it,
     /// and `rxm_status().cap` is how a renderer tells that apart from a step cap it can raise.
     ///
-    /// `Fault` is a run that ended in a fault, in `rxm_fault`'s wording; `Undecodable` a halt whose `rr` has no
-    /// value of the program's type (a function has one, `<fn>`); `TooLargeToPrint` a decode that
-    /// succeeded and a value too large for `decoded_value`'s capped print. See `Decoded`'s table.
+    /// `Fault` is a run that ended in a fault, in `rxm_fault`'s wording; `Undecodable` a halt whose value is
+    /// past one of the decoder's limits (a function decodes, as an opaque value); `TooLargeToPrint` a decode that
+    /// succeeded and a value `decoded_value`'s capped print refused. See `Decoded`'s table.
     pub fn rxm_value(&self) -> Result<Decoded, SessionError> {
         let leg = self.rxm.as_ref().map_err(|_| SessionError::RxmAbsent)?;
         Ok(leg.value(&self.ty, self.language))
@@ -1186,11 +1186,11 @@ impl Session {
     /// exhausting a small budget is not an answer about the program and must not be served to a caller
     /// who asked for a larger one.
     ///
-    /// **CAN ANSWER `Decoded::TooLargeToPrint`, THE SAME AS THE TWO DECODED LEGS.** `Builtin::Tail` is
-    /// `Ok((**t).clone())` — an `Rc` clone, O(1), no allocation — structurally the same sharing
-    /// mechanism `Instr::Tail` uses on the rxm heap, so an ordinary non-recursive `tails`-style program
-    /// builds an `m`-suffix shared `Value` in O(m) interpreter steps, and `decoded_value` refuses to
-    /// print it past `MAX_PRINT_NODES` rather than walking it uncapped.
+    /// **CAN ANSWER `Decoded::TooLargeToPrint`, AS THE DECODED LEGS CAN**, and here for a limit on depth or types
+    /// too, which a decode meets first. As for size, `Builtin::Tail` is an O(1) `Rc` clone, the sharing
+    /// `Instr::Tail` uses on the rxm heap, so an ordinary non-recursive `tails`-style program builds an
+    /// `m`-suffix shared `Value` in O(m) interpreter steps, and `decoded_value` refuses to print it past
+    /// `MAX_PRINT_NODES` rather than walking it uncapped.
     pub fn evaluate(&self) -> Decoded {
         decoded_of(redextape_core::interp::eval(&self.core), &self.ty, self.language)
     }
@@ -3213,6 +3213,31 @@ mod tests {
         assert_eq!(s.rxm_value(), Ok(Decoded::TooLargeToPrint));
     }
 
+    /// A value's types double with each `S` until expanding them costs more than a decode or a print may spend, or nest
+    /// a list deeper with each until one nests past `MAX_TY_DEPTH`. So every leg that decodes answers `Undecodable`
+    /// where the reference computes the value and only its print is refused.
+    #[test]
+    fn a_value_whose_types_cost_too_much_or_nest_too_deep_is_undecodable_on_every_decoded_leg() {
+        for (field, layers, fits) in
+            [("(T, T)", 10, true), ("(T, T)", 12, false), ("List<T>", 63, true), ("List<T>", 64, false)]
+        {
+            let src = format!(
+                "enum P<T> {{ Z(List<T>), S(P<{field}>) }} {}P::Z([]){}",
+                "P::S(".repeat(layers),
+                ")".repeat(layers)
+            );
+            let mut s = Session::compile(&src, EncodingKind::Binary).session.expect("compiles");
+            assert_eq!(s.run_lambda(1_000_000), Ok(RunStatus::Ended), "{field}, {layers}");
+            let printed = Decoded::Value { text: format!("{}Z([]){}", "S(".repeat(layers), ")".repeat(layers)) };
+            let (decoded, reference) =
+                if fits { (printed.clone(), printed) } else { (Decoded::Undecodable, Decoded::TooLargeToPrint) };
+            assert_eq!(s.lambda_value(), Ok(decoded.clone()), "λ, {field}, {layers}");
+            assert_eq!(s.rxm_value(), Ok(decoded.clone()), "rxm, {field}, {layers}");
+            assert_eq!(s.tm_value(), Ok(decoded), "TM, {field}, {layers}");
+            assert_eq!(s.evaluate(), reference, "reference, {field}, {layers}");
+        }
+    }
+
     /// The frame at step 0 and at the end, through the session: nothing written, instruction 0 about to run
     /// and owned by the literal `40`; then `rr` holding 42 and nothing left to run.
     #[test]
@@ -3568,7 +3593,7 @@ mod tests {
             ("9223372036854775807 + 1", "integer overflow"),
             ("7 / 0", "division by zero"),
             ("7 % 0", "remainder by zero"),
-            ("nat(-1)", "cannot convert negative Int to Nat"),
+            ("nat(-1)", "cannot convert a negative integer to a natural number"),
         ] {
             let s = Session::compile(src, EncodingKind::Binary).session.unwrap_or_else(|| panic!("{src} compiles"));
             assert_eq!(s.evaluate(), Decoded::Fault { message: fault.to_string() }, "{src}: reference");

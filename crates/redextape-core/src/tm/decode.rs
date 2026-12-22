@@ -59,7 +59,7 @@ pub fn result_heap_runs(tapes: &[Tape], ty: &Ty, enc: &dyn Encoding) -> Vec<(usi
 /// type is named by its structure (`TyIds`), so a list held in two equal tuple parts is walked once.
 ///
 /// A variant is walked through its instantiated field types. As in the value decoders, stop at the
-/// container depth limit or when instantiating a named type would exhaust the type budget.
+/// container depth limit or at a named type whose fields nest too deep or cost too much to expand.
 pub(crate) fn reached_cells(word: u64, ty: &Ty, conses: &[(u64, u64)]) -> (BTreeSet<usize>, usize) {
     let (root, defs) = crate::ty::peel(ty);
     let mut walk = CellWalk {

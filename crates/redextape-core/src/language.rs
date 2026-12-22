@@ -191,8 +191,8 @@ impl Language {
         }
     }
 
-    /// A value, spelled as this language writes one, or `None` past `budget` logical nodes, as
-    /// `value::format_value_capped` refuses.
+    /// A value, spelled as this language writes one, or `None` where `value::format_value_capped` refuses it: past
+    /// `budget` logical nodes, or a limit on its depth or its types.
     #[must_use]
     pub fn value_text(self, v: &Value, ty: &Ty, budget: usize) -> Option<String> {
         let spelling = match self {
@@ -357,6 +357,31 @@ mod tests {
             Language::Redextape.types_text(&[&pair, &Ty::Var(9)], &names),
             [crate::ty::show(&pair), "T".to_string()]
         );
+    }
+
+    #[test]
+    fn an_rxml_value_with_a_negative_argument_reads_back() {
+        let t = "type t = A of int | B of int * int\n";
+        let r = "type r = { x : int }\ntype t = A of r\n";
+        let cases = [
+            ("", "Some (-1)"),
+            ("", "Some (Some (-3))"),
+            ("", "Some (-1, 2)"),
+            ("", "Some [-1]"),
+            ("", "[Some (-2); None]"),
+            (t, "A (-1)"),
+            (t, "B (-1, 2)"),
+            (r, "A { x = -1 }"),
+        ];
+        let printed = cases.map(|(decl, text)| {
+            let src = format!("{decl}let main = {text}\n");
+            let (program, diagnostics) = Language::Ml.parse(&src, ParseFor::Run);
+            assert_eq!(diagnostics, Vec::new(), "{src}");
+            let ty = crate::typeck::result_type(&program.expect("a program")).expect("a typed result");
+            let value = crate::run_in(Language::Ml, &src).expect("a value");
+            Language::Ml.value_text(&value, &ty, 100).expect("within the budget")
+        });
+        assert_eq!(printed, cases.map(|(_, text)| text));
     }
 
     #[test]

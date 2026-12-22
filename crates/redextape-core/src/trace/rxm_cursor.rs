@@ -405,7 +405,7 @@ impl std::fmt::Display for ArithFault {
             ArithFault::DivByZero => "division by zero",
             ArithFault::ModByZero => "remainder by zero",
             ArithFault::Overflow => "integer overflow",
-            ArithFault::NegativeNat => "cannot convert negative Int to Nat",
+            ArithFault::NegativeNat => "cannot convert a negative integer to a natural number",
         })
     }
 }
@@ -1025,7 +1025,12 @@ mod tests {
                 2,
             ),
             ("integer overflow", prog(vec![Instr::Li(r0, i64::MAX as u64 + 1), Instr::NatToInt(rr, r0)]), 1, 1),
-            ("cannot convert negative Int to Nat", prog(vec![Instr::LiInt(r0, -1), Instr::IntToNat(rr, r0)]), 1, 1),
+            (
+                "cannot convert a negative integer to a natural number",
+                prog(vec![Instr::LiInt(r0, -1), Instr::IntToNat(rr, r0)]),
+                1,
+                1,
+            ),
             ("n reached 1", prog(vec![Instr::Li(r0, 1), Instr::Fail("n reached 1".to_string())]), 1, 1),
         ];
         for (text, prog, steps, pc) in cases {

@@ -155,24 +155,21 @@ fn each_typedef_refusal_is_worded_and_placed() {
     ]);
 }
 
-/// The checker's own types and the names compiled headers reserve are no typedef's to take.
+/// Compiled headers spell the built-in types as redextape does, so rxC, whose own are `nat` and `int`, cannot
+/// give one of those names to another type.
 #[test]
-fn a_typedef_cannot_take_a_built_in_types_name() {
-    assert_refusals(&[
-        (
-            "typedef list<nat> Nat; nat main() { return 1; }",
-            "`Nat` is a built-in type and cannot be declared",
-            "Nat;",
-            "Nat",
-        ),
-        (
-            "typedef nat Bool; nat main() { return 1; }",
-            "`Bool` is a built-in type and cannot be declared",
-            "Bool;",
-            "Bool",
-        ),
-        ("typedef nat Unit; nat main() { return 1; }", "`Unit` is reserved by compiled headers", "Unit;", "Unit"),
-    ]);
+fn a_name_compiled_headers_write_is_reserved_in_every_declaration() {
+    for name in redextape_core::ty::HEADER_TYPE_NAMES {
+        let message = format!("`{name}` is reserved by compiled headers");
+        for decl in [
+            format!("struct {name} {{ nat x; }};"),
+            format!("enum {name} {{ A, B }};"),
+            format!("typedef list<nat> {name};"),
+        ] {
+            let src = format!("{decl} nat main() {{ return 1; }}");
+            assert_refusals(&[(&src, &message, name, name)]);
+        }
+    }
 }
 
 /// A typedef of a function is refused once by name, and the typedef and the functions after it are read,

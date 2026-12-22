@@ -251,6 +251,9 @@ derive() {
     tm_unary_max)       n=$(( $(sed -nE 's/^pub const MAX_FIELD_WIDTH: usize = ([0-9]+);$/\1/p' crates/redextape-core/src/tm/build.rs) - 1 )) ;;
     tm_unary_int_min)   n=$(( $(sed -nE 's/^pub const MAX_FIELD_WIDTH: usize = ([0-9]+);$/\1/p' crates/redextape-core/src/tm/build.rs) / 2 )) ;;
     tm_unary_int_max)   n=$(( ($(sed -nE 's/^pub const MAX_FIELD_WIDTH: usize = ([0-9]+);$/\1/p' crates/redextape-core/src/tm/build.rs) - 1) / 2 )) ;;
+    # Containers one path through a value may hold. The CLI README's example wraps a `Z` in that many `S`, which is
+    # one container too many, so its count is the constant itself.
+    value_depth)        n=$(sed -nE 's/^pub const MAX_VALUE_DEPTH: usize = ([0-9]+);$/\1/p' crates/redextape-core/src/value.rs) ;;
     *) echo "check-doc-figures: unknown key '$key'" >&2; return 1 ;;
   esac
   echo "$((n))"
@@ -291,6 +294,7 @@ derive_cmd() {
     tm_unary_max)       echo "grep -n 'const MAX_FIELD_WIDTH' crates/redextape-core/src/tm/build.rs  # less one" ;;
     tm_unary_int_min)   echo "grep -n 'const MAX_FIELD_WIDTH' crates/redextape-core/src/tm/build.rs  # halved" ;;
     tm_unary_int_max)   echo "grep -n 'const MAX_FIELD_WIDTH' crates/redextape-core/src/tm/build.rs  # less one, halved" ;;
+    value_depth)        echo "grep -n 'const MAX_VALUE_DEPTH' crates/redextape-core/src/value.rs" ;;
   esac
 }
 
@@ -426,6 +430,8 @@ crates/redextape-cli/README.md|.|lambda_max_int_literal|the largest `Int` litera
 crates/redextape-cli/README.md|.|tm_unary_max|the largest `Nat` a unary field holds|a `Nat` up to \*{0,2}([0-9,]+|[A-Za-z]+)
 crates/redextape-cli/README.md|.|tm_unary_int_min|the lowest `Int` a unary field holds, without its sign|an `Int` from -\*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} to
 crates/redextape-cli/README.md|.|tm_unary_int_max|the highest `Int` a unary field holds|an `Int` from -[0-9]+ to \*{0,2}([0-9,]+|[A-Za-z]+)
+crates/redextape-cli/README.md|.|value_depth|the transcript's chain of `S`, one container too deep|for _ in 0\.\.([0-9,]+|[A-Za-z]+) \{ n = N::S\(n\); \}
+crates/redextape-cli/README.md|.|value_depth|the containers one path through a value may hold|it nests more than \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} containers deep
 ROWS
 }
 
@@ -551,7 +557,7 @@ self_test() {
       echo "  FAIL derive($k) returned '$v'" >&2; fails=$((fails + 1))
     fi
   done
-  for k in wasm_exports wasm_tapenames_ordinal rxm_lower_depth lambda_lower_depth rxm_refused_zeros rxm_lowered_zeros rxm_refused_lists lambda_max_literal lambda_max_int_literal lambda_shape_nodes tm_field_width tm_unary_max tm_unary_int_min tm_unary_int_max coverage_floor; do
+  for k in wasm_exports wasm_tapenames_ordinal rxm_lower_depth lambda_lower_depth rxm_refused_zeros rxm_lowered_zeros rxm_refused_lists lambda_max_literal lambda_max_int_literal lambda_shape_nodes tm_field_width tm_unary_max tm_unary_int_min tm_unary_int_max value_depth coverage_floor; do
     v="$(derive "." "$k")"
     if [ "$v" -gt 0 ] 2>/dev/null; then
       echo "  ok   derive($k) = $v"

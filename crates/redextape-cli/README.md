@@ -44,8 +44,8 @@ whatever it was compiled from.
     redextape run -                        a program from standard input
 
 `--backend` is `reference` (the interpreter) when omitted. All three print the same line on a program
-they can all answer for. [When a good program exits 2](#when-a-good-program-exits-2) covers the ones they
-can't.
+they can all answer for, unless the answer holds a function, which `lambda` can print as a λ-term.
+[When a good program exits 2](#when-a-good-program-exits-2) covers the ones they can't.
 
 `--backend tm` always uses unary tapes, which hold small numbers. For larger ones, go through a binary
 machine:
@@ -209,7 +209,7 @@ The flag is an error when no input is `.rxml`. The setting is ignored on other f
 |---|---|
 | `0` | it worked |
 | `1` | the program or the check failed: a syntax or type error, `head([])`, a run past its step limit, a file `fmt --check` would change |
-| `2` | the tool couldn't answer: a missing file, bad arguments, a program a backend can't run, or a file `fmt` can't parse |
+| `2` | the tool couldn't answer: a missing file, bad arguments, a program a backend can't run, an answer that is too large or too deep to print, or whose type is, or a file `fmt` can't parse |
 
 Diagnostics go to standard error, so output is safe to pipe. They're coloured only on a terminal, and
 never when `NO_COLOR` is set.
@@ -218,8 +218,8 @@ never when `NO_COLOR` is set.
 
 ### The answer is a function
 
-`reference` and `tm` print `<fn>`, and so does `run` on a compiled file. `lambda` prints the function
-itself:
+`reference` and `tm` print `<fn>`, or `<fun>` for an rxML program. `run` on a compiled file prints `<fn>`,
+whatever it was compiled from. `lambda` prints the function itself:
 
     $ redextape run g.rxt                    # g.rxt is `let g = |x| x; g`
     <fn>
@@ -230,6 +230,10 @@ itself:
 `lambda` exits `2` when that text would pass 65,536 bytes. A recursive function returned unapplied may
 have no normal form, and then stops at a limit with exit `1`. `tm` has no lowering for a builtin used as
 a value, such as `head` on its own.
+
+A result whose type names a declared type outside any function type, such as an enum that holds a
+function, prints under `lambda` as it does under `reference`, for example `Inc(<fn>)`, unless a limit
+stops the decode.
 
 ### The program has no λ-term
 
@@ -274,6 +278,18 @@ If you set a width with `--field-width` or `emit.field-width`, that width is the
 names the setting. Raise it, or drop it and let the tool find one. `--encoding binary` doesn't lift a
 width you set.
 
+### The answer or its type is too large or too deep
+
+    $ redextape run p.rxt    # p.rxt is `enum N { Z, S(N) } let mut n = N::Z; for _ in 0..512 { n = N::S(n); } n`
+    error: `p.rxt` ran and computed a value, but it or its type is too large or too deep to print
+      Printing limits how large and how deep a result and its types can get; the value may be entirely valid — this is the tool's limit, not the program's
+
+Every backend limits how many parts an answer has and how deep it nests. It limits the types inside the
+answer too, since they can outgrow it: in `enum P<T> { Z(List<T>), S(P<(T, T)>) }`, the type doubles with
+each `S`. `lambda`, `tm` and `run` on a compiled file decode the answer before they print it, and can
+stop at either step. The decode checks depth and types, so an answer that decodes is refused only for its
+size, and the message says so. Any other message doesn't say which of the limits it was.
+
 ## Compiled files
 
 This section is for writing `.tm` and `.rxm` files by hand, or with another tool.
@@ -291,11 +307,12 @@ When the run ends, its result is decoded as the header's type:
 | What happened | Exit |
 |---|---|
 | the result contradicts the type, such as a `Bool` that is neither `0` nor `1`, an address outside the heap, or a list that loops | `1` |
-| the result is too large to finish decoding (`MAX_DECODE_NODES`) | `2` |
-| it nests more than 512 containers deep, or its named types cost too much to expand | `2` |
+| the result is too large to decode (`MAX_DECODE_NODES`) or to print (`MAX_PRINT_NODES`) | `2` |
+| it nests more than 512 containers deep | `2` |
+| a type inside it nests deeper than `MAX_TY_DEPTH`, or its types get too large | `2` |
 
-A list that loops is found only if the decoder reaches it. Behind a sibling that uses up the decoding
-budget first, it's the second row and not the first.
+A list that loops is found only if the decoder reaches it. Behind a sibling that is past one of the limits,
+the exit is `2` and not `1`.
 
 A header that says the result is a function is checked against how a compiled closure is laid out: a heap
 cell with a tag, whose tail is `nil` or a chain of cells that reaches `nil`. In an `.rxm` file, the

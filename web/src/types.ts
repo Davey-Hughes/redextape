@@ -139,14 +139,14 @@ export function ownerNode(o: Owner): number | null {
 /**
  * A decoded answer as one line of display text.
  *
- * `Undecodable` AND `Fault` ARE ANSWERS, not empty states: a result with no value of its type (a function has one,
- * `<fn>`, or `<fun>` in rxML) is a fact about this program and backend, and a blank field would hide it.
+ * `Undecodable` AND `Fault` ARE ANSWERS, not empty states: a value too large or nested too deep to decode, or one
+ * whose named types nest too deep or cost too much to expand, is a fact about this program a blank field would hide.
  *
  * `TooLargeToPrint` IS A THIRD ANSWER, AND IT IS NOT `Undecodable`. The decode SUCCEEDED; what failed
  * is rendering it. A decoded value is an `Rc` DAG whose PRINTED size is its LOGICAL size, so an
  * ordinary `tails`-shaped result is small in memory and astronomically large as text — the Rust side
- * refuses past `MAX_PRINT_NODES` rather than walking it. Saying "no encoding for this type" here
- * would blame the program for a limit of the printer.
+ * refuses past `MAX_PRINT_NODES` rather than walking it. Saying it could not be decoded would hide that
+ * there is a value.
  *
  * **THE ORDER OF THE STRING CHECKS IS LOAD-BEARING.** Every bare-string variant must be tested before
  * the `'Value' in d` line: `in` throws a `TypeError` on a string primitive, so an unhandled string
@@ -154,7 +154,7 @@ export function ownerNode(o: Owner): number | null {
  */
 export function decodedText(d: Decoded): string {
   if (d === 'Unfinished') return 'not finished'
-  if (d === 'Undecodable') return 'no encoding for this type'
+  if (d === 'Undecodable') return 'value or its type too large or too deep to decode'
   if (d === 'TooLargeToPrint') return 'value too large to print'
   if ('Value' in d) return d.Value.text
   return `fault: ${d.Fault.message}`

@@ -615,24 +615,48 @@ fn an_enum_prints_by_its_declaration_from_every_backend_and_file() {
     assert_eq!(got, want, "stderr:\n{stderr}");
 }
 
+/// A compiled file whose value is past a limit on its depth or its types is refused by the decode, exit 2, with one
+/// line for what happened and one for the limits. The first program nests lists inside each `S`, so a decode that
+/// counted only the `S` would recurse thirty times deeper than its limit. It has no `.tm` case, since its machine
+/// meets the step cap before it halts.
 #[test]
-fn an_emitted_rxm_with_deep_mixed_containers_exits_cleanly() {
-    let dir = redextape_test_support::ScratchDir::new("roundtrip-mixed-enum").unwrap();
-    let src = dir.join("p.rxt");
-    let rxm = dir.join("p.rxm");
+fn an_emitted_file_whose_value_is_past_a_decode_limit_exits_2_and_names_the_limits() {
     let field = format!("{}N{}", "List<".repeat(30), ">".repeat(30));
     let nested = format!("{}n{}", "[".repeat(30), "]".repeat(30));
-    std::fs::write(
-        &src,
-        format!("enum N {{ Z, S({field}) }} let mut n = N::Z; for _i in 0..511 {{ n = N::S({nested}); }} n"),
-    )
-    .unwrap();
-    let (code, _, err) = redextape(&["emit", src.to_str().unwrap(), "--lang", "rxm", "-o", rxm.to_str().unwrap()]);
-    assert_eq!(code, Some(0), "{err}");
-    let (code, out, err) = redextape(&["run", rxm.to_str().unwrap()]);
-    assert_eq!(code, Some(2), "{err}");
-    assert!(out.is_empty(), "{out}");
-    assert!(err.contains("ran out of decode budget"), "{err}");
+    let deep = format!("enum N {{ Z, S({field}) }} let mut n = N::Z; for _i in 0..511 {{ n = N::S({nested}); }} n");
+    let layered = |field: &str, layers: usize| {
+        let (open, close) = ("P::S(".repeat(layers), ")".repeat(layers));
+        format!("enum P<T> {{ Z(List<T>), S(P<{field}>) }} let p: P<Nat> = {open}P::Z([]){close}; p")
+    };
+    let (doubling, nesting) = (layered("(T, T)", 12), layered("List<List<List<List<T>>>>", 16));
+    let (rxm, tm) = (["--lang", "rxm"].as_slice(), ["--lang", "tm", "--encoding", "binary"].as_slice());
+    let dir = redextape_test_support::ScratchDir::new("roundtrip-decode-limit").unwrap();
+    let src = dir.join("p.rxt");
+    for (program, ext, lang, held) in [
+        (&deep, "rxm", rxm, " ran and computed a result, "),
+        (&doubling, "rxm", rxm, " ran and computed a result, "),
+        (&nesting, "rxm", rxm, " ran and computed a result, "),
+        (&doubling, "tm", tm, "'s tapes hold a result, "),
+        (&nesting, "tm", tm, "'s tapes hold a result, "),
+    ] {
+        let art = dir.join(format!("p.{ext}"));
+        std::fs::write(&src, program).unwrap();
+        let (code, _, err) =
+            redextape(&[&["emit", src.to_str().unwrap()][..], lang, &["-o", art.to_str().unwrap()]].concat());
+        assert_eq!(code, Some(0), "{program}: {err}");
+        let (code, out, err) = redextape(&["run", art.to_str().unwrap()]);
+        assert_eq!((code, out.as_str()), (Some(2), ""), "{program} as .{ext}: {err}");
+        assert_eq!(
+            err,
+            format!(
+                "error: `{}`{held}but it or its type is too large or too deep to decode\n  Decoding limits how large \
+                 and how deep a result and its types can get; the value may be entirely valid — this is the tool's \
+                 limit, not the file's\n",
+                art.display()
+            ),
+            "{program} as .{ext}"
+        );
+    }
 }
 
 /// `--optimize` gives `map-fold.rxml`'s answer, which its TMs as built do not reach within their caps:
