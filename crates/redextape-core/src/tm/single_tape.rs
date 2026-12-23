@@ -208,10 +208,10 @@ pub(crate) fn to_single_tape_within(m: &Machine, ceiling: usize) -> (Machine, us
     (b.finish(m), started_after_trip)
 }
 
-/// Generated states per original state — the ratio that decides whether the largest machine the
-/// demo suite builds can be reduced at all. `None` when [`to_single_tape`] returns any refusal, one handed
-/// back from an earlier stage included: a refusal is a one-state machine, and dividing that by the
-/// original's state count would report a failure to build as an excellent ratio — the lesson
+/// Generated states per original state — the ratio that decides whether the largest machine
+/// `FIRST_ORDER_DEMOS` builds can be reduced at all. `None` when [`to_single_tape`] returns any refusal,
+/// one handed back from an earlier stage included: a refusal is a one-state machine, and dividing that by
+/// the original's state count would report a failure to build as an excellent ratio — the lesson
 /// `two_symbol.rs`'s `states_per_original` records.
 #[cfg(test)]
 #[must_use]
@@ -321,7 +321,7 @@ impl Names {
     /// The scan state walks RIGHT looking for head markers. A tape with a CONCRETE read hands off to
     /// that tape's check state on the content cell; a wildcard read emits no check at all, which is
     /// the whole reason this construction fits: most read positions on the design spec's real lowered
-    /// machines are wildcards. That share is not universal: the worst shipped demo
+    /// machines are wildcards. That share is not universal: the largest entry of `FIRST_ORDER_DEMOS`
     /// (`the_worst_shipped_demo_measured_directly` below) has a lower wildcard share. Reaching `>`
     /// means every concrete read matched, so the candidate is verified and the sweep rewinds to apply
     /// it; a mismatch on any checked tape abandons this candidate and falls through to the next one,
@@ -358,8 +358,8 @@ impl Names {
         // `for` loop above never pushes a rule INTO `fail_id` — nothing can mismatch a wildcard — so
         // `fail` (and the `stuck` it would lead to) is allocated but UNREACHABLE from `start`. These
         // states still count against the state budget. Pruning them is NOT IMPLEMENTED: it would not
-        // by itself bring the worst shipped demo's image (`the_worst_shipped_demo_measured_directly`)
-        // under `CEILING`.
+        // by itself bring the largest entry of `FIRST_ORDER_DEMOS`
+        // (`the_worst_shipped_demo_measured_directly`) under the tests' `state_budget`.
         let after_fail = if c + 1 < n_rules {
             self.id(&format!("q{sid}.c{}.scan", c + 1))
         } else {
@@ -402,14 +402,14 @@ impl Names {
     /// marker and hand straight to `mv{i}`. Either way, move the marker, rewind, continue.
     ///
     /// **THE NO-WRITE ARM SKIPS THE CONTENT CELL ENTIRELY, RATHER THAN VISITING IT TO WRITE NOTHING.**
-    /// For a first-order machine, a write is the exception, not the rule. **THE NO-WRITE SHARE IS NOT
-    /// UNIVERSAL, THOUGH**: the worst shipped demo (`the_worst_shipped_demo_measured_directly` below)
-    /// has a lower no-write share and a higher acting-tape rate than the first-order machines, which is
-    /// why this split's saving on that machine falls well short of the first-order machines' saving.
-    /// Visiting the content cell without writing costs a whole state and two steps for no effect. `ap{i}`
-    /// in the no-write arm stops moving as soon as it finds the marker (`Move::S`, not `Move::R`) and hands
-    /// off to `mv{i}` directly, which is exactly where the write arm's `wr{i}` also leaves it: `mv{i}`'s
-    /// wildcard read does not care which arm put it there.
+    /// For a first-order machine, a write is the exception, not the rule. **THE NO-WRITE SHARE IS NOT UNIVERSAL,
+    /// THOUGH**: the largest entry of `FIRST_ORDER_DEMOS`, a higher-order program
+    /// (`the_worst_shipped_demo_measured_directly` below), has a lower no-write share and a higher acting-tape rate
+    /// than the first-order machines, so this split takes a smaller share off its image than off theirs. Visiting the
+    /// content cell without writing costs a whole state and two steps for no effect. `ap{i}` in the no-write arm stops
+    /// moving as soon as it finds the marker (`Move::S`, not `Move::R`) and hands off to `mv{i}` directly, which is
+    /// exactly where the write arm's `wr{i}` also leaves it: `mv{i}`'s wildcard read does not care which arm put it
+    /// there.
     fn emit_one_tape_pass(&mut self, sid: StateId, c: usize, i: usize, rule: &Rule, after: StateId) -> StateId {
         let ap = format!("q{sid}.c{c}.ap{i}");
         let mv = format!("q{sid}.c{c}.mv{i}");
@@ -487,12 +487,15 @@ mod tests {
         }
     }
 
-    /// The largest machine the shipped demo corpus builds, per `state_cost_probe` section G — the
-    /// floor both budget tests below divide `MAX_MACHINE_STATES` by, so they cannot drift apart on
-    /// what "the ceiling" means.
-    const WORST_SHIPPED_DEMO_STATES: f64 = 49_135.0;
-    /// States-per-original budget: `MAX_MACHINE_STATES` / [`WORST_SHIPPED_DEMO_STATES`] = 20.3521.
-    const CEILING: f64 = crate::tm::build::MAX_MACHINE_STATES as f64 / WORST_SHIPPED_DEMO_STATES;
+    /// The states the construction may spend per original state. At this ratio the image of the largest
+    /// machine `FIRST_ORDER_DEMOS` builds, which is `Binary` at `MAX_FIELD_WIDTH`, is exactly `MAX_MACHINE_STATES`.
+    /// That machine is built here rather than its size written down, so a gadget change that moves the size
+    /// moves the budget too.
+    #[expect(clippy::cast_precision_loss, reason = "a ratio of state counts")]
+    fn state_budget() -> f64 {
+        let (demo, _inits) = crate::tm::reduction::worst_shipped_demo();
+        crate::tm::build::MAX_MACHINE_STATES as f64 / demo.states.len() as f64
+    }
 
     fn round_trip(inits: &[Vec<Symbol>], left_pad: usize, right_pad: usize) -> Vec<(Vec<Symbol>, usize)> {
         let k = inits.len();
@@ -935,9 +938,7 @@ mod tests {
         }
     }
 
-    /// The largest machine the shipped demos build is 49,135 states (`state_cost_probe` section G),
-    /// and `MAX_MACHINE_STATES` is 1,000,000, so the construction has 20.4 states per original state
-    /// to spend. This asserts the PROPERTY rather than recording a figure that goes stale.
+    /// Each toy fixture costs fewer states per original state than [`state_budget`] allows.
     ///
     /// None of these three fixtures exercises the no-write arm of `emit_one_tape_pass` (`rewrite_ones`
     /// has a concrete write on its only acting tape; the other two have no acting tape at all).
@@ -947,9 +948,10 @@ mod tests {
     /// directly, and `the_worst_shipped_demo_measured_directly`, whose ratio crosses this same budget.
     #[test]
     fn the_construction_stays_inside_the_state_budget() {
+        let budget = state_budget();
         for m in [wildcard_only(), two_candidates(), rewrite_ones()] {
             let ratio = states_per_original(&m).expect("a toy fixture is not refused");
-            assert!(ratio < CEILING, "{ratio:.2} states per original state exceeds the {CEILING:.1} budget");
+            assert!(ratio < budget, "{ratio:.2} states per original state exceeds the {budget:.1} budget");
         }
     }
 
@@ -963,15 +965,13 @@ mod tests {
     /// `parser`, `typeck`, `desugar` and `tm` are all modules of this same crate.
     ///
     /// **`sum(5)` CLEARING THE BUDGET DOES NOT MEAN THE CONSTRUCTION FITS.** `sum(5)` is first-order
-    /// recursion — a different shape from the higher-order demos that set the ceiling's own floor (see
-    /// `the_worst_shipped_demo_measured_directly` below), whose ratio stays over budget. This test does
-    /// not extend a `ratio < CEILING` assertion to that machine, because for the worst shipped demo it
-    /// would fail permanently: closing that gap needs shrinking the construction further, raising
-    /// `MAX_MACHINE_STATES`, or lowering the worst-shipped-demo floor. The other two `SOURCES` rows (`1 + 2 * 3`,
-    /// `cons(1, cons(2, nil))`) DO get the same `ratio < CEILING` assertion `sum(5)` gets, for the
-    /// reason the next paragraph gives.
+    /// recursion under `Unary`; the demo that sets the budget is higher-order and lowered under `Binary` (see
+    /// `the_worst_shipped_demo_measured_directly` below), and its ratio stays over budget. This test does
+    /// not extend its `ratio < budget` assertion to that machine, because there it would fail permanently:
+    /// closing that gap needs shrinking the construction further, raising `MAX_MACHINE_STATES`, or shrinking
+    /// the machine itself.
     ///
-    /// **ALL THREE `SOURCES` ROWS GET A REAL CEILING ASSERTION BELOW, THREE WITNESSES RATHER THAN
+    /// **ALL THREE `SOURCES` ROWS GET A REAL BUDGET ASSERTION BELOW, THREE WITNESSES RATHER THAN
     /// ONE.** The toy-fixture gate above (`the_construction_stays_inside_the_state_budget`) is too
     /// small to catch a regression in the wildcard skip `emit_candidate` documents as "the whole reason
     /// this construction fits". All three `SOURCES` rows are sensitive to this regression, so all three
@@ -982,18 +982,19 @@ mod tests {
     /// leg checks correctness, never cost. No oracle leg can ever redden for a pure cost regression;
     /// this ratio assertion is the only thing in this module that can.
     ///
-    /// **`sum(5)` IS NOT THE TIGHTEST CASE.** Two related first-order programs, a `while` loop counting
-    /// `n` down from 4 and `count_down(4)`, sit far closer to the ceiling than `sum(5)`.
+    /// **`sum(5)` IS NOT THE TIGHTEST CASE.** Under `Unary`, which this test runs, two related first-order
+    /// programs, a `while` loop counting `n` down from 4 and `count_down(4)`, sit far closer to the budget
+    /// than `sum(5)` on `Nat`s, and are over it on `Int`s. Under `Binary`, at the width a fitted run picks,
+    /// every `SOURCES` row is over it as well, so the assertion below holds for `Unary` alone.
     ///
-    /// NEITHER of those programs is in `SOURCES`, and neither gets a `ratio < CEILING` assertion, on
-    /// purpose: at their margins the assertion would fail on essentially any future change to the
+    /// NEITHER of those two programs is in `SOURCES`, and neither gets a `ratio < budget` assertion, on
+    /// purpose: even at their `Unary` margins on `Nat`s it would fail on essentially any future change to the
     /// construction's per-rule state cost — not only the specific wildcard-skip-class regression it
     /// exists to police — which is not a useful signal, only noise with a pass/fail label on it.
-    /// Reddening any `SOURCES` row's assertion is the test WORKING, not the test being brittle: a
-    /// change that costs states instead of saving them is exactly the kind of regression this assertion
-    /// exists to surface, and the fix at that point is to shrink the construction, not to loosen this
-    /// test — or, if a program this close to the ceiling legitimately needs to be reducible, to move
-    /// that program's own row into `SOURCES`.
+    /// Reddening any `SOURCES` row's assertion is the test WORKING, not the test being brittle. Three things
+    /// can do it: the construction costs more, the row's own machine changed shape, or the machine the budget
+    /// is taken from grew. The fix belongs in whichever it was, not in a looser test. If a program this close
+    /// to the budget legitimately needs to be reducible, move that program's own row into `SOURCES`.
     #[test]
     fn real_lowered_machines_cost_far_more_than_the_toy_fixtures() {
         use crate::desugar::desugar;
@@ -1006,9 +1007,10 @@ mod tests {
             "cons(1, cons(2, nil))",
             "fn sum(n: Nat) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5)",
         ];
-        // Every row is gated on the shared `CEILING` — see the doc above for why all three, not
+        // Every row is gated on the shared `state_budget` — see the doc above for why all three, not
         // `sum(5)` alone, are gated against the wildcard-skip regression the toy-fixture gate above
         // cannot see.
+        let budget = state_budget();
         for src in SOURCES {
             let (prog, ds) = parse(src);
             assert!(ds.is_empty(), "parse errors for {src}: {ds:?}");
@@ -1019,42 +1021,37 @@ mod tests {
                 .unwrap_or_else(|r| panic!("{src} did not run: {r:?}"));
             let ratio = states_per_original(&d.machine).expect("a `SOURCES` machine is not refused");
             assert!(
-                ratio < CEILING,
-                "{src} measured {ratio:.4} states per original state, at or over the {CEILING:.4} \
-                 ceiling — the wildcard-skip regression the toy-fixture gate above cannot see"
+                ratio < budget,
+                "{src} measured {ratio:.4} states per original state, at or over the {budget:.4} budget: either \
+                 the construction costs more, as it would without the wildcard skip, or this program's own machine \
+                 changed shape, or the machine the budget is taken from grew, which lowers the budget"
             );
         }
     }
 
-    /// The premise the two budget tests above never checked: does `sum(5)`'s ratio (first-order
-    /// recursion) transfer to the machine that actually sets the 49,135 floor in the ceiling those
-    /// tests use? `state_cost_probe`'s section G lowers every entry of `corpus.rs`'s
-    /// `FIRST_ORDER_DEMOS` under both encodings and finds 49,135 states there — the `map`/`ap2` demo
-    /// under `Binary` at `MAX_FIELD_WIDTH` (also `guard_counterexamples.rs`'s
-    /// `the_worst_shipped_demo_lowers_far_below_the_state_ceiling`, which asserts that same figure is
-    /// far under `MAX_MACHINE_STATES`). It reaches the backends through `defunc` (`map` and `add1` are
-    /// passed as values), unlike `sum(5)`'s direct first-order recursion — a different SHAPE, not
-    /// merely a bigger program, so nothing established here inherits from that test.
+    /// The premise the two budget tests above never check: does `sum(5)`'s ratio, taken under `Unary`,
+    /// transfer to the machine [`state_budget`] is taken from? That one is `Binary` at `MAX_FIELD_WIDTH`,
+    /// where the construction spends more per original state, and it reaches the backends through `defunc`
+    /// (its program passes functions as values), so nothing those tests establish carries over to it.
     ///
     /// Why it is one hand-copied program, lowered at `MAX_FIELD_WIDTH`: `reduction.rs`'s `worst_shipped_demo`.
     ///
-    /// This machine's ratio is over the 20.35 budget, so it carries no `ratio < CEILING` assertion: closing
-    /// the gap needs shrinking the construction further, raising `MAX_MACHINE_STATES`, or lowering the
-    /// worst-shipped-demo floor — see this test's own non-assertion below for why that is recorded rather than
-    /// forced green.
+    /// This machine's ratio is over the budget, so it carries no `ratio < budget` assertion: closing
+    /// the gap needs shrinking the construction further, raising `MAX_MACHINE_STATES`, or shrinking the machine
+    /// itself — see this test's own non-assertion below for why that is recorded rather than forced green.
     ///
     /// **THIS TEST BUILDS THE IMAGE WITH THE CEILING LIFTED.** `to_single_tape` refuses this machine with
     /// `too-many-states` and `states_per_original` answers `None` for it, so this test builds the image
     /// through `to_single_tape_within` at `usize::MAX`: the whole image.
     #[test]
-    #[ignore = "slow tier: builds an unguarded 1,811,054-state stage 1 image, ~1.2 GiB peak; run via scripts/check-slow.sh"]
+    #[ignore = "slow tier: builds an unguarded stage 1 image larger than the state ceiling; run via scripts/check-slow.sh"]
     fn the_worst_shipped_demo_measured_directly() {
         // `reduction.rs`'s `worst_shipped_demo` holds the source and lowers it the way section G does.
         let (machine, _inits) = crate::tm::reduction::worst_shipped_demo();
         let single = to_single_tape_within(&machine, usize::MAX).0;
         #[expect(clippy::cast_precision_loss, reason = "a ratio of state counts")]
         let ratio = single.states.len() as f64 / machine.states.len() as f64;
-        // Deliberately not `ratio < CEILING`: this machine is over budget, so that assertion would fail
+        // Deliberately not `ratio < state_budget()`: this machine is over budget, so that assertion would fail
         // permanently — the reason `real_lowered_machines_cost_far_more_than_the_toy_fixtures`'s doc gives
         // for not extending it to this machine.
         assert!(ratio.is_finite() && ratio > 0.0, "non-sensical ratio {ratio}");

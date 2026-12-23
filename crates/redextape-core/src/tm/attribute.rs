@@ -598,9 +598,9 @@ mod tests {
     /// 1,000,000-state pre-check. So this trips the ceiling by GADGET EXPANSION instead — a
     /// balanced arithmetic tree of 2,048 leaves, the shape the count-bounds spec (§3.2,
     /// `docs/superpowers/specs/2026-08-11-count-bounds-design.md`) measured building states in the
-    /// hundreds of thousands to millions. This allocates a ceiling's worth of states (~727 MB per
-    /// `MAX_MACHINE_STATES`'s doc), so it is slow tier like the repo's other large-machine tests —
-    /// run explicitly via `scripts/check-slow.sh`, not in the default suite.
+    /// hundreds of thousands to millions. This allocates a ceiling's worth of states, so it is slow
+    /// tier like the repo's other large-machine tests — run explicitly via `scripts/check-slow.sh`, not
+    /// in the default suite.
     #[test]
     #[ignore = "slow tier: builds a ceiling's worth of states before refusing; run via scripts/check-slow.sh"]
     fn a_program_past_the_state_ceiling_attributes_as_unrepresentable() {

@@ -4159,10 +4159,10 @@ fn every_task_gives_the_same_value_in_each_language() {
 
 /// Both native oracles copy these stems so the sync check catches a backend dropping a case.
 /// Each oracle reads the web file so an edit to an example reaches every backend.
-const EXAMPLE_DEMOS: &[&str] = &["map-fold", "countdown", "shapes", "parse-digits", "box-span"];
+const EXAMPLE_DEMOS: &[&str] = &["map-fold", "countdown", "shapes", "parse-digits", "box-span", "signed", "rect-move"];
 
 #[test]
-fn three_way_oracle_on_the_rewritten_examples() {
+fn three_way_oracle_on_the_examples() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/examples");
     for stem in EXAMPLE_DEMOS {
         let path = dir.join(format!("{stem}.rxt"));
@@ -4886,6 +4886,11 @@ const ML_CURRYING_DEMOS: &[&str] = &[
 /// Both modes, as `Options`.
 fn both_modes() -> [Options; 2] {
     Currying::ALL.map(|currying| Options { currying })
+}
+
+/// The options a program in `language` is checked under: both modes for rxML, the only language they change.
+fn modes_of(language: Language) -> Vec<Options> {
+    if language == Language::Ml { both_modes().to_vec() } else { vec![Options::default()] }
 }
 
 /// `src`'s observable reference value under `options`.
@@ -5781,6 +5786,235 @@ const SWEPT: &[(&str, &[&str], Read)] = &[
     ("C_TYPEDEF_STDLIB_FAULT_DEMOS", C_TYPEDEF_STDLIB_FAULT_DEMOS, Read::C),
 ];
 
+/// Swept rows that pass 31, the most a unary field holds as an `Int`, each with a twin that fits: the list, the
+/// row, the language of both and the twin. Unary overflows on the row itself, so without a twin its answer for
+/// that program is never checked. A twin puts what passes 31 on `Nat`, which unary holds up to 63, except where
+/// an rxC row is about characters: `char` is an `int` whatever type the rest of the row has, and a printable
+/// character's code passes 31, so those twins use `'\t'`, `'\n'` and `'\r'`, whose codes do not. A twin's value
+/// differs from its row's where `Nat` subtraction stops at 0, and the test below gives the value it must have.
+/// The `CONST_FOLD_DEMOS` rows that pass 31 and row 10 of `TAIL_CALL_CSE_DEMOS` are absent, since their lists
+/// repeat them on `Nat`. Rows that pass 63 are absent as well, because unary cannot hold them on `Nat` either.
+const UNARY_TWINS: &[(&str, usize, Language, &str)] = &[
+    ("TAIL_CALL_CSE_DEMOS", 0, Language::Redextape, "fn f(a: Nat, b: Nat) { (a + b) * (b + a) } f(3, 4)"),
+    (
+        "TAIL_CALL_CSE_DEMOS",
+        1,
+        Language::Redextape,
+        "fn f(a: Nat, b: Nat) { let x = a - b; let y = b - a; x * 10 + y } f(7, 2)",
+    ),
+    (
+        "TAIL_CALL_CSE_DEMOS",
+        7,
+        Language::Redextape,
+        "fn f(a: Nat) -> Nat { g(a, a + 1) } fn g(x: Nat, y: Nat) -> Nat { x * 10 + y } f(3)",
+    ),
+    (
+        "TAIL_CALL_CSE_DEMOS",
+        8,
+        Language::Redextape,
+        "fn box_pair(x: Nat) { let mut a = x; let mut b = x; a = a + 1; a * 10 + b } box_pair(4)",
+    ),
+    (
+        "TAIL_CALL_CSE_DEMOS",
+        13,
+        Language::Redextape,
+        "fn f(a: Nat) -> Nat { if a > 3 { f(a - 1) } else { g(a, a + 1) } } \
+         fn g(x: Nat, y: Nat) -> Nat { if x > 9 { g(x - 1, y) } else { x * 10 + y } } f(4)",
+    ),
+    (
+        "TAIL_CALL_CSE_DEMOS",
+        16,
+        Language::Redextape,
+        "fn a(n: Nat, x: Nat) -> Nat { if n == 0 { x / 2 + x / 3 + x % 4 + x / 5 + x % 6 + x / 7 } \
+         else { b(n - 1, x) } } fn b(n: Nat, x: Nat) -> Nat { if n == 0 { x % 2 + x / 4 + x % 5 + x / 6 + x % 7 } \
+         else { a(n - 1, x) } } a(1, 30) + b(1, 30)",
+    ),
+    (
+        "TAIL_CALL_CSE_DEMOS",
+        17,
+        Language::Redextape,
+        "fn a(n: Nat, x: Nat) -> Nat { if n == 0 { \
+         x * 2 + x * 3 + x * 4 + x * 5 + x * 6 + x * 7 + x * 8 + x * 9 + x * 10 } else { b(n - 1, x) } } \
+         fn b(n: Nat, x: Nat) -> Nat { if n == 0 { \
+         x * 2 + x * 3 + x * 4 + x * 5 + x * 6 + x * 7 + x * 8 + x * 9 } else { a(n - 1, x) } } a(1, 1) + b(1, 0)",
+    ),
+    (
+        "FOR_RANGE_DEMOS",
+        2,
+        Language::Redextape,
+        "let mut n: Nat = 3; let mut c: Nat = 0; for _ in 0..n { n = n + 1; c = c + 1; } c * 10 + n",
+    ),
+    (
+        "FOR_RANGE_DEMOS",
+        3,
+        Language::Redextape,
+        "let i: Nat = 3; let mut s: Nat = 0; for i in 0..i { s = s + i; } s + i * 10",
+    ),
+    (
+        "EXIT_DEMOS",
+        6,
+        Language::Redextape,
+        "fn g(n: Nat) -> Nat { let mut r: Nat = 0; if n > 2 { if n == 5 { return 20; } r = 1; } \
+         else { r = 2; } r + 10 } g(5) + g(3) + g(1)",
+    ),
+    (
+        "EXIT_DEMOS",
+        7,
+        Language::Redextape,
+        "fn m(n: Nat) -> Nat { if n > 1 { if n > 2 { return 3 } else { 1 } } else { 2 }; 9 } m(3) * 10 + m(2) + m(0)",
+    ),
+    (
+        "EXIT_DEMOS",
+        8,
+        Language::Redextape,
+        "fn h(n: List<Nat>) -> Nat { let f = |xs: List<Nat>| { while true { \
+         if head(xs) > 1 { return head(xs); } xs = tail(xs); } 0 }; f(n) + 1 } h([1, 3]) * 10 + h([2])",
+    ),
+    ("LOOP_VALUE_EXIT_DEMOS", 2, Language::Redextape, "let r: Nat = 1 + loop { break 41 }; r"),
+    (
+        "LOOP_VALUE_EXIT_DEMOS",
+        6,
+        Language::Redextape,
+        "let mut x: Nat = 0; let r = loop { x += 1; let v = if x == 4 { break x * 10 } else { x }; \
+         if v == 2 { continue } }; r",
+    ),
+    (
+        "LOOP_VALUE_EXIT_DEMOS",
+        9,
+        Language::Redextape,
+        "fn f(x: Nat) -> Nat { let mut i: Nat = 0; while (if i == x { return 50 + i } else { i < 3 }) { i += 1; } i } \
+         (f(2), f(9))",
+    ),
+    (
+        "LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS",
+        1,
+        Language::Redextape,
+        "fn f(x: Nat) -> Nat { let mut i: Nat = 0; while (if i == x { return 50 + i } else { i < 10 }) { i += 1; } i } \
+         (f(3), f(20))",
+    ),
+    (
+        "LOOP_SUGAR_DEMOS",
+        10,
+        Language::Redextape,
+        "let mut n: Nat = 2; let mut c: Nat = 0; for _ in 0..=n { n += 1; c += 1; } c * 10 + n",
+    ),
+    ("LOOP_SUGAR_DEMOS", 12, Language::Redextape, "let mut x: Nat = 10; x += 5; x -= 3; x *= 4; x /= 6; x %= 5; x"),
+    (
+        "LOOP_SUGAR_TM_ONLY_DEMOS",
+        0,
+        Language::Redextape,
+        "let mut n: Nat = 0; let mut s: Nat = 0; for x in { n += 1; [1, 2, 3] } { s += x; } s * 10 + n",
+    ),
+    ("LAMBDA_UNREAD_HARMLESS_TWINS", 30, Language::Redextape, "let mut x = 1; x += head([4]); let r: Nat = 42; r"),
+    ("STDLIB_DEMOS", 1, Language::Redextape, "(1..6).filter(|x: Nat| x > 2).map(|x| x * x).sum() == 50"),
+    ("STDLIB_DEMOS", 9, Language::Redextape, "fn len(xs) -> Nat { 42 } [1, 2].len() == 42"),
+    (
+        "STRUCT_PATTERN_DEMOS",
+        2,
+        Language::Redextape,
+        "struct Empty {} let r: Nat = match (Empty {}) { Empty {} => 42 }; r",
+    ),
+    (
+        "C_STRUCT_DEMOS",
+        2,
+        Language::C,
+        "enum light { RED, AMBER, GREEN, OFF }; nat main() { nat n = 0; for (int c = RED; c <= OFF; c++) { \
+         switch (c) { case OFF: continue; default: n += 1; break; case AMBER: case GREEN: n += 4; break; } n += 10; } \
+         return n; }",
+    ),
+    ("ML_CURRYING_DEMOS", 3, Language::Ml, "let mul = fun (a : nat) b -> a * b let main = mul 6 7"),
+    ("STRING_OP_STRICT_DEMOS", 0, Language::Redextape, "let n: Nat = 42; n.to_string()"),
+    (
+        "LIFT_DEMOS",
+        10,
+        Language::Redextape,
+        "fn go(k: Nat) -> Nat { k + 50 } fn p(n: Nat) -> Nat { fn go(k) { k + n } go(1) } p(2) + go(0)",
+    ),
+    (
+        "KNOWN_CLOSURE_TM_ONLY_DEMOS",
+        0,
+        Language::Redextape,
+        "fn adder(k: Nat) { |x: Nat| x + k } fn go(a: Nat, f: fn(Nat) -> Nat, b: Nat) -> Nat { f(a) * 2 + b } \
+         let mut n: Nat = 1; go({ n = n + 1; n }, adder({ n = n * 5; n }), { n = n + 3; n })",
+    ),
+    (
+        "INLINE_TM_ONLY_DEMOS",
+        0,
+        Language::Redextape,
+        "fn sq(x: Nat) { x * x } let mut n: Nat = 1; sq({ n = n + 1; n }) * 10 + n",
+    ),
+    (
+        "ML_EVERYDAY_DEMOS",
+        1,
+        Language::Ml,
+        "let rec add (a : nat) b = a + b let main = let (f, g) = (add 1, add 2) in f 10 + g 20",
+    ),
+    ("C_EVERYDAY_DEMOS", 9, Language::C, "bool main() { char c = '\\n'; return c - '\\t' == 1; }"),
+    ("C_EVERYDAY_DEMOS", 10, Language::C, "bool main() { return \"\\t\\n\" \"\\r\" == {'\\t', 10, '\\r'}; }"),
+    (
+        "C_EVERYDAY_DEMOS",
+        11,
+        Language::C,
+        "int kind(char c) { switch (c) { case '\\t': case '\\n': return 1; case '\\r': return 2; \
+         default: return 3; } } int main() { return kind('\\n') * 10 + kind(1); }",
+    ),
+    (
+        "C_EVERYDAY_DEMOS",
+        13,
+        Language::C,
+        "list<int> main() { return append(reverse({1, 2}), {length({4, 5, 6}), sum({3, 4}), strlen(\"\\t\\n\")}); }",
+    ),
+    (
+        "C_EVERYDAY_DEMOS",
+        14,
+        Language::C,
+        "int length(list<int> xs) { return 7; } int main() { return strlen(\"\\t\\n\") * 10 + length({1}); }",
+    ),
+    (
+        "C_TYPEDEF_STDLIB_DEMOS",
+        1,
+        Language::C,
+        "typedef list<char> string; int main() { string s = \"\\t\\n\"; return strlen(s); }",
+    ),
+    ("C_TYPEDEF_STDLIB_DEMOS", 10, Language::C, "nat main() { return (nat)min(7, 3) * 10 + (nat)max(7, 3); }"),
+    ("C_TYPEDEF_STDLIB_DEMOS", 17, Language::C, "bool main() { return strcat(\"\\t\\n\", \"\\r\") == \"\\t\\n\\r\"; }"),
+];
+
+/// Each row `UNARY_TWINS` names overflows unary, and its twin gives the row's answer, or the one written below
+/// if `Nat` subtraction stops at 0 in it. Every TM leg runs the twin to the reference's value, an rxML row and its
+/// twin in both currying modes. λ is left out, since it has no field for a row to overflow.
+///
+/// Several rows answer `true`, so their answer does not show that a twin belongs to its row. Only reading the
+/// two together does.
+#[test]
+fn rows_too_wide_for_unary_as_int_have_a_twin_it_runs() {
+    for &(list, row, language, twin) in UNARY_TWINS {
+        let (_, entries, _) =
+            SWEPT.iter().find(|(name, ..)| *name == list).unwrap_or_else(|| panic!("`SWEPT` has no {list}"));
+        let src = entries.get(row).unwrap_or_else(|| panic!("{list} has no row {row}"));
+        for options in modes_of(language) {
+            let entry = format!("{list} row {row}, {options:?}");
+            // The answer is compared as text, in which an `Int` and a `Nat` of one value are the same.
+            let answer = |src: &str| {
+                let reference = run_with(language, options, src);
+                assert!(reference.is_ok(), "{entry}: the reference gave {reference:?} on {src}");
+                let prog = parsed_with(language, options, src, &reference);
+                let (value, ty) = (reference.unwrap(), result_type(&prog).unwrap());
+                let text = language.value_text(&value, &ty, 100).expect("a demo's value is short enough to print");
+                (desugar(&prog), value, text)
+            };
+            let (core, _, want) = answer(src);
+            let unary = run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0;
+            assert!(matches!(unary, TmRun::Overflow), "{entry}: unary gave {unary:?} on {src}");
+            let (core, value, got) = answer(twin);
+            // This row takes `b - a` below 0, where `Nat` subtraction stops, so its twin's answer is given here.
+            let expected = if (list, row) == ("TAIL_CALL_CSE_DEMOS", 1) { "50" } else { want.as_str() };
+            assert_eq!(got, expected, "{entry}: the row gives {want}, and its twin is {twin}");
+            assert_tm_legs_match(&format!("{entry}: {twin}"), Ok(value), &core);
+        }
+    }
+}
+
 /// One program a swept list holds: its language, its options and its text.
 struct Swept {
     list: &'static str,
@@ -5805,8 +6039,7 @@ fn swept_programs() -> Vec<Swept> {
                 Read::RxtStem => (Language::Redextape, example(entry)),
                 Read::MlStem => (Language::Ml, ml_example(entry)),
             };
-            let modes = if language == Language::Ml { both_modes().to_vec() } else { vec![Options::default()] };
-            for options in modes {
+            for options in modes_of(language) {
                 out.push(Swept { list, language, options, src: src.clone() });
             }
         }

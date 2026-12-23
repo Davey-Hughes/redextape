@@ -11,6 +11,9 @@
 //!     systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=0 --quiet \
 //!       cargo run --release --example state_cost_probe -p redextape-core
 //!
+//! The run takes minutes, nearly all of them in the type checker on the widest programs of A and E. A long
+//! silence there is not a hang.
+//!
 //! | section | question |
 //! | --- | --- |
 //! | H | bytes per state |
@@ -19,7 +22,7 @@
 //! | C | the bisected `code.len()` ceiling |
 //! | D | the largest machine a depth-limited program builds |
 //! | E | the largest `NodeId` minted from source |
-//! | G | what the SHIPPED demos cost |
+//! | G | what the entries of `FIRST_ORDER_DEMOS` cost |
 //! | F | the balanced tree, which no depth guard bounds |
 //!
 //! Section G hand-copies every entry of `tests/three_way_oracle.rs`'s `FIRST_ORDER_DEMOS` as the
@@ -31,11 +34,21 @@
 //! one, so a drifted copy fails the test suite rather than going quiet. Keep the binding a module-level
 //! `const` named `FIRST_ORDER_DEMOS`, exactly as every other copy is shaped: that is both what the sync
 //! test's extractor looks for and what the audit method that test's own doc names finds. If
-//! `FIRST_ORDER_DEMOS` grows a new entry, re-copy the array from that file into `examples/common/demos.rs`
-//! and re-run this probe; its `WORST SHIPPED DEMO` line is what `tm/build.rs`'s `MAX_MACHINE_STATES` doc,
-//! `guard_counterexamples.rs`'s `WORST_SHIPPED_DEMO` and `reduction.rs`'s `worst_shipped_demo` need to
-//! match if the maximum moves. G is what pins the "never rejects a legitimate program" half of
-//! `MAX_MACHINE_STATES`, and `guard_counterexamples.rs` asserts the relation this section measures.
+//! `FIRST_ORDER_DEMOS` grows a new entry, re-copy the array from that file into
+//! `examples/common/demos.rs`. G measures how far those entries are under `MAX_MACHINE_STATES`, and
+//! `guard_counterexamples.rs` asserts the relation this section measures.
+//!
+//! Re-run this probe when `FIRST_ORDER_DEMOS` or a gadget changes. `tm/build.rs`'s `MAX_MACHINE_STATES`
+//! doc says how far the largest entry's `Binary` machine is under the ceiling: check it against the new count.
+//! If another entry now builds the largest `Binary` machine, update every one of these, because no test
+//! compares them:
+//!
+//!   * its source, in both `guard_counterexamples.rs`'s `WORST_SHIPPED_DEMO` and `reduction.rs`'s
+//!     `worst_shipped_demo`, which sets `single_tape.rs`'s `state_budget`;
+//!   * its name, in the docs of `worst_shipped_demo` and `MAX_MACHINE_STATES`, and in the message of the
+//!     test that holds `WORST_SHIPPED_DEMO`;
+//!   * the comments in `one_way.rs` and `single_tape.rs` that describe it without naming it. Each cites
+//!     `single_tape.rs`'s `the_worst_shipped_demo_measured_directly`, or is that test's own doc.
 //!
 //! Section order is deliberate: F runs LAST — not because it can exhaust memory (see below), but
 //! because it is the section most likely to outgrow the memory cap if a future edit weakens the guard.
@@ -45,21 +58,23 @@
 //! built through any of them can exceed `MAX_MACHINE_STATES` — including a fresh run of this file.
 //! Sections D, F and H below therefore print `REFUSED` rather than a number for any row whose true cost
 //! would have crossed the ceiling — `guard_counterexamples.rs`'s
-//! `the_balanced_tree_is_admitted_below_the_ceiling_and_refused_above_it` asserts the identical
-//! admit/refuse boundary at the identical size. **That is the guard working, not a regression in this
-//! probe.** The figures above the ceiling are in `docs/superpowers/specs/2026-08-11-count-bounds-design.md`
-//! §3; this file cannot reach them by design, and should not be made to.
+//! `the_balanced_tree_is_admitted_below_the_ceiling_and_refused_above_it` asserts the balanced tree's
+//! admit/refuse boundary under `Binary`, at the identical sizes. **That is the guard working, not a
+//! regression in this probe.** The figures above the ceiling are in
+//! `docs/superpowers/specs/2026-08-11-count-bounds-design.md` §3; this file cannot reach them by design,
+//! and should not be made to.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::pedantic)]
 
 use redextape_core::core::BinOp;
-use redextape_core::desugar::desugar;
+use redextape_core::desugar::{desugar, desugar_mapped};
 use redextape_core::parser::{MAX_TOKENS, parse};
 use redextape_core::tm::build::MAX_MACHINE_STATES;
 use redextape_core::tm::rxm::{Instr, Program, Reg};
 use redextape_core::tm::{
     Binary, Encoding, Machine, State, Unary, lower_program, lower_rxm, lower_tm_guarded, n_slots_of,
 };
+use redextape_core::typeck::result_type;
 
 #[path = "common/demos.rs"]
 mod demos;
@@ -139,8 +154,43 @@ fn token_count(src: &str) -> usize {
     redextape_core::lexer::lex(src).0.len()
 }
 
+/// `src` parsed, or `None` if it is over `MAX_TOKENS` or the parser reports anything.
+fn front_door(src: &str) -> Option<redextape_core::ast::Program> {
+    if token_count(src) > MAX_TOKENS {
+        return None;
+    }
+    let (prog, ds) = parse(src);
+    prog.filter(|_| ds.is_empty())
+}
+
+/// `src` parsed, or `None` if the front door or the type checker refuses it.
+///
+/// No section may desugar what the type checker refuses. It refuses the depth that `desugar` does not
+/// guard: a program within `MAX_TOKENS` can still nest deeply enough to overflow the stack there.
+fn accepted(src: &str) -> Option<redextape_core::ast::Program> {
+    front_door(src).filter(|prog| result_type(prog).is_ok())
+}
+
+/// The largest `n` that `ok` accepts, and the first it refuses. It doubles and then bisects, so `ok`
+/// must refuse every `n` past the first it refuses.
+///
+/// If `ok` refuses 1, both are 1. If `ok` still holds where the doubling stops, the second was not
+/// refused.
+fn last_accepted(ok: impl Fn(usize) -> bool) -> (usize, usize) {
+    let (mut lo, mut hi) = (1usize, 1usize);
+    while ok(hi) && hi < 200_000 {
+        lo = hi;
+        hi *= 2;
+    }
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2;
+        if ok(mid) { lo = mid } else { hi = mid }
+    }
+    (lo, hi)
+}
+
 fn part_a() {
-    println!("=== A. front-door ceiling: source -> code.len() (MAX_TOKENS = {MAX_TOKENS}) ===");
+    println!("=== A. how far each generator gets: source -> code.len() (MAX_TOKENS = {MAX_TOKENS}) ===");
     println!("{:<14} {:>10} {:>10} {:>10} {:>10}", "generator", "n", "tokens", "code.len", "instr/tok");
     for (name, mk) in
         [("wide_let", wide_src as fn(usize) -> String), ("bin_chain", chain_src), ("wide_fns", wide_fns_src)]
@@ -153,10 +203,15 @@ fn part_a() {
                 break;
             }
             let (prog, ds) = parse(&src);
-            let Some(prog) = prog else {
+            let (Some(prog), true) = (prog, ds.is_empty()) else {
                 println!("{name:<14} {n:>10} {toks:>10}   parse errors: {ds:?}");
                 break;
             };
+            // Asked here and not through `accepted`, so that the row can give the reason.
+            if let Err(ds) = result_type(&prog) {
+                println!("{name:<14} {n:>10} {toks:>10}   REJECTED by the type checker: {}", ds[0].message);
+                break;
+            }
             let core = desugar(&prog);
             match lower_rxm(&core) {
                 Ok(p) => {
@@ -266,26 +321,10 @@ fn part_c() {
     let gens: Vec<Gen> = vec![("wide_let", wide_src), ("bin_chain", chain_src), ("wide_fns", wide_fns_src)];
     for (name, mk) in gens {
         let ok = |n: usize| -> Option<usize> {
-            let src = mk(n);
-            if token_count(&src) > MAX_TOKENS {
-                return None;
-            }
-            let (prog, ds) = parse(&src);
-            if !ds.is_empty() {
-                return None;
-            }
-            let core = desugar(&prog?);
+            let core = desugar(&accepted(&mk(n))?);
             lower_rxm(&core).ok().map(|p| p.code.len())
         };
-        let (mut lo, mut hi) = (1usize, 1usize);
-        while ok(hi).is_some() && hi < 200_000 {
-            lo = hi;
-            hi *= 2;
-        }
-        while lo + 1 < hi {
-            let mid = (lo + hi) / 2;
-            if ok(mid).is_some() { lo = mid } else { hi = mid }
-        }
+        let (lo, hi) = last_accepted(|n| ok(n).is_some());
         let src = mk(lo);
         let code_len = ok(lo).unwrap_or(0);
         println!(
@@ -296,8 +335,8 @@ fn part_c() {
 }
 
 /// The largest machine a depth-limited program builds. Its `wide_let` and `bin_chain` rows print
-/// `REFUSED`, so this section is not a floor the ceiling must clear; section G is (the worst program
-/// this project actually SHIPS). See the design doc's §3.2.
+/// `REFUSED`, so this section is not a floor the ceiling must clear; the largest entry in section G is.
+/// See the design doc's §3.2.
 fn part_d() {
     println!();
     println!("=== D. depth-limited machine shape ===");
@@ -309,11 +348,15 @@ fn part_d() {
         ("wide_fns", wide_fns_src, 578),
     ];
     for (name, mk, n) in gens {
-        let src = mk(n);
-        let (prog, _) = parse(&src);
-        let Some(prog) = prog else { continue };
+        let Some(prog) = accepted(&mk(n)) else {
+            println!("{name:<12} {n:>8}   refused by the front door or the type checker");
+            continue;
+        };
         let core = desugar(&prog);
-        let Ok(p) = lower_rxm(&core) else { continue };
+        let Ok(p) = lower_rxm(&core) else {
+            println!("{name:<12} {n:>8}   lower_rxm refused");
+            continue;
+        };
         let mu = lowered(&p, &Unary::default());
         let mb = lowered(&p, &Binary::default());
         let rules = mu
@@ -323,29 +366,24 @@ fn part_d() {
     }
 }
 
-/// The largest `NodeId` a program that clears the front door mints. This is the floor a `seeded`
-/// ceiling must clear.
+/// The largest `NodeId` each generator mints in a program the type checker accepts. This is the floor a
+/// `seeded` ceiling must clear.
 fn part_e() {
     println!();
     println!("=== E. largest NodeId minted from source ===");
     let gens: Vec<Gen> =
         vec![("wide_let", wide_src as fn(usize) -> String), ("bin_chain", chain_src), ("wide_fns", wide_fns_src)];
     for (name, mk) in gens {
-        // desugar has no depth guard of its own, so push to the TOKEN limit, not lower_rxm's.
-        let mut best = (0usize, 0u32, 0usize);
-        for n in [1_000usize, 5_000, 10_000, 20_000, 40_000] {
-            let src = mk(n);
-            let toks = token_count(&src);
-            if toks > MAX_TOKENS {
-                break;
-            }
-            let (prog, ds) = parse(&src);
-            let (Some(prog), true) = (prog, ds.is_empty()) else { break };
-            let (_core, spans) = redextape_core::desugar::desugar_mapped(&prog);
-            let max_id = spans.iter().map(|(id, _)| *id).max().unwrap_or(0);
-            best = (n, max_id, toks);
-        }
-        println!("{name:<12} n={:<8} tokens={:<8} max NodeId={}", best.0, best.2, best.1);
+        // Checking the widest programs is slow, so ask first about the longest one the front door admits:
+        // if that is accepted, there is nothing left to search.
+        let (longest, _) = last_accepted(|n| front_door(&mk(n)).is_some());
+        let (n, prog) = accepted(&mk(longest)).map(|prog| (longest, prog)).unwrap_or_else(|| {
+            let (n, _) = last_accepted(|n| accepted(&mk(n)).is_some());
+            (n, accepted(&mk(n)).expect("the type checker accepts every generator at n = 1"))
+        });
+        let (_core, spans) = desugar_mapped(&prog);
+        let max_id = spans.iter().map(|(id, _)| *id).max().unwrap_or(0);
+        println!("{name:<12} n={n:<8} tokens={:<8} max NodeId={max_id}", token_count(&mk(n)));
     }
 }
 
@@ -367,9 +405,8 @@ fn part_f() {
             println!("{n:>8} {toks:>8}   REJECTED at the front door (MAX_TOKENS)");
             break;
         }
-        let (prog, ds) = parse(&src);
-        let (Some(prog), true) = (prog, ds.is_empty()) else {
-            println!("{n:>8} {toks:>8}   parse refused");
+        let Some(prog) = accepted(&src) else {
+            println!("{n:>8} {toks:>8}   refused by the parser or the type checker");
             break;
         };
         let core = desugar(&prog);
@@ -392,23 +429,22 @@ fn part_f() {
     }
 }
 
-/// THE ACTUAL FLOOR: what the programs this project ships as demos cost. A cap must clear the
-/// largest of these by a wide margin, or it rejects the product's own examples.
+/// A FLOOR FOR THE CEILING: what the entries of `FIRST_ORDER_DEMOS` cost. A cap must clear the largest of
+/// these by a wide margin. Most of the site's examples are not entries, and some of those build larger
+/// machines, so this section does not show how close the site comes to the ceiling.
 ///
-/// Uses `lowered()`, not bare `lower_tm` — see that helper's doc. A refused entry printed bare would
-/// read as a real state count in the one section that recalibrates `MAX_MACHINE_STATES`; none of the
-/// 46 demos is expected to refuse (that is what "the never-rejects half of the ceiling" means), but
-/// `states_col` says so honestly if a future entry ever does, instead of printing a number that lies.
+/// Uses `lowered()`, not bare `lower_tm` — see that helper's doc. A refused entry printed bare would read as a real
+/// state count in the one section that recalibrates `MAX_MACHINE_STATES`; none of the 46 demos is expected to refuse,
+/// but `states_col` says so honestly if a future entry ever does, instead of printing a number that lies.
 fn part_g() {
     println!();
-    println!("=== G. the shipped demo suite ===");
+    println!("=== G. the entries of FIRST_ORDER_DEMOS ===");
     println!("{:>6} {:>8} {:>8} {:>10} {:>10}  program", "tokens", "code.len", "slots", "unary", "binary");
     let (mut worst_u, mut worst_b) = (0usize, 0usize);
     for src in FIRST_ORDER_DEMOS {
         let toks = token_count(src);
-        let (prog, ds) = parse(src);
-        let (Some(prog), true) = (prog, ds.is_empty()) else {
-            println!("  parse refused: {src:.40}");
+        let Some(prog) = accepted(src) else {
+            println!("  refused before lowering: {src:.40}");
             continue;
         };
         let core = desugar(&prog);
@@ -434,7 +470,7 @@ fn part_g() {
             states_col(&mb)
         );
     }
-    println!("WORST SHIPPED DEMO: unary={worst_u} binary={worst_b}");
+    println!("MOST STATES OF ANY FIRST_ORDER_DEMOS ENTRY: unary={worst_u} binary={worst_b}");
 }
 
 /// Bytes per state, measured as RSS delta rather than estimated from `size_of`. `State` carries a
@@ -451,10 +487,15 @@ fn part_h() {
     println!("{:>10} {:>12} {:>12} {:>14} {:>12}", "tokens", "code.len", "states", "RSS delta MB", "bytes/state");
     for n in [256usize, 1_024, 2_048] {
         let src = balanced_src(n);
-        let (prog, _) = parse(&src);
-        let Some(prog) = prog else { continue };
+        let Some(prog) = accepted(&src) else {
+            println!("{:>10}   refused by the front door or the type checker", token_count(&src));
+            continue;
+        };
         let core = desugar(&prog);
-        let Ok(p) = lower_rxm(&core) else { continue };
+        let Ok(p) = lower_rxm(&core) else {
+            println!("{:>10}   lower_rxm refused", token_count(&src));
+            continue;
+        };
         let before = rss_kb();
         let m = lowered(&p, &Binary::default());
         let after = rss_kb();

@@ -111,13 +111,13 @@ impl StateTable {
     }
 }
 
-/// The largest machine the shipped demos build, with the initial tapes it runs on: the `map` + `ap2` entry
-/// of `corpus.rs`'s `FIRST_ORDER_DEMOS`, which `state_cost_probe`'s section G finds as the corpus's
-/// maximum, lowered as section G lowers it — under `Binary` at `MAX_FIELD_WIDTH`.
+/// The largest machine `corpus.rs`'s `FIRST_ORDER_DEMOS` builds, with the initial tapes it runs on: the
+/// `map` + `ap2` entry, which `state_cost_probe`'s section G finds as the corpus's maximum, lowered as
+/// section G lowers it — under `Binary` at `MAX_FIELD_WIDTH`. In this name, and in the tests named after
+/// it, a "shipped demo" is an entry of `FIRST_ORDER_DEMOS`; most of the site's examples are not among them.
 ///
 /// The source is byte-identical to `guard_counterexamples.rs`'s `WORST_SHIPPED_DEMO`, which an
-/// integration test cannot share. Within this crate's unit tests it is written once, here, for
-/// `single_tape.rs`'s `the_worst_shipped_demo_measured_directly` and the three slow-tier tests below.
+/// integration test cannot share. Within this crate's unit tests it is written once, here.
 ///
 /// **ONE HAND-COPIED PROGRAM RATHER THAN THE WHOLE 46-ENTRY CORPUS.**
 /// `single_tape.rs`'s `real_lowered_machines_cost_far_more_than_the_toy_fixtures` already hand-copies
@@ -127,7 +127,7 @@ impl StateTable {
 /// **`run_tm_described_at(..., MAX_FIELD_WIDTH)` REPRODUCES SECTION G'S OWN METHOD** (`Binary::default()` is
 /// `MAX_FIELD_WIDTH`, not an auto-fitted width): `run_tm_described`'s normal auto-fit search — the sequence
 /// `real_lowered_machines_cost_far_more_than_the_toy_fixtures` uses — lands on a narrower width, understating
-/// the ratio `single_tape.rs`'s `CEILING` actually needs.
+/// the state count `single_tape.rs`'s `state_budget` divides by.
 #[cfg(test)]
 pub(crate) fn worst_shipped_demo() -> (Machine, Vec<Vec<crate::tm::machine::Symbol>>) {
     use crate::tm::{EncodingKind, MAX_FIELD_WIDTH, TM_DEFAULT_CAPS, run_tm_described_at};
@@ -140,11 +140,11 @@ pub(crate) fn worst_shipped_demo() -> (Machine, Vec<Vec<crate::tm::machine::Symb
 
     let (prog, ds) = crate::parser::parse(WORST_SHIPPED_DEMO);
     assert!(ds.is_empty(), "parse errors: {ds:?}");
-    let prog = prog.unwrap_or_else(|| panic!("no program for the worst shipped demo"));
+    let prog = prog.unwrap_or_else(|| panic!("no program for `WORST_SHIPPED_DEMO`"));
     let ty = crate::typeck::result_type(&prog).unwrap_or_else(|e| panic!("type errors: {e:?}"));
     let core = crate::desugar::desugar(&prog);
     let d = run_tm_described_at(&core, EncodingKind::Binary, ty, TM_DEFAULT_CAPS, MAX_FIELD_WIDTH)
-        .unwrap_or_else(|r| panic!("the worst shipped demo did not run: {r:?}"));
+        .unwrap_or_else(|r| panic!("`WORST_SHIPPED_DEMO` did not run: {r:?}"));
     let init = d.header.init(d.machine.tapes);
     (d.machine, init)
 }
@@ -154,7 +154,7 @@ mod tests {
     use super::*;
     use crate::tm::machine::{Move, Rule};
 
-    /// **THE REAL CEILING, ON THE LARGEST SHIPPED DEMO.** Every ceiling test beside a stage passes its
+    /// **THE REAL CEILING, ON A DEMO THAT REACHES IT.** Every ceiling test beside a stage passes its
     /// ceiling in by hand, so a public `to_*` that stopped passing `MAX_MACHINE_STATES` would leave all of
     /// them green; only a trip at the real ceiling can see it. One test per stage rather than one test with
     /// three assertions, because a failed assertion ends its test and would hide the stages after it.

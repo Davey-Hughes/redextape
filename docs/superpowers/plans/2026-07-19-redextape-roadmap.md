@@ -60724,3 +60724,50 @@ the size test failed. With the entry, `defunc_mapped` stayed apart. `compileCore
   other on its old key, where it reads as unavailable. The results strip merges the rows of two TM legs into one
   segment. `compiledTmKeyOf` answers the TM leg the compile asked for first, so `main.ts` would drop the page's own if
   that is the second. With one pinned width among two TM legs, `readout.ts` marks every TM width `(pinned)`.
+
+#### UNARY CHECKS WHAT `Int` DEMOS OUTGREW, AND `state_cost_probe` FINISHES (2026-12-23 UTC, branch `signed-ints-unary-coverage`, branched from `main` at `ec420d8f` (#352), rebased onto `bb1b2447` (#354))
+
+Tasks 5 to 8 of `2026-12-21-signed-ints-followups.md`, its second PR. It changes tests, comments and one developer
+example, and no product code.
+
+- **38 demo rows have a twin for the unary machine.** A unary field holds an `Int` only up to 31 but a `Nat` up to 63,
+  so these rows overflowed once their literals became `Int`, and nothing checked unary's answer for them.
+  `UNARY_TWINS` in `three_way_oracle.rs` gives each a twin that fits: 31 are the row on `Nat`, and 7 are rxC rows
+  about characters, which use `'\t'`, `'\n'` and `'\r'`. The design counted 37: it missed two rxML rows, and counted
+  one that its own list repeats on `Nat`.
+- **What the test holds a twin to:** its row still overflows unary, the twin gives the row's answer, and the unary,
+  binary and symbolic machines agree with the interpreter. `TAIL_CALL_CSE_DEMOS` 1 answers 45 where its twin answers
+  50, because `Nat` subtraction stops at 0, and the test names that answer. λ is left out: it has no field to
+  overflow, and two twins on it took most of the test's time.
+- **The `signed` and `rect-move` examples run on every leg.** Both are in the three copies of `EXAMPLE_DEMOS`, so λ,
+  every Turing machine, native code and the sweeps over the passes run them. No count a test holds moved.
+- **`state_cost_probe` runs to its end on an 8 MiB stack.** Sections A and E desugared chains that the type checker
+  refuses for their depth, and `desugar` has no guard of its own. Every section that desugars a program now asks the
+  type checker first, and E searches for the longest program of each kind that the front door and the type checker
+  accept:
+
+  | generator | n | tokens | largest `NodeId` | stopped by |
+  |---|---|---|---|---|
+  | `wide_let` | 14,284 | 99,999 | 71,424 | `MAX_TOKENS` |
+  | `bin_chain` | 1,498 | 2,998 | 2,996 | the type checker |
+  | `wide_fns` | 9,999 | 99,995 | 49,997 | `MAX_TOKENS` |
+
+- **The finished probe showed that a copied figure was out of date.** The largest entry of `FIRST_ORDER_DEMOS` builds
+  48,917 states under `Binary`, not 49,135. Two tests in `single_tape.rs` divided `MAX_MACHINE_STATES` by the old
+  number. They now build that entry and use its size, so their budget went from 20.35 to 20.44 states per original
+  state. Which entry is the largest is still checked by hand, with the probe. Comments that quoted this and other old
+  sizes give their reason without a number, or cite the design doc that holds the measurement.
+
+**Checks.** At `cc77f98f`, each exits 0: `scripts/check-scoped.sh origin/main..HEAD` ran 3,995 tests, `check-all.sh
+--llvm-only` ran 323, 55 and 66, and `state_cost_probe` ran to its end on an 8 MiB stack. Before the rebase, the slow
+`every_pass_alone_and_left_out_agrees_on_the_tms` and the slow tests of `guard_counterexamples`, `single_tape` and
+`reduction` passed by name. CI runs the slow tier.
+
+**Not done.**
+
+- **Some of the site's examples build larger machines than any entry of `FIRST_ORDER_DEMOS`.** `map-fold.rxml` builds
+  370,608 states under `Binary` at the widest field, 2.7 times under the ceiling, and three examples are within 10
+  times of it. `state_cost_probe` does not measure them, and no test holds them to a margin.
+- **The CLI says that a balanced expression tree reaches the state ceiling "from about 6 KB of source".** Unary, which
+  `run --backend tm` uses, refuses one of 607 bytes, and binary one of about 1.9 KB. It is product text and older than
+  this branch.

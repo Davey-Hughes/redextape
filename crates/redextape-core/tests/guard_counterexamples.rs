@@ -19,9 +19,9 @@
 //! **A THIRD SUBJECT, AND NOT A λ ONE: `tm::build::MAX_MACHINE_STATES`.** The rows below it are the
 //! same shape of evidence pointing the other way. The two λ guards were *proposals killed by
 //! counterexample*; the state ceiling *exists*, and what needs pinning is that it sits between two
-//! measured programs — above the worst demo this project ships (49,135 states) and below the
-//! balanced arithmetic tree that OOMs (8,595,317 states from 6 KB of source). A guard is only as
-//! good as both of its sides, which is what this file is for either way.
+//! measured programs — above the largest entry of `FIRST_ORDER_DEMOS` and below the balanced arithmetic
+//! tree that exhausts memory from 6 KB of source. A guard is only as good as both of its sides, which is
+//! what this file is for either way.
 //!
 //! **The two refutations pull in opposite directions, which is the point.** One program is huge and
 //! must be admitted; the other is cheap by the sharing measure and must be refused. Any *total-size*
@@ -250,27 +250,27 @@ fn rxm_of(src: &str) -> redextape_core::tm::rxm::Program {
     lower_program(&core_of(src)).expect("program must lower to rxm")
 }
 
-/// THE WORST PROGRAM THIS PROJECT SHIPS must still lower, with room to spare.
+/// THE LARGEST ENTRY OF `FIRST_ORDER_DEMOS` must still lower, with room to spare.
 ///
 /// `MAX_MACHINE_STATES` is the first guard in this tree that a REAL program comes anywhere near, so
-/// "never rejects a legitimate program" has to be a test. This is the largest member of
-/// `corpus.rs`'s `FIRST_ORDER_DEMOS`: 97 tokens, and 49,135 states under `Binary` — 4.9% of
-/// the ceiling.
+/// "never rejects a legitimate program" has to be a test. This is the member of `corpus.rs`'s
+/// `FIRST_ORDER_DEMOS` that builds the largest machine. Most of the site's examples are not members, and
+/// some of those build larger ones.
 ///
 /// `FIRST_ORDER_DEMOS` has 46 entries and this file only ever hand-copies one of them, so nothing
 /// here re-checks that the hand-copy is still the true maximum. THAT is a different question from
 /// whether the SOURCE array has drifted, which `tests/three_way_oracle.rs`'s
 /// `first_order_demos_stay_synced_across_every_copy` checks —
 /// `crates/redextape-core/examples/common/demos.rs`, the array
-/// `crates/redextape-core/examples/state_cost_probe.rs`'s section G reads, is one of its four
-/// tracked copies, so section G's own array cannot silently go stale. Whether `WORST_SHIPPED_DEMO`
-/// here is still that array's max is still a manual step: section G lowers the whole array and
-/// prints every member's state count sorted descending — re-run it after `FIRST_ORDER_DEMOS`
-/// changes and update `WORST_SHIPPED_DEMO` if the maximum moves.
+/// `crates/redextape-core/examples/state_cost_probe.rs`'s section G reads, is one of the copies it
+/// tracks, so section G's own array cannot silently go stale. Whether `WORST_SHIPPED_DEMO` here is
+/// still that array's max is still a manual step: section G lowers the whole array and prints every
+/// member's state count in the array's order, then the largest. The probe's module doc says when to
+/// re-run it and lists every place to update: this copy is not the only one, and no test compares them.
 ///
 /// THE ASSERTION IS THE RELATION, NOT THE LITERAL. A gadget change that moves the count is fine; a
-/// change that puts the shipped demo within 10x of the ceiling is not, and is the thing worth being
-/// told about — either the ceiling is too low or a gadget regressed by an order of magnitude.
+/// change that puts this demo within 10x of the ceiling is not, and is the thing worth being told
+/// about: either the ceiling is too low or a gadget regressed, and a larger program has less room still.
 #[test]
 fn the_worst_shipped_demo_lowers_far_below_the_state_ceiling() {
     const WORST_SHIPPED_DEMO: &str = "\
@@ -280,13 +280,13 @@ fn the_worst_shipped_demo_lowers_far_below_the_state_ceiling() {
         head(map([1, 2], add1)) + head(ap2(map, [5, 6], add1))";
 
     let prog = rxm_of(WORST_SHIPPED_DEMO);
-    let (machine, _) =
-        lower_tm_guarded(&prog, &Binary::default()).expect("the worst program this project ships must not be refused");
+    let (machine, _) = lower_tm_guarded(&prog, &Binary::default())
+        .expect("the largest entry of `FIRST_ORDER_DEMOS` must not be refused");
 
     assert!(
         machine.states.len() * 10 < MAX_MACHINE_STATES,
-        "the shipped map+ap2 demo needs {} states against a ceiling of {MAX_MACHINE_STATES}; \
-         a shipped demo within 10x of the ceiling means the ceiling is too low or a gadget regressed",
+        "the map+ap2 demo needs {} states against a ceiling of {MAX_MACHINE_STATES}; this demo within \
+         10x of the ceiling means the ceiling is too low or a gadget regressed",
         machine.states.len()
     );
 }
@@ -308,7 +308,7 @@ fn the_worst_shipped_demo_lowers_far_below_the_state_ceiling() {
 ///
 /// It stays fast-tier either way. Even without the pre-check, `n = MAX_MACHINE_STATES + 1`
 /// instructions hits `Builder`'s own ceiling after allocating the SAME ~90 MB `build.rs`'s
-/// `the_builder_stops_at_the_state_ceiling_and_reports_it` costs — nowhere near the ~727 MB the
+/// `the_builder_stops_at_the_state_ceiling_and_reports_it` costs — nowhere near what the
 /// gadget-expansion case below needs, because `Instr::Halt`'s gadget is one rule on an already-built
 /// `pc` state, not a multi-state expansion. The pre-check is what makes this test allocate almost
 /// nothing today (two states, not a million); it is not what makes it fast-tier.
@@ -331,11 +331,10 @@ fn a_code_stream_longer_than_the_ceiling_is_refused() {
 /// but `Box` costs ~571 states each under `Binary`, so the machine is ~2.3M — past it.
 ///
 /// SLOW TIER because tripping the ceiling by expansion means allocating a ceiling's worth of real
-/// states first: ~727 MB at the measured 727 bytes a state. The pre-check case above costs nothing
-/// and stays in the merge gate; this one is the mechanism, and it is checked where minutes are
-/// affordable.
+/// states first. The pre-check case above costs nothing and stays in the merge gate; this one is the
+/// mechanism, and it is checked where minutes are affordable.
 #[test]
-#[ignore = "slow tier: allocates ~MAX_MACHINE_STATES real states (~727 MB); run via scripts/check-slow.sh"]
+#[ignore = "slow tier: allocates ~MAX_MACHINE_STATES real states; run via scripts/check-slow.sh"]
 fn a_short_program_whose_gadgets_exceed_the_ceiling_is_refused() {
     let mut code = vec![Instr::Li(Reg::Loc(1), 1)];
     code.extend(std::iter::repeat_n(Instr::Box(Reg::Loc(2), Reg::Loc(1)), 4_000));
@@ -355,35 +354,33 @@ fn a_short_program_whose_gadgets_exceed_the_ceiling_is_refused() {
 /// whole token budget turns into instructions AND slots, which multiply: growth is about
 /// O(code.len()^1.9). Left-nested shapes hit the depth guard at ~580 and never get here.
 ///
-/// 1,022 tokens builds 575,861 states (398 MB) and must be ADMITTED — it works today. 4,094 tokens
-/// builds 8,595,317 states (6.0 GB) and must be REFUSED — it is fatal in wasm32.
+/// Under `Binary`, 1,022 tokens must be ADMITTED, since it works today, and 4,094 tokens must be REFUSED,
+/// since it is fatal in wasm32. `Unary` spends more states on this shape and refuses both, so the test runs
+/// `Binary`. `docs/superpowers/specs/2026-08-11-count-bounds-design.md` §3.2 has what each cost when the
+/// ceiling was set.
 ///
-/// `balanced`'s ARGUMENT IS A LEAF COUNT, NOT A TOKEN COUNT OR A `code.len()`. The figures above are
-/// keyed to `code.len()` in the design doc's own table (512 and 2,048 respectively), which for this
-/// shape is `2 * leaves` (one `Li` per leaf, one `Bin` per internal node, one shared `Halt`) — so the
-/// leaf counts that reproduce them are HALF those figures: 256 and 1,024. Measured directly against
-/// this exact helper: `balanced(0, 256)` lowers to `code.len() == 512`, `n_slots == 511`, and exactly
-/// 575,861 states under `Binary` — confirming the figures above describe THESE leaf counts, not 512
-/// and 2,048.
+/// `balanced`'s ARGUMENT IS A LEAF COUNT, NOT A TOKEN COUNT OR A `code.len()`. For this shape
+/// `code.len()` is `2 * leaves` (one `Li` per leaf, one `Bin` per internal node, one shared `Halt`), so
+/// the 256 and 1,024 leaves below are the design doc's rows of 512 and 2,048 instructions.
 ///
-/// SLOW TIER: the admitted half alone is 398 MB.
+/// SLOW TIER: the admitted half alone fills more than half the ceiling.
 #[test]
-#[ignore = "slow tier: builds a ~400 MB machine; run via scripts/check-slow.sh"]
+#[ignore = "slow tier: builds more than half a ceiling's worth of states, then a full one; run via scripts/check-slow.sh"]
 fn the_balanced_tree_is_admitted_below_the_ceiling_and_refused_above_it() {
     let admitted = rxm_of(&balanced(0, 256));
     let (machine, _) = lower_tm_guarded(&admitted, &Binary::default())
-        .expect("1,022 tokens builds 575,861 states, under the ceiling — it must still lower");
+        .expect("1,022 tokens builds a `Binary` machine under the ceiling — it must still lower");
     assert!(machine.states.len() < MAX_MACHINE_STATES);
-    // Drop the 398 MB admitted machine before building the refused one below: left alive, it would
-    // stay resident while the refusal allocates its own ~727 MB (a ceiling's worth of real states
-    // before `overflowed()` trips), peaking this one test near 1.13 GB instead of ~727 MB.
+    // Drop the admitted machine before building the refused one below: left alive, it would stay
+    // resident while the refusal allocates a ceiling's worth of real states before `overflowed()`
+    // trips, and this one test would hold both at once.
     drop(machine);
 
     let refused = rxm_of(&balanced(0, 1_024));
     assert!(
         lower_tm_guarded(&refused, &Binary::default()).is_none(),
-        "4,094 tokens builds 8,595,317 states (6.0 GB) and must be refused: built, it would \
-         exhaust memory, and the editor can reach it"
+        "4,094 tokens must be refused: built, the machine would exhaust memory, and the editor can \
+         reach it"
     );
 }
 
@@ -444,18 +441,17 @@ fn width_straddling_witness_src() -> String {
 /// and exceed the ceiling only once the search widens to retry it.
 ///
 /// **THE BALANCED-TREE END-TO-END TEST DOES NOT REACH THIS.**
-/// `the_balanced_tree_is_admitted_below_the_ceiling_and_refused_above_it` refuses at every width it
-/// is asked to fit, including `MIN_FIELD_WIDTH` — the FIRST width tried — so it cannot tell
-/// "refused immediately" apart from "refused only once widened". This witness can, because it
-/// straddles: its VALUE overflows a narrow `Binary` field (unremarkable — `Overflow`, not a
-/// refusal) while its MACHINE stays under the ceiling at widths 4 and 8 and only exceeds it once
-/// `run_tm_fitted` widens to 16 — the state cost growing with width, not the value's own size, is
+/// `a_program_past_the_ceiling_reaches_the_caller_as_too_large` is refused at `MIN_FIELD_WIDTH`, the FIRST
+/// width tried, so it cannot tell "refused immediately" apart from "refused only once widened". This
+/// witness can, because it straddles: its VALUE overflows a narrow `Binary` field (unremarkable —
+/// `Overflow`, not a refusal) while its MACHINE stays under the ceiling at widths 4 and 8 and only exceeds
+/// it once `run_tm_fitted` widens to 16 — the state cost growing with width, not the value's own size, is
 /// what trips `TooLarge` here.
 ///
-/// SLOW TIER: the refusing attempt (width 16) allocates a ceiling's worth of real states — the same
-/// ~727 MB class of cost as the other ceiling tests above — before `overflowed()` catches it.
+/// SLOW TIER: the refusing attempt (width 16) allocates a ceiling's worth of real states, as the other
+/// ceiling tests above do, before `overflowed()` catches it.
 #[test]
-#[ignore = "slow tier: the refusing width (16) allocates a ceiling's worth of states (~727 MB); run via scripts/check-slow.sh"]
+#[ignore = "slow tier: the refusing width (16) allocates a ceiling's worth of states; run via scripts/check-slow.sh"]
 fn a_program_is_admitted_at_narrow_widths_and_refused_only_once_widened() {
     let core = core_of(&width_straddling_witness_src());
 

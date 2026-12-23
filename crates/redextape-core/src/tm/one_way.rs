@@ -701,7 +701,7 @@ mod tests {
     /// its margin in STATES, because a percentage does not say whether the next generated state is the one
     /// that trips it.
     ///
-    /// **NOT A CEILING EVERY SHIPPED MACHINE MEETS.** The largest shipped demo — `single_tape.rs`'s
+    /// **NOT A CEILING EVERY DEMO MEETS.** The largest entry of `FIRST_ORDER_DEMOS` — `single_tape.rs`'s
     /// `the_worst_shipped_demo_measured_directly` builds it — has four tapes with a `Move::L` rule where
     /// this corpus has two or three, and folds to more states than `MAX_MACHINE_STATES` allows.
     /// `to_one_way` refuses it with `too-many-states`; its folded state count is recorded in the

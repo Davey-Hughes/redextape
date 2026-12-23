@@ -494,10 +494,10 @@ fn assert_native_matches_rxm(src: &str) {
     assert_native_matches_rxm_in(Language::Redextape, src);
 }
 
-const EXAMPLE_DEMOS: &[&str] = &["map-fold", "countdown", "shapes", "parse-digits", "box-span"];
+const EXAMPLE_DEMOS: &[&str] = &["map-fold", "countdown", "shapes", "parse-digits", "box-span", "signed", "rect-move"];
 
 #[test]
-fn native_oracle_on_the_rewritten_examples() {
+fn native_oracle_on_the_examples() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/examples");
     for stem in EXAMPLE_DEMOS {
         let path = dir.join(format!("{stem}.rxt"));
