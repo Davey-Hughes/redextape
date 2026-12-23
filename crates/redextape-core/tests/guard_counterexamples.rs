@@ -18,10 +18,10 @@
 //!
 //! **A THIRD SUBJECT, AND NOT A λ ONE: `tm::build::MAX_MACHINE_STATES`.** The rows below it are the
 //! same shape of evidence pointing the other way. The two λ guards were *proposals killed by
-//! counterexample*; the state ceiling *exists*, and what needs pinning is that it sits between two
-//! measured programs — above the largest entry of `FIRST_ORDER_DEMOS` and below the balanced arithmetic
-//! tree that exhausts memory from 6 KB of source. A guard is only as good as both of its sides, which is
-//! what this file is for either way.
+//! counterexample*; the state ceiling *exists*, and what needs pinning is that it sits between the
+//! programs that must lower — the largest entry of `FIRST_ORDER_DEMOS` and every example the site ships —
+//! and the balanced arithmetic tree that exhausts memory from 6 KB of source. A guard is only as good as
+//! both of its sides, which is what this file is for either way.
 //!
 //! **The two refutations pull in opposite directions, which is the point.** One program is huge and
 //! must be admitted; the other is cheap by the sharing measure and must be refused. Any *total-size*
@@ -54,14 +54,19 @@ use std::collections::HashSet;
 use redextape_core::desugar::desugar;
 use redextape_core::lambda::lower;
 use redextape_core::lambda::term::{LambdaTerm, Node, logical_size, max_shared_logical_size};
+use redextape_core::language::ParseFor;
 use redextape_core::parser::parse;
 use redextape_core::tm::build::MAX_MACHINE_STATES;
 use redextape_core::tm::rxm::{Instr, Program, Reg};
 use redextape_core::tm::{
-    Binary, EncodingKind, TM_DEFAULT_CAPS, TmRun, Unary, lower_program, lower_tm, lower_tm_guarded, run_tm_at,
-    run_tm_described, run_tm_fitted,
+    Binary, EncodingKind, MAX_FIELD_WIDTH, TM_DEFAULT_CAPS, TmRun, Unary, lower_program, lower_tm, lower_tm_guarded,
+    run_tm_at, run_tm_described, run_tm_fitted,
 };
 use redextape_core::ty::Ty;
+
+#[path = "common/site_examples.rs"]
+mod site_examples;
+use site_examples::site_examples;
 
 /// `parse` -> `desugar` -> `lower`, panicking on anything that is not a clean lowering.
 ///
@@ -255,7 +260,7 @@ fn rxm_of(src: &str) -> redextape_core::tm::rxm::Program {
 /// `MAX_MACHINE_STATES` is the first guard in this tree that a REAL program comes anywhere near, so
 /// "never rejects a legitimate program" has to be a test. This is the member of `corpus.rs`'s
 /// `FIRST_ORDER_DEMOS` that builds the largest machine. Most of the site's examples are not members, and
-/// some of those build larger ones.
+/// some of those build larger ones: `every_site_example_lowers_well_below_the_state_ceiling` holds them.
 ///
 /// `FIRST_ORDER_DEMOS` has 46 entries and this file only ever hand-copies one of them, so nothing
 /// here re-checks that the hand-copy is still the true maximum. THAT is a different question from
@@ -288,6 +293,42 @@ fn the_worst_shipped_demo_lowers_far_below_the_state_ceiling() {
         "the map+ap2 demo needs {} states against a ceiling of {MAX_MACHINE_STATES}; this demo within \
          10x of the ceiling means the ceiling is too low or a gadget regressed",
         machine.states.len()
+    );
+}
+
+/// EVERY EXAMPLE THE SITE SHIPS must lower too, to less than `1 / SITE_EXAMPLE_MARGIN` of the ceiling.
+///
+/// The binary Turing machine is the site's default for each, and one the ceiling refuses would have none
+/// to show. Each is lowered in unary and in binary, as built and at the widest field. The symbolic
+/// machine holds a number in one cell and builds far fewer states, so it is left out.
+///
+/// A failure means the ceiling is too low, a gadget regressed, or a new example is too large to ship.
+/// `state_cost_probe`'s section I prints every example's count.
+#[test]
+fn every_site_example_lowers_well_below_the_state_ceiling() {
+    // Smaller than the 10x above because some examples are within 10x already. The largest are curried
+    // rxML, where each extra argument is another call, and a `Call` costs states for every local it saves.
+    const SITE_EXAMPLE_MARGIN: usize = 2;
+
+    let examples = site_examples();
+    assert!(!examples.is_empty(), "no examples read: the test would pass on nothing");
+    let mut too_large = Vec::new();
+    for (name, language, src) in &examples {
+        let (prog, ds) = language.parse(src, ParseFor::Run);
+        assert!(ds.is_empty(), "parse errors in {name}: {ds:?}");
+        let core = desugar(&prog.expect("a program with no diagnostics parses"));
+        let rxm = lower_program(&core).unwrap_or_else(|e| panic!("{name} must lower to rxm, got {e:?}"));
+        for &kind in EncodingKind::ALL {
+            match lower_tm_guarded(&rxm, &*kind.at(MAX_FIELD_WIDTH)) {
+                Some((m, _)) if m.states.len() * SITE_EXAMPLE_MARGIN < MAX_MACHINE_STATES => {}
+                Some((m, _)) => too_large.push(format!("{name} under {}: {} states", kind.name(), m.states.len())),
+                None => too_large.push(format!("{name} under {}: refused", kind.name())),
+            }
+        }
+    }
+    assert!(
+        too_large.is_empty(),
+        "within {SITE_EXAMPLE_MARGIN}x of the ceiling of {MAX_MACHINE_STATES} states: {too_large:#?}"
     );
 }
 

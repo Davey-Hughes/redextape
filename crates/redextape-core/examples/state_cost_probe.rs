@@ -23,6 +23,7 @@
 //! | D | the largest machine a depth-limited program builds |
 //! | E | the largest `NodeId` minted from source |
 //! | G | what the entries of `FIRST_ORDER_DEMOS` cost |
+//! | I | what the site's examples cost |
 //! | F | the balanced tree, which no depth guard bounds |
 //!
 //! Section G hand-copies every entry of `tests/three_way_oracle.rs`'s `FIRST_ORDER_DEMOS` as the
@@ -37,6 +38,10 @@
 //! `FIRST_ORDER_DEMOS` grows a new entry, re-copy the array from that file into
 //! `examples/common/demos.rs`. G measures how far those entries are under `MAX_MACHINE_STATES`, and
 //! `guard_counterexamples.rs` asserts the relation this section measures.
+//!
+//! Section I does the same for the examples the site ships, most of which are not entries. It reads their
+//! directory, as `guard_counterexamples.rs`'s `every_site_example_lowers_well_below_the_state_ceiling`
+//! does, so a new example needs no edit in either, and no copy has to be kept in step.
 //!
 //! Re-run this probe when `FIRST_ORDER_DEMOS` or a gadget changes. `tm/build.rs`'s `MAX_MACHINE_STATES`
 //! doc says how far the largest entry's `Binary` machine is under the ceiling: check it against the new count.
@@ -68,6 +73,7 @@
 
 use redextape_core::core::BinOp;
 use redextape_core::desugar::{desugar, desugar_mapped};
+use redextape_core::language::ParseFor;
 use redextape_core::parser::{MAX_TOKENS, parse};
 use redextape_core::tm::build::MAX_MACHINE_STATES;
 use redextape_core::tm::rxm::{Instr, Program, Reg};
@@ -80,6 +86,11 @@ use redextape_core::typeck::result_type;
 mod demos;
 
 use demos::FIRST_ORDER_DEMOS;
+
+#[path = "../tests/common/site_examples.rs"]
+mod site_examples;
+
+use site_examples::site_examples;
 
 /// A named source generator: `(label, n -> source)`.
 type Gen = (&'static str, fn(usize) -> String);
@@ -431,46 +442,83 @@ fn part_f() {
 
 /// A FLOOR FOR THE CEILING: what the entries of `FIRST_ORDER_DEMOS` cost. A cap must clear the largest of
 /// these by a wide margin. Most of the site's examples are not entries, and some of those build larger
-/// machines, so this section does not show how close the site comes to the ceiling.
-///
-/// Uses `lowered()`, not bare `lower_tm` — see that helper's doc. A refused entry printed bare would read as a real
-/// state count in the one section that recalibrates `MAX_MACHINE_STATES`; none of the 46 demos is expected to refuse,
-/// but `states_col` says so honestly if a future entry ever does, instead of printing a number that lies.
+/// machines, so section I shows how close the site comes to the ceiling.
 fn part_g() {
     println!();
     println!("=== G. the entries of FIRST_ORDER_DEMOS ===");
     println!("{:>6} {:>8} {:>8} {:>10} {:>10}  program", "tokens", "code.len", "slots", "unary", "binary");
-    let (mut worst_u, mut worst_b) = (0usize, 0usize);
+    let (mut worst_u, mut worst_b, mut refused) = (0usize, 0usize, 0usize);
     for src in FIRST_ORDER_DEMOS {
-        let toks = token_count(src);
-        let Some(prog) = accepted(src) else {
-            println!("  refused before lowering: {src:.40}");
-            continue;
-        };
-        let core = desugar(&prog);
-        let rxm = lower_program(&core);
-        let Ok(p) = rxm else {
-            println!("  lower refused: {src:.40}");
-            continue;
-        };
-        let mu = lowered(&p, &Unary::default());
-        let mb = lowered(&p, &Binary::default());
-        if let Some(m) = &mu {
-            worst_u = worst_u.max(m.states.len());
-        }
-        if let Some(m) = &mb {
-            worst_b = worst_b.max(m.states.len());
-        }
         let short: String = src.chars().take(46).collect();
-        println!(
-            "{toks:>6} {:>8} {:>8} {:>10} {:>10}  {short}",
-            p.code.len(),
-            n_slots_of(&p),
-            states_col(&mu),
-            states_col(&mb)
-        );
+        let Some((u, b)) = cost_row(token_count(src), accepted(src), &short) else {
+            refused += 1;
+            continue;
+        };
+        worst_u = worst_u.max(u);
+        worst_b = worst_b.max(b);
     }
-    println!("MOST STATES OF ANY FIRST_ORDER_DEMOS ENTRY: unary={worst_u} binary={worst_b}");
+    println!("MOST STATES OF ANY FIRST_ORDER_DEMOS ENTRY: unary={worst_u} binary={worst_b}{}", refused_note(refused));
+}
+
+/// Prints one row of section G or I and returns its `Unary` and `Binary` state counts, or `None` when the
+/// program or either machine was refused.
+///
+/// Uses `lowered()`, not bare `lower_tm` — see that helper's doc. A refusal printed bare would read as a real
+/// state count in the two sections that recalibrate `MAX_MACHINE_STATES`. No row is expected to refuse, but
+/// `states_col` says so honestly if a future one ever does, instead of printing a number that lies.
+fn cost_row(size: usize, prog: Option<redextape_core::ast::Program>, label: &str) -> Option<(usize, usize)> {
+    let Some(prog) = prog else {
+        println!("  refused before lowering: {label}");
+        return None;
+    };
+    let Ok(p) = lower_program(&desugar(&prog)) else {
+        println!("  lower refused: {label}");
+        return None;
+    };
+    let mu = lowered(&p, &Unary::default());
+    let mb = lowered(&p, &Binary::default());
+    println!(
+        "{size:>6} {:>8} {:>8} {:>10} {:>10}  {label}",
+        p.code.len(),
+        n_slots_of(&p),
+        states_col(&mu),
+        states_col(&mb)
+    );
+    Some((mu?.states.len(), mb?.states.len()))
+}
+
+/// The end of section G's and I's last line. A row whose program or either machine is refused is left out
+/// whole, so a largest found without it must not read as the largest of all.
+fn refused_note(refused: usize) -> String {
+    if refused == 0 { String::new() } else { format!(" WITHOUT THE {refused} REFUSED ABOVE") }
+}
+
+/// How close the site comes to the ceiling: what each example it ships costs, measured as section G
+/// measures its entries. `bytes` stands where G has `tokens`, because `token_count` lexes redextape alone.
+fn part_i() {
+    println!();
+    println!("=== I. the site's examples ===");
+    println!("{:>6} {:>8} {:>8} {:>10} {:>10}  example", "bytes", "code.len", "slots", "unary", "binary");
+    let (mut worst_u, mut worst_b, mut refused) = ((0usize, String::new()), (0usize, String::new()), 0usize);
+    for (name, language, src) in site_examples() {
+        let (prog, ds) = language.parse(&src, ParseFor::Run);
+        let prog = prog.filter(|prog| ds.is_empty() && result_type(prog).is_ok());
+        let Some((u, b)) = cost_row(src.len(), prog, &name) else {
+            refused += 1;
+            continue;
+        };
+        worst_u = worst_u.max((u, name.clone()));
+        worst_b = worst_b.max((b, name));
+    }
+    println!(
+        "MOST STATES OF ANY SITE EXAMPLE: unary={} ({}) binary={} ({}), {:.1}x under the ceiling{}",
+        worst_u.0,
+        worst_u.1,
+        worst_b.0,
+        worst_b.1,
+        MAX_MACHINE_STATES as f64 / worst_u.0.max(worst_b.0) as f64,
+        refused_note(refused)
+    );
 }
 
 /// Bytes per state, measured as RSS delta rather than estimated from `size_of`. `State` carries a
@@ -531,5 +579,6 @@ fn main() {
     part_d();
     part_e();
     part_g();
+    part_i();
     part_f();
 }

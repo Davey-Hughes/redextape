@@ -97,9 +97,9 @@ pub const OVERFLOWING_NUMBER: &str = "a number the machine stores (a value, an a
 /// At about 727 bytes per state (`docs/superpowers/specs/2026-08-11-count-bounds-design.md` §3.1)
 /// this ceiling is about 727 MB. Three facts fix it:
 ///
-///   * The largest entry of `corpus.rs`'s `FIRST_ORDER_DEMOS` (the `map` + `ap2` demo) is 20x under the
-///     ceiling in `Binary` states; spec §3.4 gives its per-token cost and the gap to `MAX_TOKENS`'s own
-///     limit (100,000).
+///   * The largest entry of `corpus.rs`'s `FIRST_ORDER_DEMOS` (the `map` + `ap2` demo) is 20x under the ceiling
+///     in `Binary` states; spec §3.4 gives its per-token cost and the gap to `MAX_TOKENS` (100,000). Every example
+///     the site ships is under it by at least the margin `tests/guard_counterexamples.rs` holds.
 ///   * Under `Binary`, the ceiling admits the largest balanced arithmetic tree measured to work and
 ///     refuses the first measured not to (spec §3.2).
 ///   * `StateId` is a `u32`, so the `states.len() as StateId` casts below sit a factor of **4,295**

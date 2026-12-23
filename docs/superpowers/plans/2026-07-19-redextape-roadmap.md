@@ -60952,3 +60952,43 @@ advice, so it now asks for unary.
   `emit.field-width = "auto"` does. Both write `auto` as 0.
 - **`emit --lang tm p.rxt | head`** prints "Broken pipe (os error 32)" when `head` closes first, as `fmt -` does.
 - **Older comments that cite a "design §N" with no document** remain in files this PR did not touch.
+
+#### THE SITE'S EXAMPLES ARE HELD TO HALF THE STATE CEILING (2026-12-23 UTC, branch `state-margin-site-examples`, branched from `main` at `d1e3cf61` (#356))
+
+The first item #355's entry left undone. It changes tests, comments and one developer example, and no product code.
+
+- **`every_site_example_lowers_well_below_the_state_ceiling`** in `guard_counterexamples.rs` lowers every file in
+  `web/src/examples/` as built, at the widest field, in unary and binary, and fails when one builds half of
+  `MAX_MACHINE_STATES` or more, or is refused. It reads the directory, so a new example needs no edit.
+- **The margin is 2x** (Davey, 2026-12-23), and the largest entry of `FIRST_ORDER_DEMOS` keeps its 10x. Three examples
+  are within 10x, and the largest could grow by about a third before it fails.
+- **`state_cost_probe` has a section I,** which prints each example's states and the largest. When a row is refused, the
+  last line of sections G and I now says that the largest was found without it. Of the 36 examples, 13
+  build more under binary than the largest entry of `FIRST_ORDER_DEMOS`, at 48,917. The seven largest:
+
+  | example | unary | binary | times under the ceiling (binary) |
+  |---|---|---|---|
+  | `map-fold.rxml` | 166,800 | 370,608 | 2.7 |
+  | `first-big.rxml` | 134,502 | 310,850 | 3.2 |
+  | `rect-move.rxml` | 60,487 | 168,457 | 5.9 |
+  | `first-big.rxt` | 27,696 | 96,945 | 10.3 |
+  | `rect-move.rxt` | 26,490 | 93,918 | 10.6 |
+  | `count-passing.rxml` | 27,450 | 92,870 | 10.8 |
+  | `shapes.rxt` | 15,431 | 90,238 | 11.1 |
+
+- **Currying is what makes the rxML ones large.** With functions taking all their arguments at once, `map-fold.rxml`
+  builds 49,352 states under binary, `first-big.rxml` 95,534 and `rect-move.rxml` 107,557.
+- **The symbolic machine is left out.** The largest example builds 2,501 states on it, and 9,308 with every register
+  on one tape.
+- **One reader for the tests that take every example.** `tm_width_equivalence.rs` and `symbolic_text.rs` each had
+  their own. It is now `tests/common/site_examples.rs`, which those two, the new test and the probe include, and it
+  names an example by its file name, so that `map-fold.rxt` and `map-fold.rxml` read apart in a failure. The tests
+  that filter the directory by language still walk it themselves.
+
+**Broken on purpose,** each alone and then restored: with the margin at 3x, and with the ceiling at 700,000, the test
+fails and names `map-fold.rxml` under binary. With the ceiling at 330,000 it names that machine as refused, and three
+more as too large, the 10x test fails too, and the probe's last line for section I says one row was refused. A file in
+no known language fails the new test by name.
+
+**Checks.** At `8821a430`, `scripts/check-scoped.sh origin/main..HEAD` exits 0 after 4,096 tests. `state_cost_probe` ran
+to its end at `2e5726dd`. Only comments have changed in the code since each of them. The slow tier is left to CI.

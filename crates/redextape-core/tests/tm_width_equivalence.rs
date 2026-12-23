@@ -41,6 +41,10 @@ mod common;
 // `widths()` rather than only at the default.
 use common::{box_tape_is_well_formed, encodings, encodings_at, reg_bank_is_well_formed, widths};
 
+#[path = "common/site_examples.rs"]
+mod site_examples;
+use site_examples::{example_language, site_examples};
+
 /// Powers of two, non-powers of two, degenerates, and widths above `MAX_FIELD_WIDTH`.
 const ODD_WIDTHS: &[usize] = &[0, 1, 2, 3, 5, 7, 9, 13, 31, 33, 64, 65, 100];
 
@@ -587,30 +591,6 @@ fn signed_core_auto_fit_agrees_with_pinned_64_and_is_total_at_degenerate_widths(
     }
 }
 
-/// Every program the web app ships as an example, with its language, read from the directory the app
-/// bundles them from, so a new example is covered without being listed here.
-fn web_examples() -> Vec<(String, Language, String)> {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/src/examples");
-    let mut found: Vec<(String, Language, String)> = std::fs::read_dir(dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .map(|p| {
-            let stem = p.file_stem().unwrap().to_string_lossy().into_owned();
-            (stem, example_language(&p), std::fs::read_to_string(&p).unwrap())
-        })
-        .collect();
-    found.sort_by(|a, b| a.0.cmp(&b.0));
-    found
-}
-
-/// The language an example's extension names. A file in no language fails, naming it, rather than
-/// being skipped or read as redextape: either would leave an example the test never ran.
-fn example_language(path: &std::path::Path) -> Language {
-    path.extension()
-        .and_then(|x| Language::from_extension(&x.to_string_lossy()))
-        .unwrap_or_else(|| panic!("{} is in no source language", path.display()))
-}
-
 #[test]
 #[should_panic(expected = "x.c is in no source language")]
 fn an_example_in_no_source_language_fails_naming_it() {
@@ -660,7 +640,7 @@ const FITS_NARROW: &[&str] = &[
 /// overflow, or the property was checked on one outcome only.
 #[test]
 fn every_example_pinned_below_the_search_gives_its_answer_or_overflows() {
-    let mut programs = web_examples();
+    let mut programs = site_examples();
     assert!(!programs.is_empty(), "no examples read: the test would pass on nothing");
     programs.extend(FITS_NARROW.iter().map(|s| (format!("`{s}`"), Language::Redextape, (*s).to_owned())));
     let narrow = *PINNED_FIELD_WIDTHS.start()..MIN_FIELD_WIDTH;

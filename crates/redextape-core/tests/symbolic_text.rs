@@ -7,8 +7,6 @@
 
 mod common;
 
-use std::fs;
-use std::path::Path;
 use std::time::Instant;
 
 use common::core_and_ty_in;
@@ -23,6 +21,10 @@ use redextape_core::tm::symbolic::{
 };
 use redextape_core::tm::{OptConfig, OptLevel, Reg, lower_program_with};
 use redextape_core::ty::Ty;
+
+#[path = "common/site_examples.rs"]
+mod site_examples;
+use site_examples::site_examples;
 
 /// The machine `src` lowers to at `level` with `ask`'s register tapes, and its result's type.
 fn machine_of(language: Language, src: &str, level: OptLevel, ask: RegTapes) -> (Machine, Ty) {
@@ -82,23 +84,8 @@ const FIXTURES: [&str; 4] = [
 
 /// Every web example and `FIXTURES` program, with the name its failures are reported under.
 fn programs() -> Vec<(String, Language, String)> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/examples");
-    let mut out: Vec<(String, Language, String)> =
-        FIXTURES.iter().map(|src| ((*src).to_string(), Language::Redextape, (*src).to_string())).collect();
-    for entry in fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        let language = match path.extension().and_then(|e| e.to_str()) {
-            Some("rxt") => Language::Redextape,
-            Some("rxc") => Language::C,
-            Some("rxml") => Language::Ml,
-            other => panic!("{}: no language for {other:?}", path.display()),
-        };
-        out.push((
-            path.file_name().unwrap().to_string_lossy().into_owned(),
-            language,
-            fs::read_to_string(&path).unwrap(),
-        ));
-    }
+    let mut out = site_examples();
+    out.extend(FIXTURES.iter().map(|src| ((*src).to_string(), Language::Redextape, (*src).to_string())));
     out
 }
 
