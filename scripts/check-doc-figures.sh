@@ -195,6 +195,29 @@ too_deep_refused() {
     crates/redextape-core/src/tm.rs
 }
 
+# The entries of the table `pub const $1` in the Rust source on stdin, one a line. rustfmt gives an entry too long
+# for a line a line for each part, with its `(` and its `),` alone on theirs. Those are joined, so that such an
+# entry reads as it would on one line, unless a list inside it is wrapped too: that list keeps its last comma.
+table_entries() {
+  awk -v table="pub const $1:" '
+    index($0, table) == 1 { inside = 1; next }
+    !inside { next }
+    /^\];/ { exit }
+    /^    \($/ { entry = "    ("; wrapped = 1; next }
+    wrapped && /^    \),$/ { sub(/,$/, "", entry); print entry "),"; wrapped = 0; next }
+    wrapped { sub(/^ +/, ""); entry = entry (entry ~ /,$/ ? " " : "") $0; next }
+    /^    \(/ { print }
+  '
+}
+
+# The entries of the fixed corpus `$1` that `redextape-grammar-check` prints TM files from.
+tm_corpus() { table_entries "$1" < crates/redextape-grammar-check/src/tm.rs; }
+
+# How many fixtures `tests/golden.rs` holds for the language `$1`.
+golden_fixtures() {
+  awk "/^  \"$1\": [{]$/,/^  [}]/" grammars/capture-golden.json | grep -c '^    ".*": {$'
+}
+
 # derive <grammar-dir> <key> -> the true value, as a bare integer.
 derive() {
   local dir="$1" key="$2" n
@@ -253,6 +276,16 @@ derive() {
     # Containers one path through a value may hold. The CLI README's example wraps a `Z` in that many `S`, which is
     # one container too many, so its count is the constant itself.
     value_depth)        n=$(sed -nE 's/^pub const MAX_VALUE_DEPTH: usize = ([0-9]+);$/\1/p' crates/redextape-core/src/value.rs) ;;
+    # The register tapes are what `MAX_TAPES` leaves once the machine's other tapes are counted, so both are read.
+    tm_max_reg_tapes)   n=$(( $(sed -nE 's/^pub const MAX_TAPES: usize = ([0-9]+);$/\1/p' crates/redextape-core/src/tm/build.rs) - $(sed -nE 's/^pub const MAX_REG_TAPES: usize = MAX_TAPES - ([0-9]+);$/\1/p' crates/redextape-core/src/tm/symbolic/lower.rs) )) ;;
+    # The TM grammar README's table of corpora, and the fixtures its browser leg compares.
+    tm_generated_cases) n=$(sed -nE 's/.*ProptestConfig \{ cases: ([0-9]+),.*/\1/p' crates/redextape-grammar-check/tests/tm.rs) ;;
+    tm_headered_pairs)  n=$(tm_corpus HEADERED_CORPUS | wc -l) ;;
+    tm_headered_programs) n=$(tm_corpus HEADERED_CORPUS | sed -E 's/, MachineKind::[A-Za-z]+\),$//' | sort -u | wc -l) ;;
+    tm_shared_programs) n=$(tm_corpus SHARED_CORPUS | wc -l) ;;
+    tm_reduced_files)   n=$(tm_corpus REDUCED_CORPUS | wc -l) ;;
+    tm_golden_fixtures) n=$(golden_fixtures redextape_tm) ;;
+    rxm_golden_fixtures) n=$(golden_fixtures redextape_rxm) ;;
     *) echo "check-doc-figures: unknown key '$key'" >&2; return 1 ;;
   esac
   echo "$((n))"
@@ -294,6 +327,14 @@ derive_cmd() {
     tm_unary_int_min)   echo "grep -n 'const MAX_FIELD_WIDTH' crates/redextape-core/src/tm/build.rs  # halved" ;;
     tm_unary_int_max)   echo "grep -n 'const MAX_FIELD_WIDTH' crates/redextape-core/src/tm/build.rs  # less one, halved" ;;
     value_depth)        echo "grep -n 'const MAX_VALUE_DEPTH' crates/redextape-core/src/value.rs" ;;
+    tm_max_reg_tapes)   echo "grep -nE 'const MAX_(TAPES|REG_TAPES)' crates/redextape-core/src/tm/{build,symbolic/lower}.rs" ;;
+    tm_generated_cases) echo "grep -n 'ProptestConfig { cases:' crates/redextape-grammar-check/tests/tm.rs" ;;
+    tm_headered_pairs)  echo "scripts/check-doc-figures.sh's tm_corpus HEADERED_CORPUS | wc -l" ;;
+    tm_headered_programs) echo "scripts/check-doc-figures.sh's tm_corpus HEADERED_CORPUS  # its distinct programs" ;;
+    tm_shared_programs) echo "scripts/check-doc-figures.sh's tm_corpus SHARED_CORPUS | wc -l" ;;
+    tm_reduced_files)   echo "scripts/check-doc-figures.sh's tm_corpus REDUCED_CORPUS | wc -l" ;;
+    tm_golden_fixtures) echo "scripts/check-doc-figures.sh's golden_fixtures redextape_tm" ;;
+    rxm_golden_fixtures) echo "scripts/check-doc-figures.sh's golden_fixtures redextape_rxm" ;;
   esac
 }
 
@@ -402,6 +443,13 @@ grammars/tree-sitter-redextape-tm/README.md|grammars/tree-sitter-redextape-tm|ma
 grammars/tree-sitter-redextape-tm/README.md|grammars/tree-sitter-redextape-tm|map_rows|tm CAPTURE_CLASSES rows|CAPTURE_CLASSES` has \*{0,2}([0-9,]+|[A-Za-z]+) rows
 grammars/tree-sitter-redextape-tm/README.md|grammars/tree-sitter-redextape-tm|parser_c_bytes|tm parser.c bytes|`src/parser\.c` is \*{0,2}([0-9,]+|[A-Za-z]+) bytes
 grammars/tree-sitter-redextape-tm/README.md|grammars/tree-sitter-redextape-tm|corpus_cases|tm tree-sitter test cases|`test/corpus/` holds \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} `tree-sitter test` cases
+grammars/tree-sitter-redextape-tm/README.md|.|tm_generated_cases|the generated corpus's cases (1 of 2: the table)|\*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} proptest cases
+grammars/tree-sitter-redextape-tm/README.md|.|tm_generated_cases|the generated corpus's cases (2 of 2: "N is a measurement")|\*{0,2}([0-9,]+|[A-Za-z]+) is a measurement, not a default
+grammars/tree-sitter-redextape-tm/README.md|.|tm_headered_pairs|the headered corpus's entries|\*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} fixed \(program, machine kind\) pairs
+grammars/tree-sitter-redextape-tm/README.md|.|tm_headered_programs|the headered corpus's programs|machine kind\) pairs over \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} programs
+grammars/tree-sitter-redextape-tm/README.md|.|tm_shared_programs|the symbolic corpus's programs|\*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} fixed programs, and `every_form`
+grammars/tree-sitter-redextape-tm/README.md|.|tm_reduced_files|the reduced corpus's entries|\*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} fixed reductions of
+grammars/tree-sitter-redextape-tm/README.md|.|tm_golden_fixtures|the TM fixtures the browser leg compares|prints \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} headered fixtures
 grammars/tree-sitter-redextape-tm/README.md|.|grammar_count|grammar count (1 of 3: "One of N grammars in this repository")|One of \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} grammars in this repository
 grammars/tree-sitter-redextape-tm/README.md|.|grammar_count|grammar count (2 of 3: "All N install from the same clone")|All \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} install from the same clone
 grammars/tree-sitter-redextape-tm/README.md|.|grammar_count|grammar count (3 of 3: "the shape this repository is in: N grammars in one clone")|shape this repository is in: \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} grammars in one clone
@@ -414,6 +462,7 @@ grammars/tree-sitter-redextape-rxm/README.md|grammars/tree-sitter-redextape-rxm|
 grammars/tree-sitter-redextape-rxm/README.md|grammars/tree-sitter-redextape-rxm|map_classes|rxm distinct capture classes|onto \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} distinct `TokenClass`
 grammars/tree-sitter-redextape-rxm/README.md|grammars/tree-sitter-redextape-rxm|parser_c_bytes|rxm parser.c bytes|`src/parser\.c` is \*{0,2}([0-9,]+|[A-Za-z]+) bytes
 grammars/tree-sitter-redextape-rxm/README.md|grammars/tree-sitter-redextape-rxm|corpus_cases|rxm tree-sitter test cases|`test/corpus/` holds \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} `tree-sitter test` cases
+grammars/tree-sitter-redextape-rxm/README.md|.|rxm_golden_fixtures|the rxm fixtures the browser leg compares|prints \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} headered fixtures
 grammars/tree-sitter-redextape-rxm/README.md|.|grammar_count|grammar count (1 of 3: "One of N grammars in this repository")|One of \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} grammars in this repository
 grammars/tree-sitter-redextape-rxm/README.md|.|grammar_count|grammar count (2 of 3: "All N install from the same clone")|All \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} install from the same clone
 grammars/tree-sitter-redextape-rxm/README.md|.|grammar_count|grammar count (3 of 3: "the shape this repository is in: N grammars in one clone")|shape this repository is in: \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} grammars in one clone
@@ -426,11 +475,15 @@ crates/redextape-cli/README.md|.|rxm_refused_lists|a list literal of [0]s that d
 crates/redextape-cli/README.md|.|lambda_max_literal|the largest `Nat` literal λ takes|any with a `Nat` literal above \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} or
 crates/redextape-cli/README.md|.|lambda_max_int_literal|the largest `Int` literal λ takes (1 of 2: the prose)|an `Int` literal more than \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} from zero
 crates/redextape-cli/README.md|.|lambda_max_int_literal|the largest `Int` literal λ takes (2 of 2: the transcript)|literal with magnitude above \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} \(this one is 2999\)
+crates/redextape-cli/README.md|.|tm_field_width|the widest tape field (1 of 2: the `binary` row)|as digits, in a field of up to \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} cells
+crates/redextape-cli/README.md|.|tm_field_width|the widest tape field (2 of 2: the `unary` row)|as one cell per unit, in a field of up to \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} cells
 crates/redextape-cli/README.md|.|tm_unary_max|the largest `Nat` a unary field holds|a `Nat` up to \*{0,2}([0-9,]+|[A-Za-z]+)
 crates/redextape-cli/README.md|.|tm_unary_int_min|the lowest `Int` a unary field holds, without its sign|an `Int` from -\*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} to
 crates/redextape-cli/README.md|.|tm_unary_int_max|the highest `Int` a unary field holds|an `Int` from -[0-9]+ to \*{0,2}([0-9,]+|[A-Za-z]+)
 crates/redextape-cli/README.md|.|value_depth|the transcript's chain of `S`, one container too deep|for _ in 0\.\.([0-9,]+|[A-Za-z]+) \{ n = N::S\(n\); \}
 crates/redextape-cli/README.md|.|value_depth|the containers one path through a value may hold|it nests more than \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} containers deep
+crates/redextape-cli/README.md|.|tm_max_reg_tapes|the most register tapes (1 of 2: the `--reg-tapes` row)|register tapes a symbolic machine has, from 1 to \*{0,2}([0-9,]+|[A-Za-z]+)
+crates/redextape-cli/README.md|.|tm_max_reg_tapes|the most register tapes (2 of 2: the `[emit]` block)|0 is auto, or 1 to \*{0,2}([0-9,]+|[A-Za-z]+)
 ROWS
 }
 
@@ -556,7 +609,7 @@ self_test() {
       echo "  FAIL derive($k) returned '$v'" >&2; fails=$((fails + 1))
     fi
   done
-  for k in wasm_exports wasm_tapenames_ordinal rxm_lower_depth lambda_lower_depth rxm_refused_zeros rxm_lowered_zeros rxm_refused_lists lambda_max_literal lambda_max_int_literal lambda_shape_nodes tm_field_width tm_unary_max tm_unary_int_min tm_unary_int_max value_depth coverage_floor; do
+  for k in wasm_exports wasm_tapenames_ordinal rxm_lower_depth lambda_lower_depth rxm_refused_zeros rxm_lowered_zeros rxm_refused_lists lambda_max_literal lambda_max_int_literal lambda_shape_nodes tm_field_width tm_unary_max tm_unary_int_min tm_unary_int_max value_depth tm_max_reg_tapes tm_generated_cases tm_headered_pairs tm_headered_programs tm_shared_programs tm_reduced_files tm_golden_fixtures rxm_golden_fixtures coverage_floor; do
     v="$(derive "." "$k")"
     if [ "$v" -gt 0 ] 2>/dev/null; then
       echo "  ok   derive($k) = $v"
@@ -564,6 +617,15 @@ self_test() {
       echo "  FAIL derive($k) returned '$v'" >&2; fails=$((fails + 1))
     fi
   done
+
+  # No corpus has to hold a wrapped entry, so the tree cannot show that one is counted.
+  echo "a table's entry that rustfmt wraps is one entry, read as it would be on one line:"
+  local table
+  table=$'pub const OTHER: &[(&str, Kind)] = &[\n    ("z", Kind::A),\n];\n\npub const TABLE: &[(&str, Kind)] = &[\n    ("a", Kind::A),\n    // Why b is here.\n    (\n        "b",\n        Kind::B,\n    ),\n    ("c", Kind::A),\n];\n'
+  check "a table of three entries, one of them wrapped, has 3" 3 \
+    "$(printf '%s' "$table" | table_entries TABLE | wc -l)"
+  check "the wrapped entry's lines are joined" '    ("b", Kind::B),' \
+    "$(printf '%s' "$table" | table_entries TABLE | sed -n 2p)"
 
   # **THE EXPORT LIST IS CHECKED BY NAME, NOT ONLY BY LENGTH**, because the two ways this derivation
   # can be wrong are both silent in a count. `init` is `#[wasm_bindgen(start)]` and must be absent; a

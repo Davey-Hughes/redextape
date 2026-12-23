@@ -1,4 +1,4 @@
-; rxm listing, read back by `parse_rxm` and run by `redextape run`.
+; rxm listing, run by `redextape run`.
 result Int
 
     jmp	skip1

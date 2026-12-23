@@ -102,7 +102,7 @@ impl Program {
     /// runs clean to completion. Two further checks have no runtime counterpart at all: a duplicate
     /// name, which `label_index` resolves by silently taking the first, and a name or index the
     /// PRINTER cannot represent — a label past the end is dropped and an unrepresentable name is
-    /// written unquoted, both silently (design §3.1, §3.3).
+    /// written unquoted, both silently.
     ///
     /// `Vec<String>` and not `Vec<Diagnostic>`: a `Program` carries no spans, and one built by
     /// `lower_rxm` has no text for a span to point into. `Machine::validate` returns strings for the
@@ -125,7 +125,7 @@ impl Program {
                 errs.push(format!("label name {name:?} is not representable (empty, or contains whitespace or ; : ,)"));
             }
             if !seen.insert(name.as_str()) {
-                errs.push(format!("duplicate label `{name}` (label_index resolves to the first)"));
+                errs.push(format!("duplicate label `{name}` (a jump or call to it goes to the first)"));
             }
             // `n` itself is legal: a trailing skip target points one past the last instruction and the
             // printer emits it. Anything beyond that is dropped when printed.
@@ -162,7 +162,7 @@ impl Program {
 /// OPERAND, and, for whitespace, on whether it sits at an edge or in the interior. Several rejected
 /// names round-trip byte-identically in one or both of those positions; the worst case is the
 /// opposite failure — a name ENDING in `:` used as an operand makes the whole instruction line read
-/// back as a label declaration, mnemonic included, silently and with no diagnostic (design §3.3).
+/// back as a label declaration, mnemonic included, silently and with no diagnostic.
 /// Rejecting the set uniformly anyway is deliberate: `validate` checks names, not occurrences — it
 /// has no way to know where a given label will be used.
 pub(crate) fn label_name_representable(name: &str) -> bool {
@@ -966,6 +966,18 @@ pub fn decode_rxm_ty_file_reason(
     decode_word_ty_at(result, Some(result_tag), cx, root, &mut Memo::new(root, defs), &mut budget, 0)
 }
 
+/// `decode_rxm_ty_file_reason` for a symbolic `.tm` file, whose cells hold bare numbers with no record of what
+/// made one. So a function's layout is all `decode_closure` checks, as on a char tape
+/// (`tm::decode::decode_tape_ty_file_reason`).
+///
+/// # Errors
+///
+/// As `decode_rxm_ty_file_reason`.
+pub(crate) fn decode_rxm_ty_untagged_reason(outcome: &RxmOutcome, ty: &Ty) -> Result<Value, DecodeFailure> {
+    let mut budget = MAX_DECODE_NODES;
+    decode_word_ty(outcome.result, &outcome.heap, ty, Functions::Closure, SignedRepr::TwosComplement, &mut budget)
+}
+
 /// Memo for the type-directed decode, keyed `(heap pointer, type id)`.
 ///
 /// **The key names the TYPE a word is read at, by structure.** `Memo::key` gives equal types one id.
@@ -1550,8 +1562,8 @@ mod tests {
             .expect("the tape decode");
     }
 
-    /// §6's invariant, which is what keeps the memo from outgrowing the budget: every memo entry is paid
-    /// for by exactly one budget unit. Checked on the sharing fixture, where hits actually happen, and on
+    /// What keeps the memo from outgrowing the budget: every memo entry is paid for by exactly one
+    /// budget unit. Checked on the sharing fixture, where hits actually happen, and on
     /// `a_closure_env_is_walked_once_per_decode`'s `[a, a, b]`, where the env walk's do.
     #[test]
     fn every_memo_entry_is_paid_for_by_one_budget_unit() {
@@ -2334,7 +2346,7 @@ mod tests {
     /// halves. Without `TyMemo`, decoding inner list `q` would re-walk cells `q, q-1, ..., 1` from
     /// scratch on every outer step, for the O(n^2) total the first paragraph derives. With it, the outer
     /// spine's first step decodes inner list `n - 1` in full and records every one of its suffixes at
-    /// the inner type, `List<Nat>` (§4.1 of the design doc), so every later outer step's inner decode is a memo hit.
+    /// the inner type, `List<Nat>`, so every later outer step's inner decode is a memo hit.
     /// Refusing this decode would be the WRONG answer — `MAX_DECODE_NODES` measures DISTINCT nodes, and
     /// this decode produces far fewer than n^2 of them — so the assertion below is on the correct VALUE,
     /// not on refusal.
@@ -2698,7 +2710,7 @@ mod tests {
         assert!(errs.iter().any(|e| e.contains("duplicate")), "{errs:?}");
     }
 
-    /// Design §3.3: `String` admits names the form cannot represent. This is the rxm counterpart of
+    /// `String` admits names the form cannot represent. This is the rxm counterpart of
     /// `Machine::validate`'s `name_representable` check.
     #[test]
     fn validate_flags_an_unrepresentable_label_name() {
@@ -2709,7 +2721,7 @@ mod tests {
         }
     }
 
-    /// Design §3.1: the printer drops these silently. Validation is what makes the loss loud.
+    /// The printer drops these silently. Validation is what makes the loss loud.
     #[test]
     fn validate_flags_a_label_index_past_the_end() {
         let prog = Program { code: vec![Instr::Halt], labels: vec![("far".to_string(), 2)] };

@@ -418,3 +418,15 @@ fn the_ml_rxm_run_reads_the_listing_the_ml_emit_prints() {
     assert_eq!(read("run_ml_source_rxm.in/p.rxm"), read("emit_ml_source_rxm.stdout"));
     assert_eq!(read("emit_ml_source_rxm.in/p.rxml"), read("run_ml_source.in/p.rxml"));
 }
+
+/// `fmt_symbolic` formats a CRLF file with a comment at every kind of line, and `fmt_symbolic_again` checks that
+/// what it prints is already formatted. The first takes its file on stdin, from escapes in its `.toml`, because Git
+/// checks every text file out with LF.
+#[test]
+fn the_second_symbolic_fmt_reads_what_the_first_prints() {
+    let read = |path: &str| std::fs::read_to_string(Path::new("tests/cmd").join(path)).expect("reading a case file");
+    assert_eq!(read("fmt_symbolic_again.in/p.tm"), read("fmt_symbolic.stdout"));
+    let case: Case = toml::from_str(&read("fmt_symbolic.toml")).expect("parsing fmt_symbolic.toml");
+    let input = case.stdin.expect("fmt_symbolic.toml has a `stdin` key");
+    assert!(input.lines().count() > 1 && input.split_inclusive('\n').all(|line| line.ends_with("\r\n")), "{input:?}");
+}

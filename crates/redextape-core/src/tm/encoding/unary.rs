@@ -760,7 +760,7 @@ fn inc_work(b: &mut Builder, from: StateId, label: &str) -> StateId {
 
 /// `rd <- ra / rb` or `rd <- ra % rb` by repeated subtraction. `entry`/`exit`: both heads home. A zero
 /// `rb` has no value: it spins in `{l}.fault`, as `head_op` does on nil, never reaching the overflow
-/// guard (the program is fine; no wider bank would help). The running remainder lives in `rd`: `rb`
+/// guard (no wider bank would help). The running remainder lives in `rd`: `rb`
 /// must differ from `rd` (only read, every iteration), `Mod` allows `rd == ra` because `ra` is copied
 /// into `WORK` before `rd` is written, and `Div` requires a fresh `rd`. `Div` counts the quotient in a
 /// field pushed on the STACK and popped before the exit, so the stack is as it was. Neither result
@@ -2628,7 +2628,8 @@ mod tests {
         assert!(!over(3), "v < width fits");
     }
 
-    /// Layer 2 of the guard's completeness argument (design spec §4): a guard only fires if it is
+    /// Layer 2 of the guard's completeness argument
+    /// (`docs/superpowers/specs/2026-07-26-per-program-field-width-design.md` §4): a guard only fires if it is
     /// matched BEFORE the rules it shadows. Rule lookup is first-match-wins and `validate()` has no
     /// overlap check — the hazard already documented at `append_field_to_work`.
     ///

@@ -1,8 +1,8 @@
 //! The lowering from rxm to the symbolic machine. While the count allows, each register has a tape of
 //! its own whose head never leaves its one cell, so an instruction that only reads and writes registers
 //! is one step. Below a tape per register the rest share one tape, whose head the lowering tracks and
-//! walks (spec §Tapes, "Walks on a shared tape"). STACK, HEAP and BOX are laid out and walked as spec
-//! §Tapes says, with its folded steps.
+//! walks. The "Tapes" section of `docs/superpowers/specs/2026-12-18-symbolic-tm-design.md` describes that
+//! walk, the layout of HEAP and BOX, and the folded steps, which do two things at once.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,15 +12,31 @@ use crate::core::BinOp;
 use crate::tm::build::OVERFLOW_STATE;
 use crate::tm::cleanup;
 use crate::tm::lower_tm::{instr_regs, is_signed_arith};
-use crate::tm::symbolic::machine::{Expr, Machine, Pat, Rule, State, TapeRole, Write};
-use crate::tm::{FrameMode, Instr, MAX_MACHINE_STATES, MAX_TAPES, Move, Program, Reg, StateId};
+use crate::tm::symbolic::machine::{Expr, Machine, Pat, Rule, State, TapeRole, Write, one_spelling};
+use crate::tm::{FrameMode, Instr, MAX_MACHINE_STATES, MAX_TAPES, Move, OptConfig, Program, Reg, StateId};
 
 /// How many register tapes to build: `Auto` lets `resolve_reg_tapes` choose, and `Count(n)` asks for `n`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RegTapes {
     #[default]
     Auto,
     Count(usize),
+}
+
+impl RegTapes {
+    /// Parse a `--reg-tapes` value: `auto`, or a count from 1 to `MAX_REG_TAPES`. A number is digits alone, with no
+    /// sign; leading zeros are read as if they were not there.
+    #[must_use]
+    pub fn parse(s: &str) -> Option<RegTapes> {
+        if s == "auto" {
+            return Some(RegTapes::Auto);
+        }
+        // `usize`'s own `parse` takes a `+` too.
+        if !s.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        in_range(RegTapes::Count(s.parse().ok()?)).ok()
+    }
 }
 
 /// The most register tapes a machine has: the six fixed tapes leave this many under `MAX_TAPES`, the
@@ -55,14 +71,15 @@ pub(super) fn in_range(ask: RegTapes) -> Result<RegTapes, RegTapesError> {
     }
 }
 
-/// The number of register tapes to build for `prog`, and the one place `Auto` is decided (spec §Tapes):
+/// The number of register tapes to build for `prog`, and the one place `Auto` is decided:
 /// `Auto` gives a tape per register up to `MAX_REG_TAPES`, and `Count(n)` gives `n`, or a tape per
-/// register when the program has fewer.
+/// register when the program has fewer. `Auto` may come to weigh `_config`, the config `prog` was lowered
+/// under, so a caller passes the real one.
 ///
 /// # Errors
 ///
 /// `OutOfRange` when `Count(n)` asks for none or for more than `MAX_REG_TAPES`.
-pub fn resolve_reg_tapes(prog: &Program, ask: RegTapes) -> Result<usize, RegTapesError> {
+pub fn resolve_reg_tapes(prog: &Program, _config: OptConfig, ask: RegTapes) -> Result<usize, RegTapesError> {
     let registers = registers(prog).len();
     Ok(match in_range(ask)? {
         RegTapes::Auto => registers.min(MAX_REG_TAPES),
@@ -110,6 +127,16 @@ pub fn lower_with(prog: &Program, reg_tapes: usize, mode: FrameMode) -> Option<L
     live_frames(prog, &tape, mode)
         .and_then(|live| lower_on(prog, tape.clone(), Some(live)))
         .or_else(|| lower_on(prog, tape, None))
+}
+
+/// `lower_with` for `prog`, lowered under `config`: with the register tapes `ask` resolves to and the `Call`
+/// frames `config` picks.
+///
+/// # Errors
+///
+/// `resolve_reg_tapes`'s, for a count it refuses.
+pub fn lower_for(prog: &Program, config: OptConfig, ask: RegTapes) -> Result<Option<Lowering>, RegTapesError> {
+    Ok(lower_with(prog, resolve_reg_tapes(prog, config, ask)?, config.frame_mode()))
 }
 
 /// The `Loc`s each `call`'s frame saves, in call order, or `None` for full-bank frames: when `mode` asks for
@@ -386,8 +413,13 @@ fn lit(n: u64) -> Expr {
     Expr::Lit(n)
 }
 
+/// `i` in the one spelling a machine has for it, which is signed only below 0.
+fn int_lit(i: i64) -> Expr {
+    u64::try_from(i).map_or(Expr::IntLit(i), lit)
+}
+
 fn bin(op: BinOp, a: Expr, b: Expr) -> Expr {
-    Expr::Bin(op, Box::new(a), Box::new(b))
+    Expr::Bin(one_spelling(op), Box::new(a), Box::new(b))
 }
 
 fn zero(e: Expr) -> Expr {
@@ -779,7 +811,7 @@ impl Build<'_> {
         let site = Site { i, pc, cell, next: self.succ(i + 1), exit: self.entry_cells.get(i + 1).copied() };
         match instr {
             Instr::Li(rd, v) => self.compute(site, *rd, [], |[]| lit(*v), None, None),
-            Instr::LiInt(rd, v) => self.compute(site, *rd, [], |[]| Expr::IntLit(*v), None, None),
+            Instr::LiInt(rd, v) => self.compute(site, *rd, [], |[]| int_lit(*v), None, None),
             Instr::Nil(rd) => self.compute(site, *rd, [], |[]| lit(0), None, None),
             Instr::Mov(rd, rs) => self.compute(site, *rd, [*rs], |[e]| e, None, None),
             Instr::NatToInt(rd, rs) => {

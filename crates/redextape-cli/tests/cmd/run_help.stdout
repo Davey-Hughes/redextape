@@ -12,11 +12,25 @@ Options:
 
           Possible values:
           - reference: The tree-walking interpreter, and the only backend that takes every program that typechecks. It has limits of its own on steps and depth, so another backend can finish a program that this one does not. A function prints as `<fn>`, or as `<fun>` in rxML
-          - lambda:    Lower to the λ-calculus, reduce, and decode the normal form back to a value. The decode is directed by the program's type and covers Nat, Int, Bool, Unit, Char, String, List<T>, tuples and declared types; a result that holds a function prints its normal form as λ text instead, since a function is a value there, unless its type names a declared type outside any function type: then it prints as it does under `reference`, or is refused if a limit stops the decode
-          - tm:        Lower to a Turing machine, simulate it, and decode the final tapes. The decode is directed by the program's type: a tape encodes Nat, Int, Bool, Unit, Char, String, List<T>, tuples and declared types, and a function prints as it does under `reference`
+          - lambda:    Lower to the λ-calculus, reduce, and decode the normal form back to a value. The decode is directed by the program's type and covers Nat, Int, Bool, Unit, Char, String, `List<T>`, tuples and declared types; a result that holds a function prints its normal form as λ text instead, since a function is a value there, unless its type names a declared type outside any function type: then it prints as it does under `reference`, or is refused if a limit stops the decode
+          - tm:        Lower to a Turing machine, simulate it, and decode the final tapes. The decode is directed by the program's type: a tape encodes Nat, Int, Bool, Unit, Char, String, `List<T>`, tuples and declared types, and a function prints as it does under `reference`
 
       --config <PATH>
           Read settings from this file instead of searching for one. Naming a file that does not exist is an error, where finding no file during the search is not
+
+      --encoding <ENCODING>
+          Tape encoding of the machine `--backend tm` builds, binary when omitted; `emit.encoding` in `redextape.toml` is not read. `--backend tm` only: an error with any other backend or on a `.tm` or `.rxm` file. `binary` packs a far larger value into the same field width, so it can run programs unary refuses, and `symbolic` has no field at all
+
+          Possible values:
+          - unary:    One cell per unit, and the narrowest: the widest field there is holds a `Nat` up to 63, or an `Int` from -32 to 31
+          - binary:   Packed digits. The default. Holds a far larger value in the same field, so it expresses programs unary refuses
+          - symbolic: A whole 64-bit number in each cell, so there is no field to outgrow, and one step can add or compare two of them
+
+      --no-config
+          Ignore any `redextape.toml` and use built-in defaults
+
+      --reg-tapes <N|auto>
+          How many register tapes the symbolic machine has. Accepts 1..=58, or `auto`, which is also what omitting the flag means: a tape for each register, up to 58. With fewer, the registers the program names least share one tape, which takes more steps and more states. `--encoding symbolic` only: an error with any other encoding or backend or on a `.tm` or `.rxm` file
 
       --ml-currying <MODE>
           How an rxML (`.rxml`) program lowers functions of several parameters, overriding `ml.currying` in `redextape.toml`. `curried` passes one argument per call; `all-at-once` passes a known function all its arguments in one call. An error on any other input
@@ -24,9 +38,6 @@ Options:
           Possible values:
           - curried:     One argument per call, as OCaml reads an application. The default
           - all-at-once: A function takes all its parameters, and an application of a known function passes them in one call, which can cost a machine far fewer steps
-
-      --no-config
-          Ignore any `redextape.toml` and use built-in defaults
 
       --optimize
           Run the optimized rxm program: the same value and the same first fault as the program as built, usually in far fewer steps. `--backend tm` only: an error with any other backend or on a `.tm` or `.rxm` file. The same as `-O 2`

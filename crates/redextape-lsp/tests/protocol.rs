@@ -1,4 +1,4 @@
-//! The one test that spawns the binary.
+//! The tests that spawn the binary.
 //!
 //! Everything else in this crate calls `Server::handle` directly, which is what holds the
 //! workspace coverage gate — no process, no stdio, no timing. That is also exactly why this file
@@ -42,17 +42,22 @@ fn recv(out: &mut BufReader<ChildStdout>) -> serde_json::Value {
     serde_json::from_slice(&body).expect("a JSON body")
 }
 
-#[test]
-fn server_binary_speaks_the_protocol() {
+/// The server, running, and the two ends this process holds.
+fn spawn() -> (Child, ChildStdin, BufReader<ChildStdout>) {
     let mut child: Child = Command::new(env!("CARGO_BIN_EXE_redextape-lsp"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .expect("the binary is built by the test harness");
+    let stdin = child.stdin.take().expect("piped");
+    let stdout = BufReader::new(child.stdout.take().expect("piped"));
+    (child, stdin, stdout)
+}
 
-    let mut stdin = child.stdin.take().expect("piped");
-    let mut stdout = BufReader::new(child.stdout.take().expect("piped"));
+#[test]
+fn server_binary_speaks_the_protocol() {
+    let (mut child, mut stdin, mut stdout) = spawn();
 
     send(
         &mut stdin,
@@ -189,4 +194,120 @@ fn server_binary_speaks_the_protocol() {
 
     let status = child.wait().expect("the server exits after `exit`");
     assert!(status.success(), "the server exited with {status}");
+}
+
+/// `1 + 2` as the symbolic machine's file, with one space before its comment where the printer writes two.
+const SYMBOLIC: &str = "\
+version 3
+encoding symbolic
+reg-tapes 3
+arithmetic nat 64-bit saturating, int 64-bit checked, division by 0 checked
+result Int
+tapes rr r0 r1 pairs boxes work stack heap box
+start pc0
+
+state pc0:
+  -> r0 := 1, goto pc1
+state pc1:
+  -> r1 := 2, goto pc2 ; the second number
+state pc2:
+  -> rr := r0 +i r1, goto pc3
+  -> goto overflow
+state pc3:
+  -> goto halt
+state halt: accept
+state overflow:
+";
+
+/// Sends one request and returns its result, for a request nothing is wrong with. Each is answered before the
+/// next is sent, so they can share an id.
+fn ask(
+    stdin: &mut ChildStdin,
+    stdout: &mut BufReader<ChildStdout>,
+    method: &str,
+    params: &serde_json::Value,
+) -> serde_json::Value {
+    send(stdin, &serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }));
+    let reply = recv(stdout);
+    assert_eq!(reply["id"], 1, "{method}: {reply:?}");
+    assert!(reply.get("error").is_none(), "{method}: {reply:?}");
+    reply["result"].clone()
+}
+
+/// Sends one notification that opens or changes a file, and returns the diagnostics published for it.
+fn diagnostics_after(
+    stdin: &mut ChildStdin,
+    stdout: &mut BufReader<ChildStdout>,
+    method: &str,
+    params: &serde_json::Value,
+) -> serde_json::Value {
+    send(stdin, &serde_json::json!({ "jsonrpc": "2.0", "method": method, "params": params }));
+    let note = recv(stdout);
+    assert_eq!(note["method"], "textDocument/publishDiagnostics", "{method}: {note:?}");
+    note["params"]["diagnostics"].clone()
+}
+
+/// The range from byte `from` to byte `to` of a line, both counted from 0.
+fn on_line(line: usize, from: usize, to: usize) -> serde_json::Value {
+    serde_json::json!({ "start": { "line": line, "character": from }, "end": { "line": line, "character": to } })
+}
+
+/// A symbolic machine's file gets what a char machine's does. It opens with a mistake in it, a missing comma, so
+/// everything but formatting is asked of a file that holds no machine.
+#[test]
+fn a_symbolic_tm_file_is_served_as_a_char_one_is() {
+    let (mut child, mut stdin, mut stdout) = spawn();
+    let (to, from) = (&mut stdin, &mut stdout);
+    let capabilities = serde_json::json!({ "capabilities": {
+        "general": { "positionEncodings": ["utf-8"] },
+        "textDocument": { "documentSymbol": { "hierarchicalDocumentSymbolSupport": true } }
+    } });
+    ask(to, from, "initialize", &capabilities);
+    send(to, &serde_json::json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
+
+    let file = serde_json::json!({ "uri": "file:///symbolic.tm" });
+    let broken = SYMBOLIC.replace("r1 := 2, goto", "r1 := 2 goto");
+    assert_ne!(broken, SYMBOLIC);
+    let opened = serde_json::json!({ "textDocument": {
+        "uri": "file:///symbolic.tm", "languageId": "redextape_tm", "version": 1, "text": broken
+    } });
+    let found = diagnostics_after(to, from, "textDocument/didOpen", &opened);
+    let found = found.as_array().expect("an array");
+    assert_eq!(found.len(), 1, "one mistake: {found:?}");
+    assert_eq!(found[0]["message"], "expected `,`");
+    assert_eq!(found[0]["range"], on_line(11, 0, "  -> r1 := 2 goto pc2 ; the second number".len()));
+
+    // The `r1` of `-> rr := r0 +i r1, goto pc3`.
+    let at = serde_json::json!({ "textDocument": file, "position": { "line": 13, "character": 17 } });
+    let hover = ask(to, from, "textDocument/hover", &at);
+    assert_eq!(hover["contents"]["value"], "rule → pc3\nalways\nwrites `rr := r0 +i r1`\nthen goes to `pc3`");
+    assert_eq!(hover["range"], on_line(13, 0, "  -> rr := r0 +i r1, goto pc3".len()));
+
+    // The `pc2` of the line with the mistake.
+    let at = serde_json::json!({ "textDocument": file, "position": { "line": 11, "character": 19 } });
+    let definition = ask(to, from, "textDocument/definition", &at);
+    assert_eq!(definition["range"], on_line(12, 6, 9));
+
+    let outline = ask(to, from, "textDocument/documentSymbol", &serde_json::json!({ "textDocument": file }));
+    let listed: Vec<(&str, u64)> = outline
+        .as_array()
+        .expect("an array")
+        .iter()
+        .map(|s| (s["name"].as_str().unwrap(), s["selectionRange"]["start"]["line"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(listed, [("pc0", 8), ("pc1", 10), ("pc2", 12), ("pc3", 15), ("halt", 17), ("overflow", 18)]);
+
+    let fixed = serde_json::json!({
+        "textDocument": { "uri": "file:///symbolic.tm", "version": 2 }, "contentChanges": [{ "text": SYMBOLIC }]
+    });
+    assert_eq!(diagnostics_after(to, from, "textDocument/didChange", &fixed), serde_json::json!([]));
+    let options = serde_json::json!({ "textDocument": file, "options": { "tabSize": 2, "insertSpaces": true } });
+    let edits = ask(to, from, "textDocument/formatting", &options);
+    assert_eq!(edits.as_array().map(Vec::len), Some(1), "one edit for the whole file: {edits:?}");
+    assert_eq!(edits[0]["newText"], SYMBOLIC.replace(" ; the second", "  ; the second"));
+
+    ask(to, from, "shutdown", &serde_json::Value::Null);
+    send(to, &serde_json::json!({ "jsonrpc": "2.0", "method": "exit" }));
+    drop(stdin);
+    assert!(child.wait().expect("the server exits after `exit`").success());
 }

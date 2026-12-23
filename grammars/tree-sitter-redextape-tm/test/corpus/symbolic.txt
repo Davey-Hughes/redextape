@@ -1,0 +1,406 @@
+================================================================================
+a whole symbolic file: every header line, a shared tape among the tapes, and a state of each kind
+================================================================================
+
+version 3
+encoding symbolic
+reg-tapes 2
+arithmetic nat 64-bit saturating, int 64-bit checked, division by 0 checked
+result Option<Nat>
+enum Option<T> { None, Some(T) }
+tapes rr shared(r0 r12 a0) pairs boxes work stack heap box
+start pc0
+
+state pc0:
+  -> goto halt
+state halt: accept
+state overflow:
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (version
+    (number))
+  (encoding
+    name: (identifier))
+  (reg_tapes
+    (number))
+  (arithmetic
+    (arithmetic_rules))
+  (result
+    type: (named_type
+      name: (type_name)
+      argument: (primitive_type)))
+  (type_declaration
+    name: (type_name)
+    (type_parameters
+      parameter: (type_name))
+    (variant
+      name: (type_name))
+    (variant
+      name: (type_name)
+      field: (named_type
+        name: (type_name))))
+  (tapes
+    (tape_name)
+    (shared_tape
+      (tape_name)
+      (tape_name)
+      (tape_name)
+      (tape_name))
+    (tape_name)
+    (tape_name)
+    (tape_name)
+    (tape_name)
+    (tape_name)
+    (tape_name))
+  (start
+    target: (identifier))
+  (state
+    name: (identifier)
+    (symbolic_rule
+      target: (identifier)))
+  (state
+    name: (identifier))
+  (state
+    name: (identifier)))
+
+================================================================================
+each condition: a blank, the mark, a number, and a guard
+================================================================================
+
+state s:
+  if stack == _ -> goto s
+  if box == # -> goto s
+  if shared is number -> goto s
+  if r0 -> goto s
+  if stack == 1 -> goto s
+  if stack is number and box == # and rr > 0 -> goto s
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (state
+    name: (identifier)
+    (symbolic_rule
+      (cell_test
+        tape: (tape_name)
+        (operator)
+        (cell))
+      target: (identifier))
+    (symbolic_rule
+      (cell_test
+        tape: (tape_name)
+        (operator)
+        (cell))
+      target: (identifier))
+    (symbolic_rule
+      (cell_test
+        tape: (tape_name))
+      target: (identifier))
+    (symbolic_rule
+      (tape_name)
+      target: (identifier))
+    (symbolic_rule
+      (binary_expression
+        (tape_name)
+        (operator)
+        (number))
+      target: (identifier))
+    (symbolic_rule
+      (cell_test
+        tape: (tape_name))
+      (cell_test
+        tape: (tape_name)
+        (operator)
+        (cell))
+      (binary_expression
+        (tape_name)
+        (operator)
+        (number))
+      target: (identifier))))
+
+================================================================================
+each item: a number written, a blank written, a head moved either way
+================================================================================
+
+state s:
+  -> r0 := 3, goto s
+  -> stack := _, goto s
+  -> move heap R, goto s
+  -> shared := -3, rr := r0, move shared L, move stack R, goto s
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (state
+    name: (identifier)
+    (symbolic_rule
+      (assignment
+        tape: (tape_name)
+        (number))
+      target: (identifier))
+    (symbolic_rule
+      (assignment
+        tape: (tape_name)
+        (cell))
+      target: (identifier))
+    (symbolic_rule
+      (tape_move
+        tape: (tape_name)
+        (head_move))
+      target: (identifier))
+    (symbolic_rule
+      (assignment
+        tape: (tape_name)
+        (number))
+      (assignment
+        tape: (tape_name)
+        (tape_name))
+      (tape_move
+        tape: (tape_name)
+        (head_move))
+      (tape_move
+        tape: (tape_name)
+        (head_move))
+      target: (identifier))))
+
+================================================================================
+expressions: an operator of each kind, a conversion, and an operation in parentheses as an operand
+================================================================================
+
+state s:
+  -> rr := r0 + 1, a0 := r0 %i r1, goto s
+  if r0 <=i -1 -> rr := n2i(r0), goto s
+  if ((rr - r0) + 1) > (stack) -> rr := i2n(n2i(r0) *i (shared -i -9223372036854775808)), goto s
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (state
+    name: (identifier)
+    (symbolic_rule
+      (assignment
+        tape: (tape_name)
+        (binary_expression
+          (tape_name)
+          (operator)
+          (number)))
+      (assignment
+        tape: (tape_name)
+        (binary_expression
+          (tape_name)
+          (operator)
+          (tape_name)))
+      target: (identifier))
+    (symbolic_rule
+      (binary_expression
+        (tape_name)
+        (operator)
+        (number))
+      (assignment
+        tape: (tape_name)
+        (conversion
+          (tape_name)))
+      target: (identifier))
+    (symbolic_rule
+      (binary_expression
+        (binary_expression
+          (binary_expression
+            (tape_name)
+            (operator)
+            (tape_name))
+          (operator)
+          (number))
+        (operator)
+        (tape_name))
+      (assignment
+        tape: (tape_name)
+        (conversion
+          (binary_expression
+            (conversion
+              (tape_name))
+            (operator)
+            (binary_expression
+              (tape_name)
+              (operator)
+              (number)))))
+      target: (identifier))))
+
+================================================================================
+state names spelled like tapes, keywords and rule parts
+================================================================================
+
+start box
+
+state box:
+  -> goto shared
+state shared:
+  if box == # -> goto r1
+state r1:
+  -> goto if
+state if:
+  -> goto f(r1,2)
+state f(r1,2):
+  -> goto ->
+state ->: accept
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (start
+    target: (identifier))
+  (state
+    name: (identifier)
+    (symbolic_rule
+      target: (identifier)))
+  (state
+    name: (identifier)
+    (symbolic_rule
+      (cell_test
+        tape: (tape_name)
+        (operator)
+        (cell))
+      target: (identifier)))
+  (state
+    name: (identifier)
+    (symbolic_rule
+      target: (identifier)))
+  (state
+    name: (identifier)
+    (symbolic_rule
+      target: (identifier)))
+  (state
+    name: (identifier)
+    (symbolic_rule
+      target: (identifier)))
+  (state
+    name: (identifier)))
+
+================================================================================
+a rule in an order and a spacing the printer does not write
+================================================================================
+
+state s:
+if(r0 +i 1)>i -3 and stack is number and box == # -> move heap R,stack := _,r0 := i2n(n2i(r0)+i 1),goto s
+if stack == _ and(r0)-> goto s
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (state
+    name: (identifier)
+    (symbolic_rule
+      (binary_expression
+        (binary_expression
+          (tape_name)
+          (operator)
+          (number))
+        (operator)
+        (number))
+      (cell_test
+        tape: (tape_name))
+      (cell_test
+        tape: (tape_name)
+        (operator)
+        (cell))
+      (tape_move
+        tape: (tape_name)
+        (head_move))
+      (assignment
+        tape: (tape_name)
+        (cell))
+      (assignment
+        tape: (tape_name)
+        (conversion
+          (binary_expression
+            (conversion
+              (tape_name))
+            (operator)
+            (number))))
+      target: (identifier))
+    (symbolic_rule
+      (cell_test
+        tape: (tape_name)
+        (operator)
+        (cell))
+      (tape_name)
+      target: (identifier))))
+
+================================================================================
+only `shared` lists registers, so a `(` after another tape is an error
+================================================================================
+
+tapes rr (r0) stack
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (tapes
+    (tape_name))
+  (ERROR
+    (identifier)
+    (identifier)))
+
+================================================================================
+the mark is a cell a rule tests for and never one it writes, so writing it is an error
+================================================================================
+
+state s:
+  if box == # -> stack := #, goto s
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (state
+    name: (identifier)
+    (symbolic_rule
+      (cell_test
+        tape: (tape_name)
+        (operator)
+        (cell))
+      (ERROR
+        (tape_name)
+        (identifier))
+      target: (identifier))))
+
+================================================================================
+words run together and a rule of the other form, which the authority refuses and this grammar admits
+================================================================================
+
+encoding symbolic
+tapes rrr0 stack heapbox
+
+state s:
+  -> rr :=r0+1, goto s
+  [*] -> write [*], move [S], goto s
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (encoding
+    name: (identifier))
+  (tapes
+    (tape_name)
+    (tape_name)
+    (tape_name)
+    (tape_name)
+    (tape_name))
+  (state
+    name: (identifier)
+    (symbolic_rule
+      (assignment
+        tape: (tape_name)
+        (binary_expression
+          (tape_name)
+          (operator)
+          (number)))
+      target: (identifier))
+    (rule
+      read: (group
+        (symbol))
+      write: (group
+        (symbol))
+      move: (move_group
+        (head_move))
+      target: (identifier))))

@@ -1,0 +1,1 @@
+error: `--reduce` does not apply to the symbolic machine: a reduction needs cells that are single characters

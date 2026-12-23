@@ -1,11 +1,11 @@
 //! One grammar's identity, and the comparison machinery every grammar shares.
 //!
-//! **THE CAPTURE TABLE IS PER GRAMMAR AND THE MACHINERY IS NOT.** Design §5.1 records why the tables
-//! cannot be shared: `@variable.parameter` is an `Ident` in the mini-language, where `class_of` calls
-//! a parameter an identifier, and a `Binder` in λ, where `print_lambda_mapped` folds the bound name
-//! into the binder. Both are right for their own language. What would be a defect is a copy per
-//! grammar of the overlap rule, the disagreement check and the span comparison — so those live
-//! here, once.
+//! **THE CAPTURE TABLE IS PER GRAMMAR AND THE MACHINERY IS NOT.** The tables cannot be shared (§5.1 of
+//! `docs/superpowers/specs/2026-08-20-tree-sitter-grammars-design.md`): `@variable.parameter` is an
+//! `Ident` in the mini-language, where `class_of` calls a parameter an identifier, and a `Binder` in λ,
+//! where `print_lambda_mapped` folds the bound name into the binder. Both are right for their own
+//! language. What would be a defect is a copy per grammar of the overlap rule, the disagreement check and
+//! the span comparison — so those live here, once.
 
 use redextape_core::Span;
 use redextape_core::analysis::TokenClass;
@@ -262,7 +262,7 @@ impl Grammar {
     }
 
     /// A row no query uses is a row a query edit left behind. Testable only because the tables are
-    /// per-grammar — design §5.1.
+    /// per-grammar.
     ///
     /// # Errors
     ///

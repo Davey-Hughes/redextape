@@ -499,7 +499,7 @@ fn main() {
 /// One encoding's measurement for one program at its own fitted width: the width, total steps, and the
 /// final REG tape's cell length. `capped` distinguishes a genuine step-cap hit from every other
 /// non-`Ran` outcome (`Overflow`/`LowerError`), which is not expected on this corpus (both encodings
-/// are already known to reach `Ran` here via `tm_oracle.rs`/`three_way_oracle.rs`'s four-way oracle)
+/// are already known to reach `Ran` here via `tm_oracle.rs`/`three_way_oracle.rs`'s five-way oracle)
 /// but is reported rather than silently treated the same as a cap.
 struct Measured {
     width: Option<usize>,

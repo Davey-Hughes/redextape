@@ -32,7 +32,7 @@ fn described(src: &str, kind: EncodingKind) -> DescribedRun {
     run_tm_described(&core, kind, ty, TM_DEFAULT_CAPS).unwrap_or_else(|r| panic!("{src} did not run: {r:?}"))
 }
 
-/// THE CONSISTENCY CHECK (spec §3). The header carries the initial tapes LITERALLY, so any simulator
+/// THE CONSISTENCY CHECK. The header carries the initial tapes LITERALLY, so any simulator
 /// can run the file, AND the recipe needed to decode the result. The two are redundant by
 /// construction — and that redundancy is turned into a checked invariant, which is the move this
 /// project makes everywhere else: the oracle IS redundancy, checked.
@@ -45,7 +45,8 @@ fn described(src: &str, kind: EncodingKind) -> DescribedRun {
 #[test]
 fn the_headers_recipe_reproduces_its_literal_tapes() {
     for &src in CORPUS {
-        // A `.tm` header describes a char machine; the symbolic machine has no text form.
+        // A symbolic file's header lists no initial tapes, so it has no recipe to hold to them;
+        // `tests/symbolic_text.rs` reads its machine and header back.
         for &kind in EncodingKind::ALL {
             let d = described(src, kind);
             let file = print_tm_with(&d.machine, &d.header);
@@ -58,8 +59,8 @@ fn the_headers_recipe_reproduces_its_literal_tapes() {
             // machine is 5-tape, since `build::TAPES` is fixed), a header with a NON-EMPTY WORK tape
             // line (only `Binary` has one — `Unary::init_work()` is empty), `result List<Int>`, at a
             // fitted width. Property 2's own test uses a hand-built 2-state machine with one 6-cell
-            // unary tape — so without these two lines the spec's Testing §2 ("both encodings, at
-            // their fitted widths") is asserted nowhere.
+            // unary tape, so the two assertions below hold compiled machines of both encodings, at their
+            // fitted widths, to the property.
             //
             // Naming the program matters: this comment describes `cons(1, cons(2, nil))`, not a
             // different corpus entry such as `sum(5)` (which is `result Int`); an unnamed
@@ -267,7 +268,7 @@ fn sabotaging_the_header_is_caught_by_the_end_to_end_decode() {
 #[test]
 fn emit_then_run_round_trip_matches_the_reference() {
     for &src in CORPUS {
-        // A `.tm` header describes a char machine; the symbolic machine has no text form.
+        // `tests/three_way_oracle.rs`'s `read_back_from_files` writes, reads back and runs symbolic files too.
         for &kind in EncodingKind::ALL {
             let (core, ty) = core_and_ty(src);
             let expected =
@@ -301,7 +302,7 @@ fn emit_then_run_round_trip_matches_the_reference() {
 #[test]
 fn a_described_run_computes_what_an_ordinary_run_computes() {
     for &src in CORPUS {
-        // A `.tm` header describes a char machine; the symbolic machine has no text form.
+        // `run_tm_described` builds char machines; `tests/symbolic_tm.rs` holds the symbolic one's runs to rxm's.
         for &kind in EncodingKind::ALL {
             let (core, ty) = core_and_ty(src);
             // `interp::eval` is this project's reference interpreter for the mini-language `Core` AST

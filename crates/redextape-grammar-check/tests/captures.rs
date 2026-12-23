@@ -58,7 +58,7 @@ fn captures_pins_text_and_class_for_one_source() {
 }
 
 /// A row no query uses is a row a query edit left behind. Testable only because the tables are
-/// per-grammar — design §5.1.
+/// per-grammar.
 #[test]
 fn every_map_row_is_used_by_a_query() {
     if let Err(why) = MINI.every_capture_row_is_used() {

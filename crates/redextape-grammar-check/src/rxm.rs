@@ -54,7 +54,10 @@ pub const CORPUS: &[(&str, &str)] = &[
     ("a dotted, digit-bearing label name", "count_down.0:\n    ret\n"),
     ("the header, as the printer emits it", "result Nat\n\n    li\trr, #7\n    halt\n"),
     ("a nested result type", "result List<List<Nat>>\n\n    nil\trr\n    halt\n"),
-    ("a function result type with every part", "result (List<Nat>, Bool) -> () -> Unit\n\n    halt\n"),
+    (
+        "a function result type that takes two values and gives a function",
+        "result (List<Nat>, Bool) -> () -> Unit\n\n    halt\n",
+    ),
     ("tuple result types", "result (List<(Nat, Bool)>, ((Nat, Nat)) -> (Nat, Unit))\n\n    halt\n"),
     (
         "type declarations, generic, recursive and a record, written out of the printer's name order",
@@ -181,10 +184,7 @@ pub fn printed_program(src: &str) -> Option<(String, Vec<(Span, TokenClass)>)> {
 /// this needs none of the bounds `tm::printed_machine_with_header` documents for its simulation.
 #[must_use]
 pub fn printed_program_with_header(src: &str) -> Option<(String, Vec<(Span, TokenClass)>)> {
-    let (program, _diagnostics) = redextape_core::parser::parse(src);
-    let program = program?;
-    let ty = redextape_core::typeck::result_type(&program).ok()?;
-    let core = redextape_core::desugar::desugar(&program);
+    let (core, ty) = crate::tm::core_and_type(src)?;
     let prog = lower_via_program_template(&core)?;
     let header = redextape_core::tm::RxmHeader::for_type(&ty)?;
     Some(redextape_core::tm::print_rxm_with_mapped(&prog, &header))

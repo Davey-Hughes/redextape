@@ -18,6 +18,9 @@ use crate::ast::{
 use crate::language::{Language, ParseFor};
 use crate::nav::NameIndex;
 use crate::span::Span;
+use crate::tm::file::Form;
+use crate::tm::symbolic::SymbolicRuleFacts;
+use crate::tm::{Move, RuleFacts};
 use crate::ty::Ty;
 
 /// One hover answer, carrying no markup.
@@ -783,7 +786,7 @@ pub fn source(language: Language, src: &str, offset: usize, nav: Option<&NameInd
 
 /// Hover for the `.tm` text form.
 ///
-/// `nav` is the caller's already-built `NameIndex` for `src` — `tm::parse_tm_nav(src).1`, which is
+/// `nav` is the caller's already-built `NameIndex` for `src` — `tm::parse_tm_file_nav(src).1`, which is
 /// always `Some` for a form with no `MAX_TOKENS`-style ceiling. Building it here instead would be a
 /// second parse of `src` on every request — see `redextape-lsp`'s `Document::nav` for the cost.
 #[must_use]
@@ -794,30 +797,13 @@ pub fn tm(src: &str, offset: usize, nav: Option<&NameIndex>) -> Option<HoverAnsw
     // `Reference` fails and a `state <name>:` header's `Definition` passes. Delete that guard as
     // "redundant" and hovering `q0` on a `start q0` line would answer a rule count scanned forward
     // from the `start` line — a number about nothing.
-    if let Some((span, facts)) = crate::tm::rule_at(src, offset) {
-        let sym = |s: &Option<char>| s.map_or_else(|| "any symbol".to_string(), |c| format!("`{c}`"));
-        let reads = facts.reads.iter().map(sym).collect::<Vec<_>>().join(", ");
-        let writes = facts.writes.iter().map(sym).collect::<Vec<_>>().join(", ");
-        let moves = facts
-            .moves
-            .iter()
-            .map(|m| match m {
-                crate::tm::Move::L => "left",
-                crate::tm::Move::R => "right",
-                crate::tm::Move::S => "stays",
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Some(HoverAnswer {
-            title: format!("rule → {}", facts.goto),
-            lines: vec![
-                format!("reads {reads}"),
-                format!("writes {writes}"),
-                format!("moves {moves}"),
-                format!("then goes to `{}`", facts.goto),
-            ],
-            span,
-        });
+    let forms = crate::tm::file::line_forms(src);
+    let rule = forms.iter().find_map(|form| match form {
+        Form::Char => crate::tm::rule_at(src, offset).map(|(span, facts)| char_rule(span, &facts)),
+        Form::Symbolic => crate::tm::symbolic::rule_at(src, offset).map(|(span, facts)| symbolic_rule(span, &facts)),
+    });
+    if rule.is_some() {
+        return rule;
     }
 
     let nav = nav?;
@@ -825,12 +811,52 @@ pub fn tm(src: &str, offset: usize, nav: Option<&NameIndex>) -> Option<HoverAnsw
     if !matches!(occurrence.role, crate::nav::Role::Definition { kind: crate::nav::DefKind::State, .. }) {
         return None;
     }
-    let count = crate::tm::state_rule_count(src, occurrence.span);
+    let count = crate::tm::state_rule_count(src, occurrence.span, forms);
     Some(HoverAnswer {
         title: format!("state {}", occurrence.name),
         lines: vec![format!("{count} rule{}", if count == 1 { "" } else { "s" })],
         span: occurrence.span,
     })
+}
+
+/// What a char machine's rule does, a part for each tape on every line.
+fn char_rule(span: Span, facts: &RuleFacts) -> HoverAnswer {
+    let sym = |s: &Option<char>| s.map_or_else(|| "any symbol".to_string(), |c| format!("`{c}`"));
+    let reads = facts.reads.iter().map(sym).collect::<Vec<_>>().join(", ");
+    let writes = facts.writes.iter().map(sym).collect::<Vec<_>>().join(", ");
+    let moves = facts.moves.iter().copied().map(direction).collect::<Vec<_>>().join(", ");
+    rule_answer(span, &facts.goto, vec![format!("reads {reads}"), format!("writes {writes}"), format!("moves {moves}")])
+}
+
+/// What a symbolic machine's rule does. It names the tapes it touches, so a line with nothing on it is left out.
+fn symbolic_rule(span: Span, facts: &SymbolicRuleFacts) -> HoverAnswer {
+    let quoted = |texts: &[String]| texts.iter().map(|t| format!("`{t}`")).collect::<Vec<_>>().join(", ");
+    let mut lines = vec![match facts.when.as_slice() {
+        [] => "always".to_string(),
+        when => format!("when {}", quoted(when)),
+    }];
+    if !facts.writes.is_empty() {
+        lines.push(format!("writes {}", quoted(&facts.writes)));
+    }
+    if !facts.moves.is_empty() {
+        let moves: Vec<String> = facts.moves.iter().map(|(t, way)| format!("`{t}` {}", direction(*way))).collect();
+        lines.push(format!("moves {}", moves.join(", ")));
+    }
+    rule_answer(span, &facts.goto, lines)
+}
+
+/// The answer for a rule of either form that goes to `goto`, whose `lines` say what it does before that.
+fn rule_answer(span: Span, goto: &str, mut lines: Vec<String>) -> HoverAnswer {
+    lines.push(format!("then goes to `{goto}`"));
+    HoverAnswer { title: format!("rule → {goto}"), lines, span }
+}
+
+fn direction(way: Move) -> &'static str {
+    match way {
+        Move::L => "left",
+        Move::R => "right",
+        Move::S => "stays",
+    }
 }
 
 /// The 1-based line number `offset` falls on.
@@ -862,11 +888,11 @@ pub fn rxm(src: &str, offset: usize, nav: Option<&NameIndex>) -> Option<HoverAns
     // dangling reference is an ordinary value here, because `parse_rxm_full` accepts
     // `jmp nowhere` with zero diagnostics — so this matches `{ .. }` rather than a bare name.
     //
-    // **THE REFERENCE ROW NAMES A LINE, NOT JUST A ROLE.** §8's design table promises "where it is
-    // defined" for a label hover; the role alone ("A jump or call target.") never says where.
-    // `NameIndex::definition_of` resolves the reference to its definition, and that definition's
-    // span, run through `line_of`, is the location the row is named for. A dangling reference — the
-    // `def: None` case above — has no definition to name, and the row says only what it is.
+    // **THE REFERENCE ROW NAMES A LINE, NOT JUST A ROLE**: the role alone ("A jump or call target.")
+    // never says where the label is defined. `NameIndex::definition_of` resolves the reference to its
+    // definition, and that definition's span, run through `line_of`, is the location the row is named
+    // for. A dangling reference — the `def: None` case above — has no definition to name, and the row
+    // says only what it is.
     let lines = match occurrence.role {
         crate::nav::Role::Definition { .. } => vec!["Defined here.".to_string()],
         crate::nav::Role::Reference { .. } => {
@@ -883,6 +909,9 @@ pub fn rxm(src: &str, offset: usize, nav: Option<&NameIndex>) -> Option<HoverAns
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tm::RxmForm;
+    use crate::tm::symbolic::{every_form, print_symbolic};
+    use crate::tm::test_fixtures::symbolic_text;
 
     /// The answer's title and lines joined, for assertions that do not care about the split.
     fn text(a: &HoverAnswer) -> String {
@@ -928,7 +957,7 @@ mod tests {
 
     /// `tm`, building its own `NameIndex` fresh — the state-name row's sibling of `rxt_with_nav`.
     fn tm_with_nav(src: &str, offset: usize) -> Option<HoverAnswer> {
-        let nav = crate::tm::parse_tm_nav(src).1;
+        let nav = crate::tm::parse_tm_file_nav(src).1;
         tm(src, offset, Some(&nav))
     }
 
@@ -1211,10 +1240,9 @@ state q1: accept
 
     #[test]
     fn a_rule_in_a_file_carrying_an_error_still_hovers() {
-        // THE PROPERTY §8.3 EXISTS FOR, and the hover sibling of
-        // `definition_in_a_broken_file_still_answers`. The broken line is a DIFFERENT line from the
-        // one under the cursor: `TmDocument::machine` is `None` for this whole document, so a hover
-        // built on the machine answers nothing here.
+        // The hover sibling of `definition_in_a_broken_file_still_answers`. The broken line is a
+        // DIFFERENT line from the one under the cursor: `TmDocument::machine` is `None` for this whole
+        // document, so a hover built on the machine answers nothing here.
         let broken = "tapes 1\nstart q0\n\nstate q0:\n  [a] -> write [b], move [R], goto q1\n  this line is not a rule\nstate q1: accept\n";
         assert!(
             crate::tm::parse_tm_full(broken).machine.is_none(),
@@ -1230,6 +1258,166 @@ state q1: accept
         let broken = "tapes 1\nstart q0\n\nstate q0:\n  this line is not a rule\n";
         let at = broken.find("not a rule").expect("fixture holds it");
         assert!(tm(broken, at, None).is_none());
+    }
+
+    /// `sum(3)`'s symbolic file, optimized.
+    fn symbolic_sum() -> String {
+        let src = "fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(3)";
+        symbolic_text(src, RxmForm::Optimized)
+    }
+
+    /// Asserts that every offset of `line`, a whole line of `src`, hovers with `want` over all of that line.
+    fn assert_line_hovers(src: &str, line: &str, want: &str) {
+        let start = src.find(line).unwrap_or_else(|| panic!("no {line:?} in:\n{src}"));
+        for offset in start..=start + line.len() {
+            let a = tm(src, offset, None).unwrap_or_else(|| panic!("no hover at {offset} in {line:?}"));
+            assert_eq!((text(&a).as_str(), a.span), (want, Span::new(start, start + line.len())), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_symbolic_rule_hovers_with_what_it_does_in_words() {
+        let sum = symbolic_sum();
+        let every_form = print_symbolic(&every_form(), &Ty::Nat);
+        for (src, line, want) in [
+            (&sum, "  if r1 == 0 -> goto pc7", "rule → pc7\nwhen `r1 == 0`\nthen goes to `pc7`"),
+            (
+                &sum,
+                "  -> stack := r0, move stack R, goto pc10.push",
+                "rule → pc10.push\nalways\nwrites `stack := r0`\nmoves `stack` right\nthen goes to `pc10.push`",
+            ),
+            (
+                &sum,
+                "  if stack == 0 -> stack := _, move stack L, goto ret.pop0.r0",
+                "rule → ret.pop0.r0\nwhen `stack == 0`\nwrites `stack := _`\nmoves `stack` left\n\
+                 then goes to `ret.pop0.r0`",
+            ),
+            (
+                &every_form,
+                "  if stack is number and box == # and ((rr - r0) + 1) > 0 -> r0 := stack, stack := _, move stack L, \
+                 move heap R, goto pc0",
+                "rule → pc0\nwhen `stack is number`, `box == #`, `((rr - r0) + 1) > 0`\n\
+                 writes `r0 := stack`, `stack := _`\nmoves `stack` left, `heap` right\nthen goes to `pc0`",
+            ),
+        ] {
+            assert_line_hovers(src, line, want);
+        }
+    }
+
+    /// The char rows' two properties, on this form: a rule hovers whatever is wrong with the rest of the file, and a
+    /// line that is no rule does not hover. A comment and a CRLF are no part of the rule.
+    #[test]
+    fn a_symbolic_rule_is_read_from_its_own_line() {
+        let sum = symbolic_sum();
+        let rule = "  if r1 == 0 -> goto pc7";
+        let commented = format!("{rule} ; why");
+        let broken = sum.replace("tapes rr", "tapes what").replace(rule, &commented).replace('\n', "\r\n");
+        assert!(!crate::tm::parse_tm_file(&broken).has_machine(), "the fixture must really be broken");
+        assert_line_hovers(&broken, &commented, "rule → pc7\nwhen `r1 == 0`\nthen goes to `pc7`");
+
+        for not_a_rule in ["  if r1 == -> goto pc7", "  if r1 == 0 goto pc7", "  -> goto", "; if r1 == 0 -> goto pc7"] {
+            let src = sum.replace(rule, not_a_rule);
+            assert_eq!(tm(&src, sum.find(rule).expect("fixture holds it"), None), None, "{not_a_rule:?}");
+        }
+    }
+
+    #[test]
+    fn a_symbolic_state_name_hovers_with_how_many_rules_it_has() {
+        // The `bogus` line in `ret` is no rule, so it does not count.
+        let sum = symbolic_sum().replace("state ret:\n", "state ret: ; why\n  bogus\n");
+        for (name, rules) in [("ret", "3 rules"), ("pc4", "2 rules"), ("pc0", "1 rule"), ("halt", "0 rules")] {
+            let at = sum.find(&format!("state {name}:")).expect("fixture holds it") + "state ".len();
+            let a = tm_with_nav(&sum, at).expect("a state answers");
+            assert_eq!((text(&a), a.span), (format!("state {name}\n{rules}"), Span::new(at, at + name.len())));
+        }
+    }
+
+    /// `state` lines whose name or `:` is still to be typed, or that have no space right after `state`. Such a line
+    /// ends the state above it as a finished one does, so the rules below it are not counted as that state's. A
+    /// symbolic file takes the tab of the last one for the space, and a char file refuses it.
+    const HALF_TYPED_STATES: [&str; 9] = [
+        "state",
+        "state:",
+        "state: accept",
+        "state:accept",
+        "state:new:",
+        "state: new: accept",
+        "state new",
+        "state : accept",
+        "state\tnew:",
+    ];
+
+    #[test]
+    fn a_half_typed_state_line_ends_the_char_state_above_it() {
+        let q1 = "state q1: accept\n";
+        assert!(MACHINE.contains(q1), "{MACHINE}");
+        let hovers = HALF_TYPED_STATES.map(|half| {
+            let src = MACHINE.replace(q1, &format!("{half}\n  [a] -> write [a], move [S], goto q1\n{q1}"));
+            let q0 = tm_with_nav(&src, src.find("q0:").expect("fixture holds it")).expect("a state answers");
+            (half, text(&q0))
+        });
+        assert_eq!(hovers, HALF_TYPED_STATES.map(|half| (half, "state q0\n2 rules".to_string())));
+    }
+
+    #[test]
+    fn a_half_typed_state_line_ends_the_symbolic_state_above_it() {
+        let sum = symbolic_sum();
+        assert!(sum.contains("state pc5:\n"), "{sum}");
+        for half in HALF_TYPED_STATES {
+            let src = sum.replace("state pc5:\n", &format!("{half}\n  -> goto pc7\nstate pc5:\n"));
+            let pc4 = tm_with_nav(&src, src.find("pc4:").expect("fixture holds it")).expect("a state answers");
+            assert_eq!(text(&pc4), "state pc4\n2 rules", "{half:?}");
+        }
+    }
+
+    /// A file's lines are read in its own form, as its parser reads them, so a rule of the other form is no rule: it
+    /// neither hovers nor counts.
+    #[test]
+    fn a_rule_of_the_other_form_does_not_hover() {
+        let symbolic_rule = "  -> goto q1";
+        let chars = MACHINE.replace("state q1", &format!("{symbolic_rule}\nstate q1"));
+        assert_eq!(tm_with_nav(&chars, chars.find(symbolic_rule).expect("just written") + 2), None);
+        let q0 = tm_with_nav(&chars, chars.find("q0:").expect("fixture holds it")).expect("a state answers");
+        assert_eq!(text(&q0), "state q0\n2 rules");
+
+        let char_rule = "  [a] -> write [b], move [R], goto pc7";
+        let symbolic = symbolic_sum().replace("state pc7:\n", &format!("state pc7:\n{char_rule}\n"));
+        assert_eq!(tm_with_nav(&symbolic, symbolic.find(char_rule).expect("just written") + 2), None);
+        let pc7 = tm_with_nav(&symbolic, symbolic.find("pc7:").expect("fixture holds it")).expect("a state answers");
+        assert_eq!(text(&pc7), "state pc7\n1 rule");
+    }
+
+    /// An `encoding` line that names no encoding, as while its word is being typed, does not say which form the file
+    /// has, so each rule is read by its own shape. One that names an encoding settles the form.
+    #[test]
+    fn an_unfinished_encoding_leaves_each_rule_to_its_own_shape() {
+        let state_hover = |src: &str, name: &str| {
+            let at = src.find(&format!("state {name}:")).expect("fixture holds it") + "state ".len();
+            text(&tm_with_nav(src, at).expect("a state answers"))
+        };
+        let rule = "  if r1 == 0 -> goto pc7";
+        let char_rule = "  [a] -> write [b], move [R], goto pc7";
+        // Only the symbolic form ends the word `state` at a `(`, so `pc7`'s rules end at one line in one form alone.
+        let sum = symbolic_sum()
+            .replace("state pc7:\n", &format!("state pc7:\n{char_rule}\n"))
+            .replace("state pc8:", "state(pc8:");
+        assert!(sum.contains("state(pc8:"), "{sum}");
+
+        for unfinished in ["encoding", "encoding symb", "encoding bin", "encoding symbolic too", "encoding ; symbolic"]
+        {
+            let src = sum.replace("encoding symbolic", unfinished);
+            assert_line_hovers(&src, rule, "rule → pc7\nwhen `r1 == 0`\nthen goes to `pc7`");
+            assert_line_hovers(&src, char_rule, "rule → pc7\nreads `a`\nwrites `b`\nmoves right\nthen goes to `pc7`");
+            for (name, rules) in [("ret", "3 rules"), ("pc0", "1 rule"), ("pc7", "2 rules"), ("halt", "0 rules")] {
+                assert_eq!(state_hover(&src, name), format!("state {name}\n{rules}"), "{unfinished:?}");
+            }
+        }
+        for named in ["encoding unary", "encoding binary ; symb"] {
+            let src = sum.replace("encoding symbolic", named);
+            assert_eq!(tm(&src, src.find(rule).expect("fixture holds it"), None), None, "{named:?}");
+            assert_eq!(state_hover(&src, "pc7"), "state pc7\n1 rule", "{named:?}");
+            assert_eq!(state_hover(&src, "ret"), "state ret\n0 rules", "{named:?}");
+        }
     }
 
     const PROGRAM: &str = "\

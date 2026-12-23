@@ -63,7 +63,7 @@ fn the_single_tape_fixture_is_exactly_the_text_reduce_writes() {
     // `assert!` rather than `assert_eq!`, for `round_trip`'s reason: a failure would print a hundred thousand bytes.
     assert!(
         include_str!("fixtures/five_minus_three_single_tape.tm") == written,
-        "regenerate it: `redextape emit five-minus-three.rxt --lang tm --reduce single-tape -o \
+        "regenerate it: `redextape emit five-minus-three.rxt --lang tm --encoding unary --reduce single-tape -o \
          crates/redextape-core/tests/fixtures/five_minus_three_single_tape.tm`, from a file holding `{FIVE_MINUS_THREE}`"
     );
 }

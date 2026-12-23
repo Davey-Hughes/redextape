@@ -3,8 +3,9 @@
 A tree-sitter grammar for the redextape rxm text form — the flat, line-oriented listing
 `redextape_core::tm::rxm_syntax`'s `parse_rxm_full` reads and `redextape_core::tm::print_rxm_mapped`
 and `print_rxm_with_mapped` write and classify. One of six grammars in this repository, alongside
-`tree-sitter-redextape` (the mini-language), `tree-sitter-redextape-lambda` (the λ form) and
-`tree-sitter-redextape-tm` (the TM text form). Scope `source.rxm`, file extension `.rxm`.
+`tree-sitter-redextape` (the mini-language), `tree-sitter-redextape-c` (rxC), `tree-sitter-redextape-ml`
+(rxML), `tree-sitter-redextape-lambda` (the λ form) and `tree-sitter-redextape-tm` (the TM text form).
+Scope `source.rxm`, file extension `.rxm`.
 
 **It is for highlighting and it is not authoritative.** `parse_rxm_full` is the parser. One printer,
 `print_rxm_with_inner`, writes the text and classifies it in the same pass, and both mapped entry
@@ -156,10 +157,9 @@ eight of them: `li`, `add`, `sub`, `cmpgt`, `cmpeq`, `jz`, `jmp` and `halt`.
 seed.
 
 **A browser leg checks the committed `.wasm`.** This crate compiles `parser.c` through `cc` and
-has no wasm build, so the two sides meet in a file: `tests/golden.rs` prints two headered fixtures
-through `printed_program_with_header`, the second a function-valued program whose `result` type has
-a node of every kind, holds each to the printer's classification, and holds
-`grammars/capture-golden.json` equal to the captures this crate computes for them.
+has no wasm build, so the two sides meet in a file: `tests/golden.rs` prints five headered fixtures
+through `printed_program_with_header`, a function-valued program's among them, holds each to the
+printer's classification, and holds `grammars/capture-golden.json` equal to the captures this crate computes for them.
 `web/tests/browser/grammar-differential.test.ts` loads the committed
 `tree-sitter-redextape-rxm.wasm` under `web-tree-sitter`, collapses its captures with the app's own
 `colourSpans`, and compares them with that file. Of the legs here, it is the only one that loads
@@ -172,12 +172,11 @@ the `.wasm`.
 `print_rxm_doc`, which `redextape fmt` uses, does write comments back, but it returns only the text,
 so no classification of a comment exists to compare against. That is a wider gap than TM's, where
 the headered printer does emit comments and only three comment *positions* sit outside the check. It
-is not theoretical either: `redextape emit --lang rxm` prepends a preamble line — "; rxm listing,
-read back by `parse_rxm` and run by `redextape run`." — to every file it writes, so the most
-common `.rxm` file in existence opens with a token this differential structurally cannot check. This
-rests on `tree-sitter test`'s `comments.txt` corpus plus `parse_rxm_accepts_every_corpus_entry`
-instead — weaker than the differential, because that pair only proves the text parses, not that any
-capture agrees with a classification.
+is not theoretical either: `redextape emit --lang rxm` prepends a preamble line — "; rxm listing, run by
+`redextape run`." — to every file it writes, so the most common `.rxm` file in existence opens with a
+token this differential structurally cannot check. This rests on `tree-sitter test`'s `comments.txt`
+corpus plus `parse_rxm_accepts_every_corpus_entry` instead — weaker than the differential, because that
+pair only proves the text parses, not that any capture agrees with a classification.
 
 **A `@label`/`@label.reference` swap.** Both project to `TokenClass::Label` here — unlike TM, where the
 printer distinguishes `Label` from `StateName` and a swap fails the differential immediately — so

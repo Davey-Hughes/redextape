@@ -195,8 +195,8 @@ state q1: accept  ; done
     assert_eq!(out, EXPECTED);
 }
 
-/// Every `TmDirective` variant carries a comment, including one own-line comment above a directive
-/// (`; how symbols pack` above `encoding`).
+/// Every directive a char machine's file can hold but a type declaration carries a comment, including
+/// one own-line comment above a directive (`; how symbols pack` above `encoding`).
 #[test]
 fn printing_a_header_emits_a_comment_on_every_directive_variant() {
     // Version 2, because `reduced` and `steps` exist only there, and a variant no fixture here could
@@ -242,9 +242,9 @@ state q0: accept
     let d = parse_tm_full(SRC);
     assert_eq!(d.diagnostics, vec![], "fixture must parse clean");
 
-    // Precondition: every one of the eight `TmDirective` variants is actually anchored by a comment
-    // here, source order preserved by the drain — so the assertion below is exercising all eight
-    // and not silently exercising fewer.
+    // Precondition: every directive in the fixture is actually anchored by a comment here, source
+    // order preserved by the drain — so the assertion below is exercising all of them and not
+    // silently exercising fewer.
     let anchors: Vec<(&str, TmAnchor, bool)> =
         d.comments.iter().map(|c| (c.text.as_str(), c.anchor, c.own_line)).collect();
     assert_eq!(
@@ -481,8 +481,8 @@ fn header_cand() -> impl Strategy<Value = HeaderCand> {
 }
 
 /// A whole candidate document: every position `print_tm_inner` can anchor a comment to, each with
-/// its own independently-drawn `Slot` — `Tapes`, `Start`, an optional header (reaching all eight
-/// `TmDirective` variants), up to `MAX_STATES` states each with up to `MAX_RULES` rules, and an EOF
+/// its own independently-drawn `Slot` — `Tapes`, `Start`, an optional header (reaching every line
+/// but a type declaration), up to `MAX_STATES` states each with up to `MAX_RULES` rules, and an EOF
 /// slot. Built so every rendering is diagnostic-free BY CONSTRUCTION — unique state names in
 /// definition order, in-range goto targets, matching rule arity, in-range and non-colliding tape
 /// indices, exactly the five required directives together or not at all, and `reduced` and `steps`
@@ -568,8 +568,8 @@ fn render(spec: &DocSpec) -> String {
     src
 }
 
-/// Every `TmAnchor` variant, `TmDirective` sub-variant, and `own_line` value the printer/parser pair
-/// can produce, all in one fixture — the deterministic companion to
+/// Every `TmAnchor` variant, directive but a type declaration, and `own_line` value that a char
+/// machine's file can hold, all in one fixture — the deterministic companion to
 /// `printing_twice_after_a_reparse_is_idempotent` below: that property's generator is BELIEVED to
 /// reach every one of these; this test DEMONSTRATES it, and proves the restated (idempotence)
 /// property holds for the document that does. Each construct below carries an own-line comment above
@@ -770,8 +770,8 @@ proptest! {
     /// because whatever changed is now indistinguishable, to the printer, from something the author
     /// wrote.
     ///
-    /// `doc_spec`/`render` still range over every `TmAnchor` variant — `Tapes`, `Start`, all eight
-    /// `TmDirective` variants, `State`, `Rule` and `Eof` — with both `own_line` values independently
+    /// `doc_spec`/`render` still range over every `TmAnchor` variant — `Tapes`, `Start`, every header
+    /// line but a type declaration, `State`, `Rule` and `Eof` — with both `own_line` values independently
     /// possible at each one (`Eof` excepted: the parser only ever drains it as `own_line: true`, so
     /// that is the one combination no document can produce). A typical case touches most of these at
     /// once, and in particular routinely generates a named `tape` line with no trailing comment at

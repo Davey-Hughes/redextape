@@ -453,8 +453,8 @@ impl Session {
     }
 
     /// `u32` RATHER THAN THE `u64` THE CURSOR TAKES, widened here. wasm-bindgen maps `u64` to JS
-    /// `bigint`, so a `u64` parameter would make §5.1's `raiseLambdaCap(extra: number)` a `bigint` at
-    /// the call site and force every caller to write `BigInt(n)`. Nothing is lost: the raise is
+    /// `bigint`, so a `u64` parameter would make `raiseLambdaCap`'s `extra` a `bigint` at the call site
+    /// and force every caller to write `BigInt(n)`. Nothing is lost: the raise is
     /// ADDITIVE and saturating, so a caller wanting more than 4.29e9 extra steps calls it twice.
     ///
     /// # Errors
@@ -497,8 +497,7 @@ impl Session {
     }
 
     /// `u32` and widened, for the reason `raiseLambdaCap` above records: wasm-bindgen maps `u64` to
-    /// JS `bigint`, and §5.1 writes every count as `number`. A caller wanting a chunk larger than
-    /// 4.29e9 steps is asking for a freeze, not a chunk.
+    /// JS `bigint`. A caller wanting a chunk larger than 4.29e9 steps is asking for a freeze, not a chunk.
     ///
     /// # Errors
     ///
@@ -1065,7 +1064,7 @@ mod tests {
                 ("redextape_c", 15),
                 ("redextape_ml", 17),
                 ("redextape_lambda", 5),
-                ("redextape_tm", 13),
+                ("redextape_tm", 15),
                 ("redextape_rxm", 13)
             ]
         );

@@ -2582,7 +2582,7 @@ const ML_LIBRARY_UNARY_CAPPED_DEMOS: &[&str] = &[
     "let add a b = a + b let main = let g = List.fold_left in let s = g add 0 in s [1; 2; 3]",
 ];
 
-/// A fold over a map: curried, both TMs stop at `TM_DEFAULT_CAPS` while every other leg answers; all at
+/// A fold over a map: curried, both char TMs stop at `TM_DEFAULT_CAPS` while every other leg answers; all at
 /// once, every leg answers.
 const ML_LIBRARY_TM_CAPPED_DEMOS: &[&str] =
     &["let add a b = a + b let main = List.fold_left add 0 (List.map (add 1) [3; 1; 2])"];

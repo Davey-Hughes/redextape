@@ -7,17 +7,31 @@
 //! value never moves its head at all. A cell holds the blank, the mark, a `u64` or an `i64`, so the
 //! alphabet is finite, if large, and a rule's guard and expressions write in one line the finite set of
 //! plain transitions they stand for. `Machine::validate` checks the parts of this a machine can break.
+//!
+//! Its text form is documented at the head of `tm/symbolic/syntax.rs`.
 
 mod lower;
 mod machine;
 mod sim;
+mod syntax;
 
-pub use lower::{Lowering, MAX_REG_TAPES, RegTapes, RegTapesError, lower, lower_with, resolve_reg_tapes};
-pub use machine::{Cell, Expr, Machine, Pat, Rule, State, TapeRole, Write};
+pub use lower::{Lowering, MAX_REG_TAPES, RegTapes, RegTapesError, lower, lower_for, lower_with, resolve_reg_tapes};
+pub use machine::{Cell, Expr, MAX_EXPR_DEPTH, Machine, Pat, Rule, State, TapeRole, Write};
 pub use sim::{Final, Tape, initial_tapes, simulate};
+pub use syntax::{
+    ARITHMETIC, FIXED_TAPES, OPERATORS, SYMBOLIC_HEADER_VERSION, SymbolicDocument, SymbolicRuleFacts, every_form,
+    parse_symbolic_nav, print_symbolic, print_symbolic_doc, print_symbolic_mapped, rule_at,
+};
+pub(in crate::tm) use syntax::{ends_word, is_rule, rule_target};
 
 use crate::core::Core;
-use crate::tm::{LowerError, OptConfig, Program, Reg, RxmForm, RxmOutcome, TmCaps, TmStatus, lower_program_as};
+use crate::tm::rxm::decode_rxm_ty_untagged_reason;
+use crate::tm::{
+    DecodeFailure, LowerError, OptConfig, Program, Reg, RunFailure, RxmForm, RxmOutcome, TmCaps, TmStatus,
+    lower_program_as,
+};
+use crate::ty::Ty;
+use crate::value::Value;
 
 /// How a run of the symbolic machine ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,32 +44,71 @@ pub enum SymbolicRun {
     /// Halted in `overflow`: a signed result, or a `Nat` turned into an `Int`, that no `i64` holds. The
     /// char machines end such a run in their overflow guard too.
     Overflow,
-    /// `lower_with` refused the program: its machine would pass `MAX_MACHINE_STATES`, or the lowering found no
-    /// tape for a register the program names.
+    /// `lower_for` gave no machine for the program: its machine would pass `MAX_MACHINE_STATES`, or the lowering
+    /// found no tape for a register the program names.
     TooLarge,
     /// The program has no rxm lowering.
     LowerError(LowerError),
 }
 
-/// A run's final tapes as rxm's outcome, for rxm's decoders: `rr`'s cell, where `Machine::reg_cell`
-/// puts it, and HEAP's pairs, cells `(2j, 2j + 1)` from cell 0 while both are numbers. A signed number
-/// goes in as its word, which those decoders read as two's complement. A machine without a cell for
-/// `rr` reads 0 there, as rxm reads a register never written.
+/// A run's final tapes as rxm's outcome, for rxm's decoders: `rr`'s cell and HEAP's pairs. A signed number goes
+/// in as its word, which those decoders read as two's complement. A machine without a number in `rr`'s cell
+/// reads 0 there, as rxm reads a register never written; `value_of_run`, which reads files, refuses it.
 #[must_use]
 pub fn outcome(m: &Machine, tapes: &[Tape]) -> RxmOutcome {
-    let tape = |role: &TapeRole| m.tapes.iter().position(|r| r == role).and_then(|t| tapes.get(t));
-    // A cell counts from where the head began, so `rr`'s cell is found wherever the head ended.
-    let rr = m.reg_cell(Reg::Rr).and_then(|(t, k)| tapes.get(t).map(|cells| cells.cell(k)));
-    let result = rr.and_then(Cell::word).unwrap_or(0);
-    let mut heap = Vec::new();
-    if let Some(cells) = tape(&TapeRole::Heap) {
-        let mut j = 0;
-        while let (Some(head), Some(tail)) = (cells.cell(j).word(), cells.cell(j + 1).word()) {
-            heap.push((head, tail));
-            j += 2;
+    RxmOutcome { result: result_word(m, tapes).unwrap_or(0), heap: heap_pairs(m, tapes) }
+}
+
+/// The word in `rr`'s cell, if a tape has that cell and it holds a number. A cell counts from where the head
+/// began, so `rr`'s is found wherever the head ended.
+fn result_word(m: &Machine, tapes: &[Tape]) -> Option<u64> {
+    let (tape, cell) = m.reg_cell(Reg::Rr)?;
+    tapes.get(tape)?.cell(cell).word()
+}
+
+/// What `heap_pairs` puts where HEAP has a cell that is no number. A decoder that comes to a pair in a file's
+/// answer follows its tail, and this tail leads past the end of any heap, which no type admits. So the pair
+/// spoils an answer that reaches it and no other.
+const BROKEN_PAIR: (u64, u64) = (u64::MAX, u64::MAX);
+
+/// HEAP's pairs, cells `(2j, 2j + 1)` from cell 0 up to the last pair of two numbers. A pair is named by its
+/// place, so one that is not two numbers is kept, as `BROKEN_PAIR`. Only a file someone wrote or changed by
+/// hand has one: a lowered machine fills HEAP in order.
+fn heap_pairs(m: &Machine, tapes: &[Tape]) -> Vec<(u64, u64)> {
+    let heap = m.tapes.iter().position(|role| *role == TapeRole::Heap).and_then(|t| tapes.get(t));
+    let (mut pairs, mut whole) = (Vec::new(), 0);
+    for cells in heap.map_or(&[][..], Tape::cells_from_zero).chunks(2) {
+        if let [head, tail] = cells
+            && let Some(pair) = head.word().zip(tail.word())
+        {
+            pairs.push(pair);
+            whole = pairs.len();
+        } else {
+            pairs.push(BROKEN_PAIR);
         }
     }
-    RxmOutcome { result, heap }
+    pairs.truncate(whole);
+    pairs
+}
+
+/// The value a finished run of `m` leaves as a `result`, by the rules under "Running" and "Reading the answer"
+/// in `tm/symbolic/syntax.rs`: a capped run first, then one that halted in `overflow`, then what the tapes hold.
+///
+/// # Errors
+///
+/// [`RunFailure`]: `HitCap`, `Overflow`, and `Decode` when `rr`'s cell holds no number, when its word does not fit
+/// `result`, or when the decode runs out of budget. Never `NotAccept`: no symbolic machine is a reduction.
+pub fn value_of_run(m: &Machine, result: &Ty, end: &Final) -> Result<Value, RunFailure> {
+    match end.status {
+        TmStatus::HitCap => return Err(RunFailure::HitCap),
+        TmStatus::Halted if m.is_overflow(end.state) => return Err(RunFailure::Overflow),
+        TmStatus::Halted => {}
+    }
+    let Some(word) = result_word(m, &end.tapes) else {
+        return Err(RunFailure::Decode(DecodeFailure::Mismatch));
+    };
+    let outcome = RxmOutcome { result: word, heap: heap_pairs(m, &end.tapes) };
+    decode_rxm_ty_untagged_reason(&outcome, result).map_err(RunFailure::Decode)
 }
 
 /// Lowers `prog` with the register tapes `reg_tapes` resolves to and full-bank `Call` frames, and runs it
@@ -80,7 +133,7 @@ pub fn run_symbolic_program_with(
     reg_tapes: RegTapes,
     caps: TmCaps,
 ) -> Result<SymbolicRun, RegTapesError> {
-    let Some(lowering) = lower_with(prog, resolve_reg_tapes(prog, reg_tapes)?, config.frame_mode()) else {
+    let Some(lowering) = lower_for(prog, config, reg_tapes)? else {
         return Ok(SymbolicRun::TooLarge);
     };
     let end = simulate(&lowering.machine, caps, &mut |_| {});
@@ -107,5 +160,212 @@ pub fn run_symbolic(
     match lower_program_as(core, form) {
         Ok(prog) => run_symbolic_program_with(&prog, OptConfig::for_level(form.level()), reg_tapes, caps),
         Err(e) => Ok(SymbolicRun::LowerError(e)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tm::test_fixtures::symbolic_text;
+    use crate::value::{MAX_PRINT_NODES, format_value_capped};
+
+    const CAPS: TmCaps = TmCaps { steps: 10_000, cells: 10_000 };
+    const NO_ANSWER: RunFailure = RunFailure::Decode(DecodeFailure::Mismatch);
+    const SHAPE: &str = "Shape\nenum Shape { Dot, Square(Nat) }";
+    const POINT: &str = "Point\nstruct Point { x: Nat, y: Nat }";
+
+    /// The machine and the result type of the file `text`.
+    fn read(text: &str) -> (Machine, Ty) {
+        let (document, _) = parse_symbolic_nav(text);
+        assert_eq!(document.diagnostics, [], "{text}");
+        (document.machine.expect("a machine"), document.result.expect("a result type"))
+    }
+
+    /// What `redextape run` prints for the file `text`, or why it has no answer.
+    fn answer(text: &str) -> Result<String, RunFailure> {
+        let (machine, result) = read(text);
+        let value = value_of_run(&machine, &result, &simulate(&machine, CAPS, &mut |_| {}))?;
+        Ok(format_value_capped(&value, &result, MAX_PRINT_NODES).expect("a value small enough to print"))
+    }
+
+    /// A file whose machine leaves `cells` on HEAP from cell 0 and `rr` in the register, each a number or `_` for
+    /// a blank, and halts. `result` is the `result` line's type, with any declarations on the lines after it.
+    fn leaving(result: &str, rr: &str, cells: &[&str]) -> String {
+        let mut text = format!(
+            "version 3\nencoding symbolic\nreg-tapes 1\narithmetic {ARITHMETIC}\nresult {result}\ntapes rr heap\n\
+             start s0\n\n"
+        );
+        for (i, cell) in cells.iter().enumerate() {
+            text += &format!("state s{i}:\n  -> heap := {cell}, move heap R, goto s{}\n", i + 1);
+        }
+        text + &format!("state s{}:\n  -> rr := {rr}, goto halt\nstate halt: accept\n", cells.len())
+    }
+
+    /// `leaving`'s arguments, and what the file answers, or `None` for no answer.
+    type Case<'a> = (&'a str, &'a str, &'a [&'a str], Option<&'a str>);
+
+    /// Asserts on every case at once, so that one wrong answer does not hide the next.
+    #[track_caller]
+    fn check(cases: &[Case<'_>]) {
+        let wrong: Vec<String> = cases
+            .iter()
+            .filter_map(|&(result, rr, cells, want)| {
+                let got = answer(&leaving(result, rr, cells));
+                (got.as_deref().map_err(|&e| e) != want.ok_or(NO_ANSWER))
+                    .then(|| format!("{result:?} from rr {rr} and heap {cells:?}: {got:?}, not {want:?}"))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// The table under "Reading the answer" in `tm/symbolic/syntax.rs`, a line of it or more to a case.
+    #[test]
+    fn a_halted_run_answers_at_its_result_type() {
+        check(&[
+            ("Nat", "18446744073709551615", &[], Some("18446744073709551615")),
+            ("Int", "18446744073709551614", &[], Some("-2")),
+            ("Int", "-2", &[], Some("-2")),
+            ("Bool", "0", &[], Some("false")),
+            ("Bool", "1", &[], Some("true")),
+            ("Unit", "9", &[], Some("()")),
+            ("Char", "955", &[], Some("'λ'")),
+            ("List<Int>", "0", &[], Some("[]")),
+            ("List<Int>", "2", &["-1", "0", "4", "1"], Some("[4, -1]")),
+            ("String", "2", &["105", "0", "104", "1"], Some("\"hi\"")),
+            ("(Nat, Bool)", "1", &["7", "2", "1", "0"], Some("(7, true)")),
+            (SHAPE, "1", &["0", "0"], Some("Dot")),
+            (SHAPE, "2", &["5", "0", "1", "1"], Some("Square(5)")),
+            (POINT, "2", &["5", "0", "3", "1"], Some("Point { x: 3, y: 5 }")),
+            ("(Nat) -> Nat", "1", &["0", "0"], Some("<fn>")),
+            // One that captured 9, and one in a list.
+            ("(Nat) -> Nat", "2", &["9", "0", "0", "1"], Some("<fn>")),
+            ("List<(Nat) -> Nat>", "2", &["0", "0", "1", "0"], Some("[<fn>]")),
+        ]);
+    }
+
+    /// A pair with a cell that is no number is no obstacle to an answer that does not reach it, wherever it stands
+    /// on HEAP, and every pair keeps its number.
+    #[test]
+    fn a_broken_pair_the_answer_does_not_reach_changes_nothing() {
+        check(&[
+            ("List<Nat>", "2", &["_", "0", "7", "0"], Some("[7]")),
+            ("List<Nat>", "2", &["3", "_", "7", "0"], Some("[7]")),
+            ("List<Nat>", "2", &["_", "_", "7", "0"], Some("[7]")),
+            ("List<Nat>", "3", &["8", "0", "_", "_", "7", "1"], Some("[7, 8]")),
+            ("List<Nat>", "1", &["7", "0", "_", "0"], Some("[7]")),
+            ("List<Nat>", "1", &["7", "0", "9"], Some("[7]")),
+            ("(Nat, Nat)", "3", &["_", "0", "8", "0", "7", "2"], Some("(7, 8)")),
+            (SHAPE, "3", &["_", "0", "8", "0", "1", "2"], Some("Square(8)")),
+            ("(Nat) -> Nat", "2", &["_", "_", "0", "0"], Some("<fn>")),
+        ]);
+    }
+
+    /// Every type refuses a broken pair it does reach, `Unit` and a function included, whose cells say nothing a
+    /// reader would print.
+    #[test]
+    fn a_broken_pair_the_answer_reaches_is_no_answer() {
+        check(&[
+            ("List<Nat>", "1", &["_", "0"], None),
+            ("List<Nat>", "1", &["7", "_"], None),
+            ("List<Nat>", "1", &["7"], None),
+            ("List<Nat>", "2", &["_", "0", "7", "1"], None),
+            ("List<Unit>", "1", &["_", "0"], None),
+            ("String", "1", &["_", "0"], None),
+            ("(Nat, Nat)", "2", &["_", "0", "7", "1"], None),
+            (SHAPE, "1", &["_", "0"], None),
+            (SHAPE, "1", &["0", "_"], None),
+            (POINT, "2", &["_", "0", "7", "1"], None),
+            ("(Nat) -> Nat", "1", &["_", "0"], None),
+            ("(Nat) -> Nat", "1", &["0", "_"], None),
+            ("(Nat) -> Nat", "2", &["_", "0", "0", "1"], None),
+        ]);
+    }
+
+    /// The other words that do not fit their type, the format's own examples among them.
+    #[test]
+    fn a_word_that_does_not_fit_its_type_is_no_answer() {
+        check(&[
+            ("Bool", "2", &[], None),
+            ("Bool", "-1", &[], None),
+            // A pair whose tail is itself, and two that lead to each other.
+            ("List<Nat>", "1", &["7", "1"], None),
+            ("List<Nat>", "1", &["7", "2", "8", "1"], None),
+            // Pairs past the end of HEAP.
+            ("List<Nat>", "1", &[], None),
+            ("List<Nat>", "3", &["7", "0", "8", "1"], None),
+            ("List<Nat>", "18446744073709551615", &["7", "0"], None),
+            // One part too few, one too many, and none.
+            ("(Nat, Nat)", "1", &["7", "0"], None),
+            ("(Nat, Nat)", "3", &["7", "0", "8", "1", "9", "2"], None),
+            ("(Nat, Nat)", "0", &[], None),
+            (POINT, "1", &["7", "0"], None),
+            (POINT, "3", &["7", "0", "8", "1", "9", "2"], None),
+            // No third variant, a `Dot` with a field and a `Square` without one.
+            (SHAPE, "1", &["2", "0"], None),
+            (SHAPE, "2", &["5", "0", "0", "1"], None),
+            (SHAPE, "1", &["1", "0"], None),
+            // A function is a pair, which 0 is not, and what it captured is a list.
+            ("(Nat) -> Nat", "0", &["0", "0"], None),
+            ("(Nat) -> Nat", "2", &["0", "0"], None),
+            ("(Nat) -> Nat", "1", &["0", "1"], None),
+            ("(Nat) -> Nat", "1", &["0", "9"], None),
+        ]);
+    }
+
+    /// Never a silent 0, nor `Unit`, which any number is.
+    #[test]
+    fn a_result_register_without_a_number_is_no_answer() {
+        for result in ["Nat", "Int", "Bool", "Unit", "Char", "String", "List<Nat>", "(Nat, Nat)", "(Nat) -> Nat"] {
+            assert_eq!(answer(&leaving(result, "_", &["0", "0"])), Err(NO_ANSWER), "{result}");
+        }
+        // No rule can write the mark, so the run's tapes are exchanged to leave one in `rr`'s cell.
+        let machine = Machine {
+            tapes: vec![TapeRole::Reg(Reg::Rr), TapeRole::Box],
+            states: vec![State { name: "halt".to_string(), accept: true, rules: Vec::new() }],
+            start: 0,
+        };
+        let mut end = simulate(&machine, CAPS, &mut |_| {});
+        end.tapes.swap(0, 1);
+        assert_eq!(end.tapes[0].cell(0), Cell::Mark);
+        assert_eq!(value_of_run(&machine, &Ty::Nat, &end), Err(NO_ANSWER));
+    }
+
+    /// `rr` may share its tape, whose head may have ended on another register's cell.
+    #[test]
+    fn the_answer_is_found_on_a_shared_tape_wherever_the_head_ended() {
+        let text = leaving("Nat", "4", &[]).replace("tapes rr heap", "tapes shared(r0 rr r1) heap").replace(
+            "-> rr := 4, goto halt",
+            "-> move shared R, goto s1\nstate s1:\n  -> shared := 4, move shared R, goto halt",
+        );
+        assert_eq!(answer(&text), Ok("4".to_string()), "{text}");
+    }
+
+    /// A cap comes before the state it stopped in, and `overflow` before what the tapes hold, unless that state
+    /// accepts.
+    #[test]
+    fn a_run_that_caps_or_overflows_has_no_answer() {
+        let to_overflow = |last: &str| leaving("Nat", "4", &[]).replace("goto halt", "goto overflow") + last;
+        assert_eq!(answer(&to_overflow("state overflow:\n")), Err(RunFailure::Overflow));
+        assert_eq!(answer(&to_overflow("state overflow: accept\n")), Ok("4".to_string()));
+        assert_eq!(answer(&to_overflow("state overflow:\n  -> goto overflow\n")), Err(RunFailure::HitCap));
+        let blank = to_overflow("state overflow:\n").replace("rr := 4", "rr := _");
+        assert_eq!(answer(&blank), Err(RunFailure::Overflow));
+    }
+
+    /// Files the lowering writes, one for each way a run of one ends.
+    #[test]
+    fn a_lowered_file_answers_as_its_program_does() {
+        for (src, want) in [
+            ("let a: Nat = 18446744073709551615; a + 1", Ok("18446744073709551615")),
+            ("[1, 2].map(|x| x - 3)", Ok("[-2, -1]")),
+            ("|x| x + 1", Ok("<fn>")),
+            ("9223372036854775807 + 1", Err(RunFailure::Overflow)),
+            ("10 / 0", Err(RunFailure::HitCap)),
+        ] {
+            for form in [RxmForm::AsBuilt, RxmForm::Optimized] {
+                let got = answer(&symbolic_text(src, form));
+                assert_eq!(got.as_deref().map_err(|&e| e), want, "{src} {form:?}");
+            }
+        }
     }
 }

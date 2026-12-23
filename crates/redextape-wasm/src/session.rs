@@ -10,13 +10,13 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use redextape_core::core::NodeId;
-use redextape_core::flags::{self, FieldWidth, FlagError, View};
+use redextape_core::flags::{self, FieldWidth, FlagError, View, ViewFlags};
 use redextape_core::lambda::{self, LambdaTerm, LowerError};
 use redextape_core::language::{Language, Options, ParseFor};
 use redextape_core::sourcemap::{Prepared, SourceMap, TmMap, build_tm_map, rxm_owners};
 use redextape_core::tm::machine::Machine;
 use redextape_core::tm::rxm::{Program, RxmOutcome};
-use redextape_core::tm::{self, EncodingKind, Lowered, OptConfig, Symbol, Tape, TmRun};
+use redextape_core::tm::{self, EncodingKind, Lowered, MachineKind, OptConfig, Symbol, Tape, TmRun};
 use redextape_core::trace::{self, LambdaCheckpoints, LambdaCursor, RxmCursor, TmCursor};
 use redextape_core::viewmodel::{
     LambdaState, LambdaTree, LinkIndex, RxmProgram, RxmState, RxmWindow, TapeRun, TmProgram, TmState, TreeAnswer,
@@ -173,7 +173,8 @@ pub struct ParsedFlagsErr {
     pub error: FlagErrorKind,
 }
 
-/// Wire representation of `FlagError`, plus `UnknownView` for an unrecognized view name.
+/// Wire representation of `FlagError`, plus `UnknownView` for an unrecognized view name. `NotWithEncoding` has no
+/// variant here: `flag_error_kind` answers it as `BadValue` or `NotTaken`.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "kind")]
 pub enum FlagErrorKind {
@@ -187,8 +188,16 @@ pub enum FlagErrorKind {
     UnknownView { view: String },
 }
 
+/// `err` as a session answers it. **NO SESSION RUNS THE SYMBOLIC MACHINE, AND ONLY THAT ONE HAS REGISTER TAPES**, so a
+/// line's `--reg-tapes` is a flag this view does not take, whatever the parser found wrong with it: its own answer
+/// would ask for the encoding, or for a count, that is refused next.
 fn flag_error_kind(err: FlagError) -> FlagErrorKind {
     match err {
+        FlagError::NotWithEncoding { encoding: Some(kind @ MachineKind::Symbolic), .. } => not_run(kind),
+        FlagError::NotWithEncoding { flag, encoding: None | Some(MachineKind::Unary | MachineKind::Binary) }
+        | FlagError::MissingValue(flag @ "--reg-tapes")
+        | FlagError::BadValue { flag: flag @ "--reg-tapes", .. }
+        | FlagError::Repeated(flag @ "--reg-tapes") => FlagErrorKind::NotTaken { flag, view: View::Tm.name() },
         FlagError::TooLong => FlagErrorKind::TooLong,
         FlagError::Unknown(token) => FlagErrorKind::Unknown { token },
         FlagError::MissingValue(flag) => FlagErrorKind::MissingValue { flag },
@@ -199,16 +208,33 @@ fn flag_error_kind(err: FlagError) -> FlagErrorKind {
     }
 }
 
-/// Words a `FlagError` for the shell's thrown `JsValue` errors.
-fn format_flag_error(err: &FlagError) -> String {
+/// The refusal of a machine no session runs, which is the parser's for a value it does not know.
+fn not_run(kind: MachineKind) -> FlagErrorKind {
+    FlagErrorKind::BadValue { flag: "--encoding", value: kind.name().to_owned() }
+}
+
+/// `flags::parse_line` for a leg a session can make, with the encoding the line names, if it names one.
+///
+/// # Errors
+///
+/// What the parser refuses, and a machine with no `EncodingKind`, which no session runs.
+fn parse_leg_line(view: View, line: &str) -> Result<(ViewFlags, Option<EncodingKind>), FlagErrorKind> {
+    let parsed = flags::parse_line(view, line).map_err(flag_error_kind)?;
+    let encoding = parsed.encoding.map(|kind| kind.encoding().ok_or_else(|| not_run(kind))).transpose()?;
+    Ok((parsed, encoding))
+}
+
+/// Words a `FlagErrorKind` for the shell's thrown `JsValue` errors.
+fn format_flag_error(err: &FlagErrorKind) -> String {
     match err {
-        FlagError::TooLong => "flags line is too long".to_owned(),
-        FlagError::Unknown(token) => format!("unknown flag {token:?}"),
-        FlagError::MissingValue(flag) => format!("missing value for {flag}"),
-        FlagError::BadValue { flag, value } => format!("bad value {value:?} for {flag}"),
-        FlagError::Repeated(flag) => format!("flag {flag} repeated"),
-        FlagError::Conflict { first, second } => format!("flags {first} and {second} conflict"),
-        FlagError::NotTaken { flag, view } => format!("flag {flag} is not accepted by view {:?}", view.name()),
+        FlagErrorKind::TooLong => "flags line is too long".to_owned(),
+        FlagErrorKind::Unknown { token } => format!("unknown flag {token:?}"),
+        FlagErrorKind::MissingValue { flag } => format!("missing value for {flag}"),
+        FlagErrorKind::BadValue { flag, value } => format!("bad value {value:?} for {flag}"),
+        FlagErrorKind::Repeated { flag } => format!("flag {flag} repeated"),
+        FlagErrorKind::Conflict { first, second } => format!("flags {first} and {second} conflict"),
+        FlagErrorKind::NotTaken { flag, view } => format!("flag {flag} is not accepted by view {view:?}"),
+        FlagErrorKind::UnknownView { view } => format!("unknown view {view:?}"),
     }
 }
 
@@ -235,21 +261,21 @@ pub fn parse_view_flags(view: &str, line: &str) -> ParsedViewFlags {
             error: FlagErrorKind::UnknownView { view: view.to_owned() },
         });
     };
-    let parsed = flags::parse_line(view, line).and_then(|parsed| {
+    let parsed = parse_leg_line(view, line).and_then(|(parsed, encoding)| {
         Ok(ParsedFlagsOk {
             ok: Always,
             key: parsed.leg_key(view),
             rxm_key: parsed.rxm_key(),
             opt_bits: parsed.opt.bits(),
-            encoding: parsed.encoding.map(EncodingKind::name),
-            field_width: wire_width(parsed.field_width)?,
+            encoding: encoding.map(EncodingKind::name),
+            field_width: wire_width(parsed.field_width).map_err(flag_error_kind)?,
             cranelift: parsed.cranelift.name(),
             target: parsed.target.name(),
         })
     });
     match parsed {
         Ok(ok) => ParsedViewFlags::Ok(ok),
-        Err(err) => ParsedViewFlags::Err(ParsedFlagsErr { ok: Always, error: flag_error_kind(err) }),
+        Err(err) => ParsedViewFlags::Err(ParsedFlagsErr { ok: Always, error: err }),
     }
 }
 
@@ -260,11 +286,11 @@ pub enum EnsureError {
     /// that is no view's.
     NotOverRxm { view: String },
     /// The flags line was refused.
-    Flags(FlagError),
+    Flags(FlagErrorKind),
 }
 
-impl From<FlagError> for EnsureError {
-    fn from(e: FlagError) -> EnsureError {
+impl From<FlagErrorKind> for EnsureError {
+    fn from(e: FlagErrorKind) -> EnsureError {
         EnsureError::Flags(e)
     }
 }
@@ -670,8 +696,8 @@ pub struct ClifInputRef<'a> {
 }
 
 /// How many β-steps apart the λ leg's checkpoints sit: a tree for any past step is rebuilt by replaying
-/// at most this many minus one. Spec §4.2: a whole `fact(4)` run re-reduces in about 13 ms natively,
-/// so 255 steps of it cost well under a millisecond.
+/// at most this many minus one. §4.2 of `docs/superpowers/specs/2026-09-23-plan7-part4-views-design.md`: a
+/// whole `fact(4)` run re-reduces in about 13 ms natively, so 255 steps of it cost well under a millisecond.
 pub const LAMBDA_CHECKPOINT_EVERY: u64 = 256;
 
 /// A λ cursor and the checkpoints that let a past step be rebuilt, TRAVELLING TOGETHER, for the reason
@@ -731,7 +757,7 @@ impl LambdaLeg {
     /// The tree at `step`, clamped to the live cursor, and a step after 0 clamped up to the checkpoints'
     /// floor, so no answer replays from step 0 past what `forget_before` dropped, which on a long run
     /// would hold the worker. `links` is consulted only at step 0, where `node_to_lambda`'s paths are
-    /// coordinates into the term being built (spec §4.3).
+    /// coordinates into the term being built.
     pub(crate) fn tree(&self, step: u64, node_budget: usize, links: &BTreeMap<NodeId, lambda::Path>) -> TreeAt {
         let live = self.cursor.steps_taken();
         let wanted = if step == 0 { 0 } else { step.max(self.marks.floor()).min(live) };
@@ -785,9 +811,10 @@ pub(crate) enum FieldFrom {
 }
 
 /// The answer for a machine that halted in its overflow guard at `width`: a fault, never the value its cut fields
-/// decode to. Nothing is fitted or run again, so below the widest width the words point at a wider one, and at it
-/// they name the encoding's limit. A pinned width's pointer is the width select's other choices, to try rather than
-/// promised: some programs fit no width.
+/// decode to. Nothing is fitted or run again, so below the widest width the words point at a wider one. At it they
+/// say only that the program may be fine: a number too wide for the encoding and a signed result past 64 bits, which
+/// is the program's own fault, halt there alike. A pinned width's pointer is the width select's other choices, to try
+/// rather than promised: some programs fit no width.
 fn overflowed_at(width: usize, from: FieldFrom) -> Decoded {
     let what = tm::OVERFLOWING_NUMBER;
     let field = match from {
@@ -795,7 +822,7 @@ fn overflowed_at(width: usize, from: FieldFrom) -> Decoded {
         FieldFrom::Pinned => format!("the {width}-cell tape field chosen for this run"),
     };
     let message = if width >= tm::MAX_FIELD_WIDTH {
-        format!("{what} outgrew {field}, the widest there is; this is the encoding's limit")
+        format!("{what} outgrew {field}, the widest there is; the program may be fine")
     } else if from == FieldFrom::Pinned {
         format!("{what} outgrew {field}; try a wider width, or auto")
     } else {
@@ -1207,12 +1234,12 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// `NotOverRxm` for `View::Tm`, or `Flags` with the error `flags::parse_line` returns.
+    /// `NotOverRxm` for `View::Tm`, or `Flags` with the error `parse_leg_line` returns.
     pub fn ensure_rxm_for(&mut self, view: View, flags_line: &str) -> Result<String, EnsureError> {
         if view == View::Tm {
             return Err(EnsureError::NotOverRxm { view: view.name().to_owned() });
         }
-        let parsed = flags::parse_line(view, flags_line)?;
+        let (parsed, _) = parse_leg_line(view, flags_line)?;
         Ok(self.ensure_rxm_with(parsed.opt))
     }
 
@@ -1222,12 +1249,11 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// `Flags` with the error `flags::parse_line` returns.
+    /// `Flags` with the error `parse_leg_line` returns.
     pub fn ensure_tm(&mut self, flags_line: &str) -> Result<String, EnsureError> {
-        let parsed = flags::parse_line(View::Tm, flags_line)?;
-        let kind = parsed.encoding.unwrap_or(EncodingKind::Unary);
+        let (parsed, encoding) = parse_leg_line(View::Tm, flags_line)?;
         let width = parsed.field_width.unwrap_or(FieldWidth::Auto);
-        Ok(self.ensure_tm_with(parsed.opt, kind, width))
+        Ok(self.ensure_tm_with(parsed.opt, encoding.unwrap_or(EncodingKind::Unary), width))
     }
 
     /// Remove the rxm leg for `key` and drop its `Prepared` lowering if no other leg references it.
@@ -1312,8 +1338,8 @@ impl Session {
         Ok(LambdaState::render(&leg.cursor, byte_budget, MAX_PRINT_DEPTH))
     }
 
-    /// The term at `step` as a `LambdaTree`, or the term's size when it exceeds `node_budget` (spec
-    /// §4). At step 0 it carries `node_to_lambda`'s links, so every construct the map places is
+    /// The term at `step` as a `LambdaTree`, or the term's size when it exceeds `node_budget`.
+    /// At step 0 it carries `node_to_lambda`'s links, so every construct the map places is
     /// reachable; at a later step, the owner tags.
     pub fn lambda_tree(&self, step: u64, node_budget: usize) -> Result<TreeAt, SessionError> {
         let leg = self.lambda.as_ref().map_err(|_| SessionError::LambdaAbsent)?;
@@ -2496,7 +2522,7 @@ mod tests {
         assert_eq!(s.rxm_value(), fresh.rxm_value());
     }
 
-    /// The rxm rewind leaves `end` as compile's run left it (spec §5.4): a run that halted keeps its value while the
+    /// The rxm rewind leaves `end` as compile's run left it: a run that halted keeps its value while the
     /// cursor records from step 0 again, as a fresh build's does.
     #[test]
     fn a_rewound_rxm_leg_keeps_the_value_compile_s_run_ended_with() {
@@ -2731,6 +2757,7 @@ mod tests {
     /// halt is found names the same. The frame before it, and the last of a `nil` or a number, name none.
     #[test]
     fn a_halted_tm_frame_names_the_heap_cells_its_result_reaches() {
+        // A session runs a machine with an `EncodingKind`, so not the symbolic one.
         for kind in [EncodingKind::Unary, EncodingKind::Binary] {
             let mut s = Session::compile("tail(cons([9], [[1], [2, 3]]))", kind).session.expect("compiles");
             let (before, last) = last_tm_frames(&mut s);
@@ -2752,6 +2779,7 @@ mod tests {
     /// `["ab", ""]` reaches the two cells of `"ab"` and the outer list's two.
     #[test]
     fn a_halted_tm_frame_names_a_strings_heap_cells() {
+        // A session runs a machine with an `EncodingKind`, so not the symbolic one.
         for kind in [EncodingKind::Unary, EncodingKind::Binary] {
             for (src, cells) in [("\"12\"", 2), ("[\"12\", \"\"]", 4)] {
                 let mut s = Session::compile(src, kind).session.expect("compiles");
@@ -2767,6 +2795,7 @@ mod tests {
     /// they are two runs of one cell each, apart.
     #[test]
     fn a_cell_the_result_does_not_reach_splits_its_heap_runs() {
+        // A session runs a machine with an `EncodingKind`, so not the symbolic one.
         for kind in [EncodingKind::Unary, EncodingKind::Binary] {
             let mut s =
                 Session::compile("let xs = [1]; let g = [5]; cons(head(g), xs)", kind).session.expect("compiles");
@@ -2920,7 +2949,7 @@ mod tests {
         assert_eq!(s.rewind_tm(), Err(SessionError::TmAbsent));
 
         // 2048 is above BOTH lowering guards, so this is also the case where every method on the
-        // session refuses — the shape §7 says the UI must render honestly rather than as an error.
+        // session refuses — the shape the UI must render honestly rather than as an error.
         assert!(!s.lambda_status().available, "2048 is above the λ lowering guard too");
         assert_eq!(s.step_lambda(), Err(SessionError::LambdaAbsent));
         assert_eq!(s.raise_lambda_cap(1), Err(SessionError::LambdaAbsent));
@@ -3227,8 +3256,8 @@ mod tests {
         assert_eq!(s.tm_value(), Ok(Decoded::Fault { message: FITTED_4_OVERFLOW.to_string() }));
     }
 
-    /// At the widest width there is no wider one to point at, so the words name the encoding's limit, whether the
-    /// width was fitted or pinned.
+    /// At the widest width there is no wider one to point at, whether the width was fitted or pinned, and the words
+    /// do not promise that the program is fine.
     #[test]
     fn an_overflow_at_the_widest_width_points_at_no_wider_one() {
         for (from, field) in [(FieldFrom::Fit, "this run was fitted to"), (FieldFrom::Pinned, "chosen for this run")] {
@@ -3237,7 +3266,7 @@ mod tests {
                 Decoded::Fault {
                     message: format!(
                         "a number the machine stores (a value, an address or a call's return tag) outgrew the \
-                         64-cell tape field {field}, the widest there is; this is the encoding's limit"
+                         64-cell tape field {field}, the widest there is; the program may be fine"
                     )
                 },
                 "{from:?}"
@@ -3376,20 +3405,20 @@ mod tests {
     }
 
     /// Auto declines this counter at the widest width (`a_value_that_fits_no_width_declines_the_tm_leg_as_overflow`);
-    /// pinned there, the same overflow is kept, and its fault names the encoding's limit since no wider width exists.
+    /// pinned there, the same overflow is kept. An `Int` past 64 bits is the program's own error, and it ends in the
+    /// same guard with the same fault, which is why the words cannot say whose limit was met.
     #[test]
     fn a_pinned_widest_width_that_overflows_is_kept() {
-        let s = Session::compile_at(
-            Language::Redextape,
-            Options::default(),
-            "let mut n = 1; while n > 0 { n = n + 1; } n",
-            EncodingKind::Unary,
-            Some(tm::MAX_FIELD_WIDTH),
-        )
-        .session
-        .expect("compiles");
-        assert!(s.tm_status().available, "kept, but: {}", s.tm_status().reason);
-        assert_eq!(s.tm_value(), Ok(overflowed_at(tm::MAX_FIELD_WIDTH, FieldFrom::Pinned)));
+        for (src, kind) in [
+            ("let mut n = 1; while n > 0 { n = n + 1; } n", EncodingKind::Unary),
+            ("9223372036854775807 + 1", EncodingKind::Binary),
+        ] {
+            let s = Session::compile_at(Language::Redextape, Options::default(), src, kind, Some(tm::MAX_FIELD_WIDTH))
+                .session
+                .expect("compiles");
+            assert!(s.tm_status().available, "{src}: kept, but: {}", s.tm_status().reason);
+            assert_eq!(s.tm_value(), Ok(overflowed_at(tm::MAX_FIELD_WIDTH, FieldFrom::Pinned)), "{src}");
+        }
     }
 
     /// The cursor fallback words its fault as the width was asked for. A pinned run capped before its overflow,
@@ -3756,7 +3785,7 @@ mod tests {
         assert_eq!(s.rxm_value(), Ok(Decoded::Value { text: "[1, 2, 3]".to_string() }));
     }
 
-    /// A fault is an end and the leg's value, in spec §8's words: `head([])` types, and its `head` meets
+    /// A fault is an end and the leg's value: `head([])` types, and its `head` meets
     /// `nil` at instruction 1. From `compile`'s run the value is there at step 0; the cursor ends
     /// on the same fault; and a compile the step cap stopped short of it reaches it through a raise, with
     /// the fault then read off the cursor.
@@ -4123,9 +4152,8 @@ mod tests {
         }
     }
 
-    /// `evaluate` reaches NEITHER middle state, and that asymmetry is the point of the reachability
-    /// table in the design's §3: `interp::eval` answers a `Value` or a `RuntimeError`, with no decoding
-    /// step to fail and no partial run to report.
+    /// `evaluate` reaches NEITHER middle state: `interp::eval` answers a `Value` or a `RuntimeError`,
+    /// with no decoding step to fail and no partial run to report.
     #[test]
     fn evaluate_never_answers_unfinished_or_undecodable() {
         for src in ["let x = 40; x + 2", "[1, 2, 3]", "true", "head([])"] {
@@ -4530,5 +4558,58 @@ mod tests {
         let too_long = " ".repeat(MAX_LINE_BYTES + 1);
         assert!(matches!(check_err("rxm", &too_long), FlagErrorKind::TooLong));
         assert!(matches!(check_err("bogus", ""), FlagErrorKind::UnknownView { view } if view == "bogus"));
+    }
+
+    /// How the tm view's two doors refuse `line`: the kind `parse_view_flags` answers with, and the words `ensure_tm`
+    /// gives, which make no leg.
+    fn refused_at_both_doors(line: &str) -> (FlagErrorKind, String) {
+        let ParsedViewFlags::Err(parsed) = parse_view_flags("tm", line) else {
+            panic!("{line:?}: `parse_view_flags` gave a key")
+        };
+        let mut s = Session::compile_core_with_caps(
+            Language::Redextape,
+            Options::default(),
+            "1 + 2",
+            tm::TM_DEFAULT_CAPS,
+            tm::rxm::DEFAULT_CAPS,
+        )
+        .session
+        .expect("compiles");
+        let thrown = s.ensure_tm(line).expect_err(line).to_string();
+        assert!(s.tm_legs.is_empty(), "{line:?}: a refused line makes no leg");
+        (parsed.error, thrown)
+    }
+
+    /// No session runs the symbolic machine, so neither door may answer with its key, or with another machine's.
+    #[test]
+    fn a_line_for_the_symbolic_machine_is_refused_at_both_doors() {
+        for line in [
+            "--encoding symbolic",
+            "-O2 --encoding=symbolic",
+            "--encoding symbolic --reg-tapes 3",
+            "--field-width 8 --encoding symbolic",
+        ] {
+            let (kind, thrown) = refused_at_both_doors(line);
+            assert_eq!(kind, FlagErrorKind::BadValue { flag: "--encoding", value: "symbolic".to_owned() }, "{line:?}");
+            assert_eq!(thrown, "bad value \"symbolic\" for --encoding", "{line:?}");
+        }
+    }
+
+    /// Only the symbolic machine has register tapes, so the refusal may not ask for that machine, or for another count:
+    /// a line that does as it says is refused as well.
+    #[test]
+    fn a_register_tape_count_is_refused_as_a_flag_the_tm_view_does_not_take() {
+        for line in [
+            "--reg-tapes 3",
+            "--reg-tapes auto",
+            "--reg-tapes 3 --encoding binary",
+            "--reg-tapes",
+            "--reg-tapes 0",
+            "--reg-tapes 3 --reg-tapes 3",
+        ] {
+            let (kind, thrown) = refused_at_both_doors(line);
+            assert_eq!(kind, FlagErrorKind::NotTaken { flag: "--reg-tapes", view: "tm" }, "{line:?}");
+            assert_eq!(thrown, "flag --reg-tapes is not accepted by view \"tm\"", "{line:?}");
+        }
     }
 }

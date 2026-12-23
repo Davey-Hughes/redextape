@@ -1,14 +1,16 @@
 /**
  * The redextape TM text form — HIGHLIGHTING ONLY.
  *
- * Not authoritative. `redextape_core::tm::syntax`'s `parse_tm_full` is the parser, and
- * `print_tm_inner` (through `print_tm_mapped` and `print_tm_with_mapped`) is the printer AND the
- * classifier. This grammar is held to that classifier span for span by
- * `crates/redextape-grammar-check`; a disagreement is a defect here, never there.
+ * Not authoritative. A `.tm` file is a char machine's or a symbolic one's, and `tm::file`'s `parse_tm_file`
+ * hands each to the parser of its form. For a char machine `redextape_core::tm::syntax`'s `parse_tm_full` is
+ * that parser, and `print_tm_inner` (through `print_tm_mapped` and `print_tm_with_mapped`) is the printer AND
+ * the classifier. For a symbolic one they are `parse_symbolic_nav` and `print_symbolic_mapped`, and the module
+ * doc of `tm/symbolic/syntax.rs` is the format. This grammar reads both forms and is held to those classifiers
+ * span for span by `crates/redextape-grammar-check`; a disagreement is a defect here, never there.
  *
  * ## The form is LINE-ORIENTED and this grammar is not, deliberately
  *
- * `parse_tm_full` walks `src.split_inclusive('\n')` and decides each line's kind from its leading
+ * Both parsers walk `src.split_inclusive('\n')` and decide each line's kind from its leading
  * token. A newline is therefore structural to the authority. Here it is in `extras`, so this grammar
  * accepts `tapes 5 start pc0` on one line where the authority rejects it.
  *
@@ -17,32 +19,23 @@
  * whose corpus is printed output and therefore always one construct per line. The opposite
  * divergence — a rule REJECTING input the real parser accepts — is a defect.
  *
- * Five of the accept-more divergences reachable from a hand-typed buffer:
+ * A hand-typed buffer reaches these accept-more divergences too, and the README gives each its examples:
  *
  *   1. one construct per line is not enforced (above);
- *   2. header directives are not required to precede the first `state`, where `header_position`
- *      returns a diagnostic if they do not;
- *   3. a header is not required to be COMPLETE. `HeaderParts::finish` answers "incomplete header:
- *      missing ..." unless all four of `encoding`/`width`/`slots`/`result` are present once ANY
- *      header directive is, and it separately rejects a `tape <i>` whose index falls outside
- *      `0..n_tapes`. This grammar has no opinion about either, because both are whole-file
- *      properties and a CST is the wrong place to check them — an editor should not underline a
- *      header the moment you type its first line.
- *   4. a `reduced` line's stages need not be the STRICTLY ASCENDING list `header.rs`'s
- *      `is_stage_list` demands. `reduced` here is `_stage (',' _stage)*`, so a repeat and a
- *      reordering both parse — `reduced fold, fold, fold` gives three `fold` nodes, and `reduced
- *      single-tape 5, fold` gives them in that order — where the authority answers a diagnostic for
- *      either. The one arrangement that ERRORs here is a `two-symbol` followed by a comma, because
- *      its `symbols` is one `identifier` and swallows that comma; that is an accident of the token
- *      and not a check, and `reduced single-tape 5, fold, two-symbol _#` parses clean.
- *   5. a stage name may end in a `\r` MID-LINE, because `fold` is `/fold\r?/` (see the rule). The
- *      authority strips a `\r` only from a line's END, so `reduced fold\r, single-tape 5` reaches
- *      `parse_stages` with `fold\r` as the item, matches no stage name, and is a diagnostic.
+ *   2. header directives are not required to precede the first `state`;
+ *   3. a header is not required to be COMPLETE, nor a `tape <i>`'s index to be in range. Both are whole-file
+ *      properties and a CST is the wrong place to check them — an editor should not underline a header the
+ *      moment you type its first line;
+ *   4. a `reduced` line's stages need not be the STRICTLY ASCENDING list `header.rs`'s `is_stage_list`
+ *      demands: `reduced` here is `_stage (',' _stage)*`, so a repeat and a reordering both parse;
+ *   5. a stage name may end in a `\r` MID-LINE, because `fold` is `/fold\r?/` (see the rule);
+ *   6. the blanks between a line's words are not checked: words may run together, as in `version1`,
+ *      `move [SR]` or `rr :=r0+1`, and a tab may stand where a char machine's line needs a space;
+ *   7. a file may mix the two forms: a rule, a directive or a `tapes` line of one under an `encoding`
+ *      that names the other. Which form a file has is a whole-file property, as in 3.
  *
- * Every one of the five is unreachable from printed output, so none of them can reach the
- * differential: `write_reduced` writes the stages it is handed and never writes a `\r`, and
- * `Reduction`'s precondition requires those stages to satisfy `is_stage_list`. They matter only to a
- * hand-typed buffer, where accepting more is the point.
+ * No printer writes any of them, so none can reach the differential. They matter only to a hand-typed
+ * buffer, where accepting more is the point.
  *
  * The one place a newline still matters is `comment`, whose pattern stops at the end of its line. A
  * comment pattern matching "any character" INCLUDING the newline would eat the following line,
@@ -59,29 +52,33 @@
  * lets `state pc0:` be a `@label` and `goto pc0` a `@label.reference` without two
  * identically-patterned tokens fighting in the lexer.
  *
- * Three things are deliberately NOT `identifier`:
+ * Five things are deliberately NOT `identifier`:
  *   - `symbol` is a SINGLE character, because `write_syms` pushes one span per symbol inside `[..]`
  *     while `write_header` pushes ONE span for a whole packed run. Same-looking text, two span
  *     shapes, so two nodes.
  *   - `head_move` is its own token, `/[LRS]/`.
  *   - a `result` type is `_type`, a node per part: `write_header` pushes a span per type name and
  *     per bracket, `,` and `->`, as the rxm printer does.
+ *   - a name in a type declaration, a variant's and a field's among them, is `type_name`: an
+ *     `identifier` would run on through the `<`, `(` or `,` after one.
+ *   - a symbolic machine's tape is `tape_name`: there is a fixed set of them, and a rule sets one against
+ *     a `(`, a `)` or a `,` that `identifier` would take in.
  *
  * ## What this grammar does NOT accept, on purpose
  *
- *   - `<state 7>` — `write_state_name`'s fallback for a `Machine` whose `next` is out of range. It
- *     contains spaces, `Machine::validate()` rejects such a machine and `lower_tm` never builds one.
- *     Widening `identifier` to admit it would be shaping a rule around text no authority produces.
+ *   - `<state 7>` — what the printer of either form writes for a `goto` to a state its `Machine` does not
+ *     have. It contains a space, and that form's `Machine::validate()` rejects such a machine. Widening
+ *     `identifier` to admit it would be shaping a rule around text no valid machine prints.
  */
 module.exports = grammar({
   name: 'redextape_tm',
 
   // The mini-language's `extras` answers to `is_ascii_whitespace()` and λ's to
-  // `char::is_whitespace()`. THIS one answers to neither: `parse_tm_full` does its own line splitting
-  // and then `trim_start()`/`trim()`, which is `char::is_whitespace()` — but every construct here is
-  // separated by literal spaces the printer wrote, and the header's `strip_prefix("tapes ")` family
-  // requires a literal SPACE rather than any whitespace. The narrow ASCII set is what the printer
-  // actually emits; widening it would claim agreement this grammar has no authority to check.
+  // `char::is_whitespace()`. THIS one answers to neither. Both parsers split lines themselves and then trim
+  // by `char::is_whitespace()`, but they part a line's words differently: `parse_tm_full`'s
+  // `strip_prefix("tapes ")` family requires a literal SPACE, and `parse_symbolic_nav` takes any whitespace.
+  // The narrow ASCII set covers what the printers emit, a space or a newline; widening it would claim
+  // agreement this grammar has no authority to check.
   extras: $ => [/[ \t\r\n]/, $.comment],
 
   // Makes the generated parser extract keywords from `identifier`.
@@ -90,24 +87,38 @@ module.exports = grammar({
   // A function's parameter list and a tuple share `(T, T` and part only at what follows the `)`: `->`
   // makes a function, anything else a tuple. That is past LR(1)'s one token of lookahead, so the two are
   // declared a conflict and parsed both ways until the `)` settles it, as `parse_ty` does by peeking.
-  conflicts: $ => [[$.function_type, $.tuple_type]],
+  //
+  // `stack == _` tests a cell and `stack == 1` computes, and the two part after the `==`, by which time an
+  // operand would have had to be reduced. So those are declared a conflict too, settled by the word after it.
+  conflicts: $ => [[$.function_type, $.tuple_type], [$.cell_test, $._operand]],
 
   rules: {
     source_file: $ => repeat($._line),
 
-    // Order is NOT enforced. `parse_tm_full` requires header directives to precede the first `state`
+    // Order is NOT enforced. Both parsers require header directives to precede the first `state`
     // (`header_position` returns a diagnostic otherwise) and this grammar does not, which is the same
-    // accept-more choice as the newline one above. The printer always emits them in position.
+    // accept-more choice as the newline one above. The printers always emit them in position.
     _line: $ => choice($.tapes, $.start, $._directive, $.tape, $.state),
 
-    tapes: $ => seq('tapes', $.number),
+    // A char machine's file counts its tapes and a symbolic one's lists them.
+    tapes: $ => seq('tapes', choice($.number, repeat1(choice($.tape_name, $.shared_tape)))),
+
+    // One tape and the registers its cells hold.
+    shared_tape: $ => seq(alias('shared', $.tape_name), '(', repeat1($.tape_name), ')'),
+    // Every tape's name but `shared`, which is a token apart because it alone opens a list on a `tapes` line.
+    // In a rule `shared` is a tape's name like the others, which is what `_tape` makes of it.
+    tape_name: _ => token(/rr|[ra][0-9]+|pairs|boxes|work|stack|heap|box/),
+    _tape: $ => choice($.tape_name, alias('shared', $.tape_name)),
 
     start: $ => seq('start', field('target', $.identifier)),
 
     // One node per directive rather than a shared `(directive key: value:)`, because the queries must
     // give `encoding`'s operand and `result`'s operand DIFFERENT captures (`@variable` and `@type`,
     // both projecting to `Ident`).
-    _directive: $ => choice($.version, $.encoding, $.width, $.slots, $.result, $.type_declaration, $.reduced, $.steps),
+    _directive: $ => choice(
+      $.version, $.encoding, $.width, $.slots, $.result, $.type_declaration, $.reduced, $.steps, $.reg_tapes,
+      $.arithmetic,
+    ),
 
     version: $ => seq('version', $.number),
     encoding: $ => seq('encoding', field('name', $.identifier)),
@@ -131,9 +142,9 @@ module.exports = grammar({
     field_declaration: $ => seq(field('name', $.type_name), ':', field('type', $._type)),
 
     // A type is a node per part, `show`'s form and `parse_ty`'s grammar, so an editor colours each type
-    // name and each bracket the way the printer classifies them. Plain string tokens: `word` makes the
-    // type names keywords only where a type can stand, so a name spelled `Nat` elsewhere is still an
-    // `identifier`.
+    // name and each bracket the way the printer classifies them. Plain string tokens: the generated lexer
+    // tries only what can stand at a place, and these stand only in a type, so a state spelled `Nat` is
+    // still an `identifier`.
     _type: $ => choice($.primitive_type, $.list_type, $.named_type, $.function_type, $.tuple_type),
     primitive_type: _ => choice('Nat', 'Int', 'Bool', 'Unit', 'Char', 'String'),
     list_type: $ => seq('List', '<', field('element', $._type), '>'),
@@ -141,9 +152,9 @@ module.exports = grammar({
     // run on through `<Nat>`. Its arguments open with `_open_arguments`, for the reason given there.
     named_type: $ => seq(field('name', $.type_name), optional(seq(
       $._open_arguments, field('argument', $._type), repeat(seq(',', field('argument', $._type))), '>'))),
-    // The `<` after a declared name. A complete `result Tree` may be followed by a line's keyword, which is lexed
-    // as an `identifier` first, and an `identifier` matches `<Nat>` whole, so without the precedence the longer
-    // token would win the `<`.
+    // The `<` after a declared name. After a mistake, such as the `,` in `enum Tree, <T> { L }`, the lexer looks
+    // for every token there is, and an `identifier` matches `<T>` whole. The precedence keeps that longer token
+    // from winning the `<`, so the parameters are still read.
     _open_arguments: _ => alias(token(prec(1, '<')), '<'),
     // The names a header declares: a type, its parameters, its variants and its fields, all `parse_def`'s
     // `[A-Za-z_][A-Za-z0-9_]*`.
@@ -172,9 +183,9 @@ module.exports = grammar({
     // followed straight by the printer's `,`, so `identifier` covers `fold,` — one token, and the seq
     // fails.
     //
-    // What fixes it is keeping the token OUT of the generated keyword lexer, and `\r?` is what does
-    // that. `/fold\r?/` stays out because it matches a string `identifier` cannot, so `word` does not
-    // subsume it.
+    // What fixes it is keeping every stage name OUT of the generated keyword lexer, and `\r?` is what does
+    // that. A word in there is first read as an `identifier`, so with one stage name in it the lexer looks for
+    // an `identifier` here, and `fold,` is a longer one than `fold`.
     //
     // The cost is divergence 5 in the module doc: this admits `fold\r` mid-line, which the authority
     // refuses. A stage name ending in `\r` at a line's END is read, since `parse_tm_full` strips
@@ -188,15 +199,25 @@ module.exports = grammar({
     two_symbol: $ => seq(alias(token(/two-symbol/), $.stage), field('symbols', $.identifier)),
     steps: $ => seq('steps', $.number),
 
-    // `cells` is optional: `TmHeader::new` drops empty tapes, so a written `tape` line always has a
-    // run — but `parse_cells` answers `[]` for an empty one, so the form admits it.
+    // A symbolic file's two directives. What `arithmetic` says is one fixed text, which the printer gives one
+    // span and the parser compares whole, so it is one token here.
+    reg_tapes: $ => seq('reg-tapes', $.number),
+    arithmetic: $ => seq('arithmetic', $.arithmetic_rules),
+    arithmetic_rules: _ => 'nat 64-bit saturating, int 64-bit checked, division by 0 checked',
+
+    // `cells` is optional so that a half-typed `tape 0` is no error here. The authority refuses one with no
+    // cells, and no printer writes one: `TmHeader::new` drops empty tapes.
     tape: $ => seq('tape', field('index', $.number), optional(field('cells', $.identifier))),
 
-    // Rules nest INSIDE their state rather than sitting beside it. `parse_tm_full` attaches each rule
-    // line to `states.last_mut()`, so nesting is what the authority already means; it also gives an
-    // editor something to fold. An `accept` state carries no rules — `print_tm_mapped` drops them and
-    // `Machine::validate()` rejects any that survive — so the choice is exclusive here too.
-    state: $ => seq('state', field('name', $.identifier), ':', choice('accept', repeat($.rule))),
+    // Rules nest INSIDE their state rather than sitting beside it. Both parsers attach each rule line to
+    // the last state begun above it, so nesting is what the authority already means; it also gives an
+    // editor something to fold. An `accept` state carries no rules — either form's `Machine::validate()`
+    // rejects any, and `print_tm_mapped` drops them — so the choice is exclusive here too.
+    //
+    // A file's rules are all of one form, the one its `encoding` line names. Which form that is is a fact about
+    // the whole file, so a state here takes either.
+    state: $ => seq('state', field('name', $.identifier), ':',
+      choice('accept', repeat(choice($.rule, $.symbolic_rule)))),
 
     rule: $ => seq(
       field('read', $.group),
@@ -205,6 +226,36 @@ module.exports = grammar({
       'move', field('move', $.move_group), ',',
       'goto', field('target', $.identifier),
     ),
+
+    symbolic_rule: $ => seq(
+      optional(seq('if', $._condition, repeat(seq('and', $._condition)))),
+      '->',
+      repeat(seq(choice($.assignment, $.tape_move), ',')),
+      'goto', field('target', $.identifier),
+    ),
+    _condition: $ => choice($.cell_test, $._expression),
+    cell_test: $ => seq(field('tape', $._tape), choice(seq(alias('==', $.operator), $.cell), seq('is', 'number'))),
+    // The two cells that are no number: a blank and the mark. A rule tests for either and writes only the blank.
+    cell: _ => choice('_', '#'),
+    assignment: $ => seq(field('tape', $._tape), ':=', choice(alias('_', $.cell), $._expression)),
+    tape_move: $ => seq('move', field('tape', $._tape), $.head_move),
+
+    // One operation and no more, as the parser reads it: no operator has precedence, so an operand that is an
+    // operation itself is in parentheses.
+    _expression: $ => choice($._operand, $.binary_expression),
+    binary_expression: $ => seq($._operand, $._operator, $._operand),
+    _operand: $ => choice(
+      $._tape, $.number, alias($._negative_number, $.number), $.conversion, seq('(', $._expression, ')'),
+    ),
+    conversion: $ => seq(choice('n2i', 'i2n'), '(', $._expression, ')'),
+    // An `i` marks the operators that read their operands as signed. Each is aliased, which leaves the
+    // `operator` node no child: a `<` or `>` inside it would be a type's bracket to the queries.
+    _operator: $ => choice(...[
+      '+', '-', '*', '/', '%', '==', '!=', '<', '<=', '>', '>=',
+      '+i', '-i', '*i', '/i', '%i', '<i', '<=i', '>i', '>=i',
+    ].map(spelling => alias(spelling, $.operator))),
+    // Apart from `number`, so that a count such as `tapes -3` is still refused.
+    _negative_number: _ => token(/-[0-9]+/),
 
     group: $ => seq('[', repeat($.symbol), ']'),
     move_group: $ => seq('[', repeat($.head_move), ']'),
@@ -225,8 +276,8 @@ module.exports = grammar({
     // bare `[` there as an unclosed character class, which is a generate-time error, not a silent one.
     identifier: _ => token(/[^\s;*:\[\]]+/),
 
-    // MUST NOT CROSS A NEWLINE. `parse_tm_full` strips a whole-line comment before dispatch and every
-    // line kind splits at its FIRST `;`, so a comment ends at the end of its line and nowhere else.
+    // MUST NOT CROSS A NEWLINE. Both parsers strip a whole-line comment before dispatch and split every
+    // line kind at its FIRST `;`, so a comment ends at the end of its line and nowhere else.
     comment: _ => token(seq(';', /[^\n]*/)),
   },
 });

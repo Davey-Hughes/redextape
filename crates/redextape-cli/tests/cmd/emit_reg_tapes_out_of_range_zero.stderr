@@ -1,0 +1,3 @@
+error: invalid value '0' for '--reg-tapes <N|auto>': must be auto, or a number in 1..=58 written in digits alone
+
+For more information, try '--help'.

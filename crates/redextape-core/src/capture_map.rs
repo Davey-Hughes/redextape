@@ -115,17 +115,16 @@ pub const REDEXTAPE_LAMBDA: &[(&str, TokenClass)] = &[
 /// TM. `@label.reference` is a `StateName` here and a `Label` in rxm, because TM keeps a state name's
 /// defining and referencing positions apart and rxm folds both label positions into one class.
 ///
-/// **TWO ROWS PROJECT TO `Ident` AND BOTH ARE REQUIRED.** `@variable` is `encoding`'s operand and
-/// `@type` is `result`'s; `write_header` classifies both `Ident` because neither an encoding name nor
-/// a type has a class of its own. Splitting the capture is what gets `result List<Nat>` coloured as a
-/// type in an editor.
+/// **TWO ROWS PROJECT TO `Ident` AND BOTH ARE REQUIRED.** `@variable` is the operand of `encoding` and
+/// `arithmetic`, and `@type` is `result`'s; the printers classify each `Ident` because none has a class of its
+/// own. Splitting the capture is what gets `result List<Nat>` coloured as a type in an editor.
 ///
-/// **`@label` AND `@label.reference` ARE THE PAIR DESIGN §5.2 EXISTS FOR** — `Label` for a state name
-/// where it is DEFINED, `StateName` for the same name as a `start` or `goto` target. TM is the grammar
-/// that pays for that decision, and this is where the two become visible to the differential as
-/// distinct.
+/// **`@label` AND `@label.reference` ARE A PAIR** — `Label` for a state name where it is DEFINED,
+/// `StateName` for the same name as a `start` or `goto` target — and this is where the two become visible
+/// to the differential as distinct.
 ///
-/// There is no `@operator` row: TM emits no `Operator` class, and `->` is `@punctuation.delimiter`.
+/// `@operator` and `@variable.builtin`, a tape's name, are for a symbolic file alone. `->` is no operator but
+/// `@punctuation.delimiter`, in a file of either form.
 pub const REDEXTAPE_TM: &[(&str, TokenClass)] = &[
     ("keyword", TokenClass::Keyword),
     ("number", TokenClass::Nat),
@@ -136,7 +135,9 @@ pub const REDEXTAPE_TM: &[(&str, TokenClass)] = &[
     ("constructor", TokenClass::Ident),
     ("property", TokenClass::Ident),
     ("character", TokenClass::TapeSymbol),
+    ("variable.builtin", TokenClass::Register),
     ("constant.builtin", TokenClass::Move),
+    ("operator", TokenClass::Operator),
     ("comment", TokenClass::Comment),
     ("punctuation.bracket", TokenClass::Punct),
     ("punctuation.delimiter", TokenClass::Punct),
@@ -242,8 +243,8 @@ mod tests {
 
     /// The row counts, so a row deleted by accident is a failure rather than a quieter colouring.
     #[test]
-    fn the_row_counts_are_fifteen_fifteen_seventeen_five_thirteen_and_thirteen() {
+    fn the_row_counts_are_fifteen_fifteen_seventeen_five_fifteen_and_thirteen() {
         let counts: Vec<_> = CAPTURE_MAPS.iter().map(|m| m.rows.len()).collect();
-        assert_eq!(counts, [15, 15, 17, 5, 13, 13]);
+        assert_eq!(counts, [15, 15, 17, 5, 15, 13]);
     }
 }

@@ -70,6 +70,18 @@ pub enum Command {
         // indistinguishable from an omitted flag, and `run` could not refuse it on an artifact.
         #[arg(long, value_enum)]
         backend: Option<crate::run::Backend>,
+        /// Tape encoding of the machine `--backend tm` builds, binary when omitted; `emit.encoding` in
+        /// `redextape.toml` is not read. `--backend tm` only: an error with any other backend or on a
+        /// `.tm` or `.rxm` file. `binary` packs a far larger value into the same field width, so it can run
+        /// programs unary refuses, and `symbolic` has no field at all.
+        #[arg(long, value_parser = crate::machine::encoding_arg())]
+        encoding: Option<redextape_core::tm::MachineKind>,
+        /// How many register tapes the symbolic machine has. Accepts 1..=58, or `auto`, which is also what
+        /// omitting the flag means: a tape for each register, up to 58. With fewer, the registers the
+        /// program names least share one tape, which takes more steps and more states. `--encoding symbolic`
+        /// only: an error with any other encoding or backend or on a `.tm` or `.rxm` file.
+        #[arg(long, value_name = "N|auto", value_parser = crate::machine::reg_tapes_arg)]
+        reg_tapes: Option<redextape_core::tm::symbolic::RegTapes>,
         /// How an rxML (`.rxml`) program lowers functions of several parameters, overriding
         /// `ml.currying` in `redextape.toml`. `curried` passes one argument per call; `all-at-once` passes
         /// a known function all its arguments in one call. An error on any other input.
@@ -101,28 +113,35 @@ pub enum Command {
     Emit {
         /// The program to compile. `-` reads standard input.
         path: PathBuf,
-        /// Which text form to write. All three read back — `tm` through `parse_tm_full`, `lambda`
-        /// through `parse_lambda`, `rxm` through `parse_rxm`. `tm` and `rxm` are also executable from
-        /// the command line: `redextape run` takes an emitted `.tm` or `.rxm` file directly.
+        /// Which text form to write. `redextape run` takes an emitted `.tm` or `.rxm` file directly.
         #[arg(long, value_enum)]
         lang: crate::emit::Lang,
-        /// Tape encoding, defaulting to unary. `--lang tm` only: passing it with any other target is
-        /// an error rather than a silent no-op. `binary` packs a far larger value into the same field
-        /// width, so it can express programs unary refuses.
-        #[arg(long, value_enum)]
-        encoding: Option<crate::emit::EncodingArg>,
+        /// Tape encoding, overriding `emit.encoding` in `redextape.toml` and defaulting to binary.
+        /// `--lang tm` only: passing it with any other target is an error rather than a silent no-op.
+        /// `binary` packs a far larger value into the same field width, so it can express programs unary
+        /// refuses, and `symbolic` has no field at all.
+        #[arg(long, value_parser = crate::machine::encoding_arg())]
+        encoding: Option<redextape_core::tm::MachineKind>,
         /// TM tape field width in cells, overriding `emit.field-width` in `redextape.toml`. Accepts
         /// 1..=64 to pin a width, or `auto` (or `0`) to auto-fit — which is also what omitting the
         /// flag means, a search that starts narrow and widens until the values fit. Anything else
         /// exits 2. `--lang tm` only: passing it with any other target is an error rather than a
-        /// silent no-op.
+        /// silent no-op, and so is passing it with `--encoding symbolic`, whose cells hold whole numbers.
         #[arg(long, value_name = "CELLS", value_parser = crate::emit::field_width_arg)]
         field_width: Option<redextape_core::flags::FieldWidth>,
+        /// How many register tapes the symbolic machine has, overriding `emit.reg-tapes` in
+        /// `redextape.toml`. Accepts 1..=58, or `auto`, which is also what omitting the flag means: a tape
+        /// for each register, up to 58. With fewer, the registers the program names least share one tape,
+        /// which takes more steps and more states. `--encoding symbolic` only: passing it with any other
+        /// encoding or target is an error rather than a silent no-op.
+        #[arg(long, value_name = "N|auto", value_parser = crate::machine::reg_tapes_arg)]
+        reg_tapes: Option<redextape_core::tm::symbolic::RegTapes>,
         /// Reduce the machine before writing it, through a comma-separated list of `fold`, `single-tape`
         /// and `two-symbol`, in that order and each at most once. The reduced machine is run and its value
         /// checked against the program's before anything is written, and the file it writes still runs
         /// under `redextape run`. `--lang tm` only: passing it with any other target is an error rather
-        /// than a silent no-op.
+        /// than a silent no-op, and so is passing it with `--encoding symbolic`: a reduction needs cells
+        /// that are single characters.
         #[arg(long, value_name = "STAGES")]
         reduce: Option<String>,
         /// Compile the optimized rxm program: the same value and the same first fault as the program as

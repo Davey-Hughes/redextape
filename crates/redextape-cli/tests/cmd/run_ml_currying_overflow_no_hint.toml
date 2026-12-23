@@ -1,4 +1,4 @@
 bin.name = "redextape"
-args = ["run", "--backend", "tm", "p.rxml"]
+args = ["run", "--backend", "tm", "--encoding", "unary", "p.rxml"]
 fs.sandbox = true
 status.code = 2

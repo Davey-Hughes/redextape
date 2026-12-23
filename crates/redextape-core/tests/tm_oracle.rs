@@ -1,4 +1,4 @@
-//! Part of the backend oracle (spec §12.1): the reference tree-walker and the genuine multi-tape TM
+//! Part of the backend oracle: the reference tree-walker and the genuine multi-tape TM
 //! agree on straight-line, branching, call and list programs. Also carries the intermediate
 //! `rxm-interp == TM` oracle (a disagreement localizes to rxm->TM lowering) and cap-equivalence. The
 //! full `reference == lambda == TM` is `three_way_oracle.rs`. Every demo below runs under BOTH `Unary`
@@ -28,7 +28,7 @@ use redextape_core::{RunError, run};
 
 /// The reference result and the TM's decoded final tape must agree (guided by the reference value's
 /// type). A reference runtime fault/cap corresponds to a TM cap. `enc` selects which encoding drives
-/// this run (`Unary` or `Binary`), so this localizer covers both TM legs of the four-way oracle.
+/// this run (`Unary` or `Binary`), so this localizer covers both char TM legs of the five-way oracle.
 fn assert_tm_agrees(src: &str, enc: &dyn Encoding) {
     let reference = run(src);
     let (prog, ds) = parse(src);

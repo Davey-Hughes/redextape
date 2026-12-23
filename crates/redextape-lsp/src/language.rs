@@ -70,7 +70,7 @@ impl Language {
         match self {
             Language::Source(l) => redextape_core::analyze_with(l, options, src).diagnostics,
             Language::Lambda => redextape_core::lambda::parse_lambda(src).1,
-            Language::Tm => redextape_core::tm::parse_tm_full(src).diagnostics,
+            Language::Tm => redextape_core::tm::parse_tm_file(src).diagnostics().to_vec(),
             Language::Rxm => {
                 let (doc, nav) = redextape_core::tm::parse_rxm_nav(src);
                 let mut all = doc.diagnostics;
@@ -97,7 +97,7 @@ impl Language {
             Language::Lambda => {
                 redextape_core::lambda::parse_lambda(src).0.as_ref().map(redextape_core::lambda::print_lambda)
             }
-            Language::Tm => redextape_core::tm::print_tm_doc(&redextape_core::tm::parse_tm_full(src)),
+            Language::Tm => redextape_core::tm::parse_tm_file(src).print(),
             Language::Rxm => redextape_core::tm::print_rxm_doc(&redextape_core::tm::parse_rxm_full(src)),
         }
     }
@@ -141,7 +141,7 @@ impl Language {
     #[must_use]
     pub fn nav(self, src: &str) -> Option<NameIndex> {
         match self {
-            Language::Tm => Some(redextape_core::tm::parse_tm_nav(src).1),
+            Language::Tm => Some(redextape_core::tm::parse_tm_file_nav(src).1),
             Language::Rxm => Some(redextape_core::tm::parse_rxm_nav(src).1),
             Language::Source(l) => redextape_core::binder::nav(l, src),
             Language::Lambda => None,

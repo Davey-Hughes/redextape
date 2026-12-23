@@ -1,17 +1,20 @@
 //! TM's grammar: its generated parser, its highlight queries, its capture table, and the thin
-//! wrappers over `print_tm_mapped`/`print_tm_with_mapped` that make them TM's authority.
+//! wrappers over `print_tm_mapped`, `print_tm_with_mapped` and `print_symbolic_mapped` that make them
+//! TM's authority.
 //!
-//! **THE TM FORM HAS TWO PRINTERS AND THEY EMIT DIFFERENT CLASS SETS.** `print_tm_inner` is the one
-//! printer and the header `Option` is the only difference between the entry points:
+//! **A `.tm` FILE HAS TWO FORMS AND THREE PRINTERS, AND EACH EMITS A CLASS SET OF ITS OWN.** A char
+//! machine's file is written by `print_tm_inner`, where the header `Option` is the only difference
+//! between the entry points, and a symbolic machine's by `print_symbolic_mapped`:
 //!
 //! | printer | header | classes | `Comment`? |
 //! |---|---|---|---|
 //! | `print_tm_mapped` | `None` | 7 | no |
 //! | `print_tm_with_mapped` | `Some(h)` | 9 — plus `Comment` and `Ident` | yes |
+//! | `print_symbolic_mapped` | always | 10 — those 9 without `Comment`, plus `Operator` and `Register` | no |
 //!
-//! So this module carries TWO corpus builders rather than one, and which one a test uses decides
-//! which classes that test can possibly exercise. See `printed_machine` and
-//! `printed_machine_with_header`.
+//! So this module carries a corpus builder per printer, and which one a test uses decides which classes
+//! that test can possibly exercise. See `printed_machine`, `printed_machine_with_header` and
+//! `printed_symbolic`.
 //!
 //! Model the layout on `lambda.rs` — but note the shapes genuinely differ here, and that difference
 //! is the point rather than drift.
@@ -19,7 +22,10 @@
 use crate::grammar::{Grammar, compare_classified};
 use redextape_core::Span;
 use redextape_core::analysis::TokenClass;
-use redextape_core::tm::{EncodingKind, StageKind};
+use redextape_core::core::Core;
+use redextape_core::tm::symbolic::RegTapes;
+use redextape_core::tm::{EncodingKind, MachineKind, OptConfig, StageKind};
+use redextape_core::ty::Ty;
 use tree_sitter_language::LanguageFn;
 
 unsafe extern "C" {
@@ -27,21 +33,21 @@ unsafe extern "C" {
 }
 
 /// Hand-written corpus, for the capture and pattern checks — NOT for the differential, whose corpus
-/// is printed (`printed_machine`, `printed_machine_with_header`).
+/// is printed (`printed_machine`, `printed_machine_with_header`, `printed_symbolic`).
 ///
-/// **EVERY ENTRY MUST PARSE UNDER `parse_tm_full`**, which `tests/tm.rs` asserts: these are hand-typed, so
+/// **EVERY ENTRY MUST PARSE UNDER `parse_tm_file`**, which `tests/tm.rs` asserts: these are hand-typed, so
 /// nothing else establishes that they are TM at all. That constraint is why each carries a `tapes`
 /// line, a `start` line and a reachable state rather than being a bare fragment.
 ///
 /// Between them they reach every pattern in `queries/highlights.scm`
-/// (`every_tm_query_pattern_fires_over_the_corpus`). Four of those patterns — `encoding`'s operand,
-/// `result`'s operand, a `tape` line's packed run, and `@comment` — are reachable ONLY from a headered
-/// file, so a corpus of header-less machines would leave them at zero coverage with every other test
-/// still green. That is the gap `every_query_pattern_fires` on `Grammar` catches. Two
-/// more — a stage name and a two-symbol code's symbols — are reachable only from a REDUCED file.
+/// (`every_tm_query_pattern_fires_over_the_corpus`). Some patterns are reachable ONLY from a headered file, some
+/// only from a REDUCED one and some only from a SYMBOLIC one, so a corpus without one of those would leave its
+/// patterns at zero coverage with every other test still green.
 ///
-/// The last three entries are design §6.3's residue: comment positions the differential cannot
-/// reach, so they have no differential authority and rest on this corpus plus `tree-sitter test`.
+/// Some entries are what no printer writes and `parse_tm_file` reads, so the differential cannot reach
+/// them and they rest on this corpus plus `tree-sitter test`: the comment positions that §6.3 of
+/// `docs/superpowers/specs/2026-08-20-tree-sitter-grammars-design.md` leaves outside the differential, and a
+/// symbolic file whose words stand in an order or a spacing the printer does not use.
 pub const CORPUS: &[(&str, &str)] = &[
     ("a minimal machine", "tapes 1\nstart s\n\nstate s: accept\n"),
     (
@@ -68,7 +74,7 @@ pub const CORPUS: &[(&str, &str)] = &[
         "tapes 10\nstart s\nversion 1\nencoding unary\nwidth 4\nslots 1\nresult List<List<Nat>>\ntape 9 #\n\nstate s: accept\n",
     ),
     (
-        "a function result type with every part",
+        "a list of functions, each of which takes and gives a function, as the result type",
         "tapes 1\nstart s\nversion 1\nencoding unary\nwidth 4\nslots 1\nresult List<((Nat) -> Nat, Bool) -> () -> Unit>\n\nstate s: accept\n",
     ),
     // A REDUCED HEADER, `version 2` with `reduced` and `steps` after `result`. Its stage list has a comma
@@ -91,9 +97,17 @@ pub const CORPUS: &[(&str, &str)] = &[
         "type declarations, generic, recursive and a record",
         "tapes 1\nstart s\nversion 1\nencoding unary\nwidth 4\nslots 1\nresult (Tree<Nat>, P<Bool>)\nstruct P<T> { x: Nat, y: (T) -> Option<T> }\nenum Option<T> { None, Some(T) }\nenum Tree<T> { Leaf, Node(Tree<T>, T, Tree<T>) }\n\nstate s: accept\n",
     ),
-    // ---- design §6.3's residue: nothing in this project's pipeline emits any of these ----
+    (
+        "a string and a list of characters as result types",
+        "tapes 1\nstart s\nversion 1\nencoding binary\nwidth 4\nslots 1\nresult (String) -> List<Char>\n\nstate s: accept\n",
+    ),
+    (
+        "an Int result type",
+        "tapes 1\nstart s\nversion 1\nencoding binary\nwidth 4\nslots 1\nresult Int\n\nstate s: accept\n",
+    ),
+    // ---- comment positions that nothing in this project's pipeline emits ----
     ("a whole-line comment", "; what this machine does\ntapes 1\nstart s\n\nstate s: accept\n"),
-    // `; stack` is the third residue shape and it is the subtlest: unlike the other two, the
+    // `; stack` is the third such position and it is the subtlest: unlike the other two, the
     // PRINTER would happily write it — `tape_name` names indices 2, 3 and 4 `stack`, `heap` and
     // `box`. It is unreachable in practice because those three tapes start empty and
     // `TmHeader::new` drops empty tapes, so `run_tm_described` never produces a `tape 2` line at
@@ -107,13 +121,18 @@ pub const CORPUS: &[(&str, &str)] = &[
         "a trailing comment on lines the printer never writes one on",
         "tapes 1  ; how many\nstart s  ; where it begins\n\nstate s:  ; the only state\n  [*] -> write [*], move [S], goto s  ; and its only rule\n",
     ),
+    // ---- symbolic files, whose printer writes no comment, one order of the lines and one spacing ----
     (
-        "a string and a list of characters as result types",
-        "tapes 1\nstart s\nversion 1\nencoding binary\nwidth 4\nslots 1\nresult (String) -> List<Char>\n\nstate s: accept\n",
+        "a comment after every kind of line of a symbolic file",
+        "; doubles\nversion 3 ; v\nencoding symbolic ; e\nreg-tapes 2 ; two\narithmetic nat 64-bit saturating, int 64-bit checked, division by 0 checked ; a\nresult P<Nat> ; r\nstruct P<T> { x: T } ; d\ntapes rr shared(r0 a0) stack ; t\nstart s ; s\n\nstate s: ; first\n  ; why\n  if stack == _ and rr > 1 -> rr := rr * 2, goto t ; rule\nstate t: accept ; last\n",
     ),
     (
-        "an Int result type",
-        "tapes 1\nstart s\nversion 1\nencoding binary\nwidth 4\nslots 1\nresult Int\n\nstate s: accept\n",
+        "a symbolic header out of order, its shared tape spaced out",
+        "tapes heap shared ( r0 rr ) box\nstart s\nresult Nat\narithmetic nat 64-bit saturating, int 64-bit checked, division by 0 checked\nreg-tapes 1\nencoding symbolic\nversion 3\nstate s: accept\n",
+    ),
+    (
+        "a guard before its tests, moves before writes, and no space where none is needed",
+        "version 3\nencoding symbolic\nreg-tapes 2\narithmetic nat 64-bit saturating, int 64-bit checked, division by 0 checked\nresult Int\ntapes rr r0 stack heap box\nstart s\nstate s:\n if(r0 +i 1)>i -3 and stack is number and box == # -> move heap R,stack := _,r0 := i2n(n2i(r0)+i 1),goto t\nif stack == _ and(r0)-> goto t\nstate t:\n",
     ),
 ];
 
@@ -153,7 +172,7 @@ pub static TM: Grammar = Grammar {
 /// `None` when the program does not lower.
 ///
 /// **SEVEN CLASSES, NOT NINE.** This is `print_tm_mapped`, so no `Comment` and no `Ident` can appear
-/// in what it returns — use `printed_machine_with_header` for those. Design §6.3.
+/// in what it returns — use `printed_machine_with_header` for those.
 ///
 /// **THIS MUST NOT SIMULATE.** The pipeline stops at `lower_tm`, which builds a `Machine`, and
 /// `print_tm_mapped`, which prints one. Simulation is the TM-side analogue of the reduction the λ
@@ -165,10 +184,10 @@ pub static TM: Grammar = Grammar {
 ///
 /// **Lowering is allowed to fail and that is not this function's failure to report** — `lower_rxm`
 /// returns `Result` because `LowerError` outcomes are expected for some programs. Callers filter on
-/// `None`. The filter is real; design §11.5 says what actually needs sizing.
+/// `None`.
 ///
 /// `Unary::at(8)` rather than the default width: the field width is not what this corpus is about,
-/// and a narrow one keeps a printed machine at roughly 19 KB instead of considerably more.
+/// and a program that makes a box gets states for each cell of a field, so a narrow one prints less.
 #[must_use]
 pub fn printed_machine(src: &str) -> Option<(String, Vec<(Span, TokenClass)>)> {
     let (program, _diagnostics) = redextape_core::parser::parse(src);
@@ -181,7 +200,7 @@ pub fn printed_machine(src: &str) -> Option<(String, Vec<(Span, TokenClass)>)> {
 
 /// Lower a mini-language program and print it WITH a header, or `None` when it does not run.
 ///
-/// **THIS IS THE ONLY PATH IN THIS CRATE THAT REACHES `Comment` AND `Ident`.**
+/// A symbolic machine is `printed_symbolic`'s, at a tape per register. The rest is about a char machine's file.
 ///
 /// **IT SIMULATES, AND THAT IS PERMITTED HERE FOR EXACTLY THREE REASONS.** `run_tm_described` lowers,
 /// fits the field width, RUNS the machine under `TM_DEFAULT_CAPS`, and hands back a `DescribedRun`
@@ -193,25 +212,49 @@ pub fn printed_machine(src: &str) -> Option<(String, Vec<(Span, TokenClass)>)> {
 /// `TM_DEFAULT_CAPS`, a FIXED hand-chosen program list (`HEADERED_CORPUS`), and small programs only.
 /// **No generated program may reach this function.**
 ///
-/// **WHAT IT ACTUALLY REACHES.** Every entry yields all nine classes. `Unary` yields ONE
+/// **WHAT IT ACTUALLY REACHES.** Every char entry yields all nine classes. `Unary` yields ONE
 /// `Comment` span (`; reg`; `Unary::init_work()` is empty, so there is no `tape 1` line) and `Binary`
 /// yields TWO (`; reg`, `; work`). Tapes 2-4 — `stack`, `heap`, `box` — start empty and
-/// `TmHeader::new` drops empty tapes, so `; stack`, `; heap` and `; box` are unreachable from here and
-/// stay in §6.3's residue alongside the whole-line comment.
+/// `TmHeader::new` drops empty tapes, so `; stack`, `; heap` and `; box` are unreachable from here, as the
+/// whole-line comment is.
 #[must_use]
-pub fn printed_machine_with_header(src: &str, kind: EncodingKind) -> Option<(String, Vec<(Span, TokenClass)>)> {
-    let d = described(src, kind)?;
+pub fn printed_machine_with_header(src: &str, kind: MachineKind) -> Option<(String, Vec<(Span, TokenClass)>)> {
+    let encoding = match kind {
+        MachineKind::Unary => EncodingKind::Unary,
+        MachineKind::Binary => EncodingKind::Binary,
+        MachineKind::Symbolic => return printed_symbolic(src, RegTapes::Auto),
+    };
+    let d = described(src, encoding)?;
     Some(redextape_core::tm::print_tm_with_mapped(&d.machine, &d.header))
+}
+
+/// Lower a mini-language program to a symbolic machine with `reg_tapes` register tapes and print it with its
+/// classification, or `None` when the program does not type or lower.
+///
+/// A count below the number of registers the program names puts some of them on one tape, which is the only
+/// way a lowered machine's `tapes` line lists `shared(...)`. It simulates nothing: the header needs the
+/// result's type and not a run.
+#[must_use]
+pub fn printed_symbolic(src: &str, reg_tapes: RegTapes) -> Option<(String, Vec<(Span, TokenClass)>)> {
+    let (core, result) = core_and_type(src)?;
+    let program = redextape_core::tm::lower_program(&core).ok()?;
+    let lowering = redextape_core::tm::symbolic::lower_for(&program, OptConfig::default(), reg_tapes).ok()??;
+    Some(redextape_core::tm::symbolic::print_symbolic_mapped(&lowering.machine, &result))
 }
 
 /// `src`'s described run under `kind`, or `None` when it does not parse, type or lower: the one place
 /// the two corpus builders that simulate reach `run_tm_described`.
 fn described(src: &str, kind: EncodingKind) -> Option<redextape_core::tm::DescribedRun> {
+    let (core, result) = core_and_type(src)?;
+    redextape_core::tm::run_tm_described(&core, kind, result, redextape_core::tm::TM_DEFAULT_CAPS).ok()
+}
+
+/// `src` desugared, and the type of its result, or `None` when it does not parse or type.
+pub(crate) fn core_and_type(src: &str) -> Option<(Core, Ty)> {
     let (program, _diagnostics) = redextape_core::parser::parse(src);
     let program = program?;
     let result = redextape_core::typeck::result_type(&program).ok()?;
-    let core = redextape_core::desugar::desugar(&program);
-    redextape_core::tm::run_tm_described(&core, kind, result, redextape_core::tm::TM_DEFAULT_CAPS).ok()
+    Some((redextape_core::desugar::desugar(&program), result))
 }
 
 /// Lower a mini-language program, reduce its run through `stages`, and print the reduced file with its
@@ -227,24 +270,37 @@ pub fn printed_reduced(src: &str, stages: &[StageKind]) -> Option<(String, Vec<(
     Some(redextape_core::tm::print_tm_with_mapped(&machine, &header))
 }
 
-/// The FIXED list of programs the headered corpus is built from, with the encoding each is printed
-/// under. Fixed rather than generated because `printed_machine_with_header` simulates — see its doc.
+/// The FIXED list of programs the headered corpus is built from, with the kind of machine each is printed
+/// as. Fixed rather than generated because `printed_machine_with_header` simulates — see its doc.
 ///
 /// **AT LEAST ONE `Binary` ENTRY IS LOAD-BEARING.** `Unary::init_work()` is empty, so a `Unary`-only
 /// list would carry exactly one `Comment` span per entry and would never exercise a second `tape`
 /// line at all.
 ///
-/// The last two are function-valued, so their headers name function types the way `emit` writes them.
-///
-/// Only unary and binary have a `.tm` text form, so the symbolic machine has no entry.
-pub const HEADERED_CORPUS: &[(&str, EncodingKind)] = &[
-    ("1 + 2", EncodingKind::Unary),
-    ("1 + 2", EncodingKind::Binary),
-    ("3 - 5", EncodingKind::Binary),
-    ("if 2 > 1 { 10 } else { 20 }", EncodingKind::Unary),
-    ("cons(1, cons(2, nil))", EncodingKind::Binary),
-    ("|x| x + 1", EncodingKind::Unary),
-    ("|x, y| x + y", EncodingKind::Binary),
+/// The last two programs are function-valued, so their headers name function types the way `emit` writes
+/// them. Every program is printed as a symbolic machine too.
+pub const HEADERED_CORPUS: &[(&str, MachineKind)] = &[
+    ("1 + 2", MachineKind::Unary),
+    ("1 + 2", MachineKind::Binary),
+    ("1 + 2", MachineKind::Symbolic),
+    ("3 - 5", MachineKind::Binary),
+    ("3 - 5", MachineKind::Symbolic),
+    ("if 2 > 1 { 10 } else { 20 }", MachineKind::Unary),
+    ("if 2 > 1 { 10 } else { 20 }", MachineKind::Symbolic),
+    ("cons(1, cons(2, nil))", MachineKind::Binary),
+    ("cons(1, cons(2, nil))", MachineKind::Symbolic),
+    ("|x| x + 1", MachineKind::Unary),
+    ("|x| x + 1", MachineKind::Symbolic),
+    ("|x, y| x + y", MachineKind::Binary),
+    ("|x, y| x + y", MachineKind::Symbolic),
+];
+
+/// Programs whose symbolic machine is printed at the given number of register tapes, each fewer than the
+/// registers the program names, so that a real machine's `tapes` line lists `shared(...)` and its rules read,
+/// write and move that tape. `HEADERED_CORPUS` prints a tape per register, which has none.
+pub const SHARED_CORPUS: &[(&str, usize)] = &[
+    ("fn add1(x) { x + 1 } [3, 1, 2, 5, 4].map(add1)", 2),
+    ("fn fib(n) { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } } fib(10)", 2),
 ];
 
 /// The FIXED list of reduced files the headered leg compares too, as a program and its stages: `3 - 5`

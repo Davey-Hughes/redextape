@@ -13,12 +13,12 @@ use std::path::Path;
 use redextape_core::core::{BinOp, Core};
 use redextape_core::language::Language;
 use redextape_core::tm::symbolic::{
-    Cell, Lowering, MAX_REG_TAPES, RegTapes, RegTapesError, SymbolicRun, TapeRole, lower, lower_with,
+    Cell, Lowering, MAX_REG_TAPES, RegTapes, RegTapesError, SymbolicRun, TapeRole, lower, lower_for, lower_with,
     resolve_reg_tapes, run_symbolic, run_symbolic_program, run_symbolic_program_with, simulate,
 };
 use redextape_core::tm::{
-    DEFAULT_CAPS as RXM_CAPS, FrameMode, Instr, MAX_TAPES, OptConfig, OptPass, Program, Reg, RxmForm, RxmRun, TmCaps,
-    TmStatus, decode_rxm_reason, lower_program_as, run_rxm,
+    DEFAULT_CAPS as RXM_CAPS, FrameMode, Instr, MAX_TAPES, OptConfig, OptLevel, OptPass, Program, Reg, RxmForm, RxmRun,
+    TmCaps, TmStatus, decode_rxm_reason, lower_program_as, run_rxm,
 };
 use redextape_core::trace::{RxmCursor, RxmStatus, WordTag};
 use redextape_core::value::Value;
@@ -110,6 +110,8 @@ const VARIANTS: [&str; 20] = [
 
 /// A program and the name its failures are reported under.
 type Named = (String, Program);
+/// A program, its name, and the passes that wrote it.
+type Lowered = (String, Program, OptConfig);
 /// A program that faults, with the pc of the instruction that faults.
 type Faulting = (String, Program, usize);
 
@@ -131,27 +133,32 @@ fn operands(i: &Instr) -> Vec<Reg> {
     }
 }
 
-/// The register tape count `Auto` gives `p`, which is a tape per register for every program here but
-/// map-fold as built.
-fn auto(p: &Program) -> usize {
-    resolve_reg_tapes(p, RegTapes::Auto).unwrap()
+/// The register tape count `Auto` gives `p`, lowered under `config`, which is a tape per register for every
+/// program here but map-fold as built.
+fn auto(p: &Program, config: OptConfig) -> usize {
+    resolve_reg_tapes(p, config, RegTapes::Auto).unwrap()
 }
 
-fn lower_auto(p: &Program) -> Lowering {
-    lower(p, auto(p)).unwrap()
+fn lower_auto(p: &Program, config: OptConfig) -> Lowering {
+    lower_for(p, config, RegTapes::Auto).unwrap().unwrap()
 }
 
 fn run_auto(p: &Program, caps: TmCaps) -> SymbolicRun {
     run_symbolic_program(p, RegTapes::Auto, caps).unwrap()
 }
 
-/// `p` run with `ask`'s register tapes and `mode`'s `Call` frames.
-fn run_in(p: &Program, ask: RegTapes, mode: FrameMode, caps: TmCaps) -> SymbolicRun {
+/// The config that changes only the `Call` frames, to `mode`'s.
+fn framed(mode: FrameMode) -> OptConfig {
     let mut config = OptConfig::default();
     if mode == FrameMode::LiveLocs {
         config.enable(OptPass::LiveFrames);
     }
-    run_symbolic_program_with(p, config, ask, caps).unwrap()
+    config
+}
+
+/// `p` run with `ask`'s register tapes and `mode`'s `Call` frames.
+fn run_in(p: &Program, ask: RegTapes, mode: FrameMode, caps: TmCaps) -> SymbolicRun {
+    run_symbolic_program_with(p, framed(mode), ask, caps).unwrap()
 }
 
 fn core_of(src: &str) -> Core {
@@ -170,8 +177,15 @@ fn named(name: &str, p: Program) -> (String, Program) {
     (name.to_string(), p)
 }
 
-fn source_programs() -> Vec<Named> {
-    SOURCES.iter().flat_map(|src| FORMS.map(|form| (format!("{src} ({form:?})"), rxm_of(src, form)))).collect()
+fn source_programs() -> Vec<Lowered> {
+    let lowered =
+        |src, form: RxmForm| (format!("{src} ({form:?})"), rxm_of(src, form), OptConfig::for_level(form.level()));
+    SOURCES.iter().flat_map(|src| FORMS.map(|form| lowered(src, form))).collect()
+}
+
+/// Programs no pass has touched.
+fn as_built(programs: Vec<Named>) -> impl Iterator<Item = Lowered> {
+    programs.into_iter().map(|(name, p)| (name, p, OptConfig::default()))
 }
 
 /// A `jz` on `v`: 0 takes the branch and anything else falls through.
@@ -456,19 +470,19 @@ fn edge_programs() -> (Vec<Named>, Vec<Faulting>) {
 }
 
 /// Every hand-built and source program the tests below run.
-fn every_program() -> Vec<Named> {
+fn every_program() -> Vec<Lowered> {
     let (reads, faults) = edge_programs();
     let faulting = fault_programs().into_iter().chain(faults).map(|(name, p, _)| (name, p));
-    source_programs()
+    let hand_built = instruction_programs()
         .into_iter()
-        .chain(instruction_programs())
         .chain(box_programs())
         .chain(saturation_programs())
         .chain(signed_edge_programs())
         .chain(overflow_programs())
         .chain(reads)
         .chain(faulting)
-        .collect()
+        .collect();
+    source_programs().into_iter().chain(as_built(hand_built)).collect()
 }
 
 /// Why `p` does not run to `run_rxm`'s outcome on the symbolic machine with `ask`'s register tapes, or
@@ -493,7 +507,7 @@ fn not_spinning(name: &str, p: &Program, pc: usize, ask: RegTapes) -> Option<Str
     let want = format!("pc{pc}.fault");
     FRAMES.into_iter().find_map(|mode| {
         let run = run_in(p, ask, mode, FAULT_CAPS);
-        let lowered = lower_with(p, resolve_reg_tapes(p, ask).unwrap(), mode).unwrap();
+        let lowered = lower_for(p, framed(mode), ask).unwrap().unwrap();
         let end = simulate(&lowered.machine, FAULT_CAPS, &mut |_| {});
         let state = &lowered.machine.states[end.state as usize].name;
         let spun = matches!(run, SymbolicRun::HitCap) && end.status == TmStatus::HitCap && *state == want;
@@ -603,18 +617,20 @@ fn signed_edges_end_as_rxm_does() {
 fn a_machine_has_one_overflow_state_when_it_can_overflow() {
     let two = vec![Li(Loc(0), 1), NatToInt(Loc(0), Loc(0)), Bin(BinOp::IAdd, Rr, Loc(0), Loc(0)), Halt];
     for (p, count) in [(prog(two, &[]), 1), (nat_of(3), 0), (jz_on(1), 0)] {
-        let states = lower_auto(&p).machine.states;
+        let states = lower_auto(&p, OptConfig::default()).machine.states;
         let overflow: Vec<_> = states.iter().filter(|s| s.name == "overflow").collect();
         assert_eq!(overflow.len(), count, "{:?}", p.code);
         assert!(overflow.iter().all(|s| !s.accept && s.rules.is_empty()), "{:?}", p.code);
     }
 }
 
-/// `rr`'s cell is an `Int` exactly where rxm tags `rr` signed, in every program that runs.
+/// `rr`'s cell holds rxm's word in every program that runs, and is an `Int` only where rxm tags `rr` signed,
+/// and always there for a negative number. A signed number from 0 up can be a `Nat`, because a machine has one
+/// spelling for a literal and only a negative one is an `IntLit`, so there the words are what is compared.
 #[test]
-fn a_signed_result_is_a_signed_cell() {
+fn a_negative_result_is_a_signed_cell() {
     let rr_cell = |p: &Program| {
-        let lowered = lower_auto(p);
+        let lowered = lower_auto(p, OptConfig::default());
         let end = simulate(&lowered.machine, CAPS, &mut |_| {});
         let (tape, cell) = lowered.machine.reg_cell(Rr).unwrap();
         end.tapes[tape].cell(cell)
@@ -627,15 +643,20 @@ fn a_signed_result_is_a_signed_cell() {
         }
         other => panic!("{other:?}"),
     }
+    assert_eq!(rr_cell(&prog(vec![LiInt(Rr, 3), Halt], &[])), Cell::Nat(3));
     let mut wrong = Vec::new();
     for (name, p) in instruction_programs().into_iter().chain(signed_edge_programs()) {
         let mut cursor = RxmCursor::new(&p, RXM_CAPS);
         while cursor.next().is_some() {}
         let signed = cursor.rr_tag() == WordTag::Signed;
-        let want = if signed { Cell::Int(cursor.rr().cast_signed()) } else { Cell::Nat(cursor.rr()) };
         let got = rr_cell(&p);
-        if got != want {
-            wrong.push(format!("{name}: {got:?}, want {want:?}"));
+        let tagged = match got {
+            Cell::Int(_) => signed,
+            Cell::Nat(n) => !signed || n.cast_signed() >= 0,
+            Cell::Blank | Cell::Mark => false,
+        };
+        if !tagged || got.word() != Some(cursor.rr()) {
+            wrong.push(format!("{name}: {got:?}, want {} (signed: {signed})", cursor.rr()));
         }
     }
     assert_none(wrong);
@@ -673,7 +694,8 @@ fn every_cap_below_the_run_is_hit_cap() {
 #[test]
 fn sum_3_optimized_takes_55_steps() {
     let p = rxm_of(SUM_3, RxmForm::Optimized);
-    let tapes: Vec<String> = lower_auto(&p).machine.tapes.iter().map(TapeRole::name).collect();
+    let config = OptConfig::for_level(OptLevel::O2);
+    let tapes: Vec<String> = lower_auto(&p, config).machine.tapes.iter().map(TapeRole::name).collect();
     assert_eq!(tapes, ["rr", "r0", "r1", "r2", "a0", "pairs", "boxes", "work", "stack", "heap", "box"]);
     let RxmRun::Ran(want) = run_rxm(&p, RXM_CAPS) else { panic!("sum(3) faults in rxm") };
     let live = run_symbolic(&core_of(SUM_3), RxmForm::Optimized, RegTapes::Auto, CAPS).unwrap();
@@ -683,10 +705,11 @@ fn sum_3_optimized_takes_55_steps() {
 
 #[test]
 fn pc_entries_follow_rxm() {
-    let programs = source_programs().into_iter().chain(instruction_programs()).chain(box_programs());
+    let hand_built = instruction_programs().into_iter().chain(box_programs()).collect();
+    let programs = source_programs().into_iter().chain(as_built(hand_built));
     let wrong = programs
-        .filter_map(|(name, p)| {
-            let (rxm, entered) = (rxm_pcs(&p), entered_pcs(&lower_auto(&p)));
+        .filter_map(|(name, p, config)| {
+            let (rxm, entered) = (rxm_pcs(&p), entered_pcs(&lower_auto(&p, config)));
             let apart = rxm.iter().zip(&entered).position(|(a, b)| a != b).unwrap_or(rxm.len().min(entered.len()));
             (rxm != entered).then(|| {
                 format!(
@@ -704,8 +727,8 @@ fn pc_entries_follow_rxm() {
 fn every_lowered_machine_is_a_turing_machine() {
     let wrong = every_program()
         .iter()
-        .filter_map(|(name, p)| {
-            let errs = lower_auto(p).machine.validate();
+        .filter_map(|(name, p, config)| {
+            let errs = lower_auto(p, *config).machine.validate();
             (!errs.is_empty()).then(|| format!("{name}: {errs:?}"))
         })
         .collect();
@@ -718,8 +741,8 @@ fn every_lowered_machine_is_a_turing_machine() {
 #[test]
 fn register_instructions_take_one_step() {
     let mut wrong = Vec::new();
-    for (name, p) in every_program() {
-        let lowered = lower_auto(&p);
+    for (name, p, config) in every_program() {
+        let lowered = lower_auto(&p, config);
         let states = &lowered.machine.states;
         let ends: BTreeSet<u32> = (0..states.len() as u32)
             .filter(|&s| {
@@ -787,8 +810,9 @@ fn billing_errors(name: &str, lowered: &Lowering) -> Vec<String> {
 /// Each state is billed as its name says, as `billing_errors` checks.
 #[test]
 fn states_are_billed_to_the_instruction_that_built_them() {
-    let wrong = every_program().iter().flat_map(|(name, p)| billing_errors(name, &lower_auto(p))).collect();
-    assert_none(wrong);
+    let programs = every_program();
+    let billed = |(name, p, config): &Lowered| billing_errors(name, &lower_auto(p, *config));
+    assert_none(programs.iter().flat_map(billed).collect());
 }
 
 /// A program naming `rr` and four more registers, so five in all.
@@ -799,24 +823,63 @@ fn five_registers() -> Program {
 #[test]
 fn resolve_reg_tapes_bounds() {
     let five = five_registers();
-    let resolved = [RegTapes::Auto, RegTapes::Count(3), RegTapes::Count(58)].map(|ask| resolve_reg_tapes(&five, ask));
+    let resolve = |p: &Program, ask| resolve_reg_tapes(p, OptConfig::default(), ask);
+    let resolved = [RegTapes::Auto, RegTapes::Count(3), RegTapes::Count(58)].map(|ask| resolve(&five, ask));
     assert_eq!(resolved, [Ok(5), Ok(3), Ok(5)]);
     let mut wide: Vec<Instr> = (0..=97).map(|k| Li(Loc(k), u64::from(k))).collect();
     wide.extend([Mov(Rr, Loc(97)), Halt]);
     let wide = prog(wide, &[]);
-    assert_eq!(resolve_reg_tapes(&wide, RegTapes::Auto), Ok(58));
+    assert_eq!(resolve(&wide, RegTapes::Auto), Ok(58));
     assert_eq!(MAX_REG_TAPES, 58);
     for asked in [0, 59] {
-        assert_eq!(resolve_reg_tapes(&five, RegTapes::Count(asked)), Err(RegTapesError::OutOfRange { asked }));
+        assert_eq!(resolve(&five, RegTapes::Count(asked)), Err(RegTapesError::OutOfRange { asked }));
         assert_eq!(run_symbolic_program(&five, RegTapes::Count(asked), CAPS), Err(RegTapesError::OutOfRange { asked }));
     }
     // An `Error`, so a flag parser can pass it on as one.
     let says: Box<dyn std::error::Error> = Box::new(RegTapesError::OutOfRange { asked: 59 });
     assert_eq!(says.to_string(), "the register tape count must be between 1 and 58, not 59");
     // More registers than the cap: `Auto` builds a machine of `MAX_TAPES` tapes, which runs as rxm does.
-    let machine = lower(&wide, auto(&wide)).unwrap().machine;
+    let machine = lower_auto(&wide, OptConfig::default()).machine;
     assert_eq!((machine.tapes.len(), machine.validate()), (MAX_TAPES, Vec::<String>::new()));
     assert_none(apart_from_rxm("98 Locs", &wide, RegTapes::Auto).into_iter().collect());
+}
+
+/// `RegTapes::parse` takes `auto` and every count `resolve_reg_tapes` does, in digits alone, and nothing else: 0
+/// is not a spelling of `auto`, as it is for `--field-width`. Zeros in front of a count are read as if they were
+/// not there, as `--field-width` and a file's `reg-tapes` line read them.
+#[test]
+fn reg_tapes_parse_takes_auto_and_the_counts_in_range() {
+    assert_eq!(RegTapes::parse("auto"), Some(RegTapes::Auto));
+    for n in 0..=MAX_REG_TAPES + 1 {
+        let resolves = resolve_reg_tapes(&five_registers(), OptConfig::default(), RegTapes::Count(n)).is_ok();
+        assert_eq!(RegTapes::parse(&n.to_string()), resolves.then_some(RegTapes::Count(n)), "{n}");
+    }
+    for (zeros, n) in [("05", 5), ("0058", 58)] {
+        assert_eq!(RegTapes::parse(zeros), Some(RegTapes::Count(n)), "{zeros:?}");
+    }
+    for bad in ["", "Auto", "-1", "x", "3.0", "18446744073709551616", "+5", "+0", "00", "059", " 5"] {
+        assert_eq!(RegTapes::parse(bad), None, "{bad:?}");
+    }
+}
+
+/// `lower_for` is `lower_with` at the count `resolve_reg_tapes` gives and in the frames the config picks, on
+/// a program whose machine both of them change.
+#[test]
+fn lower_for_takes_its_count_and_its_frames_from_the_request() {
+    let p = nested_calls(Ret);
+    for mode in FRAMES {
+        let registers = auto(&p, framed(mode));
+        assert_ne!(lower_with(&p, 1, mode), lower_with(&p, registers, mode), "{mode:?}");
+        for (ask, count) in
+            [(RegTapes::Auto, registers), (RegTapes::Count(1), 1), (RegTapes::Count(MAX_REG_TAPES), registers)]
+        {
+            assert_eq!(lower_for(&p, framed(mode), ask), Ok(lower_with(&p, count, mode)), "{ask:?} in {mode:?}");
+        }
+        let none = RegTapes::Count(0);
+        assert_eq!(lower_for(&p, framed(mode), none), Err(RegTapesError::OutOfRange { asked: 0 }), "{mode:?}");
+    }
+    let [full, live] = FRAMES.map(|mode| lower_for(&p, framed(mode), RegTapes::Auto));
+    assert_ne!(full, live, "the two frame layouts must differ here");
 }
 
 /// A count out of range is refused before anything lowers, so a program with no rxm lowering is refused
@@ -867,13 +930,17 @@ enum End {
 #[test]
 fn every_tape_count_gives_the_same_outcome() {
     let (reads, edge_faults) = edge_programs();
-    let running = source_programs().into_iter().chain(instruction_programs()).chain(box_programs());
-    let running = running.chain(reads).chain(signed_edge_programs()).map(|(name, p)| (name, p, End::Runs));
-    let faulting = fault_programs().into_iter().chain(edge_faults).map(|(name, p, pc)| (name, p, End::Spins(pc)));
-    let overflowing = overflow_programs().into_iter().map(|(name, p)| (name, p, End::Overflows));
+    let hand_built =
+        instruction_programs().into_iter().chain(box_programs()).chain(reads).chain(signed_edge_programs());
+    let running = source_programs().into_iter().chain(as_built(hand_built.collect()));
+    let running = running.map(|(name, p, config)| (name, p, config, End::Runs));
+    let no_passes = OptConfig::default();
+    let faulting = fault_programs().into_iter().chain(edge_faults);
+    let faulting = faulting.map(|(name, p, pc)| (name, p, no_passes, End::Spins(pc)));
+    let overflowing = overflow_programs().into_iter().map(|(name, p)| (name, p, no_passes, End::Overflows));
     let mut wrong = Vec::new();
-    for (name, p, end) in running.chain(faulting).chain(overflowing) {
-        let registers = auto(&p);
+    for (name, p, config, end) in running.chain(faulting).chain(overflowing) {
+        let registers = auto(&p, config);
         assert!(registers < MAX_REG_TAPES, "{name}: {registers} registers, so Auto may have capped them");
         for n in 1..=registers + 1 {
             let at = format!("{name} at {n}");
@@ -897,11 +964,12 @@ fn every_tape_count_gives_the_same_outcome() {
 /// still entered once each time instruction `i` runs, and every state is billed as its name says.
 #[test]
 fn pc_entries_and_billing_hold_at_every_tape_count() {
-    let programs = source_programs().into_iter().chain(instruction_programs()).chain(box_programs());
+    let hand_built = instruction_programs().into_iter().chain(box_programs()).collect();
+    let programs = source_programs().into_iter().chain(as_built(hand_built));
     let mut wrong = Vec::new();
-    for (name, p) in programs {
+    for (name, p, config) in programs {
         let rxm = rxm_pcs(&p);
-        for (n, mode) in (1..=auto(&p)).flat_map(|n| FRAMES.map(|mode| (n, mode))) {
+        for (n, mode) in (1..=auto(&p, config)).flat_map(|n| FRAMES.map(|mode| (n, mode))) {
             let (at, lowered) = (format!("{name} at {n} in {mode:?}"), lower_with(&p, n, mode).unwrap());
             if entered_pcs(&lowered) != rxm {
                 wrong.push(format!("{at}: the machine's pcs are not rxm's"));
@@ -978,7 +1046,7 @@ fn map_fold_as_built_shares_a_tape() {
     let mut named: BTreeSet<String> = p.code.iter().flat_map(operands).map(|r| format!("{r:?}")).collect();
     named.insert(format!("{Rr:?}"));
     assert!(named.len() > MAX_REG_TAPES, "map-fold as built names {} registers, within the cap", named.len());
-    let machine = lower(&p, auto(&p)).unwrap().machine;
+    let machine = lower_auto(&p, OptConfig::default()).machine;
     assert!(lower(&p, MAX_TAPES).unwrap().machine == machine, "a count past the cap lowers as the cap does");
     let placed: usize = machine
         .tapes
@@ -1048,7 +1116,7 @@ fn a_live_loc_frame_holds_what_the_call_site_reads_after_it() {
         let cells = &end.tapes[tape];
         (0..cells.head()).map(|k| cells.cell(k).word().unwrap()).collect::<Vec<u64>>()
     };
-    for n in 1..=auto(&stopped) {
+    for n in 1..=auto(&stopped, OptConfig::default()) {
         assert_eq!(stack(n, FrameMode::FullBank), [0, 4, 5, 6, 1, 8, 5, 6], "at {n}");
         assert_eq!(stack(n, FrameMode::LiveLocs), [4, 6, 0, 5, 1], "at {n}");
     }
@@ -1071,7 +1139,7 @@ fn live_frames_that_save_every_loc_are_full_bank_frames() {
     let code =
         vec![Li(Loc(0), 4), Call("f".into()), Call("f".into()), Bin(BinOp::Add, Rr, Rr, Loc(0)), Halt, Li(Rr, 1), Ret];
     let p = prog(code, &[("f", 5)]);
-    for n in 1..=auto(&p) {
+    for n in 1..=auto(&p, OptConfig::default()) {
         assert_eq!(lower_with(&p, n, FrameMode::LiveLocs), lower(&p, n), "at {n}");
     }
 }
@@ -1091,7 +1159,7 @@ fn live_frames_fall_back_at_the_state_ceiling() {
         prog(code, &[("f", f)])
     };
     let fits = calls_keeping_all_but_one(9);
-    assert_eq!(auto(&fits), MAX_REG_TAPES);
+    assert_eq!(auto(&fits, OptConfig::default()), MAX_REG_TAPES);
     let live = lower_with(&fits, MAX_REG_TAPES, FrameMode::LiveLocs);
     assert!(live != lower(&fits, MAX_REG_TAPES), "at 9 calls the frames are live-`Loc`");
     let over = calls_keeping_all_but_one(9_000);

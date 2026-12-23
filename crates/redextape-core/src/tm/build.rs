@@ -190,9 +190,9 @@ impl Builder {
     ///
     /// Every gadget that writes a number into a fixed-width field (a value into the REG bank or the BOX
     /// tape, a call site's return tag onto binary's STACK) routes its "this does not fit" case here, rather
-    /// than allocating a fault state of its own as the nil/dangling DEREF faults do. Those spin to a cap on purpose (matching λ's Ω and the reference's
-    /// `Runtime`); an overflow is a different thing — the program is fine, the tape is too narrow — and
-    /// the caller retries at a wider one, so it must be told apart from divergence.
+    /// than allocating a fault state of its own as the nil/dangling DEREF faults do. Those spin to a cap on purpose
+    /// (matching λ's Ω and the reference's `Runtime`). An overflow may be the tape's fault and not the program's, as
+    /// `TmRun::Overflow` says, and the caller retries at a wider one, so it must be told apart from divergence.
     ///
     /// Callable past `MAX_MACHINE_STATES` (the encoding gadgets call it lazily, not just eagerly like
     /// `lower_tm_all` does), so it must not cache a refused allocation — see the comment inline below.

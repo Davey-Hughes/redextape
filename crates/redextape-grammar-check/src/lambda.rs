@@ -3,7 +3,7 @@
 //!
 //! Model this on `mini.rs`, whose shape this follows, but read the module doc there too:
 //! `@variable.parameter` is `Ident` in the mini-language and `Binder` here, and that is why the
-//! tables are per-grammar rather than shared. Design §5.1.
+//! tables are per-grammar rather than shared.
 
 use crate::grammar::{Grammar, compare_classified};
 use redextape_core::Span;
@@ -73,9 +73,9 @@ pub static LAMBDA: Grammar = Grammar {
 /// Lower a mini-language program to a λ term and print it with its classification, or `None` when the
 /// program does not lower.
 ///
-/// **THE CORPUS THIS FEEDS IS PRODUCED, NOT AUTHORED** — design §4's central asymmetry. The
-/// mini-language has `analysis::classify_source`, a function FROM TEXT TO SPANS, so its differential
-/// can classify any string a human writes. λ has no such function: its only authority is
+/// **THE CORPUS THIS FEEDS IS PRODUCED, NOT AUTHORED.** The mini-language has
+/// `analysis::classify_source`, a function FROM TEXT TO SPANS, so its differential can classify any
+/// string a human writes. λ has no such function: its only authority is
 /// `print_lambda_mapped`, which PRODUCES text and spans TOGETHER rather than accepting either
 /// independently. So a λ corpus entry cannot be hand-typed and then classified — it has to come out of
 /// this pipeline: `parser::parse` -> `desugar::desugar` -> `lambda::lower` -> `print_lambda_mapped`.

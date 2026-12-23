@@ -60771,3 +60771,184 @@ example, and no product code.
 - **The CLI says that a balanced expression tree reaches the state ceiling "from about 6 KB of source".** Unary, which
   `run --backend tm` uses, refuses one of 607 bytes, and binary one of about 1.9 KB. It is product text and older than
   this branch.
+
+#### THE SYMBOLIC TURING MACHINE HAS A `.tm` FORM, A GRAMMAR AND FLAGS, AND THE COMMAND LINE DEFAULTS TO BINARY (2026-12-22 to 2026-12-23 UTC, branch `symbolic-tm-pr2`, branched from `main` at `a4bca3c7` (#344), rebased onto `76ef40fe` (#346), `bb1b2447` (#354) and `16f771ee` (#355))
+
+The second of three PRs for the machine whose cells hold whole numbers. #344 built it inside the core crate. This one
+gives it a text form that `redextape`, the editors and a simulator written elsewhere can read, and puts it on the
+command line. The design is `docs/superpowers/specs/2026-12-18-symbolic-tm-design.md` and the plan
+`docs/superpowers/plans/2026-12-21-symbolic-tm-pr2.md`.
+
+##### WHAT A PERSON SEES
+
+- **`emit --lang tm --encoding symbolic` writes the machine,** one rule to a line. After a header of seven lines,
+  `1 + 2` is:
+
+      $ redextape emit p.rxt --lang tm --encoding symbolic | tail -n 11
+      state pc0:
+        -> r0 := 1, goto pc1
+      state pc1:
+        -> r1 := 2, goto pc2
+      state pc2:
+        -> rr := r0 +i r1, goto pc3
+        -> goto overflow
+      state pc3:
+        -> goto halt
+      state halt: accept
+      state overflow:
+
+  `run` executes such a file and `fmt` formats it, comments kept.
+- **`run --backend tm` takes `--encoding`,** which was `emit`'s alone. With `symbolic`, `run` and `emit` also take
+  `--reg-tapes N|auto`, from 1 to 58. In `redextape.toml`, `emit.encoding` takes `symbolic` and `emit.reg-tapes` is
+  new. A typed flag that the encoding has no use for is refused with exit 2: `--field-width` and `--reduce` with
+  `symbolic`, `--reg-tapes` with the other two. If the encoding came from `emit.encoding`, the message says so.
+- **Binary is the default encoding of `emit --lang tm` and `run --backend tm`,** where it was unary. A program that
+  counts to 300 now prints `300` with no flag. `--encoding unary` gives the machine they gave before.
+- **Overflow messages.** Unary and binary say "the program may be fine" where they said it is, and, when no width was
+  set, name the next encoding to try. They still exit 2. For a pinned width `emit` says "a tape field of width 8", where
+  it said "a 8-cell tape field". The symbolic machine says "integer overflow: a signed number left the 64-bit range"
+  and exits 1. One sentence on the site changes too: at the widest field, 64 cells, a run that overflows ends in "the
+  program may be fine" and not "this is the encoding's limit".
+- **A malformed `state` line says what is wrong with it,** in both forms: `state:pc0:` is told "`state` needs a space
+  after it, not a `:`", `state:` "empty state name", and a bare `state` "expected `state <name>:`". In a unary or
+  binary file all three were an "unrecognized line", and the rules below counted as the state above's. Now those rules
+  belong to no state.
+- **A symbolic file with its `encoding` line missing or misspelt** is told, at `version 3`, to write
+  `encoding symbolic`.
+- **`--field-width +8` is refused,** as is a `+` in `--reg-tapes`: a number is digits alone.
+- **In an editor,** the language server gives the symbolic form diagnostics, formatting, hover, go-to-definition and
+  an outline. Hover puts a rule in words: "when `r1 == 0`", "then goes to `pc7`". The tree-sitter grammar reads and
+  colours both forms.
+
+##### WHAT IT MEASURED
+
+The size of the file that `emit` writes, on 2026-12-23 with this branch on `bb1b2447`, in bytes, with the number of
+states as built. The programs' texts are in `FIXTURES`, in `tests/symbolic_text.rs`. Unary writes `fib(10)` as built
+with a note that its run did not halt within the caps.
+
+| Program | Unary | Binary | Symbolic |
+| --- | --- | --- | --- |
+| `1 + 2`, as built | 79,763 (430 states) | 13,424 (68) | 374 (6) |
+| `1 + 2`, `-O 2` | 1,582 | 1,329 | 258 |
+| `map` of `add1` over five items, as built | 992,893 (4,788) | 1,001,838 (4,612) | 9,627 (145) |
+| the same, `-O 2` | 288,288 | 224,007 | 3,233 |
+| `fib(10)`, as built | 1,010,161 (4,712) | 695,723 (3,109) | 5,189 (77) |
+| `fib(10)`, `-O 2` | refused, a number does not fit | 198,082 | 1,663 |
+
+- **Round trips.** `every_example_machine_round_trips` prints 240 machines, parses them and gets the same machine and
+  result type back: the 36 web examples and four other programs, as built and at `-O 2`, each at `auto`, 1 and 3
+  register tapes.
+- **What is accepted did not move** when both parsers got one reading of a `state` line. The parsers before and after
+  that change were given 254,302 variants of three files: one-character edits, and 45 spellings of a `state` line at
+  each place with rules below it. 7,478 are accepted, and on every variant both agree whether it is, on its machine
+  and on its printed text. That ran on `76ef40fe` (#346). The rebases since left the code that reads a file as it
+  was. When the search for the `encoding` line took up that reading too, on `bb1b2447`, 2,412 of 193,116 variants of
+  four files changed parser, and neither parser accepts any of those.
+
+##### DECISIONS
+
+- **The `encoding` line picks the parser.** `parse_tm_file` finds the first line that begins with `encoding`, if no line
+  above it defines a state, and nothing else in the file counts. So no other mistake, such as a `state` line with no
+  name above the header, hands the file to the other form's parser, which would refuse lines that are right. While the
+  encoding's name is half typed, hover reads each rule by its own shape. A valid unary or binary file parses and prints
+  as before.
+- **The file is `version 3`,** because `tapes` and the rules mean something else in it than in versions 1 and 2.
+- **One fixed line states the arithmetic:**
+  `arithmetic nat 64-bit saturating, int 64-bit checked, division by 0 checked`. Any other text is an error, so a file
+  cannot ask for arithmetic this build does not do.
+- **`shared(r4 r7 a0)` lists a shared tape's registers in cell order,** since a reader has to find `rr`'s cell.
+  `start NAME` is a line as in the other form.
+- **The rules gained what the approved sketch lacked:** the test `stack is number`, which the pops of STACK and the
+  walks along HEAP and BOX need, the conversions `n2i(...)` and `i2n(...)`, and an `i` on signed operators, as in `+i`
+  and `<i`, after rxm's `iadd`. The natural ones stay plain because they are the common ones: at `-O 2` the 36 web
+  examples hold 57 signed operators in 1,663.
+- **There is no precedence.** An operand that is itself an operation is in parentheses, so a reader needs no table.
+  Nesting past 64 is refused, so that no file can overflow the parser's stack.
+- **Each machine has one spelling,** or a parse could not give back the machine that was printed. A number from 0 up
+  is written as a natural, and `==` and `!=` serve signed numbers too, since equal words are equal either way.
+  `Machine::validate` refuses the other spellings. A signed literal from 0 up therefore writes a `Nat` cell, and no
+  longer an `Int` one as in #344.
+- **`validate` checks what a file can break,** which #344 left open: state names, an accept state with rules, a
+  register with two cells, the depth of an expression. `resolve_reg_tapes` takes the program's `OptConfig`, also left
+  open there, and does not use it yet.
+- **The module doc of `tm/symbolic/syntax.rs` is the whole format,** and `tests/tm_symbolic_foreign_reader.rs` is the
+  evidence. Its parser, simulator and decoder were written from that text alone. They gave the right answer for nine
+  printed programs, each at `auto` and at 2 register tapes, and showed 13 places where the text was silent or unclear.
+  Among them: whether operations and conversions count together towards the 64, whether a rule may move a register's
+  head, whether a `goto` to a missing state refuses the file, where whitespace may stand in a type, and what a `Bool`
+  of 2 means. The text now settles all 13. The spec put this reader in `tests/tm_foreign_reader.rs`. It has a file of
+  its own since each file's doc says which text its reader was written from, and the two differ.
+- **An overflow on unary or binary exits 2 and cannot say whose fault it is.** One state, `overflow`, takes both a
+  number too wide for its field, which is the tool's limit, and an `Int` past 64 bits, which is the program's error.
+  The symbolic machine's has only the second cause, so it exits 1, as `reference` does.
+- **A blank result register is no answer.** It contradicts the header's type, exit 1, and is not read as 0. A HEAP
+  pair with a cell that holds no number refuses only an answer that reaches it.
+- **`emit` does not run a symbolic machine,** which has no field width to find. One that overflows or never halts is
+  written with no note, and `run` reports it.
+- **`symbolic_tm_key` gives a symbolic leg a key of its own,** `tm:0:symbolic:auto` or `tm:0:symbolic:3`, because the
+  flags parser that core shares with the wasm session now reads `--encoding symbolic` in a view's line. No session
+  makes such a leg until the next PR: `parse_view_flags` and `ensure_tm` refuse `symbolic` as a bad value for
+  `--encoding`, and `--reg-tapes` as a flag the view does not take. So the page never holds a key that no session can
+  answer.
+
+##### THE SABOTAGES
+
+Each was applied alone to a saved copy, run, and restored by copying the saved file back and comparing it with `cmp`.
+The last three ran on `bb1b2447`, the others before the rebase onto it, as the code was written. "And more" stands for
+tests of the same kind.
+
+| Broken | Failed |
+| --- | --- |
+| `+i` printed as `+` | `every_form_round_trips`, `print_then_parse_is_the_same_machine`, `one_plus_two_prints_as_documented` and more |
+| a nested operand printed without its parentheses | `print_then_parse_is_the_same_machine`, `the_deepest_expression_round_trips` and more |
+| the parser without its depth check, on a stack of 1 MiB | `hostile_text_is_refused`: the stack overflows |
+| the parser not running `validate` | `each_refusal_names_its_line`, `hostile_text_is_refused`, `the_deepest_expression_round_trips` |
+| `encoding symbolic` looked for anywhere in the file | `the_encoding_line_picks_the_form` |
+| a symbolic rule's `goto` not indexed in a file read as a char machine's | `a_mixed_file_reports_the_wrong_lines`, `a_half_typed_symbolic_encoding_is_reported_on_its_line` |
+| rules below a refused `state` line given to the state above | `rules_below_a_state_line_that_defines_no_state_belong_to_none`, in each form |
+| `>=i` missing from the grammar | `the_tm_grammar_agrees_with_the_symbolic_printer_on_every_form` and two golden tests |
+| the foreign reader applying a rule's writes one by one | `a_rule_reads_the_cells_as_the_step_found_them`, `maps_a_named_function_over_a_list`, `maps_to_negative_elements`; `recurses`, which is `fib(10)`, only when they land last to first |
+| the foreign reader firing a rule whose write has no value | `a_signed_overflow_has_no_answer`: 0 for an overflow; `an_expression_has_no_value_where_documented` |
+| a blank `rr` read as 0 | `a_result_register_without_a_number_is_no_answer`, `cli_transcripts` at `run_symbolic_file_blank_result` |
+| a file's halt in `overflow` decoded | `a_run_that_caps_or_overflows_has_no_answer`, `a_lowered_file_answers_as_its_program_does`, `cli_transcripts` at `run_symbolic_file_overflow` |
+| `--field-width` checked against the typed encoding only | `a_typed_flag_the_configured_encoding_does_not_take_is_refused_naming_the_key` |
+| unary as the default again | `the_default_encoding_is_binary`, `run_backend_tm_defaults_to_binary`, `a_configured_encoding_applies_to_a_tm_emit` |
+| a symbolic line keyed as unary | `equivalent_flag_lines_produce_identical_leg_keys`, `distinct_effective_flags_produce_distinct_leg_keys` |
+| the session reading a symbolic line as unary; `ensure_tm` not asking whether a session runs the machine | `a_line_for_the_symbolic_machine_is_refused_at_both_doors`, for each |
+| `--reg-tapes` keeping the parser's own errors in the session | `a_register_tape_count_is_refused_as_a_flag_the_tm_view_does_not_take` |
+
+Three that turned nothing red led to a change. The grammar's precedence on a tape's name did nothing for text that
+parses, so it is gone. No test held that only `shared` lists registers, so the grammar's corpus gained a case. With
+binary as the default, `a_pinned_overflow_names_the_width_tried_and_the_flag_that_pinned_it` could no longer see wrong
+advice, so it now asks for unary.
+
+##### CHECKS
+
+- **On `16f771ee` (#355):** `scripts/check-scoped.sh` passes. The branch changes `grammars/` and `scripts/`, so it ran
+  the gate's base tier: 4,173 nextest tests over the workspace, the feature builds and the grammars' corpora, the TM
+  one's 39 cases among them. `three_way_oracle` there also runs on the symbolic machine what #355 added to that test:
+  rows for the examples `signed` and `rect-move`, and the 38 twins that fit a unary field. `scripts/check-all.sh`
+  passes with `--llvm-only`, and with `--browser-only`, whose 30 tests of the wasm boundary run in Chrome.
+- **The site, there,** with the six wasm packages built again: the typecheck, the 2,576 tests of the node project, 354
+  tests in 18 files of the `browser` project, on the Turing machine's encodings, widths, results and step cap, the
+  workers, the grammars and the language server, and the 27 in the seven `browser-timing` files.
+- **Not run there:** the slow tier, the coverage floor and the other browser tests. The slow tier last passed on
+  `76ef40fe` (#346), with part of this work still to come. The commits after these runs change comments and this entry
+  alone.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **The site** still runs unary and binary only. The next PR is to put the symbolic machine in the Turing machine view
+  and make it the encoding of a first visit. In a view's flags line, no `--encoding` still means unary, unlike on the
+  command line.
+- **`--reduce`, the universal machine and the counter machine** take only machines whose cells are single characters.
+  `check_reducible` is where a symbolic version of a reduction would branch.
+- **The foreign reader decodes `Nat`, `Int`, `Bool` and `List`.** It is no evidence for what the text says of tuples,
+  functions, `Char`, `String`, `Unit` and declared types.
+- **The grammar and the parser part in places,** in each direction. `grammars/tree-sitter-redextape-tm/README.md`
+  lists the kinds a probe found, and `the_grammar_and_the_parser_part_where_the_readme_says` holds its examples.
+  Nothing checks that an example added to the README gets a row in that test.
+- **`emit.reg-tapes = "auto"` in `redextape.toml`** gets a bare type error, "expected usize", as
+  `emit.field-width = "auto"` does. Both write `auto` as 0.
+- **`emit --lang tm p.rxt | head`** prints "Broken pipe (os error 32)" when `head` closes first, as `fmt -` does.
+- **Older comments that cite a "design §N" with no document** remain in files this PR did not touch.

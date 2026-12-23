@@ -11,28 +11,32 @@ Options:
           Read settings from this file instead of searching for one. Naming a file that does not exist is an error, where finding no file during the search is not
 
       --lang <LANG>
-          Which text form to write. All three read back — `tm` through `parse_tm_full`, `lambda` through `parse_lambda`, `rxm` through `parse_rxm`. `tm` and `rxm` are also executable from the command line: `redextape run` takes an emitted `.tm` or `.rxm` file directly
+          Which text form to write. `redextape run` takes an emitted `.tm` or `.rxm` file directly
 
           Possible values:
           - tm:     A complete self-describing Turing machine, header included, that `redextape run` executes
-          - lambda: The λ-calculus lowering of the program, which `parse_lambda` and the editor grammar read
-          - rxm:    The register-machine lowering, read back by `parse_rxm` and executable by `redextape run`
+          - lambda: The λ-calculus lowering of the program, which the editor grammar reads
+          - rxm:    The register-machine lowering, which `redextape run` executes
 
       --encoding <ENCODING>
-          Tape encoding, defaulting to unary. `--lang tm` only: passing it with any other target is an error rather than a silent no-op. `binary` packs a far larger value into the same field width, so it can express programs unary refuses
+          Tape encoding, overriding `emit.encoding` in `redextape.toml` and defaulting to binary. `--lang tm` only: passing it with any other target is an error rather than a silent no-op. `binary` packs a far larger value into the same field width, so it can express programs unary refuses, and `symbolic` has no field at all
 
           Possible values:
-          - unary:  One cell per unit. The default, and the narrower of the two: the widest field there is holds a `Nat` up to 63, or an `Int` from -32 to 31
-          - binary: Packed digits. Holds a far larger value in the same field, so it expresses programs unary refuses
+          - unary:    One cell per unit, and the narrowest: the widest field there is holds a `Nat` up to 63, or an `Int` from -32 to 31
+          - binary:   Packed digits. The default. Holds a far larger value in the same field, so it expresses programs unary refuses
+          - symbolic: A whole 64-bit number in each cell, so there is no field to outgrow, and one step can add or compare two of them
 
       --no-config
           Ignore any `redextape.toml` and use built-in defaults
 
       --field-width <CELLS>
-          TM tape field width in cells, overriding `emit.field-width` in `redextape.toml`. Accepts 1..=64 to pin a width, or `auto` (or `0`) to auto-fit — which is also what omitting the flag means, a search that starts narrow and widens until the values fit. Anything else exits 2. `--lang tm` only: passing it with any other target is an error rather than a silent no-op
+          TM tape field width in cells, overriding `emit.field-width` in `redextape.toml`. Accepts 1..=64 to pin a width, or `auto` (or `0`) to auto-fit — which is also what omitting the flag means, a search that starts narrow and widens until the values fit. Anything else exits 2. `--lang tm` only: passing it with any other target is an error rather than a silent no-op, and so is passing it with `--encoding symbolic`, whose cells hold whole numbers
+
+      --reg-tapes <N|auto>
+          How many register tapes the symbolic machine has, overriding `emit.reg-tapes` in `redextape.toml`. Accepts 1..=58, or `auto`, which is also what omitting the flag means: a tape for each register, up to 58. With fewer, the registers the program names least share one tape, which takes more steps and more states. `--encoding symbolic` only: passing it with any other encoding or target is an error rather than a silent no-op
 
       --reduce <STAGES>
-          Reduce the machine before writing it, through a comma-separated list of `fold`, `single-tape` and `two-symbol`, in that order and each at most once. The reduced machine is run and its value checked against the program's before anything is written, and the file it writes still runs under `redextape run`. `--lang tm` only: passing it with any other target is an error rather than a silent no-op
+          Reduce the machine before writing it, through a comma-separated list of `fold`, `single-tape` and `two-symbol`, in that order and each at most once. The reduced machine is run and its value checked against the program's before anything is written, and the file it writes still runs under `redextape run`. `--lang tm` only: passing it with any other target is an error rather than a silent no-op, and so is passing it with `--encoding symbolic`: a reduction needs cells that are single characters
 
       --optimize
           Compile the optimized rxm program: the same value and the same first fault as the program as built, usually in far fewer steps. The file does not say it was optimized. `--lang tm` and `--lang rxm` only: passing it with `--lang lambda` is an error. The same as `-O 2`

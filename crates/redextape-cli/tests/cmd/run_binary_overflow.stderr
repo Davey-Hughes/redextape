@@ -1,0 +1,2 @@
+error: a number the machine stores (a value, an address or a call's return tag) exceeded the widest tape field this encoding has (64 cells, `MAX_FIELD_WIDTH`)
+  the program may be fine; `--encoding symbolic` keeps whole numbers in its cells, so it has no field to outgrow

@@ -321,9 +321,8 @@ describe('the colourer across the ceiling', () => {
     // Over the ceiling the editor goes uncoloured — the other half of the branch, and the reason the
     // tree is not simply left in place: there is nothing on screen that needs it.
     expect(marks(plugin.decorations)).toEqual([])
-    // AND THE EDITOR SAYS SO — design §10's "one notice saying which", named by the language the
-    // plugin holds. `main.ts` turns this into the sentence `tests/browser/colour-ceiling.test.ts`
-    // reads off the notice line.
+    // AND THE EDITOR SAYS SO, by the language the plugin holds. `main.ts` turns this into the sentence
+    // `tests/browser/colour-ceiling.test.ts` reads off the notice line.
     expect(ceilings).toEqual(['redextape'])
 
     // DELETE THE TAIL, not the whole document, and this is the other half of what makes the bug
@@ -383,7 +382,9 @@ describe('the colourer on a document whose parse outlasts one slice', () => {
     ['constructor', 'Ident'],
     ['property', 'Ident'],
     ['character', 'TapeSymbol'],
+    ['variable.builtin', 'Register'],
     ['constant.builtin', 'Move'],
+    ['operator', 'Operator'],
     ['comment', 'Comment'],
     ['punctuation.bracket', 'Punct'],
     ['punctuation.delimiter', 'Punct'],
@@ -866,12 +867,12 @@ describe('the colourer on a document whose parse outlasts one slice', () => {
 })
 
 /**
- * **THE REGISTRY'S TWO FAILURE SHAPES, WHICH DESIGN §10 GIVES DIFFERENT SENTENCES.**
+ * **THE REGISTRY'S TWO FAILURE SHAPES.**
  *
- * Row 3 of that table — *a grammar fails to load: that language shows uncoloured, one notice, the other
- * three are unaffected* — is built in `main.ts`, and `tests/browser/grammar-differential.test.ts` only
- * ever asserts the failure list stays EMPTY, which is a test of the happy path wearing a failure's
- * clothes. The first test below drives a real failed load.
+ * The first — a grammar fails to load: that language shows uncoloured, with one notice, and the others are
+ * unaffected — gets its notice from `main.ts`, and `tests/browser/grammar-differential.test.ts` only ever
+ * asserts the failure list stays EMPTY, which is a test of the happy path wearing a failure's clothes. The
+ * test of one broken grammar below drives a real failed load.
  *
  * The second is the case underneath it. `Parser.init` is memoised for the whole registry, so a runtime
  * `.wasm` that will not fetch rejects every language's promise from ONE cause, which reported per
@@ -963,10 +964,9 @@ describe('the grammar registry when something does not load', () => {
     // plugin painted from somewhere else would satisfy the line above and nothing a user can see.
     expect(await painted(registry, 'redextape_lambda', 'λx. x', classes)).toBe(0)
 
-    // **THE HALF MOST WORTH PINNING**, per `createGrammarRegistry`'s own doc and design §10's row 3:
-    // the other languages are unaffected, because each grammar loads independently over a runtime they
-    // merely share. A second `load` of the broken one adds no second report either — a failure is
-    // remembered as a failure.
+    // **THE HALF MOST WORTH PINNING**, per `createGrammarRegistry`'s own doc: the other languages are
+    // unaffected, because each grammar loads independently over a runtime they merely share. A second `load`
+    // of the broken one adds no second report either — a failure is remembered as a failure.
     expect(await registry.load('redextape')).not.toBeNull()
     expect(await painted(registry, 'redextape', 'let x = 1;', classes)).toBeGreaterThan(0)
     expect(await registry.load('redextape_lambda')).toBeNull()
@@ -998,8 +998,7 @@ describe('the grammar registry when something does not load', () => {
 
     expect(loaded, 'every language goes uncoloured, which is the honest outcome').toEqual([null, null, null, null])
     // **THE DEFECT FIRST, BECAUSE A SEQUENCE PROVES ONLY ITS PREFIX.** Four `onFailure` calls would report
-    // one event as four grammars that happened to break at once, and give four notices where §10 promises
-    // one per failure.
+    // one event as four grammars that happened to break at once, and give four notices for one failure.
     expect(failures, 'the runtime is nobody’s grammar').toEqual([])
     // And one sentence for the one event, rather than silence — the other way this can be wrong.
     expect(runtimeFailures).toEqual(['the runtime .wasm did not fetch'])

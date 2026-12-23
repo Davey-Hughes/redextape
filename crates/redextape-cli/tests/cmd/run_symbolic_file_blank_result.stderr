@@ -1,0 +1,2 @@
+error: `p.tm`'s tapes do not decode as `Int`
+  the file is inconsistent: its header declares that result type and its tapes do not hold one

@@ -468,8 +468,8 @@ pub fn parse_rxm_full(src: &str) -> RxmDocument {
 ///
 /// **This reader is deliberately more permissive than the printer is precise.** `r007` reads as
 /// `Reg::Loc(7)` and would print back as `r7`, so it is not a fixed point of print-then-parse. That
-/// costs nothing: the round-trip property this form guarantees is over text the PRINTER produced
-/// (design §3.4, P1), and rejecting a leading zero would buy a stricter grammar no writer needs.
+/// costs nothing: the round-trip property this form guarantees is over text the PRINTER produced, and
+/// rejecting a leading zero would buy a stricter grammar no writer needs.
 #[must_use]
 #[allow(clippy::too_many_lines, reason = "one branch per kind of line: label, `result`, declaration, instruction")]
 pub fn parse_rxm_nav(src: &str) -> (RxmDocument, NameIndex) {
@@ -859,7 +859,7 @@ fn parse_instr_at(text: &str) -> Result<InstrWithLabel<'_>, String> {
 }
 
 /// `r{n}` / `a{n}` / `rr`, the three spellings `reg_str` produces.
-fn parse_reg(text: &str) -> Option<Reg> {
+pub(crate) fn parse_reg(text: &str) -> Option<Reg> {
     // `rr` first: `strip_prefix('r')` would otherwise leave `"r"`, which is not a number.
     if text == "rr" {
         return Some(Reg::Rr);
@@ -979,7 +979,7 @@ mod tests {
     }
 
     /// The twenty-two-to-one fold, in the direction that matters: a `cmpge` read as `Gt` is a program that
-    /// runs and answers wrongly rather than one that fails to parse (design §9 risk 1).
+    /// runs and answers wrongly rather than one that fails to parse.
     #[test]
     fn bin_op_for_inverts_bin_mnemonic() {
         for op in [

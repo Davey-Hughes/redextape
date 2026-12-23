@@ -21,8 +21,8 @@
       "wasm_sha256": "e17e8e4ebb178a216020dda8c835828602c4b81cc97f1aec9ca4f3b9bded698b"
     },
     "tree-sitter-redextape-tm": {
-      "parser_c_sha256": "1e2383dd13cdbf66735d1f1dc431d8b6cfc2befa484cef892179b45b1428e5a3",
-      "wasm_sha256": "427c374ab0739a5ad6c7661491e089669aaeb8603d784b35fb3442ad711fd427"
+      "parser_c_sha256": "14ceb94e0aa033784031ad67b84efda44a37e152453438cc477130487cbf81bd",
+      "wasm_sha256": "421a617f172ddfd664b67bceee2d3c1dcaf23bb2049196bf57d1bfcde1cd18c2"
     }
   }
 }

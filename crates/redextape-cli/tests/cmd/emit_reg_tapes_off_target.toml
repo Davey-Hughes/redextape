@@ -1,0 +1,4 @@
+bin.name = "redextape"
+args = ["emit", "p.rxt", "--lang", "rxm", "--reg-tapes", "3"]
+fs.sandbox = true
+status.code = 2

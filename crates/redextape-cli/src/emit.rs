@@ -1,17 +1,23 @@
 //! `redextape emit` — compile a program to a backend text form.
 //!
 //! **ALL THREE TARGETS ROUND-TRIP; TWO OF THE THREE ARE ALSO EXECUTABLE.** `tm` re-parses through
-//! `parse_tm_full` and `lambda` through `parse_lambda`, and `rxm` through `parse_rxm` — all three
+//! `parse_tm_file` and `lambda` through `parse_lambda`, and `rxm` through `parse_rxm` — all three
 //! emitted forms read back. `redextape run` executes an emitted `.tm` or `.rxm` file directly; a
 //! `.rxlambda` file carries no result type to decode against, so it stays read-only from the command
 //! line. The rxm target writes a header comment naming the function that reads it back.
 
 use crate::form::Form;
 use crate::input::{Input, write_atomic};
+use crate::machine::{
+    DEFAULT_ENCODING, SYMBOLIC_HAS_NO_FIELD, no_lambda_lowering, no_tm_lowering, reg_tapes_off_encoding,
+    symbolic_too_large, tm_too_large, write_curried_hint,
+};
 use crate::opt::OptRequest;
 use crate::report;
 use redextape_core::flags::FieldWidth;
-use redextape_core::tm::{EncodingKind, OptConfig, PINNED_FIELD_WIDTHS, ReduceError, StageKind};
+use redextape_core::tm::reduction::check_reducible;
+use redextape_core::tm::symbolic::{RegTapes, lower_for, print_symbolic};
+use redextape_core::tm::{EncodingKind, MachineKind, OptConfig, PINNED_FIELD_WIDTHS, ReduceError, StageKind};
 use std::path::Path;
 
 /// Which text form to write.
@@ -19,45 +25,17 @@ use std::path::Path;
 pub enum Lang {
     /// A complete self-describing Turing machine, header included, that `redextape run` executes.
     Tm,
-    /// The λ-calculus lowering of the program, which `parse_lambda` and the editor grammar read.
+    /// The λ-calculus lowering of the program, which the editor grammar reads.
     Lambda,
-    /// The register-machine lowering, read back by `parse_rxm` and executable by `redextape run`.
+    /// The register-machine lowering, which `redextape run` executes.
     Rxm,
 }
 
-/// The rxm form's emitted header comment. It names the function that reads it, because a file that
-/// states what opens it is worth more than a bare listing — `redextape run` takes the file it names,
-/// the same as for a `.tm`.
+/// The rxm form's emitted header comment. It names the command that runs it, because a file that states
+/// what opens it is worth more than a bare listing.
 const RXM_PREAMBLE: &str = "\
-; rxm listing, read back by `parse_rxm` and run by `redextape run`.
+; rxm listing, run by `redextape run`.
 ";
-
-/// Tape encoding for `--lang tm`. `Default` is what an omitted `--encoding` means; the flag itself
-/// is an `Option` so that passing `--encoding unary` off the `tm` target is still an error.
-///
-/// `Deserialize` is what lets `redextape.toml`'s `emit.encoding` name the same two values the flag
-/// does. `rename_all` makes the TOML spellings `"unary"` and `"binary"`, matching what `clap` prints
-/// in `--help`: one set of names for a user to learn, not two.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum, serde::Deserialize)]
-#[serde(rename_all = "lowercase", deny_unknown_fields)]
-pub enum EncodingArg {
-    /// One cell per unit. The default, and the narrower of the two: the widest field there is holds
-    /// a `Nat` up to 63, or an `Int` from -32 to 31.
-    #[default]
-    Unary,
-    /// Packed digits. Holds a far larger value in the same field, so it expresses programs unary
-    /// refuses.
-    Binary,
-}
-
-impl From<EncodingArg> for EncodingKind {
-    fn from(a: EncodingArg) -> Self {
-        match a {
-            EncodingArg::Unary => EncodingKind::Unary,
-            EncodingArg::Binary => EncodingKind::Binary,
-        }
-    }
-}
 
 pub enum Outcome {
     Emitted,
@@ -65,12 +43,15 @@ pub enum Outcome {
     ToolFailed,
 }
 
-/// The `[emit]` defaults a flag may override. Two values rather than a `&Config` so this module
+/// The `[emit]` defaults a flag may override. Three values rather than a `&Config` so this module
 /// still knows nothing about the config file's shape or how it was discovered.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Defaults {
-    pub encoding: EncodingArg,
+    /// `None` when the config file names no encoding, and not `DEFAULT_ENCODING`: a refusal that turns on
+    /// the encoding says when the file chose it.
+    pub encoding: Option<MachineKind>,
     pub field_width: usize,
+    pub reg_tapes: RegTapes,
 }
 
 /// The TM field width in effect, and — when it was pinned — WHICH setting pinned it.
@@ -113,22 +94,33 @@ impl Width {
 pub fn field_width_arg(s: &str) -> Result<FieldWidth, String> {
     FieldWidth::parse(s).ok_or_else(|| {
         let (lo, hi) = PINNED_FIELD_WIDTHS.into_inner();
-        format!("must be auto or 0 (auto-fit), or in {lo}..={hi}")
+        format!("must be auto or 0 (auto-fit), or a number in {lo}..={hi} written in digits alone")
     })
+}
+
+/// The machine `--lang tm` builds, with the settings its kind takes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Target {
+    /// `stages` is `--reduce`'s list, or `None` when it was not passed.
+    Char { encoding: EncodingKind, width: Width, stages: Option<Vec<StageKind>> },
+    /// `typed` is whether `--reg-tapes` asked for `tapes`, rather than the config file or no one.
+    Symbolic { tapes: RegTapes, typed: bool },
 }
 
 /// What `emit` was asked for: the flags as the user typed them, and the defaults to fall back on.
 ///
-/// **THE FLAGS STAY `Option` AND THE DEFAULTS ARE PLAIN VALUES, AND THAT SEPARATION IS THE WHOLE
-/// POINT OF THIS STRUCT.** `run`'s guard has to distinguish "the user typed `--encoding`" from "a
-/// value is in effect", and merging the two before the guard is the bug design §7 is about. Keeping
-/// them in different fields makes the wrong version hard to write by accident.
+/// **THE FLAGS STAY APART FROM THE DEFAULTS, AND THAT SEPARATION IS THE WHOLE POINT OF THIS STRUCT.**
+/// `run`'s guard has to distinguish "the user typed `--encoding`" from "a value is in effect", and
+/// merging the two before the guard loses the difference. Keeping them in different fields makes the wrong
+/// version hard to write by accident.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options<'a> {
     /// `--encoding`, or `None` when it was not passed.
-    pub encoding: Option<EncodingArg>,
+    pub encoding: Option<MachineKind>,
     /// `--field-width`, or `None` when it was not passed.
     pub field_width: Option<FieldWidth>,
+    /// `--reg-tapes`, or `None` when it was not passed.
+    pub reg_tapes: Option<RegTapes>,
     /// `--reduce`'s list as typed, or `None` when it was not passed. It has no config key.
     pub reduce: Option<&'a str>,
     /// `-O`, `--opt`, `--no-opt` and `--optimize`, resolved: the passes the rxm program is compiled
@@ -141,9 +133,38 @@ pub struct Options<'a> {
     pub source: redextape_core::language::Options,
 }
 
-/// The refusal for a flag `lang` does not accept, or `None` when every typed flag applies to `lang`.
-/// Checked before any input is read, so `flags_agreement` can compare `clap` plus this check against
-/// `redextape_core::flags::parse_line`.
+impl Options<'_> {
+    /// The encoding in effect: flag > config > `DEFAULT_ENCODING`.
+    fn machine(&self) -> MachineKind {
+        self.encoding.or(self.defaults.encoding).unwrap_or(DEFAULT_ENCODING)
+    }
+
+    /// The machine in effect. A layout setting its kind does not take is a config key here, which is
+    /// ignored: `off_target` has refused the flag.
+    ///
+    /// # Errors
+    ///
+    /// The refusal for a `--reduce` list that `stage_list` does not take.
+    fn target(&self) -> Result<Target, String> {
+        let char_target = |encoding| {
+            let width = Width::resolve(self.field_width, self.defaults.field_width);
+            let stages = self.reduce.map(stage_list).transpose()?;
+            Ok(Target::Char { encoding, width, stages })
+        };
+        match self.machine() {
+            MachineKind::Unary => char_target(EncodingKind::Unary),
+            MachineKind::Binary => char_target(EncodingKind::Binary),
+            MachineKind::Symbolic => Ok(Target::Symbolic {
+                tapes: self.reg_tapes.unwrap_or(self.defaults.reg_tapes),
+                typed: self.reg_tapes.is_some(),
+            }),
+        }
+    }
+}
+
+/// The refusal for a flag `lang`, or the encoding in effect, does not accept, or `None` when every typed
+/// flag applies. Checked before any input is read, so `flags_agreement` can compare `clap` plus this check
+/// against `redextape_core::flags::parse_line`.
 #[must_use]
 pub fn off_target(lang: Lang, opts: &Options<'_>) -> Option<String> {
     if lang != Lang::Tm {
@@ -152,6 +173,9 @@ pub fn off_target(lang: Lang, opts: &Options<'_>) -> Option<String> {
         }
         if opts.field_width.is_some() {
             return Some("error: `--field-width` applies to `--lang tm` only".to_owned());
+        }
+        if opts.reg_tapes.is_some() {
+            return Some("error: `--reg-tapes` applies to `--lang tm` only".to_owned());
         }
         if opts.reduce.is_some() {
             return Some("error: `--reduce` applies to `--lang tm` only".to_owned());
@@ -162,7 +186,25 @@ pub fn off_target(lang: Lang, opts: &Options<'_>) -> Option<String> {
     {
         return Some(format!("error: `{flag}` applies to `--lang tm` and `--lang rxm` only"));
     }
-    None
+    if lang == Lang::Tm { off_encoding(opts) } else { None }
+}
+
+/// `off_target` for `--lang tm`'s flags and the encoding in effect. When the config file chose that
+/// encoding the refusal says so, since nothing on the command line does.
+fn off_encoding(opts: &Options<'_>) -> Option<String> {
+    let kind = opts.machine();
+    let layout = match kind {
+        MachineKind::Unary | MachineKind::Binary => reg_tapes_off_encoding(kind, opts.reg_tapes),
+        MachineKind::Symbolic => opts.field_width.is_some().then(|| {
+            "error: `--field-width` does not apply to the symbolic machine, whose cells hold whole numbers".to_owned()
+        }),
+    };
+    let refusal = layout.or_else(|| {
+        let why = opts.reduce.and_then(|_| check_reducible(kind).err())?;
+        Some(format!("error: `--reduce` does not apply to the {} machine: {why}", why.kind.name()))
+    })?;
+    let configured = opts.encoding.is_none() && opts.defaults.encoding.is_some();
+    Some(if configured { format!("{refusal}\n  the encoding is the config file's `emit.encoding`") } else { refusal })
 }
 
 /// Compile `input` to `lang` and write it to `dest`, or to `out` when `dest` is `None`.
@@ -196,13 +238,13 @@ pub fn run(
         return Ok(Outcome::ToolFailed);
     }
     // **`Option`, NOT A `default_value_t`, AND THAT IS THE WHOLE POINT.** Once clap fills a default
-    // in, an explicitly passed `--encoding unary` and an omitted flag arrive here as the same value,
+    // in, an explicitly passed `--encoding binary` and an omitted flag arrive here as the same value,
     // so only an `Option` can tell them apart.
     //
     // **THE CONFIG LAYER CAN RE-ENTER THAT SAME BUG ONE LEVEL UP, AND THIS IS WHERE IT DOES NOT.**
     // Both guards test whether the FLAG was typed. A config-set value merged in before them would
     // make `emit --lang lambda` exit 2 for every user whose repository configures an encoding — a
-    // config file must never trip THIS GUARD on a command line that used to work. Design §7.
+    // config file must never trip THIS GUARD on a command line that used to work.
     //
     // Scoped to the guard: a config file CAN make a previously-working command line fail, and
     // `emit.field-width` is how. Pinning a width refuses programs auto-fit accepts — that is the point
@@ -214,22 +256,13 @@ pub fn run(
         return Ok(Outcome::ToolFailed);
     }
     let opt = opts.opt.config;
-    // AFTER the guard, never before. See the comment above and design §7.
-    let encoding = opts.encoding.unwrap_or(opts.defaults.encoding);
-    let width = Width::resolve(opts.field_width, opts.defaults.field_width);
-    // Before the input is read, so a list that can never be valid costs nothing.
-    let stages = match opts.reduce {
-        None => None,
-        Some(list) => {
-            let Some(stages) = stage_list(list) else {
-                writeln!(
-                    err,
-                    "error: `--reduce` takes stages from `fold, single-tape, two-symbol`, comma-separated, in \
-                     that order and each at most once; got `{list}`"
-                )?;
-                return Ok(Outcome::ToolFailed);
-            };
-            Some(stages)
+    // AFTER the guard, never before, as the comment above says. And before the input is read, so a
+    // `--reduce` list that can never be valid costs nothing.
+    let target = match opts.target() {
+        Ok(target) => target,
+        Err(refusal) => {
+            writeln!(err, "{refusal}")?;
+            return Ok(Outcome::ToolFailed);
         }
     };
     let src = match input.read() {
@@ -255,16 +288,14 @@ pub fn run(
     };
     let core = redextape_core::desugar::desugar(&program);
     let text = match lang {
-        Lang::Tm => {
-            match emit_tm(language, &core, opt, ty, encoding, width, stages.as_deref(), program.curried, err)? {
-                Some(t) => t,
-                None => return Ok(Outcome::ToolFailed),
-            }
-        }
+        Lang::Tm => match emit_tm(language, &core, opt, ty, target, program.curried, err)? {
+            Some(t) => t,
+            None => return Ok(Outcome::ToolFailed),
+        },
         Lang::Lambda => match redextape_core::lambda::lower(&core) {
             Ok(term) => format!("{}\n", redextape_core::lambda::print_lambda(&term)),
             Err(e) => {
-                writeln!(err, "error: this program has no lambda lowering: {e}")?;
+                writeln!(err, "error: {}", no_lambda_lowering(&e))?;
                 return Ok(Outcome::ToolFailed);
             }
         },
@@ -338,18 +369,15 @@ fn write_undecodable_result(
 /// never the answer, so it is complete however the run ended. Only `d.run` separates a machine that
 /// is faithful from one that is not; `emit_described` is where that decision lives.
 ///
-/// `stages` is `--reduce`'s parsed list. The machine is still fitted and run first, since a reduction
-/// starts from that run and is checked against its value; `emit_reduced` decides what is written.
-#[allow(clippy::too_many_arguments)]
+/// Under `--reduce` the machine is still fitted and run first, since a reduction starts from that run and is
+/// checked against its value; `emit_reduced` decides what is written.
 fn emit_tm(
     language: redextape_core::language::Language,
     core: &redextape_core::core::Core,
     opt: OptConfig,
     ty: redextape_core::ty::Ty,
-    encoding: EncodingArg,
-    width: Width,
-    stages: Option<&[StageKind]>,
-    // `Program.curried`: a capped fitting run adds `run::CURRIED_HINT` to its note or refusal.
+    target: Target,
+    // `Program.curried`: a capped fitting run adds `machine::CURRIED_HINT` to its note or refusal.
     curried: bool,
     err: &mut impl std::io::Write,
 ) -> std::io::Result<Option<String>> {
@@ -367,32 +395,35 @@ fn emit_tm(
         write_undecodable_result(language, err, "tm", "a TM file's", &grounded)?;
         return Ok(None);
     }
-    // `AutoFit` is the fitting search. A pin skips the search, which can refuse a program the search
-    // would have accepted — the whole reason to ask for it, and the reason `Width` carries where the
-    // pin came from rather than just its value.
     let prog = match redextape_core::tm::lower_program_with(core, opt) {
         Ok(prog) => prog,
-        // The same sentence `run --backend tm`, `--lang lambda` and `--lang rxm` use for this exact
-        // condition: nothing was built here, so header construction is not what went wrong.
+        // Nothing was built here, so header construction is not what went wrong.
         Err(e) => {
-            writeln!(err, "error: this program has no TM lowering: {e}")?;
+            writeln!(err, "error: {}", no_tm_lowering(&e))?;
             return Ok(None);
         }
     };
+    let (encoding, width, stages) = match target {
+        Target::Char { encoding, width, stages } => (encoding, width, stages),
+        Target::Symbolic { tapes, typed } => return emit_symbolic(&prog, opt, &grounded, tapes, typed, err),
+    };
+    // `AutoFit` is the fitting search. A pin skips the search, which can refuse a program the search
+    // would have accepted — the whole reason to ask for it, and the reason `Width` carries where the
+    // pin came from rather than just its value.
     let caps = redextape_core::tm::TM_DEFAULT_CAPS;
     let described = match width {
-        Width::AutoFit => redextape_core::tm::run_tm_described_program_with(&prog, opt, encoding.into(), ty, caps),
+        Width::AutoFit => redextape_core::tm::run_tm_described_program_with(&prog, opt, encoding, ty, caps),
         Width::Flag(n) | Width::Config(n) => {
-            redextape_core::tm::run_tm_described_program_at_with(&prog, opt, encoding.into(), ty, caps, n)
+            redextape_core::tm::run_tm_described_program_at_with(&prog, opt, encoding, ty, caps, n)
         }
     };
     match described {
         Ok(d) => match stages {
-            Some(stages) => emit_reduced(&d, stages, encoding, width, curried, err),
+            Some(stages) => emit_reduced(&d, &stages, encoding, width, curried, err),
             None => emit_described(&d, encoding, width, curried, err),
         },
         Err(redextape_core::tm::TmRun::TooLarge) => {
-            writeln!(err, "error: {}", crate::run::tm_too_large(&prog))?;
+            writeln!(err, "error: {}", tm_too_large(&prog))?;
             Ok(None)
         }
         // Not reachable as `run_tm_described_program_with` is written — an outcome from a run that started
@@ -415,26 +446,39 @@ fn emit_tm(
     }
 }
 
+/// The symbolic machine for `prog`, whose result has the ground type `ty`, printed.
+///
+/// **IT IS NOT RUN FIRST.** A char machine is, because its width comes from that run. This one has no width,
+/// so a program that never halts is written with no note, as `--lang rxm` writes one.
+fn emit_symbolic(
+    prog: &redextape_core::tm::Program,
+    opt: OptConfig,
+    ty: &redextape_core::ty::Ty,
+    tapes: RegTapes,
+    typed: bool,
+    err: &mut impl std::io::Write,
+) -> std::io::Result<Option<String>> {
+    match lower_for(prog, opt, tapes) {
+        Ok(Some(lowering)) => return Ok(Some(print_symbolic(&lowering.machine, ty))),
+        Ok(None) => writeln!(err, "error: {}", symbolic_too_large(tapes, typed))?,
+        // `machine::reg_tapes_arg` and `config::validate` refuse a count out of range before this.
+        Err(e) => writeln!(err, "error: {e}")?,
+    }
+    Ok(None)
+}
+
 /// **THE FITTING RUN'S OUTCOME DECIDES WHETHER THE FILE MAY BE WRITTEN AT ALL**, and the three
 /// answers are genuinely different:
 ///
 /// * `Ran` — emit, silently.
 /// * `HitCap` — emit, and say so. The file describes exactly the machine that was built at the width
 ///   that was fitted, so it is faithful; it will simply meet the same cap when `run` simulates it.
-/// * `Overflow` — REFUSE. A value did not fit the field the machine was actually built with, so the
-///   machine halts in its `overflow` state on truncated fields, which `value_of_run` refuses to read:
-///   the file could never give an answer. Exit 2 under the whose-fault-is-it rule either way — the
-///   program is fine — but the two width paths overflow for DIFFERENT reasons and must say so.
-///
-/// **THE PINNED PATH DOES NOT SPEAK THE AUTO-FIT PATH'S SENTENCE.** Under auto-fit the search really
-/// does reach `MAX_FIELD_WIDTH`, so "this encoding's widest tape field (64 cells)" is what was tried
-/// and `--encoding binary` is the remedy worth naming. Under a pin, 64 is never attempted; the width
-/// tried is the one that was pinned, and the setting that pinned it is what the message has to name —
-/// `--field-width` when it was typed, `emit.field-width` when a config file supplied it and the user
-/// typed nothing at all.
+/// * `Overflow` — REFUSE, as `refuse_overflow` words it. The machine halts in its `overflow` state on
+///   truncated fields, which `value_of_run` refuses to read: the file could never give an answer. Exit 2
+///   under the whose-fault-is-it rule, since the tool cannot say that the program is at fault.
 fn emit_described(
     d: &redextape_core::tm::DescribedRun,
-    encoding: EncodingArg,
+    encoding: EncodingKind,
     width: Width,
     curried: bool,
     err: &mut impl std::io::Write,
@@ -451,47 +495,11 @@ fn emit_described(
                 redextape_core::tm::TM_DEFAULT_CAPS.steps,
                 redextape_core::tm::TM_DEFAULT_CAPS.cells
             )?;
-            crate::run::write_curried_hint(err, curried)?;
+            write_curried_hint(err, curried)?;
             Ok(Some(redextape_core::tm::print_tm_with(&d.machine, &d.header)))
         }
         redextape_core::tm::TmRun::Overflow => {
-            let (lo, hi) = (redextape_core::tm::MIN_FIELD_WIDTH, redextape_core::tm::MAX_FIELD_WIDTH);
-            // In the auto-fit clause the search DID reach the ceiling, so naming it is true and
-            // naming the encoding is the useful remedy. See this function's doc for why the pinned
-            // arms say something else entirely.
-            let (what, remedy) = match width {
-                Width::AutoFit => (
-                    format!("this encoding's widest tape field ({hi} cells, `MAX_FIELD_WIDTH`)"),
-                    if encoding == EncodingArg::Unary {
-                        "`--encoding binary` holds a far larger value in the same field and may succeed where unary did not".to_owned()
-                    } else {
-                        "there is no wider field; `redextape run` without `--lang tm` still evaluates the program"
-                            .to_owned()
-                    },
-                ),
-                Width::Flag(n) => (
-                    format!("a {n}-cell tape field, which is where `--field-width {n}` pinned it"),
-                    format!(
-                        "raise `--field-width`, or drop it and let the search fit one: auto-fit starts at {lo} cells and doubles to at most {hi} (`MAX_FIELD_WIDTH`)"
-                    ),
-                ),
-                Width::Config(n) => (
-                    format!(
-                        "a {n}-cell tape field, which is where the config file's `emit.field-width = {n}` pinned it"
-                    ),
-                    format!(
-                        "raise `emit.field-width`, set it to 0 to auto-fit, or override it for this run with `--field-width`: auto-fit starts at {lo} cells and doubles to at most {hi} (`MAX_FIELD_WIDTH`)"
-                    ),
-                ),
-            };
-            writeln!(
-                err,
-                "error: no machine was written: {} does not fit {what}\n  \
-                 the program is fine — but the machine would halt in its `overflow` state, and `redextape run` \
-                 would find no value on its tapes and exit 2\n  \
-                 {remedy}",
-                redextape_core::tm::OVERFLOWING_NUMBER
-            )?;
+            refuse_overflow(encoding, width, false, err)?;
             Ok(None)
         }
         // `run_tm_described` answers `Err` for a program that never ran, so neither reaches here.
@@ -508,13 +516,71 @@ fn emit_described(
     }
 }
 
+/// Writes why the machine of a fitting run that ended in `overflow` is not written.
+///
+/// **IT SAYS THE PROGRAM MAY BE FINE, NOT THAT IT IS.** A char machine halts there for a number too wide for its
+/// field and for a signed result past 64 bits alike, and its run does not tell the two apart. The second is the
+/// program's own fault, on every backend.
+///
+/// **THE PINNED PATH DOES NOT SPEAK THE AUTO-FIT PATH'S SENTENCE.** Under auto-fit the search really
+/// does reach `MAX_FIELD_WIDTH`, so "this encoding's widest tape field (64 cells)" is what was tried
+/// and an encoding that holds more is the remedy worth naming, unless `reducing` and there is none that
+/// `--reduce` takes. Under a pin, 64 is never attempted; the width tried is the one that was pinned, and the
+/// setting that pinned it is what the message has to name — `--field-width` when it was typed,
+/// `emit.field-width` when a config file supplied it and the user typed nothing at all.
+fn refuse_overflow(
+    encoding: EncodingKind,
+    width: Width,
+    reducing: bool,
+    err: &mut impl std::io::Write,
+) -> std::io::Result<()> {
+    let (lo, hi) = (redextape_core::tm::MIN_FIELD_WIDTH, redextape_core::tm::MAX_FIELD_WIDTH);
+    // In the auto-fit clause the search DID reach the ceiling, so naming it is true and
+    // naming the encoding is the useful remedy. See this function's doc for why the pinned
+    // arms say something else entirely.
+    let (what, remedy) = match width {
+        Width::AutoFit => (
+            format!("this encoding's widest tape field ({hi} cells, `MAX_FIELD_WIDTH`)"),
+            match (encoding, reducing) {
+                (EncodingKind::Unary, _) => "`--encoding binary` holds a far larger value in the same field and may succeed where unary did not",
+                (EncodingKind::Binary, false) => SYMBOLIC_HAS_NO_FIELD,
+                (EncodingKind::Binary, true) => "no encoding whose cells are single characters holds the number, so there is nothing to reduce; `--encoding symbolic` writes the machine without `--reduce`",
+            }
+            .to_owned(),
+        ),
+        Width::Flag(n) => (
+            format!("a tape field of width {n}, which is where `--field-width {n}` pinned it"),
+            format!(
+                "raise `--field-width`, or drop it and let the search fit one: auto-fit starts at {lo} cells and doubles to at most {hi} (`MAX_FIELD_WIDTH`)"
+            ),
+        ),
+        Width::Config(n) => (
+            format!(
+                "a tape field of width {n}, which is where the config file's `emit.field-width = {n}` pinned it"
+            ),
+            format!(
+                "raise `emit.field-width`, set it to 0 to auto-fit, or override it for this run with `--field-width`: auto-fit starts at {lo} cells and doubles to at most {hi} (`MAX_FIELD_WIDTH`)"
+            ),
+        ),
+    };
+    writeln!(
+        err,
+        "error: no machine was written: {} does not fit {what}\n  \
+         the program may be fine, but the machine would halt in its `overflow` state, and `redextape run` \
+         would find no value on its tapes and exit 2\n  \
+         {remedy}",
+        redextape_core::tm::OVERFLOWING_NUMBER
+    )
+}
+
 /// `emit_described` under `--reduce`. **ONLY A FITTING RUN THAT FINISHED IS REDUCED**, because a reduction
-/// is checked against the value the lowered machine computes: an overflow is refused exactly as it is
-/// without `--reduce`, and a capped run, which `emit_described` would write, writes nothing here.
+/// is checked against the value the lowered machine computes: an overflow is refused as it is without
+/// `--reduce`, except that the advice does not send a reduction to the symbolic machine, and a capped run,
+/// which `emit_described` would write, writes nothing here.
 fn emit_reduced(
     d: &redextape_core::tm::DescribedRun,
     stages: &[StageKind],
-    encoding: EncodingArg,
+    encoding: EncodingKind,
     width: Width,
     curried: bool,
     err: &mut impl std::io::Write,
@@ -530,12 +596,16 @@ fn emit_reduced(
                 redextape_core::tm::TM_DEFAULT_CAPS.steps,
                 redextape_core::tm::TM_DEFAULT_CAPS.cells
             )?;
-            crate::run::write_curried_hint(err, curried)?;
+            write_curried_hint(err, curried)?;
             return Ok(None);
         }
-        redextape_core::tm::TmRun::Overflow
-        | redextape_core::tm::TmRun::TooLarge
-        | redextape_core::tm::TmRun::LowerError(_) => return emit_described(d, encoding, width, curried, err),
+        redextape_core::tm::TmRun::Overflow => {
+            refuse_overflow(encoding, width, true, err)?;
+            return Ok(None);
+        }
+        redextape_core::tm::TmRun::TooLarge | redextape_core::tm::TmRun::LowerError(_) => {
+            return emit_described(d, encoding, width, curried, err);
+        }
     }
     match redextape_core::tm::reduce(d, stages) {
         Ok((machine, header)) => Ok(Some(redextape_core::tm::print_tm_with(&machine, &header))),
@@ -546,11 +616,19 @@ fn emit_reduced(
     }
 }
 
-/// `--reduce`'s list: stage names separated by commas, with spaces around a comma allowed, or `None` unless
-/// every name is a stage and the list is one `is_stage_list` admits.
-fn stage_list(list: &str) -> Option<Vec<StageKind>> {
-    let stages = list.split(',').map(|s| StageKind::parse(s.trim())).collect::<Option<Vec<_>>>()?;
-    redextape_core::tm::is_stage_list(&stages).then_some(stages)
+/// `--reduce`'s list: stage names separated by commas, with spaces around a comma allowed.
+///
+/// # Errors
+///
+/// The refusal, unless every name is a stage and the list is one `is_stage_list` admits.
+fn stage_list(list: &str) -> Result<Vec<StageKind>, String> {
+    let stages = list.split(',').map(|s| StageKind::parse(s.trim())).collect::<Option<Vec<_>>>();
+    stages.filter(|stages| redextape_core::tm::is_stage_list(stages)).ok_or_else(|| {
+        format!(
+            "error: `--reduce` takes stages from `fold, single-tape, two-symbol`, comma-separated, in that order and \
+             each at most once; got `{list}`"
+        )
+    })
 }
 
 /// Why `reduce` wrote nothing, as `emit` says it. Every variant is spelled out, so a new one fails to compile
@@ -631,8 +709,8 @@ mod tests {
     use super::*;
 
     /// Reaches `MAX_FIELD_WIDTH` under unary and still does not fit: `n` counts to 300 and the
-    /// widest unary field holds 64 cells. The reference backend answers 300, `--backend tm` refuses
-    /// with `Overflow`, and `--encoding binary` emits a machine that answers 300 — so this source
+    /// widest unary field holds 64 cells. The reference backend answers 300, the unary machine ends in
+    /// `Overflow`, and `--encoding binary` emits a machine that answers 300 — so this source
     /// separates "this encoding cannot express it" from "the program is wrong".
     const OVERFLOW_SRC: &str = "let mut i = 0; let mut n = 0; while i < 300 { n = n + 1; i = i + 1; } n";
 
@@ -671,20 +749,8 @@ mod tests {
     }
 
     /// The common case: no width anywhere, so a test that calls this exercises auto-fit.
-    fn emit_case(case: &str, src: &str, lang: Lang, encoding: Option<EncodingArg>) -> (String, String, Outcome) {
-        emit_opts(
-            case,
-            src,
-            lang,
-            Options {
-                encoding,
-                field_width: None,
-                reduce: None,
-                opt: OptRequest::default(),
-                defaults: Defaults::default(),
-                source: redextape_core::language::Options::default(),
-            },
-        )
+    fn emit_case(case: &str, src: &str, lang: Lang, encoding: Option<MachineKind>) -> (String, String, Outcome) {
+        emit_opts(case, src, lang, Options { encoding, ..Options::default() })
     }
 
     /// Values needing more than four cells under unary, so a pin at 4 overflows. The same source
@@ -711,18 +777,12 @@ mod tests {
     /// `--encoding binary --field-width 8` emits.
     #[test]
     fn a_pinned_overflow_names_the_width_tried_and_the_flag_that_pinned_it() {
-        let opts = Options {
-            encoding: None,
-            field_width: Some(FieldWidth::Pinned(4)),
-            reduce: None,
-            opt: OptRequest::default(),
-            defaults: Defaults::default(),
-            source: redextape_core::language::Options::default(),
-        };
+        let encoding = Some(MachineKind::Unary);
+        let opts = Options { encoding, field_width: Some(FieldWidth::Pinned(4)), ..Options::default() };
         let (out, err, outcome) = emit_opts("pin-flag", PIN_SRC, Lang::Tm, opts);
         assert_eq!(out, "", "an overflowing program writes no machine, pinned or not");
         assert!(matches!(outcome, Outcome::ToolFailed));
-        assert!(err.contains("a 4-cell tape field"), "the width actually tried must be named: {err}");
+        assert!(err.contains("a tape field of width 4"), "the width actually tried must be named: {err}");
         assert!(err.contains("`--field-width 4` pinned it"), "and the setting that chose it: {err}");
         assert!(err.contains("raise `--field-width`"), "and a remedy that works: {err}");
         assert!(!err.contains("widest tape field"), "64 was never attempted, so it must not be blamed: {err}");
@@ -733,18 +793,12 @@ mod tests {
     /// `--field-width` would point at something absent from their command line.
     #[test]
     fn a_config_pinned_overflow_names_the_key_rather_than_a_flag_nobody_typed() {
-        let opts = Options {
-            encoding: None,
-            field_width: None,
-            reduce: None,
-            opt: OptRequest::default(),
-            defaults: Defaults { encoding: EncodingArg::Unary, field_width: 4 },
-            source: redextape_core::language::Options::default(),
-        };
+        let defaults = Defaults { encoding: Some(MachineKind::Unary), field_width: 4, ..Defaults::default() };
+        let opts = Options { defaults, ..Options::default() };
         let (out, err, outcome) = emit_opts("pin-config", PIN_SRC, Lang::Tm, opts);
         assert_eq!(out, "");
         assert!(matches!(outcome, Outcome::ToolFailed));
-        assert!(err.contains("a 4-cell tape field"), "the width actually tried: {err}");
+        assert!(err.contains("a tape field of width 4"), "the width actually tried: {err}");
         assert!(err.contains("`emit.field-width = 4`"), "and the KEY, since no flag was typed: {err}");
         assert!(!err.contains("`--field-width 4` pinned it"), "no flag was typed, so none may be blamed: {err}");
         assert!(!err.contains("widest tape field"), "64 was never attempted: {err}");
@@ -754,7 +808,7 @@ mod tests {
     /// since a header-less file records no initial tapes.
     #[test]
     fn emitted_tm_carries_a_header_and_re_parses() {
-        let (text, err, outcome) = emit_case("tm", "1 + 2", Lang::Tm, Some(EncodingArg::Unary));
+        let (text, err, outcome) = emit_case("tm", "1 + 2", Lang::Tm, Some(MachineKind::Unary));
         assert!(matches!(outcome, Outcome::Emitted), "stderr: {err}");
         let doc = redextape_core::tm::parse_tm_full(&text);
         assert!(doc.diagnostics.is_empty(), "emitted TM must re-parse cleanly, got: {:?}", doc.diagnostics);
@@ -767,7 +821,7 @@ mod tests {
     /// just wrote.
     #[test]
     fn emitted_tm_of_a_polymorphic_program_re_parses_with_nat() {
-        let (text, err, outcome) = emit_case("tm-var", "[]", Lang::Tm, Some(EncodingArg::Unary));
+        let (text, err, outcome) = emit_case("tm-var", "[]", Lang::Tm, Some(MachineKind::Unary));
         assert!(matches!(outcome, Outcome::Emitted), "stderr: {err}");
         let doc = redextape_core::tm::parse_tm_full(&text);
         assert!(doc.diagnostics.is_empty(), "emitted TM must re-parse cleanly, got: {:?}", doc.diagnostics);
@@ -782,7 +836,7 @@ mod tests {
     /// `ty::show`'s form, which `parse_tm_full` reads back: `run` decodes the file's result by it.
     #[test]
     fn a_function_valued_program_is_emitted_as_tm_with_its_type() {
-        let (text, err, outcome) = emit_case("tm-fun", "|x| x + 1", Lang::Tm, Some(EncodingArg::Unary));
+        let (text, err, outcome) = emit_case("tm-fun", "|x| x + 1", Lang::Tm, Some(MachineKind::Unary));
         assert!(matches!(outcome, Outcome::Emitted), "stderr: {err}");
         assert!(text.contains("result (Int) -> Int\n"), "the header names the function type:\n{text}");
         let doc = redextape_core::tm::parse_tm_full(&text);
@@ -798,7 +852,7 @@ mod tests {
     /// exactly like any other's, so the file names `(Nat) -> Nat` and its own reader accepts it.
     #[test]
     fn the_header_names_the_grounded_type_not_a_free_variable() {
-        let (text, err, outcome) = emit_case("tm-fun-var", "|x| x", Lang::Tm, Some(EncodingArg::Unary));
+        let (text, err, outcome) = emit_case("tm-fun-var", "|x| x", Lang::Tm, Some(MachineKind::Unary));
         assert!(matches!(outcome, Outcome::Emitted), "stderr: {err}");
         // `|x| x` types raw as `(t1) -> t1` — measured; a regression to `ty::show(&ty)` writes
         // exactly that instead, which this positive assertion on the grounded string alone catches.
@@ -806,24 +860,28 @@ mod tests {
         assert!(redextape_core::tm::parse_tm_full(&text).diagnostics.is_empty(), "and re-parse cleanly");
     }
 
+    /// `--encoding` offers every machine kind by core's name for it, and a typed name arrives as that kind.
     #[test]
-    fn encoding_values_are_the_core_encoding_names() {
-        use clap::ValueEnum;
-        let names: Vec<String> = EncodingArg::value_variants()
-            .iter()
-            .map(|v| v.to_possible_value().unwrap().get_name().to_owned())
-            .collect();
-        let want: Vec<&str> = EncodingKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names, want);
-        for v in EncodingArg::value_variants() {
-            assert_eq!(EncodingKind::from(*v).name(), v.to_possible_value().unwrap().get_name());
+    fn the_encoding_flag_takes_every_machine_kind() {
+        use clap::Parser;
+        let typed = |name: &str| {
+            let argv = ["redextape", "emit", "p.rxt", "--lang", "tm", "--encoding", name];
+            let crate::cli::Command::Emit { encoding, .. } = crate::cli::Cli::try_parse_from(argv)?.command else {
+                unreachable!("argv names emit")
+            };
+            Ok::<_, clap::Error>(encoding)
+        };
+        for &kind in MachineKind::ALL {
+            assert_eq!(typed(kind.name()).unwrap(), Some(kind));
         }
+        let refused = typed("ternary").unwrap_err().to_string();
+        assert!(refused.contains(&format!("[possible values: {}]", MachineKind::NAMES.join(", "))), "{refused}");
     }
 
     #[test]
     fn the_binary_encoding_is_selectable_and_differs() {
-        let (unary, _, _) = emit_case("enc-u", "1 + 2", Lang::Tm, Some(EncodingArg::Unary));
-        let (binary, _, _) = emit_case("enc-b", "1 + 2", Lang::Tm, Some(EncodingArg::Binary));
+        let (unary, _, _) = emit_case("enc-u", "1 + 2", Lang::Tm, Some(MachineKind::Unary));
+        let (binary, _, _) = emit_case("enc-b", "1 + 2", Lang::Tm, Some(MachineKind::Binary));
         assert!(unary.contains("encoding unary"));
         assert!(binary.contains("encoding binary"));
         assert_ne!(unary, binary);
@@ -876,12 +934,12 @@ mod tests {
         assert!(!prog.expect("parses").code.is_empty(), "and it is not empty");
     }
 
-    /// **BOTH VALUES.** A `default_value_t` on the flag would make an explicit `--encoding unary`
+    /// **EVERY VALUE.** A `default_value_t` on the flag would make an explicit `--encoding binary`
     /// indistinguishable from an omitted one, so it would slip through the guard at exit 0, and a
-    /// test that passed only `Binary` would assert half of what its name claims.
+    /// test that passed only `Unary` would miss it.
     #[test]
     fn encoding_is_rejected_off_the_tm_target() {
-        for encoding in [EncodingArg::Binary, EncodingArg::Unary] {
+        for &encoding in MachineKind::ALL {
             let (out, err, outcome) =
                 emit_case(&format!("enc-off-target-{encoding:?}"), "1 + 2", Lang::Lambda, Some(encoding));
             assert_eq!(out, "", "{encoding:?} must emit nothing");
@@ -904,7 +962,7 @@ mod tests {
     /// file `run` can only refuse.
     #[test]
     fn a_program_that_overflows_the_widest_field_is_refused_not_emitted() {
-        let (out, err, outcome) = emit_case("overflow", OVERFLOW_SRC, Lang::Tm, Some(EncodingArg::Unary));
+        let (out, err, outcome) = emit_case("overflow", OVERFLOW_SRC, Lang::Tm, Some(MachineKind::Unary));
         assert_eq!(out, "", "no machine may be written for an overflowing program");
         assert!(err.contains("MAX_FIELD_WIDTH"), "the message must name the ceiling, got: {err}");
         assert!(err.contains("--encoding binary"), "the message must name the alternative, got: {err}");
@@ -915,7 +973,7 @@ mod tests {
     /// the program: the same source emits a complete, re-parsable machine under `binary`.
     #[test]
     fn binary_succeeds_where_unary_overflowed() {
-        let (text, err, outcome) = emit_case("overflow-binary", OVERFLOW_SRC, Lang::Tm, Some(EncodingArg::Binary));
+        let (text, err, outcome) = emit_case("overflow-binary", OVERFLOW_SRC, Lang::Tm, Some(MachineKind::Binary));
         assert!(matches!(outcome, Outcome::Emitted), "stderr: {err}");
         let doc = redextape_core::tm::parse_tm_full(&text);
         assert!(doc.diagnostics.is_empty(), "got: {:?}", doc.diagnostics);
@@ -931,7 +989,7 @@ mod tests {
     /// it is emitted, exit 0, and stderr says it will meet the same cap when run.
     #[test]
     fn a_capped_fitting_run_still_emits_and_says_so() {
-        let (text, err, outcome) = emit_case("hitcap", CAPPED_SRC, Lang::Tm, Some(EncodingArg::Unary));
+        let (text, err, outcome) = emit_case("hitcap", CAPPED_SRC, Lang::Tm, Some(MachineKind::Unary));
         assert!(matches!(outcome, Outcome::Emitted), "a capped fitting run still emits; stderr: {err}");
         assert!(err.starts_with("note:"), "the note must not read as an error, got: {err}");
         assert!(err.contains("TM_DEFAULT_CAPS"), "the note must name the cap, got: {err}");
@@ -944,16 +1002,57 @@ mod tests {
         assert!(doc.machine.is_some() && doc.header.is_some());
     }
 
+    /// **`emit` DOES NOT RUN A SYMBOLIC MACHINE,** which has no width to fit, so a program that never halts is
+    /// written with no note. The file is the machine: it reads back whole.
+    #[test]
+    fn a_symbolic_machine_that_never_halts_is_written_with_no_note() {
+        let (text, err, outcome) =
+            emit_case("symbolic-spin", "fn f(x) { f(x) } f(1)", Lang::Tm, Some(MachineKind::Symbolic));
+        assert_eq!(err, "");
+        assert!(matches!(outcome, Outcome::Emitted));
+        let (doc, _) = redextape_core::tm::symbolic::parse_symbolic_nav(&text);
+        assert_eq!(doc.diagnostics, [], "{text}");
+        assert!(doc.machine.is_some(), "{text}");
+    }
+
+    /// A balanced sum of 1,024 reads of one variable. Each read lands in a register of its own, so on one
+    /// shared tape the head walks between the variable's cell and one further off each time, a state a cell.
+    fn wide_sum() -> String {
+        let sum = |a: &String| format!("({a} + {a})");
+        format!("let a = 1; {}", std::iter::successors(Some("a".to_owned()), |a| Some(sum(a))).nth(10).unwrap())
+    }
+
+    /// **THE ADVICE NAMES THE SETTING THE COUNT CAME FROM, AND IT WORKS:** the same program fits with `auto`,
+    /// which gets no advice of its own, since it already builds every tape there is.
+    #[test]
+    fn a_symbolic_machine_past_the_state_ceiling_is_refused_naming_the_tape_count() {
+        let symbolic = Options { encoding: Some(MachineKind::Symbolic), ..Options::default() };
+        let one = RegTapes::Count(1);
+        let configured = Defaults { reg_tapes: one, ..Defaults::default() };
+        for (case, opts, remedy) in [
+            ("typed", Options { reg_tapes: Some(one), ..symbolic }, "`--reg-tapes`, or drop it"),
+            ("key", Options { defaults: configured, ..symbolic }, "`emit.reg-tapes`, or set it to 0"),
+        ] {
+            let (out, err, outcome) = emit_opts(&format!("symbolic-too-large-{case}"), &wide_sum(), Lang::Tm, opts);
+            assert_eq!(out, "", "{case}");
+            let want = format!(
+                "error: this program lowers to more than 1000000 TM states\n  fewer register tapes make more \
+                 states: raise {remedy}\n"
+            );
+            assert_eq!(err, want, "{case}");
+            assert!(matches!(outcome, Outcome::ToolFailed), "{case}: the program is fine");
+        }
+        let (_, err, outcome) = emit_opts("symbolic-wide-auto", &wide_sum(), Lang::Tm, symbolic);
+        assert!(matches!(outcome, Outcome::Emitted), "{err}");
+        for typed in [true, false] {
+            let said = symbolic_too_large(RegTapes::Auto, typed);
+            assert_eq!(said, "this program lowers to more than 1000000 TM states");
+        }
+    }
+
     /// `--reduce` as typed, with nothing else set.
     fn reduce_opts(list: &str) -> Options<'_> {
-        Options {
-            encoding: None,
-            field_width: None,
-            reduce: Some(list),
-            opt: OptRequest::default(),
-            defaults: Defaults::default(),
-            source: redextape_core::language::Options::default(),
-        }
+        Options { reduce: Some(list), ..Options::default() }
     }
 
     #[test]
@@ -990,7 +1089,7 @@ mod tests {
     #[test]
     fn a_stage_list_allows_spaces_around_its_commas() {
         let all = vec![StageKind::Fold, StageKind::SingleTape, StageKind::TwoSymbol];
-        assert_eq!(stage_list(" fold , single-tape,two-symbol "), Some(all));
+        assert_eq!(stage_list(" fold , single-tape,two-symbol "), Ok(all));
     }
 
     /// A reduction is checked against the value the fitting run computed, so a capped fitting run, which
@@ -1012,7 +1111,7 @@ mod tests {
         d.run = redextape_core::tm::TmRun::HitCap;
         let mut err = Vec::new();
         let written =
-            emit_reduced(&d, &[StageKind::Fold], EncodingArg::Unary, Width::AutoFit, false, &mut err).unwrap();
+            emit_reduced(&d, &[StageKind::Fold], EncodingKind::Unary, Width::AutoFit, false, &mut err).unwrap();
         let err = String::from_utf8(err).unwrap();
         assert_eq!(written, None, "no file");
         assert!(err.starts_with("error: no reduced machine was written: the fitting run did not halt"), "{err}");
@@ -1030,8 +1129,10 @@ mod tests {
     /// `.rxt` source gets to the producer.
     #[test]
     fn an_overflowing_program_is_refused_under_reduce_as_it_is_without() {
-        let (out, err, outcome) = emit_opts("reduce-overflow", OVERFLOW_SRC, Lang::Tm, reduce_opts("fold"));
-        let (_, plain, _) = emit_case("reduce-overflow-plain", OVERFLOW_SRC, Lang::Tm, None);
+        let encoding = Some(MachineKind::Unary);
+        let reduced = Options { encoding, ..reduce_opts("fold") };
+        let (out, err, outcome) = emit_opts("reduce-overflow", OVERFLOW_SRC, Lang::Tm, reduced);
+        let (_, plain, _) = emit_case("reduce-overflow-plain", OVERFLOW_SRC, Lang::Tm, encoding);
         assert_eq!(out, "");
         assert_eq!(err, plain, "the same refusal, word for word");
         assert!(matches!(outcome, Outcome::ToolFailed));
@@ -1039,14 +1140,14 @@ mod tests {
         // No file is written when none was there.
         let dir = redextape_test_support::ScratchDir::new("reduce-overflow-dest").unwrap();
         let dest = dir.join("out.tm");
-        let (err, outcome) = emit_opts_to("reduce-overflow-dest", OVERFLOW_SRC, Lang::Tm, reduce_opts("fold"), &dest);
+        let (err, outcome) = emit_opts_to("reduce-overflow-dest", OVERFLOW_SRC, Lang::Tm, reduced, &dest);
         assert_eq!(err, plain, "the same refusal with a real output path given");
         assert!(matches!(outcome, Outcome::ToolFailed));
         assert!(!dest.exists(), "a ReduceError must write no file, but one exists at {}", dest.display());
 
         // A file already there is left exactly as it was — not deleted, and not overwritten.
         std::fs::write(&dest, "sentinel\n").unwrap();
-        let (err, outcome) = emit_opts_to("reduce-overflow-dest-2", OVERFLOW_SRC, Lang::Tm, reduce_opts("fold"), &dest);
+        let (err, outcome) = emit_opts_to("reduce-overflow-dest-2", OVERFLOW_SRC, Lang::Tm, reduced, &dest);
         assert_eq!(err, plain, "the same refusal again, with a file already at the destination");
         assert!(matches!(outcome, Outcome::ToolFailed));
         assert_eq!(
@@ -1194,8 +1295,11 @@ mod tests {
         let depth = max + 2;
         let nested = |inner: &str| format!("{}{inner}{}", "[".repeat(depth), "]".repeat(depth));
         let ty = format!("{}Int{}", "List<".repeat(depth), ">".repeat(depth));
-        for (lang, file) in [(Lang::Rxm, "an rxm file's"), (Lang::Tm, "a TM file's")] {
-            let (out, err, outcome) = emit_case("deep-list", &nested("1"), lang, None);
+        let symbolic = Some(MachineKind::Symbolic);
+        for (lang, encoding, file) in
+            [(Lang::Rxm, None, "an rxm file's"), (Lang::Tm, None, "a TM file's"), (Lang::Tm, symbolic, "a TM file's")]
+        {
+            let (out, err, outcome) = emit_case("deep-list", &nested("1"), lang, encoding);
             assert_eq!(out, "", "{lang:?}: nothing may be written");
             assert_eq!(
                 err,
@@ -1207,7 +1311,7 @@ mod tests {
                 "{lang:?}"
             );
             assert!(matches!(outcome, Outcome::ToolFailed), "{lang:?}");
-            let (out, err, _) = emit_case("deep-fun", &nested("|x| x + 1"), lang, None);
+            let (out, err, _) = emit_case("deep-fun", &nested("|x| x + 1"), lang, encoding);
             assert_eq!(out, "", "{lang:?}: nothing may be written for a deep list of functions either");
             let fun_depth = format!("this type nests them {} deep\n", depth + 1);
             assert!(err.ends_with(&fun_depth), "{lang:?}: a function under the spine is one level more: {err}");

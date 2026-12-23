@@ -155,11 +155,11 @@ fn one(
             None => unreachable!("a language with no printer is refused before the read"),
         },
         Form::Tm => {
-            let doc = redextape_core::tm::parse_tm_full(&src);
-            if let Some(f) = redextape_core::tm::print_tm_doc(&doc) {
+            let file = redextape_core::tm::parse_tm_file(&src);
+            if let Some(f) = file.print() {
                 f
             } else {
-                render(err, &label, &src, &doc.diagnostics, color)?;
+                render(err, &label, &src, file.diagnostics(), color)?;
                 return Ok(Outcome::Failed);
             }
         }

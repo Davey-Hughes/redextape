@@ -726,7 +726,7 @@ mod tests {
     #[test]
     fn an_oversized_literal_is_rejected_statically() {
         for w in [4usize, 8, 16, 32] {
-            assert!(halts_in_overflow("let x: Nat = 41; x", w), "41 must not fit a {w}-cell field");
+            assert!(halts_in_overflow("let x: Nat = 41; x", w), "41 must not fit a field of width {w}");
         }
         assert!(!halts_in_overflow("let x: Nat = 41; x", 64));
     }
@@ -1333,7 +1333,7 @@ mod tests {
         live_frames.enable(OptPass::LiveFrames);
         // The symbolic machine falls back too, on a tape per register and on one shared tape.
         let symbolic_falls_back = |prog: &Program| {
-            for reg_tapes in [resolve_reg_tapes(prog, RegTapes::Auto).expect("`Auto` resolves"), 1] {
+            for reg_tapes in [resolve_reg_tapes(prog, live_frames, RegTapes::Auto).expect("`Auto` resolves"), 1] {
                 let live = symbolic::lower_with(prog, reg_tapes, FrameMode::LiveLocs);
                 assert!(live.is_some(), "at {reg_tapes}: {:?}", prog.labels);
                 assert!(live == symbolic::lower(prog, reg_tapes), "at {reg_tapes}: {:?}", prog.labels);
@@ -1504,6 +1504,7 @@ mod tests {
     #[test]
     fn live_loc_frames_bill_ret_restores_to_scaffolding() {
         use crate::tm::symbolic::{self, RegTapes, resolve_reg_tapes};
+        use crate::tm::{OptConfig, OptLevel};
         let prog = optimized(
             crate::language::Language::Redextape,
             "fn leaf(n) { if n > 30 { leaf(n - 1) } else { n * 2 } } fn work(n) { if n > 4 { work(n - 1) } else { \
@@ -1561,7 +1562,8 @@ mod tests {
         // On the symbolic machine, with a tape per register, a push or a pop is one state: `pc{i}` makes a
         // `Call`'s first push, and `ret` tests for empty and takes the ordinal off before the pops. The
         // program's `Int` arithmetic can overflow, so its `overflow` halt is scaffolding too.
-        let reg_tapes = resolve_reg_tapes(&prog, RegTapes::Auto).expect("`Auto` resolves");
+        let config = OptConfig::for_level(OptLevel::O2);
+        let reg_tapes = resolve_reg_tapes(&prog, config, RegTapes::Auto).expect("`Auto` resolves");
         let lowering = symbolic::lower_with(&prog, reg_tapes, FrameMode::LiveLocs).expect("not refused");
         assert!(Some(&lowering) != symbolic::lower(&prog, reg_tapes).as_ref(), "live-`Loc` frames must be used");
         let billed_to = |origin: Option<usize>| -> Vec<&str> {

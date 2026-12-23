@@ -142,7 +142,7 @@ impl Form {
     ///
     /// `run` uses it to refuse `--backend`, which is meaningless for a file that is already a
     /// machine or a program; `fmt` uses it the same way to refuse an explicit `--width`, which
-    /// those two printers ignore because they lay out from their own content.
+    /// their printers ignore because they lay out from their own content.
     #[must_use]
     pub fn is_artifact(self) -> bool {
         match self {
@@ -164,10 +164,10 @@ impl Form {
     /// `result <Type>` line, is optional — a checked-in fixture `run_rxm` exercises is two indented
     /// mnemonics with no header, no `result` and no label.
     ///
-    /// **The payload is the test, not an empty diagnostics list.** Both document types define the
-    /// payload as `None` exactly when an error was reported, so the two agree on every input today
-    /// — neither parser emits a warning at all. They stop agreeing the moment one does, and a
-    /// sniffer keyed to emptiness would then refuse a machine that parsed fine and merely warned.
+    /// **The payload is the test, not an empty diagnostics list.** Every document type defines the
+    /// payload as `None` exactly when an error was reported, so the two agree as long as no parser
+    /// emits a warning. They stop agreeing the moment one does, and a sniffer keyed to emptiness
+    /// would then refuse a machine that parsed fine and merely warned.
     #[must_use]
     pub fn sniff(src: &str) -> Option<Form> {
         // The one ambiguity in the matrix: an empty or whitespace-only file is accepted by the rxm
@@ -176,7 +176,7 @@ impl Form {
         if src.trim().is_empty() {
             return None;
         }
-        if redextape_core::tm::parse_tm_full(src).machine.is_some() {
+        if redextape_core::tm::parse_tm_file(src).has_machine() {
             return Some(Form::Tm);
         }
         if redextape_core::tm::parse_rxm_full(src).program.is_some() {
@@ -231,10 +231,13 @@ mod tests {
     /// `RXM_IN`'s printed form, byte-exact. The idempotence fixture.
     const RXM_OUT: &str = "; a program\nresult Nat\n\nf:  ; the entry\n    li\tr0, #1  ; and a trailing one\n    ret\n";
 
-    // Derived from design §4.1's matrix, not a copy of it. Three rows here have no counterpart there:
-    // `TM_OUT`, `RXM_IN` and `RXM_OUT`, the printed and round-trip fixtures the rest of this module
-    // reads, which pin that a printer's own output sniffs back as the form it came from. Each row is
-    // (input, what sniff must answer).
+    /// `1 + 2` as the symbolic machine's file, the other form a `.tm` file has.
+    const SYMBOLIC_TM: &str = "version 3\nencoding symbolic\nreg-tapes 3\narithmetic nat 64-bit saturating, int 64-bit checked, division by 0 checked\nresult Int\ntapes rr r0 r1 pairs boxes work stack heap box\nstart pc0\n\nstate pc0:\n  -> r0 := 1, goto pc1\nstate pc1:\n  -> r1 := 2, goto pc2\nstate pc2:\n  -> rr := r0 +i r1, goto pc3\n  -> goto overflow\nstate pc3:\n  -> goto halt\nstate halt: accept\nstate overflow:\n";
+
+    // Derived from the matrix in §4.1 of `docs/superpowers/specs/2026-09-05-cli-fmt-tm-asm-design.md`, not a
+    // copy of it. Four rows here have no counterpart there: `TM_OUT`, `RXM_IN` and `RXM_OUT`, the printed and
+    // round-trip fixtures the rest of this module reads, which pin that a printer's own output sniffs back as
+    // the form it came from, and `SYMBOLIC_TM`. Each row is (input, what sniff must answer).
     const MATRIX: &[(&str, Option<Form>)] = &[
         // Both degenerate rows are accepted by the rxm parser AND by `.rxt`. They are the only
         // ambiguity in the matrix, and the emptiness guard is why they resolve here rather than
@@ -246,6 +249,7 @@ mod tests {
         ("result Nat\n    li\trr, #7\n    halt\n", Some(Form::Rxm)),
         (TM_IN, Some(Form::Tm)),
         (TM_OUT, Some(Form::Tm)),
+        (SYMBOLIC_TM, Some(Form::Tm)),
         (RXM_IN, Some(Form::Rxm)),
         (RXM_OUT, Some(Form::Rxm)),
         // Accepted by no front end at all, so the caller falls back to `.rxt` and the user gets a
@@ -268,7 +272,7 @@ mod tests {
         // "looks disjoint" is a claim. This pins it over every row, so a grammar change that made
         // them overlap would redden here rather than silently making `sniff` order-dependent.
         for (src, _) in MATRIX {
-            let tm = redextape_core::tm::parse_tm_full(src).machine.is_some();
+            let tm = redextape_core::tm::parse_tm_file(src).has_machine();
             let rxm = redextape_core::tm::parse_rxm_full(src).program.is_some();
             assert!(!(tm && rxm), "both front ends accepted {src:?}");
         }

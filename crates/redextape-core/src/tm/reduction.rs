@@ -2,7 +2,7 @@
 //! capped at a ceiling, and the one shape a refusal takes.
 //!
 //! **ONE CEILING FOR THREE CONSTRUCTIONS.** `single_tape.rs`, `two_symbol.rs` and `one_way.rs` create
-//! every state through a [`StateTable`], so the state ceiling is enforced in one place, and a fourth
+//! every state through a `StateTable`, so the state ceiling is enforced in one place, and a fourth
 //! reduction gets it by using the table. `build.rs`'s `Builder` enforces `MAX_MACHINE_STATES` for
 //! lowering; this is the reductions' counterpart to it, not a replacement.
 //!
@@ -11,7 +11,9 @@
 //! refused input unchanged, and [`refusal`] on the end of a pipeline answers for every stage in it.
 
 use std::collections::HashMap;
+use std::fmt;
 
+use crate::tm::header::{EncodingKind, MachineKind};
 use crate::tm::machine::{Machine, State, StateId};
 
 /// The refusal a stage returns when the machine it is building would exceed its state ceiling.
@@ -29,6 +31,36 @@ pub const LEFT_END_COLLISION: &str = "left-end-collision";
 pub const REFUSALS: [&str; 5] =
     [TOO_MANY_STATES, TOO_MANY_TAPES, ALPHABET_COLLISION, CODE_DOES_NOT_COVER_ALPHABET, LEFT_END_COLLISION];
 
+/// Why `kind`'s machines have no reduction. The message leaves the kind to the caller, who has said what it
+/// refuses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotReducible {
+    pub kind: MachineKind,
+}
+
+impl fmt::Display for NotReducible {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a reduction needs cells that are single characters")
+    }
+}
+
+impl std::error::Error for NotReducible {}
+
+/// The encoding of the machine a reduction of `kind` starts from. The reductions, `universal::encode_guest` and the
+/// counter compiler take a char [`Machine`], so a symbolic one cannot reach them; this answers a caller that
+/// holds only the kind, and is where a symbolic version of a reduction would branch.
+///
+/// # Errors
+///
+/// `NotReducible` for the symbolic machine, whose cells hold whole numbers.
+pub fn check_reducible(kind: MachineKind) -> Result<EncodingKind, NotReducible> {
+    match kind {
+        MachineKind::Unary => Ok(EncodingKind::Unary),
+        MachineKind::Binary => Ok(EncodingKind::Binary),
+        MachineKind::Symbolic => Err(NotReducible { kind }),
+    }
+}
+
 /// The degenerate machine a stage returns instead of a construction it cannot build: one non-accept
 /// state with no rules, on one tape, named for the reason. It halts at once without accepting.
 pub(crate) fn refused(name: &'static str) -> Machine {
@@ -38,7 +70,7 @@ pub(crate) fn refused(name: &'static str) -> Machine {
 /// The reason `m` is a refusal, or `None` when it is not one.
 ///
 /// **THE SHAPE IS CHECKED, NOT ONLY THE NAME.** A machine is a refusal when it is exactly what
-/// [`refused`] builds: one state, which is the start state, is not an accept and has no rules, on one
+/// `refused` builds: one state, which is the start state, is not an accept and has no rules, on one
 /// tape, named by one of [`REFUSALS`]. A state that carries a rule or accepts is doing something,
 /// whatever it is called.
 ///
@@ -193,6 +225,17 @@ mod tests {
         let (m, _inits) = worst_shipped_demo();
         assert_eq!(refusal(&to_one_way(&m)), Some(TOO_MANY_STATES));
         assert_eq!(states_per_original(&m), None, "a refusal must not be reported as a ratio");
+    }
+
+    #[test]
+    fn a_reduction_takes_the_char_machines_and_refuses_the_symbolic_one() {
+        assert_eq!(check_reducible(MachineKind::Unary), Ok(EncodingKind::Unary));
+        assert_eq!(check_reducible(MachineKind::Binary), Ok(EncodingKind::Binary));
+        let refused = check_reducible(MachineKind::Symbolic);
+        assert_eq!(refused, Err(NotReducible { kind: MachineKind::Symbolic }));
+        // An `Error`, so a caller can pass it on as one.
+        let says: Box<dyn std::error::Error> = Box::new(NotReducible { kind: MachineKind::Symbolic });
+        assert_eq!(says.to_string(), "a reduction needs cells that are single characters");
     }
 
     #[test]

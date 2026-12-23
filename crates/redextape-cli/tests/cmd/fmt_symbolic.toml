@@ -1,0 +1,43 @@
+bin.name = "redextape"
+args = ["fmt", "-"]
+stdin = """
+; above the version\r
+version 3 ; after the version\r
+; above the encoding\r
+encoding symbolic ; after the encoding\r
+; above the register tapes\r
+reg-tapes 2 ; after the register tapes\r
+; above the arithmetic\r
+arithmetic nat 64-bit saturating, int 64-bit checked, division by 0 checked ; after the arithmetic\r
+; above the result\r
+result Shape ; after the result\r
+; above the enum\r
+enum Shape { Dot, Box(Side) } ; after the enum\r
+; above the struct\r
+struct Side { len: Nat } ; after the struct\r
+; above the tapes\r
+tapes r0 shared(rr r1) pairs boxes work stack heap box ; after the tapes\r
+; above the start\r
+start pc0 ; after the start\r
+\r
+; above the state\r
+state pc0: ; after the state\r
+; above the rule\r
+  -> r0 := 0, goto pc1 ; after the rule\r
+state pc1:\r
+  -> move shared R, goto pc1.op\r
+state pc2:\r
+; above the guarded rule\r
+  if r0 == 0 -> heap := r0, move heap R, goto pc2.tail ; after the guarded rule\r
+state pc3:\r
+  -> goto halt\r
+; above the accept state\r
+state halt: accept ; after the accept state\r
+state pc1.op:\r
+  -> shared := 0, goto pc2\r
+state pc2.tail:\r
+  -> heap := shared, pairs := pairs + 1, move heap R, move shared L, goto pc2.dst\r
+state pc2.dst:\r
+  -> shared := pairs, goto pc3\r
+; the end\r
+"""

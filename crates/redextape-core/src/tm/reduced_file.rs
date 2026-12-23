@@ -40,7 +40,7 @@ pub enum ReduceError {
     /// tapes it encodes; it is an error rather than a panic so that the library path cannot panic.
     Layout,
     /// Verification failed, in one of FOUR ways, which this variant does not distinguish: the machine the
-    /// single-tape stage measures its skeleton from did not halt within the caps (so [`pads`] has no
+    /// single-tape stage measures its skeleton from did not halt within the caps (so `pads` has no
     /// width); or the reduced machine took no step, did not halt in an accept state within the step
     /// ceiling, or its tapes did not decode to the value the lowered run's tapes decode to.
     Unverified,
@@ -53,7 +53,7 @@ pub enum ReduceError {
 /// [`ReduceError`], and nothing is produced: a stage list [`is_stage_list`] refuses, a run that did not
 /// end in `TmRun::Ran`, a stage's refusal, a layout collision or unlayable tape, or a reduction that does
 /// not verify within `MAX_REDUCED_STEPS` steps — [`ReduceError::Unverified`] names that last one's four
-/// shapes, including the measuring run [`pads`] needs to halt.
+/// shapes, including the measuring run `pads` needs to halt.
 pub fn reduce(d: &DescribedRun, stages: &[StageKind]) -> Result<(Machine, TmHeader), ReduceError> {
     reduce_within(d, stages, MAX_MACHINE_STATES, MAX_REDUCED_STEPS)
 }
@@ -184,11 +184,13 @@ pub fn run_caps(h: &TmHeader) -> Caps {
     }
 }
 
-/// Why a finished run under a header holds no value. [`value_of_run`] is the one producer.
+/// Why a finished run holds no value. [`value_of_run`] gives it for a char machine's run under a header, and
+/// [`symbolic::value_of_run`](crate::tm::symbolic::value_of_run) for a symbolic machine's, which has no
+/// reduction and so never gives `NotAccept`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunFailure {
     /// The run stopped at a cap rather than halting. A caller says whose count it was from the header's
-    /// `reduction`.
+    /// `reduction`, or, for a symbolic machine, from the caps it ran under.
     HitCap,
     /// A reduced run halted in this state, which is not an accept state. A reduction's run ends in an accept
     /// state, so these tapes hold no value even when they decode. Never produced under a lowered header.
@@ -198,8 +200,11 @@ pub enum RunFailure {
     /// A lowered run halted in a non-accept state named [`OVERFLOW_STATE`]: a number it stores outgrew the field width the header records. The
     /// tapes then hold truncated fields that decode without complaint to a wrong value, so they are not read.
     /// Never produced under a reduced header, whose final state `NotAccept` judges.
+    ///
+    /// Of a symbolic run, which stores whole numbers: signed arithmetic left the 64-bit range, so there is no
+    /// number to read.
     Overflow,
-    /// [`decode_reduced`] refused the tapes, for either of `DecodeFailure`'s causes.
+    /// The tapes hold no value of the result's type, for either of `DecodeFailure`'s causes.
     Decode(DecodeFailure),
 }
 

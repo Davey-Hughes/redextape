@@ -1,5 +1,155 @@
 [
   {
+    "type": "arithmetic",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "arithmetic_rules",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "assignment",
+    "named": true,
+    "fields": {
+      "tape": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "tape_name",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "binary_expression",
+          "named": true
+        },
+        {
+          "type": "cell",
+          "named": true
+        },
+        {
+          "type": "conversion",
+          "named": true
+        },
+        {
+          "type": "number",
+          "named": true
+        },
+        {
+          "type": "tape_name",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "binary_expression",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "binary_expression",
+          "named": true
+        },
+        {
+          "type": "conversion",
+          "named": true
+        },
+        {
+          "type": "number",
+          "named": true
+        },
+        {
+          "type": "operator",
+          "named": true
+        },
+        {
+          "type": "tape_name",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "cell",
+    "named": true,
+    "fields": {}
+  },
+  {
+    "type": "cell_test",
+    "named": true,
+    "fields": {
+      "tape": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "tape_name",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "cell",
+          "named": true
+        },
+        {
+          "type": "operator",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "conversion",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "binary_expression",
+          "named": true
+        },
+        {
+          "type": "conversion",
+          "named": true
+        },
+        {
+          "type": "number",
+          "named": true
+        },
+        {
+          "type": "tape_name",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "encoding",
     "named": true,
     "fields": {
@@ -263,6 +413,21 @@
     }
   },
   {
+    "type": "reg_tapes",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "number",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "result",
     "named": true,
     "fields": {
@@ -341,6 +506,21 @@
     }
   },
   {
+    "type": "shared_tape",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "tape_name",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "single_tape",
     "named": true,
     "fields": {},
@@ -384,11 +564,19 @@
       "required": false,
       "types": [
         {
+          "type": "arithmetic",
+          "named": true
+        },
+        {
           "type": "encoding",
           "named": true
         },
         {
           "type": "reduced",
+          "named": true
+        },
+        {
+          "type": "reg_tapes",
           "named": true
         },
         {
@@ -472,6 +660,10 @@
         {
           "type": "rule",
           "named": true
+        },
+        {
+          "type": "symbolic_rule",
+          "named": true
         }
       ]
     }
@@ -495,6 +687,56 @@
     "type": "symbol",
     "named": true,
     "fields": {}
+  },
+  {
+    "type": "symbolic_rule",
+    "named": true,
+    "fields": {
+      "target": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "assignment",
+          "named": true
+        },
+        {
+          "type": "binary_expression",
+          "named": true
+        },
+        {
+          "type": "cell_test",
+          "named": true
+        },
+        {
+          "type": "conversion",
+          "named": true
+        },
+        {
+          "type": "number",
+          "named": true
+        },
+        {
+          "type": "tape_move",
+          "named": true
+        },
+        {
+          "type": "tape_name",
+          "named": true
+        }
+      ]
+    }
   },
   {
     "type": "tape",
@@ -523,15 +765,49 @@
     }
   },
   {
-    "type": "tapes",
+    "type": "tape_move",
     "named": true,
-    "fields": {},
+    "fields": {
+      "tape": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "tape_name",
+            "named": true
+          }
+        ]
+      }
+    },
     "children": {
       "multiple": false,
       "required": true,
       "types": [
         {
+          "type": "head_move",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "tapes",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
           "type": "number",
+          "named": true
+        },
+        {
+          "type": "shared_tape",
+          "named": true
+        },
+        {
+          "type": "tape_name",
           "named": true
         }
       ]
@@ -718,6 +994,10 @@
     }
   },
   {
+    "type": "#",
+    "named": false
+  },
+  {
     "type": "(",
     "named": false
   },
@@ -739,6 +1019,10 @@
   },
   {
     "type": ":",
+    "named": false
+  },
+  {
+    "type": ":=",
     "named": false
   },
   {
@@ -786,8 +1070,24 @@
     "named": false
   },
   {
+    "type": "_",
+    "named": false
+  },
+  {
     "type": "accept",
     "named": false
+  },
+  {
+    "type": "and",
+    "named": false
+  },
+  {
+    "type": "arithmetic",
+    "named": false
+  },
+  {
+    "type": "arithmetic_rules",
+    "named": true
   },
   {
     "type": "comment",
@@ -811,11 +1111,31 @@
     "named": true
   },
   {
+    "type": "i2n",
+    "named": false
+  },
+  {
     "type": "identifier",
     "named": true
   },
   {
+    "type": "if",
+    "named": false
+  },
+  {
+    "type": "is",
+    "named": false
+  },
+  {
     "type": "move",
+    "named": false
+  },
+  {
+    "type": "n2i",
+    "named": false
+  },
+  {
+    "type": "number",
     "named": false
   },
   {
@@ -823,7 +1143,15 @@
     "named": true
   },
   {
+    "type": "operator",
+    "named": true
+  },
+  {
     "type": "reduced",
+    "named": false
+  },
+  {
+    "type": "reg-tapes",
     "named": false
   },
   {
@@ -857,6 +1185,10 @@
   {
     "type": "tape",
     "named": false
+  },
+  {
+    "type": "tape_name",
+    "named": true
   },
   {
     "type": "tapes",

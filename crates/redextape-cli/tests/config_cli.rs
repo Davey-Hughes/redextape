@@ -190,17 +190,16 @@ fn an_out_of_range_config_width_refuses_and_names_the_bound() {
     assert!(text.contains("20"), "and the bound: {text}");
 }
 
-/// **THE REGRESSION TEST FOR DESIGN §7, AND THE MOST IMPORTANT TEST IN THIS FILE.** A config that
-/// sets an encoding must not make a non-`tm` emit start failing. The wrong implementation — merging
-/// the config into the flag's `Option` before the guard — exits 2 here and passes every other test
-/// in this file.
+/// **THE MOST IMPORTANT TEST IN THIS FILE.** A config that sets an encoding must not make a non-`tm`
+/// emit start failing. The wrong implementation — merging the config into the flag's `Option` before
+/// the guard — exits 2 here and passes every other test in this file.
 #[test]
 fn a_configured_encoding_does_not_break_a_lambda_emit() {
-    let root = tree("emit-guard", "[emit]\nencoding = \"binary\"\nfield-width = 32\n");
+    let root = tree("emit-guard", "[emit]\nencoding = \"unary\"\nfield-width = 32\n");
     std::fs::write(root.join("p.rxt"), "1 + 2\n").unwrap();
     // **BOTH NON-`tm` TARGETS, NOT JUST LAMBDA.** The guard is `lang != Lang::Tm`, so `rxm` is
     // covered by the same branch — but "covered by the same branch" is a claim about today's code,
-    // and the design's rule is stated for ANY non-`tm` target.
+    // and a config must not break ANY non-`tm` target.
     for lang in ["lambda", "rxm"] {
         let out = Command::cargo_bin("redextape")
             .unwrap()
@@ -245,10 +244,25 @@ fn the_flags_on_a_non_tm_target_are_still_errors() {
     }
 }
 
+/// With no flag and no config file, `--lang tm` writes the binary machine.
+#[test]
+fn the_default_encoding_is_binary() {
+    let emit = |flags: &[&str]| {
+        let (code, out, err) = emit_tm_under("default-encoding", "", &[&["--no-config"], flags].concat());
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{flags:?}");
+        out
+    };
+    let default = emit(&[]);
+    // `assert!` rather than `assert_eq!`: a failure would print both machines whole.
+    let line = default.lines().find(|l| l.starts_with("encoding "));
+    assert!(default == emit(&["--encoding", "binary"]), "with no flag, `emit` wrote {line:?}");
+    assert!(default != emit(&["--encoding", "unary"]), "`--encoding unary` wrote the default's machine, {line:?}");
+}
+
 /// A configured encoding IS applied on the target it belongs to.
 #[test]
 fn a_configured_encoding_applies_to_a_tm_emit() {
-    let root = tree("emit-encoding", "[emit]\nencoding = \"binary\"\n");
+    let root = tree("emit-encoding", "[emit]\nencoding = \"unary\"\n");
     std::fs::write(root.join("p.rxt"), "1 + 2\n").unwrap();
     let with_config = Command::cargo_bin("redextape")
         .unwrap()
@@ -264,7 +278,7 @@ fn a_configured_encoding_applies_to_a_tm_emit() {
         .unwrap();
     assert_eq!(with_config.status.code(), Some(0));
     assert_eq!(with_defaults.status.code(), Some(0));
-    assert_ne!(with_config.stdout, with_defaults.stdout, "binary and unary must not produce the same machine");
+    assert_ne!(with_config.stdout, with_defaults.stdout, "unary and binary must not produce the same machine");
 }
 
 /// **THIS IS THE TAKES-EFFECT TEST FOR `emit.field-width`.** The other three keys each have one;
@@ -432,7 +446,10 @@ fn a_narrow_pin_that_does_not_fit_is_the_overflow_refusal_and_writes_nothing() {
         let out = cmd.arg("-o").arg(&dest).output().unwrap();
         assert_eq!(out.status.code(), Some(2), "{setting} on `40 + 2` must exit 2");
         let text = String::from_utf8(out.stderr).unwrap();
-        assert!(text.contains(&format!("does not fit a {width}-cell tape field")), "the overflow, at {width}: {text}");
+        assert!(
+            text.contains(&format!("does not fit a tape field of width {width}")),
+            "the overflow, at {width}: {text}"
+        );
         assert!(text.contains(&format!("{setting} pinned it")), "naming the setting: {text}");
         assert!(!text.contains("0 (auto-fit)"), "a narrow pin is not a bad width: {text}");
         assert!(!dest.exists(), "{setting} must leave no file behind");
@@ -448,7 +465,7 @@ fn a_pinned_field_width_can_refuse_what_auto_fit_accepts() {
     let pinned = Command::cargo_bin("redextape")
         .unwrap()
         .current_dir(&root)
-        .args(["emit", "p.rxt", "--lang", "tm", "--field-width", "4"])
+        .args(["emit", "p.rxt", "--lang", "tm", "--encoding", "unary", "--field-width", "4"])
         .output()
         .unwrap();
     assert_eq!(pinned.status.code(), Some(2), "a number that does not fit is a refusal");
@@ -465,7 +482,7 @@ fn a_pinned_field_width_can_refuse_what_auto_fit_accepts() {
     // emits). So the width tried and the setting that pinned it are what is asserted.
     let text = String::from_utf8(pinned.stderr).unwrap();
     assert!(
-        text.contains("does not fit a 4-cell tape field"),
+        text.contains("does not fit a tape field of width 4"),
         "the pinned refusal must be the OVERFLOW one, not `TooLarge`, and must name the width it tried: {text}"
     );
     assert!(text.contains("`--field-width 4` pinned it"), "and the setting that chose that width: {text}");
@@ -473,7 +490,7 @@ fn a_pinned_field_width_can_refuse_what_auto_fit_accepts() {
     let fitted = Command::cargo_bin("redextape")
         .unwrap()
         .current_dir(&root)
-        .args(["emit", "p.rxt", "--lang", "tm"])
+        .args(["emit", "p.rxt", "--lang", "tm", "--encoding", "unary"])
         .output()
         .unwrap();
     assert_eq!(fitted.status.code(), Some(0), "auto-fit widens and succeeds on the same program");
@@ -528,6 +545,119 @@ fn auto_is_the_search_and_overrides_a_pinned_config_width() {
 
     assert_eq!(auto_flag.stdout, zero_flag.stdout, "`auto` and `0` must produce identical output");
     assert_eq!(auto_flag.stdout, no_config.stdout, "`auto` must match `--no-config` auto-fit");
+}
+
+/// `emit p.rxt --lang tm` with `flags` under a config file holding `config`: the exit code, stdout and stderr.
+fn emit_tm_under(case: &str, config: &str, flags: &[&str]) -> (Option<i32>, String, String) {
+    let root = tree(case, config);
+    std::fs::write(root.join("p.rxt"), "1 + 2\n").unwrap();
+    let out = Command::cargo_bin("redextape")
+        .unwrap()
+        .current_dir(&root)
+        .args(["emit", "p.rxt", "--lang", "tm"])
+        .args(flags)
+        .output()
+        .unwrap();
+    (out.status.code(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+}
+
+/// **A KEY THE ENCODING IN EFFECT DOES NOT TAKE IS IGNORED,** as `emit.encoding` is off `--lang tm`: a config
+/// file sets up every encoding at once, and picking one with a flag must not need the file edited.
+#[test]
+fn a_configured_key_the_encoding_does_not_take_is_ignored() {
+    for (case, config, flags, encoding) in [
+        ("width-symbolic", "field-width = 8", &["--encoding", "symbolic"][..], "symbolic"),
+        ("both-symbolic", "encoding = \"symbolic\"\nfield-width = 8", &[], "symbolic"),
+        ("tapes-binary", "reg-tapes = 2", &["--encoding", "binary"], "binary"),
+        ("tapes-reduced", "reg-tapes = 2", &["--encoding", "binary", "--reduce", "fold"], "binary"),
+        ("typed-over-key", "encoding = \"symbolic\"", &["--encoding", "binary", "--field-width", "8"], "binary"),
+    ] {
+        let config = format!("[emit]\n{config}\n");
+        let (code, out, err) = emit_tm_under(&format!("ignored-{case}"), &config, flags);
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{case}");
+        assert!(out.contains(&format!("\nencoding {encoding}\n")), "{case}:\n{out}");
+    }
+}
+
+/// **A TYPED FLAG IS CHECKED AGAINST THE ENCODING IN EFFECT, AND THE REFUSAL SAYS WHEN THE FILE CHOSE IT.**
+/// The user who typed only `--field-width 8` has no `--encoding` on the command line to look at.
+#[test]
+fn a_typed_flag_the_configured_encoding_does_not_take_is_refused_naming_the_key() {
+    const WIDTH: &str =
+        "error: `--field-width` does not apply to the symbolic machine, whose cells hold whole numbers\n";
+    const REDUCE: &str = "error: `--reduce` does not apply to the symbolic machine: a reduction needs cells that are \
+                          single characters\n";
+    const TAPES: &str = "error: `--reg-tapes` applies to `--encoding symbolic` only\n";
+    for (case, encoding, flags, refusal, from_key) in [
+        ("width", Some("symbolic"), &["--field-width", "8"][..], WIDTH, true),
+        ("width-auto", Some("symbolic"), &["--field-width", "auto"], WIDTH, true),
+        ("reduce", Some("symbolic"), &["--reduce", "fold"], REDUCE, true),
+        ("tapes-unary", Some("unary"), &["--reg-tapes", "3"], TAPES, true),
+        // The key set to the built-in default is still the key's doing, and with no key nothing is.
+        ("tapes-binary", Some("binary"), &["--reg-tapes", "3"], TAPES, true),
+        ("tapes-default", None, &["--reg-tapes", "3"], TAPES, false),
+        ("width-typed", Some("symbolic"), &["--encoding", "symbolic", "--field-width", "8"], WIDTH, false),
+    ] {
+        let config = encoding.map_or(String::new(), |name| format!("[emit]\nencoding = \"{name}\"\n"));
+        let (code, out, err) = emit_tm_under(&format!("refused-{case}"), &config, flags);
+        let origin = if from_key { "  the encoding is the config file's `emit.encoding`\n" } else { "" };
+        assert_eq!((code, out.as_str(), err), (Some(2), "", format!("{refusal}{origin}")), "{case}");
+    }
+}
+
+/// The refusal comes before the read, so it wins over a missing input, which is what `emit` reports once
+/// the flags fit.
+#[test]
+fn a_flag_the_encoding_does_not_take_is_refused_before_the_input_is_read() {
+    let root = tree("emit-refused-unread", "");
+    let emit = |flags: &[&str]| {
+        let mut cmd = Command::cargo_bin("redextape").unwrap();
+        let out = cmd.current_dir(&root).args(["emit", "missing.rxt", "--lang", "tm"]).args(flags).output().unwrap();
+        (out.status.code(), String::from_utf8(out.stderr).unwrap())
+    };
+    let (code, err) = emit(&["--encoding", "symbolic", "--field-width", "8"]);
+    assert_eq!(code, Some(2));
+    assert!(err.starts_with("error: `--field-width` does not apply"), "{err}");
+    assert!(!err.contains("missing.rxt"), "{err}");
+    let (_, err) = emit(&["--encoding", "symbolic"]);
+    assert!(err.contains("missing.rxt"), "the input must be missing: {err}");
+}
+
+/// `[emit]` is `emit`'s alone. The program overflows a tape field and not a symbolic cell, so `run` would answer
+/// it if it took the encoding from the file.
+#[test]
+fn run_does_not_read_the_emit_table() {
+    let root = tree("run-emit-table", "[emit]\nencoding = \"symbolic\"\nreg-tapes = 2\n");
+    std::fs::write(root.join("p.rxt"), "let a: Nat = 18446744073709551615; a + 1\n").unwrap();
+    let mut cmd = Command::cargo_bin("redextape").unwrap();
+    let out = cmd.current_dir(&root).args(["run", "p.rxt", "--backend", "tm"]).output().unwrap();
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert_eq!((out.status.code(), out.stdout.as_slice()), (Some(2), &b""[..]), "{err}");
+    assert!(err.contains("exceeded the widest tape field"), "{err}");
+}
+
+/// `emit.reg-tapes` reaches the machine, 0 is `auto`, and the flag beats the key, `auto` included. `1 + 2`
+/// names three registers, so `auto` builds three register tapes.
+#[test]
+fn configured_register_tapes_reach_the_file_and_the_flag_beats_them() {
+    for (case, key, flags, tapes) in [
+        ("key", "2", &[][..], 2),
+        ("zero", "0", &[], 3),
+        ("flag", "2", &["--reg-tapes", "1"], 1),
+        ("flag-auto", "2", &["--reg-tapes", "auto"], 3),
+    ] {
+        let config = format!("[emit]\nencoding = \"symbolic\"\nreg-tapes = {key}\n");
+        let (code, out, err) = emit_tm_under(&format!("reg-tapes-{case}"), &config, flags);
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{case}");
+        assert!(out.contains(&format!("\nreg-tapes {tapes}\n")), "{case}:\n{out}");
+    }
+}
+
+#[test]
+fn an_out_of_range_configured_register_tape_count_is_refused_naming_the_key() {
+    let (code, out, err) = emit_tm_under("reg-tapes-range", "[emit]\nreg-tapes = 59\n", &[]);
+    assert_eq!((code, out.as_str()), (Some(2), ""));
+    assert!(err.ends_with("redextape.toml: `emit.reg-tapes` must be 0 (`auto`) or in 1..=58, got 59\n"), "{err}");
 }
 
 /// Exercises `main`'s `Err(_) => Source::Defaults` fallback, taken when

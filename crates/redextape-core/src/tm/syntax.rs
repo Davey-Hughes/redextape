@@ -1,5 +1,5 @@
 //! The TM text form: a flat, line-oriented, human-readable language for a `Machine`. `print_tm_mapped`
-//! renders it; `parse_tm_full` reads it back; they round-trip (design §9). Reserved markers: `_` is the
+//! renders it; `parse_tm_full` reads it back; they round-trip. Reserved markers: `_` is the
 //! blank symbol, `*` is the read-wildcard / write-unchanged marker, and `;` starts a comment
 //! (whole-line or trailing). The round-trip guarantee — `parse_tm_full` of `print_tm_mapped(m).0` is
 //! `Some(m)` with no diagnostics — holds for every `Machine` that passes `Machine::validate()` **and
@@ -44,9 +44,11 @@ use crate::analysis::{Classified, TokenClass as C, push_span};
 use crate::diagnostic::Severity;
 use crate::nav::{DefKind, NameIndex};
 use crate::tm::build::MAX_TAPES;
-use crate::tm::comments::{self, AnchoredComment, CommentWriter, TmAnchor, TmDirective};
+use crate::tm::comments::{self, AnchoredComment, CommentWriter, TmAnchor, TmDirective, attach};
+use crate::tm::file::Form;
 use crate::tm::header::{HeaderParts, TmHeader, write_header};
 use crate::tm::machine::{BLANK, Machine, Move, Rule, State, StateId, Symbol};
+use crate::tm::symbolic;
 use crate::{Diagnostic, Span};
 
 /// One read/write entry: `*` for the wildcard (read) / unchanged (write) marker, else the symbol.
@@ -205,7 +207,7 @@ fn print_tm_inner(
     (out, spans)
 }
 
-fn err(span: Span, message: impl Into<String>) -> Diagnostic {
+pub(super) fn err(span: Span, message: impl Into<String>) -> Diagnostic {
     Diagnostic { span, severity: Severity::Error, message: message.into() }
 }
 
@@ -327,20 +329,28 @@ pub fn rule_at(src: &str, offset: usize) -> Option<(Span, RuleFacts)> {
     Some((line_span, RuleFacts { reads: raw.read, writes: raw.write, moves: raw.moves, goto: raw.goto }))
 }
 
-/// How many rule lines follow the `state` line that `state_span` sits on, before the next one.
+/// How many rule lines follow the `state` line that `state_span` sits on, before the next one, in a `.tm`
+/// file whose lines are each in one of `forms`.
 ///
 /// Line-oriented for `rule_at`'s reason: counting `Machine::states` would make this row go quiet on a
 /// file the other row answers for.
 #[must_use]
-pub fn state_rule_count(src: &str, state_span: Span) -> usize {
+pub fn state_rule_count(src: &str, state_span: Span, forms: &[Form]) -> usize {
     let Some((line_span, _)) = line_containing(src, state_span.start) else { return 0 };
+    let is_state = |line: &str| forms.iter().any(|&form| state_line(line, form).is_some());
+    let is_rule = |line: &str| {
+        forms.iter().any(|form| match form {
+            Form::Char => parse_rule_line(line, Span { start: 0, end: 0 }).is_ok(),
+            Form::Symbolic => symbolic::is_rule(line),
+        })
+    };
     let mut count = 0;
     for raw_line in src.get(line_span.end..).unwrap_or("").split_inclusive('\n').skip(1) {
         let trimmed = raw_line.trim_end_matches(['\r', '\n']).trim_start();
-        if trimmed.starts_with("state ") {
+        if is_state(trimmed) {
             break;
         }
-        if parse_rule_line(trimmed, Span { start: 0, end: 0 }).is_ok() {
+        if is_rule(trimmed) {
             count += 1;
         }
     }
@@ -359,7 +369,7 @@ pub fn state_rule_count(src: &str, state_span: Span) -> usize {
 /// it, and an offset landing on that `\n` byte would fall through the whole loop to `None` rather
 /// than resolve to the line whose terminator it is. `offset == src.len()` (the very end of the
 /// file) also resolves, to the last line; only `offset > src.len()` answers `None`.
-fn line_containing(src: &str, offset: usize) -> Option<(Span, &str)> {
+pub(super) fn line_containing(src: &str, offset: usize) -> Option<(Span, &str)> {
     let mut start = 0usize;
     for raw_line in src.split_inclusive('\n') {
         let end = start + raw_line.len();
@@ -378,12 +388,54 @@ fn line_containing(src: &str, offset: usize) -> Option<(Span, &str)> {
 /// The grammar says directives "must precede the first `state`". A parser that accepted them anywhere
 /// would let files that break the stated grammar pile up, each one a file a stricter parser breaks.
 /// The printer emits them in position unconditionally, so no file this project produces is affected.
-fn header_position(key: &str, states: &[RawState]) -> Result<(), String> {
+pub(super) fn header_position<S>(key: &str, states: &[S]) -> Result<(), String> {
     if states.is_empty() {
         Ok(())
     } else {
         Err(format!("`{key}` must precede the first `state` (header directives come before the states)"))
     }
+}
+
+const STATE_UNFINISHED: &str = "expected `state <name>:`";
+const STATE_UNNAMED: &str = "empty state name";
+
+/// What a `state` line says of the state it defines.
+pub(super) struct StateLine<'s> {
+    pub name: &'s str,
+    /// How far into the line the name begins.
+    pub at: usize,
+    /// What follows the `:`, trimmed. Anything but nothing or `accept` is a mistake.
+    pub tail: &'s str,
+}
+
+/// Reads `line` as a `state` line of a file in `form`: the state it defines, or why it defines none. `None` when it
+/// is no `state` line.
+///
+/// Both parsers, `state_rule_count` and the search for a file's `encoding` line ask this one function, so that a
+/// mistake reads alike in both forms and hover ends a state's rules at the lines where the parser does.
+pub(super) fn state_line(line: &str, form: Form) -> Option<Result<StateLine<'_>, &'static str>> {
+    let after = line.trim_start().strip_prefix("state")?;
+    let after_at = line.len() - after.len();
+    let after = comments::split_trailing(after).0.trim_end();
+    match (after.chars().next(), form) {
+        (None, _) => return Some(Err(STATE_UNFINISHED)),
+        (Some(':'), _) => {
+            // A last `accept` is what follows the name, as in `state: accept`, and not the name itself.
+            let name = after.strip_suffix("accept").unwrap_or(after);
+            let unnamed = name.chars().all(|c| c == ':' || c.is_whitespace());
+            return Some(Err(if unnamed { STATE_UNNAMED } else { "`state` needs a space after it, not a `:`" }));
+        }
+        (Some(' '), Form::Char) => {}
+        (Some('\t'), Form::Char) => return Some(Err("`state` needs a space after it, not a tab")),
+        (Some(c), Form::Symbolic) if symbolic::ends_word(c) => {}
+        (Some(_), Form::Char | Form::Symbolic) => return None,
+    }
+    let Some((name, tail)) = after.split_once(':') else { return Some(Err(STATE_UNFINISHED)) };
+    let (name, pad) = trimmed_at(name);
+    if name.is_empty() {
+        return Some(Err(STATE_UNNAMED));
+    }
+    Some(Ok(StateLine { name, at: after_at + pad, tail: tail.trim() }))
 }
 
 /// A `.tm` file as authored: the machine it describes, its optional header, and the comments that
@@ -466,25 +518,16 @@ pub fn parse_tm_nav(src: &str) -> (TmDocument, NameIndex) {
     // lookup; scanning `states` for it would compare each line's name with every earlier one,
     // quadratic in the number of states.
     let mut state_names: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    // Whether the last `state` line defines no state. The rules below such a line are no part of the state above
+    // it, so they go in `stray_rules`, to be checked like any others.
+    let mut state_refused = false;
+    let mut stray_rules: Vec<RawRule> = Vec::new();
     let mut header = HeaderParts::default();
     let mut comments: Vec<AnchoredComment<TmAnchor>> = Vec::new();
     // Own-line comments seen but not yet attached: they belong to the NEXT line that parses, which
     // has not been read. Drained at each anchor and, if any survive, at end of input.
     let mut pending: Vec<String> = Vec::new();
     let mut nav = NameIndex::default();
-
-    // Attach everything waiting to `anchor`, then the line's own trailing comment. Called only
-    // from a branch that has decided the line parses — a line that errors leaves `pending` intact
-    // for the next line that does, and contributes no trailing comment of its own.
-    let attach =
-        |comments: &mut Vec<AnchoredComment<TmAnchor>>, pending: &mut Vec<String>, anchor: TmAnchor, content: &str| {
-            for text in pending.drain(..) {
-                comments.push(AnchoredComment { text, anchor, own_line: true });
-            }
-            if let (_, Some(body)) = comments::split_trailing(content) {
-                comments.push(AnchoredComment { text: body.to_string(), anchor, own_line: false });
-            }
-        };
 
     let mut offset = 0usize;
     for raw_line in src.split_inclusive('\n') {
@@ -546,7 +589,7 @@ pub fn parse_tm_nav(src: &str) -> (TmDocument, NameIndex) {
                 diags.push(err(span, msg));
             } else if matches!(key, "enum" | "struct") {
                 // By written order for now; re-anchored by name order once every declaration is in.
-                let dir = TmDirective::Decl(header.decls_parsed() - 1);
+                let dir = TmDirective::Decl(header.result.decls_parsed() - 1);
                 attach(&mut comments, &mut pending, TmAnchor::Directive(dir), content);
             } else if let Some(dir) = directive_anchor(key, rest) {
                 attach(&mut comments, &mut pending, TmAnchor::Directive(dir), content);
@@ -588,52 +631,41 @@ pub fn parse_tm_nav(src: &str) -> (TmDocument, NameIndex) {
                 start_name = Some((comments::content_before_comment(rest).to_string(), span));
                 attach(&mut comments, &mut pending, TmAnchor::Start, content);
             }
-        } else if let Some(rest) = trimmed.strip_prefix("state ") {
-            // `split_trailing(..).0` rather than `content_before_comment`, so that `name_part`
-            // below keeps the leading whitespace its span offset is measured from. `name_part`
-            // and `tail` are both `.trim()`ed at their own use sites.
-            let rest = comments::split_trailing(rest).0;
-            let Some((name_part, tail)) = rest.split_once(':') else {
-                diags.push(err(span, "expected `state <name>:`"));
-                continue;
+        } else if let Some(read) = state_line(content, Form::Char) {
+            state_refused = read.is_err();
+            let StateLine { name, at, tail } = match read {
+                Ok(line) => line,
+                Err(why) => {
+                    diags.push(err(span, why));
+                    continue;
+                }
             };
-            // Trimmed once, for the name, the duplicate check and the set of names seen, so the check
-            // and the set cannot disagree about padding.
-            let key = name_part.trim();
-            let (name, tail) = (key.to_string(), tail.trim());
-            if name.is_empty() {
-                diags.push(err(span, "empty state name"));
-                continue;
-            }
             let accept = tail == "accept";
             if !accept && !tail.is_empty() {
                 diags.push(err(span, "expected `:` or `: accept` after the state name"));
             }
-            if state_names.contains(key) {
+            // The line reported is the SECOND to name a state.
+            if !state_names.insert(name) {
                 diags.push(err(span, format!("duplicate state name `{name}`")));
             }
             // Recorded even when this line also produced a `duplicate state name` diagnostic:
             // the file really does define the name twice, and an outline should show that.
-            {
-                let (_, pad) = trimmed_at(name_part);
-                let at = line_start + indent + "state ".len() + pad;
-                nav.push_definition(&name, Span { start: at, end: at + name.len() }, DefKind::State, None);
-            }
-            // Entered only after the check above, so the line reported is the SECOND to name a state.
-            state_names.insert(key);
-            states.push(RawState { name, accept, rules: Vec::new() });
+            let at = line_start + at;
+            nav.push_definition(name, Span { start: at, end: at + name.len() }, DefKind::State, None);
+            states.push(RawState { name: name.to_string(), accept, rules: Vec::new() });
             #[allow(clippy::cast_possible_truncation)] // see the `ids` map below for why this is sound
             let id = (states.len() - 1) as StateId;
             attach(&mut comments, &mut pending, TmAnchor::State(id), content);
         } else if trimmed.starts_with('[') {
-            let Some(state) = states.last_mut() else {
+            let owner = states.last_mut().filter(|_| !state_refused);
+            if owner.is_none() && !state_refused {
                 diags.push(err(span, "rule outside any state"));
                 continue;
-            };
+            }
             // Defense in depth: an accept state has no rules (`print_tm_mapped` drops them, and
             // `Machine::validate()` rejects any that carry them), so a rule line under an accept
             // header can never round-trip — flag it instead of silently accepting it.
-            if state.accept {
+            if let Some(state) = owner.as_ref().filter(|state| state.accept) {
                 diags
                     .push(err(span, format!("rule after accept state `{}` (accept states have no rules)", state.name)));
                 continue;
@@ -642,6 +674,10 @@ pub fn parse_tm_nav(src: &str) -> (TmDocument, NameIndex) {
                 Ok(r) => {
                     let at = line_start + indent + r.goto_at;
                     nav.push_reference(&r.goto, Span { start: at, end: at + r.goto.len() });
+                    let Some(state) = owner else {
+                        stray_rules.push(r);
+                        continue;
+                    };
                     state.rules.push(r);
                     let index = state.rules.len() - 1; // still inside `state`'s borrow
                     #[allow(clippy::cast_possible_truncation)] // see the `ids` map below for why this is sound
@@ -651,6 +687,12 @@ pub fn parse_tm_nav(src: &str) -> (TmDocument, NameIndex) {
                 Err(d) => diags.push(d),
             }
         } else {
+            // A symbolic machine's rule is an error here, but its file is read as a char machine's while the
+            // `encoding` line is being typed, and an editor still asks where the rule goes.
+            if let Some((goto, at)) = symbolic::rule_target(content) {
+                let at = line_start + at;
+                nav.push_reference(goto, Span { start: at, end: at + goto.len() });
+            }
             diags.push(err(span, "unrecognized line"));
         }
     }
@@ -659,14 +701,7 @@ pub fn parse_tm_nav(src: &str) -> (TmDocument, NameIndex) {
     for text in pending.drain(..) {
         comments.push(AnchoredComment { text, anchor: TmAnchor::Eof, own_line: true });
     }
-    let order = header.decl_order();
-    for c in &mut comments {
-        if let TmAnchor::Directive(TmDirective::Decl(k)) = &mut c.anchor
-            && let Some(&sorted) = order.get(*k)
-        {
-            *k = sorted;
-        }
-    }
+    header.result.place_comments(&mut comments);
 
     let Some(tapes) = tapes else {
         diags.push(err(Span { start: 0, end: 0 }, "missing `tapes <n>`"));
@@ -697,14 +732,12 @@ pub fn parse_tm_nav(src: &str) -> (TmDocument, NameIndex) {
     #[allow(clippy::cast_possible_truncation)]
     let ids: std::collections::HashMap<String, StateId> =
         states.iter().enumerate().map(|(i, s)| (s.name.clone(), i as StateId)).collect();
-    for rs in &states {
-        for rr in &rs.rules {
-            if rr.read.len() != tapes || rr.write.len() != tapes || rr.moves.len() != tapes {
-                diags.push(err(rr.span, format!("rule arity does not match `tapes {tapes}`")));
-            }
-            if !ids.contains_key(&rr.goto) {
-                diags.push(err(rr.span, format!("unknown goto target `{}`", rr.goto)));
-            }
+    for rr in states.iter().flat_map(|rs| &rs.rules).chain(&stray_rules) {
+        if rr.read.len() != tapes || rr.write.len() != tapes || rr.moves.len() != tapes {
+            diags.push(err(rr.span, format!("rule arity does not match `tapes {tapes}`")));
+        }
+        if !ids.contains_key(&rr.goto) {
+            diags.push(err(rr.span, format!("unknown goto target `{}`", rr.goto)));
         }
     }
     let start = if let Some((name, span)) = &start_name {
@@ -1333,6 +1366,32 @@ state s: accept
         }
     }
 
+    /// An `encoding` line this parser cannot take says what could stand there, or, when it names the machine this
+    /// parser does not read, what reads the file.
+    #[test]
+    fn an_encoding_that_is_not_a_char_machines_says_why() {
+        for (name, want) in [
+            ("ternary", "unknown `encoding` name `ternary` (expected `unary`, `binary` or `symbolic`)"),
+            (
+                "symbolic",
+                "`encoding symbolic` belongs to a symbolic machine's file: write `encoding symbolic` as the file's \
+                 only `encoding` line, above the states",
+            ),
+        ] {
+            let line = format!("encoding {name}");
+            let src = format!("tapes 1\nstart s\n{line}\nwidth 4\nslots 1\nresult Nat\n\nstate s: accept\n");
+            let doc = parse_tm_full(&src);
+            let on_the_line: Vec<&str> = doc
+                .diagnostics
+                .iter()
+                .filter(|d| src[d.span.start..d.span.end] == line)
+                .map(|d| d.message.as_str())
+                .collect();
+            assert_eq!(on_the_line, [want]);
+            assert!(doc.machine.is_none());
+        }
+    }
+
     /// The range check lives in `finish`, not in `directive`, precisely because directives are
     /// order-independent — a `tape` line may precede the `tapes N` that makes it out of range. Every
     /// other test writes `tapes` first, so without this one the scenario the design cites as its own
@@ -1442,21 +1501,27 @@ state s: accept
     /// the exact failure the header exists to prevent.
     #[test]
     fn an_unknown_version_is_an_error_not_a_warning() {
-        for bad in ["version 3", "version 0", "version foo", "version"] {
+        for bad in ["version 3", "version 7", "version 0", "version foo", "version"] {
             let src =
                 format!("tapes 1\nstart s\n{bad}\nencoding unary\nwidth 4\nslots 1\nresult Nat\n\nstate s: accept\n");
             let doc = parse_tm_full(&src);
             assert!(doc.machine.is_none() && doc.header.is_none(), "{bad:?} must be refused");
             assert!(doc.diagnostics.iter().any(|d| d.message.contains("version")), "{bad:?}: {:?}", doc.diagnostics);
         }
-        let doc = parse_tm_full(
-            "tapes 1\nstart s\nversion 3\nencoding unary\nwidth 4\nslots 1\nresult Nat\n\nstate s: accept\n",
-        );
-        assert!(
-            doc.diagnostics.iter().any(|d| d.message.contains("this build reads versions 1 and 2")),
-            "the refusal names what this build reads: {:?}",
-            doc.diagnostics
-        );
+        let doc = parse_header_lines("version 7\n");
+        let messages: Vec<&str> = doc.diagnostics.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(messages, ["unsupported header version `7` (this build reads versions 1, 2 and 3)"]);
+    }
+
+    /// A symbolic machine's file says `version 3` and spells it no other way, so another spelling of 3 is told the
+    /// spelling and not the `encoding` line that such a file needs.
+    #[test]
+    fn a_version_3_spelt_another_way_is_told_the_spelling() {
+        for spelt in ["03", "+3"] {
+            let doc = parse_header_lines(&format!("version {spelt}\n"));
+            let messages: Vec<&str> = doc.diagnostics.iter().map(|d| d.message.as_str()).collect();
+            assert_eq!(messages, [format!("expected `version 1`, `version 2` or `version 3`, found `{spelt}`")]);
+        }
     }
 
     /// `version` is NOT a member of the four-directive header set, so the four optionality properties are
@@ -1629,7 +1694,7 @@ state s: accept
     fn a_version_that_does_not_parse_adds_no_version_rule_diagnostic() {
         let doc = parse_header_lines("version foo\nreduced fold\nsteps 5\n");
         let messages: Vec<&str> = doc.diagnostics.iter().map(|d| d.message.as_str()).collect();
-        assert_eq!(messages, vec!["expected `version 1` or `version 2`, found `foo`"]);
+        assert_eq!(messages, vec!["expected `version 1`, `version 2` or `version 3`, found `foo`"]);
     }
 
     /// A lone `reduced` or `steps`, with none of the four directives, must not read as "no header" — the

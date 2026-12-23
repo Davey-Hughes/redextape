@@ -121,7 +121,7 @@ impl Machine {
 
 /// A state name is representable in the text form iff it is non-empty and has no whitespace or
 /// reserved char (`;` comment, `*` wildcard, `:` state-header separator, `[` `]` symbol brackets).
-fn name_representable(name: &str) -> bool {
+pub(crate) fn name_representable(name: &str) -> bool {
     !name.is_empty() && !name.chars().any(|c| c.is_whitespace() || matches!(c, ';' | '*' | ':' | '[' | ']'))
 }
 

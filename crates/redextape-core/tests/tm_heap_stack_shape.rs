@@ -32,8 +32,8 @@ use redextape_core::parser::parse;
 use redextape_core::run;
 use redextape_core::tm::symbolic::{Cell, RegTapes, TapeRole, lower, lower_with, outcome, resolve_reg_tapes, simulate};
 use redextape_core::tm::{
-    AT, BLANK, Binary, DEFAULT_CAPS, Encoding, EncodingKind, FrameMode, HEAP, Instr, MARK, Program, RxmForm, RxmRun,
-    SEP, STACK, TM_DEFAULT_CAPS, TmRun, TmStatus, Unary, decode_rxm_reason, decode_tape_reason,
+    AT, BLANK, Binary, DEFAULT_CAPS, Encoding, EncodingKind, FrameMode, HEAP, Instr, MARK, OptConfig, Program, RxmForm,
+    RxmRun, SEP, STACK, TM_DEFAULT_CAPS, TmRun, TmStatus, Unary, decode_rxm_reason, decode_tape_reason,
     lower_program_mapped_as, run_rxm, run_tm_described_program, run_tm_described_program_as, run_tm_fitted,
 };
 use redextape_core::typeck::result_type;
@@ -224,7 +224,8 @@ fn live_loc_frames_leave_stack_empty_and_tapes_well_formed() {
             ran += 1;
         }
         // The symbolic machine has no field and no delimiter, so it needs checks of its own.
-        for reg_tapes in [resolve_reg_tapes(&optimized, RegTapes::Auto).expect("`Auto` resolves"), 1] {
+        let config = OptConfig::for_level(RxmForm::Optimized.level());
+        for reg_tapes in [resolve_reg_tapes(&optimized, config, RegTapes::Auto).expect("`Auto` resolves"), 1] {
             let uses_live = check_symbolic(src, &optimized, reg_tapes, &expected);
             assert!(uses_live || !must, "`{src}` (symbolic at {reg_tapes}) keeps a call but not live-`Loc` frames");
         }

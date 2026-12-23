@@ -1,0 +1,4 @@
+bin.name = "redextape"
+args = ["run", "p.rxt", "--backend", "tm", "--encoding", "symbolic", "--reg-tapes", "59"]
+fs.sandbox = true
+status.code = 2

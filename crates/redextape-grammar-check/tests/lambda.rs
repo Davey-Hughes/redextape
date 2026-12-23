@@ -30,7 +30,7 @@ fn the_capture_map_has_no_duplicate_keys() {
 }
 
 /// A row no query uses is a row a query edit left behind. Testable only because the tables are
-/// per-grammar — design §5.1.
+/// per-grammar.
 #[test]
 fn every_map_row_is_used_by_a_query() {
     if let Err(why) = LAMBDA.every_capture_row_is_used() {
@@ -121,12 +121,11 @@ fn every_corpus_program_parses_without_error_nodes() {
     }
 }
 
-/// Design §6.2's stated mitigation for the `\` alias gap — a λ corpus entry cannot be hand-typed with
-/// a `\` and then classified, because the differential's corpus is printer-produced (§4) and the
-/// printer emits only `λ`, so no comparison entry can ever contain a `\` — is a hand-written corpus
-/// entry checked by `tree-sitter test` for tree shape, "plus the observation that `parse_lambda(text)`
-/// must succeed on each" (design §6.2, and the λ README's *How it is checked*). This test makes that
-/// second half a check: it calls `parse_lambda` on each.
+/// A λ corpus entry cannot be hand-typed with a `\` and then classified, because the differential's
+/// corpus is printer-produced and the printer emits only `λ`, so no comparison entry can ever contain a
+/// `\`. §6.2 of `docs/superpowers/specs/2026-08-20-tree-sitter-grammars-design.md` answers with two
+/// weaker checks on terms written by hand: `tree-sitter test` for their tree shape, and that
+/// `parse_lambda` succeeds on each, which is this test.
 #[test]
 fn parse_lambda_succeeds_on_every_backslash_spelled_corpus_entry() {
     let mut checked = 0;

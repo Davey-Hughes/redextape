@@ -1,0 +1,3 @@
+error: no machine was written: a number the machine stores (a value, an address or a call's return tag) does not fit this encoding's widest tape field (64 cells, `MAX_FIELD_WIDTH`)
+  the program may be fine, but the machine would halt in its `overflow` state, and `redextape run` would find no value on its tapes and exit 2
+  no encoding whose cells are single characters holds the number, so there is nothing to reduce; `--encoding symbolic` writes the machine without `--reduce`

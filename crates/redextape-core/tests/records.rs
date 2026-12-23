@@ -11,10 +11,11 @@ use redextape_core::core::Core;
 use redextape_core::desugar::{desugar, desugar_mapped};
 use redextape_core::lambda::{LambdaRun, MAX_REDUCTION_STEPS, decode_lambda_ty_opaque, run_lambda};
 use redextape_core::parser::parse;
+use redextape_core::tm::symbolic::{RegTapes, lower_for, parse_symbolic_nav, print_symbolic};
 use redextape_core::tm::{
-    Binary, DEFAULT_CAPS as RXM_CAPS, EncodingKind, RxmHeader, RxmRun, TM_DEFAULT_CAPS, TmRun, decode_rxm_ty_opaque,
-    decode_tape_ty_opaque, lower_program, parse_rxm_full, parse_tm_full, print_rxm_with, print_tm_with, run_rxm,
-    run_tm_described, run_tm_fitted,
+    Binary, DEFAULT_CAPS as RXM_CAPS, EncodingKind, OptConfig, RxmHeader, RxmRun, TM_DEFAULT_CAPS, TmRun,
+    decode_rxm_ty_opaque, decode_tape_ty_opaque, lower_program, parse_rxm_full, parse_tm_full, print_rxm_with,
+    print_tm_with, run_rxm, run_tm_described, run_tm_fitted,
 };
 use redextape_core::ty::{Ty, ground, show};
 use redextape_core::typeck::result_type;
@@ -557,13 +558,17 @@ fn rxm_and_tm_headers_read_a_record_type_back() {
         let doc = parse_rxm_full(&print_rxm_with(&lower_program(&core).unwrap(), &header));
         assert_eq!(doc.diagnostics, vec![], "{src}");
         assert_eq!(doc.header.map(|h| h.result), Some(ty.clone()), ".rxm of {src}");
-        // A `.tm` file describes a char machine; the symbolic machine has no text form.
         for kind in [EncodingKind::Unary, EncodingKind::Binary] {
             let d = run_tm_described(&core, kind, ty.clone(), TM_DEFAULT_CAPS).unwrap();
             let doc = parse_tm_full(&print_tm_with(&d.machine, &d.header));
             assert_eq!(doc.diagnostics, vec![], "{src}");
             assert_eq!(doc.header, Some(d.header), ".tm ({kind:?}) of {src}");
         }
+        let program = lower_program(&core).unwrap();
+        let symbolic = lower_for(&program, OptConfig::default(), RegTapes::Auto).unwrap().unwrap();
+        let (doc, _) = parse_symbolic_nav(&print_symbolic(&symbolic.machine, &ty));
+        assert_eq!(doc.diagnostics, vec![], "{src}");
+        assert_eq!(doc.result, Some(ty), "symbolic .tm of {src}");
     }
 }
 

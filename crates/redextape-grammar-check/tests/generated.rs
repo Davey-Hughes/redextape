@@ -8,8 +8,7 @@ use redextape_test_support::arb_expr_over;
 proptest! {
     /// The generated corpus gives DEPTH ON A NARROW SHAPE, not breadth: `arb_expr_over` produces
     /// `+`, `-`, `>`, `==` and `if` over numeric leaves — no `fn`, no `while`, no closures, no UFCS.
-    /// Those live in `CORPUS` and rest on the weaker layer, which design §11.3 states rather than
-    /// leaves for a reader to discover.
+    /// Those live in `CORPUS` and rest on the weaker layer.
     ///
     /// This caller of `arb_expr_over` RECORDS NO RATE against it, so it adds no constraint on that
     /// generator's recursion parameters — read its doc comment before changing anything there.

@@ -3,6 +3,8 @@
 //! compiler, simulated, and decoded to the same value the tree-walker gives. Exercised through the
 //! real binary, twice, because that is the whole point.
 
+use redextape_core::tm::{EncodingKind, MachineKind};
+
 #[test]
 fn emit_then_run_reproduces_the_reference_answer() {
     let dir = redextape_test_support::ScratchDir::new("roundtrip").unwrap();
@@ -24,8 +26,8 @@ fn emit_then_run_reproduces_the_reference_answer() {
         .stdout("[1, 2, 3]\n");
 }
 
-/// `emit --lang tm --reduce <list>` on `program`, then `run` on the reduced file and `run --backend
-/// reference` on the program, returning both answers. `5 - 3` is 2 rather than 0, for the reason
+/// `emit --lang tm --encoding unary --reduce <list>` on `program`, then `run` on the reduced file and
+/// `run --backend reference` on the program, returning both answers. `5 - 3` is 2 rather than 0, for the reason
 /// `reduced_tm_file.rs`'s corpus gives: a decode that goes wrong on a tape whose value is 0 reads 0
 /// anyway. The file must be a reduced one: a `--reduce` that wrote a lowered file would give the
 /// same answer, and nothing else here could tell.
@@ -38,7 +40,8 @@ fn reduced_and_reference_answers(case: &str, program: &str, list: &str) -> (Stri
 
     assert_cmd::Command::cargo_bin("redextape")
         .unwrap()
-        .args(["emit", src.to_str().unwrap(), "--lang", "tm", "--reduce", list, "-o", art.to_str().unwrap()])
+        .args(["emit", src.to_str().unwrap(), "--lang", "tm", "--encoding", "unary"])
+        .args(["--reduce", list, "-o", art.to_str().unwrap()])
         .assert()
         .success();
     let text = std::fs::read_to_string(&art).unwrap();
@@ -93,6 +96,18 @@ fn a_function_valued_file_reduced_through_all_three_stages_runs_to_the_reference
 fn redextape(args: &[&str]) -> (Option<i32>, String, String) {
     let o = assert_cmd::Command::cargo_bin("redextape").unwrap().args(args).output().unwrap();
     (o.status.code(), String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap())
+}
+
+/// `run`'s flags for the machine of each kind.
+fn tm_backends() -> Vec<Vec<&'static str>> {
+    MachineKind::ALL.iter().map(|kind| vec!["--backend", "tm", "--encoding", kind.name()]).collect()
+}
+
+/// Each file `emit` writes that `run` reads, as its extension and `emit`'s flags for it: the `.rxm` file, then
+/// the `.tm` file of each kind of machine.
+fn file_forms() -> Vec<(&'static str, Vec<&'static str>)> {
+    let tm = MachineKind::ALL.iter().map(|kind| ("tm", vec!["--lang", "tm", "--encoding", kind.name()]));
+    std::iter::once(("rxm", vec!["--lang", "rxm"])).chain(tm).collect()
 }
 
 /// `emit <src> --lang tm --reduce <list> --encoding <encoding> --field-width <width> -o <art>`, run for real.
@@ -196,6 +211,9 @@ fn reduced_at_width_keeps_it(
 /// must keep its width on its header and run back to the program's value: a reduced path that ignored the pin,
 /// or raised it to the search's floor, would still run back to the value, so the header's `width` line is what
 /// tells them apart.
+///
+/// Only the two char encodings are here and in the reduced tests below: a reduction needs cells that are single
+/// characters, and the symbolic machine has no field to pin.
 #[test]
 fn a_reduced_file_keeps_a_narrow_pinned_width_and_runs_back() {
     let cases = [
@@ -230,7 +248,8 @@ fn reduced_at_width_is_refused(stage: &str, width: u32, encoding: &str, program:
     check((code, stdout.as_str()) == (Some(2), ""), || {
         format!("{case}: must exit 2 with nothing on stdout, not {code:?} and {stdout:?}: {stderr}")
     })?;
-    let overflow = format!("does not fit a {width}-cell tape field, which is where `--field-width {width}` pinned it");
+    let overflow =
+        format!("does not fit a tape field of width {width}, which is where `--field-width {width}` pinned it");
     check(stderr.contains(&overflow), || {
         format!("{case}: the pinned overflow, naming the width and the flag: {stderr}")
     })?;
@@ -395,11 +414,11 @@ fn compiled_headers_report_incompatible_c_result_names() {
             ),
         )
         .unwrap();
-        for form in ["rxm", "tm"] {
-            let (code, out, err) = redextape(&["--no-config", "emit", src.to_str().unwrap(), "--lang", form]);
+        for (_, target) in file_forms() {
+            let (code, out, err) = redextape(&[&["--no-config", "emit", src.to_str().unwrap()], &target[..]].concat());
             assert_eq!(code, Some(2), "{err}");
             assert!(out.is_empty(), "{out}");
-            assert!(err.contains("name `_`") && !err.contains("nests"), "{form}: {err}");
+            assert!(err.contains("name `_`") && !err.contains("nests"), "{target:?}: {err}");
         }
     }
 }
@@ -440,23 +459,24 @@ fn emit_then_run_rxm_of_a_higher_order_program_reproduces_the_reference_answer()
     assert_eq!(run(&art), reference);
 }
 
-/// A function-valued program through both file forms and both tape encodings: `emit` writes its type
+/// A function-valued program through the machine and the file of every kind: `emit` writes its type
 /// on the `result` line, and `run` on the file prints what the reference prints for the program. The
 /// table is compared whole, so a failure shows every case it reaches rather than the first.
 #[test]
 fn emit_then_run_of_a_function_valued_program_prints_what_the_reference_prints() {
-    let forms: [(&str, &[&str]); 3] =
-        [("rxm", &["--lang", "rxm"]), ("tm", &["--lang", "tm"]), ("tm", &["--lang", "tm", "--encoding", "binary"])];
+    let forms = file_forms();
     let (mut got, mut want, mut stderr) = (Vec::new(), Vec::new(), String::new());
     let programs = [("|x| x + 1", "<fn>\n"), ("[|x| x + 1]", "[<fn>]\n"), ("|f| f(1)", "<fn>\n"), ("|| 1", "<fn>\n")];
     for (i, (program, printed)) in programs.into_iter().enumerate() {
         let dir = redextape_test_support::ScratchDir::new(&format!("roundtrip-fn-{i}")).unwrap();
         let src = dir.join("p.rxt");
         std::fs::write(&src, program).unwrap();
-        let (code, out, err) = redextape(&["run", src.to_str().unwrap(), "--backend", "reference"]);
-        got.push((program, "reference".to_owned(), vec![code], out));
-        want.push((program, "reference".to_owned(), vec![Some(0)], printed.to_owned()));
-        stderr += &err;
+        for backend in std::iter::once(vec!["--backend", "reference"]).chain(tm_backends()) {
+            let (code, out, err) = redextape(&[&["run", src.to_str().unwrap()], &backend[..]].concat());
+            got.push((program, backend.join(" "), vec![code], out));
+            want.push((program, backend.join(" "), vec![Some(0)], printed.to_owned()));
+            stderr += &err;
+        }
         for (j, (ext, args)) in forms.iter().enumerate() {
             let art = dir.join(format!("p{j}.{ext}"));
             let emitted =
@@ -471,9 +491,8 @@ fn emit_then_run_of_a_function_valued_program_prints_what_the_reference_prints()
 }
 
 /// Strings and characters print as their literals from every backend and every file form, each reading the
-/// value by the program's type: `--backend reference` and `lambda`, the `.rxm` file and the binary `.tm`
-/// file for every program, and the unary forms (`--backend tm`, the unary `.tm` file) for those whose code
-/// points are all below 64, which is all unary holds. Compared whole, as the function-valued table is.
+/// value by the program's type. The unary machine and its file run only the programs whose code points are all
+/// below 64, which is all unary holds. Compared whole, as the function-valued table is.
 #[test]
 fn strings_and_chars_print_as_their_literals_from_every_backend_and_file() {
     let (mut got, mut want, mut stderr) = (Vec::new(), Vec::new(), String::new());
@@ -488,19 +507,16 @@ fn strings_and_chars_print_as_their_literals_from_every_backend_and_file() {
         let dir = redextape_test_support::ScratchDir::new(&format!("roundtrip-str-{i}")).unwrap();
         let src = dir.join("p.rxt");
         std::fs::write(&src, program).unwrap();
-        let backends: &[&str] = if below_64 { &["reference", "lambda", "tm"] } else { &["reference", "lambda"] };
-        for backend in backends {
-            let (code, out, err) = redextape(&["run", src.to_str().unwrap(), "--backend", backend]);
-            got.push((program, (*backend).to_owned(), vec![code], out));
-            want.push((program, (*backend).to_owned(), vec![Some(0)], printed.to_owned()));
+        let holds = |flags: &[&str]| below_64 || !flags.contains(&MachineKind::Unary.name());
+        let backends =
+            ["reference", "lambda"].map(|backend| vec!["--backend", backend]).into_iter().chain(tm_backends());
+        for backend in backends.filter(|flags| holds(flags)) {
+            let (code, out, err) = redextape(&[&["run", src.to_str().unwrap()], &backend[..]].concat());
+            got.push((program, backend.join(" "), vec![code], out));
+            want.push((program, backend.join(" "), vec![Some(0)], printed.to_owned()));
             stderr += &err;
         }
-        let forms: &[(&str, &[&str])] = if below_64 {
-            &[("rxm", &["--lang", "rxm"]), ("tm", &["--lang", "tm", "--encoding", "binary"]), ("tm", &["--lang", "tm"])]
-        } else {
-            &[("rxm", &["--lang", "rxm"]), ("tm", &["--lang", "tm", "--encoding", "binary"])]
-        };
-        for (j, (ext, args)) in forms.iter().enumerate() {
+        for (j, (ext, args)) in file_forms().iter().filter(|(_, flags)| holds(flags)).enumerate() {
             let art = dir.join(format!("p{j}.{ext}"));
             let emitted =
                 redextape(&[&["emit", src.to_str().unwrap()][..], args, &["-o", art.to_str().unwrap()]].concat());
@@ -572,8 +588,8 @@ fn a_function_header_over_a_list_of_values_reads_as_a_function() {
 }
 
 /// An enum prints by its declaration from every backend and every file form: `--backend reference`, `lambda`
-/// and `tm` run separately, then the `.rxm` file and both `.tm` files `emit` writes, run with no `--backend`,
-/// each reading the declarations the file's header carries, the library's `Option` among them. A function
+/// and `tm` on each kind of machine run separately, then each file `emit` writes, run with no `--backend`,
+/// reading the declarations its header carries, the library's `Option` among them. A function
 /// field prints as `<fn>` everywhere, λ's included, since the value around it is not a function. Compared
 /// whole, as the function-valued table is.
 #[test]
@@ -588,16 +604,16 @@ fn an_enum_prints_by_its_declaration_from_every_backend_and_file() {
         // The library's `Option`, which the program does not declare.
         ("[4].first()", "Some(4)\n"),
     ];
-    let forms: [(&str, &[&str]); 3] =
-        [("rxm", &["--lang", "rxm"]), ("tm", &["--lang", "tm"]), ("tm", &["--lang", "tm", "--encoding", "binary"])];
+    let forms = file_forms();
     for (i, (program, printed)) in programs.into_iter().enumerate() {
         let dir = redextape_test_support::ScratchDir::new(&format!("roundtrip-enum-{i}")).unwrap();
         let src = dir.join("p.rxt");
         std::fs::write(&src, program).unwrap();
-        for backend in ["reference", "lambda", "tm"] {
-            let (code, out, err) = redextape(&["run", src.to_str().unwrap(), "--backend", backend]);
-            got.push((program, backend.to_owned(), vec![code], out));
-            want.push((program, backend.to_owned(), vec![Some(0)], printed.to_owned()));
+        let backends = ["reference", "lambda"].map(|backend| vec!["--backend", backend]);
+        for backend in backends.into_iter().chain(tm_backends()) {
+            let (code, out, err) = redextape(&[&["run", src.to_str().unwrap()], &backend[..]].concat());
+            got.push((program, backend.join(" "), vec![code], out));
+            want.push((program, backend.join(" "), vec![Some(0)], printed.to_owned()));
             stderr += &err;
         }
         for (j, (ext, args)) in forms.iter().enumerate() {
@@ -617,8 +633,8 @@ fn an_enum_prints_by_its_declaration_from_every_backend_and_file() {
 
 /// A compiled file whose value is past a limit on its depth or its types is refused by the decode, exit 2, with one
 /// line for what happened and one for the limits. The first program nests lists inside each `S`, so a decode that
-/// counted only the `S` would recurse thirty times deeper than its limit. It has no `.tm` case, since its machine
-/// meets the step cap before it halts.
+/// counted only the `S` would recurse thirty times deeper than its limit. Its one `.tm` case is symbolic, since the
+/// binary machine meets the step cap before it halts.
 #[test]
 fn an_emitted_file_whose_value_is_past_a_decode_limit_exits_2_and_names_the_limits() {
     let field = format!("{}N{}", "List<".repeat(30), ">".repeat(30));
@@ -630,6 +646,7 @@ fn an_emitted_file_whose_value_is_past_a_decode_limit_exits_2_and_names_the_limi
     };
     let (doubling, nesting) = (layered("(T, T)", 12), layered("List<List<List<List<T>>>>", 16));
     let (rxm, tm) = (["--lang", "rxm"].as_slice(), ["--lang", "tm", "--encoding", "binary"].as_slice());
+    let symbolic = ["--lang", "tm", "--encoding", "symbolic"].as_slice();
     let dir = redextape_test_support::ScratchDir::new("roundtrip-decode-limit").unwrap();
     let src = dir.join("p.rxt");
     for (program, ext, lang, held) in [
@@ -638,6 +655,9 @@ fn an_emitted_file_whose_value_is_past_a_decode_limit_exits_2_and_names_the_limi
         (&nesting, "rxm", rxm, " ran and computed a result, "),
         (&doubling, "tm", tm, "'s tapes hold a result, "),
         (&nesting, "tm", tm, "'s tapes hold a result, "),
+        (&deep, "tm", symbolic, "'s tapes hold a result, "),
+        (&doubling, "tm", symbolic, "'s tapes hold a result, "),
+        (&nesting, "tm", symbolic, "'s tapes hold a result, "),
     ] {
         let art = dir.join(format!("p.{ext}"));
         std::fs::write(&src, program).unwrap();
@@ -645,7 +665,7 @@ fn an_emitted_file_whose_value_is_past_a_decode_limit_exits_2_and_names_the_limi
             redextape(&[&["emit", src.to_str().unwrap()][..], lang, &["-o", art.to_str().unwrap()]].concat());
         assert_eq!(code, Some(0), "{program}: {err}");
         let (code, out, err) = redextape(&["run", art.to_str().unwrap()]);
-        assert_eq!((code, out.as_str()), (Some(2), ""), "{program} as .{ext}: {err}");
+        assert_eq!((code, out.as_str()), (Some(2), ""), "{program} by {lang:?}: {err}");
         assert_eq!(
             err,
             format!(
@@ -654,27 +674,33 @@ fn an_emitted_file_whose_value_is_past_a_decode_limit_exits_2_and_names_the_limi
                  limit, not the file's\n",
                 art.display()
             ),
-            "{program} as .{ext}"
+            "{program} by {lang:?}"
         );
     }
 }
 
 /// `--optimize` gives `map-fold.rxml`'s answer, which its TMs as built do not reach within their caps:
-/// through `run`, and through each file `emit --optimize` writes, the `.rxm` and the `.tm` in both
-/// encodings, folded and not, read back by `run`. Each `.tm` restores only the locals a call site
-/// keeps live, under a `ret.r` state per site, and none restores the whole bank under `ret.restore`.
+/// through `run` on each kind of machine, and through each file `emit --optimize` writes, the `.rxm`, the
+/// `.tm` of each kind and the folded `.tm` of each char encoding, read back by `run`. Each `.tm` restores only
+/// the locals a call site keeps live, under states of that site's own, and none restores the whole bank, whose
+/// state a char machine calls `ret.restore` and the symbolic one `ret.dispatch`.
 #[test]
 fn map_fold_runs_to_its_answer_optimized_through_run_and_every_emitted_file() {
     let example = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/src/examples/map-fold.rxml");
     let dir = redextape_test_support::ScratchDir::new("roundtrip-optimize").unwrap();
-    let (code, out, err) = redextape(&["run", "--backend", "tm", "--optimize", example]);
-    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "9\n", ""));
-    let rxm = dir.join("p.rxm");
-    let mut emits = vec![(rxm.clone(), vec!["--lang", "rxm"])];
-    for encoding in ["unary", "binary"] {
-        emits.push((dir.join(format!("{encoding}.tm")), vec!["--lang", "tm", "--encoding", encoding]));
-        let folded = vec!["--lang", "tm", "--encoding", encoding, "--reduce", "fold"];
-        emits.push((dir.join(format!("{encoding}-folded.tm")), folded));
+    for backend in tm_backends() {
+        let (code, out, err) = redextape(&[&["run", "--optimize", example], &backend[..]].concat());
+        assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "9\n", ""), "{backend:?}");
+    }
+    let mut emits: Vec<_> = file_forms()
+        .into_iter()
+        .enumerate()
+        .map(|(i, (ext, flags))| (dir.join(format!("p{i}.{ext}")), flags))
+        .collect();
+    // Not `MachineKind::ALL`: a reduction needs cells that are single characters.
+    for kind in EncodingKind::ALL {
+        let folded = vec!["--lang", "tm", "--encoding", kind.name(), "--reduce", "fold"];
+        emits.push((dir.join(format!("{}-folded.tm", kind.name())), folded));
     }
     for (art, flags) in emits {
         let mut args = vec!["emit", example, "--optimize", "-o", art.to_str().unwrap()];
@@ -685,7 +711,9 @@ fn map_fold_runs_to_its_answer_optimized_through_run_and_every_emitted_file() {
         assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "9\n", ""), "{}", art.display());
         if art.extension().is_some_and(|e| e == "tm") && !args.contains(&"--reduce") {
             let text = std::fs::read_to_string(&art).unwrap();
-            assert!(text.contains("ret.r0") && !text.contains("ret.restore"), "{}", art.display());
+            let symbolic = args.contains(&MachineKind::Symbolic.name());
+            let (one_site, whole_bank) = if symbolic { ("ret.pop", "ret.dispatch") } else { ("ret.r0", "ret.restore") };
+            assert!(text.contains(one_site) && !text.contains(whole_bank), "{}", art.display());
         }
     }
 }
@@ -767,4 +795,60 @@ fn live_frames_changes_the_machine_and_leaves_the_rxm_as_built() {
         let (code, out, err) = redextape(&args);
         assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "13\n", ""), "{args:?}");
     }
+}
+
+/// A symbolic file `emit` writes is one `fmt` parses and prints back unchanged, whatever its result type, its
+/// optimization and its register tape count.
+#[test]
+fn an_emitted_symbolic_file_reads_back_as_written() {
+    let dir = redextape_test_support::ScratchDir::new("roundtrip-symbolic").unwrap();
+    let (src, art) = (dir.join("p.rxt"), dir.join("p.tm"));
+    for program in
+        ["3 - 5", "[1, 2].map(|x| x - 3)", "|x| x", "enum Shape { Dot, Square(Int) } [Shape::Dot, Shape::Square(3)]"]
+    {
+        std::fs::write(&src, program).unwrap();
+        for flags in [&[][..], &["-O2"], &["--reg-tapes", "1"], &["-O2", "--reg-tapes", "2"]] {
+            let emit = ["emit", src.to_str().unwrap(), "--lang", "tm", "--encoding", "symbolic"];
+            let (code, _, err) = redextape(&[&emit[..], &["-o", art.to_str().unwrap()], flags].concat());
+            assert_eq!((code, err.as_str()), (Some(0), ""), "{program} {flags:?}");
+            let (code, out, err) = redextape(&["fmt", "--check", art.to_str().unwrap()]);
+            assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "", ""), "{program} {flags:?}");
+        }
+    }
+}
+
+/// A number no tape field holds has a cell of its own on the symbolic machine, which is where `run` and `emit`
+/// send a program that outgrew binary: run directly and through its file, it gives the reference's answer.
+#[test]
+fn the_symbolic_machine_runs_what_no_field_holds() {
+    let dir = redextape_test_support::ScratchDir::new("roundtrip-no-field-holds").unwrap();
+    let (src, art) = (dir.join("p.rxt"), dir.join("p.tm"));
+    let (src, art) = (src.to_str().unwrap(), art.to_str().unwrap());
+    std::fs::write(src, "let a: Nat = 18446744073709551615; a + 1").unwrap();
+    let answer = (Some(0), "18446744073709551615\n".to_owned(), String::new());
+    let symbolic = ["--encoding", "symbolic"];
+    assert_eq!(redextape(&["run", src]), answer);
+    assert_eq!(redextape(&[&["run", src, "--backend", "tm"], &symbolic[..]].concat()), answer);
+    let emitted = redextape(&[&["emit", src, "--lang", "tm", "-o", art], &symbolic[..]].concat());
+    assert_eq!(emitted, (Some(0), String::new(), String::new()));
+    assert_eq!(redextape(&["run", art]), answer);
+}
+
+/// The optimization flags reach the symbolic machine twice, through the rxm program and through its call
+/// frames, which `live-frames` alone changes.
+#[test]
+fn optimization_flags_shape_the_emitted_symbolic_machine() {
+    let dir = redextape_test_support::ScratchDir::new("roundtrip-symbolic-opt").unwrap();
+    let fib = dir.join("fib.rxt");
+    std::fs::write(&fib, "fn fib(n) { if n <= 1 { n } else { fib(n - 1) + fib(n - 2) } } fib(7)\n").unwrap();
+    let emit = |flags: &[&str]| {
+        let args = [&["emit", fib.to_str().unwrap(), "--lang", "tm", "--encoding", "symbolic"], flags].concat();
+        let (code, out, err) = redextape(&args);
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{args:?}");
+        out
+    };
+    let built = emit(&[]);
+    assert_ne!(emit(&["--opt", "live-frames"]), built);
+    assert_ne!(emit(&["-O2", "--no-opt", "live-frames"]), built);
+    assert_ne!(emit(&["-O2", "--no-opt", "live-frames"]), emit(&["-O2"]));
 }

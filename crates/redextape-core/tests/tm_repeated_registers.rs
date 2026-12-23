@@ -20,13 +20,13 @@
 use proptest::prelude::*;
 use redextape_core::core::BinOp;
 use redextape_core::tm::symbolic::{
-    Cell, Machine, RegTapes, SymbolicRun, Tape, TapeRole, lower, outcome, resolve_reg_tapes, run_symbolic_program,
+    Machine, RegTapes, SymbolicRun, Tape, TapeRole, lower_for, outcome, resolve_reg_tapes, run_symbolic_program,
     simulate,
 };
 use redextape_core::tm::{
-    DEFAULT_CAPS, EncodingKind, HEAP, Instr, MAX_FIELD_WIDTH, MachineKind, Program, REG, Reg, RxmRun, TmCaps, TmRun,
-    TmStatus, lower_tm_guarded, lower_tm_mapped, n_slots_of, parse_tm_full, print_instr, print_tm_with, run_rxm,
-    run_tm_described_program, run_tm_described_program_at,
+    DEFAULT_CAPS, EncodingKind, HEAP, Instr, MAX_FIELD_WIDTH, MachineKind, OptConfig, Program, REG, Reg, RxmRun,
+    TmCaps, TmRun, TmStatus, lower_tm_guarded, lower_tm_mapped, n_slots_of, parse_tm_full, print_instr, print_tm_with,
+    run_rxm, run_tm_described_program, run_tm_described_program_at,
 };
 use redextape_core::trace::{RxmCursor, RxmStatus, WordTag};
 use redextape_core::ty::Ty;
@@ -114,8 +114,12 @@ enum Seen {
 
 /// What `run_rxm` says of `body` (with a `halt` appended), read so it can be held against a machine.
 struct Rxm {
-    /// `None` when the program faults.
+    /// The compared registers as a char machine's fields hold them, a signed one ZigZag encoded. `None` when
+    /// the program faults.
     regs: Option<Vec<u64>>,
+    /// The same registers as rxm holds them, a signed one in two's complement, as the symbolic machine's cells
+    /// do. Empty when the program faults.
+    words: Vec<u64>,
     heap: Vec<(u64, u64)>,
     /// The largest word any register held (or exact `add`/`mul`/signed result before `u64` saturation)
     /// at any step: what decides whether the program fits a width. Every value a machine stores — a
@@ -223,6 +227,7 @@ fn rxm_of(body: &[Instr], observe: &[Reg]) -> Rxm {
     let halted = cursor.status() == Some(&RxmStatus::Halted);
     let overflowed = matches!(cursor.status(), Some(RxmStatus::Faulted(why)) if why == "integer overflow");
     let mut regs = Vec::new();
+    let mut words = Vec::new();
     let mut heap = Vec::new();
     let end = "$end".to_string();
     for &r in observe {
@@ -243,13 +248,16 @@ fn rxm_of(body: &[Instr], observe: &[Reg]) -> Rxm {
                     out.result
                 };
                 regs.push(val);
+                words.push(out.result);
                 heap = out.heap;
             }
-            RxmRun::Fault(_) => return Rxm { regs: None, heap: Vec::new(), max_word, imod_ops, overflowed },
+            RxmRun::Fault(_) => {
+                return Rxm { regs: None, words: Vec::new(), heap: Vec::new(), max_word, imod_ops, overflowed };
+            }
             RxmRun::HitCap => panic!("run_rxm capped on a straight-line program"),
         }
     }
-    Rxm { regs: Some(regs), heap, max_word, imod_ops, overflowed }
+    Rxm { regs: Some(regs), words, heap, max_word, imod_ops, overflowed }
 }
 
 /// Whether `word` fits a field `width` cells wide: unary holds `0..width`, binary `0..2^width`. The
@@ -306,6 +314,7 @@ fn expected(rxm: &Rxm, kind: MachineKind, width: Option<usize>) -> Seen {
     }
     match &rxm.regs {
         None => Seen::HitCap,
+        Some(_) if kind == MachineKind::Symbolic => Seen::Ran { regs: rxm.words.clone(), heap: rxm.heap.clone() },
         Some(regs) => Seen::Ran { regs: regs.clone(), heap: rxm.heap.clone() },
     }
 }
@@ -344,16 +353,12 @@ fn regs_of(i: &Instr) -> Vec<Reg> {
     }
 }
 
-/// The number in `r`'s cell at the end of a run of `m`, where `Machine::reg_cell` puts it, a signed one
-/// ZigZag encoded as `rxm_of` encodes a register rxm tags signed. Read here because `outcome` reads only
-/// `rr`.
+/// The word in `r`'s cell at the end of a run of `m`, where `Machine::reg_cell` puts it. The word and not
+/// the cell's sign, because a machine has one spelling for a literal: a signed one from 0 up is written as a
+/// natural, where rxm tags its register signed. Read here because `outcome` reads only `rr`.
 fn symbolic_reg(m: &Machine, tapes: &[Tape], r: Reg) -> Option<u64> {
     let (t, k) = m.reg_cell(r)?;
-    match tapes[t].cell(k) {
-        Cell::Nat(v) => Some(v),
-        Cell::Int(v) => Some(zigzag_encode(v)),
-        Cell::Blank | Cell::Mark => None,
-    }
+    tapes[t].cell(k).word()
 }
 
 /// Run `prog` on `kind`'s machine `at` a width or with register tapes, reading `observe` off the
@@ -364,8 +369,9 @@ fn tm_of(prog: &Program, kind: MachineKind, at: At, steps: u64, observe: &[Reg])
     let (kind, width) = match (kind, at) {
         (MachineKind::Unary | MachineKind::Binary, At::Width(width)) => (char_encoding(kind), width),
         (MachineKind::Symbolic, At::Tapes(ask)) => {
-            let tapes = resolve_reg_tapes(prog, ask).unwrap_or_else(|e| panic!("{ask:?}: {e}"));
-            let lowering = lower(prog, tapes).unwrap_or_else(|| panic!("refused: too large\n{}", listing(prog)));
+            let lowering = lower_for(prog, OptConfig::default(), ask)
+                .unwrap_or_else(|e| panic!("{ask:?}: {e}"))
+                .unwrap_or_else(|| panic!("refused: too large\n{}", listing(prog)));
             assert_eq!(lowering.machine.validate(), Vec::<String>::new(), "{}", listing(prog));
             // Every program here names at least the four `REGS`, so a count below that shares a tape.
             let own = lowering.machine.tapes.iter().filter(|t| matches!(t, TapeRole::Reg(_))).count();
@@ -760,7 +766,7 @@ fn a_repeated_register_inside_a_call() {
             // No spare: each register is a cell of its own, read whole, wherever its cell lies.
             MachineKind::Symbolic => {
                 // Six registers, so the two counts share a tape and `Auto` does not.
-                let counts = SYMBOLIC_TAPES.map(|tapes| resolve_reg_tapes(&prog, tapes).ok());
+                let counts = SYMBOLIC_TAPES.map(|tapes| resolve_reg_tapes(&prog, OptConfig::default(), tapes).ok());
                 assert_eq!(counts, [Some(6), Some(1), Some(2)], "{SYMBOLIC_TAPES:?}");
                 for tapes in SYMBOLIC_TAPES {
                     let run = run_symbolic_program(&prog, tapes, caps).unwrap_or_else(|e| panic!("{tapes:?}: {e}"));

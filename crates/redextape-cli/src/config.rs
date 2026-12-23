@@ -25,9 +25,10 @@
 //! CALLER silences its callee, and its callee's callee; an allowed CALLEE silences nothing above it,
 //! its caller still reported. In this module's own call graph the outermost item is `load`. Removing
 //! the innermost first buys silence and reads like progress.
-use crate::emit::EncodingArg;
 use crate::form::CurryingArg;
-use serde::Deserialize;
+use redextape_core::tm::MachineKind;
+use redextape_core::tm::symbolic::{MAX_REG_TAPES, RegTapes};
+use serde::{Deserialize, Deserializer};
 use std::path::{Path, PathBuf};
 
 /// The file name `discover` looks for in each directory it walks.
@@ -35,8 +36,9 @@ pub const FILE_NAME: &str = "redextape.toml";
 
 /// What `fmt.width` may be.
 ///
-/// **THE FLOOR IS A JUDGEMENT AND THE DESIGN SAYS SO** (§3). Below about 20 columns the printer's
-/// three documented over-budget constructs stop being exceptions: four columns of indent per nesting
+/// **THE FLOOR IS A JUDGEMENT**, as §3 of
+/// `docs/superpowers/specs/2026-08-26-cli-config-and-deny-warnings-design.md` says. Below about 20 columns the
+/// printer's three documented over-budget constructs stop being exceptions: four columns of indent per nesting
 /// level plus a short binding is most of the line, so a large fraction of any real program overruns
 /// and the setting names a width the output does not resemble. The ceiling is a sanity bound — a
 /// width no terminal has is not a formatting request, it is a typo.
@@ -84,14 +86,40 @@ impl Default for Fmt {
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Emit {
-    /// Tape encoding. Applies to `--lang tm` and is ignored for every other target, so configuring one
-    /// cannot make a previously-working `emit` of any other target fail.
-    pub encoding: EncodingArg,
+    /// Tape encoding, by any of `MachineKind::NAMES`. Applies to `--lang tm` and is ignored for every other
+    /// target, so configuring one cannot make a previously-working `emit` of any other target fail.
+    ///
+    /// `None` WHEN THE FILE DOES NOT NAME ONE, rather than `machine::DEFAULT_ENCODING`: a typed flag the
+    /// encoding does not take is refused, and only a file that chose the encoding may be named for it.
+    #[serde(deserialize_with = "encoding")]
+    pub encoding: Option<MachineKind>,
     /// TM tape field width in cells. **`0` MEANS AUTO-FIT**, the default: the fitting search starts at
-    /// `MIN_FIELD_WIDTH` and doubles. Any other value pins the width and skips the search. The
-    /// sentinel exists so this struct holds no `Option` — `emit`'s flag is the only `Option` in the
-    /// merge, which is what keeps its flag-presence guard readable.
+    /// `MIN_FIELD_WIDTH` and doubles. Any other value pins the width and skips the search. Ignored by the
+    /// symbolic machine, which has no field.
     pub field_width: usize,
+    /// The symbolic machine's register tapes, ignored by every other encoding. **`0` MEANS `auto`**, as it
+    /// means auto-fit for `field-width`; `reg_tapes` reads it.
+    reg_tapes: usize,
+}
+
+impl Emit {
+    /// `emit.reg-tapes` as the lowering takes it.
+    pub fn reg_tapes(&self) -> RegTapes {
+        match self.reg_tapes {
+            0 => RegTapes::Auto,
+            n => RegTapes::Count(n),
+        }
+    }
+}
+
+/// `emit.encoding`'s value. Written out because `MachineKind` has no `Deserialize`: reading it through
+/// `MachineKind::parse` keeps one set of names for the key, `--encoding` and a `.tm` file.
+fn encoding<'de, D: Deserializer<'de>>(d: D) -> Result<Option<MachineKind>, D::Error> {
+    let name = String::deserialize(d)?;
+    match MachineKind::parse(&name) {
+        Some(kind) => Ok(Some(kind)),
+        None => Err(serde::de::Error::unknown_variant(&name, MachineKind::NAMES)),
+    }
 }
 
 /// `[ml]`.
@@ -152,8 +180,8 @@ impl std::error::Error for Error {
 pub fn parse(text: &str, path: &Path) -> Result<Config, Error> {
     let config: Config = toml::from_str(text).map_err(|e| Error::Parse {
         path: path.to_path_buf(),
-        // `toml`'s own message names the offending key and what was expected instead, which is the
-        // "did you mean" the design asked for without a second suggestion mechanism to maintain.
+        // `toml`'s own message names the offending key and what was expected instead, so there is no
+        // second suggestion mechanism to maintain.
         // Its multi-line span rendering is collapsed to one line so a CLI transcript golden stays legible.
         message: e.message().replace('\n', "; "),
     })?;
@@ -181,6 +209,11 @@ fn validate(config: &Config, path: &Path) -> Result<(), Error> {
     let (lo, hi) = redextape_core::tm::PINNED_FIELD_WIDTHS.into_inner();
     if fw != 0 && !(lo..=hi).contains(&fw) {
         return Err(invalid(format!("`emit.field-width` must be 0 (auto-fit) or in {lo}..={hi}, got {fw}")));
+    }
+
+    let tapes = config.emit.reg_tapes;
+    if tapes > MAX_REG_TAPES {
+        return Err(invalid(format!("`emit.reg-tapes` must be 0 (`auto`) or in 1..={MAX_REG_TAPES}, got {tapes}")));
     }
 
     Ok(())
@@ -260,7 +293,9 @@ mod tests {
         assert_eq!(got, Config::default());
         assert!(!got.lint.deny_warnings, "warnings are not denied by default");
         assert_eq!(got.fmt.width, redextape_core::printer::MAX_WIDTH, "the default IS the constant");
+        assert_eq!(got.emit.encoding, None, "no encoding is configured, so none may be blamed on the file");
         assert_eq!(got.emit.field_width, 0, "0 is auto-fit");
+        assert_eq!(got.emit.reg_tapes(), RegTapes::Auto);
     }
 
     #[test]
@@ -290,14 +325,15 @@ mod tests {
     #[test]
     fn every_key_round_trips_from_its_toml_spelling() {
         let got = parse(
-            "[lint]\ndeny-warnings = true\n\n[fmt]\nwidth = 100\n\n[emit]\nencoding = \"binary\"\nfield-width = 32\n",
+            "[lint]\ndeny-warnings = true\n\n[fmt]\nwidth = 100\n\n[emit]\nencoding = \"unary\"\nfield-width = 32\nreg-tapes = 3\n",
             p(),
         )
         .unwrap();
         assert!(got.lint.deny_warnings);
         assert_eq!(got.fmt.width, 100);
-        assert_eq!(got.emit.encoding, EncodingArg::Binary);
+        assert_eq!(got.emit.encoding, Some(MachineKind::Unary));
         assert_eq!(got.emit.field_width, 32);
+        assert_eq!(got.emit.reg_tapes(), RegTapes::Count(3));
     }
 
     // The kebab-case rename: a snake_case key is the typo a user actually makes. This test refuses that
@@ -327,10 +363,26 @@ mod tests {
     }
 
     #[test]
+    fn every_machine_kind_is_an_encoding() {
+        for &kind in MachineKind::ALL {
+            let got = parse(&format!("[emit]\nencoding = \"{}\"\n", kind.name()), p()).unwrap();
+            assert_eq!(got.emit.encoding, Some(kind));
+        }
+    }
+
+    #[test]
     fn an_unknown_encoding_is_refused() {
-        let err = parse("[emit]\nencoding = \"ternary\"\n", p()).unwrap_err();
+        for bad in ["ternary", "Binary", ""] {
+            let err = parse(&format!("[emit]\nencoding = \"{bad}\"\n"), p()).unwrap_err();
+            assert!(matches!(err, Error::Parse { .. }), "got {err:?}");
+            let text = err.to_string();
+            assert!(text.contains(&format!("`{bad}`")), "the message must name the value: {text}");
+            for name in MachineKind::NAMES {
+                assert!(text.contains(&format!("`{name}`")), "and every one it takes: {text}");
+            }
+        }
+        let err = parse("[emit]\nencoding = 2\n", p()).unwrap_err();
         assert!(matches!(err, Error::Parse { .. }), "got {err:?}");
-        assert!(err.to_string().contains("ternary"), "the message must name the value: {err}");
     }
 
     // Both ends of the range, and both are refusals rather than clamps. A clamp would format at a
@@ -383,6 +435,16 @@ mod tests {
     fn the_field_width_bounds_themselves_are_accepted() {
         assert_eq!(parse("[emit]\nfield-width = 1\n", p()).unwrap().emit.field_width, 1);
         assert_eq!(parse("[emit]\nfield-width = 64\n", p()).unwrap().emit.field_width, 64);
+    }
+
+    #[test]
+    fn register_tapes_are_auto_or_a_count_in_range() {
+        for (n, want) in [(0, RegTapes::Auto), (1, RegTapes::Count(1)), (58, RegTapes::Count(58))] {
+            assert_eq!(parse(&format!("[emit]\nreg-tapes = {n}\n"), p()).unwrap().emit.reg_tapes(), want);
+        }
+        let err = parse("[emit]\nreg-tapes = 59\n", p()).unwrap_err();
+        assert!(matches!(err, Error::Invalid { .. }), "got {err:?}");
+        assert!(err.to_string().contains("`emit.reg-tapes` must be 0 (`auto`) or in 1..=58, got 59"), "{err}");
     }
 
     #[test]

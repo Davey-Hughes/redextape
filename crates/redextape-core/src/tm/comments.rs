@@ -35,8 +35,8 @@ pub struct AnchoredComment<A> {
     pub own_line: bool,
 }
 
-/// Which header directive line a TM comment sits against. One variant per line `write_header`
-/// emits, in the order it emits them.
+/// Which header directive line a TM comment sits against. One variant per line `write_header` emits, in
+/// the order it emits them, and then the two only a symbolic machine's header has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TmDirective {
     Version,
@@ -52,6 +52,10 @@ pub enum TmDirective {
     Tape(usize),
     /// A type declaration, `enum …` or `struct …`, by its place in name order, the order the printer writes them.
     Decl(usize),
+    /// A symbolic machine's `reg-tapes` line.
+    RegTapes,
+    /// A symbolic machine's `arithmetic` line.
+    Arithmetic,
 }
 
 /// Which printed line a TM comment sits against. Total over `print_tm_inner`'s output: every line
@@ -134,10 +138,29 @@ pub(crate) fn whole_line(trimmed: &str) -> Option<&str> {
     trimmed.strip_prefix(';').map(str::trim)
 }
 
-/// The comment-emission rule, written once for both printers.
+/// Attaches everything in `pending` to `anchor` as own-line comments, and then `content`'s trailing comment.
 ///
-/// ONE IMPLEMENTATION BECAUSE IT IS ONE RULE, not two that happen to agree. The TM and rxm
-/// printers differ in what a line IS and agree completely on what to do with the comments around
+/// A TM parser calls it only for a line that parses: one that does not leaves `pending` to the next line that
+/// does, and contributes no comment of its own.
+pub(crate) fn attach(
+    comments: &mut Vec<AnchoredComment<TmAnchor>>,
+    pending: &mut Vec<String>,
+    anchor: TmAnchor,
+    content: &str,
+) {
+    for text in pending.drain(..) {
+        comments.push(AnchoredComment { text, anchor, own_line: true });
+    }
+    if let (_, Some(body)) = split_trailing(content) {
+        comments.push(AnchoredComment { text: body.to_string(), anchor, own_line: false });
+    }
+}
+
+/// The comment-emission rule, written once for the printers of all three forms: a char machine's, a symbolic
+/// one's and rxm's.
+///
+/// ONE IMPLEMENTATION BECAUSE IT IS ONE RULE, not three that happen to agree. The printers
+/// differ in what a line IS and agree completely on what to do with the comments around
 /// one, so a second copy would be one rule maintained in two places — the drift this repository
 /// treats as a defect rather than a style choice.
 pub(crate) struct CommentWriter<'a, A> {

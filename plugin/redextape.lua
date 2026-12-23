@@ -125,8 +125,13 @@ end
 
 local function sniff_tm(path, bufnr)
   local text = head(bufnr)
-  -- `tapes N` opens every machine `print_tm_inner` writes; `state <name>:` opens every block.
-  if text:match("%f[%w]tapes%s+%d") or text:match("%f[%w]state%s+[%w_.]+%s*:") then
+  -- `tapes N` opens every machine `print_tm_inner` writes, `encoding symbolic` is the line that makes a file
+  -- a symbolic machine's, and `state <name>:` opens every block.
+  if
+    text:match("%f[%w]tapes%s+%d")
+    or text:match("%f[%w]encoding%s+symbolic%f[%W]")
+    or text:match("%f[%w]state%s+[%w_.]+%s*:")
+  then
     return "redextape_tm"
   end
   if path:match("/redextape/") then

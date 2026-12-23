@@ -5,7 +5,8 @@
 use std::iter::Peekable;
 use std::str::SplitWhitespace;
 
-use crate::tm::{EncodingKind, OptConfig, OptLevel, OptPass, PINNED_FIELD_WIDTHS};
+use crate::tm::symbolic::RegTapes;
+use crate::tm::{EncodingKind, MachineKind, OptConfig, OptLevel, OptPass, PINNED_FIELD_WIDTHS};
 
 /// Longest accepted flags line, in bytes, checked before tokenising.
 pub const MAX_LINE_BYTES: usize = 512;
@@ -57,11 +58,16 @@ pub enum FieldWidth {
 
 impl FieldWidth {
     /// Parse a `--field-width` value: `"auto"` and `0` select `Auto`, and integers in
-    /// `PINNED_FIELD_WIDTHS` select `Pinned`.
+    /// `PINNED_FIELD_WIDTHS` select `Pinned`. A number is digits alone, with no sign; leading zeros are read as
+    /// if they were not there.
     #[must_use]
     pub fn parse(s: &str) -> Option<FieldWidth> {
         if s == "auto" {
             return Some(FieldWidth::Auto);
+        }
+        // `usize`'s own `parse` takes a `+` too.
+        if !s.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
         }
         match s.parse::<usize>().ok()? {
             0 => Some(FieldWidth::Auto),
@@ -140,13 +146,14 @@ impl Target {
 
 /// The resolved settings produced by parsing a view's flags line.
 ///
-/// `encoding` and `field_width` stay `None` when omitted so callers such as the CLI can fall back
-/// to project configuration.
+/// `encoding`, `field_width` and `reg_tapes` stay `None` when omitted so callers such as the CLI can
+/// fall back to project configuration.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ViewFlags {
     pub opt: OptConfig,
-    pub encoding: Option<EncodingKind>,
+    pub encoding: Option<MachineKind>,
     pub field_width: Option<FieldWidth>,
+    pub reg_tapes: Option<RegTapes>,
     pub cranelift: CraneliftOpt,
     pub target: Target,
 }
@@ -163,11 +170,10 @@ impl ViewFlags {
     pub fn leg_key(self, view: View) -> String {
         match view {
             View::Rxm | View::Llvm => rxm_key(self.opt),
-            View::Tm => tm_key(
-                self.opt,
-                self.encoding.unwrap_or(EncodingKind::Unary),
-                self.field_width.unwrap_or(FieldWidth::Auto),
-            ),
+            View::Tm => match self.encoding.unwrap_or(MachineKind::Unary).encoding() {
+                Some(encoding) => tm_key(self.opt, encoding, self.field_width.unwrap_or(FieldWidth::Auto)),
+                None => symbolic_tm_key(self.opt, self.reg_tapes.unwrap_or_default()),
+            },
             View::Clif => clif_key(self.opt, self.cranelift),
             View::Asm => asm_key(self.opt, self.cranelift, self.target),
         }
@@ -180,12 +186,22 @@ pub fn rxm_key(opt: OptConfig) -> String {
     format!("rxm:{:x}", opt.bits())
 }
 
-/// Canonical cache key for a TM lowering.
+/// Canonical cache key for a TM lowering to a machine with an `Encoding`.
 #[must_use]
 pub fn tm_key(opt: OptConfig, encoding: EncodingKind, width: FieldWidth) -> String {
     match width {
         FieldWidth::Auto => format!("tm:{:x}:{}:auto", opt.bits(), encoding.name()),
         FieldWidth::Pinned(n) => format!("tm:{:x}:{}:{n}", opt.bits(), encoding.name()),
+    }
+}
+
+/// Canonical cache key for a TM lowering to the symbolic machine, with its register tapes where `tm_key` has a width.
+#[must_use]
+pub fn symbolic_tm_key(opt: OptConfig, reg_tapes: RegTapes) -> String {
+    let machine = MachineKind::Symbolic.name();
+    match reg_tapes {
+        RegTapes::Auto => format!("tm:{:x}:{machine}:auto", opt.bits()),
+        RegTapes::Count(n) => format!("tm:{:x}:{machine}:{n}", opt.bits()),
     }
 }
 
@@ -219,6 +235,8 @@ pub enum FlagError {
     Conflict { first: &'static str, second: &'static str },
     /// The flag exists, but `view` does not accept it.
     NotTaken { flag: &'static str, view: View },
+    /// The view accepts the flag, but not with this `--encoding`, or not without one.
+    NotWithEncoding { flag: &'static str, encoding: Option<MachineKind> },
 }
 
 #[derive(Clone, Copy)]
@@ -228,6 +246,7 @@ enum FlagKind {
     Pass(bool),
     Encoding,
     FieldWidth,
+    RegTapes,
     CraneliftOpt,
     Target,
 }
@@ -247,6 +266,7 @@ const FLAGS: &[FlagSpec] = &[
     FlagSpec { spelling: "--no-opt", kind: Some(FlagKind::Pass(false)), views: &View::ALL },
     FlagSpec { spelling: "--encoding", kind: Some(FlagKind::Encoding), views: &[View::Tm] },
     FlagSpec { spelling: "--field-width", kind: Some(FlagKind::FieldWidth), views: &[View::Tm] },
+    FlagSpec { spelling: "--reg-tapes", kind: Some(FlagKind::RegTapes), views: &[View::Tm] },
     FlagSpec { spelling: "--cranelift-opt", kind: Some(FlagKind::CraneliftOpt), views: &[View::Clif, View::Asm] },
     FlagSpec { spelling: "--target", kind: Some(FlagKind::Target), views: &[View::Asm] },
     FlagSpec { spelling: "--reduce", kind: None, views: &[] },
@@ -297,7 +317,9 @@ fn parse_value<'a, T>(
 ///
 /// Returns `FlagError::TooLong` if `line` exceeds `MAX_LINE_BYTES` or `MAX_LINE_TOKENS`, checked
 /// before parsing any token. Otherwise returns the first problem encountered left to right:
-/// unknown spelling, flag not taken by `view`, missing or bad value, or repeat/conflict.
+/// unknown spelling, flag not taken by `view`, missing or bad value, or repeat/conflict. A line with
+/// none of these is refused as `FlagError::NotWithEncoding` for `--reg-tapes` without `--encoding
+/// symbolic`, or `--field-width` with it; `--encoding` may follow either, so they are checked last.
 pub fn parse_line(view: View, line: &str) -> Result<ViewFlags, FlagError> {
     if line.len() > MAX_LINE_BYTES {
         return Err(FlagError::TooLong);
@@ -312,8 +334,9 @@ pub fn parse_line(view: View, line: &str) -> Result<ViewFlags, FlagError> {
     let mut level_flag: Option<&'static str> = None;
     let mut optimize_seen = false;
     let mut passes = Vec::new();
-    let mut encoding: Option<EncodingKind> = None;
+    let mut encoding: Option<MachineKind> = None;
     let mut field_width: Option<FieldWidth> = None;
+    let mut reg_tapes: Option<RegTapes> = None;
     let mut cranelift: Option<CraneliftOpt> = None;
     let mut target: Option<Target> = None;
 
@@ -352,7 +375,7 @@ pub fn parse_line(view: View, line: &str) -> Result<ViewFlags, FlagError> {
                 passes.push((pass, enabled));
             }
             FlagKind::Encoding => {
-                let parsed = parse_value(spec.spelling, attached, &mut tokens, EncodingKind::parse)?;
+                let parsed = parse_value(spec.spelling, attached, &mut tokens, MachineKind::parse)?;
                 if encoding.replace(parsed).is_some() {
                     return Err(FlagError::Repeated(spec.spelling));
                 }
@@ -360,6 +383,12 @@ pub fn parse_line(view: View, line: &str) -> Result<ViewFlags, FlagError> {
             FlagKind::FieldWidth => {
                 let parsed = parse_value(spec.spelling, attached, &mut tokens, FieldWidth::parse)?;
                 if field_width.replace(parsed).is_some() {
+                    return Err(FlagError::Repeated(spec.spelling));
+                }
+            }
+            FlagKind::RegTapes => {
+                let parsed = parse_value(spec.spelling, attached, &mut tokens, RegTapes::parse)?;
+                if reg_tapes.replace(parsed).is_some() {
                     return Err(FlagError::Repeated(spec.spelling));
                 }
             }
@@ -375,11 +404,20 @@ pub fn parse_line(view: View, line: &str) -> Result<ViewFlags, FlagError> {
         }
     }
 
+    let misplaced = match encoding {
+        None | Some(MachineKind::Unary | MachineKind::Binary) => reg_tapes.is_some().then_some("--reg-tapes"),
+        Some(MachineKind::Symbolic) => field_width.is_some().then_some("--field-width"),
+    };
+    if let Some(flag) = misplaced {
+        return Err(FlagError::NotWithEncoding { flag, encoding });
+    }
+
     let level = level.unwrap_or_default();
     Ok(ViewFlags {
         opt: OptConfig::from_flags(level, passes),
         encoding,
         field_width,
+        reg_tapes,
         cranelift: cranelift.unwrap_or_else(|| CraneliftOpt::for_level(level)),
         target: target.unwrap_or_default(),
     })
@@ -388,7 +426,7 @@ pub fn parse_line(view: View, line: &str) -> Result<ViewFlags, FlagError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tm::{EncodingKind, OptConfig, OptLevel, OptPass};
+    use crate::tm::{OptConfig, OptLevel, OptPass};
 
     fn ok(view: View, line: &str) -> ViewFlags {
         parse_line(view, line).unwrap_or_else(|e| panic!("{view:?} {line:?}: {e:?}"))
@@ -412,6 +450,7 @@ mod tests {
             opt: OptConfig::default(),
             encoding: None,
             field_width: None,
+            reg_tapes: None,
             cranelift: CraneliftOpt::None,
             target: Target::X86_64,
         };
@@ -470,13 +509,14 @@ mod tests {
     #[test]
     fn each_view_takes_its_own_flags() {
         let tm = ok(View::Tm, "--encoding binary --field-width 8");
-        assert_eq!((tm.encoding, tm.field_width), (Some(EncodingKind::Binary), Some(FieldWidth::Pinned(8))));
+        assert_eq!((tm.encoding, tm.field_width), (Some(MachineKind::Binary), Some(FieldWidth::Pinned(8))));
         assert_eq!(ok(View::Clif, "--cranelift-opt speed").cranelift, CraneliftOpt::Speed);
         assert_eq!(ok(View::Asm, "--cranelift-opt none --target arm64").target, Target::Arm64);
 
         let refused = [
             (View::Rxm, "--encoding binary", "--encoding"),
             (View::Rxm, "--field-width auto", "--field-width"),
+            (View::Rxm, "--reg-tapes auto", "--reg-tapes"),
             (View::Rxm, "--cranelift-opt speed", "--cranelift-opt"),
             (View::Tm, "--cranelift-opt speed", "--cranelift-opt"),
             (View::Clif, "--target arm64", "--target"),
@@ -492,6 +532,30 @@ mod tests {
         }
     }
 
+    /// Wherever `--encoding` sits on the line, since it is read before the two flags it rules on are checked.
+    #[test]
+    fn a_tm_line_takes_only_the_layout_flag_its_encoding_has() {
+        let symbolic = Some(MachineKind::Symbolic);
+        for (line, want) in [
+            ("--encoding symbolic", None),
+            ("--encoding symbolic --reg-tapes auto", Some(RegTapes::Auto)),
+            ("--reg-tapes=58 --encoding symbolic", Some(RegTapes::Count(58))),
+        ] {
+            let f = ok(View::Tm, line);
+            assert_eq!((f.encoding, f.reg_tapes, f.field_width), (symbolic, want, None), "{line}");
+        }
+        for (line, flag, encoding) in [
+            ("--reg-tapes auto", "--reg-tapes", None),
+            ("--reg-tapes 3 --field-width 8", "--reg-tapes", None),
+            ("--encoding unary --reg-tapes 3", "--reg-tapes", Some(MachineKind::Unary)),
+            ("--reg-tapes 3 --encoding binary", "--reg-tapes", Some(MachineKind::Binary)),
+            ("--encoding symbolic --field-width auto", "--field-width", symbolic),
+            ("--field-width 8 --encoding symbolic --reg-tapes 3", "--field-width", symbolic),
+        ] {
+            assert_eq!(err(View::Tm, line), FlagError::NotWithEncoding { flag, encoding }, "{line}");
+        }
+    }
+
     #[test]
     fn missing_and_bad_values_are_refused() {
         let missing = [
@@ -500,6 +564,7 @@ mod tests {
             (View::Asm, "--opt", "--opt"),
             (View::Asm, "--opt -O2", "--opt"),
             (View::Tm, "--field-width -1", "--field-width"),
+            (View::Tm, "--encoding symbolic --reg-tapes", "--reg-tapes"),
         ];
         for (view, line, flag) in missing {
             assert_eq!(err(view, line), FlagError::MissingValue(flag), "{view:?} {line:?}");
@@ -518,6 +583,8 @@ mod tests {
             (View::Tm, "--encoding ternary", "--encoding", "ternary"),
             (View::Tm, "--field-width 65", "--field-width", "65"),
             (View::Tm, "--field-width Auto", "--field-width", "Auto"),
+            (View::Tm, "--encoding symbolic --reg-tapes 0", "--reg-tapes", "0"),
+            (View::Tm, "--encoding symbolic --reg-tapes 59", "--reg-tapes", "59"),
             (View::Asm, "--cranelift-opt fast", "--cranelift-opt", "fast"),
             (View::Asm, "--target x86_64", "--target", "x86_64"),
         ];
@@ -536,6 +603,7 @@ mod tests {
         );
         assert_eq!(err(View::Tm, "--encoding binary --encoding=binary"), FlagError::Repeated("--encoding"));
         assert_eq!(err(View::Tm, "--field-width 8 --field-width 8"), FlagError::Repeated("--field-width"));
+        assert_eq!(err(View::Tm, "--reg-tapes 3 --reg-tapes 3"), FlagError::Repeated("--reg-tapes"));
         assert_eq!(err(View::Asm, "--target arm64 --target arm64"), FlagError::Repeated("--target"));
 
         assert_eq!(ok(View::Rxm, "-O1 -O2").opt, level(OptLevel::O2));
@@ -566,11 +634,11 @@ mod tests {
             ("auto", Some(FieldWidth::Auto)),
             ("0", Some(FieldWidth::Auto)),
             ("00", Some(FieldWidth::Auto)),
-            ("+0", Some(FieldWidth::Auto)),
+            ("+0", None),
             ("1", Some(FieldWidth::Pinned(1))),
             ("64", Some(FieldWidth::Pinned(64))),
             ("08", Some(FieldWidth::Pinned(8))),
-            ("+8", Some(FieldWidth::Pinned(8))),
+            ("+8", None),
             ("65", None),
             ("-1", None),
             ("", None),
@@ -661,6 +729,15 @@ mod tests {
             assert_eq!(ok(View::Tm, line).leg_key(View::Tm), "tm:0:unary:auto", "{line:?}");
         }
 
+        for line in
+            ["--encoding symbolic", "--encoding symbolic --reg-tapes auto", "--reg-tapes auto --encoding symbolic"]
+        {
+            assert_eq!(ok(View::Tm, line).leg_key(View::Tm), "tm:0:symbolic:auto", "{line:?}");
+        }
+        for line in ["--encoding symbolic --reg-tapes 3", "--reg-tapes=03 --encoding=symbolic"] {
+            assert_eq!(ok(View::Tm, line).leg_key(View::Tm), "tm:0:symbolic:3", "{line:?}");
+        }
+
         let llvm_o2 = ok(View::Llvm, "-O2");
         let rxm_o2 = ok(View::Rxm, "-O2");
         assert_eq!(llvm_o2.leg_key(View::Llvm), rxm_o2.leg_key(View::Rxm));
@@ -669,6 +746,7 @@ mod tests {
         assert_ne!(rxm_o2.opt.bits(), OptConfig::default().bits());
         assert_eq!(rxm_key(rxm_o2.opt), format!("rxm:{:x}", rxm_o2.opt.bits()));
         assert_eq!(tm_key(OptConfig::default(), EncodingKind::Binary, FieldWidth::Pinned(8)), "tm:0:binary:8");
+        assert_eq!(symbolic_tm_key(OptConfig::default(), RegTapes::Count(3)), "tm:0:symbolic:3");
         assert_eq!(clif_key(OptConfig::default(), CraneliftOpt::Speed), "clif:0:speed");
         assert_eq!(asm_key(OptConfig::default(), CraneliftOpt::None, Target::Arm64), "asm:0:none:arm64");
     }
@@ -695,11 +773,15 @@ mod tests {
             "--encoding binary --field-width auto",
             "--encoding unary --field-width 8",
             "--encoding binary --field-width 8",
+            "--encoding symbolic",
+            "--encoding symbolic --reg-tapes 3",
+            "--encoding symbolic --reg-tapes 8",
+            "-O2 --encoding symbolic",
         ]
         .into_iter()
         .map(|line| ok(View::Tm, line).leg_key(View::Tm))
         .collect();
-        assert_all_distinct(&tm_keys, "Tm encoding and width");
+        assert_all_distinct(&tm_keys, "Tm machine and its width or register tapes");
 
         for view in [View::Clif, View::Asm] {
             let keys: Vec<_> = ["--cranelift-opt none", "--cranelift-opt speed"]
@@ -727,5 +809,15 @@ mod tests {
         let hash_opts: HashSet<OptConfig> = opts.into_iter().collect();
         assert_eq!(btree_opts.len(), 3);
         assert_eq!(hash_opts.len(), 3);
+    }
+
+    /// `the_longest_meaningful_line_fits_twice_over` spells out a binary line. A symbolic one has a flag of its
+    /// own in place of `--field-width`, and is no longer.
+    #[test]
+    fn a_symbolic_tm_line_is_no_longer_than_a_binary_one() {
+        let [binary, symbolic] = ["--encoding binary --field-width auto", "--encoding symbolic --reg-tapes auto"];
+        let _ = (ok(View::Tm, binary), ok(View::Tm, symbolic));
+        assert!(symbolic.len() <= binary.len());
+        assert_eq!(symbolic.split(' ').count(), binary.split(' ').count());
     }
 }

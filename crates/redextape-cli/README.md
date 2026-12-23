@@ -47,12 +47,21 @@ whatever it was compiled from.
 they can all answer for, unless the answer holds a function, which `lambda` can print as a λ-term.
 [When a good program exits 2](#when-a-good-program-exits-2) covers the ones they can't.
 
-`--backend tm` always uses unary tapes, which hold small numbers. For larger ones, go through a binary
-machine:
+`--encoding` chooses how `--backend tm` stores numbers on its tapes:
 
-    redextape emit p.rxt --lang tm --encoding binary -o p.tm && redextape run p.tm
+| `--encoding` | How a number is stored |
+|---|---|
+| `binary` (the default) | as digits, in a field of up to 64 cells |
+| `unary` | as one cell per unit, in a field of up to 64 cells, so only small numbers fit |
+| `symbolic` | whole, in one cell. One step can add or compare two numbers |
 
-`--backend` is an error on a `.tm` or `.rxm` file, which is already compiled.
+[A value doesn't fit the tape](#a-value-doesnt-fit-the-tape) covers a number that outgrows its field.
+`--reg-tapes` sets how many register tapes a symbolic machine has, as it does for [`emit`](#emit):
+
+    redextape run p.rxt --backend tm --encoding symbolic --reg-tapes 2
+
+`--encoding` needs `--backend tm`, and `--reg-tapes` needs `--encoding symbolic`. All of `--backend`,
+`--encoding` and `--reg-tapes` are errors on a `.tm` or `.rxm` file, which is already compiled.
 
 `-O 0|1|2`, also written `-O0` or `--opt-level 0`, chooses how much of the optimizer runs before the
 machine is built. Every level gives the same answer and the same first fault; a higher one usually takes
@@ -104,8 +113,8 @@ Output goes to standard output unless `-o` names a file.
 | `lambda` | the λ-term | no: a bare term carries no type to decode its answer by |
 
 `-O`, `--opt`, `--no-opt` and `--optimize` choose the passes as they do for `run`, for `--lang rxm` or
-`--lang tm`, alongside `--encoding`, `--field-width` and `--reduce`. The program gives the same answer and
-the same first fault, usually in far fewer steps, and one refused as built can sometimes lower at `-O 2`.
+`--lang tm`, alongside any of the flags below. The program gives the same answer and the same first fault,
+usually in far fewer steps, and one refused as built can sometimes lower at `-O 2`.
 The file doesn't say how it was optimized, and `run` reads it like any other. Uppercase `-O` is the level
 and lowercase `-o` the output file. With `--lang lambda` these flags, `-O 0` included, exit `2`.
 
@@ -113,19 +122,23 @@ These flags apply to `--lang tm` only, and are an error with any other target:
 
 | Flag | What it does |
 |---|---|
-| `--encoding unary\|binary` | how tapes store numbers. Unary is the default; binary holds far larger numbers |
-| `--field-width N\|auto` | sets the width of a number on the tape, from 1 to 64 cells. `auto` (or `0`), or no flag, tries 4 and doubles up to 64 until the values fit |
-| `--reduce STAGES` | reduces the machine first, by `fold` (one-way tapes), `single-tape` and `two-symbol`, separated by commas, in that order |
+| `--encoding unary\|binary\|symbolic` | how tapes store numbers, [as for `run`](#run). Binary is the default |
+| `--field-width N\|auto` | sets the width of a number on the tape, from 1 to 64 cells. `auto` (or `0`), or no flag, tries 4 and doubles up to 64 until the values fit. An error with `symbolic`, which has no fields |
+| `--reg-tapes N\|auto` | sets how many register tapes a symbolic machine has, from 1 to 58. `auto`, or no flag, gives each register a tape, up to that limit. With fewer, the registers the program names least share one, which takes more steps and more states. An error with any other encoding |
+| `--reduce STAGES` | reduces the machine first, by `fold` (one-way tapes), `single-tape` and `two-symbol`, separated by commas, in that order. An error with `symbolic`, whose cells aren't single characters |
 
     redextape emit p.rxt --lang tm --reduce fold,single-tape,two-symbol -o p.tm
 
-`emit` simulates the machine before it writes it:
+`emit` simulates a unary or binary machine before it writes it:
 
 - If a value doesn't fit the tape, it writes no file and exits `2`.
 - If the run reaches its step limit, it still writes the file, prints a note and exits `0`. `run` will meet
   the same limit.
 - With `--reduce`, that run has to finish, and the reduced machine has to halt within 1,000,000,000
   steps and give the same answer. Otherwise `emit` writes no file and exits `2`.
+
+It doesn't simulate a symbolic machine, which has no width to find. One that overflows or never halts is
+written with no note, and `run` reports it.
 
 ## `fmt`
 
@@ -164,9 +177,10 @@ default, shown here:
     [fmt]
     width = 120               # 20 to 1000; the formatter's .rxt line width
 
-    [emit]
-    encoding = "unary"        # or "binary"; for --lang tm
-    field-width = 0           # 0 finds a width that fits, or 1 to 64; for --lang tm
+    [emit]                    # for --lang tm; run doesn't read it
+    encoding = "binary"       # or "unary" or "symbolic"
+    field-width = 0           # 0 finds a width that fits, or 1 to 64; symbolic ignores it
+    reg-tapes = 0             # 0 is auto, or 1 to 58; only symbolic reads it
 
     [ml]
     currying = "curried"      # or "all-at-once"; for .rxml source
@@ -263,16 +277,29 @@ calls and each top-level `fn` is a level too.
 
 ### A value doesn't fit the tape
 
-    $ redextape emit p.rxt --lang tm -o p.tm    # p.rxt counts to 300
-    error: no machine was written: a number the machine stores (a value, an address or a call's return tag) does not fit this encoding's widest tape field (64 cells, `MAX_FIELD_WIDTH`)
-      the program is fine — but the machine would halt in its `overflow` state, and `redextape run` would find no value on its tapes and exit 2
-      `--encoding binary` holds a far larger value in the same field and may succeed where unary did not
+    $ redextape run p.rxt --backend tm --encoding unary    # p.rxt counts to 300
+    error: a number the machine stores (a value, an address or a call's return tag) exceeded the widest tape field this encoding has (64 cells, `MAX_FIELD_WIDTH`)
+      the program may be fine; `--encoding binary` packs a far larger value into the same field
 
-    $ redextape emit p.rxt --lang tm --encoding binary -o p.tm && redextape run p.tm
+    $ redextape run p.rxt --backend tm
     300
 
-Unary at 64 cells holds a `Nat` up to 63, and an `Int` from -32 to 31. `run --backend tm` always uses
-unary, so it stops at the same place.
+Unary at 64 cells holds a `Nat` up to 63, and an `Int` from -32 to 31. Binary holds every `Nat` and
+`Int`, but a `Nat` sum or product can pass the largest `Nat`. `reference` stays at that largest value and
+answers 18446744073709551615. The binary machine has no answer:
+
+    $ redextape run p.rxt --backend tm    # p.rxt is `let a: Nat = 18446744073709551615; a + 1`
+    error: a number the machine stores (a value, an address or a call's return tag) exceeded the widest tape field this encoding has (64 cells, `MAX_FIELD_WIDTH`)
+      the program may be fine; `--encoding symbolic` keeps whole numbers in its cells, so it has no field to outgrow
+
+    $ redextape run p.rxt --backend tm --encoding symbolic
+    18446744073709551615
+
+Sometimes the program isn't fine. An `Int` result past 64 bits, such as `9223372036854775807 + 1`, is an
+error in the language, and it stops a unary or binary machine the same way, with exit `2`. `reference` and
+`--encoding symbolic` report it as an integer overflow, with exit `1`.
+
+`emit --lang tm` refuses all of these with exit `2` too, except with `--encoding symbolic`.
 
 If you set a width with `--field-width` or `emit.field-width`, that width is the limit, and the message
 names the setting. Raise it, or drop it and let the tool find one. `--encoding binary` doesn't lift a
@@ -294,13 +321,28 @@ size, and the message says so. Any other message doesn't say which of the limits
 
 This section is for writing `.tm` and `.rxm` files by hand, or with another tool.
 
-Both need their header to run. A `.tm` header carries the initial tapes' encoding, width and slot count,
-and the result's type. An `.rxm` header needs only the type. `emit` always writes one, and a type
-variable in it as `Nat`. It refuses a result type nested deeper than 64 (`MAX_TY_DEPTH`).
+Both need their header to run. A unary or binary `.tm` header carries the initial tapes' encoding, width
+and slot count, and the result's type. An `.rxm` header needs only the type. `emit` always writes one, and
+a type variable in it as `Nat`. It refuses a result type nested deeper than 64 (`MAX_TY_DEPTH`).
+
+A symbolic machine's header is these seven lines, and one more for each `enum` or `struct` in the result:
+
+    $ redextape emit p.rxt --lang tm --encoding symbolic -o p.tm && head -n 7 p.tm    # p.rxt is `1 + 2`
+    version 3
+    encoding symbolic
+    reg-tapes 3
+    arithmetic nat 64-bit saturating, int 64-bit checked, division by 0 checked
+    result Int
+    tapes rr r0 r1 pairs boxes work stack heap box
+    start pc0
+
+The comment at the top of [`syntax.rs`](../redextape-core/src/tm/symbolic/syntax.rs) describes the whole
+format, with what each tape holds at the start and how the rules read.
 
 A machine stops at `TM_DEFAULT_CAPS` and a listing at `DEFAULT_CAPS`, with exit `1`. A machine made with
-`--reduce` records its own step count in its header and runs to that. A machine that halts in its
-`overflow` state exits `2`.
+`--reduce` records its own step count in its header and runs to that. A unary or binary machine that halts
+in its `overflow` state exits `2`, since the number may only have been too wide for the tape. A symbolic one
+exits `1`: the format keeps that state for a signed number out of range, and that's the program's error.
 
 When the run ends, its result is decoded as the header's type:
 

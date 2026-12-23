@@ -38,7 +38,7 @@ export function rxmKeyOf(key: LegKey): LegKey | null {
   }
 }
 
-/** The TM encoding segment of a `tm:<optHex>:<encoding>:<width|auto>` key, or `null` for any other key. */
+/** The TM encoding segment of a `tm:<optHex>:<encoding>:<width|regTapes|auto>` key, or `null` for any other key. */
 export function tmEncodingOfKey(key: LegKey): string | null {
   const parts = key.split(':')
   return parts[0] === 'tm' && parts.length === 4 && parts.every((p) => p !== '') ? (parts[2] as string) : null

@@ -33,6 +33,11 @@ impl Tape {
         half.get(k).copied().unwrap_or(Cell::Blank)
     }
 
+    /// Cells 0, 1, 2, ... up to the last one written or visited. Every cell past them is blank.
+    pub(super) fn cells_from_zero(&self) -> &[Cell] {
+        &self.right
+    }
+
     /// The cell the head is on, counted as `cell` counts.
     #[must_use]
     pub fn head(&self) -> i64 {
@@ -191,6 +196,7 @@ mod tests {
     use super::*;
     use crate::core::BinOp;
     use crate::tm::symbolic::State;
+    use crate::tm::test_fixtures::every_op;
     use crate::tm::{DEFAULT_CAPS, Instr, Program, Reg};
     use crate::trace::{RxmCursor, RxmStatus, WordTag};
 
@@ -232,61 +238,6 @@ mod tests {
 
     fn run(m: &Machine) -> Final {
         simulate(m, CAPS, &mut |_| {})
-    }
-
-    /// Every `BinOp`. A new one breaks the match, which is where it joins the list.
-    fn every_op() -> Vec<BinOp> {
-        let ops = vec![
-            BinOp::Add,
-            BinOp::Sub,
-            BinOp::Mul,
-            BinOp::Eq,
-            BinOp::Ne,
-            BinOp::Lt,
-            BinOp::Le,
-            BinOp::Gt,
-            BinOp::Ge,
-            BinOp::Div,
-            BinOp::Mod,
-            BinOp::IAdd,
-            BinOp::ISub,
-            BinOp::IMul,
-            BinOp::IDiv,
-            BinOp::IMod,
-            BinOp::IEq,
-            BinOp::INe,
-            BinOp::ILt,
-            BinOp::ILe,
-            BinOp::IGt,
-            BinOp::IGe,
-        ];
-        for op in &ops {
-            match op {
-                BinOp::Add
-                | BinOp::Sub
-                | BinOp::Mul
-                | BinOp::Eq
-                | BinOp::Ne
-                | BinOp::Lt
-                | BinOp::Le
-                | BinOp::Gt
-                | BinOp::Ge
-                | BinOp::Div
-                | BinOp::Mod
-                | BinOp::IAdd
-                | BinOp::ISub
-                | BinOp::IMul
-                | BinOp::IDiv
-                | BinOp::IMod
-                | BinOp::IEq
-                | BinOp::INe
-                | BinOp::ILt
-                | BinOp::ILe
-                | BinOp::IGt
-                | BinOp::IGe => {}
-            }
-        }
-        ops
     }
 
     /// Numbers at the edges of a `u64` and of an `i64`, as unsigned and as signed cells.

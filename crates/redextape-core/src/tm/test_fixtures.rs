@@ -5,6 +5,9 @@ use crate::desugar::desugar;
 use crate::parser::parse;
 use crate::tm::machine::{Machine, Move, Rule, State, Symbol};
 use crate::tm::rxm::{Instr, Program, Reg};
+use crate::tm::symbolic::{RegTapes, lower_for, print_symbolic};
+use crate::tm::{OptConfig, RxmForm, lower_program_as};
+use crate::typeck::result_type;
 
 /// A one-tape unary incrementer: skip the `1`s, write a `1` on the first blank, accept.
 pub(crate) fn increment() -> Machine {
@@ -39,6 +42,61 @@ pub(crate) fn one_rule_machine(name: &str, rule: Rule) -> Machine {
         start: 0,
         states: vec![State { name: name.into(), accept: false, rules: vec![rule] }],
     }
+}
+
+/// Every `BinOp`. A new one breaks the match, which is where it joins the list.
+pub(crate) fn every_op() -> Vec<BinOp> {
+    let ops = vec![
+        BinOp::Add,
+        BinOp::Sub,
+        BinOp::Mul,
+        BinOp::Eq,
+        BinOp::Ne,
+        BinOp::Lt,
+        BinOp::Le,
+        BinOp::Gt,
+        BinOp::Ge,
+        BinOp::Div,
+        BinOp::Mod,
+        BinOp::IAdd,
+        BinOp::ISub,
+        BinOp::IMul,
+        BinOp::IDiv,
+        BinOp::IMod,
+        BinOp::IEq,
+        BinOp::INe,
+        BinOp::ILt,
+        BinOp::ILe,
+        BinOp::IGt,
+        BinOp::IGe,
+    ];
+    for op in &ops {
+        match op {
+            BinOp::Add
+            | BinOp::Sub
+            | BinOp::Mul
+            | BinOp::Eq
+            | BinOp::Ne
+            | BinOp::Lt
+            | BinOp::Le
+            | BinOp::Gt
+            | BinOp::Ge
+            | BinOp::Div
+            | BinOp::Mod
+            | BinOp::IAdd
+            | BinOp::ISub
+            | BinOp::IMul
+            | BinOp::IDiv
+            | BinOp::IMod
+            | BinOp::IEq
+            | BinOp::INe
+            | BinOp::ILt
+            | BinOp::ILe
+            | BinOp::IGt
+            | BinOp::IGe => {}
+        }
+    }
+    ops
 }
 
 /// `rr = (2 + 3) * 4`, which is 20.
@@ -107,6 +165,18 @@ pub(crate) fn core_of(src: &str) -> Core {
     let (prog, ds) = parse(src);
     assert!(ds.is_empty(), "parse errors: {ds:?}");
     desugar(&prog.unwrap())
+}
+
+/// The symbolic machine's file for `src` in `form`, with as many register tapes as `RegTapes::Auto` gives it.
+pub(crate) fn symbolic_text(src: &str, form: RxmForm) -> String {
+    let (prog, ds) = parse(src);
+    assert!(ds.is_empty(), "parse errors for {src}: {ds:?}");
+    let ty = result_type(&prog.expect("a program")).unwrap_or_else(|e| panic!("type errors for {src}: {e:?}"));
+    let rxm = lower_program_as(&core_of(src), form).unwrap_or_else(|e| panic!("{src} does not lower: {e:?}"));
+    let config = OptConfig::for_level(form.level());
+    let lowering = lower_for(&rxm, config, RegTapes::Auto).expect("the automatic count is in range");
+    let lowering = lowering.expect("not refused");
+    print_symbolic(&lowering.machine, &ty)
 }
 
 /// `n` of the shape `what` names, the shapes the two lowerings' `TooDeep` tests hold their sentence to: a list

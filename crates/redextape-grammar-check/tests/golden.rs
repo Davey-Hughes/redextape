@@ -47,7 +47,9 @@
 //! is the guard.
 
 use redextape_core::analysis::{TokenClass, token_class_names};
-use redextape_core::tm::EncodingKind;
+use redextape_core::tm::MachineKind;
+use redextape_core::tm::symbolic::{every_form, print_symbolic_mapped};
+use redextape_core::ty::Ty;
 use redextape_grammar_check::{C, Grammar, LAMBDA, MINI, ML, RXM, TM, c, lambda, mini, ml, rxm, tm};
 
 /// The golden, relative to this crate rather than to whatever directory the test was run from.
@@ -170,17 +172,15 @@ const ML_OPTION_PIPE_AS_PROGRAM: &str = "let first xs = match xs with h :: _ as 
 /// **THE TM FORM IS THE ONE WHERE FIXTURE SIZE IS DECIDED BY THE LOWERING RATHER THAN BY THE SOURCE.**
 /// `PROGRAM` lowers to 46,715 bytes of machine, every state of it real and none of it reviewable in a
 /// golden. `1` is the smallest program this pipeline has, and still a full header, which is what keeps
-/// `@comment`, `@variable` and `@type` reachable at all (design §6.3: those three are unreachable
-/// from a header-less machine).
+/// `@comment`, `@variable` and `@type` reachable at all: a header-less machine has none of the three.
 const TM_PROGRAM: &str = "1";
 
-/// A function-valued program, for an rxm `result` line naming a function type: its type,
-/// `List<((Nat) -> Nat, Bool) -> Nat>`, holds every part a type has, so the browser sees the rebuilt
-/// `.wasm` parse each of them.
+/// A function-valued program, for an rxm `result` line naming a function type. It prints as
+/// `List<((Int) -> Int, Bool) -> Int>`: a list of functions with two parameters, the first a function itself.
 const RXM_FUNCTION_PROGRAM: &str = "[|f, b| if b { f(1) } else { 0 }]";
 
-/// A TM file whose `result` line names a function type with every part, READ by `parse_tm_full` and
-/// PRINTED back by `print_tm_with_mapped`, so its text and classes are still the printer's.
+/// A TM file whose `result` line names a function type that takes a function and gives one, READ by
+/// `parse_tm_full` and PRINTED back by `print_tm_with_mapped`, so its text and classes are still the printer's.
 ///
 /// **NOT A LOWERING, FOR THE REASON `TM_PROGRAM` IS `1`.** A function-valued program's machine
 /// carries the states that build its closure, so even the smallest one is a machine no reviewer reads in
@@ -220,7 +220,7 @@ fn fixtures() -> Vec<Fixture> {
     let (lambda_text, _) = lambda::printed_term(PROGRAM).expect("the λ printer must lower PROGRAM");
     let (rxm_text, _) = rxm::printed_program_with_header(PROGRAM).expect("the rxm printer must lower PROGRAM");
     let (tm_text, _) =
-        tm::printed_machine_with_header(TM_PROGRAM, EncodingKind::Unary).expect("the TM printer must lower TM_PROGRAM");
+        tm::printed_machine_with_header(TM_PROGRAM, MachineKind::Unary).expect("the TM printer must lower TM_PROGRAM");
     let (rxm_function_text, _) = rxm::printed_program_with_header(RXM_FUNCTION_PROGRAM)
         .expect("the rxm printer must lower RXM_FUNCTION_PROGRAM");
     let (rxm_fault_text, _) =
@@ -232,6 +232,7 @@ fn fixtures() -> Vec<Fixture> {
     let (rxm_record_text, _) =
         rxm::printed_program_with_header(RECORD_PROGRAM).expect("the rxm printer must lower RECORD_PROGRAM");
     let (tm_record_text, _) = tm_file_printed(TM_RECORD_FILE);
+    let (tm_symbolic_text, _) = print_symbolic_mapped(&every_form(), &Ty::Int);
     vec![
         Fixture {
             language_id: "redextape",
@@ -401,6 +402,12 @@ fn fixtures() -> Vec<Fixture> {
             name: "a struct result with both declaration kinds",
             grammar: &TM,
             src: tm_record_text,
+        },
+        Fixture {
+            language_id: "redextape_tm",
+            name: "a symbolic machine with every form its text has",
+            grammar: &TM,
+            src: tm_symbolic_text,
         },
         Fixture {
             language_id: "redextape_rxm",
@@ -738,7 +745,7 @@ fn every_fixture_agrees_with_its_own_authority() {
         panic!("the λ fixture diverges from print_lambda_mapped:\n{why}");
     }
     let (text, want) =
-        tm::printed_machine_with_header(TM_PROGRAM, EncodingKind::Unary).expect("the TM printer must lower TM_PROGRAM");
+        tm::printed_machine_with_header(TM_PROGRAM, MachineKind::Unary).expect("the TM printer must lower TM_PROGRAM");
     if let Err(why) = tm::compare_printed(&text, &want) {
         panic!("the TM fixture diverges from print_tm_with_mapped:\n{why}");
     }
@@ -767,6 +774,10 @@ fn every_fixture_agrees_with_its_own_authority() {
     if let Err(why) = tm::compare_printed(&text, &want) {
         panic!("the TM struct fixture diverges from print_tm_with_mapped:\n{why}");
     }
+    let (text, want) = print_symbolic_mapped(&every_form(), &Ty::Int);
+    if let Err(why) = tm::compare_printed(&text, &want) {
+        panic!("the symbolic TM fixture diverges from print_symbolic_mapped:\n{why}");
+    }
     let (text, want) =
         rxm::printed_program_with_header(RECORD_PROGRAM).expect("the rxm printer must lower RECORD_PROGRAM");
     if let Err(why) = rxm::compare_printed(&text, &want) {
@@ -779,8 +790,8 @@ fn every_fixture_agrees_with_its_own_authority() {
 /// **THE TABLES DISAGREE ON `@function`, `@variable.parameter`, `@label.reference` AND `@type.builtin`,
 /// AND A COMPARISON THAT MERGED LANGUAGES WOULD HIDE EXACTLY THAT.** `Mnemonic` comes only from rxm's
 /// `@function`, `StateName` only from TM's `@label.reference`, and `Binder` only from λ. `Operator` marks
-/// a source language rather than one table: the mini-language, C and ML spell operators, and no form's
-/// table has an `@operator` row.
+/// the languages that write expressions rather than one table: the mini-language, C, ML, and TM, whose
+/// symbolic rules compute with operators. λ and rxm have none, and no `@operator` row.
 ///
 /// An owner need carry its witness in only ONE fixture, since the mini-language's boolean fixture has
 /// no operator; no other language's fixture may carry it at all. So this fails if a fixture is coloured
@@ -789,7 +800,7 @@ fn every_fixture_agrees_with_its_own_authority() {
 fn each_witness_class_stays_with_the_languages_that_own_it() {
     let computed = computed().unwrap_or_else(|why| panic!("{why}"));
     let witnesses: [(&str, &[&str]); 4] = [
-        ("Operator", &["redextape", "redextape_c", "redextape_ml"]),
+        ("Operator", &["redextape", "redextape_c", "redextape_ml", "redextape_tm"]),
         ("Binder", &["redextape_lambda"]),
         ("StateName", &["redextape_tm"]),
         ("Mnemonic", &["redextape_rxm"]),

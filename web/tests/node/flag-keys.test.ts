@@ -68,6 +68,7 @@ describe('flag-keys', () => {
   it('reads TM encoding only from TM keys', () => {
     expect(tmEncodingOfKey('tm:0:unary:auto')).toBe('unary')
     expect(tmEncodingOfKey('tm:1f:binary:8')).toBe('binary')
+    expect(tmEncodingOfKey('tm:0:symbolic:3')).toBe('symbolic')
     expect(tmEncodingOfKey('lambda')).toBeNull()
     expect(tmEncodingOfKey('rxm:0')).toBeNull()
     expect(tmEncodingOfKey('clif:0:none')).toBeNull()

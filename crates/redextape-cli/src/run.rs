@@ -2,17 +2,23 @@
 //!
 //! **THE EXIT-CODE RULE IS "WHOSE FAULT IS IT".** `Outcome::ProgramFailed` (exit 1) means the input
 //! is at fault: it did not parse, did not typecheck, or ran and faulted. `Outcome::ToolFailed`
-//! (exit 2) means this tool could not answer a question about a perfectly good program — a backend
-//! that cannot lower it, a value past a limit on decoding or printing it, or an unreadable file.
-//! Collapsing the two would tell a script the program failed when it did not.
+//! (exit 2) means this tool could not answer a question about a program that may be perfectly good — a
+//! backend that cannot lower it, a number too wide for the machine's tape field, a value past a limit on
+//! decoding or printing it, or an unreadable file. Collapsing the two would tell a script the program failed
+//! when it did not.
 
 use crate::form::{Form, source_language};
 use crate::input::Input;
+use crate::machine::{
+    DEFAULT_ENCODING, SYMBOLIC_HAS_NO_FIELD, no_lambda_lowering, no_tm_lowering, reg_tapes_off_encoding,
+    symbolic_too_large, tm_too_large, write_curried_hint,
+};
 use crate::opt::OptRequest;
 use crate::report;
 use redextape_core::RunError;
 use redextape_core::language::{Language, Options, ParseFor};
-use redextape_core::tm::OptConfig;
+use redextape_core::tm::symbolic::{RegTapes, SymbolicDocument};
+use redextape_core::tm::{EncodingKind, MachineKind, OptConfig, TmDocument, TmFile};
 
 /// Which evaluator runs a `.rxt`, `.rxc` or `.rxml` program. A `.tm` or `.rxm` file is already compiled and takes
 /// none of these.
@@ -24,13 +30,13 @@ pub enum Backend {
     #[default]
     Reference,
     /// Lower to the λ-calculus, reduce, and decode the normal form back to a value. The decode is
-    /// directed by the program's type and covers Nat, Int, Bool, Unit, Char, String, List<T>, tuples and
+    /// directed by the program's type and covers Nat, Int, Bool, Unit, Char, String, `List<T>`, tuples and
     /// declared types; a result that holds a function prints its normal form as λ text instead, since a
     /// function is a value there, unless its type names a declared type outside any function type: then
     /// it prints as it does under `reference`, or is refused if a limit stops the decode.
     Lambda,
     /// Lower to a Turing machine, simulate it, and decode the final tapes. The decode is directed by
-    /// the program's type: a tape encodes Nat, Int, Bool, Unit, Char, String, List<T>, tuples and declared
+    /// the program's type: a tape encodes Nat, Int, Bool, Unit, Char, String, `List<T>`, tuples and declared
     /// types, and a function prints as it does under `reference`.
     Tm,
 }
@@ -45,20 +51,37 @@ pub enum Outcome {
     ToolFailed,
 }
 
+/// The machine `Backend::Tm` was asked to build, as the flags were typed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MachineRequest {
+    /// `--encoding`, or `None` when it was not passed, for `DEFAULT_ENCODING`: `emit.encoding` is `emit`'s alone.
+    pub encoding: Option<MachineKind>,
+    /// `--reg-tapes`, or `None` when it was not passed, for `RegTapes::Auto`.
+    pub reg_tapes: Option<RegTapes>,
+}
+
+impl MachineRequest {
+    fn kind(self) -> MachineKind {
+        self.encoding.unwrap_or(DEFAULT_ENCODING)
+    }
+}
+
 /// Run `input` on `backend` and print the value to `out`. `None` is an omitted `--backend`, which
 /// runs a program on `Backend::Reference`; any `Some` on a `.tm` or `.rxm` file is refused.
-/// `opt` is the rxm optimization `Backend::Tm` runs with; any flag that asked for it is refused with any
-/// other backend and on a `.tm` or `.rxm` file.
+/// `opt` is the rxm optimization `Backend::Tm` runs with and `machine` the machine it builds; any flag that
+/// asked for either is refused with any other backend and on a `.tm` or `.rxm` file.
 ///
 /// # Errors
 ///
 /// Only `io::Error` from writing to `out`/`err`. Every failure of the program or of this tool is an
 /// `Outcome`, not an `Err` — an unreadable file is `ToolFailed` with a message, not a propagated
 /// error, so `main` has one place that decides exit codes.
+#[allow(clippy::too_many_arguments, reason = "one per thing the command line sets, and its three streams")]
 pub fn run(
     input: &Input,
     backend: Option<Backend>,
     opt: OptRequest,
+    machine: MachineRequest,
     options: Options,
     out: &mut impl std::io::Write,
     err: &mut impl std::io::Write,
@@ -123,7 +146,9 @@ pub fn run(
         writeln!(err, "error: `--backend` does not apply to {noun}")?;
         return Ok(Outcome::ToolFailed);
     }
-    if let Some(flag) = opt.first_flag {
+    let encoding = machine.encoding.map(|_| "--encoding");
+    let reg_tapes = machine.reg_tapes.map(|_| "--reg-tapes");
+    if let Some(flag) = opt.first_flag.or(encoding).or(reg_tapes) {
         let refusal = match (form, backend) {
             (Form::Tm, _) => Some("does not apply to a `.tm` file, which is already a machine"),
             (Form::Rxm, _) => Some("does not apply to a `.rxm` file, which is already a program"),
@@ -135,18 +160,41 @@ pub fn run(
             return Ok(Outcome::ToolFailed);
         }
     }
+    if let Some(refusal) = reg_tapes_off_encoding(machine.kind(), machine.reg_tapes) {
+        writeln!(err, "{refusal}")?;
+        return Ok(Outcome::ToolFailed);
+    }
     match form {
         Form::Tm => run_artifact_text(&src, &label, out, err, color),
         Form::Rxm => run_rxm_artifact(&src, &label, out, err, color),
         Form::Rxt => match backend.unwrap_or_default() {
             Backend::Reference => run_reference(language, options, &src, &label, out, err, color),
             Backend::Lambda => run_lambda_backend(language, options, &src, &label, out, err, color),
-            Backend::Tm => run_tm_backend(language, options, opt.config, &src, &label, out, err, color),
+            Backend::Tm => run_tm_backend(language, options, opt.config, machine, &src, &label, out, err, color),
         },
     }
 }
 
-/// Simulate a `.tm` file. **The header is what makes this possible**: `TmHeader::init` builds the
+/// Run a `.tm` file of either form.
+fn run_artifact_text(
+    src: &str,
+    label: &str,
+    out: &mut impl std::io::Write,
+    err: &mut impl std::io::Write,
+    color: bool,
+) -> std::io::Result<Outcome> {
+    let file = redextape_core::tm::parse_tm_file(src);
+    if !file.diagnostics().is_empty() {
+        report::render(err, label, src, file.diagnostics(), color)?;
+        return Ok(Outcome::ProgramFailed);
+    }
+    match file {
+        TmFile::Char(doc) => run_char_file(doc, label, out, err),
+        TmFile::Symbolic(doc) => run_symbolic_file(doc, label, out, err),
+    }
+}
+
+/// Simulate a char machine's file. **The header is what makes this possible**: `TmHeader::init` builds the
 /// initial tapes and the header's `result` type is what `decode_reduced` decodes against, so a
 /// header-less file cannot be run even though it parses perfectly.
 ///
@@ -160,18 +208,12 @@ pub fn run(
 /// **THOSE CHECKS ARE `run_caps` AND `value_of_run`, NOT CODE IN THIS FUNCTION.** They sit in core's `tm`
 /// module with the `TmHeader` they read, where core's own tests hold each `RunFailure` to its cause; what
 /// stays here is only the wording of each for a terminal.
-fn run_artifact_text(
-    src: &str,
+fn run_char_file(
+    doc: TmDocument,
     label: &str,
     out: &mut impl std::io::Write,
     err: &mut impl std::io::Write,
-    color: bool,
 ) -> std::io::Result<Outcome> {
-    let doc = redextape_core::tm::parse_tm_full(src);
-    if !doc.diagnostics.is_empty() {
-        report::render(err, label, src, &doc.diagnostics, color)?;
-        return Ok(Outcome::ProgramFailed);
-    }
     let Some(machine) = doc.machine else {
         writeln!(err, "error: `{label}` carries no machine")?;
         return Ok(Outcome::ProgramFailed);
@@ -193,11 +235,7 @@ fn run_artifact_text(
     let decoded = match redextape_core::tm::value_of_run(&machine, &header, &tapes, state, status) {
         Err(redextape_core::tm::RunFailure::HitCap) => {
             match &header.reduction {
-                None => writeln!(
-                    err,
-                    "error: the machine did not halt within {} steps or {} tape cells (`TM_DEFAULT_CAPS`)",
-                    defaults.steps, defaults.cells
-                )?,
+                None => writeln!(err, "error: {}", default_caps_met())?,
                 Some(r) => writeln!(
                     err,
                     "error: the reduced machine did not halt within the {} steps its header records, or {} tape cells",
@@ -215,8 +253,8 @@ fn run_artifact_text(
             )?;
             return Ok(Outcome::ProgramFailed);
         }
-        // Exit 2, as `emit` gives the same overflow: the machine ran faithfully and reported that its
-        // field was too narrow, so the tool has no answer, not a fault to blame on the file.
+        // Exit 2, as `emit` gives the same overflow: the machine ran faithfully, and its field may only have been
+        // too narrow, so the tool has no answer and cannot blame the file for it.
         Err(redextape_core::tm::RunFailure::Overflow) => {
             writeln!(
                 err,
@@ -234,12 +272,12 @@ fn run_artifact_text(
         Ok(v) => Ok(v),
     };
     // **TWO CAUSES REACH THIS DECODE, WITH OPPOSITE FAULT ATTRIBUTIONS — SEE `DecodeFailure`.**
-    // `HeaderParts::directive` (D5) already refuses every `result` type this decode has no reading for, but a
-    // decode has limits of its own (`DecodeFailure::BudgetExhausted` lists them), and a completely TRUTHFUL
-    // header can still pass one. So there are two causes, not one: `DecodeFailure::Mismatch` — the tapes
-    // disagree with the type the file itself declares — is the file's fault, exit 1.
-    // `DecodeFailure::BudgetExhausted` is this tool's limit on an otherwise-good file, exit 2 — the SAME
-    // distinction `run_rxm_artifact` draws for the identical two causes on the `.rxm` form.
+    // The parser has already refused a `result` type it cannot read, but a decode has limits of its own
+    // (`DecodeFailure::BudgetExhausted` lists them), and a completely TRUTHFUL header can still pass one. So
+    // there are two causes, not one: `DecodeFailure::Mismatch` — the tapes disagree with the type the file
+    // itself declares — is the file's fault, exit 1. `DecodeFailure::BudgetExhausted` is this tool's limit on
+    // an otherwise-good file, exit 2 — the SAME distinction `run_rxm_artifact` draws for the identical two
+    // causes on the `.rxm` form.
     report_tm_decode(decoded, label, &header.result, out, err)
 }
 
@@ -267,7 +305,53 @@ fn too_large_to_print(whose: &str) -> String {
     )
 }
 
-/// `run_artifact_text`'s final `match`, on the two `DecodeFailure` causes — extracted so the MAPPING
+/// Simulate a symbolic machine's file. Its header says how each tape starts and names the type of the answer, so
+/// every such file can run. The run has `TM_DEFAULT_CAPS`, as a char machine's file that is no reduction has.
+///
+/// What `run_char_file` says of `value_of_run` holds here for `symbolic::value_of_run`: core decides whether there
+/// is an answer, and this words why there is none.
+fn run_symbolic_file(
+    doc: SymbolicDocument,
+    label: &str,
+    out: &mut impl std::io::Write,
+    err: &mut impl std::io::Write,
+) -> std::io::Result<Outcome> {
+    use redextape_core::tm::{DecodeFailure, RunFailure, symbolic};
+    let (Some(machine), Some(result)) = (doc.machine, doc.result) else {
+        writeln!(err, "error: `{label}` carries no machine")?;
+        return Ok(Outcome::ProgramFailed);
+    };
+    let end = symbolic::simulate(&machine, redextape_core::tm::TM_DEFAULT_CAPS, &mut |_| {});
+    let decoded = match symbolic::value_of_run(&machine, &result, &end) {
+        Err(RunFailure::HitCap) => {
+            writeln!(err, "error: {}", default_caps_met())?;
+            return Ok(Outcome::ProgramFailed);
+        }
+        // Exit 1, where the same halt of a char machine exits 2: no field was too narrow here, so the signed
+        // arithmetic is at fault.
+        Err(RunFailure::Overflow) => {
+            writeln!(err, "error: `{label}`'s machine halted in its `overflow` state: {SIGNED_OVERFLOW}")?;
+            return Ok(Outcome::ProgramFailed);
+        }
+        Err(RunFailure::Decode(failure)) => Err(failure),
+        // `symbolic::value_of_run` never gives this one, which is a reduction's. It too would mean that the tapes
+        // hold no value.
+        Err(RunFailure::NotAccept(_)) => Err(DecodeFailure::Mismatch),
+        Ok(v) => Ok(v),
+    };
+    report_tm_decode(decoded, label, &result, out, err)
+}
+
+/// What a symbolic machine's halt in `overflow` means.
+const SIGNED_OVERFLOW: &str = "a signed number left the 64-bit range";
+
+/// What stopped a machine that met `TM_DEFAULT_CAPS`, after `error: `.
+fn default_caps_met() -> String {
+    let caps = redextape_core::tm::TM_DEFAULT_CAPS;
+    format!("the machine did not halt within {} steps or {} tape cells (`TM_DEFAULT_CAPS`)", caps.steps, caps.cells)
+}
+
+/// The two file runners' final `match`, on the two `DecodeFailure` causes — extracted so the MAPPING
 /// (which message, which `Outcome`) can be pinned directly, without paying for a decode that actually
 /// runs out of nodes. See `an_rxm_artifact_that_exhausts_the_decode_budget_is_the_tools_limit`'s
 /// doc (the `.rxm` sibling test) for what that would cost and why this seam exists instead.
@@ -314,9 +398,9 @@ fn report_tm_decode(
 /// first would spend up to `DEFAULT_CAPS.steps` reaching a value this function must then decline to
 /// print, so the check moves ahead of the work it would waste.
 ///
-/// **On the parallel with `run_artifact_text`, which is deliberate and not shared.** The two runners
-/// have the same shape — parse, reject diagnostics, unwrap, require a header, execute, decode — and
-/// about ten lines of that preamble read alike. They are NOT factored together: `parse_tm_full` and
+/// **On the parallel with `run_artifact_text` and `run_char_file`, which is deliberate and not shared.** The
+/// two forms run in the same shape — parse, reject diagnostics, unwrap, require a header, execute, decode — and
+/// about ten lines of that preamble read alike. They are NOT factored together: `parse_tm_file` and
 /// `parse_rxm_full` return different types, `simulate_final` and `run_rxm` have different outcome shapes,
 /// and `TmHeader` carries four fields where `RxmHeader` carries one. A shared helper would have to
 /// abstract over two functions agreeing on nothing but their arity, to save ten lines that will
@@ -327,7 +411,7 @@ fn report_tm_decode(
 /// never decoded; the cursor is stepped here rather than by `run_rxm` to keep the tags its words carry.
 ///
 /// **THE FINAL DECODE HAS TWO FAILURE CAUSES WITH OPPOSITE FAULT ATTRIBUTIONS, MIRRORING
-/// `run_artifact_text`'s.** A `result` directive the decode finds untrue of `rr` (and its heap) is
+/// `run_char_file`'s.** A `result` directive the decode finds untrue of `rr` (and its heap) is
 /// `DecodeFailure::Mismatch`, the file's fault: exit 1 (the README names the lies a function passes).
 /// A decode past a limit under an otherwise-truthful header is `DecodeFailure::BudgetExhausted` — this
 /// tool's limit: exit 2, naming the limits, never the header's type. `emit`'s own output can reach the
@@ -544,7 +628,7 @@ fn run_lambda_backend(
     let term = match redextape_core::lambda::lower(&core) {
         Ok(t) => t,
         Err(e) => {
-            writeln!(err, "error: this program has no lambda lowering: {e}")?;
+            writeln!(err, "error: {}", no_lambda_lowering(&e))?;
             return Ok(Outcome::ToolFailed);
         }
     };
@@ -712,11 +796,25 @@ fn print_lambda_value(
     }
 }
 
+/// How the machine `run --backend tm` built ended, of any kind.
+enum MachineEnd {
+    /// Halted, with the value its tapes hold, or `None` when they do not decode at the program's type.
+    Halted(Option<redextape_core::value::Value>),
+    /// Met `TM_DEFAULT_CAPS`.
+    HitCap,
+    /// Halted in its `overflow` state.
+    Overflow,
+    /// There is no machine to run, for this reason.
+    Refused(String),
+}
+
+/// The program lowered once, with the passes asked for, then run on the machine asked for.
 #[allow(clippy::too_many_arguments)]
 fn run_tm_backend(
     language: Language,
     options: Options,
     opt: OptConfig,
+    machine: MachineRequest,
     src: &str,
     label: &str,
     out: &mut impl std::io::Write,
@@ -726,128 +824,133 @@ fn run_tm_backend(
     let Some((core, ty, curried)) = analyzed(language, options, src, label, err, color)? else {
         return Ok(Outcome::ProgramFailed);
     };
-    let enc = redextape_core::tm::Unary::default();
-    // One lowering, with the passes asked for, then the same fitting search `run_tm_fitted` runs.
-    let prog = match redextape_core::tm::lower_program_with(&core, opt) {
-        Ok(prog) => prog,
-        Err(e) => {
-            writeln!(err, "error: this program has no TM lowering: {e}")?;
-            return Ok(Outcome::ToolFailed);
-        }
+    let kind = machine.kind();
+    let end = match redextape_core::tm::lower_program_with(&core, opt) {
+        Ok(prog) => match kind.encoding() {
+            Some(encoding) => run_char_machine(&prog, opt, encoding, &ty),
+            None => run_symbolic_machine(&prog, opt, machine.reg_tapes.unwrap_or_default(), &ty),
+        },
+        Err(e) => MachineEnd::Refused(no_tm_lowering(&e)),
     };
-    let outcome = redextape_core::tm::run_tm_described_program_with(
-        &prog,
-        opt,
-        redextape_core::tm::EncodingKind::Unary,
-        ty.clone(),
-        redextape_core::tm::TM_DEFAULT_CAPS,
-    )
-    .map_or_else(|refused| refused, |d| d.run);
-    match outcome {
-        redextape_core::tm::TmRun::Ran { tapes } => {
-            // `_opaque`, so a function reads as one opaque value: the tape holds its heap cell, but nothing
-            // another backend could name it by.
-            if let Some(v) = redextape_core::tm::decode_tape_ty_opaque(&tapes, &ty, &enc) {
-                print_tm_value(language, &v, &ty, label, out, err)
-            } else {
-                // Left for tapes that do not match their own type, which is a lowering defect, and for a
-                // value past `MAX_DECODE_NODES` or `MAX_VALUE_DEPTH`, or one whose named types nest too deep or
-                // cost too much to expand, which `decode_tape_ty_opaque` folds into `None`: a function reads as
-                // a value above. No other backend is suggested, since `reference` prints under the same kinds of
-                // limit. Code 2, where `run_artifact_text` answers 1 on the same expression — that asymmetry is
-                // deliberate and its reasoning is written out at that site.
-                writeln!(
-                    err,
-                    "error: `--backend tm` cannot decode a result of type `{}` from the final tapes\n  {}",
-                    language.type_text(&ty),
-                    limits("Decoding", "program")
-                )?;
-                Ok(Outcome::ToolFailed)
-            }
-        }
-        redextape_core::tm::TmRun::HitCap => {
+    match end {
+        MachineEnd::Halted(Some(v)) => print_tm_value(language, &v, &ty, label, out, err),
+        // Left for tapes that do not match their own type, which is a lowering defect, and for a value past
+        // `MAX_DECODE_NODES` or `MAX_VALUE_DEPTH`, or one whose named types nest too deep or cost too much to
+        // expand, which the `_opaque` decoders fold into `None`. No other backend is suggested, since `reference`
+        // prints under the same kinds of limit. Code 2, where `report_tm_decode` answers 1 for a file — that
+        // asymmetry is deliberate and its reasoning is written out at `run_char_file`.
+        MachineEnd::Halted(None) => {
             writeln!(
                 err,
-                "error: the machine did not halt within {} steps or {} tape cells (`TM_DEFAULT_CAPS`)",
-                redextape_core::tm::TM_DEFAULT_CAPS.steps,
-                redextape_core::tm::TM_DEFAULT_CAPS.cells
+                "error: `--backend tm` cannot decode a result of type `{}` from the final tapes\n  {}",
+                language.type_text(&ty),
+                limits("Decoding", "program")
             )?;
+            Ok(Outcome::ToolFailed)
+        }
+        MachineEnd::HitCap => {
+            writeln!(err, "error: {}", default_caps_met())?;
             write_curried_hint(err, curried)?;
             Ok(Outcome::ProgramFailed)
         }
-        // The tool's limit, not the program's fault: a number outgrew the field, which says nothing
-        // against the program, and `emit` answers 2 on this overflow too.
-        redextape_core::tm::TmRun::Overflow => {
-            writeln!(
-                err,
-                "error: {} exceeded the widest tape field this encoding has ({} cells, `MAX_FIELD_WIDTH`)\n  \
-                 the program is fine; `--backend tm` runs it under unary\n  \
-                 `redextape emit --lang tm --encoding binary` packs a far larger value into the same field, \
-                 and `redextape run` runs the file it writes",
-                redextape_core::tm::OVERFLOWING_NUMBER,
-                redextape_core::tm::MAX_FIELD_WIDTH
-            )?;
-            Ok(Outcome::ToolFailed)
-        }
-        // Design §9.1.
-        redextape_core::tm::TmRun::TooLarge => {
-            writeln!(err, "error: {}\n  try `--backend reference`, or a smaller program", tm_too_large(&prog))?;
-            Ok(Outcome::ToolFailed)
-        }
-        redextape_core::tm::TmRun::LowerError(e) => {
-            writeln!(err, "error: this program has no TM lowering: {e}")?;
+        MachineEnd::Overflow => report_overflow(kind, err),
+        MachineEnd::Refused(why) => {
+            writeln!(err, "error: {why}")?;
             Ok(Outcome::ToolFailed)
         }
     }
 }
 
-/// The line `run --backend tm`, `emit --lang tm`'s fitting note and `--reduce`'s cap refusal add when a
-/// source machine stops at `TM_DEFAULT_CAPS`, for a program `Program.curried` says was lowered curried.
-/// Only there: an artifact, λ, any other failure and rxML source that split nothing get none.
-pub(crate) const CURRIED_HINT: &str = "  this rxML program was lowered curried, one argument per call; \
-     `--ml-currying all-at-once` passes a function all its arguments in one call, which can cost a machine far \
-     fewer steps";
-
-/// `CURRIED_HINT` on its own line when `curried`, and nothing otherwise.
-pub(crate) fn write_curried_hint(err: &mut impl std::io::Write, curried: bool) -> std::io::Result<()> {
-    if curried { writeln!(err, "{CURRIED_HINT}") } else { Ok(()) }
+/// Runs `prog`, whose value has type `ty`, on the machine `encoding` builds, at the width the fitting search picks.
+fn run_char_machine(
+    prog: &redextape_core::tm::Program,
+    opt: OptConfig,
+    encoding: EncodingKind,
+    ty: &redextape_core::ty::Ty,
+) -> MachineEnd {
+    use redextape_core::tm::{TM_DEFAULT_CAPS, TmRun, decode_tape_ty_opaque, run_tm_described_program_with};
+    let (ended, header) = match run_tm_described_program_with(prog, opt, encoding, ty.clone(), TM_DEFAULT_CAPS) {
+        Ok(d) => (d.run, Some(d.header)),
+        Err(refused) => (refused, None),
+    };
+    match ended {
+        // `_opaque`, so a function reads as one opaque value: the tape holds its heap cell, but nothing another
+        // backend could name it by.
+        TmRun::Ran { tapes } => {
+            MachineEnd::Halted(header.and_then(|h| decode_tape_ty_opaque(&tapes, ty, &*h.encoding())))
+        }
+        TmRun::HitCap => MachineEnd::HitCap,
+        TmRun::Overflow => MachineEnd::Overflow,
+        TmRun::TooLarge => MachineEnd::Refused(too_large(&tm_too_large(prog))),
+        TmRun::LowerError(e) => MachineEnd::Refused(no_tm_lowering(&e)),
+    }
 }
 
-/// What `run --backend tm` and `emit --lang tm` say of `TmRun::TooLarge` for `prog`, the rxm program the
-/// machine was refused for, after `error: `. The variant does not say which bound refused it, so this asks
-/// `refused_before_building`: a program one of the four pre-checked bounds refused never reached the
-/// state ceiling, so it gets the sentence that names those four and not the ceiling, whose figure would
-/// be false for it. Every other `TooLarge` these
-/// commands meet is the ceiling's (`main` refuses a pinned width out of range before either runs), and
-/// keeps its sentence.
-pub(crate) fn tm_too_large(prog: &redextape_core::tm::Program) -> String {
-    if redextape_core::tm::refused_before_building(prog) {
-        format!(
-            "the TM backend refuses this program: its register file, call-frame bank, `*` count (over {}) \
-             or `/` and `%` count (over {}) is too large",
-            redextape_core::tm::lower_tm::MAX_MUL_INSTRS,
-            redextape_core::tm::lower_tm::MAX_DIV_INSTRS
-        )
-    } else {
-        format!(
-            "this program lowers to more than {} TM states\n  the ceiling is `MAX_MACHINE_STATES`; a balanced \
-             expression tree reaches it from about 6 KB of source",
-            redextape_core::tm::MAX_MACHINE_STATES
-        )
+/// `run_char_machine` for the symbolic machine with `reg_tapes` register tapes, whose words and pairs rxm's own
+/// decoder reads.
+fn run_symbolic_machine(
+    prog: &redextape_core::tm::Program,
+    opt: OptConfig,
+    reg_tapes: RegTapes,
+    ty: &redextape_core::ty::Ty,
+) -> MachineEnd {
+    use redextape_core::tm::symbolic::{SymbolicRun, run_symbolic_program_with};
+    match run_symbolic_program_with(prog, opt, reg_tapes, redextape_core::tm::TM_DEFAULT_CAPS) {
+        Ok(SymbolicRun::Ran { outcome, .. }) => {
+            MachineEnd::Halted(redextape_core::tm::decode_rxm_ty_opaque(&outcome, ty))
+        }
+        Ok(SymbolicRun::HitCap) => MachineEnd::HitCap,
+        Ok(SymbolicRun::Overflow) => MachineEnd::Overflow,
+        // Only a typed flag asks for a count here.
+        Ok(SymbolicRun::TooLarge) => MachineEnd::Refused(too_large(&symbolic_too_large(reg_tapes, true))),
+        Ok(SymbolicRun::LowerError(e)) => MachineEnd::Refused(no_tm_lowering(&e)),
+        // `machine::reg_tapes_arg` refuses a count out of range before this.
+        Err(e) => MachineEnd::Refused(e.to_string()),
     }
+}
+
+/// `why` the machine is too large, with what to do about it.
+fn too_large(why: &str) -> String {
+    format!("{why}\n  try `--backend reference`, or a smaller program")
+}
+
+/// Why `kind`'s machine, halted in its `overflow` state, gave no value.
+///
+/// **WHAT IT CAN SAY TURNS ON THE KIND.** A char machine halts there for a number too wide for the widest field its
+/// encoding has and for a signed result past 64 bits alike, and its run does not tell the two apart. The first is
+/// the tool's limit and the second the program's fault, so the message says that the program may be fine, and the
+/// exit is 2, as `emit`'s is. A symbolic cell holds every number the language has, so there only a signed result
+/// past 64 bits gets here, and on that every backend faults.
+fn report_overflow(kind: MachineKind, err: &mut impl std::io::Write) -> std::io::Result<Outcome> {
+    let remedy = match kind {
+        MachineKind::Unary => "`--encoding binary` packs a far larger value into the same field",
+        MachineKind::Binary => SYMBOLIC_HAS_NO_FIELD,
+        MachineKind::Symbolic => {
+            writeln!(err, "error: integer overflow: {SIGNED_OVERFLOW}")?;
+            return Ok(Outcome::ProgramFailed);
+        }
+    };
+    writeln!(
+        err,
+        "error: {} exceeded the widest tape field this encoding has ({} cells, `MAX_FIELD_WIDTH`)\n  \
+         the program may be fine; {remedy}",
+        redextape_core::tm::OVERFLOWING_NUMBER,
+        redextape_core::tm::MAX_FIELD_WIDTH
+    )?;
+    Ok(Outcome::ToolFailed)
 }
 
 /// `run_tm_backend`'s "decoded value in hand, print or refuse" step — see `print_reference_value`'s
 /// doc for why this is its own function rather than inline code.
 ///
-/// **Unresolved, not shown safe — capped precautionarily.** `decode_tape_ty_opaque` calls the identical
-/// memoized `decode_word_ty` the two artifact seams (`report_tm_decode`/`report_rxm_decode` above)
-/// already route through this same cap, and `TM_DEFAULT_CAPS` bounds the TAPE, not the decoded
-/// value's LOGICAL size — the same category error `MAX_PRINT_NODES` exists to correct in the first
-/// place. This path lowers under `Unary`, where heap addresses are themselves unary-coded, which MAY
-/// limit the practically reachable size — but nobody has derived that bound, and "unverified" is not
-/// "safe": this is capped on the strength of the shared decode mechanism, not on a proof that this
-/// call site cannot reach the cap.
+/// **Unresolved, not shown safe — capped precautionarily.** `decode_tape_ty_opaque` and
+/// `decode_rxm_ty_opaque` call the identical memoized `decode_word_ty` the two artifact seams
+/// (`report_tm_decode`/`report_rxm_decode` above) already route through this same cap, and
+/// `TM_DEFAULT_CAPS` bounds the TAPE, not the decoded value's LOGICAL size — the same category error
+/// `MAX_PRINT_NODES` exists to correct in the first place. Under `Unary` heap addresses are themselves
+/// unary-coded, which MAY limit the practically reachable size, and the other kinds have not even that — but
+/// nobody has derived a bound for any, and "unverified" is not "safe": this is capped on the strength of the
+/// shared decode mechanism, not on a proof that this call site cannot reach the cap.
 fn print_tm_value(
     language: Language,
     v: &redextape_core::value::Value,
@@ -905,14 +1008,42 @@ mod tests {
     /// on. The directory is done with (its content already read into `out`/`err`/`outcome`) by the time
     /// this function returns, so it is safe to remove it right here.
     fn run_case(case: &str, filename: &str, src: &str, backend: Option<Backend>) -> (String, String, Outcome) {
+        run_case_with(case, filename, src, backend, MachineRequest::default())
+    }
+
+    /// `run_case` with the flags that pick a machine.
+    fn run_case_with(
+        case: &str,
+        filename: &str,
+        src: &str,
+        backend: Option<Backend>,
+        machine: MachineRequest,
+    ) -> (String, String, Outcome) {
         let dir = redextape_test_support::ScratchDir::new(&format!("cli-{case}")).unwrap();
         let p = dir.join(filename);
         std::fs::write(&p, src).unwrap();
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let outcome =
-            run(&Input::from_arg(&p), backend, OptRequest::default(), Options::default(), &mut out, &mut err, false)
-                .unwrap();
+        let outcome = run(
+            &Input::from_arg(&p),
+            backend,
+            OptRequest::default(),
+            machine,
+            Options::default(),
+            &mut out,
+            &mut err,
+            false,
+        )
+        .unwrap();
         (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap(), outcome)
+    }
+
+    /// `run_case` under `--backend tm` and `machine`'s flags.
+    fn run_on(case: &str, src: &str, machine: MachineRequest) -> (String, String, Outcome) {
+        run_case_with(case, "p.rxt", src, Some(Backend::Tm), machine)
+    }
+
+    fn on(kind: MachineKind) -> MachineRequest {
+        MachineRequest { encoding: Some(kind), reg_tapes: None }
     }
 
     #[test]
@@ -1123,8 +1254,8 @@ mod tests {
         assert_eq!(out, "(1, false)\n");
     }
 
-    /// Design §6, as revised. `|x| x + 1` types as `(Int) -> Int`. The tape holds the closure's heap
-    /// cell, so `tm` reports a function, `<fn>`, as the reference does, and the run succeeds.
+    /// `|x| x + 1` types as `(Int) -> Int`. The tape holds the closure's heap cell, so `tm` reports a
+    /// function, `<fn>`, as the reference does, and the run succeeds.
     #[test]
     fn a_function_typed_result_prints_fn_under_tm() {
         let (out, err, outcome) = run_case("closure-tm", "p.rxt", "|x| x + 1", Some(Backend::Tm));
@@ -1133,8 +1264,8 @@ mod tests {
         assert!(matches!(outcome, Outcome::Ran), "tm must run");
     }
 
-    /// Design §6. A function is a value in the λ-calculus, so the λ backend answers with its normal
-    /// form, the text `parse_lambda` reads back.
+    /// A function is a value in the λ-calculus, so the λ backend answers with its normal form, the text
+    /// `parse_lambda` reads back.
     #[test]
     fn a_function_typed_result_prints_its_lambda_normal_form() {
         let (out, err, outcome) = run_case("closure-lambda", "p.rxt", "|x: Nat| x + 1", Some(Backend::Lambda));
@@ -1318,22 +1449,30 @@ mod tests {
     }
 
     /// `reference` refuses to print a value past a limit that stops the tape's decode, so the refusal does not send the
-    /// reader there. Both programs are past a limit on types: a value nested past `MAX_VALUE_DEPTH` holds more heap
-    /// cells than a unary address can count, so this backend overflows on one before it decodes.
+    /// reader there. A value nested past `MAX_VALUE_DEPTH` gets as far as a decode on the symbolic machine alone: it
+    /// holds more heap cells than a unary address can count, and the binary machine meets the step cap before it halts.
     #[test]
     fn a_tm_value_past_a_decode_limit_is_not_promised_from_another_backend() {
-        for src in [doubling_type(Language::Redextape), nesting_type(4, 16)] {
-            let (out, err, outcome) = run_case("tm-decode-limit", "p.rxt", &src, Some(Backend::Tm));
-            assert_eq!(out, "", "{src}");
+        let deep = "enum N { Z, S(N) } let mut n = N::Z; for _i in 0..512 { n = N::S(n); } n";
+        let mut runs = vec![(MachineKind::Symbolic, deep.to_string(), "N")];
+        for &kind in MachineKind::ALL {
+            runs.extend([doubling_type(Language::Redextape), nesting_type(4, 16)].map(|src| (kind, src, "P<Nat>")));
+        }
+        for (kind, src, ty) in runs {
+            let (out, err, outcome) = run_on("tm-decode-limit", &src, on(kind));
+            assert_eq!(out, "", "{kind:?}: {src}");
             assert_eq!(
                 err,
                 format!(
-                    "error: `--backend tm` cannot decode a result of type `P<Nat>` from the final tapes\n  \
+                    "error: `--backend tm` cannot decode a result of type `{ty}` from the final tapes\n  \
                      {DECODE_LIMITS} the program's\n"
                 ),
-                "{src}"
+                "{kind:?}: {src}"
             );
-            assert!(matches!(outcome, Outcome::ToolFailed), "{src}: the tool's limit, not the program's: exit 2");
+            assert!(
+                matches!(outcome, Outcome::ToolFailed),
+                "{kind:?}: {src}: the tool's limit, not the program's: exit 2"
+            );
         }
     }
 
@@ -1464,8 +1603,8 @@ mod tests {
 
     /// A hand-written machine whose start state loops forever (self-transition, no accept state ever
     /// reached): `simulate_final` returns `Status::HitCap` once it exhausts `TM_DEFAULT_CAPS`, and that must
-    /// be handled BEFORE decoding — a capped run is the program's fault (Design's own exit-code rule:
-    /// exit 1 means the program, exit 2 means the tool), not a "tapes don't decode" tool limitation.
+    /// be handled BEFORE decoding — a capped run is the program's fault (exit 1 means the program, exit 2 means
+    /// the tool), not a "tapes don't decode" tool limitation.
     #[test]
     fn a_capped_tm_artifact_is_the_programs_fault_not_a_decode_failure() {
         let text = "tapes 1\nstart loop\nversion 1\nencoding unary\nwidth 1\nslots 0\nresult Nat\n\n\
@@ -1509,6 +1648,7 @@ mod tests {
             &Input::from_arg(&dir.join("nope.rxlambda")),
             None,
             OptRequest::default(),
+            MachineRequest::default(),
             Options::default(),
             &mut out,
             &mut err,
@@ -1521,10 +1661,9 @@ mod tests {
         assert_eq!(out, [] as [u8; 0]);
     }
 
-    /// **THE FILE'S FAULT, NOT THE TOOL'S.** A header's `result` is a promise about the tapes, and
-    /// `HeaderParts::directive` (D5) already refuses every `result` type the decode has no reading
-    /// for — so the only decode failure on this path that is the file's fault is a file whose tapes
-    /// disagree with the type it declares itself. This machine accepts immediately, leaving a blank
+    /// **THE FILE'S FAULT, NOT THE TOOL'S.** A header's `result` is a promise about the tapes. The parser
+    /// refuses a `result` type it cannot read, so the file's fault that is left for the decode is tapes
+    /// that disagree with the type it declares itself. This machine accepts immediately, leaving a blank
     /// tape that is no `Nat`.
     #[test]
     fn tapes_that_contradict_the_headers_own_result_type_are_the_files_fault() {
@@ -1615,17 +1754,73 @@ mod tests {
         assert!(matches!(outcome, Outcome::Ran));
     }
 
-    /// `run --backend tm` on a program whose count outgrows unary's widest field: the program is fine and
+    /// Counts past what unary's widest field holds and well within what binary's does.
+    const COUNT_TO_300: &str = "let mut i = 0; let mut n = 0; while i < 300 { n = n + 1; i = i + 1; } n";
+
+    /// A program whose count outgrows unary's widest field, on the unary machine: the program is fine and
     /// `reference` answers it, so the overflow is the tool's limit.
     #[test]
     fn a_tm_run_that_overflows_the_widest_field_is_the_tools_limit() {
-        let src = "let mut i = 0; let mut n = 0; while i < 300 { n = n + 1; i = i + 1; } n";
-        let (out, err, outcome) = run_case("tm-run-overflow", "p.rxt", src, Some(Backend::Tm));
+        let (out, err, outcome) = run_on("tm-run-overflow", COUNT_TO_300, on(MachineKind::Unary));
         assert_eq!(out, "");
         assert!(err.contains("exceeded the widest tape field"), "got: {err}");
         assert!(matches!(outcome, Outcome::ToolFailed), "the tool's limit, not the program's: exit 2");
-        let (out, _, _) = run_case("tm-run-overflow-reference", "p.rxt", src, None);
+        let (out, _, _) = run_case("tm-run-overflow-reference", "p.rxt", COUNT_TO_300, None);
         assert_eq!(out, "300\n", "the reference backend answers the same program");
+    }
+
+    /// With no `--encoding`, a count no unary field holds is answered.
+    #[test]
+    fn run_backend_tm_defaults_to_binary() {
+        let (out, err, outcome) = run_on("default-binary", COUNT_TO_300, MachineRequest::default());
+        assert_eq!((out.as_str(), err.as_str()), ("300\n", ""));
+        assert!(matches!(outcome, Outcome::Ran));
+    }
+
+    /// The default is `DEFAULT_ENCODING`, whose machine this program overflows and whose remedy is that kind's own.
+    #[test]
+    fn an_omitted_encoding_is_the_default_one() {
+        let src = "let a: Nat = 18446744073709551615; a + 1";
+        let (_, typed, _) = run_on("encoding-typed", src, on(DEFAULT_ENCODING));
+        let (_, omitted, _) = run_on("encoding-omitted", src, MachineRequest::default());
+        assert!(typed.contains("exceeded the widest tape field"), "{typed}");
+        assert_eq!(omitted, typed);
+    }
+
+    /// Every kind of machine meets the same cap on a program that faults, and says so in the same words, as a
+    /// symbolic machine's file does.
+    #[test]
+    fn a_capped_run_says_the_same_of_every_kind_of_machine_and_of_a_symbolic_file() {
+        let want = "error: the machine did not halt within 5000000 steps or 5000000 tape cells (`TM_DEFAULT_CAPS`)\n";
+        for &kind in MachineKind::ALL {
+            let (out, err, outcome) = run_on(&format!("capped-{}", kind.name()), "10 / 0", on(kind));
+            assert_eq!((out.as_str(), err.as_str()), ("", want), "{kind:?}");
+            assert!(matches!(outcome, Outcome::ProgramFailed), "{kind:?}");
+        }
+        let text = include_str!("../tests/cmd/run_symbolic_file.in/p.tm").replace("goto halt", "goto pc3");
+        let (out, err, outcome) = run_case("capped-symbolic-file", "p.tm", &text, None);
+        assert_eq!((out.as_str(), err.as_str()), ("", want));
+        assert!(matches!(outcome, Outcome::ProgramFailed));
+    }
+
+    /// `--reg-tapes` reaches the lowering: a count `clap` would have refused comes back as the lowering's refusal.
+    #[test]
+    fn the_register_tape_count_reaches_the_lowering() {
+        let machine = MachineRequest { encoding: Some(MachineKind::Symbolic), reg_tapes: Some(RegTapes::Count(59)) };
+        let (out, err, outcome) = run_on("reg-tapes-59", "1 + 2", machine);
+        assert_eq!(out, "");
+        let refused = redextape_core::tm::symbolic::RegTapesError::OutOfRange { asked: 59 };
+        assert_eq!(err, format!("error: {refused}\n"));
+        assert!(matches!(outcome, Outcome::ToolFailed));
+    }
+
+    /// A `--reg-tapes` with no `--encoding` is refused for the default encoding, which has no such tapes.
+    #[test]
+    fn register_tapes_are_refused_under_the_default_encoding() {
+        let machine = MachineRequest { encoding: None, reg_tapes: Some(RegTapes::Auto) };
+        let (out, err, outcome) = run_on("reg-tapes-default", "1 + 2", machine);
+        assert_eq!((out.as_str(), err.as_str()), ("", "error: `--reg-tapes` applies to `--encoding symbolic` only\n"));
+        assert!(matches!(outcome, Outcome::ToolFailed));
     }
 
     #[test]

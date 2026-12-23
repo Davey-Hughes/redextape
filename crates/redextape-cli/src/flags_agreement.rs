@@ -6,13 +6,14 @@
 
 use clap::Parser;
 use redextape_core::flags::{self, FieldWidth, View};
-use redextape_core::tm::{EncodingKind, OptConfig};
+use redextape_core::tm::symbolic::RegTapes;
+use redextape_core::tm::{MachineKind, OptConfig};
 
 use crate::cli::{Cli, Command};
 use crate::emit;
 use crate::opt::OptRequest;
 
-type Answer = (OptConfig, Option<EncodingKind>, Option<FieldWidth>);
+type Answer = (OptConfig, Option<MachineKind>, Option<FieldWidth>, Option<RegTapes>);
 
 const VOCAB: &[&str] = &[
     // levels
@@ -41,6 +42,7 @@ const VOCAB: &[&str] = &[
     // encodings
     "--encoding binary",
     "--encoding=unary",
+    "--encoding symbolic",
     "--encoding ternary",
     "--encoding",
     // field widths
@@ -51,6 +53,11 @@ const VOCAB: &[&str] = &[
     "--field-width 65",
     "--field-width -1",
     "--field-width",
+    // register tapes
+    "--reg-tapes 3",
+    "--reg-tapes auto",
+    "--reg-tapes 0",
+    "--reg-tapes 59",
     // unknown
     "word",
     "--bogus",
@@ -68,6 +75,7 @@ const FIXED: &[&str] = &[
     "--no-opt tco --optimize",
     "-O2 --encoding binary --field-width 16",
     "--encoding binary -O1 --field-width auto --no-opt cse",
+    "-O2 --reg-tapes 3 --no-opt cse --encoding symbolic",
 ];
 
 /// `emit p.rxt --lang <lang> <line>`'s settings, or `None` when clap or `emit::off_target` refuses
@@ -75,13 +83,15 @@ const FIXED: &[&str] = &[
 fn cli_answer(lang: &str, line: &str) -> Option<Answer> {
     let argv = ["redextape", "emit", "p.rxt", "--lang", lang].into_iter().chain(line.split_whitespace());
     let cli = Cli::try_parse_from(argv).ok()?;
-    let Command::Emit { lang, encoding, field_width, reduce, optimize, opt_level, pass_overrides, .. } = cli.command
+    let Command::Emit { lang, encoding, field_width, reg_tapes, reduce, optimize, opt_level, pass_overrides, .. } =
+        cli.command
     else {
         unreachable!("argv names emit")
     };
     let opts = emit::Options {
         encoding,
         field_width,
+        reg_tapes,
         reduce: reduce.as_deref(),
         opt: OptRequest::from_flags(optimize, opt_level, &pass_overrides),
         ..emit::Options::default()
@@ -89,11 +99,11 @@ fn cli_answer(lang: &str, line: &str) -> Option<Answer> {
     if emit::off_target(lang, &opts).is_some() {
         return None;
     }
-    Some((opts.opt.config, opts.encoding.map(EncodingKind::from), opts.field_width))
+    Some((opts.opt.config, opts.encoding, opts.field_width, opts.reg_tapes))
 }
 
 fn site_answer(view: View, line: &str) -> Option<Answer> {
-    flags::parse_line(view, line).ok().map(|f| (f.opt, f.encoding, f.field_width))
+    flags::parse_line(view, line).ok().map(|f| (f.opt, f.encoding, f.field_width, f.reg_tapes))
 }
 
 #[test]
@@ -123,6 +133,6 @@ fn the_cli_and_the_flags_box_answer_every_line_alike() {
         }
     }
 
-    assert_eq!(accepted, 470);
-    assert_eq!(refused, 2070);
+    assert_eq!(accepted, 500);
+    assert_eq!(refused, 2802);
 }

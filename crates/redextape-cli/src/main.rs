@@ -14,6 +14,7 @@ mod fmt;
 mod form;
 mod input;
 mod lint;
+mod machine;
 mod opt;
 mod report;
 mod run;
@@ -99,12 +100,14 @@ fn main() -> ExitCode {
                 }
             }
         }
-        cli::Command::Run { path, backend, optimize, opt_level, pass_overrides, ml_currying } => {
+        cli::Command::Run { path, backend, encoding, reg_tapes, optimize, opt_level, pass_overrides, ml_currying } => {
             let input = Input::from_arg(&path);
             let inputs = std::slice::from_ref(&input);
             let Some(options) = source_options(ml_currying, &cfg, inputs, &mut err) else { return ExitCode::from(2) };
             let opt = opt::OptRequest::from_flags(optimize, opt_level, &pass_overrides);
-            match run::run(&input, backend, opt, options, &mut out, &mut err, color) {
+            // `cfg.emit` stays out of this: `[emit]` sets defaults for `emit` alone.
+            let machine = run::MachineRequest { encoding, reg_tapes };
+            match run::run(&input, backend, opt, machine, options, &mut out, &mut err, color) {
                 Ok(run::Outcome::Ran) => ExitCode::SUCCESS,
                 Ok(run::Outcome::ProgramFailed) => ExitCode::from(1),
                 Ok(run::Outcome::ToolFailed) => ExitCode::from(2),
@@ -119,6 +122,7 @@ fn main() -> ExitCode {
             lang,
             encoding,
             field_width,
+            reg_tapes,
             reduce,
             optimize,
             opt_level,
@@ -126,17 +130,22 @@ fn main() -> ExitCode {
             out: dest,
             ml_currying,
         } => {
-            // The two flags stay `Option` here — `run`'s guard is what reads them — and the config
-            // values ride alongside as `defaults` rather than being merged in. Design §7.
+            // The flags stay `Option` here — `run`'s guard is what reads them — and the config
+            // values ride alongside as `defaults` rather than being merged in.
             let input = Input::from_arg(&path);
             let inputs = std::slice::from_ref(&input);
             let Some(source) = source_options(ml_currying, &cfg, inputs, &mut err) else { return ExitCode::from(2) };
             let opts = emit::Options {
                 encoding,
                 field_width,
+                reg_tapes,
                 reduce: reduce.as_deref(),
                 opt: opt::OptRequest::from_flags(optimize, opt_level, &pass_overrides),
-                defaults: emit::Defaults { encoding: cfg.emit.encoding, field_width: cfg.emit.field_width },
+                defaults: emit::Defaults {
+                    encoding: cfg.emit.encoding,
+                    field_width: cfg.emit.field_width,
+                    reg_tapes: cfg.emit.reg_tapes(),
+                },
                 source,
             };
             match emit::run(&input, lang, opts, dest.as_deref(), &mut out, &mut err, color) {

@@ -247,7 +247,8 @@ state s: accept
       parameter: (primitive_type)
       result: (named_type
         name: (type_name))))
-  (ERROR))
+  (ERROR
+    (identifier)))
 
 ================================================================================
 state names spelled like type names
@@ -401,6 +402,27 @@ state s: accept
       name: (type_name)
       field: (named_type
         name: (type_name))))
+  (state
+    name: (identifier)))
+
+================================================================================
+a `,` after a declared name is the one error, and the parameters after it are still read
+================================================================================
+
+enum Tree, <T> { L }
+
+state s: accept
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (type_declaration
+    name: (type_name)
+    (ERROR)
+    (type_parameters
+      parameter: (type_name))
+    (variant
+      name: (type_name)))
   (state
     name: (identifier)))
 

@@ -8,6 +8,7 @@ pub mod comments;
 pub mod decode;
 pub mod defunc;
 pub mod encoding;
+pub mod file;
 pub mod header;
 pub mod inline;
 pub mod known_closures;
@@ -40,6 +41,7 @@ pub use decode::{
 };
 pub use defunc::{defunc, defunc_mapped};
 pub use encoding::{Binary, Encoding, Unary};
+pub use file::{TmFile, parse_tm_file, parse_tm_file_nav};
 pub use header::{
     EncodingKind, HEADER_VERSION, MAX_REDUCED_STEPS, MachineKind, REDUCED_HEADER_VERSION, Reduction, Stage, StageKind,
     TmHeader, is_stage_list,
@@ -89,8 +91,8 @@ pub enum TmRun {
     /// The simulation hit a step / tape-cells cap.
     HitCap,
     /// A value did not fit the encoding's field width at a width that was TRIED. Distinct from
-    /// `HitCap`: nothing diverged, the tape is simply too narrow, which is a property of the encoding
-    /// rather than of the program's semantics.
+    /// `HitCap`: nothing diverged. The program may be fine and the tape too narrow, or a signed result may be
+    /// past 64 bits, which no width holds and which is the program's own fault; this variant does not say which.
     ///
     /// Which widths were tried depends on the producer: `run_tm_fitted` and `run_tm_described` search,
     /// but `run_tm_described_at` and `run_tm_described_program_at` attempt exactly the width their
