@@ -12,7 +12,7 @@
 //! Navigation runs BEFORE typechecking, on a tree that may not typecheck and may not have parsed
 //! completely either (parse recovery). It cannot borrow that gate, and what it would buy is not a
 //! diagnostic: a recursive walk over adversarial nesting is an uncatchable native stack overflow
-//! that takes the editor's server process with it. The parser builds left-nested
+//! that takes the editor's server process with it. The front-ends build left-nested
 //! `Binary`/`Call`/`Method` chains up to roughly `MAX_TOKENS`/2 deep — `ast.rs`'s hand-written
 //! iterative `Drop` exists for exactly those — so the depth is reachable from ordinary source.
 //! `desugar.rs`'s `free_member_refs` already walks this scoping shape over an explicit worklist;
@@ -723,7 +723,7 @@ impl<'a> Binder<'a> {
 
 impl<'a> Binder<'a> {
     /// One `StepLoop` clause, a declaration, an assignment or an expression, against `scope`; answers
-    /// the scope after it. The parser builds no other statement there.
+    /// the scope after it. No front-end puts any other statement there.
     fn clause(&mut self, s: &'a Stmt, scope: usize, work: &mut Vec<Work<'a>>) -> usize {
         match s {
             Stmt::Let { name, name_span, span, value, ty, .. } => {

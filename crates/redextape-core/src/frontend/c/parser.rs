@@ -1,26 +1,20 @@
-//! The rxC parser: tokens to the shared surface AST.
+//! The rxC parser: tokens to `tree`'s nodes, in source order and as written. `lower` turns them into the shared
+//! AST, and says how each is rewritten.
 //!
-//! A program is a run of functions; the parse appends a call of `main()` as the program's value, at
-//! the end of `main`'s written name with no width, so the binder can tell it from a written call.
-//! Each statement maps onto a redextape one: a declaration is an immutable `let` that
-//! `mutability::mark_assigned_mutable` later marks when an assignment reaches it, `if` and a block are
-//! expression statements whose blocks have no tail, `for (init; cond; step)` is `StepLoop`, and so is
-//! `do body while (cond);`, marked to run its body first. `c ? a : b` is an `if` whose blocks hold only a
-//! tail. A character literal is its code, a `nat`, and a string literal the list of its codes.
-//!
-//! `struct` and `enum` declarations stand at the top level, before the functions in the program, so
-//! they never split the functions' run. They are read first, so a tag or an enumerator can be used
-//! above its declaration as a function can: a use of an enumerator is `Expr::IntConst`, its value
-//! already known. A `switch` is a `Match` over its sections, `default` moved last.
+//! `struct`, `enum` and `typedef` declarations stand at the top level. They are read before the functions, so
+//! that a tag or an enumerator can be used above its declaration as a function can.
 //!
 //! Every refusal names its construct at its span. Recovery skips a statement it cannot read to its
-//! `;` or past its block, leaving `Stmt::Error`, so navigation still reads a broken file.
+//! `;` or past its block, leaving `StmtKind::Error`, so navigation still reads a broken file.
 
 use super::lexer::{Tok, Token, lex};
-use crate::ast::{
-    BinOp, Block, CastTarget, Expr, FieldInit, IntConstItem, MatchArm, MatchForm, Param, Pattern, PatternKind, Program,
-    Stmt, TypeExpr, TypeExprKind, TypeParam,
+use super::lower::{Exits, Lower};
+use super::tree::{
+    Block, Body, Constant, ConstantKind, Decl, Declarator, Designator, EnumBody, EnumDecl, Enumerator, EnumeratorValue,
+    Expr, Facts, ForInit, Function, Item, Label, LabelKind, Link, Member, Param, RecordTy, Section, Simple, Stmt,
+    StmtKind, StrPart, StructBody, StructDecl, Type, TypeKind, Typedef, TypedefFate, TypedefTarget, UnaryOp, Unit,
 };
+use crate::ast::{self, BinOp, CastTarget, Program, TypeExpr, TypeExprKind};
 use crate::diagnostic::Diagnostic;
 use crate::language::Language;
 use crate::parser::{MAX_PARSE_DEPTH, MAX_TOKENS};
@@ -29,10 +23,19 @@ use std::collections::{HashMap, HashSet};
 
 type PResult<T> = Result<T, Diagnostic>;
 
-/// What a parse read. `None` only above `MAX_TOKENS`, where the parser never ran.
+/// What a parse read. `program` is `None` only above `MAX_TOKENS`, where the parser never ran.
 pub(crate) struct Parsed {
     pub program: Option<Program>,
     pub diags: Vec<Diagnostic>,
+    pub comments: Vec<Span>,
+}
+
+/// What the parser read, before lowering. `unit` is `None` only above `MAX_TOKENS`.
+struct Read {
+    unit: Option<Unit>,
+    facts: Facts,
+    comments: Vec<Span>,
+    diags: Vec<Diagnostic>,
 }
 
 /// The recorded-diagnostic cap, as redextape's parser has one: a file with thousands of errors
@@ -53,46 +56,34 @@ const TYPE_WORDS: &[&str] = &[
 const NAT_WORDS: &[&str] = &["long", "short", "signed", "unsigned"];
 
 pub(crate) fn parse(src: &str) -> Parsed {
-    parse_as(src, false)
+    lowered(src, read(src, false))
 }
 
 /// `src` as a library file: no `main`, and `T` names the item type of a function generic in it. Each
 /// function whose signature or body writes `T` takes it as its one type parameter.
 pub(crate) fn parse_library(src: &str) -> Parsed {
-    parse_as(src, true)
+    lowered(src, read(src, true))
 }
 
-fn parse_as(src: &str, library: bool) -> Parsed {
-    let (tokens, _comments, lex_diags) = lex(src);
+fn lowered(src: &str, read: Read) -> Parsed {
+    let lower = Lower { src, facts: &read.facts, closed: None };
+    let program = read.unit.as_ref().map(|unit| lower.unit(unit));
+    Parsed { program, diags: read.diags, comments: read.comments }
+}
+
+fn read(src: &str, library: bool) -> Read {
+    let (tokens, comments, lex_diags) = lex(src);
     if tokens.len() > MAX_TOKENS {
         let mut diags = lex_diags;
         diags.push(Diagnostic::error(
             Span::new(0, src.len()),
             format!("program too large: {} tokens exceeds the maximum of {MAX_TOKENS} (deeply nested or very long programs are rejected to avoid stack overflow)", tokens.len()),
         ));
-        return Parsed { program: None, diags };
+        return Read { unit: None, facts: Facts::default(), comments, diags };
     }
-    let mut p = Parser {
-        src,
-        tokens,
-        pos: 0,
-        depth: 0,
-        depth_limit: MAX_PARSE_DEPTH,
-        height: 0,
-        diags: Vec::new(),
-        recorded: 0,
-        tags: HashMap::new(),
-        members: HashMap::new(),
-        consts: HashMap::new(),
-        declared: HashMap::new(),
-        typedefs: HashMap::new(),
-        typedef_levels: HashMap::new(),
-        untagged: HashMap::new(),
-        library,
-        wrote_type_param: None,
-    };
+    let mut p = Parser::new(src, tokens, library);
     p.declarations();
-    let program = p.program();
+    let unit = p.unit();
     if let Some(n) = p.recorded.checked_sub(MAX_RECOVERED_DIAGNOSTICS).filter(|n| *n > 0) {
         let end = Span::new(src.len(), src.len());
         p.diags.push(Diagnostic::error(end, format!("{n} further parse errors not reported")));
@@ -100,7 +91,7 @@ fn parse_as(src: &str, library: bool) -> Parsed {
     let mut diags = lex_diags;
     diags.extend(p.diags);
     diags.sort_by_key(|d| d.span.start);
-    Parsed { program: Some(program), diags }
+    Read { unit: Some(unit), facts: p.facts, comments, diags }
 }
 
 struct Parser<'a> {
@@ -118,11 +109,14 @@ struct Parser<'a> {
     tags: HashMap<String, TagKind>,
     /// Each `struct`'s members and their written types, in declaration order.
     members: HashMap<String, Vec<(String, TypeExpr)>>,
-    /// Each enumerator the top level declares.
-    consts: HashMap<String, Enumerator>,
+    /// Each enumerator the top level declares. `Facts::consts` always holds the same names, so either table says
+    /// whether a name is an enumerator's.
+    consts: HashMap<String, DeclaredEnumerator>,
+    /// What `lower` needs that the tree does not say.
+    facts: Facts,
     /// Each declaration `declarations` read, by the index of its first token, with the index after its
-    /// last: `program` takes it there rather than read it again. A `typedef` can declare two things.
-    declared: HashMap<usize, (Vec<Stmt>, usize)>,
+    /// last: `unit` takes it there rather than read it again.
+    declared: HashMap<usize, (Item, usize)>,
     /// Each `typedef` name and the type it stands for, a typedef it names already read through, so
     /// asking whether one holds a struct reads one entry.
     typedefs: HashMap<String, TypeExpr>,
@@ -136,6 +130,8 @@ struct Parser<'a> {
     library: bool,
     /// Where the function being read first wrote `T`, which makes it its type parameter.
     wrote_type_param: Option<Span>,
+    /// How control leaves each `switch` read so far, by where it starts.
+    closed: HashMap<usize, Exits>,
 }
 
 /// The type parameter a library file writes.
@@ -164,10 +160,9 @@ impl TagKind {
     }
 }
 
-/// A declared enumerator: its value and the tag of its `enum`, `None` for an anonymous one.
+/// What declares an enumerator: the tag of its `enum`, `None` for an anonymous one. Its value is in `Facts`.
 #[derive(Clone)]
-struct Enumerator {
-    value: i64,
+struct DeclaredEnumerator {
     owner: Option<String>,
     /// Whether `owner` is the typedef that names an untagged `enum`, rather than its tag.
     by_typedef: bool,
@@ -175,7 +170,7 @@ struct Enumerator {
     at: Span,
 }
 
-impl Enumerator {
+impl DeclaredEnumerator {
     /// The `enum` that declares it, as a message names it.
     fn owner_text(&self) -> String {
         match &self.owner {
@@ -184,20 +179,6 @@ impl Enumerator {
             None => "an anonymous `enum`".to_string(),
         }
     }
-}
-
-/// One label of a `switch` section: a `case` and its pattern, `None` once refused, or `default`.
-enum Label {
-    Case(Option<Pattern>),
-    Default,
-}
-
-/// One section of a `switch`: its stacked labels, each with its keyword's span, and its statements.
-struct Section {
-    labels: Vec<(Span, Label)>,
-    stmts: Vec<Stmt>,
-    /// The statements' span, zero width after the last label's `:` when there are none.
-    span: Span,
 }
 
 /// `{word}` refused by name.
@@ -215,10 +196,33 @@ fn unsupported_hint(span: Span, what: &str, hint: &str) -> Diagnostic {
 }
 
 /// The hint a pointer or an array of `char` adds, naming the type a string has: C spells a string that way.
-fn string_hint(ty: &TypeExpr) -> &'static str {
-    match &ty.kind {
-        TypeExprKind::Named { name, args, .. } if name == "char" && args.is_empty() => ": a string is a `list<char>`",
-        _ => "",
+fn string_hint(ty: &Type) -> &'static str {
+    if matches!(ty.kind, TypeKind::Char) { ": a string is a `list<char>`" } else { "" }
+}
+
+impl<'a> Parser<'a> {
+    fn new(src: &'a str, tokens: Vec<Token>, library: bool) -> Parser<'a> {
+        Parser {
+            src,
+            tokens,
+            pos: 0,
+            depth: 0,
+            depth_limit: MAX_PARSE_DEPTH,
+            height: 0,
+            diags: Vec::new(),
+            recorded: 0,
+            tags: HashMap::new(),
+            members: HashMap::new(),
+            consts: HashMap::new(),
+            facts: Facts::default(),
+            declared: HashMap::new(),
+            typedefs: HashMap::new(),
+            typedef_levels: HashMap::new(),
+            untagged: HashMap::new(),
+            library,
+            wrote_type_param: None,
+            closed: HashMap::new(),
+        }
     }
 }
 
@@ -249,6 +253,18 @@ impl Parser<'_> {
 
     fn text(&self, span: Span) -> &str {
         &self.src[span.start..span.end]
+    }
+
+    /// What turns this parser's own nodes into the shared tree's.
+    fn lower(&self) -> Lower<'_> {
+        Lower { src: self.src, facts: &self.facts, closed: None }
+    }
+
+    /// `lower` for what a `switch` checks: how control leaves its sections, and the span of a statement before its
+    /// first label, which for a `switch` is its stand-in's. Without `closed` the statements of a nest would be
+    /// lowered again for each `switch` around them.
+    fn lower_for_exits(&self) -> Lower<'_> {
+        Lower { closed: Some(&self.closed), ..self.lower() }
     }
 
     /// The end of the last token taken.
@@ -323,34 +339,21 @@ impl Parser<'_> {
 
     // Items.
 
-    fn program(&mut self) -> Program {
-        let mut decls = Vec::new();
-        let mut fns = Vec::new();
-        let mut errors = Vec::new();
+    fn unit(&mut self) -> Unit {
+        let mut items = Vec::new();
         while !self.at(Tok::Eof) {
             let start = self.peek().span.start;
             if let Some((read, end)) = self.declared.remove(&self.pos) {
                 self.pos = end;
-                for decl in read {
-                    match decl {
-                        e @ Stmt::Error { .. } => errors.push(e),
-                        d => decls.push(d),
-                    }
-                }
+                items.push(read);
                 continue;
             }
             if self.declaration_at(self.pos) {
-                for decl in self.declaration() {
-                    match decl {
-                        e @ Stmt::Error { .. } => errors.push(e),
-                        d => decls.push(d),
-                    }
-                }
+                items.push(self.declaration());
                 continue;
             }
             match self.item() {
-                Ok(e @ Stmt::Error { .. }) => errors.push(e),
-                Ok(f) => fns.push(f),
+                Ok(read) => items.push(read),
                 Err(d) => {
                     self.record(d);
                     let mut span = self.skip(start, true);
@@ -360,43 +363,19 @@ impl Parser<'_> {
                     {
                         span = span.merge(t.span);
                     }
-                    errors.push(Stmt::Error { span });
+                    items.push(Item::Error { span });
                 }
             }
         }
-        let main = fns.iter().find_map(|f| match f {
-            Stmt::Fn { name, name_span, params, .. } if name == "main" => Some((*name_span, params.is_empty())),
-            _ => None,
-        });
-        let end = self.src.len();
-        let tail = match main {
-            Some((name_span, true)) => {
-                // Zero width at the end of the written name: no source spells this call.
-                let at = Span::new(name_span.end, name_span.end);
-                let callee = Expr::Var { name: "main".to_string(), span: at };
-                Some(Box::new(Expr::Call { callee: Box::new(callee), args: Vec::new(), span: at }))
-            }
-            Some((_, false)) => None,
-            None if self.library => None,
-            None => {
-                self.record(Diagnostic::error(Span::new(end, end), "the program has no `main` function"));
-                None
-            }
-        };
-        // A declaration the item loop skipped past, in a broken item, still declares its names.
-        let mut skipped: Vec<_> = self.declared.drain().flat_map(|(_, (d, _))| d).collect();
-        skipped.sort_by_key(|d| d.span().start);
-        for d in skipped {
-            match d {
-                e @ Stmt::Error { .. } => errors.push(e),
-                d => decls.push(d),
-            }
+        let is_main = |item: &Item| matches!(item, Item::Fn(f) if self.text(f.name) == "main");
+        if !self.library && !items.iter().any(is_main) {
+            let end = self.src.len();
+            self.record(Diagnostic::error(Span::new(end, end), "the program has no `main` function"));
         }
-        decls.sort_by_key(|d| d.span().start);
-        // The declarations before the functions and the errors after them, so neither splits their run.
-        decls.extend(fns);
-        decls.extend(errors);
-        Program { block: Block { stmts: decls, tail, span: Span::new(0, end) }, language: Language::C, curried: false }
+        // A declaration the item loop skipped past, in a broken item, still declares its names.
+        let mut skipped: Vec<_> = self.declared.drain().collect();
+        skipped.sort_by_key(|(first, _)| *first);
+        Unit { items, skipped: skipped.into_iter().map(|(_, (read, _))| read).collect() }
     }
 
     /// Read every top-level declaration before the functions: first each tag, so a member can name a
@@ -439,6 +418,10 @@ impl Parser<'_> {
             i += 1;
         }
         self.pos = 0;
+        // No function has been read yet, so these hold in every one.
+        for c in self.facts.consts.values_mut() {
+            c.from = 0;
+        }
     }
 
     fn peek_at_index(&self, i: usize) -> Token {
@@ -463,17 +446,17 @@ impl Parser<'_> {
         }
     }
 
-    /// The declaration at the cursor, through its `;`. One the parse cannot read is `Stmt::Error`.
-    fn declaration(&mut self) -> Vec<Stmt> {
+    /// The declaration at the cursor, through its `;`. One the parse cannot read is `Item::Error`.
+    fn declaration(&mut self) -> Item {
         let start = self.peek().span.start;
         let r = match self.peek().kind {
-            Tok::Typedef => self.typedef_decl(),
-            Tok::Enum => self.enum_decl().map(|d| vec![d]),
-            _ => self.struct_decl().map(|d| vec![d]),
+            Tok::Typedef => self.typedef_decl().map(Item::Typedef),
+            Tok::Enum => self.enum_decl().map(Item::Enum),
+            _ => self.struct_decl().map(Item::Struct),
         };
         r.unwrap_or_else(|d| {
             self.record(d);
-            vec![Stmt::Error { span: self.skip_declaration(start) }]
+            Item::Error { span: self.skip_declaration(start) }
         })
     }
 
@@ -502,27 +485,27 @@ impl Parser<'_> {
         Span::new(start, self.prev_end().max(start))
     }
 
-    /// `enum tag { A, B = 5, C = '+' };`, the tag optional. Each enumerator is a decimal natural or a
-    /// character's code, written, or one past the one before; the source's digits are checked, as the lexer
-    /// saturates.
-    fn enum_decl(&mut self) -> PResult<Stmt> {
+    /// `enum tag { A, B = 5, C = '+' };`, the tag optional.
+    fn enum_decl(&mut self) -> PResult<EnumDecl> {
         let kw = self.bump();
         let tag = self.eat(Tok::Ident);
-        let name = tag.map(|t| (self.text(t.span).to_string(), t.span));
         if !self.at(Tok::LBrace) {
             let at = tag.map_or(kw.span, |t| kw.span.merge(t.span));
             return Err(Diagnostic::error(at, "an `enum` declares its enumerators in `{ … }`"));
         }
-        let items = self.enumerators(name.as_ref().map(|(n, _)| n.as_str()))?;
+        let body = self.enum_body(kw, tag)?;
         if let Some(var) = self.eat(Tok::Ident) {
             return Err(unsupported(var.span, "a global variable"));
         }
         let semi = self.expect(Tok::Semi, "`;` after the `}`")?;
-        Ok(Stmt::IntConsts { name, items, span: kw.span.merge(semi.span) })
+        Ok(EnumDecl { body, span: kw.span.merge(semi.span) })
     }
 
-    /// `{ A, B = -1, C = '+' }` at the cursor, the enumerators of the `enum` tagged `owner`.
-    fn enumerators(&mut self, owner: Option<&str>) -> PResult<Vec<IntConstItem>> {
+    /// `{ A, B = -1, C = '+' }` at the cursor, after the `enum` at `kw` and its `tag`. Each enumerator is a decimal
+    /// number, which can be negative, or a character's code, written, or one past the one before; the source's digits
+    /// are checked, as the lexer saturates.
+    fn enum_body(&mut self, kw: Token, tag: Option<Token>) -> PResult<EnumBody> {
+        let owner = tag.map(|t| self.text(t.span).to_string());
         let open = self.bump();
         let mut items = Vec::new();
         let mut next = Some(0i64);
@@ -580,12 +563,11 @@ impl Parser<'_> {
             } else if self.typedefs.contains_key(&text) {
                 self.record(Diagnostic::error(id.span, format!("`{text}` is a typedef; choose another name")));
             } else {
-                self.consts.insert(
-                    text.clone(),
-                    Enumerator { value, owner: owner.map(str::to_owned), by_typedef: false, at: id.span },
-                );
+                let declared = DeclaredEnumerator { owner: owner.clone(), by_typedef: false, at: id.span };
+                self.consts.insert(text.clone(), declared);
+                self.facts.consts.insert(text, EnumeratorValue { value, from: id.span.start });
             }
-            items.push(IntConstItem { name: text, name_span: id.span, value, span });
+            items.push(Enumerator { name: id.span, value, span });
             if self.eat(Tok::Comma).is_none() {
                 break;
             }
@@ -594,7 +576,7 @@ impl Parser<'_> {
         if items.is_empty() {
             self.record(Diagnostic::error(open.span.merge(close.span), "an `enum` declares at least one enumerator"));
         }
-        Ok(items)
+        Ok(EnumBody { tag: tag.map(|t| t.span), items, span: kw.span.merge(close.span) })
     }
 
     /// The lexer saturates numeric tokens; declaration and label values must fit exactly.
@@ -623,7 +605,7 @@ impl Parser<'_> {
     }
 
     /// `struct tag { T a; U b, c; };`: one type to each member declaration.
-    fn struct_decl(&mut self) -> PResult<Stmt> {
+    fn struct_decl(&mut self) -> PResult<StructDecl> {
         let kw = self.bump();
         let Some(tag) = self.eat(Tok::Ident) else {
             return Err(unsupported(kw.span, "a `struct` without a tag"));
@@ -631,34 +613,24 @@ impl Parser<'_> {
         if !self.at(Tok::LBrace) {
             return Err(Diagnostic::error(kw.span.merge(tag.span), "a `struct` declares its members in `{ … }`"));
         }
-        let fields = self.members(tag.span)?;
-        let name = self.text(tag.span).to_string();
+        let body = self.struct_body(kw, Some(tag))?;
         if let Some(var) = self.eat(Tok::Ident) {
             return Err(unsupported(var.span, "a global variable"));
         }
         let semi = self.expect(Tok::Semi, "`;` after the `}`")?;
-        if self.tags.get(&name) == Some(&TagKind::Struct) {
-            self.note_members(&name, &fields);
-        }
-        Ok(Stmt::RecordType {
-            name,
-            name_span: tag.span,
-            type_params: Vec::new(),
-            fields,
-            span: kw.span.merge(semi.span),
-        })
+        self.note_members(tag.span, &body.members);
+        Ok(StructDecl { tag: tag.span, body, span: kw.span.merge(semi.span) })
     }
 
-    /// `{ T a; U b, c; }` at the cursor, a `struct`'s members, through its `}`. `at` is where a
-    /// `struct` with none is reported.
-    fn members(&mut self, at: Span) -> PResult<Vec<Param>> {
+    /// `{ T a; U b, c; }` at the cursor, after the `struct` at `kw` and its `tag`.
+    fn struct_body(&mut self, kw: Token, tag: Option<Token>) -> PResult<StructBody> {
         self.bump();
-        let mut fields = Vec::new();
+        let mut members = Vec::new();
         let mut refused = false;
         while !self.at(Tok::RBrace) && !self.at(Tok::Eof) {
             let start = self.peek().span.start;
             match self.member() {
-                Ok(read) => fields.extend(read),
+                Ok(read) => members.push(read),
                 Err(d) => {
                     refused = true;
                     self.record(d);
@@ -669,36 +641,40 @@ impl Parser<'_> {
                 }
             }
         }
-        self.expect(Tok::RBrace, "`}`")?;
-        if fields.is_empty() && !refused {
+        let close = self.expect(Tok::RBrace, "`}`")?;
+        if members.is_empty() && !refused {
+            let at = tag.unwrap_or(kw).span;
             self.record(Diagnostic::error(at, "a `struct` declares at least one member"));
         }
-        Ok(fields)
+        Ok(StructBody { members, span: kw.span.merge(close.span) })
     }
 
-    /// Keep the members of the struct `name` and their written types, for its initializers: the first
-    /// declaration's, when two declare it.
-    fn note_members(&mut self, name: &str, fields: &[Param]) {
-        if !self.members.contains_key(name) {
-            let typed = fields.iter().filter_map(|f| Some((f.name.clone(), f.ty.clone()?))).collect();
-            self.members.insert(name.to_string(), typed);
+    /// Keep the members of the struct named at `name` and their written types, for its initializers: the first
+    /// declaration's, when two declare it, and none where an `enum` has the tag.
+    fn note_members(&mut self, name: Span, members: &[Member]) {
+        let name = self.text(name).to_string();
+        if !self.is_struct(&name) || self.members.contains_key(&name) {
+            return;
         }
+        let mut typed = Vec::new();
+        for Member { ty, names } in members {
+            let ty = self.lower().ty(ty);
+            typed.extend(names.iter().map(|name| (self.text(*name).to_string(), ty.clone())));
+        }
+        self.members.insert(name, typed);
     }
 
-    /// `T a;` or `T a, b;`, members of a `struct` of one type. A name after the first writes no type
-    /// of its own, so its type is `T` again at no width, the span holding one mention of `T`.
-    fn member(&mut self) -> PResult<Vec<Param>> {
+    /// `T a;` or `T a, b;`, members of a `struct` of one type.
+    fn member(&mut self) -> PResult<Member> {
         let ty = self.ty()?;
-        let mut read = Vec::new();
+        let mut names = Vec::new();
         loop {
-            let name = self.expect(Tok::Ident, "a member name")?;
-            let own = if read.is_empty() { ty.clone() } else { unwritten(&ty, name.span.start) };
-            read.push(Param { name: self.text(name.span).to_string(), span: name.span, ty: Some(own), pattern: None });
+            names.push(self.expect(Tok::Ident, "a member name")?.span);
             let t = self.peek();
             match t.kind {
                 Tok::Semi => {
                     self.bump();
-                    return Ok(read);
+                    return Ok(Member { ty, names });
                 }
                 Tok::Comma => {
                     self.bump();
@@ -728,85 +704,27 @@ impl Parser<'_> {
     }
 
     /// `typedef T name;`, `typedef struct tag { … } name;` or `typedef enum tag { … } name;`, the tag
-    /// optional, at the top level. Each declares the name `name` for its type: an alias is
-    /// `Stmt::TypeAlias`; an untagged `struct` or `enum` takes `name` as its own, so `struct name` stays
-    /// undeclared; a tagged one declares its tag as its own declaration would, over `struct tag { … }`,
-    /// and `name` beside it over the whole declaration, unless `name` is the tag.
-    fn typedef_decl(&mut self) -> PResult<Vec<Stmt>> {
+    /// optional, at the top level.
+    fn typedef_decl(&mut self) -> PResult<Typedef> {
         let kw = self.bump();
         let t = self.peek();
         let body = matches!(t.kind, Tok::Struct | Tok::Enum)
             && (self.peek_at(1).kind == Tok::LBrace
                 || (self.peek_at(1).kind == Tok::Ident && self.peek_at(2).kind == Tok::LBrace));
-        if !body {
-            let target = self.ty().inspect_err(|_| self.past_declarator())?;
-            let name = self.typedef_name()?;
-            let span = kw.span.merge(self.prev_span());
-            return Ok(self.declare_typedef(name, target, span).into_iter().collect());
-        }
-        let kind = if t.kind == Tok::Struct { TagKind::Struct } else { TagKind::Enum };
-        self.bump();
-        let tag = self.eat(Tok::Ident);
-        let tag_name = tag.map(|t| self.text(t.span).to_string());
-        let (fields, items) = match kind {
-            TagKind::Struct => (self.members(tag.map_or(t.span, |tag| tag.span))?, Vec::new()),
-            TagKind::Enum => (Vec::new(), self.enumerators(tag_name.as_deref())?),
+        let target = if body {
+            self.bump();
+            let tag = self.eat(Tok::Ident);
+            if t.kind == Tok::Struct {
+                TypedefTarget::Struct { tag: tag.map(|t| t.span), body: self.struct_body(t, tag)? }
+            } else {
+                TypedefTarget::Enum(self.enum_body(t, tag)?)
+            }
+        } else {
+            TypedefTarget::Type(self.ty().inspect_err(|_| self.past_declarator())?)
         };
-        let written = Span::new(t.span.start, self.prev_span().end);
         let name = self.typedef_name()?;
-        let span = kw.span.merge(self.prev_span());
-        let alias = self.text(name.span).to_string();
-        let Some(tag) = tag else {
-            // An untagged type takes the typedef's name as its own.
-            if let Some(refused) = self.taken_typedef(name, None) {
-                return Ok(vec![Stmt::Error { span: refused.merge(span) }]);
-            }
-            let written = TypeExpr {
-                kind: TypeExprKind::Named { name: alias.clone(), name_span: name.span, args: Vec::new() },
-                span: name.span,
-            };
-            self.typedefs.insert(alias.clone(), written);
-            self.untagged.insert(alias.clone(), kind);
-            return Ok(vec![match kind {
-                TagKind::Struct => {
-                    self.note_members(&alias, &fields);
-                    Stmt::RecordType { name: alias, name_span: name.span, type_params: Vec::new(), fields, span }
-                }
-                TagKind::Enum => {
-                    // Its enumerators are the typedef's, as hover names them, once its name is read.
-                    for item in &items {
-                        if let Some(e) = self.consts.get_mut(&item.name).filter(|e| e.at == item.name_span) {
-                            e.owner = Some(alias.clone());
-                            e.by_typedef = true;
-                        }
-                    }
-                    Stmt::IntConsts { name: Some((alias, name.span)), items, span }
-                }
-            }]);
-        };
-        let tag_name = self.text(tag.span).to_string();
-        // The tag's declaration already mentions it, so the typedef's own mention takes no width.
-        let at = Span::new(tag.span.end, tag.span.end);
-        let target = TypeExpr {
-            kind: TypeExprKind::Named { name: tag_name.clone(), name_span: at, args: Vec::new() },
-            span: Span::new(t.span.start, tag.span.end),
-        };
-        let alias = self.declare_typedef(name, target, span);
-        // Beside a typedef, the tag's declaration is the `struct tag { … }` it is written as, which the
-        // typedef's declaration holds; alone, it is the whole declaration.
-        let span = if alias.is_some() { written } else { span };
-        let declared = match kind {
-            TagKind::Struct => {
-                if self.tags.get(&tag_name) == Some(&TagKind::Struct) {
-                    self.note_members(&tag_name, &fields);
-                }
-                Stmt::RecordType { name: tag_name, name_span: tag.span, type_params: Vec::new(), fields, span }
-            }
-            TagKind::Enum => Stmt::IntConsts { name: Some((tag_name, tag.span)), items, span },
-        };
-        let mut out = vec![declared];
-        out.extend(alias);
-        Ok(out)
+        self.declare_typedef(name, &target);
+        Ok(Typedef { target, name: name.span, span: kw.span.merge(self.prev_span()) })
     }
 
     /// The span of the last token taken.
@@ -892,10 +810,10 @@ impl Parser<'_> {
         }
     }
 
-    /// Whether the typedef `name` cannot be declared, reporting why: it is a typedef already, an
-    /// enumerator, or a tag of another type than `target`, which a typedef of the same name may
-    /// write as `typedef struct pt pt;`. `None` when it is free.
-    fn taken_typedef(&mut self, name: Token, target: Option<&TypeExpr>) -> Option<Span> {
+    /// Whether the typedef `name` cannot be declared, reporting why and noting it refused: it is a typedef
+    /// already, an enumerator, or a tag of another type than `target`, which a typedef of the same name may
+    /// write as `typedef struct pt pt;`.
+    fn taken_typedef(&mut self, name: Token, target: Option<&TypeExpr>) -> bool {
         let text = self.text(name.span).to_string();
         let msg = if self.typedefs.contains_key(&text) {
             format!("the typedef `{text}` is declared twice")
@@ -906,10 +824,11 @@ impl Parser<'_> {
         {
             format!("`{text}` is already declared as `{} {text}`", kind.word())
         } else {
-            return None;
+            return false;
         };
         self.record(Diagnostic::error(name.span, msg));
-        Some(name.span)
+        self.facts.typedefs.insert(name.span.start, TypedefFate::Refused);
+        true
     }
 
     /// Whether the written type `ty` is the type the tag `tag` declares.
@@ -918,21 +837,74 @@ impl Parser<'_> {
             if name == tag && args.is_empty())
     }
 
-    /// `name` declared a typedef for `target`: a `Stmt::TypeAlias`, or nothing where the name already
-    /// names that type, being its tag.
-    fn declare_typedef(&mut self, name: Token, target: TypeExpr, span: Span) -> Option<Stmt> {
-        if let Some(refused) = self.taken_typedef(name, Some(&target)) {
-            return Some(Stmt::Error { span: refused.merge(span) });
+    /// Keep what the typedef `name` stands for, unless the name is taken. A `struct` with a tag keeps its members
+    /// even then, as its tag is declared whatever becomes of the typedef.
+    fn declare_typedef(&mut self, name: Token, target: &TypedefTarget) {
+        match target {
+            TypedefTarget::Type(ty) => {
+                let ty = self.lower().ty(ty);
+                self.declare_alias(name, &ty);
+            }
+            TypedefTarget::Struct { tag: Some(tag), body } => {
+                self.declare_alias(name, &self.type_named(*tag));
+                self.note_members(*tag, &body.members);
+            }
+            TypedefTarget::Enum(EnumBody { tag: Some(tag), .. }) => self.declare_alias(name, &self.type_named(*tag)),
+            TypedefTarget::Struct { tag: None, body } => {
+                if self.declare_untagged(name, TagKind::Struct) {
+                    self.note_members(name.span, &body.members);
+                }
+            }
+            TypedefTarget::Enum(EnumBody { tag: None, items, .. }) => {
+                if !self.declare_untagged(name, TagKind::Enum) {
+                    return;
+                }
+                // Its enumerators are the typedef's, as hover names them, once its name is read.
+                let text = self.text(name.span).to_string();
+                for item in items {
+                    let declared = self.text(item.name).to_string();
+                    if let Some(e) = self.consts.get_mut(&declared).filter(|e| e.at == item.name) {
+                        e.owner = Some(text.clone());
+                        e.by_typedef = true;
+                    }
+                }
+            }
+        }
+    }
+
+    /// `name` declared a typedef for a `struct` or `enum` with no tag, which takes the name as its own, so
+    /// `struct name` stays undeclared. False where the name is taken.
+    fn declare_untagged(&mut self, name: Token, kind: TagKind) -> bool {
+        if self.taken_typedef(name, None) {
+            return false;
         }
         let text = self.text(name.span).to_string();
-        let same = self.names_tag(&target, &text);
-        let levels = self.levels_below(&target);
+        self.typedefs.insert(text.clone(), self.type_named(name.span));
+        self.untagged.insert(text, kind);
+        true
+    }
+
+    /// The type that the tag or the typedef at `name` names.
+    fn type_named(&self, name: Span) -> TypeExpr {
+        let kind = TypeExprKind::Named { name: self.text(name).to_string(), name_span: name, args: Vec::new() };
+        TypeExpr { kind, span: name }
+    }
+
+    /// `name` declared a typedef for the written type `target`, unless the name is taken.
+    fn declare_alias(&mut self, name: Token, target: &TypeExpr) {
+        if self.taken_typedef(name, Some(target)) {
+            return;
+        }
+        let text = self.text(name.span).to_string();
+        if self.names_tag(target, &text) {
+            self.facts.typedefs.insert(name.span.start, TypedefFate::SameTag);
+        }
+        let levels = self.levels_below(target);
         if levels > 0 {
             self.typedef_levels.insert(text.clone(), levels);
         }
-        let read = self.typedef_target(&target).clone();
-        self.typedefs.insert(text.clone(), read);
-        (!same).then_some(Stmt::TypeAlias { name: text, name_span: name.span, target, span })
+        let read = self.typedef_target(target).clone();
+        self.typedefs.insert(text, read);
     }
 
     /// How many levels of type stand below `ty`'s own, each typedef in it read through: 1 for `list<nat>`.
@@ -956,8 +928,8 @@ impl Parser<'_> {
     }
 
     /// `T name(params) { body }`. Anything else at the top level is refused by what it is; a whole
-    /// prototype is refused as `Stmt::Error`, as there is nothing after it to skip.
-    fn item(&mut self) -> PResult<Stmt> {
+    /// prototype is refused as `Item::Error`, as there is nothing after it to skip.
+    fn item(&mut self) -> PResult<Item> {
         self.wrote_type_param = None;
         let start = self.peek().span.start;
         let t = self.peek();
@@ -974,7 +946,7 @@ impl Parser<'_> {
                     _ => {}
                 }
             }
-            return Ok(Stmt::Error { span: Span::new(start, self.prev_end().max(start)) });
+            return Ok(Item::Error { span: Span::new(start, self.prev_end().max(start)) });
         }
         if !self.at_type() {
             return Err(match t.kind {
@@ -998,29 +970,17 @@ impl Parser<'_> {
         let params_at = self.bump().span;
         let params = self.params()?;
         let close = self.expect(Tok::RParen, "`)`")?;
-        let name_text = self.text(name.span).to_string();
-        if name_text == "main" && !params.is_empty() {
+        if self.text(name.span) == "main" && !params.is_empty() {
             self.record(Diagnostic::error(params_at.merge(close.span), "`main` takes no parameters"));
         }
         if let Some(semi) = self.eat(Tok::Semi) {
             let span = Span::new(start, semi.span.end);
             self.record(unsupported(span, "a function prototype"));
-            return Ok(Stmt::Error { span });
+            return Ok(Item::Error { span });
         }
         let body = self.block()?;
         let span = Span::new(start, body.span.end);
-        let type_params =
-            self.wrote_type_param.take().map(|span| TypeParam { name: LIBRARY_TYPE_PARAM.to_string(), span });
-        Ok(Stmt::Fn {
-            starts_run: false,
-            name: name_text,
-            params,
-            body,
-            name_span: name.span,
-            span,
-            type_params: type_params.into_iter().collect(),
-            ret: Some(ret),
-        })
+        Ok(Item::Fn(Function { ret, name: name.span, params, body, type_param: self.wrote_type_param.take(), span }))
     }
 
     fn params(&mut self) -> PResult<Vec<Param>> {
@@ -1035,7 +995,7 @@ impl Parser<'_> {
             if let Some(b) = self.eat(Tok::LBracket) {
                 return Err(unsupported_hint(b.span, "an array", string_hint(&ty)));
             }
-            params.push(Param { name: self.text(name.span).to_string(), span: name.span, ty: Some(ty), pattern: None });
+            params.push(Param { ty, name: name.span });
             if self.eat(Tok::Comma).is_none() {
                 return Ok(params);
             }
@@ -1109,9 +1069,10 @@ impl Parser<'_> {
         self.peek_at(next).kind == Tok::Ident && self.peek_at(next + 1).kind == Tok::LParen
     }
 
-    /// `nat`, `char`, `bool` or `list<T>`. A reserved type word, or `string`, is refused and read as a type
-    /// left to inference, so the declaration it starts still binds its name for navigation.
-    fn ty(&mut self) -> PResult<TypeExpr> {
+    /// `nat`, `int`, `char`, `bool`, `list<T>`, `struct tag`, `enum tag`, a typedef's name, or in a library file
+    /// `T`. A reserved type word, or `string`, is refused and read as a type left to inference, so the declaration
+    /// it starts still binds its name for navigation.
+    fn ty(&mut self) -> PResult<Type> {
         self.descend();
         let r = self.ty_inner();
         self.depth -= 1;
@@ -1122,59 +1083,41 @@ impl Parser<'_> {
         Ok(ty)
     }
 
-    fn ty_inner(&mut self) -> PResult<TypeExpr> {
+    fn ty_inner(&mut self) -> PResult<Type> {
         if self.depth > self.depth_limit {
             return Err(Diagnostic::error(self.peek().span, "type nested too deeply"));
         }
         let t = self.peek();
-        let named = |name: &str, args| TypeExprKind::Named { name: name.to_string(), name_span: t.span, args };
         match t.kind {
-            Tok::NatTy => {
-                self.bump();
-                Ok(TypeExpr { kind: named("Nat", Vec::new()), span: t.span })
-            }
-            Tok::IntTy => {
-                self.bump();
-                Ok(TypeExpr { kind: named("Int", Vec::new()), span: t.span })
-            }
-            // The tree keeps the written word, which typeck reads as `Int` and hover writes back.
-            Tok::CharTy => {
-                self.bump();
-                Ok(TypeExpr { kind: named("char", Vec::new()), span: t.span })
-            }
+            Tok::NatTy => Ok(self.one_word(TypeKind::Nat)),
+            Tok::IntTy => Ok(self.one_word(TypeKind::Int)),
+            Tok::CharTy => Ok(self.one_word(TypeKind::Char)),
+            Tok::BoolTy => Ok(self.one_word(TypeKind::Bool)),
             Tok::Ident if self.library && self.text(t.span) == LIBRARY_TYPE_PARAM => {
-                self.bump();
                 self.wrote_type_param.get_or_insert(t.span);
-                Ok(TypeExpr { kind: named(LIBRARY_TYPE_PARAM, Vec::new()), span: t.span })
+                Ok(self.one_word(TypeKind::Name))
             }
-            // The tree keeps the typedef's name, as it does `char`'s, and typeck reads it through.
-            // It costs the levels that type would cost written out, so a chain of typedefs, each a list of
+            // It costs the levels its type would cost written out, so a chain of typedefs, each a list of
             // the one before, meets the cap a nested `list<…>` does. Past it the type is left to inference,
             // so the name it declares is not then reported as unknown.
             Tok::Ident if self.typedefs.contains_key(self.text(t.span)) => {
-                self.bump();
-                let name = self.text(t.span);
-                if self.depth + self.typedef_levels.get(name).copied().unwrap_or(0) > self.depth_limit {
+                let levels = self.typedef_levels.get(self.text(t.span)).copied().unwrap_or(0);
+                if self.depth + levels > self.depth_limit {
                     self.record(Diagnostic::error(t.span, "type nested too deeply"));
-                    return Ok(TypeExpr { kind: TypeExprKind::Infer, span: t.span });
+                    return Ok(self.one_word(TypeKind::Refused));
                 }
-                Ok(TypeExpr { kind: named(name, Vec::new()), span: t.span })
+                Ok(self.one_word(TypeKind::Name))
             }
             Tok::Ident if self.text(t.span) == "string" => {
-                self.bump();
                 self.record(unsupported_hint(t.span, "`string`", ": use `list<char>`"));
-                Ok(TypeExpr { kind: TypeExprKind::Infer, span: t.span })
-            }
-            Tok::BoolTy => {
-                self.bump();
-                Ok(TypeExpr { kind: named("Bool", Vec::new()), span: t.span })
+                Ok(self.one_word(TypeKind::Refused))
             }
             Tok::ListTy => {
                 self.bump();
                 self.expect(Tok::Lt, "`<` after `list`")?;
-                let item = self.ty()?;
+                let item = Box::new(self.ty()?);
                 let close = self.expect(Tok::Gt, "`>`")?;
-                Ok(TypeExpr { kind: named("List", vec![item]), span: t.span.merge(close.span) })
+                Ok(Type { kind: TypeKind::List { word: t.span, item }, span: t.span.merge(close.span) })
             }
             Tok::Void => Err(unsupported(t.span, "`void`")),
             Tok::Struct | Tok::Enum => {
@@ -1207,10 +1150,11 @@ impl Parser<'_> {
                     }
                     None => self.record(Diagnostic::error(tag.span, format!("no `{word} {name}` is declared"))),
                 }
-                Ok(TypeExpr {
-                    kind: TypeExprKind::Named { name, name_span: tag.span, args: Vec::new() },
-                    span: t.span.merge(tag.span),
-                })
+                let written = match kind {
+                    TagKind::Struct => TypeKind::Struct { tag: tag.span },
+                    TagKind::Enum => TypeKind::Enum { tag: tag.span },
+                };
+                Ok(Type { kind: written, span: t.span.merge(tag.span) })
             }
             Tok::Reserved if TYPE_WORDS.contains(&self.text(t.span)) => {
                 let word = self.text(t.span).to_string();
@@ -1224,16 +1168,21 @@ impl Parser<'_> {
                 if matches!(self.peek().kind, Tok::NatTy | Tok::IntTy | Tok::CharTy | Tok::BoolTy | Tok::ListTy) {
                     return self.ty_inner();
                 }
-                Ok(TypeExpr { kind: TypeExprKind::Infer, span })
+                Ok(Type { kind: TypeKind::Refused, span })
             }
             Tok::Reserved => Err(unsupported(t.span, &format!("`{}`", self.text(t.span)))),
             _ => Err(Diagnostic::error(t.span, format!("expected a type, found `{}`", self.text(t.span)))),
         }
     }
 
+    /// The token at the cursor, taken as a whole type.
+    fn one_word(&mut self, kind: TypeKind) -> Type {
+        Type { kind, span: self.bump().span }
+    }
+
     // Statements.
 
-    /// `{ statements }`, with no tail: a C block has no value.
+    /// `{ statements }`.
     fn block(&mut self) -> PResult<Block> {
         let open = self.expect(Tok::LBrace, "`{`")?;
         self.descend();
@@ -1243,12 +1192,18 @@ impl Parser<'_> {
         }
         let mut stmts = Vec::new();
         while !self.at(Tok::RBrace) && !self.at(Tok::Eof) {
-            self.stmt(&mut stmts);
+            stmts.push(self.stmt());
         }
         self.depth -= 1;
-        // An unclosed block keeps what it holds, as a file being typed has one: navigation reads its
-        // names. Each block left open at the end reports the one missing `}` once.
-        let close = match self.expect(Tok::RBrace, "`}`") {
+        // An unclosed block keeps what it holds, as a file being typed has one: navigation reads its names.
+        let close = self.close_brace();
+        Ok(Block { stmts, span: open.span.merge(close) })
+    }
+
+    /// The `}` at the cursor, or where it is missing, no width after the last token. Each block or `switch` left
+    /// open at the end reports the one missing `}` once.
+    fn close_brace(&mut self) -> Span {
+        match self.expect(Tok::RBrace, "`}`") {
             Ok(t) => t.span,
             Err(d) => {
                 if self.diags.last() != Some(&d) {
@@ -1256,69 +1211,51 @@ impl Parser<'_> {
                 }
                 Span::new(self.prev_end(), self.prev_end())
             }
-        };
-        Ok(Block { stmts, tail: None, span: open.span.merge(close) })
+        }
     }
 
-    /// One statement onto `out`, recovering: what cannot be read becomes `Stmt::Error`. An empty `;`
-    /// adds none, and a declaration of several variables one `Let` each.
-    fn stmt(&mut self, out: &mut Vec<Stmt>) {
+    /// One statement, recovering: what cannot be read becomes `StmtKind::Error`.
+    fn stmt(&mut self) -> Stmt {
         let start = self.peek().span.start;
         match self.stmt_inner() {
-            Ok(read) => out.extend(read),
+            Ok(kind) => Stmt { kind, span: Span::new(start, self.prev_end()) },
             Err(d) => {
                 self.record(d);
                 let mut span = self.skip(start, false);
                 if span.start == span.end && !self.at(Tok::RBrace) {
                     span = span.merge(self.bump().span);
                 }
-                out.push(Stmt::Error { span });
+                Stmt { kind: StmtKind::Error, span }
             }
         }
     }
 
-    /// A statement used as a body: a block as it is, anything else alone in a block of its own.
-    fn body(&mut self) -> PResult<Block> {
+    /// A statement used as a body: a block, or anything else without braces, which costs the level a block
+    /// does, as it is lowered to one.
+    fn body(&mut self) -> PResult<Body> {
         if self.at(Tok::LBrace) {
-            return self.block();
+            return Ok(Body::Block(self.block()?));
         }
-        let at = self.peek().span;
         self.descend();
         if self.depth > self.depth_limit {
             self.depth -= 1;
-            return Err(Diagnostic::error(at, "block nested too deeply"));
+            return Err(Diagnostic::error(self.peek().span, "block nested too deeply"));
         }
-        let mut stmts = Vec::new();
-        self.stmt(&mut stmts);
+        let only = Box::new(self.stmt());
         self.depth -= 1;
-        let span = match (stmts.first(), stmts.last()) {
-            (Some(first), Some(last)) => first.span().merge(last.span()),
-            _ => Span::new(at.start, at.start),
-        };
-        Ok(Block { stmts, tail: None, span })
+        Ok(Body::Bare(only))
     }
 
-    fn stmt_inner(&mut self) -> PResult<Vec<Stmt>> {
+    fn stmt_inner(&mut self) -> PResult<StmtKind> {
         let t = self.peek();
-        let s = match t.kind {
+        Ok(match t.kind {
             Tok::Semi => {
                 self.bump();
-                return Ok(Vec::new());
+                StmtKind::Empty
             }
-            Tok::LBrace => {
-                let block = self.block()?;
-                let span = block.span;
-                Stmt::Expr(Expr::Block { block: Box::new(block), span })
-            }
+            Tok::LBrace => StmtKind::Block(self.block()?),
             Tok::If => self.if_stmt()?,
-            Tok::While => {
-                self.bump();
-                self.expect(Tok::LParen, "`(` after `while`")?;
-                let cond = self.expr_without_comma()?;
-                self.expect(Tok::RParen, "`)`")?;
-                let body = self.body()?;
-                Stmt::While { cond, span: t.span.merge(body.span), body }
-            }
+            Tok::While => self.while_stmt()?,
             Tok::For => self.for_stmt()?,
             Tok::Do => self.do_stmt()?,
             Tok::Switch => self.switch_stmt()?,
@@ -1327,62 +1264,60 @@ impl Parser<'_> {
             }
             Tok::Return => {
                 self.bump();
-                let value = if self.at(Tok::Semi) { None } else { Some(Box::new(self.expr_without_comma()?)) };
-                let semi = self.expect(Tok::Semi, "`;`")?;
-                Stmt::Expr(Expr::Return { value, span: t.span.merge(semi.span) })
+                let value = if self.at(Tok::Semi) { None } else { Some(self.expr_without_comma()?) };
+                self.expect(Tok::Semi, "`;`")?;
+                StmtKind::Return(value)
             }
             Tok::Break | Tok::Continue => {
                 self.bump();
-                let semi = self.expect(Tok::Semi, "`;`")?;
-                let span = t.span.merge(semi.span);
-                Stmt::Expr(if t.kind == Tok::Break {
-                    Expr::Break { value: None, span }
-                } else {
-                    Expr::Continue { span }
-                })
+                self.expect(Tok::Semi, "`;`")?;
+                if t.kind == Tok::Break { StmtKind::Break } else { StmtKind::Continue }
             }
             Tok::Directive => return Err(unsupported(t.span, "a `#` line")),
             Tok::Else => return Err(Diagnostic::error(t.span, "`else` without an `if`")),
             Tok::Typedef => return Err(Diagnostic::error(t.span, "a `typedef` is declared at the top level only")),
             _ if self.at_type() => {
-                let mut read = self.decl()?;
-                let semi = self.expect(Tok::Semi, "`;`")?;
-                if let Some(last) = read.pop() {
-                    read.push(through(last, semi.span));
-                }
-                return Ok(read);
+                let decl = self.decl()?;
+                self.expect(Tok::Semi, "`;`")?;
+                StmtKind::Decl(decl)
             }
             Tok::Reserved => return Err(unsupported(t.span, &format!("`{}`", self.text(t.span)))),
             _ => {
-                let s = self.simple()?;
-                let semi = self.expect(Tok::Semi, "`;`")?;
-                through(s, semi.span)
+                let simple = self.simple()?;
+                self.expect(Tok::Semi, "`;`")?;
+                StmtKind::Simple(simple)
             }
-        };
-        Ok(vec![s])
+        })
     }
 
-    fn if_stmt(&mut self) -> PResult<Stmt> {
-        let kw = self.bump();
+    fn if_stmt(&mut self) -> PResult<StmtKind> {
+        self.bump();
         self.expect(Tok::LParen, "`(` after `if`")?;
         let cond = self.expr_without_comma()?;
         self.expect(Tok::RParen, "`)`")?;
-        let then_blk = self.body()?;
-        let else_blk = if self.eat(Tok::Else).is_some() { Some(self.body()?) } else { None };
-        let end = else_blk.as_ref().map_or(then_blk.span, |b| b.span);
-        Ok(Stmt::Expr(Expr::If { cond: Box::new(cond), then_blk, else_blk, else_if: false, span: kw.span.merge(end) }))
+        let then = self.body()?;
+        let other = if self.eat(Tok::Else).is_some() { Some(self.body()?) } else { None };
+        Ok(StmtKind::If { cond, then, other })
+    }
+
+    fn while_stmt(&mut self) -> PResult<StmtKind> {
+        self.bump();
+        self.expect(Tok::LParen, "`(` after `while`")?;
+        let cond = self.expr_without_comma()?;
+        self.expect(Tok::RParen, "`)`")?;
+        Ok(StmtKind::While { cond, body: self.body()? })
     }
 
     /// `for (init; cond; step) body`, each clause optional.
-    fn for_stmt(&mut self) -> PResult<Stmt> {
-        let kw = self.bump();
+    fn for_stmt(&mut self) -> PResult<StmtKind> {
+        self.bump();
         self.expect(Tok::LParen, "`(` after `for`")?;
         let init = if self.at(Tok::Semi) {
-            Vec::new()
+            None
         } else if self.at_type() {
-            self.decl()?
+            Some(Box::new(ForInit::Decl(self.decl()?)))
         } else {
-            vec![self.simple()?]
+            Some(Box::new(ForInit::Simple(self.simple()?)))
         };
         self.expect(Tok::Semi, "`;`")?;
         let cond = if self.at(Tok::Semi) { None } else { Some(self.expr_without_comma()?) };
@@ -1395,36 +1330,28 @@ impl Parser<'_> {
             Some(Box::new(self.simple()?))
         };
         self.expect(Tok::RParen, "`)`")?;
-        let body = self.body()?;
-        Ok(Stmt::StepLoop { init, cond, step, span: kw.span.merge(body.span), body, body_first: false })
+        Ok(StmtKind::For { init, cond, step, body: self.body()? })
     }
 
-    /// `do body while (cond);`: a `StepLoop` whose body runs before the first test.
-    fn do_stmt(&mut self) -> PResult<Stmt> {
-        let kw = self.bump();
+    /// `do body while (cond);`
+    fn do_stmt(&mut self) -> PResult<StmtKind> {
+        self.bump();
         let body = self.body()?;
         self.expect(Tok::While, "`while` after the body of `do`")?;
         self.expect(Tok::LParen, "`(` after `while`")?;
         let cond = self.expr_without_comma()?;
         self.expect(Tok::RParen, "`)`")?;
-        let semi = self.expect(Tok::Semi, "`;`")?;
-        Ok(Stmt::StepLoop {
-            init: Vec::new(),
-            cond: Some(cond),
-            step: None,
-            body,
-            span: kw.span.merge(semi.span),
-            body_first: true,
-        })
+        self.expect(Tok::Semi, "`;`")?;
+        Ok(StmtKind::Do { body, cond })
     }
 
-    /// `T a = value` or `T a = value, b = value`, without its `;`: one `Let` for each name, in order, so
-    /// each value sees the names before it. A name after the first writes no type of its own, so its
-    /// type is `T` again at no width, the span holding one mention of `T`.
-    fn decl(&mut self) -> PResult<Vec<Stmt>> {
+    /// `T a = value` or `T a = value, b = value`, without its `;`.
+    fn decl(&mut self) -> PResult<Decl> {
         let start = self.peek().span.start;
         let ty = self.ty()?;
-        let mut read = Vec::new();
+        // `init` asks what the type holds by the name the shared tree gives it.
+        let shared = self.lower().ty(&ty);
+        let mut names = Vec::new();
         loop {
             if let Some(star) = self.eat(Tok::Star) {
                 return Err(Diagnostic::error(
@@ -1450,26 +1377,15 @@ impl Parser<'_> {
                     self.expect(Tok::Assign, "`=`")?;
                 }
             }
-            let (ty, start) =
-                if read.is_empty() { (ty.clone(), start) } else { (unwritten(&ty, name.span.start), name.span.start) };
-            let value = self.init(Some(&ty))?;
-            let span = Span::new(start, value.span().end);
-            read.push(Stmt::Let {
-                name: self.text(name.span).to_string(),
-                mutable: false,
-                value,
-                name_span: name.span,
-                span,
-                ty: Some(ty),
-            });
+            names.push(Declarator { name: name.span, value: self.init(Some(&shared))? });
             if self.eat(Tok::Comma).is_none() {
-                return Ok(read);
+                return Ok(Decl { start, ty, names });
             }
         }
     }
 
     /// An assignment, an increment or decrement, or an expression, without its `;`.
-    fn simple(&mut self) -> PResult<Stmt> {
+    fn simple(&mut self) -> PResult<Simple> {
         let s = self.simple_inner()?;
         if let Some(c) = self.eat(Tok::Comma) {
             return Err(unsupported(c.span, "the comma operator"));
@@ -1477,7 +1393,7 @@ impl Parser<'_> {
         Ok(s)
     }
 
-    fn simple_inner(&mut self) -> PResult<Stmt> {
+    fn simple_inner(&mut self) -> PResult<Simple> {
         let t = self.peek();
         if matches!(t.kind, Tok::PlusPlus | Tok::MinusMinus) {
             self.bump();
@@ -1499,15 +1415,7 @@ impl Parser<'_> {
                     self.bump();
                     let value = self.expr()?;
                     let op = if let Tok::OpAssign(op) = next.kind { Some(op) } else { None };
-                    let span = t.span.merge(value.span());
-                    return Ok(Stmt::Assign {
-                        target: self.text(t.span).to_string(),
-                        path,
-                        value,
-                        op,
-                        target_span: t.span,
-                        span,
-                    });
+                    return Ok(Simple::Assign { target: t.span, path, op, value });
                 }
                 Tok::PlusPlus | Tok::MinusMinus => {
                     self.bump();
@@ -1522,12 +1430,12 @@ impl Parser<'_> {
                 _ => {}
             }
         }
-        Ok(Stmt::Expr(self.expr()?))
+        Ok(Simple::Expr(self.expr()?))
     }
 
     /// The members after a stored-into `name`, the `.` before each taken: `[a, b]` for `x.a.b`. An
     /// enumerator is a constant, so it is refused here.
-    fn path(&mut self, name: Token) -> PResult<Vec<Param>> {
+    fn path(&mut self, name: Token) -> PResult<Vec<Span>> {
         let text = self.text(name.span);
         if let Some(e) = self.consts.get(text) {
             let msg = format!("`{text}` is an enumerator of {} and cannot be assigned", e.owner_text());
@@ -1542,34 +1450,23 @@ impl Parser<'_> {
                 return Err(Diagnostic::error(member.span, "field path nested too deeply"));
             }
             depth += 1;
-            path.push(Param { name: self.text(member.span).to_string(), span: member.span, ty: None, pattern: None });
+            path.push(member.span);
         }
         Ok(path)
     }
 
-    /// `x++`, `++x`, `x--` or `--x`, `x` maybe a member path: `x += 1` or `x -= 1`, the `1` at the
-    /// operator.
-    fn step_by_one(&self, op: Token, name: Token, path: Vec<Param>) -> PResult<Stmt> {
+    /// `x++`, `++x`, `x--` or `--x`, `x` maybe a member path, all of it taken.
+    fn step_by_one(&self, op: Token, name: Token, path: Vec<Span>) -> PResult<Simple> {
         if self.binary_op().is_some() || self.refused_infix(self.peek()).is_some() || self.at(Tok::Question) {
             return Err(self.statement_only(op));
         }
-        let bin = if op.kind == Tok::PlusPlus { BinOp::Add } else { BinOp::Sub };
-        let target = path.last().map_or(name.span, |m| name.span.merge(m.span));
-        Ok(Stmt::Assign {
-            target: self.text(name.span).to_string(),
-            path,
-            value: Expr::Nat { value: 1, span: op.span },
-            op: Some(bin),
-            target_span: name.span,
-            span: op.span.merge(target),
-        })
+        let by = if op.kind == Tok::PlusPlus { BinOp::Add } else { BinOp::Sub };
+        Ok(Simple::Step { op: by, op_span: op.span, target: name.span, path })
     }
 
-    /// `switch (e) { case 1: case A: …; break; default: … }`: a `Match` on `e`, a `nat`, with an arm for
-    /// each section in source order, stacked labels an `Or`, and `default`, or an empty wildcard just
-    /// before the `}`, last. Each section but the last ends in `break;`, dropped here, or leaves on
-    /// every path; any other `break` that would leave the `switch` is refused.
-    fn switch_stmt(&mut self) -> PResult<Stmt> {
+    /// `switch (e) { case 1: case A: …; break; default: … }`, `e` an `int` or a `nat`. Each section but the
+    /// last ends in `break;` or leaves on every path; any other `break` that would leave the `switch` is refused.
+    fn switch_stmt(&mut self) -> PResult<StmtKind> {
         self.with_expanded_depth("`switch` nested too deeply", Self::switch_inner)
     }
 
@@ -1583,7 +1480,7 @@ impl Parser<'_> {
         result
     }
 
-    fn switch_inner(&mut self) -> PResult<Stmt> {
+    fn switch_inner(&mut self) -> PResult<StmtKind> {
         let kw = self.bump();
         self.expect(Tok::LParen, "`(` after `switch`")?;
         let scrutinee = self.expr_without_comma()?;
@@ -1596,203 +1493,137 @@ impl Parser<'_> {
         }
         let mut sections: Vec<Section> = Vec::new();
         let mut seen: HashSet<i128> = HashSet::new();
-        let mut default: Option<Span> = None;
+        let mut default = false;
         while !self.at(Tok::RBrace) && !self.at(Tok::Eof) {
-            let t = self.peek();
-            if !matches!(t.kind, Tok::Case | Tok::Default) {
-                // A bare `;` separates labels and can follow a `break`, even though it does no work.
-                let mut read = Vec::new();
-                self.stmt(&mut read);
-                if read.is_empty() {
-                    let span = t.span;
-                    let block = Box::new(Block { stmts: Vec::new(), tail: None, span });
-                    read.push(Stmt::Expr(Expr::Block { block, span }));
-                }
-                if let Some(section) = sections.last_mut() {
-                    for s in read {
-                        section.span = if section.stmts.is_empty() { s.span() } else { section.span.merge(s.span()) };
-                        section.stmts.push(s);
-                    }
-                } else {
-                    let span = read[0].span().merge(read[read.len() - 1].span());
-                    self.record(Diagnostic::error(
-                        span,
-                        "a statement in a `switch` follows a `case` or `default` label",
-                    ));
-                }
+            if matches!(self.peek().kind, Tok::Case | Tok::Default) {
+                let label = self.label(&mut seen, &mut default);
+                self.add_label(&mut sections, label);
                 continue;
             }
-            self.bump();
-            let label = if t.kind == Tok::Default {
-                if default.is_some() {
-                    self.record(Diagnostic::error(t.span, "a `switch` has one `default`"));
-                } else {
-                    default = Some(t.span);
-                }
-                Label::Default
+            let s = self.stmt();
+            if let Some(section) = sections.last_mut() {
+                section.stmts.push(s);
             } else {
-                let pattern = self.case_label(&mut seen);
-                Label::Case(pattern)
-            };
-            let colon = self.label_colon();
-            let stacked = sections.last().filter(|s| s.stmts.is_empty());
-            let mixes = stacked.is_some_and(|s| {
-                s.labels.iter().any(|(_, l)| matches!(l, Label::Default)) || matches!(label, Label::Default)
-            });
-            if mixes {
-                self.record(Diagnostic::error(t.span, "`default` takes a section of its own, without `case` labels"));
-            }
-            let at = Span::new(colon.end, colon.end);
-            match sections.last_mut() {
-                Some(section) if section.stmts.is_empty() => {
-                    section.labels.push((t.span, label));
-                    section.span = at;
-                }
-                _ => sections.push(Section { labels: vec![(t.span, label)], stmts: Vec::new(), span: at }),
+                let read = self.lower_for_exits().section(&Section { labels: Vec::new(), stmts: vec![s] });
+                self.record(Diagnostic::error(
+                    read[0].span().merge(read[read.len() - 1].span()),
+                    "a statement in a `switch` follows a `case` or `default` label",
+                ));
             }
         }
         self.depth -= 1;
-        let close = match self.expect(Tok::RBrace, "`}`") {
-            Ok(t) => t.span,
-            Err(d) => {
-                if self.diags.last() != Some(&d) {
-                    self.record(d);
-                }
-                Span::new(self.prev_end(), self.prev_end())
-            }
-        };
-        let arms = self.switch_arms(sections, close);
-        let span = kw.span.merge(close);
-        Ok(Stmt::Expr(Expr::Match { scrutinee: Box::new(scrutinee), arms, form: MatchForm::Switch, span }))
-    }
-
-    /// The arms of a `switch` from its sections: fall-through checked in source order, before `default`
-    /// moves last, each section's final `break;` dropped, and an empty wildcard just before the `}` at
-    /// `close` when no section is `default`.
-    fn switch_arms(&mut self, sections: Vec<Section>, close: Span) -> Vec<MatchArm> {
-        let last = sections.len().saturating_sub(1);
-        let mut arms = Vec::new();
-        let mut default_arm = None;
-        for (i, mut section) in sections.into_iter().enumerate() {
-            if matches!(section.stmts.last(), Some(Stmt::Expr(Expr::Break { .. }))) {
-                section.stmts.pop();
-            } else if i < last && crate::exits::falls_through(&section.stmts) {
-                let (kw, label) = &section.labels[0];
-                let word = if matches!(label, Label::Default) { "default" } else { "case" };
-                self.record(Diagnostic::error(
-                    *kw,
-                    format!("this `{word}` falls through to the next; end it with `break;`"),
-                ));
-            }
-            let mut breaks = Vec::new();
-            switch_breaks(&section.stmts, &mut breaks);
-            for at in breaks {
-                self.record(Diagnostic::error(at, "`break` in a `switch` must be the last statement of its `case`"));
-            }
-            let body_span = section.span;
-            let first = section.labels[0].0;
-            let block = Block { stmts: section.stmts, tail: None, span: body_span };
-            let body = Expr::Block { block: Box::new(block), span: body_span };
-            let arm_span = first.merge(body_span);
-            if let Some((kw, _)) = section.labels.iter().find(|(_, l)| matches!(l, Label::Default)) {
-                let arm = MatchArm {
-                    pattern: Pattern { kind: PatternKind::Wildcard, span: *kw },
-                    guard: None,
-                    body,
-                    span: arm_span,
-                };
-                if default_arm.is_none() {
-                    default_arm = Some(arm);
-                } else {
-                    arms.push(arm);
-                }
-                continue;
-            }
-            let mut pats: Vec<Pattern> = section
-                .labels
-                .into_iter()
-                .filter_map(|(_, l)| match l {
-                    Label::Case(p) => p,
-                    Label::Default => None,
-                })
-                .collect();
-            let pattern = match pats.len() {
-                0 => continue,
-                1 => pats.remove(0),
-                _ => {
-                    let span = pats[0].span.merge(pats[pats.len() - 1].span);
-                    Pattern { kind: PatternKind::Or(pats), span }
-                }
-            };
-            arms.push(MatchArm { pattern, guard: None, body, span: arm_span });
+        let close = self.close_brace();
+        for (i, section) in sections.iter().enumerate() {
+            self.check_exits(section, i + 1 == sections.len());
         }
-        arms.push(default_arm.unwrap_or_else(|| {
-            // No `default`: an arm that does nothing, of no width just before the `}`.
-            let at = Span::new(close.start, close.start);
-            let block = Block { stmts: Vec::new(), tail: None, span: at };
-            let body = Expr::Block { block: Box::new(block), span: at };
-            MatchArm { pattern: Pattern { kind: PatternKind::Wildcard, span: at }, guard: None, body, span: at }
-        }));
-        arms
+        let span = kw.span.merge(close);
+        let exits = Self::exits_of(self.lower_for_exits().switch(&scrutinee, &sections, close, span));
+        self.closed.insert(span.start, exits);
+        Ok(StmtKind::Switch { scrutinee, sections, close })
     }
 
-    /// The value after `case`: a decimal number, a character or an enumerator, each once in a `switch`.
-    /// `None` once refused, the refusal recorded.
-    fn case_label(&mut self, seen: &mut HashSet<i128>) -> Option<Pattern> {
-        let first = self.peek();
-        let second = self.peek_at(1);
-        let end = self.pos + 1;
-        let neg_end = self.pos + 2;
-        let label = match self.expr() {
-            // A character's value is its code, which its token does not spell in digits.
-            Ok(Expr::Nat { value, span }) if self.pos == end && first.kind == Tok::Char => {
-                Pattern { kind: PatternKind::Nat(value), span }
+    /// The label at the cursor. `seen` holds the value of each `case` before it in the `switch`, and `default` is
+    /// whether a `default` was.
+    fn label(&mut self, seen: &mut HashSet<i128>, default: &mut bool) -> Label {
+        let kw = self.bump();
+        let kind = if kw.kind == Tok::Default {
+            if std::mem::replace(default, true) {
+                self.record(Diagnostic::error(kw.span, "a `switch` has one `default`"));
             }
-            Ok(Expr::Nat { span, .. }) if self.pos == end => match self.checked_decimal(first) {
-                Ok(value) => Pattern { kind: PatternKind::Nat(value), span },
-                Err(d) => {
-                    self.record(d);
-                    return None;
-                }
-            },
-            Ok(Expr::Neg { ref operand, span })
-                if self.pos == neg_end
-                    && first.kind == Tok::Minus
-                    && matches!(second.kind, Tok::Nat(_))
-                    && matches!(operand.as_ref(), Expr::Nat { .. }) =>
+            LabelKind::Default
+        } else {
+            self.case_label(seen)
+        };
+        Label { kw: kw.span, kind, colon: self.label_colon() }
+    }
+
+    /// `label` onto the last of `sections` where nothing but labels stands in it, or else onto a new one.
+    fn add_label(&mut self, sections: &mut Vec<Section>, label: Label) {
+        let is_default = |l: &Label| matches!(l.kind, LabelKind::Default);
+        let Some(section) = sections.last_mut().filter(|s| s.stmts.is_empty()) else {
+            sections.push(Section { labels: vec![label], stmts: Vec::new() });
+            return;
+        };
+        if is_default(&label) || section.labels.iter().any(is_default) {
+            self.record(Diagnostic::error(label.kw, "`default` takes a section of its own, without `case` labels"));
+        }
+        section.labels.push(label);
+    }
+
+    /// Refuse a `section` that runs into the next, unless it is the `last`, and each `break` in it that would
+    /// leave the `switch` from anywhere but its end.
+    fn check_exits(&mut self, section: &Section, last: bool) {
+        let mut stmts = self.lower_for_exits().section(section);
+        if matches!(stmts.last(), Some(ast::Stmt::Expr(ast::Expr::Break { .. }))) {
+            stmts.pop();
+        } else if !last && crate::exits::falls_through(&stmts) {
+            let first = &section.labels[0];
+            let word = if matches!(first.kind, LabelKind::Default) { "default" } else { "case" };
+            self.record(Diagnostic::error(
+                first.kw,
+                format!("this `{word}` falls through to the next; end it with `break;`"),
+            ));
+        }
+        let mut breaks = Vec::new();
+        switch_breaks(&stmts, &mut breaks);
+        for at in breaks {
+            self.record(Diagnostic::error(at, "`break` in a `switch` must be the last statement of its `case`"));
+        }
+    }
+
+    /// How control leaves `switch`, a lowered one.
+    fn exits_of(switch: ast::Stmt) -> Exits {
+        let span = switch.span();
+        let mut stmts = vec![switch];
+        let falls_through = crate::exits::falls_through(&stmts);
+        // Before a `return`, only a path to a loop keeps a turn of that loop from leaving the function.
+        stmts.push(ast::Stmt::Expr(ast::Expr::Return { value: None, span }));
+        let turn = ast::Block { stmts, tail: None, span };
+        Exits { falls_through, to_loop: !crate::exits::step_loop_exits_on_first_turn(None, &turn, false) }
+    }
+
+    /// The value after `case`: a decimal number, which can be negative, a character or an enumerator, each once in a
+    /// `switch`.
+    fn case_label(&mut self, seen: &mut HashSet<i128>) -> LabelKind {
+        let (first, second, start) = (self.peek(), self.peek_at(1), self.pos);
+        let read = self.expr();
+        let taken = self.pos - start;
+        let constant = match read {
+            Ok(Expr::Char { value: Some(c), span }) if taken == 1 => {
+                Ok((i128::from(u32::from(c)), ConstantKind::Char(c), span))
+            }
+            Ok(Expr::Number { span, .. }) if taken == 1 => {
+                self.checked_decimal(first).map(|n| (i128::from(n), ConstantKind::Number(n), span))
+            }
+            Ok(Expr::Unary { op: UnaryOp::Neg, operand, span })
+                if taken == 2 && matches!(*operand, Expr::Number { .. }) =>
             {
-                match self.checked_signed_decimal(Some(first), second) {
-                    Ok(value) => Pattern { kind: PatternKind::Int(value), span },
-                    Err(d) => {
-                        self.record(d);
-                        return None;
-                    }
-                }
+                let value = self.checked_signed_decimal(Some(first), second);
+                value.map(|n| (i128::from(n), ConstantKind::Negative(n), span))
             }
-            // A refused character, reported by the lexer.
-            Ok(Expr::Error { .. }) if self.pos == end => return None,
-            Ok(Expr::IntConst { ref name, value, span }) if self.pos == end => {
-                Pattern { kind: PatternKind::IntConst { name: name.clone(), value }, span }
+            Ok(Expr::Name { span }) if taken == 1 && self.facts.consts.contains_key(self.text(span)) => {
+                Ok((i128::from(self.facts.consts[self.text(span)].value), ConstantKind::Name, span))
             }
+            // A refused character or string, reported by the lexer.
+            Ok(Expr::Char { value: None, .. }) if taken == 1 => return LabelKind::Refused,
+            Ok(Expr::Str { parts, .. }) if taken == 1 && parts[0].chars.is_none() => return LabelKind::Refused,
             Ok(_) => {
                 let span = Span::new(first.span.start, self.prev_end());
-                self.record(Diagnostic::error(span, "a `case` label is a number, a character or an enumerator"));
-                return None;
+                Err(Diagnostic::error(span, "a `case` label is a number, a character or an enumerator"))
             }
+            Err(d) => Err(d),
+        };
+        let (value, kind, span) = match constant {
+            Ok(read) => read,
             Err(d) => {
                 self.record(d);
-                return None;
+                return LabelKind::Refused;
             }
         };
-        let value = match label.kind {
-            PatternKind::Nat(value) => i128::from(value),
-            PatternKind::Int(value) | PatternKind::IntConst { value, .. } => i128::from(value),
-            _ => return None,
-        };
         if !seen.insert(value) {
-            self.record(Diagnostic::error(label.span, format!("duplicate `case` value `{value}`")));
+            self.record(Diagnostic::error(span, format!("duplicate `case` value `{value}`")));
         }
-        Some(label)
+        LabelKind::Case(Constant { kind, span })
     }
 
     /// The `:` after a label, its span; one missing is reported and the rest of the label skipped.
@@ -1823,7 +1654,8 @@ impl Parser<'_> {
         Ok(expr)
     }
 
-    // Expressions, loosest first: `?:`, `||`, `&&`, `== !=`, `< <= > >=`, `+ -`, `* / %`, then prefix `!`.
+    // Expressions, loosest first: `?:`, `||`, `&&`, `== !=`, `< <= > >=`, `+ -`, `* / %`, then prefix `!`, `-` and
+    // a cast.
 
     fn expr(&mut self) -> PResult<Expr> {
         self.descend();
@@ -1841,9 +1673,9 @@ impl Parser<'_> {
         }
     }
 
-    /// `cond ? a : b`, its `?` at the cursor: an `if` whose blocks hold only a tail, so only the chosen
-    /// value runs. It counts two levels against the nesting cap, as an `if` and its block do, and its
-    /// second value is read by `expr`, so a chain groups to the right.
+    /// `cond ? a : b`, its `?` at the cursor. It counts two levels against the nesting cap: it is lowered to an
+    /// `if` and a block, which count one each. Its second value is read by `expr`, so a chain groups to the
+    /// right.
     fn conditional(&mut self, cond: Expr) -> PResult<Expr> {
         self.bump();
         self.descend();
@@ -1856,38 +1688,34 @@ impl Parser<'_> {
             })
         };
         self.depth -= 1;
-        let (first, second) = r?;
-        let tail = |e: Expr| {
-            let span = e.span();
-            Block { stmts: Vec::new(), tail: Some(Box::new(e)), span }
-        };
-        let span = cond.span().merge(second.span());
-        Ok(Expr::If { cond: Box::new(cond), then_blk: tail(first), else_blk: Some(tail(second)), else_if: false, span })
+        let (then, other) = r?;
+        let span = cond.span().merge(other.span());
+        Ok(Expr::Cond { cond: Box::new(cond), then: Box::new(then), other: Box::new(other), span })
     }
 
-    /// The operator at the cursor, its level (0 loosest) and the tokens it takes.
-    fn binary_op(&self) -> Option<(BinOp, u8)> {
-        let t = self.peek();
-        Some(match t.kind {
-            Tok::OrOr => (BinOp::Or, 0),
-            Tok::AndAnd => (BinOp::And, 1),
-            Tok::EqEq => (BinOp::Eq, 2),
-            Tok::Ne => (BinOp::Ne, 2),
-            Tok::Lt => (BinOp::Lt, 3),
-            Tok::Le => (BinOp::Le, 3),
-            Tok::Gt => (BinOp::Gt, 3),
-            Tok::Ge => (BinOp::Ge, 3),
-            Tok::Plus => (BinOp::Add, 4),
-            Tok::Minus => (BinOp::Sub, 4),
-            Tok::Star => (BinOp::Mul, 5),
-            Tok::Slash => (BinOp::Div, 5),
-            Tok::Percent => (BinOp::Mod, 5),
+    /// The operator at the cursor.
+    fn binary_op(&self) -> Option<BinOp> {
+        Some(match self.peek().kind {
+            Tok::OrOr => BinOp::Or,
+            Tok::AndAnd => BinOp::And,
+            Tok::EqEq => BinOp::Eq,
+            Tok::Ne => BinOp::Ne,
+            Tok::Lt => BinOp::Lt,
+            Tok::Le => BinOp::Le,
+            Tok::Gt => BinOp::Gt,
+            Tok::Ge => BinOp::Ge,
+            Tok::Plus => BinOp::Add,
+            Tok::Minus => BinOp::Sub,
+            Tok::Star => BinOp::Mul,
+            Tok::Slash => BinOp::Div,
+            Tok::Percent => BinOp::Mod,
             _ => return None,
         })
     }
 
     /// Left-associative precedence climbing from `min`. A loop per level, so a long chain at one level
-    /// costs no stack.
+    /// costs no stack. A run of the same level in parentheses on the left joins the chain, as `Expr::Binary`
+    /// asks.
     fn binary(&mut self, min: u8) -> PResult<Expr> {
         let mut lhs = if min > 5 { self.prefix()? } else { self.binary(min + 1)? };
         loop {
@@ -1895,14 +1723,18 @@ impl Parser<'_> {
             if let Some(d) = self.refused_infix(t) {
                 return Err(d);
             }
-            let Some((op, level)) = self.binary_op() else { return Ok(lhs) };
-            if level != min {
-                return Ok(lhs);
-            }
+            let Some(op) = self.binary_op().filter(|op| level(*op) == min) else { return Ok(lhs) };
             self.bump();
-            let rhs = if min >= 5 { self.prefix()? } else { self.binary(min + 1)? };
-            let span = lhs.span().merge(rhs.span());
-            lhs = Expr::Binary { op, lhs: Box::new(lhs), rhs: Box::new(rhs), span };
+            let operand = if min >= 5 { self.prefix()? } else { self.binary(min + 1)? };
+            let whole = lhs.span().merge(operand.span());
+            let link = Link { op, operand };
+            match &mut lhs {
+                Expr::Binary { rest, span, .. } if level(rest[0].op) == min => {
+                    rest.push(link);
+                    *span = whole;
+                }
+                _ => lhs = Expr::Binary { first: Box::new(lhs), rest: vec![link], span: whole },
+            }
         }
     }
 
@@ -1943,13 +1775,13 @@ impl Parser<'_> {
                 self.bump();
                 let operand = self.unary_operand()?;
                 let span = t.span.merge(operand.span());
-                Ok(Expr::Not { operand: Box::new(operand), span })
+                Ok(Expr::Unary { op: UnaryOp::Not, operand: Box::new(operand), span })
             }
             Tok::Minus => {
                 self.bump();
                 let operand = self.unary_operand()?;
                 let span = t.span.merge(self.tokens[self.pos - 1].span);
-                Ok(Expr::Neg { operand: Box::new(operand), span })
+                Ok(Expr::Unary { op: UnaryOp::Neg, operand: Box::new(operand), span })
             }
             // Only `(int)e` and `(nat)e` are casts; a following `{` stays refused in `primary`.
             Tok::LParen
@@ -1963,7 +1795,7 @@ impl Parser<'_> {
                 let target = if ty_tok.kind == Tok::IntTy { CastTarget::Int } else { CastTarget::Nat };
                 let operand = self.unary_operand()?;
                 let span = t.span.merge(self.tokens[self.pos - 1].span);
-                Ok(Expr::Cast { target, operand: Box::new(operand), span })
+                Ok(Expr::Unary { op: UnaryOp::Cast(target), operand: Box::new(operand), span })
             }
             Tok::Plus => Err(unsupported(t.span, "unary `+`")),
             Tok::Star => Err(unsupported(t.span, "a pointer")),
@@ -2012,13 +1844,14 @@ impl Parser<'_> {
                 Ok(m) => m,
                 Err(d) => break Err(d),
             };
-            let span = e.span().merge(member.span);
-            e = Expr::Field {
-                recv: Box::new(e),
-                name: self.text(member.span).to_string(),
-                name_span: member.span,
-                span,
-            };
+            let whole = e.span().merge(member.span);
+            match &mut e {
+                Expr::Fields { names, span, .. } => {
+                    names.push(member.span);
+                    *span = whole;
+                }
+                _ => e = Expr::Fields { base: Box::new(e), names: vec![member.span], span: whole },
+            }
             if let Some(call) = self.eat(Tok::LParen) {
                 break Err(Diagnostic::error(call.span, "only a named function can be called"));
             }
@@ -2061,7 +1894,7 @@ impl Parser<'_> {
             }
             TypeExprKind::Named { name, .. } => {
                 let at = self.peek().span.start;
-                self.designated(name, Span::new(at, at), at)
+                self.designated(name, RecordTy::Context, at)
             }
             _ => self.expr(),
         };
@@ -2084,21 +1917,21 @@ impl Parser<'_> {
         self.tags.get(name) == Some(&TagKind::Struct) || self.untagged.get(name) == Some(&TagKind::Struct)
     }
 
-    /// `{.x = e, .y = e}` at the cursor, a value of `struct tag`: `name_span` is the written tag's, or of no
-    /// width where the declared type supplies it. The members are as written; type checking checks
-    /// each is given once.
-    fn designated(&mut self, tag: &str, name_span: Span, start: usize) -> PResult<Expr> {
+    /// `{.x = e, .y = e}` at the cursor, a value of `struct tag`, which the source says as `ty`. The members
+    /// are as written; type checking checks each is given once.
+    fn designated(&mut self, tag: &str, ty: RecordTy, start: usize) -> PResult<Expr> {
         let open_at = self.pos;
-        self.with_expanded_depth("initializer nested too deeply", |p| p.designated_inner(tag, name_span, start))
-            .inspect_err(|_| {
+        self.with_expanded_depth("initializer nested too deeply", |p| p.designated_inner(tag, ty, start)).inspect_err(
+            |_| {
                 // Past the whole initializer, so the statement's own recovery resumes after it.
                 if self.pos > open_at {
                     self.past_braces(open_at);
                 }
-            })
+            },
+        )
     }
 
-    fn designated_inner(&mut self, tag: &str, name_span: Span, start: usize) -> PResult<Expr> {
+    fn designated_inner(&mut self, tag: &str, ty: RecordTy, start: usize) -> PResult<Expr> {
         let open_at = self.pos;
         let open = self.expect(Tok::LBrace, "`{`")?;
         let types = self.members.get(tag).cloned().unwrap_or_default();
@@ -2114,10 +1947,10 @@ impl Parser<'_> {
                 _ => {}
             }
             self.expect(Tok::Assign, "`=`")?;
-            let name = self.text(member.span).to_string();
-            let ty = types.iter().find(|(n, _)| *n == name).map(|(_, ty)| ty.clone());
-            let value = self.init(ty.as_ref())?;
-            fields.push(FieldInit { name, name_span: member.span, value, shorthand: false });
+            let name = self.text(member.span);
+            let of_member = types.iter().find(|(n, _)| n == name).map(|(_, ty)| ty);
+            let value = self.init(of_member)?;
+            fields.push(Designator { name: member.span, value });
             if self.eat(Tok::Comma).is_none() {
                 break;
             }
@@ -2126,8 +1959,8 @@ impl Parser<'_> {
         if fields.is_empty() {
             return Err(self.name_each_member(tag, open_at));
         }
-        let span = Span::new(start, close.span.end).merge(open.span);
-        Ok(Expr::RecordLit { name: tag.to_string(), name_span, fields, base: None, written: None, span })
+        self.facts.records.insert(open.span.start, tag.to_string());
+        Ok(Expr::Record { ty, open: open.span.start, fields, span: Span::new(start, close.span.end) })
     }
 
     /// The end of the braces opened by the `{` at token `open`, and the cursor moved past them, so a
@@ -2171,33 +2004,20 @@ impl Parser<'_> {
         (scanned.diags.is_empty() && one).then_some(scanned.chars)
     }
 
-    /// Each character as its code, at its own span.
-    fn codes(chars: &[(char, Span)]) -> Vec<Expr> {
-        chars.iter().map(|(c, span)| Expr::Nat { value: u64::from(u32::from(*c)), span: *span }).collect()
-    }
-
-    /// The character or string literal `t`, already taken. A character is its code, as in C. A string is
-    /// the list of its characters' codes, with no terminating zero, each item at the source that spells
-    /// it, and the string literals right after it join it, as C joins them. A refused literal, reported
-    /// by the lexer, stands as an error with no value.
+    /// The character or string literal `t`, already taken. The string literals right after a string join it,
+    /// as C joins them.
     fn literal_expr(&mut self, t: Token) -> Expr {
         if t.kind == Tok::Char {
-            return match self.literal(t).as_deref() {
-                Some([(c, _)]) => Expr::Nat { value: u64::from(u32::from(*c)), span: t.span },
-                _ => Expr::Error { span: t.span },
-            };
+            let value = self.literal(t).and_then(|chars| chars.first().map(|(c, _)| *c));
+            return Expr::Char { value, span: t.span };
         }
         let mut span = t.span;
-        let mut items = self.literal(t).map(|chars| Self::codes(&chars));
+        let mut parts = vec![StrPart { chars: self.literal(t) }];
         while let Some(next) = self.eat(Tok::Str) {
             span = span.merge(next.span);
-            let more = self.literal(next).map(|chars| Self::codes(&chars));
-            items = items.zip(more).map(|(mut items, more)| {
-                items.extend(more);
-                items
-            });
+            parts.push(StrPart { chars: self.literal(next) });
         }
-        items.map_or(Expr::Error { span }, |items| Expr::List { items, span })
+        Expr::Str { parts, span }
     }
 
     /// `(struct t){ … }` or `(point){ … }` after the `(` at `open`: a compound literal, a struct's value
@@ -2212,10 +2032,11 @@ impl Parser<'_> {
             return Some(self.with_expanded_depth("initializer nested too deeply", |p| {
                 let ty = p.ty()?;
                 p.bump();
-                let TypeExprKind::Named { name, name_span, .. } = ty.kind else {
+                let TypeKind::Struct { tag } = ty.kind else {
                     return Err(unsupported(open, "a cast"));
                 };
-                p.designated(&name, name_span, open.start)
+                let name = p.text(tag).to_string();
+                p.designated(&name, RecordTy::Struct { tag }, open.start)
             }));
         }
         // `(point){ … }`, through a typedef that names a struct.
@@ -2229,26 +2050,10 @@ impl Parser<'_> {
             && self.is_struct(name)
         {
             let name = name.clone();
-            // The written name is the struct's own only when the typedef is its tag or names it
-            // untagged; any other alias names its struct at no width, and is a mention of itself.
-            let (name_span, written) = if name == self.text(alias.span) {
-                (alias.span, None)
-            } else {
-                let kind = TypeExprKind::Named {
-                    name: self.text(alias.span).to_string(),
-                    name_span: alias.span,
-                    args: Vec::new(),
-                };
-                (Span::new(alias.span.start, alias.span.start), Some(TypeExpr { kind, span: alias.span }))
-            };
             return Some(self.with_expanded_depth("initializer nested too deeply", |p| {
                 p.bump();
                 p.bump();
-                let mut literal = p.designated(&name, name_span, open.start)?;
-                if let Expr::RecordLit { written: slot, .. } = &mut literal {
-                    *slot = written;
-                }
-                Ok(literal)
+                p.designated(&name, RecordTy::Alias(alias.span), open.start)
             }));
         }
         None
@@ -2261,23 +2066,19 @@ impl Parser<'_> {
             self.bump();
         }
         match t.kind {
-            Tok::Nat(value) => Ok(Expr::Nat { value, span: t.span }),
+            Tok::Nat(value) => Ok(Expr::Number { value, span: t.span }),
             Tok::True | Tok::False => Ok(Expr::Bool { value: t.kind == Tok::True, span: t.span }),
             Tok::Ident => {
                 let name = self.text(t.span);
                 if self.typedefs.contains_key(name) {
                     return Err(Diagnostic::error(t.span, format!("a type cannot stand in an expression: `{name}`")));
                 }
-                if let Some(e) = self.consts.get(name) {
-                    if self.at(Tok::LParen) {
-                        let msg = format!("`{name}` is an enumerator of {}, not a function", e.owner_text());
-                        return Err(Diagnostic::error(t.span, msg));
-                    }
-                    return Ok(Expr::IntConst { name: name.to_string(), value: e.value, span: t.span });
-                }
-                let var = Expr::Var { name: name.to_string(), span: t.span };
                 if !self.at(Tok::LParen) {
-                    return Ok(var);
+                    return Ok(Expr::Name { span: t.span });
+                }
+                if let Some(e) = self.consts.get(name) {
+                    let msg = format!("`{name}` is an enumerator of {}, not a function", e.owner_text());
+                    return Err(Diagnostic::error(t.span, msg));
                 }
                 self.bump();
                 let mut args = Vec::new();
@@ -2290,11 +2091,10 @@ impl Parser<'_> {
                     }
                 }
                 let close = self.expect(Tok::RParen, "`)` or `,`")?;
-                let call = Expr::Call { callee: Box::new(var), args, span: t.span.merge(close.span) };
                 if let Some(again) = self.eat(Tok::LParen) {
                     return Err(Diagnostic::error(again.span, "only a named function can be called"));
                 }
-                Ok(call)
+                Ok(Expr::Call { name: t.span, args, span: t.span.merge(close.span) })
             }
             Tok::LParen => {
                 if let Some(literal) = self.compound_literal(t.span) {
@@ -2338,55 +2138,36 @@ impl Parser<'_> {
     }
 }
 
+/// The level `op` binds at, 0 the loosest.
+fn level(op: BinOp) -> u8 {
+    match op {
+        BinOp::Or => 0,
+        BinOp::And => 1,
+        BinOp::Eq | BinOp::Ne => 2,
+        BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => 3,
+        // `Concat` is rxML's: no rxC token reads as it.
+        BinOp::Add | BinOp::Sub | BinOp::Concat => 4,
+        BinOp::Mul | BinOp::Div | BinOp::Mod => 5,
+    }
+}
+
 /// The span of each `break` in `stmts` that would leave the `switch` they stand in: one in a nested
-/// loop leaves that loop, and a nested `switch`, already a `Match`, has had its own taken. Recursive
-/// over nested blocks, bounded by the parser's `MAX_PARSE_DEPTH`.
-fn switch_breaks(stmts: &[Stmt], out: &mut Vec<Span>) {
+/// loop leaves that loop, and a nested `switch` is a stand-in with no `break` in it. Recursive over
+/// nested blocks, bounded by the parser's `MAX_PARSE_DEPTH`.
+fn switch_breaks(stmts: &[ast::Stmt], out: &mut Vec<Span>) {
     for s in stmts {
-        let Stmt::Expr(e) = s else { continue };
+        let ast::Stmt::Expr(e) = s else { continue };
         match e {
-            Expr::Break { span, .. } => out.push(*span),
-            Expr::If { then_blk, else_blk, .. } => {
+            ast::Expr::Break { span, .. } => out.push(*span),
+            ast::Expr::If { then_blk, else_blk, .. } => {
                 switch_breaks(&then_blk.stmts, out);
                 if let Some(b) = else_blk {
                     switch_breaks(&b.stmts, out);
                 }
             }
-            Expr::Block { block, .. } => switch_breaks(&block.stmts, out),
+            ast::Expr::Block { block, .. } => switch_breaks(&block.stmts, out),
             _ => {}
         }
-    }
-}
-
-/// `ty` written again where no source writes it: every span at no width at `at`.
-fn unwritten(ty: &TypeExpr, at: usize) -> TypeExpr {
-    let none = Span::new(at, at);
-    let kind = match &ty.kind {
-        TypeExprKind::Named { name, args, .. } => TypeExprKind::Named {
-            name: name.clone(),
-            name_span: none,
-            args: args.iter().map(|a| unwritten(a, at)).collect(),
-        },
-        TypeExprKind::Tuple(items) => TypeExprKind::Tuple(items.iter().map(|a| unwritten(a, at)).collect()),
-        TypeExprKind::Fun { params, ret } => TypeExprKind::Fun {
-            params: params.iter().map(|a| unwritten(a, at)).collect(),
-            ret: Box::new(unwritten(ret, at)),
-        },
-        TypeExprKind::Infer => TypeExprKind::Infer,
-    };
-    TypeExpr { kind, span: none }
-}
-
-/// `s` with its span carried through `end`, the `;` that closes it.
-fn through(s: Stmt, end: Span) -> Stmt {
-    match s {
-        Stmt::Let { name, mutable, value, name_span, span, ty } => {
-            Stmt::Let { name, mutable, value, name_span, span: span.merge(end), ty }
-        }
-        Stmt::Assign { target, path, value, op, target_span, span } => {
-            Stmt::Assign { target, path, value, op, target_span, span: span.merge(end) }
-        }
-        other => other,
     }
 }
 
@@ -2460,6 +2241,27 @@ mod tests {
             ("bool main() { return 1 + 1 == 2 && 3 > 2; }", Value::Bool(true)),
         ] {
             assert_eq!(value(src), want, "{src}");
+        }
+    }
+
+    /// The shared tree is the same however a run is split, so only the parser's own tree shows it.
+    #[test]
+    fn a_run_of_one_level_and_a_member_chain_are_one_node_each() {
+        use super::{Expr, Parser, lex};
+        let read = |src| Parser::new(src, lex(src).0, false).expr().unwrap();
+        for (src, links, first_is_a_run) in [
+            ("a - b + c - d", 3, false),
+            ("((a - b) + c) - d", 3, false),
+            ("a - (b - c)", 1, false),
+            ("a * b % c + d", 1, true),
+            ("(a < b) == c", 1, true),
+        ] {
+            let Expr::Binary { first, rest, .. } = read(src) else { panic!("{src} is a run") };
+            assert_eq!((rest.len(), matches!(*first, Expr::Binary { .. })), (links, first_is_a_run), "{src}");
+        }
+        for src in ["p.a.b.c", "((p.a).b).c"] {
+            let Expr::Fields { base, names, .. } = read(src) else { panic!("{src} is a chain") };
+            assert_eq!((names.len(), matches!(*base, Expr::Name { .. })), (3, true), "{src}");
         }
     }
 
@@ -2642,6 +2444,12 @@ mod tests {
         assert!(refusals(&blocks).iter().any(|(m, _)| m == "block nested too deeply"));
         let types = format!("nat main() {{ {}nat{} x = {{}}; return 1; }}", "list<".repeat(n), ">".repeat(n));
         assert!(refusals(&types).iter().any(|(m, _)| m == "type nested too deeply"));
+        let ifs = format!("nat main() {{ {} ; return 1; }}", "if (true) ".repeat(n));
+        assert!(refusals(&ifs).iter().any(|(m, _)| m == "expression nested too deeply"));
+        let dos = format!("nat main() {{ {} ; return 1; }}", "do ".repeat(n));
+        assert!(refusals(&dos).iter().any(|(m, _)| m == "block nested too deeply"));
+        let nots = format!("nat main() {{ bool b = {}true; return 1; }}", "!".repeat(n));
+        assert!(refusals(&nots).iter().any(|(m, _)| m == "expression nested too deeply"));
         // Under the cap the whole pipeline runs it.
         let n = 250;
         let parens = format!("nat main() {{ return {}1{}; }}", "(".repeat(n), ")".repeat(n));
@@ -2794,5 +2602,161 @@ mod tests {
             refusals("nat main() { short x = 1; return x; }"),
             [("`short` is not supported in rxC: use `int` or `nat`".to_string(), "short")]
         );
+    }
+
+    /// Whether a section runs into the next can turn on a `switch` inside it: on whether control falls through
+    /// that one, and where a loop stands between the two, on whether control goes from it back to the loop.
+    #[test]
+    fn a_section_asks_how_control_leaves_a_switch_inside_it() {
+        let runs_on = [("this `case` falls through to the next; end it with `break;`".to_string(), "case")];
+        for (section, refused) in [
+            ("switch (x) { default: return 1; }", false),
+            ("switch (x) { default: ; }", true),
+            ("for (;;) { switch (x) { default: return 1; } }", false),
+            ("for (;;) { switch (x) { default: ; } return 1; }", false),
+            ("for (;;) { switch (x) { default: continue; } }", true),
+        ] {
+            let src = format!("nat main() {{ nat x = 1; switch (x) {{ case 1: {section} case 2: ; }} return x; }}");
+            assert_eq!(refusals(&src), if refused { &runs_on[..] } else { &[] }, "{section}");
+        }
+    }
+
+    /// Refused at the span the shared tree gives it, so without the `;` of an expression.
+    #[test]
+    fn a_statement_before_the_first_label_is_refused_where_it_stands() {
+        let message = "a statement in a `switch` follows a `case` or `default` label".to_string();
+        for (statement, at) in [
+            ("f();", "f()"),
+            ("nat a = 1, b = 2;", "nat a = 1, b = 2;"),
+            (";", ";"),
+            ("if (1) switch (1) { }", "if (1) switch (1) { }"),
+        ] {
+            let src = format!("nat main() {{ switch (1) {{ {statement} case 1: ; }} return 1; }}");
+            assert_eq!(refusals(&src), [(message.clone(), at)], "{statement}");
+        }
+    }
+
+    /// Where two declarations share a name, whose members a report lists, which `enum` it names, and which value or
+    /// type it goes by. A `struct` keeps its members where the typedef beside it is refused, and has none where it is
+    /// refused itself.
+    #[test]
+    fn a_report_reads_the_first_of_two_declarations() {
+        for (declarations, statement, message) in [
+            ("struct p { nat m; }; struct p { nat n; };", "x = (struct p){1};", "name each member: `{.m = …}`"),
+            ("enum p { A }; struct p { nat m; };", "x = (struct p){1};", "name each member: `{.member = …}`"),
+            ("struct p { nat m; } x;", "x = (struct p){1};", "name each member: `{.member = …}`"),
+            ("typedef struct { nat m; } p; struct p { nat n; };", "x = (struct p){1};", "name each member: `{.n = …}`"),
+            ("enum { t }; typedef struct p { nat m; } t;", "x = (struct p){1};", "name each member: `{.m = …}`"),
+            ("typedef enum e { A } t;", "A = 1;", "`A` is an enumerator of `enum e` and cannot be assigned"),
+            (
+                "enum { A }; typedef enum { A, B } t;",
+                "A = 1;",
+                "`A` is an enumerator of an anonymous `enum` and cannot be assigned",
+            ),
+            (
+                "enum { A = 1 }; enum { A = 2 };",
+                "switch (1) { case 1: break; case A: ; }",
+                "duplicate `case` value `1`",
+            ),
+            (
+                "struct q { nat n; }; struct p { struct q m; nat m; };",
+                "x = (struct p){.m = {1}};",
+                "name each member: `{.n = …}`",
+            ),
+        ] {
+            let src = format!("{declarations} nat main() {{ {statement} return 1; }}");
+            assert_eq!(refusals(&src).pop().map(|(m, _)| m).as_deref(), Some(message), "{src}");
+        }
+    }
+
+    #[test]
+    fn each_mistake_is_reported_once() {
+        let mixed = "`default` takes a section of its own, without `case` labels";
+        let not_a_label = "a `case` label is a number, a character or an enumerator";
+        let unclosed = ("expected `}`, found the end of the file", "");
+        for (src, want) in [
+            (
+                "nat main(nat n);",
+                &[
+                    ("a function prototype is not supported in rxC", "nat main(nat n);"),
+                    ("`main` takes no parameters", "(nat n)"),
+                    ("the program has no `main` function", ""),
+                ][..],
+            ),
+            // The blocks left open at the end share one report, but for what is reported between them.
+            (
+                "nat main() { switch (1) { case 1: { break; }",
+                &[("`break` in a `switch` must be the last statement of its `case`", "break;"), unclosed, unclosed],
+            ),
+            // An undeclared tag is read as the typedef of its name, so the initializer still has its type.
+            (
+                "struct s { nat y; }; typedef struct s p; nat main() { struct p v = {.y = 1}; return 1; }",
+                &[("no `struct p` is declared", "p")],
+            ),
+            // The lexer reported these labels.
+            (
+                r#"nat main() { switch (1) { case '\q': break; case "\q": ; } return 1; }"#,
+                &[(r"unknown character escape `\q`", r"\q"), (r"unknown character escape `\q`", r"\q")],
+            ),
+            // In parentheses neither is a label, which is an error of its own.
+            (
+                r#"nat main() { switch (1) { case ('\q'): break; case ("\q"): ; } return 1; }"#,
+                &[
+                    (not_a_label, r"('\q')"),
+                    (r"unknown character escape `\q`", r"\q"),
+                    (not_a_label, r#"("\q")"#),
+                    (r"unknown character escape `\q`", r"\q"),
+                ],
+            ),
+            ("nat main() { switch (1) { case 1: default: ; } return 1; }", &[(mixed, "default")]),
+            ("nat main() { switch (1) { default: case 1: ; } return 1; }", &[(mixed, "case")]),
+        ] {
+            let found = refusals(src);
+            assert_eq!(found.iter().map(|(m, at)| (m.as_str(), *at)).collect::<Vec<_>>(), want, "{src}");
+        }
+    }
+
+    /// A missing `main` is one more error past the cap, not a report of its own.
+    #[test]
+    fn a_missing_main_counts_against_the_cap() {
+        let src = "nat g = 1;\n".repeat(super::MAX_RECOVERED_DIAGNOSTICS);
+        let found = refusals(&src);
+        assert_eq!(found.len(), super::MAX_RECOVERED_DIAGNOSTICS + 1);
+        assert_eq!(found.last(), Some(&("1 further parse errors not reported".to_string(), "")));
+    }
+
+    /// Six levels of operator to each `expr`, and so to each level of depth.
+    fn operator_nest(n: usize) -> String {
+        format!("nat main() {{ return {}1{}; }}", "1 || 1 && 1 == 1 < 1 + 1 * (".repeat(n), ")".repeat(n))
+    }
+
+    fn parenthesis_nest(n: usize) -> String {
+        format!("nat main() {{ return {}1{}; }}", "(".repeat(n), ")".repeat(n))
+    }
+
+    const DEEPEST_NEST: usize = 298;
+
+    /// What a main thread usually has, so that frames which outgrow one overflow here first. Two nests are read on it:
+    /// parentheses take the most of the parser's own frames but leave no tree, and operators leave a deep one, which
+    /// `lower` and the drop recurse through.
+    const NEST_STACK: usize = 8 << 20;
+
+    #[test]
+    fn the_deepest_nests_stay_on_the_stack() {
+        for (name, nest) in [("operators", operator_nest as fn(usize) -> String), ("parentheses", parenthesis_nest)] {
+            let read = move || {
+                let deepest = super::parse(&nest(DEEPEST_NEST));
+                assert!(deepest.program.is_some());
+                assert_eq!(deepest.diags, []);
+                drop(deepest);
+                let deeper: Vec<_> =
+                    super::parse(&nest(DEEPEST_NEST + 1)).diags.into_iter().map(|d| d.message).collect();
+                assert_eq!(deeper, ["expression nested too deeply"]);
+            };
+            // Set here because `.cargo/config.toml` gives test threads more, which would hide an overflow. An overflow
+            // reports the thread's name alone.
+            let thread = std::thread::Builder::new().name(name.to_string()).stack_size(NEST_STACK);
+            thread.spawn(read).expect("a thread").join().expect("a nest read as expected");
+        }
     }
 }

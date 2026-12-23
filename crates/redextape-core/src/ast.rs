@@ -1,4 +1,4 @@
-//! The surface AST — the tree the parser produces, before desugaring. Statements (`let`, `fn`,
+//! The surface AST — the tree every front-end gives, before desugaring. Statements (`let`, `fn`,
 //! assignment, `while`, `for`, expression statements) are distinct from value-producing expressions;
 //! blocks used as values must carry a `tail` expression (the typechecker enforces this).
 
@@ -31,7 +31,7 @@ pub struct Block {
 /// `pattern`; `name` is then a fresh `$arg` name user code cannot bind, and `span` is the pattern's.
 ///
 /// A pair rather than `Vec<String>` beside `Vec<Span>`, because two parallel vectors carry a
-/// length invariant nothing enforces — the parser writes both and the printer reads one, so a
+/// length invariant nothing enforces — a front-end writes both and the printer reads one, so a
 /// desync produces wrong spans rather than a failure. Navigation needs the span; nothing else does.
 ///
 /// Holds no `Expr` or `Block`, so it stays outside the iterative `Drop` worklist below.
@@ -169,7 +169,7 @@ pub enum Stmt {
     },
     /// A statement the parser could not read, spanning the source it skipped past.
     ///
-    /// Produced by `parser::parse_for_nav` and the test-only `parser::parse_recovering`, the two entry
+    /// In redextape, produced by `parser::parse_for_nav` and the test-only `parser::parse_recovering`, its two entry
     /// points that answer a partial tree. `parse_full` answers `None` for any input that produced one, so
     /// no consumer reached through `parse`/`parse_full`/`format` can meet it — which is why every
     /// arm answering it below is written as an answer and not an assertion.
@@ -684,7 +684,7 @@ enum DropItem {
     S(Stmt),
 }
 
-/// Hand-written iterative destructor. The parser builds left-nested `Binary`/`Call`/`Method` chains
+/// Hand-written iterative destructor. The front-ends build left-nested `Binary`/`Call`/`Method` chains
 /// up to ~`MAX_TOKENS`/2 deep; the compiler-generated recursive `drop_in_place` would recurse once
 /// per level and abort the process (SIGABRT) when such a chain is dropped in `analyze`. We unlink
 /// every owned child (`Expr`, `Block`, or `Stmt`) into a heap worklist and drain it iteratively.
@@ -916,8 +916,8 @@ impl Expr {
 }
 
 impl Stmt {
-    /// The statement's own span. `Let` and `Assign` include their terminating `;` because the parser
-    /// merges it in; `Fn`, `While`, `For` and `ForEach` end at their body's closing brace; `Stmt::Expr`
+    /// The statement's own span. `Let` and `Assign` include their terminating `;` where they have one;
+    /// `Fn`, `While`, `For` and `ForEach` end at their body's closing brace; `Stmt::Expr`
     /// carries no span of its own and reports its expression's, which stops short of the `;`. `Assert` includes its `;`.
     #[must_use]
     pub fn span(&self) -> Span {

@@ -69,8 +69,10 @@ produced. `compileWithCaps` lowers the step caps and is for tests alone.
 
 ### Front ends
 
-redextape, rxC and rxML each have a lexer and a hand-written Pratt parser. All three produce the same
-surface AST, which goes through Hindley–Milner inference (Algorithm W) and is then desugared to Core.
+redextape, rxC and rxML each have a lexer and a hand-written Pratt parser, and all three front ends give
+the same surface AST. redextape's and rxML's parsers build it directly. rxC's builds a tree of its own,
+closer to the source, which a separate lowering turns into the surface AST ([rxC](#rxc) has more). The
+surface AST goes through Hindley–Milner inference (Algorithm W) and is then desugared to Core.
 An integer literal starts as an `{integer}` variable, which unifies with `Int` or `Nat` alone and
 becomes `Int` when nothing decides it. Malformed input gives `Diagnostic`s with spans, never a panic:
 the workspace lints warn on `unwrap`, `expect`, `panic`, `todo` and `unimplemented`, and CI makes
@@ -287,8 +289,16 @@ including surrounding patterns; if it exceeds the budget, the checker reports a 
 
 ### rxC
 
+**Its own tree.** The parser builds the nodes in `src/frontend/c/tree.rs`, which keep forms the surface
+AST has no node for, such as `x++`, `c ? a : b`, a `switch`'s sections and a declaration of several
+names. `lower.rs`, beside it, then turns the whole program into the surface AST. Lowering can't fail and
+reports nothing: every error the front end gives comes from the lexer or the parser. What the parser's
+tables resolved and the tree leaves out, such as the struct a `{.x = 1}` builds, lowering reads from
+`Facts`. The parser also lowers a `switch`'s sections once it has read the whole `switch`, to check how
+control leaves each one, because `exits.rs` reads the surface AST.
+
 **`for` loops.** An absent or literal-`true` test with a body that must leave the function on the
-first turn is lowered as one scoped block. The proof follows the taken branch of a literal `if` and
+first turn is desugared to one scoped block. The proof follows the taken branch of a literal `if` and
 considers both branches of other tests. A reachable `break` or `continue` targeting that loop rules
 out the shortcut. An initializer or potentially reached step that may fault or diverge carries a marker
 for λ lowering. The strict backends evaluate the clause normally; λ declines it, because normal-order
@@ -300,15 +310,15 @@ An `enum` tag names `int`, and its enumerators are compile-time constants, which
 allows `_` as a struct tag or member name, but a result that needs such a declaration can't be emitted
 to `.tm` or `.rxm`, whose type headers reserve `_`.
 
-**`typedef` and declarations of several names.** `typedef T name;` parses to `Stmt::TypeAlias`, which
+**`typedef` and declarations of several names.** `typedef T name;` lowers to `Stmt::TypeAlias`, which
 the type checker resolves to `T` wherever `name` stands, before any struct's members are read; it binds
-`name` as a `DefKind::TypeAlias` in the type namespace and lowers to nothing. An untagged `typedef struct
+`name` as a `DefKind::TypeAlias` in the type namespace and adds nothing to Core. An untagged `typedef struct
 { … } name;` or `typedef enum { … } name;` declares the struct or enum under `name` itself, so `struct
 name` stays undeclared. A tagged one declares the tag and the alias side by side, or the tag alone when
 `name` repeats it. The parser reads every top-level declaration before any function and keeps the names
 in a table, so a typedef's name is a type wherever a type can start, also in a function above its
 declaration, and a compound literal or initializer reaches a struct through one. Hover keeps the name
-as written, and type errors name the type it stands for. `T a = e, b = f;` and `T x, y;` give one
+as written, and type errors name the type it stands for. `T a = e, b = f;` and `T x, y;` lower to one
 `Stmt::Let` or member per name in the enclosing block, in order, each later name with an unwritten copy
 of `T` so navigation finds `T` once; a `for` holds its declarations in `StepLoop.init`, scoped to the
 loop.
@@ -316,7 +326,7 @@ loop.
 **`switch`.** A `switch` on an `int` or a `nat` lowers to a match, with stacked `case` labels sharing
 an arm and `default` tried last. A section that is followed by another must leave on all paths or end
 in a direct `break;`. A `continue` inside a switch targets the enclosing loop, including its `for`
-step. Exit checking and lowering follow the taken branch of a literal `if` in a section. A numeric
+step. Exit checking and desugaring follow the taken branch of a literal `if` in a section. A numeric
 `case` label must fit the type switched on, and an enumerator's value must fit in an `int`.
 
 Every backend evaluates a `switch` scrutinee once, including for empty and default-only switches:
@@ -332,7 +342,7 @@ wherever a type stands (values and diagnostics say `int`; hover keeps the writte
 
 **`?:` and `do` loops.** `c ? a : b` lowers to an `Expr::If` whose blocks hold only a tail, so only
 the chosen arm runs, the condition must be `bool`, and it counts two levels against the parser's
-depth cap. `do body while (c);` is a body-first `StepLoop` that lowers to
+depth cap. `do body while (c);` lowers to a body-first `StepLoop`, which desugars to
 `let mut $more{n} = true; while $more{n} { body; $more{n} = c }`, handing the recheck to `loop_at`
 as a guarded step at the test's span so `continue` reaches it and `break` and `return` skip it; the
 test doesn't see the body's names, and exit checking ignores it when the body leaves on the first

@@ -1,14 +1,16 @@
-//! The rxC front-end, `.rxc`: its lexer and parser, its token classes, and how it spells types,
-//! values and function heads.
+//! The rxC front-end, `.rxc`: its lexer, its parser and the tree it builds, that tree's lowering to the
+//! shared one, its token classes, and how it spells types, values and function heads.
 //!
 //! Spelling follows C where C has a form: `nat`, `list<nat>`, `void`, a function as `nat(nat, bool)`, a
 //! list as `{4, 3, 2, 1}`, a struct type as `struct point` and its value as `{.x = 3, .y = 8}`. Where C
 //! has none (a function that returns a function) the redextape spelling stands in. A `char` and an
-//! `enum` tag name `nat`, and a string literal is a `list<char>`, so no value or inferred type spells
+//! `enum` tag name `int`, and a string literal is a `list<char>`, so no value or inferred type spells
 //! one; only a written type does.
 
 mod lexer;
+mod lower;
 mod parser;
+mod tree;
 
 use crate::analysis::{Classified, TokenClass};
 use crate::ast::{Param, Program, Stmt, TypeExpr, TypeExprKind};
@@ -45,8 +47,7 @@ pub(crate) fn parse_library(src: &str) -> (Option<Program>, Vec<Diagnostic>, Vec
     if let Some(p) = program.as_mut() {
         crate::mutability::mark_assigned_mutable(p);
     }
-    let (_tokens, comments, _diags) = lexer::lex(src);
-    (program, parsed.diags, comments)
+    (program, parsed.diags, parsed.comments)
 }
 
 /// Every token and comment of `src`, classed. What the lexer could not read is left out, as are the
@@ -229,7 +230,7 @@ pub(crate) fn type_expr(out: &mut String, ty: &TypeExpr, enums: &HashSet<String>
                 out.push_str(name);
             }
         },
-        // Only a refused type word parses to this, and it names no type to spell.
+        // rxC spells none of these. Its lowering gives `Infer` where the parser refused a type, and never the others.
         TypeExprKind::Infer | TypeExprKind::Tuple(_) | TypeExprKind::Fun { .. } => out.push('?'),
     }
 }

@@ -1351,7 +1351,7 @@ impl Printer<'_> {
                     self.out.push(';');
                 }
             }
-            // Only the rxC parser builds a `StepLoop` or a `TypeAlias`, and only redextape formats; its
+            // Only the rxC front-end builds a `StepLoop` or a `TypeAlias`, and only redextape formats; its
             // source text is the answer that keeps this total.
             Stmt::Error { span } | Stmt::StepLoop { span, .. } | Stmt::TypeAlias { span, .. } => {
                 let text = self.src.get(span.start..span.end).unwrap_or("");

@@ -455,7 +455,7 @@ pub fn check(program_block: &Block) -> Vec<Diagnostic> {
 }
 
 /// The expressions a `StepLoop`'s `init` and `step` hold: a declaration's or an assignment's value,
-/// or the clause's own expression. The parser builds no other statement there.
+/// or the clause's own expression. No front-end puts any other statement there.
 pub(crate) fn clause_values<'a>(clauses: impl IntoIterator<Item = &'a Stmt>) -> impl Iterator<Item = &'a Expr> {
     clauses.into_iter().filter_map(|s| match s {
         Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr(value) => Some(value),

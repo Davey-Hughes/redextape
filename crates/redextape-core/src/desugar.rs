@@ -1187,7 +1187,7 @@ fn expr_may_fault(g: &Lower<'_>, expr: &Expr) -> bool {
 }
 
 /// A `let`, an assignment or an expression statement onto `rest`: the item forms a `StepLoop` clause
-/// shares with a block. The parser builds no other statement as a clause.
+/// shares with a block. No front-end makes a clause of any other statement.
 fn lower_clause_at(g: &mut Lower<'_>, stmt: &Stmt, rest: Core, spans: &mut Vec<(NodeId, Span)>) -> Core {
     match stmt {
         Stmt::Let { name, mutable, value, name_span: _, span, ty: _ } => {
@@ -2737,7 +2737,7 @@ fn lower_compound_at(
     let value = demand_at(g, value, lowered);
     let lhs = var_at(g, target, span, spans);
     let operand = var_at(g, &rhs, span, spans);
-    // The parser builds a compound only from an arithmetic operator, which `map_op` always maps. The other
+    // A front-end builds a compound only from an arithmetic operator, which `map_op` always maps. The other
     // arm answers as `Expr::Error` does, with an unbound name that faults.
     let next = match map_op(op) {
         Some(op) => {
@@ -3610,7 +3610,7 @@ fn rebuild_at(
                         bin
                     }
                 }
-                // As in `lower_compound_at`, the parser builds a compound only from an operator `map_op` maps.
+                // As in `lower_compound_at`, a front-end builds a compound only from an operator `map_op` maps.
                 Some(None) => var_at(g, "$error", span, spans),
             }
         } else {

@@ -313,6 +313,24 @@ fn each_refusal_is_worded_and_placed() {
             "(0)",
         ),
         (
+            "nat main() { switch (0) { case ('a'): break; } return 0; }",
+            "a `case` label is a number, a character or an enumerator",
+            "case ('a')",
+            "('a')",
+        ),
+        (
+            "enum { A }; nat main() { switch (0) { case (A): break; } return 0; }",
+            "a `case` label is a number, a character or an enumerator",
+            "case (A)",
+            "(A)",
+        ),
+        (
+            "nat main() { switch (0) { case -(1): break; } return 0; }",
+            "a `case` label is a number, a character or an enumerator",
+            "case -(1)",
+            "-(1)",
+        ),
+        (
             "nat main() { switch (0) { case 0: ; case 1: break; } return 0; }",
             "this `case` falls through to the next; end it with `break;`",
             "case 0",

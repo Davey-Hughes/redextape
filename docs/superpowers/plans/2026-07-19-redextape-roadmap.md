@@ -60520,3 +60520,87 @@ limits on stderr, exit 2.
 - **Unchanged:** a result that is itself a function, and one that holds a function but names no declared type outside it,
   such as `[|x| x]`, print λ text with exit 0. A new test pins a function over a declared type, bare and in a list. The
   site already answered with its own message for a value or type too large or too deep to decode.
+
+#### THE rxC PARSER BUILDS A TREE OF ITS OWN, AND A SEPARATE LOWERING MAKES THE SHARED ONE (2026-12-22 to 2026-12-23 UTC, branch `rxc-tree`, branched from `main` at `25a8e5aa` (#347), rebased onto `ec420d8f` (#352))
+
+The first of four PRs that give rxC and rxML a formatter
+(`docs/superpowers/specs/2026-12-19-rxc-rxml-formatters-design.md`, plan
+`docs/superpowers/plans/2026-12-22-formatters-pr1-rxc-tree.md`). rxC's parser built the shared AST as it read, and that
+has no node for what a formatter must keep, such as `x++`, `'a'` or one declaration of several names. The parser now
+builds a tree that does, and a second step makes the shared AST from it. It is meant to change nothing a person sees.
+`949357f7`, `94e54bc1`, `3187b030`, `c3f3c473` and `ffc6a27f` in this entry name commits from before the rebase onto
+`ec420d8f`.
+
+##### WHAT LANDED
+
+- **`frontend/c/tree.rs` holds what the file writes, and `frontend/c/lower.rs` turns it into the shared AST.** Every
+  check stays in the parser, where it ran before, so lowering cannot fail. `Facts` carries what the parser's tables
+  resolved and the tree leaves out.
+- **An enumerator says from which offset it holds.** In a broken file an `enum` can be read after a function that names
+  its enumerator, and that name has to stay a variable.
+- **The parser keeps how control leaves each `switch` it has read**, so a `switch` around it doesn't lower it again.
+- **A library file is lexed once.** `frontend::c::parse_library` lexed it a second time for its comments.
+- **Tests of the lowering itself.** In six tables, each row gives a source and the text that the spans of the nodes it
+  names cover. Others hold the order of declarations, functions and errors and which `main` is called, and one reads
+  the deepest operator nest and the deepest parenthesis nest, each on a stack of 8 MiB.
+
+##### HOW IT WAS CHECKED
+
+- **Against the old parser.** A test-only copy of it stayed beside the new one until `c3f3c473`. At `3187b030`, the
+  commit before, both gave the same program, spans included, and the same diagnostics on 307,652 inputs, each read as a
+  program and as a library file: 294,017 one-token mutations, 8,806 strings from the Rust sources, 2,000 generated
+  programs, the 22 `.rxc` files, and 2,807 deep nests, nested `switch`es and other fixed cases.
+- **Without that copy.** Of 249 deliberate breaks of the parser and the lowering, 247 turn a test red that stays. Of the
+  other two, one changes nothing that can be seen, and one shows only in a program with a `typedef` named as a built-in
+  type, which type checking refuses. Those tests did not hold everything else. Of 39 further breaks, made at
+  `ffc6a27f`, they caught 27. Three of the other twelve change nothing a caller can see. The nine that do had no test:
+  the guards that refuse a `case` label `-(1)` and four kinds of label in parentheses, the level that a body without
+  braces costs and the one that a prefix operator does, and which counts of two enumerators, or of two members of a
+  struct, with one name. Each has one now, and turned it red when made again at `d2a33d0b`.
+- **The scoped check.** At `d2a33d0b`, `scripts/check-scoped.sh origin/main..HEAD` exits 0 with 3,979 tests and one
+  doctest passed. Nothing else that `docs/development.md` lists applies to the files changed; the rest is left to CI.
+
+##### WHAT IT MEASURED
+
+At `94e54bc1`, and the nested `switch`es at `949357f7`. All but the first row are release builds. Two times in a cell
+are two measurements.
+
+| | Old parser | New parser |
+| --- | --- | --- |
+| stack for the deepest operator nest, debug | 12,032 KiB | 7,200 KiB |
+| stack for the deepest operator nest, release | 2,400 KiB | 1,472 KiB |
+| 22 nested `switch`es, 99,999 tokens | 8.2 ms | 12.4 ms |
+| 952 functions, 99,975 tokens | 15.3 and 14.8 ms | 15.7 and 14.8 ms |
+| `list.rxc`, read as a program | 49.1 and 41.2 µs | 49.3 and 43.0 µs |
+| peak memory, 99,989 tokens | 19,054,315 bytes | 21,773,831 bytes |
+| peak memory, `list.rxc` read as a program | 77,867 bytes | 52,779 bytes |
+
+- **The nested `switch`es** take 1.5 times as long, because the parser lowers their sections to check them as well as
+  for the tree. Without the kept answers they took 62.5 ms. The other times differ by less than single runs spread.
+- **The stack test has little room.** At `d2a33d0b`, in steps of 16 KiB, the deepest operator nest needs 7,184 KiB and
+  the deepest parenthesis nest 7,888 of the 8,192 that the test gives each, with Rust 1.100.1, in a debug build and in
+  a coverage build by CI's command alike.
+- **On wasm** the native saving of stack doesn't carry over. In Node 26 the deepest operator nest needs 416 KB where it
+  needed 449, but 763 where it needed 738 with V8's `--no-liftoff`, a flag no user sets, which forces the optimising
+  compiler. With default flags, in Node and in a Chrome 159 Web Worker, no nest measured traps in the new parser that
+  the old one read. With `--no-liftoff` that worker traps 9 to 11 levels sooner on operator and parenthesis nests.
+  Firefox, Safari and the language server's module were not measured.
+
+##### WHAT WAS NOT DONE
+
+- **The printer and *Layout* mode**, which parses without the checks that need a declaration table or the whole program.
+  The second PR adds both, so `.rxc` still has no formatter.
+- **The fields only the printer reads:** `List.parens`, `Enumerator.written`, `Member.span`, `StrPart.span`, and
+  `op_span` on `Unary` and `Link`. The second PR adds them with their reader.
+- **The parser can look up a type without end**, as it could before. To ask whether a type holds a struct, it reads a
+  name as the `typedef` of that name, even where it is a struct's tag or stands for a built-in type. So after
+  `typedef list<nat> Nat;`, `nat x = {};` asks about a list of itself. `t x = {};` does too after
+  `typedef list<struct t> t;` in a file that declares no `struct t` anywhere, and so does `a x = {};` after the pair
+  `typedef list<struct b> a; typedef list<a> b;`. A struct member given `{}` is asked about in the same way. A debug
+  build overflows its stack. A release build doesn't end: `redextape run` on each of the three was still running when it
+  was stopped after 10 s, at `d2a33d0b` and on `main` at `ec420d8f`. A half-typed file can do it, as the second program
+  did when cut off after `t x = {`. A fix changes diagnostics, which this PR set out not to do.
+- **In a Chrome Web Worker, deep operator and parenthesis nests trap below the parser's limit**, as they did before.
+  Once V8 has optimised the parser, old and new both trap somewhere between 190 and 243 levels, short of the limit of
+  298, and a nest past the limit traps where it should be refused with a diagnostic. The new parser gets 9 to 14 levels
+  deeper. What the app shows after such a trap was not looked at.

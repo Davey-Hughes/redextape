@@ -12,7 +12,7 @@ use std::collections::HashSet;
 
 /// Mark mutable every `let` of `program` an assignment resolves to, by the span of its name.
 ///
-/// Iterative, as the binder is: a tree the parser built can nest past any recursion budget.
+/// Iterative, as the binder is: a front-end's tree can nest past any recursion budget.
 pub(crate) fn mark_assigned_mutable(program: &mut Program) {
     let assigned = crate::binder::assigned_bindings(program);
     if assigned.is_empty() {
