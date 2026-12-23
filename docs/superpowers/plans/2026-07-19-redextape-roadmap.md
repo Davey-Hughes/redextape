@@ -60992,3 +60992,41 @@ no known language fails the new test by name.
 
 **Checks.** At `8821a430`, `scripts/check-scoped.sh origin/main..HEAD` exits 0 after 4,096 tests. `state_cost_probe` ran
 to its end at `2e5726dd`. Only comments have changed in the code since each of them. The slow tier is left to CI.
+
+#### `redextape fmt` KEEPS A COMMENT BEFORE A CLOSING BRACKET INSIDE IT (2026-12-22 to 2026-12-23 UTC, branch `rxt-fmt-closing-comments`, branched from `main` at `ecc0a461` (#348), rebased onto `d1e3cf61` (#356) and `9909bd24` (#357))
+
+A comment on its own line between the last element and the `]` or `)` moved out of the brackets when formatted, and a
+second run then joined the list onto one line if it fitted. It now stays inside, at the elements' indent, and a second
+run changes nothing.
+
+##### WHAT LANDED
+
+- **The last element's comments run up to the closing bracket.** `vertical_rows` emitted comments only to the end of
+  the element's source line and left the rest for the next place that prints comments. The bracket alone bounds the last
+  element now, as the closing brace already did for `match` arms and declarations. Lists, tuples, call and method
+  arguments, a `let` tuple, `assert` and `panic` all print through `vertical_rows`, so one change fixes them all. One
+  blank line above the comment is kept, and none between it and the bracket. A comment that trails a comma on a later
+  line joins the last element's row.
+- **An empty struct literal holding only a comment gains no blank line under its `{`.** The gap was measured from
+  the last item written before the literal.
+- **The property generator writes the missing shape.** `arb_list_with_bracket_trivia` had put its last comment only on
+  the last element's own line, so no property saw this. It now also writes one on a line of its own before the `]`,
+  with or without a blank line above it and a comma after the last element. With the old bound restored, two generated
+  properties fail on the wider generator and pass on the old one.
+
+A comment, own-line or trailing, was put into every token gap of 39 small programs, and one or two comments with and
+without blank lines into the same gaps: 28,918 files, each formatted twice. At `ecc0a461`, 1,856 changed again on the
+second run; now none does. Every file whose first run differs from `ecc0a461`'s holds a comment just before a closing
+`]` or `)`, before the comma ahead of one, or in an empty struct literal. No comment was lost, and the repo's own `.rxt`
+files format as before.
+
+##### WHAT WAS NOT DONE
+
+- **Comments in parameters, in types and in any pattern but a `let` tuple of names and `_` still move** to the next
+  place the printer can put one. Those print as plain text, and each needs a layout of its own first.
+- **A comment after an `=`, an operator, an `else` or a closure's `|params|`, or in a `for` header, still moves,** as in
+  `let a = // c`. That is the judgement call in §17.5 of `2026-08-18-surface-trivia-and-printer-design.md`.
+- **A comment before a grouping `)` still moves out of the parentheses,** as in `let x = (1 + 2\n// c\n);`. A grouping
+  pair isn't kept in the tree, so the printer has no place inside it.
+- **A comma or a grouping `)` alone on the line above the comment counts as a blank line,** as it does in struct
+  literals and `match` arms.

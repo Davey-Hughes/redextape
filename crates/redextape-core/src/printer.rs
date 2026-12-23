@@ -486,7 +486,9 @@ impl<'a> Printer<'a> {
                 self.expr_prec(base, 0);
                 self.last_end = base.span().end;
             }
-            self.flush_before(span.end, false);
+            // With no field and no base, `last_end` is the end of the last item written before the literal:
+            // `first` keeps the gap from there to the comment from counting as a blank line the author left.
+            self.flush_before(span.end, fields.is_empty() && base.is_none());
             self.level -= 1;
             self.end_line();
             self.indent();
@@ -856,7 +858,7 @@ impl<'a> Printer<'a> {
             self.fill_rows(items);
         } else {
             // `region.end` is THIS construct's own closing bracket — see `vertical_rows`'s `close`
-            // parameter for why the last element's trailing flush needs it.
+            // parameter for why the last element's flush needs it.
             self.vertical_rows(items, true, region.end);
         }
         self.level -= 1;
@@ -900,17 +902,16 @@ impl<'a> Printer<'a> {
     ///
     /// `i == 0` is the `first` flag, not `false`. §5's "no blank line just inside a brace" is
     /// implemented for `{` by `block_body` and `program` threading their own loop flag; hardcoding
-    /// `false` here would leave `open_line` measuring the gap from the previous statement's end to the
-    /// first element's start, a range that crosses the `[` or `(` and the newline after it, so any
-    /// list broken across lines would gain a blank line just inside its own bracket.
+    /// `false` here would leave `open_line` measuring the gap from the end of the last item written
+    /// before the construct to the first element's start, a range that crosses the `[` or `(` and the
+    /// newline after it, so a list broken across lines below another statement would gain a blank line
+    /// just inside its own bracket.
     ///
     /// `close` is the construct's own closing bracket offset (`bracketed`'s `region.end`), not derived
-    /// from `items`. It bounds the last element's trailing flush the same way `n.span().start` bounds
-    /// every other element's: for `i + 1 < items.len()` the next sibling already caps how far a
-    /// trailing comment can be pulled forward, but the last element has no next sibling. §17: when the
-    /// source puts a later construct — not element, a sibling of the whole bracketed thing one level
-    /// up — on the same line, `next_boundary`'s "end of the line in the original source" would run
-    /// past this construct's own `]` or `)` and pull that later construct's comment in here instead.
+    /// from `items`. It alone bounds the last element's flush, so every comment left before the bracket
+    /// stays inside it: one trailing the element on its row, one on a line of its own below it at the
+    /// elements' indent. §17.7: a flush past this construct's own `]` or `)` would pull in a later
+    /// construct's comment.
     fn vertical_rows<E: Borrow<Expr>>(&mut self, items: &[E], trailing_comma: bool, close: usize) {
         for (i, item) in items.iter().enumerate() {
             let item: &Expr = item.borrow();
@@ -920,16 +921,14 @@ impl<'a> Printer<'a> {
                 self.out.push(',');
             }
             self.last_end = item.span().end;
-            // A comment trailing THIS element sits before the next element's start; flushing it here
-            // keeps it on this row. For the last element there is no next element, so `close` — this
-            // construct's own bracket, not a later sibling's — is the bound instead.
-            let upto = items.get(i + 1).map_or(close, |n| n.borrow().span().start);
-            self.flush_before(upto.min(self.next_boundary(item)), false);
+            // The next element's `open_line` flushes what this leaves. The last element has no next one,
+            // so everything up to `close` is flushed here.
+            let upto = items.get(i + 1).map_or(close, |n| n.borrow().span().start.min(self.next_boundary(item)));
+            self.flush_before(upto, false);
         }
     }
 
-    /// The offset past which a comment no longer belongs to `item`'s row: the end of the line `item`
-    /// ends on, in the ORIGINAL source.
+    /// The end of the line `item` ends on, in the ORIGINAL source.
     ///
     /// `get` rather than indexing — a span end that is not a char boundary would panic on a slice,
     /// and the no-panic-on-user-input rule holds here as everywhere else.
@@ -2758,11 +2757,41 @@ mod tests {
     }
 
     #[test]
+    fn a_comment_on_its_own_line_before_the_closing_bracket_stays_inside() {
+        // Every caller of `bracketed` has a row, and the empty struct literal the last one. If the last
+        // element's flush stopped at the end of its source line, the comment would wait for the next
+        // flush and land outside the bracket.
+        for (src, expected) in [
+            ("let xs = [\n1,\n2\n// tail\n];\nxs", "let xs = [\n    1,\n    2,\n    // tail\n];\nxs\n"),
+            ("let xs = [1, 2,\n\n// tail\n];\nxs", "let xs = [\n    1,\n    2,\n\n    // tail\n];\nxs\n"),
+            (
+                "let xs = [1, 2, // two\n\n// tail\n\n];\nxs",
+                "let xs = [\n    1,\n    2, // two\n\n    // tail\n];\nxs\n",
+            ),
+            ("let xs = [1, 2\n, // tail\n];\nxs", "let xs = [\n    1,\n    2, // tail\n];\nxs\n"),
+            (
+                "let xs = [[1\n// in\n]\n// out\n];\nxs",
+                "let xs = [\n    [\n        1,\n        // in\n    ],\n    // out\n];\nxs\n",
+            ),
+            ("let t = (1, 2\n// tail\n);\nt", "let t = (\n    1,\n    2,\n    // tail\n);\nt\n"),
+            ("let (a, _\n// tail\n) = (1, 2);\na", "let (\n    a,\n    _,\n    // tail\n) = (1, 2);\na\n"),
+            ("f(1, 2\n// tail\n)", "f(\n    1,\n    2,\n    // tail\n)\n"),
+            ("f(1)(2\n// tail\n)", "f(1)(\n    2,\n    // tail\n)\n"),
+            ("xs.append(ys\n// tail\n).len()", "xs\n    .append(\n        ys,\n        // tail\n    )\n    .len()\n"),
+            ("assert(a, \"m\"\n// tail\n);", "assert(\n    a,\n    \"m\",\n    // tail\n);\n"),
+            ("panic(\"m\"\n// tail\n)", "panic(\n    \"m\",\n    // tail\n)\n"),
+            ("let a = 1;\nlet e = E {\n// tail\n};\ne", "let a = 1;\nlet e = E {\n    // tail\n};\ne\n"),
+        ] {
+            assert_formats_and_reparses(src, expected);
+            assert_eq!(f(expected), expected, "not settled after one run for {src:?}");
+        }
+    }
+
+    #[test]
     fn a_later_sibling_construct_on_the_same_line_does_not_donate_its_comment() {
-        // §17.7. `vertical_rows` has to cap the LAST element's trailing flush at this construct's own
-        // close: uncapped, `next_boundary` — "the end of the line this item ends on in the ORIGINAL
-        // SOURCE" — runs past the tail list's own `]` and into the sibling construct that follows it
-        // on the same source line, pulling `// c` in there instead.
+        // §17.7. `vertical_rows` has to cap the LAST element's flush at this construct's own close:
+        // without the cap it takes every comment left in the file, here the `// c` of the sibling that
+        // follows.
         assert_formats_and_reparses(
             "fn e(x) { x }\n[{ e({}) }, [1 // c\n]]",
             "fn e(x) {\n    x\n}\n[\n    {\n        e(\n            {\n            },\n        )\n    },\n    [\n        1, // c\n    ],\n]\n",

@@ -31,16 +31,19 @@ const CORPUS: &[&str] = &[
     "[1, 2, 3]",
     "// leading\nlet x = 1; // trailing\nx + 1",
     "let a = 1;\n\n\n// two blanks collapse\nlet b = 2;\na + b",
-    // The leading `let a = 1;` is load-bearing, in this entry and the two bracket entries below: a list
-    // broken for a comment must measure its blank-line gap from its own `[`, not from the previous
-    // statement's end, and with the list as the file's FIRST statement there is no previous statement, so
-    // the gap is empty either way and the entry cannot tell the two apart.
     "let a = 1;\nlet xs = [\n    1, // first\n    2,\n];\n0",
     "fn h(a) { // brace-trailing\n    // own line\n    a // tail-trailing\n}\nh(1)",
     // §14: a comment after a list's LAST element, before `]` — the exact shape a printer would tear out
     // of its list and reattach to an unrelated `;`, with a blank line the author never wrote appearing
     // beside it.
+    //
+    // The leading `let a = 1;` is load-bearing here and in the `[{ // c` entry below. A broken list must
+    // not count the gap back to the previous statement's end as a blank line under its `[`, and only a
+    // second run over the broken list shows whether it did. In a file's FIRST statement that gap holds
+    // at most one newline, too few to count.
     "let a = 1;\nlet xs = [1, 2 // last\n];\nxs",
+    // The same comment on a line of its own, which the last element's row does not reach.
+    "let a = 1;\nlet xs = [\n    1,\n    2\n    // tail\n];\nxs",
     // §14: a comment in the CONNECTOR zone between two method-chain links — the shape a printer would
     // sweep into the next link's own argument list rather than leave between the two calls.
     "fn first(x, y) { x + y } fn second(x, y) { x * y } let a = 1; a.first(2) // step\n    .second(3)",
@@ -74,16 +77,16 @@ const CORPUS: &[&str] = &[
     "let mut s = 0;\nfor x in [1, 2] {\n    for i in 1..=x {\n        // inner\n        s += i;\n    }\n}\ns",
 ];
 
-/// Programs whose comments sit in a STATEMENT-INTERIOR position — between `=` and its value, in an
-/// `Assign`, after `|params|`, between `else` and `if`, in a `for` header. Design §17: with no flush point
-/// inside a statement, the printer emits such a comment at the next one, after the statement is printed. It
-/// therefore MOVES, and `every_comment_keeps_the_construct_it_was_written_against` fails on it by design.
+/// Programs whose comments sit in a STATEMENT-INTERIOR position — after `=`, `|params|` or `else`, in a
+/// `for` header — or inside a list's LAST ELEMENT. Design §17: with no flush point there, the printer emits
+/// such a comment at the next one. It therefore MOVES, which by design fails the anchoring property,
+/// `every_comment_keeps_the_construct_it_was_written_against`.
 ///
 /// **SEPARATED RATHER THAN OMITTED, and that is the point.** Dropping these inputs would leave the
 /// divergence stated only in prose; listing them here runs every OTHER property over them — they are
 /// idempotent, they keep every comment byte for byte, they compute the same value, they reparse — so
-/// what is excluded is exactly one property and no more. If a fix ever gives statement interiors a
-/// flush point, these entries move into `CORPUS` and the exclusion goes away with them.
+/// what is excluded is exactly one property and no more. If a fix ever gives one of these places a
+/// flush point, its entries move into `CORPUS` and their exclusion goes away with them.
 const RELOCATING_TRIVIA: &[&str] = &[
     "let a = // c\n1;\na",
     "let mut a = 1;\na = // c\n2;\na",
@@ -95,6 +98,10 @@ const RELOCATING_TRIVIA: &[&str] = &[
     "let mut s = 0;\nfor x in // c\n[1] { s += x; }\ns",
     // A comment after a compound operator moves past the statement, as one after `=` does.
     "let mut a = 1;\na += // c\n2;\na",
+    // Inside grouping parens that end the last element: the parens go, and the comment takes the row below.
+    "let a = [(\n    1 + 2\n    // c\n)];\na",
+    // Between the last element's operands.
+    "let a = [1, 2\n// c\n- 1];\na",
 ];
 
 /// Every `//` occurrence, in order, with trailing whitespace trimmed — the comparison design §10.2
@@ -358,14 +365,17 @@ fn arb_leaf() -> impl Strategy<Value = String> {
     (0u64..20).prop_map(|n| n.to_string())
 }
 
-/// A list literal carrying comments at the three positions a statement-level generator can never
-/// reach: just after the `[`, just after an interior `,`, and just before the `]`.
+/// A list literal carrying comments at the four positions a statement-level generator can never reach:
+/// just after the `[`, just after an interior `,`, on the last element's line, and on a line of its own
+/// before the `]`. That last one comes with or without a blank line above it, and with or without a
+/// comma after the last element.
 ///
 /// The empty-list arm is here because a comment whose entire construct is `[ ]` must still get the
-/// forced break.
+/// forced break. It takes no comma: `[,]` does not parse.
 fn arb_list_with_bracket_trivia(element: impl Strategy<Value = String>) -> impl Strategy<Value = String> {
-    (proptest::collection::vec(element, 0..3), any::<bool>(), any::<bool>(), any::<bool>()).prop_map(
-        |(items, lead, mid, trail): (Vec<String>, bool, bool, bool)| {
+    let before_close = (any::<bool>(), any::<bool>(), any::<bool>());
+    (proptest::collection::vec(element, 0..3), any::<bool>(), any::<bool>(), any::<bool>(), before_close).prop_map(
+        |(items, lead, mid, trail, (comma, tail, blank)): (Vec<String>, bool, bool, bool, (bool, bool, bool))| {
             let mut s = String::from("[");
             if lead {
                 s.push_str(" // lead");
@@ -381,8 +391,14 @@ fn arb_list_with_bracket_trivia(element: impl Strategy<Value = String>) -> impl 
                 }
                 s.push_str(e);
             }
+            if comma && !items.is_empty() {
+                s.push(',');
+            }
             if trail && !items.is_empty() {
                 s.push_str(" // trail");
+            }
+            if tail {
+                s.push_str(if blank { "\n\n// tail" } else { "\n// tail" });
             }
             s.push_str("\n]");
             s
@@ -394,10 +410,8 @@ fn arb_list_with_bracket_trivia(element: impl Strategy<Value = String>) -> impl 
 /// forced newline before `]` unless a trailing comment needs one to keep `//` from running into it.
 ///
 /// `arb_list_with_bracket_trivia` (above) puts one element per line BY CONSTRUCTION — every comma and
-/// every `]` gets its own `\n` — so on its output `next_boundary` (§17.7: "the end of the line this
-/// item ends on, in the ORIGINAL SOURCE") has nowhere to overrun TO: every element has a nearby
-/// newline stopping it. This arm generates the shape actual formatter input takes: several constructs
-/// sharing one physical source line.
+/// every `]` gets its own `\n`. This arm generates the shape actual formatter input takes: several
+/// constructs sharing one physical source line.
 fn arb_compact_list(element: impl Strategy<Value = String>) -> impl Strategy<Value = String> {
     (proptest::collection::vec(element, 1..3), any::<bool>()).prop_map(|(items, trail): (Vec<String>, bool)| {
         let mut s = format!("[{}", items.join(", "));
@@ -412,14 +426,10 @@ fn arb_compact_list(element: impl Strategy<Value = String>) -> impl Strategy<Val
 /// Two or three `arb_compact_list`s, comma-joined on ONE source line, as the elements of one outer
 /// list.
 ///
-/// §17.7'S DEFECT NEEDS A CONSTRUCT WITH NO COMMENT OF ITS OWN, forced vertical by something else
-/// entirely — `arb_expr_over`'s `if` arms always brace both branches, and a braced block always breaks
-/// (see `braced`'s doc) — SHARING A LINE with a LATER construct that does carry one. Only then can the
-/// first construct's own trailing flush, uncapped at its own close, reach across its own `]` and the
-/// outer `,` and steal a comment that was never inside it. Neither arm above can produce that:
-/// `arb_list_with_bracket_trivia` puts a comment on every element it generates and always follows one
-/// with `\n`, so a comment is never more than one line from where it belongs. It is the arm for the
-/// defect design §17.7 records, and for the next one in the same family.
+/// Some of these have the shape design §17.7 records: a construct with NO COMMENT OF ITS OWN, forced
+/// vertical by something else entirely — `arb_expr_over`'s `if` arms always brace both branches, and a
+/// braced block always breaks (see `braced`) — SHARING A LINE with a LATER construct that does carry
+/// one. A flush in the first construct that ran past its own close would steal that comment.
 fn arb_multi_construct_line() -> impl Strategy<Value = String> {
     proptest::collection::vec(arb_compact_list(arb_expr_over(arb_leaf())), 2..4)
         .prop_map(|parts| format!("[{}]", parts.join(", ")))
