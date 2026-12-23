@@ -1,19 +1,46 @@
 import { describe, expect, it } from 'vitest'
+import { DEFAULT_RXM_KEY, defaultTmKey, LAMBDA_KEY, type LegKey, legOfKey } from '../../src/flag-keys'
 import { EAGER_LEGS } from '../../src/legs'
 import {
   type EagerLeg,
   EXTEND_STEPS,
   HISTORY_BYTES,
+  type Leg,
   type LegFrame,
+  type LegResult,
   LOOKAHEAD_HIGH,
   RECORD_CHUNK,
+  type ResultLegs,
   type RunReply,
   type RunRequest,
 } from '../../src/protocol'
-import type { LambdaState } from '../../src/types'
+import type { LambdaState, RxmStatus, TmStatus } from '../../src/types'
 import { STEP_CAP } from './capped-steps'
 import { LONG_SRC } from './harness'
 import { builtFirst, compile, fill, firstCharge, genOf, STAGE, stopped, watch } from './worker-watch'
+
+const TM_UNARY = defaultTmKey('unary', null)
+const TM_BINARY = defaultTmKey('binary', null)
+const keyOf = (leg: Leg, encoding = 'unary'): LegKey =>
+  leg === 'lambda' ? LAMBDA_KEY : leg === 'rxm' ? DEFAULT_RXM_KEY : defaultTmKey(encoding, null)
+const rxmStatusOf = (compiled: Extract<RunReply, { kind: 'compiled' }> | undefined): RxmStatus | undefined =>
+  compiled?.statuses[DEFAULT_RXM_KEY] as RxmStatus | undefined
+const tmStatusOf = (compiled: Extract<RunReply, { kind: 'compiled' }> | undefined): TmStatus | undefined => {
+  if (compiled === undefined) return undefined
+  const k = Object.keys(compiled.statuses).find((key) => legOfKey(key) === 'tm')
+  return k === undefined ? undefined : (compiled.statuses[k] as TmStatus)
+}
+const tmCappedOf = (compiled: Extract<RunReply, { kind: 'compiled' }> | undefined): boolean | undefined => {
+  if (compiled === undefined) return undefined
+  const k = Object.keys(compiled.capped).find((key) => legOfKey(key) === 'tm')
+  return k === undefined ? undefined : compiled.capped[k]
+}
+
+const partOf = <K extends Leg>(legs: ResultLegs | undefined, leg: K): LegResult[K] | undefined => {
+  if (legs === undefined) return undefined
+  const key = Object.keys(legs).find((k) => legOfKey(k) === leg)
+  return key === undefined ? undefined : (legs[key] as LegResult[K])
+}
 
 /** Every frame of `leg` a build's replies carried: its step 0 on its build reply, then its chunks'. */
 function builtFrames<K extends EagerLeg>(replies: readonly RunReply[], leg: K): LegFrame[K][] {
@@ -62,7 +89,7 @@ describe('session-worker', () => {
     const { replies, worker } = await askAll(compile('let x: Nat = 40; x + 2'))
     worker.terminate()
     const compiled = replies.find((r) => r.kind === 'compiled')
-    expect(compiled?.kind === 'compiled' && compiled.programs.rxm).toEqual({
+    expect(compiled?.kind === 'compiled' && compiled.programs[DEFAULT_RXM_KEY]).toEqual({
       program: { listing: ['li\tr0, #40', 'mov\tr1, r0', 'li\tr2, #2', 'add\trr, r1, r2', 'halt'], labels: [] },
     })
 
@@ -70,7 +97,9 @@ describe('session-worker', () => {
     const declined = await askAll(compile(list))
     declined.worker.terminate()
     const second = declined.replies.find((r) => r.kind === 'compiled')
-    expect(second?.kind === 'compiled' && [second.statuses.rxm.available, second.programs.rxm]).toEqual([false, null])
+    expect(
+      second?.kind === 'compiled' && [second.statuses[DEFAULT_RXM_KEY]?.available, second.programs[DEFAULT_RXM_KEY]],
+    ).toEqual([false, null])
   })
 
   /**
@@ -88,23 +117,26 @@ describe('session-worker', () => {
     }
 
     const example = await built(EXAMPLE, 'binary')
-    expect({ tm: example.statuses.tm.available, rxm: example.statuses.rxm.available }, 'precondition').toEqual({
+    expect(
+      { tm: example.statuses[TM_BINARY]?.available, rxm: example.statuses[DEFAULT_RXM_KEY]?.available },
+      'precondition',
+    ).toEqual({
       tm: true,
       rxm: true,
     })
-    expect(example.capped).toEqual({ tm: true, rxm: false })
+    expect({ tm: example.capped[TM_BINARY], rxm: example.capped[DEFAULT_RXM_KEY] }).toEqual({ tm: true, rxm: false })
     const uncapped = await built('let x: Nat = 40; x + 2')
-    expect({ available: uncapped.statuses.tm.available, capped: uncapped.capped.tm }).toEqual({
+    expect({ available: tmStatusOf(uncapped)?.available, capped: tmCappedOf(uncapped) }).toEqual({
       available: true,
       capped: false,
     })
     const noTm = await built('let x = 200; x + 1')
-    expect({ available: noTm.statuses.tm.available, capped: noTm.capped.tm }).toEqual({
+    expect({ available: tmStatusOf(noTm)?.available, capped: tmCappedOf(noTm) }).toEqual({
       available: false,
       capped: false,
     })
     const noRxm = await built(`[${Array.from({ length: 2048 }, (_, i) => i).join(', ')}]`)
-    expect({ available: noRxm.statuses.rxm.available, capped: noRxm.capped.rxm }).toEqual({
+    expect({ available: rxmStatusOf(noRxm)?.available, capped: noRxm.capped[DEFAULT_RXM_KEY] }).toEqual({
       available: false,
       capped: false,
     })
@@ -118,11 +150,11 @@ describe('session-worker', () => {
     if (reply?.kind !== 'result') return
 
     expect(reply.gen).toBe(1)
-    expect(reply.legs.lambda.status.run).toBe('Ended')
-    expect(reply.legs.lambda.state?.step).toBe(7)
-    expect(reply.legs.lambda.value).toEqual({ Value: { text: '42' } })
-    expect(reply.legs.tm.status.total_steps).toBe(2870)
-    expect(reply.legs.tm.value).toEqual({ Value: { text: '42' } })
+    expect(partOf(reply.legs, 'lambda')?.status.run).toBe('Ended')
+    expect(partOf(reply.legs, 'lambda')?.state?.step).toBe(7)
+    expect(partOf(reply.legs, 'lambda')?.value).toEqual({ Value: { text: '42' } })
+    expect(partOf(reply.legs, 'tm')?.status.total_steps).toBe(2870)
+    expect(partOf(reply.legs, 'tm')?.value).toEqual({ Value: { text: '42' } })
   })
 
   it('reads a named value at the depth limit and refuses a deeper value in rxm', async () => {
@@ -136,7 +168,7 @@ describe('session-worker', () => {
 
       const expected =
         layers === 511 ? { Value: { text: `${'S('.repeat(layers)}Z${')'.repeat(layers)}` } } : 'Undecodable'
-      expect(reply.legs.rxm.value).toEqual(expected)
+      expect(partOf(reply.legs, 'rxm')?.value).toEqual(expected)
     }
   }, 70_000)
 
@@ -148,9 +180,9 @@ describe('session-worker', () => {
     if (reply?.kind !== 'result') throw new Error(`the run ended in ${reply?.kind}, not result`)
 
     const expected = { Value: { text: 'Ok(Box { value: true })' } }
-    expect(reply.legs.lambda.value).toEqual(expected)
-    expect(reply.legs.rxm.value).toEqual(expected)
-    expect(reply.legs.tm.value).toEqual(expected)
+    expect(partOf(reply.legs, 'lambda')?.value).toEqual(expected)
+    expect(partOf(reply.legs, 'rxm')?.value).toEqual(expected)
+    expect(partOf(reply.legs, 'tm')?.value).toEqual(expected)
   })
 
   it('answers no-session with diagnostics for a program that does not analyze', async () => {
@@ -170,13 +202,13 @@ describe('session-worker', () => {
     const reply = replies.at(-1)
     expect(reply?.kind).toBe('result')
     if (reply?.kind !== 'result') return
-    expect(reply.legs.lambda.status.available).toBe(false)
-    expect(reply.legs.lambda.status.reason).not.toBe('')
-    expect(reply.legs.tm.status.available).toBe(true)
+    expect(partOf(reply.legs, 'lambda')?.status.available).toBe(false)
+    expect(partOf(reply.legs, 'lambda')?.status.reason).not.toBe('')
+    expect(partOf(reply.legs, 'tm')?.status.available).toBe(true)
     // The TM leg captures `n` by reference (`defunc` boxes a mutable that a closure captures), so
     // `apply0(f)` reads `n`'s value at the point `g(0)` runs — after `n = 10` — giving `0 + 10`. That
     // mutable capture is exactly why the λ leg declines this program instead.
-    expect(reply.legs.tm.value).toEqual({ Value: { text: '10' } })
+    expect(partOf(reply.legs, 'tm')?.value).toEqual({ Value: { text: '10' } })
   })
 
   // `sourceSpan` is a Session method, so only the worker can turn `status.node` into a range. Without
@@ -188,9 +220,9 @@ describe('session-worker', () => {
     const reply = replies.at(-1)
     expect(reply?.kind).toBe('result')
     if (reply?.kind !== 'result') return
-    expect(reply.legs.lambda.status.node).not.toBeNull()
-    expect(reply.legs.lambda.declinedSpan).not.toBeNull()
-    const span = reply.legs.lambda.declinedSpan
+    expect(partOf(reply.legs, 'lambda')?.status.node).not.toBeNull()
+    expect(partOf(reply.legs, 'lambda')?.declinedSpan).not.toBeNull()
+    const span = partOf(reply.legs, 'lambda')?.declinedSpan
     if (!span) return
     expect(span.end).toBeGreaterThan(span.start)
     expect(span.end).toBeLessThanOrEqual(src.length)
@@ -204,17 +236,16 @@ describe('session-worker', () => {
     expect(replies.every((r) => genOf(r) === 7)).toBe(true)
   })
 
-  // `compile` throws by design for a name `EncodingKind::parse` rejects (`redextape-wasm`'s own
-  // `compile` doc) — the reachable trigger for the whole class of thrown-session-call defects this
-  // variant exists to catch.
+  // `parseFlags` rejects an unknown encoding name, which surfaces as `worker-error`.
   it('reports a thrown session call instead of going silent', async () => {
     const { replies, worker } = await askAll({
       kind: 'compile',
       gen: 1,
       src: 'let x: Nat = 40; x + 2',
-      encoding: 'nonsense',
-      clif: null,
-      asm: null,
+      legs: [
+        { view: 'rxm', flags: '' },
+        { view: 'tm', flags: '--encoding nonsense' },
+      ],
     })
     worker.terminate()
     const err = replies.find((r) => r.kind === 'worker-error')
@@ -261,14 +292,13 @@ describe('session-worker recording', () => {
     const { replies, worker } = await askAll(compile('let x: Nat = 40; x + 2'))
     worker.terminate()
     const compiled = replies.find((r) => r.kind === 'compiled')
-    expect(compiled?.kind === 'compiled' && compiled.programs.tm?.tapeNames).toEqual([
-      'REG',
-      'WORK',
-      'STACK',
-      'HEAP',
-      'BOX',
-    ])
-    expect(compiled?.kind === 'compiled' && compiled.programs.tm?.program.tapes).toBe(5)
+    const tmProgram = compiled?.kind === 'compiled' ? compiled.programs[TM_UNARY] : null
+    expect(
+      tmProgram !== null && tmProgram !== undefined && 'tapeNames' in tmProgram ? tmProgram.tapeNames : null,
+    ).toEqual(['REG', 'WORK', 'STACK', 'HEAP', 'BOX'])
+    expect(
+      tmProgram !== null && tmProgram !== undefined && 'tapeNames' in tmProgram ? tmProgram.program.tapes : null,
+    ).toBe(5)
     expect(replies.filter((r) => r.kind === 'compiled').length).toBe(1)
   })
 
@@ -290,7 +320,7 @@ describe('session-worker recording', () => {
     const { replies, worker } = await askAll(compile(src))
     worker.terminate()
     const compiled = replies.find((r) => r.kind === 'compiled')
-    expect(compiled?.kind === 'compiled' && compiled.statuses.lambda.available).toBe(false)
+    expect(compiled?.kind === 'compiled' && compiled.statuses[LAMBDA_KEY]?.available).toBe(false)
     expect(replies.flatMap((r) => (r.kind === 'frames' && r.leg === 'lambda' ? r.frames : [])).length).toBe(0)
     expect(replies.flatMap((r) => (r.kind === 'frames' && r.leg === 'tm' ? r.frames : [])).length).toBeGreaterThan(0)
     expect(replies.at(-1)?.kind).toBe('result')
@@ -301,7 +331,7 @@ describe('session-worker recording', () => {
     const { replies, worker } = await askAll(compile('let x = 200; x + 1'))
     worker.terminate()
     const compiled = replies.find((r) => r.kind === 'compiled')
-    expect(compiled?.kind === 'compiled' && compiled.statuses.tm.available).toBe(false)
+    expect(compiled?.kind === 'compiled' && compiled.statuses[TM_UNARY]?.available).toBe(false)
     expect(replies.flatMap((r) => (r.kind === 'frames' && r.leg === 'lambda' ? r.frames : [])).length).toBeGreaterThan(
       0,
     )
@@ -309,7 +339,7 @@ describe('session-worker recording', () => {
     // leg is the one declining, so the TM `frames` must be exactly 0 and `programs.tm` must be the specific
     // null value the decline guard produces, not merely absent from the reply.
     expect(replies.flatMap((r) => (r.kind === 'frames' && r.leg === 'tm' ? r.frames : [])).length).toBe(0)
-    expect(compiled?.kind === 'compiled' && compiled.programs.tm).toBeNull()
+    expect(compiled?.kind === 'compiled' && compiled.programs[TM_UNARY]).toBeNull()
     expect(replies.at(-1)?.kind).toBe('result')
   })
 
@@ -353,18 +383,20 @@ describe('session-worker recording', () => {
       // points, not one, because landing generation 2 in the single window a smaller fixture offers is
       // a race against this test's own scheduling overhead; seven windows make it reliable.
       src: 'fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(20)',
-      encoding: 'unary',
-      clif: null,
-      asm: null,
+      legs: [
+        { view: 'rxm', flags: '' },
+        { view: 'tm', flags: '--encoding unary' },
+      ],
     })
     await gen1Recording
     worker.postMessage({
       kind: 'compile',
       gen: 2,
       src: 'let x: Nat = 40; x + 2',
-      encoding: 'unary',
-      clif: null,
-      asm: null,
+      legs: [
+        { view: 'rxm', flags: '' },
+        { view: 'tm', flags: '--encoding unary' },
+      ],
     })
     await done
     worker.terminate()
@@ -380,7 +412,7 @@ describe('session-worker recording', () => {
     expect(gen2Frames.length).toBeGreaterThan(1)
     expect(gen2Frames.at(-1)?.step).toBeGreaterThan(0)
     const gen2Result = seen.find((r) => genOf(r) === 2 && r.kind === 'result')
-    expect(gen2Result?.kind === 'result' && gen2Result.legs.lambda.status.run).toBe('Ended')
+    expect(gen2Result?.kind === 'result' && partOf(gen2Result.legs, 'lambda')?.status.run).toBe('Ended')
   })
 
   /**
@@ -399,8 +431,8 @@ describe('session-worker recording', () => {
         if (e.data.kind === 'lambda-tree') resolve()
       })
     })
-    worker.postMessage({ kind: 'extend', gen: 1, leg: 'lambda', epoch: 0 })
-    worker.postMessage({ kind: 'run', gen: 1, leg: 'lambda', epoch: 0, to: null })
+    worker.postMessage({ kind: 'extend', gen: 1, key: LAMBDA_KEY, epoch: 0 })
+    worker.postMessage({ kind: 'run', gen: 1, key: LAMBDA_KEY, epoch: 0, to: null })
     worker.postMessage({ kind: 'lambda-tree', gen: 1, step: 0, budget: 100 })
     await answered
     worker.terminate()
@@ -467,7 +499,7 @@ describe('session-worker streams', () => {
       ).toEqual(['lambda-tree'])
       const from = w.chunks('tm').length
       const head = w.newest('tm')
-      w.post({ kind: 'head', gen: 1, leg: 'tm', epoch: 0, step: head, playing: false, shown: true, oldest: 0 })
+      w.post({ kind: 'head', gen: 1, key: TM_UNARY, epoch: 0, step: head, playing: false, shown: true, oldest: 0 })
       const past = () => w.chunks('tm').slice(from)
       const charge = () => past().reduce((sum, c) => sum + c.bytes, 0)
       await w.settle(() => charge() >= LOOKAHEAD_HIGH, 'the TM leg to record its high mark past the head')
@@ -492,7 +524,7 @@ describe('session-worker streams', () => {
       await w.settle(() => w.results().length === 1, 'the build’s result')
       expect(w.fillEnd('rxm')?.done, 'precondition: the rxm leg fills its window').toBeNull()
       const from = w.chunks('rxm').length
-      w.post({ kind: 'run', gen: 1, leg: 'rxm', epoch: 0, to: null })
+      w.post({ kind: 'run', gen: 1, key: DEFAULT_RXM_KEY, epoch: 0, to: null })
       await w.settle(() => w.results().length === 2, 'the result the run’s end posts')
       const run = w.chunks('rxm').slice(from)
       expect(run.map((c) => c.done).filter((d) => d !== null)).toEqual(['ended'])
@@ -500,7 +532,7 @@ describe('session-worker streams', () => {
       const steps = [0, ...w.chunks('rxm').flatMap((c) => c.steps)]
       expect(steps.findIndex((step, i) => step !== i)).toBe(-1)
       const compiled = w.replies.find((r) => r.kind === 'compiled')
-      expect(steps.at(-1)).toBe(compiled?.kind === 'compiled' ? compiled.statuses.rxm.total_steps : Number.NaN)
+      expect(steps.at(-1)).toBe(compiled?.kind === 'compiled' ? rxmStatusOf(compiled)?.total_steps : Number.NaN)
       expect(run.at(-1)?.at ?? Number.POSITIVE_INFINITY).toBeLessThan(w.replies.indexOf(w.results()[1] as RunReply))
     } finally {
       w.worker.terminate()
@@ -522,9 +554,9 @@ describe('session-worker streams', () => {
         'precondition: the TM fill stops at the cap',
       ).toEqual({ done: 'capped', step: STEP_CAP })
       const extended = w.replies.length
-      w.post({ kind: 'extend', gen: 1, leg: 'tm', epoch: 0 })
+      w.post({ kind: 'extend', gen: 1, key: TM_BINARY, epoch: 0 })
       await w.settle(() => w.newest('tm') > STEP_CAP, 'the TM leg to record past its cap')
-      w.post({ kind: 'run', gen: 1, leg: 'tm', epoch: 0, to: null })
+      w.post({ kind: 'run', gen: 1, key: TM_BINARY, epoch: 0, to: null })
       const end = () => w.chunks('tm').find((c) => c.at >= extended && c.done !== null)
       await w.settle(() => end() !== undefined, 'the TM run to its next end')
       const at = end()?.at ?? Number.POSITIVE_INFINITY
@@ -556,7 +588,7 @@ describe('session-worker rewind', () => {
       await w.settle(() => w.results().length === 1, 'the run’s result')
       // THE LEGS A RUN RECORDS: CLIF records only while a CLIF view is shown, and no view is shown here.
       for (const leg of EAGER_LEGS) {
-        w.post({ kind: 'rewind', gen: 1, leg, epoch: 1 })
+        w.post({ kind: 'rewind', gen: 1, key: keyOf(leg), epoch: 1 })
         await w.settle(() => stopped(w.replies, leg, 1), `the ${leg} leg’s rewound fill to stop`)
       }
       for (const leg of EAGER_LEGS) {
@@ -580,11 +612,11 @@ describe('session-worker rewind', () => {
       w.post(compile(LONG_SRC))
       await w.settle(() => w.results().length === 1, 'the run’s result')
       const at = w.replies.length
-      w.post({ kind: 'rewind', gen: 1, leg: 'lambda', epoch: 1 })
+      w.post({ kind: 'rewind', gen: 1, key: LAMBDA_KEY, epoch: 1 })
       await w.settle(() => w.fillEnd('lambda', 1) !== undefined, 'the λ leg’s rewound fill to end')
-      w.post({ kind: 'extend', gen: 1, leg: 'lambda', epoch: 0 })
-      w.post({ kind: 'extend', gen: 1, leg: 'lambda', epoch: 1 })
-      w.post({ kind: 'rewind', gen: 1, leg: 'lambda', epoch: 1 })
+      w.post({ kind: 'extend', gen: 1, key: LAMBDA_KEY, epoch: 0 })
+      w.post({ kind: 'extend', gen: 1, key: LAMBDA_KEY, epoch: 1 })
+      w.post({ kind: 'rewind', gen: 1, key: LAMBDA_KEY, epoch: 1 })
       await w.tree('the tree after both extends and the rewind')
       const after = w.replies.slice(at).map((r) => [r.kind, 'leg' in r ? r.leg : null, 'epoch' in r ? r.epoch : null])
       expect(after.at(-1)).toEqual(['lambda-tree', null, null])
@@ -605,7 +637,7 @@ describe('session-worker rewind', () => {
       w.worker.addEventListener('message', (e: MessageEvent<RunReply>) => {
         if (e.data.kind !== 'frames' || e.data.leg !== 'tm' || asked) return
         asked = true
-        w.post({ kind: 'rewind', gen: 1, leg: 'tm', epoch: 1 })
+        w.post({ kind: 'rewind', gen: 1, key: TM_UNARY, epoch: 1 })
       })
       w.post(compile(LONG_SRC))
       await w.settle(() => w.fillEnd('tm', 1) !== undefined, 'the TM leg’s rewound fill to end')
@@ -630,23 +662,23 @@ describe('session-worker rewind', () => {
     try {
       w.post(compile(LONGER_SRC))
       await w.settle(() => w.results().length === 1, 'the run’s result')
-      const s0 = w.results()[0]?.legs.lambda
+      const s0 = partOf(w.results()[0]?.legs, 'lambda')
       const to = (s0?.state?.step ?? Number.NaN) + RECORD_CHUNK
-      w.post({ kind: 'run', gen: 1, leg: 'lambda', epoch: 0, to })
+      w.post({ kind: 'run', gen: 1, key: LAMBDA_KEY, epoch: 0, to })
       await w.settle(() => w.newest('lambda') >= to, 'the λ run to its step')
-      w.post({ kind: 'run', gen: 1, leg: 'rxm', epoch: 0, to: null })
+      w.post({ kind: 'run', gen: 1, key: DEFAULT_RXM_KEY, epoch: 0, to: null })
       await w.settle(() => w.results().length === 2, 'the result the rxm run’s end posts')
-      const s1 = w.results()[1]?.legs.lambda
+      const s1 = partOf(w.results()[1]?.legs, 'lambda')
       // FURTHER ON AND STILL UNFINISHED, so the drop-back below is a step back and not a value. Past `to` by what the
       // leg recorded following its last head.
       expect([s0?.value, s1?.value]).toEqual(['Unfinished', 'Unfinished'])
       expect(s1?.state?.step).toBeGreaterThanOrEqual(to)
 
-      w.post({ kind: 'rewind', gen: 1, leg: 'lambda', epoch: 1 })
+      w.post({ kind: 'rewind', gen: 1, key: LAMBDA_KEY, epoch: 1 })
       await w.settle(() => w.fillEnd('lambda', 1) !== undefined, 'the λ leg’s rewound fill to end')
-      w.post({ kind: 'run', gen: 1, leg: 'tm', epoch: 0, to: null })
+      w.post({ kind: 'run', gen: 1, key: TM_UNARY, epoch: 0, to: null })
       await w.settle(() => w.results().length === 3, 'the result the TM run’s end posts')
-      expect(w.results()[2]?.legs.lambda).toEqual(s0)
+      expect(partOf(w.results()[2]?.legs, 'lambda')).toEqual(s0)
     } finally {
       w.worker.terminate()
     }
@@ -664,8 +696,8 @@ describe('session-worker rewind', () => {
       w.worker.addEventListener('message', (e: MessageEvent<RunReply>) => {
         if (e.data.kind !== 'frames' || e.data.leg !== 'tm' || rewound) return
         rewound = true
-        w.post({ kind: 'rewind', gen: 1, leg: 'lambda', epoch: 1 })
-        w.post({ kind: 'rewind', gen: 1, leg: 'tm', epoch: 1 })
+        w.post({ kind: 'rewind', gen: 1, key: LAMBDA_KEY, epoch: 1 })
+        w.post({ kind: 'rewind', gen: 1, key: TM_UNARY, epoch: 1 })
       })
       w.post(compile(LONG_SRC))
       await w.settle(() => w.fillEnd('lambda', 1) !== undefined, 'the λ leg’s rewound fill to end')
@@ -675,10 +707,12 @@ describe('session-worker rewind', () => {
         w.fillEnd('lambda', 1)?.at ?? -1,
       )
       const found = (fill(w.replies, 'lambda', 0).frames.at(-1) as LambdaState | undefined)?.step
-      expect({ step: first?.legs.lambda.state?.step, value: first?.legs.lambda.value }).toEqual({
-        step: found,
-        value: 'Unfinished',
-      })
+      expect({ step: partOf(first?.legs, 'lambda')?.state?.step, value: partOf(first?.legs, 'lambda')?.value }).toEqual(
+        {
+          step: found,
+          value: 'Unfinished',
+        },
+      )
     } finally {
       w.worker.terminate()
     }
@@ -698,20 +732,20 @@ describe('session-worker rewind', () => {
       await w.settle(() => w.results().length === 1, 'the run’s result')
       const [built] = w.results()
       const compiled = w.replies.find((r) => r.kind === 'compiled')
-      const total = compiled?.kind === 'compiled' ? (compiled.statuses.tm.total_steps ?? 0) : 0
+      const total = compiled?.kind === 'compiled' ? (tmStatusOf(compiled)?.total_steps ?? 0) : 0
       expect(total, 'precondition: compile ran the TM leg to its end').toBeGreaterThan(0)
       const filled = w.chunks('tm')
       const perFrame = filled.reduce((sum, c) => sum + c.bytes, 0) / filled.reduce((sum, c) => sum + c.steps.length, 0)
       const to = total - Math.floor((3 * LOOKAHEAD_HIGH) / 2 / perFrame)
-      w.post({ kind: 'run', gen: 1, leg: 'tm', epoch: 0, to })
+      w.post({ kind: 'run', gen: 1, key: TM_BINARY, epoch: 0, to })
       await w.settle(() => w.newest('tm') >= to, 'the TM run to its step')
       for (let seen = Number.NaN; seen !== w.newest('tm'); ) {
         seen = w.newest('tm')
         await w.loaded('a round trip after the TM run reached its step')
       }
       const head = w.chunks('tm').at(-3)?.steps.at(-1) ?? -1
-      w.post({ kind: 'rewind', gen: 1, leg: 'lambda', epoch: 1 })
-      w.post({ kind: 'head', gen: 1, leg: 'tm', epoch: 0, step: head, playing: false, shown: true, oldest: 0 })
+      w.post({ kind: 'rewind', gen: 1, key: LAMBDA_KEY, epoch: 1 })
+      w.post({ kind: 'head', gen: 1, key: TM_BINARY, epoch: 0, step: head, playing: false, shown: true, oldest: 0 })
       await w.settle(() => w.fillEnd('lambda', 1) !== undefined, 'the λ leg’s rewound fill to end')
       expect(w.chunks('tm').at(-1)?.done, 'precondition: the TM leg ended within its high mark').toBe('ended')
       const posted = w.results()[1]
@@ -726,9 +760,9 @@ describe('session-worker rewind', () => {
         .at(-1)
         ?.steps.at(-1)
       expect(cursor, 'precondition: the rewound cursor stood short of the step posted').toBeLessThan(
-        built?.legs.lambda.state?.step ?? -1,
+        partOf(built?.legs, 'lambda')?.state?.step ?? -1,
       )
-      expect(posted?.legs.lambda).toEqual(built?.legs.lambda)
+      expect(partOf(posted?.legs, 'lambda')).toEqual(partOf(built?.legs, 'lambda'))
     } finally {
       w.worker.terminate()
     }
@@ -748,9 +782,9 @@ describe('session-worker rewind', () => {
         const r = e.data
         if (r.kind !== 'frames' || r.epoch !== 0) return
         if (r.gen === 1 && r.leg === 'lambda' && w.chunks('lambda').length === 1)
-          w.post({ kind: 'rewind', gen: 1, leg: 'tm', epoch: 1 })
+          w.post({ kind: 'rewind', gen: 1, key: TM_UNARY, epoch: 1 })
         if (r.gen === 2 && r.leg === 'tm' && w.chunks('tm', 0, 2).length === 1)
-          w.post({ kind: 'rewind', gen: 2, leg: 'tm', epoch: 1 })
+          w.post({ kind: 'rewind', gen: 2, key: TM_BINARY, epoch: 1 })
       })
       const firstResult = (gen: number) => w.results().find((r) => r.gen === gen)
       const at = (r: RunReply | undefined) => w.replies.indexOf(r as RunReply)
@@ -766,9 +800,11 @@ describe('session-worker rewind', () => {
         w.fillEnd('tm', 1, 2)?.at ?? -1,
       )
       const compiled = w.replies.find((r) => r.kind === 'compiled' && r.gen === 2)
-      expect(one?.legs.tm.status, 'precondition: the two programs’ TM parts differ').not.toEqual(two?.legs.tm.status)
-      expect(two?.legs.tm.status, 'generation 2’s first TM part').toEqual(
-        compiled?.kind === 'compiled' ? compiled.statuses.tm : null,
+      expect(partOf(one?.legs, 'tm')?.status, 'precondition: the two programs’ TM parts differ').not.toEqual(
+        partOf(two?.legs, 'tm')?.status,
+      )
+      expect(partOf(two?.legs, 'tm')?.status, 'generation 2’s first TM part').toEqual(
+        compiled?.kind === 'compiled' ? compiled.statuses[TM_BINARY] : null,
       )
     } finally {
       w.worker.terminate()
@@ -806,9 +842,9 @@ describe('session-worker run and stop', () => {
           await w.loaded(what)
         }
       }
-      w.post({ kind: 'run', gen: 1, leg: 'tm', epoch: 0, to: null })
+      w.post({ kind: 'run', gen: 1, key: TM_BINARY, epoch: 0, to: null })
       await w.settle(() => w.newest('tm') >= fillEnd + STAGE, 'the run to record a stage past the first fill')
-      w.post({ kind: 'stop', gen: 1, leg: 'tm', epoch: 1 })
+      w.post({ kind: 'stop', gen: 1, key: TM_BINARY, epoch: 1 })
       const past = w.newest('tm') + STAGE
       await w.settle(
         () => w.newest('tm') >= past || ended() !== undefined,
@@ -816,7 +852,7 @@ describe('session-worker run and stop', () => {
       )
       expect(ended(), 'a stop of another epoch leaves the run going').toBeUndefined()
 
-      w.post({ kind: 'stop', gen: 1, leg: 'tm', epoch: 0 })
+      w.post({ kind: 'stop', gen: 1, key: TM_BINARY, epoch: 0 })
       await quiet('a round trip after the stop')
       const head = w.newest('tm')
       expect(head).toBeLessThan(UNSTOPPED)
@@ -824,7 +860,7 @@ describe('session-worker run and stop', () => {
       expect(w.results(), 'a stop posts no result').toHaveLength(1)
 
       const at = w.chunks('tm').length
-      w.post({ kind: 'head', gen: 1, leg: 'tm', epoch: 0, step: head, playing: false, shown: true, oldest: 0 })
+      w.post({ kind: 'head', gen: 1, key: TM_BINARY, epoch: 0, step: head, playing: false, shown: true, oldest: 0 })
       await quiet('a round trip after the head')
       const after = w.chunks('tm').slice(at)
       const charge = after.reduce((sum, c) => sum + c.bytes, 0)
@@ -851,9 +887,9 @@ describe('session-worker run and stop', () => {
       w.worker.addEventListener('message', (e: MessageEvent<RunReply>) => {
         if (e.data.kind !== 'frames' || e.data.leg !== 'tm' || e.data.epoch !== 1 || asked) return
         asked = true
-        w.post({ kind: 'run', gen: 1, leg: 'tm', epoch: 1, to: null })
+        w.post({ kind: 'run', gen: 1, key: TM_BINARY, epoch: 1, to: null })
       })
-      w.post({ kind: 'rewind', gen: 1, leg: 'tm', epoch: 1 })
+      w.post({ kind: 'rewind', gen: 1, key: TM_BINARY, epoch: 1 })
       await w.settle(() => w.chunks('tm', 1).some((c) => c.done !== null), 'the rewound fill to end')
       expect(
         w.chunks('tm', 1).flatMap((c) => (c.done !== null ? [c.done] : [])),
@@ -862,7 +898,7 @@ describe('session-worker run and stop', () => {
       const end = w.chunks('tm', 1).at(-1)?.at ?? Number.NaN
       await w.tree('the tree after the fill’s end')
       expect(w.replies.slice(end).map((r) => r.kind)).toEqual(['frames', 'result', 'lambda-tree'])
-      expect(w.results().at(-1)?.legs.tm.status.run, 'the result holds the TM leg’s end').toBe('Ended')
+      expect(partOf(w.results().at(-1)?.legs, 'tm')?.status.run, 'the result holds the TM leg’s end').toBe('Ended')
     } finally {
       w.worker.terminate()
     }
@@ -878,17 +914,17 @@ describe('session-worker run and stop', () => {
     try {
       w.post(compile(LONG_SRC))
       await w.settle(() => w.results().length === 1, 'the run’s result')
-      w.post({ kind: 'rewind', gen: 1, leg: 'lambda', epoch: 1 })
+      w.post({ kind: 'rewind', gen: 1, key: LAMBDA_KEY, epoch: 1 })
       await w.settle(() => w.fillEnd('lambda', 1) !== undefined, 'the λ leg’s rewound fill to end')
       expect(w.fillEnd('lambda', 1)?.done, 'precondition: the rewound fill ends at its window').toBeNull()
       const at = w.replies.length
-      w.post({ kind: 'run', gen: 1, leg: 'lambda', epoch: 0, to: null })
+      w.post({ kind: 'run', gen: 1, key: LAMBDA_KEY, epoch: 0, to: null })
       await w.tree('the tree after the stale run')
       expect(
         w.replies.slice(at).map((r) => r.kind),
         'the stale run',
       ).toEqual(['lambda-tree'])
-      w.post({ kind: 'run', gen: 1, leg: 'lambda', epoch: 1, to: null })
+      w.post({ kind: 'run', gen: 1, key: LAMBDA_KEY, epoch: 1, to: null })
       await w.settle(() => w.results().length === 2, 'the result the run’s end posts')
       await w.tree('the tree after the result')
       const run = w.replies.slice(at + 1).map((r) => [r.kind, 'leg' in r ? r.leg : null, 'epoch' in r ? r.epoch : null])
@@ -918,7 +954,16 @@ describe('session-worker forgetting', () => {
       w.post(compile(LONG_SRC))
       await w.settle(() => w.results().length === 1, 'the build’s result')
       const before = w.chunks('lambda').length
-      w.post({ kind: 'head', gen: 1, leg: 'lambda', epoch: 0, step: 1_300, playing: false, shown: true, oldest: 1_000 })
+      w.post({
+        kind: 'head',
+        gen: 1,
+        key: LAMBDA_KEY,
+        epoch: 0,
+        step: 1_300,
+        playing: false,
+        shown: true,
+        oldest: 1_000,
+      })
       await w.settle(() => w.chunks('lambda').length > before, 'a λ chunk after the head')
       expect(w.newest('lambda'), 'precondition: the λ leg recorded past step 1,100').toBeGreaterThan(1_100)
       const answered = async (step: number): Promise<number | undefined> => {

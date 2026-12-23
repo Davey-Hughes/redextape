@@ -1,7 +1,8 @@
 import type { EditorView } from '@codemirror/view'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { EXAMPLES } from '../../src/examples'
+import { hearSessionWorkers } from './clif-fixture'
 import {
   chooseEncoding,
   compile,
@@ -40,6 +41,8 @@ const WIDE = 1280
 const NARROW = 800
 
 let view: EditorView
+/** The program worker's replies, for a case that keeps them from the page. */
+let ear: ReturnType<typeof hearSessionWorkers>
 
 const tm = () => host('tm-0') as HTMLElement
 const stepOf = (pane: HTMLElement) => pane.querySelector('.step')?.textContent ?? ''
@@ -98,6 +101,7 @@ hearLoops(() => {})
 beforeAll(async () => {
   await page.viewport(WIDE, 1000)
   document.body.innerHTML = SHELL
+  ear = hearSessionWorkers()
   view = await (await import('../../src/main')).ready
   await until(stateIdle, 'the first compile')
   await chooseEncoding('binary')
@@ -105,6 +109,8 @@ beforeAll(async () => {
   await until(() => segments().some((s) => s.startsWith('TM 15 ')), "the readout's TM value")
   await until(() => /^step 0 of 12,976$/.test(stepOf(tm())), 'the TM view to record its run')
 }, CASE_MS)
+
+afterAll(() => ear.restore())
 
 describe('the result in the TM view', () => {
   it("boxes field 0 and puts the word after it at the TM view's last step", async () => {
@@ -216,6 +222,62 @@ describe('the result in the TM view', () => {
       expect(field, 'the box in REG').not.toBeNull()
       expect([...field.children], 'the cells it holds').toEqual(cells.slice(1))
       expect(field.nextElementSibling?.className, 'the word after it').toBe('result-word')
+    },
+    CASE_MS,
+  )
+})
+
+/**
+ * **HELD FRAMES KEEP THEIR OWN BIT ORDER.** From the pick of an encoding until its compile answers, the TM view still
+ * shows the last run, whose tapes were written in the encoding before, so the words follow the frames and not the pick.
+ */
+describe('the bit order while an encoding picked is compiled', () => {
+  const WORDS = { binary: ' · little-endian', unary: null } as const
+
+  afterEach(async () => {
+    await ear.release()
+    await until(stateIdle, 'the compile after the pick')
+  }, CASE_MS)
+
+  /** The words the TM view says of bit order beside the result it marks, or `null` for none. */
+  const words = (): string | null => {
+    expect(reg().querySelector('.tm-result'), 'precondition: the result marked').not.toBeNull()
+    return endian()?.textContent ?? null
+  }
+
+  it.each([
+    ['binary', 'unary'],
+    ['unary', 'binary'],
+  ] as const)(
+    'stays that of the %s frames on screen until the %s ones come',
+    async (from, to) => {
+      await chooseEncoding(from)
+      await compile(view, SUM_TO)
+      await toEnd(tm())
+      expect(words(), `precondition: the words under ${from}`).toBe(WORDS[from])
+      const end = stepOf(tm())
+      const held = `${end} — recompiling`
+
+      const before = ear.heard.length
+      ear.hold()
+      await chooseEncoding(to)
+      await until(() => ear.kept().some((r) => r.kind === 'compiled'), 'the worker to answer the pick')
+      expect(
+        ear.heard.slice(before).flatMap((h) => ('request' in h && h.request.kind === 'compile' ? h.request.legs : [])),
+        'precondition: the pick asked for a compile under it',
+      ).toContainEqual({ view: 'tm', flags: expect.stringContaining(`--encoding ${to}`) })
+      expect(stepOf(tm()), 'precondition: the last run still on screen').toBe(held)
+      expect(words(), 'the words on it').toBe(WORDS[from])
+      await back(tm())
+      await userEvent.click(tm().querySelector('.controls .to-newest') as HTMLButtonElement)
+      await until(() => stepOf(tm()) === held, 'the view to go back to its last step')
+      expect(words(), 'the words on its last step drawn again').toBe(WORDS[from])
+
+      await ear.release()
+      await until(stateIdle, 'the compile after the pick')
+      await toEnd(tm())
+      expect(words(), 'the words on the new frames').toBe(WORDS[to])
+      expect(stepOf(tm()), 'precondition: another run').not.toBe(end)
     },
     CASE_MS,
   )

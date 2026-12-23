@@ -8,9 +8,9 @@ import {
   hearSessionWorkers,
   LOOP_SHORT,
   repliesOf,
-  requestsOf,
   THROWN,
   throwing,
+  viewRequestsOf,
 } from './clif-fixture'
 import { compile, host, PREFIX, resultsText, SHELL, until } from './harness'
 
@@ -47,7 +47,10 @@ it('says why when the CLIF stepper throws as its first fill records, with no res
   await userEvent.keyboard(PREFIX)
   await userEvent.keyboard('5')
   await until(() => host('clif-0') !== null, 'the view keys and 5 to show a CLIF view')
-  await until(() => requestsOf(ear.heard.slice(mark), 'clif').length > 0, 'the clif request 5 posts')
+  await until(
+    () => viewRequestsOf(ear.heard.slice(mark), 'clif').some((r) => r.kind === 'ensure-leg'),
+    'the clif request 5 posts',
+  )
   await until(
     () => clifNotice() === `No clif for this program: ${THROWN}`,
     'the CLIF view to say what the stepper threw',

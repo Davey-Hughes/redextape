@@ -17,7 +17,6 @@ import {
   noticeText,
   paneOrThrow,
   rect,
-  results,
   SHELL,
   segments,
   settled,
@@ -75,13 +74,15 @@ async function under(encoding: string, src: string): Promise<void> {
 
 /**
  * Enter `value` in `leaf`'s width box, and wait for the compile it starts. **THE ENTRY CLAIMS A GENERATION AT ONCE**,
- * so `#results` is running before the wait: without a recompile it would still be idle, and the wait would return on
- * the previous run.
+ * and that is what is checked: a short run can end before the page is read, and without a compile the wait would return
+ * on the previous run.
  */
 async function choose(value: string, leaf = 'tm-0'): Promise<void> {
+  const supersede = vi.spyOn(SessionClient.prototype, 'supersede')
+  const before = supersede.mock.calls.length
   await enterWidth(value, leaf)
   expect(widthShown(leaf)).toBe(value)
-  expect(results().dataset.state, `entering ${value} starts a compile`).toBe('running')
+  expect(supersede.mock.calls.length, `entering ${value} starts a compile`).toBeGreaterThan(before)
   await until(stateIdle, `the compile at width ${value}`)
 }
 
@@ -90,7 +91,7 @@ async function at(width: string) {
   await under('binary', SUM)
   if (widthShown() !== width) await choose(width)
   return {
-    supersede: vi.spyOn(SessionClient.prototype, 'supersede'),
+    supersede: vi.spyOn(SessionClient.prototype, 'supersede').mockClear(),
     request: vi.spyOn(SessionClient.prototype, 'request'),
   }
 }
@@ -356,12 +357,12 @@ describe('the width box', () => {
     await until(() => widthBox(second) !== null, 'the second view’s width box')
     expect(widthShown(second), 'a new view shows the program’s width').toBe('auto')
 
-    const supersede = vi.spyOn(SessionClient.prototype, 'supersede')
+    const supersede = vi.spyOn(SessionClient.prototype, 'supersede').mockClear()
     const request = vi.spyOn(SessionClient.prototype, 'request')
     await choose('4', second)
     expect(widthShown('tm-0'), 'the first view shows the entry').toBe('4')
     expect(supersede, 'one compile').toHaveBeenCalledTimes(1)
-    expect(request.mock.calls.map((c) => c[3])).toEqual([4])
+    expect(askedWidths(request)).toEqual([4])
     expect(tmSegment()).toMatch(/· width 4 \(pinned\)$/)
 
     // AND BACK FROM THE FIRST VIEW TO THE SECOND.
@@ -426,6 +427,14 @@ describe('the width box', () => {
  * **AN ENTRY APPLIES ON ENTER OR ON LEAVING THE BOX, A STEP AFTER A PAUSE, AND NOTHING ELSE APPLIES** (the TM width
  * design, decision 29).
  */
+const askedWidths = (request: { readonly mock: { readonly calls: readonly unknown[][] } }): (number | null)[] =>
+  request.mock.calls.map((c) => {
+    const legs = c[2] as readonly { readonly view: string; readonly flags: string }[]
+    const flags = legs.find((w) => w.view === 'tm')?.flags ?? ''
+    const m = /--field-width\s+(\d+)/.exec(flags)
+    return m === null ? null : Number(m[1])
+  })
+
 describe('the width box under real input', () => {
   it('runs nothing while 13 is typed, then on Enter runs once at 13, and the strip says it is pinned', async () => {
     const { supersede, request } = await at('auto')
@@ -434,25 +443,26 @@ describe('the width box under real input', () => {
     await pause(STEP_PAUSE_MS + 200)
     expect(supersede, 'typing runs nothing').toHaveBeenCalledTimes(0)
     await userEvent.keyboard('{Enter}')
-    expect(results().dataset.state, 'Enter starts a compile').toBe('running')
+    expect(supersede, 'Enter starts a compile').toHaveBeenCalledTimes(1)
     await until(stateIdle, 'the compile at width 13')
     expect(supersede, 'one compile').toHaveBeenCalledTimes(1)
-    expect(request.mock.calls.map((c) => c[3])).toEqual([13])
+    expect(askedWidths(request)).toEqual([13])
     expect(tmSegment()).toMatch(/· width 13 \(pinned\)$/)
     expect(widthShown()).toBe('13')
   })
 
   it('cleared, runs at auto on Enter, and on leaving the box', async () => {
-    await at('16')
+    const { supersede } = await at('16')
     await choose('auto')
     expect(tmSegment()).toMatch(AUTO_AT_8)
     expect(widthBox().getAttribute('aria-valuetext')).toBe('auto')
     await choose('16')
+    supersede.mockClear()
     await typeOver('{Backspace}')
     expect(widthBox().value, 'precondition: the box is cleared').toBe('')
-    expect(results().dataset.state, 'clearing runs nothing').toBe('idle')
+    expect(supersede, 'clearing runs nothing').toHaveBeenCalledTimes(0)
     await userEvent.tab()
-    expect(results().dataset.state, 'leaving the box starts a compile').toBe('running')
+    expect(supersede, 'leaving the box starts a compile').toHaveBeenCalledTimes(1)
     await until(stateIdle, 'the compile at auto')
     expect(widthShown()).toBe('auto')
     expect(tmSegment()).toMatch(AUTO_AT_8)
@@ -483,7 +493,7 @@ describe('the width box under real input', () => {
     expect(widthBox().value, 'precondition: the box holds 16').toBe('16')
     await userEvent.keyboard('{Enter}')
     await until(() => request.mock.calls.length > 0 && stateIdle(), 'the compile at 16')
-    expect(request.mock.calls.map((c) => c[3])).toEqual([16])
+    expect(askedWidths(request)).toEqual([16])
     expect(tmSegment()).toMatch(/· width 16 \(pinned\)$/)
   })
 
@@ -533,7 +543,7 @@ describe('the width box under real input', () => {
     expect(supersede, 'not at once').toHaveBeenCalledTimes(0)
     await until(() => supersede.mock.calls.length > 0 && stateIdle(), 'the compile after the pause')
     await pause(STEP_PAUSE_MS + 200)
-    expect(request.mock.calls.map((c) => c[3])).toEqual([null])
+    expect(askedWidths(request)).toEqual([null])
     expect(tmSegment()).toMatch(AUTO_AT_8)
   })
 
@@ -543,7 +553,7 @@ describe('the width box under real input', () => {
     expect(widthShown(), 'the down arrow from 1').toBe('auto')
     expect(document.activeElement, 'the press puts the focus in the box').toBe(widthBox())
     await until(() => request.mock.calls.length > 0 && stateIdle(), 'the compile after the pause')
-    expect(request.mock.calls.map((c) => c[3])).toEqual([null])
+    expect(askedWidths(request)).toEqual([null])
     expect(tmSegment()).toMatch(AUTO_AT_8)
   })
 
@@ -577,7 +587,7 @@ describe('the width box under real input', () => {
     expect(supersede, 'not at once').toHaveBeenCalledTimes(0)
     await until(() => request.mock.calls.length > 0 && stateIdle(), 'the compile after the pause')
     await pause(STEP_PAUSE_MS + 200)
-    expect(request.mock.calls.map((c) => c[3])).toEqual([2])
+    expect(askedWidths(request)).toEqual([2])
     expect(tmSegment()).toMatch(/· width 2 \(pinned\)$/)
   })
 
@@ -591,7 +601,7 @@ describe('the width box under real input', () => {
     await until(() => supersede.mock.calls.length > 0 && stateIdle(), 'the compile after the pause')
     await pause(STEP_PAUSE_MS + 200)
     expect(supersede, 'one compile').toHaveBeenCalledTimes(1)
-    expect(request.mock.calls.map((c) => c[3])).toEqual([12])
+    expect(askedWidths(request)).toEqual([12])
   })
 
   /**
@@ -630,7 +640,7 @@ describe('the width box under real input', () => {
     await until(() => supersede.mock.calls.length > 0 && stateIdle(), 'the compile after the pause')
     await pause(STEP_PAUSE_MS + 200)
     expect(supersede, 'one compile').toHaveBeenCalledTimes(1)
-    expect(request.mock.calls.map((c) => c[3])).toEqual([12])
+    expect(askedWidths(request)).toEqual([12])
     expect(tmSegment()).toMatch(/· width 12 \(pinned\)$/)
   })
 

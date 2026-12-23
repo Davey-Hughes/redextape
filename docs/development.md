@@ -108,7 +108,7 @@ the gate pairs each configuration with `cargo test --doc`.
 `#[ignore = "slow tier: ..."]`. `cargo test` prints the ignored count, so a skipped sweep stays
 visible.
 
-The wasm boundary has **29** browser tests, outside nextest. They need Chrome:
+The wasm boundary has **30** browser tests, outside nextest. They need Chrome:
 
     wasm-pack test --headless --chrome crates/redextape-wasm
 

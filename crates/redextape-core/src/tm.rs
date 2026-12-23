@@ -227,6 +227,13 @@ pub fn lower_program_mapped_as(core: &Core, form: RxmForm) -> Result<Lowered, Lo
     lower_program_mapped_with(core, OptConfig::for_level(form.level()))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread has run `lower_program_mapped_with`: a second lowering of one `Core` and config
+    /// equals the first, so only this tells a cached one from one made again.
+    pub(crate) static LOWERINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// `lower_program_mapped`, running the passes `config` turns on: the Core ones in
 /// `lower_optimized_core`, then `cleanup::cleanup_with`. A config that rewrites nothing returns
 /// `lower_program_mapped`'s answer itself, so `live-frames` alone leaves the program as built.
@@ -235,6 +242,8 @@ pub fn lower_program_mapped_as(core: &Core, form: RxmForm) -> Result<Lowered, Lo
 ///
 /// As `lower_program_mapped`.
 pub fn lower_program_mapped_with(core: &Core, config: OptConfig) -> Result<Lowered, LowerError> {
+    #[cfg(test)]
+    LOWERINGS.with(|n| n.set(n.get() + 1));
     if !config.rewrites_rxm() {
         return lower_program_mapped(core);
     }

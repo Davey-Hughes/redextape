@@ -4,7 +4,16 @@ import { page, userEvent } from 'vitest/browser'
 import { DEBOUNCE_MS } from '../../src/compile'
 import { EXAMPLES } from '../../src/examples'
 import type { Listing } from '../../src/protocol'
-import { clifChunks, clifFilled, hearSessionWorkers, LOOP, requestsOf, sleep } from './clif-fixture'
+import {
+  clifChunks,
+  clifFilled,
+  compileClif,
+  hearSessionWorkers,
+  LOOP,
+  requestsOf,
+  sleep,
+  viewRequestsOf,
+} from './clif-fixture'
 import { examplesButton, frames, host, noticeText, PREFIX, SHELL, stateIdle, undoButton, until } from './harness'
 
 /**
@@ -69,9 +78,9 @@ const rowAt = (pane: HTMLElement, row: number) =>
 const textOf = (row: HTMLElement | null) => row?.querySelector('.clif-cell')?.textContent ?? ''
 const rowCount = (pane: HTMLElement) => pane.querySelector('.clif-listing')?.getAttribute('aria-rowcount')
 
-/** The `clif` requests posted since `mark`, an index into what was heard. */
-const clifAsked = (mark: number) => requestsOf(ear.heard.slice(mark), 'clif')
-/** The next `clif` request posted since `mark`, once there is one. */
+/** The CLIF leg's `ensure-leg` requests posted since `mark`, an index into what was heard. */
+const clifAsked = (mark: number) => viewRequestsOf(ear.heard.slice(mark), 'clif').filter((r) => r.kind === 'ensure-leg')
+/** The CLIF leg's next `ensure-leg` posted since `mark`, once there is one. */
 async function nextClif(mark: number, what: string) {
   await until(() => clifAsked(mark).length > 0, what)
   return clifAsked(mark)[0] as NonNullable<ReturnType<typeof clifAsked>[number]>
@@ -90,7 +99,10 @@ describe('the listing switch', () => {
   it('switches the listing without a recompile', async () => {
     expect(checked(clif(), 'as-built'), 'precondition: the view opens as built').toBe('true')
     expect(textOf(rowAt(clif(), 37)).endsWith('v1 = iconst.i64 0'), 'precondition: row 37 as built').toBe(true)
-    const before = requestsOf(ear.heard, 'clif').at(-1)?.epoch ?? 0
+    const before =
+      viewRequestsOf(ear.heard, 'clif')
+        .filter((r) => r.kind === 'ensure-leg')
+        .at(-1)?.epoch ?? 0
     const mark = ear.heard.length
     await userEvent.click(choice(clif(), 'optimized') as HTMLButtonElement)
     await until(
@@ -125,7 +137,7 @@ describe('the listing switch', () => {
     view = await mount()
     await until(() => host('clif-0') !== null, 'the CLIF view the workspace kept')
     expect(checked(clif(), 'optimized')).toBe('true')
-    expect(requestsOf(ear.heard.slice(mark), 'compile')[0]?.clif).toBe('optimized')
+    expect(compileClif(requestsOf(ear.heard.slice(mark), 'compile')[0])).toBe('optimized')
   })
 
   it('a switch while recording keeps nothing of the old listing', async () => {
@@ -134,9 +146,10 @@ describe('the listing switch', () => {
     const typed = ear.heard.length
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: LOOP } })
     await until(() => requestsOf(ear.heard.slice(typed), 'compile').length > 0, "the loop's run")
-    expect(requestsOf(ear.heard.slice(typed), 'compile')[0]?.clif, 'precondition: the run records as built').toBe(
-      'as-built',
-    )
+    expect(
+      compileClif(requestsOf(ear.heard.slice(typed), 'compile')[0]),
+      'precondition: the run records as built',
+    ).toBe('as-built')
     await until(() => clifChunks(ear.heard.slice(typed), 0).length > 0, "the first CLIF chunk of the loop's run")
     const pressed = ear.heard.length
     await userEvent.click(choice(clif(), 'optimized') as HTMLButtonElement)

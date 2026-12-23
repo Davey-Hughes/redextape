@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { DEFAULT_RXM_KEY, defaultTmKey } from '../../src/flag-keys'
 import { isCoincident, LinkIndex, type LinkIndexWire, pinAtInstr, runningFocus, sourceNodeOwner } from '../../src/link'
+
+const TM_KEY = defaultTmKey('unary', null)
 
 /**
  * A hand-built index. Source spans are deliberately NESTED — `[0,17)` contains `[4,5)` and `[12,17)` —
@@ -18,8 +21,8 @@ function wire(over: Partial<LinkIndexWire> = {}): LinkIndexWire {
     sourceNodeStart: new Uint32Array([0, 4, 12]),
     sourceNodeEnd: new Uint32Array([17, 5, 17]),
     sourceNodeId: new Uint32Array([100, 101, 102]),
-    tmOwner: new Int32Array([-1, 100, 101, 100, -1]),
-    rxmOwner: new Int32Array([100, -1, 101, 100]),
+    tmOwners: { [TM_KEY]: new Int32Array([-1, 100, 101, 100, -1]) },
+    rxmOwners: { [DEFAULT_RXM_KEY]: new Int32Array([100, -1, 101, 100]) },
     ...over,
   }
 }
@@ -70,50 +73,55 @@ describe('LinkIndex.nodeAtSource', () => {
 describe('LinkIndex.nodeForState', () => {
   it('resolves an owner and reports -1 as null', () => {
     const ix = new LinkIndex(wire())
-    expect(ix.nodeForState(1)).toBe(100)
-    expect(ix.nodeForState(2)).toBe(101)
-    expect(ix.nodeForState(0)).toBeNull()
+    expect(ix.nodeForState(TM_KEY, 1)).toBe(100)
+    expect(ix.nodeForState(TM_KEY, 2)).toBe(101)
+    expect(ix.nodeForState(TM_KEY, 0)).toBeNull()
   })
 
   it('a state id outside the array is null, never a wrap or a throw', () => {
     const ix = new LinkIndex(wire())
-    expect(ix.nodeForState(5)).toBeNull()
-    expect(ix.nodeForState(-1)).toBeNull()
+    expect(ix.nodeForState(TM_KEY, 5)).toBeNull()
+    expect(ix.nodeForState(TM_KEY, -1)).toBeNull()
   })
 })
 
 describe('LinkIndex.nodeForInstr', () => {
   it('resolves an instruction to the construct that emitted it, and one defunc minted to null', () => {
     const ix = new LinkIndex(wire())
-    expect(ix.nodeForInstr(0)).toBe(100)
-    expect(ix.nodeForInstr(2)).toBe(101)
-    expect(ix.nodeForInstr(1)).toBeNull()
+    expect(ix.nodeForInstr(DEFAULT_RXM_KEY, 0)).toBe(100)
+    expect(ix.nodeForInstr(DEFAULT_RXM_KEY, 2)).toBe(101)
+    expect(ix.nodeForInstr(DEFAULT_RXM_KEY, 1)).toBeNull()
   })
 
   it('an index outside the program is null, never a wrap or a throw', () => {
     const ix = new LinkIndex(wire())
-    expect(ix.nodeForInstr(4)).toBeNull()
-    expect(ix.nodeForInstr(-1)).toBeNull()
+    expect(ix.nodeForInstr(DEFAULT_RXM_KEY, 4)).toBeNull()
+    expect(ix.nodeForInstr(DEFAULT_RXM_KEY, -1)).toBeNull()
   })
 })
 
 describe('pinAtInstr', () => {
-  it('pins an owned instruction by its node and pc', () => {
-    expect(pinAtInstr(new LinkIndex(wire()), 2, 'rxm')).toStrictEqual({ node: 101, origin: 'rxm', pc: 2 })
+  it('pins an owned instruction by its node, pc and rxmKey', () => {
+    expect(pinAtInstr(new LinkIndex(wire()), DEFAULT_RXM_KEY, 2, 'rxm')).toStrictEqual({
+      node: 101,
+      origin: 'rxm',
+      pc: 2,
+      rxmKey: DEFAULT_RXM_KEY,
+    })
   })
 
   it('pins nothing for a minted, past-the-end or negative pc', () => {
     const ix = new LinkIndex(wire())
-    expect(pinAtInstr(ix, 1, 'rxm')).toBeNull()
-    expect(pinAtInstr(ix, 4, 'rxm')).toBeNull()
-    expect(pinAtInstr(ix, -1, 'rxm')).toBeNull()
+    expect(pinAtInstr(ix, DEFAULT_RXM_KEY, 1, 'rxm')).toBeNull()
+    expect(pinAtInstr(ix, DEFAULT_RXM_KEY, 4, 'rxm')).toBeNull()
+    expect(pinAtInstr(ix, DEFAULT_RXM_KEY, -1, 'rxm')).toBeNull()
   })
 })
 
 describe('LinkIndex.linkFor', () => {
   it('gathers every leg, states and instructions ascending', () => {
     const ix = new LinkIndex(wire())
-    expect(ix.linkFor(100)).toEqual({
+    expect(ix.linkFor(100, { rxmKey: DEFAULT_RXM_KEY, tmKey: TM_KEY })).toEqual({
       source: { start: 0, end: 17 },
       states: [1, 3],
       instrs: [0, 3],
@@ -122,14 +130,66 @@ describe('LinkIndex.linkFor', () => {
 
   it('reports each leg absent independently', () => {
     const ix = new LinkIndex(wire())
+    const keys = { rxmKey: DEFAULT_RXM_KEY, tmKey: TM_KEY }
     // 102 owns no state.
-    expect(ix.linkFor(102).states).toEqual([])
-    expect(ix.linkFor(102).instrs).toEqual([])
-    expect(ix.linkFor(102).source).toEqual({ start: 12, end: 17 })
+    expect(ix.linkFor(102, keys).states).toEqual([])
+    expect(ix.linkFor(102, keys).instrs).toEqual([])
+    expect(ix.linkFor(102, keys).source).toEqual({ start: 12, end: 17 })
     // 101 owns a state and an instruction of its own, and no other construct's.
-    expect(ix.linkFor(101)).toEqual({ source: { start: 4, end: 5 }, states: [2], instrs: [2] })
+    expect(ix.linkFor(101, keys)).toEqual({ source: { start: 4, end: 5 }, states: [2], instrs: [2] })
     // A node nobody has heard of.
-    expect(ix.linkFor(999)).toEqual({ source: null, states: [], instrs: [] })
+    expect(ix.linkFor(999, keys)).toEqual({ source: null, states: [], instrs: [] })
+  })
+
+  it('two_rxm_and_two_tm_programs_share_core_nodes_and_isolate_owners', () => {
+    const tmOpt = 'tm:1f:binary:auto'
+    const rxmOpt = 'rxm:1f'
+    const ix = new LinkIndex(
+      wire({
+        tmOwners: {
+          [TM_KEY]: new Int32Array([-1, 100, 101, 100]),
+          [tmOpt]: new Int32Array([101, 101, -1, 100]),
+        },
+        rxmOwners: {
+          [DEFAULT_RXM_KEY]: new Int32Array([100, -1, 101, 100]),
+          [rxmOpt]: new Int32Array([101, 100]),
+        },
+      }),
+    )
+
+    expect(ix.sourceSpan(100)).toEqual({ start: 0, end: 17 })
+    expect(ix.sourceSpan(999)).toBeNull()
+
+    expect(ix.nodeForInstr(DEFAULT_RXM_KEY, 0)).toBe(100)
+    expect(ix.nodeForInstr(rxmOpt, 0)).toBe(101)
+    expect(ix.nodeForInstr('rxm:99', 0)).toBeNull()
+    expect(ix.instrsFor(DEFAULT_RXM_KEY, 100)).toEqual([0, 3])
+    expect(ix.instrsFor(rxmOpt, 100)).toEqual([1])
+    expect(ix.instrsFor('rxm:99', 100)).toEqual([])
+
+    expect(ix.nodeForState(TM_KEY, 1)).toBe(100)
+    expect(ix.nodeForState(tmOpt, 1)).toBe(101)
+    expect(ix.nodeForState('tm:99:unary:auto', 1)).toBeNull()
+    expect(ix.statesFor(TM_KEY, 101)).toEqual([2])
+    expect(ix.statesFor(tmOpt, 101)).toEqual([0, 1])
+    expect(ix.statesFor('tm:99:unary:auto', 101)).toEqual([])
+
+    expect(ix.linkFor(100, { rxmKey: rxmOpt, tmKey: tmOpt })).toEqual({
+      source: { start: 0, end: 17 },
+      states: [3],
+      instrs: [1],
+    })
+
+    // Replacing owners must invalidate the cached inverted lists for that key alone.
+    ix.setRxmOwner(rxmOpt, new Int32Array([100, 100, 101]))
+    expect(ix.instrsFor(rxmOpt, 100)).toEqual([0, 1])
+    expect(ix.instrsFor(rxmOpt, 101)).toEqual([2])
+    expect(ix.instrsFor(DEFAULT_RXM_KEY, 100)).toEqual([0, 3])
+
+    ix.setTmOwner(tmOpt, new Int32Array([100, -1, 100]))
+    expect(ix.statesFor(tmOpt, 100)).toEqual([0, 2])
+    expect(ix.statesFor(tmOpt, 101)).toEqual([])
+    expect(ix.statesFor(TM_KEY, 100)).toEqual([1, 3])
   })
 })
 

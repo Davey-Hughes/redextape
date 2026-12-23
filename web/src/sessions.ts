@@ -1,11 +1,20 @@
-import type { AsmCompiled } from './asm-view'
+import { type AsmCompiled, DEFAULT_ASM_CONFIG } from './asm-view'
 import { type ControlState, controlState } from './controls'
+import {
+  DEFAULT_RXM_KEY,
+  defaultAsmKey,
+  defaultClifKey,
+  defaultTmKey,
+  LAMBDA_KEY,
+  type LegKey,
+  legOfKey,
+  rxmKeyOf,
+} from './flag-keys'
 import { History } from './history'
-import { LEGS } from './legs'
 import type { SplitChoices } from './pane-chrome'
-import type { ViewKind } from './panes'
+import type { PaneCollection, ViewKind } from './panes'
 import type { ClifCompiled, Leg, LegFrame, LegProgram, RecordEnd, RxmLeg } from './protocol'
-import { LOOKAHEAD_HIGH } from './protocol'
+import { HISTORY_BYTES, LOOKAHEAD_HIGH } from './protocol'
 import type { SessionClient } from './session-client'
 
 /**
@@ -28,9 +37,9 @@ export type LegState<T> = {
    */
   shown: boolean
   /**
-   * How many times the leg has been rewound since its build, which set it to 0 (`resetLegs`), and the CLIF leg asked
-   * for a listing: frames carrying another epoch are from a recording one of those replaced, and the requests for the
-   * leg carry this one (the `rewind` request, in `protocol.ts`'s `RunRequest`).
+   * How many times the leg has been rewound since its build, which set it to 0 (`resetLegs`), and a clif or asm leg
+   * asked for a listing: frames carrying another epoch are from a recording one of those replaced, and the requests for
+   * the leg carry this one (the `rewind` request, in `protocol.ts`'s `RunRequest`).
    */
   epoch: number
   /**
@@ -47,7 +56,7 @@ export type LegState<T> = {
    */
   pending?: number
   /**
-   * The CLIF leg's hold while a `clif` request replaces the recording its ring holds (`holdClifLeg`). Absent on every
+   * The CLIF leg's hold while an `ensure-leg` replaces the recording its ring holds (`holdClifLeg`). Absent on every
    * other leg, and on the CLIF leg at every other time.
    */
   clifHold?: ClifHold
@@ -87,7 +96,7 @@ type SwitchHold<C, P> = {
 }
 
 /**
- * What the CLIF leg keeps on the page while a `clif` request replaces its recording (`holdClifLeg`): **ITS RING, END
+ * What the CLIF leg keeps on the page while an `ensure-leg` replaces its recording (`holdClifLeg`): **ITS RING, END
  * AND LISTING STAY AS THEY ARE UNTIL THE NEW RECORDING'S FIRST FRAMES COME**, which `replies.ts` shows with the
  * listing that came for them, or until a listing that says the leg has none; and these, which the page goes on saying
  * or keeps until then. Every reset and rewind of the leg drops it whole.
@@ -97,77 +106,131 @@ export type ClifHold = SwitchHold<ClifCompiled, { readonly gen: number; readonly
 /** As `ClifHold`, for an x86-64 asm listing switch while the new Blink recording's first frames load. */
 export type AsmHold = SwitchHold<AsmCompiled, { readonly gen: number; readonly asm: RxmLeg }>
 
-/**
- * The program's legs, ONE PER `Leg` AND EVERY ONE THERE: a leg its compile did not produce is present and
- * `available: false`, so a reader indexes the leg it wants and has no "this leg is missing" case to answer.
- *
- * A MAPPED TYPE OVER `Leg` RATHER THAN A LITERAL PROPERTY PER LEG, AND THE CHOICE HAS A CONSEQUENCE ONE CALLER FEELS.
- * `{ [L in Leg]: … }[K]` is INSTANTIATED by the checker, so `PaneSlot.resolve` can declare and return
- * `LegState<LegFrame[K]>` — a concrete `LegState<…>` a caller can infer against. Literal properties would leave
- * `SessionLegs[K]` a DEFERRED indexed access instead: assignable to `SessionLegs[Leg]`, but not to
- * `LegState<LegFrame[K]>`, which is what a renderer parameterised by its frame type needs. Both cannot be had —
- * `History<T>`'s methods make `LegState` invariant in `T`, so the two forms are genuinely different types and not two
- * spellings. This form is chosen because `PaneView<LegFrame[K]>` is on the render path; `transport.ts`'s `play` carries
- * the other half of this note.
- */
-export type SessionLegs = { [L in Leg]: LegState<LegFrame[L]> }
+/** Canonical default `LegKey` for `leg` at `-O0` and default view settings. */
+export function defaultLegKey(leg: Leg): LegKey {
+  switch (leg) {
+    case 'lambda':
+      return LAMBDA_KEY
+    case 'rxm':
+      return DEFAULT_RXM_KEY
+    case 'tm':
+      return defaultTmKey('unary', null)
+    case 'clif':
+      return defaultClifKey('as-built')
+    case 'asm':
+      return defaultAsmKey(DEFAULT_ASM_CONFIG)
+  }
+}
 
 /**
- * The program's one session: the legs it records into, the machine its last compile produced, and the client that
+ * Live leg states keyed by canonical `LegKey`, allowing distinct flag sets of one leg kind to coexist.
+ *
+ * **A STATE READ OUT OF THIS MAP HAS LOST ITS LEG'S FRAME TYPE, AND `Session.leg` CLAIMS IT BACK WITH A CAST.**
+ * `History<T>`'s methods make `LegState` invariant in `T`, so a `LegState<LegFrame[Leg]>` is not a
+ * `LegState<LegFrame[K]>`, which is what a renderer parameterised by its frame type needs, and a `LegKey` is a string
+ * that carries no `K`. The claim holds because each state is built for the leg its key names.
+ */
+export type SessionLegs = Map<LegKey, LegState<LegFrame[Leg]>>
+
+/**
+ * The program's one session: the keyed legs it records into, each leg key's last compiled program, and the client that
  * talks to its worker. `main.ts` builds it before any view, and nothing replaces it.
  */
 export type Session = {
   readonly client: SessionClient
   readonly legs: SessionLegs
   /**
-   * Each leg's program as the views were last told it, or `null` where it has none: every leg at construction, and a
-   * leg that is unavailable.
+   * Each leg key's program as the views were last told it: none at construction, and `null` or no entry, which
+   * `programOf` answers alike, for a leg that is unavailable.
    *
    * **IT EXISTS BECAUSE A VIEW CAN BE CREATED AT ANY TIME AND A REPLY ARRIVES ONCE.** A view built after the reply
    * that told the others is seeded from here (`pane-host.ts`'s `SEED`, which `draw.ts` uses for one shown after a
    * compile it missed). Without it, a view built by a split, a pick or a layout restore would show no program until
    * something recompiled.
    *
-   * **WRITABLE, BECAUSE IT IS WHAT IS NOT KNOWN AT CONSTRUCTION.** `client` is decided where the session is built, and
-   * `legs` is a record whose contents move under a reference that does not; each entry here
-   * is a fact the worker sends back later, replaced whole each time. Kept here rather than on the leg's `LegState`,
-   * because a program is not a frame: it is set once per compile and does not change as the head moves.
+   * Kept here rather than on the leg's `LegState`, because a program is not a frame: it is set as its leg is built and
+   * does not change as the head moves.
    *
    * **WRITTEN WHEREVER THE VIEWS ARE TOLD, WHICH IS WHY IT CANNOT GO STALE.** `replies.ts` stores and fans out in one
    * call, so every arm that clears the views (`no-session`, `worker-error`) or replaces their program (`compiled`)
    * leaves this holding what a view on screen shows. A retention that only ever grew would seed a
    * view created during an outage with a program no other view is displaying.
-   *
-   * **EVERY LEG'S KEY IS REQUIRED, `null` WHERE THERE IS NONE**, so "none" has one spelling: an absent key beside a
-   * `null` one would be a third state, and a reader testing `!== null` would take it for a value.
    */
-  programs: { [K in keyof LegProgram]: LegProgram[K] | null }
+  programs: Map<LegKey, LegProgram[keyof LegProgram] | null>
+  /** Return the leg state for `key`, creating an unavailable ring if absent. Throws for malformed keys. */
+  leg<K extends Leg>(key: LegKey): LegState<LegFrame[K]>
+  /** Ensure `key` exists in `legs` and return its state. Throws for malformed keys. */
+  ensureLeg(key: LegKey): LegState<LegFrame[Leg]>
+  /**
+   * Remove `key` from `legs` and `programs`, and stop its leg's play and run: `player.ts` holds a playing leg by
+   * reference and lets it go only once `playing` is false, and no reset reaches a leg out of `legs`.
+   */
+  dropLeg(key: LegKey): void
+  /** Return the retained program for `key`, or `null` when absent. */
+  programOf<K extends keyof LegProgram>(key: LegKey): LegProgram[K] | null
+}
+
+/** Build a `Session` backed by `Map` storage; methods read `this.legs`/`this.programs` so shallow copies keep working. */
+export function createSession(
+  client: SessionClient,
+  opts: {
+    readonly bytes?: number
+    readonly legs?: Iterable<readonly [LegKey, LegState<LegFrame[Leg]>]>
+    readonly programs?: Iterable<readonly [LegKey, LegProgram[keyof LegProgram] | null]>
+  } = {},
+): Session {
+  const bytes = opts.bytes ?? HISTORY_BYTES
+  return {
+    client,
+    legs: new Map(opts.legs),
+    programs: new Map(opts.programs),
+    ensureLeg(key: LegKey): LegState<LegFrame[Leg]> {
+      const existing = this.legs.get(key)
+      if (existing !== undefined) return existing
+      const created = freshLeg(legOfKey(key), bytes, { available: false, reason: '' }) as LegState<LegFrame[Leg]>
+      this.legs.set(key, created)
+      return created
+    },
+    leg<K extends Leg>(key: LegKey): LegState<LegFrame[K]> {
+      return this.ensureLeg(key) as unknown as LegState<LegFrame[K]>
+    },
+    dropLeg(key: LegKey): void {
+      const leg = this.legs.get(key)
+      if (leg !== undefined) {
+        leg.playing = false
+        leg.running = false
+      }
+      this.legs.delete(key)
+      this.programs.delete(key)
+    },
+    programOf<K extends keyof LegProgram>(key: LegKey): LegProgram[K] | null {
+      return (this.programs.get(key) ?? null) as LegProgram[K] | null
+    },
+  }
 }
 
 /**
- * Clear every leg, and set each one's compile-time status.
+ * Clear every leg in `legs`, and set each one's compile-time status from `statuses`.
  *
  * `reason` is what a leg's control strip reads (`controls.ts`'s `controlState` returns it straight as `stepText` while
- * `!available`) when there is no status for the leg to read one from — no `LambdaStatus`, `RxmStatus` or `TmStatus` —
- * i.e. when no leg compiled at all. 5a design §6's error table says the panes "read 'not compiled'" for that case; an
- * empty `reason` would leave them reading nothing.
+ * `!available`) when `statuses` has no entry for the leg key, i.e. when no leg compiled at all. 5a design §6's error
+ * table says the panes "read 'not compiled'" for that case; an empty `reason` would leave them reading nothing.
  *
  * TAKES `SessionLegs` RATHER THAN THE WHOLE `Session`, because a reset is exactly a statement about legs — it never
- * touches the client.
+ * touches the client. **OF EACH STATUS IT READS `available` AND `reason` ALONE**, so a caller passes whatever status
+ * its reply carries without fabricating fields this function never asks for.
  *
- * **ONE STATUS PER LEG, BY LEG, AND EACH ONLY ITS TWO FIELDS.** The body reads `available` and `reason` and nothing
- * else, so each caller passes whatever status its reply carries — a `LambdaStatus`, an `RxmStatus` or a `TmStatus` —
- * without fabricating fields this function never asks for. Keyed by `Leg`, a leg the caller has no status for is simply
- * left out.
+ * Keys named in `hold` (for `clif` or `asm` legs) retain their old frames, end, and status until replacement frames
+ * land.
  */
 export function resetLegs(
   legs: SessionLegs,
-  statuses: { readonly [L in Leg]?: LegAvailability | null },
+  statuses: ReadonlyMap<LegKey, LegAvailability | null>,
   reason = '',
-  hold?: ReadonlySet<Leg>,
+  hold?: ReadonlySet<LegKey>,
 ): void {
-  for (const l of LEGS) {
-    const leg = legs[l]
+  for (const [key, leg] of legs) {
+    const l = legOfKey(key)
     leg.playing = false
     leg.running = false
     delete leg.runAfterHold
@@ -175,7 +238,7 @@ export function resetLegs(
     leg.total = null
     leg.totalCapped = false
     clearLegHold(leg)
-    if ((l === 'clif' || l === 'asm') && hold?.has(l)) {
+    if ((l === 'clif' || l === 'asm') && hold?.has(key)) {
       // Keep old frames, end, and status until the replacement listing and frames land.
       leg.hist.follow(false)
       if (l === 'clif') leg.clifHold = { rewinding: false }
@@ -184,7 +247,7 @@ export function resetLegs(
     }
     leg.hist.clear()
     leg.done = null
-    const status = statuses[l]
+    const status = statuses.get(key)
     leg.status = { available: status?.available ?? false, reason: status?.reason ?? reason }
   }
 }
@@ -198,6 +261,30 @@ export function isLegHeld(leg: LegState<unknown>): boolean {
 export function clearLegHold(leg: LegState<unknown>): void {
   delete leg.clifHold
   delete leg.asmHold
+}
+
+/** Move a leg's state, retained program, and matching pane slots from `fromKey` to `toKey`. */
+export function rekeyLeg(
+  session: Session,
+  panes: Pick<PaneCollection, 'of'>,
+  leg: 'clif' | 'asm',
+  fromKey: LegKey,
+  toKey: LegKey,
+): void {
+  if (fromKey === toKey || session.legs.has(toKey) || session.programs.has(toKey)) return
+  const state = session.legs.get(fromKey)
+  if (state !== undefined) {
+    session.legs.delete(fromKey)
+    session.legs.set(toKey, state)
+  }
+  const prog = session.programs.get(fromKey)
+  if (prog !== undefined) {
+    session.programs.delete(fromKey)
+    session.programs.set(toKey, prog)
+  }
+  for (const p of panes.of(leg)) {
+    if (p.slot.key === fromKey) p.slot.setKey(toKey)
+  }
 }
 
 /**
@@ -225,7 +312,7 @@ export function rewindLeg(leg: LegState<unknown>): void {
  */
 export function startRun(
   leg: LegState<unknown>,
-  l: Leg,
+  key: LegKey,
   client: SessionClient,
   to: number | null,
   report: () => void,
@@ -234,7 +321,7 @@ export function startRun(
   if (isLegHeld(leg) || client.awaitingRun || gen !== client.gen) return false
   leg.running = true
   leg.hist.follow(true)
-  client.run(l, leg.epoch, to)
+  client.run(key, leg.epoch, to)
   report()
   return true
 }
@@ -248,7 +335,7 @@ function beginHold(leg: LegState<unknown>, assign: (rewinding: boolean, linkStep
 }
 
 /**
- * Raise the CLIF leg's epoch for a `clif` request that replaces the recording its ring holds, as `rewindLeg` does, but
+ * Raise the CLIF leg's epoch for an `ensure-leg` that replaces the recording its ring holds, as `rewindLeg` does, but
  * keep the ring and its end (`ClifHold`): **A VIEW OF THE LEG GOES STRAIGHT FROM THE RECORDING REPLACED TO THE NEW
  * ONE'S FIRST FRAMES**, with no draw of an empty ring between them.
  */
@@ -411,10 +498,32 @@ export class PaneSlot<K extends Leg> {
    * the leg is: a pick of another kind replaces the pane, for the reason a pick of another leg does.
    */
   readonly kind: ViewKind
+  #key: LegKey
+  #rxmKey: LegKey | null
 
-  constructor(leg: K, kind: ViewKind = leg) {
+  constructor(leg: K, kind: ViewKind = leg, key: LegKey = defaultLegKey(leg)) {
+    if (legOfKey(key) !== leg) throw new Error(`key ${key} does not match leg ${leg}`)
     this.leg = leg
     this.kind = kind
+    this.#key = key
+    this.#rxmKey = rxmKeyOf(key)
+  }
+
+  /** The canonical `LegKey` this slot resolves in `Session`. */
+  get key(): LegKey {
+    return this.#key
+  }
+
+  /** The backing `rxm:<optHex>` key for `rxm`, `clif`, `asm`, or `llvm` slots; `null` for `lambda` and `tm`. */
+  get rxmKey(): LegKey | null {
+    return this.#rxmKey
+  }
+
+  /** Retarget this slot to another canonical key of the same `Leg`. */
+  setKey(key: LegKey): void {
+    if (legOfKey(key) !== this.leg) throw new Error(`key ${key} does not match leg ${this.leg}`)
+    this.#key = key
+    this.#rxmKey = rxmKeyOf(key)
   }
 
   /**
@@ -426,7 +535,7 @@ export class PaneSlot<K extends Leg> {
    * frame's focus and a second pass immediately rebuilds them (see `draw()`'s own note).
    */
   resolve(session: Session): LegState<LegFrame[K]> {
-    return session.legs[this.leg]
+    return session.leg<K>(this.#key)
   }
 
   /**

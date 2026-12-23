@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { LambdaLeg, LambdaTreeWire, RunReply, RunRequest, TmLeg } from '../../src/protocol'
+import type { LambdaLeg, LambdaTreeWire, LegWant, RunReply, RunRequest, TmLeg } from '../../src/protocol'
 import type { ClientPort } from '../../src/session-client'
 import { SessionClient } from '../../src/session-client'
 import type { LambdaStatus, TmStatus } from '../../src/types'
 import { noRepaint, noSessionReply } from './session-fixtures'
+
+const UNARY: readonly LegWant[] = [{ view: 'tm', flags: '--encoding unary' }]
+const BINARY: readonly LegWant[] = [{ view: 'tm', flags: '--encoding binary' }]
 
 function fakePort() {
   const sent: RunRequest[] = []
@@ -65,21 +68,27 @@ describe('SessionClient', () => {
     expect(c.awaitingRun).toBe(true)
   })
 
-  it('posts asmLoad unconditionally and gates asm() on a live generation', () => {
+  it('posts asmLoad unconditionally and gates ensureLeg/dropLeg/llvmIr on a live generation', () => {
     const { port, sent } = fakePort()
     const c = new SessionClient(port, () => {}, noRepaint)
-    const cfg = { emitter: 'clif', target: 'arm64', listing: 'optimized' } as const
+    const want: LegWant = { view: 'asm', flags: '--cranelift-opt speed --target arm64' }
     c.asmLoad('arm64')
-    c.asm(cfg, 1)
+    c.ensureLeg(want, 1)
+    c.dropLeg('rxm:1f')
+    c.llvmIr('rxm:1f', '-O2')
     expect(sent).toEqual([{ kind: 'asm-load', target: 'arm64' }])
 
     const gen = c.supersede()
-    c.asm(cfg, 2)
-    c.asm(null, 3)
-    expect(sent).toEqual([
+    c.ensureLeg(want, 2)
+    c.ensureLeg({ view: 'rxm', flags: '-O2' })
+    c.dropLeg('rxm:1f')
+    c.llvmIr('rxm:1f', '-O2')
+    expect(sent).toStrictEqual([
       { kind: 'asm-load', target: 'arm64' },
-      { kind: 'asm', gen, epoch: 2, config: cfg },
-      { kind: 'asm', gen, epoch: 3, config: null },
+      { kind: 'ensure-leg', gen, want, epoch: 2 },
+      { kind: 'ensure-leg', gen, want: { view: 'rxm', flags: '-O2' } },
+      { kind: 'drop-leg', gen, key: 'rxm:1f' },
+      { kind: 'llvm', gen, key: 'rxm:1f', flags: '-O2' },
     ])
   })
 
@@ -104,47 +113,47 @@ describe('SessionClient', () => {
     expect(c.gen).toBe(gen)
   })
 
-  it('asks for a rewind at the live generation, with the epoch it is given, and not before the first build', () => {
+  it('asks for a rewind at the live generation, with the key and epoch it is given, and not before the first build', () => {
     const { port, sent } = fakePort()
     const c = new SessionClient(port, () => {}, noRepaint)
-    c.rewind('tm', 1)
+    c.rewind('tm:0:unary:auto', 1)
     expect(sent).toEqual([])
     const gen = c.supersede()
-    c.rewind('tm', 1)
+    c.rewind('tm:0:unary:auto', 1)
     c.rewind('lambda', 2)
     expect(sent).toEqual([
-      { kind: 'rewind', gen, leg: 'tm', epoch: 1 },
-      { kind: 'rewind', gen, leg: 'lambda', epoch: 2 },
+      { kind: 'rewind', gen, key: 'tm:0:unary:auto', epoch: 1 },
+      { kind: 'rewind', gen, key: 'lambda', epoch: 2 },
     ])
   })
 
-  it('asks for a run at the live generation, with the leg, epoch and step it is given, and not before the first build', () => {
+  it('asks for a run at the live generation, with the key, epoch and step it is given, and not before the first build', () => {
     const { port, sent } = fakePort()
     const c = new SessionClient(port, () => {}, noRepaint)
-    c.run('tm', 0, null)
+    c.run('tm:0:unary:auto', 0, null)
     expect(sent).toEqual([])
     c.supersede()
     const gen = c.supersede()
-    c.run('tm', 1, null)
-    c.run('rxm', 0, 40)
+    c.run('tm:0:unary:auto', 1, null)
+    c.run('rxm:0', 0, 40)
     expect(sent).toStrictEqual([
-      { kind: 'run', gen, leg: 'tm', epoch: 1, to: null },
-      { kind: 'run', gen, leg: 'rxm', epoch: 0, to: 40 },
+      { kind: 'run', gen, key: 'tm:0:unary:auto', epoch: 1, to: null },
+      { kind: 'run', gen, key: 'rxm:0', epoch: 0, to: 40 },
     ])
   })
 
-  it('asks for a stop at the live generation, with the leg and epoch it is given, and not before the first build', () => {
+  it('asks for a stop at the live generation, with the key and epoch it is given, and not before the first build', () => {
     const { port, sent } = fakePort()
     const c = new SessionClient(port, () => {}, noRepaint)
-    c.stop('tm', 0)
+    c.stop('tm:0:unary:auto', 0)
     expect(sent).toEqual([])
     c.supersede()
     const gen = c.supersede()
-    c.stop('tm', 1)
-    c.stop('clif', 2)
+    c.stop('tm:0:unary:auto', 1)
+    c.stop('clif:0:none', 2)
     expect(sent).toStrictEqual([
-      { kind: 'stop', gen, leg: 'tm', epoch: 1 },
-      { kind: 'stop', gen, leg: 'clif', epoch: 2 },
+      { kind: 'stop', gen, key: 'tm:0:unary:auto', epoch: 1 },
+      { kind: 'stop', gen, key: 'clif:0:none', epoch: 2 },
     ])
   })
 
@@ -155,67 +164,54 @@ describe('SessionClient', () => {
   it('posts a head under the live generation, and none before the first build or while it awaits a run', () => {
     const { port, sent, deliver } = fakePort()
     const c = new SessionClient(port, () => {}, noRepaint)
-    const at = { leg: 'tm', epoch: 1, step: 7, playing: true, shown: false, oldest: 4 } as const
+    const at = { key: 'tm:0:unary:auto', leg: 'tm', epoch: 1, step: 7, playing: true, shown: false, oldest: 4 } as const
     const heads = () => sent.filter((m) => m.kind === 'head')
     c.head(at)
     expect(sent).toEqual([])
     const gen = c.supersede()
-    c.request(gen, 'a', 'unary')
+    c.request(gen, 'a', UNARY)
     c.head(at)
     expect(heads(), 'awaiting the run').toEqual([])
     deliver(noSessionReply(gen))
     c.head(at)
     expect(heads()).toStrictEqual([
-      { kind: 'head', gen, leg: 'tm', epoch: 1, step: 7, playing: true, shown: false, oldest: 4 },
+      { kind: 'head', gen, key: 'tm:0:unary:auto', epoch: 1, step: 7, playing: true, shown: false, oldest: 4 },
     ])
   })
 
   it('stamps each request with a fresh generation', () => {
     const { port, sent } = fakePort()
     const c = new SessionClient(port, () => {}, noRepaint)
-    c.request(c.supersede(), 'a', 'unary')
-    c.request(c.supersede(), 'b', 'unary')
+    c.request(c.supersede(), 'a', UNARY)
+    c.request(c.supersede(), 'b', UNARY)
     expect(sent.map((m) => ('gen' in m ? m.gen : null))).toEqual([1, 2])
-    expect(sent[1]).toEqual({ kind: 'compile', gen: 2, src: 'b', encoding: 'unary', clif: null, asm: null })
+    expect(sent[1]).toStrictEqual({ kind: 'compile', gen: 2, src: 'b', legs: UNARY })
   })
 
   /**
-   * **AN AUTO REQUEST HAS NO `width` KEY AT ALL**, so it is the same message whether or not its sender knows about
-   * widths: `toStrictEqual`, since `toEqual` passes an explicit `width: undefined`. The worker reads an absent width as auto.
+   * **A REDEXTAPE REQUEST HAS NO `language` KEY AT ALL**, so it is the same message whether or not its sender knows
+   * about languages: `toStrictEqual`, since `toEqual` passes an explicit `language: undefined`. The worker reads an
+   * absent language as redextape.
    */
-  it('posts a pinned width, and no width key for auto', () => {
-    const { port, sent } = fakePort()
-    const c = new SessionClient(port, () => {}, noRepaint)
-    c.request(c.supersede(), 'a', 'binary', 8)
-    c.request(c.supersede(), 'b', 'binary', null)
-    c.request(c.supersede(), 'c', 'binary')
-    expect(sent).toStrictEqual([
-      { kind: 'compile', gen: 1, src: 'a', encoding: 'binary', width: 8, clif: null, asm: null },
-      { kind: 'compile', gen: 2, src: 'b', encoding: 'binary', clif: null, asm: null },
-      { kind: 'compile', gen: 3, src: 'c', encoding: 'binary', clif: null, asm: null },
-    ])
-  })
-
-  /** For the width's reason: the worker reads an absent language as redextape. */
   it('posts the language of a program not in redextape, and no language key for one that is', () => {
     const { port, sent } = fakePort()
     const c = new SessionClient(port, () => {}, noRepaint)
-    c.request(c.supersede(), 'a', 'binary', null, null, null, 'redextape_c')
-    c.request(c.supersede(), 'b', 'binary', null, null, null, 'redextape')
+    c.request(c.supersede(), 'a', BINARY, 'redextape_c')
+    c.request(c.supersede(), 'b', BINARY, 'redextape')
     expect(sent).toStrictEqual([
-      { kind: 'compile', gen: 1, src: 'a', encoding: 'binary', language: 'redextape_c', clif: null, asm: null },
-      { kind: 'compile', gen: 2, src: 'b', encoding: 'binary', clif: null, asm: null },
+      { kind: 'compile', gen: 1, src: 'a', legs: BINARY, language: 'redextape_c' },
+      { kind: 'compile', gen: 2, src: 'b', legs: BINARY },
     ])
   })
 
-  /** For the width's reason: the worker reads an absent mode as curried. */
+  /** For the language's reason: the worker reads an absent mode as curried. */
   it('posts all at once, and no currying key for curried', () => {
     const { port, sent } = fakePort()
     const c = new SessionClient(port, () => {}, noRepaint)
-    c.request(c.supersede(), 'a', 'binary', null, null, null, 'redextape_ml', 'all-at-once')
-    c.request(c.supersede(), 'b', 'binary', null, null, null, 'redextape_ml', 'curried')
-    c.request(c.supersede(), 'c', 'binary', null, null, null, 'redextape_ml')
-    const ml = { kind: 'compile', encoding: 'binary', language: 'redextape_ml', clif: null, asm: null }
+    c.request(c.supersede(), 'a', BINARY, 'redextape_ml', 'all-at-once')
+    c.request(c.supersede(), 'b', BINARY, 'redextape_ml', 'curried')
+    c.request(c.supersede(), 'c', BINARY, 'redextape_ml')
+    const ml = { kind: 'compile', legs: BINARY, language: 'redextape_ml' }
     expect(sent).toStrictEqual([
       { ...ml, gen: 1, src: 'a', currying: 'all-at-once' },
       { ...ml, gen: 2, src: 'b' },
@@ -227,7 +223,7 @@ describe('SessionClient', () => {
     const { port, deliver } = fakePort()
     const onReply = vi.fn()
     const c = new SessionClient(port, onReply, noRepaint)
-    c.request(c.supersede(), 'a', 'unary')
+    c.request(c.supersede(), 'a', UNARY)
     deliver(noSessionReply(1))
     expect(onReply).toHaveBeenCalledTimes(1)
   })
@@ -236,8 +232,8 @@ describe('SessionClient', () => {
     const { port, deliver } = fakePort()
     const onReply = vi.fn()
     const c = new SessionClient(port, onReply, noRepaint)
-    c.request(c.supersede(), 'a', 'unary')
-    c.request(c.supersede(), 'b', 'unary')
+    c.request(c.supersede(), 'a', UNARY)
+    c.request(c.supersede(), 'b', UNARY)
     deliver(noSessionReply(1))
     expect(onReply).not.toHaveBeenCalled()
     deliver(noSessionReply(2))
@@ -250,8 +246,8 @@ describe('SessionClient', () => {
     const { port, deliver } = fakePort()
     const onReply = vi.fn()
     const c = new SessionClient(port, onReply, noRepaint)
-    c.request(c.supersede(), 'a', 'unary')
-    c.request(c.supersede(), 'b', 'unary')
+    c.request(c.supersede(), 'a', UNARY)
+    c.request(c.supersede(), 'b', UNARY)
     deliver(noSessionReply(2))
     deliver(noSessionReply(1))
     expect(onReply).toHaveBeenCalledTimes(1)
@@ -282,7 +278,7 @@ describe('SessionClient', () => {
   it('stops awaiting when a reply for the current generation lands', () => {
     const { port, deliver } = fakePort()
     const c = new SessionClient(port, () => {}, noRepaint)
-    c.request(c.supersede(), 'a', 'unary')
+    c.request(c.supersede(), 'a', UNARY)
     deliver(noSessionReply(1))
     expect(c.awaitingRun).toBe(false)
   })
@@ -293,7 +289,7 @@ describe('SessionClient', () => {
   it('keeps awaiting when a reply for a superseded generation lands', () => {
     const { port, deliver } = fakePort()
     const c = new SessionClient(port, () => {}, noRepaint)
-    c.request(c.supersede(), 'a', 'unary')
+    c.request(c.supersede(), 'a', UNARY)
     c.supersede()
     deliver(noSessionReply(1))
     expect(c.awaitingRun).toBe(true)
@@ -305,7 +301,7 @@ describe('SessionClient', () => {
     const { port, deliver } = fakePort()
     const seen: boolean[] = []
     const c = new SessionClient(port, () => seen.push(c.awaitingRun), noRepaint)
-    c.request(c.supersede(), 'a', 'unary')
+    c.request(c.supersede(), 'a', UNARY)
     deliver(noSessionReply(1))
     expect(seen).toEqual([false])
   })
@@ -334,38 +330,34 @@ describe('SessionClient streaming', () => {
     const seen: string[] = []
     const { port, deliver } = fakePort()
     const client = new SessionClient(port, (r) => seen.push(r.kind), noRepaint)
-    client.request(client.supersede(), 'x', 'unary')
+    client.request(client.supersede(), 'x', UNARY)
     deliver({
       kind: 'compiled',
       gen: 1,
       statuses: {
         lambda: LAMBDA_OK,
-        rxm: { available: false, reason: 'no rxm leg', run: null, cap: null, total_steps: null },
-        tm: TM_OK,
-        clif: { available: false, reason: '', run: null, cap: null, total_steps: null },
-        asm: { available: false, reason: '', run: null, cap: null, total_steps: null },
+        'rxm:0': { available: false, reason: 'no rxm leg', run: null, cap: null, total_steps: null },
+        'tm:0:unary:auto': TM_OK,
       },
-      programs: { rxm: null, tm: null, clif: null, asm: null },
-      capped: { tm: false, rxm: false },
+      programs: { 'rxm:0': null, 'tm:0:unary:auto': null },
+      capped: { lambda: false, 'rxm:0': false, 'tm:0:unary:auto': false },
       declinedSpan: null,
       linkIndex: null,
-      first: { lambda: null, rxm: null, tm: null, clif: null, asm: null },
+      first: { lambda: null, 'rxm:0': null, 'tm:0:unary:auto': null },
       lambdaTree: null,
     })
-    deliver({ kind: 'frames', leg: 'lambda', gen: 1, epoch: 0, frames: [], done: null })
-    deliver({ kind: 'frames', leg: 'lambda', gen: 1, epoch: 0, frames: [], done: 'ended' })
+    deliver({ kind: 'frames', key: 'lambda', leg: 'lambda', gen: 1, epoch: 0, frames: [], done: null })
+    deliver({ kind: 'frames', key: 'lambda', leg: 'lambda', gen: 1, epoch: 0, frames: [], done: 'ended' })
     deliver({
       kind: 'result',
       gen: 1,
       legs: {
         lambda: LEG_OK,
-        rxm: {
+        'rxm:0': {
           status: { available: false, reason: 'no rxm leg', run: null, cap: null, total_steps: null },
           value: null,
         },
-        tm: TM_LEG_OK,
-        clif: { status: { available: false, reason: '', run: null, cap: null, total_steps: null }, value: null },
-        asm: { status: { available: false, reason: '', run: null, cap: null, total_steps: null }, value: null },
+        'tm:0:unary:auto': TM_LEG_OK,
       },
       pinned: false,
       curried: false,
@@ -377,21 +369,21 @@ describe('SessionClient streaming', () => {
     const seen: string[] = []
     const { port, deliver } = fakePort()
     const client = new SessionClient(port, (r) => seen.push(r.kind), noRepaint)
-    client.request(client.supersede(), 'x', 'unary')
-    client.request(client.supersede(), 'y', 'unary')
-    deliver({ kind: 'frames', leg: 'lambda', gen: 1, epoch: 0, frames: [], done: null })
-    deliver({ kind: 'frames', leg: 'lambda', gen: 2, epoch: 0, frames: [], done: null })
+    client.request(client.supersede(), 'x', UNARY)
+    client.request(client.supersede(), 'y', UNARY)
+    deliver({ kind: 'frames', key: 'lambda', leg: 'lambda', gen: 1, epoch: 0, frames: [], done: null })
+    deliver({ kind: 'frames', key: 'lambda', leg: 'lambda', gen: 2, epoch: 0, frames: [], done: null })
     expect(seen).toEqual(['frames'])
   })
 
   it('extend addresses the current generation without advancing it', () => {
     const { port, sent } = fakePort()
     const client = new SessionClient(port, () => {}, noRepaint)
-    client.request(client.supersede(), 'x', 'unary')
+    client.request(client.supersede(), 'x', UNARY)
     client.extend('lambda', 0)
-    expect(sent.at(-1)).toEqual({ kind: 'extend', gen: 1, leg: 'lambda', epoch: 0 })
-    client.extend('tm', 3)
-    expect(sent.at(-1)).toEqual({ kind: 'extend', gen: 1, leg: 'tm', epoch: 3 })
+    expect(sent.at(-1)).toEqual({ kind: 'extend', gen: 1, key: 'lambda', epoch: 0 })
+    client.extend('tm:0:unary:auto', 3)
+    expect(sent.at(-1)).toEqual({ kind: 'extend', gen: 1, key: 'tm:0:unary:auto', epoch: 3 })
   })
 
   it('ignores extend before any request', () => {
@@ -423,16 +415,13 @@ const compiled = (gen: number): RunReply => ({
   gen,
   statuses: {
     lambda: { available: true, reason: '', node: null, run: 'Running' },
-    rxm: { available: false, reason: 'no rxm leg', run: null, cap: null, total_steps: null },
-    tm: { available: true, reason: '', width: null, run: 'Running', total_steps: null },
-    clif: { available: false, reason: '', run: null, cap: null, total_steps: null },
-    asm: { available: false, reason: '', run: null, cap: null, total_steps: null },
+    'tm:0:binary:auto': { available: true, reason: '', width: null, run: 'Running', total_steps: null },
   },
-  programs: { rxm: null, tm: null, clif: null, asm: null },
-  capped: { tm: false, rxm: false },
+  programs: { 'tm:0:binary:auto': null },
+  capped: { lambda: false, 'tm:0:binary:auto': false },
   declinedSpan: null,
   linkIndex: null,
-  first: { lambda: null, rxm: null, tm: null, clif: null, asm: null },
+  first: { lambda: null, 'tm:0:binary:auto': null },
   lambdaTree: null,
 })
 
@@ -449,7 +438,7 @@ describe('SessionClient generation', () => {
     )
 
     const g1 = c.supersede()
-    c.request(g1, 'a', 'binary')
+    c.request(g1, 'a', BINARY)
     p.deliver(compiled(g1))
     expect(seen).toEqual([g1])
 
@@ -467,34 +456,19 @@ describe('SessionClient generation', () => {
 
     const g1 = c.supersede()
     const g2 = c.supersede()
-    c.request(g1, 'stale', 'binary')
+    c.request(g1, 'stale', BINARY)
     expect(p.sent).toEqual([])
 
-    c.request(g2, 'fresh', 'binary')
-    expect(p.sent).toEqual([{ kind: 'compile', gen: g2, src: 'fresh', encoding: 'binary', clif: null, asm: null }])
-  })
-
-  it('remembers the encoding posted for a generation', () => {
-    const p = port()
-    const c = new SessionClient(p, () => {}, noRepaint)
-    c.supersede()
-    const gen = c.supersede()
-    c.request(gen, 'a', 'binary')
-    expect(c.encodingOf(gen)).toBe('binary')
-    expect(c.encodingOf(gen - 1), 'a generation claimed and never posted').toBeNull()
-    const next = c.supersede()
-    c.request(gen, 'b', 'unary')
-    expect(p.sent, 'precondition: the request for the old generation is refused').toHaveLength(1)
-    expect(c.encodingOf(gen), 'after the refused request').toBe('binary')
-    expect(c.encodingOf(next), 'the new generation, before its request').toBeNull()
+    c.request(g2, 'fresh', BINARY)
+    expect(p.sent).toStrictEqual([{ kind: 'compile', gen: g2, src: 'fresh', legs: BINARY }])
   })
 
   it('extend addresses the current generation and does not advance it', () => {
     const p = port()
     const c = new SessionClient(p, () => {}, noRepaint)
     const g = c.supersede()
-    c.request(g, 'a', 'binary')
+    c.request(g, 'a', BINARY)
     c.extend('lambda', 2)
-    expect(p.sent[1]).toEqual({ kind: 'extend', gen: g, leg: 'lambda', epoch: 2 })
+    expect(p.sent[1]).toEqual({ kind: 'extend', gen: g, key: 'lambda', epoch: 2 })
   })
 })

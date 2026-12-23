@@ -2,6 +2,17 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import init, { encodings } from '../../../pkg/redextape_wasm.js'
 import { DEFAULT_ASM_CONFIG } from '../../src/asm-view'
 import { EXAMPLE_ENCODINGS, EXAMPLE_GROUPS, type Example, type ExampleEncoding, type Outcome } from '../../src/examples'
+import {
+  DEFAULT_RXM_KEY,
+  defaultAsmKey,
+  defaultClifKey,
+  defaultTmKey,
+  flagsLineForAsm,
+  flagsLineForClif,
+  flagsLineForTm,
+  LAMBDA_KEY,
+  legOfKey,
+} from '../../src/flag-keys'
 import { EAGER_LEGS, LEGS } from '../../src/legs'
 import type { FramesReply, Leg, RecordEnd, RunReply } from '../../src/protocol'
 import { filled, paceRuns } from './harness'
@@ -74,11 +85,22 @@ function compileAndRun(example: Example, encoding: ExampleEncoding, ms: number):
   let ran = false
   let result: Result | null = null
   let endsSinceResult = 0
+  const keyOf = (leg: Leg): string =>
+    leg === 'lambda'
+      ? LAMBDA_KEY
+      : leg === 'rxm'
+        ? DEFAULT_RXM_KEY
+        : leg === 'tm'
+          ? defaultTmKey(encoding, null)
+          : leg === 'clif'
+            ? defaultClifKey('as-built')
+            : defaultAsmKey(DEFAULT_ASM_CONFIG)
   /** Each leg not declined has ended, or is λ at `LAMBDA_STEPS`, and the `result` on hand came after the last end. */
   const settled = (c: Compiled): boolean =>
     endsSinceResult === 0 &&
     LEGS.every(
-      (leg) => !c.statuses[leg].available || done[leg] !== null || (leg === 'lambda' && newest.lambda >= LAMBDA_STEPS),
+      (leg) =>
+        !c.statuses[keyOf(leg)]?.available || done[leg] !== null || (leg === 'lambda' && newest.lambda >= LAMBDA_STEPS),
     )
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -94,7 +116,9 @@ function compileAndRun(example: Example, encoding: ExampleEncoding, ms: number):
       const r = e.data
       if (r.kind === 'compiled') {
         compiled = r
-        for (const leg of EAGER_LEGS) if (r.first[leg] !== null) newest[leg] = 0
+        for (const leg of EAGER_LEGS) {
+          if (r.first[keyOf(leg)] !== null && r.first[keyOf(leg)] !== undefined) newest[leg] = 0
+        }
         return
       }
       if (r.kind === 'frames') {
@@ -113,8 +137,9 @@ function compileAndRun(example: Example, encoding: ExampleEncoding, ms: number):
         if (!ran) {
           ran = true
           for (const leg of LEGS) {
-            if (!c.statuses[leg].available || done[leg] !== null) continue
-            worker.postMessage({ kind: 'run', gen: 1, leg, epoch: 0, to: leg === 'lambda' ? LAMBDA_STEPS : null })
+            const key = keyOf(leg)
+            if (!c.statuses[key]?.available || done[leg] !== null) continue
+            worker.postMessage({ kind: 'run', gen: 1, key, epoch: 0, to: leg === 'lambda' ? LAMBDA_STEPS : null })
           }
         }
       } else if (r.kind === 'no-session' || r.kind === 'worker-error') {
@@ -146,16 +171,20 @@ function compileAndRun(example: Example, encoding: ExampleEncoding, ms: number):
       gen: 1,
       src: example.text,
       language: example.language,
-      encoding,
-      clif: 'as-built',
-      asm: DEFAULT_ASM_CONFIG,
+      legs: [
+        { view: 'rxm', flags: '' },
+        { view: 'tm', flags: flagsLineForTm(encoding, null) },
+        { view: 'clif', flags: flagsLineForClif('as-built') },
+        { view: 'asm', flags: flagsLineForAsm(DEFAULT_ASM_CONFIG) },
+      ],
     })
   })
 }
 
 /** How a leg's run came out, in the manifest's words, or what it did instead. */
 function stopOf(heard: Heard, leg: Leg): Outcome | string {
-  if (!heard.compiled.statuses[leg].available) return 'declined'
+  const statusKey = Object.keys(heard.compiled.statuses).find((k) => legOfKey(k) === leg)
+  if (statusKey === undefined || !heard.compiled.statuses[statusKey]?.available) return 'declined'
   const done = heard.done[leg]
   if (done === 'ended' || done === 'capped') return done
   if (done === null && leg === 'lambda' && heard.newest.lambda >= LAMBDA_STEPS) return 'unfinished'
@@ -197,7 +226,8 @@ describe.each(
 
   it("carries the manifest's value on every leg with a value to carry", () => {
     for (const leg of LEGS) {
-      const value = heard.result.legs[leg].value
+      const key = Object.keys(heard.result.legs).find((k) => legOfKey(k) === leg)
+      const value = key === undefined ? undefined : heard.result.legs[key]?.value
       if (outcomes[leg] === 'declined') expect(value, leg).toBeNull()
       // A λ LEG STILL GOING AND A LEG STOPPED AT A CAP HAVE NOTHING TO HOLD: neither has reached its end.
       else if (outcomes[leg] === 'unfinished' || outcomes[leg] === 'capped') expect(value, leg).toBe('Unfinished')

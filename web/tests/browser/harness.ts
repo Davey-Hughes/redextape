@@ -2,6 +2,7 @@ import type { EditorView } from '@codemirror/view'
 import { afterEach, expect, onTestFinished, vi } from 'vitest'
 import html from '../../index.html?raw'
 import type { ControlState, LegView } from '../../src/controls'
+import { legOfKey } from '../../src/flag-keys'
 import type { LambdaBody } from '../../src/lambda-body'
 import { LAYOUT_STORAGE_KEY, type LayoutNode, leaves } from '../../src/layout'
 import { EAGER_LEGS } from '../../src/legs'
@@ -21,6 +22,7 @@ import {
 import { viewToggleButtons } from '../../src/view-toggle-markup'
 import { defaultWorkspace, parseWorkspace, serializeWorkspace, type Workspace } from '../../src/workspace'
 import type { Heard } from './clif-fixture'
+import type { BlinkTaken, Cues, WasmDrop } from './heard-drops-session-worker'
 import { until } from './until'
 
 /**
@@ -703,39 +705,56 @@ export const filled = <L extends Leg>(replies: readonly FramesReply<L>[], before
  */
 export function paceRuns(worker: Worker): void {
   const post = worker.postMessage.bind(worker)
-  const key = (gen: number, leg: Leg, epoch: number): string => `${gen} ${leg} ${epoch}`
+  const key = (gen: number, legKey: string, epoch: number): string => `${gen} ${legKey} ${epoch}`
   const newest = new Map<string, number>()
-  const runs = new Map<Leg, Extract<RunRequest, { kind: 'run' }>>()
-  const head = (gen: number, leg: Leg, epoch: number): void => {
-    const step = newest.get(key(gen, leg, epoch))
-    if (step !== undefined) post({ kind: 'head', gen, leg, epoch, step, playing: false, shown: true, oldest: 0 })
+  const runs = new Map<string, Extract<RunRequest, { kind: 'run' }>>()
+  const head = (gen: number, legKey: string, epoch: number): void => {
+    const step = newest.get(key(gen, legKey, epoch))
+    if (step !== undefined)
+      post({ kind: 'head', gen, key: legKey, epoch, step, playing: false, shown: true, oldest: 0 })
   }
   worker.postMessage = (request: RunRequest) => {
     post(request)
     if (request.kind === 'compile') runs.clear()
     else if (request.kind === 'run') {
-      runs.set(request.leg, request)
-      head(request.gen, request.leg, request.epoch)
+      runs.set(request.key, request)
+      head(request.gen, request.key, request.epoch)
     } else if (request.kind === 'stop') {
-      if (runs.get(request.leg)?.epoch === request.epoch) runs.delete(request.leg)
-    } else if (request.kind === 'rewind') runs.delete(request.leg)
-    else if (request.kind === 'clif') runs.delete('clif')
+      if (runs.get(request.key)?.epoch === request.epoch) runs.delete(request.key)
+    } else if (request.kind === 'rewind' || request.kind === 'drop-leg') runs.delete(request.key)
   }
   worker.addEventListener('message', (e: MessageEvent<RunReply>) => {
     const r = e.data
-    if (r.kind === 'compiled')
-      for (const leg of EAGER_LEGS) {
-        const first = r.first[leg]
-        if (first !== null) newest.set(key(r.gen, leg, 0), first.step)
+    if (r.kind === 'compiled') {
+      for (const [legKey, first] of Object.entries(r.first)) {
+        if (first !== null) newest.set(key(r.gen, legKey, 0), first.step)
       }
+    } else if (r.kind === 'leg-ready' && r.first !== null) {
+      newest.set(key(r.gen, r.key, r.epoch), r.first.step)
+    }
     if (r.kind !== 'frames') return
     const last = r.frames.at(-1)?.step
-    if (last !== undefined) newest.set(key(r.gen, r.leg, r.epoch), last)
-    const run = runs.get(r.leg)
+    if (last !== undefined) newest.set(key(r.gen, r.key, r.epoch), last)
+    const run = runs.get(r.key)
     if (run === undefined || run.gen !== r.gen || run.epoch !== r.epoch) return
-    if (r.done !== null || (run.to !== null && last !== undefined && last >= run.to)) runs.delete(r.leg)
-    else head(r.gen, r.leg, r.epoch)
+    if (r.done !== null || (run.to !== null && last !== undefined && last >= run.to)) runs.delete(r.key)
+    else head(r.gen, r.key, r.epoch)
   })
+}
+
+/**
+ * A session worker that takes each of `cues` itself as its key's first `frames` reply goes out
+ * (`heard-drops-session-worker.ts`), and sends the page only what the product's worker does.
+ */
+export function cuedWorker(cues: Cues): Worker {
+  const worker = new Worker(new URL('./heard-drops-session-worker.ts', import.meta.url), {
+    type: 'module',
+    name: JSON.stringify(cues),
+  })
+  worker.addEventListener('message', (e: MessageEvent<RunReply | WasmDrop | BlinkTaken>) => {
+    if (e.data.kind === 'wasm-drop' || e.data.kind === 'blink-taken') e.stopImmediatePropagation()
+  })
+  return worker
 }
 
 /**
@@ -745,8 +764,12 @@ export function paceRuns(worker: Worker): void {
 export const filledHeard = <L extends Leg>(heard: readonly Heard[], leg: L): boolean => {
   const gen = compileGen(heard)
   let first: LegFrame[L] | null = null
-  for (const h of heard)
-    if ('reply' in h && h.reply.kind === 'compiled' && h.reply.gen === gen) first = h.reply.first[leg]
+  for (const h of heard) {
+    if ('reply' in h && h.reply.kind === 'compiled' && h.reply.gen === gen) {
+      const k = Object.keys(h.reply.first).find((key) => legOfKey(key) === leg)
+      first = k === undefined ? null : (h.reply.first[k] as LegFrame[L] | null)
+    }
+  }
   return filled(framesOfCompile(heard, leg), first === null ? 0 : LEG_FRAME_BYTES[leg](first))
 }
 
@@ -765,7 +788,7 @@ export const startDropped = <L extends Leg>(heard: readonly Heard[], leg: L): bo
       'request' in h &&
       h.request.kind === 'head' &&
       h.request.gen === gen &&
-      h.request.leg === leg
+      legOfKey(h.request.key) === leg
     )
       return h.request.oldest > 0
   }

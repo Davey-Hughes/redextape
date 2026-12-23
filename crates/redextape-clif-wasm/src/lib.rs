@@ -13,7 +13,7 @@ pub fn init() {
     console_error_panic_hook::set_once();
 }
 
-/// One compile's CLIF leg, built from what `pkg/`'s `Session::clifInput` wrote.
+/// A CLIF leg, built from what `pkg/`'s `Session::clifInputFor` wrote, or its `clifInput`.
 #[wasm_bindgen]
 pub struct ClifSession(ClifLeg);
 

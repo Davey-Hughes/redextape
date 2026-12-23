@@ -1,12 +1,21 @@
 import type { EditorView } from '@codemirror/view'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
+import { DEFAULT_RXM_KEY, defaultTmKey, LAMBDA_KEY, legOfKey } from '../../src/flag-keys'
 import { n } from '../../src/format'
 import { EXTEND_STEPS, LEG_FRAME_BYTES, LOOKAHEAD_HIGH } from '../../src/protocol'
 import { encodeLink } from '../../src/share-link'
 import { serializeWorkspace } from '../../src/workspace'
 import { STEP_CAP as CAP, capStopLine, EXAMPLE } from './capped-steps'
-import { capSessionWorkers, clifFilled, type Heard, hearSessionWorkers, repliesOf, requestsOf } from './clif-fixture'
+import {
+  capSessionWorkers,
+  clifFilled,
+  type Heard,
+  hearSessionWorkers,
+  repliesOf,
+  requestsOf,
+  viewRequestsOf,
+} from './clif-fixture'
 import {
   alphaOf,
   chooseEncoding,
@@ -77,7 +86,7 @@ const clifPosts = (heard: readonly Heard[]): string[] =>
   heard.flatMap((h) =>
     'request' in h &&
     (h.request.kind === 'head' || h.request.kind === 'run' || h.request.kind === 'stop') &&
-    h.request.leg === 'clif'
+    legOfKey(h.request.key) === 'clif'
       ? [h.request.kind]
       : [],
   )
@@ -97,7 +106,7 @@ const compiled = async (src: string): Promise<void> => {
 /** Show the clif view by its toggle, and wait until the recording its request asked for has filled. */
 const showClif = async (): Promise<void> => {
   const mark = hearing.heard.length
-  const asked = () => requestsOf(hearing.heard.slice(mark), 'clif')
+  const asked = () => viewRequestsOf(hearing.heard.slice(mark), 'clif').filter((r) => r.kind === 'ensure-leg')
   await pressToggle('clif')
   await until(() => asked().length > 0, 'the clif request the view posts')
   const epoch = asked()[0]?.epoch ?? -1
@@ -134,8 +143,9 @@ describe('the step cap, on the capped worker', () => {
   it(`compiles through the capped worker: both runs capped at compile, the TM line at step 0 of ${n(CAP)}+`, async () => {
     await compiled(EXAMPLE)
     expect(repliesOf(hearing.heard, 'compiled').at(-1)?.capped, 'the runs compile capped').toEqual({
-      tm: true,
-      rxm: true,
+      [LAMBDA_KEY]: false,
+      [defaultTmKey('binary', null)]: true,
+      [DEFAULT_RXM_KEY]: true,
     })
     expect(stepTextOf(TM), 'the TM line at step 0').toBe(`step 0 of ${n(CAP)}+`)
   })
@@ -212,7 +222,7 @@ describe('the step cap, on the capped worker', () => {
     const was = speed().value
     await userEvent.selectOptions(speed(), '5000')
     const mark = hearing.heard.length
-    const heads = () => requestsOf(hearing.heard.slice(mark), 'head').filter((h) => h.leg === 'tm')
+    const heads = () => requestsOf(hearing.heard.slice(mark), 'head').filter((h) => legOfKey(h.key) === 'tm')
     await userEvent.click(play())
     await until(() => heads().some((h) => h.playing && h.shown), 'the head that raises the TM cap')
     await pressToggle('tm')
@@ -395,7 +405,7 @@ describe('the step cap, on the capped worker', () => {
       expect(lineOf(RXM), `precondition: ⏭ run to the cap stop at ${n(cap)}`).toEqual(capStop(cap))
     }
     expect(cap, 'precondition: a ↺ seek to the kept step 0 came before the rewind').toBeGreaterThan(CAP)
-    const rewound = requestsOf(hearing.heard, 'rewind').findLast((r) => r.leg === 'rxm')?.epoch
+    const rewound = requestsOf(hearing.heard, 'rewind').findLast((r) => legOfKey(r.key) === 'rxm')?.epoch
     expect(rewound, 'precondition: the rewind of the rxm leg').toBeGreaterThan(0)
     await until(
       () => framesOfCompile(hearing.heard, 'rxm').some((r) => r.epoch === rewound && r.done === 'capped'),
@@ -412,7 +422,7 @@ describe('the step cap, on the capped worker', () => {
     const pressed = hearing.heard.length
     await userEvent.click(button(FORWARD, RXM))
     expect(
-      requestsOf(hearing.heard.slice(pressed), 'extend').map((r) => [r.leg, r.epoch]),
+      requestsOf(hearing.heard.slice(pressed), 'extend').map((r) => [legOfKey(r.key), r.epoch]),
       '▶ at the rewound leg’s cap stop',
     ).toEqual([['rxm', rewound]])
     await until(() => stepOfLine(stepTextOf(RXM)) > CAP, 'the step ▶ owes')
@@ -455,10 +465,10 @@ describe('the step cap, on the capped worker', () => {
       const pressed = hearing.heard.length
       await userEvent.click(otherListing())
       await until(
-        () => requestsOf(hearing.heard.slice(pressed), 'clif').length > 0,
+        () => viewRequestsOf(hearing.heard.slice(pressed), 'clif').some((r) => r.kind === 'ensure-leg'),
         'the clif request the choice posts',
       )
-      const epoch = requestsOf(hearing.heard.slice(pressed), 'clif')[0]?.epoch
+      const epoch = viewRequestsOf(hearing.heard.slice(pressed), 'clif').find((r) => r.kind === 'ensure-leg')?.epoch
       const b = toEnd(CLIF)
       await userEvent.click(b)
       for (let i = 0; i < 3; i += 1) await frame()
@@ -477,7 +487,7 @@ describe('the step cap, on the capped worker', () => {
       await until(() => controlName(b) === TO_END, '⏭ to run the listing chosen to its cap stop')
       expect(
         requestsOf(hearing.heard.slice(pressed), 'run')
-          .filter((r) => r.leg === 'clif')
+          .filter((r) => legOfKey(r.key) === 'clif')
           .map((r) => r.epoch),
         '⏭ run once the hold ended, on the listing chosen',
       ).toEqual([epoch])
@@ -506,7 +516,7 @@ describe('the step cap, on the capped worker', () => {
       const pressed = hearing.heard.length
       await userEvent.click(otherListing())
       await until(
-        () => requestsOf(hearing.heard.slice(pressed), 'clif').length > 0,
+        () => viewRequestsOf(hearing.heard.slice(pressed), 'clif').some((r) => r.kind === 'ensure-leg'),
         'the clif request the choice posts',
       )
       await userEvent.click(button(FORWARD, CLIF), { force: true })

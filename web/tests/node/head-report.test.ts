@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createHeadReporter, type HeadOf } from '../../src/head-report'
 import type { Leg } from '../../src/protocol'
+import { defaultLegKey } from '../../src/sessions'
 
 /** A frame scheduler the test drives by hand, as `frame-clock.ts`'s is: `run()` fires every queued callback. */
 const clock = () => {
@@ -22,6 +23,7 @@ const clock = () => {
 
 /** `leg`'s head at step 0 of epoch 0, paused, shown, not held and keeping step 0, with `over` laid on it. */
 const head = (leg: Leg, over: Partial<HeadOf> = {}): HeadOf => ({
+  key: defaultLegKey(leg),
   leg,
   epoch: 0,
   step: 0,
@@ -34,6 +36,7 @@ const head = (leg: Leg, over: Partial<HeadOf> = {}): HeadOf => ({
 
 /** What a post of `h` carries: every field but `held`. */
 const posted = (h: HeadOf): Omit<HeadOf, 'held'> => ({
+  key: h.key,
   leg: h.leg,
   epoch: h.epoch,
   step: h.step,
@@ -136,7 +139,9 @@ describe('createHeadReporter', () => {
     const { c, sent, report } = reporter([head('lambda', { step: 5, oldest: 3 })])
     report()
     c.run()
-    expect(sent).toStrictEqual([{ leg: 'lambda', epoch: 0, step: 5, playing: false, shown: true, oldest: 3 }])
+    expect(sent).toStrictEqual([
+      { key: 'lambda', leg: 'lambda', epoch: 0, step: 5, playing: false, shown: true, oldest: 3 },
+    ])
   })
 
   /** A LAGGING `oldest` KEEPS MORE, NEVER LESS (spec §5.5), so it waits for the next post a head's own change makes. */
@@ -156,6 +161,19 @@ describe('createHeadReporter', () => {
     expect(sent.slice(mark)).toStrictEqual([posted(head('lambda', { step: 6, oldest: 2 }))])
   })
 
+  /** A LEG THAT COMES BACK UNDER A KEY IS ANOTHER LEG, as a TM is after two changes of the encoding. */
+  it('forgets a leg that has gone, and posts the next one under its key the first time it reads it', () => {
+    const { sent, state, now } = reporter([head('tm'), head('lambda')])
+    now()
+    const mark = sent.length
+    state.heads = [head('lambda')]
+    now()
+    expect(sent.slice(mark), 'the leg that stayed, without a change').toEqual([])
+    state.heads = [head('tm'), head('lambda')]
+    now()
+    expect(sent.slice(mark)).toStrictEqual([posted(head('tm'))])
+  })
+
   /** `now` IS THE REPORT A FRAMES REPLY MAKES (`replies.ts`): a background tab paints no frame to post at. */
   it('`now` posts at once by the same rule, and asks for no frame', () => {
     const { c, sent, state, now } = reporter([head('lambda', { step: 5 })])
@@ -167,5 +185,57 @@ describe('createHeadReporter', () => {
     now()
     expect(sent.slice(1)).toStrictEqual([posted(head('lambda', { step: 9, oldest: 4 }))])
     expect(c.pending).toBe(0)
+  })
+
+  it('reports_heads_independently_per_leg_key', () => {
+    const c = clock()
+    const sent: Omit<HeadOf, 'held'>[] = []
+    const r = createHeadReporter({ post: (h) => sent.push(h), frame: c.frame })
+    const tmA: HeadOf = {
+      key: 'tm:0:unary:auto',
+      leg: 'tm',
+      epoch: 0,
+      step: 1,
+      playing: false,
+      shown: true,
+      held: false,
+      oldest: 0,
+    }
+    const tmB: HeadOf = {
+      key: 'tm:0:binary:8',
+      leg: 'tm',
+      epoch: 2,
+      step: 5,
+      playing: true,
+      shown: true,
+      held: false,
+      oldest: 1,
+    }
+    let heads = [tmA, tmB]
+    r.report(() => heads)
+    c.run()
+    expect(sent).toStrictEqual([
+      { key: 'tm:0:unary:auto', leg: 'tm', epoch: 0, step: 1, playing: false, shown: true, oldest: 0 },
+      { key: 'tm:0:binary:8', leg: 'tm', epoch: 2, step: 5, playing: true, shown: true, oldest: 1 },
+    ])
+
+    const mark = sent.length
+    heads = [{ ...tmA, step: 2 }, tmB]
+    r.report(() => heads)
+    c.run()
+    expect(sent.slice(mark)).toStrictEqual([
+      { key: 'tm:0:unary:auto', leg: 'tm', epoch: 0, step: 2, playing: false, shown: true, oldest: 0 },
+    ])
+
+    const mark2 = sent.length
+    heads = [
+      { ...tmA, step: 2 },
+      { ...tmB, epoch: 3 },
+    ]
+    r.report(() => heads)
+    c.run()
+    expect(sent.slice(mark2)).toStrictEqual([
+      { key: 'tm:0:binary:8', leg: 'tm', epoch: 3, step: 5, playing: true, shown: true, oldest: 1 },
+    ])
   })
 })

@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { commands } from 'vitest/browser'
+import init, { parseFlags } from '../../../pkg/redextape_wasm.js'
 import { DEFAULT_ENCODING, EXAMPLES } from '../../src/examples'
+import { DEFAULT_RXM_KEY, flagsLineForTm } from '../../src/flag-keys'
 import type { RunReply, RunRequest } from '../../src/protocol'
 import { REFUSAL, stub, TRAP } from './llvm-fixture'
 
@@ -31,12 +33,13 @@ const compile = (src: string, gen = 1): RunRequest => ({
   kind: 'compile',
   gen,
   src,
-  encoding: DEFAULT_ENCODING,
-  clif: null,
-  asm: null,
+  legs: [
+    { view: 'rxm', flags: '' },
+    { view: 'tm', flags: flagsLineForTm(DEFAULT_ENCODING, null) },
+  ],
 })
 const load = (): RunRequest => ({ kind: 'llvm-load', gen: 1 })
-const llvm = (gen = 1): RunRequest => ({ kind: 'llvm', gen })
+const llvm = (gen = 1, key = DEFAULT_RXM_KEY, flags = ''): RunRequest => ({ kind: 'llvm', gen, key, flags })
 
 type Reply<K extends RunReply['kind']> = Extract<RunReply, { kind: K }>
 const ofKind = <K extends RunReply['kind']>(replies: readonly RunReply[], kind: K): Reply<K>[] =>
@@ -168,7 +171,7 @@ describe('the LLVM IR requests', () => {
         s.worker.postMessage(load())
         await s.wait('the compile', compiled())
         const compile1 = ofKind(s.replies, 'compiled')[0]
-        expect(compile1?.statuses.rxm.reason ?? '', 'precondition: the rxm leg cannot run').not.toBe('')
+        expect(compile1?.statuses[DEFAULT_RXM_KEY]?.reason ?? '', 'precondition: the rxm leg cannot run').not.toBe('')
         await s.wait('the load', loadSaid)
         await s.wait('the run’s result', (rs) => rs.some((r) => r.kind === 'result'))
         // **FLUSHED BY A SECOND `llvm-load`, NOT BY `flush`**: the λ leg declines this list too, so no tree would come.
@@ -184,6 +187,35 @@ describe('the LLVM IR requests', () => {
           'what the llvm and the load after it were answered with',
         ).toEqual(['llvm-load', 'llvm-load'])
         expect(ofKind(s.replies, 'llvm'), 'no answer').toEqual([])
+        expect(ofKind(s.replies, 'worker-error')).toEqual([])
+      } finally {
+        s.worker.terminate()
+      }
+    },
+    CASE_MS,
+  )
+
+  it(
+    'answers a declined standalone llvm request with the rxm decline reason',
+    async () => {
+      await init()
+      const parsed = parseFlags('llvm', '-O2') as { ok: boolean; rxm_key?: string }
+      if (!parsed.ok || typeof parsed.rxm_key !== 'string') throw new Error('expected valid -O2 llvm flags')
+      const o2Key = parsed.rxm_key
+      const s = listen()
+      try {
+        s.worker.postMessage(compile(LIST))
+        s.worker.postMessage(load())
+        await s.wait('the compile', compiled())
+        await s.wait('the load', loadSaid)
+        await s.wait('the run’s result', (rs) => rs.some((r) => r.kind === 'result'))
+        s.worker.postMessage(llvm(1, o2Key, '-O2'))
+        await s.wait('the declined llvm answer', answered(1))
+        const [reply] = ofKind(s.replies, 'llvm')
+        expect(reply?.key).toBe(o2Key)
+        expect(reply?.ir).toBeNull()
+        expect(reply?.trapped).toBe(false)
+        expect(reply?.error).toBe("the program nests deeper than the rxm lowering's 580 levels")
         expect(ofKind(s.replies, 'worker-error')).toEqual([])
       } finally {
         s.worker.terminate()
@@ -260,6 +292,44 @@ describe('the LLVM IR requests', () => {
         s.worker.postMessage(llvm())
         await s.wait('the llvm answer', answered())
         expect(ofKind(s.replies, 'llvm')[0]?.ir?.lines.length ?? 0).toBeGreaterThan(0)
+      } finally {
+        s.worker.terminate()
+      }
+    },
+    CASE_MS,
+  )
+
+  it(
+    'cancels an in-flight llvm request when drop-leg arrives during package load',
+    async () => {
+      await init()
+      const parsed = parseFlags('llvm', '-O2') as { ok: boolean; rxm_key?: string }
+      if (!parsed.ok || typeof parsed.rxm_key !== 'string') throw new Error('expected valid -O2 llvm flags')
+      const o2Key = parsed.rxm_key
+      await commands.holdRequests(MATCH)
+      const s = listen()
+      try {
+        try {
+          s.worker.postMessage(compile(FACT))
+          await s.wait('the compile and result', (rs) => rs.some((r) => r.kind === 'result'))
+          s.worker.postMessage(llvm(1, o2Key, '-O2'))
+          await s.wait('llvm-load loading', (rs) => rs.some((r) => r.kind === 'llvm-load' && r.state === 'loading'))
+          s.worker.postMessage({ kind: 'drop-leg', gen: 1, key: `llvm:${o2Key}` } satisfies RunRequest)
+        } finally {
+          await commands.releaseRequests()
+        }
+        await s.wait('llvm-load ready', (rs) => rs.some((r) => r.kind === 'llvm-load' && r.state === 'ready'))
+        await s.flush()
+        expect(ofKind(s.replies, 'llvm'), 'dropped in-flight llvm must not reply').toEqual([])
+        expect(ofKind(s.replies, 'worker-error')).toEqual([])
+
+        // A later request for the same key still succeeds after cancellation.
+        s.worker.postMessage(llvm(1, o2Key, '-O2'))
+        await s.wait('follow-up llvm answer', answered(1))
+        const [reply] = ofKind(s.replies, 'llvm')
+        expect(reply?.key).toBe(o2Key)
+        expect(reply?.ir?.lines.length ?? 0).toBeGreaterThan(0)
+        expect(reply?.rxmOwner?.length ?? 0).toBeGreaterThan(0)
       } finally {
         s.worker.terminate()
       }

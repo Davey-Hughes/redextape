@@ -6,7 +6,7 @@ import { splitLeaf } from '../../src/layout'
 import type { LanguageId } from '../../src/lsp-protocol'
 import { encodeLink, type SharePayload } from '../../src/share-link'
 import { PRESETS, serializeWorkspace } from '../../src/workspace'
-import { hearSessionWorkers, requestsOf } from './clif-fixture'
+import { compileTmEncoding, hearSessionWorkers, requestsOf } from './clif-fixture'
 import {
   chooseEncoding,
   encodingShown,
@@ -68,7 +68,9 @@ let ear: ReturnType<typeof hearSessionWorkers>
 /** The newest compile the page posted: its text, its encoding, and its language, which a redextape one leaves out. */
 const posted = () => {
   const request = requestsOf(ear.heard, 'compile').at(-1)
-  return request && { src: request.src, encoding: request.encoding, language: request.language ?? 'redextape' }
+  return (
+    request && { src: request.src, encoding: compileTmEncoding(request), language: request.language ?? 'redextape' }
+  )
 }
 /** The leaf of the λ view the split added, which the link's tree lacks. */
 let added = ''

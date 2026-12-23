@@ -1,8 +1,10 @@
 import { commands } from 'vitest/browser'
 import type { AsmConfig } from '../../src/asm-view'
 import { DEFAULT_ENCODING, EXAMPLES } from '../../src/examples'
-import type { FramesReply, Leg, Listing, RecordEnd, RunReply, RunRequest } from '../../src/protocol'
-import { chargedOf, fillEndIn, paceRuns } from './harness'
+import { defaultAsmKey, flagsLineForAsm, flagsLineForClif, flagsLineForTm } from '../../src/flag-keys'
+import type { FramesReply, Leg, LegWant, Listing, RecordEnd, RunReply, RunRequest } from '../../src/protocol'
+import { chargedOf, cuedWorker, fillEndIn, paceRuns } from './harness'
+import type { Cues } from './heard-drops-session-worker'
 
 /** Request URL matchers for Blink and machine-code WASM assets. */
 export const BLINK_MATCH = /blinkenlib\.(js|wasm)/
@@ -45,21 +47,41 @@ export const doneOf = (replies: readonly RunReply[], leg: Leg, gen = 1): RecordE
 export const settled = (replies: readonly RunReply[], gen = 1): boolean =>
   replies.some((r) => r.kind === 'result' && r.gen === gen)
 
-export const compileReq = (src: string, asm: AsmConfig | null, gen = 1, clif: Listing | null = null): RunRequest => ({
-  kind: 'compile',
-  gen,
-  src,
-  encoding: DEFAULT_ENCODING,
-  clif,
-  asm,
-})
+export const compileReq = (src: string, asm: AsmConfig | null, gen = 1, clif: Listing | null = null): RunRequest => {
+  const legs: LegWant[] = [
+    { view: 'rxm', flags: '' },
+    { view: 'tm', flags: flagsLineForTm(DEFAULT_ENCODING, null) },
+  ]
+  if (clif !== null) legs.push({ view: 'clif', flags: flagsLineForClif(clif) })
+  if (asm !== null) {
+    legs.push({
+      view: 'asm',
+      flags: flagsLineForAsm(asm),
+      ...(asm.emitter === 'clif' ? {} : { emitter: asm.emitter }),
+    })
+  }
+  return { kind: 'compile', gen, src, legs }
+}
 
-export const asmReq = (epoch: number, config: AsmConfig | null, gen = 1): RunRequest => ({
-  kind: 'asm',
-  gen,
-  epoch,
-  config,
-})
+export const asmReq = (epoch: number, config: AsmConfig | null, gen = 1, prevKey?: string): RunRequest[] => {
+  const out: RunRequest[] = []
+  if (prevKey !== undefined) out.push({ kind: 'drop-leg', gen, key: prevKey })
+  if (config !== null) {
+    out.push({
+      kind: 'ensure-leg',
+      gen,
+      epoch,
+      want: {
+        view: 'asm',
+        flags: flagsLineForAsm(config),
+        ...(config.emitter === 'clif' ? {} : { emitter: config.emitter }),
+      },
+    })
+  }
+  return out
+}
+
+export const asmKeyOf = (config: AsmConfig): string => defaultAsmKey(config)
 
 export type AsmWorkerHandle = {
   readonly worker: Worker
@@ -68,11 +90,17 @@ export type AsmWorkerHandle = {
   flush(gen?: number): Promise<void>
 }
 
-/** Spawn a real `session-worker` (or `capped-session-worker`) with paced runs and a failure-aware waiter. */
-export function listenAsmWorker(options?: { capped?: boolean }): AsmWorkerHandle {
-  const worker = options?.capped
+/**
+ * Spawn a real `session-worker` (or `capped-session-worker`, or one that takes `cues`) with paced runs and a
+ * failure-aware waiter.
+ */
+export function listenAsmWorker(options: { capped?: boolean; cues?: Cues } = {}): AsmWorkerHandle {
+  const { capped = false, cues } = options
+  const worker = capped
     ? new Worker(new URL('./capped-session-worker.ts', import.meta.url), { type: 'module' })
-    : new Worker(new URL('../../src/session-worker.ts', import.meta.url), { type: 'module' })
+    : cues !== undefined
+      ? cuedWorker(cues)
+      : new Worker(new URL('../../src/session-worker.ts', import.meta.url), { type: 'module' })
   paceRuns(worker)
   const replies: RunReply[] = []
   const checks = new Set<() => void>()

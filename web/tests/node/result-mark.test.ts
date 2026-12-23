@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import type { AsmState } from '../../src/asm-view'
+import { type AsmState, DEFAULT_ASM_CONFIG } from '../../src/asm-view'
+import { DEFAULT_RXM_KEY, defaultAsmKey, defaultClifKey, defaultTmKey, LAMBDA_KEY } from '../../src/flag-keys'
 import { ASM_ABSENT, CLIF_ABSENT, type LambdaTreeWire, type RecordEnd } from '../../src/protocol'
 import type { ProgramResult } from '../../src/readout'
 import { lambdaEnded, type MarkedLeg, RUN_ENDED, resultMarked } from '../../src/result-mark'
 import type { Decoded, TmState } from '../../src/types'
 import { FACT_95 } from './clif-frames'
 import { frameOf, rxmSnapshot } from './rxm-fixtures'
+
+const TM_KEY = defaultTmKey('unary', null)
+const CLIF_KEY = defaultClifKey('as-built')
+const ASM_KEY = defaultAsmKey(DEFAULT_ASM_CONFIG)
 
 /**
  * WHEN A VIEW MARKS THE RUN'S RESULT (the return-value highlight design, *When the mark shows*): a value of the
@@ -20,11 +25,11 @@ const resultOf = (value: Decoded | null, gen = GEN): ProgramResult => ({
   kind: 'result',
   gen,
   legs: {
-    lambda: null,
-    rxm: { ...rxmSnapshot('Ended'), value },
-    tm: null,
-    clif: CLIF_ABSENT,
-    asm: ASM_ABSENT,
+    [LAMBDA_KEY]: null,
+    [DEFAULT_RXM_KEY]: { ...rxmSnapshot('Ended'), value },
+    [TM_KEY]: null,
+    [CLIF_KEY]: CLIF_ABSENT,
+    [ASM_KEY]: ASM_ABSENT,
   } as never,
   pinned: false,
   curried: false,
@@ -63,12 +68,16 @@ const tree = (nextRedex: number | null): LambdaTreeWire => ({
 
 describe('the result mark', () => {
   it('marks a finished value at the newest step, and nothing when any one condition fails', () => {
-    expect(resultMarked(FIFTEEN, 'rxm', AT_END, true)).toBe(true)
+    expect(resultMarked(FIFTEEN, DEFAULT_RXM_KEY, AT_END, true)).toBe(true)
 
-    expect(resultMarked(null, 'rxm', AT_END, true), 'no result').toBe(false)
-    expect(resultMarked({ kind: 'error', error: 'x' }, 'rxm', AT_END, true), 'an error').toBe(false)
-    expect(resultMarked({ kind: 'no-session', diagnostics: [] }, 'rxm', AT_END, true), 'no session').toBe(false)
-    expect(resultMarked(FIFTEEN, 'rxm', { ...AT_END, gen: 2 }, true), 'frames of another generation').toBe(false)
+    expect(resultMarked(null, DEFAULT_RXM_KEY, AT_END, true), 'no result').toBe(false)
+    expect(resultMarked({ kind: 'error', error: 'x' }, DEFAULT_RXM_KEY, AT_END, true), 'an error').toBe(false)
+    expect(resultMarked({ kind: 'no-session', diagnostics: [] }, DEFAULT_RXM_KEY, AT_END, true), 'no session').toBe(
+      false,
+    )
+    expect(resultMarked(FIFTEEN, DEFAULT_RXM_KEY, { ...AT_END, gen: 2 }, true), 'frames of another generation').toBe(
+      false,
+    )
     const ends: (RecordEnd | null)[] = [
       'capped',
       'depth-refused',
@@ -78,11 +87,19 @@ describe('the result mark', () => {
       'memory-limit',
     ]
     for (const done of [...ends, null]) {
-      expect(resultMarked(FIFTEEN, 'rxm', { ...AT_END, done }, true), `a recording that stopped ${done}`).toBe(false)
+      expect(
+        resultMarked(FIFTEEN, DEFAULT_RXM_KEY, { ...AT_END, done }, true),
+        `a recording that stopped ${done}`,
+      ).toBe(false)
     }
-    expect(resultMarked(FIFTEEN, 'rxm', { ...AT_END, hist: { head: 8, length: 10 } }, true), 'a step back').toBe(false)
-    expect(resultMarked(FIFTEEN, 'rxm', { ...AT_END, hist: { head: 0, length: 0 } }, true), 'no frames').toBe(false)
-    expect(resultMarked(FIFTEEN, 'rxm', AT_END, false), 'a frame that does not prove the end').toBe(false)
+    expect(
+      resultMarked(FIFTEEN, DEFAULT_RXM_KEY, { ...AT_END, hist: { head: 8, length: 10 } }, true),
+      'a step back',
+    ).toBe(false)
+    expect(resultMarked(FIFTEEN, DEFAULT_RXM_KEY, { ...AT_END, hist: { head: 0, length: 0 } }, true), 'no frames').toBe(
+      false,
+    )
+    expect(resultMarked(FIFTEEN, DEFAULT_RXM_KEY, AT_END, false), 'a frame that does not prove the end').toBe(false)
     const others: (Decoded | null)[] = [
       'TooLargeToPrint',
       'Undecodable',
@@ -91,9 +108,11 @@ describe('the result mark', () => {
       null,
     ]
     for (const value of others) {
-      expect(resultMarked(resultOf(value), 'rxm', AT_END, true), `the value ${JSON.stringify(value)}`).toBe(false)
+      expect(resultMarked(resultOf(value), DEFAULT_RXM_KEY, AT_END, true), `the value ${JSON.stringify(value)}`).toBe(
+        false,
+      )
     }
-    expect(resultMarked(resultOf({ Value: { text: '()' } }), 'rxm', AT_END, true), 'a Unit value').toBe(false)
+    expect(resultMarked(resultOf({ Value: { text: '()' } }), DEFAULT_RXM_KEY, AT_END, true), 'a Unit value').toBe(false)
   })
 
   it("reads each leg's own value, never another leg's", () => {
@@ -103,21 +122,47 @@ describe('the result mark', () => {
       kind: 'result',
       gen: GEN,
       legs: {
-        lambda: null,
-        rxm: { ...rxmSnapshot('Ended'), value: { Value: { text: '18' } } },
-        tm: {
+        [LAMBDA_KEY]: null,
+        [DEFAULT_RXM_KEY]: { ...rxmSnapshot('Ended'), value: { Value: { text: '18' } } },
+        [TM_KEY]: {
           status: { available: true, reason: '', width: 4, run: 'Ended', total_steps: 299 },
           value: { Fault: { message: 'a number the machine stores outgrew the 4-cell tape field' } },
         },
-        clif: CLIF_ABSENT,
-        asm: ASM_ABSENT,
+        [CLIF_KEY]: CLIF_ABSENT,
+        [ASM_KEY]: ASM_ABSENT,
       } as never,
       pinned: false,
       curried: false,
       rxmCompiled: null,
     }
-    expect(resultMarked(overflowed, 'rxm', AT_END, true), 'the control: the rxm leg, which ended with 18').toBe(true)
-    expect(resultMarked(overflowed, 'tm', AT_END, true), 'the TM leg, which overflowed').toBe(false)
+    expect(
+      resultMarked(overflowed, DEFAULT_RXM_KEY, AT_END, true),
+      'the control: the rxm leg, which ended with 18',
+    ).toBe(true)
+    expect(resultMarked(overflowed, TM_KEY, AT_END, true), 'the TM leg, which overflowed').toBe(false)
+  })
+
+  it('reads the value under the key it is asked for, wherever that stands among several of one kind', () => {
+    const TM_BINARY = defaultTmKey('binary', null)
+    const CLIF_OPT = 'clif:1f:speed'
+    const value = (text: string) => ({ ...rxmSnapshot('Ended'), value: { Value: { text } } })
+    const faulted = { ...rxmSnapshot('Ended'), value: { Fault: { message: 'outgrew the 4-cell tape field' } } }
+    const several = {
+      ...FIFTEEN,
+      legs: {
+        [CLIF_OPT]: value('15'),
+        [TM_BINARY]: value('15'),
+        [CLIF_KEY]: faulted,
+        'rxm:1f': value('15'),
+        [TM_KEY]: faulted,
+        [DEFAULT_RXM_KEY]: value('()'),
+      },
+    } as unknown as ProgramResult
+    const marked = (key: string) => resultMarked(several, key, AT_END, true)
+    expect([TM_BINARY, CLIF_OPT, 'rxm:1f'].map(marked)).toEqual([true, true, true])
+    expect([TM_KEY, CLIF_KEY, DEFAULT_RXM_KEY].map(marked)).toEqual([false, false, false])
+    expect(marked('tm:1f:unary:auto'), 'a TM key the result does not name: another may have overflowed').toBe(false)
+    expect(marked('rxm:3'), 'an rxm key it does not name').toBe(false)
   })
 
   it("reads the run's end off the frame", () => {
@@ -144,7 +189,7 @@ describe('the result mark', () => {
   })
 
   it('follows the result alone', () => {
-    expect(resultMarked(null, 'rxm', AT_END, true), 'before the result').toBe(false)
-    expect(resultMarked(FIFTEEN, 'rxm', AT_END, true), 'once it lands').toBe(true)
+    expect(resultMarked(null, DEFAULT_RXM_KEY, AT_END, true), 'before the result').toBe(false)
+    expect(resultMarked(FIFTEEN, DEFAULT_RXM_KEY, AT_END, true), 'once it lands').toBe(true)
   })
 })

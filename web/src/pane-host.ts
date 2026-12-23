@@ -2,6 +2,7 @@ import { EditorView } from '@codemirror/view'
 import { AsmPane } from './asm-pane'
 import type { AsmConfig } from './asm-view'
 import { ClifPane } from './clif-pane'
+import { DEFAULT_RXM_KEY, type LegKey } from './flag-keys'
 import { keepFocusOn } from './focus-handoff'
 import { LambdaPane } from './lambda-pane'
 import {
@@ -261,16 +262,18 @@ export function createPaneHost(deps: {
    * `main.ts`'s call and give this module a dependency that DOES something rather than one that answers
    * something; the pane is built here, so the push belongs here too.
    */
-  programOf<K extends keyof LegProgram>(leg: K): LegProgram[K] | null
+  programOf<K extends keyof LegProgram>(key: LegKey): LegProgram[K] | null
+  /** Initial canonical key for newly constructed slots of `leg`. */
+  keyFor?: (leg: Leg) => LegKey
   /** Current leg-wide asm config and target load status used to seed newly mounted `AsmPane`s. */
   asmConfig?: () => AsmConfig
   asmLoad?: (target: McTarget) => { readonly state: ClifLoad; readonly error: string | null }
   /**
-   * The program's LLVM IR module, or why it has none, or the module held across a recompile, or `null` for none of
-   * them: what an llvm view built or shown here is seeded with, for `programOf`'s reason, and a question of its own for
-   * the same one.
+   * The program's LLVM IR module for `rxmKey`, or why it has none, or the module held across a recompile, or `null`
+   * for none of them: what an llvm view built or shown here is seeded with, for `programOf`'s reason, and a question of
+   * its own for the same one.
    */
-  llvmAnswerOf(): LlvmShown
+  llvmAnswerOf(rxmKey: LegKey): LlvmShown
 }): PaneHost {
   const {
     root,
@@ -299,27 +302,28 @@ export function createPaneHost(deps: {
     refused,
     draw,
     programOf,
+    keyFor,
     asmConfig,
     asmLoad,
     llvmAnswerOf,
   } = deps
 
   /**
-   * Tell a view everything the session holds for its leg, and that it holds nothing where it does not; `seedTm` and
-   * `seedRxm` list what. λ's entry does nothing: a λ view is told nothing of the program.
+   * Tell a view everything the session holds for its slot's key, and that it holds nothing where it does not; `seedTm`
+   * and `seedRxm` list what. λ's entry does nothing: a λ view is told nothing of the program.
    *
    * **A VIEW COMES TO SHOW THE PROGRAM IN TWO WAYS AFTER THE REPLIES HAVE GONE, AND EACH CALLER IS ONE OF THEM:** it
    * is created (`applyLayout`'s creation pass), or it is shown after compiles it missed off the page (`draw.ts`). The
    * second is what needs the `null`s: without them, a view shown after a compile that gave its leg nothing would keep
    * the δ table it showed.
    */
-  const SEED: { readonly [K in ViewKind]: (pane: LegPane[K]) => void } = {
+  const SEED: { readonly [K in ViewKind]: (pane: LegPane[K], slot: PaneSlot<LegOf<K>>) => void } = {
     lambda: () => {},
-    rxm: (pane) => seedRxm(pane, programOf('rxm')),
-    tm: (pane) => seedTm(pane, programOf('tm')),
+    rxm: (pane, slot) => seedRxm(pane, programOf<'rxm'>(slot.key)),
+    tm: (pane, slot) => seedTm(pane, programOf<'tm'>(slot.key)),
     // THE CLIF THE SESSION KEPT, `null` until its listing or its reason came: the view says it is loading until then.
-    clif: (pane) => pane.setProgram(programOf('clif')),
-    asm: (pane) => {
+    clif: (pane, slot) => pane.setProgram(programOf<'clif'>(slot.key)),
+    asm: (pane, slot) => {
       if (asmConfig !== undefined) {
         const cfg = asmConfig()
         pane.setConfig(cfg)
@@ -328,20 +332,20 @@ export function createPaneHost(deps: {
           pane.setLoad(load.state, load.error)
         }
       }
-      pane.setProgram(programOf('asm'))
+      pane.setProgram(programOf<'asm'>(slot.key))
     },
-    llvm: (pane) => pane.setAnswer(llvmAnswerOf()),
+    llvm: (pane, slot) => pane.setAnswer(llvmAnswerOf(slot.rxmKey ?? DEFAULT_RXM_KEY)),
   }
 
   /**
-   * `SEED`'s entry for `entry`'s view, taken whole so that its kind and its pane come from one entry. **THE ONE CAST
-   * CLAIMS THE PANE IS THE CLASS OF THE LEG ITS KIND NAMES.** For an entry `panes` holds, `buildPane` took the pane from
-   * `PANE_BUILD`'s entry for that kind, and no field changes after. An entry assembled by hand has no such tie, so every
-   * caller passes one from `panes`.
+   * `SEED`'s entry for `entry`'s view, taken whole so that its kind, pane and slot come from one entry. **THE ONE CAST
+   * CLAIMS THE PANE IS THE CLASS OF THE LEG ITS KIND NAMES.** For an entry `panes` holds, `buildPane` took the pane
+   * from `PANE_BUILD`'s entry for that kind, and neither changes after. An entry assembled by hand has no such tie, so
+   * every caller passes one from `panes`.
    */
-  const seedPane = (entry: PaneEntry<ViewKind>): void => seedLeg(entry.kind, entry.pane)
-  const seedLeg = <K extends ViewKind>(kind: K, pane: PaneView<LegFrame[LegOf<K>]>): void =>
-    SEED[kind](pane as unknown as LegPane[K])
+  const seedPane = (entry: PaneEntry<ViewKind>): void => seedLeg(entry.kind, entry.pane, entry.slot)
+  const seedLeg = <K extends ViewKind>(kind: K, pane: PaneView<LegFrame[LegOf<K>]>, slot: PaneSlot<LegOf<K>>): void =>
+    SEED[kind](pane as unknown as LegPane[K], slot)
 
   /**
    * What builds a view of each leg from its host, its events and its leaf. **A MAPPED TYPE, SO A NEW LEG WITH NO VIEW
@@ -409,7 +413,8 @@ export function createPaneHost(deps: {
    */
   const buildPane = <K extends ViewKind>(kind: K, leaf: LeafId, host: HTMLElement): void => {
     // **ON THE KIND'S LEG**: an `llvm` view's slot binds the rxm leg, and keeps its own kind.
-    const slot = new PaneSlot(VIEW_LEG[kind], kind)
+    const leg = VIEW_LEG[kind]
+    const slot = new PaneSlot(leg, kind, keyFor?.(leg))
     const pane = PANE_BUILD[kind](host, paneEvents(leaf, slot), leaf)
     // **A NEW TM PANE IS SEEDED FROM THE SESSION, BECAUSE THE REPLY THAT WOULD HAVE TOLD IT HAS
     // ALREADY BEEN AND GONE.** Unseeded, a pane created after the last `compiled` reply would
@@ -435,7 +440,7 @@ export function createPaneHost(deps: {
     // `SEED.tm` is also `draw.ts`'s seed for a view shown after compiles it missed, where the pane is NOT fresh and a
     // skipped `null` would leave an earlier program's machine on screen; one function for every route is what keeps
     // them from disagreeing about what a pane is told.
-    SEED[kind](pane)
+    SEED[kind](pane, slot)
     panes.add({ id: leaf, kind, slot, pane, host } satisfies Omit<PaneEntry<K>, 'pane'> & {
       readonly pane: LegPane[K]
     } as unknown as Parameters<PaneCollection['add']>[0])

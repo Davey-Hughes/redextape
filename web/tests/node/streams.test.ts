@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { DEFAULT_RXM_KEY, defaultClifKey, defaultTmKey, LAMBDA_KEY, type LegKey, legOfKey } from '../../src/flag-keys'
 import { History } from '../../src/history'
-import { LEGS } from '../../src/legs'
 import {
-  type FirstFrames,
   type FramesReply,
   HISTORY_BYTES,
   LAMBDA_MEMORY_LIMIT,
@@ -12,7 +11,6 @@ import {
   LOOKAHEAD_LOW,
   RECORD_CHUNK,
   type RecordEnd,
-  type RunReply,
 } from '../../src/protocol'
 import { type HeadAt, type RecordLeg, type StreamHost, Streams } from '../../src/streams'
 
@@ -72,26 +70,41 @@ const range = (from: number, to: number): number[] => Array.from({ length: to - 
 /** One macrotask, by which every microtask queued before it has run. */
 const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
 
-function harness(cursors: Partial<Record<Leg, Cursor>>) {
+const TM = defaultTmKey('unary', null)
+const TM_BIN = defaultTmKey('binary', null)
+const RXM = DEFAULT_RXM_KEY
+const RXM_OPT = 'rxm:1f'
+const CLIF = defaultClifKey('as-built')
+
+function harness(cursors: Partial<Record<LegKey, Cursor>>, order?: readonly LegKey[]) {
+  const keys: readonly LegKey[] = order ?? Object.keys(cursors)
+  const buildKeys: readonly LegKey[] = [
+    LAMBDA_KEY,
+    RXM,
+    TM,
+    ...keys.filter((k) => legOfKey(k) !== 'clif' && legOfKey(k) !== 'asm'),
+  ]
+  const uniqueBuildKeys = order ? [...order] : [...new Set(buildKeys)]
   const live = { gen: GEN }
   const events: string[] = []
   const posts: FramesReply[] = []
   const results: number[] = []
-  const failures: [Leg, number, unknown][] = []
+  const failures: [LegKey, number, unknown][] = []
   /** Each `forget` of the λ leg: the step it forgets below, and how many posts had gone before it. */
   const forgets: { step: number; posted: number }[] = []
   const yields: (() => void)[] = []
   const memory = { bytes: 64 * MIB }
-  const epoch: Record<Leg, number> = { lambda: 0, rxm: 0, tm: 0, clif: 0, asm: 0 }
+  const epochs: Record<LegKey, number> = {}
+  /** What the host does as it is told a key failed, before it returns to the engine. */
+  const hooks: { failed?: (key: LegKey) => void } = {}
   const host: StreamHost = {
-    epoch,
+    epoch: (key) => epochs[key] ?? 0,
     owns: (gen) => gen === live.gen,
-    post: (reply: RunReply) => {
-      if (reply.kind !== 'frames') throw new Error(`the engine posted a ${reply.kind}`)
+    post: (reply) => {
       posts.push(reply)
       const steps = (reply.frames as readonly { step: number }[]).map((f) => f.step)
       const span = steps.length === 0 ? '-' : `${steps[0]}..${steps.at(-1)}`
-      events.push(`${reply.leg}@${reply.epoch} ${span} ${reply.done}`)
+      events.push(`${reply.key}@${reply.epoch} ${span} ${reply.done}`)
     },
     yieldToEventLoop: () => new Promise<void>((resolve) => yields.push(resolve)),
     memory: () => memory.bytes,
@@ -99,24 +112,27 @@ function harness(cursors: Partial<Record<Leg, Cursor>>) {
       results.push(gen)
       events.push(`result ${gen}`)
     },
-    failed: (leg, gen, thrown) => {
-      failures.push([leg, gen, thrown])
-      events.push(`failed ${leg}`)
+    failed: (key, gen, thrown) => {
+      failures.push([key, gen, thrown])
+      events.push(`failed ${key}`)
+      hooks.failed?.(key)
     },
   }
   const streams = new Streams(host)
 
-  /** Leg `leg` over its cursor, which a leg given no cursor has but did not compile. */
-  const legOf = <K extends Leg>(leg: K): RecordLeg<K, Cursor> => {
-    const c = cursors[leg] ?? cursor(0)
+  /** Leg `key` over its cursor, which a key given no cursor has but did not compile. */
+  const legOf = <K extends Leg>(key: LegKey): RecordLeg<K, Cursor> => {
+    const leg = legOfKey(key) as K
+    const c = cursors[key] ?? cursor(0)
     return {
+      key,
       leg,
       handle: (gen) => (gen === live.gen ? c : null),
-      available: () => cursors[leg] !== undefined,
+      available: () => cursors[key] !== undefined,
       frame: (x) => ({ step: x.at, next: x.over ? null : x.at }) as unknown as LegFrame[K],
       bytes: () => c.size,
       step: (x) => {
-        if (x.at === x.throwAt) throw new Error(`${leg} threw at step ${x.at}`)
+        if (x.at === x.throwAt) throw new Error(`${key} threw at step ${x.at}`)
         if (x.at >= x.length) x.over = true
         if (x.at >= Math.min(x.length, x.cap)) return false
         x.at += 1
@@ -128,7 +144,7 @@ function harness(cursors: Partial<Record<Leg, Cursor>>) {
         x.raises += 1
       },
       rewind: (x) => {
-        events.push(`rewind ${leg} from ${x.at}`)
+        events.push(`rewind ${key} from ${x.at}`)
         x.at = 0
         x.over = false
       },
@@ -141,9 +157,9 @@ function harness(cursors: Partial<Record<Leg, Cursor>>) {
     }
   }
 
-  const at = (first: FirstFrames, leg: Leg) => {
-    const frame = first[leg] as { step: number } | null
-    return frame === null ? '-' : String(frame.step)
+  const at = (first: Record<LegKey, LegFrame[Leg] | null>, key: LegKey) => {
+    const frame = first[key] as { step: number } | null | undefined
+    return frame == null ? '-' : String(frame.step)
   }
 
   return {
@@ -154,47 +170,55 @@ function harness(cursors: Partial<Record<Leg, Cursor>>) {
     failures,
     forgets,
     memory,
-    epoch,
+    epochs,
+    hooks,
     streams,
     legOf,
     build: () =>
-      streams.build(GEN, { lambda: legOf('lambda'), rxm: legOf('rxm'), tm: legOf('tm') }, (first) =>
-        events.push(`compiled ${LEGS.map((leg) => `${leg} ${at(first, leg)}`).join(', ')}`),
+      streams.build(
+        GEN,
+        uniqueBuildKeys.map((key) => legOf(key)),
+        (first) => events.push(`compiled ${uniqueBuildKeys.map((key) => `${key} ${at(first, key)}`).join(', ')}`),
       ),
-    head: (leg: Leg, step: number, over: Partial<HeadAt> = {}, epoch = 0) =>
-      streams.head(GEN, leg, epoch, { step, playing: false, shown: true, oldest: 0, ...over }),
-    /** Every step leg `leg`'s posts carried, in order, of `epoch` alone when given. */
-    steps: (leg: Leg, epoch?: number): number[] =>
+    head: (key: LegKey, step: number, over: Partial<HeadAt> = {}, epoch = 0) =>
+      streams.head(GEN, key, epoch, { step, playing: false, shown: true, oldest: 0, ...over }),
+    rewind: (key: LegKey, epoch: number, hold: () => void = () => {}) =>
+      streams.rewind(GEN, key, epoch, () => {
+        epochs[key] = epoch
+        hold()
+      }),
+    /** Every step `key`'s posts carried, in order, of `epoch` alone when given. */
+    steps: (key: LegKey, epoch?: number): number[] =>
       posts
-        .filter((p) => p.leg === leg && (epoch === undefined || p.epoch === epoch))
+        .filter((p) => p.key === key && (epoch === undefined || p.epoch === epoch))
         .flatMap((p) => (p.frames as readonly { step: number }[]).map((f) => f.step)),
     /**
-     * Leg `leg`'s lookahead in frames from a head on `step`, read off every post it made, where the engine's books drop
+     * `key`'s lookahead in frames from a head on `step`, read off every post it made, where the engine's books drop
      * the replies more than a window behind the newest: the two agree only for a head within a window of the newest.
      */
-    lookahead: (leg: Leg, step: number): number => {
+    lookahead: (key: LegKey, step: number): number => {
       const lasts = posts
-        .filter((p) => p.leg === leg && p.frames.length > 0)
+        .filter((p) => p.key === key && p.frames.length > 0)
         .map((p) => (p.frames as readonly { step: number }[]).at(-1)?.step ?? Number.NaN)
       return (lasts.at(-1) ?? Number.NaN) - (lasts.find((s) => s >= step) ?? Number.NaN)
     },
-    dones: (leg: Leg): (RecordEnd | null)[] => posts.filter((p) => p.leg === leg).map((p) => p.done),
+    dones: (key: LegKey): (RecordEnd | null)[] => posts.filter((p) => p.key === key).map((p) => p.done),
     /** Each post's end frame, as `[step, next]`, or `null` for a post with none. */
-    endFrames: (leg: Leg): ([number, number | null] | null)[] =>
+    endFrames: (key: LegKey): ([number, number | null] | null)[] =>
       posts
-        .filter((p) => p.leg === leg)
+        .filter((p) => p.key === key)
         .map((p) => {
           const f = p.endFrame as { step: number; next: number | null } | undefined
           return f === undefined ? null : [f.step, f.next]
         }),
     /**
-     * Leg `leg`'s frames as the page's ring holds them, as `[step, next]`: the step-0 frame `compiled` carries, then
+     * `key`'s frames as the page's ring holds them, as `[step, next]`: the step-0 frame `compiled` carries, then
      * each post's frames pushed and its end frame put in the newest's place, as the `frames` arm does.
      */
-    ring: (leg: Leg): [number, number | null][] => {
+    ring: (key: LegKey): [number, number | null][] => {
       const hist = new History<{ step: number; next: number | null }>(Number.POSITIVE_INFINITY)
       hist.push({ step: 0, next: 0 }, FRAME)
-      for (const p of posts.filter((p) => p.leg === leg)) {
+      for (const p of posts.filter((p) => p.key === key)) {
         for (const f of p.frames as readonly { step: number; next: number | null }[]) hist.push(f, FRAME)
         const end = p.endFrame as { step: number; next: number | null } | undefined
         if (end !== undefined) hist.replaceNewest(end, FRAME)
@@ -223,18 +247,18 @@ function harness(cursors: Partial<Record<Leg, Cursor>>) {
     },
     waiting: () => yields.length,
     /**
-     * Let yields go as `drain` does, and while `leg` runs, a head on its newest step before each, as the page reports
+     * Let yields go as `drain` does, and while `key` runs, a head on its newest step before each, as the page reports
      * its head after every frames reply of a run (spec §5.7).
      */
-    pace: async (leg: Leg, over: Partial<HeadAt> = {}, limit = 2_000) => {
+    pace: async (key: LegKey, over: Partial<HeadAt> = {}, limit = 2_000) => {
       await tick()
       for (let n = 0; ; n += 1) {
         const newest = posts
-          .filter((p) => p.leg === leg)
+          .filter((p) => p.key === key)
           .flatMap((p) => (p.frames as readonly { step: number }[]).map((f) => f.step))
           .at(-1)
-        if (newest !== undefined && streams.mode(leg) === 'run')
-          streams.head(GEN, leg, 0, { step: newest, playing: false, shown: true, oldest: 0, ...over })
+        if (newest !== undefined && streams.mode(key) === 'run')
+          streams.head(GEN, key, 0, { step: newest, playing: false, shown: true, oldest: 0, ...over })
         if (yields.length === 0) return
         if (n === limit) throw new Error(`the engine was still recording after ${limit} chunks`)
         yields.shift()?.()
@@ -255,8 +279,8 @@ async function settled(promise: Promise<unknown>): Promise<boolean> {
 }
 
 /** A harness whose build has recorded every first fill. */
-async function filled(cursors: Partial<Record<Leg, Cursor>>) {
-  const h = harness(cursors)
+async function filled(cursors: Partial<Record<LegKey, Cursor>>, order?: readonly LegKey[]) {
+  const h = harness(cursors, order)
   const built = h.build()
   await h.drain()
   expect(await settled(built)).toBe(true)
@@ -265,54 +289,54 @@ async function filled(cursors: Partial<Record<Leg, Cursor>>) {
 
 describe('Streams, the first fills', () => {
   it('the first fill records one window from step 0 whatever the head says', async () => {
-    const h = harness({ tm: cursor(10 * WINDOW) })
+    const h = harness({ [TM]: cursor(10 * WINDOW) })
     const built = h.build()
     // A head that would hold a leg in `follow` at the high mark, `HIGH` frames on.
-    h.head('tm', 0)
-    expect(h.streams.filling().tm).toBe(true)
+    h.head(TM, 0)
+    expect(h.streams.filling()[TM]).toBe(true)
     await h.drain()
     expect(await settled(built)).toBe(true)
-    expect(h.events[0]).toBe('compiled lambda -, rxm -, tm 0, clif -, asm -')
-    expect(h.steps('tm')).toEqual(range(1, WINDOW - 1))
-    expect(h.streams.filling().tm).toBe(false)
-    expect(h.streams.mode('tm')).toBe('follow')
+    expect(h.events[0]).toBe(`compiled ${LAMBDA_KEY} -, ${RXM} -, ${TM} 0`)
+    expect(h.steps(TM)).toEqual(range(1, WINDOW - 1))
+    expect(h.streams.filling()[TM]).toBe(false)
+    expect(h.streams.mode(TM)).toBe('follow')
     expect(h.results).toEqual([GEN])
   })
 
   it('no head, no refill', async () => {
-    const h = await filled({ tm: cursor(10 * WINDOW) })
-    expect(h.steps('tm').at(-1)).toBe(WINDOW - 1)
+    const h = await filled({ [TM]: cursor(10 * WINDOW) })
+    expect(h.steps(TM).at(-1)).toBe(WINDOW - 1)
     expect(h.waiting()).toBe(0)
   })
 
   it('announces none for a leg that did not compile and records none of it, and a leg over at step 0 posts its end alone', async () => {
-    const h = await filled({ lambda: cursor(0), tm: cursor(1) })
+    const h = await filled({ [LAMBDA_KEY]: cursor(0), [TM]: cursor(1) })
     expect(h.events).toEqual([
-      'compiled lambda 0, rxm -, tm 0, clif -, asm -',
-      'lambda@0 - ended',
-      'tm@0 1..1 ended',
+      `compiled ${LAMBDA_KEY} 0, ${RXM} -, ${TM} 0`,
+      `${LAMBDA_KEY}@0 - ended`,
+      `${TM}@0 1..1 ended`,
       `result ${GEN}`,
     ])
     // A leg that did not compile takes no request: a rewind holds and raises nothing, and a run records nothing.
     let held = false
-    await h.streams.rewind(GEN, 'rxm', 1, () => {
+    await h.streams.rewind(GEN, RXM, 1, () => {
       held = true
     })
-    h.streams.run(GEN, 'rxm', 0, null)
-    h.streams.continue(GEN, 'rxm', 0)
+    h.streams.run(GEN, RXM, 0, null)
+    h.streams.continue(GEN, RXM, 0)
     await h.drain()
     expect(held).toBe(false)
-    expect(h.epoch.rxm).toBe(0)
-    expect(h.posts.filter((p) => p.leg === 'rxm')).toEqual([])
+    expect(h.epochs[RXM] ?? 0).toBe(0)
+    expect(h.posts.filter((p) => p.key === RXM)).toEqual([])
   })
 
   it("a cap inside the first fill ends it: `follow`, `done: 'capped'`, and the build's `result`", async () => {
     const tm = cursor(10 * WINDOW, { cap: 1_000 })
-    const h = await filled({ tm })
-    expect(h.steps('tm')).toEqual(range(1, 1_000))
-    expect(h.dones('tm').at(-1)).toBe('capped')
-    expect(h.streams.filling().tm).toBe(false)
-    expect(h.streams.mode('tm')).toBe('follow')
+    const h = await filled({ [TM]: tm })
+    expect(h.steps(TM)).toEqual(range(1, 1_000))
+    expect(h.dones(TM).at(-1)).toBe('capped')
+    expect(h.streams.filling()[TM]).toBe(false)
+    expect(h.streams.mode(TM)).toBe('follow')
     expect(h.events.at(-1)).toBe(`result ${GEN}`)
     expect(h.results).toEqual([GEN])
     expect(tm.raises).toBe(0)
@@ -321,93 +345,97 @@ describe('Streams, the first fills', () => {
 
   it('a playing, shown leg inside its first fill meets the cap and records on', async () => {
     const tm = cursor(10 * WINDOW, { cap: 1_000 })
-    const h = harness({ tm })
+    const h = harness({ [TM]: tm })
     const built = h.build()
-    h.head('tm', 0, { playing: true })
+    h.head(TM, 0, { playing: true })
     await h.drain()
     expect(await settled(built)).toBe(true)
     expect(tm.raises).toBe(1)
-    expect(h.steps('tm')).toEqual(range(1, WINDOW - 1))
-    expect(h.dones('tm').every((d) => d === null)).toBe(true)
-    expect(h.streams.filling().tm).toBe(false)
-    expect(h.streams.mode('tm')).toBe('play-past-cap')
+    expect(h.steps(TM)).toEqual(range(1, WINDOW - 1))
+    expect(h.dones(TM).every((d) => d === null)).toBe(true)
+    expect(h.streams.filling()[TM]).toBe(false)
+    expect(h.streams.mode(TM)).toBe('play-past-cap')
   })
 
   it.each<RecordEnd>(['ended', 'depth-refused', 'stack-full', 'heap-full', 'memory-full'])(
     "a leg's own end `%s` is posted as it is, and nothing records it further",
     async (end) => {
       const tm = cursor(100, { finish: end })
-      const h = await filled({ tm })
-      expect(h.dones('tm')).toEqual([end])
-      expect(h.streams.mode('tm')).toBe('ended')
-      h.streams.continue(GEN, 'tm', 0)
-      h.streams.run(GEN, 'tm', 0, null)
-      h.head('tm', 100, { playing: true })
+      const h = await filled({ [TM]: tm })
+      expect(h.dones(TM)).toEqual([end])
+      expect(h.streams.mode(TM)).toBe('ended')
+      h.streams.continue(GEN, TM, 0)
+      h.streams.run(GEN, TM, 0, null)
+      h.head(TM, 100, { playing: true })
       await h.drain()
       expect(tm.raises).toBe(0)
-      expect(h.steps('tm')).toEqual(range(1, 100))
+      expect(h.steps(TM)).toEqual(range(1, 100))
       expect(h.results).toEqual([GEN])
     },
   )
 
   it('a `run` taken during the first fill steps each step once', async () => {
-    const h = harness({ tm: cursor(2 * WINDOW) })
+    const h = harness({ [TM]: cursor(2 * WINDOW) })
     const built = h.build()
-    h.streams.run(GEN, 'tm', 0, null)
-    await h.pace('tm')
+    h.streams.run(GEN, TM, 0, null)
+    await h.pace(TM)
     expect(await settled(built)).toBe(true)
-    expect(h.steps('tm')).toEqual(range(1, 2 * WINDOW))
-    expect(h.dones('tm').at(-1)).toBe('ended')
+    expect(h.steps(TM)).toEqual(range(1, 2 * WINDOW))
+    expect(h.dones(TM).at(-1)).toBe('ended')
   })
 
   it('a chunk that throws stops its leg, tells the host, and the other legs record on', async () => {
-    const h = harness({ lambda: cursor(10 * WINDOW, { throwAt: 300 }), rxm: cursor(100), tm: cursor(10 * WINDOW) })
+    const h = harness({
+      [LAMBDA_KEY]: cursor(10 * WINDOW, { throwAt: 300 }),
+      [RXM]: cursor(100),
+      [TM]: cursor(10 * WINDOW),
+    })
     const built = h.build()
     await h.drain()
     expect(await settled(built)).toBe(true)
-    expect(h.failures.map(([leg, gen, thrown]) => [leg, gen, String(thrown)])).toEqual([
-      ['lambda', GEN, 'Error: lambda threw at step 300'],
+    expect(h.failures.map(([key, gen, thrown]) => [key, gen, String(thrown)])).toEqual([
+      [LAMBDA_KEY, GEN, `Error: ${LAMBDA_KEY} threw at step 300`],
     ])
     // The chunk that threw posted nothing.
-    expect(h.steps('lambda')).toEqual(range(1, RECORD_CHUNK))
-    expect(h.streams.mode('lambda')).toBe('ended')
-    expect(h.streams.filling().lambda).toBe(false)
-    expect(h.steps('rxm')).toEqual(range(1, 100))
-    expect(h.steps('tm')).toEqual(range(1, WINDOW - 1))
+    expect(h.steps(LAMBDA_KEY)).toEqual(range(1, RECORD_CHUNK))
+    expect(h.streams.mode(LAMBDA_KEY)).toBe('ended')
+    expect(h.streams.filling()[LAMBDA_KEY]).toBe(false)
+    expect(h.steps(RXM)).toEqual(range(1, 100))
+    expect(h.steps(TM)).toEqual(range(1, WINDOW - 1))
     expect(h.results, 'the fill a leg threw in owes no result').toEqual([])
   })
 
   it('a `fresh` fill whose chunk throws settles and owes no `result`', async () => {
-    const h = await filled({ tm: cursor(100), clif: cursor(10 * WINDOW, { throwAt: 300 }) })
-    const fresh = h.streams.fresh(GEN, h.legOf('clif'), 0)
+    const h = await filled({ [TM]: cursor(100), [CLIF]: cursor(10 * WINDOW, { throwAt: 300 }) })
+    const fresh = h.streams.fresh(GEN, h.legOf(CLIF), 0)
     await h.drain()
     expect(await settled(fresh)).toBe(true)
-    expect(h.failures.map(([leg]) => leg)).toEqual(['clif'])
-    expect(h.steps('clif')).toEqual(range(0, RECORD_CHUNK))
+    expect(h.failures.map(([key]) => key)).toEqual([CLIF])
+    expect(h.steps(CLIF)).toEqual(range(0, RECORD_CHUNK))
     expect(h.results).toEqual([GEN])
   })
 })
 
 describe('Streams, follow', () => {
   it('`follow` pauses at the high mark and resumes only once a head brings the lookahead under the low mark', async () => {
-    const h = await filled({ tm: cursor(10 * WINDOW) })
+    const h = await filled({ [TM]: cursor(10 * WINDOW) })
     // Step 3,500 stands in the reply that ends at step 3,584, one frame short of `LOW` behind the frontier.
-    h.head('tm', 3_500)
+    h.head(TM, 3_500)
     await h.drain()
-    expect(h.steps('tm').at(-1)).toBe(3_584 + HIGH)
+    expect(h.steps(TM).at(-1)).toBe(3_584 + HIGH)
     // From a head on step 3,700 the lookahead is between the marks, and the leg stays paused.
-    expect(h.lookahead('tm', 3_700)).toBeGreaterThanOrEqual(LOW)
-    expect(h.lookahead('tm', 3_700)).toBeLessThan(HIGH)
-    h.head('tm', 3_700)
+    expect(h.lookahead(TM, 3_700)).toBeGreaterThanOrEqual(LOW)
+    expect(h.lookahead(TM, 3_700)).toBeLessThan(HIGH)
+    h.head(TM, 3_700)
     await h.drain()
-    expect(h.steps('tm').at(-1)).toBe(3_584 + HIGH)
+    expect(h.steps(TM).at(-1)).toBe(3_584 + HIGH)
     // Step 4,352 stands in the reply that ends at 4,607, under the low mark.
-    h.head('tm', 4_352)
+    h.head(TM, 4_352)
     await h.drain()
-    expect(h.steps('tm').at(-1)).toBe(4_607 + HIGH)
+    expect(h.steps(TM).at(-1)).toBe(4_607 + HIGH)
     // No step is lost across a pause and a resume.
-    expect(h.steps('tm')).toEqual(range(1, 4_607 + HIGH))
-    expect(h.streams.mode('tm')).toBe('follow')
+    expect(h.steps(TM)).toEqual(range(1, 4_607 + HIGH))
+    expect(h.streams.mode(TM)).toBe('follow')
   })
 
   /**
@@ -416,21 +444,21 @@ describe('Streams, follow', () => {
    * on the oldest frame kept.
    */
   it("a paused, shown leg whose engine fills to its high mark keeps its head's frame in the page's ring", async () => {
-    const h = await filled({ tm: cursor(10 * WINDOW) })
+    const h = await filled({ [TM]: cursor(10 * WINDOW) })
     const ring = new History<number>(HISTORY_BYTES, LOOKAHEAD_HIGH)
     ring.push(0, FRAME)
-    for (const step of h.steps('tm')) ring.push(step, FRAME)
+    for (const step of h.steps(TM)) ring.push(step, FRAME)
     ring.seek(WINDOW - 1)
-    const fill = h.steps('tm').length
-    h.head('tm', WINDOW - 1)
+    const fill = h.steps(TM).length
+    h.head(TM, WINDOW - 1)
     await h.drain()
-    for (const step of h.steps('tm').slice(fill)) ring.push(step, FRAME)
+    for (const step of h.steps(TM).slice(fill)) ring.push(step, FRAME)
     expect({ step: ring.currentStep, current: ring.current, oldest: ring.oldestStep }).toEqual({
       step: WINDOW - 1,
       current: WINDOW - 1,
       oldest: HIGH - 1,
     })
-    expect(h.steps('tm').at(-1)).toBe(WINDOW - 1 + HIGH)
+    expect(h.steps(TM).at(-1)).toBe(WINDOW - 1 + HIGH)
   })
 
   /**
@@ -442,16 +470,16 @@ describe('Streams, follow', () => {
    */
   it("a head inside a reply that holds most of the window keeps its frame in the page's ring", async () => {
     const size = (HISTORY_BYTES * 15) / 16 / RECORD_CHUNK
-    const h = await filled({ lambda: cursor(10 * WINDOW, { size }) })
+    const h = await filled({ [LAMBDA_KEY]: cursor(10 * WINDOW, { size }) })
     const ring = new History<number>(HISTORY_BYTES)
-    const fill = h.steps('lambda').length
+    const fill = h.steps(LAMBDA_KEY).length
     ring.push(0, size)
-    for (const step of h.steps('lambda')) ring.push(step, size)
+    for (const step of h.steps(LAMBDA_KEY)) ring.push(step, size)
     ring.forward()
-    h.head('lambda', 1)
+    h.head(LAMBDA_KEY, 1)
     await h.drain()
-    for (const step of h.steps('lambda').slice(fill)) ring.push(step, size)
-    expect(h.steps('lambda').at(-1), 'precondition: the high mark recorded past the reply that holds step 1').toBe(
+    for (const step of h.steps(LAMBDA_KEY).slice(fill)) ring.push(step, size)
+    expect(h.steps(LAMBDA_KEY).at(-1), 'precondition: the high mark recorded past the reply that holds step 1').toBe(
       RECORD_CHUNK + Math.ceil(LOOKAHEAD_HIGH / size),
     )
     expect({ step: ring.currentStep, current: ring.current, oldest: ring.oldestStep }).toEqual({
@@ -471,23 +499,23 @@ describe('Streams, follow', () => {
    * it evicts back to one slack past the window. The ring never holds more than two slacks past the window.
    */
   it("seeks back in a row, each racing a refill, keep the page's ring within the window and two slacks", async () => {
-    const h = await filled({ tm: cursor(10 * WINDOW) })
+    const h = await filled({ [TM]: cursor(10 * WINDOW) })
     const ring = new History<number>(HISTORY_BYTES, LOOKAHEAD_HIGH)
     ring.push(0, FRAME)
-    for (const step of h.steps('tm')) ring.push(step, FRAME)
+    for (const step of h.steps(TM)) ring.push(step, FRAME)
     const walked: number[] = []
     let most = 0
     for (let race = 0; race < 4; race += 1) {
       while (ring.forward());
       walked.push(ring.oldestStep)
-      const seen = h.steps('tm').length
-      h.head('tm', ring.currentStep)
+      const seen = h.steps(TM).length
+      h.head(TM, ring.currentStep)
       await h.drain()
       ring.toStart()
-      for (const step of h.steps('tm').slice(seen)) ring.push(step, FRAME)
-      expect(h.steps('tm').length, `precondition: race ${race + 1}'s refill recorded the high mark`).toBe(seen + HIGH)
+      for (const step of h.steps(TM).slice(seen)) ring.push(step, FRAME)
+      expect(h.steps(TM).length, `precondition: race ${race + 1}'s refill recorded the high mark`).toBe(seen + HIGH)
       most = Math.max(most, ring.length)
-      h.head('tm', ring.currentStep)
+      h.head(TM, ring.currentStep)
       await h.drain()
     }
     // A WALK LEAVES `WINDOW + HIGH + 2` FRAMES: those before the newest fit the window and a slack of `HIGH + 1`.
@@ -501,216 +529,216 @@ describe('Streams, follow', () => {
   })
 
   it('a refilling leg behind its frontier is served before a leg waiting at its frontier', async () => {
-    const h = await filled({ lambda: cursor(10 * WINDOW), tm: cursor(10 * WINDOW) })
+    const h = await filled({ [LAMBDA_KEY]: cursor(10 * WINDOW), [TM]: cursor(10 * WINDOW) })
     const seen = h.events.length
     // TM refills from under its low mark, behind its frontier.
-    h.head('tm', 3_500)
+    h.head(TM, 3_500)
     // λ's head stands one reply behind its frontier, on the last step of the reply before its newest: its lookahead is
     // that newest reply's charge, and it waits at its frontier.
-    h.head('lambda', WINDOW - RECORD_CHUNK)
+    h.head(LAMBDA_KEY, WINDOW - RECORD_CHUNK)
     await h.drain()
     const after = h.events.slice(seen)
-    const firstLambda = after.findIndex((e) => e.startsWith('lambda'))
-    const lastTm = after.findLastIndex((e) => e.startsWith('tm'))
-    expect(after.filter((e) => e.startsWith('tm'))).toEqual([
-      'tm@0 4096..4351 null',
-      'tm@0 4352..4607 null',
-      'tm@0 4608..4608 null',
+    const firstLambda = after.findIndex((e) => e.startsWith(LAMBDA_KEY))
+    const lastTm = after.findLastIndex((e) => e.startsWith(TM))
+    expect(after.filter((e) => e.startsWith(TM))).toEqual([
+      `${TM}@0 4096..4351 null`,
+      `${TM}@0 4352..4607 null`,
+      `${TM}@0 4608..4608 null`,
     ])
     expect(lastTm).toBeLessThan(firstLambda)
-    expect(h.steps('lambda').at(-1)).toBe(WINDOW - RECORD_CHUNK + HIGH)
+    expect(h.steps(LAMBDA_KEY).at(-1)).toBe(WINDOW - RECORD_CHUNK + HIGH)
   })
 
   it('a later first fill waits behind a leg refilling from under its low mark', async () => {
-    const h = await filled({ lambda: cursor(10 * WINDOW), tm: cursor(10 * WINDOW) })
+    const h = await filled({ [LAMBDA_KEY]: cursor(10 * WINDOW), [TM]: cursor(10 * WINDOW) })
     const seen = h.events.length
-    h.head('tm', 3_500)
-    const rewound = h.streams.rewind(GEN, 'lambda', 1, () => {})
+    h.head(TM, 3_500)
+    const rewound = h.rewind(LAMBDA_KEY, 1)
     await h.drain()
     expect(await settled(rewound)).toBe(true)
     const after = h.events.slice(seen)
-    const firstFill = after.findIndex((e) => e.startsWith('lambda@1'))
-    const lastTm = after.findLastIndex((e) => e.startsWith('tm'))
+    const firstFill = after.findIndex((e) => e.startsWith(`${LAMBDA_KEY}@1`))
+    const lastTm = after.findLastIndex((e) => e.startsWith(TM))
     expect(lastTm).toBeLessThan(firstFill)
-    expect(h.steps('tm').at(-1)).toBe(3_584 + HIGH)
-    expect(h.steps('lambda', 1)).toEqual(range(0, WINDOW - 1))
+    expect(h.steps(TM).at(-1)).toBe(3_584 + HIGH)
+    expect(h.steps(LAMBDA_KEY, 1)).toEqual(range(0, WINDOW - 1))
   })
 
   it('a head of an older epoch is dropped', async () => {
-    const h = await filled({ tm: cursor(10 * WINDOW) })
-    const rewound = h.streams.rewind(GEN, 'tm', 1, () => {})
+    const h = await filled({ [TM]: cursor(10 * WINDOW) })
+    const rewound = h.rewind(TM, 1)
     await h.drain()
     expect(await settled(rewound)).toBe(true)
-    const fill = h.steps('tm', 1)
+    const fill = h.steps(TM, 1)
     expect(fill).toEqual(range(0, WINDOW - 1))
-    h.head('tm', WINDOW - 1, { playing: true }, 0)
+    h.head(TM, WINDOW - 1, { playing: true }, 0)
     await h.drain()
-    expect(h.steps('tm', 1)).toEqual(fill)
-    expect(h.streams.mode('tm')).toBe('follow')
+    expect(h.steps(TM, 1)).toEqual(fill)
+    expect(h.streams.mode(TM)).toBe('follow')
     // The same head at the leg's epoch refills it.
-    h.head('tm', WINDOW - 1, { playing: true }, 1)
+    h.head(TM, WINDOW - 1, { playing: true }, 1)
     await h.drain()
-    expect(h.steps('tm', 1).at(-1)).toBe(WINDOW - 1 + HIGH)
+    expect(h.steps(TM, 1).at(-1)).toBe(WINDOW - 1 + HIGH)
   })
 })
 
 describe('Streams, the cap', () => {
   it('`play-past-cap` raises the cap at each hit while playing and shown, posting no `done`', async () => {
     const tm = cursor(10 * WINDOW, { cap: 4_500, raise: 300 })
-    const h = await filled({ tm })
-    h.head('tm', WINDOW - 1, { playing: true })
-    expect(h.streams.mode('tm')).toBe('play-past-cap')
+    const h = await filled({ [TM]: tm })
+    h.head(TM, WINDOW - 1, { playing: true })
+    expect(h.streams.mode(TM)).toBe('play-past-cap')
     await h.drain()
     // Hits at 4,500, 4,800 and 5,100 on the way to the high mark.
     expect(tm.raises).toBe(3)
-    expect(h.steps('tm')).toEqual(range(1, WINDOW - 1 + HIGH))
-    expect(h.dones('tm').every((d) => d === null)).toBe(true)
+    expect(h.steps(TM)).toEqual(range(1, WINDOW - 1 + HIGH))
+    expect(h.dones(TM).every((d) => d === null)).toBe(true)
     expect(h.results).toEqual([GEN])
   })
 
   it('a head with `shown: false` returns the leg to `follow`, which stops at the cap', async () => {
     const tm = cursor(10 * WINDOW, { cap: 4_500, raise: 300 })
-    const h = await filled({ tm })
-    h.head('tm', WINDOW - 1, { playing: true })
+    const h = await filled({ [TM]: tm })
+    h.head(TM, WINDOW - 1, { playing: true })
     await h.drain()
     expect(tm.raises).toBe(3)
-    h.head('tm', WINDOW - 1 + HIGH, { playing: true, shown: false })
-    expect(h.streams.mode('tm')).toBe('follow')
+    h.head(TM, WINDOW - 1 + HIGH, { playing: true, shown: false })
+    expect(h.streams.mode(TM)).toBe('follow')
     await h.drain()
     expect(tm.raises).toBe(3)
-    expect(h.steps('tm').at(-1)).toBe(5_400)
-    expect(h.dones('tm').at(-1)).toBe('capped')
-    expect(h.streams.mode('tm')).toBe('follow')
+    expect(h.steps(TM).at(-1)).toBe(5_400)
+    expect(h.dones(TM).at(-1)).toBe('capped')
+    expect(h.streams.mode(TM)).toBe('follow')
   })
 
   it('`continue` raises a capped leg once and returns it to `follow`', async () => {
     const tm = cursor(10 * WINDOW, { cap: 6_000 })
-    const h = await filled({ lambda: cursor(10 * WINDOW), tm })
-    h.streams.run(GEN, 'tm', 0, null)
-    await h.pace('tm')
-    expect(h.dones('tm').at(-1)).toBe('capped')
+    const h = await filled({ [LAMBDA_KEY]: cursor(10 * WINDOW), [TM]: tm })
+    h.streams.run(GEN, TM, 0, null)
+    await h.pace(TM)
+    expect(h.dones(TM).at(-1)).toBe('capped')
     // Any other leg is left as it is.
-    h.streams.continue(GEN, 'lambda', 0)
-    expect(h.streams.mode('lambda')).toBe('follow')
-    h.head('tm', 6_000)
+    h.streams.continue(GEN, LAMBDA_KEY, 0)
+    expect(h.streams.mode(LAMBDA_KEY)).toBe('follow')
+    h.head(TM, 6_000)
     await h.drain()
-    expect(h.steps('tm').at(-1)).toBe(6_000)
-    h.streams.continue(GEN, 'tm', 0)
-    expect(h.streams.mode('tm')).toBe('follow')
+    expect(h.steps(TM).at(-1)).toBe(6_000)
+    h.streams.continue(GEN, TM, 0)
+    expect(h.streams.mode(TM)).toBe('follow')
     await h.drain()
     expect(tm.raises).toBe(1)
-    expect(h.steps('tm')).toEqual(range(1, 6_000 + HIGH))
-    expect(h.dones('tm').at(-1)).toBeNull()
-    expect(h.steps('lambda').at(-1)).toBe(WINDOW - 1)
+    expect(h.steps(TM)).toEqual(range(1, 6_000 + HIGH))
+    expect(h.dones(TM).at(-1)).toBeNull()
+    expect(h.steps(LAMBDA_KEY).at(-1)).toBe(WINDOW - 1)
   })
 })
 
 describe('Streams, run and stop', () => {
   it('a run pauses once its lookahead past the last head reaches the high mark, and records on after a head under the low mark', async () => {
-    const h = await filled({ tm: cursor(100 * WINDOW) })
+    const h = await filled({ [TM]: cursor(100 * WINDOW) })
     // The page's head on the first fill's newest step, which `startRun` reports with the run.
-    h.head('tm', WINDOW - 1)
-    h.streams.run(GEN, 'tm', 0, null)
+    h.head(TM, WINDOW - 1)
+    h.streams.run(GEN, TM, 0, null)
     await h.drain()
-    expect(h.steps('tm').at(-1)).toBe(WINDOW - 1 + HIGH)
-    expect(h.streams.mode('tm')).toBe('run')
+    expect(h.steps(TM).at(-1)).toBe(WINDOW - 1 + HIGH)
+    expect(h.streams.mode(TM)).toBe('run')
     // Step 4,400 stands in the reply that ends at step 4,607, the low mark behind the newest: still paused.
-    h.head('tm', 4_400)
+    h.head(TM, 4_400)
     await h.drain()
-    expect(h.steps('tm').at(-1)).toBe(WINDOW - 1 + HIGH)
+    expect(h.steps(TM).at(-1)).toBe(WINDOW - 1 + HIGH)
     // Step 4,608 stands in the reply that ends at 4,863, under the low mark.
-    h.head('tm', 4_608)
+    h.head(TM, 4_608)
     await h.drain()
-    expect(h.steps('tm').at(-1)).toBe(4_863 + HIGH)
-    expect(h.steps('tm')).toEqual(range(1, 4_863 + HIGH))
-    expect(h.streams.mode('tm')).toBe('run')
+    expect(h.steps(TM).at(-1)).toBe(4_863 + HIGH)
+    expect(h.steps(TM)).toEqual(range(1, 4_863 + HIGH))
+    expect(h.streams.mode(TM)).toBe('run')
   })
 
   it('`run` records to the end, leaving `ended`', async () => {
-    const h = await filled({ tm: cursor(10_000) })
-    h.streams.run(GEN, 'tm', 0, null)
-    expect(h.streams.mode('tm')).toBe('run')
-    await h.pace('tm')
-    expect(h.steps('tm')).toEqual(range(1, 10_000))
-    expect(h.dones('tm').at(-1)).toBe('ended')
-    expect(h.streams.mode('tm')).toBe('ended')
+    const h = await filled({ [TM]: cursor(10_000) })
+    h.streams.run(GEN, TM, 0, null)
+    expect(h.streams.mode(TM)).toBe('run')
+    await h.pace(TM)
+    expect(h.steps(TM)).toEqual(range(1, 10_000))
+    expect(h.dones(TM).at(-1)).toBe('ended')
+    expect(h.streams.mode(TM)).toBe('ended')
     expect(h.results).toEqual([GEN, GEN])
   })
 
   it('`run` stops at the cap without raising it, leaving `follow` with `capped`', async () => {
     const tm = cursor(10 * WINDOW, { cap: 6_000 })
-    const h = await filled({ tm })
-    h.streams.run(GEN, 'tm', 0, null)
-    await h.pace('tm')
+    const h = await filled({ [TM]: tm })
+    h.streams.run(GEN, TM, 0, null)
+    await h.pace(TM)
     expect(tm.raises).toBe(0)
-    expect(h.steps('tm')).toEqual(range(1, 6_000))
-    expect(h.dones('tm').at(-1)).toBe('capped')
-    expect(h.streams.mode('tm')).toBe('follow')
+    expect(h.steps(TM)).toEqual(range(1, 6_000))
+    expect(h.dones(TM).at(-1)).toBe('capped')
+    expect(h.streams.mode(TM)).toBe('follow')
     expect(h.results).toEqual([GEN, GEN])
     // A run on a capped leg records nothing.
-    h.streams.run(GEN, 'tm', 0, null)
-    await h.pace('tm')
-    expect(h.steps('tm').at(-1)).toBe(6_000)
+    h.streams.run(GEN, TM, 0, null)
+    await h.pace(TM)
+    expect(h.steps(TM).at(-1)).toBe(6_000)
     expect(tm.raises).toBe(0)
   })
 
   it('`run` stops at `to`', async () => {
-    const h = await filled({ tm: cursor(10 * WINDOW) })
-    h.streams.run(GEN, 'tm', 0, 5_000)
-    await h.pace('tm')
+    const h = await filled({ [TM]: cursor(10 * WINDOW) })
+    h.streams.run(GEN, TM, 0, 5_000)
+    await h.pace(TM)
     // The run's last chunk ends on `to`; the leg then follows the head it last heard of, to its high mark.
     expect(h.posts.map((p) => (p.frames as readonly { step: number }[]).at(-1)?.step)).toContain(5_000)
-    expect(h.steps('tm')).toEqual(range(1, h.steps('tm').at(-1) ?? 0))
+    expect(h.steps(TM)).toEqual(range(1, h.steps(TM).at(-1) ?? 0))
     // No `done` and no `result` at `to`: the run did not end, it reached a step.
-    expect(h.dones('tm').every((d) => d === null)).toBe(true)
+    expect(h.dones(TM).every((d) => d === null)).toBe(true)
     expect(h.results).toEqual([GEN])
-    expect(h.streams.mode('tm')).toBe('follow')
+    expect(h.streams.mode(TM)).toBe('follow')
   })
 
   it('a run with a playing, shown head stops at the cap and does not raise it, and a new head raises it', async () => {
     const tm = cursor(10 * WINDOW, { cap: 6_000 })
-    const h = await filled({ tm })
-    h.head('tm', WINDOW - 1, { playing: true })
-    h.streams.run(GEN, 'tm', 0, null)
-    expect(h.streams.mode('tm')).toBe('run')
-    await h.pace('tm', { playing: true })
+    const h = await filled({ [TM]: tm })
+    h.head(TM, WINDOW - 1, { playing: true })
+    h.streams.run(GEN, TM, 0, null)
+    expect(h.streams.mode(TM)).toBe('run')
+    await h.pace(TM, { playing: true })
     expect(tm.raises).toBe(0)
-    expect(h.steps('tm')).toEqual(range(1, 6_000))
-    expect(h.dones('tm').at(-1)).toBe('capped')
-    expect(h.streams.mode('tm')).toBe('follow')
+    expect(h.steps(TM)).toEqual(range(1, 6_000))
+    expect(h.dones(TM).at(-1)).toBe('capped')
+    expect(h.streams.mode(TM)).toBe('follow')
     expect(h.results).toEqual([GEN, GEN])
-    h.head('tm', 6_000, { playing: true })
+    h.head(TM, 6_000, { playing: true })
     expect(tm.raises).toBe(1)
-    expect(h.streams.mode('tm')).toBe('play-past-cap')
+    expect(h.streams.mode(TM)).toBe('play-past-cap')
   })
 
   it('a `run` or a `stop` of another generation or epoch changes nothing', async () => {
-    const h = await filled({ tm: cursor(100 * WINDOW) })
-    h.streams.run(GEN - 1, 'tm', 0, null)
-    h.streams.run(GEN, 'tm', 1, null)
-    expect(h.streams.mode('tm')).toBe('follow')
+    const h = await filled({ [TM]: cursor(100 * WINDOW) })
+    h.streams.run(GEN - 1, TM, 0, null)
+    h.streams.run(GEN, TM, 1, null)
+    expect(h.streams.mode(TM)).toBe('follow')
     await h.drain()
-    expect(h.steps('tm').at(-1)).toBe(WINDOW - 1)
-    h.streams.run(GEN, 'tm', 0, null)
+    expect(h.steps(TM).at(-1)).toBe(WINDOW - 1)
+    h.streams.run(GEN, TM, 0, null)
     await h.release(2)
-    h.streams.stop(GEN - 1, 'tm', 0)
-    h.streams.stop(GEN, 'tm', 1)
-    expect(h.streams.mode('tm')).toBe('run')
-    h.streams.stop(GEN, 'tm', 0)
-    expect(h.streams.mode('tm')).toBe('follow')
+    h.streams.stop(GEN - 1, TM, 0)
+    h.streams.stop(GEN, TM, 1)
+    expect(h.streams.mode(TM)).toBe('run')
+    h.streams.stop(GEN, TM, 0)
+    expect(h.streams.mode(TM)).toBe('follow')
   })
 
   it('`stop` ends a run between chunks', async () => {
-    const h = await filled({ tm: cursor(100 * WINDOW) })
-    h.head('tm', WINDOW - 1)
-    h.streams.run(GEN, 'tm', 0, null)
+    const h = await filled({ [TM]: cursor(100 * WINDOW) })
+    h.head(TM, WINDOW - 1)
+    h.streams.run(GEN, TM, 0, null)
     await h.release(3)
     const posted = h.posts.length
     // The run was recording past the first fill when the stop came.
-    expect(h.streams.mode('tm')).toBe('run')
-    expect(h.steps('tm').at(-1)).toBeGreaterThan(WINDOW - 1)
-    h.streams.stop(GEN, 'tm', 0)
-    expect(h.streams.mode('tm')).toBe('follow')
+    expect(h.streams.mode(TM)).toBe('run')
+    expect(h.steps(TM).at(-1)).toBeGreaterThan(WINDOW - 1)
+    h.streams.stop(GEN, TM, 0)
+    expect(h.streams.mode(TM)).toBe('follow')
     await h.drain()
     expect(h.posts).toHaveLength(posted)
   })
@@ -718,45 +746,52 @@ describe('Streams, run and stop', () => {
 
 describe('Streams, results', () => {
   it('a `result` after the first fills and at any `done`, none for `continue` alone', async () => {
-    const h = await filled({ lambda: cursor(100), tm: cursor(10 * WINDOW, { cap: 6_000 }) })
+    const h = await filled({ [LAMBDA_KEY]: cursor(100), [TM]: cursor(10 * WINDOW, { cap: 6_000 }) })
     // λ ended inside its first fill, and the build posted one `result`, after TM's fill.
-    expect(h.dones('lambda')).toEqual(['ended'])
+    expect(h.dones(LAMBDA_KEY)).toEqual(['ended'])
     expect(h.results).toEqual([GEN])
     expect(h.events.at(-1)).toBe(`result ${GEN}`)
-    expect(h.events.at(-2)).toBe('tm@0 3841..4095 null')
-    h.streams.run(GEN, 'tm', 0, null)
-    await h.pace('tm')
+    expect(h.events.at(-2)).toBe(`${TM}@0 3841..4095 null`)
+    h.streams.run(GEN, TM, 0, null)
+    await h.pace(TM)
     expect(h.results).toEqual([GEN, GEN])
-    h.streams.continue(GEN, 'tm', 0)
+    h.streams.continue(GEN, TM, 0)
     await h.drain()
     expect(h.results).toEqual([GEN, GEN])
   })
 
   it('the first frame after a rewind is step 0, and its fill posts no `result`', async () => {
     const tm = cursor(3 * WINDOW)
-    const h = await filled({ tm })
+    const h = await filled({ [TM]: tm })
     const seen = h.events.length
-    const rewound = h.streams.rewind(GEN, 'tm', 1, () => {
+    const rewound = h.rewind(TM, 1, () => {
       h.events.push(`hold at ${tm.at}`)
     })
     await h.drain()
     expect(await settled(rewound)).toBe(true)
     expect(h.events.slice(seen, seen + 3)).toEqual([
       `hold at ${WINDOW - 1}`,
-      `rewind tm from ${WINDOW - 1}`,
-      `tm@1 0..${RECORD_CHUNK} null`,
+      `rewind ${TM} from ${WINDOW - 1}`,
+      `${TM}@1 0..${RECORD_CHUNK} null`,
     ])
-    expect(h.steps('tm', 1)).toEqual(range(0, WINDOW - 1))
-    expect(h.epoch.tm).toBe(1)
+    expect(h.steps(TM, 1)).toEqual(range(0, WINDOW - 1))
+    expect(h.epochs[TM]).toBe(1)
     expect(h.results).toEqual([GEN])
-    expect(h.streams.mode('tm')).toBe('follow')
-    expect(h.streams.filling().tm).toBe(false)
+    expect(h.streams.mode(TM)).toBe('follow')
+    expect(h.streams.filling()[TM]).toBe(false)
+    // Epoch 0 is now stale while epoch 1 is accepted.
+    h.head(TM, WINDOW - 1, {}, 0)
+    await h.drain()
+    expect(h.steps(TM, 1)).toEqual(range(0, WINDOW - 1))
+    h.head(TM, WINDOW - 1, {}, 1)
+    await h.drain()
+    expect(h.steps(TM, 1).at(-1)).toBe(WINDOW - 1 + HIGH)
   })
 })
 
 describe('Streams, generations and epochs', () => {
   it('a chunk whose generation moved posts nothing', async () => {
-    const h = harness({ tm: cursor(10 * WINDOW) })
+    const h = harness({ [TM]: cursor(10 * WINDOW) })
     void h.build()
     const posted = h.posts.length
     h.live.gen = GEN + 1
@@ -766,40 +801,40 @@ describe('Streams, generations and epochs', () => {
   })
 
   it("a chunk whose leg's epoch moved posts nothing", async () => {
-    const h = harness({ tm: cursor(10 * WINDOW) })
+    const h = harness({ [TM]: cursor(10 * WINDOW) })
     void h.build()
     const posted = h.posts.length
-    // A request the engine did not take raised the leg's epoch, as a `clif` request raises the CLIF leg's.
-    h.epoch.tm = 1
+    // A request the engine did not take raised the leg's epoch, as an `ensure-leg` raises its key's.
+    h.epochs[TM] = 1
     await h.drain()
     expect(h.posts).toHaveLength(posted)
     expect(h.failures).toEqual([])
   })
 
   it("`fresh` records only at the leg's epoch, which the host's raise sets", async () => {
-    const h = await filled({ clif: cursor(10 * WINDOW) })
+    const h = await filled({ [CLIF]: cursor(10 * WINDOW) })
     expect(h.results).toEqual([GEN])
-    const clif = h.legOf('clif')
-    // What a `clif` request does to the worker's record before it builds the stepper.
-    h.epoch.clif = 2
+    const clif = h.legOf(CLIF)
+    // What an `ensure-leg` does to the worker's record before it builds the stepper.
+    h.epochs[CLIF] = 2
     await h.streams.fresh(GEN, clif, 1)
     await h.drain()
     expect(h.posts).toEqual([])
     const fresh = h.streams.fresh(GEN, clif, 2)
     await h.drain()
     expect(await settled(fresh)).toBe(true)
-    expect(h.steps('clif', 2)).toEqual(range(0, WINDOW - 1))
+    expect(h.steps(CLIF, 2)).toEqual(range(0, WINDOW - 1))
     expect(h.results).toEqual([GEN, GEN])
   })
 
   it('a rewind to no newer epoch records nothing', async () => {
-    const h = await filled({ tm: cursor(10 * WINDOW) })
-    const rewound = h.streams.rewind(GEN, 'tm', 1, () => {})
+    const h = await filled({ [TM]: cursor(10 * WINDOW) })
+    const rewound = h.rewind(TM, 1)
     await h.drain()
     expect(await settled(rewound)).toBe(true)
     const posted = h.posts.length
     let held = false
-    await h.streams.rewind(GEN, 'tm', 1, () => {
+    await h.streams.rewind(GEN, TM, 1, () => {
       held = true
     })
     await h.drain()
@@ -810,33 +845,33 @@ describe('Streams, generations and epochs', () => {
 
 describe('Streams, the λ memory limit', () => {
   it("memory over the limit and past the mark ends λ with `memory-limit` in that chunk's reply", async () => {
-    const h = harness({ lambda: cursor(10 * WINDOW) })
+    const h = harness({ [LAMBDA_KEY]: cursor(10 * WINDOW) })
     void h.build()
     h.memory.bytes = LAMBDA_MEMORY_LIMIT + 1
     await h.drain()
     expect(h.events.slice(1)).toEqual([
-      `lambda@0 1..${RECORD_CHUNK} null`,
-      `lambda@0 ${RECORD_CHUNK + 1}..${2 * RECORD_CHUNK} memory-limit`,
+      `${LAMBDA_KEY}@0 1..${RECORD_CHUNK} null`,
+      `${LAMBDA_KEY}@0 ${RECORD_CHUNK + 1}..${2 * RECORD_CHUNK} memory-limit`,
       `result ${GEN}`,
     ])
-    expect(h.streams.mode('lambda')).toBe('ended')
+    expect(h.streams.mode(LAMBDA_KEY)).toBe('ended')
   })
 
   it('memory over the limit at the mark records on, so a rewound leg records again', async () => {
-    const h = harness({ lambda: cursor(10 * WINDOW) })
+    const h = harness({ [LAMBDA_KEY]: cursor(10 * WINDOW) })
     h.memory.bytes = LAMBDA_MEMORY_LIMIT + MIB
     void h.build()
     await h.drain()
-    expect(h.steps('lambda')).toEqual(range(1, WINDOW - 1))
-    expect(h.dones('lambda').every((d) => d === null)).toBe(true)
+    expect(h.steps(LAMBDA_KEY)).toEqual(range(1, WINDOW - 1))
+    expect(h.dones(LAMBDA_KEY).every((d) => d === null)).toBe(true)
     h.memory.bytes = LAMBDA_MEMORY_LIMIT + 2 * MIB
-    h.head('lambda', WINDOW - 1)
+    h.head(LAMBDA_KEY, WINDOW - 1)
     await h.drain()
-    expect(h.dones('lambda').at(-1)).toBe('memory-limit')
-    const rewound = h.streams.rewind(GEN, 'lambda', 1, () => {})
+    expect(h.dones(LAMBDA_KEY).at(-1)).toBe('memory-limit')
+    const rewound = h.rewind(LAMBDA_KEY, 1)
     await h.drain()
     expect(await settled(rewound)).toBe(true)
-    expect(h.steps('lambda', 1)).toEqual(range(0, WINDOW - 1))
+    expect(h.steps(LAMBDA_KEY, 1)).toEqual(range(0, WINDOW - 1))
     expect(h.posts.filter((p) => p.epoch === 1).every((p) => p.done === null)).toBe(true)
   })
 })
@@ -847,17 +882,17 @@ describe('Streams, the λ memory limit', () => {
  */
 describe('Streams, forgetting below the oldest step', () => {
   const lambdaPosts = (h: ReturnType<typeof harness>, epoch: number) =>
-    h.posts.filter((p) => p.leg === 'lambda' && p.epoch === epoch)
+    h.posts.filter((p) => p.key === LAMBDA_KEY && p.epoch === epoch)
 
   it("after each λ chunk the leg forgets below its head's oldest step, not its step", async () => {
-    const h = await filled({ lambda: cursor(10 * WINDOW) })
+    const h = await filled({ [LAMBDA_KEY]: cursor(10 * WINDOW) })
     expect(
       h.forgets.map((f) => f.step),
       'before any head, below step 0',
     ).toEqual(lambdaPosts(h, 0).map(() => 0))
     const mark = h.forgets.length
     const from = h.posts.length
-    h.head('lambda', WINDOW - 1, { oldest: 1_000 })
+    h.head(LAMBDA_KEY, WINDOW - 1, { oldest: 1_000 })
     await h.drain()
     const after = h.posts.slice(from)
     expect(after.length, 'precondition: the head brought λ chunks').toBeGreaterThan(0)
@@ -868,12 +903,12 @@ describe('Streams, forgetting below the oldest step', () => {
 
   /** **A HEAD DURING A RUN MOVES THE FLOOR TOO**: `⏭` records on with no pause, unseen or not, and makes checkpoints. */
   it("a head during a run moves the floor for the run's chunks", async () => {
-    const h = await filled({ lambda: cursor(10 * WINDOW) })
-    h.streams.run(GEN, 'lambda', 0, null)
-    expect(h.streams.mode('lambda'), 'precondition: ⏭ runs').toBe('run')
+    const h = await filled({ [LAMBDA_KEY]: cursor(10 * WINDOW) })
+    h.streams.run(GEN, LAMBDA_KEY, 0, null)
+    expect(h.streams.mode(LAMBDA_KEY), 'precondition: ⏭ runs').toBe('run')
     const mark = h.forgets.length
     const from = h.posts.length
-    h.head('lambda', WINDOW - 1, { oldest: 1_000 })
+    h.head(LAMBDA_KEY, WINDOW - 1, { oldest: 1_000 })
     await h.drain()
     const after = h.posts.slice(from)
     expect(after.length, 'precondition: the run brought λ chunks').toBeGreaterThan(0)
@@ -881,13 +916,13 @@ describe('Streams, forgetting below the oldest step', () => {
   })
 
   it('a head of an older epoch moves no floor', async () => {
-    const h = await filled({ lambda: cursor(10 * WINDOW) })
-    h.head('lambda', WINDOW - 1, { oldest: 1_000 })
+    const h = await filled({ [LAMBDA_KEY]: cursor(10 * WINDOW) })
+    h.head(LAMBDA_KEY, WINDOW - 1, { oldest: 1_000 })
     await h.drain()
     expect(h.forgets.at(-1)?.step, 'precondition: the head moved the floor').toBe(1_000)
     const mark = h.forgets.length
-    const rewound = h.streams.rewind(GEN, 'lambda', 1, () => {})
-    h.head('lambda', WINDOW - 1, { oldest: 2_000 }, 0)
+    const rewound = h.rewind(LAMBDA_KEY, 1)
+    h.head(LAMBDA_KEY, WINDOW - 1, { oldest: 2_000 }, 0)
     await h.drain()
     expect(await settled(rewound)).toBe(true)
     expect(lambdaPosts(h, 1).length, 'precondition: the rewound fill recorded').toBeGreaterThan(0)
@@ -908,53 +943,53 @@ describe('Streams, the end’s own frame', () => {
     range(0, last).map((step) => [step, step === last ? null : step])
 
   it('in the chunk that took the step before it', async () => {
-    const h = await filled({ rxm: cursor(10, { faults: true }) })
-    expect(h.events).toContain('rxm@0 1..10 ended')
-    expect(h.endFrames('rxm')).toEqual([[10, null]])
-    expect(h.ring('rxm')).toEqual(ended(10))
+    const h = await filled({ [RXM]: cursor(10, { faults: true }) })
+    expect(h.events).toContain(`${RXM}@0 1..10 ended`)
+    expect(h.endFrames(RXM)).toEqual([[10, null]])
+    expect(h.ring(RXM)).toEqual(ended(10))
   })
 
   it('after a first fill that closed at its window', async () => {
-    const h = await filled({ rxm: cursor(WINDOW - 1, { faults: true }) })
-    expect(h.dones('rxm').at(-1)).toBeNull()
-    h.head('rxm', WINDOW - 1)
+    const h = await filled({ [RXM]: cursor(WINDOW - 1, { faults: true }) })
+    expect(h.dones(RXM).at(-1)).toBeNull()
+    h.head(RXM, WINDOW - 1)
     await h.drain()
-    expect(h.events.at(-2)).toBe('rxm@0 - ended')
-    expect(h.endFrames('rxm').at(-1)).toEqual([WINDOW - 1, null])
-    expect(h.ring('rxm')).toEqual(ended(WINDOW - 1))
+    expect(h.events.at(-2)).toBe(`${RXM}@0 - ended`)
+    expect(h.endFrames(RXM).at(-1)).toEqual([WINDOW - 1, null])
+    expect(h.ring(RXM)).toEqual(ended(WINDOW - 1))
   })
 
   it('after a chunk that closed at the high mark', async () => {
-    const h = await filled({ rxm: cursor(WINDOW - 1 + HIGH, { faults: true }) })
-    h.head('rxm', WINDOW - 1)
+    const h = await filled({ [RXM]: cursor(WINDOW - 1 + HIGH, { faults: true }) })
+    h.head(RXM, WINDOW - 1)
     await h.drain()
-    expect(h.steps('rxm').at(-1)).toBe(WINDOW - 1 + HIGH)
-    expect(h.dones('rxm').at(-1), 'paused at the high mark, its end not yet met').toBeNull()
-    h.head('rxm', WINDOW - 1 + HIGH)
+    expect(h.steps(RXM).at(-1)).toBe(WINDOW - 1 + HIGH)
+    expect(h.dones(RXM).at(-1), 'paused at the high mark, its end not yet met').toBeNull()
+    h.head(RXM, WINDOW - 1 + HIGH)
     await h.drain()
-    expect(h.events.at(-2)).toBe('rxm@0 - ended')
-    expect(h.ring('rxm')).toEqual(ended(WINDOW - 1 + HIGH))
+    expect(h.events.at(-2)).toBe(`${RXM}@0 - ended`)
+    expect(h.ring(RXM)).toEqual(ended(WINDOW - 1 + HIGH))
   })
 
   it('after a chunk that closed at `RECORD_CHUNK` steps', async () => {
-    const h = await filled({ rxm: cursor(WINDOW - 1 + RECORD_CHUNK, { faults: true }) })
-    h.head('rxm', WINDOW - 1)
+    const h = await filled({ [RXM]: cursor(WINDOW - 1 + RECORD_CHUNK, { faults: true }) })
+    h.head(RXM, WINDOW - 1)
     await h.drain()
     const last = WINDOW - 1 + RECORD_CHUNK
-    expect(h.events.slice(-3, -1)).toEqual([`rxm@0 ${WINDOW}..${last} null`, 'rxm@0 - ended'])
-    expect(h.ring('rxm')).toEqual(ended(last))
+    expect(h.events.slice(-3, -1)).toEqual([`${RXM}@0 ${WINDOW}..${last} null`, `${RXM}@0 - ended`])
+    expect(h.ring(RXM)).toEqual(ended(last))
   })
 
   it('right after step 0, in `compiled`’s frame’s place', async () => {
-    const h = await filled({ rxm: cursor(0, { faults: true }) })
-    expect(h.events).toContain('rxm@0 - ended')
-    expect(h.endFrames('rxm')).toEqual([[0, null]])
-    expect(h.ring('rxm')).toEqual([[0, null]])
+    const h = await filled({ [RXM]: cursor(0, { faults: true }) })
+    expect(h.events).toContain(`${RXM}@0 - ended`)
+    expect(h.endFrames(RXM)).toEqual([[0, null]])
+    expect(h.ring(RXM)).toEqual([[0, null]])
   })
 
   it('after a rewind, in the place of the frame its own chunk opened with', async () => {
-    const h = await filled({ rxm: cursor(0, { faults: true }) })
-    await h.streams.rewind(GEN, 'rxm', 1, () => undefined)
+    const h = await filled({ [RXM]: cursor(0, { faults: true }) })
+    await h.rewind(RXM, 1)
     await h.drain()
     expect(h.posts.filter((p) => p.epoch === 1).map((p) => [p.frames, p.endFrame])).toEqual([
       [[{ step: 0, next: 0 }], { step: 0, next: null }],
@@ -962,11 +997,216 @@ describe('Streams, the end’s own frame', () => {
   })
 
   it('none for a step cap, which a raise resumes, nor for a leg that reads no end frame', async () => {
-    const h = await filled({ rxm: cursor(100, { cap: 5, faults: true }), tm: cursor(10) })
-    expect(h.dones('rxm')).toEqual(['capped'])
-    expect(h.endFrames('rxm')).toEqual([null])
-    expect(h.ring('rxm').at(-1)).toEqual([5, 5])
-    expect(h.dones('tm')).toEqual(['ended'])
-    expect(h.endFrames('tm')).toEqual([null])
+    const h = await filled({ [RXM]: cursor(100, { cap: 5, faults: true }), [TM]: cursor(10) })
+    expect(h.dones(RXM)).toEqual(['capped'])
+    expect(h.endFrames(RXM)).toEqual([null])
+    expect(h.ring(RXM).at(-1)).toEqual([5, 5])
+    expect(h.dones(TM)).toEqual(['ended'])
+    expect(h.endFrames(TM)).toEqual([null])
+  })
+})
+
+describe('Streams, keyed multi-leg', () => {
+  it('streams_two_legs_of_the_same_kind_independently', async () => {
+    const rxm0 = cursor(10 * WINDOW, { cap: 5_000 })
+    const rxmOpt = cursor(10 * WINDOW, { finish: 'heap-full', cap: 10 * WINDOW })
+    const tmUnary = cursor(50)
+    const tmBinary = cursor(120, { finish: 'depth-refused' })
+    const h = await filled({ [RXM]: rxm0, [RXM_OPT]: rxmOpt, [TM]: tmUnary, [TM_BIN]: tmBinary }, [
+      RXM,
+      RXM_OPT,
+      TM,
+      TM_BIN,
+    ])
+
+    expect(h.posts.every((p) => p.leg === legOfKey(p.key))).toBe(true)
+    expect(h.dones(TM)).toEqual(['ended'])
+    expect(h.dones(TM_BIN)).toEqual(['depth-refused'])
+    expect(h.steps(TM)).toEqual(range(1, 50))
+    expect(h.steps(TM_BIN)).toEqual(range(1, 120))
+    expect(h.steps(RXM)).toEqual(range(1, WINDOW - 1))
+    expect(h.steps(RXM_OPT)).toEqual(range(1, WINDOW - 1))
+
+    // Each pauses at its own lookahead, which its own head alone moves.
+    h.head(RXM, 3_500)
+    await h.drain()
+    expect(h.steps(RXM).at(-1)).toBe(3_584 + HIGH)
+    expect(h.steps(RXM_OPT).at(-1)).toBe(WINDOW - 1)
+    h.head(RXM_OPT, 3_800)
+    await h.drain()
+    expect(h.steps(RXM_OPT).at(-1)).toBe(3_840 + HIGH)
+    expect(h.steps(RXM).at(-1)).toBe(3_584 + HIGH)
+
+    // `run`, `stop`, `continue`, and `rewind` on `rxm:0` never affect `rxm:1f`.
+    const optBefore = h.posts.filter((p) => p.key === RXM_OPT)
+    h.streams.run(GEN, RXM, 0, null)
+    expect(h.streams.mode(RXM)).toBe('run')
+    expect(h.streams.mode(RXM_OPT)).toBe('follow')
+    await h.release(1)
+    h.streams.stop(GEN, RXM, 0)
+    expect(h.streams.mode(RXM)).toBe('follow')
+    await h.drain()
+
+    h.streams.run(GEN, RXM, 0, null)
+    await h.pace(RXM)
+    expect(h.dones(RXM).at(-1)).toBe('capped')
+    expect(h.streams.mode(RXM_OPT)).toBe('follow')
+    h.streams.continue(GEN, RXM, 0)
+    expect(rxm0.raises).toBe(1)
+    expect(rxmOpt.raises).toBe(0)
+    await h.drain()
+
+    const rewound = h.rewind(RXM, 1)
+    await h.drain()
+    expect(await settled(rewound)).toBe(true)
+    expect(h.steps(RXM, 1)).toEqual(range(0, WINDOW - 1))
+    expect(h.posts.filter((p) => p.key === RXM_OPT)).toEqual(optBefore)
+
+    // And `rxm:1f` runs to its own end, which leaves `rxm:0` where it was.
+    const zeroBefore = h.posts.filter((p) => p.key === RXM)
+    h.streams.run(GEN, RXM_OPT, 0, null)
+    await h.pace(RXM_OPT)
+    expect(h.dones(RXM_OPT).at(-1)).toBe('heap-full')
+    expect(h.steps(RXM_OPT)).toEqual(range(1, 10 * WINDOW))
+    expect(h.streams.mode(RXM_OPT)).toBe('ended')
+    expect(h.streams.mode(RXM)).toBe('follow')
+    expect(h.posts.filter((p) => p.key === RXM)).toEqual(zeroBefore)
+  })
+
+  it('drop_removes_one_key_and_unblocks_fill_completion', async () => {
+    const h = harness({ [RXM_OPT]: cursor(10 * WINDOW), [RXM]: cursor(200) }, [RXM_OPT, RXM])
+    const built = h.build()
+    expect(h.steps(RXM_OPT)).toEqual(range(1, RECORD_CHUNK))
+    expect(h.steps(RXM)).toEqual([])
+    expect(h.streams.filling()[RXM_OPT]).toBe(true)
+    expect(await settled(built)).toBe(false)
+
+    h.streams.drop(RXM_OPT)
+    expect(h.streams.filling()[RXM_OPT]).toBeUndefined()
+    expect(h.streams.mode(RXM_OPT)).toBe('ended')
+    await h.drain()
+    expect(await settled(built)).toBe(true)
+    expect(h.steps(RXM)).toEqual(range(1, 200))
+    expect(h.steps(RXM_OPT)).toEqual(range(1, RECORD_CHUNK))
+    expect(h.results).toEqual([GEN])
+  })
+
+  it('drop_of_the_last_key_still_filling_ends_the_fill_with_its_result', async () => {
+    const h = harness({ [RXM]: cursor(100), [RXM_OPT]: cursor(10 * WINDOW) }, [RXM, RXM_OPT])
+    const built = h.build()
+    await h.release(1)
+    expect(h.streams.filling(), 'precondition: one key still fills').toEqual({ [RXM]: false, [RXM_OPT]: true })
+    expect(await settled(built)).toBe(false)
+    expect(h.results).toEqual([])
+
+    const posted = h.posts.length
+    h.streams.drop(RXM_OPT)
+    expect(await settled(built), 'the fill over at the drop, with no chunk after it').toBe(true)
+    expect(h.results).toEqual([GEN])
+    await h.drain()
+    expect(h.posts).toHaveLength(posted)
+    expect(h.results, 'the one `result`').toEqual([GEN])
+  })
+
+  /**
+   * **THE ENGINE ENDS A THROWING KEY'S FILL AS FAILED BEFORE IT TELLS THE HOST**, so a host that drops the key as it
+   * hears, here without `failed`, does not end the fill as a clean one. The worker's own drops of a clif or asm leg
+   * that threw say `failed` too, since a throw outside the engine's chunks drops one still filling.
+   */
+  it('drop_called_from_failed_ends_the_fill_and_owes_no_result', async () => {
+    const h = harness({ [RXM]: cursor(100), [RXM_OPT]: cursor(10 * WINDOW, { throwAt: 300 }) }, [RXM, RXM_OPT])
+    h.hooks.failed = (key) => h.streams.drop(key)
+    const built = h.build()
+    await h.drain()
+    expect(h.failures.map(([key]) => key)).toEqual([RXM_OPT])
+    expect(await settled(built)).toBe(true)
+    expect(h.streams.filling()).toEqual({ [RXM]: false })
+    expect(h.steps(RXM)).toEqual(range(1, 100))
+    expect(h.results).toEqual([])
+  })
+
+  it('pick_prioritizes_kinds_in_LEGS_order_across_multiple_keys', async () => {
+    // Pass TM keys before RXM keys so ordering proves the kinds' place in `LEGS` takes precedence over input order.
+    const h = harness({ [TM]: cursor(100), [TM_BIN]: cursor(100), [RXM]: cursor(100), [RXM_OPT]: cursor(100) }, [
+      TM,
+      TM_BIN,
+      RXM,
+      RXM_OPT,
+    ])
+    const built = h.build()
+    await h.drain()
+    expect(await settled(built)).toBe(true)
+    const order = h.posts.map((p) => p.key)
+    expect(order).toEqual([RXM, RXM_OPT, TM, TM_BIN])
+  })
+
+  it('rewind_superseding_fresh_fill_posts_no_result', async () => {
+    const clif = cursor(10 * WINDOW)
+    const h = await filled({ [CLIF]: clif })
+    const fresh = h.streams.fresh(GEN, h.legOf(CLIF), 0)
+    expect(h.streams.filling()[CLIF]).toBe(true)
+    expect(await settled(fresh)).toBe(false)
+
+    // Even before draining, `hold()` mirrors the epoch and supersedes `fresh` with no spurious `result`.
+    const rewound = h.rewind(CLIF, 1, () => {
+      h.events.push(`hold at ${clif.at}`)
+    })
+    expect(h.epochs[CLIF]).toBe(1)
+    expect(await settled(fresh)).toBe(true)
+    expect(h.results).toEqual([GEN])
+    expect(h.events.indexOf(`hold at ${RECORD_CHUNK}`)).toBeLessThan(
+      h.events.indexOf(`rewind ${CLIF} from ${RECORD_CHUNK}`),
+    )
+    await h.drain()
+    expect(await settled(rewound)).toBe(true)
+    expect(h.steps(CLIF, 1)).toEqual(range(0, WINDOW - 1))
+    expect(h.results).toEqual([GEN])
+  })
+
+  it('rewind_superseding_fresh_fill_without_host_mirror_posts_no_result', async () => {
+    const h = await filled({ [CLIF]: cursor(10 * WINDOW) })
+    const fresh = h.streams.fresh(GEN, h.legOf(CLIF), 0)
+    expect(h.streams.filling()[CLIF]).toBe(true)
+
+    const rewound = h.streams.rewind(GEN, CLIF, 1, () => {})
+    expect(await settled(fresh)).toBe(true)
+    expect(h.results).toEqual([GEN])
+    await h.drain()
+    expect(await settled(rewound)).toBe(true)
+    expect(h.results).toEqual([GEN])
+  })
+
+  it('drop_with_failed_does_not_call_result', async () => {
+    // Single-key `fresh` fill (the `clifThrew` / `asmThrew` path inside `postResult`).
+    const h1 = await filled({ [CLIF]: cursor(10 * WINDOW) })
+    const fresh = h1.streams.fresh(GEN, h1.legOf(CLIF), 0)
+    h1.streams.drop(CLIF, { failed: true })
+    expect(h1.streams.filling()[CLIF]).toBeUndefined()
+    expect(h1.streams.mode(CLIF)).toBe('ended')
+    expect(await settled(fresh)).toBe(true)
+    expect(h1.results).toEqual([GEN])
+
+    // Multi-key `build` fill: remaining key finishes, fill settles, and no `result` is called.
+    const h2 = harness({ [RXM_OPT]: cursor(10 * WINDOW), [RXM]: cursor(200) }, [RXM_OPT, RXM])
+    const built = h2.build()
+    h2.streams.drop(RXM_OPT, { failed: true })
+    await h2.drain()
+    expect(await settled(built)).toBe(true)
+    expect(h2.steps(RXM)).toEqual(range(1, 200))
+    expect(h2.steps(RXM_OPT)).toEqual(range(1, RECORD_CHUNK))
+    expect(h2.results).toEqual([])
+  })
+
+  it('external_epoch_bump_supersedes_rewound_stream', async () => {
+    const h = await filled({ [TM]: cursor(10 * WINDOW) })
+    const rewound = h.rewind(TM, 1)
+    expect(h.epochs[TM]).toBe(1)
+    const posted = h.posts.length
+    h.epochs[TM] = 2
+    h.head(TM, 0, { playing: true }, 1)
+    await h.drain()
+    expect(await settled(rewound)).toBe(true)
+    expect(h.posts).toHaveLength(posted)
+    expect(h.streams.mode(TM)).toBe('ended')
   })
 })

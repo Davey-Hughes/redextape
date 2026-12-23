@@ -2,9 +2,9 @@ import type { EditorView } from '@codemirror/view'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { encodings, fieldWidths } from '../../../pkg/redextape_wasm.js'
-import { CLIF_ABSENT, type Listing } from '../../src/protocol'
+import { CLIF_ABSENT, type Listing, type RunReply } from '../../src/protocol'
 import { decodeLink } from '../../src/share-link'
-import { clifFilled, hearSessionWorkers, LOOP, repliesOf, requestsOf } from './clif-fixture'
+import { clifFilled, hearSessionWorkers, LOOP, repliesOf, requestsOf, viewRequestsOf } from './clif-fixture'
 import {
   frames,
   host,
@@ -17,6 +17,7 @@ import {
   startDropped,
   stateIdle,
   stepTextOf,
+  toggle,
   until,
 } from './harness'
 import { dropStart } from './user-event-fixture'
@@ -45,7 +46,10 @@ beforeAll(async () => {
   await userEvent.keyboard(PREFIX)
   await userEvent.keyboard('5')
   await until(() => host('clif-0') !== null, 'the view keys and 5 to show a CLIF view')
-  await until(() => requestsOf(ear.heard.slice(shown), 'clif').length > 0, 'the clif request the view posts')
+  await until(
+    () => viewRequestsOf(ear.heard.slice(shown), 'clif').some((r) => r.kind === 'ensure-leg'),
+    'the clif request the view posts',
+  )
   await settled(shown)
 }, 30_000)
 
@@ -59,9 +63,9 @@ const choice = (listing: Listing) =>
 const button = (name: string) =>
   clif().querySelector<HTMLButtonElement>(`.controls button[aria-label="${name}"]`) as HTMLButtonElement
 
-/** Wait until the CLIF recording the first `clif` request heard since `mark` asked for has filled and is drawn. */
+/** Wait until the CLIF recording the first `ensure-leg` heard since `mark` asked for has filled and is drawn. */
 async function settled(mark: number): Promise<void> {
-  const epoch = requestsOf(ear.heard.slice(mark), 'clif')[0]?.epoch ?? -1
+  const epoch = viewRequestsOf(ear.heard.slice(mark), 'clif').find((r) => r.kind === 'ensure-leg')?.epoch ?? -1
   await until(() => clifFilled(ear.heard.slice(mark), epoch), 'the CLIF recording')
   await until(() => /^step 0\b/.test(stepTextOf('clif-0')), 'the CLIF view to draw its step 0')
 }
@@ -74,8 +78,14 @@ async function chooseHeld(to: Listing): Promise<number> {
   ear.hold()
   const pressed = ear.heard.length
   await userEvent.click(choice(to) as HTMLButtonElement)
-  await until(() => requestsOf(ear.heard.slice(pressed), 'clif').length > 0, 'the clif request the press posts')
-  expect(requestsOf(ear.heard.slice(pressed), 'clif')[0]?.listing, 'precondition: the other listing').toBe(to)
+  await until(
+    () => viewRequestsOf(ear.heard.slice(pressed), 'clif').some((r) => r.kind === 'ensure-leg'),
+    'the clif request the press posts',
+  )
+  expect(
+    viewRequestsOf(ear.heard.slice(pressed), 'clif').find((r) => r.kind === 'ensure-leg')?.listing,
+    'precondition: the other listing',
+  ).toBe(to)
   return pressed
 }
 
@@ -85,6 +95,19 @@ async function release(to: Listing, pressed: number): Promise<void> {
   await settled(pressed)
   expect(choice(to)?.getAttribute('aria-checked'), 'the listing chosen').toBe('true')
   expect(stepTextOf('clif-0'), 'the listing chosen, at its step 0').toMatch(/^step 0(?: of [\d,]+)?$/)
+}
+
+/**
+ * Hand the kept replies on as far as the first frames of the listing chosen at `pressed`, which take the view: the
+ * `result` that names that listing comes after them and stays kept, so the page's stored one names the listing before.
+ */
+async function landed(pressed: number): Promise<void> {
+  const epoch = viewRequestsOf(ear.heard.slice(pressed), 'clif').find((r) => r.kind === 'ensure-leg')?.epoch ?? -1
+  const first = (r: RunReply): boolean => r.kind === 'frames' && r.leg === 'clif' && r.epoch === epoch
+  await until(() => ear.kept().some(first), "the chosen listing's first frames")
+  await ear.release(first)
+  await frames()
+  expect(repliesOf(ear.heard.slice(pressed), 'result'), 'precondition: no result since the press').toEqual([])
 }
 
 /** Open the share menu and read the link it makes, once it is other than `previous`. */
@@ -120,7 +143,8 @@ describe('a gesture while a listing chosen is held', () => {
     const top = () => Math.round(clif().getBoundingClientRect().top)
     const at = top()
     const pressed = await chooseHeld('as-built')
-    ear.inject({ ...last, legs: { ...last.legs, clif: CLIF_ABSENT } })
+    const lastClifKey = Object.keys(last.legs).find((k) => k.startsWith('clif:')) as string
+    ear.inject({ ...last, legs: { ...last.legs, [lastClifKey]: CLIF_ABSENT } })
     await frames()
     expect(resultsText(), 'the readout as it was').toBe(readout)
     expect(top(), 'the CLIF view where it stood').toBe(at)
@@ -137,5 +161,55 @@ describe('a gesture while a listing chosen is held', () => {
     const held = await shared(first.value)
     expect(held.clif, 'a link made while the listing chosen is held').toBeUndefined()
     await release('optimized', pressed)
+  }, 30_000)
+
+  it("a listing chosen before the last one's result keeps the readout's CLIF rows", async () => {
+    await until(() => resultsText().includes('clif'), "the readout's CLIF rows")
+    const last = repliesOf(ear.heard, 'result').at(-1)
+    if (last === undefined) throw new Error('precondition: no result was heard')
+    const readout = resultsText()
+    await landed(await chooseHeld('as-built'))
+    const pressed = await chooseHeld('optimized')
+    const lastClifKey = Object.keys(last.legs).find((k) => k.startsWith('clif:')) as string
+    ear.inject({ ...last, legs: { ...last.legs, [lastClifKey]: CLIF_ABSENT } })
+    await frames()
+    expect(resultsText(), 'the readout as it was').toBe(readout)
+    await release('optimized', pressed)
+  }, 30_000)
+
+  /** **A REWIND EMPTIES THE RING AND KEEPS THE LISTING AND PLAY**, so there is still something here to hold. */
+  it('a listing chosen while a rewind has the ring empty keeps the listing it replaces, the readout and play', async () => {
+    await dropStart(clif(), () => startDropped(ear.heard, 'clif'))
+    const shown = () => ({
+      rows: clif().querySelector('.clif-listing')?.getAttribute('aria-rowcount'),
+      readout: resultsText(),
+      playing: button('pause') !== null,
+    })
+    ear.hold()
+    const mark = ear.heard.length
+    await userEvent.click(button('play'), { force: true })
+    await userEvent.click(button('back to step 0'), { force: true })
+    await frames()
+    expect(requestsOf(ear.heard.slice(mark), 'rewind').length, 'precondition: ↺ emptied the ring').toBe(1)
+    const before = shown()
+    expect(before.playing, 'precondition: the view plays').toBe(true)
+    expect(before.readout, 'precondition: the readout has CLIF rows').toContain('clif')
+    const pressed = await chooseHeld('as-built')
+    await frames()
+    expect(shown()).toEqual(before)
+    await ear.release()
+    await until(() => /^step [1-9]/.test(stepTextOf('clif-0')), 'the listing chosen to play on')
+    await userEvent.click(button('pause'))
+    await until(() => repliesOf(ear.heard.slice(pressed), 'result').length > 0, "the chosen listing's result")
+  }, 30_000)
+
+  it("a CLIF view closed before the chosen listing's result takes its rows off the readout", async () => {
+    await until(() => resultsText().includes('clif'), "the readout's CLIF rows")
+    await landed(await chooseHeld('optimized'))
+    expect(resultsText(), 'precondition: the CLIF rows of the last result').toContain('clif')
+    await userEvent.click(toggle('clif'))
+    await until(() => host('clif-0') === null, 'the CLIF view off the page')
+    await frames()
+    expect(resultsText()).not.toContain('clif')
   }, 30_000)
 })

@@ -13,20 +13,20 @@ export type Claim = {
   dropLive(): void
   /** Hand every leg's books to the new build: the stream engine's, each leg's epoch at 0 (`Streams.reset`). */
   resetBooks(): void
-  /** Forget the legs the last `result` posted and the parts a rewind held. */
+  /** Forget the legs the last `result` posted and the parts held before the first. */
   forgetResult(): void
 }
 
 /**
  * The one reset before a build: wait for the module, drop the occupant, reset the books, forget the result parts.
  *
- * **THE OCCUPANT IS DROPPED BEFORE ANYTHING NEW IS BUILT**, so the window with two wasm handles alive on this thread
+ * **THE OCCUPANT IS DROPPED BEFORE ANYTHING NEW IS BUILT**, so the window with two sessions alive on this thread
  * is zero rather than bounded (5d-i design §4.2): the property that makes one worker per session safe. Every build
  * calls this first. **THE BOOKS ARE RESET BEFORE ANYTHING IS BUILT**: a fill of the dropped generation that a request
  * still awaits is let go with no `result`, and every epoch is the new build's 0.
  *
- * **THE OCCUPANT IS ONE SESSION, PLUS AT MOST ONE CLIF STEPPER BUILT FROM IT**, which is dropped with it: the stepper
- * is built from that session's `clifInput()` and lives no longer than the session does.
+ * **THE OCCUPANT IS ONE SESSION AND THE STEPPERS BUILT FROM IT**, one for each CLIF key and each x86-64 asm key: each
+ * is built from what that session's `clifInputFor` answers and lives no longer than the session does.
  */
 export async function claimLive(claim: Claim): Promise<void> {
   await claim.ready

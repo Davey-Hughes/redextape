@@ -2,9 +2,10 @@ import type { EditorView } from '@codemirror/view'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { DEBOUNCE_MS } from '../../src/compile'
+import { legOfKey } from '../../src/flag-keys'
 import { n } from '../../src/format'
 import { CASE_MS, FACT, LIST_DECLINED, LOOP, SUM_TO } from './asm-fixture'
-import { hearSessionWorkers, repliesOf, requestsOf, sleep } from './clif-fixture'
+import { hearSessionWorkers, repliesOf, requestsOf, sleep, viewRequestsOf } from './clif-fixture'
 import {
   compile,
   frames,
@@ -250,7 +251,7 @@ describe('asm view end-to-end in the app', () => {
 
       await sleep(DEBOUNCE_MS + 50)
       expect(requestsOf(ear.heard.slice(mark), 'compile')).toEqual([])
-      expect(requestsOf(ear.heard.slice(mark), 'asm')).toEqual([])
+      expect(viewRequestsOf(ear.heard.slice(mark), 'asm')).toEqual([])
     },
     CASE_MS,
   )
@@ -307,7 +308,10 @@ describe('asm view end-to-end in the app', () => {
 
       const mark = ear.heard.length
       await userEvent.click(button(asm(), 'back to step 0'))
-      await until(() => requestsOf(ear.heard.slice(mark), 'rewind').some((r) => r.leg === 'asm'), 'asm rewind posted')
+      await until(
+        () => requestsOf(ear.heard.slice(mark), 'rewind').some((r) => legOfKey(r.key) === 'asm'),
+        'asm rewind posted',
+      )
       await until(
         () =>
           repliesOf(ear.heard.slice(mark), 'frames').some(

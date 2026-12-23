@@ -58,9 +58,15 @@ so the page downloads only what a view needs:
 | `redextape-mc-wasm` | `pkg-mc-x86-64/`, `pkg-mc-arm64/` | the asm view, built once per target |
 | `redextape-llvm-wasm` | `pkg-llvm/` | the llvm view |
 
-`redextape-wasm` compiles to WASM through **eight exported functions** — the eighth, `tapeNames()`,
+`redextape-wasm` compiles to WASM through **eleven exported functions** — the eighth, `tapeNames()`,
 labels the five tapes from the lowering's own constants, so it speaks only for machines this compiler
-produced. `compileWithCaps` lowers the step caps and is for tests alone.
+produced. `compileCore` keeps Core, the base `SourceMap` and the λ leg once in `redextape-wasm`'s
+`Session`, while `parseFlags` resolves a view's flags line and `ensureRxmFor`, `ensureTm`, `dropRxm`
+and `dropTm` create or drop keyed rxm and TM legs per effective flag set on demand. `compileWithCaps`
+and `compileCoreWithCaps` are `compile` and `compileCore` with run caps the caller sets, and are for
+tests alone. So are `compile` itself and each `Session` method that answers for the default rxm or TM
+leg beside one that takes a key, as `tmStatus` does beside `tmStatusFor`: the site calls `compileCore`
+and the keyed methods.
 
 ## The core crate
 
@@ -233,6 +239,9 @@ Nothing outside the core crate and the test suites runs the machine so far;
 ### Shared layers
 
 - `sourcemap` maps a `NodeId` to its λ-subterm path, rxm instructions and Turing machine states.
+  `Prepared` holds Core once with per-`OptConfig` lowerings, and `SourceMap` honours `FrameMode`:
+  `build_base` records the λ and source maps once, while `build_prepared_with`, `build_tm_map` and
+  `rxm_owners` build per-lowering maps matching that config's lowering and frame layout.
 - `trace` gives both backends one vocabulary of step events, stepped lazily, so a renderer never holds
   the whole run.
 - `analysis` classifies tokens for all six text formats. It gives classes, never colours.
@@ -256,6 +265,13 @@ on. A run that reaches its step cap stops, and `[continue]` raises the cap and r
 
 The clif, llvm and asm packages are fetched only when their view is to be shown. The x86-64 stepper
 also loads ISC Blink, built for WASM and committed under `web/vendor/blink/`.
+
+`session-worker.ts` and the page key legs by `LegKey`: rxm lowerings are reference-counted across
+`rxm`, `clif`, `asm` and `llvm` consumers so shared `OptConfig` lowerings stay until the last
+consumer drops, and a `BlinkPool` of `BlinkRawModule` instances gives each concurrent x86-64 `asm`
+leg its own callback bridge. `LinkIndex` keys `rxmOwners` and `tmOwners` per flag set so a clicked
+`pc` marks a matching instruction only in views sharing its `rxmKey` and never crosses between
+programs.
 
 ## The language server
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import init, { compile } from '../../../pkg/redextape_wasm.js'
+import { defaultTmKey, LAMBDA_KEY } from '../../src/flag-keys'
 import { History } from '../../src/history'
 import type { RunReply } from '../../src/protocol'
 import { FRAME_BYTES, HISTORY_BYTES, lambdaFrameBytes, TM_RADIUS, tmFrameBytes } from '../../src/protocol'
@@ -97,8 +98,10 @@ function record(slot: Slot): { rings: Rings; done: Promise<void>; worker: Worker
     (r: RunReply) => {
       // STEP 0 COMES ON `compiled`, the chunks record on from step 1, and `onReply` keeps both.
       if (r.kind === 'compiled') {
-        if (r.first.lambda !== null) keepLambda(r.first.lambda)
-        if (r.first.tm !== null) keepTm(r.first.tm)
+        const lambdaFirst = r.first[LAMBDA_KEY] as LambdaState | null | undefined
+        const tmFirst = r.first[defaultTmKey('unary', null)] as TmState | null | undefined
+        if (lambdaFirst !== null && lambdaFirst !== undefined) keepLambda(lambdaFirst)
+        if (tmFirst !== null && tmFirst !== undefined) keepTm(tmFirst)
       } else if (r.kind === 'frames' && r.leg === 'lambda') {
         for (const f of r.frames) keepLambda(f)
       } else if (r.kind === 'frames' && r.leg === 'tm') {
@@ -111,7 +114,10 @@ function record(slot: Slot): { rings: Rings; done: Promise<void>; worker: Worker
     },
     noRepaint,
   )
-  client.request(client.supersede(), MAP, 'unary')
+  client.request(client.supersede(), MAP, [
+    { view: 'rxm', flags: '' },
+    { view: 'tm', flags: '--encoding unary' },
+  ])
   return { rings, done, worker }
 }
 

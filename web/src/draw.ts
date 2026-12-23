@@ -1,15 +1,15 @@
 import type { EditorView } from '@codemirror/view'
+import { DEFAULT_RXM_KEY, type LegKey, tmEncodingOfKey } from './flag-keys'
 import { type HeadOf, headsOf } from './head-report'
 import { setFocus } from './highlight'
 import type { LambdaPane } from './lambda-pane'
 import type { LambdaTrees, TreeFor } from './lambda-trees'
-import { LEGS } from './legs'
 import { type Focus, isCoincident, type Link, runningFocus, sourceNodeOwner } from './link'
 import type { LambdaLinkState } from './link-status'
 import type { LinkWiring } from './link-wiring'
 import { isLinkedLeg, LINKED, type LinkedLeg, perLinkedLeg } from './linked-legs'
 import type { PaneHost } from './pane-host'
-import { type LeafId, type LegOf, onPage, type PaneCollection } from './panes'
+import { type LeafId, type LegOf, onPage, type PaneCollection, type PaneEntry } from './panes'
 import type { LegFrame } from './protocol'
 import { type Lines, type ProgramResult, programRows, programSegments } from './readout'
 import type { UnseenViews } from './replies'
@@ -65,6 +65,11 @@ export function createDraw(deps: {
   /** The program's last result, as `replies.ts` stored it. */
   program: () => ProgramResult | null
   /**
+   * The key the program's TM leg was compiled under, which the link line reads machine states by while the tree on
+   * screen holds no TM view. A thunk, for `leaves`' reason: a compile under another encoding or width changes it.
+   */
+  compiledTmKey: () => LegKey
+  /**
    * Whether a view draws its own step controls — spec §8's `steps` switch. A thunk, for `leaves`' reason:
    * the switch moves under a `draw()` that did not cause it.
    */
@@ -89,6 +94,7 @@ export function createDraw(deps: {
     arranged,
     readout,
     program,
+    compiledTmKey,
     stepsInView,
     stage,
     stepBar,
@@ -140,34 +146,35 @@ export function createDraw(deps: {
     //
     // A leg's focus marks the rows of its views and feeds the status line's coincidence; the source
     // editor's focus mark stays λ's, as Plan 5c's dual-focus design settled.
-    const running: Record<LinkedLeg, { focus: Focus | null; link: Link | null }> = perLinkedLeg(
-      <K extends LinkedLeg>(leg: K) => {
-        const slot = panes.active(leg, watched)?.slot
-        const index = linkWiring.index
-        if (!linkWiring.linkable || index === null || slot === undefined) return { focus: null, link: null }
-        const active = slot.resolve(session)
-        // Held cross-generation frames still carry old-generation pcs that must not resolve in the new LinkIndex.
-        if (isLegHeld(active) && active.gen !== session.client.gen) {
-          return { focus: null, link: null }
-        }
-        const frame = active.hist.current
-        const focus = runningFocus(
-          index,
-          sourceNodeOwner(frame === undefined ? null : LINKED[leg].focusNode(frame, index)),
-        )
-        const link = focus === null ? null : index.linkFor(focus.node)
-        return { focus, link }
-      },
-    )
+    const runningIn = <K extends LinkedLeg>(leg: K, entry: PaneEntry<K> | undefined): Running => {
+      const index = linkWiring.index
+      if (!linkWiring.linkable || index === null || entry === undefined) {
+        return { focus: null, link: null, key: null }
+      }
+      const state = entry.slot.resolve(session)
+      // Held cross-generation frames still carry old-generation pcs that must not resolve in the new LinkIndex.
+      if (isLegHeld(state) && state.gen !== session.client.gen) {
+        return { focus: null, link: null, key: null }
+      }
+      const slotKey = entry.slot.key
+      const rxmKey = entry.slot.rxmKey
+      const frame = state.hist.current
+      const focus = runningFocus(
+        index,
+        sourceNodeOwner(frame === undefined ? null : LINKED[leg].focusNode(frame, index, slotKey)),
+      )
+      const link = focus === null ? null : index.linkFor(focus.node, rxmKey !== null ? { rxmKey } : { tmKey: slotKey })
+      return { focus, link, key: slotKey }
+    }
+    const running = perLinkedLeg((leg) => runningIn(leg, panes.active(leg, watched)))
 
     // THE SPLIT MENU'S SHARED INPUT, RESOLVED ONCE PER FRAME RATHER THAN ONCE PER PANE: "is there a source leaf" is a
     // question about the one tree, so this is the same fan-out `running` above already performs.
     const canCreateSource = sourceAvailable()
 
     // THE DRAW PASS, OVER EVERY PANE. `setFocus` runs BEFORE `render` for a linked leg's pane and for the
-    // reason above; `running[leg].link` is the SAME value handed to every pane of that leg found here, matching
-    // `setFocus`'s per-leg classification — it is app-wide link state every pane on the leg follows,
-    // not something each pane recomputes for itself.
+    // reason above; `running[leg].link` is the SAME value handed to every pane under the active pane's key, which all
+    // show the one run it was read off.
     for (const p of panes.all()) {
       // **A VIEW THAT IS NOT ON THE PAGE IS NOT PAINTED** (spec §5). In Stage every host but one is in
       // `pane-host.ts`'s map and out of the document, and a `render` into a detached subtree is work whose
@@ -191,17 +198,19 @@ export function createDraw(deps: {
         unseen.delete(p.pane)
       }
       const leg = p.slot.resolve(session)
+      const slotKey = p.slot.key
+      const rxmKey = p.slot.rxmKey
+      const targetKey = rxmKey ?? slotKey
       if (machine !== null && linked !== null) {
-        const focusLink = running[linked].link
-        machine.setFocus(focusLink === null ? [] : LINKED[linked].rows(focusLink, null))
+        // A PANE UNDER ANOTHER KEY SHOWS ANOTHER RUN, under other flags: its focus is where that run is, in the rows of
+        // that run's own program.
+        const { link } =
+          slotKey === running[linked].key ? running[linked] : runningIn(linked, p as unknown as PaneEntry<LinkedLeg>)
+        machine.setFocus(link === null ? [] : LINKED[linked].rows(link, null, targetKey))
         // THE RESULT MARK, BEFORE `render` FOR `setFocus`'s REASON, asked again at every draw so that a result landing
-        // after the frames, or a step back, moves it. With it the run's bit order, from the encoding the frames'
-        // generation was posted under.
+        // after the frames, or a step back, moves it. With it the run's bit order, read straight from the slot's key.
         const ended = endedAt(linked, leg.hist.current as LegFrame[LegOf<LinkedLeg>] | undefined)
-        machine.setResult(
-          resultMarked(program(), p.slot.leg, leg, ended),
-          session.client.encodingOf(leg.gen) === BINARY,
-        )
+        machine.setResult(resultMarked(program(), p.slot.key, leg, ended), tmEncodingOfKey(p.slot.key) === BINARY)
       }
       p.slot.render(session, p.pane, leg)
       // **THE SEED DROPPED THE PIN AND ITS SCROLL, AND BOTH ARE GIVEN BACK AFTER THE VIEW'S RENDER.** The view missed
@@ -221,11 +230,11 @@ export function createDraw(deps: {
       // Resolved once, and only for a view seeded this frame.
       const seededPin =
         seeded && linkWiring.linkable && linkWiring.link !== null && linkWiring.index !== null
-          ? linkWiring.index.linkFor(linkWiring.link.node)
+          ? linkWiring.index.linkFor(linkWiring.link.node, rxmKey !== null ? { rxmKey } : { tmKey: slotKey })
           : null
       if (seeded && machine !== null && linked !== null) {
         machine.setLink(
-          seededPin === null ? [] : LINKED[linked].rows(seededPin, linkWiring.link),
+          seededPin === null ? [] : LINKED[linked].rows(seededPin, linkWiring.link, targetKey),
           linkWiring.link !== null && linkWiring.link.origin !== linked,
         )
       }
@@ -251,10 +260,29 @@ export function createDraw(deps: {
     // RESOLVED ONCE, HERE, FOR `drawLink` BELOW. `draw()` runs on every recorded frame during
     // playback, and `index.linkFor` walks `#spanOf`/`#ownedBy` over the wire's parallel arrays — not
     // free. The λ views need none of it: each marks the pinned construct's nodes in the tree it draws.
+    const activeRxm =
+      panes.active('rxm', watched) ??
+      panes.active('clif', watched) ??
+      panes.active('asm', watched) ??
+      panes.active('llvm', watched)
+    const activeTm = panes.active('tm', watched)
+    const statusRxmKey = activeRxm?.slot.rxmKey ?? DEFAULT_RXM_KEY
+    const statusTmKey = activeTm?.slot.key ?? compiledTmKey()
     const l: Link | null =
       linkWiring.linkable && linkWiring.link !== null && linkWiring.index !== null
-        ? linkWiring.index.linkFor(linkWiring.link.node)
+        ? linkWiring.index.linkFor(linkWiring.link.node, { rxmKey: statusRxmKey, tmKey: statusTmKey })
         : null
+    const emits = perLinkedLeg((leg) => {
+      if (l === null || linkWiring.link === null || linkWiring.index === null) return false
+      const entry = panes.active(leg, watched)
+      const rxmKey = entry !== undefined ? entry.slot.rxmKey : leg === 'tm' ? null : statusRxmKey
+      const slotKey = entry !== undefined ? entry.slot.key : leg === 'tm' ? statusTmKey : statusRxmKey
+      const legLink =
+        (rxmKey !== null && rxmKey === statusRxmKey) || (leg === 'tm' && slotKey === statusTmKey)
+          ? l
+          : linkWiring.index.linkFor(linkWiring.link.node, rxmKey !== null ? { rxmKey } : { tmKey: slotKey })
+      return LINKED[leg].rows(legLink, linkWiring.link, rxmKey ?? slotKey).length > 0
+    })
     // PER-LEG, NOT PER-PANE — every λ view marks the same pinned construct, read once and fanned out.
     // READ HERE, AND NOT ONLY IN `setLinkTo`: each step's tree must be marked as it arrives, and every
     // stepping control routes through `draw()` rather than through `setLinkTo`.
@@ -270,7 +298,7 @@ export function createDraw(deps: {
       pane.setBuild(trees.buildOf())
       // The result is asked again at every draw, as the machine views'.
       const treeFor: TreeFor = leg.hist.current === undefined ? { kind: 'none' } : trees.want(leg.hist.currentStep)
-      pane.renderTree(treeFor, pin, resultMarked(program(), 'lambda', leg, lambdaEnded(treeFor)))
+      pane.renderTree(treeFor, pin, resultMarked(program(), p.slot.key, leg, lambdaEnded(treeFor)))
     }
 
     // THE RUNNING FOCUS: a SECOND, INDEPENDENT layer from `l`/`link` above, computed here rather than
@@ -288,21 +316,20 @@ export function createDraw(deps: {
       linkWiring.linkable && linkWiring.index !== null && lam !== undefined
         ? runningFocus(linkWiring.index, lam.hist.current?.owner ?? 'None')
         : null
-    // ONE MORE `linkFor` CALL, ACCEPTED RATHER THAN AVOIDED — `runningFocus` already resolved (and
+    // ONE MORE `sourceSpan` CALL, ACCEPTED RATHER THAN AVOIDED — `runningFocus` already resolved (and
     // discarded) a span internally just to answer "does the index carry this node"; see its own doc for
     // why its return type carries no span for a caller that only wants the claim. This walk is over the
     // same small index `l` above already walks per frame, not the `frame_cost_probe`-scale cost that
     // motivated resolving `l` exactly once and sharing it.
-    const focusLink: Link | null =
-      focus !== null && linkWiring.index !== null ? linkWiring.index.linkFor(focus.node) : null
-    if (focus === null || focusLink === null || focusLink.source === null) {
+    const focusSpan = focus !== null && linkWiring.index !== null ? linkWiring.index.sourceSpan(focus.node) : null
+    if (focus === null || focusSpan === null) {
       view().dispatch({ effects: setFocus.of(null) })
     } else {
       // THE ONE COINCIDENCE THIS APP EXISTS TO SHOW: the pin and the running focus naming the SAME
       // node. Not two overlapping highlights on one span — its own class (`.is-focus-coincident`,
       // `style.css`), so a user reads "the run just reached what you pinned" as one signal.
       const claim = isCoincident(linkWiring.link, focus) ? 'coincident' : focus.claim
-      view().dispatch({ effects: setFocus.of({ span: focusLink.source, claim }) })
+      view().dispatch({ effects: setFocus.of({ span: focusSpan, claim }) })
     }
     // `drawLink` RUNS HERE, AFTER THE RENDER LOOP, NOT AT THE TOP OF THIS FUNCTION — `link-status.ts`'s
     // SECOND job needs `running` (resolved above the render loop) to answer whether it coincides with the
@@ -325,6 +352,7 @@ export function createDraw(deps: {
       l,
       perLinkedLeg((leg) => isCoincident(linkWiring.link, running[leg].focus)),
       lambdaLink,
+      emits,
     )
 
     // THE READOUT (spec §9): the program's, whichever view is focused, since every view shows the program.
@@ -346,12 +374,15 @@ export function createDraw(deps: {
       panes
         .all()
         .filter(onPage)
-        .map((p) => p.slot.leg),
+        .map((p) => p.slot.key),
     )
-    for (const l of LEGS) live[l].shown = seen.has(l)
+    for (const [key, leg] of live) leg.shown = seen.has(key)
     heads.report(() => headsOf(live))
   }
 }
+
+/** Where one run is: the construct its frame belongs to, that construct's rows, and the key of the leg read. */
+type Running = { readonly focus: Focus | null; readonly link: Link | null; readonly key: LegKey | null }
 
 /** Whether the frame a view of `kind` shows proves its run's end, by `RUN_ENDED`; false with no frame. */
 function endedAt<K extends LinkedLeg>(kind: K, frame: LegFrame[LegOf<K>] | undefined): boolean {

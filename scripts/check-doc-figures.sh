@@ -91,23 +91,22 @@
 #      is checked. Deleting a claimed figure, by contrast, fails loudly.
 #
 # **ONE ROW'S DOCUMENT IS A SOURCE FILE, NOT A README, AND THAT IS A DELIBERATE WIDENING.**
-# `crates/redextape-wasm/src/lib.rs` calls `tapeNames()` "The ELEVENTH export" in a doc comment, and
-# `docs/architecture.md` states the same fact twice more — "eleven exported functions" and "the eleventh, `tapeNames()`". An ORDINAL
+# `crates/redextape-wasm/src/lib.rs` calls `tapeNames()` "The EIGHTH export" in a doc comment, and
+# `docs/architecture.md` says "eleven exported functions" and "the eighth, `tapeNames()`". An ORDINAL
 # that moves whenever any export is added, with no gate behind it, goes stale with nothing to say so.
 # The scan reads any path it is given — `normalize` just flattens a file — so the widening costs one row
 # and no machinery.
 #
 # **THE ORDINAL IS DERIVED AS A POSITION, NOT AS THE COUNT.** `wasm_exports` and
 # `wasm_tapenames_ordinal` are two derivations, and the second walks to `tapeNames` rather than
-# assuming it is last. They are equal today and that is a fact about the file, not a definition:
-# deleting one export and appending another leaves the COUNT unchanged while moving the position, and a
-# single count-shaped derivation would report green through exactly that edit.
+# assuming where it is: deleting an export before it and appending another leaves the COUNT unchanged while
+# moving the position, and a single count-shaped derivation would report green through exactly that edit.
 #
-# **BOTH RETURN THE SAME NUMBER AGAINST THE REAL TREE, SO THE REAL TREE CANNOT TELL THE TWO DERIVATIONS
-# APART** — a position-shaped implementation that quietly became a count would still pass every check that
-# only ever runs against `wasm_export_names()`'s real output, because `tapeNames` happens to be last.
-# `--self-test` closes that hole with a SYNTHETIC export list carrying a name AFTER `tapeNames`, so the
-# count (4) and the position (3) disagree there and a count masquerading as a position fails.
+# **THE REAL TREE TELLS THE TWO DERIVATIONS APART ONLY WHILE AN EXPORT FOLLOWS `tapeNames`.** With it last,
+# a position-shaped implementation that quietly became a count would pass every check that only ever runs
+# against `wasm_export_names()`'s real output. `--self-test` does not rest on that order: its SYNTHETIC
+# export list carries a name AFTER `tapeNames`, so the count (4) and the position (3) disagree there and a
+# count masquerading as a position fails.
 set -euo pipefail
 
 ROOT="$(git rev-parse --show-toplevel)"
@@ -308,7 +307,7 @@ derive_cmd() {
 # rather than silently reading as zero.
 #
 # **ORDINALS ARE HERE FOR THE `tapeNames()` ROWS, AND THEY READ AS THE POSITION THEY NAME.** Two
-# documents call that export "the eleventh" and one of them capitalises it; there is no sentence in this
+# documents call that export "the eighth" and one of them capitalises it; there is no sentence in this
 # tree where an ordinal word means anything but its own number, so they share the table rather than
 # getting a second one. The row that uses them derives a POSITION — see this file's header.
 to_number() {
@@ -584,13 +583,12 @@ self_test() {
   check "a method on an #[wasm_bindgen] impl is NOT an export" "no" \
     "$(printf '%s\n' "$names" | grep -qx 'lambdaStatus' && echo yes || echo no)"
 
-  # THE ORDINAL VS. THE COUNT, ON A LIST WHERE THEY DISAGREE. Against the real tree today
-  # `wasm_exports` (a count) and `wasm_tapenames_ordinal` (a position) both read the same number, because
-  # `tapeNames` happens to be the last export — so neither the scan above nor the checks above it can
-  # tell a position derivation from a count-shaped one that coincidentally returns the right number.
-  # A synthetic list with a name AFTER `tapeNames` breaks the coincidence on purpose: the count grows
-  # to 4 while `tapeNames`'s position stays 3, so this only passes if `list_position` genuinely walks
-  # to the name rather than counting the list.
+  # THE ORDINAL VS. THE COUNT, ON A LIST WHERE THEY DISAGREE. In a tree where `tapeNames` is the last
+  # export, `wasm_exports` (a count) and `wasm_tapenames_ordinal` (a position) read the same number, so
+  # neither the scan above nor the checks above it could tell a position derivation from a count-shaped one.
+  # A synthetic list with a name AFTER `tapeNames` keeps them apart whatever the tree's order: the count
+  # is 4 while `tapeNames`'s position is 3, so this only passes if `list_position` genuinely walks to the
+  # name rather than counting the list.
   echo "the ordinal is a position, not a count — a synthetic list where they diverge:"
   local synthetic
   synthetic=$'compile\nanalyze\ntapeNames\nzzzExportAfterTapeNames'

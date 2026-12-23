@@ -1,7 +1,18 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
-import { clifFilled, clifSteps, hearSessionWorkers, repliesOf, requestsOf } from './clif-fixture'
-import { focusProgram, host, mountAt, PREFIX, resultsText, stateIdle, toggle, until } from './harness'
+import { legOfKey } from '../../src/flag-keys'
+import type { RunReply } from '../../src/protocol'
+import { partOf } from '../../src/results'
+import {
+  clifFilled,
+  clifSteps,
+  compileClif,
+  hearSessionWorkers,
+  repliesOf,
+  requestsOf,
+  viewRequestsOf,
+} from './clif-fixture'
+import { focusProgram, frames, host, mountAt, PREFIX, resultsText, stateIdle, toggle, until } from './harness'
 import { userSplit } from './user-event-fixture'
 
 /**
@@ -17,10 +28,21 @@ beforeAll(async () => {
   await mountAt(1280, 896)
 }, 30_000)
 
+afterEach(() => ear.release())
+
 afterAll(() => ear.restore())
 
-/** The `clif` requests posted since `mark`, an index into what was heard. */
-const clifAsked = (mark: number) => requestsOf(ear.heard.slice(mark), 'clif')
+/** The requests about the CLIF leg posted since `mark`, an index into what was heard. */
+const clifAsked = (mark: number) => viewRequestsOf(ear.heard.slice(mark), 'clif')
+
+/**
+ * The key of each CLIF leg dropped since `mark`: **THE WORKER LETS GO OF THE LEG THE KEY NAMES**, and does nothing for a
+ * key it holds no leg under.
+ */
+const clifDropped = (mark: number) =>
+  requestsOf(ear.heard.slice(mark), 'drop-leg')
+    .map((r) => r.key)
+    .filter((key) => legOfKey(key) === 'clif')
 
 /** The view keys, then `5`. */
 async function pressFive(): Promise<void> {
@@ -37,7 +59,7 @@ async function start(): Promise<void> {
   await until(() => !clifShown() && stateIdle(), 'no CLIF view, and the run settled')
 }
 
-/** The next `clif` request posted since `mark`, once there is one. */
+/** The next request about the CLIF leg posted since `mark`, once there is one. */
 async function nextClif(mark: number, what: string) {
   await until(() => clifAsked(mark).length > 0, what)
   return clifAsked(mark)[0] as NonNullable<ReturnType<typeof clifAsked>[number]>
@@ -83,20 +105,22 @@ describe('a CLIF view shown and hidden', () => {
     fromStepZero(shown.epoch, mark)
     controlsLive()
     await until(() => resultsText().includes('clif'), "the CLIF pass's result in the readout")
+    const listed = repliesOf(ear.heard.slice(mark), 'clif-listing').find((r) => r.epoch === shown.epoch)
 
     mark = ear.heard.length
     await userEvent.click(host('clif-0')?.querySelector('.view-close') as HTMLElement)
     expect(clifShown(), 'precondition: ✕ hid the CLIF view').toBe(false)
     expect(resultsText(), 'the readout once the CLIF view is hidden').not.toContain('clif')
     const hidden = await nextClif(mark, 'the clif request ✕ posts')
+    expect(hidden.kind).toBe('drop-leg')
     expect(hidden.listing).toBeNull()
-    expect(hidden.epoch, 'its epoch, above the shown one').toBeGreaterThan(shown.epoch)
+    expect(clifDropped(mark), 'the leg the view showed').toEqual([listed?.key])
 
     mark = ear.heard.length
     await pressFive()
     const again = await nextClif(mark, 'the clif request 5 posts again')
     expect(again.listing).toBe('as-built')
-    expect(again.epoch, 'its epoch, above the hidden one').toBeGreaterThan(hidden.epoch)
+    expect(again.epoch, 'its epoch, above the shown one').toBeGreaterThan(shown.epoch)
     await until(() => clifFilled(ear.heard.slice(mark), again.epoch), "the CLIF leg's recording under the third epoch")
     fromStepZero(again.epoch, mark)
     controlsLive()
@@ -106,18 +130,85 @@ describe('a CLIF view shown and hidden', () => {
     await start()
     focusProgram()
     const mark = ear.heard.length
+    // THE RUN STAYS IN FLIGHT FOR THE PAGE UNTIL THE VIEW IS SHOWN, however long the presses take.
+    ear.hold()
     await userEvent.keyboard(' ')
     await pressFive()
-    const pressed = ear.heard.length
+    expect(clifShown(), 'precondition: 5 showed a CLIF view').toBe(true)
+    expect(repliesOf(ear.heard.slice(mark), 'compiled'), 'precondition: the run has not answered').toEqual([])
+    await ear.release()
     await until(() => repliesOf(ear.heard.slice(mark), 'compiled').length > 0, "the keystroke's compiled")
     const at = ear.heard.findIndex((h, i) => i >= mark && 'reply' in h && h.reply.kind === 'compiled')
-    expect(at, "precondition: the CLIF view was shown before the run's compiled").toBeGreaterThanOrEqual(pressed)
-    expect(requestsOf(ear.heard.slice(mark, at), 'clif'), 'the clif requests before the compiled').toEqual([])
+    expect(viewRequestsOf(ear.heard.slice(mark, at), 'clif'), 'the clif requests before the compiled').toEqual([])
     const { gen } = repliesOf(ear.heard.slice(at), 'compiled')[0] as { gen: number }
     await until(
       () => repliesOf(ear.heard.slice(at), 'frames').some((c) => c.leg === 'clif' && c.gen === gen),
       "the CLIF leg's frames for the run",
     )
+  })
+
+  /** **THE RUN CARRIED THE LISTING**, so no request since has told the worker, or the page's sync, of its key. */
+  it("a CLIF view hidden after an edit drops the leg the edit's run built", async () => {
+    await start()
+    await pressFive()
+    expect(clifShown(), 'precondition: 5 showed a CLIF view').toBe(true)
+    focusProgram()
+    const typed = ear.heard.length
+    await userEvent.keyboard(' ')
+    await until(() => repliesOf(ear.heard.slice(typed), 'compiled').length > 0 && stateIdle(), "the keystroke's run")
+    expect(
+      compileClif(requestsOf(ear.heard.slice(typed), 'compile')[0]),
+      'precondition: the run carried the listing',
+    ).toBe('as-built')
+    expect(clifAsked(typed), 'precondition: no request about the leg but the run').toEqual([])
+    const built = repliesOf(ear.heard.slice(typed), 'compiled').flatMap((r) =>
+      Object.keys(r.statuses).filter((key) => legOfKey(key) === 'clif'),
+    )
+    expect(built, 'precondition: the run built one CLIF leg').toHaveLength(1)
+
+    const mark = ear.heard.length
+    await userEvent.click(document.querySelector('#views [data-kind="clif"] .view-close') as HTMLElement)
+    expect(clifShown(), 'precondition: ✕ hid the CLIF view').toBe(false)
+    const hidden = await nextClif(mark, 'the request ✕ posts')
+    expect(hidden.kind).toBe('drop-leg')
+    expect(clifDropped(mark), "the run's leg").toEqual(built)
+  })
+
+  /**
+   * **THE WORKER POSTS A `result` BEFORE IT HEARS OF THE CLOSE**, here the one that ends its CLIF pass, kept back until
+   * the view has gone. No later `result` need come to correct it. **A VIEW SHOWN AGAIN HAS A STEPPER OF ITS OWN TO COME**,
+   * so the rows of the one before are not its either.
+   */
+  it.each([
+    ['hides the CLIF view', false],
+    ['hides the CLIF view and 5 shows it again', true],
+  ])('a result on its way when ✕ %s leaves its rows out of the readout', async (_, again) => {
+    await start()
+    const counted = (r: RunReply): boolean => r.kind === 'result' && partOf(r.legs, 'clif').status.available
+    ear.hold()
+    await pressFive()
+    await until(() => ear.kept().some(counted), "the CLIF pass's result")
+    let ahead = ear.kept().findIndex(counted)
+    await ear.release(() => {
+      ahead -= 1
+      return ahead === 0
+    })
+    expect(ear.kept().some(counted), 'precondition: the result is still on its way').toBe(true)
+    const view = document.querySelector<HTMLElement>('#views [data-kind="clif"]')
+    expect(view?.querySelector('.step')?.textContent, 'precondition: the recording is on the page').toMatch(/^step \d/)
+    await userEvent.click(view?.querySelector('.view-close') as HTMLElement)
+    expect(clifShown(), 'precondition: ✕ hid the CLIF view').toBe(false)
+    if (again) await pressFive()
+    expect(clifShown(), 'precondition: whether 5 showed it again').toBe(again)
+    const mark = ear.heard.length
+    await ear.release(counted)
+    await frames()
+    expect(repliesOf(ear.heard.slice(mark), 'result').some(counted), 'precondition: the page heard it').toBe(true)
+    expect(resultsText(), 'the readout').not.toContain('clif')
+    await ear.release()
+    await frames()
+    if (again) await until(() => resultsText().includes('clif'), "the new stepper's rows")
+    else expect(resultsText(), 'the readout once every reply is in').not.toContain('clif')
   })
 
   it("a split's clif item shows and records it", async () => {
@@ -129,7 +220,7 @@ describe('a CLIF view shown and hidden', () => {
     await userEvent.keyboard(' ')
     await until(() => repliesOf(ear.heard.slice(typed), 'compiled').length > 0 && stateIdle(), "the keystroke's run")
     expect(
-      requestsOf(ear.heard.slice(typed), 'compile')[0]?.clif,
+      compileClif(requestsOf(ear.heard.slice(typed), 'compile')[0]),
       'precondition: the run carried no listing',
     ).toBeNull()
     const mark = ear.heard.length

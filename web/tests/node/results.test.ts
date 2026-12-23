@@ -1,9 +1,30 @@
 import { describe, expect, it } from 'vitest'
-import { ASM_ABSENT, CLIF_ABSENT, type LambdaLeg, type RxmLeg, type TmLeg } from '../../src/protocol'
-import { asmResultRows, clifResultRows, noSessionRows, resultRows } from '../../src/results'
+import { DEFAULT_ASM_CONFIG } from '../../src/asm-view'
+import { DEFAULT_RXM_KEY, defaultAsmKey, defaultClifKey, defaultTmKey, LAMBDA_KEY } from '../../src/flag-keys'
+import { ASM_ABSENT, CLIF_ABSENT, type LambdaLeg, type ResultLegs, type RxmLeg, type TmLeg } from '../../src/protocol'
+import {
+  asmResultRows,
+  clifResultRows,
+  noSessionRows,
+  orderedResultKeys,
+  partOf,
+  resultRows,
+  withoutPart,
+} from '../../src/results'
 import type { Diagnostic } from '../../src/types'
 import { rxmSnapshot } from './rxm-fixtures'
 import { lambdaFrame } from './session-fixtures'
+
+const TM_KEY = defaultTmKey('unary', null)
+const CLIF_KEY = defaultClifKey('as-built')
+const ASM_KEY = defaultAsmKey(DEFAULT_ASM_CONFIG)
+const makeLegs = (l: LambdaLeg, r: RxmLeg, t: TmLeg, c: RxmLeg = CLIF_ABSENT, a: RxmLeg = ASM_ABSENT): ResultLegs => ({
+  [LAMBDA_KEY]: l,
+  [DEFAULT_RXM_KEY]: r,
+  [TM_KEY]: t,
+  [CLIF_KEY]: c,
+  [ASM_KEY]: a,
+})
 
 const okState = lambdaFrame('λf. λx. f (f x)', 7)
 
@@ -25,7 +46,7 @@ const find = (rows: ReturnType<typeof resultRows>, leg: string, label: string) =
   rows.find((r) => r.leg === leg && r.label === label)
 
 describe('resultRows — the happy path', () => {
-  const rows = resultRows({ lambda: lambdaOk, rxm: rxmOk, tm: tmOk, clif: CLIF_ABSENT, asm: ASM_ABSENT })
+  const rows = resultRows(makeLegs(lambdaOk, rxmOk, tmOk))
 
   it('shows the λ normal form, step count and value', () => {
     expect(find(rows, 'λ', 'normal form')?.value).toBe('λf. λx. f (f x)')
@@ -42,13 +63,7 @@ describe('resultRows — the happy path', () => {
 
 describe('resultRows — a cut names its cause', () => {
   it('shows the text AND says it was cut, rather than choosing one', () => {
-    const rows = resultRows({
-      lambda: { ...lambdaOk, state: { ...okState, cut: 'Bytes' } },
-      rxm: rxmOk,
-      tm: tmOk,
-      clif: CLIF_ABSENT,
-      asm: ASM_ABSENT,
-    })
+    const rows = resultRows(makeLegs({ ...lambdaOk, state: { ...okState, cut: 'Bytes' } }, rxmOk, tmOk))
     const row = find(rows, 'λ', 'normal form')
     expect(row?.value).toBe('λf. λx. f (f x)')
     expect(row?.note).toBe('… truncated at 64 KiB')
@@ -58,50 +73,31 @@ describe('resultRows — a cut names its cause', () => {
   // unwinds, so the text can be well-formed λ that reparses into a DIFFERENT, shorter term. Saying
   // "truncated at 64 KiB" about a 6 KB term would be false twice over.
   it('names depth separately, because that text is not a prefix', () => {
-    const rows = resultRows({
-      lambda: { ...lambdaOk, state: { ...okState, cut: 'Depth' } },
-      rxm: rxmOk,
-      tm: tmOk,
-      clif: CLIF_ABSENT,
-      asm: ASM_ABSENT,
-    })
+    const rows = resultRows(makeLegs({ ...lambdaOk, state: { ...okState, cut: 'Depth' } }, rxmOk, tmOk))
     expect(find(rows, 'λ', 'normal form')?.note).toBe('… too deep to show in full')
   })
 
   it('says nothing when the walk ran to completion', () => {
-    expect(
-      find(
-        resultRows({ lambda: lambdaOk, rxm: rxmOk, tm: tmOk, clif: CLIF_ABSENT, asm: ASM_ABSENT }),
-        'λ',
-        'normal form',
-      )?.note,
-    ).toBeUndefined()
+    expect(find(resultRows(makeLegs(lambdaOk, rxmOk, tmOk)), 'λ', 'normal form')?.note).toBeUndefined()
   })
 })
 
 describe('resultRows — total_steps is read against tmValue, not against run', () => {
   // The pair `browser.rs` pins: a finished run reports run: "Running" because the CURSOR has not moved.
   it('calls it a length when a final configuration exists', () => {
-    expect(
-      find(resultRows({ lambda: lambdaOk, rxm: rxmOk, tm: tmOk, clif: CLIF_ABSENT, asm: ASM_ABSENT }), 'TM', 'steps')
-        ?.value,
-    ).toBe('2,870 transitions')
+    expect(find(resultRows(makeLegs(lambdaOk, rxmOk, tmOk)), 'TM', 'steps')?.value).toBe('2,870 transitions')
   })
 
   it('calls it a cap when tmValue is Unfinished, even though run is identical', () => {
     const capped: TmLeg = { status: { ...tmOk.status }, value: 'Unfinished' }
-    expect(
-      find(resultRows({ lambda: lambdaOk, rxm: rxmOk, tm: capped, clif: CLIF_ABSENT, asm: ASM_ABSENT }), 'TM', 'steps')
-        ?.value,
-    ).toBe('stopped after 2,870 transitions at a cap')
+    expect(find(resultRows(makeLegs(lambdaOk, rxmOk, capped)), 'TM', 'steps')?.value).toBe(
+      'stopped after 2,870 transitions at a cap',
+    )
   })
 
   it('does not name which cap it hit', () => {
     const capped: TmLeg = { status: { ...tmOk.status }, value: 'Unfinished' }
-    expect(
-      find(resultRows({ lambda: lambdaOk, rxm: rxmOk, tm: capped, clif: CLIF_ABSENT, asm: ASM_ABSENT }), 'TM', 'steps')
-        ?.value,
-    ).not.toContain('step cap')
+    expect(find(resultRows(makeLegs(lambdaOk, rxmOk, capped)), 'TM', 'steps')?.value).not.toContain('step cap')
   })
 })
 
@@ -118,7 +114,7 @@ describe('resultRows — refusals', () => {
       value: null,
       declinedSpan: { start: 44, end: 45 },
     }
-    const rows = resultRows({ lambda: declined, rxm: rxmOk, tm: tmOk, clif: CLIF_ABSENT, asm: ASM_ABSENT })
+    const rows = resultRows(makeLegs(declined, rxmOk, tmOk))
     expect(find(rows, 'λ', 'declined')?.value).toBe('a closure assigns a variable captured from an outer scope')
     expect(find(rows, 'λ', 'normal form')).toBeUndefined()
     // The TM leg still answers — a declined backend is not a failed compile.
@@ -136,9 +132,7 @@ describe('resultRows — refusals', () => {
       },
       value: null,
     }
-    const rows = resultRows({ lambda: lambdaOk, rxm: declined, tm: tmOk, clif: CLIF_ABSENT, asm: ASM_ABSENT }).filter(
-      (r) => r.leg === 'rxm',
-    )
+    const rows = resultRows(makeLegs(lambdaOk, declined, tmOk)).filter((r) => r.leg === 'rxm')
     expect(rows).toEqual([{ leg: 'rxm', label: 'declined', value: 'too deep' }])
   })
 
@@ -153,7 +147,7 @@ describe('resultRows — refusals', () => {
       },
       value: null,
     }
-    const rows = resultRows({ lambda: lambdaOk, rxm: rxmOk, tm: declined, clif: CLIF_ABSENT, asm: ASM_ABSENT })
+    const rows = resultRows(makeLegs(lambdaOk, rxmOk, declined))
     expect(find(rows, 'TM', 'declined')?.value).toBe('the machine this program needs is too large to build')
     expect(find(rows, 'TM', 'width')).toBeUndefined()
   })
@@ -161,30 +155,24 @@ describe('resultRows — refusals', () => {
   // Capped and DepthRefused are worded differently because raising the cap helps only one of them.
   it('distinguishes the step cap from a depth refusal', () => {
     const capped: LambdaLeg = { ...lambdaOk, status: { ...lambdaOk.status, run: 'Capped' }, value: 'Unfinished' }
-    expect(
-      find(resultRows({ lambda: capped, rxm: rxmOk, tm: tmOk, clif: CLIF_ABSENT, asm: ASM_ABSENT }), 'λ', 'run')?.value,
-    ).toBe('stopped at the step cap')
+    expect(find(resultRows(makeLegs(capped, rxmOk, tmOk)), 'λ', 'run')?.value).toBe('stopped at the step cap')
 
     const deep: LambdaLeg = { ...lambdaOk, status: { ...lambdaOk.status, run: 'DepthRefused' }, value: 'Unfinished' }
-    expect(
-      find(resultRows({ lambda: deep, rxm: rxmOk, tm: tmOk, clif: CLIF_ABSENT, asm: ASM_ABSENT }), 'λ', 'run')?.value,
-    ).toBe('the term is deeper than the reducer allows')
+    expect(find(resultRows(makeLegs(deep, rxmOk, tmOk)), 'λ', 'run')?.value).toBe(
+      'the term is deeper than the reducer allows',
+    )
   })
 
   it('reports a fault as a fault rather than as an empty value', () => {
     const faulted: LambdaLeg = { ...lambdaOk, value: { Fault: { message: 'budget exhausted' } } }
-    expect(
-      find(resultRows({ lambda: faulted, rxm: rxmOk, tm: tmOk, clif: CLIF_ABSENT, asm: ASM_ABSENT }), 'λ', 'value')
-        ?.value,
-    ).toBe('fault: budget exhausted')
+    expect(find(resultRows(makeLegs(faulted, rxmOk, tmOk)), 'λ', 'value')?.value).toBe('fault: budget exhausted')
   })
 
   it('reports an undecodable normal form as an answer', () => {
     const undec: LambdaLeg = { ...lambdaOk, value: 'Undecodable' }
-    expect(
-      find(resultRows({ lambda: undec, rxm: rxmOk, tm: tmOk, clif: CLIF_ABSENT, asm: ASM_ABSENT }), 'λ', 'value')
-        ?.value,
-    ).toBe('value or its type too large or too deep to decode')
+    expect(find(resultRows(makeLegs(undec, rxmOk, tmOk)), 'λ', 'value')?.value).toBe(
+      'value or its type too large or too deep to decode',
+    )
   })
 })
 
@@ -194,31 +182,15 @@ describe('resultRows — a λ run still going', () => {
   const running: LambdaLeg = { ...lambdaOk, status: { ...lambdaOk.status, run: 'Running' } }
 
   it('does not call the term a normal form', () => {
-    expect(
-      find(
-        resultRows({ lambda: running, rxm: rxmOk, tm: tmOk, clif: CLIF_ABSENT, asm: ASM_ABSENT }),
-        'λ',
-        'normal form',
-      ),
-    ).toBeUndefined()
+    expect(find(resultRows(makeLegs(running, rxmOk, tmOk)), 'λ', 'normal form')).toBeUndefined()
   })
 
   it('labels it "term so far" instead, still showing the text', () => {
-    expect(
-      find(
-        resultRows({ lambda: running, rxm: rxmOk, tm: tmOk, clif: CLIF_ABSENT, asm: ASM_ABSENT }),
-        'λ',
-        'term so far',
-      )?.value,
-    ).toBe(okState.text)
+    expect(find(resultRows(makeLegs(running, rxmOk, tmOk)), 'λ', 'term so far')?.value).toBe(okState.text)
   })
 
   it('says the term is still reducing', () => {
-    const note = find(
-      resultRows({ lambda: running, rxm: rxmOk, tm: tmOk, clif: CLIF_ABSENT, asm: ASM_ABSENT }),
-      'λ',
-      'run',
-    )?.value
+    const note = find(resultRows(makeLegs(running, rxmOk, tmOk)), 'λ', 'run')?.value
     expect(note).toBe('still reducing')
   })
 })
@@ -244,13 +216,13 @@ describe('noSessionRows', () => {
 
 describe('resultRows — a step count of one is singular, on every leg', () => {
   it('reads one reduction, one transition and one instruction', () => {
-    const rows = resultRows({
-      lambda: { ...lambdaOk, state: { ...okState, step: 1 } },
-      rxm: { ...rxmOk, status: { ...rxmOk.status, total_steps: 1 } },
-      tm: { ...tmOk, status: { ...tmOk.status, total_steps: 1 } },
-      clif: CLIF_ABSENT,
-      asm: ASM_ABSENT,
-    })
+    const rows = resultRows(
+      makeLegs(
+        { ...lambdaOk, state: { ...okState, step: 1 } },
+        { ...rxmOk, status: { ...rxmOk.status, total_steps: 1 } },
+        { ...tmOk, status: { ...tmOk.status, total_steps: 1 } },
+      ),
+    )
     expect([
       find(rows, 'λ', 'steps')?.value,
       find(rows, 'rxm', 'steps')?.value,
@@ -259,13 +231,13 @@ describe('resultRows — a step count of one is singular, on every leg', () => {
   })
 
   it('and in a count that stopped, or goes on', () => {
-    const rows = resultRows({
-      lambda: lambdaOk,
-      rxm: { status: { ...rxmOk.status, total_steps: 1 }, value: 'Unfinished' },
-      tm: { status: { ...tmOk.status, total_steps: 1 }, value: 'Unfinished' },
-      clif: CLIF_ABSENT,
-      asm: ASM_ABSENT,
-    })
+    const rows = resultRows(
+      makeLegs(
+        lambdaOk,
+        { status: { ...rxmOk.status, total_steps: 1 }, value: 'Unfinished' },
+        { status: { ...tmOk.status, total_steps: 1 }, value: 'Unfinished' },
+      ),
+    )
     expect([find(rows, 'rxm', 'steps')?.value, find(rows, 'TM', 'steps')?.value]).toEqual([
       '1 instruction so far',
       'stopped after 1 transition at a cap',
@@ -278,11 +250,10 @@ describe('resultRows — the rxm leg', () => {
     status: { ...rxmOk.status, ...over },
     value,
   })
-  const steps = (a: RxmLeg) =>
-    find(resultRows({ lambda: lambdaOk, rxm: a, tm: tmOk, clif: CLIF_ABSENT, asm: ASM_ABSENT }), 'rxm', 'steps')?.value
+  const steps = (a: RxmLeg) => find(resultRows(makeLegs(lambdaOk, a, tmOk)), 'rxm', 'steps')?.value
 
   it('counts a finished run in instructions and shows its value', () => {
-    const rows = resultRows({ lambda: lambdaOk, rxm: rxmOk, tm: tmOk, clif: CLIF_ABSENT, asm: ASM_ABSENT })
+    const rows = resultRows(makeLegs(lambdaOk, rxmOk, tmOk))
     expect(find(rows, 'rxm', 'steps')?.value).toBe('55 instructions')
     expect(find(rows, 'rxm', 'value')?.value).toBe('42')
   })
@@ -305,20 +276,8 @@ describe('resultRows — the rxm leg', () => {
    */
   it('says a run compile stopped at a cap stopped there while the recording is short of it, and counts past it so far', () => {
     const rows = (total: number, compiled: number) =>
-      find(
-        resultRows(
-          {
-            lambda: lambdaOk,
-            rxm: rxm({ total_steps: total }, 'Unfinished'),
-            tm: tmOk,
-            clif: CLIF_ABSENT,
-            asm: ASM_ABSENT,
-          },
-          compiled,
-        ),
-        'rxm',
-        'steps',
-      )?.value
+      find(resultRows(makeLegs(lambdaOk, rxm({ total_steps: total }, 'Unfinished'), tmOk), compiled), 'rxm', 'steps')
+        ?.value
     expect(rows(5_000_000, 5_000_000), 'at the step cap').toBe('stopped after 5,000,000 instructions at a cap')
     expect(rows(1_100_009, 1_100_009), 'at a stack cap').toBe('stopped after 1,100,009 instructions at a cap')
     expect(rows(5_100_000, 5_000_000), 'past a raised step cap').toBe('5,100,000 instructions so far')
@@ -331,16 +290,13 @@ describe('resultRows — the rxm leg', () => {
   it('counts a faulted run as an end, and its value says what faulted where', () => {
     const faulted = rxm({ run: 'Ended', total_steps: 12 }, { Fault: { message: 'head of empty list at pc5' } })
     expect(steps(faulted)).toBe('12 instructions')
-    expect(
-      find(resultRows({ lambda: lambdaOk, rxm: faulted, tm: tmOk, clif: CLIF_ABSENT, asm: ASM_ABSENT }), 'rxm', 'value')
-        ?.value,
-    ).toBe('fault: head of empty list at pc5')
+    expect(find(resultRows(makeLegs(lambdaOk, faulted, tmOk)), 'rxm', 'value')?.value).toBe(
+      'fault: head of empty list at pc5',
+    )
   })
 
   it('lists the legs in order, λ then rxm then TM', () => {
-    const legs = resultRows({ lambda: lambdaOk, rxm: rxmOk, tm: tmOk, clif: CLIF_ABSENT, asm: ASM_ABSENT }).map(
-      (r) => r.leg,
-    )
+    const legs = resultRows(makeLegs(lambdaOk, rxmOk, tmOk)).map((r) => r.leg)
     expect([...new Set(legs)]).toEqual(['λ', 'rxm', 'TM'])
   })
 })
@@ -355,9 +311,7 @@ describe('clifResultRows', () => {
       status: { available: true, reason: '', run: 'Ended', cap: null, total_steps: 189 },
       value: { Value: { text: '24' } },
     }
-    const asRxm = resultRows({ lambda: lambdaOk, rxm: part, tm: tmOk, clif: CLIF_ABSENT, asm: ASM_ABSENT }).filter(
-      (r) => r.leg === 'rxm',
-    )
+    const asRxm = resultRows(makeLegs(lambdaOk, part, tmOk)).filter((r) => r.leg === 'rxm')
     expect(clifResultRows(part)).toEqual(asRxm.map((r) => ({ ...r, leg: 'clif' })))
     expect(clifResultRows(part)).toEqual([
       { leg: 'clif', label: 'steps', value: '189 instructions' },
@@ -382,7 +336,74 @@ describe('asmResultRows', () => {
       { leg: 'asm', label: 'steps', value: '189 instructions' },
       { leg: 'asm', label: 'value', value: '24' },
     ])
-    const legs = resultRows({ lambda: lambdaOk, rxm: rxmOk, tm: tmOk, clif: CLIF_ABSENT, asm: part }).map((r) => r.leg)
+    const legs = resultRows(makeLegs(lambdaOk, rxmOk, tmOk, CLIF_ABSENT, part)).map((r) => r.leg)
     expect([...new Set(legs)]).toEqual(['λ', 'rxm', 'TM', 'asm'])
+  })
+})
+
+describe('the rows of a result with several keys', () => {
+  it('lists the kinds in `LEGS` order and each kind’s keys as they came, whatever order the result names them in', () => {
+    const TM_BINARY = defaultTmKey('binary', null)
+    const CLIF_OPT = defaultClifKey('optimized')
+    const run = rxmSnapshot('Ended')
+    const legs: ResultLegs = {
+      [ASM_KEY]: run,
+      [CLIF_OPT]: run,
+      [TM_BINARY]: { ...tmOk, status: { ...tmOk.status, width: 4 } },
+      'rxm:1f': rxmOk,
+      [CLIF_KEY]: run,
+      [TM_KEY]: tmOk,
+      [LAMBDA_KEY]: lambdaOk,
+      [DEFAULT_RXM_KEY]: rxmOk,
+    }
+    expect(orderedResultKeys(legs)).toEqual([
+      LAMBDA_KEY,
+      'rxm:1f',
+      DEFAULT_RXM_KEY,
+      TM_BINARY,
+      TM_KEY,
+      CLIF_OPT,
+      CLIF_KEY,
+      ASM_KEY,
+    ])
+    const rows = resultRows(legs)
+    expect(rows.filter((r) => r.label === 'value').map((r) => r.leg)).toEqual([
+      'λ',
+      'rxm',
+      'rxm',
+      'TM',
+      'TM',
+      'clif',
+      'clif',
+      'asm',
+    ])
+    expect(rows.filter((r) => r.label === 'width').map((r) => r.value)).toEqual(['4 cells', '8 cells'])
+  })
+})
+
+/** The key a stored result names is the listing's before, until the `result` of the one chosen comes. */
+describe('a stepper leg’s part of a stored result, by its kind', () => {
+  const clif = rxmSnapshot('Running')
+  const asm = rxmSnapshot('Ended')
+  const legs = makeLegs(lambdaOk, rxmOk, tmOk, clif, asm)
+
+  it('is found under whichever key the result names, and is the absent one where it names none', () => {
+    const optimized = { [defaultClifKey('optimized')]: clif, 'asm:7ff:speed:x86-64': asm }
+    for (const named of [legs, optimized]) {
+      expect(partOf(named, 'clif')).toBe(clif)
+      expect(partOf(named, 'asm')).toBe(asm)
+    }
+    expect(partOf({ [DEFAULT_RXM_KEY]: rxmOk }, 'clif')).toBe(CLIF_ABSENT)
+    expect(partOf({ [DEFAULT_RXM_KEY]: rxmOk }, 'asm')).toBe(ASM_ABSENT)
+  })
+
+  it('leaves the readout with its kind’s rows alone, whichever key it was under', () => {
+    const rowsOf = (l: ResultLegs) => [...new Set(resultRows(l).map((r) => r.leg))]
+    expect(rowsOf(legs), 'precondition: every leg has rows').toEqual(['λ', 'rxm', 'TM', 'clif', 'asm'])
+    expect(rowsOf(withoutPart(legs, 'clif'))).toEqual(['λ', 'rxm', 'TM', 'asm'])
+    expect(rowsOf(withoutPart(legs, 'asm'))).toEqual(['λ', 'rxm', 'TM', 'clif'])
+    const optimized = { [defaultClifKey('optimized')]: clif, [ASM_KEY]: asm }
+    expect(rowsOf(withoutPart(optimized, 'clif'))).toEqual(['asm'])
+    expect(optimized[ASM_KEY], 'the result it was given stands').toBe(asm)
   })
 })

@@ -8,7 +8,8 @@ import { initSync as initMc, machineCodeExecutable, NativeRuntime } from '../../
 import type { McExecutable } from '../../bindings/McExecutable'
 import { AsmStepper, type BlinkFactory, type NativeRuntimeLike } from '../../src/asm-exec'
 import { AsmSession } from '../../src/asm-session'
-import type { AsmState } from '../../src/asm-view'
+import { type AsmState, DEFAULT_ASM_CONFIG } from '../../src/asm-view'
+import { DEFAULT_RXM_KEY, defaultAsmKey, defaultClifKey, type LegKey } from '../../src/flag-keys'
 import { LambdaTrees } from '../../src/lambda-trees'
 import type { LinkWiring } from '../../src/link-wiring'
 import { PaneCollection } from '../../src/panes'
@@ -16,17 +17,16 @@ import {
   asmFrameBytes,
   CLIF_WINDOW,
   clifFrameBytes,
-  type FirstFrames,
   type FramesReply,
   type Leg,
+  type LegFrame,
   type RecordEnd,
-  type RunReply,
   RXM_WINDOW,
   rxmFrameBytes,
   rxmRecordEnd,
 } from '../../src/protocol'
 import { createReplies } from '../../src/replies'
-import type { Session as PageSession } from '../../src/sessions'
+import { createSession, defaultLegKey, type Session as PageSession } from '../../src/sessions'
 import { type RecordLeg, type StreamHost, Streams } from '../../src/streams'
 import type { ClifState, ClifStatus, LambdaState, RxmState, RxmStatus, TmState } from '../../src/types'
 import blinkenlibFactory from '../../vendor/blink/blinkenlib.js'
@@ -74,15 +74,13 @@ function compiled(full: (typeof FULL)[number]): Session {
 /** A host that keeps every `frames` post, for one generation, failing loudly on a leg that throws. */
 function host(posts: FramesReply[]): StreamHost {
   return {
-    epoch: { lambda: 0, rxm: 0, tm: 0, clif: 0, asm: 0 } satisfies Record<Leg, number>,
+    epoch: () => 0,
     owns: (gen) => gen === GEN,
-    post: (reply: RunReply) => {
-      if (reply.kind === 'frames') posts.push(reply)
-    },
+    post: (reply) => posts.push(reply),
     yieldToEventLoop: () => new Promise<void>((resolve) => setTimeout(resolve, 0)),
     memory: () => 0,
     result: () => undefined,
-    failed: (_leg, _gen, thrown) => {
+    failed: (_key, _gen, thrown) => {
       throw thrown
     },
   }
@@ -91,6 +89,7 @@ function host(posts: FramesReply[]): StreamHost {
 /** The worker's rxm leg over `s`, written out again since `session-worker.ts` runs only as a worker. */
 function rxmLeg(s: Session): RecordLeg<'rxm', Session> {
   return {
+    key: DEFAULT_RXM_KEY,
     leg: 'rxm',
     handle: (gen) => (gen === GEN ? s : null),
     available: (x) => (x.rxmStatus() as RxmStatus).available,
@@ -106,6 +105,7 @@ function rxmLeg(s: Session): RecordLeg<'rxm', Session> {
 /** The worker's clif leg over `c`, written out again for `rxmLeg`'s reason. */
 function clifLeg(c: ClifSession): RecordLeg<'clif', ClifSession> {
   return {
+    key: defaultClifKey('as-built'),
     leg: 'clif',
     handle: (gen) => (gen === GEN ? c : null),
     available: () => true,
@@ -122,6 +122,7 @@ function clifLeg(c: ClifSession): RecordLeg<'clif', ClifSession> {
 /** The worker's asm leg over `a`, written out again for `rxmLeg`'s reason. */
 function asmLeg(a: AsmSession): RecordLeg<'asm', AsmSession> {
   return {
+    key: defaultAsmKey(DEFAULT_ASM_CONFIG),
     leg: 'asm',
     handle: (gen) => (gen === GEN ? a : null),
     available: () => true,
@@ -158,17 +159,15 @@ async function asmSession(full: (typeof FULL)[number]): Promise<AsmSession> {
 
 /** The program's session, every leg empty, as `main.ts` builds it. */
 function freshSession(): PageSession {
-  return {
-    client: fakeClient(),
-    legs: {
-      lambda: legState<LambdaState>(false, 1_000_000),
-      rxm: legState<RxmState>(true, 1_000_000),
-      tm: legState<TmState>(false, 1_000_000),
-      clif: legState<ClifState>(true, 1_000_000),
-      asm: legState<AsmState>(false, 1_000_000),
-    },
-    programs: { rxm: null, tm: null, clif: null, asm: null },
-  }
+  return createSession(fakeClient(), {
+    legs: [
+      [defaultLegKey('lambda'), legState<LambdaState>(false, 1_000_000)],
+      [DEFAULT_RXM_KEY, legState<RxmState>(true, 1_000_000)],
+      [defaultLegKey('tm'), legState<TmState>(false, 1_000_000)],
+      [defaultLegKey('clif'), legState<ClifState>(true, 1_000_000)],
+      [defaultLegKey('asm'), legState<AsmState>(false, 1_000_000)],
+    ],
+  })
 }
 
 /**
@@ -210,17 +209,16 @@ describe('an rxm run a full cap stops', () => {
   it.each(FULL)('$cap: ends, through the page, on the last step with nothing next and its write kept', async (full) => {
     const s = compiled(full)
     const posts: FramesReply[] = []
-    let first: FirstFrames | null = null
-    const none = <K extends Leg>(leg: K): RecordLeg<K, Session> => ({ ...rxmLeg(s), leg, handle: () => null }) as never
-    await new Streams(host(posts)).build(GEN, { lambda: none('lambda'), rxm: rxmLeg(s), tm: none('tm') }, (f) => {
+    let first: Record<LegKey, LegFrame[Leg] | null> | null = null
+    await new Streams(host(posts)).build(GEN, [rxmLeg(s)], (f) => {
       first = f
     })
-    const zero = (first as FirstFrames | null)?.rxm ?? null
+    const zero = ((first as Record<LegKey, LegFrame[Leg] | null> | null)?.[DEFAULT_RXM_KEY] ?? null) as RxmState | null
     expect(zero, 'precondition: compiled carries the step-0 frame').not.toBeNull()
 
     const entry = freshSession()
-    const rxm = entry.legs.rxm
-    if (rxm === undefined || zero === null) return
+    const rxm = entry.leg<'rxm'>(DEFAULT_RXM_KEY)
+    if (zero === null) return
     rxm.hist.push(zero, rxmFrameBytes(zero))
     const replies = page(entry)
     for (const reply of posts) replies.onReply(reply)
@@ -257,8 +255,7 @@ describe('a clif run a full cap stops', () => {
     const posts: FramesReply[] = []
     await new Streams(host(posts)).fresh(GEN, clifLeg(c), 0)
     const entry = freshSession()
-    const clif = entry.legs.clif
-    if (clif === undefined) return
+    const clif = entry.leg<'clif'>(defaultLegKey('clif'))
     const replies = page(entry)
     for (const reply of posts) replies.onReply(reply)
 
@@ -287,8 +284,7 @@ describe('an asm run a full cap stops', () => {
       expect(last.next, 'and it names one').not.toBeNull()
 
       const entry = freshSession()
-      const asm = entry.legs.asm
-      if (asm === undefined) throw new Error('Expected an asm leg in the page session')
+      const asm = entry.leg<'asm'>(defaultLegKey('asm'))
       const replies = page(entry)
       for (const reply of posts) replies.onReply(reply)
 

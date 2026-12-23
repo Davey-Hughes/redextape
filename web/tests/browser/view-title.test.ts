@@ -3,8 +3,7 @@ import type { AsmState } from '../../src/asm-view'
 import { LambdaPane } from '../../src/lambda-pane'
 import type { PaneEvents } from '../../src/pane-chrome'
 import { MENU_ORDER, VIEW_KINDS, VIEW_NAME, type ViewKind } from '../../src/panes'
-import type { Session } from '../../src/sessions'
-import { PaneSlot } from '../../src/sessions'
+import { createSession, defaultLegKey, PaneSlot, type Session } from '../../src/sessions'
 import type { ClifState, LambdaState, RxmState, TmState } from '../../src/types'
 import { sourceViewHeader, viewHeader } from '../../src/view-header'
 import { legState } from '../node/leg-fixture'
@@ -22,17 +21,15 @@ import { newPaneHost, rect, viewTitleOf } from './harness'
 function lambdaSession(text: string): Session {
   const lambda = legState<LambdaState>(true, 1_000_000)
   lambda.hist.push({ text, spans: new Uint8Array(), cut: null, step: 0, redex_span: null, owner: 'None' }, 1)
-  return {
-    client: fakeClient(),
-    legs: {
-      lambda,
-      rxm: legState<RxmState>(false, 1_000_000),
-      tm: legState<TmState>(false, 1_000_000),
-      clif: legState<ClifState>(false, 1_000_000),
-      asm: legState<AsmState>(false, 1_000_000),
-    },
-    programs: { rxm: null, tm: null, clif: null, asm: null },
-  }
+  return createSession(fakeClient(), {
+    legs: [
+      [defaultLegKey('lambda'), lambda],
+      [defaultLegKey('rxm'), legState<RxmState>(false, 1_000_000)],
+      [defaultLegKey('tm'), legState<TmState>(false, 1_000_000)],
+      [defaultLegKey('clif'), legState<ClifState>(false, 1_000_000)],
+      [defaultLegKey('asm'), legState<AsmState>(false, 1_000_000)],
+    ],
+  })
 }
 
 /** The term the pane is showing, read the way a user reads it. */

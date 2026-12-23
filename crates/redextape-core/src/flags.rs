@@ -14,7 +14,7 @@ pub const MAX_LINE_BYTES: usize = 512;
 pub const MAX_LINE_TOKENS: usize = 64;
 
 /// A view that accepts a flags line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum View {
     Rxm,
     Tm,
@@ -26,10 +26,28 @@ pub enum View {
 impl View {
     /// Every view that accepts a flags line, in display order.
     pub const ALL: [View; 5] = [View::Rxm, View::Tm, View::Clif, View::Llvm, View::Asm];
+
+    /// The view's lowercase name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            View::Rxm => "rxm",
+            View::Tm => "tm",
+            View::Clif => "clif",
+            View::Llvm => "llvm",
+            View::Asm => "asm",
+        }
+    }
+
+    /// The view `s` names, matched exactly.
+    #[must_use]
+    pub fn parse(s: &str) -> Option<View> {
+        Self::ALL.into_iter().find(|v| v.name() == s)
+    }
 }
 
 /// The TM `--field-width` value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FieldWidth {
     /// Let the width search choose the narrowest width that fits.
     Auto,
@@ -54,7 +72,7 @@ impl FieldWidth {
 }
 
 /// Cranelift optimization setting selected by `--cranelift-opt` or derived from the `-O` level.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CraneliftOpt {
     #[default]
     None,
@@ -62,6 +80,15 @@ pub enum CraneliftOpt {
 }
 
 impl CraneliftOpt {
+    /// The `--cranelift-opt` spelling (`"none"` or `"speed"`).
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            CraneliftOpt::None => "none",
+            CraneliftOpt::Speed => "speed",
+        }
+    }
+
     /// Parse a `--cranelift-opt` value (`"none"` or `"speed"`).
     #[must_use]
     pub fn parse(s: &str) -> Option<CraneliftOpt> {
@@ -83,7 +110,7 @@ impl CraneliftOpt {
 }
 
 /// Assembly target architecture selected by `--target`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Target {
     #[default]
     X86_64,
@@ -91,6 +118,15 @@ pub enum Target {
 }
 
 impl Target {
+    /// The `--target` spelling (`"x86-64"` or `"arm64"`).
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Target::X86_64 => "x86-64",
+            Target::Arm64 => "arm64",
+        }
+    }
+
     /// Parse a `--target` value (`"x86-64"` or `"arm64"`).
     #[must_use]
     pub fn parse(s: &str) -> Option<Target> {
@@ -106,13 +142,63 @@ impl Target {
 ///
 /// `encoding` and `field_width` stay `None` when omitted so callers such as the CLI can fall back
 /// to project configuration.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ViewFlags {
     pub opt: OptConfig,
     pub encoding: Option<EncodingKind>,
     pub field_width: Option<FieldWidth>,
     pub cranelift: CraneliftOpt,
     pub target: Target,
+}
+
+impl ViewFlags {
+    /// Canonical cache key for the rxm lowering these flags select.
+    #[must_use]
+    pub fn rxm_key(self) -> String {
+        rxm_key(self.opt)
+    }
+
+    /// Canonical cache key for `view`, resolving omitted TM settings to `Unary` and `Auto`.
+    #[must_use]
+    pub fn leg_key(self, view: View) -> String {
+        match view {
+            View::Rxm | View::Llvm => rxm_key(self.opt),
+            View::Tm => tm_key(
+                self.opt,
+                self.encoding.unwrap_or(EncodingKind::Unary),
+                self.field_width.unwrap_or(FieldWidth::Auto),
+            ),
+            View::Clif => clif_key(self.opt, self.cranelift),
+            View::Asm => asm_key(self.opt, self.cranelift, self.target),
+        }
+    }
+}
+
+/// Canonical cache key for an rxm (or LLVM) lowering.
+#[must_use]
+pub fn rxm_key(opt: OptConfig) -> String {
+    format!("rxm:{:x}", opt.bits())
+}
+
+/// Canonical cache key for a TM lowering.
+#[must_use]
+pub fn tm_key(opt: OptConfig, encoding: EncodingKind, width: FieldWidth) -> String {
+    match width {
+        FieldWidth::Auto => format!("tm:{:x}:{}:auto", opt.bits(), encoding.name()),
+        FieldWidth::Pinned(n) => format!("tm:{:x}:{}:{n}", opt.bits(), encoding.name()),
+    }
+}
+
+/// Canonical cache key for a Cranelift IR lowering.
+#[must_use]
+pub fn clif_key(opt: OptConfig, cranelift: CraneliftOpt) -> String {
+    format!("clif:{:x}:{}", opt.bits(), cranelift.name())
+}
+
+/// Canonical cache key for a native assembly lowering.
+#[must_use]
+pub fn asm_key(opt: OptConfig, cranelift: CraneliftOpt, target: Target) -> String {
+    format!("asm:{:x}:{}:{}", opt.bits(), cranelift.name(), target.name())
 }
 
 /// Why a flags line was refused. Intentionally omits `Display` so the CLI and web app each word
@@ -529,5 +615,117 @@ mod tests {
             assert!(2 * line.len() <= MAX_LINE_BYTES, "{view:?}: {} bytes", line.len());
             assert!(2 * tokens.len() <= MAX_LINE_TOKENS, "{view:?}: {} tokens", tokens.len());
         }
+    }
+
+    #[test]
+    fn view_cranelift_and_target_names_round_trip() {
+        assert_eq!(View::ALL.map(View::name), ["rxm", "tm", "clif", "llvm", "asm"]);
+        for view in View::ALL {
+            assert_eq!(View::parse(view.name()), Some(view));
+        }
+        for bad in ["Rxm", "TM", "unknown", "", " rxm"] {
+            assert_eq!(View::parse(bad), None, "{bad:?}");
+        }
+
+        for opt in [CraneliftOpt::None, CraneliftOpt::Speed] {
+            assert_eq!(CraneliftOpt::parse(opt.name()), Some(opt));
+        }
+        for bad in ["Speed", "NONE", "fast", ""] {
+            assert_eq!(CraneliftOpt::parse(bad), None, "{bad:?}");
+        }
+
+        for target in [Target::X86_64, Target::Arm64] {
+            assert_eq!(Target::parse(target.name()), Some(target));
+        }
+        for bad in ["x86_64", "ARM64", "aarch64", ""] {
+            assert_eq!(Target::parse(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn equivalent_flag_lines_produce_identical_leg_keys() {
+        let rxm_keys: Vec<_> = ["-O2 --no-opt dce", "--no-opt dce -O2", "--optimize --no-opt dce"]
+            .into_iter()
+            .map(|line| {
+                let f = ok(View::Rxm, line);
+                (f.leg_key(View::Rxm), f.rxm_key())
+            })
+            .collect();
+        for (leg, rxm) in &rxm_keys {
+            assert_eq!(leg, &rxm_keys[0].0);
+            assert_eq!(rxm, &rxm_keys[0].1);
+            assert_eq!(leg, rxm);
+        }
+
+        for line in ["", "--encoding unary", "--field-width 0", "--field-width auto"] {
+            assert_eq!(ok(View::Tm, line).leg_key(View::Tm), "tm:0:unary:auto", "{line:?}");
+        }
+
+        let llvm_o2 = ok(View::Llvm, "-O2");
+        let rxm_o2 = ok(View::Rxm, "-O2");
+        assert_eq!(llvm_o2.leg_key(View::Llvm), rxm_o2.leg_key(View::Rxm));
+        assert_eq!(llvm_o2.rxm_key(), rxm_o2.rxm_key());
+        assert_eq!(llvm_o2.leg_key(View::Llvm), llvm_o2.rxm_key());
+        assert_ne!(rxm_o2.opt.bits(), OptConfig::default().bits());
+        assert_eq!(rxm_key(rxm_o2.opt), format!("rxm:{:x}", rxm_o2.opt.bits()));
+        assert_eq!(tm_key(OptConfig::default(), EncodingKind::Binary, FieldWidth::Pinned(8)), "tm:0:binary:8");
+        assert_eq!(clif_key(OptConfig::default(), CraneliftOpt::Speed), "clif:0:speed");
+        assert_eq!(asm_key(OptConfig::default(), CraneliftOpt::None, Target::Arm64), "asm:0:none:arm64");
+    }
+
+    #[test]
+    fn distinct_effective_flags_produce_distinct_leg_keys() {
+        use std::collections::{BTreeSet, HashSet};
+
+        fn assert_all_distinct(keys: &[String], label: &str) {
+            let unique: HashSet<&str> = keys.iter().map(String::as_str).collect();
+            assert_eq!(unique.len(), keys.len(), "{label}: {keys:?}");
+        }
+
+        for view in [View::Rxm, View::Tm] {
+            let keys: Vec<_> = ["-O0", "-O2", "-O2 --no-opt live-frames"]
+                .into_iter()
+                .map(|line| ok(view, line).leg_key(view))
+                .collect();
+            assert_all_distinct(&keys, &format!("{view:?} opt levels"));
+        }
+
+        let tm_keys: Vec<_> = [
+            "--encoding unary --field-width auto",
+            "--encoding binary --field-width auto",
+            "--encoding unary --field-width 8",
+            "--encoding binary --field-width 8",
+        ]
+        .into_iter()
+        .map(|line| ok(View::Tm, line).leg_key(View::Tm))
+        .collect();
+        assert_all_distinct(&tm_keys, "Tm encoding and width");
+
+        for view in [View::Clif, View::Asm] {
+            let keys: Vec<_> = ["--cranelift-opt none", "--cranelift-opt speed"]
+                .into_iter()
+                .map(|line| ok(view, line).leg_key(view))
+                .collect();
+            assert_all_distinct(&keys, &format!("{view:?} cranelift"));
+        }
+
+        let asm_target_keys: Vec<_> = ["--target x86-64", "--target arm64"]
+            .into_iter()
+            .map(|line| ok(View::Asm, line).leg_key(View::Asm))
+            .collect();
+        assert_all_distinct(&asm_target_keys, "Asm targets");
+
+        let flags =
+            [ok(View::Asm, ""), ok(View::Asm, "-O2 --target arm64"), ok(View::Tm, "--encoding binary --field-width 8")];
+        let btree_flags: BTreeSet<ViewFlags> = flags.into_iter().collect();
+        let hash_flags: HashSet<ViewFlags> = flags.into_iter().collect();
+        assert_eq!(btree_flags.len(), 3);
+        assert_eq!(hash_flags.len(), 3);
+
+        let opts = [OptConfig::default(), OptConfig::for_level(OptLevel::O1), OptConfig::for_level(OptLevel::O2)];
+        let btree_opts: BTreeSet<OptConfig> = opts.into_iter().collect();
+        let hash_opts: HashSet<OptConfig> = opts.into_iter().collect();
+        assert_eq!(btree_opts.len(), 3);
+        assert_eq!(hash_opts.len(), 3);
     }
 }

@@ -1,7 +1,9 @@
 import { commands } from 'vitest/browser'
+import type { AsmConfig } from '../../src/asm-view'
 import type { ClifHandle } from '../../src/clif-loader'
+import { legOfKey } from '../../src/flag-keys'
 import type { LanguageId } from '../../src/lsp-protocol'
-import type { FramesReply, Listing, RunReply, RunRequest } from '../../src/protocol'
+import type { FramesReply, LegWant, Listing, RunReply, RunRequest } from '../../src/protocol'
 import CAPPED_WORKER from './capped-session-worker.ts?worker&url'
 import { chargedOf, fillEndIn, host } from './harness'
 
@@ -232,6 +234,58 @@ export function capSessionWorkers(): { restore(): void } {
     },
   }
 }
+
+export const clifListingOf = (want: LegWant | undefined): Listing | null =>
+  want === undefined ? null : want.flags.includes('speed') ? 'optimized' : 'as-built'
+
+export const asmConfigOf = (want: LegWant | undefined): AsmConfig | null =>
+  want === undefined
+    ? null
+    : {
+        emitter: want.emitter ?? 'clif',
+        target: want.flags.includes('arm64') ? 'arm64' : 'x86-64',
+        listing: want.flags.includes('speed') ? 'optimized' : 'as-built',
+      }
+
+export const compileClif = (req: Extract<RunRequest, { kind: 'compile' }> | undefined): Listing | null =>
+  clifListingOf(req?.legs.find((w) => w.view === 'clif'))
+
+export const compileAsm = (req: Extract<RunRequest, { kind: 'compile' }> | undefined): AsmConfig | null =>
+  asmConfigOf(req?.legs.find((w) => w.view === 'asm'))
+
+export const compileTmEncoding = (req: Extract<RunRequest, { kind: 'compile' }> | undefined): string => {
+  const flags = req?.legs.find((w) => w.view === 'tm')?.flags ?? ''
+  return /--encoding\s+(\S+)/.exec(flags)?.[1] ?? ''
+}
+
+type ViewRequestEntry = {
+  readonly kind: 'ensure-leg' | 'drop-leg'
+  readonly gen: number
+  readonly epoch: number
+  readonly listing: Listing | null
+  readonly config: AsmConfig | null
+}
+
+export const viewRequestsOf = (heard: readonly Heard[], view: 'clif' | 'asm'): ViewRequestEntry[] =>
+  heard.flatMap((h): ViewRequestEntry[] => {
+    if (!('request' in h)) return []
+    const r = h.request
+    if (r.kind === 'ensure-leg' && r.want.view === view) {
+      return [
+        {
+          kind: 'ensure-leg',
+          gen: r.gen,
+          epoch: r.epoch ?? 0,
+          listing: view === 'clif' ? clifListingOf(r.want) : null,
+          config: view === 'asm' ? asmConfigOf(r.want) : null,
+        },
+      ]
+    }
+    if (r.kind === 'drop-leg' && legOfKey(r.key) === view) {
+      return [{ kind: 'drop-leg', gen: r.gen, epoch: -1, listing: null, config: null }]
+    }
+    return []
+  })
 
 /** The requests of `kind` in `heard`, in order. */
 export const requestsOf = <K extends RunRequest['kind']>(

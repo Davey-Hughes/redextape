@@ -1,5 +1,6 @@
 import { canRecordFurther } from './controls'
 import type { FieldWidth } from './field-width'
+import { DEFAULT_RXM_KEY, type LegKey } from './flag-keys'
 import type { LinkWiring } from './link-wiring'
 import { isLinkedLeg, LINKED } from './linked-legs'
 import type { LlvmIr } from './llvm-ir'
@@ -79,8 +80,8 @@ export function createTransport(deps: {
    * the ring stops following, and a `stop` goes to the worker while it holds the leg's recording, as `restart` says
    * when; after a recompile the new generation's build ended the run.
    */
-  const endRun = (leg: LegState<unknown>, l: Leg, client: SessionClient): void => {
-    if (leg.running && leg.gen === client.gen) client.stop(l, leg.epoch)
+  const endRun = (leg: LegState<unknown>, key: LegKey, client: SessionClient): void => {
+    if (leg.running && leg.gen === client.gen) client.stop(key, leg.epoch)
     if (leg.running || leg.runAfterHold) leg.hist.follow(false)
     leg.running = false
     delete leg.runAfterHold
@@ -124,7 +125,7 @@ export function createTransport(deps: {
       [click.event]: (row: number | null) => {
         const state = slot.resolve(session)
         if (isLegHeld(state) && state.gen !== session.client.gen) return
-        click.link(linkWiring(), row)
+        click.link(linkWiring(), row, slot.key)
       },
     }
   }
@@ -133,9 +134,9 @@ export function createTransport(deps: {
    * The program's LLVM IR as every view is handed it: arrows over `LlvmIr`'s methods, so that a pane can call each one
    * apart from the object without losing its `this`.
    */
-  const llvmOf = (llvm: NonNullable<typeof deps.llvm>): NonNullable<PaneEvents['llvm']> => ({
+  const llvmOf = (llvm: NonNullable<typeof deps.llvm>, slot: PaneSlot<Leg>): NonNullable<PaneEvents['llvm']> => ({
     load: () => llvm.load(),
-    want: () => llvm.want(),
+    want: () => llvm.want(slot.rxmKey ?? DEFAULT_RXM_KEY, ''),
     retry: () => llvm.retry(),
   })
 
@@ -160,11 +161,11 @@ export function createTransport(deps: {
     ...(deps.asmConfig !== undefined ? { asmConfig: deps.asmConfig } : {}),
     ...(deps.asmIntent !== undefined ? { asmIntent: deps.asmIntent } : {}),
     ...(deps.asmRetry !== undefined ? { asmRetry: deps.asmRetry } : {}),
-    ...(deps.llvm !== undefined ? { llvm: llvmOf(deps.llvm) } : {}),
+    ...(deps.llvm !== undefined ? { llvm: llvmOf(deps.llvm, slot) } : {}),
     legReason: () => slot.resolve(session).status.reason,
     back: () => {
       const leg = taken(slot)
-      endRun(leg, slot.leg, session.client)
+      endRun(leg, slot.key, session.client)
       pause(leg)
       leg.hist.back()
       draw()
@@ -176,13 +177,13 @@ export function createTransport(deps: {
       // comment. Following stops first, so that the frames after that step leave the head on it.
       const leg = taken(slot)
       const { client } = session
-      endRun(leg, slot.leg, client)
+      endRun(leg, slot.key, client)
       pause(leg)
       // **ON A HELD RING IT ASKS FOR NOTHING**, as `restart` says, but owes the step where `done` is `null`, so that
       // `▶` waits through the hold as `⏭` does; the hold's first frames empty the ring and drop it.
       if (!leg.hist.forward()) {
         const asks = !isLegHeld(leg) && canRecordFurther(leg.done, client.awaitingRun)
-        if (asks) client.extend(slot.leg, leg.epoch)
+        if (asks) client.extend(slot.key, leg.epoch)
         if (leg.done === null || asks) {
           leg.hist.follow(false)
           leg.hist.awaitStep()
@@ -199,11 +200,11 @@ export function createTransport(deps: {
       const { client } = session
       pause(leg)
       const sameGen = !client.awaitingRun && leg.gen === client.gen
-      if (sameGen && (leg.running || leg.runAfterHold)) endRun(leg, slot.leg, client)
+      if (sameGen && (leg.running || leg.runAfterHold)) endRun(leg, slot.key, client)
       else if (sameGen && isLegHeld(leg)) leg.runAfterHold = true
       else {
-        endRun(leg, slot.leg, client)
-        if (!(leg.done === null && startRun(leg, slot.leg, client, null, deps.heads)))
+        endRun(leg, slot.key, client)
+        if (!(leg.done === null && startRun(leg, slot.key, client, null, deps.heads)))
           leg.hist.seek(leg.hist.length - 1)
       }
       draw()
@@ -218,7 +219,7 @@ export function createTransport(deps: {
     // under its cap, at which the player stops it.
     play: () => {
       const leg = taken(slot)
-      endRun(leg, slot.leg, session.client)
+      endRun(leg, slot.key, session.client)
       play(leg)
     },
     // **A REWIND ONLY WHERE A SEEK CANNOT REACH STEP 0 AND THE WORKER CAN ANSWER ONE** (hidden-recording spec §6). The
@@ -234,9 +235,9 @@ export function createTransport(deps: {
       // recording a switch replaced.
       if (leg.hist.evicted && leg.gen === client.gen && !isLegHeld(leg)) {
         rewindLeg(leg)
-        client.rewind(slot.leg, leg.epoch)
+        client.rewind(slot.key, leg.epoch)
       } else {
-        endRun(leg, slot.leg, client)
+        endRun(leg, slot.key, client)
         leg.hist.toStart()
       }
       draw()
@@ -244,7 +245,7 @@ export function createTransport(deps: {
     extend: () => {
       const leg = taken(slot)
       // NOT ON A HELD RING, as `restart` says.
-      if (!isLegHeld(leg)) session.client.extend(slot.leg, leg.epoch)
+      if (!isLegHeld(leg)) session.client.extend(slot.key, leg.epoch)
     },
     ...linkedRowClick(slot),
     // OMITTED ENTIRELY ON THE TM LEG, mirroring `linkedRowClick` above — `PaneEvents.linkLambda` is

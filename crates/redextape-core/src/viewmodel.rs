@@ -389,9 +389,9 @@ pub struct ResultCells {
 /// from one printer — `SourceMap::tm_listing` is built the same way — so the rxm view's line `pc5` and the
 /// TM view's instruction 5 cannot read differently (spec §5.2).
 ///
-/// **NO OWNERS.** Each instruction's Core node reaches JavaScript in `LinkIndex::rxm_owner`, beside
-/// `tm_owner`, for the reason `LinkIndex`'s own doc gives for one struct rather than an accessor per leg:
-/// every leg's owners must come from one compile. `TmProgram` carries no owners for the same reason.
+/// **NO OWNERS.** Each instruction's Core node reaches JavaScript in a column of its own beside the program:
+/// `LinkIndex::rxm_owner`, or the same column of one flag set's leg. Every leg's owners must come from one
+/// compile, as `LinkIndex`'s own doc says. `TmProgram` carries no owners for the same reason.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -998,11 +998,11 @@ fn words(pairs: &[(u64, WordTag)]) -> Vec<RxmWord> {
 /// see `LambdaState`'s doc. A consumer must not use `lambda_nodes` against any term but the one
 /// `lambda_text` holds.
 ///
-/// **ONE STRUCT RATHER THAN AN ACCESSOR PER LEG**, because every leg must come from ONE compile. An
-/// accessor per leg would be a chance per leg to hold one program's source index beside another
-/// program's lambda index; the `NodeId`s would resolve, most of them to the wrong construct, and nothing
-/// would notice. That is the failure `SourceMap` is shaped to remove by offering no `with_source` setter,
-/// applied at the boundary instead of inside the map.
+/// **ONE STRUCT, because every leg must come from ONE compile.** Read apart, one program's source index could
+/// be held beside another program's lambda index; the `NodeId`s would resolve, most of them to the wrong
+/// construct, and nothing would notice. That is the failure `SourceMap` is shaped to remove by offering no
+/// `with_source` setter, applied at the boundary instead of inside the map. The owner columns of a flag set's
+/// leg are read apart, off the session that built this, which holds one compile.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LinkIndex {
@@ -1057,6 +1057,40 @@ pub struct LinkIndex {
     pub rxm_owner: Vec<i32>,
 }
 
+/// Encodes each state's owning Core node as `i32` (`-1` for no owner), returning an empty vec if any
+/// owner id overflows `i32` rather than wrapping onto the `-1` sentinel.
+//
+// `collect::<Option<Vec<i32>>>()` short-circuits to `None` the instant one owner overflows `i32`,
+// discarding earlier entries — never a vec with some real owners and one lie. That `None` becomes the empty vec a
+// declined program gets: no owner info, not wrong owner info. See `LinkIndex::tm_owner`'s doc for why `-1` must not
+// be the fallback on overflow.
+#[must_use]
+pub fn encode_tm_owners(program: &TmProgram, tm_name_to_node: &BTreeMap<String, NodeId>) -> Vec<i32> {
+    program
+        .states
+        .iter()
+        .map(|s| match tm_name_to_node.get(&s.name).copied() {
+            None => Some(-1),
+            Some(n) => i32::try_from(n).ok(),
+        })
+        .collect::<Option<Vec<i32>>>()
+        .unwrap_or_default()
+}
+
+/// Encodes each instruction's owning Core node as `i32` (`-1` for no owner), returning an empty vec if
+/// any owner id overflows `i32`, by the same all-or-nothing rule as `encode_tm_owners`.
+#[must_use]
+pub fn encode_rxm_owners(owners: &[Option<NodeId>]) -> Vec<i32> {
+    owners
+        .iter()
+        .map(|owner| match owner {
+            None => Some(-1),
+            Some(n) => i32::try_from(*n).ok(),
+        })
+        .collect::<Option<Vec<i32>>>()
+        .unwrap_or_default()
+}
+
 impl LinkIndex {
     /// Build every leg from one compile.
     ///
@@ -1085,32 +1119,8 @@ impl LinkIndex {
             Some(t) => print_lambda_linked(t, byte_budget, depth_cap, &map.node_to_lambda),
         };
         let source_nodes = map.node_to_source.iter().map(|(id, span)| (*span, *id)).collect();
-        // `collect::<Option<Vec<i32>>>()` SHORT-CIRCUITS TO `None` THE INSTANT ONE STATE'S OWNER
-        // OVERFLOWS `i32`, discarding whatever entries the walk had already produced for other states —
-        // never a vec with some real owners and one lie. That `None` then falls into the exact
-        // `unwrap_or_default` a declined program already used, so an id too big to represent is treated
-        // as no different from "the TM backend declined this program": no owner info, not wrong owner
-        // info. See `tm_owner`'s own doc for why `-1` specifically must not be the fallback here.
-        let tm_owner = program
-            .and_then(|p| {
-                p.states
-                    .iter()
-                    .map(|s| match map.tm_owner(&s.name) {
-                        None => Some(-1),
-                        Some(n) => i32::try_from(n).ok(),
-                    })
-                    .collect::<Option<Vec<i32>>>()
-            })
-            .unwrap_or_default();
-        let rxm_owner = map
-            .rxm_owner
-            .iter()
-            .map(|owner| match owner {
-                None => Some(-1),
-                Some(n) => i32::try_from(*n).ok(),
-            })
-            .collect::<Option<Vec<i32>>>()
-            .unwrap_or_default();
+        let tm_owner = program.map_or_default(|p| encode_tm_owners(p, &map.tm_name_to_node));
+        let rxm_owner = encode_rxm_owners(&map.rxm_owner);
         LinkIndex { lambda_text, lambda_spans, lambda_cut, lambda_nodes, source_nodes, tm_owner, rxm_owner }
     }
 }

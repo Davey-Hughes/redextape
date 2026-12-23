@@ -1121,11 +1121,16 @@ fn the_rxm_leg_crosses_the_boundary() {
 
     let no_boxes = rxm_window(1, 1, 1, 1, 1, 1);
     Reflect::delete_property(no_boxes.unchecked_ref::<Object>(), &JsValue::from_str("boxes")).unwrap();
-    let f: Function = get(&session, "rxmState").unchecked_into();
-    for bad in [JsValue::from_str("64"), no_boxes] {
-        let args = Array::new();
-        args.push(&bad);
-        assert!(Reflect::apply(&f, &session, &args).is_err(), "rxmState must refuse {bad:?}");
+    // Each method's own name leads its error: the leg's key is what tells `rxmStateFor`'s caller from `rxmState`'s.
+    let key = call(&session, "ensureRxmFor", &[JsValue::from_str("rxm"), JsValue::from_str("")]);
+    for (method, before) in [("rxmState", vec![]), ("rxmStateFor", vec![key])] {
+        let f: Function = get(&session, method).unchecked_into();
+        for bad in [JsValue::from_str("64"), no_boxes.clone()] {
+            let args: Array = before.iter().chain([&bad]).collect();
+            let thrown = Reflect::apply(&f, &session, &args).expect_err("a malformed window must be refused");
+            let text = thrown.as_string().expect("the refusal is a string");
+            assert!(text.starts_with(&format!("{method}: not an RxmWindow: ")), "{method} refused {bad:?} with {text}");
+        }
     }
 }
 
@@ -1280,4 +1285,66 @@ fn compile_with_caps_stops_the_rxm_leg_at_each_full_cap() {
         let status = call(&session, "rxmStatus", &[]);
         assert_eq!(get(&status, "cap").as_string().as_deref(), Some(cap), "{cap}");
     }
+}
+
+/// Keyed exports (`parseFlags`, `compileCore`, `baseLinkIndex`, `ensureRxmFor`, `ensureTm`,
+/// `rxmOwnerFor`, `tmOwnerFor`, `clifInputFor`, `dropRxm`, `dropTm`) cross cleanly in Chrome.
+#[wasm_bindgen_test]
+fn keyed_compile_core_and_flags_cross_the_boundary() {
+    let ok = redextape_wasm::parse_flags("tm", "-O2 --encoding binary --field-width 16").expect("parseFlags ok");
+    assert_eq!(get(&ok, "ok"), JsValue::TRUE);
+    assert_eq!(get(&ok, "encoding").as_string().as_deref(), Some("binary"));
+    assert_eq!(num(&ok, "field_width"), 16.0);
+    assert_eq!(get(&ok, "opt_bits").js_typeof().as_string().as_deref(), Some("number"));
+    assert!(get(&ok, "key").as_string().is_some_and(|k| k.ends_with(":binary:16")));
+
+    let bad = redextape_wasm::parse_flags("rxm", "--encoding binary").expect("parseFlags err object");
+    assert!(!bad.is_instance_of::<js_sys::Map>(), "parseFlags must return a plain object, not a Map");
+    assert_eq!(get(&bad, "ok"), JsValue::FALSE);
+    assert_eq!(get(&bad, "kind").as_string().as_deref(), Some("NotTaken"));
+    assert_eq!(get(&bad, "flag").as_string().as_deref(), Some("--encoding"));
+    assert_eq!(get(&bad, "view").as_string().as_deref(), Some("rxm"));
+
+    let auto = redextape_wasm::parse_flags("tm", "--field-width auto").expect("parseFlags auto ok");
+    assert_eq!(get(&auto, "ok"), JsValue::TRUE);
+    assert_eq!(get(&auto, "encoding"), JsValue::NULL);
+    assert_eq!(get(&auto, "field_width"), JsValue::NULL);
+
+    let out = redextape_wasm::compile_core(include_str!("../../../web/src/examples/fact.rxt"), None, None)
+        .expect("compileCore must not throw");
+    let diagnostics: Array = get(&out, "diagnostics").unchecked_into();
+    assert_eq!(diagnostics.length(), 0);
+    let session = get(&out, "session");
+    assert!(!session.is_null());
+
+    let base = call(&session, "baseLinkIndex", &[JsValue::from_f64(65_536.0)]);
+    assert_eq!(get(&base, "tmOwner").unchecked_into::<js_sys::Int32Array>().length(), 0);
+    assert_eq!(get(&base, "rxmOwner").unchecked_into::<js_sys::Int32Array>().length(), 0);
+
+    let rxm_key = call(&session, "ensureRxmFor", &[JsValue::from_str("llvm"), JsValue::from_str("-O2")])
+        .as_string()
+        .expect("rxm key string");
+    let tm_key =
+        call(&session, "ensureTm", &[JsValue::from_str("-O2 --encoding binary")]).as_string().expect("tm key string");
+
+    let rxm_owners: js_sys::Int32Array = call(&session, "rxmOwnerFor", &[JsValue::from_str(&rxm_key)]).unchecked_into();
+    let tm_owners: js_sys::Int32Array = call(&session, "tmOwnerFor", &[JsValue::from_str(&tm_key)]).unchecked_into();
+    assert!(rxm_owners.length() > 0);
+    assert!(tm_owners.length() > 0);
+    assert!(!call(&session, "clifInputFor", &[JsValue::from_str(&rxm_key)]).is_null());
+
+    call(&session, "dropRxm", &[JsValue::from_str(&rxm_key)]);
+    assert!(call(&session, "clifInputFor", &[JsValue::from_str(&rxm_key)]).is_null());
+    assert_eq!(call(&session, "stepTmFor", &[JsValue::from_str(&tm_key)]), JsValue::TRUE);
+    call(&session, "dropTm", &[JsValue::from_str(&tm_key)]);
+    assert_eq!(
+        call(&session, "tmOwnerFor", &[JsValue::from_str(&tm_key)]).unchecked_into::<js_sys::Int32Array>().length(),
+        0
+    );
+
+    let ensure_rxm: Function = get(&session, "ensureRxmFor").unchecked_into();
+    let tm_args = Array::new();
+    tm_args.push(&JsValue::from_str("tm"));
+    tm_args.push(&JsValue::from_str(""));
+    assert!(Reflect::apply(&ensure_rxm, &session, &tm_args).is_err(), "ensureRxmFor must refuse view tm");
 }

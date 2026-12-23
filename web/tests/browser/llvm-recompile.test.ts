@@ -2,8 +2,10 @@ import type { EditorView } from '@codemirror/view'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { EXAMPLES } from '../../src/examples'
+import { DEFAULT_RXM_KEY } from '../../src/flag-keys'
 import { LLVM_COPY } from '../../src/llvm-view'
 import type { RunReply } from '../../src/protocol'
+import { hearSessionWorkers, requestsOf } from './clif-fixture'
 import {
   compile,
   encodingGroups,
@@ -63,6 +65,7 @@ const hold = (worker: Worker, e: MessageEvent): void => {
 }
 
 let view: EditorView
+let hearing: ReturnType<typeof hearSessionWorkers>
 /** The llvm view's host, **FOUND BY ITS KIND**: shown again after it was hidden, the view is under a new leaf id. */
 const llvm = () => document.querySelector<HTMLElement>('#views section.pane[data-kind="llvm"]') as HTMLElement
 const lists = (): boolean => llvm().querySelector('.clif-row') !== null
@@ -95,12 +98,14 @@ beforeAll(async () => {
       return worker
     },
   })
+  hearing = hearSessionWorkers()
   storeWorkspace(SOURCE_AND_LLVM)
   await mountAt(1280, 896)
   view = await (await import('../../src/main')).ready
 }, 30_000)
 
 afterAll(() => {
+  hearing.restore()
   globalThis.Worker = PageWorker
 })
 
@@ -209,6 +214,39 @@ describe('an llvm view across a recompile', () => {
     CASE_MS,
   )
 
+  /**
+   * **A VIEW TOGGLED OFF HAS THE PAGE TELL THE WORKER TO DROP ITS ASK**, which then answers nothing for it
+   * (`llvm-worker.test.ts`), so the view back on the page has to ask again. The replies are held until it has, since
+   * the worker can write the module before the press comes.
+   */
+  it(
+    'lists the module of a view toggled off while it was asked for, once the view is back',
+    async () => {
+      const fact = await listed(FACT)
+      held = []
+      try {
+        await compile(view, MAP_FOLD)
+        const gen = requestsOf(hearing.heard, 'compile').at(-1)?.gen
+        const asks = () => requestsOf(hearing.heard, 'llvm').filter((r) => r.gen === gen).length
+        const drops = requestsOf(hearing.heard, 'drop-leg').length
+        await until(() => asks() === 1, 'the module asked for')
+        await userEvent.click(toggle('llvm'))
+        await until(() => llvm() === null, 'the llvm view off the page')
+        expect(requestsOf(hearing.heard, 'drop-leg').slice(drops), 'the worker told to drop the ask').toEqual([
+          { kind: 'drop-leg', gen, key: `llvm:${DEFAULT_RXM_KEY}` },
+        ])
+        await userEvent.click(toggle('llvm'))
+        await until(() => asks() === 2, 'the view, back on the page, to ask again')
+        await until(() => (held?.length ?? 0) > 0, 'the module written and held back')
+      } finally {
+        for (const h of held ?? []) h.hand()
+        held = null
+      }
+      await until(() => lists() && !busy() && drawn() !== fact, 'the llvm view to list map-fold’s module', MODULE_MS)
+    },
+    CASE_MS,
+  )
+
   it(
     'lists no module once the program is one the rxm leg cannot run',
     async () => {
@@ -233,7 +271,7 @@ describe('an llvm view across a recompile', () => {
     'lists no module once the worker throws on the compile',
     async () => {
       await listed(FACT)
-      // AN ENCODING NO TM VIEW OFFERS, chosen as `app.test.ts` chooses one: the worker's `compile` throws for it and
+      // AN ENCODING NO TM VIEW OFFERS, chosen as `app.test.ts` chooses one: the worker's `ensureTm` throws for it and
       // answers `worker-error`. The encoding is chosen in a TM view's `⋯` menu, so the case shows one.
       await userEvent.click(toggle('tm'))
       await until(() => encodingGroups().length > 0, 'precondition: a TM view’s encoding group')

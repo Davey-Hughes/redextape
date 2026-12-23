@@ -77,7 +77,10 @@ it('lists the program once a load the toggle asks for follows a failed one', asy
   const asked = ear.heard
     .slice(mark)
     .flatMap((h) =>
-      'request' in h && (h.request.kind === 'clif-load' || h.request.kind === 'clif') ? [h.request.kind] : [],
+      'request' in h &&
+      (h.request.kind === 'clif-load' || (h.request.kind === 'ensure-leg' && h.request.want.view === 'clif'))
+        ? [h.request.kind]
+        : [],
     )
-  expect(asked, 'what the rest on the toggle asked the worker for, in order').toEqual(['clif-load', 'clif'])
+  expect(asked, 'what the rest on the toggle asked the worker for, in order').toEqual(['clif-load', 'ensure-leg'])
 }, 30_000)

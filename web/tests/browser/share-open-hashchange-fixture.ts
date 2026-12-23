@@ -1,8 +1,10 @@
 import type { EditorView } from '@codemirror/view'
 import { fieldWidths } from '../../../pkg/redextape_wasm.js'
 import { PROGRAM_STORAGE_KEY, parseProgram, serializeProgram } from '../../src/program-store'
+import type { RunRequest } from '../../src/protocol'
 import type { SharePayload } from '../../src/share-link'
 import { defaultWorkspace, PRESETS, serializeWorkspace } from '../../src/workspace'
+import { compileTmEncoding } from './clif-fixture'
 import { readout, SHELL, stateIdle, until } from './harness'
 
 /**
@@ -55,8 +57,8 @@ export async function postedSince(
  */
 export async function mountOn(encoding: string): Promise<EditorView> {
   Worker.prototype.postMessage = function (this: Worker, message: unknown, options?: unknown) {
-    const m = message as { kind?: string; src?: string; encoding?: string } | null
-    if (m?.kind === 'compile') runs.push({ src: m.src ?? '', encoding: m.encoding ?? '' })
+    const m = message as Extract<RunRequest, { kind: 'compile' }> | null
+    if (m?.kind === 'compile') runs.push({ src: m.src ?? '', encoding: compileTmEncoding(m) })
     ;(post as (this: Worker, m: unknown, o?: unknown) => void).call(this, message, options)
   }
   localStorage.setItem(PROGRAM_STORAGE_KEY, serializeProgram({ text: PAGE, encoding }))

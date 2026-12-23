@@ -1,6 +1,7 @@
 import type { EditorView } from '@codemirror/view'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { commands, page, userEvent } from 'vitest/browser'
+import { legOfKey } from '../../src/flag-keys'
 import { n } from '../../src/format'
 import { EXTEND_STEPS } from '../../src/protocol'
 import { encodeLink } from '../../src/share-link'
@@ -115,7 +116,7 @@ describe('asm step cap and terminal stack/heap caps', () => {
       await userEvent.click(extend())
       await until(
         () =>
-          requestsOf(ear.heard.slice(extendMark), 'extend').some((r) => r.leg === 'asm') &&
+          requestsOf(ear.heard.slice(extendMark), 'extend').some((r) => legOfKey(r.key) === 'asm') &&
           repliesOf(ear.heard.slice(extendMark), 'frames').some((r) => r.leg === 'asm' && r.done === 'ended') &&
           extend().hidden === true,
         'asm resumed past step cap to ended',

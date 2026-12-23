@@ -1,6 +1,7 @@
 import type { EditorView } from '@codemirror/view'
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import { commands, page, userEvent } from 'vitest/browser'
+import { legOfKey } from '../../src/flag-keys'
 import type { LayoutNode } from '../../src/layout'
 import { encodeLink } from '../../src/share-link'
 import { defaultWorkspace, serializeWorkspace } from '../../src/workspace'
@@ -17,6 +18,7 @@ import {
   requestsOf,
   THROWN,
   throwing,
+  viewRequestsOf,
 } from './clif-fixture'
 import { compile, controlName, frame, host, noticeText, PREFIX, resultsText, SHELL, stepTextOf, until } from './harness'
 
@@ -67,8 +69,11 @@ it('takes the CLIF leg out of the readout when its stepper throws as ⏭ runs it
   await userEvent.keyboard(PREFIX)
   await userEvent.keyboard('5')
   await until(() => host('clif-0') !== null, 'the view keys and 5 to show a CLIF view')
-  await until(() => requestsOf(ear.heard.slice(mark), 'clif').length > 0, 'the clif request 5 posts')
-  const epoch = requestsOf(ear.heard.slice(mark), 'clif')[0]?.epoch ?? -1
+  await until(
+    () => viewRequestsOf(ear.heard.slice(mark), 'clif').some((r) => r.kind === 'ensure-leg'),
+    'the clif request 5 posts',
+  )
+  const epoch = viewRequestsOf(ear.heard.slice(mark), 'clif').find((r) => r.kind === 'ensure-leg')?.epoch ?? -1
   await until(() => clifFilled(ear.heard.slice(mark), epoch), "the CLIF leg's first fill")
   expect(
     Math.max(...clifSteps(ear.heard.slice(mark), epoch)),
@@ -119,7 +124,7 @@ it("runs a link's CLIF position no more once the stepper throws on the run to it
   await until(() => ear.heard.slice(mark).some(isRefusal), "the throw's clif-listing")
   const refused = mark + ear.heard.slice(mark).findIndex(isRefusal)
   expect(
-    requestsOf(ear.heard.slice(mark, refused), 'run').map((r) => [r.leg, r.to]),
+    requestsOf(ear.heard.slice(mark, refused), 'run').map((r) => [legOfKey(r.key), r.to]),
     "precondition: the link's run to its CLIF position, before the throw",
   ).toEqual([['clif', past]])
   // THE RUN A KEPT POSITION WOULD ASK FOR IS POSTED IN THE TASK TAKING THE THROW'S REPLY, before `caughtUp`'s answer.
@@ -152,7 +157,7 @@ it('stops ⏵ on a CLIF view when its stepper throws, so the listing chosen next
   for (let i = 0; i < 3; i++) await frame()
   expect(
     requestsOf(ear.heard.slice(thrown), 'head')
-      .filter((h) => h.leg === 'clif')
+      .filter((h) => legOfKey(h.key) === 'clif')
       .map((h) => h.playing),
     "the CLIF leg's head reports from the throw on",
   ).toEqual([false])
@@ -161,8 +166,11 @@ it('stops ⏵ on a CLIF view when its stepper throws, so the listing chosen next
   await userEvent.click(
     clif().querySelector('.view-actions [role="radiogroup"] button[data-value="optimized"]') as HTMLButtonElement,
   )
-  await until(() => requestsOf(ear.heard.slice(picked), 'clif').length > 0, 'the clif request the pick posts')
-  const epoch = requestsOf(ear.heard.slice(picked), 'clif')[0]?.epoch ?? -1
+  await until(
+    () => viewRequestsOf(ear.heard.slice(picked), 'clif').some((r) => r.kind === 'ensure-leg'),
+    'the clif request the pick posts',
+  )
+  const epoch = viewRequestsOf(ear.heard.slice(picked), 'clif').find((r) => r.kind === 'ensure-leg')?.epoch ?? -1
   await until(() => clifFilled(ear.heard.slice(picked), epoch), "the optimized listing's first fill")
   // FRAMES FOR THE PLAYER TO TAKE: at 5,000/s each is worth many steps to a leg still playing.
   for (let i = 0; i < 10; i++) await frame()

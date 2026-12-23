@@ -63,7 +63,7 @@ function wiring() {
     },
     announce: (t) => seen.said.push(t),
   })
-  links.setIndex({ linkFor: () => ({ source: null, states: [], instrs: [] }) } as never)
+  links.setIndex({ sourceSpan: () => null, linkFor: () => ({ source: null, states: [], instrs: [] }) } as never)
   return { links, seen }
 }
 

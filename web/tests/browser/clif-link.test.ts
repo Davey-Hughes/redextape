@@ -3,9 +3,23 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import init, { compile as compileInPage } from '../../../pkg/redextape_wasm.js'
 import { EXAMPLES } from '../../src/examples'
+import { DEFAULT_RXM_KEY, defaultTmKey } from '../../src/flag-keys'
 import { LinkIndex, type LinkIndexWire } from '../../src/link'
 import type { Listing, RunReply } from '../../src/protocol'
 import { compile, host, linkAt, linkStatus, PREFIX, SHELL, scrollHeldAt, sourceLinked, toggle, until } from './harness'
+
+type RawLinkIndex = Omit<LinkIndexWire, 'tmOwners' | 'rxmOwners'> & {
+  tmOwner: Int32Array
+  rxmOwner: Int32Array
+}
+
+function toWire(raw: RawLinkIndex): LinkIndexWire {
+  return {
+    ...raw,
+    tmOwners: { [defaultTmKey('unary', null)]: raw.tmOwner },
+    rxmOwners: { [DEFAULT_RXM_KEY]: raw.rxmOwner },
+  }
+}
 
 /**
  * Linking through the CLIF view (CLIF view design §4, *Links*): a CLIF row with a srcloc pins its rxm instruction,
@@ -214,20 +228,21 @@ beforeAll(async () => {
   // `rxm-link.test.ts` reads its minted instruction: the innermost construct at its span's start may be a smaller one.
   await init()
   const { session } = compileInPage(FACT, 'unary') as {
-    session: { linkIndex(budget: number): LinkIndexWire; free(): void } | null
+    session: { linkIndex(budget: number): RawLinkIndex; free(): void } | null
   }
-  const wire = session?.linkIndex(65_536)
+  const raw = session?.linkIndex(65_536)
   session?.free()
-  if (wire === undefined) throw new Error('fact.rxt has no link index')
+  if (raw === undefined) throw new Error('fact.rxt has no link index')
+  const wire = toWire(raw)
   const index = new LinkIndex(wire)
-  const node = index.nodeForInstr(13)
+  const node = index.nodeForInstr(DEFAULT_RXM_KEY, 13)
   if (node === null) throw new Error('pc 13 has no owner')
-  const l = index.linkFor(node)
+  const l = index.linkFor(node, { rxmKey: DEFAULT_RXM_KEY })
   expect(l.instrs, 'precondition: the construct that owns pc 13 owns 12, 13 and 14').toEqual([12, 13, 14])
   construct = linkable(index, node) ?? { at: -1, text: '' }
   expect(construct.at, 'precondition: a position whose innermost construct owns pc 13').toBeGreaterThanOrEqual(0)
   const without = [...new Set(wire.sourceNodeId)]
-    .filter((n) => index.linkFor(n).instrs.length === 0)
+    .filter((n) => index.instrsFor(DEFAULT_RXM_KEY, n).length === 0)
     .map((n) => linkable(index, n))
     .find((c): c is NonNullable<typeof c> => c !== null && !c.text.includes('\n'))
   if (without === undefined) throw new Error('fact.rxt has no construct on one line with no instruction')
@@ -244,7 +259,7 @@ afterAll(() => {
 
 /** A position whose innermost construct is `node`, and the construct's text; `null` for none. */
 function linkable(index: LinkIndex, node: number): { readonly at: number; readonly text: string } | null {
-  const span = index.linkFor(node).source
+  const span = index.sourceSpan(node)
   if (span === null) return null
   for (let at = span.start; at < span.end; at += 1) {
     if (index.nodeAtSource(at) === node) return { at, text: FACT.slice(span.start, span.end) }

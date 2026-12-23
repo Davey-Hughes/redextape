@@ -23,9 +23,9 @@
 // shapes.
 //
 // `LinkIndexWire` IS A WIRE TYPE THIS FILE DOES NOT COVER, and it is hand-written and unwatched — it is
-// declared in `link.ts`, and `lib.rs`'s `Session::link_index` assembles that columnar value by hand at the
-// boundary rather than serializing a struct. Generation cannot reach it. It is named here so this header
-// is not read as claiming the whole boundary is generated.
+// declared in `link.ts`, `lib.rs`'s `link_index_to_js` assembles its columns by hand at the boundary rather
+// than serializing a struct, and the worker adds the owner columns. Generation cannot reach it. It is named
+// here so this header is not read as claiming the whole boundary is generated.
 
 import type { Decoded } from '../bindings/Decoded'
 import type { Owner } from '../bindings/Owner'

@@ -7,20 +7,24 @@
  * to the λ leg's pace. **A MODULE OF ITS OWN, NOT `session-worker.ts`**: v8 coverage does not attach to a dedicated
  * worker's context, so the coverage gate cannot see the worker, and a branch written there moves none of its numbers.
  */
-import { EAGER_LEGS, LEGS, perLeg } from './legs'
-import type { EagerLeg, FirstFrames, FramesReply, Leg, LegFrame, RecordEnd, RunReply } from './protocol'
+import type { LegKey } from './flag-keys'
+import { LEGS, perLeg } from './legs'
+import type { FramesReply, Leg, LegFrame, RecordEnd } from './protocol'
 import { HISTORY_BYTES, LAMBDA_MEMORY_LIMIT, LOOKAHEAD_HIGH, LOOKAHEAD_LOW, RECORD_CHUNK } from './protocol'
 
 /**
- * One leg's pieces. `K` is the leg, `H` the wasm handle that carries it, and `LegFrame[K]` its frame. **A LEG AND ITS
- * HANDLE ARE TYPE PARAMETERS**, so each leg's pieces are checked against its own wasm type and its own `LegFrame`, and
- * nothing is cast back out of a union of frames. The legs are built in the worker, beside the wasm types they call.
+ * One stream's pieces. `K` is the leg kind, `H` the wasm handle that carries it, and `LegFrame[K]` its frame. **A LEG
+ * AND ITS HANDLE ARE TYPE PARAMETERS**, so each leg's pieces are checked against its own wasm type and its own
+ * `LegFrame`, and nothing is cast back out of a union of frames. The legs are built in the worker, beside the wasm
+ * types they call.
  *
  * **EACH LEG'S OWN END IS ITS OWN.** A λ or TM cursor's `RunStatus` is read by `protocol.ts`'s `endOf`; an rxm
  * cursor's status by `protocol.ts`'s `rxmRecordEnd`, which names a full cap where the other two have none to name.
  */
-export type RecordLeg<K extends Leg, H> = {
-  /** The leg whose books a stream keeps, and which its `frames` replies carry. */
+export type RecordLeg<K extends Leg = Leg, H = unknown> = {
+  /** The canonical key whose books a stream keeps, and which its `frames` replies carry. */
+  readonly key: LegKey
+  /** The leg kind whose frame shape, sizer, and priority group this stream uses. */
   readonly leg: K
   /**
    * The live handle, when generation `gen` still owns it and its kind has this leg; otherwise `null`.
@@ -74,33 +78,35 @@ export type HeadAt = {
 /** What the engine needs of the worker. */
 export type StreamHost = {
   /**
-   * Each leg's epoch, the worker's own record read by reference: a `clif` request raises the CLIF leg's there before
-   * it calls `fresh`, which must see it. The engine zeroes every leg's at `build` and raises one at `rewind`.
+   * Each key's epoch, read from the host's record: an `ensure-leg` request raises its key's there before it calls
+   * `fresh`, which must see it. The host must zero epochs on reset and must set `key`'s epoch to the rewind's `epoch`
+   * in `rewind`'s `hold` callback so later requests that raise `key`'s epoch supersede the rewound stream.
    */
-  readonly epoch: Record<Leg, number>
+  epoch(key: LegKey): number
   /** Whether generation `gen` still owns what is live. */
   owns(gen: number): boolean
-  post(reply: RunReply): void
+  post(reply: FramesReply): void
   /** One macrotask, so that a request is taken between chunks. */
   yieldToEventLoop(): Promise<void>
   /** The wasm memory the λ leg's session lives in, in bytes. */
   memory(): number
   /** A `result` is due for `gen`. */
   result(gen: number): void
-  /** A chunk of `leg` threw `thrown`: the leg has stopped, and the host says so. */
-  failed(leg: Leg, gen: number, thrown: unknown): void
+  /** A chunk of `key` threw `thrown`: that key has stopped, and the host says so. */
+  failed(key: LegKey, gen: number, thrown: unknown): void
 }
 
-/** A posted reply's last step, the leg's charge at its end, and the reply's own charge. */
+/** A posted reply's last step, the stream's charge at its end, and the reply's own charge. */
 type Reply = { readonly step: number; readonly end: number; readonly size: number }
 
-/** One leg's books, replaced whole when the leg starts from step 0. */
+/** One key's books, replaced whole when the key starts from step 0. */
 type Books = {
+  readonly key: LegKey
   readonly leg: Leg
-  /** `null` for a leg with nothing to step: not compiled, or its stream dropped. */
+  /** `null` for a key with nothing to step: not compiled, or its stream dropped. */
   readonly piece: RecordLeg<Leg, unknown> | null
   readonly gen: number
-  /** The epoch the stream started under; a chunk finding the host's moved returns without a post. */
+  /** The epoch the stream started under; a chunk finding the host's moved past it returns without a post. */
   readonly epoch: number
   mode: Mode
   filling: boolean
@@ -120,21 +126,22 @@ type Books = {
   done: RecordEnd | null
   /** The memory when the λ leg last started from step 0 (spec §5.5). */
   readonly mark: number
-  /** When the leg last had a turn, so that turns go round a group. */
+  /** When the key last had a turn, so that turns go round a group. */
   served: number
 }
 
 /** Fills awaited together; `owes` answers at their end whether a `result` is due, and is `null` for a rewind's. */
 type Fill = {
   readonly gen: number
-  readonly legs: Set<Leg>
+  readonly legs: Set<LegKey>
   readonly owes: (() => boolean) | null
   readonly resolve: () => void
-  /** A leg threw in the fill, which then owes no `result`: one would promise that leg's part, and it has none. */
+  /** A key threw in the fill, which then owes no `result`: one would promise that key's part, and it has none. */
   failed: boolean
 }
 
-const idle = (leg: Leg, gen: number, served: number): Books => ({
+const idle = (key: LegKey, leg: Leg, gen: number, served: number): Books => ({
+  key,
   leg,
   piece: null,
   gen,
@@ -155,7 +162,7 @@ const idle = (leg: Leg, gen: number, served: number): Books => ({
 
 export class Streams {
   readonly #host: StreamHost
-  readonly #books: Record<Leg, Books> = perLeg((leg) => idle(leg, 0, 0))
+  readonly #books = new Map<LegKey, Books>()
   /**
    * A table by leg, so that `tsc` checks a chunk's leg and frames together: it refuses a reply generic in its leg
    * posted straight to `post`, which takes the union of replies.
@@ -167,17 +174,14 @@ export class Streams {
 
   constructor(host: StreamHost) {
     this.#host = host
-    this.#post = perLeg(() => (reply: RunReply) => host.post(reply))
+    this.#post = perLeg(() => (reply: FramesReply) => host.post(reply))
   }
 
-  /** Every leg's books handed back: no stream, epoch 0, and every fill awaited let go with no `result`. */
+  /** Every key's books handed back: no streams, and every fill awaited let go with no `result`. */
   reset(): void {
     for (const fill of this.#fills) fill.resolve()
     this.#fills = []
-    for (const leg of LEGS) {
-      this.#host.epoch[leg] = 0
-      this.#books[leg] = idle(leg, 0, this.#books[leg].served)
-    }
+    this.#books.clear()
   }
 
   /**
@@ -185,53 +189,75 @@ export class Streams {
    * fill, and one `result` once every leg built has filled or ended. **THE λ LEG'S MARK IS READ BEFORE ITS STEP-0
    * FRAME** is built.
    */
-  async build<H extends { [K in EagerLeg]: unknown }>(
+  async build(
     gen: number,
-    legs: { readonly [K in EagerLeg]: RecordLeg<K, H[K]> },
-    announce: (first: FirstFrames) => void,
+    legs: readonly RecordLeg[],
+    announce: (first: Record<LegKey, LegFrame[Leg] | null>) => void,
   ): Promise<void> {
     this.reset()
-    announce({
-      lambda: this.#begin(gen, legs.lambda),
-      rxm: this.#begin(gen, legs.rxm),
-      tm: this.#begin(gen, legs.tm),
-      clif: null,
-      asm: null,
-    })
-    const built = EAGER_LEGS.filter((leg) => this.#books[leg].filling)
+    const first: Record<LegKey, LegFrame[Leg] | null> = {}
+    for (const leg of legs) first[leg.key] = this.#begin(gen, leg)
+    announce(first)
+    const built = legs.map((leg) => leg.key).filter((key) => this.#books.get(key)?.filling === true)
     await this.#fill(gen, built, () => this.#host.owns(gen))
   }
 
-  /** A leg whose handle was just built, recorded from step 0 under `epoch` when that is the leg's, then a `result`. */
-  async fresh<K extends Leg, H>(gen: number, leg: RecordLeg<K, H>, epoch: number): Promise<void> {
+  /** A key whose handle was just built, recorded from step 0 under `epoch` when that is the key's, then a `result`. */
+  async fresh<K extends Leg, H>(
+    gen: number,
+    leg: RecordLeg<K, H>,
+    epoch: number,
+    announce?: (first: LegFrame[K] | null) => void,
+  ): Promise<void> {
     const held = leg.handle(gen)
-    if (epoch !== this.#host.epoch[leg.leg] || held === null || !leg.available(held)) return
-    this.#settle(leg.leg)
-    this.#open(leg, gen, epoch, true)
-    await this.#fill(gen, [leg.leg], () => this.#host.owns(gen) && this.#host.epoch[leg.leg] === epoch)
+    if (epoch !== this.#host.epoch(leg.key) || held === null || !leg.available(held)) return
+    let b: Books
+    if (announce !== undefined) {
+      const opened = this.#beginAt(gen, leg, epoch)
+      b = opened.books
+      announce(opened.first)
+    } else {
+      b = this.#open(leg, gen, epoch, true)
+    }
+    this.#settle(leg.key)
+    await this.#fill(
+      gen,
+      [leg.key],
+      () => this.#host.owns(gen) && this.#host.epoch(leg.key) === epoch && this.#books.get(leg.key) === b,
+    )
   }
 
   /**
-   * One leg back to step 0 under `epoch`, newer than the leg's, and its first fill again, with no `result` of its
-   * own. **`hold` RUNS BEFORE THE CURSOR GOES BACK**, so that what it reads is where the leg stood.
+   * Remove `key`'s books, handle, and any active fill membership. Pass `{ failed: true }` on throw paths so dropping a
+   * failing stream cannot close an active fill with a `result`.
    */
-  async rewind(gen: number, leg: Leg, epoch: number, hold: () => void): Promise<void> {
-    const { piece } = this.#books[leg]
-    if (piece === null || epoch <= this.#host.epoch[leg]) return
+  drop(key: LegKey, options?: { readonly failed?: boolean }): void {
+    this.#books.delete(key)
+    this.#settle(key, undefined, options?.failed === true)
+  }
+
+  /**
+   * One key back to step 0 under `epoch`, newer than the key's, and its first fill again, with no `result` of its
+   * own. **`hold` RUNS BEFORE THE CURSOR GOES BACK AND BEFORE PRIOR FILLS SETTLE**, so it records where the key stood
+   * and mirrors `epoch` into the host before a superseded `fresh` fill checks `owes`.
+   */
+  async rewind(gen: number, key: LegKey, epoch: number, hold: () => void): Promise<void> {
+    const b = this.#books.get(key)
+    const piece = b?.piece ?? null
+    if (b === undefined || piece === null || epoch <= this.#host.epoch(key)) return
     const held = piece.handle(gen)
     if (held === null || !piece.available(held)) return
-    this.#host.epoch[leg] = epoch
-    this.#settle(leg)
     hold()
     piece.rewind(held)
     this.#open(piece, gen, epoch, true)
-    await this.#fill(gen, [leg], null)
+    this.#settle(key)
+    await this.#fill(gen, [key], null)
   }
 
-  /** The page's play head for `leg`: what pauses and resumes `follow`, and what lets a leg play past its cap. */
-  head(gen: number, leg: Leg, epoch: number, at: HeadAt): void {
-    const b = this.#books[leg]
-    if (!this.#holds(b, gen, epoch)) return
+  /** The page's play head for `key`: what pauses and resumes `follow`, and what lets a key play past its cap. */
+  head(gen: number, key: LegKey, epoch: number, at: HeadAt): void {
+    const b = this.#books.get(key)
+    if (b === undefined || !this.#holds(b, gen, epoch)) return
     b.head = at
     if (b.mode === 'follow' || b.mode === 'play-past-cap') b.mode = this.#plays(b) ? 'play-past-cap' : 'follow'
     if (b.done === 'capped' && this.#plays(b)) this.#raise(b)
@@ -244,53 +270,65 @@ export class Streams {
    * `follow` does. **A RUN IS PACED TO THE PAGE'S HEAD**, which follows the run and is reported after each of its
    * replies (spec §5.7), so what the page has not yet handled stays within the high mark.
    */
-  run(gen: number, leg: Leg, epoch: number, to: number | null): void {
-    const b = this.#books[leg]
-    if (!this.#holds(b, gen, epoch) || b.mode === 'ended' || b.done === 'capped') return
+  run(gen: number, key: LegKey, epoch: number, to: number | null): void {
+    const b = this.#books.get(key)
+    if (b === undefined || !this.#holds(b, gen, epoch) || b.mode === 'ended' || b.done === 'capped') return
     if (to !== null && b.newest >= to) return
     b.mode = 'run'
     b.to = to
     this.#wake()
   }
 
-  /** End a run where it got to: the leg follows its head again, and records on to its high mark. */
-  stop(gen: number, leg: Leg, epoch: number): void {
-    const b = this.#books[leg]
-    if (this.#holds(b, gen, epoch) && b.mode === 'run') this.#leaveRun(b)
+  /** End a run where it got to: the key follows its head again, and records on to its high mark. */
+  stop(gen: number, key: LegKey, epoch: number): void {
+    const b = this.#books.get(key)
+    if (b !== undefined && this.#holds(b, gen, epoch) && b.mode === 'run') this.#leaveRun(b)
   }
 
-  /** `continue`: a capped leg's cap raised once, and the leg back to `follow`. */
-  continue(gen: number, leg: Leg, epoch: number): void {
-    const b = this.#books[leg]
-    if (!this.#holds(b, gen, epoch) || b.done !== 'capped' || !this.#raise(b)) return
+  /** `continue`: a capped key's cap raised once, and the key back to `follow`. */
+  continue(gen: number, key: LegKey, epoch: number): void {
+    const b = this.#books.get(key)
+    if (b === undefined || !this.#holds(b, gen, epoch) || b.done !== 'capped' || !this.#raise(b)) return
     b.mode = 'follow'
     this.#wake()
   }
 
-  filling(): Readonly<Record<Leg, boolean>> {
-    return perLeg((leg) => this.#books[leg].filling)
+  filling(): Readonly<Record<LegKey, boolean>> {
+    const out: Record<LegKey, boolean> = {}
+    for (const [key, b] of this.#books) out[key] = b.filling
+    return out
   }
 
-  mode(leg: Leg): Mode {
-    return this.#books[leg].mode
+  mode(key: LegKey): Mode {
+    return this.#books.get(key)?.mode ?? 'ended'
   }
 
   /** Opens `leg` in its first fill and reads its step-0 frame, charged; `null` for a leg with nothing to step. */
-  #begin<K extends EagerLeg>(gen: number, leg: RecordLeg<K, unknown>): LegFrame[K] | null {
+  #begin<K extends Leg>(gen: number, leg: RecordLeg<K, unknown>): LegFrame[K] | null {
     const held = leg.handle(gen)
     if (held === null || !leg.available(held)) return null
-    const b = this.#open(leg, gen, 0, false)
+    return this.#beginAt(gen, leg, 0).first
+  }
+
+  /** Opens `leg` at `epoch` with its step-0 frame already read and charged so subsequent chunks start at step 1. */
+  #beginAt<K extends Leg>(
+    gen: number,
+    leg: RecordLeg<K, unknown>,
+    epoch: number,
+  ): { books: Books; first: LegFrame[K] } {
+    const held = leg.handle(gen) as unknown
+    const books = this.#open(leg, gen, epoch, false)
     const first = leg.frame(held)
-    b.charge = leg.bytes(first)
-    b.newest = first.step
-    b.replies.push({ step: first.step, end: b.charge, size: b.charge })
-    return first
+    books.charge = leg.bytes(first)
+    books.newest = first.step
+    books.replies.push({ step: first.step, end: books.charge, size: books.charge })
+    return { books, first }
   }
 
   /** `leg`'s books handed to a stream from step 0 under `epoch`, in its first fill; the λ leg's mark read now. */
   #open<K extends Leg>(leg: RecordLeg<K, unknown>, gen: number, epoch: number, initial: boolean): Books {
     const b: Books = {
-      ...idle(leg.leg, gen, this.#books[leg.leg].served),
+      ...idle(leg.key, leg.leg, gen, this.#books.get(leg.key)?.served ?? 0),
       piece: leg,
       epoch,
       mode: 'follow',
@@ -298,7 +336,7 @@ export class Streams {
       initial,
       mark: leg.leg === 'lambda' ? this.#host.memory() : 0,
     }
-    this.#books[leg.leg] = b
+    this.#books.set(leg.key, b)
     return b
   }
 
@@ -308,7 +346,7 @@ export class Streams {
       b.gen === gen &&
       this.#host.owns(gen) &&
       b.epoch === epoch &&
-      this.#host.epoch[b.leg] === epoch
+      this.#host.epoch(b.key) === b.epoch
     )
   }
 
@@ -350,10 +388,11 @@ export class Streams {
   }
 
   /**
-   * The leg whose turn it is (spec §5.3, with plan call P2's groups): a leg refilling behind its frontier, then a first
-   * fill in `LEGS`' order, then a run and a leg whose head waits at its frontier, its lookahead at most its newest
-   * reply's charge. Turns go round within a group by chunk. **A FIRST FILL WAITS BEHIND A REFILL**, so a clif request or
-   * a rewind does not hold a TM that ⏵ plays; during a build, only a leg whose own fill has ended can refill.
+   * The key whose turn it is (spec §5.3, with plan call P2's groups): a key refilling behind its frontier, then a first
+   * fill in its kind's order in `LEGS` and insertion order within a kind, then a run and a key whose head waits at its
+   * frontier, its lookahead at most its newest reply's charge. Turns go round within a group by
+   * chunk. **A FIRST FILL WAITS BEHIND A REFILL**, so a clif request or a rewind does not hold a TM that ⏵ plays;
+   * during a build, only a key whose own fill has ended can refill.
    */
   #pick(): Books | null {
     let refill: Books | null = null
@@ -361,11 +400,12 @@ export class Streams {
     let share: Books | null = null
     const older = (a: Books | null, b: Books) => (a === null || b.served < a.served ? b : a)
     for (const leg of LEGS) {
-      const b = this.#books[leg]
-      if (!this.#eligible(b)) continue
-      if (b.filling) fill ??= b
-      else if (b.mode !== 'run' && this.#ahead(b) > (b.replies.at(-1)?.size ?? 0)) refill = older(refill, b)
-      else share = older(share, b)
+      for (const b of this.#books.values()) {
+        if (b.leg !== leg || !this.#eligible(b)) continue
+        if (b.filling) fill ??= b
+        else if (b.mode !== 'run' && this.#ahead(b) > (b.replies.at(-1)?.size ?? 0)) refill = older(refill, b)
+        else share = older(share, b)
+      }
     }
     return refill ?? fill ?? share
   }
@@ -387,7 +427,7 @@ export class Streams {
     }
   }
 
-  /** One chunk of `b`. **A THROW STOPS THE LEG ALONE**: the pump goes on with the others, and the host is told. */
+  /** One chunk of `b`. **A THROW STOPS THE KEY ALONE**: the pump goes on with the others, and the host is told. */
   #turn(b: Books): void {
     this.#turns += 1
     b.served = this.#turns
@@ -397,17 +437,18 @@ export class Streams {
     } catch (thrown) {
       b.mode = 'ended'
       b.to = null
-      this.#host.failed(b.leg, b.gen, thrown)
-      if (b.filling) this.#settle(b.leg, b, true)
+      // Settle as failed before notifying the host so a `drop(b.key)` inside `failed` cannot close the fill as clean.
+      if (b.filling) this.#settle(b.key, b, true)
+      this.#host.failed(b.key, b.gen, thrown)
     }
   }
 
   #chunk<K extends Leg>(leg: RecordLeg<K, unknown>, b: Books): void {
     const held = leg.handle(b.gen)
-    // Deliberate silence: a newer build or request took the leg, and answers for it.
-    if (held === null || this.#host.epoch[b.leg] !== b.epoch) {
-      this.#books[b.leg] = idle(b.leg, b.gen, b.served)
-      if (b.filling) this.#settle(b.leg, b)
+    // Deliberate silence: a newer build or request took the stream, and answers for it.
+    if (held === null || this.#host.epoch(b.key) !== b.epoch) {
+      this.#books.delete(b.key)
+      if (b.filling) this.#settle(b.key, b)
       return
     }
     const frames: LegFrame[K][] = []
@@ -443,41 +484,41 @@ export class Streams {
     if (memory > LAMBDA_MEMORY_LIMIT && memory > b.mark) done = 'memory-limit'
     // Uncharged: an `ended` leg records nothing more, and a rewind opens new books, so no charge is read after this.
     const endFrame = done === 'ended' ? leg.endFrame?.(held) : undefined
-    const reply = { kind: 'frames', leg: leg.leg, gen: b.gen, epoch: b.epoch, frames, done } as const
+    const reply = { kind: 'frames', key: leg.key, leg: leg.leg, gen: b.gen, epoch: b.epoch, frames, done } as const
     this.#post[leg.leg](endFrame === undefined ? reply : { ...reply, endFrame })
     // `#open` clears the head, so an older epoch's `oldest` is never read; before this epoch's first, 0 drops nothing.
     leg.forget?.(held, b.head?.oldest ?? 0)
     if (frames.length > 0) b.replies.push({ step: b.newest, end: b.charge, size: b.charge - start })
     while (b.charge - (b.replies[0]?.end ?? b.charge) >= HISTORY_BYTES) b.replies.shift()
     // A `done` ending a build's or a `fresh`'s fill is in that fill's `result`, which waits for the others' fills.
-    const covered = b.filling && this.#fills.some((f) => f.owes !== null && f.legs.has(b.leg))
+    const covered = b.filling && this.#fills.some((f) => f.owes !== null && f.legs.has(b.key))
     if (done !== null) {
       b.done = done
       b.mode = done === 'capped' ? 'follow' : 'ended'
       b.to = null
     } else if (b.to !== null && b.newest >= b.to) this.#leaveRun(b)
-    if (b.filling && (done !== null || b.charge >= HISTORY_BYTES)) this.#settle(b.leg, b)
+    if (b.filling && (done !== null || b.charge >= HISTORY_BYTES)) this.#settle(b.key, b)
     if (done !== null && !covered) this.#host.result(b.gen)
   }
 
-  /** Waits for `legs`' first fills; a fill with nothing to record ends at once. */
-  #fill(gen: number, legs: readonly Leg[], owes: (() => boolean) | null): Promise<void> {
+  /** Waits for `keys`' first fills; a fill with nothing to record ends at once. */
+  #fill(gen: number, keys: readonly LegKey[], owes: (() => boolean) | null): Promise<void> {
     return new Promise<void>((resolve) => {
-      const fill: Fill = { gen, legs: new Set(legs), owes, resolve, failed: false }
+      const fill: Fill = { gen, legs: new Set(keys), owes, resolve, failed: false }
       this.#fills.push(fill)
-      if (legs.length === 0) this.#close(fill)
+      if (keys.length === 0) this.#close(fill)
       else this.#wake()
     })
   }
 
   /**
-   * `leg`'s first fill is over, by its end, by what replaced it, or by a throw (`failed`); `b`, when given, is no
-   * longer filling.
+   * `key`'s first fill is over, by its end, by what replaced or dropped it, or by a throw (`failed`); `b`, when given,
+   * is no longer filling.
    */
-  #settle(leg: Leg, b?: Books, failed = false): void {
+  #settle(key: LegKey, b?: Books, failed = false): void {
     if (b !== undefined) b.filling = false
     for (const fill of [...this.#fills]) {
-      if (!fill.legs.delete(leg)) continue
+      if (!fill.legs.delete(key)) continue
       if (failed) fill.failed = true
       if (fill.legs.size === 0) this.#close(fill)
     }

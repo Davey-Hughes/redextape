@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
+import { DEFAULT_RXM_KEY, defaultAsmKey, defaultClifKey, defaultTmKey, LAMBDA_KEY } from '../../src/flag-keys'
 import { History } from '../../src/history'
 import type { Leg, LegFrame, RecordEnd, RunReply } from '../../src/protocol'
-import { holdClifLeg, type LegState, rewindLeg } from '../../src/sessions'
+import { defaultLegKey, holdClifLeg, type LegState, rewindLeg } from '../../src/sessions'
 import { LinkPositions, type PositionsDeps, type Short, shortNotice, viewedShorts } from '../../src/share-positions'
 
 /**
@@ -53,13 +54,16 @@ const compiled = (declined: readonly Leg[] = [], gen = GEN): RunReply =>
     kind: 'compiled',
     gen,
     statuses: {
-      lambda: { available: !declined.includes('lambda'), reason: '' },
-      rxm: { available: !declined.includes('rxm'), reason: '' },
-      tm: { available: !declined.includes('tm'), reason: '' },
-      clif: { available: !declined.includes('clif'), reason: '' },
-      asm: { available: !declined.includes('asm'), reason: '' },
+      [LAMBDA_KEY]: { available: !declined.includes('lambda'), reason: '' },
+      [DEFAULT_RXM_KEY]: { available: !declined.includes('rxm'), reason: '' },
+      [defaultTmKey('unary', null)]: { available: !declined.includes('tm'), reason: '' },
+      [defaultClifKey('as-built')]: { available: !declined.includes('clif'), reason: '' },
+      [defaultAsmKey({ emitter: 'clif', target: 'x86-64', listing: 'as-built' })]: {
+        available: !declined.includes('asm'),
+        reason: '',
+      },
     },
-    capped: { tm: false, rxm: false },
+    capped: { [defaultTmKey('unary', null)]: false, [DEFAULT_RXM_KEY]: false },
   }) as unknown as RunReply
 
 /**
@@ -74,7 +78,7 @@ function record(leg: Leg, from: number, to: number, done: RecordEnd | null, gen 
     state.running = false
     state.hist.follow(false)
   }
-  positions.onReply({ kind: 'frames', leg, gen, frames: [], done } as unknown as RunReply)
+  positions.onReply({ kind: 'frames', key: defaultLegKey(leg), leg, gen, frames: [], done } as unknown as RunReply)
 }
 
 const result = (gen = GEN): void => positions.onReply({ kind: 'result', gen } as unknown as RunReply)
@@ -361,6 +365,7 @@ describe('LinkPositions', () => {
     runClifToLink()
     const threw = (epoch: number): RunReply => ({
       kind: 'clif-listing',
+      key: 'clif:0:none',
       gen: GEN,
       epoch,
       listing: null,

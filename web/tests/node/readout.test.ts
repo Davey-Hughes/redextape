@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest'
+import { DEFAULT_ASM_CONFIG } from '../../src/asm-view'
+import { DEFAULT_RXM_KEY, defaultAsmKey, defaultClifKey, defaultTmKey, LAMBDA_KEY } from '../../src/flag-keys'
 import { ASM_ABSENT, CLIF_ABSENT } from '../../src/protocol'
 import { type ProgramResult, programRows, programSegments } from '../../src/readout'
 import { REMOVED_STEP_WORDS } from '../removed-wording'
 import { rxmSnapshot } from './rxm-fixtures'
+
+const TM_KEY = defaultTmKey('unary', null)
+const CLIF_KEY = defaultClifKey('as-built')
+const ASM_KEY = defaultAsmKey(DEFAULT_ASM_CONFIG)
 
 const LAMBDA = {
   status: { available: true, reason: '', run: 'Ended' as const, node: null },
@@ -22,7 +28,13 @@ const result = (gen = GEN, pinned = false) =>
   ({
     kind: 'result',
     gen,
-    legs: { lambda: LAMBDA, rxm: RXM, tm: TM, clif: CLIF_ABSENT, asm: ASM_ABSENT },
+    legs: {
+      [LAMBDA_KEY]: LAMBDA,
+      [DEFAULT_RXM_KEY]: RXM,
+      [TM_KEY]: TM,
+      [CLIF_KEY]: CLIF_ABSENT,
+      [ASM_KEY]: ASM_ABSENT,
+    },
     pinned,
   }) as never
 const segmentsOf = (r: ProgramResult | null) => programSegments(r).map((s) => s.text)
@@ -46,6 +58,22 @@ describe('programSegments', () => {
     expect(widthRow(result(GEN, false))?.value).toBe('8 cells')
   })
 
+  it('reads the width off the first TM key, wherever the result names it', () => {
+    const at = (width: number) => ({ ...TM, status: { ...TM.status, width } })
+    const strip = (tms: object) =>
+      segmentsOf({
+        kind: 'result',
+        gen: GEN,
+        legs: { [ASM_KEY]: RXM, [CLIF_KEY]: RXM, ...tms, [LAMBDA_KEY]: LAMBDA },
+        pinned: false,
+      } as never)
+    const TM_BINARY = defaultTmKey('binary', null)
+    expect(strip({ [TM_KEY]: at(8) }).map((text) => text.split(' ')[0])).toEqual(['λ', 'TM', 'clif', 'asm'])
+    expect(strip({ [TM_KEY]: at(8) })[1]).toMatch(/ · width 8$/)
+    expect(strip({ [TM_BINARY]: at(4), [TM_KEY]: at(8) })[1]).toMatch(/ · width 4$/)
+    expect(strip({ [TM_KEY]: at(8), [TM_BINARY]: at(4) })[1]).toMatch(/ · width 8$/)
+  })
+
   it('says a program that does not compile, and how many errors', () => {
     const s = segmentsOf({
       kind: 'no-session',
@@ -62,7 +90,7 @@ describe('programSegments', () => {
     const r = {
       kind: 'result',
       gen: GEN,
-      legs: { lambda: LAMBDA, rxm: RXM, tm: TM, clif: RXM, asm: RXM },
+      legs: { [LAMBDA_KEY]: LAMBDA, [DEFAULT_RXM_KEY]: RXM, [TM_KEY]: TM, [CLIF_KEY]: RXM, [ASM_KEY]: RXM },
       pinned: false,
     }
     expect(segmentsOf(r as never)).toEqual([...PLAIN, 'clif 42 · 55 instructions', 'asm 42 · 55 instructions'])
@@ -73,7 +101,13 @@ describe('programSegments', () => {
     const r = {
       kind: 'result',
       gen: GEN,
-      legs: { lambda: LAMBDA, rxm: RXM, tm: declined, clif: CLIF_ABSENT, asm: ASM_ABSENT },
+      legs: {
+        [LAMBDA_KEY]: LAMBDA,
+        [DEFAULT_RXM_KEY]: RXM,
+        [TM_KEY]: declined,
+        [CLIF_KEY]: CLIF_ABSENT,
+        [ASM_KEY]: ASM_ABSENT,
+      },
     } as never
     expect(segmentsOf(r)[2]).toBe('TM declined — no TM for this program')
     expect(programRows(r).filter((row) => row.label.startsWith('TM'))).toEqual([
@@ -88,11 +122,17 @@ describe('programSegments', () => {
   it('gives no leg a recording row, over runs still going and at their cap', () => {
     const going = rxmSnapshot('Running')
     const legs = {
-      lambda: { ...LAMBDA, status: { ...LAMBDA.status, run: 'Running' as const }, value: 'Unfinished' },
-      rxm: { status: { ...going.status, total_steps: 40_000 }, value: 'Unfinished' },
-      tm: { ...TM, value: 'Unfinished' },
-      clif: { status: { ...going.status, run: 'Capped', cap: 'Steps', total_steps: 5_000_000 }, value: 'Unfinished' },
-      asm: { status: { ...going.status, run: 'Capped', cap: 'Steps', total_steps: 5_000_000 }, value: 'Unfinished' },
+      [LAMBDA_KEY]: { ...LAMBDA, status: { ...LAMBDA.status, run: 'Running' as const }, value: 'Unfinished' },
+      [DEFAULT_RXM_KEY]: { status: { ...going.status, total_steps: 40_000 }, value: 'Unfinished' },
+      [TM_KEY]: { ...TM, value: 'Unfinished' },
+      [CLIF_KEY]: {
+        status: { ...going.status, run: 'Capped', cap: 'Steps', total_steps: 5_000_000 },
+        value: 'Unfinished',
+      },
+      [ASM_KEY]: {
+        status: { ...going.status, run: 'Capped', cap: 'Steps', total_steps: 5_000_000 },
+        value: 'Unfinished',
+      },
     }
     const rows = programRows({ kind: 'result', gen: GEN, legs, pinned: false } as never)
     expect(rows.filter((r) => r.label.endsWith('recording'))).toEqual([])
@@ -119,7 +159,14 @@ describe('the hint on a curried TM stopped at a cap', () => {
     ({
       kind: 'result',
       gen: GEN,
-      legs: { lambda: LAMBDA, rxm: RXM, tm: CAPPED_TM, clif: RXM, asm: ASM_ABSENT, ...legs },
+      legs: {
+        [LAMBDA_KEY]: LAMBDA,
+        [DEFAULT_RXM_KEY]: RXM,
+        [TM_KEY]: CAPPED_TM,
+        [CLIF_KEY]: RXM,
+        [ASM_KEY]: ASM_ABSENT,
+        ...legs,
+      },
       pinned: false,
       curried: flag,
       rxmCompiled: null,
@@ -149,12 +196,19 @@ describe('the hint on a curried TM stopped at a cap', () => {
     expect(programRows(curried())).toEqual([...without, { label: 'TM functions', value: WHOLE }])
   })
 
+  it('is there for a TM the result names after the legs of other kinds', () => {
+    const legs = { [ASM_KEY]: RXM, [CLIF_KEY]: RXM, [TM_KEY]: CAPPED_TM, [LAMBDA_KEY]: LAMBDA }
+    expect(hinted({ kind: 'result', gen: GEN, legs, pinned: false, curried: true, rxmCompiled: null } as never)).toBe(
+      true,
+    )
+  })
+
   it('is not there for a program not lowered curried', () => {
     expect(hinted(curried({}, false))).toBe(false)
   })
 
   it('is not there for a TM that finished, faulted or was declined, at whatever cap another leg stopped', () => {
-    const others = { rxm: CAPPED_RXM, clif: CAPPED_RXM, asm: CAPPED_RXM }
+    const others = { [DEFAULT_RXM_KEY]: CAPPED_RXM, [CLIF_KEY]: CAPPED_RXM, [ASM_KEY]: CAPPED_RXM }
     const fault = { Fault: { message: 'a number the machine stores outgrew the 4-cell tape field' } }
     const declined = {
       ...TM.status,
@@ -168,7 +222,7 @@ describe('the hint on a curried TM stopped at a cap', () => {
       [{ ...TM, value: fault }, 'faulted'],
       [{ status: declined, value: null }, 'declined'],
     ] as const)
-      expect(hinted(curried({ ...others, tm })), why).toBe(false)
+      expect(hinted(curried({ ...others, [TM_KEY]: tm })), why).toBe(false)
   })
 })
 
@@ -195,7 +249,13 @@ describe('programRows', () => {
     const rows = programRows({
       kind: 'result',
       gen: GEN,
-      legs: { lambda: deep, rxm: RXM, tm: TM, clif: CLIF_ABSENT, asm: ASM_ABSENT },
+      legs: {
+        [LAMBDA_KEY]: deep,
+        [DEFAULT_RXM_KEY]: RXM,
+        [TM_KEY]: TM,
+        [CLIF_KEY]: CLIF_ABSENT,
+        [ASM_KEY]: ASM_ABSENT,
+      },
     } as never)
     const nf = rows.find((r) => r.label.includes('normal form') || r.label.includes('term so far'))
     expect(nf, 'no normal-form row to carry a note').toBeDefined()

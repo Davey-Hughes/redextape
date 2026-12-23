@@ -283,11 +283,11 @@ describe('the app, end to end', () => {
 
   // A `worker-error` must not kill the app.
   //
-  // TRIGGERED VIA A TM VIEW'S ENCODING CHOICE, the one reachable path to `compile()` throwing without a second bug
-  // to manufacture: `compile` throws for any name `EncodingKind::parse` does not recognise, which is any name outside
-  // the registry, and its doc expects no other throw (`redextape-wasm`'s `compile` doc). The group itself only ever
-  // offers registered names — this test renames one of its choices to a name it does not, and presses it as a user's
-  // own click would, so the choice reaches `main.ts` by the group's real handler, not a synthesized substitute for it.
+  // TRIGGERED VIA A TM VIEW'S ENCODING CHOICE, the one reachable path to the worker's compile throwing without
+  // a second bug to manufacture: `ensureTm` throws for a flags line whose encoding `EncodingKind::parse` does not
+  // recognise, which is any name outside the registry. The group itself only ever offers registered names — this test
+  // renames one of its choices to a name it does not, and presses it as a user's own click would, so the choice reaches
+  // `main.ts` by the group's real handler, not a synthesized substitute for it.
   it('recovers from a worker-error without killing the editor', async () => {
     await settled(view, 'let x: Nat = 40; x + 2')
 

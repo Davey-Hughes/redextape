@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest'
 import { commands } from 'vitest/browser'
 import { LAYOUT_STORAGE_KEY, type LayoutNode } from '../../src/layout'
 import { defaultWorkspace, serializeWorkspace } from '../../src/workspace'
-import { CLIF_MATCH, clifFetched, hearSessionWorkers, requestsOf } from './clif-fixture'
+import { CLIF_MATCH, clifFetched, compileClif, hearSessionWorkers, requestsOf } from './clif-fixture'
 import { mountAt, mounted } from './harness'
 
 /**
@@ -38,7 +38,7 @@ afterAll(() => ear.restore())
 it('fetches at start for a stored workspace showing CLIF', async () => {
   expect(mounted(), 'precondition: the stored workspace').toEqual(['source', 'clif-0'])
   const [first] = requestsOf(ear.heard, 'compile')
-  expect(first?.clif, 'the listing the first run carries').toBe('as-built')
+  expect(compileClif(first), 'the listing the first run carries').toBe('as-built')
   expect(
     requestsOf(ear.heard, 'clif-load'),
     "precondition: the page asked for no clif load, so a fetch is the run's",

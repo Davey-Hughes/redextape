@@ -2,13 +2,12 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { compile, initSync, type Session } from '../../../pkg/redextape_wasm.js'
+import { DEFAULT_RXM_KEY, type LegKey } from '../../src/flag-keys'
 import { History } from '../../src/history'
 import {
-  type FirstFrames,
   type FramesReply,
   HISTORY_BYTES,
-  type Leg,
-  type RunReply,
+  type LegFrame,
   RXM_WINDOW,
   rxmFrameBytes,
   rxmRecordEnd,
@@ -89,19 +88,18 @@ describe('an rxm run that faults', () => {
     const s = compiled()
     const posts: FramesReply[] = []
     const host: StreamHost = {
-      epoch: { lambda: 0, rxm: 0, tm: 0, clif: 0, asm: 0 } satisfies Record<Leg, number>,
+      epoch: () => 0,
       owns: (gen) => gen === GEN,
-      post: (reply: RunReply) => {
-        if (reply.kind === 'frames') posts.push(reply)
-      },
+      post: (reply) => posts.push(reply),
       yieldToEventLoop: () => new Promise<void>((resolve) => setTimeout(resolve, 0)),
       memory: () => 0,
       result: () => undefined,
-      failed: (_leg, _gen, thrown) => {
+      failed: (_key, _gen, thrown) => {
         throw thrown
       },
     }
     const rxm: RecordLeg<'rxm', Session> = {
+      key: DEFAULT_RXM_KEY,
       leg: 'rxm',
       handle: (gen) => (gen === GEN ? s : null),
       available: (x) => (x.rxmStatus() as RxmStatus).available,
@@ -112,14 +110,14 @@ describe('an rxm run that faults', () => {
       raise: () => undefined,
       rewind: (x) => x.rewindRxm(),
     }
-    const none = <K extends Leg>(leg: K): RecordLeg<K, Session> => ({ ...rxm, leg, handle: () => null }) as never
-    let first: FirstFrames | null = null
-    await new Streams(host).build(GEN, { lambda: none('lambda'), rxm, tm: none('tm') }, (f) => {
+    let first: Record<LegKey, LegFrame[keyof LegFrame] | null> | null = null
+    await new Streams(host).build(GEN, [rxm], (f) => {
       first = f
     })
 
     const hist = new History<RxmState>(HISTORY_BYTES)
-    const zero = (first as FirstFrames | null)?.rxm ?? null
+    const zero = ((first as Record<LegKey, LegFrame[keyof LegFrame] | null> | null)?.[DEFAULT_RXM_KEY] ??
+      null) as RxmState | null
     expect(zero, 'precondition: compiled carries the step-0 frame').not.toBeNull()
     if (zero !== null) hist.push(zero, rxmFrameBytes(zero))
     for (const reply of posts) {

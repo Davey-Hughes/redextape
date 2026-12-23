@@ -2,7 +2,7 @@
 //! state block. All three maps are keyed to Core node ids, which is what lets the UI light the same
 //! construct in every pane at once.
 //!
-//! THE TM HALF ADDS NO LOWERING. It inverts the existing chain: `lower_tm_mapped` gives
+//! THE TM HALF ADDS NO LOWERING. It inverts the existing chain: `lower_tm_mapped_with` gives
 //! `state -> code index`, `lower_rxm_mapped` gives `code index -> NodeId`. `attribute.rs` composes these
 //! forwards to attribute step counts; this inverts the same composition.
 //!
@@ -12,7 +12,7 @@
 //! the machine.
 //!
 //! THE NAME INDEX IS NOT A HALF OF ITS OWN. `tm_name_to_node` is `node_to_tm` inverted through the very
-//! machine `tm_half` just lowered, kept because a state's identity in PRINTED text is its name, not its
+//! machine `build_tm_map` just lowered, kept because a state's identity in PRINTED text is its name, not its
 //! id. Deriving it outside would mean a caller holding a `Machine` next to a `SourceMap` with nothing
 //! checking the two came from one lowering — a map built at one encoding, indexed through a machine
 //! lowered at another, resolves every id to some plausible name and mis-attributes most of them in
@@ -32,14 +32,19 @@
 //! highlighting computes that at its own call site, where it reads as the UI heuristic it is rather
 //! than as map data. `tests/sourcemap_coverage.rs` pins both halves of that boundary.
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use crate::ast::Program;
 use crate::core::{Core, NodeId};
 use crate::lambda::{Path, lower_mapped};
 use crate::span::Span;
 use crate::tm::machine::StateId;
-use crate::tm::{Encoding, LowerError, Lowered, lower_program_mapped, lower_tm_mapped, print_instr};
+use crate::tm::{
+    Encoding, FrameMode, LowerError, Lowered, OptConfig, lower_program_mapped, lower_program_mapped_with,
+    lower_tm_mapped_with, print_instr,
+};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SourceMap {
@@ -65,9 +70,9 @@ pub struct SourceMap {
     /// That program's labels, each with the `prog.code` index it precedes, in `prog.labels` order.
     pub tm_labels: Vec<(String, usize)>,
     /// `rxm_owner[i]` is the Core node whose lowering emitted instruction `i` of the program
-    /// `tm::lower_program` returns, or `None` for a node `defunc` minted. Empty when the program does not
-    /// lower. Unlike the TM half it needs no machine, so a program whose machine the TM refuses to lay out
-    /// still has it.
+    /// `tm::lower_program` returns (or `tm::lower_program_mapped_with` for `build_prepared_with`), or
+    /// `None` for a node `defunc` minted. Empty when the program does not lower. Unlike the TM half it
+    /// needs no machine, so a program whose machine the TM refuses to lay out still has it.
     pub rxm_owner: Vec<Option<NodeId>>,
     /// `rxm_owner` inverted: each node's instructions, ascending. A node that owns none is absent.
     pub node_to_rxm: BTreeMap<NodeId, Vec<usize>>,
@@ -92,7 +97,7 @@ impl SourceMap {
     /// browser tab — with it. `build_is_total_on_a_core_too_deep_for_the_tm_lowering` pins it on an input
     /// past the depth at which an unguarded λ lowering would abort.
     pub fn build(core: &Core, enc: &dyn Encoding) -> SourceMap {
-        build_over(core, rxm_half(core).as_ref(), enc)
+        build_over(core, rxm_half(core).as_ref(), enc, FrameMode::FullBank)
     }
 
     /// Every backend half — λ, rxm and TM — AND the source leg, from a `Prepared` the caller keeps, so the
@@ -114,9 +119,31 @@ impl SourceMap {
     /// `node_to_source` empty, staying total the way it already is over a λ backend that declines.
     #[must_use]
     pub fn build_prepared(p: &Prepared, enc: &dyn Encoding) -> SourceMap {
-        let mut map = build_over(&p.core, p.lowered.as_ref().ok(), enc);
+        let mut map = build_over(&p.core, p.lowered().ok(), enc, FrameMode::FullBank);
         map.node_to_source = p.spans.iter().copied().collect();
         map
+    }
+
+    /// Every backend half — λ, rxm and TM — AND the source leg for `config`, caching `config`'s lowering on
+    /// `p` and laying out the TM map with `OptConfig::frame_mode` so its state names match the machine
+    /// lowered for `config`.
+    #[must_use]
+    pub fn build_prepared_with(p: &mut Prepared, config: OptConfig, enc: &dyn Encoding) -> SourceMap {
+        let _ = p.lower(config);
+        let mut map = build_over(&p.core, p.lowered_for(config).and_then(Result::ok), enc, config.frame_mode());
+        map.node_to_source = p.spans.iter().copied().collect();
+        map
+    }
+
+    /// The program-wide halves — λ and source spans — with empty rxm and TM maps, so a session that caches
+    /// multiple lowerings computes `node_to_lambda` and `node_to_source` once.
+    #[must_use]
+    pub fn build_base(core: &Core, spans: &[(NodeId, Span)]) -> SourceMap {
+        SourceMap {
+            node_to_lambda: lambda_half(core),
+            node_to_source: spans.iter().copied().collect(),
+            ..SourceMap::default()
+        }
     }
 
     /// The Core node that produced the state printed as `name`. `None` for machine scaffolding, for
@@ -154,23 +181,35 @@ impl SourceMap {
     }
 }
 
-/// One desugar of a `Program` and one lowering of its `Core`, for a caller that builds a map AND runs
-/// the backends from them. The fields are private so the source leg can only come from the desugar that
-/// made `core`, and the rxm and TM halves only from the lowering of that `core`.
+/// One desugar of a `Program` and a per-`OptConfig` cache of lowerings of its `Core`, so a caller sharing
+/// `core` across views and flags desugars once and lowers each config at most once. The fields are private
+/// so the source leg can only come from the desugar that made `core`, and the rxm and TM halves only from
+/// lowerings of that `core`.
 #[derive(Debug)]
 pub struct Prepared {
     core: Core,
     spans: Vec<(NodeId, Span)>,
-    lowered: Result<Lowered, LowerError>,
+    lowered: BTreeMap<OptConfig, Result<Rc<Lowered>, LowerError>>,
+    // Populated only if `lowered(&self)` runs on a `from_program` or after `drop_lowering(O0)`, keeping
+    // `lowered(&self)` panic-free without duplicating the `O0` entry `new` stores in `lowered`.
+    default_slot: OnceCell<Result<Rc<Lowered>, LowerError>>,
 }
 
 impl Prepared {
-    /// `desugar_mapped`, then `tm::lower_program_mapped` over the `Core` it made.
+    /// `desugar_mapped` with an empty lowering cache.
+    #[must_use]
+    pub fn from_program(program: &Program) -> Prepared {
+        let (core, spans) = crate::desugar::desugar_mapped(program);
+        Prepared { core, spans, lowered: BTreeMap::new(), default_slot: OnceCell::new() }
+    }
+
+    /// `desugar_mapped`, then eagerly lowers `OptConfig::default()` (`tm::lower_program_mapped`) over the
+    /// `Core` it made.
     #[must_use]
     pub fn new(program: &Program) -> Prepared {
-        let (core, spans) = crate::desugar::desugar_mapped(program);
-        let lowered = lower_program_mapped(&core);
-        Prepared { core, spans, lowered }
+        let mut prepared = Self::from_program(program);
+        let _ = prepared.lower(OptConfig::default());
+        prepared
     }
 
     #[must_use]
@@ -178,24 +217,79 @@ impl Prepared {
         &self.core
     }
 
-    /// The lowering, the one `tm::lower_program` would return the program of.
+    /// The `(NodeId, Span)` pairs `desugar_mapped` emitted alongside `core`.
+    #[must_use]
+    pub fn spans(&self) -> &[(NodeId, Span)] {
+        &self.spans
+    }
+
+    /// Lowers `config` via `tm::lower_program_mapped_with` on first request and returns the cached result, an `Rc` so
+    /// that a caller running the program keeps this one rather than a copy of it.
+    ///
+    /// # Errors
+    ///
+    /// The `LowerError` `tm::lower_program_mapped_with` returned for this `Core` and `config`.
+    pub fn lower(&mut self, config: OptConfig) -> Result<&Rc<Lowered>, &LowerError> {
+        if config == OptConfig::default()
+            && let Some(res) = self.default_slot.take()
+        {
+            self.lowered.entry(config).or_insert(res);
+        }
+        self.lowered
+            .entry(config)
+            .or_insert_with(|| lower_program_mapped_with(&self.core, config).map(Rc::new))
+            .as_ref()
+    }
+
+    /// The cached lowering for `config`, if it has already been lowered and not dropped.
+    #[must_use]
+    pub fn lowered_for(&self, config: OptConfig) -> Option<Result<&Lowered, &LowerError>> {
+        self.lowered
+            .get(&config)
+            .or_else(|| (config == OptConfig::default()).then(|| self.default_slot.get()).flatten())
+            .map(|res| res.as_deref())
+    }
+
+    /// Evicts `config`'s cached lowering, freeing its program and origin tables.
+    pub fn drop_lowering(&mut self, config: OptConfig) {
+        self.lowered.remove(&config);
+        if config == OptConfig::default() {
+            let _ = self.default_slot.take();
+        }
+    }
+
+    /// The `OptConfig::default()` lowering, the one `tm::lower_program` would return the program of.
     ///
     /// # Errors
     ///
     /// The `LowerError` `tm::lower_program_mapped` returned for this `Core`.
     pub fn lowered(&self) -> Result<&Lowered, &LowerError> {
-        self.lowered.as_ref()
+        let default = OptConfig::default();
+        if let Some(res) = self.lowered.get(&default) {
+            res.as_deref()
+        } else {
+            self.default_slot.get_or_init(|| lower_program_mapped_with(&self.core, default).map(Rc::new)).as_deref()
+        }
     }
 
-    pub fn into_parts(self) -> (Core, Result<Lowered, LowerError>) {
-        (self.core, self.lowered)
+    /// Consumes `self` and returns its `Core` alongside its `OptConfig::default()` lowering, lowering it
+    /// if it is not already cached.
+    pub fn into_parts(mut self) -> (Core, Result<Lowered, LowerError>) {
+        let default = OptConfig::default();
+        let lowered = self
+            .lowered
+            .remove(&default)
+            .or_else(|| self.default_slot.take())
+            .map_or_else(|| lower_program_mapped_with(&self.core, default), |res| res.map(Rc::unwrap_or_clone));
+        (self.core, lowered)
     }
 }
 
-/// `build`'s and `build_prepared`'s one body, over a lowering of `core` or `None` for a refused one.
-fn build_over(core: &Core, rxm: Option<&Lowered>, enc: &dyn Encoding) -> SourceMap {
-    let tm = rxm.map_or_else(TmHalf::default, |a| tm_half(a, enc));
-    let rxm_owner: Vec<Option<NodeId>> = rxm.map_or_default(owners);
+/// `build`'s, `build_prepared`'s and `build_prepared_with`'s one body, over a lowering of `core` or `None`
+/// for a refused one.
+fn build_over(core: &Core, rxm: Option<&Lowered>, enc: &dyn Encoding, mode: FrameMode) -> SourceMap {
+    let tm = rxm.map_or_else(TmMap::default, |a| build_tm_map(a, enc, mode));
+    let rxm_owner: Vec<Option<NodeId>> = rxm.map_or_default(rxm_owners);
     let mut node_to_rxm: BTreeMap<NodeId, Vec<usize>> = BTreeMap::new();
     for (i, owner) in rxm_owner.iter().enumerate() {
         if let Some(node) = owner {
@@ -205,11 +299,11 @@ fn build_over(core: &Core, rxm: Option<&Lowered>, enc: &dyn Encoding) -> SourceM
     SourceMap {
         node_to_lambda: lambda_half(core),
         node_to_tm: tm.node_to_tm,
-        tm_name_to_node: tm.name_to_node,
+        tm_name_to_node: tm.tm_name_to_node,
         node_to_source: BTreeMap::new(),
-        tm_name_to_instr: tm.name_to_instr,
-        tm_listing: tm.listing,
-        tm_labels: tm.labels,
+        tm_name_to_instr: tm.tm_name_to_instr,
+        tm_listing: tm.tm_listing,
+        tm_labels: tm.tm_labels,
         rxm_owner,
         node_to_rxm,
     }
@@ -229,7 +323,8 @@ fn lambda_half(core: &Core) -> BTreeMap<NodeId, Path> {
 
 /// Each instruction's owner: the node that emitted it, or `None` for a node `defunc` minted, which names
 /// no source construct.
-fn owners(lowered: &Lowered) -> Vec<Option<NodeId>> {
+#[must_use]
+pub fn rxm_owners(lowered: &Lowered) -> Vec<Option<NodeId>> {
     lowered.origins.iter().map(|n| (!lowered.synthetic.contains(n)).then_some(*n)).collect()
 }
 
@@ -239,33 +334,36 @@ fn rxm_half(core: &Core) -> Option<Lowered> {
     lower_program_mapped(core).ok()
 }
 
-/// Everything `tm_half` records about one lowering: the two owner indexes, the instruction index, and
-/// the listing and labels those instruction indices point into. `Default` is the empty half every
-/// refusal returns.
-#[derive(Default)]
-struct TmHalf {
-    node_to_tm: BTreeMap<NodeId, Vec<StateId>>,
-    name_to_node: BTreeMap<String, NodeId>,
-    name_to_instr: BTreeMap<String, usize>,
-    listing: Vec<String>,
-    labels: Vec<(String, usize)>,
+/// Everything `build_tm_map` records about one lowering: the two owner indexes, the instruction index, and
+/// the listing and labels those instruction indices point into. `Default` is the empty map every refusal
+/// returns.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TmMap {
+    pub node_to_tm: BTreeMap<NodeId, Vec<StateId>>,
+    pub tm_name_to_node: BTreeMap<String, NodeId>,
+    pub tm_name_to_instr: BTreeMap<String, usize>,
+    pub tm_listing: Vec<String>,
+    pub tm_labels: Vec<(String, usize)>,
 }
 
-fn tm_half(rxm: &Lowered, enc: &dyn Encoding) -> TmHalf {
-    let Lowered { program: prog, origins, synthetic } = rxm;
-    // `None` is any of `lower_tm_mapped`'s five layout refusals (`MAX_SLOTS`, `MAX_FRAME_LOC`, the
+/// Builds the TM half of a `SourceMap` for `lowered` at `enc` and `mode` via `lower_tm_mapped_with`,
+/// returning `TmMap::default()` if the TM refuses to lay out the machine.
+#[must_use]
+pub fn build_tm_map(lowered: &Lowered, enc: &dyn Encoding, mode: FrameMode) -> TmMap {
+    let Lowered { program: prog, origins, synthetic } = lowered;
+    // `None` is any of `lower_tm_mapped_with`'s five layout refusals (`MAX_SLOTS`, `MAX_FRAME_LOC`, the
     // `Mul` and `Div`/`Mod` counts, `MAX_MACHINE_STATES`; see its doc). NONE is re-derived here: `rxm_half`
     // handles another error, `LowerError`'s `Unsupported`/`TooDeep` from `tm::lower_program_mapped`.
     // All five layout refusals arrive here, at this single `else`,
-    // deferred whole to `lower_tm_mapped`'s own `Option` — there is nothing here that could drift from
+    // deferred whole to `lower_tm_mapped_with`'s own `Option` — there is nothing here that could drift from
     // what it checks. It gives back empty TM maps, as `build` does when `rxm_half` refuses: a refused
     // program built no machine, so there is no state to own anything. The rxm half is unaffected — the
     // program still lowered.
-    let Some((machine, state_origins)) = lower_tm_mapped(prog, enc) else {
-        return TmHalf::default();
+    let Some((machine, state_origins)) = lower_tm_mapped_with(prog, enc, mode) else {
+        return TmMap::default();
     };
     let mut out: BTreeMap<NodeId, Vec<StateId>> = BTreeMap::new();
-    let mut name_to_instr: BTreeMap<String, usize> = BTreeMap::new();
+    let mut tm_name_to_instr: BTreeMap<String, usize> = BTreeMap::new();
     for state in 0..machine.states.len() {
         // `None` is machine scaffolding with no instruction behind it; skip rather than invent an owner.
         let Some(Some(code_index)) = state_origins.get(state) else {
@@ -274,7 +372,7 @@ fn tm_half(rxm: &Lowered, enc: &dyn Encoding) -> TmHalf {
         // BEFORE THE `synthetic` SKIP BELOW: a state built for a construct `defunc` minted has no owner
         // to name, but it was still built for this instruction.
         if let Some(s) = machine.states.get(state) {
-            name_to_instr.entry(s.name.clone()).or_insert(*code_index);
+            tm_name_to_instr.entry(s.name.clone()).or_insert(*code_index);
         }
         let Some(&node) = origins.get(*code_index) else {
             continue;
@@ -283,7 +381,7 @@ fn tm_half(rxm: &Lowered, enc: &dyn Encoding) -> TmHalf {
             continue;
         }
         // `state` is a loop index over `machine.states`, a `Vec<State>` this function only ever gets
-        // from `lower_tm_mapped` — built via `Builder::state`/`accept` (push-only, one call per
+        // from `lower_tm_mapped_with` — built via `Builder::state`/`accept` (push-only, one call per
         // state) and nothing else. Both enforce `MAX_MACHINE_STATES`, which is 4,295x under
         // `StateId::MAX`, so the narrowing cannot truncate. The `#[allow]` stays only because clippy
         // cannot see a guard two modules away.
@@ -294,19 +392,19 @@ fn tm_half(rxm: &Lowered, enc: &dyn Encoding) -> TmHalf {
 
     // Now the same claim keyed by name, taken from `out` rather than from the loop above so that the
     // FIRST claim on a name is settled in the order the block map records it — ascending node, then
-    // ascending state. Duplicate names are unreachable in a machine `lower_tm_mapped` builds, so the
+    // ascending state. Duplicate names are unreachable in a machine `lower_tm_mapped_with` builds, so the
     // tie-break decides nothing today; it is pinned anyway, because two fields describing one lowering
     // must not be able to disagree.
-    let mut names: BTreeMap<String, NodeId> = BTreeMap::new();
+    let mut tm_name_to_node: BTreeMap<String, NodeId> = BTreeMap::new();
     for (node, block) in &out {
         for state in block {
             if let Some(s) = machine.states.get(*state as usize) {
-                names.entry(s.name.clone()).or_insert(*node);
+                tm_name_to_node.entry(s.name.clone()).or_insert(*node);
             }
         }
     }
-    let listing = prog.code.iter().map(print_instr).collect();
-    TmHalf { node_to_tm: out, name_to_node: names, name_to_instr, listing, labels: prog.labels.clone() }
+    let tm_listing = prog.code.iter().map(print_instr).collect();
+    TmMap { node_to_tm: out, tm_name_to_node, tm_name_to_instr, tm_listing, tm_labels: prog.labels.clone() }
 }
 
 #[cfg(test)]
@@ -379,7 +477,7 @@ mod tests {
     /// The optimized program keeps each instruction's construct: every instruction it holds is one the
     /// program before the cleanup pass holds with the same owner, a tail call's `jmp` standing for its
     /// `call`, a folded branch's `jmp` for its `jz`, and a folded or merged `bin`, `isempty` or `mov`'s `li`
-    /// or `mov` for it. Read through `owners`, since the `SourceMap` describes the program as built. A
+    /// or `mov` for it. Read through `rxm_owners`, since the `SourceMap` describes the program as built. A
     /// cycle copied for each way in comes out longer by its copies, which follow the rest under labels the
     /// pass named; the rest is shorter than as built, and each copied instruction repeats one of it with
     /// the same owner. In `FACT` every instruction still has an owner with source.
@@ -391,7 +489,7 @@ mod tests {
             let o2 = crate::tm::OptConfig::for_level(crate::tm::OptLevel::O2);
             let built = crate::tm::lower_optimized_core(&core, o2).expect("the sample lowers");
             let optimized = crate::tm::lower_program_mapped_as(&core, crate::tm::RxmForm::Optimized).unwrap();
-            let owned = owners(&optimized);
+            let owned = rxm_owners(&optimized);
             assert_eq!(owned.len(), optimized.program.code.len(), "{src}");
             let labels = &optimized.program.labels;
             let copies = labels.iter().filter(|(l, _)| built.program.label_index(l).is_none()).map(|(_, at)| *at).min();
@@ -399,7 +497,7 @@ mod tests {
             assert!(copies < built.program.code.len(), "{src}: nothing was removed");
             assert_eq!(copies < owned.len(), src == CYCLE, "{src}: only the cycle is copied");
             let pairs: BTreeSet<(String, Option<NodeId>)> =
-                built.program.code.iter().map(mnemonic).zip(owners(&built)).collect();
+                built.program.code.iter().map(mnemonic).zip(rxm_owners(&built)).collect();
             let before_copies: BTreeSet<(String, Option<NodeId>)> =
                 optimized.program.code[..copies].iter().map(mnemonic).zip(owned[..copies].iter().copied()).collect();
             for (i, (instr, owner)) in optimized.program.code.iter().zip(&owned).enumerate() {
@@ -536,5 +634,117 @@ mod tests {
         let map = SourceMap::build(&core, &Unary::default());
         assert!(map.node_to_tm.is_empty(), "a program the TM lowering refuses has no TM half");
         assert!(map.node_to_lambda.is_empty(), "a program the λ lowering refuses has no λ half");
+    }
+
+    fn core_nodes(core: &Core) -> BTreeSet<NodeId> {
+        let mut ids = BTreeSet::new();
+        let mut stack = vec![core];
+        while let Some(node) = stack.pop() {
+            ids.insert(node.id());
+            node.for_each_child(&mut |child| stack.push(child));
+        }
+        ids
+    }
+
+    fn prepared_of(src: &str) -> Prepared {
+        let (p, ds) = parse(src);
+        assert!(ds.is_empty(), "parse errors in {src:?}: {ds:?}");
+        Prepared::from_program(&p.unwrap())
+    }
+
+    #[test]
+    fn prepared_from_program_lowers_each_config_once_and_drops() {
+        use crate::tm::{LOWERINGS, OptConfig, OptLevel};
+
+        let o0 = OptConfig::for_level(OptLevel::O0);
+        let o2 = OptConfig::for_level(OptLevel::O2);
+        let start = LOWERINGS.with(std::cell::Cell::get);
+        let ran = || LOWERINGS.with(std::cell::Cell::get) - start;
+        let mut prepared = prepared_of(FACT);
+        assert!(prepared.lowered_for(o0).is_none());
+        assert!(prepared.lowered_for(o2).is_none());
+
+        let nodes = core_nodes(prepared.core());
+        let l0_origins = prepared.lower(o0).expect("O0 lowers").origins.clone();
+        let l2_origins = prepared.lower(o2).expect("O2 lowers").origins.clone();
+        assert!(!l0_origins.is_empty() && !l2_origins.is_empty());
+        assert!(l0_origins.iter().all(|id| nodes.contains(id)));
+        assert!(l2_origins.iter().all(|id| nodes.contains(id)));
+        assert_eq!(core_nodes(prepared.core()), nodes, "both configs lower the same Core");
+        assert!(prepared.lowered_for(o0).is_some());
+        assert!(prepared.lowered_for(o2).is_some());
+        assert_eq!(ran(), 2, "one lowering for each config asked for");
+
+        for config in [o0, o2] {
+            assert!(prepared.lower(config).is_ok());
+        }
+        assert!(prepared.lowered().is_ok(), "the default config's, which is `O0`'s");
+        assert_eq!(ran(), 2, "a config asked for again is read from the cache");
+
+        prepared.drop_lowering(o2);
+        assert!(prepared.lowered_for(o2).is_none());
+        assert!(prepared.lowered_for(o0).is_some());
+        assert!(prepared.lower(o2).is_ok() && prepared.lower(o0).is_ok());
+        assert_eq!(ran(), 3, "only the dropped config is lowered again");
+
+        let mut shared = prepared_of(FACT);
+        assert!(shared.lowered().is_ok() && shared.lowered().is_ok() && shared.lower(o0).is_ok());
+        assert_eq!(ran(), 4, "`lower` takes the default config's lowering that `lowered` made");
+    }
+
+    #[test]
+    fn build_prepared_with_uses_live_locs_frame_mode() {
+        use crate::tm::{EncodingKind, FrameMode, OptConfig, OptLevel, TM_DEFAULT_CAPS, run_tm_described_program_with};
+        use crate::ty::Ty;
+
+        let o2 = OptConfig::for_level(OptLevel::O2);
+        let mut prepared = prepared_of(FACT);
+        let lowered = prepared.lower(o2).expect("O2 lowers").clone();
+        let described =
+            run_tm_described_program_with(&lowered.program, o2, EncodingKind::Binary, Ty::Int, TM_DEFAULT_CAPS)
+                .expect("O2 FACT runs");
+        let width = described.header.width;
+        let enc = EncodingKind::Binary.at(width);
+        let map = SourceMap::build_prepared_with(&mut prepared, o2, &*enc);
+        let live_names: BTreeSet<&str> = described.machine.states.iter().map(|s| s.name.as_str()).collect();
+        assert!(!map.tm_name_to_node.is_empty());
+        for name in map.tm_name_to_node.keys() {
+            assert!(live_names.contains(name.as_str()), "state {name:?} missing from LiveLocs machine");
+        }
+        let full = build_tm_map(&lowered, &*enc, FrameMode::FullBank);
+        assert_ne!(
+            map.tm_name_to_node.keys().collect::<BTreeSet<_>>(),
+            full.tm_name_to_node.keys().collect::<BTreeSet<_>>(),
+            "LiveLocs map must differ from FullBank on FACT"
+        );
+    }
+
+    #[test]
+    fn build_base_and_per_lowering_helpers_match_build_prepared_with() {
+        use crate::tm::{EncodingKind, OptConfig, OptLevel, TM_DEFAULT_CAPS, run_tm_described_program_with};
+        use crate::ty::Ty;
+
+        let o2 = OptConfig::for_level(OptLevel::O2);
+        let mut prepared = prepared_of(FACT);
+        let lowered = prepared.lower(o2).expect("O2 lowers").clone();
+        let described =
+            run_tm_described_program_with(&lowered.program, o2, EncodingKind::Binary, Ty::Int, TM_DEFAULT_CAPS)
+                .expect("O2 FACT runs");
+        let enc = EncodingKind::Binary.at(described.header.width);
+
+        let full_map = SourceMap::build_prepared_with(&mut prepared, o2, &*enc);
+        let base = SourceMap::build_base(prepared.core(), prepared.spans());
+        let rxm = rxm_owners(&lowered);
+        let tm = build_tm_map(&lowered, &*enc, o2.frame_mode());
+
+        assert_eq!(base.node_to_source, full_map.node_to_source);
+        assert_eq!(base.node_to_lambda, full_map.node_to_lambda);
+        assert!(base.rxm_owner.is_empty() && base.node_to_tm.is_empty() && base.tm_listing.is_empty());
+        assert_eq!(rxm, full_map.rxm_owner);
+        assert_eq!(tm.node_to_tm, full_map.node_to_tm);
+        assert_eq!(tm.tm_name_to_node, full_map.tm_name_to_node);
+        assert_eq!(tm.tm_name_to_instr, full_map.tm_name_to_instr);
+        assert_eq!(tm.tm_listing, full_map.tm_listing);
+        assert_eq!(tm.tm_labels, full_map.tm_labels);
     }
 }

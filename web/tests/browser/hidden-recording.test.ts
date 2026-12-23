@@ -2,10 +2,11 @@ import type { EditorView } from '@codemirror/view'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { EXAMPLES } from '../../src/examples'
+import { legOfKey } from '../../src/flag-keys'
 import { n } from '../../src/format'
 import { type FramesReply, LEG_FRAME_BYTES, type Leg, LOOKAHEAD_HIGH } from '../../src/protocol'
 import { REMOVED_STEP_WORDS } from '../removed-wording'
-import { clifFilled, clifLoads, hearSessionWorkers, LOOP, repliesOf, requestsOf } from './clif-fixture'
+import { clifFilled, clifLoads, hearSessionWorkers, LOOP, repliesOf, requestsOf, viewRequestsOf } from './clif-fixture'
 import {
   alphaOf,
   chooseEncoding,
@@ -91,7 +92,8 @@ const watcher = new MutationObserver(() => {
  */
 const framesNow = (leg: Leg): FramesReply[] => {
   const gen = compileGen(hearing.heard)
-  const epoch = requestsOf(hearing.heard, 'rewind').findLast((r) => r.leg === leg && r.gen === gen)?.epoch ?? 0
+  const epoch =
+    requestsOf(hearing.heard, 'rewind').findLast((r) => legOfKey(r.key) === leg && r.gen === gen)?.epoch ?? 0
   return framesOfCompile(hearing.heard, leg).filter((r) => r.epoch === epoch)
 }
 
@@ -114,7 +116,7 @@ const releaseFirstFrames = async (legs: readonly Leg[]): Promise<void> => {
   const gen = compileGen(hearing.heard)
   const firsts = () =>
     legs.map((leg) => {
-      const epoch = requestsOf(hearing.heard, 'rewind').findLast((r) => r.leg === leg && r.gen === gen)?.epoch
+      const epoch = requestsOf(hearing.heard, 'rewind').findLast((r) => legOfKey(r.key) === leg && r.gen === gen)?.epoch
       return hearing.kept().findIndex((r) => r.kind === 'frames' && r.leg === leg && r.epoch === epoch)
     })
   await until(() => firsts().every((i) => i >= 0), `the first frames of the ${legs.join(' and ')} rewinds to be held`)
@@ -373,7 +375,7 @@ describe('the hidden recording, in the app', () => {
     hearing.hold()
     await userEvent.click(b)
     const ran = requestsOf(hearing.heard, 'run').at(-1)
-    const run = [ran?.leg, ran?.epoch]
+    const run = [ran ? legOfKey(ran.key) : undefined, ran?.epoch]
     expect(
       { name: controlName(b), run, offStart: stepOfLine(stepTextOf('tm-0')) > 0 },
       'precondition: ⏭ ran the TM leg of the first fill, the view off step 0',
@@ -388,7 +390,7 @@ describe('the hidden recording, in the app', () => {
     const posted = hearing.heard.slice(asked)
     expect(
       {
-        stops: requestsOf(posted, 'stop').map((r) => [r.leg, r.epoch]),
+        stops: requestsOf(posted, 'stop').map((r) => [legOfKey(r.key), r.epoch]),
         rewinds: requestsOf(posted, 'rewind').length,
         name: controlName(b),
         step: stepOfLine(stepTextOf('tm-0')),
@@ -518,8 +520,11 @@ describe('the hidden recording, in the app', () => {
     const shown = hearing.heard.length
     await viewKey('5')
     await until(() => pane('clif-0') !== null, 'the view key 5 to show a clif view')
-    await until(() => requestsOf(hearing.heard.slice(shown), 'clif').length > 0, 'the clif request the view posts')
-    const epoch = requestsOf(hearing.heard.slice(shown), 'clif')[0]?.epoch ?? -1
+    await until(
+      () => viewRequestsOf(hearing.heard.slice(shown), 'clif').some((r) => r.kind === 'ensure-leg'),
+      'the clif request the view posts',
+    )
+    const epoch = viewRequestsOf(hearing.heard.slice(shown), 'clif').find((r) => r.kind === 'ensure-leg')?.epoch ?? -1
     await until(() => clifFilled(hearing.heard.slice(shown), epoch), 'the clif leg’s first fill')
     await dropStart(pane('clif-0'), () => startDropped(hearing.heard, 'clif'))
 

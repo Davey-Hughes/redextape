@@ -2,6 +2,7 @@ import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it, onTestFinished } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { EXAMPLES } from '../../src/examples'
+import { LAMBDA_KEY } from '../../src/flag-keys'
 import { n } from '../../src/format'
 import { encodeLink, type Positions } from '../../src/share-link'
 import { serializeWorkspace } from '../../src/workspace'
@@ -40,7 +41,7 @@ const posted: {
   readonly kind?: unknown
   readonly gen?: unknown
   readonly src?: unknown
-  readonly leg?: unknown
+  readonly key?: unknown
   readonly to?: unknown
 }[] = []
 const heard: { readonly kind?: unknown; readonly gen?: unknown }[] = []
@@ -85,12 +86,12 @@ const SUM_TO = text('sum-to')
 /** The `to` of each λ `run` posted since `before`. */
 const lambdaRuns = (before: { runs: number }) =>
   posted
-    .filter((m) => m.kind === 'run' && m.leg === 'lambda')
+    .filter((m) => m.kind === 'run' && m.key === LAMBDA_KEY)
     .slice(before.runs)
     .map((m) => m.to)
 /** How many λ `extend`s were posted since `before`. */
 const lambdaExtends = (before: { extends: number }) =>
-  posted.filter((m) => m.kind === 'extend' && m.leg === 'lambda').length - before.extends
+  posted.filter((m) => m.kind === 'extend' && m.key === LAMBDA_KEY).length - before.extends
 const results = () => heard.filter((m) => m.kind === 'result').length
 /**
  * **WAIT FOR `>=`, THEN ASSERT `===`**: a wait for the exact count would, past an overshoot, time out saying the run
@@ -113,8 +114,8 @@ type Before = { results: number; runs: number; extends: number }
 async function open(program: string, positions: Positions, encoding = 'binary'): Promise<Before> {
   const before = {
     results: results(),
-    runs: posted.filter((m) => m.kind === 'run' && m.leg === 'lambda').length,
-    extends: posted.filter((m) => m.kind === 'extend' && m.leg === 'lambda').length,
+    runs: posted.filter((m) => m.kind === 'run' && m.key === LAMBDA_KEY).length,
+    extends: posted.filter((m) => m.kind === 'extend' && m.key === LAMBDA_KEY).length,
   }
   const fragment = await encodeLink({
     program,

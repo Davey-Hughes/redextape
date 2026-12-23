@@ -533,10 +533,10 @@ fn lower_tm_all(
 /// empty map is the easiest thing here to discard by accident, and this function has TWO callers for
 /// which discarding it means two DIFFERENT things.
 ///
-/// `sourcemap.rs`'s `tm_half` is one. Reading "every state maps to `None`" as "no ownership recorded" is
+/// `sourcemap.rs`'s `build_tm_map` is one. Reading "every state maps to `None`" as "no ownership recorded" is
 /// TRUE for it, and `SourceMap::build` already gives empty TM maps on every OTHER refusal along the same
 /// lowering path (`Unsupported`-then-`defunc`-failure, `TooDeep`), which `sourcemap.rs`'s `rxm_half`
-/// returns as `None` before `tm_half` is ever called — so on this `None` `tm_half` returns those same
+/// returns as `None` before `build_tm_map` is ever called — so on this `None` `build_tm_map` returns those same
 /// empty maps.
 ///
 /// `attribute.rs`'s `lower_mapped` is the other, and for it "no ownership recorded" does NOT hold:

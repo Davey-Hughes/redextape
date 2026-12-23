@@ -1,6 +1,7 @@
 import type { EditorView } from '@codemirror/view'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { page } from 'vitest/browser'
+import { SessionClient } from '../../src/session-client'
 import {
   chooseEncoding,
   enterWidth,
@@ -69,8 +70,11 @@ describe('the results strip, with no TM view open', () => {
   })
 
   it('marks a pinned width, drawn in full on the strip', async () => {
+    // THE ENTRY CLAIMS A GENERATION AT ONCE, and that is what is checked: the run can end before the page is read.
+    const supersede = vi.spyOn(SessionClient.prototype, 'supersede')
+    onTestFinished(() => supersede.mockRestore())
     await enterWidth('4', tmLeaves()[0])
-    expect(results().dataset.state, 'the choice starts a compile').toBe('running')
+    expect(supersede, 'the choice starts a compile').toHaveBeenCalled()
     await until(stateIdle, 'the compile at width 4')
     await tmViews(0)
     expect(document.querySelectorAll('.field-width').length, 'precondition: no width box on the page').toBe(0)

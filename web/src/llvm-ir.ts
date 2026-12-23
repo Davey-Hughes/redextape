@@ -1,3 +1,4 @@
+import type { LegKey } from './flag-keys'
 import type { LlvmAnswer, LlvmShown } from './llvm-view'
 import type { ClifLoad, RunReply } from './protocol'
 import type { LlvmListing } from './types'
@@ -6,26 +7,30 @@ import type { LlvmListing } from './types'
 export type LlvmPort = {
   gen(): number
   load(): void
-  ask(): void
+  ask(rxmKey: LegKey, flags: string): void
+}
+
+type LlvmEntry = {
+  /** Of `#compiled` alone: `undefined` until asked, then the answer, `null` until it comes. */
+  answer: LlvmAnswer | null | undefined
+  /** The module of an earlier generation, which the views show, held, until `answer` is one. */
+  held: LlvmListing | undefined
 }
 
 /**
- * The program's LLVM IR module: where its worker's `pkg-llvm` load stands, and the answer for its last compiled
- * generation, shared by every llvm view.
+ * The program's LLVM IR modules keyed per `rxmKey`: where the worker's `pkg-llvm` load stands, and each key's answer
+ * and held module for the last compiled generation.
  *
- * **ONE ASK PER COMPILED GENERATION**, since every view wants its answer on every frame, **AND ONLY ONCE THE PACKAGE IS
- * IN**: an ask made before a load that fails would stay made and unanswered, and Retry, which loads again, would find
- * it made and never ask.
+ * **ONE ASK PER `(rxmKey, compiled generation)`**, since every view wants its answer on every frame, **AND ONLY ONCE
+ * THE PACKAGE IS IN**: an ask made before a load that fails would stay made and unanswered, and Retry, which loads
+ * again, would find it made and never ask.
  */
 export class LlvmIr {
   #port: LlvmPort
   #load: ClifLoad = 'idle'
   /** The generation the last `compiled` was for: the one the worker holds a session of. */
   #compiled = 0
-  /** Of `#compiled` alone: `undefined` until asked, then the answer, `null` until it comes. */
-  #answer: LlvmAnswer | null | undefined
-  /** The module of an earlier generation, which the views show, held, until `#answer` is one: `shown`. */
-  #held: LlvmListing | undefined
+  #entries = new Map<LegKey, LlvmEntry>()
 
   constructor(port: LlvmPort) {
     this.#port = port
@@ -46,28 +51,44 @@ export class LlvmIr {
     this.#port.load()
   }
 
-  /** The last compiled generation's answer, or `null` while it has none. */
-  answer(): LlvmAnswer | null {
-    return this.#answer ?? null
+  /** The last compiled generation's answer for `rxmKey`, or `null` while it has none. */
+  answer(rxmKey: LegKey): LlvmAnswer | null {
+    return this.#entries.get(rxmKey)?.answer ?? null
   }
 
-  /** What the llvm views show: `answer`, or while it is `null`, the module held across a recompile, if any. */
-  shown(): LlvmShown {
-    return this.answer() ?? (this.#held === undefined ? null : { held: this.#held })
+  /** What an llvm view on `rxmKey` shows: `answer`, or while it is `null`, the module held across a recompile. */
+  shown(rxmKey: LegKey): LlvmShown {
+    const held = this.#entries.get(rxmKey)?.held
+    return this.answer(rxmKey) ?? (held === undefined ? null : { held })
   }
 
   /**
-   * Fetch the package if it is not, and once it is in, ask for the last compiled generation's module, unless it has
-   * been asked for. **NOT WHILE A KEYSTROKE'S GENERATION WAITS FOR ITS `compiled`**: the worker, which may hold no
-   * session of it yet, answers nothing for it, and an ask made is not made again.
+   * Fetch the package if it is not, and once it is in, ask for `rxmKey`'s module for the last compiled generation,
+   * unless already asked. **NOT WHILE A KEYSTROKE'S GENERATION WAITS FOR ITS `compiled`**: the worker, which may hold
+   * no session of it yet, answers nothing for it, and an ask made is not made again.
    */
-  want(): void {
+  want(rxmKey: LegKey, flags: string): void {
     this.intent()
     const gen = this.#compiled
     if (gen === 0 || gen !== this.#port.gen() || this.#load !== 'ready') return
-    if (this.#answer !== undefined) return
-    this.#answer = null
-    this.#port.ask()
+    let entry = this.#entries.get(rxmKey)
+    if (entry?.answer !== undefined) return
+    if (entry === undefined) {
+      entry = { answer: null, held: undefined }
+      this.#entries.set(rxmKey, entry)
+    } else {
+      entry.answer = null
+    }
+    this.#port.ask(rxmKey, flags)
+  }
+
+  /**
+   * The ask for `rxmKey` was dropped, and the worker answers no ask it was told to drop, so `want` is to ask again.
+   * What is held stays, and so does an answer that came first; one still on its way is taken as any other.
+   */
+  unask(rxmKey: LegKey): void {
+    const entry = this.#entries.get(rxmKey)
+    if (entry?.answer === null) entry.answer = undefined
   }
 
   /** After a failed load: fetch the package again. */
@@ -78,22 +99,25 @@ export class LlvmIr {
   }
 
   /**
-   * The `compiled` for `gen`, and whether its rxm leg can run, or with `gen` 0 a `no-session` or `worker-error`: from
-   * now the worker answers that generation's ask, and an older answer goes.
+   * The `compiled` for `gen`, and whether each `rxmKey`'s rxm leg can run, or with `gen` 0 a `no-session` or
+   * `worker-error`: from now the worker answers that generation's asks, and an older answer goes.
    *
-   * **ITS MODULE IS HELD ACROSS THE RECOMPILE** (LLVM IR view design §4, *Across a recompile*), or the one already
-   * held stays, **ONLY WHERE AN ANSWER CAN REPLACE IT**: not at generation 0, which has no session, nor while the rxm
-   * leg cannot run, which the worker answers nothing for. Held there, a module of a program the page no longer runs
-   * would stay on the views until the next compile. Where one can, it comes once a view asks, so with no llvm view on
-   * the page the module stays held through every compile until one does. A refusal or a trap is not held: the views
-   * say the module is being written, as they would with none.
+   * **A KEY'S MODULE IS HELD ACROSS THE RECOMPILE** (LLVM IR view design §4, *Across a recompile*), or the one already
+   * held stays, **ONLY WHERE AN ANSWER CAN REPLACE IT**: not at generation 0, which has no session, nor while the key's
+   * rxm leg cannot run. Held there, a module of a program the page no longer runs would stay on the views until the
+   * next compile. A refusal or a trap is not held: the views say the module is being written, as they would with none.
    */
-  compiled(gen: number, rxmRuns: boolean): void {
-    const was = this.#answer
-    if (gen === 0 || !rxmRuns) this.#held = undefined
-    else if (was !== undefined && was !== null && 'ir' in was) this.#held = was.ir
+  compiled(gen: number, rxmRuns: ReadonlyMap<LegKey, boolean>): void {
+    for (const [key, entry] of [...this.#entries]) {
+      const was = entry.answer
+      if (gen === 0 || rxmRuns.get(key) !== true) {
+        this.#entries.delete(key)
+        continue
+      }
+      if (was !== undefined && was !== null && 'ir' in was) entry.held = was.ir
+      entry.answer = undefined
+    }
     this.#compiled = gen
-    this.#answer = undefined
   }
 
   /** An `llvm-load`'s state. */
@@ -101,11 +125,15 @@ export class LlvmIr {
     this.#load = state
   }
 
-  /** An `llvm`'s answer, kept while its generation is the last compiled, in place of a held module. */
+  /** An `llvm`'s answer, kept for `reply.key` while its generation is the last compiled, replacing any held module. */
   answered(reply: Extract<RunReply, { kind: 'llvm' }>): void {
     if (reply.gen !== this.#compiled) return
-    this.#answer = answerOf(reply)
-    this.#held = undefined
+    this.#entries.set(reply.key, { answer: answerOf(reply), held: undefined })
+  }
+
+  /** Forget `rxmKey`'s cached answer and held module when no pane binds it. */
+  drop(rxmKey: LegKey): void {
+    this.#entries.delete(rxmKey)
   }
 }
 

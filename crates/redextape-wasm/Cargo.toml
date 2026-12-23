@@ -27,11 +27,12 @@ console_error_panic_hook = "0.1.7"
 [dev-dependencies]
 wasm-bindgen-test = "0.3.80"
 
-# `defunc_mapped` STAYS A FUNCTION OF ITS OWN IN `pkg/`. `wasm-opt -O` inlines a function with one caller
-# whatever its size, and each function from `defunc_mapped` up to the `compile` export has one, so without
-# this the defunctionalizer lands inside the export. V8 tiers a hot function up whole, so the first compile in
-# a fresh worker would share the CPU with a TurboFan job over all of it. `#[inline(never)]` cannot ask for
-# this: it reaches LLVM, which keeps the function apart already. The pattern matches the path wasm-bindgen
-# names the function by, whatever its crate hash, and must precede `-O`; one that matches nothing is no error.
+# `defunc_mapped` STAYS A FUNCTION OF ITS OWN IN `pkg/`, never inside the lowering every rxm and TM leg runs
+# (`Prepared::lower`): V8 tiers a hot function up whole, so a fresh worker's first compile would share the CPU with a
+# TurboFan job over all of it. `wasm-opt -O` inlines a function with one call left, whatever its size, which would
+# take this one into `lower_program_mapped`, and both into that one's caller, which can be `Prepared::lower`, once it
+# too has one call left. `#[inline(never)]` cannot ask for this: LLVM keeps the function apart already. The pattern
+# matches the path wasm-bindgen names it by, whatever the crate hash, and must precede `-O`; one that matches nothing is
+# no error.
 [package.metadata.wasm-pack.profile.release]
 wasm-opt = ["--no-inline=*::tm::defunc::defunc_mapped", "-O"]

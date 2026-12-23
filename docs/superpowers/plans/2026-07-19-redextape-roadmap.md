@@ -60604,3 +60604,123 @@ are two measurements.
   Once V8 has optimised the parser, old and new both trap somewhere between 190 and 243 levels, short of the limit of
   298, and a nest past the limit traps where it should be refused with a diagnostic. The new parser gets 9 to 14 levels
   deeper. What the app shows after such a trap was not looked at.
+
+#### VIEW COMPILE FLAGS PR 2: ONE CORE AND KEYED LEGS PER FLAG SET (2026-12-21 to 2026-12-23 UTC, lane `view-compile-flags-pr2`, branched from `main` at `6a78a1d0` (#342), rebased onto `fcc9057f` (#353))
+
+The second PR of the view compile flags work (`docs/superpowers/specs/2026-12-18-view-compile-flags-design.md`, plan
+`docs/superpowers/plans/2026-12-21-view-flags-pr2-lowering.md`) compiles the front end, Core IR and λ once per edit
+and lowers and runs rxm, TM, clif, asm and llvm legs on demand, one for each distinct effective flag set. `main.ts`
+still asks for one flag set per kind, taken from today's settings. PR 3 adds the flags box, `⋯` pickers, workspace
+storage, share-link migration and total history memory bound.
+
+##### WHAT LANDED
+
+- **Core.** `OptConfig`, `EncodingKind` and the flag types derive `Hash` and `Ord`, and name canonical `LegKey` strings
+  (`rxm:`, `tm:`, `clif:`, `asm:`). `Prepared` holds Core once with a lowering cached per `OptConfig`, whose program
+  the leg that runs it shares. `config.frame_mode()` reaches `lower_tm_mapped_with`, so the owners of `LiveLocs` TM
+  states match the optimized machine. New: `SourceMap::build_base`, `TmMap`, `build_tm_map`, `rxm_owners`,
+  `encode_tm_owners` and `encode_rxm_owners`.
+- **wasm.** `Session` keeps Core, source spans, the base source map and λ once (`compileCore`) and creates or drops
+  keyed rxm and TM legs on demand (`parseFlags`, `ensureRxmFor`, `ensureTm`, `dropRxm`, `dropTm`, `baseLinkIndex`,
+  `*For`). The exports that take no key delegate to the default ones. A method given a key no leg is under says so,
+  rather than that the program has no such leg. A pinned width too wide for `u32` is an error, not read as `auto`.
+  `web/tests/node/wasm-compile-export.test.ts` keeps the defunctionalizer out of `ensureRxmFor` and `ensureTm`, the
+  exports the app lowers through, and out of the lowering they share, `Prepared::lower`. It bounded `compile`, which the
+  app no longer calls.
+- **The page.** `web/src/flag-keys.ts` mirrors the canonical keys. `LinkIndex` keeps `rxmOwners` and `tmOwners` per
+  key, and a `Pin` the `rxmKey` its `pc` is in, so a `pc` never crosses between flag sets. `Session`, `PaneSlot`,
+  `LlvmIr`, `LegSync`, `createHeadReporter`, `results.ts` and `readout.ts` key their state by `LegKey`. `LegSync`, in
+  `leg-sync.ts`, takes the place of `ClifSync`, and is told the keys a compile carried rather than working them out
+  from its flags lines.
+- **The worker.** `Streams` records and drops books by `LegKey`. `session-worker.ts` runs over `compileCore`, counts the
+  rxm, clif, asm and llvm uses of each rxm lowering so that the last one drops it, and gives each concurrent x86-64 asm
+  leg a Blink module from a `BlinkPool`.
+- **What a changing key must not break.** A leg that leaves the session stops playing and running. A leg ensured again
+  starts at step 0. An rxm or TM leg ensured again or rewound before the build's `result` is in that `result` as it
+  stood before it began to fill again, not as its new recording has it so far, even when a second such request comes
+  before that fill ends. An llvm view switched off while its module is on the way asks again when it is back, and the
+  module held for it stays. The clif and asm rows of the readout are found by kind, so a listing switch neither leaves
+  old rows nor loses held ones, and a listing chosen with its run at the end keeps its result mark. The link line reads
+  the compiled TM key (`compiledTmKeyOf`) with no TM view on the page. Until a picked encoding's compile answers, the
+  last run keeps its own words about bit order.
+- **One change to what the page shows.** A `result` the worker posted before it heard that a clif or asm view had closed
+  put that view's rows back in the readout, and no later `result` need come to take them away. The page now takes those
+  rows only while the leg has a listing. An asm view shown again, or turned to arm64, does not get the old run's rows
+  either. By reading, the site before this PR had the same fault.
+
+##### WHAT IT MEASURED
+
+**The front end runs once.** `one_core_serves_four_flag_sets_without_rebuilding_core` counts its runs: one for four rxm
+and four TM legs, and one lowering for each of the four flag sets.
+
+**The cost of an edit on the largest example,** `shapes.rxc` at 497 bytes, with four flag sets (`-O0`, `-O1`, `-O2` and
+`-O2 --no-opt dce`) against one. Measured on 2026-12-22 at the commit that is now `8ff4b2d9`, then on `25a8e5aa` (#347),
+by case (i) of `web/tests/browser/record-cost.test.ts` (`pnpm run test:probe:record`): the release wasm in headless
+Chromium on the development machine, load average 22 falling to 16. The five shapes take turns in one warm worker, 25
+timed edits each, every one after an untimed edit of its own shape. The TM legs are binary. Times are from the post of
+the edit, in ms, median (minimum to maximum).
+
+| Legs beside λ | to `compiled` | to `result` |
+|---|---|---|
+| none | 1.5 (1.4-3.4) | 16.4 (15.4-25.1) |
+| one rxm | 1.7 (1.5-3.1) | 21.1 (19.2-32.6) |
+| four rxm | 3.0 (2.6-4.4) | 24.9 (23.5-39.3) |
+| one rxm and one TM | 136.4 (127.1-181.8) | 376.9 (356.8-439.6) |
+| four rxm and four TM | 266.9 (251.6-385.5) | 728.1 (690.8-862.5) |
+
+Four rxm flag sets put the `result` 3.8 ms later than one does. Four rxm and four TM legs take 1.9 times as long to
+`result` as one of each, and 2.0 times as long to `compiled`. The medians of the first three rows are under 100 ms, too
+short to compare closely.
+
+**The defunctionalizer is in none of the exports the app compiles through, nor in the lowering they share,** with
+`redextape-wasm`'s `--no-inline` entry or without it. Release builds on 2026-12-23 of the commit that is now `cca2cf24`,
+then on `ec420d8f` (#352), bodies in bytes:
+
+| Function | with the entry | without it |
+|---|---|---|
+| `compileCore` | 649 | 649 |
+| `ensureRxmFor` | 875 | 875 |
+| `ensureTm` | 578 | 578 |
+| `Prepared::lower` | 49,994 | 49,994 |
+| `defunc_mapped` | 84,848 | inlined into `lower_program_mapped` |
+| `lower_program_mapped` | 571 | 85,410 |
+
+On `fcc9057f` (#353) the build with the entry has the three exports at the same sizes, `Prepared::lower` at 50,536,
+`defunc_mapped` at 88,319 and `lower_program_mapped` at 677.
+
+`wasm-opt` inlines a function that has one call left, whatever its size. `lower_program_mapped` has five: four in
+`Prepared::lower`, and one in a closure of `lower_optimized_core` that only `Prepared::lower` calls. The entry is for when
+one is left. A build changed to have one put both functions into `Prepared::lower` without the entry, 135,594 bytes, and
+the size test failed. With the entry, `defunc_mapped` stayed apart. `compileCore` never reaches either.
+
+##### CHECKS
+
+- **At `ccbaedce`,** on `fcc9057f` (#353), with the six wasm packages built again: `scripts/check-scoped.sh` passes. The
+  branch changes `scripts/`, so it ran the gate's base tier, with 4,072 nextest tests over the workspace. The comment
+  budget, the typecheck, biome and the 2,576 tests of the node project pass. So do the 30 tests of the wasm boundary in
+  Chrome and all sixteen pre-commit hooks over the whole tree. The commit after it changes this entry alone.
+- **The runs below came before the rebase onto #353,** with the branch on `ec420d8f` (#352). Each commit is cited by the
+  SHA the rebase gave it. The branch's own diff came through that rebase unchanged outside this file, so the `browser`,
+  `browser-timing` and `browser-scrollbars` projects and the record probe did not run again on #353.
+- **At `2f0970ee`:** `scripts/check-scoped.sh` passes, with 4,051 nextest tests, as do the typecheck, biome, the 2,576
+  tests of the node project and all sixteen hooks. The commits after it change comments and this entry alone.
+- **In the browser, at the same commit:** 807 tests in 74 files of the `browser` project pass:
+  `strip-pinned-width.test.ts` and the files that hold `session-worker`, `SessionWorker`, `rewind`, `restart`,
+  `ensure-leg`, `drop-leg` or `↺`. So do the 27 in the seven `browser-timing` files, on a second run: in the first, on
+  a loaded machine, one case of `asm-oracle.test.ts` ran past its 15 seconds.
+- **At `d05e0d2f`,** two commits after it: the 30 tests of the wasm boundary pass in Chrome.
+- **At `cca2cf24`,** six commits before `2f0970ee`: the 2,199 tests in the 204 files of the `browser` project whose text
+  names llvm, clif, asm, links, sessions, the worker, the readout or play pass. Of these files, only those among the 74
+  ran again. The 10 in the four `browser-scrollbars` files and the record probe's five cases pass there too, and did not
+  run again. The commits between change tests, comments and two cases of the session worker that never ran, and `pkg/`
+  was byte for byte the same at both.
+- The figures above are from an earlier run of the record probe, at the commit named there.
+
+##### WHAT IT LEAVES
+
+- An rxm or TM flags line that does not parse, sent as `ensure-leg`, ends the session. The page cannot send one until
+  PR 3's box exists, so that PR handles it.
+- Two legs of one kind on the page, which PR 3 brings. A compile that reports only one of them leaves a view of the
+  other on its old key, where it reads as unavailable. The results strip merges the rows of two TM legs into one
+  segment. `compiledTmKeyOf` answers the TM leg the compile asked for first, so `main.ts` would drop the page's own if
+  that is the second. With one pinned width among two TM legs, `readout.ts` marks every TM width `(pinned)`.

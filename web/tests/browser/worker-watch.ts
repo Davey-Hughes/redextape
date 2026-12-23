@@ -1,3 +1,4 @@
+import { legOfKey } from '../../src/flag-keys'
 import {
   type EagerLeg,
   type FramesReply,
@@ -14,22 +15,23 @@ import { until } from './until'
 /** The step-0 frame of `leg` that the `compiled` reply among `replies` carried, as a list of none or one. */
 export function builtFirst<K extends EagerLeg>(replies: readonly RunReply[], leg: K): LegFrame[K][] {
   const built = replies.find((r) => r.kind === 'compiled')
-  const first = built?.kind === 'compiled' ? built.first[leg] : null
+  if (built?.kind !== 'compiled') return []
+  const key = Object.keys(built.first).find((k) => legOfKey(k) === leg)
+  const first = key === undefined ? null : (built.first[key] as LegFrame[K] | null)
   return first === null ? [] : [first]
 }
 
-/**
- * A reply's generation; `null` for a `clif-load`, which speaks of the package the worker holds rather than of a run.
- */
+/** A reply's generation; `null` for a load's, which speaks of a package the worker holds rather than of a run. */
 export const genOf = (r: RunReply): number | null => ('gen' in r ? r.gen : null)
 
 export const compile = (src: string, gen = 1, encoding = 'unary'): RunRequest => ({
   kind: 'compile',
   gen,
   src,
-  encoding,
-  clif: null,
-  asm: null,
+  legs: [
+    { view: 'rxm', flags: '' },
+    { view: 'tm', flags: `--encoding ${encoding}` },
+  ],
 })
 
 /** A recording is waited on in stages of this many frames, each within `until`'s one bound. */

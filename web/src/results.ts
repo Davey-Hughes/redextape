@@ -1,6 +1,16 @@
+import { type LegKey, legOfKey } from './flag-keys'
 import { counted, n } from './format'
 import { LEG_NAME, LEGS } from './legs'
-import type { LambdaLeg, Leg, LegResult, ResultLegs, RxmLeg, TmLeg } from './protocol'
+import {
+  ASM_ABSENT,
+  CLIF_ABSENT,
+  type LambdaLeg,
+  type Leg,
+  type LegResult,
+  type ResultLegs,
+  type RxmLeg,
+  type TmLeg,
+} from './protocol'
 import type { Diagnostic, RunStatus, RxmCap } from './types'
 import { decodedText } from './types'
 
@@ -64,7 +74,7 @@ function tmRows(t: TmLeg): Row[] {
   if (t.status.total_steps !== null) {
     // `total_steps` IS A LENGTH ONLY WHEN A FINAL CONFIGURATION EXISTS, AND `run` DOES NOT SAY WHETHER
     // ONE DOES — it reports where the CURSOR stands, and nothing here steps the cursor, so it reads
-    // "Running" for a run `compile` already finished. `tmValue()` is the signal: `Unfinished` means no
+    // "Running" for a run `ensureTm` already finished. `tmValueFor` is the signal: `Unfinished` means no
     // halted run was recorded and the cursor has not halted either.
     //
     // AND THE CAPPED WORDING DOES NOT NAME THE CAP. `TmCursor` caps on the step budget and on the
@@ -96,9 +106,9 @@ const FULL: Readonly<Record<Exclude<RxmCap, 'Steps'>, string>> = {
  * steps as instructions, and its value. The rxm leg's and the CLIF leg's, which count the same instructions to the same
  * ends, but for the rxm leg's fault, which it counts as one step more (`session.rs`'s `RxmLeg::step`).
  *
- * **`total_steps` IS THE RUN'S END WHEN ONE EXISTS**, `compile`'s or a continued cursor's, so it is a length once a
- * run finished and how far the run has gone otherwise — `tmRows`' distinction, read the same way, off
- * whether the value is `Unfinished`. A fault is an end: it has a length, and its value says what faulted where.
+ * **`total_steps` IS THE RUN'S END WHEN ONE EXISTS**, `ensureRxmFor`'s, the CLIF stepper's or a continued cursor's, so
+ * it is a length once a run finished and how far the run has gone otherwise — `tmRows`' distinction, read the same way,
+ * off whether the value is `Unfinished`. A fault is an end: it has a length, and its value says what faulted where.
  *
  * **A RUN STILL GOING COUNTS SO FAR ONLY PAST `compiled`**, where compile's own run stopped: up to it the count is
  * that run's end at a cap, read as the TM row's, and the cap is named once the recording has reached it.
@@ -157,9 +167,38 @@ const ROWS: { readonly [K in Leg]: (part: LegResult[K], rxmCompiled: number | nu
   asm: asmResultRows,
 }
 
-/** Every leg's rows, in `LEGS`' order, `rxmCompiled` the total compile's rxm run stopped at. */
+const ABSENT: { readonly [K in 'clif' | 'asm']: RxmLeg } = { clif: CLIF_ABSENT, asm: ASM_ABSENT }
+
+/**
+ * `kind`'s part of a stored result, or the absent one. **BY KIND, NOT BY THE LEG'S KEY**: a listing chosen gives the leg
+ * its key with its first frames, and until its `result` comes the stored one names the key before.
+ */
+export function partOf(legs: ResultLegs, kind: 'clif' | 'asm'): RxmLeg {
+  const key = Object.keys(legs).find((k) => legOfKey(k) === kind)
+  return key === undefined ? ABSENT[kind] : (legs[key] as RxmLeg)
+}
+
+/** `legs` with `kind`'s part absent, found as `partOf` finds it. */
+export function withoutPart(legs: ResultLegs, kind: 'clif' | 'asm'): ResultLegs {
+  const absent = Object.keys(legs).filter((key) => legOfKey(key) === kind)
+  return { ...legs, ...Object.fromEntries(absent.map((key) => [key, ABSENT[kind]])) }
+}
+
+/** Keys of `legs`, ordered by `LEGS` with insertion order preserved within each leg kind. */
+export function orderedResultKeys(legs: ResultLegs): LegKey[] {
+  return Object.keys(legs)
+    .map((key, index) => ({ key, index, rank: LEGS.indexOf(legOfKey(key)) }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map((entry) => entry.key)
+}
+
+/** Every leg key's rows, in `LEGS`' order (insertion order within a leg), `rxmCompiled` the total compile's rxm run stopped at. */
 export function resultRows(legs: ResultLegs, rxmCompiled: number | null = null): Row[] {
-  return LEGS.flatMap(<K extends Leg>(leg: K) => ROWS[leg](legs[leg], rxmCompiled))
+  return orderedResultKeys(legs).flatMap((key) => {
+    const part = legs[key]
+    if (part === undefined) return []
+    return (ROWS[legOfKey(key)] as (part: LegResult[Leg], rxmCompiled: number | null) => Row[])(part, rxmCompiled)
+  })
 }
 
 /**

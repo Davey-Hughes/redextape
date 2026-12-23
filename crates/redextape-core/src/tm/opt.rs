@@ -135,7 +135,7 @@ impl OptPass {
 }
 
 /// Which `OptPass`es a lowering runs. `Default` is `OptLevel::O0`'s, with none on.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct OptConfig {
     on: u16,
 }
@@ -180,6 +180,12 @@ impl OptConfig {
     #[must_use]
     pub const fn is_enabled(self, pass: OptPass) -> bool {
         self.on & pass.bit() != 0
+    }
+
+    /// The raw bitmask of enabled passes, one bit per `OptPass` discriminant.
+    #[must_use]
+    pub const fn bits(self) -> u16 {
+        self.on
     }
 
     /// The `Call` frames a machine for this config's program is laid out with: only the `Loc`s each call

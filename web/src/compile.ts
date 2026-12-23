@@ -1,7 +1,6 @@
-import type { AsmConfig } from './asm-view'
-import type { ClifSync } from './clif-sync'
+import type { LegKey } from './flag-keys'
 import type { Currying, LanguageId } from './lsp-protocol'
-import type { Listing } from './protocol'
+import type { LegWant } from './protocol'
 import type { SessionClient } from './session-client'
 
 /**
@@ -12,13 +11,12 @@ export const DEBOUNCE_MS = 300
 
 /**
  * `schedule` and its debounce timer. See `schedule`'s own doc below for what it does; this one is only about the
- * dependencies. A compile is a `supersede` and a `request` against the program's client, each told to the CLIF sync,
+ * dependencies. A compile is a `supersede` and a `request` against the program's client, each told to the leg syncs,
  * and nothing more.
  *
- * **THE LANGUAGE, THE CURRYING, THE ENCODING, THE WIDTH AND THE LISTING ARE THUNKS, READ AT EACH POST**: each is the
- * program's, which `main.ts` holds and a pick, a link or a view's gesture changes, and a change made during the
- * debounce must reach the post it delays. The gesture itself calls `schedule` (`main.ts`'s `chooseEncoding`), so this
- * factory listens to nothing.
+ * **THE LANGUAGE, THE CURRYING, AND `legs` ARE THUNKS, READ AT EACH POST**: each is the program's, which `main.ts`
+ * holds and a pick, a link or a view's gesture changes, and a change made during the debounce must reach the post it
+ * delays. The gesture itself calls `schedule` (`main.ts`'s `chooseEncoding`), so this factory listens to nothing.
  */
 export function createCompile(deps: {
   client: SessionClient
@@ -27,36 +25,21 @@ export function createCompile(deps: {
   language: () => LanguageId
   /** How an rxML program's functions take their arguments, read at each post. */
   currying: () => Currying
-  /** The program's encoding, read at each post: what a TM view's `⋯` menu last chose (`main.ts`). */
-  encoding: () => string
-  /** The program's field width, read at each post: `null` for auto (`field-width.ts`). */
-  width: () => number | null
-  /** The listing a CLIF view shows, read at each post as `width` is: `null` while none is shown. */
-  clif: () => Listing | null
-  /** Told that a run is scheduled, then what it carried, so that no `clif` request is posted ahead of its reply. */
-  clifSync: Pick<ClifSync, 'scheduled' | 'ran'>
-  /** Current leg-wide asm config (`null` when no asm view is shown) and its sync tracker. */
-  asm?: () => AsmConfig | null
-  asmSync?: Pick<ClifSync<AsmConfig>, 'scheduled' | 'ran'>
+  /** The view legs to compile for this post, each under its key, read at each post. */
+  legs: () => ReadonlyMap<LegKey, LegWant>
+  /** Told that a run is scheduled, then what it carried, so no follow-up `ensure-leg`/`drop-leg` precedes its reply. */
+  syncs?: readonly {
+    scheduled(): void
+    ran(legs: ReadonlyMap<LegKey, LegWant>): void
+  }[]
   /**
-   * Store the program as it is posted: its text, and the encoding and width the compile was given. **NOT THE LISTING**,
-   * which `clif` reads as `null` while no CLIF view is shown: the program's listing is the page's to store beside them.
+   * Store the program as it is posted: its text, beside which the page stores its own pins. **NOT WHAT `legs`
+   * CARRIED**, which names no CLIF or asm listing while no view shows one: the program's listings are the page's to
+   * store.
    */
-  persist: (text: string, encoding: string, width: number | null) => void
+  persist: (text: string) => void
 }): { schedule(src: string): void } {
-  const {
-    client,
-    results,
-    language: languageNow,
-    currying: curryingNow,
-    encoding: encodingNow,
-    width: widthNow,
-    clif: clifNow,
-    clifSync,
-    asm: asmNow,
-    asmSync,
-    persist,
-  } = deps
+  const { client, results, language: languageNow, currying: curryingNow, legs: legsNow, syncs = [], persist } = deps
 
   let timer: ReturnType<typeof setTimeout> | undefined
 
@@ -83,20 +66,15 @@ export function createCompile(deps: {
     // replies stop being current at the instant of dispatch; `request` drops the post if another
     // keystroke claimed a newer one during the debounce. See `SessionClient.supersede`.
     const gen = client.supersede()
-    clifSync.scheduled()
-    asmSync?.scheduled()
+    for (const sync of syncs) sync.scheduled()
     timer = setTimeout(() => {
-      const encoding = encodingNow()
-      const width = widthNow()
-      const clif = clifNow()
-      const asm = asmNow?.() ?? null
-      client.request(gen, src, encoding, width, clif, asm, languageNow(), curryingNow())
-      clifSync.ran(clif)
-      asmSync?.ran(asm)
-      // **THE PROGRAM IS STORED WHERE IT IS POSTED — Plan 7 part 6a spec §4.3.** A keystroke, an encoding or width change, a
-      // picked example and the start-up program all arrive here, so this is the one write site and there is one write
-      // per pause. A keystroke in the last `DEBOUNCE_MS` before the tab closes is not stored.
-      persist(src, encoding, width)
+      const legs = legsNow()
+      client.request(gen, src, [...legs.values()], languageNow(), curryingNow())
+      for (const sync of syncs) sync.ran(legs)
+      // **THE PROGRAM IS STORED WHERE IT IS POSTED — Plan 7 part 6a spec §4.3.** A keystroke, an encoding or width
+      // change, a picked example and the start-up program all arrive here, so this is the one write site and there is
+      // one write per pause. A keystroke in the last `DEBOUNCE_MS` before the tab closes is not stored.
+      persist(src)
     }, DEBOUNCE_MS)
   }
 

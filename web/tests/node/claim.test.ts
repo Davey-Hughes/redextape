@@ -1,8 +1,25 @@
 import { describe, expect, it } from 'vitest'
+import { DEFAULT_ASM_CONFIG } from '../../src/asm-view'
 import { type Claim, claimLive, liveHandle, type Occupant } from '../../src/claim'
-import { EAGER_LEGS, LEGS, perLeg } from '../../src/legs'
+import {
+  DEFAULT_RXM_KEY,
+  defaultAsmKey,
+  defaultClifKey,
+  defaultTmKey,
+  LAMBDA_KEY,
+  type LegKey,
+} from '../../src/flag-keys'
+import { EAGER_LEGS, LEGS } from '../../src/legs'
 import type { Leg, LegFrame } from '../../src/protocol'
 import { type RecordLeg, Streams } from '../../src/streams'
+
+const KEY_OF: Record<Leg, LegKey> = {
+  lambda: LAMBDA_KEY,
+  rxm: DEFAULT_RXM_KEY,
+  tm: defaultTmKey('unary', null),
+  clif: defaultClifKey('as-built'),
+  asm: defaultAsmKey(DEFAULT_ASM_CONFIG),
+}
 
 /**
  * `claimLive`'s and `liveHandle`'s contracts, against fakes that note every call in one log, in the order made. The
@@ -12,6 +29,7 @@ import { type RecordLeg, Streams } from '../../src/streams'
 
 /** A leg that never ends, one byte a frame: a build of it is still in its first fill. */
 const endless = <K extends Leg>(leg: K): RecordLeg<K, object> => ({
+  key: KEY_OF[leg],
   leg,
   handle: () => ({}),
   available: () => true,
@@ -28,10 +46,10 @@ const endless = <K extends Leg>(leg: K): RecordLeg<K, object> => ({
  * `results` and whether its build's wait has settled.
  */
 function setStreams() {
-  const epoch = perLeg(() => 0)
+  const epoch = new Map<LegKey, number>()
   const results: number[] = []
   const streams = new Streams({
-    epoch,
+    epoch: (key) => epoch.get(key) ?? 0,
     owns: () => true,
     post: () => {},
     yieldToEventLoop: () => new Promise<void>(() => {}),
@@ -41,14 +59,21 @@ function setStreams() {
   })
   const build = { settled: false }
   void streams
-    .build(1, { lambda: endless('lambda'), rxm: endless('rxm'), tm: endless('tm') }, () => {})
+    .build(1, [endless('lambda'), endless('rxm'), endless('tm')], () => {})
     .then(() => {
       build.settled = true
     })
-  for (const leg of LEGS) epoch[leg] = 2
+  for (const leg of LEGS) epoch.set(KEY_OF[leg], 2)
   /** One leg's books: its epoch, mode and whether it is in a first fill. */
-  const booksOf = (leg: Leg) => ({ epoch: epoch[leg], mode: streams.mode(leg), filling: streams.filling()[leg] })
-  return { streams, booksOf, results, build }
+  const booksOf = (leg: Leg) => {
+    const key = KEY_OF[leg]
+    return { epoch: epoch.get(key) ?? 0, mode: streams.mode(key), filling: streams.filling()[key] ?? false }
+  }
+  const resetBooks = () => {
+    epoch.clear()
+    streams.reset()
+  }
+  return { streams, booksOf, resetBooks, results, build }
 }
 
 /** Which of set and reset every leg's books are, or `mixed`. */
@@ -68,14 +93,14 @@ function booksState(booksOf: (leg: Leg) => unknown): string {
 describe('claimLive', () => {
   it("waits for the module, then drops the occupant, resets every leg's books and forgets the result", async () => {
     const log: string[] = []
-    const { streams, booksOf, results, build } = setStreams()
+    const { booksOf, resetBooks, results, build } = setStreams()
     let open = (): void => {}
     const claim: Claim = {
       ready: new Promise<void>((resolve) => {
         open = resolve
       }),
       dropLive: () => log.push(`drop, books ${booksState(booksOf)}`),
-      resetBooks: () => streams.reset(),
+      resetBooks,
       forgetResult: () => log.push(`forget, books ${booksState(booksOf)}`),
     }
 

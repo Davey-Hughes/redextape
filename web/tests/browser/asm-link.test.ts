@@ -2,11 +2,25 @@ import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import init, { compile as compileInPage } from '../../../pkg/redextape_wasm.js'
+import { DEFAULT_RXM_KEY, defaultTmKey } from '../../src/flag-keys'
 import { LinkIndex, type LinkIndexWire } from '../../src/link'
 import { byteIndexAt, byteToIndex } from '../../src/spans'
 import { CASE_MS, FACT, SUM_TO } from './asm-fixture'
 import { compile, host, linkAt, linkStatus, SHELL, scrollHeldAt, sourceLinked, stateIdle, until } from './harness'
 import { viewKey } from './user-event-fixture'
+
+type RawLinkIndex = Omit<LinkIndexWire, 'tmOwners' | 'rxmOwners'> & {
+  tmOwner: Int32Array
+  rxmOwner: Int32Array
+}
+
+function toWire(raw: RawLinkIndex): LinkIndexWire {
+  return {
+    ...raw,
+    tmOwners: { [defaultTmKey('unary', null)]: raw.tmOwner },
+    rxmOwners: { [DEFAULT_RXM_KEY]: raw.rxmOwner },
+  }
+}
 
 /**
  * Bidirectional linking between `asm`, `source`, `rxm`, and `clif`: clicking a mapped `asm` row pins with
@@ -82,7 +96,7 @@ async function followListing(pane: HTMLElement): Promise<void> {
 
 /** A place in `src` a link to `node` can be made from, and the text it marks: the index's bytes as UTF-16 positions. */
 function linkable(index: LinkIndex, node: number, src: string): { readonly at: number; readonly text: string } | null {
-  const span = index.linkFor(node).source
+  const span = index.sourceSpan(node)
   if (span === null) return null
   const map = byteToIndex(src)
   for (let at = span.start; at < span.end; at += 1) {
@@ -117,15 +131,15 @@ beforeAll(async () => {
 
   await init()
   const { session } = compileInPage(FACT, 'unary') as {
-    session: { linkIndex(budget: number): LinkIndexWire; free(): void } | null
+    session: { linkIndex(budget: number): RawLinkIndex; free(): void } | null
   }
-  const wire = session?.linkIndex(65_536)
+  const raw = session?.linkIndex(65_536)
   session?.free()
-  if (wire === undefined) throw new Error('FACT produced no link index')
-  const index = new LinkIndex(wire)
-  const node = index.nodeForInstr(13)
+  if (raw === undefined) throw new Error('FACT produced no link index')
+  const index = new LinkIndex(toWire(raw))
+  const node = index.nodeForInstr(DEFAULT_RXM_KEY, 13)
   if (node === null) throw new Error('pc13 has no owning node')
-  expect(index.linkFor(node).instrs).toEqual([12, 13, 14])
+  expect(index.instrsFor(DEFAULT_RXM_KEY, node)).toEqual([12, 13, 14])
   const resolved = linkable(index, node, FACT)
   if (resolved === null) throw new Error('pc13 owning construct is not linkable')
   construct = resolved
@@ -255,18 +269,19 @@ describe('linking across asm, source, rxm, and clif', () => {
         'clif and asm ready on SUM_TO',
       )
       const { session: sumSess } = compileInPage(SUM_TO, 'unary') as {
-        session: { linkIndex(budget: number): LinkIndexWire; free(): void } | null
+        session: { linkIndex(budget: number): RawLinkIndex; free(): void } | null
       }
-      const sumWire = sumSess?.linkIndex(65_536)
+      const sumRaw = sumSess?.linkIndex(65_536)
       sumSess?.free()
-      if (sumWire === undefined) throw new Error('SUM_TO produced no link index')
+      if (sumRaw === undefined) throw new Error('SUM_TO produced no link index')
+      const sumWire = toWire(sumRaw)
       const sumIdx = new LinkIndex(sumWire)
       const sumAsm = await scan(paneOf('asm'), 'asm')
       const sumEmitted = new Set([...sumAsm.values()].map((r) => r.pc).filter((pc) => pc !== ''))
       const multi = [...new Set(sumWire.sourceNodeId)]
         .map((n) => ({
           link: linkable(sumIdx, n, SUM_TO),
-          emitted: sumIdx.linkFor(n).instrs.filter((pc) => sumEmitted.has(`pc${pc}`)),
+          emitted: sumIdx.instrsFor(DEFAULT_RXM_KEY, n).filter((pc) => sumEmitted.has(`pc${pc}`)),
         }))
         .find((entry) => entry.link !== null && entry.emitted.length >= 2)
       expect(multi?.link, 'precondition: SUM_TO has multi-pc source construct in asm').toBeDefined()

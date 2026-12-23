@@ -1,9 +1,10 @@
 import { showWorkerError } from './banner'
+import { legOfKey } from './flag-keys'
 import { n } from './format'
 import { LEG_NAME, LEGS } from './legs'
 import { CURRYING_NAME, CURRYING_SETTING } from './lsp-protocol'
-import type { ResultLegs } from './protocol'
-import { noSessionRows, type Row, resultRows } from './results'
+import type { ResultLegs, TmLeg } from './protocol'
+import { noSessionRows, orderedResultKeys, type Row, resultRows } from './results'
 import { createStripToggle } from './strip-toggle'
 import type { Diagnostic } from './types'
 import type { ReadoutSwitch } from './workspace'
@@ -31,7 +32,7 @@ export type ProgramResult =
        */
       readonly gen: number
       readonly legs: Readonly<ResultLegs>
-      /** The reply's own `pinned`: whether the TM leg's width is the user's choice, which its rows mark. */
+      /** The reply's own `pinned`: whether a TM leg's width is the user's choice, which every TM width shown marks. */
       readonly pinned: boolean
       /** The reply's own `curried`: whether the program was lowered curried, which a TM stopped at a cap is told of. */
       readonly curried: boolean
@@ -57,12 +58,19 @@ type Result = Extract<ProgramResult, { kind: 'result' }>
 const CURRIED = `${CURRYING_NAME.curried} — try “${CURRYING_NAME['all-at-once']}”`
 const CURRIED_WHOLE = `${CURRIED} in the source view’s ⋯`
 
+const tmEntry = (legs: ResultLegs): TmLeg | null => {
+  for (const key of orderedResultKeys(legs)) {
+    if (legOfKey(key) === 'tm') return legs[key] as TmLeg
+  }
+  return null
+}
+
 /**
  * Whether the program was lowered curried and its TM's line says it stopped at a cap, as `results.ts` words the steps of
  * an `Unfinished` TM. **THE STORED RESULT ALONE SAYS IT**, as it does that line: words that went as a `continue` took the
  * run on would move what is after them while the rest of the line still said the same.
  */
-const curriedAtCap = (r: Result): boolean => r.curried && r.legs.tm.value === 'Unfinished'
+const curriedAtCap = (r: Result): boolean => r.curried && tmEntry(r.legs)?.value === 'Unfinished'
 
 /** `results.ts`'s rows for the program, a pinned TM width marked. */
 function programResultRows(r: Result): Row[] {
@@ -90,7 +98,7 @@ export function programSegments(r: ProgramResult | null): Segment[] {
     // THE WIDTH GOES LAST, AS `width N` (spec §9's `TM 42 · 18,574 transitions · width 8`): `results.ts`
     // lists it first, as `N cells`, for a table where each row has its label beside it.
     const rest = own.filter((row) => !['value', 'normal form', 'term so far', 'width'].includes(row.label))
-    const tmWidth = r.legs.tm.status.width
+    const tmWidth = tmEntry(r.legs)?.status.width ?? null
     const width = name === 'TM' && tmWidth !== null ? [`width ${n(tmWidth)}${r.pinned ? ` ${PINNED}` : ''}`] : []
     const text = [value === undefined ? name : `${name} ${value}`, ...rest.map((row) => row.value), ...width].join(
       ' · ',

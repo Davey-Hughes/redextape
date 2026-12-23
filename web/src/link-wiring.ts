@@ -1,4 +1,5 @@
 import type { EditorView } from '@codemirror/view'
+import type { LegKey } from './flag-keys'
 import { setLink } from './highlight'
 import { type InstrLeg, type Link, type LinkIndex, type Pin, pinAtInstr } from './link'
 import { type LambdaLinkState, type LinkStatus, linkStatus } from './link-status'
@@ -35,14 +36,13 @@ export type LinkWiring = {
    * sharing it — wrapping every one of those call sites in a forwarding method here would be a second
    * name for the same call, not an encapsulation of it.
    *
-   * **HANDING THE INDEX OUT LEAKS NO AUTHORITY, AND THAT IS A PROPERTY OF `LinkIndex` RATHER THAN OF
-   * WHO HAPPENS TO CALL THIS.** `LinkIndex` (`link.ts`) exposes NOTHING that can change it: `lambdaText`
-   * and `lambdaCut` are `readonly`, every method (`nodeAtSource`, `nodeForState`, `nodeForInstr`,
-   * `linkFor`) is a pure read, and the wire arrays it reads them out of are `#`-private. The one write
-   * anywhere in the class is `#ownedBy`'s memo of a value it just derived — a cache, not a state a caller
-   * can set. So a holder of this reference can ask it questions and nothing else, whoever they are and
-   * wherever they live. WRITES to the FIELD stay confined to this module (`setIndex` is the only one);
-   * this getter is what keeps reads legitimate everywhere else.
+   * **HANDING THE INDEX OUT LEAKS ONE WRITE, A LEG'S OWNER COLUMN, AND THAT IS A PROPERTY OF `LinkIndex` RATHER THAN
+   * OF WHO HAPPENS TO CALL THIS.** `LinkIndex` (`link.ts`) exposes `setRxmOwner` and `setTmOwner`, which `replies.ts`
+   * alone calls, as a leg built after the compile brings its column, and nothing else that can change it: `lambdaText`
+   * and `lambdaCut` are `readonly`, every other method is a pure read, and the wire arrays it reads them out of are
+   * `#`-private. The inverted maps it keeps are a cache of values it derived, not a state a caller can set. WRITES to
+   * the FIELD stay confined to this module (`setIndex` is the only one); this getter is what keeps reads legitimate
+   * everywhere else.
    */
   get index(): LinkIndex | null
   get linkable(): boolean
@@ -68,13 +68,18 @@ export type LinkWiring = {
    * row, an instruction `defunc` minted), and a clear after one that did would undo it.
    */
   get gestures(): number
-  drawLink(l: Link | null, here: Readonly<Record<LinkedLeg, boolean>>, lambda: LambdaLinkState): void
+  drawLink(
+    l: Link | null,
+    here: Readonly<Record<LinkedLeg, boolean>>,
+    lambda: LambdaLinkState,
+    emits: Readonly<Record<LinkedLeg, boolean>>,
+  ): void
   setLinkTo(node: number | null, origin: Exclude<Pin['origin'], InstrLeg>): void
   /**
-   * Link the construct that owns instruction `pc`, or say on the status line that none does. `null`: a row lowered
-   * from no rxm instruction, which clears the pin and explains nothing.
+   * Link the construct that owns instruction `pc` under `rxmKey`, or say on the status line that none does. `null`: a
+   * row lowered from no rxm instruction, which clears the pin and explains nothing.
    */
-  linkInstr(pc: number | null, origin: InstrLeg): void
+  linkInstr(pc: number | null, origin: InstrLeg, rxmKey: LegKey): void
   linkAtSourceOffset(byteOffset: number): void
 }
 
@@ -134,7 +139,12 @@ export function createLinkWiring(deps: {
    * threaded in anyway — passing the booleans it produces is the smaller surface. Meaningless when
    * `l === null` (nothing is pinned to coincide with) or `!linkable` (both return before reading it).
    */
-  const drawLink = (l: Link | null, here: Readonly<Record<LinkedLeg, boolean>>, lambda: LambdaLinkState) => {
+  const drawLink = (
+    l: Link | null,
+    here: Readonly<Record<LinkedLeg, boolean>>,
+    lambda: LambdaLinkState,
+    emits: Readonly<Record<LinkedLeg, boolean>>,
+  ) => {
     if (!linkable) {
       say({ state: 'stale' })
       return
@@ -145,7 +155,8 @@ export function createLinkWiring(deps: {
     }
     say({
       state: 'linked',
-      legs: perLinkedLeg((leg) => ({ emits: LINKED[leg].rows(l, link).length > 0, here: here[leg] })),
+      // `emits` is `draw()`'s, as `here` is: a leg no view shows has no slot here to read its key from.
+      legs: perLinkedLeg((leg) => ({ emits: emits[leg], here: here[leg] })),
       lambda,
     })
   }
@@ -170,15 +181,14 @@ export function createLinkWiring(deps: {
   }
 
   /**
-   * Give every view of every linked leg its rows of `l`. `from` is where the click came from, `null` for no click:
-   * a view scrolls to its rows, or, with none there, drops the hold an earlier link's scroll took, only for a click
-   * from outside its own kind.
+   * Give every view of every linked leg its rows for `node`, resolved through each pane's own `LegKey` so a `pc` from
+   * one lowering never crosses into another. `from` is where the click came from, `null` for no click: a view scrolls
+   * to its rows, or drops its hold when it has none, only for a click from outside its own kind.
    */
-  const fanOut = (l: Link | null, from: Pin['origin'] | null) => {
-    // PER-LEG, NOT PER-PANE — every view of a leg follows the same link, resolved once by the caller and fanned out
-    // here, HIDDEN ONES INCLUDED. `LINKED`'s `pane` HOLDS THE CAST: `PaneView<T>` is deliberately narrow and does not
-    // carry `setLink`, which is a fact about the concrete view classes. A click that came from a view's own kind
-    // must not scroll the table it was just clicked in out from under the cursor; a click
+  const fanOut = (node: number | null, from: Pin['origin'] | null) => {
+    // EVERY VIEW OF EVERY LINKED LEG, HIDDEN ONES INCLUDED. `LINKED`'s `pane` HOLDS THE CAST: `PaneView<T>` is
+    // deliberately narrow and does not carry `setLink`, which is a fact about the concrete view classes. A click that
+    // came from a view's own kind must not scroll the table it was just clicked in out from under the cursor; a click
     // from elsewhere should bring the state block or the construct's first instruction (spec §6.6) into view — or, when
     // the pin names no row there, let the view follow the run again rather than stay held on the block an earlier link
     // scrolled to.
@@ -188,14 +198,23 @@ export function createLinkWiring(deps: {
     // this fan-out is the only place a pin made after that compile reaches it, hidden or not, and
     // skipping a hidden one here would leave it painting whatever pin it had before it was hidden,
     // unable to hear a later one made while it was off the page. A pane that MISSED the compile (in
-    // `unseen`) has a stale `#index`, so the states this call resolves against the CURRENT index can
-    // name the wrong rows there, or none — but that pane is about to be reseeded before it is next
+    // `unseen`) shows an older program, so the rows this call resolves against the CURRENT index can
+    // name the wrong ones there, or none — but that pane is about to be reseeded before it is next
     // shown, and `draw.ts`'s seed block re-applies the CURRENT pin once it is, so a wrong answer
     // written here never reaches the screen.
     for (const leg of LINKED_LEGS) {
       const { rows, pane } = LINKED[leg]
       const scrollTo = from !== null && from !== leg
-      for (const p of panes.of(leg)) pane(p).setLink(l === null ? [] : rows(l, link), scrollTo)
+      for (const p of panes.of(leg)) {
+        if (node === null || index === null) {
+          pane(p).setLink([], scrollTo)
+          continue
+        }
+        const slotKey = p.slot.key
+        const rxmKey = p.slot.rxmKey
+        const paneLink = index.linkFor(node, rxmKey !== null ? { rxmKey } : { tmKey: slotKey })
+        pane(p).setLink(rows(paneLink, link, rxmKey ?? slotKey), scrollTo)
+      }
     }
   }
 
@@ -205,10 +224,7 @@ export function createLinkWiring(deps: {
    */
   const paint = (from: Pin['origin'] | null) => {
     const node = link?.node ?? null
-    // ONE `linkFor` CALL, reused for the source editor's mark and the fan-out below — the comment where `draw()`
-    // resolves its own link (`draw.ts`) says why a `linkFor` call is not free.
-    const l = node === null || index === null ? null : index.linkFor(node)
-    view().dispatch({ effects: setLink.of(l?.source ?? null) })
+    view().dispatch({ effects: setLink.of(node === null || index === null ? null : index.sourceSpan(node)) })
     // `draw()` CALLS `drawLink()` itself, after its render loop and before its readout pass. `link` is
     // already set above, so this single call sees the new value; a separate `drawLink()` call here would
     // be the same read twice.
@@ -240,7 +256,7 @@ export function createLinkWiring(deps: {
     // sentence — which is the accessibility item this announcement exists to close.
     const sentence = linkStatusHost.textContent ?? ''
     if (sentence !== before) announce(sentence)
-    fanOut(l, from)
+    fanOut(node, from)
   }
 
   /** Link at a byte offset into the source document, or clear if nothing contains it. */
@@ -250,17 +266,17 @@ export function createLinkWiring(deps: {
   }
 
   /**
-   * Link the construct that owns an rxm instruction, or clear and say why if none does; for a row lowered from no
-   * instruction, clear and say nothing.
+   * Link the construct that owns an rxm instruction under `rxmKey`, or clear and say why if none does; for a row
+   * lowered from no instruction, clear and say nothing.
    */
-  const linkInstr = (pc: number | null, origin: InstrLeg) => {
+  const linkInstr = (pc: number | null, origin: InstrLeg, rxmKey: LegKey) => {
     if (!linkable || index === null) return
     // A ROW WITH NO INSTRUCTION HAS NO OWNER TO MISS: the ownerless sentence names an instruction, and there is none.
     if (pc === null) {
       commitLink(null, origin, false)
       return
     }
-    const pin = pinAtInstr(index, pc, origin)
+    const pin = pinAtInstr(index, rxmKey, pc, origin)
     // AN RXM INSTRUCTION THAT RESOLVED TO NO CONSTRUCT IS THE ONE CLICK THE LINE EXPLAINS (Plan 7 part 5 spec
     // amendment 11); any other gesture, a resolved rxm click included, replaces that explanation.
     commitLink(pin, origin, pin === null)

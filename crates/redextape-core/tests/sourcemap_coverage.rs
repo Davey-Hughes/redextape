@@ -1186,3 +1186,59 @@ fn c_library_nodes_have_no_span_but_keep_their_rxm_links() {
         assert!(map.source_span(twice.id()).is_some(), "the program's own `twice` keeps its span: {src}");
     }
 }
+
+/// At every optimization level, every rxm instruction is owned by the `Core` node it was lowered from, and by none
+/// only where `defunc` minted that node; every TM state's owner is a node of the `Core` `Prepared::from_program`
+/// built; and both backends name at least one owner for every program here.
+#[test]
+fn every_opt_level_maps_rxm_instructions_and_tm_states_to_core_nodes() {
+    use std::collections::BTreeSet;
+
+    use redextape_core::sourcemap::Prepared;
+    use redextape_core::tm::{OptConfig, OptLevel, TM_DEFAULT_CAPS, run_tm_described_program_with};
+
+    for src in BOTH_BACKENDS.iter().chain(HIGHER_ORDER.iter()) {
+        let (program, diags) = redextape_core::parser::parse(src);
+        assert!(diags.is_empty(), "parse errors in {src:?}: {diags:?}");
+        let program = program.expect("parses");
+        let ty = redextape_core::typeck::result_type(&program).expect("types");
+        for level in OptLevel::ALL {
+            let config = OptConfig::for_level(level);
+            let mut prepared = Prepared::from_program(&program);
+            let core_nodes: BTreeSet<NodeId> = all_ids(prepared.core()).into_iter().collect();
+            let lowered = prepared.lower(config).expect("corpus program lowers").clone();
+            let run = run_tm_described_program_with(
+                &lowered.program,
+                config,
+                EncodingKind::Binary,
+                ty.clone(),
+                TM_DEFAULT_CAPS,
+            );
+            let width = run.as_ref().map_or(MIN_FIELD_WIDTH, |d| d.header.width);
+            let enc = EncodingKind::Binary.at(width);
+            let map = SourceMap::build_prepared_with(&mut prepared, config, &*enc);
+            assert_eq!(map.rxm_owner.len(), lowered.program.code.len(), "{level:?} {src:?}: an entry per instruction");
+            assert!(map.rxm_owner.iter().any(Option::is_some), "{level:?} {src:?}: no rxm instruction has an owner");
+            for (i, (owner, origin)) in map.rxm_owner.iter().zip(&lowered.origins).enumerate() {
+                match owner {
+                    Some(node) => {
+                        assert_eq!(node, origin, "{level:?} {src:?}: rxm instruction {i} has another node's owner");
+                        assert!(
+                            core_nodes.contains(node),
+                            "{level:?} {src:?}: rxm instruction {i} owner {node} is not in Core"
+                        );
+                    }
+                    None => assert!(
+                        lowered.synthetic.contains(origin),
+                        "{level:?} {src:?}: rxm instruction {i} has no owner, and its origin {origin} is a source node"
+                    ),
+                }
+            }
+            for (name, node) in &map.tm_name_to_node {
+                assert!(core_nodes.contains(node), "{level:?} {src:?}: TM state {name:?} owner {node} is not in Core");
+            }
+            assert!(!map.node_to_tm.is_empty(), "{level:?} {src:?}: no node owns a TM state at width {width}");
+            assert!(!map.tm_name_to_node.is_empty(), "{level:?} {src:?}: no TM state has an owner at width {width}");
+        }
+    }
+}

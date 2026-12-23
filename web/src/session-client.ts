@@ -1,7 +1,7 @@
-import type { AsmConfig } from './asm-view'
+import type { LegKey } from './flag-keys'
 import type { HeadOf } from './head-report'
 import type { Currying, LanguageId } from './lsp-protocol'
-import type { Leg, Listing, McTarget, RunReply, RunRequest } from './protocol'
+import type { LegWant, McTarget, RunReply, RunRequest } from './protocol'
 
 /**
  * What the client needs from a `Worker`, and nothing more.
@@ -17,8 +17,6 @@ export type ClientPort = {
 export class SessionClient {
   #gen = 0
   #awaitingRun = false
-  /** The encoding each generation's run was posted under: `encodingOf`. */
-  #encodings = new Map<number, string>()
   #port: ClientPort
   #onSupersede: () => void
 
@@ -108,72 +106,74 @@ export class SessionClient {
   request(
     gen: number,
     src: string,
-    encoding: string,
-    width: number | null = null,
-    clif: Listing | null = null,
-    asm: AsmConfig | null = null,
+    legs: readonly LegWant[],
     language: LanguageId = 'redextape',
     currying: Currying = 'curried',
   ): void {
     if (gen !== this.#gen) return
-    this.#encodings.set(gen, encoding)
-    // A `null` WIDTH IS AUTO, POSTED AS NO `width` KEY, NOT `width: undefined`: an auto request carries none.
-    // **NOR A `language` FOR redextape, NOR A `currying` WHEN CURRIED**, for the same reason.
+    // Omit default `language` and `currying` keys so default requests carry the minimal wire shape.
     this.#port.postMessage({
       kind: 'compile',
       gen,
       src,
-      encoding,
-      ...(width === null ? {} : { width }),
+      legs,
       ...(language === 'redextape' ? {} : { language }),
       ...(currying === 'curried' ? {} : { currying }),
-      clif,
-      asm,
     })
   }
 
   /**
-   * The encoding the run of `gen` was posted under, `null` for a generation no run was posted for: what a view of
-   * that generation's frames reads their fields in. **KEPT PER GENERATION**, not as the last one posted: a session's
-   * views show the last answered generation's frames until the one posted after it answers, and a run's bit order
-   * is its own encoding's.
+   * Ask the worker to build `want`'s leg over the live generation's Core and record it from step 0 under `epoch`, the
+   * leg's raised one. Not a supersede, for `rewind`'s reason, and never before the first build.
    */
-  encodingOf(gen: number): string | null {
-    return this.#encodings.get(gen) ?? null
+  ensureLeg(want: LegWant, epoch?: number): void {
+    if (this.#gen === 0) return
+    this.#port.postMessage({
+      kind: 'ensure-leg',
+      gen: this.#gen,
+      want,
+      ...(epoch === undefined ? {} : { epoch }),
+    })
+  }
+
+  /** Ask the worker to drop `key`'s leg from the live generation: `ensureLeg`'s other half. */
+  dropLeg(key: LegKey): void {
+    if (this.#gen === 0) return
+    this.#port.postMessage({ kind: 'drop-leg', gen: this.#gen, key })
   }
 
   /**
-   * Ask for more frames on one leg, at `epoch`, the leg's (`LegState.epoch`). ADDRESSES THE CURRENT GENERATION AND
+   * Ask for more frames on one leg key, at `epoch`, the leg's (`LegState.epoch`). ADDRESSES THE CURRENT GENERATION AND
    * DOES NOT ADVANCE IT: this continues the run already in the worker, and bumping the generation would abandon the
    * very session it is trying to extend.
    */
-  extend(leg: Leg, epoch: number): void {
+  extend(key: LegKey, epoch: number): void {
     if (this.#gen === 0) return
-    this.#port.postMessage({ kind: 'extend', gen: this.#gen, leg, epoch })
+    this.#port.postMessage({ kind: 'extend', gen: this.#gen, key, epoch })
   }
 
   /**
-   * Ask the worker to take one leg back to step 0 and record its first fill again, under `epoch`, the leg's raised
+   * Ask the worker to take one leg key back to step 0 and record its first fill again, under `epoch`, the leg's raised
    * one. Not a supersede, for `extend`'s reason: the other legs keep their recordings. Never before the first build.
    */
-  rewind(leg: Leg, epoch: number): void {
+  rewind(key: LegKey, epoch: number): void {
     if (this.#gen === 0) return
-    this.#port.postMessage({ kind: 'rewind', gen: this.#gen, leg, epoch })
+    this.#port.postMessage({ kind: 'rewind', gen: this.#gen, key, epoch })
   }
 
   /**
-   * Ask the worker to record one leg on under `epoch`, the leg's, to its end or its cap, or with `to` to that step:
+   * Ask the worker to record one leg key on under `epoch`, the leg's, to its end or its cap, or with `to` to that step:
    * ⏭'s run, or a link's. Not a supersede, for `extend`'s reason, and never before the first build.
    */
-  run(leg: Leg, epoch: number, to: number | null): void {
+  run(key: LegKey, epoch: number, to: number | null): void {
     if (this.#gen === 0) return
-    this.#port.postMessage({ kind: 'run', gen: this.#gen, leg, epoch, to })
+    this.#port.postMessage({ kind: 'run', gen: this.#gen, key, epoch, to })
   }
 
-  /** Ask the worker to end one leg's `run` where it got to, under `epoch`, the leg's. As `run`, never before a build. */
-  stop(leg: Leg, epoch: number): void {
+  /** Ask the worker to end one leg key's `run` where it got to, under `epoch`, the leg's. As `run`, never before a build. */
+  stop(key: LegKey, epoch: number): void {
     if (this.#gen === 0) return
-    this.#port.postMessage({ kind: 'stop', gen: this.#gen, leg, epoch })
+    this.#port.postMessage({ kind: 'stop', gen: this.#gen, key, epoch })
   }
 
   /**
@@ -185,35 +185,19 @@ export class SessionClient {
   }
 
   /**
-   * Ask the worker to build the live generation's CLIF stepper for `listing` and record it from step 0 under `epoch`,
-   * the CLIF leg's raised one, or with `listing` `null` to drop it. Not a supersede, for `rewind`'s reason, and
-   * never before the first build.
-   */
-  clif(listing: Listing | null, epoch: number): void {
-    if (this.#gen === 0) return
-    this.#port.postMessage({ kind: 'clif', gen: this.#gen, epoch, listing })
-  }
-
-  /**
    * Tell the worker where one leg's play head is, under the live generation (`head-report.ts` says when). Not a
    * supersede, for `extend`'s reason, and never before the first build. **NOTHING WHILE IT AWAITS A RUN**: until the
    * new generation answers, the legs hold the frames of the one before, so their heads name steps of another recording.
    */
   head(h: Omit<HeadOf, 'held'>): void {
     if (this.#gen === 0 || this.#awaitingRun) return
-    const { leg, epoch, step, playing, shown, oldest } = h
-    this.#port.postMessage({ kind: 'head', gen: this.#gen, leg, epoch, step, playing, shown, oldest })
+    const { key, epoch, step, playing, shown, oldest } = h
+    this.#port.postMessage({ kind: 'head', gen: this.#gen, key, epoch, step, playing, shown, oldest })
   }
 
   /** Ask the worker to preload `target`'s asm package (plus Blink on `x86-64`) without building or running. */
   asmLoad(target: McTarget): void {
     this.#port.postMessage({ kind: 'asm-load', target })
-  }
-
-  /** Build or drop the live generation's asm listing/stepper for `config` under `epoch`; never before a build. */
-  asm(config: AsmConfig | null, epoch: number): void {
-    if (this.#gen === 0) return
-    this.#port.postMessage({ kind: 'asm', gen: this.#gen, epoch, config })
   }
 
   /** Ask the worker to load `pkg-llvm` and build nothing: `asmLoad`'s twin. */
@@ -222,12 +206,12 @@ export class SessionClient {
   }
 
   /**
-   * Ask for the live generation's LLVM IR module, answered by an `llvm` of this generation. Not a supersede, for
-   * `rewind`'s reason, and never before the first build.
+   * Ask for the live generation's LLVM IR module for `key` / `flags`, answered by an `llvm` of this generation.
+   * Not a supersede, for `rewind`'s reason, and never before the first build.
    */
-  llvmIr(): void {
+  llvmIr(key: LegKey, flags: string): void {
     if (this.#gen === 0) return
-    this.#port.postMessage({ kind: 'llvm', gen: this.#gen })
+    this.#port.postMessage({ kind: 'llvm', gen: this.#gen, key, flags })
   }
 
   /** This client's generation — the one a `lambda-tree` request must carry to be answered. */

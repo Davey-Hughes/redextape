@@ -16,6 +16,11 @@ import {
   until,
 } from './harness'
 
+type RawLinkIndex = Omit<LinkIndexWire, 'tmOwners' | 'rxmOwners'> & {
+  tmOwner: Int32Array
+  rxmOwner: Int32Array
+}
+
 /**
  * Linking through the rxm view (Plan 7 part 5 spec §6.6): an instruction pins the construct its lowering came from,
  * in every view; a construct pinned elsewhere marks the instructions billed to it; an instruction `defunc` minted
@@ -101,7 +106,7 @@ describe('an instruction with no owner', () => {
     // down: the index is the one `compile` builds, and `rxmOwner` is -1 exactly where no construct owns an instruction.
     await init()
     const { session } = compileInPage(MAP, 'unary') as {
-      session: { linkIndex(budget: number): LinkIndexWire; free(): void } | null
+      session: { linkIndex(budget: number): RawLinkIndex; free(): void } | null
     }
     const owners = session?.linkIndex(65_536).rxmOwner
     session?.free()
@@ -128,7 +133,7 @@ describe('a TM state with no owner', () => {
     await init()
     const { session } = compileInPage(MAP, 'unary') as {
       session: {
-        linkIndex(budget: number): LinkIndexWire
+        linkIndex(budget: number): RawLinkIndex
         tmProgram(): { states: { name: string }[] }
         free(): void
       } | null

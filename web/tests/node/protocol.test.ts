@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { AsmState } from '../../src/asm-view'
+import { type AsmState, DEFAULT_ASM_CONFIG } from '../../src/asm-view'
+import { DEFAULT_RXM_KEY, defaultAsmKey, defaultClifKey, defaultTmKey, LAMBDA_KEY } from '../../src/flag-keys'
 import { LEGS, mapLegs } from '../../src/legs'
 import {
   ASM_ABSENT,
@@ -396,12 +397,15 @@ const tmLeg = (value: Decoded | null): TmLeg => ({
   value,
 })
 const TWO: Decoded = { Value: { text: '2' } }
+const TM_KEY = defaultTmKey('unary', null)
+const CLIF_KEY = defaultClifKey('as-built')
+const ASM_KEY = defaultAsmKey(DEFAULT_ASM_CONFIG)
 const legs = (l: LambdaLeg, r: RxmLeg, t: TmLeg): ResultLegs => ({
-  lambda: l,
-  rxm: r,
-  tm: t,
-  clif: CLIF_ABSENT,
-  asm: ASM_ABSENT,
+  [LAMBDA_KEY]: l,
+  [DEFAULT_RXM_KEY]: r,
+  [TM_KEY]: t,
+  [CLIF_KEY]: CLIF_ABSENT,
+  [ASM_KEY]: ASM_ABSENT,
 })
 
 describe('mapLegs', () => {
@@ -454,22 +458,33 @@ describe('keepDecided', () => {
 })
 
 /**
- * A rewind posts no `result`, so a `result` another request posts while the rewound leg's fill records must not read
- * that leg mid-way: it keeps the part last posted, or before any was the one the rewind found, as the readout kept it
- * across the rewind (spec §5.2).
+ * A `result` posted while a leg put back to step 0 records its fill again must not read that leg mid-way: it keeps the
+ * part last posted, or before any was the one the `rewind` or `ensure-leg` found, as the readout kept it (spec §5.2).
  */
 describe('keepInFlight', () => {
-  const none = { lambda: false, rxm: false, tm: false, clif: false, asm: false }
-  const all = { lambda: true, rxm: true, tm: true, clif: true, asm: true }
+  const none = { [LAMBDA_KEY]: false, [DEFAULT_RXM_KEY]: false, [TM_KEY]: false, [CLIF_KEY]: false, [ASM_KEY]: false }
+  const all = { [LAMBDA_KEY]: true, [DEFAULT_RXM_KEY]: true, [TM_KEY]: true, [CLIF_KEY]: true, [ASM_KEY]: true }
 
   it('reads a leg with no part held as it stands, recording or not', () => {
     const next = legs(lambda('Unfinished', 5), rxm('Unfinished'), tmLeg('Unfinished'))
-    expect(keepInFlight({ lambda: null, rxm: null, tm: null, clif: null, asm: null }, next, all)).toEqual(next)
+    expect(
+      keepInFlight(
+        { [LAMBDA_KEY]: null, [DEFAULT_RXM_KEY]: null, [TM_KEY]: null, [CLIF_KEY]: null, [ASM_KEY]: null },
+        next,
+        all,
+      ),
+    ).toEqual(next)
   })
 
   it('keeps a part held for one leg alone while it records, as a rewind before the first result holds one', () => {
     const next = legs(lambda('Unfinished', 256), rxm(TWO), tmLeg('Unfinished'))
-    const held: HeldLegs = { lambda: lambda('Unfinished', 1846), rxm: null, tm: null, clif: null, asm: null }
+    const held: HeldLegs = {
+      [LAMBDA_KEY]: lambda('Unfinished', 1846),
+      [DEFAULT_RXM_KEY]: null,
+      [TM_KEY]: null,
+      [CLIF_KEY]: null,
+      [ASM_KEY]: null,
+    }
     expect(keepInFlight(held, next, all)).toEqual(legs(lambda('Unfinished', 1846), rxm(TWO), tmLeg('Unfinished')))
     expect(keepInFlight(held, next, none)).toEqual(next)
   })
@@ -477,9 +492,57 @@ describe('keepInFlight', () => {
   it('keeps the posted part of each leg still recording, whatever either value is, and takes the rest new', () => {
     const prev = legs(lambda('Unfinished', 900), rxm('Unfinished'), tmLeg('Unfinished'))
     const next = legs(lambda('Unfinished', 256), rxm(TWO), tmLeg(TWO))
-    expect(keepInFlight(prev, next, { lambda: true, rxm: true, tm: false, clif: false, asm: false })).toEqual(
-      legs(lambda('Unfinished', 900), rxm('Unfinished'), tmLeg(TWO)),
-    )
+    expect(
+      keepInFlight(prev, next, {
+        [LAMBDA_KEY]: true,
+        [DEFAULT_RXM_KEY]: true,
+        [TM_KEY]: false,
+        [CLIF_KEY]: false,
+        [ASM_KEY]: false,
+      }),
+    ).toEqual(legs(lambda('Unfinished', 900), rxm('Unfinished'), tmLeg(TWO)))
     expect(keepInFlight(prev, next, none)).toEqual(next)
+  })
+
+  it('keep_in_flight_and_keep_decided_preserve_results_per_leg_key', () => {
+    const three: Decoded = { Value: { text: '3' } }
+    const prev: ResultLegs = {
+      lambda: lambda(TWO, 40),
+      'tm:0:unary:auto': tmLeg(TWO),
+      'tm:0:binary:8': tmLeg('Unfinished'),
+      'rxm:0': rxm(TWO),
+      'rxm:1f': rxm('Unfinished'),
+    }
+    const next: ResultLegs = {
+      lambda: lambda('Unfinished', 5),
+      'tm:0:unary:auto': tmLeg('Unfinished'),
+      'tm:0:binary:8': tmLeg(three),
+      'rxm:0': rxm('Unfinished'),
+      'rxm:1f': rxm(three),
+    }
+
+    expect(keepDecided(prev, next)).toEqual({
+      lambda: lambda(TWO, 40),
+      'tm:0:unary:auto': tmLeg(TWO),
+      'tm:0:binary:8': tmLeg(three),
+      'rxm:0': rxm(TWO),
+      'rxm:1f': rxm(three),
+    })
+
+    const held: HeldLegs = {
+      'tm:0:unary:auto': tmLeg('Unfinished'),
+      'tm:0:binary:8': tmLeg(TWO),
+    }
+    const filling: Record<string, boolean> = {
+      'tm:0:unary:auto': false,
+      'tm:0:binary:8': true,
+    }
+    expect(keepInFlight(held, next, filling)).toEqual({
+      lambda: lambda('Unfinished', 5),
+      'tm:0:unary:auto': tmLeg('Unfinished'),
+      'tm:0:binary:8': tmLeg(TWO),
+      'rxm:0': rxm('Unfinished'),
+      'rxm:1f': rxm(three),
+    })
   })
 })

@@ -7,7 +7,16 @@ import type { LayoutNode } from '../../src/layout'
 import type { Listing } from '../../src/protocol'
 import { encodeLink, type Positions, type SharePayload } from '../../src/share-link'
 import { defaultWorkspace, serializeWorkspace } from '../../src/workspace'
-import { clifChunks, clifFilled, hearSessionWorkers, LOOP, repliesOf, requestsOf } from './clif-fixture'
+import {
+  clifChunks,
+  clifFilled,
+  compileClif,
+  hearSessionWorkers,
+  LOOP,
+  repliesOf,
+  requestsOf,
+  viewRequestsOf,
+} from './clif-fixture'
 import {
   everyFrame,
   frames,
@@ -48,8 +57,11 @@ beforeAll(async () => {
   await userEvent.keyboard(PREFIX)
   await userEvent.keyboard('5')
   await until(() => host('clif-0') !== null, 'the view keys and 5 to show a CLIF view')
-  await until(() => requestsOf(ear.heard, 'clif').length > 0, 'the clif request the view posts')
-  const shown = requestsOf(ear.heard, 'clif')[0]?.epoch ?? -1
+  await until(
+    () => viewRequestsOf(ear.heard, 'clif').some((r) => r.kind === 'ensure-leg'),
+    'the clif request the view posts',
+  )
+  const shown = viewRequestsOf(ear.heard, 'clif').find((r) => r.kind === 'ensure-leg')?.epoch ?? -1
   await until(() => clifFilled(ear.heard, shown), "the CLIF leg's first recording")
 }, 30_000)
 
@@ -162,8 +174,11 @@ async function switchTo(
   const before = seen(pane, placed, line)
   const pressed = ear.heard.length
   await userEvent.click(choice(to) as HTMLButtonElement)
-  await until(() => requestsOf(ear.heard.slice(pressed), 'clif').length > 0, 'the clif request the press posts')
-  const asked = requestsOf(ear.heard.slice(pressed), 'clif')[0]
+  await until(
+    () => viewRequestsOf(ear.heard.slice(pressed), 'clif').some((r) => r.kind === 'ensure-leg'),
+    'the clif request the press posts',
+  )
+  const asked = viewRequestsOf(ear.heard.slice(pressed), 'clif').find((r) => r.kind === 'ensure-leg')
   expect(asked?.listing, 'precondition: the press asked for the other listing').toBe(to)
   const epoch = asked?.epoch ?? -1
   if (opts.hold === true) {
@@ -240,7 +255,7 @@ async function chooseInCompile(to: Listing, link: SharePayload, press: 'in fligh
   await open(link)
   await until(() => requestsOf(ear.heard.slice(mark), 'compile').length > 0, "the link's compile")
   const request = requestsOf(ear.heard.slice(mark), 'compile')[0]
-  expect(request?.clif, "precondition: the link's compile carries the other listing").not.toBe(to)
+  expect(compileClif(request), "precondition: the link's compile carries the other listing").not.toBe(to)
   if (press === 'after compiled') {
     await until(() => ear.kept().some((r) => r.kind === 'compiled'), "the link's compiled, kept")
     await ear.release((r) => r.kind === 'compiled')
@@ -262,8 +277,11 @@ async function chooseInCompile(to: Listing, link: SharePayload, press: 'in fligh
     expect(repliesOf(heard, 'clif-listing'), 'precondition: its CLIF listing has not').toEqual([])
   }
   await ear.release()
-  await until(() => requestsOf(ear.heard.slice(pressed), 'clif').length > 0, 'the clif request the choice posts')
-  const asked = requestsOf(ear.heard.slice(pressed), 'clif')[0]
+  await until(
+    () => viewRequestsOf(ear.heard.slice(pressed), 'clif').some((r) => r.kind === 'ensure-leg'),
+    'the clif request the choice posts',
+  )
+  const asked = viewRequestsOf(ear.heard.slice(pressed), 'clif').find((r) => r.kind === 'ensure-leg')
   expect(asked?.listing, 'precondition: the choice asked for the listing chosen').toBe(to)
   await until(() => clifFilled(ear.heard.slice(pressed), asked?.epoch ?? -1), "the chosen listing's recording")
   await frames()
@@ -355,7 +373,7 @@ describe('a listing switch from a link', () => {
   }, 60_000)
 
   /**
-   * **A LISTING CHOSEN WHILE A LINK'S RUN IS IN FLIGHT** is asked for once the run's `compiled` comes (`ClifSync.settled`),
+   * **A LISTING CHOSEN WHILE A LINK'S RUN IS IN FLIGHT** is asked for once the run's `compiled` comes (`LegSync.settled`),
    * while the compile holds the old listing across `compiled` until the chosen listing's first frames land, with no
    * loading or `not run` frame between them.
    */

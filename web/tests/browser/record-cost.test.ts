@@ -1,23 +1,25 @@
 import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import type { AsmState } from '../../src/asm-view'
-import { DEFAULT_ENCODING, EXAMPLES } from '../../src/examples'
+import { DEFAULT_ENCODING, EXAMPLE_GROUPS, EXAMPLES, type Example } from '../../src/examples'
+import { defaultTmKey, flagsLineForTm, type LegKey, legOfKey } from '../../src/flag-keys'
 import { LambdaTrees } from '../../src/lambda-trees'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
-import { EAGER_LEGS, LEGS } from '../../src/legs'
+import { EAGER_LEGS } from '../../src/legs'
 import type { LinkWiring } from '../../src/link-wiring'
 import { PaneCollection } from '../../src/panes'
 import {
   type EagerLeg,
   HISTORY_BYTES,
   type Leg,
+  type LegWant,
   type RecordEnd,
   type RunReply,
   type RunRequest,
 } from '../../src/protocol'
 import type { ProgramResult } from '../../src/readout'
 import { createReplies } from '../../src/replies'
-import type { Session, SessionLegs } from '../../src/sessions'
+import { createSession, defaultLegKey, type Session } from '../../src/sessions'
 import type { ClifState, LambdaState, RxmState, TmState } from '../../src/types'
 import { legState } from '../node/leg-fixture'
 import { fakeClient } from '../node/session-fixtures'
@@ -73,6 +75,13 @@ const SUM_TO_N = 2750
 const SUM_TO = textOf('sum-to').replace('sum_to(5)', `sum_to(${SUM_TO_N})`)
 if (!SUM_TO.endsWith(`sum_to(${SUM_TO_N})\n`)) throw new Error('sum-to.rxt no longer ends on sum_to(5)')
 
+/** The legs a compile of today's page asks for with no CLIF or asm view shown, and the key each records under. */
+const DEFAULT_LEGS: readonly LegWant[] = [
+  { view: 'rxm', flags: '' },
+  { view: 'tm', flags: flagsLineForTm(DEFAULT_ENCODING, null) },
+]
+const keyOf = (leg: Leg): LegKey => (leg === 'tm' ? defaultTmKey(DEFAULT_ENCODING, null) : defaultLegKey(leg))
+
 type Compiled = Extract<RunReply, { kind: 'compiled' }>
 type LegHeard = { ms: number; frames: number; replies: number; done: RecordEnd | null }
 type Heard = {
@@ -89,9 +98,9 @@ type LegPin = { readonly frames: number; readonly replies: number; readonly done
  * records only while a CLIF view is shown.
  */
 const FACT_12_LEGS: Readonly<Record<EagerLeg, LegPin>> = {
-  lambda: { frames: 1_407, replies: 6, done: null },
+  lambda: { frames: 1_291, replies: 6, done: null },
   rxm: { frames: 182, replies: 1, done: 'ended' },
-  tm: { frames: 75_851, replies: 297, done: null },
+  tm: { frames: 75_815, replies: 297, done: null },
 }
 
 /** A leg as heard, in `LegPin`'s shape, so that it compares with its pin whole. */
@@ -144,7 +153,9 @@ function record(name: string, request: RunRequest, last: Leg | 'result', kept?: 
         compiled = r
         // COUNTED WITH THE LEG'S CHUNKS, which record on from step 1, so that a leg's frames are its whole recording,
         // which is what (h)'s rings hold.
-        for (const leg of LEGS.filter((l) => r.first[l] !== null)) {
+        for (const [key, first] of Object.entries(r.first)) {
+          if (first === null) continue
+          const leg = legOfKey(key)
           const l = legs[leg] ?? { ms: Number.NaN, frames: 0, replies: 0, done: null }
           legs[leg] = l
           l.frames += 1
@@ -168,7 +179,7 @@ function record(name: string, request: RunRequest, last: Leg | 'result', kept?: 
       const what = e instanceof ErrorEvent && e.message !== '' ? e.message : 'the worker did not load'
       end(() => reject(new Error(`${name}: ${what}`)))
     })
-    worker.postMessage({ kind: 'compile', gen: 1, src: '40 + 2', encoding: DEFAULT_ENCODING, clif: null, asm: null })
+    worker.postMessage({ kind: 'compile', gen: 1, src: '40 + 2', legs: DEFAULT_LEGS } satisfies RunRequest)
   })
 }
 
@@ -233,9 +244,7 @@ const compileRequest = (src: string) => async (): Promise<RunRequest> => ({
   kind: 'compile',
   gen: 2,
   src,
-  encoding: DEFAULT_ENCODING,
-  clif: null,
-  asm: null,
+  legs: DEFAULT_LEGS,
 })
 
 const WORKER_CASES: readonly Case[] = [
@@ -256,6 +265,93 @@ describe('recording through the session worker', () => {
   for (const c of WORKER_CASES) it(c.id, () => measure(c), CASE_MS)
 })
 
+/** The flag sets (i) opens together, the first of them the one set it compares the four with. */
+const FLAG_SETS = ['', '-O1', '-O2', '-O2 --no-opt dce'] as const
+/** Timed edits of each shape, after one round untimed. */
+const EDITS = 25
+const LARGEST = EXAMPLE_GROUPS.flatMap((g): readonly Example[] => g.examples).reduce((best, x) =>
+  x.text.length > best.text.length ? x : best,
+)
+
+/**
+ * **(i) FOUR FLAG SETS AGAINST ONE**: an edit of the largest example with no machine view open, one flag set open and
+ * four, in one warm worker. **THE SHAPES TAKE TURNS**, so that a slow spell of the machine falls on each alike, and
+ * each timed edit follows an untimed one of its own shape, since an edit also frees the session it replaces. An edit is
+ * timed from its posting to its `compiled`, when the views redraw, and to its `result`, when every leg has filled.
+ */
+describe('an edit with several flag sets open', () => {
+  const rxm = (flags: string): LegWant => ({ view: 'rxm', flags })
+  const tm = (flags: string): LegWant => ({
+    view: 'tm',
+    flags: `${flags} ${flagsLineForTm(DEFAULT_ENCODING, null)}`.trim(),
+  })
+  const SHAPES: Readonly<Record<string, readonly LegWant[]>> = {
+    'λ alone': [],
+    'one rxm': FLAG_SETS.slice(0, 1).map(rxm),
+    'four rxm': FLAG_SETS.map(rxm),
+    'one rxm, one TM': FLAG_SETS.slice(0, 1).flatMap((f) => [rxm(f), tm(f)]),
+    'four rxm, four TM': FLAG_SETS.flatMap((f) => [rxm(f), tm(f)]),
+  }
+
+  it(
+    `(i) ${LARGEST.id}`,
+    async () => {
+      const worker = new Worker(new URL('../../src/session-worker.ts', import.meta.url), { type: 'module' })
+      let gen = 0
+      const edited = (legs: readonly LegWant[]): Promise<{ compiledMs: number; resultMs: number }> =>
+        new Promise((resolve, reject) => {
+          gen += 1
+          let compiledMs = Number.NaN
+          worker.onerror = () => reject(new Error('(i): the worker did not load'))
+          worker.onmessage = (e: MessageEvent<RunReply>) => {
+            const now = performance.now()
+            const r = e.data
+            if (r.kind === 'no-session' || r.kind === 'worker-error') reject(new Error(`(i): ${JSON.stringify(r)}`))
+            else if (r.kind === 'compiled') compiledMs = now - t0
+            else if (r.kind === 'result') {
+              // A THROW FROM HERE REACHES THE WORKER'S EVENT, not the case, which would wait out its bound.
+              try {
+                const machines = Object.entries(r.legs).filter(([key]) => legOfKey(key) !== 'lambda')
+                expect(machines.length, '(i): the machine legs').toBe(legs.length)
+                for (const [key, leg] of machines) {
+                  expect(leg.value, `(i): ${key}`).toEqual({ Value: { text: LARGEST.value } })
+                }
+                resolve({ compiledMs, resultMs: now - t0 })
+              } catch (e) {
+                reject(e)
+              }
+            }
+          }
+          const { text: src, language } = LARGEST
+          const t0 = performance.now()
+          worker.postMessage({ kind: 'compile', gen, src, language, legs } satisfies RunRequest)
+        })
+      try {
+        const names = Object.keys(SHAPES)
+        const samples = new Map(names.map((name) => [name, { compiled: [] as number[], result: [] as number[] }]))
+        for (let round = 0; round <= EDITS; round++) {
+          for (const name of names) {
+            const legs = SHAPES[name] as readonly LegWant[]
+            await edited(legs)
+            const t = await edited(legs)
+            if (round === 0) continue
+            samples.get(name)?.compiled.push(t.compiledMs)
+            samples.get(name)?.result.push(t.resultMs)
+          }
+        }
+        const rows = [...samples].flatMap(([name, { compiled, result }]) => [
+          timed(`(i) ${name}: compiled ms`, compiled),
+          timed(`(i) ${name}: result ms`, result),
+        ])
+        console.error(`\n${rows.join('\n')}\n`)
+      } finally {
+        worker.terminate()
+      }
+    },
+    CASE_MS,
+  )
+})
+
 /** How many replays of the capture make one (h) sample: enough that each sample is a timed loop of at least 100 ms. */
 const REPLAYS = 200
 
@@ -265,17 +361,15 @@ const REPLAYS = 200
  * the stand-ins are `replies.test.ts`' driver's, so `draw` does nothing and a frame runs at once.
  */
 function replay(capture: readonly RunReply[]): number {
-  const session: Session = {
-    client: fakeClient(),
-    legs: {
-      lambda: legState<LambdaState>(false, HISTORY_BYTES),
-      rxm: legState<RxmState>(false, HISTORY_BYTES),
-      tm: legState<TmState>(false, HISTORY_BYTES),
-      clif: legState<ClifState>(false, HISTORY_BYTES),
-      asm: legState<AsmState>(false, HISTORY_BYTES),
-    } satisfies SessionLegs,
-    programs: { rxm: null, tm: null, clif: null, asm: null },
-  }
+  const session: Session = createSession(fakeClient(), {
+    legs: [
+      [defaultLegKey('lambda'), legState<LambdaState>(false, HISTORY_BYTES)],
+      [defaultLegKey('rxm'), legState<RxmState>(false, HISTORY_BYTES)],
+      [keyOf('tm'), legState<TmState>(false, HISTORY_BYTES)],
+      [defaultLegKey('clif'), legState<ClifState>(false, HISTORY_BYTES)],
+      [defaultLegKey('asm'), legState<AsmState>(false, HISTORY_BYTES)],
+    ],
+  })
   const said: { program: ProgramResult | null; dispatched: number } = { program: null, dispatched: 0 }
   const view = {
     dispatch: () => {
@@ -300,17 +394,17 @@ function replay(capture: readonly RunReply[]): number {
   for (const r of capture) onReply(r)
   const t = performance.now() - t0
   for (const leg of EAGER_LEGS) {
-    const l = session.legs[leg]
-    expect({ frames: l?.hist.length, done: l?.done }, `(h): ${leg}'s ring`).toEqual({
+    const l = session.leg(keyOf(leg))
+    expect({ frames: l.hist.length, done: l.done }, `(h): ${leg}'s ring`).toEqual({
       frames: FACT_12_LEGS[leg].frames,
       done: FACT_12_LEGS[leg].done,
     })
   }
   expect(said.dispatched, "(h): the compiled arm's dispatch").toBe(1)
-  expect([session.programs.tm === null, session.programs.rxm === null], '(h): the machines kept').toEqual([
-    false,
-    false,
-  ])
+  expect(
+    [session.programOf(keyOf('tm')) === null, session.programOf(keyOf('rxm')) === null],
+    '(h): the machines kept',
+  ).toEqual([false, false])
   expect([said.program?.kind, shown.dataset.state], '(h): the result arm').toEqual(['result', 'idle'])
   return t
 }
@@ -372,8 +466,8 @@ let heard: Message[] = []
 type WalkPin = { readonly newest: number; readonly k: number }
 /** Each view's walk over fact-12. */
 const WALKS: Readonly<Record<EagerLeg, WalkPin>> = {
-  lambda: { newest: 1_406, k: 300 },
-  tm: { newest: 75_850, k: 300 },
+  lambda: { newest: 1_290, k: 300 },
+  tm: { newest: 75_814, k: 300 },
   rxm: { newest: 181, k: 181 },
 }
 

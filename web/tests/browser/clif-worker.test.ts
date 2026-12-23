@@ -1,11 +1,30 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { commands } from 'vitest/browser'
 import { DEFAULT_ENCODING, EXAMPLES } from '../../src/examples'
+import { DEFAULT_RXM_KEY, defaultClifKey, flagsLineForClif, flagsLineForTm, legOfKey } from '../../src/flag-keys'
 import { EAGER_LEGS } from '../../src/legs'
-import type { FramesReply, Leg, Listing, RecordEnd, RunReply, RunRequest } from '../../src/protocol'
+import type {
+  FramesReply,
+  Leg,
+  LegResult,
+  LegWant,
+  Listing,
+  RecordEnd,
+  ResultLegs,
+  RunReply,
+  RunRequest,
+} from '../../src/protocol'
 import { CLIF_ABSENT } from '../../src/protocol'
+
+const partOf = <K extends Leg>(legs: ResultLegs | undefined, leg: K): LegResult[K] | undefined => {
+  if (legs === undefined) return undefined
+  const key = Object.keys(legs).find((k) => legOfKey(k) === leg)
+  return key === undefined ? undefined : (legs[key] as LegResult[K])
+}
+
 import { THROWN, throwing } from './clif-fixture'
-import { chargedOf, fillEndIn, paceRuns } from './harness'
+import { chargedOf, cuedWorker, fillEndIn, paceRuns } from './harness'
+import type { Cues } from './heard-drops-session-worker'
 
 /**
  * The session worker's CLIF pass (CLIF view design §6, *Loading* and *Recording while shown*), heard from a real
@@ -39,14 +58,17 @@ const CASE_MS = 60_000
 /** A wait's bound, under `CASE_MS`, so that a reply never heard is named rather than timed out by vitest. */
 const WAIT_MS = 45_000
 
-const compile = (src: string, clif: Listing | null, gen = 1): RunRequest => ({
-  kind: 'compile',
-  gen,
-  src,
-  encoding: DEFAULT_ENCODING,
-  clif,
-  asm: null,
-})
+const CLIF_BUILT = defaultClifKey('as-built')
+const CLIF_OPT = defaultClifKey('optimized')
+
+const compile = (src: string, clif: Listing | null, gen = 1): RunRequest => {
+  const legs: LegWant[] = [
+    { view: 'rxm', flags: '' },
+    { view: 'tm', flags: flagsLineForTm(DEFAULT_ENCODING, null) },
+  ]
+  if (clif !== null) legs.push({ view: 'clif', flags: flagsLineForClif(clif) })
+  return { kind: 'compile', gen, src, legs }
+}
 
 type Reply<K extends RunReply['kind']> = Extract<RunReply, { kind: K }>
 
@@ -103,8 +125,11 @@ type Heard = {
   flush(gen?: number): Promise<void>
 }
 
-function listen(): Heard {
-  const worker = new Worker(new URL('../../src/session-worker.ts', import.meta.url), { type: 'module' })
+function listen(cues?: Cues): Heard {
+  const worker =
+    cues === undefined
+      ? new Worker(new URL('../../src/session-worker.ts', import.meta.url), { type: 'module' })
+      : cuedWorker(cues)
   paceRuns(worker)
   const replies: RunReply[] = []
   const checks = new Set<() => void>()
@@ -145,10 +170,28 @@ const refusals = (replies: readonly RunReply[]): Reply<'clif-listing'>[] =>
   ofKind(replies, 'clif-listing').filter((r) => r.listing === null)
 
 /** The `clif-listing` of a stepper that threw under `epoch`. */
-const threw = (epoch: number): RunReply => ({ kind: 'clif-listing', gen: 1, epoch, listing: null, error: THROWN })
+const threw = (epoch: number, key = CLIF_BUILT): RunReply => ({
+  kind: 'clif-listing',
+  key,
+  gen: 1,
+  epoch,
+  listing: null,
+  error: THROWN,
+})
 
-/** A CLIF request for generation 1. */
-const clif = (epoch: number, listing: Listing | null): RunRequest => ({ kind: 'clif', gen: 1, epoch, listing })
+/** A CLIF leg switch: `drop-leg` when `prevKey` is given, then `ensure-leg` when `listing` is non-null. */
+const clifReqs = (epoch: number, listing: Listing | null, prevKey?: string): RunRequest[] => {
+  const out: RunRequest[] = []
+  if (prevKey !== undefined) out.push({ kind: 'drop-leg', gen: 1, key: prevKey })
+  if (listing !== null)
+    out.push({ kind: 'ensure-leg', gen: 1, epoch, want: { view: 'clif', flags: flagsLineForClif(listing) } })
+  return out
+}
+
+/** Post a CLIF leg switch (`clifReqs`). */
+const postClif = (s: Heard, epoch: number, listing: Listing | null, prevKey?: string): void => {
+  for (const request of clifReqs(epoch, listing, prevKey)) s.worker.postMessage(request)
+}
 
 /** `fact` run with the as-built listing until its CLIF leg has ended and every reply of the pass is in. */
 async function recordedFact(s: Heard): Promise<void> {
@@ -174,8 +217,8 @@ describe('the CLIF pass', () => {
         expect(ofKind(s.replies, 'clif-listing')).toEqual([])
         expect(chunksOf(s.replies, 'clif')).toEqual([])
         const [compiled] = ofKind(s.replies, 'compiled')
-        expect(compiled?.statuses.clif.available).toBe(false)
-        expect(compiled?.first.clif).toBeNull()
+        expect(compiled?.statuses[CLIF_BUILT]).toBeUndefined()
+        expect(compiled?.first[CLIF_BUILT]).toBeUndefined()
         const watched = await commands.watchRequests('read', MATCH)
         expect(watched?.page).toEqual([])
         expect(watched?.context).toEqual([])
@@ -196,7 +239,7 @@ describe('the CLIF pass', () => {
         // THE CLIF PASS POSTS ITS `result` RIGHT AFTER ITS LAST CHUNK, in the same task, so it is in by the flush.
         await s.flush()
         const [compiled] = ofKind(s.replies, 'compiled')
-        expect(compiled?.statuses.clif.available).toBe(true)
+        expect(compiled?.statuses[CLIF_BUILT]?.available).toBe(true)
         const firstResult = s.replies.findIndex((r) => r.kind === 'result')
         const firstListing = s.replies.findIndex((r) => r.kind === 'clif-listing')
         expect(firstResult).toBeGreaterThanOrEqual(0)
@@ -210,7 +253,7 @@ describe('the CLIF pass', () => {
         const lastChunk = s.replies.lastIndexOf(chunks.at(-1) as RunReply)
         const after = ofKind(s.replies.slice(lastChunk), 'result')
         expect(after).toHaveLength(1)
-        expect(after[0]?.legs.clif).toEqual({
+        expect(partOf(after[0]?.legs, 'clif')).toEqual({
           status: { available: true, reason: '', run: 'Ended', cap: null, total_steps: 185 },
           value: { Value: { text: '24' } },
         })
@@ -255,10 +298,10 @@ describe('the CLIF pass', () => {
         s.worker.postMessage(compile(LIST, 'as-built'))
         await s.wait('the CLIF listing', (rs) => rs.some((r) => r.kind === 'clif-listing'))
         const [compiled] = ofKind(s.replies, 'compiled')
-        const reason = compiled?.statuses.rxm.reason
+        const reason = compiled?.statuses[DEFAULT_RXM_KEY]?.reason
         expect(reason).not.toBe('')
         expect(ofKind(s.replies, 'clif-listing')).toEqual([
-          { kind: 'clif-listing', gen: 1, epoch: 0, listing: null, error: reason },
+          { kind: 'clif-listing', key: CLIF_BUILT, gen: 1, epoch: 0, listing: null, error: reason },
         ])
         expect(ofKind(s.replies, 'worker-error')).toEqual([])
         // THE RUN'S OWN ANSWER CAME FIRST: the λ and TM legs decline this list too, each for its own nesting guard, so
@@ -334,7 +377,7 @@ describe('the CLIF requests', () => {
       try {
         await recordedFact(s)
         const before = s.replies.length
-        s.worker.postMessage(clif(1, 'optimized'))
+        postClif(s, 1, 'optimized', CLIF_BUILT)
         await s.wait("epoch 1's end", (rs) => clifChunks(rs, 1).some((c) => c.done !== null))
         await s.flush()
         const [listing] = ofKind(s.replies.slice(before), 'clif-listing')
@@ -363,7 +406,7 @@ describe('the CLIF requests', () => {
         await s.wait('the CLIF load', (rs) => rs.some((r) => r.kind === 'clif-load' && r.state !== 'loading'))
         s.worker.postMessage(compile(FACT, null))
         await s.wait('the compiled', (rs) => rs.some((r) => r.kind === 'compiled'))
-        s.worker.postMessage(clif(1, 'as-built'))
+        postClif(s, 1, 'as-built')
         await s.wait("epoch 1's end", (rs) => settled(rs) && clifChunks(rs, 1).some((c) => c.done !== null))
         await s.flush()
         const results = s.replies.flatMap((r, i) => (r.kind === 'result' ? [i] : []))
@@ -388,8 +431,9 @@ describe('the CLIF requests', () => {
       try {
         await recordedFact(s)
         const before = s.replies.length
-        s.worker.postMessage(clif(1, 'optimized'))
-        s.worker.postMessage(clif(1, 'optimized'))
+        // Post duplicate `ensure-leg` at epoch 1 with no `drop-leg` between them to exercise epoch dedup.
+        postClif(s, 1, 'optimized')
+        postClif(s, 1, 'optimized')
         await s.wait("epoch 1's end", (rs) => clifChunks(rs, 1).some((c) => c.done !== null))
         // THE FLUSH IS READ AFTER BOTH REQUESTS, so a second build, which would post its listing as it is read, is in.
         await s.flush()
@@ -404,12 +448,11 @@ describe('the CLIF requests', () => {
   it(
     'stops the old recording when it rebuilds for another listing',
     async () => {
-      const s = listen()
+      const s = listen({ [CLIF_BUILT]: clifReqs(1, 'optimized', CLIF_BUILT) })
       try {
         s.worker.postMessage(compile(LOOP, 'as-built'))
-        await s.wait("the CLIF leg's first chunk", (rs) => clifChunks(rs, 0).length > 0)
-        s.worker.postMessage(clif(1, 'optimized'))
         await s.wait("epoch 1's fill to end", (rs) => clifFillEnd(rs, 1) >= 0)
+        expect(clifChunks(s.replies, 0).length, 'precondition: the leg as built was filling').toBeGreaterThan(0)
         expect(clifFillEnd(s.replies, 0), 'precondition: the fill as built was cut off, not finished').toBe(-1)
         const listing = s.replies.findIndex((r) => r.kind === 'clif-listing' && r.epoch === 1)
         expect(listing).toBeGreaterThanOrEqual(0)
@@ -429,14 +472,14 @@ describe('the CLIF requests', () => {
         s.worker.postMessage(compile(LOOP_SHORT, 'optimized'))
         await s.wait("epoch 0's result", (rs) => passResult(rs, 0))
         // THE CASE'S PRECONDITION: the old listing's run ended, so the last `result` holds a decided CLIF part.
-        expect(ofKind(s.replies, 'result').at(-1)?.legs.clif.status.run).toBe('Ended')
+        expect(partOf(ofKind(s.replies, 'result').at(-1)?.legs, 'clif')?.status.run).toBe('Ended')
         const before = s.replies.length
-        s.worker.postMessage(clif(1, 'as-built'))
+        postClif(s, 1, 'as-built', CLIF_OPT)
         await s.wait("epoch 1's result", (rs) => passResult(rs, 1))
         await s.flush()
         expect(clifChunks(s.replies, 1).at(-1)?.done, 'precondition: the as-built fill reaches its window').toBeNull()
         expect(clifChunks(s.replies.slice(clifFillEnd(s.replies, 1) + 1), 1), 'nothing records after it').toEqual([])
-        expect(ofKind(s.replies.slice(before), 'result').at(-1)?.legs.clif).toEqual({
+        expect(partOf(ofKind(s.replies.slice(before), 'result').at(-1)?.legs, 'clif')).toEqual({
           status: { available: true, reason: '', run: 'Running', cap: null, total_steps: null },
           value: 'Unfinished',
         })
@@ -449,17 +492,16 @@ describe('the CLIF requests', () => {
 
   /**
    * **A STREAM KEPT GOING POSTS BETWEEN TWO ROUND TRIPS**: the second is posted only once the first's reply is in, and
-   * the worker takes a pump turn in that gap. A chunk posted before the worker read the request says nothing either
-   * way, so none is counted.
+   * the worker takes a pump turn in that gap. The worker takes the request itself as the leg's first chunk goes out
+   * (`Cues`), so that no page is too slow for it, and that chunk says nothing either way, so it is not counted.
    */
   it(
     'stops the recording in flight for a request with no listing',
     async () => {
-      const s = listen()
+      const s = listen({ [CLIF_BUILT]: clifReqs(1, null, CLIF_BUILT) })
       try {
         s.worker.postMessage(compile(LOOP_SHORT, 'as-built'))
         await s.wait("the CLIF leg's first chunk", (rs) => clifChunks(rs, 0).length > 0)
-        s.worker.postMessage(clif(1, null))
         const lambda = ofKind(s.replies, 'compiled')[0]?.statuses.lambda
         expect(
           { available: lambda?.available, reason: lambda?.reason },
@@ -490,8 +532,8 @@ describe('the CLIF requests', () => {
       try {
         await recordedFact(s)
         const before = s.replies.length
-        s.worker.postMessage(clif(1, null))
-        s.worker.postMessage({ kind: 'rewind', gen: 1, leg: 'clif', epoch: 2 } satisfies RunRequest)
+        postClif(s, 1, null, CLIF_BUILT)
+        s.worker.postMessage({ kind: 'rewind', gen: 1, key: CLIF_BUILT, epoch: 2 } satisfies RunRequest)
         await s.flush()
         expect(clifChunks(s.replies, 1)).toEqual([])
         expect(clifChunks(s.replies, 2)).toEqual([])
@@ -537,7 +579,7 @@ describe('the CLIF requests', () => {
         expect(failed?.state).toBe('failed')
         expect(settled(s.replies)).toBe(true)
         const before = s.replies.length
-        s.worker.postMessage(clif(1, 'as-built'))
+        postClif(s, 1, 'as-built')
         await s.wait('the CLIF listing', (rs) => rs.slice(before).some((r) => r.kind === 'clif-listing'))
         expect(ofKind(s.replies.slice(before), 'clif-load')).toEqual([
           { kind: 'clif-load', state: 'loading' },
@@ -601,7 +643,7 @@ describe('a CLIF stepper that throws', () => {
           expect(s.replies.indexOf(results[1] as RunReply)).toBeGreaterThan(
             s.replies.indexOf(refusals(s.replies)[0] as RunReply),
           )
-          expect(results[1]?.legs).toEqual({ ...results[0]?.legs, clif: CLIF_ABSENT })
+          expect(results[1]?.legs).toEqual({ ...results[0]?.legs, [CLIF_BUILT]: CLIF_ABSENT })
         } finally {
           s.worker.terminate()
         }
@@ -627,7 +669,7 @@ describe('a CLIF stepper that throws', () => {
         expect(chunksOf(s.replies, 'clif')).toEqual([])
         expect(ofKind(s.replies, 'result')).toHaveLength(1)
         // THE STEPPER IS DROPPED: a rewind finds nothing to step, where a stepper kept would record again and throw.
-        s.worker.postMessage({ kind: 'rewind', gen: 1, leg: 'clif', epoch: 1 } satisfies RunRequest)
+        s.worker.postMessage({ kind: 'rewind', gen: 1, key: CLIF_BUILT, epoch: 1 } satisfies RunRequest)
         await s.flush()
         expect(refusals(s.replies)).toHaveLength(1)
         expect(chunksOf(s.replies, 'clif')).toEqual([])
@@ -652,7 +694,7 @@ describe('a CLIF stepper that throws', () => {
         expect(clifChunks(s.replies, 0).at(-1)?.done).toBeNull()
         expect(refusals(s.replies)).toEqual([])
         const before = s.replies.length
-        s.worker.postMessage({ kind: 'extend', gen: 1, leg: 'clif', epoch: 0 } satisfies RunRequest)
+        s.worker.postMessage({ kind: 'extend', gen: 1, key: CLIF_BUILT, epoch: 0 } satisfies RunRequest)
         await s.flush()
         expect(s.replies.slice(before).map((r) => r.kind)).toEqual(['lambda-tree'])
       } finally {
@@ -670,7 +712,7 @@ describe('a CLIF stepper that throws', () => {
       try {
         await recordedFact(s)
         expect(refusals(s.replies)).toEqual([])
-        s.worker.postMessage({ kind: 'rewind', gen: 1, leg: 'clif', epoch: 1 } satisfies RunRequest)
+        s.worker.postMessage({ kind: 'rewind', gen: 1, key: CLIF_BUILT, epoch: 1 } satisfies RunRequest)
         await s.wait('the rewind to say why', (rs) => refusals(rs).length > 0)
         await s.flush()
         expect(refusals(s.replies)).toEqual([threw(1)])
@@ -697,11 +739,11 @@ describe('a CLIF stepper that throws', () => {
         s.worker.postMessage(compile(LOOP_SHORT, 'as-built'))
         await s.wait("epoch 0's result", (rs) => passResult(rs, 0))
         // THE CASE'S PRECONDITIONS: the last `result` holds the stepper's part, read once, and the rxm leg has ended.
-        expect(ofKind(s.replies, 'result').at(-1)?.legs.clif.status.available).toBe(true)
+        expect(partOf(ofKind(s.replies, 'result').at(-1)?.legs, 'clif')?.status.available).toBe(true)
         expect(doneOf(s.replies, 'rxm')).toBe('ended')
         const before = s.replies.length
-        s.worker.postMessage({ kind: 'run', gen: 1, leg: 'clif', epoch: 0, to: null } satisfies RunRequest)
-        s.worker.postMessage({ kind: 'rewind', gen: 1, leg: 'rxm', epoch: 1 } satisfies RunRequest)
+        s.worker.postMessage({ kind: 'run', gen: 1, key: CLIF_BUILT, epoch: 0, to: null } satisfies RunRequest)
+        s.worker.postMessage({ kind: 'rewind', gen: 1, key: DEFAULT_RXM_KEY, epoch: 1 } satisfies RunRequest)
         await s.wait('a result after the stepper threw', (rs) => {
           const at = rs.findIndex((r) => r.kind === 'clif-listing' && r.listing === null)
           return at >= 0 && rs.slice(at).some((r) => r.kind === 'result')
@@ -716,7 +758,7 @@ describe('a CLIF stepper that throws', () => {
         expect(chunks.length).toBeGreaterThan(0)
         expect(chunks.every((c) => c.done === null)).toBe(true)
         expect(after[refused + 1]?.kind).toBe('result')
-        expect(ofKind(after.slice(refused), 'result')[0]?.legs.clif).toEqual(CLIF_ABSENT)
+        expect(partOf(ofKind(after.slice(refused), 'result')[0]?.legs, 'clif')).toEqual(CLIF_ABSENT)
       } finally {
         s.worker.terminate()
       }

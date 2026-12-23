@@ -1,5 +1,5 @@
-import type { AsmCompiled, AsmConfig, AsmState } from './asm-view'
-import { mapLegs } from './legs'
+import type { AsmCompiled, AsmConfig, AsmEmitter, AsmState } from './asm-view'
+import type { LegKey } from './flag-keys'
 import type { LinkIndexWire } from './link'
 import type { Currying, LanguageId } from './lsp-protocol'
 import type {
@@ -478,50 +478,62 @@ export type LambdaTreeWire = {
   readonly contractum: number | null
 }
 
+/** One non-λ leg requested on `compile` or `ensure-leg`, paired with its CLI-compatible flags line. */
+export type LegWant = {
+  readonly view: Exclude<Leg, 'lambda'>
+  readonly flags: string
+  /** Optional asm emitter (`'clif'` when omitted); `'llvm'` emits the refusal on `asm-listing`. */
+  readonly emitter?: AsmEmitter
+}
+
 export type RunRequest =
   /**
-   * Compile and run the source. **`width` IS PRESENT ONLY WHEN PINNED**: the field width every TM run of this compile
-   * uses, one of wasm's `fieldWidths()`. Absent, wasm fits the width itself (auto), so an auto request is the same
-   * message whether or not its sender knows about widths.
-   */
-  /**
-   * `clif` is the listing a CLIF view shows, `null` when none is shown: the worker builds and records a CLIF stepper
-   * only for a run that carries one, once the other legs have posted their `result`, so a compile never waits on it.
+   * Compile Core and λ once, then materialize each requested view leg in `legs`.
+   *
+   * **A WIDTH IS IN A TM LEG'S FLAGS ONLY WHEN PINNED**: absent, wasm fits the width itself (auto). **A CLIF OR ASM LEG
+   * IS IN `legs` ONLY WHILE A VIEW SHOWS ONE**, and the worker builds and records it once the other legs have posted
+   * their `result`, so a compile never waits on it.
    */
   | {
       kind: 'compile'
       gen: number
       src: string
-      encoding: string
+      legs: readonly LegWant[]
       /** The language `src` is written in: absent for redextape. */
       language?: LanguageId
       /** How an rxML `src`'s functions take their arguments: absent for curried. */
       currying?: Currying
-      width?: number
-      clif: Listing | null
-      asm: AsmConfig | null
     }
+  /**
+   * Build one leg over generation `gen`'s Core, or build it again, and record it from step 0 under `epoch`: a view
+   * shown after the run or its listing switched, neither of which recompiles. **`epoch` IS THE LEG'S, AS `rewind`'s
+   * IS**, raised by the page as it posts this, so the frames of an older request are told apart, and a request of an
+   * epoch no newer than the leg's is ignored.
+   */
+  | { kind: 'ensure-leg'; gen: number; want: LegWant; epoch?: number }
+  /** Drop one leg from the live generation, freeing its backing lowering when the last consumer leaves. */
+  | { kind: 'drop-leg'; gen: number; key: LegKey }
   /**
    * `continue` (hidden-recording spec §5.2): a `capped` leg's cap raised once and the leg back to following its head;
    * any other leg is left as it is, and nothing is posted for it alone. `epoch` is the leg's, as `rewind`'s doc says.
    */
-  | { kind: 'extend'; gen: number; leg: Leg; epoch: number }
+  | { kind: 'extend'; gen: number; key: LegKey; epoch: number }
   /**
    * ⏭: record one leg on, under the leg's `epoch`, to its end or its cap, or with `to` to that step for a link's
    * position, until a `stop` (hidden-recording spec §5.2). Not a build, so the other legs keep their recordings.
    */
-  | { kind: 'run'; gen: number; leg: Leg; epoch: number; to: number | null }
+  | { kind: 'run'; gen: number; key: LegKey; epoch: number; to: number | null }
   /** End one leg's `run` where it got to: ⏭'s second press, or ◀, ▶ or ⏵ during a run. `epoch` is the leg's. */
-  | { kind: 'stop'; gen: number; leg: Leg; epoch: number }
+  | { kind: 'stop'; gen: number; key: LegKey; epoch: number }
   /**
    * Take one leg back to step 0 and record its first fill again (hidden-recording spec §5.4), under `epoch`, the
-   * leg's count of rewinds and, for the CLIF leg, of `clif` requests, which the page raised as it posted this.
+   * leg's count of rewinds and, for CLIF/asm legs, of rebuild requests, which the page raised as it posted this.
    *
-   * **AN EPOCH PER LEG, BESIDE THE GENERATION.** Every frames reply carries the epoch it was recorded under, and each
-   * side drops the other's messages of an older epoch for that leg alone: frames a rewind replaced, an `extend` asked
-   * before it. A new `gen` cannot say that, since a generation is a build and claiming one resets every leg.
+   * **AN EPOCH PER LEG KEY, BESIDE THE GENERATION.** Every frames reply carries the epoch it was recorded under, and
+   * each side drops the other's messages of an older epoch for that leg alone: frames a rewind replaced, an `extend`
+   * asked before it. A new `gen` cannot say that, since a generation is a build and claiming one resets every leg.
    */
-  | { kind: 'rewind'; gen: number; leg: Leg; epoch: number }
+  | { kind: 'rewind'; gen: number; key: LegKey; epoch: number }
   /**
    * Where one leg's play head is (hidden-recording spec §5.2): the step it shows under `epoch`, whether ⏵ plays it, and
    * whether a view on the page binds it. `head-report.ts` says when the page posts one.
@@ -533,7 +545,7 @@ export type RunRequest =
   | {
       kind: 'head'
       gen: number
-      leg: Leg
+      key: LegKey
       epoch: number
       step: number
       playing: boolean
@@ -551,28 +563,20 @@ export type RunRequest =
    * load answers `clif-load`, which carries none, and a failed load is said there, never as a `worker-error`.
    */
   | { kind: 'clif-load'; gen: number }
-  /**
-   * Build generation `gen`'s CLIF stepper again for `listing` and record it from step 0 under `epoch`, or, with
-   * `listing` `null`, drop it: a CLIF view shown after the run, the last one hidden, or the listing switched, none of
-   * which recompiles. **`epoch` IS THE CLIF LEG'S, AS `rewind`'s IS**, raised by the page as it posts this, so the
-   * stepper's frames of an older request are told apart, and a request of an epoch no newer than the leg's is ignored.
-   */
-  | { kind: 'clif'; gen: number; epoch: number; listing: Listing | null }
   /** Ask the worker to pre-load machine-code packages for `target` without building or running. */
   | { kind: 'asm-load'; target: McTarget }
-  /** Build or drop the live generation's asm view (`config === null` drops the stepper). */
-  | { kind: 'asm'; gen: number; epoch: number; config: AsmConfig | null }
   /**
    * Load `pkg-llvm` and build nothing: the page's intent to show an llvm view. Answered by an `llvm-load`, as
    * `clif-load` is, whatever generation is live.
    */
   | { kind: 'llvm-load'; gen: number }
   /**
-   * Generation `gen`'s LLVM IR module. **NOT RECORDED AND NOT KEPT**: the package holds no state, so the worker answers
-   * once from the live session's `clifInput()`, after the run's `result`, and not at all for a generation no longer
-   * live, or while the rxm leg cannot run, whose reason the step bar already gives.
+   * Generation `gen`'s LLVM IR module for `key` / `flags`. **NOT RECORDED AND NOT KEPT**: the package holds no state,
+   * so the worker ensures the backing rxm lowering on demand, answers once after the run's `result`, and returns its
+   * `rxmOwner` column. It answers not at all for a generation no longer live, or while the page's own rxm leg cannot
+   * run, whose reason the step bar already gives.
    */
-  | { kind: 'llvm'; gen: number }
+  | { kind: 'llvm'; gen: number; key: LegKey; flags: string }
 
 /**
  * `declinedSpan` IS RESOLVED IN THE WORKER, not on the main thread, because `sourceSpan` is a
@@ -632,11 +636,11 @@ export function clifPart(status: ClifStatus, value: Decoded): RxmLeg {
  * `RxmStatus` without `available` and `reason`, which the worker adds, so the readout words both alike.
  */
 export type LegResult = { lambda: LambdaLeg; rxm: RxmLeg; tm: TmLeg; clif: RxmLeg; asm: RxmLeg }
-/** Every leg's part of a `result`: what the reply carries as `legs`. */
-export type ResultLegs = { [K in Leg]: LegResult[K] }
+/** Each leg key's part of a `result`: what the reply carries as `legs`. */
+export type ResultLegs = Readonly<Record<LegKey, LegResult[Leg]>>
 
 /**
- * The legs a `result` posts: `next`, except that a leg whose value `prev` had decided keeps `prev`'s part while
+ * The legs a `result` posts: `next`, except that a leg key whose value `prev` had decided keeps `prev`'s part while
  * `next`'s value is `Unfinished`. `prev` is what the generation's last `result` posted, `null` before its first.
  *
  * **SO THAT A REWIND DOES NOT TAKE A KNOWN VALUE AWAY** (hidden-recording spec §11 call 6). A rewound cursor stands on
@@ -648,7 +652,12 @@ export type ResultLegs = { [K in Leg]: LegResult[K] }
  */
 export function keepDecided(prev: ResultLegs | null, next: ResultLegs): ResultLegs {
   if (prev === null) return next
-  return mapLegs<ResultLegs>((leg) => keepDecidedPart(prev[leg], next[leg]))
+  const out: Record<LegKey, LegResult[Leg]> = {}
+  for (const [key, nextPart] of Object.entries(next)) {
+    const prevPart = prev[key]
+    out[key] = prevPart === undefined ? nextPart : keepDecidedPart(prevPart, nextPart)
+  }
+  return out
 }
 
 /** `keepDecided`'s rule for one part: `prev` when its value is decided and `next`'s is `Unfinished`, else `next`. */
@@ -656,24 +665,25 @@ function keepDecidedPart<P extends { readonly value: Decoded | null }>(prev: P, 
   return prev.value !== null && prev.value !== 'Unfinished' && next.value === 'Unfinished' ? prev : next
 }
 
-/** Each leg's part of a `result`, or `null` for a leg with none: what `keepInFlight` keeps for a leg in flight. */
-export type HeldLegs = { [K in Leg]: LegResult[K] | null }
+/** Each leg key's part of a `result`, or `null` for a key with none: what `keepInFlight` keeps for a leg in flight. */
+export type HeldLegs = Record<LegKey, LegResult[Leg] | null>
 
 /**
- * The legs a `result` posts: `next`, except that a leg in its first fill (`Streams.filling`, plan call P4) keeps its
- * `held` part when it has one, which is what the generation's last `result` posted, or before its first the part a
- * rewind found the leg at.
+ * The legs a `result` posts: `next`, except that a leg key in its first fill (`Streams.filling`, plan call P4) keeps
+ * its `held` part when it has one, which is what the generation's last `result` posted, or before its first the part a
+ * `rewind` or an `ensure-leg` found the leg at.
  *
- * **SO THAT A REWIND'S FILL IS NOT READ MID-WAY.** A rewind posts no `result` (hidden-recording spec §5.2), so a count
- * a `result` read off the rewound cursor mid-fill would stay on the readout until the leg's next end. A build's or a
- * CLIF pass's first fill ends in a `result` of its own, which reads the leg, so a leg with no part held is read as it
- * stands.
+ * **SO THAT A LEG PUT BACK TO STEP 0 IS NOT READ MID-WAY**, short of where it had got to. That reading would stay on
+ * the readout until the leg's next end after a rewind, which posts no `result` (hidden-recording spec §5.2), and until
+ * its fill's own `result` after an `ensure-leg`. A leg with no part held is read as it stands.
  */
-export function keepInFlight(held: HeldLegs, next: ResultLegs, filling: Readonly<Record<Leg, boolean>>): ResultLegs {
-  return mapLegs<ResultLegs>((leg) => {
-    const part = held[leg]
-    return filling[leg] && part !== null ? part : next[leg]
-  })
+export function keepInFlight(held: HeldLegs, next: ResultLegs, filling: Readonly<Record<LegKey, boolean>>): ResultLegs {
+  const out: Record<LegKey, LegResult[Leg]> = {}
+  for (const [key, nextPart] of Object.entries(next)) {
+    const part = held[key] ?? null
+    out[key] = filling[key] === true && part !== null ? part : nextPart
+  }
+  return out
 }
 
 /**
@@ -690,6 +700,7 @@ export function keepInFlight(held: HeldLegs, next: ResultLegs, filling: Readonly
 export type FramesReply<L extends Leg = Leg> = {
   [K in L]: {
     kind: 'frames'
+    readonly key: LegKey
     leg: K
     gen: number
     epoch: number
@@ -700,10 +711,10 @@ export type FramesReply<L extends Leg = Leg> = {
 }[L]
 
 /**
- * Each leg's step-0 frame, as `compiled` carries it: `null` for a leg that did not compile, which has no cursor to read.
+ * Each requested leg's step-0 frame, as `compiled` carries it: `null` for a leg that did not compile or records later.
  * **THE LEG'S FIRST `frames` CHUNK STARTS AT STEP 1**, so no step reaches the page twice.
  */
-export type FirstFrames = { [K in Leg]: LegFrame[K] | null }
+export type FirstFrames = Readonly<Record<LegKey, LegFrame[Leg] | null>>
 
 /** Each leg's status at compile time, keyed as `LegFrame` is: what `compiled` carries as `statuses`. */
 export type LegStatus = {
@@ -780,17 +791,18 @@ export type RunReply =
   | {
       kind: 'compiled'
       gen: number
-      statuses: { [K in Leg]: LegStatus[K] }
+      statuses: Readonly<Record<LegKey, LegStatus[Leg]>>
       /**
-       * Each leg's program as this compile built it, `null` for a leg that built none: the page keeps it on the
+       * Each leg key's program as this compile built it, `null` for a leg that built none: the page keeps it on the
        * session's entry, so a view built after this reply is seeded from it.
        */
-      programs: { [K in keyof LegProgram]: LegProgram[K] | null }
+      programs: Readonly<Record<LegKey, LegProgram[keyof LegProgram] | null>>
       /**
-       * Whether compile's TM and rxm runs stopped at a cap, so that their `statuses`' `total_steps` is where each
-       * stopped, which a raised cap carries past, rather than the run's length. `false` for a leg not there.
+       * Whether compile's TM and rxm runs stopped at a cap, keyed by `LegKey`, so that their `statuses`' `total_steps`
+       * is where each stopped, which a raised cap carries past, rather than the run's length. `false` for a leg that
+       * is unavailable or runs later.
        */
-      capped: { tm: boolean; rxm: boolean }
+      capped: Readonly<Record<LegKey, boolean>>
       declinedSpan: Span | null
       /**
        * The link index for this compile.
@@ -807,24 +819,49 @@ export type RunReply =
        * round trip into a worker measured starved for 4,679 ms during recording, and recording starts
        * the instant this message is posted. See design §4.1.
        *
-       * The eleven typed arrays inside are TRANSFERRED, not cloned; see the worker's `postMessage`.
+       * The core/λ typed arrays and owner record buffers inside are TRANSFERRED, not cloned; see the worker's `postMessage`.
        */
       linkIndex: LinkIndexWire | null
       first: FirstFrames
       /** Its columns are transferred, as `lambda-tree`'s are. */
       lambdaTree: LambdaTreeWire | null
     }
+  /** A leg ensured on demand without recompiling Core: its listing/program, owner column, and step-0 frame. */
+  | {
+      kind: 'leg-ready'
+      readonly key: LegKey
+      readonly leg: 'rxm'
+      gen: number
+      epoch: number
+      status: RxmStatus
+      program: RxmCompiled | null
+      capped: boolean
+      readonly owner: Int32Array
+      first: RxmState | null
+    }
+  | {
+      kind: 'leg-ready'
+      readonly key: LegKey
+      readonly leg: 'tm'
+      gen: number
+      epoch: number
+      status: TmStatus
+      program: TmCompiled | null
+      capped: boolean
+      readonly owner: Int32Array
+      first: TmState | null
+    }
   /** One chunk of a leg's recording, under the leg's epoch when it was recorded (`rewind`'s doc). */
   | FramesReply
   /**
    * Every leg interrogated once a request's recording stopped — what `results.ts` renders. A leg still recording keeps
-   * the part last posted for it, or before the generation's first `result` the part a rewind found, where there is one
+   * the part last posted for it, or before the generation's first `result` the one the worker held, where there is one
    * (`keepInFlight`); one whose decided value a rewind took away keeps its last `result`'s (`keepDecided`).
    *
-   * `pinned` is whether the `compile` request carried a width, so whether the TM leg's `status.width` is the user's
-   * choice or auto's fit: the strip marks a pinned width, since with no TM view open there is no width box to show it
-   * (the TM width design, decision 23). It is carried with the result, not read from the page's width, because a
-   * result on screen can be the previous compile's while a newly chosen width compiles.
+   * `pinned` is whether a TM leg the worker holds has a width its flags pinned, so with one TM leg whether its
+   * `status.width` is the user's choice or auto's fit: the strip marks a pinned width, since with no TM view open there
+   * is no width box to show it (the TM width design, decision 23). It is carried with the result, not read from the
+   * page's width, because a result on screen can be the previous compile's while a newly chosen width compiles.
    */
   | {
       kind: 'result'
@@ -850,20 +887,32 @@ export type RunReply =
    * can follow its listing and its frames and leaves the leg with no stepper. Not a `worker-error`, for `clif-load`'s
    * reason.
    */
-  | { kind: 'clif-listing'; gen: number; epoch: number; listing: ClifListing; level: Listing; error: null }
-  | { kind: 'clif-listing'; gen: number; epoch: number; listing: null; error: string }
+  | {
+      kind: 'clif-listing'
+      readonly key: LegKey
+      gen: number
+      epoch: number
+      listing: ClifListing
+      level: Listing
+      error: null
+      readonly rxmOwner?: Int32Array
+    }
+  | { kind: 'clif-listing'; readonly key: LegKey; gen: number; epoch: number; listing: null; error: string }
   | { kind: 'asm-load'; target: McTarget; state: ClifLoad; error?: string }
   | {
       kind: 'asm-listing'
+      readonly key: LegKey
       gen: number
       epoch: number
       listing: McListing
       config: AsmConfig
       executable: boolean
       error: null
+      readonly rxmOwner?: Int32Array
     }
   | {
       kind: 'asm-listing'
+      readonly key: LegKey
       gen: number
       epoch: number
       listing: null
@@ -877,7 +926,15 @@ export type RunReply =
    * The answer to an `llvm` request: the module, or with `ir` `null`, the writer's refusal, or with `trapped`, the
    * message of the trap it stopped on. Not a `worker-error`, for `clif-load`'s reason.
    */
-  | { kind: 'llvm'; gen: number; ir: LlvmListing | null; error: string | null; trapped: boolean }
+  | {
+      kind: 'llvm'
+      readonly key: LegKey
+      gen: number
+      ir: LlvmListing | null
+      error: string | null
+      trapped: boolean
+      readonly rxmOwner?: Int32Array
+    }
   /** The answer to `lambda-tree`; `tree.step` is the step it answers, clamped to the run. */
   | { kind: 'lambda-tree'; gen: number; tree: LambdaTreeWire }
   /**

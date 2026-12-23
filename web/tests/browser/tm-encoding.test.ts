@@ -1,14 +1,20 @@
 import type { EditorView } from '@codemirror/view'
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { encodings, fieldWidths } from '../../../pkg/redextape_wasm.js'
+import { History } from '../../src/history'
 import { PROGRAM_STORAGE_KEY, parseProgram } from '../../src/program-store'
 import { SessionClient } from '../../src/session-client'
+import { hearSessionWorkers } from './clif-fixture'
 import {
   chooseEncoding,
+  compile,
+  controlName,
   encodingChoices,
   encodingGroups,
   encodingShown,
+  frames,
+  framesOfCompile,
   moreOf,
   paneOrThrow,
   pickPreset,
@@ -18,6 +24,7 @@ import {
   settled,
   splitSame,
   stateIdle,
+  stepTextOf,
   tmLeaves,
   until,
   viewMenu,
@@ -33,6 +40,9 @@ import {
 /** `9 + 9`: a TM run whose length differs between the two encodings. */
 const SUM = 'let a = 9; let b = 9; a + b'
 
+/** Two loops, one in the other: a TM run far longer than its first fill, whose values unary's widest field holds. */
+const LOOPS = 'let mut i = 0; let mut j = 0; while i < 30 { j = 0; while j < 30 { j = j + 1; } i = i + 1; } i'
+
 /** The TM leg's segment of the results strip. */
 const tmSegment = () => segments()[2] ?? ''
 /** The encoding a reload would restore. */
@@ -42,14 +52,18 @@ const storedEncoding = (): string | undefined => {
 }
 
 let view: EditorView
+let ear: ReturnType<typeof hearSessionWorkers>
 
 beforeAll(async () => {
   await page.viewport(1280, 800)
   document.body.innerHTML = SHELL
+  ear = hearSessionWorkers()
   view = await (await import('../../src/main')).ready
   await until(() => stateIdle() && segments().length > 0, 'the first compile')
   await settled(view, SUM)
 })
+
+afterAll(() => ear.restore())
 
 /**
  * **EVERY CASE STARTS IN EXPLORER, UNDER `unary`**, so one that failed before it chose back fails alone, and the case
@@ -66,9 +80,11 @@ beforeEach(async () => {
 
 /**
  * **EVERY CASE ENDS WITH ITS `⋯` MENU SHUT**, so a case that fails with a menu open fails alone, and the case after it
- * does not time out waiting for a menu to open.
+ * does not time out waiting for a menu to open. **NOR WITH THE WORKER'S REPLIES KEPT FROM THE PAGE**, which it would wait
+ * for.
  */
-afterEach(() => {
+afterEach(async () => {
+  await ear.release()
   vi.restoreAllMocks()
   for (const menu of document.querySelectorAll<HTMLElement>('.view-menu:popover-open')) menu.hidePopover()
 })
@@ -143,6 +159,44 @@ describe('the TM view’s encoding group', () => {
     await until(stateIdle, 'the compile under binary')
     await chooseEncoding('unary')
     await until(stateIdle, 'the compile under unary')
+  })
+
+  /**
+   * **A CHOICE GIVES THE TM LEG ANOTHER KEY, AND THE LEG UNDER THE OLD ONE LEAVES THE PAGE**, where a player that still
+   * held it would step it, and wait at the end of its recording, for good. The run the choice makes opens paused.
+   */
+  it('stops the run it replaces while that plays, and opens the new one paused at step 0', async () => {
+    const pane = paneOrThrow('tm-0')
+    const play = pane.querySelector<HTMLButtonElement>('.controls button.play') as HTMLButtonElement
+    const speed = pane.querySelector<HTMLSelectElement>('.controls select.speed') as HTMLSelectElement
+    const was = speed.value
+    await compile(view, LOOPS)
+    const recorded = framesOfCompile(ear.heard, 'tm').map((r) => r.done)
+    expect(recorded.length, 'precondition: the TM leg recorded').toBeGreaterThan(0)
+    expect(new Set(recorded), 'precondition: a run that has not ended').toEqual(new Set([null]))
+    onTestFinished(async () => {
+      await userEvent.selectOptions(speed, was)
+    })
+    await userEvent.selectOptions(speed, '250')
+
+    const stepped = vi.spyOn(History.prototype, 'forward')
+    await userEvent.click(play)
+    await until(() => stepped.mock.contexts.length > 0, 'the run to play')
+    const [old] = stepped.mock.contexts
+    // THE NEW RUN'S `compiled` STOPS THE OLD ONE'S PLAY, so it is kept from the page until that play has been read.
+    ear.hold()
+    await chooseEncoding('binary')
+    await until(() => ear.kept().some((r) => r.kind === 'compiled'), 'the worker to answer the choice')
+    expect(controlName(play), 'precondition: the run still plays while the choice compiles').toBe('pause')
+    await ear.release()
+    await until(stateIdle, 'the compile under binary')
+    stepped.mockClear()
+    for (let i = 0; i < 5; i += 1) await frames()
+    expect(stepped.mock.contexts.includes(old), 'the run replaced, stepped on').toBe(false)
+    expect({ play: controlName(play), step: stepTextOf('tm-0') }, 'the new run').toEqual({
+      play: 'play',
+      step: expect.stringMatching(/^step 0 of /),
+    })
   })
 
   it('does nothing at the encoding already in force', async () => {

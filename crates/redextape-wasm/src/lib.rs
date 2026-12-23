@@ -15,6 +15,7 @@
 
 mod session;
 
+use redextape_core::flags::View;
 use redextape_core::language::{Currying, Language, Options};
 use redextape_core::tm::EncodingKind;
 use redextape_core::tm::rxm::Caps;
@@ -27,8 +28,9 @@ pub fn init() {
     console_error_panic_hook::set_once();
 }
 
-/// A compiled program with every leg already built. Owns the cursors; every method below reads or
-/// advances them.
+/// A compiled program: its Core, its λ leg, and the rxm and TM legs ensured so far, each under its flag set's
+/// key. `compile` ensures the default pair and `compileCore` none. Owns the cursors; every method below reads
+/// or advances them.
 #[wasm_bindgen]
 pub struct Session(session::Session);
 
@@ -136,8 +138,10 @@ fn compiled(
                 .ok_or_else(|| JsValue::from_str(&format!("width {w} is not one of fieldWidths()")))?,
         ),
     };
-    let compiled = build(kind, width);
+    compiled_to_js(build(kind, width))
+}
 
+fn compiled_to_js(compiled: session::Compiled) -> Result<JsValue, JsValue> {
     let out = js_sys::Object::new();
     let diagnostics = to_value(&compiled.diagnostics)?;
     js_sys::Reflect::set(&out, &JsValue::from_str("diagnostics"), &diagnostics)?;
@@ -259,18 +263,98 @@ pub fn tape_names() -> Result<JsValue, JsValue> {
     to_value(&redextape_core::tm::TAPE_NAMES)
 }
 
-/// `session.rs`'s error type as a JS `Error`-shaped value. The ONE conversion every fallible method
+/// `parseFlags(view, line)` -> `{ ok: true, key, rxm_key, opt_bits, encoding, field_width, cranelift, target }`
+/// or `{ ok: false, kind, ... }` with no `bigint` fields.
+///
+/// Uses `serialize_maps_as_objects(true)` because `#[serde(flatten)]` and `#[serde(tag = "kind")]`
+/// emit serde maps, which `to_value` would otherwise marshal as JS `Map` instances instead of plain
+/// objects.
+///
+/// # Errors
+///
+/// Returns `Err` only if `serde_wasm_bindgen` fails to marshal the parsed flag result.
+#[wasm_bindgen(js_name = parseFlags)]
+pub fn parse_flags(view: &str, line: &str) -> Result<JsValue, JsValue> {
+    let s = serde_wasm_bindgen::Serializer::new().serialize_missing_as_null(true).serialize_maps_as_objects(true);
+    Ok(session::parse_view_flags(view, line).serialize(&s)?)
+}
+
+/// `compileCore(src, language?, currying?)` -> `{ diagnostics: Diagnostic[], session: Session | null }`,
+/// building Core and λ once with no rxm or TM legs materialized until requested.
+///
+/// # Errors
+///
+/// Returns `Err` when `language` or `currying` is unknown, or if assembling the returned object fails.
+#[allow(clippy::needless_pass_by_value, reason = "wasm-bindgen takes no `Option<&str>`")]
+#[wasm_bindgen(js_name = compileCore)]
+pub fn compile_core(src: &str, language: Option<String>, currying: Option<String>) -> Result<JsValue, JsValue> {
+    let language = source_language(language.as_deref())?;
+    let options = source_options(currying.as_deref())?;
+    compiled_to_js(session::Session::compile_core_with_caps(
+        language,
+        options,
+        src,
+        redextape_core::tm::TM_DEFAULT_CAPS,
+        redextape_core::tm::rxm::DEFAULT_CAPS,
+    ))
+}
+
+/// `compileCoreWithCaps(src, steps, stack?, heap?, mem?, language?, currying?)`: `compileCore` with
+/// explicit TM/rxm caps captured for legs ensured later.
+///
+/// # Errors
+///
+/// As `compileCore`'s.
+#[allow(clippy::needless_pass_by_value, clippy::too_many_arguments, reason = "one argument per JS parameter")]
+#[wasm_bindgen(js_name = compileCoreWithCaps)]
+pub fn compile_core_with_caps(
+    src: &str,
+    steps: u32,
+    stack: Option<u32>,
+    heap: Option<u32>,
+    mem: Option<u32>,
+    language: Option<String>,
+    currying: Option<String>,
+) -> Result<JsValue, JsValue> {
+    let language = source_language(language.as_deref())?;
+    let options = source_options(currying.as_deref())?;
+    let (caps, stepped) = session::Session::step_caps(u64::from(steps));
+    let rxm_caps = Caps {
+        stack: stack.map_or(stepped.stack, u64::from),
+        heap: heap.map_or(stepped.heap, u64::from),
+        mem: mem.map_or(stepped.mem, u64::from),
+        ..stepped
+    };
+    compiled_to_js(session::Session::compile_core_with_caps(language, options, src, caps, rxm_caps))
+}
+
+/// Either of `session.rs`'s error types as the string its `Display` gives. The ONE conversion every fallible method
 /// below shares, so no method invents its own wording and none of them can panic instead.
 ///
-/// TAKES `SessionError` BY VALUE, AND NOT BECAUSE IT NEEDS TO CONSUME IT: this is used as a bare
-/// function item at every one of its call sites below (`.map_err(err)`), which requires
-/// `FnOnce(SessionError) -> JsValue` — a `&SessionError`-taking version does not satisfy that and
-/// would force a closure (`.map_err(|e| err(&e))`) at every one. `SessionError` is a small,
-/// cheap-to-copy enum (unit variants and one `{ usize, usize }`), so there is no cost this would
-/// actually save; the churn at every site for a private helper is not worth it.
+/// TAKES THE ERROR BY VALUE, AND NOT BECAUSE IT NEEDS TO CONSUME IT: this is used as a bare
+/// function item at its call sites below (`.map_err(err)`), which requires
+/// `FnOnce(E) -> JsValue` — a `&E`-taking version does not satisfy that and
+/// would force a closure (`.map_err(|e| err(&e))`) at every one.
 #[allow(clippy::needless_pass_by_value)]
-fn err(e: session::SessionError) -> JsValue {
+fn err<E: std::fmt::Display>(e: E) -> JsValue {
     JsValue::from_str(&e.to_string())
+}
+
+/// `window` as `method`, the JS name of the export that was handed it, takes it: its error opens with that name.
+fn parse_rxm_window(method: &str, window: JsValue) -> Result<redextape_core::viewmodel::RxmWindow, JsValue> {
+    serde_wasm_bindgen::from_value(window).map_err(|e| JsValue::from_str(&format!("{method}: not an RxmWindow: {e}")))
+}
+
+fn clif_input_to_js(input: Option<session::ClifInputRef<'_>>) -> Result<JsValue, JsValue> {
+    let Some(input) = input else { return Ok(JsValue::NULL) };
+    let s = serde_wasm_bindgen::Serializer::new()
+        .serialize_missing_as_null(true)
+        .serialize_large_number_types_as_bigints(true);
+    Ok(input.serialize(&s)?)
+}
+
+fn owners_to_js(v: &[i32]) -> js_sys::Int32Array {
+    js_sys::Int32Array::from(v)
 }
 
 /// A `TreeAt` as `{ step, refused, kind, left, right, name, hint, link, names, nextRedex, contractum }`.
@@ -427,6 +511,208 @@ impl Session {
         to_value(&st)
     }
 
+    // --- keyed leg lifecycle ------------------------------------------------------------------
+
+    /// Parse `flags_line` for `view` (`"rxm"`, `"clif"`, `"llvm"`, or `"asm"`), ensure its rxm
+    /// lowering and leg exist, and return the canonical `rxm_key`. A key that already has a leg keeps
+    /// it, its cursor where it stands: `rewindRxmFor` puts it back at step 0.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err` for an unknown view, `"tm"`, or any flag parse error.
+    #[wasm_bindgen(js_name = ensureRxmFor)]
+    pub fn ensure_rxm_for(&mut self, view: &str, flags_line: &str) -> Result<String, JsValue> {
+        let view = View::parse(view).ok_or_else(|| err(session::EnsureError::NotOverRxm { view: view.to_owned() }))?;
+        self.0.ensure_rxm_for(view, flags_line).map_err(err)
+    }
+
+    /// Parse `flags_line` for `"tm"`, ensure its lowering and TM leg exist, and return the canonical
+    /// `tm_key`. A key that already has a leg keeps it, its cursor where it stands: `rewindTmFor` puts
+    /// it back at step 0.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err` on any flag parse error.
+    #[wasm_bindgen(js_name = ensureTm)]
+    pub fn ensure_tm(&mut self, flags_line: &str) -> Result<String, JsValue> {
+        self.0.ensure_tm(flags_line).map_err(err)
+    }
+
+    /// Remove the keyed rxm leg and drop its lowering once no remaining leg uses it.
+    #[wasm_bindgen(js_name = dropRxm)]
+    pub fn drop_rxm(&mut self, key: &str) {
+        self.0.drop_rxm(key);
+    }
+
+    /// Remove the keyed TM leg and drop its lowering once no remaining leg uses it.
+    #[wasm_bindgen(js_name = dropTm)]
+    pub fn drop_tm(&mut self, key: &str) {
+        self.0.drop_tm(key);
+    }
+
+    /// The dense `i32` owner table for `key`'s rxm instructions (`-1` for none).
+    #[wasm_bindgen(js_name = rxmOwnerFor)]
+    #[must_use]
+    pub fn rxm_owner_for(&self, key: &str) -> js_sys::Int32Array {
+        owners_to_js(self.0.rxm_owner_for(key))
+    }
+
+    /// The dense `i32` owner table for `key`'s TM states (`-1` for none).
+    #[wasm_bindgen(js_name = tmOwnerFor)]
+    #[must_use]
+    pub fn tm_owner_for(&self, key: &str) -> js_sys::Int32Array {
+        owners_to_js(self.0.tm_owner_for(key))
+    }
+
+    // --- keyed TM leg -------------------------------------------------------------------------
+
+    /// # Errors
+    ///
+    /// Returns `Err` only if `to_value` fails to marshal the status.
+    #[wasm_bindgen(js_name = tmStatusFor)]
+    pub fn tm_status_for(&self, key: &str) -> Result<JsValue, JsValue> {
+        to_value(&self.0.tm_status_for(key))
+    }
+
+    /// # Errors
+    ///
+    /// Returns `Err` when `key`'s TM leg is absent or declined.
+    #[wasm_bindgen(js_name = tmCompileCappedFor)]
+    pub fn tm_compile_capped_for(&self, key: &str) -> Result<bool, JsValue> {
+        self.0.tm_compile_capped_for(key).map_err(err)
+    }
+
+    /// # Errors
+    ///
+    /// Returns `Err` when `key`'s TM leg is absent or declined.
+    #[wasm_bindgen(js_name = tmProgramFor)]
+    pub fn tm_program_for(&self, key: &str) -> Result<JsValue, JsValue> {
+        to_value(&self.0.tm_program_for(key).map_err(err)?)
+    }
+
+    /// # Errors
+    ///
+    /// Returns `Err` when `key`'s TM leg is absent or declined.
+    #[wasm_bindgen(js_name = stepTmFor)]
+    pub fn step_tm_for(&mut self, key: &str) -> Result<bool, JsValue> {
+        self.0.step_tm_for(key).map_err(err)
+    }
+
+    /// # Errors
+    ///
+    /// Returns `Err` when `key`'s TM leg is absent or declined.
+    #[wasm_bindgen(js_name = tmStateFor)]
+    pub fn tm_state_for(&self, key: &str, radius: usize) -> Result<JsValue, JsValue> {
+        to_value(&self.0.tm_state_for(key, radius).map_err(err)?)
+    }
+
+    /// # Errors
+    ///
+    /// Returns `Err` when `key`'s TM leg is absent/declined or `tape` is out of range.
+    #[wasm_bindgen(js_name = tapeSliceFor)]
+    pub fn tape_slice_for(&self, key: &str, tape: usize, from: usize, to: usize) -> Result<JsValue, JsValue> {
+        to_value(&self.0.tape_slice_for(key, tape, from, to).map_err(err)?)
+    }
+
+    /// # Errors
+    ///
+    /// Returns `Err` when `key`'s TM leg is absent or declined.
+    #[wasm_bindgen(js_name = raiseTmCapFor)]
+    pub fn raise_tm_cap_for(&mut self, key: &str, extra_steps: u32, extra_cells: u32) -> Result<(), JsValue> {
+        self.0.raise_tm_cap_for(key, u64::from(extra_steps), u64::from(extra_cells)).map_err(err)
+    }
+
+    /// # Errors
+    ///
+    /// Returns `Err` when `key`'s TM leg is absent or declined.
+    #[wasm_bindgen(js_name = rewindTmFor)]
+    pub fn rewind_tm_for(&mut self, key: &str) -> Result<(), JsValue> {
+        self.0.rewind_tm_for(key).map_err(err)
+    }
+
+    /// # Errors
+    ///
+    /// Returns `Err` when `key`'s TM leg is absent or declined.
+    #[wasm_bindgen(js_name = tmValueFor)]
+    pub fn tm_value_for(&self, key: &str) -> Result<JsValue, JsValue> {
+        to_value(&self.0.tm_value_for(key).map_err(err)?)
+    }
+
+    // --- keyed rxm leg ------------------------------------------------------------------------
+
+    /// # Errors
+    ///
+    /// Returns `Err` only if `to_value` fails to marshal the status.
+    #[wasm_bindgen(js_name = rxmStatusFor)]
+    pub fn rxm_status_for(&self, key: &str) -> Result<JsValue, JsValue> {
+        to_value(&self.0.rxm_status_for(key))
+    }
+
+    /// # Errors
+    ///
+    /// Returns `Err` when `key`'s rxm leg is absent or declined.
+    #[wasm_bindgen(js_name = rxmCompileCappedFor)]
+    pub fn rxm_compile_capped_for(&self, key: &str) -> Result<bool, JsValue> {
+        self.0.rxm_compile_capped_for(key).map_err(err)
+    }
+
+    /// # Errors
+    ///
+    /// Returns `Err` when `key`'s rxm leg is absent or declined.
+    #[wasm_bindgen(js_name = rxmProgramFor)]
+    pub fn rxm_program_for(&self, key: &str) -> Result<JsValue, JsValue> {
+        to_value(&self.0.rxm_program_for(key).map_err(err)?)
+    }
+
+    /// # Errors
+    ///
+    /// Returns `Err` when `key`'s rxm leg is absent or declined.
+    #[wasm_bindgen(js_name = stepRxmFor)]
+    pub fn step_rxm_for(&mut self, key: &str) -> Result<bool, JsValue> {
+        self.0.step_rxm_for(key).map_err(err)
+    }
+
+    /// # Errors
+    ///
+    /// Returns `Err` when `key`'s rxm leg is absent/declined or `window` is malformed.
+    #[wasm_bindgen(js_name = rxmStateFor)]
+    pub fn rxm_state_for(&self, key: &str, window: JsValue) -> Result<JsValue, JsValue> {
+        let window = parse_rxm_window("rxmStateFor", window)?;
+        to_value(&self.0.rxm_state_for(key, window).map_err(err)?)
+    }
+
+    /// # Errors
+    ///
+    /// Returns `Err` when `key`'s rxm leg is absent or declined.
+    #[wasm_bindgen(js_name = raiseRxmCapFor)]
+    pub fn raise_rxm_cap_for(&mut self, key: &str, extra_steps: u32) -> Result<(), JsValue> {
+        self.0.raise_rxm_cap_for(key, u64::from(extra_steps)).map_err(err)
+    }
+
+    /// # Errors
+    ///
+    /// Returns `Err` when `key`'s rxm leg is absent or declined.
+    #[wasm_bindgen(js_name = rewindRxmFor)]
+    pub fn rewind_rxm_for(&mut self, key: &str) -> Result<(), JsValue> {
+        self.0.rewind_rxm_for(key).map_err(err)
+    }
+
+    /// # Errors
+    ///
+    /// Returns `Err` when `key`'s rxm leg is absent or declined.
+    #[wasm_bindgen(js_name = rxmValueFor)]
+    pub fn rxm_value_for(&self, key: &str) -> Result<JsValue, JsValue> {
+        to_value(&self.0.rxm_value_for(key).map_err(err)?)
+    }
+
+    /// # Errors
+    ///
+    /// Returns `Err` only if `serde_wasm_bindgen` fails to marshal the input.
+    #[wasm_bindgen(js_name = clifInputFor)]
+    pub fn clif_input_for(&self, key: &str) -> Result<JsValue, JsValue> {
+        clif_input_to_js(self.0.clif_input_for(key))
+    }
+
     // --- the TM leg ---------------------------------------------------------------------------
 
     /// # Errors
@@ -571,8 +857,7 @@ impl Session {
     /// missing field, or a count that is not a non-negative integer — with the deserializer's message.
     #[wasm_bindgen(js_name = rxmState)]
     pub fn rxm_state(&self, window: JsValue) -> Result<JsValue, JsValue> {
-        let window: redextape_core::viewmodel::RxmWindow = serde_wasm_bindgen::from_value(window)
-            .map_err(|e| JsValue::from_str(&format!("rxmState: not an RxmWindow: {e}")))?;
+        let window = parse_rxm_window("rxmState", window)?;
         let st = self.0.rxm_state(window).map_err(err)?;
         to_value(&st)
     }
@@ -621,11 +906,7 @@ impl Session {
     /// any 64-bit number.
     #[wasm_bindgen(js_name = clifInput)]
     pub fn clif_input(&self) -> Result<JsValue, JsValue> {
-        let Some(input) = self.0.clif_input() else { return Ok(JsValue::NULL) };
-        let s = serde_wasm_bindgen::Serializer::new()
-            .serialize_missing_as_null(true)
-            .serialize_large_number_types_as_bigints(true);
-        Ok(input.serialize(&s)?)
+        clif_input_to_js(self.0.clif_input())
     }
 
     // --- the reference leg --------------------------------------------------------------------
@@ -668,102 +949,106 @@ impl Session {
         to_value(&self.0.source_span(node))
     }
 
-    /// `linkIndex(byteBudget)` -> the columnar link index for this compile.
-    ///
-    /// COLUMNAR, BUILT BY HAND, NOT THROUGH SERDE. `serde_wasm_bindgen` would produce arrays of objects, and
-    /// the measurement says no: `list60`'s index is 552 KB that way against ~220 KB as typed arrays. The app
-    /// recompiles on every 300 ms typing pause, so this crosses often. Typed arrays are also transferable,
-    /// which a structured clone of 48,332 objects is not.
-    ///
-    /// This is `web/src/state-table.ts`'s row-index trade — one `Int32Array` rather than an object per
-    /// row — applied to every leg at once. `tmOwner` and `rxmOwner` are two columns of one kind, an
-    /// owner per state and an owner per instruction, `-1` for none, and one closure builds both.
+    /// `baseLinkIndex(byteBudget)` -> the Core source nodes and initial λ text/spans/nodes with empty
+    /// `tmOwner` and `rxmOwner`, which the app fills per leg from `tmOwnerFor` and `rxmOwnerFor`.
     ///
     /// # Errors
     ///
-    /// `self.0.link_index` itself is infallible — see its own doc. What CAN fail here is assembling the
-    /// returned object: every `js_sys::Reflect::set` call below is fallible in principle (a hostile
-    /// `Proxy` trap, say), and this function propagates any of those with `?` rather than swallowing
-    /// them.
-    // EVERY `usize as u32` BELOW IS THE IDENTITY, NOT A TRUNCATION, ON THE ONLY TARGET THIS FUNCTION
-    // EVER RUNS ON. `#[wasm_bindgen]`'s generated glue and `js_sys`'s typed-array calls execute only
-    // compiled to `wasm32-unknown-unknown`: `Cargo.toml`'s `[lib]` comment says `rlib` exists solely so
-    // `cargo test` can link `session.rs` natively, while `cdylib` — what `wasm-pack` actually builds
-    // and a browser runs — is wasm32-only. `usize` is 32 bits there, bit-for-bit identical to `u32`, so
-    // every cast in this function is a no-op on the only target it executes on. This is not merely an
-    // argument from target width; the crate is structured so it is also true operationally — this
-    // file's own header states every branch lives in `session.rs`, tested natively, BECAUSE `lib.rs`'s
-    // glue (this function included) cannot be exercised outside a browser.
-    // `crates/redextape-wasm/tests/browser.rs` says the same from the test side (its module doc: that
-    // tier does not run under `cargo test`), and `.forgejo/workflows/ci.yml`'s browser job says it again
-    // ("`#[wasm_bindgen]`'s generated glue ... only execute[s] in a browser"). The lint still fires
-    // because clippy also lints the `rlib` build, which targets the host's 64-bit `usize` — a target this
-    // function is never actually run compiled for. The lengths cast here (span and node counts, the two
-    // owner columns) carry no separate numeric bound of their own; the bound that matters is this one, on
-    // the target, not on the value.
-    #[allow(clippy::cast_possible_truncation)]
+    /// As `linkIndex`'s.
+    #[wasm_bindgen(js_name = baseLinkIndex)]
+    pub fn base_link_index(&self, byte_budget: usize) -> Result<JsValue, JsValue> {
+        link_index_to_js(&self.0.base_link_index(byte_budget))
+    }
+
+    /// `linkIndex(byteBudget)` -> the columnar step-0 link index for the default compile legs.
+    ///
+    /// COLUMNAR, BUILT BY HAND, NOT THROUGH SERDE. `serde_wasm_bindgen` would produce arrays of objects, and
+    /// the measurement says no: `list60`'s index is 552 KB that way against ~220 KB as typed arrays. The app
+    /// asks for `baseLinkIndex`, which crosses in the same columns, on every 300 ms typing pause, so this
+    /// crosses often. Typed arrays are also transferable, which a structured clone of 48,332 objects is not.
+    ///
+    /// This is `web/src/state-table.ts`'s row-index trade — one `Int32Array` rather than an object per
+    /// row — applied to every leg at once. `tmOwner` and `rxmOwner` are two columns of one kind, an
+    /// owner per state and an owner per instruction, `-1` for none, and `owners_to_js` builds both.
+    ///
+    /// # Errors
+    ///
+    /// `self.0.link_index` itself is infallible. What CAN fail here is assembling the returned object:
+    /// every `js_sys::Reflect::set` call in `link_index_to_js` is fallible in principle (a hostile `Proxy`
+    /// trap, say), and that function propagates any of those with `?` rather than swallowing them.
     #[wasm_bindgen(js_name = linkIndex)]
     pub fn link_index(&self, byte_budget: usize) -> Result<JsValue, JsValue> {
-        let index = self.0.link_index(byte_budget);
-
-        let n_spans = index.lambda_spans.len();
-        let span_start = js_sys::Uint32Array::new_with_length(n_spans as u32);
-        let span_end = js_sys::Uint32Array::new_with_length(n_spans as u32);
-        let span_class = js_sys::Uint8Array::new_with_length(n_spans as u32);
-        for (i, (span, class)) in index.lambda_spans.iter().enumerate() {
-            let i = i as u32;
-            span_start.set_index(i, span.start as u32);
-            span_end.set_index(i, span.end as u32);
-            span_class.set_index(i, *class as u8);
-        }
-
-        let pairs = |v: &[(redextape_core::span::Span, u32)]| {
-            let start = js_sys::Uint32Array::new_with_length(v.len() as u32);
-            let end = js_sys::Uint32Array::new_with_length(v.len() as u32);
-            let id = js_sys::Uint32Array::new_with_length(v.len() as u32);
-            for (i, (span, node)) in v.iter().enumerate() {
-                let i = i as u32;
-                start.set_index(i, span.start as u32);
-                end.set_index(i, span.end as u32);
-                id.set_index(i, *node);
-            }
-            (start, end, id)
-        };
-        let (lam_start, lam_end, lam_id) = pairs(&index.lambda_nodes);
-        let (src_start, src_end, src_id) = pairs(&index.source_nodes);
-
-        let owners = |v: &[i32]| {
-            let column = js_sys::Int32Array::new_with_length(v.len() as u32);
-            for (i, o) in v.iter().enumerate() {
-                column.set_index(i as u32, *o);
-            }
-            column
-        };
-
-        let out = js_sys::Object::new();
-        let set = |k: &str, v: &JsValue| js_sys::Reflect::set(&out, &JsValue::from_str(k), v);
-        set("lambdaText", &JsValue::from_str(&index.lambda_text))?;
-        set(
-            "lambdaCut",
-            &match index.lambda_cut {
-                None => JsValue::NULL,
-                Some(redextape_core::lambda::Cut::Bytes) => JsValue::from_str("Bytes"),
-                Some(redextape_core::lambda::Cut::Depth) => JsValue::from_str("Depth"),
-            },
-        )?;
-        set("lambdaSpanStart", &span_start)?;
-        set("lambdaSpanEnd", &span_end)?;
-        set("lambdaSpanClass", &span_class)?;
-        set("lambdaNodeStart", &lam_start)?;
-        set("lambdaNodeEnd", &lam_end)?;
-        set("lambdaNodeId", &lam_id)?;
-        set("sourceNodeStart", &src_start)?;
-        set("sourceNodeEnd", &src_end)?;
-        set("sourceNodeId", &src_id)?;
-        set("tmOwner", &owners(&index.tm_owner))?;
-        set("rxmOwner", &owners(&index.rxm_owner))?;
-        Ok(out.into())
+        link_index_to_js(&self.0.link_index(byte_budget))
     }
+}
+
+// EVERY `usize as u32` BELOW IS THE IDENTITY, NOT A TRUNCATION, ON THE ONLY TARGET THIS FUNCTION
+// EVER RUNS ON. `#[wasm_bindgen]`'s generated glue and `js_sys`'s typed-array calls execute only
+// compiled to `wasm32-unknown-unknown`: `Cargo.toml`'s `[lib]` comment says `rlib` exists solely so
+// `cargo test` can link `session.rs` natively, while `cdylib` — what `wasm-pack` actually builds
+// and a browser runs — is wasm32-only. `usize` is 32 bits there, bit-for-bit identical to `u32`, so
+// every cast in this function is a no-op on the only target it executes on. This is not merely an
+// argument from target width; the crate is structured so it is also true operationally — this
+// file's own header states every branch lives in `session.rs`, tested natively, BECAUSE `lib.rs`'s
+// glue (this function included) cannot be exercised outside a browser.
+// `crates/redextape-wasm/tests/browser.rs` says the same from the test side (its module doc: that
+// tier does not run under `cargo test`), and `.forgejo/workflows/ci.yml`'s browser job says it again
+// ("`#[wasm_bindgen]`'s generated glue ... only execute[s] in a browser"). The lint still fires
+// because clippy also lints the `rlib` build, which targets the host's 64-bit `usize` — a target this
+// function is never actually run compiled for. The lengths cast here (span and node counts, the two
+// owner columns) carry no separate numeric bound of their own; the bound that matters is this one, on
+// the target, not on the value.
+#[allow(clippy::cast_possible_truncation)]
+fn link_index_to_js(index: &redextape_core::viewmodel::LinkIndex) -> Result<JsValue, JsValue> {
+    let n_spans = index.lambda_spans.len();
+    let span_start = js_sys::Uint32Array::new_with_length(n_spans as u32);
+    let span_end = js_sys::Uint32Array::new_with_length(n_spans as u32);
+    let span_class = js_sys::Uint8Array::new_with_length(n_spans as u32);
+    for (i, (span, class)) in index.lambda_spans.iter().enumerate() {
+        let i = i as u32;
+        span_start.set_index(i, span.start as u32);
+        span_end.set_index(i, span.end as u32);
+        span_class.set_index(i, *class as u8);
+    }
+
+    let pairs = |v: &[(redextape_core::span::Span, u32)]| {
+        let start = js_sys::Uint32Array::new_with_length(v.len() as u32);
+        let end = js_sys::Uint32Array::new_with_length(v.len() as u32);
+        let id = js_sys::Uint32Array::new_with_length(v.len() as u32);
+        for (i, (span, node)) in v.iter().enumerate() {
+            let i = i as u32;
+            start.set_index(i, span.start as u32);
+            end.set_index(i, span.end as u32);
+            id.set_index(i, *node);
+        }
+        (start, end, id)
+    };
+    let (lam_start, lam_end, lam_id) = pairs(&index.lambda_nodes);
+    let (src_start, src_end, src_id) = pairs(&index.source_nodes);
+
+    let out = js_sys::Object::new();
+    let set = |k: &str, v: &JsValue| js_sys::Reflect::set(&out, &JsValue::from_str(k), v);
+    set("lambdaText", &JsValue::from_str(&index.lambda_text))?;
+    set(
+        "lambdaCut",
+        &match index.lambda_cut {
+            None => JsValue::NULL,
+            Some(redextape_core::lambda::Cut::Bytes) => JsValue::from_str("Bytes"),
+            Some(redextape_core::lambda::Cut::Depth) => JsValue::from_str("Depth"),
+        },
+    )?;
+    set("lambdaSpanStart", &span_start)?;
+    set("lambdaSpanEnd", &span_end)?;
+    set("lambdaSpanClass", &span_class)?;
+    set("lambdaNodeStart", &lam_start)?;
+    set("lambdaNodeEnd", &lam_end)?;
+    set("lambdaNodeId", &lam_id)?;
+    set("sourceNodeStart", &src_start)?;
+    set("sourceNodeEnd", &src_end)?;
+    set("sourceNodeId", &src_id)?;
+    set("tmOwner", &owners_to_js(&index.tm_owner))?;
+    set("rxmOwner", &owners_to_js(&index.rxm_owner))?;
+    Ok(out.into())
 }
 
 #[cfg(test)]

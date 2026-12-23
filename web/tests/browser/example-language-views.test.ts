@@ -2,9 +2,18 @@ import type { EditorView } from '@codemirror/view'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import type { AsmConfig } from '../../src/asm-view'
+import { legOfKey } from '../../src/flag-keys'
 import type { LayoutNode } from '../../src/layout'
 import type { Listing } from '../../src/protocol'
-import { compiledAs, hearSessionWorkers, requestsOf } from './clif-fixture'
+import {
+  asmConfigOf,
+  clifListingOf,
+  compileAsm,
+  compileClif,
+  compiledAs,
+  hearSessionWorkers,
+  requestsOf,
+} from './clif-fixture'
 import { colourOf, example, languageChoice, mount, pickExample, runsTo } from './examples-fixture'
 import {
   controlIn,
@@ -65,9 +74,11 @@ function told(): { clif: Listing | null; asm: AsmConfig | null } {
   for (const h of session.heard) {
     if (!('request' in h)) continue
     const { request } = h
-    if (request.kind === 'compile') Object.assign(last, { clif: request.clif, asm: request.asm })
-    else if (request.kind === 'clif') last.clif = request.listing
-    else if (request.kind === 'asm') last.asm = request.config
+    if (request.kind === 'compile') Object.assign(last, { clif: compileClif(request), asm: compileAsm(request) })
+    else if (request.kind === 'ensure-leg' && request.want.view === 'clif') last.clif = clifListingOf(request.want)
+    else if (request.kind === 'ensure-leg' && request.want.view === 'asm') last.asm = asmConfigOf(request.want)
+    else if (request.kind === 'drop-leg' && legOfKey(request.key) === 'clif') last.clif = null
+    else if (request.kind === 'drop-leg' && legOfKey(request.key) === 'asm') last.asm = null
   }
   return last
 }

@@ -2,6 +2,7 @@ import type { EditorView } from '@codemirror/view'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { EXAMPLES } from '../../src/examples'
+import { legOfKey } from '../../src/flag-keys'
 import type { Leg } from '../../src/protocol'
 import { hearSessionWorkers, requestsOf } from './clif-fixture'
 import {
@@ -125,7 +126,7 @@ const framesNow = (leaf: string) => {
   const leg = leaf.replace(/-\d+$/, '') as Leg
   const all = framesOfCompile(hearing.heard, leg)
   const gen = compileGen(hearing.heard)
-  const rewind = requestsOf(hearing.heard, 'rewind').findLast((r) => r.leg === leg && r.gen === gen)
+  const rewind = requestsOf(hearing.heard, 'rewind').findLast((r) => legOfKey(r.key) === leg && r.gen === gen)
   const epoch = rewind?.epoch ?? all[0]?.epoch
   return all.filter((r) => r.epoch === epoch)
 }
@@ -318,10 +319,10 @@ describe('↺ back to step 0, in the app', () => {
     // request, since the lookahead the press starts brings frames either way (`runPast`).
     const pressed = hearing.heard.length
     await runPast(pane('rxm-0'))
-    const rewound = requestsOf(hearing.heard, 'rewind').findLast((r) => r.leg === 'rxm')?.epoch
+    const rewound = requestsOf(hearing.heard, 'rewind').findLast((r) => legOfKey(r.key) === 'rxm')?.epoch
     expect(rewound, 'precondition: the rewind of the rxm leg').toBeGreaterThan(0)
     expect(
-      requestsOf(hearing.heard.slice(pressed), 'run').map((r) => [r.leg, r.epoch]),
+      requestsOf(hearing.heard.slice(pressed), 'run').map((r) => [legOfKey(r.key), r.epoch]),
       'the run ⏭ posts',
     ).toEqual([['rxm', rewound]])
   }, 90_000)
@@ -376,7 +377,7 @@ describe('↺ back to step 0, in the app', () => {
     expect(line('tm-0'), 'the TM line while the first frames are held').toBe(`${first.tm} …`)
 
     // OF THE REWIND'S EPOCH: a frame of the run the ↺ stopped can still be on its way, and the page drops it.
-    const epoch = requestsOf(hearing.heard, 'rewind').findLast((r) => r.leg === 'tm')?.epoch
+    const epoch = requestsOf(hearing.heard, 'rewind').findLast((r) => legOfKey(r.key) === 'tm')?.epoch
     await until(
       () => held?.some((r) => r.kind === 'frames' && r.leg === 'tm' && r.epoch === epoch) ?? false,
       'the rewind’s first frames to be held',

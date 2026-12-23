@@ -3,11 +3,25 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import init, { compile as compileInPage } from '../../../pkg/redextape_wasm.js'
 import { EXAMPLES } from '../../src/examples'
+import { DEFAULT_RXM_KEY, defaultTmKey } from '../../src/flag-keys'
 import type { LayoutNode } from '../../src/layout'
 import { LinkIndex, type LinkIndexWire } from '../../src/link'
 import { hearSessionWorkers } from './clif-fixture'
 import { compile, host, linkAt, linkStatus, mountAt, scrollHeldAt, sourceLinked, until } from './harness'
 import { storeWorkspace } from './llvm-fixture'
+
+type RawLinkIndex = Omit<LinkIndexWire, 'tmOwners' | 'rxmOwners'> & {
+  tmOwner: Int32Array
+  rxmOwner: Int32Array
+}
+
+function toWire(raw: RawLinkIndex): LinkIndexWire {
+  return {
+    ...raw,
+    tmOwners: { [defaultTmKey('unary', null)]: raw.tmOwner },
+    rxmOwners: { [DEFAULT_RXM_KEY]: raw.rxmOwner },
+  }
+}
 
 /**
  * Linking through the llvm view on fact (LLVM IR view design §4, *Links*): a press on a row of an `i<pc>` block pins
@@ -115,16 +129,16 @@ beforeAll(async () => {
   // as `clif-link.test.ts` reads them.
   await init()
   const { session } = compileInPage(FACT, 'unary') as {
-    session: { linkIndex(budget: number): LinkIndexWire; free(): void } | null
+    session: { linkIndex(budget: number): RawLinkIndex; free(): void } | null
   }
-  const wire = session?.linkIndex(65_536)
+  const raw = session?.linkIndex(65_536)
   session?.free()
-  if (wire === undefined) throw new Error('fact.rxt has no link index')
-  const index = new LinkIndex(wire)
-  const node = index.nodeForInstr(13)
+  if (raw === undefined) throw new Error('fact.rxt has no link index')
+  const index = new LinkIndex(toWire(raw))
+  const node = index.nodeForInstr(DEFAULT_RXM_KEY, 13)
   if (node === null) throw new Error('pc 13 has no owner')
-  expect(index.linkFor(node).instrs, 'precondition: the construct owns 12, 13 and 14').toEqual([12, 13, 14])
-  const span = index.linkFor(node).source
+  expect(index.instrsFor(DEFAULT_RXM_KEY, node), 'precondition: the construct owns 12, 13 and 14').toEqual([12, 13, 14])
+  const span = index.sourceSpan(node)
   if (span === null) throw new Error('pc 13’s construct has no source')
   let at = span.start
   while (at < span.end && index.nodeAtSource(at) !== node) at += 1

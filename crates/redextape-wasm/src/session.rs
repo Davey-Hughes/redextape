@@ -5,20 +5,22 @@
 //! a browser while `cargo llvm-cov` instruments the native build, so any logic living in the shell is
 //! uncovered by construction and drags the workspace's coverage down with it.
 
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use redextape_core::core::NodeId;
+use redextape_core::flags::{self, FieldWidth, FlagError, View};
 use redextape_core::lambda::{self, LambdaTerm, LowerError};
 use redextape_core::language::{Language, Options, ParseFor};
-use redextape_core::sourcemap::{Prepared, SourceMap};
+use redextape_core::sourcemap::{Prepared, SourceMap, TmMap, build_tm_map, rxm_owners};
 use redextape_core::tm::machine::Machine;
 use redextape_core::tm::rxm::{Program, RxmOutcome};
-use redextape_core::tm::{self, EncodingKind, Symbol, Tape, TmRun};
+use redextape_core::tm::{self, EncodingKind, Lowered, OptConfig, Symbol, Tape, TmRun};
 use redextape_core::trace::{self, LambdaCheckpoints, LambdaCursor, RxmCursor, TmCursor};
 use redextape_core::viewmodel::{
     LambdaState, LambdaTree, LinkIndex, RxmProgram, RxmState, RxmWindow, TapeRun, TmProgram, TmState, TreeAnswer,
-    cells_light,
+    cells_light, encode_rxm_owners, encode_tm_owners,
 };
 use redextape_core::{Diagnostic, Severity, Span, lints, typeck};
 use redextape_wire::{
@@ -86,6 +88,11 @@ pub enum SessionError {
     TmAbsent,
     /// An rxm-leg method on a session whose program did not lower to rxm. `rxm_status()` says why.
     RxmAbsent,
+    /// A TM-leg method on a key no TM leg is under: never ensured, dropped since, or another leg's. The program may
+    /// well have a machine, so this names the key rather than send the caller to a status that says nothing is wrong.
+    NoTmLeg(String),
+    /// `NoTmLeg` for an rxm-leg method.
+    NoRxmLeg(String),
     /// `tape_slice` named a tape the machine does not have.
     NoSuchTape { tape: usize, tapes: usize },
 }
@@ -96,6 +103,8 @@ impl std::fmt::Display for SessionError {
             SessionError::LambdaAbsent => write!(f, "this program has no λ leg — see lambdaStatus()"),
             SessionError::TmAbsent => write!(f, "this program has no TM leg — see tmStatus()"),
             SessionError::RxmAbsent => write!(f, "this program has no rxm leg — see rxmStatus()"),
+            SessionError::NoTmLeg(key) => write!(f, "no TM leg for key {key}"),
+            SessionError::NoRxmLeg(key) => write!(f, "no rxm leg for key {key}"),
             SessionError::NoSuchTape { tape, tapes } => {
                 write!(f, "no tape {tape}: this machine has {tapes}")
             }
@@ -124,31 +133,232 @@ pub fn analyze(language: Language, options: Options, src: &str) -> Vec<Diagnosti
     redextape_core::analyze_with(language, options, src).diagnostics
 }
 
+/// Serializable outcome of `parse_view_flags`. Uses an untagged enum over two structs with `ok`
+/// rather than a `Result` so the boundary returns one plain object shape with no `bigint` fields.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(untagged)]
+pub enum ParsedViewFlags {
+    Ok(ParsedFlagsOk),
+    Err(ParsedFlagsErr),
+}
+
+/// The payloads' `ok`, which each type fixes, so that neither can carry the other's answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Always<const OK: bool>;
+
+impl<const OK: bool> serde::Serialize for Always<OK> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_bool(OK)
+    }
+}
+
+/// Successful `parse_view_flags` payload. Every integer is at most `u32` so nothing becomes a JS `bigint`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct ParsedFlagsOk {
+    pub ok: Always<true>,
+    pub key: String,
+    pub rxm_key: String,
+    pub opt_bits: u16,
+    pub encoding: Option<&'static str>,
+    pub field_width: Option<u32>,
+    pub cranelift: &'static str,
+    pub target: &'static str,
+}
+
+/// Failed `parse_view_flags` payload carrying `ok: false` beside the flattened error variant.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct ParsedFlagsErr {
+    pub ok: Always<false>,
+    #[serde(flatten)]
+    pub error: FlagErrorKind,
+}
+
+/// Wire representation of `FlagError`, plus `UnknownView` for an unrecognized view name.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind")]
+pub enum FlagErrorKind {
+    TooLong,
+    Unknown { token: String },
+    MissingValue { flag: &'static str },
+    BadValue { flag: &'static str, value: String },
+    Repeated { flag: &'static str },
+    Conflict { first: &'static str, second: &'static str },
+    NotTaken { flag: &'static str, view: &'static str },
+    UnknownView { view: String },
+}
+
+fn flag_error_kind(err: FlagError) -> FlagErrorKind {
+    match err {
+        FlagError::TooLong => FlagErrorKind::TooLong,
+        FlagError::Unknown(token) => FlagErrorKind::Unknown { token },
+        FlagError::MissingValue(flag) => FlagErrorKind::MissingValue { flag },
+        FlagError::BadValue { flag, value } => FlagErrorKind::BadValue { flag, value },
+        FlagError::Repeated(flag) => FlagErrorKind::Repeated { flag },
+        FlagError::Conflict { first, second } => FlagErrorKind::Conflict { first, second },
+        FlagError::NotTaken { flag, view } => FlagErrorKind::NotTaken { flag, view: view.name() },
+    }
+}
+
+/// Words a `FlagError` for the shell's thrown `JsValue` errors.
+fn format_flag_error(err: &FlagError) -> String {
+    match err {
+        FlagError::TooLong => "flags line is too long".to_owned(),
+        FlagError::Unknown(token) => format!("unknown flag {token:?}"),
+        FlagError::MissingValue(flag) => format!("missing value for {flag}"),
+        FlagError::BadValue { flag, value } => format!("bad value {value:?} for {flag}"),
+        FlagError::Repeated(flag) => format!("flag {flag} repeated"),
+        FlagError::Conflict { first, second } => format!("flags {first} and {second} conflict"),
+        FlagError::NotTaken { flag, view } => format!("flag {flag} is not accepted by view {:?}", view.name()),
+    }
+}
+
+/// `width` as `ParsedFlagsOk` carries it, `None` for auto and for a view that takes no width.
+///
+/// # Errors
+///
+/// `BadValue` for a pinned width past `u32`: dropped to `None` it would read as auto. `flags::parse_line` pins no
+/// width outside `FIELD_WIDTHS`, so no line reaches this.
+fn wire_width(width: Option<FieldWidth>) -> Result<Option<u32>, FlagError> {
+    match width {
+        None | Some(FieldWidth::Auto) => Ok(None),
+        Some(FieldWidth::Pinned(w)) => {
+            u32::try_from(w).map(Some).map_err(|_| FlagError::BadValue { flag: "--field-width", value: w.to_string() })
+        }
+    }
+}
+
+/// Parse a view's flags line into canonical keys and settings, or a structured error without panicking.
+pub fn parse_view_flags(view: &str, line: &str) -> ParsedViewFlags {
+    let Some(view) = View::parse(view) else {
+        return ParsedViewFlags::Err(ParsedFlagsErr {
+            ok: Always,
+            error: FlagErrorKind::UnknownView { view: view.to_owned() },
+        });
+    };
+    let parsed = flags::parse_line(view, line).and_then(|parsed| {
+        Ok(ParsedFlagsOk {
+            ok: Always,
+            key: parsed.leg_key(view),
+            rxm_key: parsed.rxm_key(),
+            opt_bits: parsed.opt.bits(),
+            encoding: parsed.encoding.map(EncodingKind::name),
+            field_width: wire_width(parsed.field_width)?,
+            cranelift: parsed.cranelift.name(),
+            target: parsed.target.name(),
+        })
+    });
+    match parsed {
+        Ok(ok) => ParsedViewFlags::Ok(ok),
+        Err(err) => ParsedViewFlags::Err(ParsedFlagsErr { ok: Always, error: flag_error_kind(err) }),
+    }
+}
+
+/// Why `ensure_rxm_for` or `ensure_tm` ensured no leg.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EnsureError {
+    /// `ensure_rxm_for` was asked for a view no rxm lowering backs: `tm`, whose legs `ensure_tm` ensures, or a name
+    /// that is no view's.
+    NotOverRxm { view: String },
+    /// The flags line was refused.
+    Flags(FlagError),
+}
+
+impl From<FlagError> for EnsureError {
+    fn from(e: FlagError) -> EnsureError {
+        EnsureError::Flags(e)
+    }
+}
+
+impl std::fmt::Display for EnsureError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EnsureError::NotOverRxm { view } => write!(f, "ensureRxmFor does not accept view {view:?}"),
+            EnsureError::Flags(e) => f.write_str(&format_flag_error(e)),
+        }
+    }
+}
+
 pub struct Session {
     /// The language the program was written in, which every value this session prints is spelled in.
     pub(crate) language: Language,
     /// `Program.curried`: an rxML program parsed curried whose lowering split a function or a call, or
     /// that names a library function such as `List.map`.
     pub(crate) lowered_curried: bool,
-    /// KEPT RATHER THAN DROPPED, so `evaluate` needs no second front end. A free `evaluate(src)`
-    /// would re-run parse, typecheck and desugar — work `compile` has already done — purely to reach
-    /// a `Core` this struct could have held.
-    pub(crate) core: redextape_core::core::Core,
+    /// KEPT RATHER THAN DROPPED, so `evaluate` needs no second front end and the keyed legs share one
+    /// desugar and a lowering per `OptConfig`. A free `evaluate(src)` would re-run parse, typecheck and
+    /// desugar — work `compile` has already done — purely to reach a `Core` this struct could have held.
+    pub(crate) prepared: Prepared,
     /// The program's top-level type, which BOTH decoders need — `decode_lambda_ty_opaque(nf, &ty)` and
-    /// `decode_tape_ty_opaque(&tapes, &ty, enc)`. `compile` computes it for `run_tm_described_program`;
-    /// decoding is type-directed, so a session that discarded it could not decode anything.
+    /// `decode_tape_ty_opaque(&tapes, &ty, enc)`. Decoding is type-directed, so a session that discarded
+    /// it could not decode anything.
     pub(crate) ty: redextape_core::ty::Ty,
     pub(crate) lambda: Result<LambdaLeg, LowerError>,
-    /// The INITIAL lowered term, kept so `link_index` can print step 0 after the cursor has moved.
+    /// The INITIAL lowered term, kept so `link_index` and `base_link_index` can print step 0 after the
+    /// cursor has moved.
     ///
     /// ONE `Rc` BUMP, NOT A COPY. `LambdaTerm` is `Rc`-backed and persistent, so retaining the root
-    /// costs a refcount. The alternative is re-lowering inside `link_index`, which would do the whole
+    /// costs a refcount. The alternative is re-lowering inside `base_link_index`, which would do the whole
     /// lowering again on a path the worker calls immediately after compile — and would risk answering
     /// from a lowering that is not the one the cursor is walking.
     ///
     /// `None` exactly when `lambda` is `Err`: a backend that declined produced no term.
     pub(crate) initial_lambda: Option<LambdaTerm>,
-    /// The TM leg: the projected program AND the cursor that walks it, TRAVELLING TOGETHER IN ONE
+    /// Base `SourceMap` carrying only `node_to_source` and `node_to_lambda`, shared across all keyed legs.
+    pub(crate) map: SourceMap,
+    /// Caps captured at compile time and reused for every TM leg ensured on demand.
+    pub(crate) tm_caps: tm::TmCaps,
+    /// Caps captured at compile time and reused for every rxm leg ensured on demand.
+    pub(crate) rxm_caps: tm::rxm::Caps,
+    /// Keyed rxm legs, one entry per distinct `OptConfig` (`flags::rxm_key`).
+    pub(crate) rxm_legs: BTreeMap<String, RxmEntry>,
+    /// Keyed TM legs, one entry per distinct `(OptConfig, EncodingKind, FieldWidth)` (`flags::tm_key`).
+    pub(crate) tm_legs: BTreeMap<String, TmEntry>,
+    /// Default rxm key ensured by `compile_with_caps` for the 0-arg compatibility accessors.
+    pub(crate) default_rxm_key: Option<String>,
+    /// Default TM key ensured by `compile_with_caps` for the 0-arg compatibility accessors.
+    pub(crate) default_tm_key: Option<String>,
+}
+
+/// One keyed rxm lowering (or its lowering refusal), its minimal owner map, and its encoded owner column.
+pub(crate) struct RxmEntry {
+    pub(crate) opt: OptConfig,
+    /// Absent ONLY when the lowering fails: a program the TM declines as too large to build or as
+    /// overflowing every width still lowered, so it still runs here.
+    pub(crate) leg: Result<RxmLeg, tm::LowerError>,
+    /// Minimal `SourceMap` holding only `rxm_owner` so `RxmState::window` runs without repeating
+    /// `lambda_half` or copying `node_to_source`.
+    pub(crate) rxm_map: SourceMap,
+    /// Encoded `i32` owner per instruction (`-1` for none), parallel to `RxmProgram::listing`.
+    pub(crate) owners: Vec<i32>,
+}
+
+/// One keyed TM leg: what it was built from, how its run ended, and its parts and map.
+pub(crate) struct TmEntry {
+    pub(crate) opt: OptConfig,
+    /// The encoding the tapes were produced under. NO WIDTH IS KEPT ALONGSIDE IT FOR THE DECODE: `TmRun::Ran`'s own
+    /// doc records that both encodings decode structurally, delimiter to delimiter, so any instance
+    /// decodes tapes produced at any width.
+    pub(crate) kind: EncodingKind,
+    /// `Pinned` when the leg was handed its width, `Fit` when it fitted one. Only the words of
+    /// `tm_value`'s overflow fault depend on it: a caller who pinned a width gets a wider width or auto to choose
+    /// from, while an auto-fit run is not fitted again.
+    pub(crate) width_from: FieldFrom,
+    /// How the run `ensure_tm_with` performed ended: see `RunEnd`.
+    ///
+    /// **WRITTEN ONCE, BY `ensure_tm_with`, AND NEVER UPDATED.** A cap raised afterwards can carry the CURSOR
+    /// to a halt, and that halt is not recorded here; `tm_value` reads the cursor as a fallback for
+    /// exactly that case. Nothing else may treat this field as "has the run finished" — `tm_status().run`
+    /// is the only honest answer to that question.
+    pub(crate) run_end: RunEnd,
+    /// δ-steps the run `ensure_tm_with` performed took, from `DescribedRun.steps`. `None` when the lowering or the
+    /// described run answered `Err`, which is exactly the program that never ran a step.
+    ///
+    /// **`Some` HERE DOES NOT MEAN THE LEG IS AVAILABLE.** `Overflow` arrives inside an `Ok`, carrying the real count
+    /// of the attempt that produced it, and declines the leg under auto-fit (a pinned width keeps it).
+    /// `tm_status` is where that is withheld: a declined leg reports `None` however this field reads,
+    /// because a length beside `available: false` describes a run the caller has no cursor to reach.
+    pub(crate) total_steps: Option<u64>,
+    /// The projected program AND the cursor that walks it, TRAVELLING TOGETHER IN ONE
     /// `Result` RATHER THAN IN TWO FIELDS.
     ///
     /// **THE PAIRING IS WHAT MAKES A CURSOR WITHOUT ITS PROGRAM UNREPRESENTABLE.** `build_tm_leg`
@@ -161,49 +371,21 @@ pub struct Session {
     ///
     /// A second field would also put TWO SOURCES UNDER ONE FACT: availability read off the `Option`
     /// in one place and off the `Result` in another, two encodings of one boolean that only the
-    /// constructor keeps in step. One `Result` collapses both costs: the type states what `compile`
+    /// constructor keeps in step. One `Result` collapses both costs: the type states what `ensure_tm_with`
     /// always guarantees.
     ///
     /// The projection is built ONCE and cached — see `build_tm_leg`.
     ///
-    /// **THE HEADER JOINS THE PAIR RATHER THAN SITTING BESIDE IT AS A FOURTH `Option` FIELD, FOR THE REASON THE
-    /// PARAGRAPHS ABOVE GIVE FOR THE PAIR ITSELF.** A header exists exactly when this `Result` is `Ok` — `compile`
-    /// reads it off `run_tm_described_program`, which always produces one on a non-declining arm — so an
-    /// `Option<TmHeader>` next to this field could spell "an available leg with no header", a state no program can
-    /// reach and every reader would have to handle. It is retained because `tm_value` reads its width.
+    /// **THE HEADER JOINS THE PAIR, FOR THE REASON THE PARAGRAPHS ABOVE GIVE FOR THE PAIR ITSELF**: a header exists
+    /// exactly when this `Result` is `Ok`. It is retained because `tm_value` reads its width.
     /// Cost is O(tapes x width), not O(states). The `TmStart` joins too, for the same reason: it is what the cursor was
     /// opened from, for `rewind_tm` to open again.
     pub(crate) tm: Result<TmLegParts, TmDecline>,
-    pub(crate) map: SourceMap,
-    /// How the run `compile` performed ended: see `RunEnd`.
-    ///
-    /// **WRITTEN ONCE, BY `compile`, AND NEVER UPDATED.** A cap raised afterwards can carry the CURSOR
-    /// to a halt, and that halt is not recorded here; `tm_value` reads the cursor as a fallback for
-    /// exactly that case. Nothing else may treat this field as "has the run finished" — `tm_status().run`
-    /// is the only honest answer to that question.
-    pub(crate) run_end: RunEnd,
-    /// `Pinned` when `compile_at` was handed its width, `Fit` when it fitted one. Only the words of
-    /// `tm_value`'s overflow fault depend on it: a caller who pinned a width gets a wider width or auto to choose
-    /// from, while an auto-fit run is not fitted again.
-    pub(crate) width_from: FieldFrom,
-    /// The encoding the tapes were produced under. NO WIDTH IS KEPT ALONGSIDE IT: `TmRun::Ran`'s own
-    /// doc records that both encodings decode structurally, delimiter to delimiter, so any instance
-    /// decodes tapes produced at any width. There is therefore no second object that can disagree
-    /// with the first.
-    pub(crate) kind: EncodingKind,
-    /// δ-steps the run `compile` performed took, from `DescribedRun.steps`. `None` when the lowering or
-    /// `run_tm_described_program` answered `Err`, which is exactly the program that never ran a step.
-    ///
-    /// **`Some` HERE DOES NOT MEAN THE LEG IS AVAILABLE.** `Overflow` and `TooLarge` arrive inside an
-    /// `Ok`, carrying the real count of the attempt that produced them, and decline the leg (`Overflow`
-    /// only under auto-fit: a pinned width keeps it).
-    /// `tm_status` is where that is withheld: a declined leg reports `None` however this field reads,
-    /// because a length beside `available: false` describes a run the caller has no cursor to reach.
-    pub(crate) total_steps: Option<u64>,
-    /// The rxm leg, or the lowering's refusal. Absent ONLY when the lowering fails: a program the TM declines
-    /// as too large to build or as overflowing every width still lowered, so it still runs here (spec §5.2).
-    /// See `RxmLeg` for what travels together inside it.
-    pub(crate) rxm: Result<RxmLeg, tm::LowerError>,
+    /// Minimal `SourceMap` holding only `TmMap` fields so `TmProgram::of` and `TmState::window` run
+    /// without repeating `lambda_half` or copying `node_to_source`.
+    pub(crate) tm_map: SourceMap,
+    /// Encoded `i32` owner per state (`-1` for none), parallel to `TmProgram::states`.
+    pub(crate) owners: Vec<i32>,
 }
 
 /// How the run `compile` performed ended, which is all `tm_value` needs of it.
@@ -240,21 +422,34 @@ pub const FIELD_WIDTHS: std::ops::RangeInclusive<usize> = tm::PINNED_FIELD_WIDTH
 /// `header` BY REFERENCE: both uses (`init`, `.width`) only ever read it, and the call site still owns
 /// its `TmHeader` afterward — there is nothing here for taking it by value to buy.
 ///
-/// `map` IS THE SESSION'S OWN, BUILT AT `header.width` — `compile_at`'s doc says why it has to be — and gives
+/// `tm_map` IS THIS LEG'S OWN, BUILT AT `header.width` — `ensure_tm_with` says why it has to be — and gives
 /// the projection each state's instruction and the listing.
 fn build_tm_leg(
     header: &tm::TmHeader,
     machine: Machine,
     caps: tm::TmCaps,
-    map: &SourceMap,
+    tm_map: &SourceMap,
 ) -> (TmProgram, TmCursor<Rc<Machine>>, TmStart) {
     // `TmProgram` is projected ONCE, here, and cached — never per step. The `map` demo is 3,203 states
     // over 344,999 steps; re-projecting per `tmState` is the cost the `TmProgram`/`TmState` split
     // exists to avoid.
-    let program = TmProgram::of(&machine, header.width, Some(map));
+    let program = TmProgram::of(&machine, header.width, Some(tm_map));
     let init = header.init(machine.tapes);
     let start = TmStart { machine: Rc::new(machine), init, caps };
     (program, start.cursor(), start)
+}
+
+/// Wrap a `TmMap` in a `SourceMap` with empty λ, source, and rxm tables so `TmProgram::of` and
+/// `TmState::window` read it without rerunning `lambda_half` or duplicating `node_to_source`.
+fn source_map_from_tm(tm_map: TmMap) -> SourceMap {
+    SourceMap {
+        node_to_tm: tm_map.node_to_tm,
+        tm_name_to_node: tm_map.tm_name_to_node,
+        tm_name_to_instr: tm_map.tm_name_to_instr,
+        tm_listing: tm_map.tm_listing,
+        tm_labels: tm_map.tm_labels,
+        ..SourceMap::default()
+    }
 }
 
 /// The TM leg's parts: the projection, the cursor, the header and what the cursor was opened from.
@@ -274,8 +469,25 @@ impl TmStart {
     }
 }
 
+/// A cached lowering's `Program`, held beside `Prepared` rather than copied out of it: a leg's two cursors, its rewinds
+/// and `clif_input_for` all read this one.
+#[derive(Clone)]
+pub(crate) struct SharedProgram(Rc<Lowered>);
+
+impl SharedProgram {
+    fn program(&self) -> &Program {
+        &self.0.program
+    }
+}
+
+impl Borrow<Program> for SharedProgram {
+    fn borrow(&self) -> &Program {
+        self.program()
+    }
+}
+
 /// The rxm leg: the listing, the cursor a view records, and how `compile`'s own run of the program ended,
-/// TRAVELLING TOGETHER in one `Result`, for the reason the `tm` field's doc gives for its pair — a cursor with
+/// TRAVELLING TOGETHER in one `Result`, for the reason `TmEntry`'s `tm` field gives for its parts — a cursor with
 /// no listing, or a total with no run behind it, is then a state the type cannot spell.
 pub(crate) struct RxmLeg {
     /// Projected once, by `run`, and cloned per `rxm_program` — never printed again.
@@ -283,7 +495,7 @@ pub(crate) struct RxmLeg {
     /// A FRESH cursor, at step 0, over the program `compile`'s run stepped and under the caps it ran with —
     /// `build_tm_leg`'s rule: a cursor budgeted differently from the run whose outcome the session reports
     /// would stop somewhere that outcome never mentions.
-    cursor: RxmCursor<Rc<Program>>,
+    cursor: RxmCursor<SharedProgram>,
     /// Steps `compile`'s run took, as `steps_of` counts them. `RxmStatus::total_steps` says what it means for a capped
     /// run.
     total_steps: u64,
@@ -291,7 +503,7 @@ pub(crate) struct RxmLeg {
     end: RxmEnd,
     /// The program `cursor` runs and the caps `run` opened it with, kept so that a rewind opens a fresh one under
     /// those caps rather than a raised one's.
-    source: Rc<Program>,
+    source: SharedProgram,
     caps: tm::rxm::Caps,
 }
 
@@ -319,12 +531,12 @@ enum RxmEnd {
 /// `SourceMap` and the program's type. Its `rxm_program` and `raise_rxm_cap` need no method here: each reads the
 /// `program` field or raises the `cursor`'s cap directly.
 impl RxmLeg {
-    /// Run `program` to its end under `caps`, then open the cursor a view records.
+    /// Run `source`'s program to its end under `caps`, then open the cursor a view records.
     ///
     /// **THE WHOLE RUN HAPPENS HERE, ONCE** (Plan 7 part 5 spec amendment 13): the step total and the value both come
     /// from it, and a program that never halts spends the whole step cap before `compile` returns.
-    fn run(program: Rc<Program>, caps: tm::rxm::Caps) -> RxmLeg {
-        let mut run = RxmCursor::new(Rc::clone(&program), caps);
+    fn run(source: SharedProgram, caps: tm::rxm::Caps) -> RxmLeg {
+        let mut run = RxmCursor::new(source.clone(), caps);
         for _ in run.by_ref() {}
         let total_steps = steps_of(&run);
         let end = match run.status().cloned() {
@@ -336,11 +548,11 @@ impl RxmLeg {
             None => RxmEnd::Capped(trace::RxmCap::Steps),
         };
         RxmLeg {
-            program: RxmProgram::of(&program),
-            cursor: RxmCursor::new(Rc::clone(&program), caps),
+            program: RxmProgram::of(source.program()),
+            cursor: RxmCursor::new(source.clone(), caps),
             total_steps,
             end,
-            source: program,
+            source,
             caps,
         }
     }
@@ -363,7 +575,7 @@ impl RxmLeg {
 
     /// Back to step 0 under the caps `run` opened the cursor with.
     fn rewind(&mut self) {
-        self.cursor = RxmCursor::new(Rc::clone(&self.source), self.caps);
+        self.cursor = RxmCursor::new(self.source.clone(), self.caps);
     }
 
     /// Advance one step; `false` once the run has halted, faulted or been capped.
@@ -415,13 +627,13 @@ impl RxmLeg {
 }
 
 /// Whether `c` has met a fault, the step `RxmLeg::step` counts that the cursor does not.
-fn faulted(c: &RxmCursor<Rc<Program>>) -> bool {
+fn faulted(c: &RxmCursor<SharedProgram>) -> bool {
     matches!(c.status(), Some(trace::RxmStatus::Faulted(_)))
 }
 
 /// Steps `c` has taken as the rxm leg counts them: the instructions it completed, and its fault if it has met one.
 /// `compile`'s run and the recording cursor both count this way, so a recording ends on the step its total names.
-fn steps_of(c: &RxmCursor<Rc<Program>>) -> u64 {
+fn steps_of(c: &RxmCursor<SharedProgram>) -> u64 {
     c.steps_taken() + u64::from(faulted(c))
 }
 
@@ -463,7 +675,7 @@ pub struct ClifInputRef<'a> {
 pub const LAMBDA_CHECKPOINT_EVERY: u64 = 256;
 
 /// A λ cursor and the checkpoints that let a past step be rebuilt, TRAVELLING TOGETHER, for the reason
-/// the `tm` field's doc gives for pairing a cursor with its program: a cursor that moved without its
+/// `TmEntry`'s `tm` field gives for pairing a cursor with its program: a cursor that moved without its
 /// checkpoints seeing it would rebuild past steps from a history it never had. `step` is the one method
 /// that advances the cursor, and it shows every step to the checkpoints; `run_lambda_cursor` advances
 /// through it.
@@ -609,64 +821,138 @@ fn run_lambda_cursor(leg: &mut LambdaLeg, budget: u64) -> RunStatus {
     lambda_run_status(&leg.cursor)
 }
 
+/// The TM leg under `key`, with the entry it is in, or why there is none: `NoTmLeg` for a key no leg is under,
+/// `TmAbsent` for one whose machine was refused.
+///
+/// OVER THE LEGS RATHER THAN THE `Session`, as the three beside it are, so that a caller can hold the session's default
+/// key, its type or its language as it reads or steps a leg.
+fn tm_leg<'a>(legs: &'a BTreeMap<String, TmEntry>, key: &str) -> Result<(&'a TmEntry, &'a TmLegParts), SessionError> {
+    let entry = legs.get(key).ok_or_else(|| SessionError::NoTmLeg(key.to_string()))?;
+    Ok((entry, entry.tm.as_ref().map_err(|_| SessionError::TmAbsent)?))
+}
+
+/// `tm_leg`, to step, raise or rewind.
+fn tm_leg_mut<'a>(legs: &'a mut BTreeMap<String, TmEntry>, key: &str) -> Result<&'a mut TmLegParts, SessionError> {
+    let entry = legs.get_mut(key).ok_or_else(|| SessionError::NoTmLeg(key.to_string()))?;
+    entry.tm.as_mut().map_err(|_| SessionError::TmAbsent)
+}
+
+/// `tm_leg` for the rxm legs: `NoRxmLeg` for a key no leg is under, `RxmAbsent` for a program that did not lower.
+fn rxm_leg<'a>(legs: &'a BTreeMap<String, RxmEntry>, key: &str) -> Result<(&'a RxmEntry, &'a RxmLeg), SessionError> {
+    let entry = legs.get(key).ok_or_else(|| SessionError::NoRxmLeg(key.to_string()))?;
+    Ok((entry, entry.leg.as_ref().map_err(|_| SessionError::RxmAbsent)?))
+}
+
+/// `rxm_leg`, to step, raise or rewind.
+fn rxm_leg_mut<'a>(legs: &'a mut BTreeMap<String, RxmEntry>, key: &str) -> Result<&'a mut RxmLeg, SessionError> {
+    let entry = legs.get_mut(key).ok_or_else(|| SessionError::NoRxmLeg(key.to_string()))?;
+    entry.leg.as_mut().map_err(|_| SessionError::RxmAbsent)
+}
+
+impl TmEntry {
+    fn status(&self) -> TmStatus {
+        match &self.tm {
+            Ok((p, c, _, _)) => TmStatus {
+                available: true,
+                reason: String::new(),
+                width: Some(p.width),
+                run: Some(tm_run_status(c.status())),
+                // When the leg's own run stopped at a cap, a raised one can carry the cursor past it, to the halt
+                // `value` reads or to a later cap, and the run has then gone as far as the cursor: its count is the
+                // length beside that answer, or the "stopped after" count beside `Unfinished`.
+                total_steps: match &self.run_end {
+                    RunEnd::NoHalt => self.total_steps.map(|compiled| compiled.max(c.steps_taken())),
+                    RunEnd::Halted(_) | RunEnd::Overflowed => self.total_steps,
+                },
+            },
+            Err(d) => {
+                let reason = match d {
+                    TmDecline::TooLarge => "the machine this program needs is too large to build".to_string(),
+                    TmDecline::Overflow => {
+                        format!("{} does not fit the encoding at any width up to the ceiling", tm::OVERFLOWING_NUMBER)
+                    }
+                    TmDecline::Lower(reason) => reason.clone(),
+                };
+                // `total_steps` is `None` here even when the field is `Some` — an `Overflow` decline
+                // arrives with a real δ-count for the attempt that overflowed, and there is no cursor
+                // for a caller to relate it to.
+                TmStatus { available: false, reason, width: None, run: None, total_steps: None }
+            }
+        }
+    }
+
+    /// `Session::tm_state` for a leg that is there.
+    fn state(
+        &self,
+        (_, c, _, _): &TmLegParts,
+        radius: usize,
+        ty: &redextape_core::ty::Ty,
+        language: Language,
+    ) -> TmState {
+        let mut state = TmState::window(c, Some(&self.tm_map), radius);
+        // The accept state rather than `TmStatus::Halted`: the cursor reports the halt only from the step call after
+        // the one that reached that state, a call that takes no step, so a recorder taking one frame per step taken
+        // records the accept state's frame last and none with the status set. The overflow guard is not an accept
+        // state, so a run halted there, whose fields are cut to its width, names no cells.
+        if cells_light(ty) && c.machine().states.get(c.state() as usize).is_some_and(|s| s.accept) {
+            let enc = self.kind.at(tm::MIN_FIELD_WIDTH);
+            let runs = tm::result_heap_runs(c.tapes(), ty, &*enc);
+            // `tm_value`'s decode of the cursor's own tapes, not `tm_value`, which answers `Unfinished` on this frame
+            // for a run its own cap stopped: it reads the cursor only once the cursor reports the halt.
+            let marked = || {
+                matches!(
+                    decoded_or_undecodable(tm::decode_tape_ty_opaque(c.tapes(), ty, &*enc), ty, language),
+                    Decoded::Value { .. }
+                )
+            };
+            if !runs.is_empty() && marked() {
+                state.result = Some(runs.into_iter().map(|(from, to)| TapeRun { from, to }).collect());
+            }
+        }
+        state
+    }
+
+    /// `Session::tm_value` for a leg that is there.
+    fn value(&self, (_, cursor, header, _): &TmLegParts, ty: &redextape_core::ty::Ty, language: Language) -> Decoded {
+        let tapes: &[Tape] = match &self.run_end {
+            // Answered from the moment the leg is ensured, as a halted run's value is: `Unfinished` would read as a
+            // run stopped at a cap.
+            RunEnd::Overflowed => return overflowed_at(header.width, self.width_from),
+            RunEnd::Halted(t) => t,
+            // Only the cursor can be here: `Halted` holds a `TmRun::Ran`, which never ended in the guard.
+            RunEnd::NoHalt
+                if cursor.status() == Some(tm::TmStatus::Halted)
+                    && tm::is_overflow_guard(cursor.machine(), cursor.state()) =>
+            {
+                return overflowed_at(header.width, self.width_from);
+            }
+            RunEnd::NoHalt if cursor.status() == Some(tm::TmStatus::Halted) => cursor.tapes(),
+            RunEnd::NoHalt => return Decoded::Unfinished,
+        };
+        let enc = self.kind.at(tm::MIN_FIELD_WIDTH);
+        decoded_or_undecodable(tm::decode_tape_ty_opaque(tapes, ty, &*enc), ty, language)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread has run `compile_core_with_caps`, the one front end a session has: a test
+    /// that builds legs and reads no change here has built them all over one `Core`.
+    static FRONT_ENDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Session {
-    /// Parse, typecheck, and build whichever legs the backends accept, the TM at a fitted or a pinned `width`.
-    ///
-    /// **THE MACHINE RUNS FIRST, AND THE MAP IS BUILT AT THE WIDTH IT RAN AT.** The map keys the TM half on
-    /// state NAMES, and names depend on the field width: the sample, `let x: Nat = 40; x + 2`, fits at 64
-    /// under unary, and 47 of its 123 states have names no width-4 machine has. Built at `MIN_FIELD_WIDTH` before the
-    /// run, the map would leave `tm_owner` resolving only 74 of the 121 states the run bills to an instruction.
-    /// `every_billed_state_resolves_at_the_width_the_run_fitted` below holds all of them. One `Prepared` holds
-    /// the desugar and the lowering, so the run reads the lowering before the width is known and the map is
-    /// built from the same `Prepared` after it.
-    ///
-    /// **THE RXM PROGRAM RUNS TO ITS END TOO**, and it is the map's own lowering, the program the TM ran, so the
-    /// map's `rxm_owner` indexes the instructions the rxm cursor steps. See `RxmLeg::run` for what the run costs a
-    /// program that never halts.
-    pub fn compile_at(
+    /// Parse, typecheck, lint, desugar via `Prepared::from_program`, build the base `SourceMap`, and
+    /// lower λ once, leaving both keyed leg tables empty so legs are built only when requested.
+    pub fn compile_core_with_caps(
         language: Language,
         options: Options,
         src: &str,
-        kind: EncodingKind,
-        width: Option<usize>,
-    ) -> Compiled {
-        Session::compile_with_caps(language, options, src, kind, width, tm::TM_DEFAULT_CAPS, tm::rxm::DEFAULT_CAPS)
-    }
-
-    /// `compile_at` under auto-fit, the case almost every test here is about.
-    #[cfg(test)]
-    pub fn compile(src: &str, kind: EncodingKind) -> Compiled {
-        Session::compile_at(Language::Redextape, Options::default(), src, kind, None)
-    }
-
-    /// The TM run's and the rxm run's caps with each step cap at `steps` and every other cap at its default.
-    pub fn step_caps(steps: u64) -> (tm::TmCaps, tm::rxm::Caps) {
-        (tm::TmCaps { steps, ..tm::TM_DEFAULT_CAPS }, tm::rxm::Caps { steps, ..tm::rxm::DEFAULT_CAPS })
-    }
-
-    /// `compile_at` with the TM run's and the rxm run's budgets as parameters rather than constants.
-    ///
-    /// EVERY PRODUCT CALLER PASSES `TM_DEFAULT_CAPS` AND `tm::rxm::DEFAULT_CAPS`; the one export that passes others,
-    /// `compileWithCaps`, is for tests. They are parameters because `TM_DEFAULT_CAPS` is 5,000,000
-    /// δ-steps, so the `HitCap` arm below is otherwise only reachable by simulating five million steps and
-    /// then five million more through the cursor to reach the same wall. A test that cannot afford that is
-    /// a test that never runs, and the arm it cannot reach is the one where `run_end` is `NoHalt` and
-    /// every question about a continued run is decided. With a budget of ten the same arm is reached in
-    /// milliseconds, by the same code, from the same source program.
-    ///
-    /// **THE RXM BUDGET IS THE SAME HOOK FOR THE SAME REASON, FOUR TIMES OVER.** Each of the rxm cursor's
-    /// caps — steps, stack, heap and saved-frame memory — ends the run its own way, and at `DEFAULT_CAPS`
-    /// reaching the stack cap takes 100,000 frames and the heap and memory caps millions of cells and words.
-    /// A small budget reaches each in a few instructions of an ordinary program.
-    pub fn compile_with_caps(
-        language: Language,
-        options: Options,
-        src: &str,
-        kind: EncodingKind,
-        width: Option<usize>,
         caps: tm::TmCaps,
         rxm_caps: tm::rxm::Caps,
     ) -> Compiled {
+        #[cfg(test)]
+        FRONT_ENDS.with(|n| n.set(n.get() + 1));
         let (program, mut diagnostics) = language.parse_with(src, ParseFor::Run, options);
         let Some(program) = program else {
             return Compiled { diagnostics, session: None };
@@ -692,71 +978,11 @@ impl Session {
             }
         };
 
-        // A lowering that failed answers as `run_tm_described` does for the same `Core`, so the decline below
-        // reads one `Err` whichever step refused.
-        let prepared = Prepared::new(&program);
-        let described = match (prepared.lowered(), width) {
-            (Ok(l), None) => tm::run_tm_described_program(&l.program, kind, ty.clone(), caps),
-            (Ok(l), Some(w)) => tm::run_tm_described_program_at(&l.program, kind, ty.clone(), caps, w),
-            (Err(e), _) => Err(TmRun::LowerError(e.clone())),
-        };
-
-        // `described` ERRS ONLY FOR A PROGRAM THAT NEVER RAN. The lowering's `Err` is `LowerError`, and
-        // `run_tm_described_program` has TWO fallible calls: `sized` (the four pre-checked layout refusals,
-        // `Err(TooLarge)`) and `attempt`'s `Option` (the fifth — the state ceiling, only knowable once that
-        // width's gadgets are built — folded into `Err(TooLarge)` the same way); the pinned twin adds a width out
-        // of range, also `TooLarge`. `Overflow` is NOT an `Err` — overflowing at the last width tried returns `Ok`
-        // with a machine attached — so the decline for it is read off `d.run`: two matches, not one.
-        // Read off the `Ok` BEFORE the match consumes it, so every run that STARTED reports its own
-        // count — including `Overflow` and `TooLarge` arriving inside an `Ok`, which may decline the leg
-        // and still ran. See the field's doc for where a declined leg's length is withheld.
-        let total_steps = described.as_ref().ok().map(|d| d.steps);
-        let kept = match described {
-            Err(TmRun::TooLarge) => Err(TmDecline::TooLarge),
-            Err(TmRun::LowerError(e)) => Err(TmDecline::Lower(tm_decline_reason(&e))),
-            // `described`'s `Err` is only ever `LowerError` or `TooLarge` — both matched above — so this
-            // arm is unreachable today. That rests on two facts: `sized` produces no `Err` but `TooLarge`,
-            // AND `attempt`'s `None` (the state-ceiling refusal) is folded into `TooLarge` rather than
-            // surfacing as a distinct variant. It is a mapping rather than an `unreachable!()` because that
-            // macro is a panic, and a panic under wasm aborts the module; a future `Err` variant becomes a
-            // legible decline instead.
-            Err(other) => Err(TmDecline::Lower(format!("the program could not be lowered: {other:?}"))),
-            Ok(d) => match d.run {
-                // A pinned width's overflow is the run that was asked for, so it is kept, to be stepped to its
-                // halt in the guard. Under auto-fit it means no width up to the ceiling fits, which is a decline.
-                TmRun::Overflow if width.is_some() => Ok((d.header, d.machine, RunEnd::Overflowed)),
-                TmRun::Overflow => Err(TmDecline::Overflow),
-                TmRun::TooLarge => Err(TmDecline::TooLarge),
-                TmRun::LowerError(e) => Err(TmDecline::Lower(tm_decline_reason(&e))),
-                // `Ran` and `HitCap` BOTH yield a working cursor, and that is the point of the split:
-                // a run that spent its budget is resumable through `raise_tm_cap`, so flattening it
-                // into a decline would throw away a session the user can still drive.
-                TmRun::Ran { tapes } => Ok((d.header, d.machine, RunEnd::Halted(tapes))),
-                TmRun::HitCap => Ok((d.header, d.machine, RunEnd::NoHalt)),
-            },
-        };
-
-        // A kept run ran at a width, and that is the width the map must be built at. A declined one leaves no
-        // machine for the map to describe, so the search's narrowest width, the cheapest it lowers, is as good
-        // as any: an `Overflow` decline fitted 64 for a machine nothing will show.
-        let map_width = kept.as_ref().map_or(tm::MIN_FIELD_WIDTH, |(header, _, _)| header.width);
-        let map = SourceMap::build_prepared(&prepared, &*kind.at(map_width));
-        let (core, lowered) = prepared.into_parts();
-        let rxm = lowered.map(|l| RxmLeg::run(Rc::new(l.program), rxm_caps));
-
-        let (lambda, initial_lambda) = match lambda::lower(&core) {
+        let prepared = Prepared::from_program(&program);
+        let map = SourceMap::build_base(prepared.core(), prepared.spans());
+        let (lambda, initial_lambda) = match lambda::lower(prepared.core()) {
             Ok(t) => (Ok(LambdaLeg::new(&t, lambda::MAX_REDUCTION_STEPS)), Some(t)),
             Err(e) => (Err(e), None),
-        };
-
-        // The LEG stays paired; only how the run ended is split off, because it is genuinely a separate
-        // fact — every kept run builds the same leg.
-        let (tm, run_end) = match kept {
-            Ok((header, machine, end)) => {
-                let (p, c, start) = build_tm_leg(&header, machine, caps, &map);
-                (Ok((p, c, header, start)), end)
-            }
-            Err(d) => (Err(d), RunEnd::NoHalt),
         };
 
         Compiled {
@@ -764,19 +990,268 @@ impl Session {
             session: Some(Session {
                 language,
                 lowered_curried: program.curried,
-                core,
+                prepared,
                 ty,
                 lambda,
                 initial_lambda,
-                tm,
                 map,
-                run_end,
-                width_from: if width.is_some() { FieldFrom::Pinned } else { FieldFrom::Fit },
-                kind,
-                total_steps,
-                rxm,
+                tm_caps: caps,
+                rxm_caps,
+                rxm_legs: BTreeMap::new(),
+                tm_legs: BTreeMap::new(),
+                default_rxm_key: None,
+                default_tm_key: None,
             }),
         }
+    }
+
+    /// Parse, typecheck, and build whichever legs the backends accept, the TM at a fitted or a pinned `width`.
+    ///
+    /// Delegates Core + λ setup to `compile_core_with_caps`, then ensures the default O0 rxm leg and
+    /// default `(O0, kind, width)` TM leg so existing 0-arg accessors keep working unchanged.
+    pub fn compile_at(
+        language: Language,
+        options: Options,
+        src: &str,
+        kind: EncodingKind,
+        width: Option<usize>,
+    ) -> Compiled {
+        Session::compile_with_caps(language, options, src, kind, width, tm::TM_DEFAULT_CAPS, tm::rxm::DEFAULT_CAPS)
+    }
+
+    /// `compile_at` under auto-fit, the case almost every test here is about.
+    #[cfg(test)]
+    pub fn compile(src: &str, kind: EncodingKind) -> Compiled {
+        Session::compile_at(Language::Redextape, Options::default(), src, kind, None)
+    }
+
+    /// The TM run's and the rxm run's caps with each step cap at `steps` and every other cap at its default.
+    pub fn step_caps(steps: u64) -> (tm::TmCaps, tm::rxm::Caps) {
+        (tm::TmCaps { steps, ..tm::TM_DEFAULT_CAPS }, tm::rxm::Caps { steps, ..tm::rxm::DEFAULT_CAPS })
+    }
+
+    /// `compile_at` with the TM run's and the rxm run's budgets as parameters rather than constants.
+    ///
+    /// EVERY PRODUCT CALLER PASSES `TM_DEFAULT_CAPS` AND `tm::rxm::DEFAULT_CAPS`; the one export that passes others,
+    /// `compileWithCaps`, is for tests. They are parameters because `TM_DEFAULT_CAPS` is 5,000,000
+    /// δ-steps, so `ensure_tm_with`'s `HitCap` arm is otherwise only reachable by simulating five million steps and
+    /// then five million more through the cursor to reach the same wall. A test that cannot afford that is
+    /// a test that never runs, and the arm it cannot reach is the one where `run_end` is `NoHalt` and
+    /// every question about a continued run is decided. With a budget of ten the same arm is reached in
+    /// milliseconds, by the same code, from the same source program.
+    ///
+    /// **THE RXM BUDGET IS THE SAME HOOK FOR THE SAME REASON, FOUR TIMES OVER.** Each of the rxm cursor's
+    /// caps — steps, stack, heap and saved-frame memory — ends the run its own way, and at `DEFAULT_CAPS`
+    /// reaching the stack cap takes 100,000 frames and the heap and memory caps millions of cells and words.
+    /// A small budget reaches each in a few instructions of an ordinary program.
+    pub fn compile_with_caps(
+        language: Language,
+        options: Options,
+        src: &str,
+        kind: EncodingKind,
+        width: Option<usize>,
+        caps: tm::TmCaps,
+        rxm_caps: tm::rxm::Caps,
+    ) -> Compiled {
+        let mut compiled = Session::compile_core_with_caps(language, options, src, caps, rxm_caps);
+        if let Some(session) = &mut compiled.session {
+            let opt = OptConfig::default();
+            let field_width = width.map_or(FieldWidth::Auto, FieldWidth::Pinned);
+            let rxm_key = session.ensure_rxm_with(opt);
+            let tm_key = session.ensure_tm_with(opt, kind, field_width);
+            session.default_rxm_key = Some(rxm_key);
+            session.default_tm_key = Some(tm_key);
+        }
+        compiled
+    }
+
+    /// Number of distinct `OptConfig` lowerings currently kept live by `rxm_legs` or `tm_legs` and
+    /// still present in `Prepared`.
+    #[cfg(test)]
+    pub fn lowering_count(&self) -> usize {
+        let mut opts = std::collections::BTreeSet::new();
+        for entry in self.rxm_legs.values() {
+            opts.insert(entry.opt);
+        }
+        for entry in self.tm_legs.values() {
+            opts.insert(entry.opt);
+        }
+        opts.into_iter().filter(|&opt| self.prepared.lowered_for(opt).is_some()).count()
+    }
+
+    /// Evict `opt`'s lowering from `Prepared` once no remaining rxm or TM leg references it.
+    fn maybe_drop_lowering(&mut self, opt: OptConfig) {
+        let still_used = self.rxm_legs.values().any(|e| e.opt == opt) || self.tm_legs.values().any(|e| e.opt == opt);
+        if !still_used {
+            self.prepared.drop_lowering(opt);
+        }
+    }
+
+    /// Ensure an rxm leg exists for `opt`, returning its canonical `rxm_key`.
+    ///
+    /// **THE RXM PROGRAM RUNS TO ITS END HERE**, and it is the lowering `opt`'s TM legs run, so the leg's
+    /// `rxm_owner` indexes the instructions its cursor steps. See `RxmLeg::run` for what the run costs a
+    /// program that never halts.
+    fn ensure_rxm_with(&mut self, opt: OptConfig) -> String {
+        let key = flags::rxm_key(opt);
+        if self.rxm_legs.contains_key(&key) {
+            return key;
+        }
+        let entry = match self.prepared.lower(opt) {
+            Ok(lowered) => {
+                let owner_nodes = rxm_owners(lowered);
+                let owners = encode_rxm_owners(&owner_nodes);
+                let rxm_map = SourceMap { rxm_owner: owner_nodes, ..SourceMap::default() };
+                let leg = Ok(RxmLeg::run(SharedProgram(Rc::clone(lowered)), self.rxm_caps));
+                RxmEntry { opt, leg, rxm_map, owners }
+            }
+            Err(e) => RxmEntry { opt, leg: Err(e.clone()), rxm_map: SourceMap::default(), owners: Vec::new() },
+        };
+        self.rxm_legs.insert(key.clone(), entry);
+        key
+    }
+
+    /// Ensure a TM leg exists for `(opt, kind, width)`, returning its canonical `tm_key`.
+    ///
+    /// **THE MACHINE RUNS FIRST, AND THE MAP IS BUILT AT THE WIDTH IT RAN AT.** The map keys the TM half on
+    /// state NAMES, and names depend on the field width, so a map built at `MIN_FIELD_WIDTH` before the run would leave
+    /// `tm_owner` with no answer for many of the states a wider run bills to an instruction.
+    /// `every_billed_state_resolves_at_the_width_the_run_fitted` below holds all of them. One `Prepared` holds
+    /// the desugar and the lowering, so the run reads the lowering before the width is known and the map is
+    /// built from the same `Prepared` after it.
+    fn ensure_tm_with(&mut self, opt: OptConfig, kind: EncodingKind, width: FieldWidth) -> String {
+        let key = flags::tm_key(opt, kind, width);
+        if self.tm_legs.contains_key(&key) {
+            return key;
+        }
+        let pinned = match width {
+            FieldWidth::Auto => None,
+            FieldWidth::Pinned(w) => Some(w),
+        };
+        // A lowering that failed answers as `run_tm_described` does for the same `Core`, so the decline below
+        // reads one `Err` whichever step refused.
+        let described = match (self.prepared.lower(opt), pinned) {
+            (Ok(l), None) => tm::run_tm_described_program_with(&l.program, opt, kind, self.ty.clone(), self.tm_caps),
+            (Ok(l), Some(w)) => {
+                tm::run_tm_described_program_at_with(&l.program, opt, kind, self.ty.clone(), self.tm_caps, w)
+            }
+            (Err(e), _) => Err(TmRun::LowerError(e.clone())),
+        };
+        // `described` ERRS ONLY FOR A PROGRAM THAT NEVER RAN. The lowering's `Err` is `LowerError`, and
+        // the described run has TWO fallible calls: `sized` (the four pre-checked layout refusals,
+        // `Err(TooLarge)`) and `attempt`'s `Option` (the fifth — the state ceiling, only knowable once that
+        // width's gadgets are built — folded into `Err(TooLarge)` the same way); the pinned twin adds a width out
+        // of range, also `TooLarge`. `Overflow` is NOT an `Err` — overflowing at the last width tried returns `Ok`
+        // with a machine attached — so the decline for it is read off `d.run`: two matches, not one.
+
+        // Read off the `Ok` BEFORE the match consumes it, so every run that STARTED reports its own
+        // count — including an `Overflow` arriving inside an `Ok`, which may decline the leg
+        // and still ran. See the field's doc for where a declined leg's length is withheld.
+        let total_steps = described.as_ref().ok().map(|d| d.steps);
+        let kept = match described {
+            Err(TmRun::TooLarge) => Err(TmDecline::TooLarge),
+            Err(TmRun::LowerError(e)) => Err(TmDecline::Lower(tm_decline_reason(&e))),
+            // `described`'s `Err` is only ever `LowerError` or `TooLarge` — both matched above — so this
+            // arm is unreachable today, for the reasons the comment on its `Err` gives. It is a mapping rather than an
+            // `unreachable!()` because that macro is a panic, and a panic under wasm aborts the module; a future `Err`
+            // variant becomes a legible decline instead.
+            Err(other) => Err(TmDecline::Lower(format!("the program could not be lowered: {other:?}"))),
+            Ok(d) => match d.run {
+                // A pinned width's overflow is the run that was asked for, so it is kept, to be stepped to its
+                // halt in the guard. Under auto-fit it means no width up to the ceiling fits, which is a decline.
+                TmRun::Overflow if pinned.is_some() => Ok((d.header, d.machine, RunEnd::Overflowed)),
+                TmRun::Overflow => Err(TmDecline::Overflow),
+                TmRun::TooLarge => Err(TmDecline::TooLarge),
+                TmRun::LowerError(e) => Err(TmDecline::Lower(tm_decline_reason(&e))),
+                // `Ran` and `HitCap` BOTH yield a working cursor, and that is the point of the split:
+                // a run that spent its budget is resumable through `raise_tm_cap`, so flattening it
+                // into a decline would throw away a leg the user can still drive.
+                TmRun::Ran { tapes } => Ok((d.header, d.machine, RunEnd::Halted(tapes))),
+                TmRun::HitCap => Ok((d.header, d.machine, RunEnd::NoHalt)),
+            },
+        };
+        let (tm, run_end, tm_map, owners) = match kept {
+            Ok((header, machine, end)) => {
+                // AT THE WIDTH THE MACHINE RAN AT, for the reason this function's doc gives.
+                let enc = kind.at(header.width);
+                let raw_map = match self.prepared.lowered_for(opt).and_then(Result::ok) {
+                    Some(lowered) => build_tm_map(lowered, &*enc, opt.frame_mode()),
+                    None => TmMap::default(),
+                };
+                let tm_map = source_map_from_tm(raw_map);
+                let (program, cursor, start) = build_tm_leg(&header, machine, self.tm_caps, &tm_map);
+                let owners = encode_tm_owners(&program, &tm_map.tm_name_to_node);
+                (Ok((program, cursor, header, start)), end, tm_map, owners)
+            }
+            Err(decline) => (Err(decline), RunEnd::NoHalt, SourceMap::default(), Vec::new()),
+        };
+        self.tm_legs.insert(
+            key.clone(),
+            TmEntry {
+                opt,
+                kind,
+                width_from: if pinned.is_some() { FieldFrom::Pinned } else { FieldFrom::Fit },
+                run_end,
+                total_steps,
+                tm,
+                tm_map,
+                owners,
+            },
+        );
+        key
+    }
+
+    /// Parse `flags_line` for `view` (`Rxm`, `Clif`, `Llvm`, or `Asm`), ensure its rxm lowering and
+    /// leg exist, and return the canonical `rxm_key`. A key that already has a leg keeps it, its cursor
+    /// where it stands: `rewind_rxm_for` puts it back at step 0.
+    ///
+    /// # Errors
+    ///
+    /// `NotOverRxm` for `View::Tm`, or `Flags` with the error `flags::parse_line` returns.
+    pub fn ensure_rxm_for(&mut self, view: View, flags_line: &str) -> Result<String, EnsureError> {
+        if view == View::Tm {
+            return Err(EnsureError::NotOverRxm { view: view.name().to_owned() });
+        }
+        let parsed = flags::parse_line(view, flags_line)?;
+        Ok(self.ensure_rxm_with(parsed.opt))
+    }
+
+    /// Parse `flags_line` for `View::Tm`, ensure its lowering and TM leg exist, and return its canonical
+    /// `tm_key`. A key that already has a leg keeps it, its cursor where it stands: `rewind_tm_for` puts
+    /// it back at step 0.
+    ///
+    /// # Errors
+    ///
+    /// `Flags` with the error `flags::parse_line` returns.
+    pub fn ensure_tm(&mut self, flags_line: &str) -> Result<String, EnsureError> {
+        let parsed = flags::parse_line(View::Tm, flags_line)?;
+        let kind = parsed.encoding.unwrap_or(EncodingKind::Unary);
+        let width = parsed.field_width.unwrap_or(FieldWidth::Auto);
+        Ok(self.ensure_tm_with(parsed.opt, kind, width))
+    }
+
+    /// Remove the rxm leg for `key` and drop its `Prepared` lowering if no other leg references it.
+    pub fn drop_rxm(&mut self, key: &str) {
+        if let Some(entry) = self.rxm_legs.remove(key) {
+            self.maybe_drop_lowering(entry.opt);
+        }
+    }
+
+    /// Remove the TM leg for `key` and drop its `Prepared` lowering if no other leg references it.
+    pub fn drop_tm(&mut self, key: &str) {
+        if let Some(entry) = self.tm_legs.remove(key) {
+            self.maybe_drop_lowering(entry.opt);
+        }
+    }
+
+    /// The encoded `i32` owner table for `key`'s rxm instructions, or empty if absent or declined.
+    pub fn rxm_owner_for(&self, key: &str) -> &[i32] {
+        self.rxm_legs.get(key).map_or(&[], |e| &e.owners)
+    }
+
+    /// The encoded `i32` owner table for `key`'s TM states, or empty if absent or declined.
+    pub fn tm_owner_for(&self, key: &str) -> &[i32] {
+        self.tm_legs.get(key).map_or(&[], |e| &e.owners)
     }
 
     // --- the λ leg ----------------------------------------------------------------------------
@@ -905,34 +1380,82 @@ impl Session {
 
     // --- the TM leg ---------------------------------------------------------------------------
 
-    pub fn tm_status(&self) -> TmStatus {
-        match &self.tm {
-            Ok((p, c, _, _)) => TmStatus {
-                available: true,
-                reason: String::new(),
-                width: Some(p.width),
-                run: Some(tm_run_status(c.status())),
-                // When `compile`'s run stopped at a cap, a raised one can carry the cursor past it, to the halt
-                // `tm_value` reads or to a later cap, and the run has then gone as far as the cursor: its count is the
-                // length beside that answer, or the "stopped after" count beside `Unfinished`.
-                total_steps: match &self.run_end {
-                    RunEnd::NoHalt => self.total_steps.map(|compiled| compiled.max(c.steps_taken())),
-                    RunEnd::Halted(_) | RunEnd::Overflowed => self.total_steps,
-                },
+    /// `tm_status` for `key`'s leg.
+    pub fn tm_status_for(&self, key: &str) -> TmStatus {
+        match self.tm_legs.get(key) {
+            Some(entry) => entry.status(),
+            None => TmStatus {
+                available: false,
+                reason: SessionError::NoTmLeg(key.to_string()).to_string(),
+                width: None,
+                run: None,
+                total_steps: None,
             },
-            Err(d) => {
-                let reason = match d {
-                    TmDecline::TooLarge => "the machine this program needs is too large to build".to_string(),
-                    TmDecline::Overflow => {
-                        format!("{} does not fit the encoding at any width up to the ceiling", tm::OVERFLOWING_NUMBER)
-                    }
-                    TmDecline::Lower(reason) => reason.clone(),
-                };
-                // `total_steps` is `None` here even when the field is `Some` — an `Overflow` decline
-                // arrives with a real δ-count for the attempt that overflowed, and there is no cursor
-                // for a caller to relate it to.
-                TmStatus { available: false, reason, width: None, run: None, total_steps: None }
-            }
+        }
+    }
+
+    /// `tm_compile_capped` for `key`'s leg.
+    pub fn tm_compile_capped_for(&self, key: &str) -> Result<bool, SessionError> {
+        let (entry, _) = tm_leg(&self.tm_legs, key)?;
+        Ok(matches!(entry.run_end, RunEnd::NoHalt))
+    }
+
+    /// `tm_program` for `key`'s leg.
+    pub fn tm_program_for(&self, key: &str) -> Result<TmProgram, SessionError> {
+        let (_, (p, _, _, _)) = tm_leg(&self.tm_legs, key)?;
+        Ok(p.clone())
+    }
+
+    /// `step_tm` for `key`'s leg.
+    pub fn step_tm_for(&mut self, key: &str) -> Result<bool, SessionError> {
+        let (_, c, _, _) = tm_leg_mut(&mut self.tm_legs, key)?;
+        Ok(c.next().is_some())
+    }
+
+    /// `tm_state` for `key`'s leg.
+    pub fn tm_state_for(&self, key: &str, radius: usize) -> Result<TmState, SessionError> {
+        let (entry, leg) = tm_leg(&self.tm_legs, key)?;
+        Ok(entry.state(leg, radius, &self.ty, self.language))
+    }
+
+    /// `tape_slice` for `key`'s leg.
+    pub fn tape_slice_for(&self, key: &str, tape: usize, from: usize, to: usize) -> Result<Vec<Symbol>, SessionError> {
+        let (_, (_, c, _, _)) = tm_leg(&self.tm_legs, key)?;
+        let tapes = c.tapes();
+        let t = tapes.get(tape).ok_or(SessionError::NoSuchTape { tape, tapes: tapes.len() })?;
+        Ok(t.slice(from, to))
+    }
+
+    /// `raise_tm_cap` for `key`'s leg.
+    pub fn raise_tm_cap_for(&mut self, key: &str, extra_steps: u64, extra_cells: u64) -> Result<(), SessionError> {
+        let (_, c, _, _) = tm_leg_mut(&mut self.tm_legs, key)?;
+        c.raise_cap(extra_steps, extra_cells);
+        Ok(())
+    }
+
+    /// `rewind_tm` for `key`'s leg.
+    pub fn rewind_tm_for(&mut self, key: &str) -> Result<(), SessionError> {
+        let (_, c, _, start) = tm_leg_mut(&mut self.tm_legs, key)?;
+        *c = start.cursor();
+        Ok(())
+    }
+
+    /// `tm_value` for `key`'s leg.
+    pub fn tm_value_for(&self, key: &str) -> Result<Decoded, SessionError> {
+        let (entry, leg) = tm_leg(&self.tm_legs, key)?;
+        Ok(entry.value(leg, &self.ty, self.language))
+    }
+
+    pub fn tm_status(&self) -> TmStatus {
+        match self.default_tm_key.as_deref() {
+            Some(key) => self.tm_status_for(key),
+            None => TmStatus {
+                available: false,
+                reason: "no default TM leg".to_string(),
+                width: None,
+                run: None,
+                total_steps: None,
+            },
         }
     }
 
@@ -942,8 +1465,8 @@ impl Session {
     ///
     /// **THE LEG IS READ BEFORE `run_end`**, which is `NoHalt` for a declined leg too.
     pub fn tm_compile_capped(&self) -> Result<bool, SessionError> {
-        self.tm.as_ref().map_err(|_| SessionError::TmAbsent)?;
-        Ok(matches!(self.run_end, RunEnd::NoHalt))
+        let key = self.default_tm_key.as_deref().ok_or(SessionError::TmAbsent)?;
+        self.tm_compile_capped_for(key)
     }
 
     /// The cached projection, cloned — never a re-walk. The `map` demo is 3,203 states over 344,999
@@ -952,14 +1475,15 @@ impl Session {
     /// AVAILABILITY IS READ OFF `tm`, the same place `tm_status` reads it, so the two cannot disagree
     /// about whether this leg is there.
     pub fn tm_program(&self) -> Result<TmProgram, SessionError> {
-        let (p, _, _, _) = self.tm.as_ref().map_err(|_| SessionError::TmAbsent)?;
-        Ok(p.clone())
+        let key = self.default_tm_key.as_deref().ok_or(SessionError::TmAbsent)?;
+        self.tm_program_for(key)
     }
 
     /// Advance one δ-step. `false` once the run has halted or hit a cap — `tm_status().run` says
     /// which, and is the only thing that can.
     pub fn step_tm(&mut self) -> Result<bool, SessionError> {
-        let (_, c, _, _) = self.tm.as_mut().map_err(|_| SessionError::TmAbsent)?;
+        let key = self.default_tm_key.as_deref().ok_or(SessionError::TmAbsent)?;
+        let (_, c, _, _) = tm_leg_mut(&mut self.tm_legs, key)?;
         Ok(c.next().is_some())
     }
 
@@ -968,32 +1492,8 @@ impl Session {
     /// that prints, as `tm_value` decodes and prints the answer once the cursor reports the halt, and `self.ty` holds
     /// no function: the one result a view lights cells for, as `ResultCells` and `cells_light` say.
     pub fn tm_state(&self, radius: usize) -> Result<TmState, SessionError> {
-        let (_, c, _, _) = self.tm.as_ref().map_err(|_| SessionError::TmAbsent)?;
-        let mut state = TmState::window(c, Some(&self.map), radius);
-        // The accept state rather than `TmStatus::Halted`: the cursor reports the halt only from the step call after
-        // the one that reached that state, a call that takes no step, so a recorder taking one frame per step taken
-        // records the accept state's frame last and none with the status set. The overflow guard is not an accept
-        // state, so a run halted there, whose fields are cut to its width, names no cells.
-        if cells_light(&self.ty) && c.machine().states.get(c.state() as usize).is_some_and(|s| s.accept) {
-            let enc = self.kind.at(tm::MIN_FIELD_WIDTH);
-            let runs = tm::result_heap_runs(c.tapes(), &self.ty, &*enc);
-            // `tm_value`'s decode of the cursor's own tapes, not `tm_value`, which answers `Unfinished` on this frame
-            // for a run `compile`'s cap stopped: it reads the cursor only once the cursor reports the halt.
-            let marked = || {
-                matches!(
-                    decoded_or_undecodable(
-                        tm::decode_tape_ty_opaque(c.tapes(), &self.ty, &*enc),
-                        &self.ty,
-                        self.language
-                    ),
-                    Decoded::Value { .. }
-                )
-            };
-            if !runs.is_empty() && marked() {
-                state.result = Some(runs.into_iter().map(|(from, to)| TapeRun { from, to }).collect());
-            }
-        }
-        Ok(state)
+        let key = self.default_tm_key.as_deref().ok_or(SessionError::TmAbsent)?;
+        self.tm_state_for(key, radius)
     }
 
     /// Cells `from..to` of tape `tape`, in the same materialized coordinates `tm_state` reports its
@@ -1002,29 +1502,29 @@ impl Session {
     /// `get`, NEVER `[]`: an absent tape answers `Err` rather than indexing out of bounds. `from`/`to`
     /// need no such guard because `Tape::slice` clamps both.
     pub fn tape_slice(&self, tape: usize, from: usize, to: usize) -> Result<Vec<Symbol>, SessionError> {
-        let (_, c, _, _) = self.tm.as_ref().map_err(|_| SessionError::TmAbsent)?;
-        let tapes = c.tapes();
-        let t = tapes.get(tape).ok_or(SessionError::NoSuchTape { tape, tapes: tapes.len() })?;
-        Ok(t.slice(from, to))
+        let key = self.default_tm_key.as_deref().ok_or(SessionError::TmAbsent)?;
+        self.tape_slice_for(key, tape, from, to)
     }
 
     /// Extend a capped run's budget. Additive and saturating, like the λ leg's.
     pub fn raise_tm_cap(&mut self, extra_steps: u64, extra_cells: u64) -> Result<(), SessionError> {
-        let (_, c, _, _) = self.tm.as_mut().map_err(|_| SessionError::TmAbsent)?;
+        let key = self.default_tm_key.as_deref().ok_or(SessionError::TmAbsent)?;
+        let (_, c, _, _) = tm_leg_mut(&mut self.tm_legs, key)?;
         c.raise_cap(extra_steps, extra_cells);
         Ok(())
     }
 
     /// Back to step 0 under compile's caps.
     pub fn rewind_tm(&mut self) -> Result<(), SessionError> {
-        let (_, c, _, start) = self.tm.as_mut().map_err(|_| SessionError::TmAbsent)?;
+        let key = self.default_tm_key.as_deref().ok_or(SessionError::TmAbsent)?;
+        let (_, c, _, start) = tm_leg_mut(&mut self.tm_legs, key)?;
         *c = start.cursor();
         Ok(())
     }
 
     /// The TM leg's answer, decoded from the run `compile` already performed.
     ///
-    /// **NO SECOND RUN.** `compile_at` simulates the machine to a halt, and driving the cursor for the same answer
+    /// **NO SECOND RUN.** `ensure_tm_with` simulates the machine to a halt, and driving the cursor for the same answer
     /// would simulate the run twice. The cursor exists for WATCHING a run.
     ///
     /// **THE CURSOR IS THE FALLBACK, AND ONLY THE FALLBACK.** A `HitCap` compile records `RunEnd::NoHalt`, and
@@ -1038,37 +1538,95 @@ impl Session {
     ///
     /// `TooLargeToPrint` is a real outcome too: the decode succeeded and only `decoded_value`'s capped print refused.
     pub fn tm_value(&self) -> Result<Decoded, SessionError> {
-        let (_, cursor, header, _) = self.tm.as_ref().map_err(|_| SessionError::TmAbsent)?;
-        let tapes: &[Tape] = match &self.run_end {
-            // Answered from the moment `compile` returns, as a halted run's value is: `Unfinished` would read as a
-            // run stopped at a cap.
-            RunEnd::Overflowed => return Ok(overflowed_at(header.width, self.width_from)),
-            RunEnd::Halted(t) => t,
-            // Only the cursor can be here: `Halted` holds a `TmRun::Ran`, which never ended in the guard.
-            RunEnd::NoHalt
-                if cursor.status() == Some(tm::TmStatus::Halted)
-                    && tm::is_overflow_guard(cursor.machine(), cursor.state()) =>
-            {
-                return Ok(overflowed_at(header.width, self.width_from));
-            }
-            RunEnd::NoHalt if cursor.status() == Some(tm::TmStatus::Halted) => cursor.tapes(),
-            RunEnd::NoHalt => return Ok(Decoded::Unfinished),
-        };
-        let enc = self.kind.at(tm::MIN_FIELD_WIDTH);
-        Ok(decoded_or_undecodable(tm::decode_tape_ty_opaque(tapes, &self.ty, &*enc), &self.ty, self.language))
+        let key = self.default_tm_key.as_deref().ok_or(SessionError::TmAbsent)?;
+        self.tm_value_for(key)
     }
 
     // --- the rxm leg --------------------------------------------------------------------------
+
+    /// `rxm_status` for `key`'s leg.
+    pub fn rxm_status_for(&self, key: &str) -> RxmStatus {
+        match self.rxm_legs.get(key) {
+            Some(entry) => match &entry.leg {
+                Ok(leg) => leg.status(),
+                Err(e) => RxmStatus {
+                    available: false,
+                    reason: rxm_decline_reason(e),
+                    run: None,
+                    cap: None,
+                    total_steps: None,
+                },
+            },
+            None => RxmStatus {
+                available: false,
+                reason: SessionError::NoRxmLeg(key.to_string()).to_string(),
+                run: None,
+                cap: None,
+                total_steps: None,
+            },
+        }
+    }
+
+    /// `rxm_compile_capped` for `key`'s leg.
+    pub fn rxm_compile_capped_for(&self, key: &str) -> Result<bool, SessionError> {
+        let (_, leg) = rxm_leg(&self.rxm_legs, key)?;
+        Ok(matches!(leg.end, RxmEnd::Capped(trace::RxmCap::Steps)))
+    }
+
+    /// `rxm_program` for `key`'s leg.
+    pub fn rxm_program_for(&self, key: &str) -> Result<RxmProgram, SessionError> {
+        let (_, leg) = rxm_leg(&self.rxm_legs, key)?;
+        Ok(leg.program.clone())
+    }
+
+    /// `step_rxm` for `key`'s leg.
+    pub fn step_rxm_for(&mut self, key: &str) -> Result<bool, SessionError> {
+        Ok(rxm_leg_mut(&mut self.rxm_legs, key)?.step())
+    }
+
+    /// `rxm_state` for `key`'s leg.
+    pub fn rxm_state_for(&self, key: &str, window: RxmWindow) -> Result<RxmState, SessionError> {
+        let (entry, leg) = rxm_leg(&self.rxm_legs, key)?;
+        Ok(leg.state(&entry.rxm_map, window, &self.ty, self.language))
+    }
+
+    /// `raise_rxm_cap` for `key`'s leg.
+    pub fn raise_rxm_cap_for(&mut self, key: &str, extra_steps: u64) -> Result<(), SessionError> {
+        rxm_leg_mut(&mut self.rxm_legs, key)?.cursor.raise_cap(extra_steps);
+        Ok(())
+    }
+
+    /// `rewind_rxm` for `key`'s leg.
+    pub fn rewind_rxm_for(&mut self, key: &str) -> Result<(), SessionError> {
+        rxm_leg_mut(&mut self.rxm_legs, key)?.rewind();
+        Ok(())
+    }
+
+    /// `rxm_value` for `key`'s leg.
+    pub fn rxm_value_for(&self, key: &str) -> Result<Decoded, SessionError> {
+        let (_, leg) = rxm_leg(&self.rxm_legs, key)?;
+        Ok(leg.value(&self.ty, self.language))
+    }
+
+    /// `clif_input` for `key`'s leg.
+    pub fn clif_input_for(&self, key: &str) -> Option<ClifInputRef<'_>> {
+        let (_, leg) = rxm_leg(&self.rxm_legs, key).ok()?;
+        Some(ClifInputRef { program: leg.source.program(), ty: &self.ty, caps: leg.caps, language: self.language })
+    }
 
     /// Whether the rxm leg is there, how its cursor stands and which cap stopped it — see `RxmStatus`. `run`
     /// and `cap` are read off the CURSOR, and `total_steps` off `compile`'s run until a raised cap carries the cursor
     /// past it, the split `tm_status` makes.
     pub fn rxm_status(&self) -> RxmStatus {
-        match &self.rxm {
-            Ok(leg) => leg.status(),
-            Err(e) => {
-                RxmStatus { available: false, reason: rxm_decline_reason(e), run: None, cap: None, total_steps: None }
-            }
+        match self.default_rxm_key.as_deref() {
+            Some(key) => self.rxm_status_for(key),
+            None => RxmStatus {
+                available: false,
+                reason: "no default rxm leg".to_string(),
+                run: None,
+                cap: None,
+                total_steps: None,
+            },
         }
     }
 
@@ -1076,46 +1634,47 @@ impl Session {
     /// the run's length, and the step line writes it `of T+`: a raised cap carries the run further. A stack, heap
     /// or memory cap answers `false`, since no raise resumes that run and its `total_steps` is where it ends.
     pub fn rxm_compile_capped(&self) -> Result<bool, SessionError> {
-        let leg = self.rxm.as_ref().map_err(|_| SessionError::RxmAbsent)?;
-        Ok(matches!(leg.end, RxmEnd::Capped(trace::RxmCap::Steps)))
+        let key = self.default_rxm_key.as_deref().ok_or(SessionError::RxmAbsent)?;
+        self.rxm_compile_capped_for(key)
     }
 
-    /// The cached listing, cloned — never printed again. Built once per compile, as `tm_program`'s
-    /// projection is, and read off `rxm`, the same place `rxm_status` reads availability.
+    /// The cached listing, cloned — never printed again. Built once per leg, as `tm_program`'s
+    /// projection is, and read off the leg's own `Result`, the same place `rxm_status` reads availability.
     pub fn rxm_program(&self) -> Result<RxmProgram, SessionError> {
-        let leg = self.rxm.as_ref().map_err(|_| SessionError::RxmAbsent)?;
-        Ok(leg.program.clone())
+        let key = self.default_rxm_key.as_deref().ok_or(SessionError::RxmAbsent)?;
+        self.rxm_program_for(key)
     }
 
     /// Advance one instruction, or count the fault the cursor met as the step that ends the run (`RxmLeg::step`).
     /// `false` once the run has halted, faulted or been capped — `rxm_status().run` and `.cap` say which, and are the
     /// only thing that can.
     pub fn step_rxm(&mut self) -> Result<bool, SessionError> {
-        let leg = self.rxm.as_mut().map_err(|_| SessionError::RxmAbsent)?;
-        Ok(leg.step())
+        let key = self.default_rxm_key.as_deref().ok_or(SessionError::RxmAbsent)?;
+        Ok(rxm_leg_mut(&mut self.rxm_legs, key)?.step())
     }
 
-    /// The cursor's machine cut to `window` — `RxmState::window` with the session's map, so `source_node` resolves
-    /// (`compile_at`'s doc says why this map indexes this cursor's program), and the result's cells only where the
+    /// The cursor's machine cut to `window` — `RxmState::window` with the leg's own map, so `source_node` resolves
+    /// (`ensure_rxm_with`'s doc says why that map indexes this cursor's program), and the result's cells only where the
     /// program's type decodes the result to a value `rxm_value` prints. Its `step` is the leg's count, `RxmLeg::steps`,
     /// one past the cursor's at a fault.
     pub fn rxm_state(&self, window: RxmWindow) -> Result<RxmState, SessionError> {
-        let leg = self.rxm.as_ref().map_err(|_| SessionError::RxmAbsent)?;
-        Ok(leg.state(&self.map, window, &self.ty, self.language))
+        let key = self.default_rxm_key.as_deref().ok_or(SessionError::RxmAbsent)?;
+        self.rxm_state_for(key, window)
     }
 
     /// Extend the step budget, additively and saturating. It resumes a run the STEP cap stopped and nothing
     /// else — `RxmCursor::raise_cap`'s rule — so raising it on a run a stack, heap or memory cap stopped, or
     /// on one that ended, is harmless and changes nothing a caller can see.
     pub fn raise_rxm_cap(&mut self, extra_steps: u64) -> Result<(), SessionError> {
-        let leg = self.rxm.as_mut().map_err(|_| SessionError::RxmAbsent)?;
-        leg.cursor.raise_cap(extra_steps);
+        let key = self.default_rxm_key.as_deref().ok_or(SessionError::RxmAbsent)?;
+        rxm_leg_mut(&mut self.rxm_legs, key)?.cursor.raise_cap(extra_steps);
         Ok(())
     }
 
     /// Back to step 0 under compile's caps.
     pub fn rewind_rxm(&mut self) -> Result<(), SessionError> {
-        self.rxm.as_mut().map_err(|_| SessionError::RxmAbsent)?.rewind();
+        let key = self.default_rxm_key.as_deref().ok_or(SessionError::RxmAbsent)?;
+        rxm_leg_mut(&mut self.rxm_legs, key)?.rewind();
         Ok(())
     }
 
@@ -1142,8 +1701,8 @@ impl Session {
     /// past one of the decoder's limits (a function decodes, as an opaque value); `TooLargeToPrint` a decode that
     /// succeeded and a value `decoded_value`'s capped print refused. See `Decoded`'s table.
     pub fn rxm_value(&self) -> Result<Decoded, SessionError> {
-        let leg = self.rxm.as_ref().map_err(|_| SessionError::RxmAbsent)?;
-        Ok(leg.value(&self.ty, self.language))
+        let key = self.default_rxm_key.as_deref().ok_or(SessionError::RxmAbsent)?;
+        self.rxm_value_for(key)
     }
 
     /// The rxm leg's program, the program's type and language and the caps `compile` ran it under, for the CLIF
@@ -1152,8 +1711,7 @@ impl Session {
     /// **COMPILE'S CAPS, NOT THE CURSOR'S**, which a raised cap may have moved: the CLIF leg starts at step 0, where
     /// `rewind_rxm` puts the rxm cursor back under compile's caps.
     pub fn clif_input(&self) -> Option<ClifInputRef<'_>> {
-        let leg = self.rxm.as_ref().ok()?;
-        Some(ClifInputRef { program: &leg.source, ty: &self.ty, caps: leg.caps, language: self.language })
+        self.clif_input_for(self.default_rxm_key.as_deref()?)
     }
 
     // --- the reference leg --------------------------------------------------------------------
@@ -1161,7 +1719,7 @@ impl Session {
     /// The reference interpreter's answer — the ground truth `three_way_oracle.rs` checks both
     /// backends against, surfaced so a disagreement is visible in the product rather than only in CI.
     ///
-    /// A METHOD RATHER THAN A FREE `evaluate(src)`, so the front end runs once. See the `core` field.
+    /// A METHOD RATHER THAN A FREE `evaluate(src)`, so the front end runs once. See the `prepared` field.
     ///
     /// `RunError::Static` IS STRUCTURALLY UNREACHABLE HERE: `compile` answers `session: None` for any
     /// program with an error-severity diagnostic, so a `Session` existing at all means the static
@@ -1192,7 +1750,7 @@ impl Session {
     /// `m`-suffix shared `Value` in O(m) interpreter steps, and `decoded_value` refuses to print it past
     /// `MAX_PRINT_NODES` rather than walking it uncapped.
     pub fn evaluate(&self) -> Decoded {
-        decoded_of(redextape_core::interp::eval(&self.core), &self.ty, self.language)
+        decoded_of(redextape_core::interp::eval(self.prepared.core()), &self.ty, self.language)
     }
 
     /// The reference interpreter's answer under a budget the CALLER chooses, instead of
@@ -1211,7 +1769,7 @@ impl Session {
     ///
     /// NOT CACHED, exactly like `evaluate`, and for the reason recorded there.
     pub fn evaluate_with_budget(&self, budget: u64) -> Decoded {
-        decoded_of(redextape_core::interp::eval_with_budget(&self.core, budget), &self.ty, self.language)
+        decoded_of(redextape_core::interp::eval_with_budget(self.prepared.core(), budget), &self.ty, self.language)
     }
 
     /// The source text a Core node came from. NOT a leg method — the map exists whenever a session
@@ -1221,18 +1779,41 @@ impl Session {
         self.map.source_span(node)
     }
 
-    /// The step-0 link index for THIS compile — `LinkIndex`'s doc says which half the web app reads.
+    /// The Core source nodes and initial λ text, spans, and nodes with empty `tm_owner` and `rxm_owner`: what the web
+    /// app reads, each leg's owner column coming with the leg (`tm_owner_for`, `rxm_owner_for`).
     ///
     /// BUILT ON DEMAND RATHER THAN CACHED, and called once per compile by the worker. Caching it
     /// would pay the print for every program including the ones nobody clicks into, and the caller
     /// already knows how often it wants one.
     ///
-    /// INFALLIBLE. Both halves are optional and `LinkIndex::build` is total over either absence, so a
-    /// declined leg yields an empty leg rather than an error — the same shape `SourceMap::build`
-    /// already has. There is nothing here for a caller to handle.
+    /// INFALLIBLE. `LinkIndex::build` is total over a declined λ leg, which yields empty columns rather than an
+    /// error — the same shape `SourceMap::build_base` already has. There is nothing here for a caller to handle.
+    pub fn base_link_index(&self, byte_budget: usize) -> LinkIndex {
+        LinkIndex::build(self.initial_lambda.as_ref(), None, &self.map, byte_budget, MAX_PRINT_DEPTH)
+    }
+
+    /// The step-0 link index for the default compile legs, reusing `base_link_index` and the default
+    /// legs' pre-encoded owner tables without rebuilding any map. Infallible, as that is: a declined leg's table is
+    /// empty.
     pub fn link_index(&self, byte_budget: usize) -> LinkIndex {
-        let program = self.tm.as_ref().ok().map(|(p, _, _, _)| p);
-        LinkIndex::build(self.initial_lambda.as_ref(), program, &self.map, byte_budget, MAX_PRINT_DEPTH)
+        let mut index = self.base_link_index(byte_budget);
+        if let Some(key) = &self.default_tm_key {
+            index.tm_owner = self.tm_owner_for(key).to_vec();
+        }
+        if let Some(key) = &self.default_rxm_key {
+            index.rxm_owner = self.rxm_owner_for(key).to_vec();
+        }
+        index
+    }
+
+    #[cfg(test)]
+    fn default_tm_entry(&self) -> Option<&TmEntry> {
+        self.tm_legs.get(self.default_tm_key.as_deref()?)
+    }
+
+    #[cfg(test)]
+    fn default_rxm_entry(&self) -> Option<&RxmEntry> {
+        self.rxm_legs.get(self.default_rxm_key.as_deref()?)
     }
 }
 
@@ -1286,7 +1867,7 @@ mod tests {
         assert!(c.diagnostics.is_empty(), "{:?}", c.diagnostics);
         let s = c.session.expect("the TM leg handles this program");
         assert!(s.lambda.is_err(), "the λ backend declines a closure over a `let mut`");
-        assert!(s.tm.is_ok(), "the TM backend does not");
+        assert!(s.default_tm_entry().expect("default tm").tm.is_ok(), "the TM backend does not");
     }
 
     // --- the λ leg ----------------------------------------------------------------------------
@@ -1395,6 +1976,57 @@ mod tests {
         assert!(msg.contains('9') && msg.contains('5'), "name both the index asked for and the count: {msg}");
     }
 
+    /// A key no leg is under is the caller's mistake, not the program's: both programs here lower, or say why not under
+    /// their own key, so an error that said they have no leg would be false.
+    #[test]
+    fn a_key_no_leg_is_under_is_named_rather_than_the_program_blamed() {
+        let mut s = Session::compile("1 + 2", EncodingKind::Unary).session.expect("compiles");
+        let rxm = s.ensure_rxm_for(View::Rxm, "-O2").expect("valid flags");
+        let tm = s.ensure_tm("-O2 --encoding binary").expect("valid flags");
+        assert_eq!((s.step_rxm_for(&rxm), s.step_tm_for(&tm)), (Ok(true), Ok(true)), "both legs run before the drop");
+        s.drop_rxm(&rxm);
+        s.drop_tm(&tm);
+        for key in [rxm.as_str(), "rxm:3f", tm.as_str(), "nonsense"] {
+            let rxm_errors = [
+                s.rxm_compile_capped_for(key).map(drop),
+                s.rxm_program_for(key).map(drop),
+                s.rxm_state_for(key, RXM_WHOLE).map(drop),
+                s.rxm_value_for(key).map(drop),
+                s.step_rxm_for(key).map(drop),
+                s.raise_rxm_cap_for(key, 1),
+                s.rewind_rxm_for(key),
+            ];
+            for error in rxm_errors {
+                let said = error.expect_err("no rxm leg is under this key").to_string();
+                assert_eq!(said, format!("no rxm leg for key {key}"));
+                assert_eq!(s.rxm_status_for(key).reason, said, "the status says the same");
+            }
+            let tm_errors = [
+                s.tm_compile_capped_for(key).map(drop),
+                s.tm_program_for(key).map(drop),
+                s.tm_state_for(key, 1).map(drop),
+                s.tape_slice_for(key, 0, 0, 1).map(drop),
+                s.tm_value_for(key).map(drop),
+                s.step_tm_for(key).map(drop),
+                s.raise_tm_cap_for(key, 1, 1),
+                s.rewind_tm_for(key),
+            ];
+            for error in tm_errors {
+                let said = error.expect_err("no TM leg is under this key").to_string();
+                assert_eq!(said, format!("no TM leg for key {key}"));
+                assert_eq!(s.tm_status_for(key).reason, said, "the status says the same");
+            }
+        }
+
+        let mut refused = Session::compile(&format!("[{}]", vec!["1"; 2048].join(", ")), EncodingKind::Unary)
+            .session
+            .expect("a refusal is a session");
+        let rxm = refused.ensure_rxm_for(View::Rxm, "").expect("valid flags");
+        let tm = refused.ensure_tm("").expect("valid flags");
+        assert_eq!(refused.step_rxm_for(&rxm), Err(SessionError::RxmAbsent), "a refused program's own key");
+        assert_eq!(refused.step_tm_for(&tm), Err(SessionError::TmAbsent), "a refused program's own key");
+    }
+
     /// `TmDecline::Overflow` is the arm reached when NO width up to the ceiling fits a value — a
     /// counter that runs away is the cheap way there, and it is distinct from `Lower`/`TooLarge`.
     #[test]
@@ -1402,7 +2034,11 @@ mod tests {
         let c = Session::compile("let mut n = 1; while n > 0 { n = n + 1; } n", EncodingKind::Unary);
         assert!(c.diagnostics.is_empty(), "the program is well-formed; only the encoding refuses it");
         let s = c.session.expect("a declined TM leg is still a session");
-        assert_eq!(s.tm.as_ref().err(), Some(&TmDecline::Overflow), "the encoding, not the lowering, refused");
+        assert_eq!(
+            s.default_tm_entry().expect("default tm").tm.as_ref().err(),
+            Some(&TmDecline::Overflow),
+            "the encoding, not the lowering, refused"
+        );
         let st = s.tm_status();
         assert!(!st.available);
         assert!(st.reason.contains("width"), "the reason must name what overflowed: {}", st.reason);
@@ -2000,9 +2636,9 @@ mod tests {
         assert_eq!(compile_rxm_capped("[1, 2, 3]", d).rxm_compile_capped(), Ok(false));
         for (src, caps, cap) in hard_cap_cases() {
             let s = compile_rxm_capped(src, caps);
-            let end = s.rxm.as_ref().map(|leg| &leg.end);
+            let end = s.default_rxm_entry().and_then(|e| e.leg.as_ref().ok()).map(|leg| &leg.end);
             assert!(
-                matches!(end, Ok(RxmEnd::Capped(c)) if *c == cap),
+                matches!(end, Some(RxmEnd::Capped(c)) if *c == cap),
                 "{cap:?}: the premise, compile's run stopped there"
             );
             assert_eq!(s.rxm_compile_capped(), Ok(false), "{cap:?}");
@@ -2157,9 +2793,10 @@ mod tests {
         .session
         .expect("compiles");
         let (_, last) = last_tm_frames(&mut s);
-        let (_, cursor, _, _) = s.tm.as_ref().expect("TM available");
+        let entry = s.default_tm_entry().expect("default tm");
+        let (_, cursor, _, _) = entry.tm.as_ref().expect("TM available");
         assert!(tm::is_overflow_guard(cursor.machine(), cursor.state()), "the premise: it halted in the guard");
-        let runs = tm::result_heap_runs(cursor.tapes(), &s.ty, &*s.kind.at(tm::MIN_FIELD_WIDTH));
+        let runs = tm::result_heap_runs(cursor.tapes(), &s.ty, &*entry.kind.at(tm::MIN_FIELD_WIDTH));
         assert!(!runs.is_empty(), "the premise: rr names a list");
         assert_eq!((last.result, s.tm_state(0).expect("TM available").result), (None, None));
     }
@@ -2175,17 +2812,19 @@ mod tests {
         assert_eq!((s.rxm_value(), s.tm_value()), (Ok(fun.clone()), Ok(fun)), "the premise: both legs read it");
         while s.step_rxm().expect("rxm available") {}
         let rr_only = RxmWindow { locals: 0, args: 0, frames: 0, cells: 0, boxes: 0, result: 64 };
-        let walked = RxmState::window(&s.rxm.as_ref().expect("rxm available").cursor, None, rr_only);
+        let rxm_entry = s.default_rxm_entry().expect("default rxm");
+        let walked = RxmState::window(&rxm_entry.leg.as_ref().expect("rxm available").cursor, None, rr_only);
         assert!(walked.result.is_some_and(|r| r.len == 5), "the premise: the walk reaches five cells");
         let st = s.rxm_state(rr_only).expect("rxm available");
         assert_eq!((st.result, st.cells.len()), (None, 1), "rr's cell alone");
-        let owner = s.map.rxm_owner(st.pc);
+        let owner = rxm_entry.rxm_map.rxm_owner(st.pc);
         assert!(owner.is_some(), "the premise: the halt has an owner");
         assert_eq!(st.source_node, owner, "the frame without the result's cells names its owner still");
 
         let last = last_tm_frames(&mut s).1;
-        let (_, cursor, _, _) = s.tm.as_ref().expect("TM available");
-        let runs = tm::result_heap_runs(cursor.tapes(), &s.ty, &*s.kind.at(tm::MIN_FIELD_WIDTH));
+        let tm_entry = s.default_tm_entry().expect("default tm");
+        let (_, cursor, _, _) = tm_entry.tm.as_ref().expect("TM available");
+        let runs = tm::result_heap_runs(cursor.tapes(), &s.ty, &*tm_entry.kind.at(tm::MIN_FIELD_WIDTH));
         assert!(!runs.is_empty(), "the premise: the TM's walk finds the list's cell");
         assert_eq!(last.result, None);
     }
@@ -2200,7 +2839,11 @@ mod tests {
             assert_eq!(s.rxm_value(), Ok(Decoded::Value { text: "<fn>".into() }), "{src}: the word marks");
             while s.step_rxm().expect("rxm available") {}
             let rr_only = RxmWindow { locals: 0, args: 0, frames: 0, cells: 0, boxes: 0, result: 64 };
-            let walked = RxmState::window(&s.rxm.as_ref().expect("rxm available").cursor, None, rr_only);
+            let walked = RxmState::window(
+                &s.default_rxm_entry().expect("default rxm").leg.as_ref().expect("rxm available").cursor,
+                None,
+                rr_only,
+            );
             assert_eq!(walked.result.map(|r| r.len), Some(walk), "{src}: the premise, the walk reaches the closure");
             let st = s.rxm_state(rr_only).expect("rxm available");
             assert_eq!((st.result, st.cells.len()), (None, 1), "{src}: rr's cell alone");
@@ -2215,8 +2858,9 @@ mod tests {
         let mut s = Session::compile("[|x| x, |y| y + 1]", EncodingKind::Unary).session.expect("compiles");
         assert_eq!(s.tm_value(), Ok(Decoded::Value { text: "[<fn>, <fn>]".into() }), "the word marks");
         let last = last_tm_frames(&mut s).1;
-        let (_, cursor, _, _) = s.tm.as_ref().expect("TM available");
-        let runs = tm::result_heap_runs(cursor.tapes(), &s.ty, &*s.kind.at(tm::MIN_FIELD_WIDTH));
+        let tm_entry = s.default_tm_entry().expect("default tm");
+        let (_, cursor, _, _) = tm_entry.tm.as_ref().expect("TM available");
+        let runs = tm::result_heap_runs(cursor.tapes(), &s.ty, &*tm_entry.kind.at(tm::MIN_FIELD_WIDTH));
         assert!(!runs.is_empty(), "the premise: the TM's walk finds the spine");
         assert_eq!((last.result, s.tm_state(0).expect("TM available").result), (None, None));
     }
@@ -2237,18 +2881,20 @@ mod tests {
         assert_eq!(s.rxm_value(), Ok(Decoded::TooLargeToPrint), "the premise: rxm decodes it and refuses the print");
         while s.step_rxm().expect("rxm available") {}
         let rr_only = RxmWindow { locals: 0, args: 0, frames: 0, cells: 0, boxes: 0, result: 64 };
-        let walked = RxmState::window(&s.rxm.as_ref().expect("rxm available").cursor, None, rr_only);
+        let rxm_entry = s.default_rxm_entry().expect("default rxm");
+        let walked = RxmState::window(&rxm_entry.leg.as_ref().expect("rxm available").cursor, None, rr_only);
         assert!(walked.result.is_some_and(|r| r.len == 46), "the premise: the walk reaches 46 cells");
         let st = s.rxm_state(rr_only).expect("rxm available");
         assert_eq!((st.result, st.cells.len()), (None, 1), "rr's cell alone");
-        let owner = s.map.rxm_owner(st.pc);
+        let owner = rxm_entry.rxm_map.rxm_owner(st.pc);
         assert!(owner.is_some(), "the premise: the halt has an owner");
         assert_eq!(st.source_node, owner, "the frame without the result's cells names its owner still");
 
         let last = last_tm_frames(&mut s).1;
         assert_eq!(s.tm_value(), Ok(Decoded::TooLargeToPrint), "the premise: the TM decodes it and refuses the print");
-        let (_, cursor, _, _) = s.tm.as_ref().expect("TM available");
-        let runs = tm::result_heap_runs(cursor.tapes(), &s.ty, &*s.kind.at(tm::MIN_FIELD_WIDTH));
+        let tm_entry = s.default_tm_entry().expect("default tm");
+        let (_, cursor, _, _) = tm_entry.tm.as_ref().expect("TM available");
+        let runs = tm::result_heap_runs(cursor.tapes(), &s.ty, &*tm_entry.kind.at(tm::MIN_FIELD_WIDTH));
         assert!(!runs.is_empty(), "the premise: the TM's walk finds the list's cells");
         assert_eq!(last.result, None);
     }
@@ -2453,7 +3099,11 @@ mod tests {
         let src = format!("[{}]", (0..2048).map(|i| i.to_string()).collect::<Vec<_>>().join(", "));
         let s = Session::compile(&src, EncodingKind::Unary).session.expect("a declined leg is still a session");
         assert!(!s.tm_status().available, "2048 elements must still be above the TM lowering guard");
-        assert_eq!(s.total_steps, None, "a program that never ran has no δ-count");
+        assert_eq!(
+            s.default_tm_entry().expect("default tm").total_steps,
+            None,
+            "a program that never ran has no δ-count"
+        );
         assert_eq!(s.tm_status().total_steps, None);
 
         // `Overflow`: the attempts DID run, and the field holds the last one's count.
@@ -2461,7 +3111,10 @@ mod tests {
             .session
             .expect("a declined leg is still a session");
         assert!(!s.tm_status().available, "no width up to the ceiling fits an unbounded counter");
-        assert!(s.total_steps.is_some(), "the overflowing attempt ran, and its count is real");
+        assert!(
+            s.default_tm_entry().expect("default tm").total_steps.is_some(),
+            "the overflowing attempt ran, and its count is real"
+        );
         assert_eq!(s.tm_status().total_steps, None, "but a declined leg still reports no length");
     }
 
@@ -2491,7 +3144,10 @@ mod tests {
         )
         .session
         .expect("a capped run yields a working session, which is the point of the HitCap arm");
-        assert!(matches!(s.run_end, RunEnd::NoHalt), "a capped compile reached no final configuration to record");
+        assert!(
+            matches!(s.default_tm_entry().expect("default tm").run_end, RunEnd::NoHalt),
+            "a capped compile reached no final configuration to record"
+        );
 
         while s.step_tm().expect("TM available") {}
         assert_eq!(s.tm_status().run, Some(RunStatus::Capped), "a spent budget is Capped, not Ended");
@@ -2539,7 +3195,7 @@ mod tests {
         s.raise_tm_cap(1_000_000, 0).expect("TM available");
         while s.step_tm().expect("TM available") {}
         assert_eq!(s.tm_status().run, Some(RunStatus::Ended));
-        let (_, cursor, _, _) = s.tm.as_ref().expect("TM available");
+        let (_, cursor, _, _) = s.default_tm_entry().expect("default tm").tm.as_ref().expect("TM available");
         let halted = &cursor.machine().states[cursor.state() as usize];
         assert!(
             halted.name == tm::build::OVERFLOW_STATE && !halted.accept,
@@ -2661,7 +3317,7 @@ mod tests {
 
         while s.step_tm().expect("TM available") {}
         assert_eq!(s.tm_status().run, Some(RunStatus::Ended));
-        let (_, cursor, _, _) = s.tm.as_ref().expect("TM available");
+        let (_, cursor, _, _) = s.default_tm_entry().expect("default tm").tm.as_ref().expect("TM available");
         assert!(tm::is_overflow_guard(cursor.machine(), cursor.state()), "the premise: it halted in the guard");
         assert_eq!(s.tm_state(0).expect("TM available").step, n, "the cursor's halt is the run compile performed");
         assert_eq!(s.tm_value(), pinned_overflow_at_4(), "at the halt");
@@ -2713,7 +3369,7 @@ mod tests {
         let n = st.total_steps.expect("the run compile performed has a length");
         while s.step_tm().expect("TM available") {}
         assert_eq!(s.tm_status().run, Some(RunStatus::Ended));
-        let (_, cursor, _, _) = s.tm.as_ref().expect("TM available");
+        let (_, cursor, _, _) = s.default_tm_entry().expect("default tm").tm.as_ref().expect("TM available");
         assert!(tm::is_overflow_guard(cursor.machine(), cursor.state()), "it halted in the guard");
         assert_eq!(s.tm_state(0).expect("TM available").step, n, "the cursor's halt is the run compile performed");
         assert_eq!(s.tm_value(), pinned_overflow_at_4(), "at the halt");
@@ -2759,7 +3415,7 @@ mod tests {
 
         s.raise_tm_cap(1_000_000, 0).expect("TM available");
         while s.step_tm().expect("TM available") {}
-        let (_, cursor, _, _) = s.tm.as_ref().expect("TM available");
+        let (_, cursor, _, _) = s.default_tm_entry().expect("default tm").tm.as_ref().expect("TM available");
         assert!(tm::is_overflow_guard(cursor.machine(), cursor.state()), "the premise: it halted in the guard");
         assert_eq!(s.tm_value(), pinned_overflow_at_4());
     }
@@ -2946,7 +3602,11 @@ mod tests {
     #[test]
     fn a_runaway_loop_caps_the_rxm_leg_on_steps_where_the_tm_declines() {
         let mut s = Session::compile(RUNAWAY, EncodingKind::Unary).session.expect("compiles");
-        assert_eq!(s.tm.as_ref().err(), Some(&TmDecline::Overflow), "the TM declines this program");
+        assert_eq!(
+            s.default_tm_entry().expect("default tm").tm.as_ref().err(),
+            Some(&TmDecline::Overflow),
+            "the TM declines this program"
+        );
         let st = s.rxm_status();
         assert_eq!((st.available, st.run, st.cap), (true, Some(RunStatus::Running), None));
         assert_eq!(st.total_steps, Some(tm::rxm::DEFAULT_CAPS.steps), "compile's run spent the whole step cap");
@@ -2964,7 +3624,11 @@ mod tests {
     fn a_program_the_tm_refuses_to_build_keeps_its_rxm_leg() {
         let src = vec!["1"; 34].join(" * ");
         let s = Session::compile(&src, EncodingKind::Unary).session.expect("compiles");
-        assert_eq!(s.tm.as_ref().err(), Some(&TmDecline::TooLarge), "the TM refuses this machine");
+        assert_eq!(
+            s.default_tm_entry().expect("default tm").tm.as_ref().err(),
+            Some(&TmDecline::TooLarge),
+            "the TM refuses this machine"
+        );
         let st = s.rxm_status();
         assert_eq!((st.available, st.total_steps), (true, Some(68)));
         assert_eq!(s.rxm_value(), Ok(Decoded::Value { text: "1".to_string() }));
@@ -2999,9 +3663,9 @@ mod tests {
         let fields = |c: tm::rxm::Caps| (c.steps, c.stack, c.heap, c.mem);
 
         let fact = Session::compile(fact_src, EncodingKind::Unary).session.expect("compiles");
-        let leg = fact.rxm.as_ref().expect("fact lowers");
+        let leg = fact.default_rxm_entry().expect("default rxm").leg.as_ref().expect("fact lowers");
         let input = fact.clif_input().expect("fact has an rxm leg");
-        assert_eq!(*input.program, *leg.source, "the program the rxm cursor runs");
+        assert_eq!(input.program, leg.source.program(), "the program the rxm cursor runs");
         assert_eq!(*input.ty, Ty::Int);
         assert_eq!(fields(input.caps), fields(defaults));
 
@@ -3129,7 +3793,7 @@ mod tests {
         assert!(s.step_rxm().expect("rxm available"), "the fault is a step");
         assert_eq!(frame(&s), (2, 1, None, None), "the fault's own frame");
         assert!(!s.step_rxm().expect("rxm available"), "and the run's last");
-        let cursor = &s.rxm.as_ref().expect("rxm available").cursor;
+        let cursor = &s.default_rxm_entry().expect("default rxm").leg.as_ref().expect("rxm available").cursor;
         assert_eq!(cursor.steps_taken(), 1, "the premise: the cursor completed one instruction");
         assert_eq!(s.rxm_status().total_steps, Some(2), "compile's run counts the fault");
 
@@ -3157,7 +3821,7 @@ mod tests {
             let mut s = compile_rxm_capped(src, caps);
             let stepped = run_rxm_out(&mut s);
             let st = s.rxm_state(RXM_WHOLE).expect("rxm available");
-            let cursor = &s.rxm.as_ref().expect("rxm available").cursor;
+            let cursor = &s.default_rxm_entry().expect("default rxm").leg.as_ref().expect("rxm available").cursor;
             assert_eq!((st.step, s.rxm_status().total_steps), (stepped, Some(stepped)), "{src} under {caps:?}");
             assert_eq!(cursor.steps_taken(), stepped, "the cursor's own count: {src} under {caps:?}");
         }
@@ -3169,7 +3833,12 @@ mod tests {
     fn a_fetch_past_the_end_of_the_rxm_program_is_a_step_of_its_own() {
         use redextape_core::tm::rxm::{Instr, Reg};
         let code = vec![Instr::Li(Reg::Loc(0), 0), Instr::Li(Reg::Loc(1), 0)];
-        let mut leg = RxmLeg::run(Rc::new(Program { code, labels: vec![] }), tm::rxm::DEFAULT_CAPS);
+        let lowered = Lowered {
+            origins: vec![0; code.len()],
+            program: Program { code, labels: vec![] },
+            synthetic: std::collections::BTreeSet::new(),
+        };
+        let mut leg = RxmLeg::run(SharedProgram(Rc::new(lowered)), tm::rxm::DEFAULT_CAPS);
         assert_eq!(leg.status().total_steps, Some(3), "two instructions and the fetch past them");
         let mut steps = 0;
         while leg.step() {
@@ -3277,9 +3946,11 @@ mod tests {
     fn the_rxm_leg_and_the_map_index_one_lowering_through_defunc() {
         let s = Session::compile(MAP, EncodingKind::Unary).session.expect("compiles");
         let listing = s.rxm_program().expect("rxm available").listing;
-        assert_eq!((listing.len(), &listing), (54, &s.map.tm_listing));
+        let tm_entry = s.default_tm_entry().expect("default tm");
+        let rxm_entry = s.default_rxm_entry().expect("default rxm");
+        assert_eq!((listing.len(), &listing), (54, &tm_entry.tm_map.tm_listing));
         let unowned: Vec<bool> = s.link_index(65_536).rxm_owner.iter().map(|o| *o < 0).collect();
-        let minted: Vec<bool> = s.map.rxm_owner.iter().map(Option::is_none).collect();
+        let minted: Vec<bool> = rxm_entry.rxm_map.rxm_owner.iter().map(Option::is_none).collect();
         assert_eq!((unowned.iter().filter(|u| **u).count(), &unowned), (17, &minted));
     }
 
@@ -3476,8 +4147,8 @@ mod tests {
     }
 
     /// **EVERY STATE THE RUN BILLS TO AN INSTRUCTION RESOLVES — ITS INSTRUCTION, AND FOR A FIRST-ORDER PROGRAM ITS
-    /// OWNER.** State names depend on the field width, so this holds only because `compile_at` builds its map at the
-    /// width the run fitted or was pinned to (its doc has the numbers for a map built at `MIN_FIELD_WIDTH`).
+    /// OWNER.** State names depend on the field width, so this holds only because `ensure_tm_with` builds a leg's map at
+    /// the width its run fitted or was pinned to.
     ///
     /// **THIS COUNTS RATHER THAN STEPPING UNTIL ONE STATE RESOLVES AN OWNER**, which a map built at
     /// `MIN_FIELD_WIDTH` passes with 47 of the sample's 121 billed states unresolved: the authority is
@@ -3525,15 +4196,17 @@ mod tests {
             if let Some(w) = pin {
                 assert_eq!(program.width, w, "{src} {kind:?}: the pin is the width");
             }
+            let tm_entry = s.default_tm_entry().expect("default tm");
             if src == overflows {
-                assert!(matches!(s.run_end, RunEnd::Overflowed), "the premise: kept although it overflowed");
+                assert!(matches!(tm_entry.run_end, RunEnd::Overflowed), "the premise: kept although it overflowed");
             }
 
-            let (rxm, first_order) = match tm::lower_rxm(&s.core) {
+            let (rxm, first_order) = match tm::lower_rxm(s.prepared.core()) {
                 Ok(p) => (p, true),
-                Err(tm::LowerError::Unsupported { .. }) => {
-                    (tm::lower_rxm(&tm::defunc(&s.core).expect("defunc")).expect("lowers after defunc"), false)
-                }
+                Err(tm::LowerError::Unsupported { .. }) => (
+                    tm::lower_rxm(&tm::defunc(s.prepared.core()).expect("defunc")).expect("lowers after defunc"),
+                    false,
+                ),
                 Err(e) => panic!("{src}: the fixture lowers: {e:?}"),
             };
             let (machine, origins) = tm::lower_tm_mapped(&rxm, &*kind.at(program.width)).expect("the fixture lays out");
@@ -3541,7 +4214,7 @@ mod tests {
             let (mut billed, mut owned) = (0, 0);
             for (s_id, (state, origin)) in program.states.iter().zip(&origins).enumerate() {
                 assert_eq!(state.instr, *origin, "{src} {kind:?}: state {s_id} ({})", state.name);
-                let has_owner = s.map.tm_owner(&state.name).is_some();
+                let has_owner = tm_entry.tm_map.tm_owner(&state.name).is_some();
                 assert!(
                     !has_owner || origin.is_some(),
                     "{src} {kind:?}: state {s_id} ({}) owned, unbilled",
@@ -3562,7 +4235,7 @@ mod tests {
             if !first_order {
                 assert!(owned > 0 && owned < billed, "{src} {kind:?}: {owned} of {billed} owned through defunc");
             }
-            assert_eq!(program.listing, s.map.tm_listing, "{src} {kind:?}");
+            assert_eq!(program.listing, tm_entry.tm_map.tm_listing, "{src} {kind:?}");
             assert_eq!(program.listing.len(), rxm.code.len(), "{src} {kind:?}: one line per instruction");
             assert_eq!(program.labels, rxm.labels, "{src} {kind:?}");
         }
@@ -3603,5 +4276,259 @@ mod tests {
                 s.rxm_value()
             );
         }
+    }
+
+    const FACT: &str = include_str!("../../../web/src/examples/fact.rxt");
+
+    /// **THE FRONT END RUNS ONCE, HOWEVER MANY FLAG SETS ARE OPEN**: a second run would build an equal `Core` with
+    /// equal node ids, so only the count tells it from the first.
+    #[test]
+    fn one_core_serves_four_flag_sets_without_rebuilding_core() {
+        let front_ends = FRONT_ENDS.with(std::cell::Cell::get);
+        let c = Session::compile_core_with_caps(
+            Language::Redextape,
+            Options::default(),
+            FACT,
+            tm::TM_DEFAULT_CAPS,
+            tm::rxm::DEFAULT_CAPS,
+        );
+        assert!(c.diagnostics.is_empty(), "{:?}", c.diagnostics);
+        let mut s = c.session.expect("FACT compiles");
+        assert_eq!(s.lowering_count(), 0);
+
+        let lines = ["", "-O1", "-O2", "-O2 --no-opt dce"];
+        let keys: Vec<String> = lines
+            .iter()
+            .map(|line| s.ensure_rxm_for(redextape_core::flags::View::Rxm, line).expect("valid flags"))
+            .collect();
+        let unique: std::collections::BTreeSet<&str> = keys.iter().map(String::as_str).collect();
+        assert_eq!(unique.len(), 4, "four flag sets produce four distinct keys: {keys:?}");
+        assert_eq!(s.lowering_count(), 4);
+        for line in lines {
+            s.ensure_tm(&format!("{line} --encoding binary")).expect("valid flags");
+        }
+        assert_eq!(s.tm_legs.len(), 4, "a TM leg for each flag set too");
+        assert_eq!(s.lowering_count(), 4, "each on the lowering its rxm leg has");
+        assert_eq!(FRONT_ENDS.with(std::cell::Cell::get) - front_ends, 1, "one front end for all eight legs");
+
+        let o0_prog = s.rxm_program_for(&keys[0]).expect("O0 rxm program");
+        let o2_prog = s.rxm_program_for(&keys[2]).expect("O2 rxm program");
+        assert_ne!(o0_prog.listing, o2_prog.listing, "O2 must differ from O0 on FACT");
+
+        for key in [&keys[0], &keys[2]] {
+            let owners = s.rxm_owner_for(key);
+            assert!(owners.iter().any(|&o| o >= 0), "{key}: expected owned instructions");
+            for &owner in owners {
+                if owner >= 0 {
+                    let node = NodeId::try_from(owner).expect("non-negative i32 fits NodeId");
+                    assert!(s.source_span(node).is_some(), "{key}: owner node {node} must resolve");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dropping_one_consumer_keeps_shared_lowering_until_last_drops() {
+        let mut s = Session::compile_core_with_caps(
+            Language::Redextape,
+            Options::default(),
+            FACT,
+            tm::TM_DEFAULT_CAPS,
+            tm::rxm::DEFAULT_CAPS,
+        )
+        .session
+        .expect("FACT compiles");
+
+        let o2 = tm::OptConfig::for_level(tm::OptLevel::O2);
+        let rxm_key = s.ensure_rxm_for(redextape_core::flags::View::Rxm, "-O2").expect("valid rxm flags");
+        let tm_key = s.ensure_tm("-O2 --encoding binary").expect("valid tm flags");
+        assert_eq!(s.lowering_count(), 1);
+        assert!(s.prepared.lowered_for(o2).is_some(), "O2 lowering is cached in Prepared");
+
+        s.drop_rxm(&rxm_key);
+        assert_eq!(s.lowering_count(), 1, "TM still holds the O2 lowering");
+        assert!(s.prepared.lowered_for(o2).is_some(), "TM still holds the O2 lowering in Prepared");
+        assert_eq!(s.step_tm_for(&tm_key), Ok(true), "TM still steps after rxm drops");
+
+        s.drop_tm(&tm_key);
+        assert_eq!(s.lowering_count(), 0, "dropping last consumer evicts the O2 lowering");
+        assert!(s.prepared.lowered_for(o2).is_none(), "dropping last consumer must evict O2 from Prepared");
+    }
+
+    #[test]
+    fn tm_live_frames_owner_matches_live_locs_machine() {
+        let mut s = Session::compile_core_with_caps(
+            Language::Redextape,
+            Options::default(),
+            FACT,
+            tm::TM_DEFAULT_CAPS,
+            tm::rxm::DEFAULT_CAPS,
+        )
+        .session
+        .expect("FACT compiles");
+
+        let o2 = tm::OptConfig::for_level(tm::OptLevel::O2);
+        assert_eq!(o2.frame_mode(), tm::FrameMode::LiveLocs);
+        let key = s.ensure_tm("-O2 --encoding binary").expect("valid tm flags");
+        let owners = s.tm_owner_for(&key);
+        let prog = s.tm_program_for(&key).expect("O2 binary TM builds");
+        assert_eq!(owners.len(), prog.states.len());
+        assert!(owners.iter().any(|&o| o >= 0), "expected at least one owned TM state");
+
+        let lowered = s.prepared.lowered_for(o2).expect("O2 cached").expect("O2 lowers");
+        let enc = EncodingKind::Binary.at(prog.width);
+        let full_map = build_tm_map(lowered, &*enc, tm::FrameMode::FullBank);
+        let full_owners = encode_tm_owners(&prog, &full_map.tm_name_to_node);
+        assert_ne!(owners, full_owners.as_slice(), "FullBank map must disagree with LiveLocs machine owners");
+
+        // The states each instruction billed, from the lowering itself: neither the names the leg's map is keyed by nor
+        // the owners read through them.
+        let (machine, billed) =
+            tm::lower_tm_mapped_with(&lowered.program, &*enc, tm::FrameMode::LiveLocs).expect("the machine lays out");
+        assert_eq!(machine.states.len(), prog.states.len());
+        let mut owned = 0usize;
+        let views = prog.states.iter().zip(owners);
+        for ((state, instr), (shown, &owner)) in machine.states.iter().zip(&billed).zip(views) {
+            assert_eq!(shown.name, state.name, "the leg's machine is the `LiveLocs` one");
+            assert_eq!(shown.instr, *instr, "the instruction state {} bills", state.name);
+            let origin = instr.map(|i| lowered.origins[i]).filter(|node| !lowered.synthetic.contains(node));
+            let want = origin.map_or(-1, |node| i32::try_from(node).expect("FACT's ids fit an i32"));
+            assert_eq!(owner, want, "the owner of state {}, which bills {instr:?}", state.name);
+            if let Some(node) = origin {
+                owned += 1;
+                assert!(s.source_span(node).is_some(), "TM owner node {node} must resolve");
+            }
+        }
+        assert!(owned > 0, "expected billed states with a source node on FACT");
+    }
+
+    #[test]
+    fn ensure_rxm_for_accepts_clif_asm_llvm_flags_and_shares_opt_config() {
+        let mut s = Session::compile_core_with_caps(
+            Language::Redextape,
+            Options::default(),
+            FACT,
+            tm::TM_DEFAULT_CAPS,
+            tm::rxm::DEFAULT_CAPS,
+        )
+        .session
+        .expect("FACT compiles");
+
+        let clif_key =
+            s.ensure_rxm_for(redextape_core::flags::View::Clif, "-O2 --cranelift-opt none").expect("clif flags");
+        let asm_key = s.ensure_rxm_for(redextape_core::flags::View::Asm, "-O2 --target arm64").expect("asm flags");
+        let llvm_key = s.ensure_rxm_for(redextape_core::flags::View::Llvm, "-O2").expect("llvm flags");
+        assert_eq!(clif_key, asm_key);
+        assert_eq!(clif_key, llvm_key);
+        assert_eq!(s.lowering_count(), 1);
+        assert!(s.clif_input_for(&clif_key).is_some());
+        let refused =
+            s.ensure_rxm_for(redextape_core::flags::View::Tm, "").expect_err("no rxm lowering backs a tm view");
+        assert_eq!(refused.to_string(), "ensureRxmFor does not accept view \"tm\"");
+    }
+
+    /// The leg's cursor, before and after a rewind, and `clif_input_for` run the `Program` in `Prepared`'s cache, not a
+    /// copy of it.
+    #[test]
+    fn an_rxm_leg_runs_the_program_its_cached_lowering_holds() {
+        let mut s = Session::compile_core_with_caps(
+            Language::Redextape,
+            Options::default(),
+            FACT,
+            tm::TM_DEFAULT_CAPS,
+            tm::rxm::DEFAULT_CAPS,
+        )
+        .session
+        .expect("FACT compiles");
+        let key = s.ensure_rxm_for(redextape_core::flags::View::Rxm, "-O2").expect("valid flags");
+        let o2 = tm::OptConfig::for_level(tm::OptLevel::O2);
+        let cached: &Program = &s.prepared.lowered_for(o2).expect("O2 cached").expect("O2 lowers").program;
+        let run: &Program = s.clif_input_for(&key).expect("rxm available").program;
+        assert!(std::ptr::eq(cached, run), "one program in memory, not two equal ones");
+
+        // The cursor hands no program out, so its share of the cached one is counted.
+        let holders = |s: &Session| Rc::strong_count(&rxm_leg(&s.rxm_legs, &key).expect("the leg ran").1.source.0);
+        assert_eq!(holders(&s), 3, "the cache, the leg and its cursor");
+        assert!(s.step_rxm_for(&key).expect("the leg steps"), "precondition: a step to rewind");
+        s.rewind_rxm_for(&key).expect("the leg rewinds");
+        assert_eq!(holders(&s), 3, "the cache, the leg and the cursor the rewind opened");
+    }
+
+    /// `None` is auto on the wire, so a pinned width it cannot carry has to be an error.
+    #[test]
+    fn a_pinned_width_too_wide_for_the_wire_is_refused_not_read_as_auto() {
+        assert_eq!(wire_width(None), Ok(None));
+        assert_eq!(wire_width(Some(FieldWidth::Auto)), Ok(None));
+        for w in FIELD_WIDTHS {
+            assert_eq!(wire_width(Some(FieldWidth::Pinned(w))), Ok(Some(u32::try_from(w).expect("a pinnable width"))));
+        }
+        let wide = usize::try_from(u64::from(u32::MAX) + 1).expect("the native tests run on 64 bits");
+        let refused = FlagError::BadValue { flag: "--field-width", value: wide.to_string() };
+        assert_eq!(wire_width(Some(FieldWidth::Pinned(wide))), Err(refused));
+    }
+
+    #[test]
+    fn parse_view_flags_returns_canonical_keys_and_structured_errors() {
+        use redextape_core::flags::{CraneliftOpt, MAX_LINE_BYTES, Target};
+        use redextape_core::tm::{OptConfig, OptLevel};
+
+        let o2 = OptConfig::for_level(OptLevel::O2);
+        let o2_bits = o2.bits();
+        let rxm_o2 = redextape_core::flags::rxm_key(o2);
+
+        let check_ok = |view, line| match parse_view_flags(view, line) {
+            ParsedViewFlags::Ok(ok) => ok,
+            other => panic!("{view} {line:?} failed: {other:?}"),
+        };
+        let rxm = check_ok("rxm", "-O2");
+        assert_eq!((rxm.key.as_str(), rxm.rxm_key.as_str(), rxm.opt_bits), (rxm_o2.as_str(), rxm_o2.as_str(), o2_bits));
+        assert_eq!((rxm.encoding, rxm.field_width), (None, None));
+
+        let tm = check_ok("tm", "-O2 --encoding binary --field-width 16");
+        assert_eq!(tm.key, format!("tm:{o2_bits:x}:binary:16"));
+        assert_eq!(tm.rxm_key, rxm_o2);
+        assert_eq!((tm.encoding, tm.field_width), (Some("binary"), Some(16)));
+
+        let tm_auto = check_ok("tm", "--field-width auto");
+        assert_eq!(tm_auto.field_width, None);
+
+        let clif = check_ok("clif", "-O2 --cranelift-opt none");
+        assert_eq!(clif.key, format!("clif:{o2_bits:x}:{}", CraneliftOpt::None.name()));
+        assert_eq!(clif.rxm_key, rxm_o2);
+        assert_eq!(clif.cranelift, "none");
+
+        let llvm = check_ok("llvm", "-O2");
+        assert_eq!((llvm.key.as_str(), llvm.rxm_key.as_str()), (rxm_o2.as_str(), rxm_o2.as_str()));
+
+        let asm = check_ok("asm", "-O2 --target arm64");
+        assert_eq!(asm.key, format!("asm:{o2_bits:x}:{}:{}", CraneliftOpt::Speed.name(), Target::Arm64.name()));
+        assert_eq!(asm.rxm_key, rxm_o2);
+        assert_eq!(asm.target, "arm64");
+
+        let check_err = |view, line| match parse_view_flags(view, line) {
+            ParsedViewFlags::Err(err) => err.error,
+            other => panic!("{view} {line:?} unexpectedly succeeded: {other:?}"),
+        };
+        assert!(matches!(check_err("rxm", "--bogus"), FlagErrorKind::Unknown { token } if token == "--bogus"));
+        assert!(matches!(
+            check_err("rxm", "--encoding binary"),
+            FlagErrorKind::NotTaken { flag: "--encoding", view: "rxm" }
+        ));
+        assert!(matches!(check_err("tm", "--encoding"), FlagErrorKind::MissingValue { flag: "--encoding" }));
+        assert!(matches!(
+            check_err("tm", "--encoding ternary"),
+            FlagErrorKind::BadValue { flag: "--encoding", value } if value == "ternary"
+        ));
+        assert!(matches!(
+            check_err("tm", "--encoding unary --encoding binary"),
+            FlagErrorKind::Repeated { flag: "--encoding" }
+        ));
+        assert!(matches!(
+            check_err("rxm", "-O2 --optimize"),
+            FlagErrorKind::Conflict { first: "-O", second: "--optimize" }
+        ));
+        let too_long = " ".repeat(MAX_LINE_BYTES + 1);
+        assert!(matches!(check_err("rxm", &too_long), FlagErrorKind::TooLong));
+        assert!(matches!(check_err("bogus", ""), FlagErrorKind::UnknownView { view } if view == "bogus"));
     }
 }

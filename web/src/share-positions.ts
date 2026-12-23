@@ -1,3 +1,4 @@
+import { legOfKey } from './flag-keys'
 import { n } from './format'
 import { LEG_NAME, LEGS } from './legs'
 import { type PaneKind, VIEW_LEG } from './panes'
@@ -193,7 +194,10 @@ export class LinkPositions {
         // leg is going to the step it shows until its first chunk came.
         for (const leg of LEGS) {
           const step = this.#held[leg]
-          if (step !== undefined && step > 0 && reply.statuses[leg].available) this.#deps.legOf(leg).pending = step
+          const available = Object.entries(reply.statuses).some(
+            ([key, status]) => legOfKey(key) === leg && status.available,
+          )
+          if (step !== undefined && step > 0 && available) this.#deps.legOf(leg).pending = step
         }
         this.#held = {}
         return

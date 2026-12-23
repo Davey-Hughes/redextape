@@ -1,17 +1,23 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AsmState } from '../../src/asm-view'
+import { DEFAULT_ASM_CONFIG } from '../../src/asm-view'
 import type { ControlState } from '../../src/controls'
+import { DEFAULT_RXM_KEY, defaultAsmKey, defaultClifKey, defaultTmKey, LAMBDA_KEY } from '../../src/flag-keys'
 import { LEGS } from '../../src/legs'
 import type { LinkWiring } from '../../src/link-wiring'
-import type { RecordEnd } from '../../src/protocol'
+import { createPlayer } from '../../src/player'
+import type { LegFrame, RecordEnd } from '../../src/protocol'
 import { SessionClient } from '../../src/session-client'
 import type { LegState, PaneView, Session, SessionLegs } from '../../src/sessions'
 import {
+  createSession,
+  defaultLegKey,
   freshLeg,
   holdAsmLeg,
   holdClifLeg,
   legControlState,
   PaneSlot,
+  rekeyLeg,
   resetLegs,
   rewindLeg,
   startRun,
@@ -19,6 +25,7 @@ import {
 import { createTransport } from '../../src/transport'
 import type { ClifState, LambdaState, RxmState, TmState } from '../../src/types'
 import { FACT_95 } from './clif-frames'
+import { clock } from './frame-clock'
 import { legState } from './leg-fixture'
 import { frameOf } from './rxm-fixtures'
 import { fakeClient, fakePort, lambdaFrame, noRepaint, noSessionReply, paint } from './session-fixtures'
@@ -37,9 +44,13 @@ import { tmFrame } from './tm-machines'
  * The program's session, its legs seeded with the frames given, and with any client or leg `own` gives in place of
  * the one it would build.
  */
+const TM_KEY = defaultTmKey('unary', null)
+const CLIF_KEY = defaultClifKey('as-built')
+const ASM_KEY = defaultAsmKey(DEFAULT_ASM_CONFIG)
+
 function session(
   opts: { lambda?: string[]; rxm?: number[]; tm?: number[] } = {},
-  own: { client?: SessionClient; legs?: Partial<SessionLegs> } = {},
+  own: { client?: SessionClient; legs?: Partial<Record<string, LegState<unknown>>> } = {},
 ): Session {
   const lambda = legState<LambdaState>(true, 1_000_000)
   for (const [i, text] of (opts.lambda ?? []).entries()) lambda.hist.push(lambdaFrame(text, i), 1)
@@ -47,21 +58,17 @@ function session(
   for (const [i, pc] of (opts.rxm ?? []).entries()) rxm.hist.push(frameOf({ step: i, pc }), 1)
   const tm = legState<TmState>(true, 1_000_000)
   for (const s of opts.tm ?? []) tm.hist.push(tmFrame(s, 0, '_'), 1)
-  // NO MACHINE ON ANY OF THEM. `Session.programs.tm` is retained from a `compiled` reply, and this file drives the
-  // slots and the legs rather than the reply switch — `tests/node/replies.test.ts` is where the retention itself is
-  // asserted.
-  return {
-    client: own.client ?? fakeClient(),
-    legs: {
-      lambda,
-      rxm,
-      tm,
-      clif: legState<ClifState>(true, 1_000_000),
-      asm: legState<AsmState>(true, 1_000_000),
-      ...own.legs,
-    },
-    programs: { rxm: null, tm: null, clif: null, asm: null },
+  const legs: SessionLegs = new Map<string, LegState<LegFrame[keyof LegFrame]>>([
+    [LAMBDA_KEY, lambda],
+    [DEFAULT_RXM_KEY, rxm],
+    [TM_KEY, tm],
+    [CLIF_KEY, legState<ClifState>(true, 1_000_000)],
+    [ASM_KEY, legState<AsmState>(true, 1_000_000)],
+  ])
+  for (const [key, leg] of Object.entries(own.legs ?? {})) {
+    if (leg !== undefined) legs.set(key, leg as LegState<LambdaState | RxmState | TmState | ClifState | AsmState>)
   }
+  return createSession(own.client ?? fakeClient(), { legs })
 }
 
 /** A `PaneView` that records its render calls instead of touching a DOM. */
@@ -103,7 +110,23 @@ describe('PaneSlot', () => {
     const s = session({ rxm: [4] })
     const llvm = new PaneSlot('rxm', 'llvm')
     expect([llvm.leg, llvm.kind]).toEqual(['rxm', 'llvm'])
-    expect(llvm.resolve(s)).toBe(s.legs.rxm)
+    expect(llvm.resolve(s)).toBe(s.leg(DEFAULT_RXM_KEY))
+  })
+
+  it('pane_slots_share_a_leg_for_equal_keys_and_separate_for_distinct_keys', () => {
+    const s = session()
+    const rxmA = new PaneSlot('rxm', 'rxm', 'rxm:0')
+    const rxmB = new PaneSlot('rxm', 'rxm', 'rxm:0')
+    const rxmOpt = new PaneSlot('rxm', 'rxm', 'rxm:1f')
+    const llvmOpt = new PaneSlot('rxm', 'llvm', 'rxm:1f')
+
+    expect(rxmA.key).toBe('rxm:0')
+    expect(rxmA.rxmKey).toBe('rxm:0')
+    expect(rxmA.resolve(s)).toBe(rxmB.resolve(s))
+    expect(rxmOpt.resolve(s)).not.toBe(rxmA.resolve(s))
+    expect(llvmOpt.resolve(s)).toBe(rxmOpt.resolve(s))
+    expect(llvmOpt.key).toBe('rxm:1f')
+    expect(llvmOpt.rxmKey).toBe('rxm:1f')
   })
 
   // `controlState`'s output is the slot's job (so this test and the app share one implementation), so
@@ -115,7 +138,7 @@ describe('PaneSlot', () => {
     const paneL = recorder<LambdaState>()
     const paneT = recorder<TmState>()
 
-    s.legs.lambda.hist.seek(1)
+    s.leg<'lambda'>(LAMBDA_KEY).hist.seek(1)
     paint(s, lambda, paneL.view)
     paint(s, tm, paneT.view)
 
@@ -127,14 +150,14 @@ describe('PaneSlot', () => {
 describe('resetLegs', () => {
   it('clears every leg the session has, stops its playback and puts its epoch back to 0', () => {
     const e = session({ lambda: ['a', 'b'], tm: [0, 1] })
-    const lambdaLeg = e.legs.lambda
-    const tmLeg = e.legs.tm
+    const lambdaLeg = e.leg<'lambda'>(LAMBDA_KEY)
+    const tmLeg = e.leg<'tm'>(TM_KEY)
     lambdaLeg.done = 'ended'
     lambdaLeg.playing = true
     lambdaLeg.epoch = 2
     tmLeg.epoch = 1
 
-    resetLegs(e.legs, {}, 'not compiled')
+    resetLegs(e.legs, new Map(), 'not compiled')
 
     expect(lambdaLeg.hist.length).toBe(0)
     expect(tmLeg.hist.length).toBe(0)
@@ -151,19 +174,19 @@ describe('resetLegs', () => {
    */
   it('clears every leg, rxm included, and gives each the status its reply sent', () => {
     const e = session({ lambda: ['a'], rxm: [0, 1, 2], tm: [0] })
-    const rxmLeg = e.legs.rxm
+    const rxmLeg = e.leg<'rxm'>(DEFAULT_RXM_KEY)
     rxmLeg.done = 'capped'
     rxmLeg.playing = true
     rxmLeg.epoch = 3
 
-    resetLegs(e.legs, { rxm: { available: false, reason: 'lowering failed' } }, 'not compiled')
+    resetLegs(e.legs, new Map([[DEFAULT_RXM_KEY, { available: false, reason: 'lowering failed' }]]), 'not compiled')
 
     expect(rxmLeg.hist.length).toBe(0)
     expect(rxmLeg.done).toBe(null)
     expect(rxmLeg.playing).toBe(false)
     expect(rxmLeg.epoch).toBe(0)
     expect(rxmLeg.status).toEqual({ available: false, reason: 'lowering failed' })
-    expect(e.legs.lambda.status).toEqual({ available: false, reason: 'not compiled' })
+    expect(e.leg(LAMBDA_KEY).status).toEqual({ available: false, reason: 'not compiled' })
   })
 
   it('holds clif and asm legs across recompile when named in hold', () => {
@@ -183,13 +206,13 @@ describe('resetLegs', () => {
     asm.epoch = 1
 
     resetLegs(
-      session({}, { legs: { clif, asm } }).legs,
-      {
-        clif: { available: true, reason: '' },
-        asm: { available: false, reason: 'rxm failed' },
-      },
+      session({}, { legs: { [CLIF_KEY]: clif, [ASM_KEY]: asm } }).legs,
+      new Map([
+        [CLIF_KEY, { available: true, reason: '' }],
+        [ASM_KEY, { available: false, reason: 'rxm failed' }],
+      ]),
       '',
-      new Set(['clif', 'asm']),
+      new Set([CLIF_KEY, ASM_KEY]),
     )
 
     expect(clif.hist.length).toBe(1)
@@ -271,17 +294,17 @@ describe('▶, ⏭, ⏵, ◀ and ↺ on a leg', () => {
     for (let i = 0; i < 6; i += 1) tm.hist.push(tmFrame(0, i, '_'), 1)
     tm.done = done
     const gen = client.supersede()
-    port.deliver({ kind: 'frames', leg: 'tm', gen, epoch: 0, frames: [], done: null })
+    port.deliver({ kind: 'frames', key: 'tm:0:unary:auto', leg: 'tm', gen, epoch: 0, frames: [], done: null })
     tm.gen = gen
-    const on = stepTransport(session({}, { client, legs: { tm } })).events(new PaneSlot('tm'))
+    const on = stepTransport(session({}, { client, legs: { [TM_KEY]: tm } })).events(new PaneSlot('tm'))
     const chunk = (): void => {
       for (let i = 0; i < 256; i += 1) tm.hist.push(tmFrame(0, i, '_'), 1)
     }
     const state = () => legControlState(client, tm)
     return { port, client, tm, on, chunk, state }
   }
-  const RUN = { kind: 'run', gen: 1, leg: 'tm', epoch: 0, to: null }
-  const STOP = { kind: 'stop', gen: 1, leg: 'tm', epoch: 0 }
+  const RUN = { kind: 'run', gen: 1, key: TM_KEY, epoch: 0, to: null }
+  const STOP = { kind: 'stop', gen: 1, key: TM_KEY, epoch: 0 }
 
   it('▶ at the newest step of a run still recording owes one step and asks for nothing: a chunk moves the head one', () => {
     const { port, tm, on, chunk } = setup(null)
@@ -296,7 +319,7 @@ describe('▶, ⏭, ⏵, ◀ and ↺ on a leg', () => {
     const { port, tm, on, chunk } = setup('capped')
     tm.hist.seek(5)
     on.forward()
-    expect(port.sent).toEqual([{ kind: 'extend', gen: 1, leg: 'tm', epoch: 0 }])
+    expect(port.sent).toEqual([{ kind: 'extend', gen: 1, key: TM_KEY, epoch: 0 }])
     chunk()
     expect(tm.hist.currentStep).toBe(6)
   })
@@ -408,7 +431,7 @@ describe('▶, ⏭, ⏵, ◀ and ↺ on a leg', () => {
   it('a reset ends a run', () => {
     const { tm, on, chunk, state } = setup(null)
     on.toNewest()
-    resetLegs(session({}, { legs: { tm } }).legs, { tm: { available: true, reason: '' } })
+    resetLegs(session({}, { legs: { [TM_KEY]: tm } }).legs, new Map([[TM_KEY, { available: true, reason: '' }]]))
     expect({ running: tm.running, control: state().running }).toEqual({ running: false, control: false })
     chunk()
     expect(tm.hist.currentStep).toBe(0)
@@ -426,11 +449,11 @@ describe('⏭ and ▶ on a held CLIF leg', () => {
     const client = new SessionClient(port, () => undefined, noRepaint)
     const clif = legState<ClifState>(true, 1_000_000)
     const gen = client.supersede()
-    port.deliver({ kind: 'frames', leg: 'clif', gen, epoch: 0, frames: [], done: null })
+    port.deliver({ kind: 'frames', key: 'clif:0:none', leg: 'clif', gen, epoch: 0, frames: [], done: null })
     clif.gen = gen
     for (let i = 0; i < 3; i += 1) clif.hist.push(FACT_95, 1)
     holdClifLeg(clif, undefined)
-    const on = stepTransport(session({}, { client, legs: { clif } })).events(new PaneSlot('clif'))
+    const on = stepTransport(session({}, { client, legs: { [CLIF_KEY]: clif } })).events(new PaneSlot('clif'))
     const state = () => legControlState(client, clif)
     return { port, client, clif, on, state }
   }
@@ -459,7 +482,15 @@ describe('⏭ and ▶ on a held CLIF leg', () => {
       if (phase === 'awaiting') clif.runAfterHold = true
       const nextGen = client.supersede()
       if (phase === 'after-compiled') {
-        port.deliver({ kind: 'frames', leg: 'clif', gen: nextGen, epoch: 0, frames: [], done: null })
+        port.deliver({
+          kind: 'frames',
+          key: 'clif:0:none',
+          leg: 'clif',
+          gen: nextGen,
+          epoch: 0,
+          frames: [],
+          done: null,
+        })
         expect(client.awaitingRun, 'precondition: compiled cleared awaitingRun').toBe(false)
       }
       expect({ recompiling: state().recompiling, canToNewest: state().canToNewest }).toEqual({
@@ -506,7 +537,7 @@ describe('startRun', () => {
     const client = new SessionClient(port, () => undefined, noRepaint)
     const clif = legState<ClifState>(true, 1_000_000)
     const gen = client.supersede()
-    port.deliver({ kind: 'frames', leg: 'clif', gen, epoch: 0, frames: [], done: null })
+    port.deliver({ kind: 'frames', key: 'clif:0:none', leg: 'clif', gen, epoch: 0, frames: [], done: null })
     clif.gen = gen
     for (let i = 0; i < 3; i += 1) clif.hist.push(FACT_95, 1)
     const runs = () => port.sent.filter((m) => m.kind === 'run')
@@ -523,7 +554,7 @@ describe('startRun', () => {
     const { client, clif, gen, runs, reports, report } = setup()
     expect(startRun(clif, 'clif', client, 7, report)).toBe(true)
     expect({ runs: runs(), running: clif.running, head: clif.hist.head, reports }).toEqual({
-      runs: [{ kind: 'run', gen, leg: 'clif', epoch: 0, to: 7 }],
+      runs: [{ kind: 'run', gen, key: 'clif', epoch: 0, to: 7 }],
       running: true,
       head: 2,
       reports: [{ runs: 1, head: 2 }],
@@ -588,7 +619,7 @@ describe('freshLeg', () => {
 
 describe('rewindLeg', () => {
   it('raises the epoch by one and empties the ring and its end', () => {
-    const tm = session({ tm: [0, 1, 2] }).legs.tm
+    const tm = session({ tm: [0, 1, 2] }).leg<'tm'>(TM_KEY)
     tm.done = 'capped'
     tm.epoch = 2
 
@@ -622,7 +653,7 @@ describe('rewindLeg', () => {
   it('reads as recording from step 0 with its ring empty, where an empty leg at epoch 0 reads not run', () => {
     const source = session({ tm: [0, 1, 2] })
     const unrun = session({ tm: [] })
-    const tm = source.legs.tm
+    const tm = source.leg<'tm'>(TM_KEY)
     tm.done = 'ended'
     tm.total = 5_000_000
     tm.totalCapped = true
@@ -635,7 +666,7 @@ describe('rewindLeg', () => {
       waiting: false,
       stepText: 'step 0 of 5,000,000+ …',
     })
-    expect(legControlState(unrun.client, unrun.legs.tm).stepText).toBe('not run')
+    expect(legControlState(unrun.client, unrun.leg<'tm'>(TM_KEY)).stepText).toBe('not run')
   })
 })
 
@@ -668,7 +699,7 @@ describe("a leg's `total` and `totalCapped`", () => {
   it('`resetLegs` clears them', () => {
     const tm = known<TmState>()
 
-    resetLegs(session({}, { legs: { tm } }).legs, { tm: { available: true, reason: '' } })
+    resetLegs(session({}, { legs: { [TM_KEY]: tm } }).legs, new Map([[TM_KEY, { available: true, reason: '' }]]))
 
     expect(of(tm)).toEqual({ total: null, totalCapped: false })
   })
@@ -689,14 +720,14 @@ describe('holdClifLeg', () => {
     /** Claim a run and answer it, as its first reply does, which ends the client's wait. */
     const answered = () => {
       const gen = client.supersede()
-      port.deliver({ kind: 'frames', leg: 'clif', gen, epoch: 0, frames: [], done: null })
+      port.deliver({ kind: 'frames', key: 'clif:0:none', leg: 'clif', gen, epoch: 0, frames: [], done: null })
       return gen
     }
     return { client, clif, line, answered }
   }
 
   /**
-   * As the `clif` request does in the worker, the hold ends `⏭`'s run, and the run of the new recording waits on it.
+   * As the `ensure-leg` does in the worker, the hold ends `⏭`'s run, and the run of the new recording waits on it.
    */
   it('ends a run and its following, and keeps a ⏭ waiting on the hold it replaces', () => {
     const { client, clif, answered } = setup()
@@ -734,7 +765,7 @@ describe('holdClifLeg', () => {
     // THE RING HELD THE RUN BEFORE'S FRAMES, and the compile's run has answered with none of its own yet.
     clif.gen = answered()
     answered()
-    resetLegs(session({}, { legs: { clif } }).legs, { clif: { available: true, reason: '' } })
+    resetLegs(session({}, { legs: { [CLIF_KEY]: clif } }).legs, new Map([[CLIF_KEY, { available: true, reason: '' }]]))
     expect(line(), 'precondition: the emptied ring reads not run').toBe('not run')
 
     holdClifLeg(clif, undefined)
@@ -782,11 +813,11 @@ describe('↺ on a leg', () => {
     tm.hist.seek(tm.hist.length - 1)
     tm.done = 'ended'
     const gen = client.supersede()
-    port.deliver({ kind: 'frames', leg: 'tm', gen, epoch: 0, frames: [], done: 'ended' })
+    port.deliver({ kind: 'frames', key: 'tm:0:unary:auto', leg: 'tm', gen, epoch: 0, frames: [], done: 'ended' })
     tm.gen = gen
     if (branch === 'awaiting') client.supersede()
     if (branch === 'unparsed') port.deliver(noSessionReply(client.supersede()))
-    const restart = stepTransport(session({}, { client, legs: { tm } })).events(new PaneSlot('tm')).restart
+    const restart = stepTransport(session({}, { client, legs: { [TM_KEY]: tm } })).events(new PaneSlot('tm')).restart
     return { port, client, tm, restart }
   }
 
@@ -796,7 +827,7 @@ describe('↺ on a leg', () => {
 
     restart()
 
-    expect(port.sent).toEqual([{ kind: 'rewind', gen: 1, leg: 'tm', epoch: 1 }])
+    expect(port.sent).toEqual([{ kind: 'rewind', gen: 1, key: TM_KEY, epoch: 1 }])
     expect({ epoch: tm.epoch, length: tm.hist.length, done: tm.done }).toEqual({ epoch: 1, length: 0, done: null })
   })
 
@@ -842,16 +873,24 @@ describe('linkedRowClick during switch holds', () => {
       const port = fakePort()
       const client = new SessionClient(port, () => undefined, noRepaint)
       const gen1 = client.supersede()
-      port.deliver({ kind: 'frames', leg: legKey, gen: gen1, epoch: 0, frames: [], done: null })
+      port.deliver({
+        kind: 'frames',
+        key: legKey === 'clif' ? 'clif:0:none' : 'asm:0:none:x86-64',
+        leg: legKey,
+        gen: gen1,
+        epoch: 0,
+        frames: [],
+        done: null,
+      })
 
       const leg = legState<ClifState | AsmState>(true, 1_000_000)
       leg.gen = gen1
-      const s = session({}, { client, legs: { [legKey]: leg } })
+      const s = session({}, { client, legs: { [defaultLegKey(legKey)]: leg } })
 
-      const linkInstrCalls: Array<[number | null, string]> = []
+      const linkInstrCalls: Array<[number | null, string, string]> = []
       const linkWiring = {
-        linkInstr: (pc: number | null, origin: string) => {
-          linkInstrCalls.push([pc, origin])
+        linkInstr: (pc: number | null, origin: string, rxmKey: string) => {
+          linkInstrCalls.push([pc, origin, rxmKey])
         },
       } as unknown as LinkWiring
 
@@ -872,23 +911,31 @@ describe('linkedRowClick during switch holds', () => {
 
       // Unheld pane calls linkWiring.linkInstr.
       events.linkInstr?.(3)
-      expect(linkInstrCalls).toEqual([[3, legKey]])
+      expect(linkInstrCalls).toEqual([[3, legKey, 'rxm:0']])
 
       // Same-generation switch hold still calls linkWiring.linkInstr.
       holdLeg()
       events.linkInstr?.(4)
       expect(linkInstrCalls).toEqual([
-        [3, legKey],
-        [4, legKey],
+        [3, legKey, 'rxm:0'],
+        [4, legKey, 'rxm:0'],
       ])
 
       // Cross-generation hold (client moved to gen2 while held frames stay at gen1) ignores the click.
       const gen2 = client.supersede()
-      port.deliver({ kind: 'frames', leg: legKey, gen: gen2, epoch: 0, frames: [], done: null })
+      port.deliver({
+        kind: 'frames',
+        key: legKey === 'clif' ? 'clif:0:none' : 'asm:0:none:x86-64',
+        leg: legKey,
+        gen: gen2,
+        epoch: 0,
+        frames: [],
+        done: null,
+      })
       events.linkInstr?.(5)
       expect(linkInstrCalls).toEqual([
-        [3, legKey],
-        [4, legKey],
+        [3, legKey, 'rxm:0'],
+        [4, legKey, 'rxm:0'],
       ])
 
       // Once hold clears and leg advances to client.gen, clicks work again.
@@ -897,10 +944,94 @@ describe('linkedRowClick during switch holds', () => {
       leg.gen = gen2
       events.linkInstr?.(6)
       expect(linkInstrCalls).toEqual([
-        [3, legKey],
-        [4, legKey],
-        [6, legKey],
+        [3, legKey, 'rxm:0'],
+        [4, legKey, 'rxm:0'],
+        [6, legKey, 'rxm:0'],
       ])
     },
   )
+})
+
+describe('Session.dropLeg', () => {
+  /**
+   * **THE PLAYER HOLDS A LEG BY REFERENCE**, and one still recording is held at its frontier until a frame comes, which
+   * none can to a leg out of the session: left playing, it would keep the frame loop and the ring for good.
+   */
+  it('stops the leg, so that a player holding it at its frontier lets it go', () => {
+    const s = session({ tm: [0, 1] })
+    const leg = s.leg<'tm'>(TM_KEY)
+    leg.running = true
+    const c = clock()
+    const player = createPlayer({ speed: () => 60, draw: () => undefined, frame: c.frame })
+    player.toggle(leg)
+    c.run(0)
+    c.run(100)
+    expect({ done: leg.done, playing: leg.playing, pending: c.pending }, 'precondition: held at its frontier').toEqual({
+      done: null,
+      playing: true,
+      pending: 1,
+    })
+
+    s.dropLeg(TM_KEY)
+    c.run(200)
+    expect({ playing: leg.playing, running: leg.running, pending: c.pending }).toEqual({
+      playing: false,
+      running: false,
+      pending: 0,
+    })
+    expect(s.legs.has(TM_KEY)).toBe(false)
+  })
+})
+
+describe('rekeyLeg', () => {
+  it('moves the one leg named, its program and its views, and no other leg of its kind', () => {
+    const optKey = defaultClifKey('optimized')
+    const otherKey = 'clif:1f:none'
+    const from = legState<ClifState>(true, 1_000_000)
+    const other = legState<ClifState>(true, 1_000_000)
+    const fromProg = { listing: { functions: [], rows: [] }, level: 'as-built' as const }
+    const otherProg = { listing: { functions: [], rows: [] }, level: 'as-built' as const }
+    const s = session()
+    // THE OTHER LEG COMES FIRST, so a move of the kind's first leg would take it.
+    s.legs.delete(CLIF_KEY)
+    s.legs.set(otherKey, other)
+    s.legs.set(CLIF_KEY, from)
+    s.programs.set(otherKey, otherProg)
+    s.programs.set(CLIF_KEY, fromProg)
+    const slots = [otherKey, CLIF_KEY, CLIF_KEY].map((key) => new PaneSlot('clif', 'clif', key))
+    const others = [...s.legs.keys()].filter((key) => key !== CLIF_KEY)
+
+    rekeyLeg(s, { of: () => slots.map((slot) => ({ slot }) as never) }, 'clif', CLIF_KEY, optKey)
+
+    expect(s.legs.get(optKey)).toBe(from)
+    expect(s.legs.get(otherKey)).toBe(other)
+    expect([...s.legs.keys()]).toEqual([...others, optKey])
+    expect([...s.programs]).toEqual([
+      [otherKey, otherProg],
+      [optKey, fromProg],
+    ])
+    expect(slots.map((slot) => slot.key)).toEqual([otherKey, optKey, optKey])
+  })
+
+  it('leaves an existing entry at toKey and matching pane slots untouched', () => {
+    const optKey = defaultClifKey('optimized')
+    const fromLeg = legState<ClifState>(true, 1_000_000)
+    const toLeg = legState<ClifState>(true, 1_000_000)
+    const fromProg = { listing: { functions: [], rows: [] }, level: 'as-built' as const }
+    const toProg = { listing: { functions: [], rows: [] }, level: 'optimized' as const }
+    const s = session()
+    s.legs.set(CLIF_KEY, fromLeg)
+    s.legs.set(optKey, toLeg)
+    s.programs.set(CLIF_KEY, fromProg)
+    s.programs.set(optKey, toProg)
+
+    const slot = new PaneSlot('clif', 'clif', CLIF_KEY)
+    rekeyLeg(s, { of: () => [{ slot } as never] }, 'clif', CLIF_KEY, optKey)
+
+    expect(s.legs.get(CLIF_KEY)).toBe(fromLeg)
+    expect(s.legs.get(optKey)).toBe(toLeg)
+    expect(s.programs.get(CLIF_KEY)).toBe(fromProg)
+    expect(s.programs.get(optKey)).toBe(toProg)
+    expect(slot.key).toBe(CLIF_KEY)
+  })
 })

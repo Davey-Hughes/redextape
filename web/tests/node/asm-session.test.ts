@@ -9,6 +9,8 @@ import {
   AsmStepper,
   type AsmStop,
   type BlinkFactory,
+  BlinkPool,
+  type BlinkRawModule,
   type NativeRuntimeLike,
   REG_NAMES,
   type RegName,
@@ -425,5 +427,40 @@ describe('AsmSession', () => {
     expect(() => session.step()).toThrow('disposed')
     expect(() => session.rewind()).toThrow('disposed')
     expect(() => session.raise()).toThrow('disposed')
+  })
+})
+
+describe('BlinkPool', () => {
+  /** A pool whose factory makes a new module each time it is called. */
+  const poolOf = () => {
+    const factory = vi.fn<BlinkFactory>(async () => ({}) as BlinkRawModule)
+    const pool = new BlinkPool()
+    pool.setFactory(factory)
+    return { pool, factory }
+  }
+
+  it('gives a returned module to the next taker and makes no other', async () => {
+    const { pool, factory } = poolOf()
+    const first = await pool.acquire()
+    pool.release(first)
+    expect(await pool.acquire()).toBe(first)
+    expect(factory).toHaveBeenCalledTimes(1)
+  })
+
+  it('makes a module for each taker while none is idle', async () => {
+    const { pool, factory } = poolOf()
+    const [a, b] = await Promise.all([pool.acquire(), pool.acquire()])
+    expect(a).not.toBe(b)
+    expect(factory).toHaveBeenCalledTimes(2)
+  })
+
+  // Two steppers on one module would share its C callback globals.
+  it('gives a module returned twice to one taker alone', async () => {
+    const { pool } = poolOf()
+    const first = await pool.acquire()
+    pool.release(first)
+    pool.release(first)
+    expect(await pool.acquire()).toBe(first)
+    expect(await pool.acquire()).not.toBe(first)
   })
 })

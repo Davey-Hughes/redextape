@@ -1,8 +1,10 @@
+import { type LegKey, legOfKey } from './flag-keys'
 import type { TreeFor } from './lambda-trees'
 import type { LinkedLeg } from './linked-legs'
 import type { LegOf } from './panes'
-import type { Leg, LegFrame, RecordEnd } from './protocol'
+import type { LegFrame, RecordEnd } from './protocol'
 import type { ProgramResult } from './readout'
+import { partOf } from './results'
 
 /**
  * WHEN A VIEW OF THE PROGRAM MARKS ITS RESULT (the return-value highlight design, *When the mark shows*): at the last
@@ -28,12 +30,16 @@ export type MarkedLeg = {
  *   could mark a frame mid-run.
  * - **A `Value`, AND NOT UNIT**: a fault, an undecodable or unfinished run has no value to mark; `()` marks nothing.
  */
-export function resultMarked(r: ProgramResult | null, leg: Leg, state: MarkedLeg, ended: boolean): boolean {
+export function resultMarked(r: ProgramResult | null, key: LegKey, state: MarkedLeg, ended: boolean): boolean {
   if (r === null || r.kind !== 'result' || r.gen !== state.gen) return false
   if (state.done !== 'ended') return false
   if (state.hist.length === 0 || state.hist.head !== state.hist.length - 1) return false
   if (!ended) return false
-  const value = r.legs[leg].value
+  // A clif or asm listing chosen gives the leg its key with its first frames, before the `result` that names it, and
+  // runs the same program to the same value. A TM under a key of its own may have overflowed where another did not.
+  const kind = legOfKey(key)
+  const part = r.legs[key] ?? (kind === 'clif' || kind === 'asm' ? partOf(r.legs, kind) : undefined)
+  const value = part?.value ?? null
   return value !== null && typeof value === 'object' && 'Value' in value && value.Value.text !== '()'
 }
 

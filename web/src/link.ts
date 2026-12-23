@@ -3,16 +3,18 @@
 // instead if the median `Within` span exceeded 60% of program length on MORE THAN ONE corpus program; it did not
 // trip (the `PLAN 5c CLOSES` entry of `docs/superpowers/plans/2026-07-19-redextape-roadmap.md` has the tables).
 // See `draw.ts`'s `createDraw` for the wiring and `style.css`'s `.is-focus-within` for the weaker treatment.
+import type { LegKey } from './flag-keys'
 import type { ViewKind } from './panes'
 import type { Cut, Owner, Span } from './types'
 import { ownerNode } from './types'
 
 /**
- * `linkIndex(byteBudget)`'s wire shape: one string, one nullable cut, and eleven typed arrays.
+ * The link index as `compiled` carries it: one string, one nullable cut and nine core/λ typed arrays, which are
+ * `baseLinkIndex(byteBudget)`'s, and one owner column per key for TM states and rxm instructions, which the worker adds.
  *
  * COLUMNAR BECAUSE THE OBJECT FORM DOES NOT FIT. `prog200` is 1.9 MB as arrays of objects against
- * ~689 KB this way, and the app rebuilds this on every 300 ms typing pause. See `lib.rs`'s `linkIndex`
- * and design §4.1.
+ * ~689 KB this way, and the app rebuilds this on every 300 ms typing pause. See `lib.rs`'s `linkIndex`,
+ * which crosses in the same columns, and design §4.1.
  */
 export type LinkIndexWire = {
   lambdaText: string
@@ -26,9 +28,10 @@ export type LinkIndexWire = {
   sourceNodeStart: Uint32Array
   sourceNodeEnd: Uint32Array
   sourceNodeId: Uint32Array
-  tmOwner: Int32Array
-  /** Each rxm instruction's owning construct, `-1` for an instruction `defunc` minted — `LinkIndex::rxm_owner`. */
-  rxmOwner: Int32Array
+  /** Per-`LegKey` TM state owners, `-1` for scaffolding states — `LinkIndex::tm_owner`. */
+  tmOwners: Record<LegKey, Int32Array>
+  /** Per-`LegKey` rxm instruction owners, `-1` for an instruction `defunc` minted — `LinkIndex::rxm_owner`. */
+  rxmOwners: Record<LegKey, Int32Array>
 }
 
 /**
@@ -87,16 +90,39 @@ export class LinkIndex {
    */
   readonly lambdaCut: Cut | null
 
-  #w: LinkIndexWire
-  /** `node -> its ascending state ids`, derived on first ask and cached. */
-  #states = new Map<number, number[]>()
-  /** `node -> its ascending instruction indices`, derived on first ask and cached, as `#states` is. */
-  #instrs = new Map<number, number[]>()
+  #w: Omit<LinkIndexWire, 'tmOwners' | 'rxmOwners'>
+  /** Per-`LegKey` owner columns copied into maps so mutations never alter the wire object or hit `Object.prototype`. */
+  #tmOwners: Map<LegKey, Int32Array>
+  #rxmOwners: Map<LegKey, Int32Array>
+  /** Per-`LegKey` `node -> ascending state ids`, derived on first ask and invalidated when that key's owner changes. */
+  #states = new Map<LegKey, Map<number, number[]>>()
+  /** Per-`LegKey` `node -> ascending instruction indices`, derived on first ask and invalidated per key as `#states`. */
+  #instrs = new Map<LegKey, Map<number, number[]>>()
 
   constructor(wire: LinkIndexWire) {
-    this.#w = wire
+    const { tmOwners, rxmOwners, ...base } = wire
+    this.#w = base
+    this.#tmOwners = new Map(Object.entries(tmOwners))
+    this.#rxmOwners = new Map(Object.entries(rxmOwners))
     this.lambdaText = wire.lambdaText
     this.lambdaCut = wire.lambdaCut
+  }
+
+  /** Replace or add the rxm instruction owner column for `rxmKey` and drop its cached inverted map. */
+  setRxmOwner(rxmKey: LegKey, owner: Int32Array): void {
+    this.#rxmOwners.set(rxmKey, owner)
+    this.#instrs.delete(rxmKey)
+  }
+
+  /** Replace or add the TM state owner column for `tmKey` and drop its cached inverted map. */
+  setTmOwner(tmKey: LegKey, owner: Int32Array): void {
+    this.#tmOwners.set(tmKey, owner)
+    this.#states.delete(tmKey)
+  }
+
+  /** The source span of Core node `node`, or `null` when the index does not carry it. */
+  sourceSpan(node: number): Span | null {
+    return this.#spanOf(node)
   }
 
   /** The innermost source construct containing `byteOffset`, or `null`. No outward walk — see `linkFor`. */
@@ -105,25 +131,40 @@ export class LinkIndex {
     return i < 0 ? null : (this.#w.sourceNodeId[i] as number)
   }
 
-  /** The Core node that produced state `stateId`, or `null` for scaffolding and out-of-range ids. */
-  nodeForState(stateId: number): number | null {
-    if (stateId < 0 || stateId >= this.#w.tmOwner.length) return null
-    const owner = this.#w.tmOwner[stateId] as number
+  /** The Core node that produced state `stateId` under `tmKey`, or `null` for scaffolding, missing keys, or out-of-range ids. */
+  nodeForState(tmKey: LegKey, stateId: number): number | null {
+    const ownerCol = this.#tmOwners.get(tmKey)
+    if (ownerCol === undefined || stateId < 0 || stateId >= ownerCol.length) return null
+    const owner = ownerCol[stateId] as number
     return owner < 0 ? null : owner
   }
 
   /**
-   * The Core node whose lowering emitted rxm instruction `pc`, or `null` for an instruction `defunc` minted and for
-   * an index past the program (Plan 7 part 5 spec §6.6) — `nodeForState`'s rule, over `rxmOwner`.
+   * The Core node whose lowering under `rxmKey` emitted rxm instruction `pc`, or `null` for an instruction `defunc`
+   * minted, a missing key, or an index past the program (Plan 7 part 5 spec §6.6) — `nodeForState`'s rule, over `#rxmOwners`.
    */
-  nodeForInstr(pc: number): number | null {
-    if (pc < 0 || pc >= this.#w.rxmOwner.length) return null
-    const owner = this.#w.rxmOwner[pc] as number
+  nodeForInstr(rxmKey: LegKey, pc: number): number | null {
+    const ownerCol = this.#rxmOwners.get(rxmKey)
+    if (ownerCol === undefined || pc < 0 || pc >= ownerCol.length) return null
+    const owner = ownerCol[pc] as number
     return owner < 0 ? null : owner
   }
 
+  /** The ascending state ids billed to `node` under `tmKey`, or `[]` when `tmKey` has no owner column. */
+  statesFor(tmKey: LegKey, node: number): number[] {
+    const owner = this.#tmOwners.get(tmKey)
+    return owner === undefined ? [] : this.#ownedBy(tmKey, node, owner, this.#states)
+  }
+
+  /** The ascending instruction indices billed to `node` under `rxmKey`, or `[]` when `rxmKey` has no owner column. */
+  instrsFor(rxmKey: LegKey, node: number): number[] {
+    const owner = this.#rxmOwners.get(rxmKey)
+    return owner === undefined ? [] : this.#ownedBy(rxmKey, node, owner, this.#instrs)
+  }
+
   /**
-   * Where `node` shows up: its source span, its machine states and its rxm instructions.
+   * Where `node` shows up: its source span, its machine states under `keys.tmKey`, and its rxm instructions under
+   * `keys.rxmKey`.
    *
    * NO OUTWARD WALK WHEN A LEG IS ABSENT. `sourcemap.rs` refuses to fall back to a surrounding block
    * and so does this: the walk from a transparent `let` goes Let -> Seq -> root, so "nearest enclosing
@@ -131,11 +172,11 @@ export class LinkIndex {
    * substantial share of clickable nodes (`LambdaLinkState`'s doc in `link-status.ts` names which), so
    * reporting the absence is the common path and the caller must say so rather than show nothing.
    */
-  linkFor(node: number): Link {
+  linkFor(node: number, keys: { readonly rxmKey?: LegKey; readonly tmKey?: LegKey }): Link {
     return {
       source: this.#spanOf(node),
-      states: this.#ownedBy(node, this.#w.tmOwner, this.#states),
-      instrs: this.#ownedBy(node, this.#w.rxmOwner, this.#instrs),
+      states: keys.tmKey === undefined ? [] : this.statesFor(keys.tmKey, node),
+      instrs: keys.rxmKey === undefined ? [] : this.instrsFor(keys.rxmKey, node),
     }
   }
 
@@ -150,15 +191,20 @@ export class LinkIndex {
   }
 
   /**
-   * The ascending indices `owner` bills to `node` — a construct's states from `tmOwner`, its instructions from
-   * `rxmOwner` — derived on first ask and kept in `cache`.
+   * The ascending indices `owner` bills to `node` under `key` — a construct's states from `#tmOwners`, its
+   * instructions from `#rxmOwners` — derived on first ask and kept in `byKey`.
    *
    * DERIVED, NOT SHIPPED. Shipping node -> states alongside state -> node would be a second
    * representation of one association with nothing checking the two came from one lowering — the
    * object `sourcemap.rs`'s module doc refuses to create, reintroduced at the boundary. The rxm column is the same
    * association one lowering earlier, and gets the same treatment rather than a second copy of the loop.
    */
-  #ownedBy(node: number, owner: Int32Array, cache: Map<number, number[]>): number[] {
+  #ownedBy(key: LegKey, node: number, owner: Int32Array, byKey: Map<LegKey, Map<number, number[]>>): number[] {
+    let cache = byKey.get(key)
+    if (cache === undefined) {
+      cache = new Map()
+      byKey.set(key, cache)
+    }
     const cached = cache.get(node)
     if (cached !== undefined) return cached
     const out: number[] = []
@@ -181,20 +227,21 @@ export type Focus = { node: number; claim: 'exact' | 'within' }
  * `Pin['origin']` less `InstrLeg` rather than spelling it a second time, so a pin from an instruction view cannot be
  * made without its `pc`. **A KIND, NOT A LEG**: an `llvm` view's pin is its own, though the view binds the rxm leg.
  *
- * `pc` IS THE INSTRUCTION A CLICK ON AN INSTRUCTION VIEW'S ROW NAMED. `pinAtInstr` is the only code that writes it.
+ * `pc` AND `rxmKey` ARE THE INSTRUCTION AND RXM PROGRAM A CLICK ON AN INSTRUCTION VIEW'S ROW NAMED. `pinAtInstr` is the
+ * only code that writes them, so a `pc` is never matched against a view lowered under different flags.
  */
-export type Pin = { node: number; origin: 'source' | ViewKind; pc?: number }
+export type Pin = { node: number; origin: 'source' | ViewKind; pc?: number; rxmKey?: LegKey }
 
 /** The kinds of view whose rows are rxm instructions or name one, so whose pins carry its pc. */
 export type InstrLeg = Extract<ViewKind, 'rxm' | 'clif' | 'asm' | 'llvm'>
 
 /**
- * The pin a click on instruction `pc` makes, or `null` for an instruction with no owner: one `defunc` minted, or a
- * `pc` outside the program.
+ * The pin a click on instruction `pc` under `rxmKey` makes, or `null` for an instruction with no owner: one `defunc`
+ * minted, a missing `rxmKey`, or a `pc` outside the program.
  */
-export function pinAtInstr(index: LinkIndex, pc: number, origin: Pin['origin']): Pin | null {
-  const node = index.nodeForInstr(pc)
-  return node === null ? null : { node, origin, pc }
+export function pinAtInstr(index: LinkIndex, rxmKey: LegKey, pc: number, origin: Pin['origin']): Pin | null {
+  const node = index.nodeForInstr(rxmKey, pc)
+  return node === null ? null : { node, origin, pc, rxmKey }
 }
 
 /**
@@ -218,13 +265,13 @@ export function runningFocus(index: LinkIndex | null, owner: Owner): Focus | nul
   if (index === null || owner === 'None') return null
   const node = ownerNode(owner)
   if (node === null) return null
-  // The existence check IS a `linkFor` call — `#w`'s columnar arrays are private to the class, so a
+  // The existence check IS a `sourceSpan` call — `#w`'s columnar arrays are private to the class, so a
   // free function outside it has no cheaper way to ask "does this index carry this node" than the
-  // same walk `linkFor` already does. `draw.ts` calls `linkFor` again for the resolved span; see its
+  // same walk `sourceSpan` already does. `draw.ts` calls `sourceSpan` again for the resolved span; see its
   // `createDraw` for why that second call is accepted rather than folded in here — this function's return
   // shape is fixed to `{ node, claim }`, with no span, so a caller that only wants to KNOW the claim
   // (not paint it) never pays for a span it does not need.
-  if (index.linkFor(node).source === null) return null
+  if (index.sourceSpan(node) === null) return null
   return { node, claim: 'Exact' in owner ? 'exact' : 'within' }
 }
 

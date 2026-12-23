@@ -214,6 +214,36 @@ export type BlinkRawModule = {
 export type BlinkFactory = (moduleArg?: Record<string, unknown>) => Promise<BlinkRawModule>
 export type BlinkModule = BlinkRawModule | BlinkFactory
 
+/** Instantiate a silent Emscripten Blink module ready for `AsmStepper.create`. */
+export function instantiateBlink(factory: BlinkFactory): Promise<BlinkRawModule> {
+  return factory({ noInitialRun: true, print: () => {}, printErr: () => {} })
+}
+
+/**
+ * Pool of instantiated `BlinkRawModule`s so each concurrent x86-64 `AsmStepper` owns its own C callback globals
+ * (`blinkBridges`) while single-leg runs and drop/re-ensure cycles reuse idle instances.
+ */
+export class BlinkPool {
+  readonly #idle: BlinkRawModule[] = []
+  #factory: BlinkFactory | null = null
+
+  setFactory(factory: BlinkFactory): void {
+    this.#factory = factory
+  }
+
+  async acquire(factory?: BlinkFactory): Promise<BlinkRawModule> {
+    const reused = this.#idle.pop()
+    if (reused !== undefined) return reused
+    const fn = factory ?? this.#factory
+    if (fn === null) throw new Error('BlinkPool has no factory configured')
+    return await instantiateBlink(fn)
+  }
+
+  release(mod: BlinkRawModule): void {
+    if (!this.#idle.includes(mod)) this.#idle.push(mod)
+  }
+}
+
 export type AsmStepperOptions = {
   readonly maxStepsPerRun?: number
   readonly window?: AsmWindow
@@ -520,6 +550,11 @@ export class BlinkMachineView {
     new Uint8Array(this.#memView.buffer, ptr, count + 1).set(bytes.subarray(0, count))
     this.#memView.setUint8(ptr + count, 0)
   }
+}
+
+/** Whether `ensureBlinkBridge` finished installing callbacks and running `callMain` on `mod`. */
+export function hasBlinkBridge(mod: BlinkRawModule): boolean {
+  return blinkBridges.has(mod)
 }
 
 function ensureBlinkBridge(mod: BlinkRawModule): BlinkBridge {

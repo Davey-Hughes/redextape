@@ -1,5 +1,6 @@
 import type { AsmPane } from './asm-pane'
 import type { ClifPane } from './clif-pane'
+import { type LegKey, rxmKeyOf } from './flag-keys'
 import type { Link, LinkIndex, Pin } from './link'
 import type { LinkWiring } from './link-wiring'
 import type { LlvmPane } from './llvm-pane'
@@ -39,28 +40,36 @@ export type LinkedPane = {
  *
  * `pane` CASTS BECAUSE `PaneEntry` TYPES A VIEW ONLY BY ITS FRAMES. The caller passes an entry of this kind.
  */
-const pinPc = (pin: Pin | null, ...origins: readonly Pin['origin'][]): number[] | null =>
-  pin?.pc !== undefined && origins.includes(pin.origin) ? [pin.pc] : null
+const pinPc = (pin: Pin | null, targetRxmKey: LegKey, ...origins: readonly Pin['origin'][]): number[] | null =>
+  pin?.pc !== undefined && pin.rxmKey === targetRxmKey && origins.includes(pin.origin) ? [pin.pc] : null
 
-const instrFocusNode = (f: { readonly pc: number | null }, index: LinkIndex): number | null =>
-  f.pc === null ? null : index.nodeForInstr(f.pc)
+const instrFocusNode = (f: { readonly pc: number | null }, index: LinkIndex, slotKey: LegKey): number | null => {
+  const rxmKey = rxmKeyOf(slotKey)
+  return f.pc === null || rxmKey === null ? null : index.nodeForInstr(rxmKey, f.pc)
+}
 
 export const LINKED: {
   readonly [K in LinkedLeg]: {
-    rows(l: Link, pin: Pin | null): number[]
+    rows(l: Link, pin: Pin | null, targetRxmKey: LegKey): number[]
     pane(p: PaneEntry<ViewKind>): LinkedPane
-    click: { readonly event: 'linkInstr' | 'linkState'; link(w: LinkWiring, row: number | null): void }
+    click: { readonly event: 'linkInstr' | 'linkState'; link(w: LinkWiring, row: number | null, slotKey: LegKey): void }
     /** The construct the leg's running frame belongs to, `null` for a frame no construct owns. */
-    focusNode(frame: LegFrame[LegOf<K>], index: LinkIndex): number | null
+    focusNode(frame: LegFrame[LegOf<K>], index: LinkIndex, slotKey: LegKey): number | null
     emits: string | null
     here: string | null
   }
 } = {
   rxm: {
-    // A pin from a lowered row names one rxm instruction; any other pin names the whole construct.
-    rows: (l, pin) => pinPc(pin, 'clif', 'asm', 'llvm') ?? l.instrs,
+    // A pin from a lowered row of the same rxm lowering names one instruction; any other pin names the whole construct.
+    rows: (l, pin, targetRxmKey) => pinPc(pin, targetRxmKey, 'clif', 'asm', 'llvm') ?? l.instrs,
     pane: (p) => p.pane as unknown as RxmPane,
-    click: { event: 'linkInstr', link: (w, pc) => w.linkInstr(pc, 'rxm') },
+    click: {
+      event: 'linkInstr',
+      link: (w, pc, slotKey) => {
+        const rxmKey = rxmKeyOf(slotKey)
+        if (rxmKey !== null) w.linkInstr(pc, 'rxm', rxmKey)
+      },
+    },
     focusNode: (f) => f.source_node,
     emits: 'instructions',
     /**
@@ -76,9 +85,9 @@ export const LINKED: {
     pane: (p) => p.pane as unknown as TmPane,
     click: {
       event: 'linkState',
-      link: (w, id) => {
+      link: (w, id, slotKey) => {
         if (!w.linkable || w.index === null) return
-        w.setLinkTo(id === null ? null : w.index.nodeForState(id), 'tm')
+        w.setLinkTo(id === null ? null : w.index.nodeForState(slotKey, id), 'tm')
       },
     },
     focusNode: (f) => f.source_node,
@@ -103,13 +112,19 @@ export const LINKED: {
   },
   clif: {
     /**
-     * RXM PCS, WHICH THE CLIF VIEW MAPS TO THE ROWS WHOSE SRCLOC EACH IS. A pin from an instruction row names one
-     * instruction, so the view marks that instruction's rows and not the rows of its construct's other instructions; a
-     * construct pinned elsewhere, and a running focus, mark the rows of all of them.
+     * RXM PCS, WHICH THE CLIF VIEW MAPS TO THE ROWS WHOSE SRCLOC EACH IS. A pin from an instruction row of the same
+     * rxm lowering names one instruction, so the view marks that instruction's rows and not the rows of its construct's
+     * other instructions; a construct pinned elsewhere, from another rxm lowering, or as a running focus marks all of them.
      */
-    rows: (l, pin) => pinPc(pin, 'rxm', 'clif', 'asm', 'llvm') ?? l.instrs,
+    rows: (l, pin, targetRxmKey) => pinPc(pin, targetRxmKey, 'rxm', 'clif', 'asm', 'llvm') ?? l.instrs,
     pane: (p) => p.pane as unknown as ClifPane,
-    click: { event: 'linkInstr', link: (w, pc) => w.linkInstr(pc, 'clif') },
+    click: {
+      event: 'linkInstr',
+      link: (w, pc, slotKey) => {
+        const rxmKey = rxmKeyOf(slotKey)
+        if (rxmKey !== null) w.linkInstr(pc, 'clif', rxmKey)
+      },
+    },
     focusNode: instrFocusNode,
     /**
      * NEVER NAMED: an optimizer's merge leaves some rxm instructions no CLIF row, which is expected and needs no
@@ -120,9 +135,15 @@ export const LINKED: {
     here: 'the clif run is here right now',
   },
   asm: {
-    rows: (l, pin) => pinPc(pin, 'rxm', 'clif', 'asm', 'llvm') ?? l.instrs,
+    rows: (l, pin, targetRxmKey) => pinPc(pin, targetRxmKey, 'rxm', 'clif', 'asm', 'llvm') ?? l.instrs,
     pane: (p) => p.pane as unknown as AsmPane,
-    click: { event: 'linkInstr', link: (w, pc) => w.linkInstr(pc, 'asm') },
+    click: {
+      event: 'linkInstr',
+      link: (w, pc, slotKey) => {
+        const rxmKey = rxmKeyOf(slotKey)
+        if (rxmKey !== null) w.linkInstr(pc, 'asm', rxmKey)
+      },
+    },
     focusNode: instrFocusNode,
     emits: null,
     here: 'the asm run is here right now',
@@ -130,12 +151,18 @@ export const LINKED: {
   llvm: {
     /**
      * RXM PCS, WHICH THE LLVM VIEW MAPS TO THE ROWS OF EACH (LLVM IR view design §4, *Links*), as the clif view's
-     * entry does: a pin from an instruction row names one instruction, and any other pin, or a running focus,
-     * names a construct's.
+     * entry does: a pin from an instruction row of the same rxm lowering names one instruction, and any other pin, or a
+     * running focus, names a construct's.
      */
-    rows: (l, pin) => pinPc(pin, 'rxm', 'clif', 'asm', 'llvm') ?? l.instrs,
+    rows: (l, pin, targetRxmKey) => pinPc(pin, targetRxmKey, 'rxm', 'clif', 'asm', 'llvm') ?? l.instrs,
     pane: (p) => p.pane as unknown as LlvmPane,
-    click: { event: 'linkInstr', link: (w, pc) => w.linkInstr(pc, 'llvm') },
+    click: {
+      event: 'linkInstr',
+      link: (w, pc, slotKey) => {
+        const rxmKey = rxmKeyOf(slotKey)
+        if (rxmKey !== null) w.linkInstr(pc, 'llvm', rxmKey)
+      },
+    },
     /** The rxm leg's, whose frames the view draws. */
     focusNode: (f) => f.source_node,
     /** NEVER NAMED: a construct has llvm lines exactly when it has rxm instructions, which rxm's clause says. */

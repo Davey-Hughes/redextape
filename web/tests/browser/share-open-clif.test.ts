@@ -4,11 +4,20 @@ import { page, userEvent } from 'vitest/browser'
 import { encodings, fieldWidths } from '../../../pkg/redextape_wasm.js'
 import { DEBOUNCE_MS } from '../../src/compile'
 import { EXAMPLES } from '../../src/examples'
+import { legOfKey } from '../../src/flag-keys'
 import type { LayoutNode } from '../../src/layout'
 import type { Leg, Listing } from '../../src/protocol'
 import { decodeLink, encodeLink, type Positions, type SharePayload } from '../../src/share-link'
 import { defaultWorkspace, serializeWorkspace } from '../../src/workspace'
-import { clifChunks, clifFilled, hearSessionWorkers, LOOP, requestsOf } from './clif-fixture'
+import {
+  clifChunks,
+  clifFilled,
+  compileClif,
+  hearSessionWorkers,
+  LOOP,
+  requestsOf,
+  viewRequestsOf,
+} from './clif-fixture'
 import {
   compile,
   framesOfCompile,
@@ -145,7 +154,7 @@ const shows = (leaf: string, step: number) => stepOfLine(stepTextOf(leaf)) === s
 /** The `to` of each `run` of `leg` posted since `mark`, an index into what was heard: a link's runs. */
 const runsTo = (mark: number, leg: string) =>
   requestsOf(ear.heard.slice(mark), 'run')
-    .filter((r) => r.leg === leg)
+    .filter((r) => legOfKey(r.key) === leg)
     .map((r) => r.to)
 
 /**
@@ -159,8 +168,9 @@ function overlapping(mark: number): string[] {
   let running: { leg: string; to: number } | null = null
   for (const h of heard) {
     if ('request' in h && h.request.kind === 'run' && h.request.gen === gen && h.request.to !== null) {
-      if (running !== null) found.push(`${h.request.leg} while ${running.leg} runs`)
-      running = { leg: h.request.leg, to: h.request.to }
+      const leg = legOfKey(h.request.key)
+      if (running !== null) found.push(`${leg} while ${running.leg} runs`)
+      running = { leg, to: h.request.to }
     } else if ('reply' in h && h.reply.kind === 'frames' && h.reply.gen === gen && h.reply.leg === running?.leg) {
       if (h.reply.done !== null || (h.reply.frames.at(-1)?.step ?? -1) >= running.to) running = null
     }
@@ -171,7 +181,7 @@ function overlapping(mark: number): string[] {
 describe('a CLIF view in a link or a stored workspace', () => {
   it('opens a link on a CLIF view at its step and listing', async () => {
     expect(view.state.doc.toString(), "precondition: the link's program").toBe(FACT)
-    expect(requestsOf(ear.heard, 'compile')[0]?.clif, 'the listing the first run carries').toBe('optimized')
+    expect(compileClif(requestsOf(ear.heard, 'compile')[0]), 'the listing the first run carries').toBe('optimized')
     await until(() => shows('clif-0', 95), 'the CLIF view to land on step 95')
     expect(checked(clif(), 'optimized')).toBe('true')
     expect(checked(clif(), 'as-built')).toBe('false')
@@ -202,7 +212,7 @@ describe('a CLIF view in a link or a stored workspace', () => {
     expect(held, 'precondition: the debounce was held').toBeGreaterThan(0)
     await until(() => requestsOf(ear.heard.slice(mark), 'compile').length > 0, "the link's compile")
     const request = requestsOf(ear.heard.slice(mark), 'compile')[0]
-    expect(request?.clif, 'precondition: the listing was chosen before the compile was posted').toBe('as-built')
+    expect(compileClif(request), 'precondition: the listing was chosen before the compile was posted').toBe('as-built')
     const chunks = () => clifChunks(ear.heard.slice(mark), 0).filter((c) => c.gen === request?.gen)
     await until(() => chunks().some((c) => c.done !== null), "the CLIF leg's recording to stop")
     const last =
@@ -266,8 +276,14 @@ describe('a CLIF view in a link or a stored workspace', () => {
 
   it('a link made with a CLIF view open carries its step and listing', async () => {
     expect(checked(clif(), 'as-built'), "precondition: the link's listing").toBe('true')
+    // HEARD, SINCE THE VIEW DOES NOT TELL: it names the listing chosen over the steps of the one before until this one's
+    // first frames come.
+    const chosen = ear.heard.length
     await userEvent.click(choice(clif(), 'optimized') as HTMLButtonElement)
-    await until(() => checked(clif(), 'optimized') === 'true' && newestOf('clif-0') >= 40, 'the optimized listing')
+    const asked = () => viewRequestsOf(ear.heard.slice(chosen), 'clif').find((r) => r.kind === 'ensure-leg')
+    await until(() => clifFilled(ear.heard.slice(chosen), asked()?.epoch ?? -1), "the optimized listing's first fill")
+    expect(checked(clif(), 'optimized')).toBe('true')
+    expect(newestOf('clif-0'), 'precondition: 40 steps to take').toBeGreaterThanOrEqual(40)
     const forward = clif().querySelector<HTMLButtonElement>('.controls button[aria-label="one step forward"]')
     for (let step = 0; step < 40; step++) await userEvent.click(forward as HTMLButtonElement)
     expect(stepTextOf('clif-0')).toMatch(/^step 40\b/)
@@ -288,7 +304,9 @@ describe('a CLIF view in a link or a stored workspace', () => {
     await compile(view, FACT)
     const mark = ear.heard.length
     view = await mount()
-    expect(requestsOf(ear.heard.slice(mark), 'compile')[0]?.clif, 'precondition: the stored listing').toBe('optimized')
+    expect(compileClif(requestsOf(ear.heard.slice(mark), 'compile')[0]), 'precondition: the stored listing').toBe(
+      'optimized',
+    )
     await until(() => nextRow() !== null, 'the CLIF listing to draw the row about to run')
     const row = (nextRow() as HTMLElement).getBoundingClientRect()
     const box = clif().getBoundingClientRect()
