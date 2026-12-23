@@ -60500,3 +60500,23 @@ wasm builds, the typecheck, 80 node tests and the 35 of `worker.test.ts` pass. C
   says `if let _ = panic("head") { 1 } else { 2 }` gives 1 on λ, where the CLI stops at the step limit. `lint` and
   `emit` name `.rxt` alone as a program.
 - **No end-to-end test has a `.tm` file whose value is past the depth limit.** The one tried hits the step limit.
+
+#### A λ RESULT PAST A DECODE LIMIT IS REFUSED WHEN IT HOLDS A FUNCTION TOO (2026-12-22 to 2026-12-23 UTC, branch `lambda-decode-refusal`, branched from `main` at `c851f376` (#351))
+
+`run --backend lambda` prints a declared type that holds a function as its value, such as `Inc(<fn>)`. Where a limit
+stopped that decode it printed the normal form's λ text and exited 0, with no word of the limit. With
+`enum P<T> { Z(List<T>), S(P<List<T>>) }`, a `P<fn(Nat) -> Nat>` of 63 `S` around `Z([])` was one such result, which
+`reference` refuses with exit 2. It is now refused as every other value past a decode limit is: nothing on stdout, the
+limits on stderr, exit 2.
+
+- **Tests** cover a value nested too deep, a type that costs too much to expand and one that nests too deep, each in
+  redextape and rxML, and in redextape a tuple of a function and a value nested too deep. 62 `S` still print. rxC has no
+  function types, so it can't write the case.
+- **One wrong λ answer is now refused, and its cause is not fixed.** λ can skip a fault and reduce to the wrong normal
+  form. `if true { let k = [panic("p")]; } Op::C(3)`, where `Op` has a variant holding a function, printed `λf. λx. x`
+  with exit 0, and is refused because that term is no `Op`. Ending in `let x: Nat = 3; x`, `true` or `|x: Nat| x`
+  instead, it still prints `0`, `false` or `λf. λx. x` with exit 0, where `reference` stops with `p` and exit 1. No test
+  pins any of these.
+- **Unchanged:** a result that is itself a function, and one that holds a function but names no declared type outside it,
+  such as `[|x| x]`, print λ text with exit 0. A new test pins a function over a declared type, bare and in a list. The
+  site already answered with its own message for a value or type too large or too deep to decode.

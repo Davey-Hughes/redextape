@@ -63,7 +63,8 @@ pub fn decode_lambda_ty(nf: &LambdaTerm, ty: &Ty) -> Option<Value> {
 /// `decode_lambda_ty`, reading a function, bare or inside a list, as the opaque `Value::Function`
 /// rather than refusing it — the form every backend reports a function in, so a λ result can be
 /// compared with the machine legs' and the reference's. A separate entry point rather than a change to
-/// `decode_lambda_ty`, because that one's `None` is how `run --backend lambda` knows to print the term.
+/// `decode_lambda_ty`, because that one's `None` is how `run --backend lambda` knows to print the term,
+/// for a type that holds a function and names no declared type outside one.
 #[must_use]
 pub fn decode_lambda_ty_opaque(nf: &LambdaTerm, ty: &Ty) -> Option<Value> {
     decode_ty(nf, ty, Functions::Opaque)
@@ -109,7 +110,7 @@ fn decode_at(nf: &LambdaTerm, ty: &Ty, cx: &mut Cx<'_>, depth: usize) -> Option<
             decode_tuple_ty(nf, parts, cx, depth)
         }
         Ty::Fun(..) if fns == Functions::Opaque => decode_function(nf),
-        // Refused by the plain decode, whose `None` is how `run --backend lambda` knows to print the term.
+        // The plain decode refuses a function for the reason `decode_lambda_ty_opaque`'s doc gives.
         // A bare type variable stays refused under `Opaque` too: it names no shape to check the term against.
         // A `WithDefs` is only ever the root, which `decode_ty` peels.
         Ty::Fun(..) | Ty::Var(_) | Ty::WithDefs(..) => None,
@@ -373,8 +374,8 @@ mod tests {
         assert_eq!(decode_lambda_ty_opaque(&id, &fun), Some(Value::Function));
     }
 
-    /// The plain decode answers `None` for a function type and for a type variable: its `None` is how
-    /// `run --backend lambda` knows to print the term, and a variable names no shape to check a term against.
+    /// The plain decode answers `None` for a function type, for the reason `decode_lambda_ty_opaque`'s doc gives,
+    /// and for a type variable, which names no shape to check a term against.
     /// `decode_lambda_ty_opaque` reads the function (the test above); no decoder reads the variable.
     #[test]
     fn function_and_variable_types_decode_to_none() {

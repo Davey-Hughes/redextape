@@ -12,7 +12,7 @@ Options:
 
           Possible values:
           - reference: The tree-walking interpreter, and the only backend that takes every program that typechecks. It has limits of its own on steps and depth, so another backend can finish a program that this one does not. A function prints as `<fn>`, or as `<fun>` in rxML
-          - lambda:    Lower to the λ-calculus, reduce, and decode the normal form back to a value. The decode is directed by the program's type and covers Nat, Int, Bool, Unit, Char, String, List<T>, tuples and declared types; a result that holds a function prints its normal form as λ text instead, since a function is a value there, unless its type names a declared type outside any function type and no limit stops the decode: then it prints as it does under `reference`
+          - lambda:    Lower to the λ-calculus, reduce, and decode the normal form back to a value. The decode is directed by the program's type and covers Nat, Int, Bool, Unit, Char, String, List<T>, tuples and declared types; a result that holds a function prints its normal form as λ text instead, since a function is a value there, unless its type names a declared type outside any function type: then it prints as it does under `reference`, or is refused if a limit stops the decode
           - tm:        Lower to a Turing machine, simulate it, and decode the final tapes. The decode is directed by the program's type: a tape encodes Nat, Int, Bool, Unit, Char, String, List<T>, tuples and declared types, and a function prints as it does under `reference`
 
       --config <PATH>

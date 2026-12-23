@@ -26,8 +26,8 @@ pub enum Backend {
     /// Lower to the λ-calculus, reduce, and decode the normal form back to a value. The decode is
     /// directed by the program's type and covers Nat, Int, Bool, Unit, Char, String, List<T>, tuples and
     /// declared types; a result that holds a function prints its normal form as λ text instead, since a
-    /// function is a value there, unless its type names a declared type outside any function type and no
-    /// limit stops the decode: then it prints as it does under `reference`.
+    /// function is a value there, unless its type names a declared type outside any function type: then
+    /// it prints as it does under `reference`, or is refused if a limit stops the decode.
     Lambda,
     /// Lower to a Turing machine, simulate it, and decode the final tapes. The decode is directed by
     /// the program's type: a tape encodes Nat, Int, Bool, Unit, Char, String, List<T>, tuples and declared
@@ -558,12 +558,13 @@ fn run_lambda_backend(
                 // A declared type holding a function prints as its value does, the function opaque:
                 // `Inc(<fn>)` names the variant, which the normal form's λ text would hide.
                 print_lambda_value(language, &v, &ty, label, out, err)
-            } else if has_function(&ty) {
+            } else if has_function(&ty) && !mentions_named(&ty) {
                 print_normal_form(&nf, label, MAX_NORMAL_FORM_BYTES, out, err)
             } else {
                 // Left for a value nested past `MAX_VALUE_DEPTH` or one whose named types nest too deep or cost too
                 // much to expand, which the decoder folds into `None`, for a bare type variable that still
                 // normalizes, and for a normal form that does not match its own type, which is a lowering defect.
+                // A declared type holding a function is refused here too: its λ text would pass for the answer.
                 // The line names no limit on the result's size, since this decoder has none.
                 writeln!(
                     err,
@@ -627,16 +628,17 @@ fn reduce_capped(term: &redextape_core::lambda::LambdaTerm, cap: u64) -> Reducti
 /// its memory.
 pub const MAX_NORMAL_FORM_BYTES: usize = 65_536;
 
-/// Whether a result of type `ty` holds a function anywhere, the one case where the λ backend prints
-/// the term rather than a decoded value: a function is a value in the λ-calculus and has no other
-/// encoding. `ty::holds_function` reads a named type's fields from the type's own declarations.
+/// Whether a result of type `ty` holds a function anywhere. The λ backend prints the term rather than a
+/// decoded value only for such a result, and only where `mentions_named` is false: a function is a value
+/// in the λ-calculus and has no other encoding. `ty::holds_function` reads a named type's fields from the
+/// type's own declarations.
 fn has_function(ty: &redextape_core::ty::Ty) -> bool {
     redextape_core::ty::holds_function(ty)
 }
 
 /// Whether `ty` names a declared type outside every function type. Such a result holding a function
-/// decodes with the function opaque; a function result, and every result type without a declared type,
-/// keeps the normal form it has always printed.
+/// decodes with the function opaque, and is refused where that decode fails; a function result, and any
+/// other result holding one, prints its normal form.
 fn mentions_named(ty: &redextape_core::ty::Ty) -> bool {
     use redextape_core::ty::Ty;
     match ty {
@@ -1159,6 +1161,18 @@ mod tests {
         assert!(matches!(outcome, Outcome::Ran));
     }
 
+    /// A declared type named only inside a function type doesn't make a result print as a value (`mentions_named`), so
+    /// a function over one, bare or in a list, prints its normal form.
+    #[test]
+    fn a_function_over_a_declared_type_prints_its_lambda_normal_form() {
+        for (result, text) in [("|o: Op| o", "λo. o\n"), ("[|o: Op| o]", "λn. λc. c (λo. o) (λn0. λc0. n0)\n")] {
+            let src = format!("enum Op {{ Inc(fn(Nat) -> Nat), Const(Nat) }} {result}");
+            let (out, err, outcome) = run_case("closure-over-enum", "p.rxt", &src, Some(Backend::Lambda));
+            assert_eq!(out, text, "{result}: {err}");
+            assert!(matches!(outcome, Outcome::Ran), "{result}");
+        }
+    }
+
     /// A type with an encoding can hold a value nested too deep to decode, or one whose types nest too deep or cost too
     /// much to expand, so the refusal names those limits.
     #[test]
@@ -1194,19 +1208,74 @@ mod tests {
             ("p.rxt", "P<Nat>", nested.as_str()),
         ];
         for (filename, ty, src) in cases {
-            let (out, err, outcome) = run_case("lambda-decode-limit", filename, src, Some(Backend::Lambda));
-            assert_eq!(out, "", "{filename}");
-            assert!(
-                err.starts_with("error: `--backend lambda` reduced `")
-                    && err.ends_with(&format!(
-                        "to a normal form, but cannot decode it as `{ty}`\n  Decoding limits how deep a result, and \
-                         how large and how deep its types, can get; the value may be entirely valid — this is the \
-                         tool's limit, not the program's\n"
-                    )),
-                "{filename}: {err}"
-            );
-            assert!(matches!(outcome, Outcome::ToolFailed), "{filename}: the tool's limit, not the program's: exit 2");
+            assert_lambda_decode_is_refused(filename, ty, src);
         }
+    }
+
+    /// A declared type that holds a function prints as a value, so past a decode limit it is refused as any other value
+    /// is. Its λ text, which a bare function prints, would pass for the answer with no word of the limit. rxC has no
+    /// function types, so it cannot write one.
+    #[test]
+    fn a_declared_type_holding_a_function_past_a_decode_limit_is_the_tools_limit() {
+        let rxt = "P<(Nat) -> Nat>";
+        let over_functions = |src: String| src.replace("P<Nat>", "P<fn(Nat) -> Nat>");
+        let doubling = over_functions(doubling_type(Language::Redextape));
+        let ml_doubling =
+            doubling_type(Language::Ml).replace("let main =", "let v : (nat -> nat) p =") + " let main = v";
+        let nested = over_functions(nesting_type(1, 63));
+        let ml_nested = format!(
+            "type 'a p = Z of 'a list | S of ('a list) p let v : (nat -> nat) p = {}Z []{} let main = v",
+            "S (".repeat(63),
+            ")".repeat(63)
+        );
+        let wraps = "struct T { kids: List<T>, f: fn(Nat) -> Nat } fn w(t: T) -> T { T { kids: [t], f: |x| x } } \
+                     fn w4(t: T) -> T { w(w(w(w(t)))) } fn w16(t: T) -> T { w4(w4(w4(w4(t)))) } \
+                     fn w64(t: T) -> T { w16(w16(w16(w16(t)))) }";
+        let deep = "w64(w64(w64(w64(T { kids: [], f: |x| x }))))";
+        let (at_root, in_a_tuple) = (format!("{wraps} {deep}"), format!("{wraps} (|x: Nat| x, {deep})"));
+        let cases = [
+            ("p.rxt", "T", at_root.as_str()),
+            ("p.rxt", "((Nat) -> Nat, T)", in_a_tuple.as_str()),
+            (
+                "p.rxml",
+                "t",
+                "type t = { kids : t list; f : nat -> nat } let w (a : t) = { kids = [a]; f = fun x -> x } \
+                 let w4 a = w (w (w (w a))) let w16 a = w4 (w4 (w4 (w4 a))) let w64 a = w16 (w16 (w16 (w16 a))) \
+                 let main = w64 (w64 (w64 (w64 { kids = []; f = fun x -> x })))",
+            ),
+            ("p.rxt", rxt, doubling.as_str()),
+            ("p.rxml", "(nat -> nat) p", ml_doubling.as_str()),
+            ("p.rxt", rxt, nested.as_str()),
+            ("p.rxml", "(nat -> nat) p", ml_nested.as_str()),
+        ];
+        for (filename, ty, src) in cases {
+            assert_lambda_decode_is_refused(filename, ty, src);
+        }
+        // The function type is a level of its own, so this limit comes one `S` sooner than over `Nat`.
+        let within = over_functions(nesting_type(1, 62));
+        let (out, err, outcome) = run_case("lambda-decode-limit", "p.rxt", &within, Some(Backend::Lambda));
+        assert_eq!(out, format!("{}Z([]){}\n", "S(".repeat(62), ")".repeat(62)), "one level less prints: {err}");
+        assert!(matches!(outcome, Outcome::Ran));
+    }
+
+    /// `src` reduces on λ to a normal form that a limit keeps from decoding as `ty`: nothing on stdout, the limits on
+    /// stderr, and exit 2.
+    fn assert_lambda_decode_is_refused(filename: &str, ty: &str, src: &str) {
+        let (out, err, outcome) = run_case("lambda-decode-limit", filename, src, Some(Backend::Lambda));
+        assert_eq!(out, "", "{filename}: {ty}");
+        assert!(
+            err.starts_with("error: `--backend lambda` reduced `")
+                && err.ends_with(&format!(
+                    "to a normal form, but cannot decode it as `{ty}`\n  Decoding limits how deep a result, and how \
+                     large and how deep its types, can get; the value may be entirely valid — this is the tool's \
+                     limit, not the program's\n"
+                )),
+            "{filename}: {ty}: {err}"
+        );
+        assert!(
+            matches!(outcome, Outcome::ToolFailed),
+            "{filename}: {ty}: the tool's limit, not the program's: exit 2"
+        );
     }
 
     /// A value small and shallow enough for every other limit, whose type doubles with each `S` until expanding it

@@ -232,8 +232,8 @@ have no normal form, and then stops at a limit with exit `1`. `tm` has no loweri
 a value, such as `head` on its own.
 
 A result whose type names a declared type outside any function type, such as an enum that holds a
-function, prints under `lambda` as it does under `reference`, for example `Inc(<fn>)`, unless a limit
-stops the decode.
+function, prints under `lambda` as it does under `reference`, for example `Inc(<fn>)`. If a limit on its
+depth or its types stops the decode, `lambda` exits `2`.
 
 ### The program has no λ-term
 
