@@ -234,6 +234,19 @@ fn a_compound_literal_and_an_initializer_reach_a_struct_through_a_typedef() {
         ("struct s { nat x; }; typedef struct s s_t; nat main() { s_t v = (s_t){.x = 7}; return v.x; }".to_string(), 7),
         (
             format!(
+                "{point} typedef list<point> pts; typedef list<pts> grid; \
+                 nat main() {{ grid g = {{{{{{.x = 9, .y = 0}}}}}}; return head(head(g)).x; }}"
+            ),
+            9,
+        ),
+        (
+            "struct s { nat x; }; typedef list<struct s> row; typedef list<row> grid; \
+             nat main() { grid g = {{{.x = 3}}}; return head(head(g)).x; }"
+                .to_string(),
+            3,
+        ),
+        (
+            format!(
                 "{point} typedef struct {{ point a; }} seg; \
                  nat main() {{ seg s = {{.a = {{.x = 4, .y = 0}}}}; return s.a.x; }}"
             ),
@@ -246,10 +259,32 @@ fn a_compound_literal_and_an_initializer_reach_a_struct_through_a_typedef() {
             ),
             8,
         ),
+        // The most lists that can stand around a struct's initializer.
+        (
+            format!(
+                "struct s {{ nat x; }}; typedef struct s t0; {} nat main() {{ t21 v = {}{{.x = 5}}{}; return {}v{}.x; }}",
+                (1..=21).map(|i| format!("typedef list<t{}> t{i};", i - 1)).collect::<Vec<_>>().join(" "),
+                "{".repeat(21),
+                "}".repeat(21),
+                "head(".repeat(21),
+                ")".repeat(21),
+            ),
+            5,
+        ),
     ];
     for (src, want) in cases {
         assert_eq!(value(&src), Ok(Value::Nat(want)), "{src}");
     }
+}
+
+/// A struct is found behind far more lists than its initializer can nest: the first `{` opens the list, and `.` starts
+/// no item.
+#[test]
+fn a_struct_is_found_behind_a_long_chain_of_typedefs() {
+    let chain = (1..=298).map(|i| format!("typedef list<t{}> t{i}; ", i - 1)).collect::<String>();
+    let src =
+        format!("struct s {{ nat x; }}; typedef struct s t0; {chain}nat main() {{ t298 v = {{.x = 5}}; return 1; }}");
+    assert_eq!(reported(&src), [("expected an expression, found `.`".to_string(), ".".to_string())]);
 }
 
 /// How many times `src`'s parse says something is nested too deeply, where it says nothing else.
@@ -555,5 +590,96 @@ fn a_compound_literal_through_a_typedef_refers_to_it() {
         assert_eq!(refs, written, "{alias}");
         let answer = hover::source(Language::C, src, literal, Some(&index)).unwrap();
         assert_eq!(answer.title, title, "{alias}");
+    }
+}
+
+/// `f`'s answer, or a panic where it has none in ten seconds, so a parse that never ends fails its test.
+fn in_time<R: Send + 'static>(what: &str, f: impl FnOnce() -> R + Send + 'static) -> R {
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || send.send(f()));
+    receive.recv_timeout(std::time::Duration::from_secs(10)).unwrap_or_else(|e| panic!("{e}: {what}"))
+}
+
+/// What a file reports, each message with the text it marks.
+fn reported(src: &str) -> Vec<(String, String)> {
+    let diags = analyze_in(Language::C, src).diagnostics;
+    diags.into_iter().map(|d| (d.message, src[d.span.start..d.span.end].to_string())).collect()
+}
+
+/// Where a value starts with `{`, a typedef whose type leads back to its own name is read to an end, and the file
+/// reports what is wrong with it. The way back is a tag that nothing declares, or a built-in type's name. Each
+/// prefix of the file, as an editor sees it being typed, is read to an end too.
+#[test]
+fn a_typedef_that_leads_back_to_itself_is_read_to_an_end() {
+    let undeclared = |tag: &str| (format!("no `struct {tag}` is declared"), tag.to_string());
+    let built_in = |name: &str, ty: &str| {
+        let mismatch = format!("type mismatch: expected `{ty}`, found `list<t2>`");
+        vec![(format!("`{name}` is reserved by compiled headers"), name.to_string()), (mismatch, "{}".to_string())]
+    };
+    for (src, want) in [
+        ("typedef list<struct t> t; nat main() { t x = {}; return 1; }", vec![undeclared("t")]),
+        ("typedef list<struct t> t; typedef list<t> u; nat main() { u x = {}; return 1; }", vec![undeclared("t")]),
+        (
+            "typedef list<struct t> t; struct p { t m; }; nat main() { struct p v = {.m = {}}; return 1; }",
+            vec![undeclared("t")],
+        ),
+        ("typedef list<struct b> a; typedef list<a> b; nat main() { a x = {}; return 1; }", vec![undeclared("b")]),
+        ("typedef list<list<struct t>> t; nat main() { t x = {{}, {{}}}; return 1; }", vec![undeclared("t")]),
+        (
+            "typedef list<struct t> t; nat main() { t x = {.m = 1}; return 1; }",
+            vec![
+                undeclared("t"),
+                ("this initializer needs its type: write `(struct name){…}`".to_string(), "{.m = 1}".to_string()),
+            ],
+        ),
+        (
+            "typedef list<struct t> t; nat main() { t x = {}; return 1; } struct t",
+            vec![
+                undeclared("t"),
+                undeclared("t"),
+                ("expected a function name, found the end of the file".to_string(), String::new()),
+            ],
+        ),
+        ("typedef list<nat> Nat; nat main() { nat x = {}; return 1; }", built_in("Nat", "nat")),
+        ("typedef list<int> Int; nat main() { int x = {}; return 1; }", built_in("Int", "int")),
+        ("typedef list<bool> Bool; nat main() { bool x = {}; return 1; }", built_in("Bool", "bool")),
+    ] {
+        assert_eq!(in_time(src, move || reported(src)), want, "{src}");
+        for (typed, _) in src.char_indices() {
+            in_time(&src[..typed], move || {
+                let index = binder::nav(Language::C, &src[..typed]);
+                (
+                    analyze_in(Language::C, &src[..typed]).diagnostics.len(),
+                    hover::source(Language::C, &src[..typed], typed.saturating_sub(1), index.as_ref()).is_some(),
+                )
+            });
+        }
+    }
+}
+
+/// A loop of typedefs is left whatever its length, and however many typedefs lead into it: `t0` leads through the
+/// first `entry` of them to a loop of `round` more.
+#[test]
+fn a_loop_of_typedefs_is_left_whatever_its_length_and_the_way_in() {
+    for entry in 0..=32 {
+        for round in 1..=33 {
+            let last = entry + round - 1;
+            let before = (0..last).rev().map(|i| format!("typedef list<t{}> t{i}; ", i + 1)).collect::<String>();
+            let src = format!("typedef list<struct t{entry}> t{last}; {before}nat main() {{ t0 x = {{}}; return 1; }}");
+            let want = (format!("no `struct t{entry}` is declared"), format!("t{entry}"));
+            let parsed = src.clone();
+            assert_eq!(in_time(&src, move || reported(&parsed)), [want], "{src}");
+        }
+    }
+}
+
+/// An initializer of a `nat`, `int` or `bool` is read as one of the typedef named `Nat`, `Int` or `Bool`, so the
+/// parser's error comes before type checking can refuse the name. `list<…>` is not, so the `List` row writes the
+/// typedef's name.
+#[test]
+fn an_initializer_of_a_built_in_type_is_read_through_a_typedef_of_its_name() {
+    for (name, ty) in [("Nat", "nat"), ("Int", "int"), ("Bool", "bool"), ("List", "List")] {
+        let src = format!("struct p {{ nat v; }}; typedef struct p {name}; nat main() {{ {ty} x = {{}}; return 1; }}");
+        assert_eq!(reported(&src), [("name each member: `{.v = …}`".to_string(), "{}".to_string())], "{src}");
     }
 }

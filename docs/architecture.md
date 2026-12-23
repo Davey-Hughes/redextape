@@ -374,7 +374,9 @@ turn.
 they add parser frames and AST levels. Member reads and assignment targets count each member against
 the enclosing depth limit, including targets in `for` clauses; a read's members count on top of the
 deepest level its receiver reached, so chains under parentheses add up. A typedef's name counts the
-levels its type would written out, so a chain of typedefs can't nest a type deeper than `list<…>` can.
+levels its type would written out, so a chain of typedefs that name each other can't nest a type deeper
+than `list<…>` can. A type named by its tag is charged none where it is written, so a chain through tags
+that nothing declares can, and one that is long enough overflows the stack in type checking.
 
 ### rxML
 

@@ -61030,3 +61030,71 @@ files format as before.
   pair isn't kept in the tree, so the printer has no place inside it.
 - **A comma or a grouping `)` alone on the line above the comment counts as a blank line,** as it does in struct
   literals and `match` arms.
+
+#### THE rxC PARSER READS A TYPEDEF THAT LEADS BACK TO ITSELF TO AN END (2026-12-23 UTC, branch `rxc-endless-type-lookup`, branched from `main` at `d1e3cf61` (#356))
+
+Closes what #353 left open as "The parser can look up a type without end". After `typedef list<struct t> t;` in a file
+that declares no `struct t`, `t x = {` hung a release build and overflowed a debug build's stack. In the language
+server one such file stopped every answer: built from `main`, it sent no diagnostics and no hover within 5 s each.
+
+- **The cause.** Where a value starts with `{`, `holds_struct` asks whether its type is a struct or a list of them. It
+  looks a type up by its name alone, so a tag that nothing declares, and `nat`, `int` or `bool`, read as the typedef of
+  that name (`Nat`, `Int` or `Bool` for the last three). A typedef can then lead back to itself. Names written as
+  typedefs can't, but for a library file's `T`, because each names only the ones before it.
+- **The fix.** The walk is a loop, and it stops where it comes back to a typedef it has read. Such a type holds no
+  struct, so the value is read as an ordinary expression and the errors that already existed speak: "no `struct t` is
+  declared", or "`Nat` is reserved by compiled headers" from type checking. To notice the return without a set, the walk
+  keeps one typedef as a mark and moves it after 1, 2, 4, … reads (Brent's cycle check).
+- **No other lookup can loop this way.** `init_typed` also follows a name and then looks up what it found, but it takes a
+  `{` from the file each time. Type checking resolves each typedef once, in order, to a finished type.
+
+##### HOW IT WAS CHECKED
+
+- **Against `main`'s parser,** its walk stopped where a set of the typedefs it has read shows a repeat. The program, its
+  spans and the diagnostics are the same on every input. Three generators of small files whose tags, typedefs and
+  built-in types share names made these, each read as a program and as a library file:
+
+  | Inputs | Endless on `main` as a program | as a library file |
+  |---|---|---|
+  | 8,000,000, with no name `T` | 30,682 | not counted |
+  | 12,000,000 | 430,496 | 445,031 |
+  | 3,200,000 | 33,191 | 35,013 |
+
+  Another 2,164,439 inputs from the generators that #353's reviewer used show no difference either.
+- **Each prefix of ten such files** is parsed, indexed for navigation and asked for a hover at its last character in a
+  test, with a limit of ten seconds each. Another test parses a loop of each length from 1 to 33, entered through 0 to
+  32 typedefs, and another finds a struct behind 298 lists. `typedef list<T> T;` in a library file has a test of its
+  own.
+- **Twenty breaks, each turning a test red:**
+  - no stop, a stop that answers "holds a struct", and `main`'s own walk;
+  - a mark that never moves from the first typedef, that moves at every read, or at every 2nd, 4th, 16th or 32nd, or
+    that moves for the last time after 2, 4 or 32 reads;
+  - a walk that gives up after 2, 8, 16, 22 or 64 typedefs;
+  - `Nat`, `Int`, `Bool` and `List` never read as a typedef (the break that #353 left with no test); only `List` never
+    read as one; a library file's `T` never read as one.
+- **A short loop with a short way in costs little,** however many other typedefs the file holds. In a 337 KB file, 9,000
+  initializers of a type that leads back to itself through 290 levels of `list`, after 12,000 other typedefs, parse in
+  19 ms in a release build. A walk that stopped only at a count of the file's typedefs took 39 s. A long loop, or a long
+  way into a short one, costs more, as the walk can read about three times the typedefs it passes through: 13,000
+  initializers of a loop through 4,097 typedefs (295 KB) take 3.0 to 3.2 s, where the count took 1.0 s. The parser's
+  limit of 100,000 tokens keeps it to seconds.
+
+##### THE FIX NOT TAKEN
+
+Keeping the parser's tables on its own tree, where `struct t` and a typedef's `t` differ, removes the cause for tags and
+built-in types. It was built and compared on the same 8,000,000 inputs. It changes the diagnostics of 282,055 programs
+that end today, most often by adding or dropping an error in a file that has others: `struct t x = {.a = 1};`, where
+`t` is only a typedef of a struct, gets "this initializer needs its type" beside "no `struct t` is declared". It also
+still loops on `typedef list<T> T;` in a library file.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **A struct typedef named `Nat`, `Int`, `Bool` or `List`** still makes `nat x = {};`, or `List x = {};`, report "name
+  each member" before type checking can refuse the name. A test pins it.
+- **A long chain of undeclared tags overflows the stack in type checking,** on `main` too. With
+  `struct s { struct t6000 m; };`, `typedef nat t0;` and then `typedef list<struct t0> t1;` up to `t6000`, a release
+  build with a 1 MiB stack aborts in `Ty`'s derived `clone`, which recurses once for each level; 3,000 typedefs pass.
+  The parser charges a typedef's levels only where its name is written alone, not after `struct`, so such a chain does
+  nest a type deeper than `list<…>` can. `docs/architecture.md` ("Depth limits") now says so.
+- **A long chain costs time,** as on `main`. A list of 15,000 `{}`, each read through 5,000 typedefs, takes 1.6 to 2.1 s
+  in a release build with either parser.

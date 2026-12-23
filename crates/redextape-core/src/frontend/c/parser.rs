@@ -117,8 +117,8 @@ struct Parser<'a> {
     /// Each declaration `declarations` read, by the index of its first token, with the index after its
     /// last: `unit` takes it there rather than read it again.
     declared: HashMap<usize, (Item, usize)>,
-    /// Each `typedef` name and the type it stands for, a typedef it names already read through, so
-    /// asking whether one holds a struct reads one entry.
+    /// Each `typedef` name and the type it stands for, a typedef it names already read through. One inside
+    /// a `list<…>` stays as written.
     typedefs: HashMap<String, TypeExpr>,
     /// How many levels of written type each `typedef` name stands for below its own, where that is any:
     /// a use is charged them, as the checker walks the type it stands for.
@@ -1902,13 +1902,32 @@ impl Parser<'_> {
         r
     }
 
-    /// Whether the written type `ty` is a declared struct or a list that holds one, read through a typedef
-    /// it names. Recursive over the written type, bounded by the parser's `MAX_PARSE_DEPTH`.
-    fn holds_struct(&self, ty: &TypeExpr) -> bool {
-        match &self.typedef_target(ty).kind {
-            TypeExprKind::Named { name, args, .. } if name == "List" && args.len() == 1 => self.holds_struct(&args[0]),
-            TypeExprKind::Named { name, args, .. } => args.is_empty() && self.is_struct(name),
-            _ => false,
+    /// Whether the written type `ty` is a declared struct or a list that holds one, read through each typedef it
+    /// names. `typedef_target` goes by name alone, so a tag that nothing declares, a built-in type or a library
+    /// file's `T` reads as the typedef of that name, and a typedef can lead back to itself:
+    /// `typedef list<struct t> t;`. What a typedef leads to depends on nothing read before it, so a walk that comes
+    /// back to one never ends, and its type holds no struct.
+    fn holds_struct<'t>(&'t self, mut ty: &'t TypeExpr) -> bool {
+        let (mut mark, mut reads) = (ty, 0usize);
+        loop {
+            let read = self.typedef_target(ty);
+            let TypeExprKind::Named { name, args, .. } = &read.kind else { return false };
+            if name != "List" || args.len() != 1 {
+                return args.is_empty() && self.is_struct(name);
+            }
+            // `typedef_target` answers `ty` itself unless it read through a typedef.
+            if !std::ptr::eq(read, ty) {
+                if std::ptr::eq(read, mark) {
+                    return false;
+                }
+                // The mark moves after 1, 2, 4, … reads, so it comes to stand inside any loop, and then for long
+                // enough that the walk comes round to it.
+                reads += 1;
+                if reads.is_power_of_two() {
+                    mark = read;
+                }
+            }
+            ty = &args[0];
         }
     }
 
@@ -2215,6 +2234,26 @@ mod tests {
         ] {
             assert_eq!(value(src), want, "{src}");
         }
+    }
+
+    /// `T` is a type in a library file, so a typedef named `T` can lead back to itself. The parse is on a thread
+    /// of its own, so one that never ends fails the test.
+    #[test]
+    fn a_library_files_typedef_that_leads_back_to_itself_is_read_to_an_end() {
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let parsed = super::parse_library("typedef list<T> T; nat f(T x) { T y = {}; return 1; }");
+            send.send(parsed.diags.into_iter().map(|d| d.message).collect::<Vec<_>>())
+        });
+        assert_eq!(receive.recv_timeout(std::time::Duration::from_secs(10)), Ok(Vec::new()));
+    }
+
+    /// The name `T` goes to the typedef first: the type parameter is no struct, and `{.m = 1}` would be refused.
+    #[test]
+    fn a_library_files_type_parameter_is_read_through_a_typedef_of_its_name() {
+        let src = "struct s { nat m; }; typedef struct s T; nat f(T x) { T y = {.m = 1}; return 1; }";
+        let messages: Vec<_> = super::parse_library(src).diags.into_iter().map(|d| d.message).collect();
+        assert_eq!(messages, Vec::<String>::new());
     }
 
     #[test]
