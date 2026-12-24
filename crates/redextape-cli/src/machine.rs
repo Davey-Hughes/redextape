@@ -114,8 +114,8 @@ pub(crate) fn tm_too_large(prog: &redextape_core::tm::Program) -> String {
         )
     } else {
         format!(
-            "this program lowers to more than {} TM states\n  the ceiling is `MAX_MACHINE_STATES`; a balanced \
-             expression tree reaches it from about 6 KB of source",
+            "this program lowers to more than {} TM states\n  the ceiling is `MAX_MACHINE_STATES`, and a short \
+             program can reach it, because one operation can take thousands of states",
             redextape_core::tm::MAX_MACHINE_STATES
         )
     }

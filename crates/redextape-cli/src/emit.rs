@@ -231,8 +231,8 @@ pub fn run(
         writeln!(
             err,
             "error: `{}` is already {noun}, which `emit` does not take\n  \
-             `emit` takes `.rxt` source, and a machine or a λ term has nothing left to compile\n  \
-             to emit another target, pass `emit` the `.rxt` program this file was compiled from",
+             `emit` takes `.rxt`, `.rxc` and `.rxml` source, and a machine or a λ term has nothing left to compile\n  \
+             to emit another target, pass `emit` the program this file was compiled from",
             input.label()
         )?;
         return Ok(Outcome::ToolFailed);

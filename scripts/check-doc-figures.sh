@@ -269,6 +269,8 @@ derive() {
     lambda_max_literal) n=$(( $(sed -nE 's/^pub const MAX_TERM_DEPTH: [a-z0-9]+ = ([0-9_]+);$/\1/p' crates/redextape-core/src/lambda/reduce.rs | tr -d _) - $(sed -nE 's/^pub const MAX_LAMBDA_LITERAL: u64 = MAX_TERM_DEPTH as u64 - ([0-9]+);$/\1/p' crates/redextape-core/src/lambda/lower.rs) )) ;;
     lambda_max_int_literal) n=$(( $(sed -nE 's/^pub const MAX_TERM_DEPTH: [a-z0-9]+ = ([0-9_]+);$/\1/p' crates/redextape-core/src/lambda/reduce.rs | tr -d _) - $(sed -nE 's/^pub const MAX_LAMBDA_INT_LITERAL: u64 = MAX_TERM_DEPTH as u64 - ([0-9]+);$/\1/p' crates/redextape-core/src/lambda/lower.rs) )) ;;
     lambda_shape_nodes) n=$(sed -nE 's/^const MAX_SHAPE_NODES: usize = ([0-9]+);$/\1/p' crates/redextape-core/src/desugar.rs) ;;
+    interp_budget)      n=$(sed -nE 's/^pub const DEFAULT_BUDGET: u64 = ([0-9_]+);$/\1/p' crates/redextape-core/src/interp.rs | tr -d _) ;;
+    interp_depth)       n=$(sed -nE 's/^pub const MAX_EVAL_DEPTH: u32 = ([0-9_]+);$/\1/p' crates/redextape-core/src/interp.rs | tr -d _) ;;
     tm_field_width)     n=$(sed -nE 's/^pub const MAX_FIELD_WIDTH: usize = ([0-9]+);$/\1/p' crates/redextape-core/src/tm/build.rs) ;;
     tm_unary_max)       n=$(( $(sed -nE 's/^pub const MAX_FIELD_WIDTH: usize = ([0-9]+);$/\1/p' crates/redextape-core/src/tm/build.rs) - 1 )) ;;
     tm_unary_int_min)   n=$(( $(sed -nE 's/^pub const MAX_FIELD_WIDTH: usize = ([0-9]+);$/\1/p' crates/redextape-core/src/tm/build.rs) / 2 )) ;;
@@ -322,6 +324,8 @@ derive_cmd() {
     lambda_max_literal) echo "grep -nE 'const MAX_(TERM_DEPTH|LAMBDA_LITERAL)' crates/redextape-core/src/lambda/{reduce,lower}.rs" ;;
     lambda_max_int_literal) echo "grep -nE 'const MAX_(TERM_DEPTH|LAMBDA_INT_LITERAL)' crates/redextape-core/src/lambda/{reduce,lower}.rs" ;;
     lambda_shape_nodes) echo "grep -n 'const MAX_SHAPE_NODES' crates/redextape-core/src/desugar.rs" ;;
+    interp_budget)      echo "grep -n 'const DEFAULT_BUDGET' crates/redextape-core/src/interp.rs" ;;
+    interp_depth)       echo "grep -n 'const MAX_EVAL_DEPTH' crates/redextape-core/src/interp.rs" ;;
     tm_field_width)     echo "grep -n 'const MAX_FIELD_WIDTH' crates/redextape-core/src/tm/build.rs" ;;
     tm_unary_max)       echo "grep -n 'const MAX_FIELD_WIDTH' crates/redextape-core/src/tm/build.rs  # less one" ;;
     tm_unary_int_min)   echo "grep -n 'const MAX_FIELD_WIDTH' crates/redextape-core/src/tm/build.rs  # halved" ;;
@@ -394,6 +398,8 @@ find_claim() {
 claims() {
   cat <<'ROWS'
 docs/architecture.md|.|workspace_crates|workspace crates under crates/|([0-9,]+|[A-Za-z]+) crates under
+docs/language.md|.|interp_budget|the interpreter's step limit|A run stops after \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} steps
+docs/language.md|.|interp_depth|the interpreter's nesting limit|its work nests more than \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} levels
 docs/language.md|.|lambda_max_literal|the largest `Nat` literal λ takes|A `Nat` above \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} written in the program
 docs/language.md|.|lambda_max_int_literal|the largest `Int` literal λ takes|its limit is \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} on either side of zero
 docs/language.md|.|lambda_shape_nodes|the parts of a value's type λ walks|lies past the first \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} parts
@@ -609,7 +615,7 @@ self_test() {
       echo "  FAIL derive($k) returned '$v'" >&2; fails=$((fails + 1))
     fi
   done
-  for k in wasm_exports wasm_tapenames_ordinal rxm_lower_depth lambda_lower_depth rxm_refused_zeros rxm_lowered_zeros rxm_refused_lists lambda_max_literal lambda_max_int_literal lambda_shape_nodes tm_field_width tm_unary_max tm_unary_int_min tm_unary_int_max value_depth tm_max_reg_tapes tm_generated_cases tm_headered_pairs tm_headered_programs tm_shared_programs tm_reduced_files tm_golden_fixtures rxm_golden_fixtures coverage_floor; do
+  for k in wasm_exports wasm_tapenames_ordinal rxm_lower_depth lambda_lower_depth rxm_refused_zeros rxm_lowered_zeros rxm_refused_lists interp_budget interp_depth lambda_max_literal lambda_max_int_literal lambda_shape_nodes tm_field_width tm_unary_max tm_unary_int_min tm_unary_int_max value_depth tm_max_reg_tapes tm_generated_cases tm_headered_pairs tm_headered_programs tm_shared_programs tm_reduced_files tm_golden_fixtures rxm_golden_fixtures coverage_floor; do
     v="$(derive "." "$k")"
     if [ "$v" -gt 0 ] 2>/dev/null; then
       echo "  ok   derive($k) = $v"

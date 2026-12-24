@@ -61098,3 +61098,30 @@ still loops on `typedef list<T> T;` in a library file.
   nest a type deeper than `list<…>` can. `docs/architecture.md` ("Depth limits") now says so.
 - **A long chain costs time,** as on `main`. A list of 15,000 `{}`, each read through 5,000 typedefs, takes 1.6 to 2.1 s
   in a release build with either parser.
+
+#### THREE CLI MESSAGES CORRECTED, AND THE GUIDE GIVES THE INTERPRETER'S LIMITS (2026-12-23 UTC, branch `cli-docs-wording`, branched from `main` at `d1e3cf61` (#356), rebased onto `9909bd24` (#357), `7f438e1c` (#358) and `b55483d7` (#359))
+
+- **The state ceiling's message no longer gives a source size.** It said that a balanced expression tree reaches
+  `MAX_MACHINE_STATES` "from about 6 KB of source", which #355's entry found wrong. The size depends on the encoding,
+  and nothing checks a figure in the message. It now says that a short program can reach the ceiling "because one
+  operation can take thousands of states". Measured with `emit --lang tm` at `d1e3cf61`, on balanced trees of `1`s
+  joined by `+`, with the smaller half on the left where the halves differ:
+
+  | encoding | largest tree under the ceiling | first tree over it | states for each `+` in the tree over it, literals included |
+  |---|---|---|---|
+  | unary | 101 literals | 102, in 607 bytes | over 9,900 |
+  | binary | 314 literals | 315, in 1,885 bytes | over 3,100 |
+
+  An operation's cost grows with the number of registers, and in binary with the width of a field, so the same `+`
+  takes far fewer states in a small program. How a tree splits matters a little: with the larger half on the left, the
+  unary tree of 102 literals has 999,780 states, just under the ceiling. Unary refuses some smaller trees, such as one
+  of 32 literals, because their value doesn't fit a field. `emit` writes the largest ones only because its fitting
+  run stops at the step limit before the value can overflow.
+- **`emit` and `lint` name `.rxt`, `.rxc` and `.rxml`** when they refuse a compiled file. They named `.rxt` alone,
+  though both take all three. The advice now says "the program" it was compiled from, since the file doesn't say in
+  which language that was. `fmt`'s message for a λ-term still says `.rxt`, because `fmt` has no printer for the other
+  two yet.
+- **`docs/language.md` has a part on the interpreter** in "What each backend can run": 5,000,000 steps and 700 levels of
+  nesting, each with a row in `scripts/check-doc-figures.sh`, and what counts as a level. The site exports `evaluate`
+  from its wasm session and never calls it, so the part is about the command line alone. The part called "Both" is now
+  "λ and the Turing machine". The CLI README's list of what counts as a level gains the characters of a string.

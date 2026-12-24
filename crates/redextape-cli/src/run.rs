@@ -1116,7 +1116,8 @@ mod tests {
         assert_eq!(
             tm_too_large(&redextape_core::tm::lower_program(&core).unwrap()),
             "this program lowers to more than 1000000 TM states\n  \
-             the ceiling is `MAX_MACHINE_STATES`; a balanced expression tree reaches it from about 6 KB of source"
+             the ceiling is `MAX_MACHINE_STATES`, and a short program can reach it, because one operation can take \
+             thousands of states"
         );
     }
 

@@ -64,8 +64,8 @@ pub fn run(
             writeln!(
                 err,
                 "error: `{label}` is {noun}, which `lint` does not check\n  \
-                 `lint` checks `.rxt` source, and this file is compiled output\n  \
-                 lint the `.rxt` program it was compiled from instead"
+                 `lint` checks `.rxt`, `.rxc` and `.rxml` source, and this file is compiled output\n  \
+                 lint the program it was compiled from instead"
             )?;
             worst = worst.max(Outcome::Failed);
             continue;

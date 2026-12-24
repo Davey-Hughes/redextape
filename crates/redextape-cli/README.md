@@ -273,7 +273,7 @@ Levels are counted after desugaring, so source that reads flat can nest. Each el
 and each statement of a block sits one level inside the one before it, the end of the list or block is
 one more, and whatever an element or a statement nests comes on top: a list literal of 579 `0`s lowers
 to rxm, and one of 579 `[0]`s does not. Each operand of a chain of `+`, each call in a chain of method
-calls and each top-level `fn` is a level too.
+calls, each character of a string literal and each top-level `fn` is a level too.
 
 ### A value doesn't fit the tape
 

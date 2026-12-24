@@ -760,6 +760,25 @@ call, and `add 1` still works. It's *functions* in the site's source view menu, 
 The backends agree on every program they can all finish, but some programs are out of reach for one of
 them. The site and the command-line tool then say why.
 
+### The interpreter
+
+On a source file, `redextape run` uses the interpreter unless
+[`--backend`](../crates/redextape-cli/README.md#run) names another backend. The site doesn't use the
+interpreter. Two limits stop a run, and no setting raises them:
+
+- A run stops after 5,000,000 steps, so a loop that never ends stops there, and so does a very long one.
+- A run stops when its work nests more than 700 levels deep. A function that calls itself takes a few levels
+  each time: with `fn count(n) { if n == 0 { 0 } else { 1 + count(n - 1) } }`, `count(200)` is `200` and
+  `count(300)` stops, where `--backend tm` runs both. Some library functions, such as `len` and `map`, call
+  themselves too, so a list of a few hundred items can be too long for them. A loop doesn't nest, however
+  often it goes round.
+
+Code that looks flat can nest too. Each element of a list literal, each statement or `fn` in a block or at
+the top level, each number in a chain of `+`, each call in a chain of method calls and each character of a
+string literal is a level. The Turing machine allows
+[even fewer of these](../crates/redextape-cli/README.md#a-program-that-nests-too-deep-has-no-lowering), so
+`--backend tm` doesn't help here.
+
 ### λ
 
 - A `Nat` above 2,998 written in the program is refused, because its Church numeral is too deep for
@@ -805,7 +824,7 @@ them. The site and the command-line tool then say why.
 - The command-line tool has a third machine, [`--encoding symbolic`](../crates/redextape-cli/README.md#run),
   which keeps a whole number in each cell, so it has no field to outgrow.
 
-### Both
+### λ and the Turing machine
 
 - Neither can report an error such as a division by zero or a `panic`. A run that reaches one goes on
   until it hits a limit, and its message isn't shown. An `Int` that overflows is the exception on the
