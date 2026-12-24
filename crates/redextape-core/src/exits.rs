@@ -71,7 +71,8 @@ pub fn always_exits(e: &Expr, sums: &Sums) -> bool {
             | Expr::Field { recv, .. }
             | Expr::Not { operand: recv, .. }
             | Expr::Neg { operand: recv, .. }
-            | Expr::Cast { operand: recv, .. } => {
+            | Expr::Cast { operand: recv, .. }
+            | Expr::Annotated { operand: recv, .. } => {
                 work.push(recv);
                 false
             }
@@ -141,7 +142,8 @@ fn breaks_loop(body: &Block) -> bool {
                 | Expr::Field { recv, .. }
                 | Expr::Not { operand: recv, .. }
                 | Expr::Neg { operand: recv, .. }
-                | Expr::Cast { operand: recv, .. } => {
+                | Expr::Cast { operand: recv, .. }
+                | Expr::Annotated { operand: recv, .. } => {
                     work.push(recv);
                 }
                 Expr::RecordLit { fields, base, .. } => {
@@ -360,7 +362,8 @@ pub fn has_exit(b: &Block) -> bool {
                 | Expr::Field { recv, .. }
                 | Expr::Not { operand: recv, .. }
                 | Expr::Neg { operand: recv, .. }
-                | Expr::Cast { operand: recv, .. } => {
+                | Expr::Cast { operand: recv, .. }
+                | Expr::Annotated { operand: recv, .. } => {
                     work.push((recv, looped));
                 }
                 Expr::RecordLit { fields, base, .. } => {
@@ -549,7 +552,8 @@ fn expr<'a>(e: &'a Expr, cx: Ctx, work: &mut Vec<Work<'a>>, out: &mut Vec<Diagno
         | Expr::Field { recv, .. }
         | Expr::Not { operand: recv, .. }
         | Expr::Neg { operand: recv, .. }
-        | Expr::Cast { operand: recv, .. } => {
+        | Expr::Cast { operand: recv, .. }
+        | Expr::Annotated { operand: recv, .. } => {
             work.push(Work::E(recv, cx));
         }
         Expr::RecordLit { fields, base, .. } => {

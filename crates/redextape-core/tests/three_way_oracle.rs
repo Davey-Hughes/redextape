@@ -5801,6 +5801,10 @@ const SWEPT: &[(&str, &[&str], Read)] = &[
     ("ML_OPTION_PIPE_AS_UNARY_CAPPED_DEMOS", ML_OPTION_PIPE_AS_UNARY_CAPPED_DEMOS, Read::Ml),
     ("ML_OPTION_PIPE_AS_LETTER_DEMOS", ML_OPTION_PIPE_AS_LETTER_DEMOS, Read::Ml),
     ("ML_OPTION_PIPE_AS_FAULT_DEMOS", ML_OPTION_PIPE_AS_FAULT_DEMOS, Read::Ml),
+    ("ML_RECORD_PATTERN_DEMOS", ML_RECORD_PATTERN_DEMOS, Read::Ml),
+    ("ML_ABBREVIATION_DEMOS", ML_ABBREVIATION_DEMOS, Read::Ml),
+    ("ML_ANNOTATED_DEMOS", ML_ANNOTATED_DEMOS, Read::Ml),
+    ("ML_RECORD_PATTERN_FAULT_DEMOS", ML_RECORD_PATTERN_FAULT_DEMOS, Read::Ml),
     ("C_EVERYDAY_DEMOS", C_EVERYDAY_DEMOS, Read::C),
     ("C_LETTER_DEMOS", C_LETTER_DEMOS, Read::C),
     ("C_LAMBDA_REFUSED_DEMOS", C_LAMBDA_REFUSED_DEMOS, Read::C),
@@ -8191,6 +8195,183 @@ fn ml_option_pipe_as_demos_stay_synced_with_every_copy() {
         ("ML_OPTION_PIPE_AS_UNARY_CAPPED_DEMOS", ML_OPTION_PIPE_AS_UNARY_CAPPED_DEMOS.len()),
         ("ML_OPTION_PIPE_AS_LETTER_DEMOS", ML_OPTION_PIPE_AS_LETTER_DEMOS.len()),
         ("ML_OPTION_PIPE_AS_FAULT_DEMOS", ML_OPTION_PIPE_AS_FAULT_DEMOS.len()),
+    ]);
+}
+
+/// rxML record patterns: shorthand fields in a parameter, a nested pattern with a guard and fields left out,
+/// a `let` with an `as` and a renamed field, `function` arms over an `option` and a `::`, one in
+/// `List.map`'s lambda, a polymorphic record, two patterned parameters applied in parts, a `let rec`, an
+/// or-pattern whose sides bind one name from different fields, and a later parameter that hides a field's
+/// name. `redextape-native/tests/native_oracle.rs` and `llvm_oracle.rs` copy this list and the three
+/// below; see `ml_record_pattern_demos_stay_synced_with_every_copy`.
+const ML_RECORD_PATTERN_DEMOS: &[&str] = &[
+    "type point = { x : int; y : int } let dist { x; y } = x * x + y * y let main = dist { x = 3; y = 4 }",
+    "type point = { x : int; y : int } type seg = { a : point; b : point } let f s = match s with \
+     | { b = { x = 0; _ }; _ } -> 1 | { a = { y }; b = { x; _ } } when x > y -> x - y | { a; _ } -> a.x \
+     let main = f { a = { x = 5; y = 6 }; b = { x = 9; y = 7 } }",
+    "type point = { x : int; y : int } let main = let ({ y = b; _ } as p) = { x = 3; y = 4 } in let { x } = p in \
+     (x, b, p.y)",
+    "type bag = { tag : int option; items : int list } let pick = function | { tag = Some n; _ } -> n \
+     | { items = h :: _; tag = None } -> h | _ -> 0 \
+     let main = (pick { tag = Some 7; items = [] }, pick { tag = None; items = [3; 4] }, pick { tag = None; items \
+     = [] })",
+    "type point = { x : int; y : int } let main = List.map (fun { x; _ } -> x) [{ x = 1; y = 2 }; { x = 3; y = 4 }]",
+    "type 'a box = { value : 'a } let unbox { value } = value \
+     let main = (unbox { value = 5 }, unbox { value = true })",
+    "type point = { x : int; y : int } let add { x; _ } { y; _ } = x + y let g = add { x = 1; y = 2 } \
+     let main = g { x = 3; y = 4 }",
+    "type st = { n : int; acc : int } \
+     let rec run { n; acc } = if n = 0 then acc else run { n = n - 1; acc = acc + n } \
+     let main = run { n = 3; acc = 0 }",
+    "type point = { x : int; y : int } let f p = match p with { x = 1; y } | { x = y; _ } -> y \
+     let main = (f { x = 1; y = 8 }, f { x = 5; y = 8 })",
+    "type point = { x : int; y : int } let f { x; y } x = x + y let main = f { x = 1; y = 2 } 10",
+];
+
+/// rxML abbreviations: a tuple's in a pattern and a result, a group read backwards, a variant that holds
+/// itself through one, a function's as a parameter, one that makes a function's result a function, a
+/// record's, an `option`'s, `nat`'s, whose `-` stops at 0, and one that takes the name `option` itself.
+const ML_ABBREVIATION_DEMOS: &[&str] = &[
+    "type pair = int * int let swap ((a, b) : pair) : pair = (b, a) let main = swap (3, 4)",
+    "type row = cell list and cell = int * bool let rec total (r : row) = match r with | [] -> 0 \
+     | (n, true) :: t -> n + total t | _ :: t -> total t let main = total [(4, true); (5, false); (6, true)]",
+    "type tree = Node of int * kids and kids = tree list let rec sum t = match t with Node (v, ks) -> v + sums ks \
+     and sums (ks : kids) = match ks with [] -> 0 | k :: r -> sum k + sums r \
+     let main = sum (Node (1, [Node (2, []); Node (4, [])]))",
+    "type op = int -> int -> int let apply (f : op) x y = f x y let main = apply (fun a b -> a * b) 3 4",
+    "type unop = int -> int let add : int -> unop = fun a -> fun b -> a + b let main = (add 1) 2",
+    "type point = { x : int; y : int } type p = point let right (q : p) : p = { q with x = q.x + 1 } \
+     let main = right { x = 5; y = 1 }",
+    "type found = int option let or_nine (f : found) = match f with Some n -> n | None -> 9 \
+     let main = (or_nine (Some 2), or_nine None)",
+    "type size = nat let less (n : size) : size = n - 5 let main = less 3",
+    "type option = int let next (x : option) = x + 1 let main = next 3",
+];
+
+/// rxML's `(e : t)` around a nullary constructor, `nat` arithmetic, a function name, a parameter whose field
+/// is read, a lambda, a constructor's tuple payload, `[]`, and both sides of a `|>`.
+const ML_ANNOTATED_DEMOS: &[&str] = &[
+    "let main = ((None : int option), (3 - 5 : nat), 3 - 5)",
+    "let add x y = x + y let g = (add : int -> int -> int) let h = g 1 let main = h 2",
+    "type point = { x : int; y : int } let up p = (p : point).y let main = up { x = 1; y = 7 }",
+    "let main = List.map (fun x -> x + 1 : int -> int) [1; 2]",
+    "let main = Some (1, 2 : int * int)",
+    "let main = ([] : int list) = []",
+    "let add x y = x + y let main = (3 : int) |> (add 1 : int -> int)",
+];
+
+/// A field a record pattern leaves out and an annotated value each divide by zero: the reference faults, and
+/// λ and every TM diverge, as `FAULT_DEMOS` do.
+const ML_RECORD_PATTERN_FAULT_DEMOS: &[&str] = &[
+    "type point = { x : int; y : int } let main = let { x; _ } = { x = 1; y = 1 / 0 } in x",
+    "let main = (1 / 0 : int)",
+];
+
+#[test]
+fn ml_record_pattern_demos_agree_on_every_leg_in_both_modes() {
+    for src in ML_RECORD_PATTERN_DEMOS {
+        assert_both_modes_agree(src);
+    }
+}
+
+#[test]
+fn ml_abbreviation_demos_agree_on_every_leg_in_both_modes() {
+    for src in ML_ABBREVIATION_DEMOS {
+        assert_both_modes_agree(src);
+    }
+}
+
+#[test]
+fn ml_annotated_demos_agree_on_every_leg_in_both_modes() {
+    for src in ML_ANNOTATED_DEMOS {
+        assert_both_modes_agree(src);
+    }
+}
+
+#[test]
+fn ml_record_pattern_faults_diverge_on_every_leg_in_both_modes() {
+    for src in ML_RECORD_PATTERN_FAULT_DEMOS {
+        for options in both_modes() {
+            assert!(
+                matches!(run_with(Language::Ml, options, src), Err(RunError::Runtime(e)) if e.message == "division by zero"),
+                "{src} ({options:?})"
+            );
+            assert_three_way_diverges_with(Language::Ml, options, src);
+        }
+    }
+}
+
+/// Each demo's value and type as rxML spells them, in both modes: a type shows what an abbreviation stands
+/// for.
+#[test]
+fn ml_record_pattern_and_abbreviation_demos_print_their_values_in_ml_spelling() {
+    /// A demo list and, for each program in it, its value and type.
+    type Printed = (&'static [&'static str], &'static [(&'static str, &'static str)]);
+    let want: [Printed; 3] = [
+        (
+            ML_RECORD_PATTERN_DEMOS,
+            &[
+                ("25", "int"),
+                ("3", "int"),
+                ("(3, 4, 4)", "int * int * int"),
+                ("(7, 3, 0)", "int * int * int"),
+                ("[1; 3]", "int list"),
+                ("(5, true)", "int * bool"),
+                ("5", "int"),
+                ("6", "int"),
+                ("(8, 5)", "int * int"),
+                ("12", "int"),
+            ],
+        ),
+        (
+            ML_ABBREVIATION_DEMOS,
+            &[
+                ("(4, 3)", "int * int"),
+                ("10", "int"),
+                ("7", "int"),
+                ("12", "int"),
+                ("3", "int"),
+                ("{ x = 6; y = 1 }", "point"),
+                ("(2, 9)", "int * int"),
+                ("0", "nat"),
+                ("4", "int"),
+            ],
+        ),
+        (
+            ML_ANNOTATED_DEMOS,
+            &[
+                ("(None, 0, -2)", "int option * nat * int"),
+                ("3", "int"),
+                ("7", "int"),
+                ("[2; 3]", "int list"),
+                ("Some (1, 2)", "(int * int) option"),
+                ("true", "bool"),
+                ("4", "int"),
+            ],
+        ),
+    ];
+    for (demos, want) in want {
+        assert_eq!(want.len(), demos.len());
+        for (src, (value, ty)) in demos.iter().zip(want) {
+            for options in both_modes() {
+                let got = reference_value(options, src);
+                let prog = parsed_with(Language::Ml, options, src, &run_with(Language::Ml, options, src));
+                let t = result_type(&prog).unwrap();
+                assert_eq!(Language::Ml.value_text(&got, &t, 100).as_deref(), Some(*value), "{src} ({options:?})");
+                assert_eq!(Language::Ml.type_text(&t), *ty, "{src} ({options:?})");
+            }
+        }
+    }
+}
+
+/// The native oracles copy the four lists.
+#[test]
+fn ml_record_pattern_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[
+        ("ML_RECORD_PATTERN_DEMOS", ML_RECORD_PATTERN_DEMOS.len()),
+        ("ML_ABBREVIATION_DEMOS", ML_ABBREVIATION_DEMOS.len()),
+        ("ML_ANNOTATED_DEMOS", ML_ANNOTATED_DEMOS.len()),
+        ("ML_RECORD_PATTERN_FAULT_DEMOS", ML_RECORD_PATTERN_FAULT_DEMOS.len()),
     ]);
 }
 

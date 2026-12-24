@@ -189,7 +189,10 @@ fn a_malformed_type_declaration_is_refused_by_both() {
     for src in [
         "type\nlet main = 1",
         "type t =\nlet main = 1",
-        "type t = a\nlet main = 1",
+        "type 'a t = 'a\nlet main = 1",
+        "type t = | int\nlet main = 1",
+        "type t = int | A\nlet main = 1",
+        "type t = int, bool\nlet main = 1",
         "type T = A\nlet main = 1",
         "type t = A of\nlet main = 1",
         "type t = A |\nlet main = 1",
@@ -207,8 +210,74 @@ fn a_malformed_type_declaration_is_refused_by_both() {
     }
 }
 
+/// The grammar cannot know which names are bound or how many fields a constructor has, nor that an
+/// abbreviation is written out in full, so it takes what only the front end refuses.
+#[test]
+fn what_only_the_front_end_refuses_still_reads() {
+    for src in [
+        "type t = a\nlet main = 1",
+        "type t = _ list\nlet main = 1",
+        "type t = 'a\nlet main = 1",
+        "type t = t\nlet main = 1",
+        "type int = nat\nlet main = 1",
+        "let main = (1 : 'a)",
+        "type r = R of int * int\nlet main = R (1, 2 : int * int)",
+    ] {
+        assert!(!Language::Ml.parse(src, ParseFor::Run).1.is_empty(), "the front end accepts {src}");
+        compare(src).unwrap_or_else(|why| panic!("{src}: {why}"));
+    }
+}
+
+/// Each form of a record pattern, an abbreviation and an annotated expression is read, or refused, by both.
+#[test]
+fn record_patterns_abbreviations_and_annotations_are_read_alike() {
+    for (rest, valid) in [
+        ("let f { x; y } = 1", true),
+        ("let f { x; } = 1", true),
+        ("let f { x; _ } = 1", true),
+        ("let f { x; _; } = 1", true),
+        ("let f { x = (a as b) as c; y = 1 | 2 } = 1", true),
+        ("let f ({ x } : p) = 1", true),
+        ("let f (({ x }) : p) = 1", true),
+        ("let f ({ x } as q) ({ y }, z) = 1", true),
+        ("let { x } = q", true),
+        ("let ({ x }) = q", true),
+        ("let (({ x }) as r) = q", true),
+        ("let f = function { x } :: _ -> x | { y } as p :: _ -> y", false),
+        ("let f = function [{ x }] | { x } :: _ -> x | _ -> 0", true),
+        ("let f {} = 1", false),
+        ("let f { _ } = 1", false),
+        ("let f { _; x } = 1", false),
+        ("let f { x : int } = 1", false),
+        ("let f (({ x } : p)) = 1", false),
+        ("let f { x = 1, 2 } = 1", false),
+        ("let { x } as p = q", false),
+        ("let { x } : p = q", false),
+        ("let rec { x } = q", false),
+        ("type t = int", true),
+        ("type t = int * (int -> int) list and u = A of t", true),
+        ("type ('a, 'b) e = L of 'a | R of 'b type t = (int, bool) e", true),
+        ("let a = ((1 : int), 2 : _)", true),
+        ("let a = f (g x : int) (y : int).z", true),
+        ("let a = (1 : int : int)", false),
+        ("let a = (1 : int, 2)", false),
+        ("let a = [1 : int]", false),
+        ("let a = 1 : int", false),
+        ("let a = (1 :)", false),
+        ("let a = (: int)", false),
+    ] {
+        let src = format!("type p = {{ x : int; y : int; z : int }}\n{rest}\nlet main = 1");
+        assert_eq!(Language::Ml.parse(&src, ParseFor::Run).1.is_empty(), valid, "front end: {src}");
+        let tree = ML.parse(&src).expect("the grammar must return a tree");
+        assert_eq!(ML.error_nodes(&tree).is_empty(), valid, "grammar: {src}");
+        if valid {
+            compare(&src).unwrap_or_else(|why| panic!("{src}: {why}"));
+        }
+    }
+}
+
 /// What the front end refuses among the everyday forms, the grammar refuses too: a bare comma, a list
-/// separated by commas, a parameter or a `let` that is no name or tuple, an annotated tuple `let`,
+/// separated by commas, a parameter or a `let` that is no name, tuple or record, an annotated tuple `let`,
 /// `()`, `%` and a quoted word.
 #[test]
 fn an_everyday_refusal_is_refused_by_both() {
@@ -228,6 +297,42 @@ fn an_everyday_refusal_is_refused_by_both() {
         assert!(!Language::Ml.parse(src, ParseFor::Run).1.is_empty(), "the front end accepts {src}");
         let tree = ML.parse(src).expect("the grammar must return a tree");
         assert!(!ML.error_nodes(&tree).is_empty(), "grammar accepted {src}");
+    }
+}
+
+/// More parentheses go around what a parameter or a `let` takes, but none around an annotation, and a
+/// `let` takes no name or `_` alone in them, in the grammar as in the front end.
+#[test]
+fn parentheses_around_a_parameter_or_a_let_pattern_are_read_alike() {
+    for (binding, valid) in [
+        ("let f ((x)) = 1", true),
+        ("let f ((_)) = 1", true),
+        ("let f (((a, b))) = 1", true),
+        ("let f ((x) : int) = 1", true),
+        ("let f (((a, b)) : int * int) = 1", true),
+        ("let f ((x) as y) = 1", true),
+        ("let f ((x as y)) = 1", true),
+        ("let f ((a, b as p)) = 1", true),
+        ("let f ((x), (y)) = 1", true),
+        ("let g = fun ((x)) ((a, b)) -> 1", true),
+        ("let ((a, b)) = (1, 2)", true),
+        ("let ((a, b as p)) = (1, 2)", true),
+        ("let (((x)) as y) = 1", true),
+        ("let ((x), (y)) = (1, 2)", true),
+        ("let ((x)) = 1", false),
+        ("let ((_)) = 1", false),
+        ("let f ((x : int)) = 1", false),
+        ("let f ((a, b : int * int)) = 1", false),
+        ("let f ((1)) = 1", false),
+        ("let f ((x | y)) = 1", false),
+    ] {
+        let src = format!("{binding}\nlet main = 1");
+        assert_eq!(Language::Ml.parse(&src, ParseFor::Run).1.is_empty(), valid, "front end: {src}");
+        let tree = ML.parse(&src).expect("the grammar must return a tree");
+        assert_eq!(ML.error_nodes(&tree).is_empty(), valid, "grammar: {src}");
+        if valid {
+            compare(&src).unwrap_or_else(|why| panic!("{src}: {why}"));
+        }
     }
 }
 
@@ -343,7 +448,7 @@ fn every_tree_sitter_corpus_input_is_an_ml_program_the_grammar_classifies_as_the
         }
     }
     assert_eq!(nested, 1, "`{NESTED_OPENER_CASE}` is no longer in the corpus");
-    assert_eq!(cases, 45, "the corpus files changed size; update this count with them");
+    assert_eq!(cases, 49, "the corpus files changed size; update this count with them");
 }
 
 /// The ERROR-node guard: `$` is not ML, so the grammar produces an `ERROR` node and the comparison

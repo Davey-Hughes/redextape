@@ -1,5 +1,6 @@
 //! The rxML front-end, `.rxml`: OCaml's spelling of curried functions, lists and `match`.
 
+mod abbreviations;
 mod arity;
 pub(crate) mod display;
 pub mod lexer;

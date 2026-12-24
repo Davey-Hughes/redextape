@@ -265,3 +265,133 @@ let main = (Just { inner = { a = 1 }; f = fun n -> n }.inner, List.map (fun o ->
                   (identifier))
                 (identifier))))
           (list))))))
+
+================================================================================
+record patterns: in arms, parameters and a let, with an as or an annotation
+================================================================================
+
+type point = { x : int; y : int }
+type seg = { a : point; b : point }
+let f { x; y } ({ x = u; _ } : point) ({ y = w } as p) (({ x = z; _; })) = x + y
+let main =
+  let { a; b = { x = 0 | 1; y; } as q; _ } = s in
+  let ({ x; _ } as p) = a in
+  match b with { x = h :: _; y } | ({ x = [h]; y }) -> h | { x; } -> x
+
+---
+
+(source_file
+  (type_definition
+    (type_binding
+      (type_identifier)
+      (record_declaration
+        (field_declaration
+          (identifier)
+          (primitive_type))
+        (field_declaration
+          (identifier)
+          (primitive_type)))))
+  (type_definition
+    (type_binding
+      (type_identifier)
+      (record_declaration
+        (field_declaration
+          (identifier)
+          (type_identifier))
+        (field_declaration
+          (identifier)
+          (type_identifier)))))
+  (let_definition
+    (binding
+      (identifier)
+      (parameters
+        (parameter
+          (record_pattern
+            (field_pattern
+              (identifier))
+            (field_pattern
+              (identifier))))
+        (parameter
+          (record_pattern
+            (field_pattern
+              (identifier)
+              (identifier))
+            (wildcard))
+          (type_identifier))
+        (parameter
+          (as_pattern
+            (record_pattern
+              (field_pattern
+                (identifier)
+                (identifier)))
+            (identifier)))
+        (parameter
+          (parenthesized_pattern
+            (record_pattern
+              (field_pattern
+                (identifier)
+                (identifier))
+              (wildcard)))))
+      (binary_expression
+        (identifier)
+        (identifier))))
+  (let_definition
+    (binding
+      (identifier)
+      (let_expression
+        (let_definition
+          (binding
+            (record_pattern
+              (field_pattern
+                (identifier))
+              (field_pattern
+                (identifier)
+                (as_pattern
+                  (record_pattern
+                    (field_pattern
+                      (identifier)
+                      (or_pattern
+                        (number)
+                        (number)))
+                    (field_pattern
+                      (identifier)))
+                  (identifier)))
+              (wildcard))
+            (identifier)))
+        (let_expression
+          (let_definition
+            (binding
+              (parenthesized_pattern
+                (as_pattern
+                  (record_pattern
+                    (field_pattern
+                      (identifier))
+                    (wildcard))
+                  (identifier)))
+              (identifier)))
+          (match_expression
+            (identifier)
+            (match_arm
+              (or_pattern
+                (record_pattern
+                  (field_pattern
+                    (identifier)
+                    (cons_pattern
+                      (identifier)
+                      (wildcard)))
+                  (field_pattern
+                    (identifier)))
+                (parenthesized_pattern
+                  (record_pattern
+                    (field_pattern
+                      (identifier)
+                      (list_pattern
+                        (identifier)))
+                    (field_pattern
+                      (identifier)))))
+              (identifier))
+            (match_arm
+              (record_pattern
+                (field_pattern
+                  (identifier)))
+              (identifier))))))))

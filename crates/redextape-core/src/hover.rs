@@ -98,6 +98,7 @@ fn record_type_names(out: &mut Walked, ty: Option<&TypeExpr>) {
                 work.extend(params);
                 work.push(ret);
             }
+            TypeExprKind::Refused { written, .. } => work.push(written),
             TypeExprKind::Infer => {}
         }
     }
@@ -305,6 +306,11 @@ fn walk(program: &Program, offset: usize) -> Walked {
                 Stmt::IntConsts { name, items, .. } => {
                     record_int_consts(&mut out, name.as_ref(), items, crate::frontend::c::untagged(stmt));
                 }
+                Stmt::TypeAlias { name, name_span, target, .. } if program.language == Language::Ml => {
+                    record_type_names(&mut out, Some(target));
+                    let head = crate::frontend::ml::display::abbreviation_text(name, target);
+                    out.records.push((*name_span, head, Vec::new()));
+                }
                 Stmt::TypeAlias { name, name_span, target, .. } => {
                     record_type_alias(&mut out, name, *name_span, target);
                 }
@@ -326,16 +332,12 @@ fn walk(program: &Program, offset: usize) -> Walked {
                 // The condition can hold a literal; the message is not an expression, and says nothing
                 // on hover that its text does not.
                 Stmt::Assert { cond, .. } => exprs.push(cond),
-                Stmt::SumType { name, name_span, type_params, variants, .. } if program.language == Language::Ml => {
-                    record_ml_type(&mut out, name, *name_span, type_params, variants);
-                }
                 Stmt::SumType { name, name_span, type_params, variants, .. } => {
-                    for v in variants {
-                        for f in &v.fields {
-                            record_type_names(&mut out, Some(f));
-                        }
+                    for f in variants.iter().flat_map(|v| &v.fields) {
+                        record_type_names(&mut out, Some(f));
                     }
-                    record_enum(&mut out, name, *name_span, type_params, variants);
+                    let record = if program.language == Language::Ml { record_ml_type } else { record_enum };
+                    record(&mut out, name, *name_span, type_params, variants);
                 }
             }
         }
@@ -389,6 +391,10 @@ fn walk(program: &Program, offset: usize) -> Walked {
                 | Expr::Fail { .. }
                 | Expr::Continue { .. } => {}
                 Expr::Not { operand, .. } | Expr::Cast { operand, .. } => {
+                    exprs.push(operand);
+                }
+                Expr::Annotated { operand, ty, .. } => {
+                    record_type_names(&mut out, Some(ty));
                     exprs.push(operand);
                 }
                 Expr::Neg { operand, span } => {

@@ -10,8 +10,9 @@
  * or modules of a program's own. Variant types and their constructors are in: `type`, `of`, `Some x`,
  * `Rect (w, h)` and the patterns that match them. So are tuples, `char` and `string` literals, `^`, `/`,
  * `mod` and `function`, and a library function named through its module, `List.map`. So are record types,
- * `{ x = 1; y }` and `{ p with x = 2 }`, and a field read `p.x`. See "What the grammar covers" in the
- * README.
+ * `{ x = 1; y }` and `{ p with x = 2 }`, the pattern `{ x; y = p; _ }` and a field read `p.x`, a type
+ * abbreviation, `type pair = int * int`, and an annotated expression, `(e : t)`. See "What the grammar
+ * covers" in the README.
  */
 
 // Binding powers, loosest first, as `binding_power` orders them. `let`, `fun`, `if` and `match` sit
@@ -62,10 +63,15 @@ module.exports = grammar({
 
   // In `x :: (y) :: z`, only the next `::` says that `(y)` starts another cons; in a parameter or a `let`
   // `(_ as a`, only what follows the name says whether it names the whole or the first of its parts.
+  // `((x)`, `((a, b)` and more parentheses around them read the same whether they are the whole of a
+  // parameter or a `let`'s pattern or the first of a tuple's parts, which the next token says.
   conflicts: $ => [
     [$._cons_tail, $._pattern_atom],
     [$._cons_tail, $._cons_level_pattern],
     [$._whole_as_pattern, $._pattern_atom],
+    [$._parenthesized_name, $._pattern_atom],
+    [$._parenthesized_whole, $._pattern_atom],
+    [$._parenthesized_whole, $.parenthesized_pattern],
   ],
 
   rules: {
@@ -79,15 +85,19 @@ module.exports = grammar({
     // `type t = …`, or a group of them joined by `and`, each seeing the others.
     type_definition: $ => seq('type', $.type_binding, repeat(seq('and', $.type_binding))),
 
-    // `['a | ('a, 'b)] name = [|] C [of t * …] | …`, or a record, `… name = { x : t; … }`.
-    type_binding: $ => seq(
-      optional(field('parameters', $.type_parameters)),
-      field('name', $._type_name),
-      '=',
-      choice(
-        $.record_declaration,
-        seq(optional('|'), $.constructor_declaration, repeat(seq('|', $.constructor_declaration))),
+    // `['a | ('a, 'b)] name = [|] C [of t * …] | …`, a record, `… name = { x : t; … }`, or an abbreviation,
+    // `name = t`, which takes no parameters and whose type is a whole one, so a `*` there makes a tuple.
+    type_binding: $ => choice(
+      seq(
+        optional(field('parameters', $.type_parameters)),
+        field('name', $._type_name),
+        '=',
+        choice(
+          $.record_declaration,
+          seq(optional('|'), $.constructor_declaration, repeat(seq('|', $.constructor_declaration))),
+        ),
       ),
+      seq(field('name', $._type_name), '=', field('type', $._type)),
     ),
 
     // One field or more, separated by `;`, a final `;` allowed. A field's type is a whole type, so a `*`
@@ -125,11 +135,11 @@ module.exports = grammar({
 
     unsupported_keyword: _ => choice(...UNSUPPORTED),
 
-    // `let x = e`, `let f p … = e`, `let (a, b) = e`, or `let rec f p … = e and g p … = e …`. `and`
-    // follows `rec` only, and a recursive binding takes at least one parameter or is a `function`.
+    // `let x = e`, `let f p … = e`, `let (a, b) = e`, `let { x; y } = e` or `let rec f p … = e and g p … = e …`.
+    // `and` follows `rec` only, and a recursive binding takes at least one parameter or is a `function`.
     let_definition: $ => choice(
       seq('let', $.binding),
-      seq('let', alias($._tuple_binding, $.binding)),
+      seq('let', alias($._pattern_binding, $.binding)),
       seq('let', 'rec', alias($._recursive_binding, $.binding), repeat(seq('and', alias($._recursive_binding, $.binding)))),
     ),
 
@@ -141,18 +151,33 @@ module.exports = grammar({
       field('body', $._expression),
     ),
 
-    // A tuple's names, never annotated: the front end refuses `let (a, b) : t =`. In parentheses an `as`
-    // may name the whole of a tuple, a name or `_`: `let (a, b as p) =`, `let ((a, b) as p) =`,
-    // `let (x as y) =`, as a parameter takes one.
-    _tuple_binding: $ => seq(
-      field('pattern', choice($.tuple_pattern, alias($._parenthesized_as, $.parenthesized_pattern))),
+    // A tuple's names or a record's, never annotated: the front end refuses `let (a, b) : t =`. In
+    // parentheses an `as` may name the whole of a tuple, a record, a name or `_`: `let (a, b as p) =`,
+    // `let ((a, b) as p) =`, `let (x as y) =`, as a parameter takes one. More parentheses may go around any
+    // of them.
+    _pattern_binding: $ => seq(
+      field('pattern', choice($.tuple_pattern, $.record_pattern, alias($._parenthesized_whole, $.parenthesized_pattern))),
       '=',
       field('body', $._expression),
     ),
 
-    _parenthesized_as: $ => seq(
+    // What a `let` or a parameter takes, in parentheses of its own: a tuple, a record or an `as`.
+    _parenthesized_whole: $ => seq(
       '(',
-      choice(alias($._parts_as_pattern, $.as_pattern), alias($._whole_as_pattern, $.as_pattern)),
+      choice(
+        $.tuple_pattern,
+        $.record_pattern,
+        alias($._parts_as_pattern, $.as_pattern),
+        alias($._whole_as_pattern, $.as_pattern),
+        alias($._parenthesized_whole, $.parenthesized_pattern),
+      ),
+      ')',
+    ),
+
+    // A name or `_` in parentheses, which a parameter takes and a `let` does not: `let (x) =` is refused.
+    _parenthesized_name: $ => seq(
+      '(',
+      choice($.identifier, $.wildcard, alias($._parenthesized_name, $.parenthesized_pattern)),
       ')',
     ),
 
@@ -169,30 +194,44 @@ module.exports = grammar({
 
     parameters: $ => repeat1($.parameter),
 
-    // `x`, `_`, `(a, b)`, or one of those in parentheses, annotated or not: `(x)`, `(x : t)`,
-    // `((a, b) : t)`, and in parentheses named whole by `as`: `(x as y)`, `((a, b) as p)`, `(a, b as p)`.
-    // Any other pattern is no parameter.
+    // `x`, `_`, `(a, b)`, `{ x; y }`, or one of those in parentheses, annotated or not: `(x)`, `(x : t)`,
+    // `((a, b) : t)`, `({ x; y } : t)`, and in parentheses named whole by `as`: `(x as y)`,
+    // `((a, b) as p)`, `(a, b as p)`. More parentheses may go around each, inside an annotation: `((x))`,
+    // `((x) : t)`. Any other pattern is no parameter.
     parameter: $ => choice(
       field('name', $.identifier),
       $.wildcard,
       $.tuple_pattern,
+      $.record_pattern,
       seq(
         '(',
         choice(
           field('name', $.identifier),
           $.wildcard,
           $.tuple_pattern,
+          $.record_pattern,
           alias($._whole_as_pattern, $.as_pattern),
           alias($._parts_as_pattern, $.as_pattern),
+          alias($._parenthesized_whole, $.parenthesized_pattern),
+          alias($._parenthesized_name, $.parenthesized_pattern),
         ),
         optional(seq(':', field('type', $._type))),
         ')',
       ),
     ),
 
-    // `p as x` around what a parameter or a `let` takes without one: a name, `_` or a tuple.
+    // `p as x` around what a parameter or a `let` takes without one: a name, `_`, a tuple or a record, in
+    // parentheses or not.
     _whole_as_pattern: $ => prec.left(seq(
-      field('pattern', choice($.identifier, $.wildcard, $.tuple_pattern, alias($._whole_as_pattern, $.as_pattern))),
+      field('pattern', choice(
+        $.identifier,
+        $.wildcard,
+        $.tuple_pattern,
+        $.record_pattern,
+        alias($._whole_as_pattern, $.as_pattern),
+        alias($._parenthesized_whole, $.parenthesized_pattern),
+        alias($._parenthesized_name, $.parenthesized_pattern),
+      )),
       'as',
       field('name', $.identifier),
     )),
@@ -324,6 +363,7 @@ module.exports = grammar({
         $.string,
         $.character,
         $.parenthesized_expression,
+        $.annotated_expression,
         $.tuple,
         $.list,
         $.record_expression,
@@ -339,7 +379,7 @@ module.exports = grammar({
       field('payload', choice($._atom, $.constructor_arguments)),
     )),
 
-    constructor_arguments: $ => prec(1, seq('(', $._expression, repeat1(seq(',', $._expression)), ')')),
+    constructor_arguments: $ => prec(1, seq('(', $._tuple_items, ')')),
 
     // Unary `-` binds tighter than `*`/`/`/`mod` and looser than application, and is not an atom so
     // `f -3` stays binary subtraction while `-f x` is `-(f x)`.
@@ -357,6 +397,7 @@ module.exports = grammar({
       $.string,
       $.character,
       $.parenthesized_expression,
+      $.annotated_expression,
       $.tuple,
       $.list,
       $.record_expression,
@@ -373,6 +414,7 @@ module.exports = grammar({
         $.string,
         $.character,
         $.parenthesized_expression,
+        $.annotated_expression,
         $.tuple,
         $.list,
         $.record_expression,
@@ -402,8 +444,19 @@ module.exports = grammar({
 
     parenthesized_expression: $ => seq('(', $._expression, ')'),
 
+    // `(e : t)`, always in parentheses. It is looser than a `,`, so `(a, b : t)` annotates the tuple.
+    annotated_expression: $ => seq(
+      '(',
+      field('value', choice($._expression, alias($._tuple_items, $.tuple))),
+      ':',
+      field('type', $._type),
+      ')',
+    ),
+
     // Two parts or more, always in parentheses: a bare `,` makes no tuple.
-    tuple: $ => seq('(', $._expression, repeat1(seq(',', $._expression)), ')'),
+    tuple: $ => seq('(', $._tuple_items, ')'),
+
+    _tuple_items: $ => seq($._expression, repeat1(seq(',', $._expression))),
 
     // `[]`, or items separated by `;`, a final `;` allowed after the last one.
     list: $ => seq('[', optional(seq($._expression, repeat(seq(';', $._expression)), optional(';'))), ']'),
@@ -454,6 +507,7 @@ module.exports = grammar({
       $.parenthesized_pattern,
       $.tuple_pattern,
       $.list_pattern,
+      $.record_pattern,
     ),
 
     negative_number: $ => seq('-', $.number),
@@ -488,6 +542,19 @@ module.exports = grammar({
     _parts_or_pattern: $ => seq(alias($._parts_as_pattern, $.as_pattern), repeat1(seq('|', $._cons_level_pattern))),
 
     list_pattern: $ => seq('[', optional(seq($._pattern, repeat(seq(';', $._pattern)), optional(';'))), ']'),
+
+    // `{ x; y = p }`: one field or more, separated by `;`, a final `;` allowed, then `_` for the rest, with
+    // or without a `;` of its own.
+    record_pattern: $ => seq(
+      '{',
+      $.field_pattern,
+      repeat(seq(';', $.field_pattern)),
+      optional(seq(';', optional(seq($.wildcard, optional(';'))))),
+      '}',
+    ),
+
+    // `x = p`, or `x` alone, which binds the name `x`.
+    field_pattern: $ => seq(field('name', $.identifier), optional(seq('=', field('pattern', $._pattern)))),
 
     // `_` is its own token, never a name: it is a pattern or a type left to inference.
     wildcard: _ => '_',

@@ -3,15 +3,16 @@
 //! a `let rec … and …` member calls a later one.
 //!
 //! A name owes the arity of the function it binds: a `let rec` or `and` member, or a `let`
-//! of a `fun`, of a name that owes, or of a partial application, which owes what it left. A library
-//! function, `List.map`, owes its parameter count, as no binding can shadow it. In
-//! `h a1 … an` with a bare `h` owing k, n = k is one call, n > k calls the first k and then calls the
-//! result with the rest, and 0 < n < k is one lambda for the owed suffix that calls `h` with all k.
-//! Every other callee, a parameter, a call's result or a name written in parentheses, takes all its
-//! arguments in one call, so a function it receives must be passed them all at once.
+//! of a `fun`, of a name that owes, or of a partial application, which owes what it left. An annotated
+//! one, `(add : t)`, owes the same. A library function, `List.map`, owes its parameter count, as no
+//! binding can shadow it. In `h a1 … an` with a bare `h` owing k, n = k is one call, n > k calls the
+//! first k and then calls the result with the rest, and 0 < n < k is one lambda for the owed suffix
+//! that calls `h` with all k. Every other callee, a parameter, a call's result or a name written in
+//! parentheses, takes all its arguments in one call, so a function it receives must be passed them all
+//! at once.
 //!
 //! A nonrecursive `let` sees the scope before it; a `let rec … and …` group sees all of itself.
-//! Parameters, pattern bindings, a tuple `let`'s names and `let`s of unknown arity shadow what came
+//! Parameters, pattern bindings, a `let` pattern's names and `let`s of unknown arity shadow what came
 //! before. `fst` and `snd`, where nothing binds them, owe 1.
 
 use crate::ast::{Block, Expr, Param, Stmt};
@@ -162,6 +163,8 @@ impl Resolver {
                 self.expr(operand)?;
                 None
             }
+            // An annotation is no function boundary: `(add : t)` owes what `add` does.
+            Expr::Annotated { operand, .. } => return self.expr(operand),
             Expr::List { items, .. } | Expr::Tuple { items, .. } => {
                 for item in items {
                     self.expr(item)?;
@@ -315,5 +318,5 @@ impl Resolver {
 }
 
 fn copyable_argument(arg: &Expr) -> bool {
-    matches!(arg, Expr::Nat { .. } | Expr::Bool { .. } | Expr::Char { .. } | Expr::Var { .. })
+    matches!(arg.unannotated(), Expr::Nat { .. } | Expr::Bool { .. } | Expr::Char { .. } | Expr::Var { .. })
 }

@@ -81,7 +81,7 @@ fn type_shape(t: &TypeExpr) -> String {
             let ps: Vec<_> = params.iter().map(type_shape).collect();
             format!("({} -> {})", ps.join(" "), type_shape(ret))
         }
-        TypeExprKind::Infer => "_".to_string(),
+        TypeExprKind::Infer | TypeExprKind::Refused { .. } => "_".to_string(),
         TypeExprKind::Tuple(_) => panic!("no tuple types"),
     }
 }

@@ -110,7 +110,7 @@ fn type_shape(t: &TypeExpr) -> String {
         TypeExprKind::Named { name, args, .. } if args.is_empty() => name.clone(),
         TypeExprKind::Named { name, args, .. } => format!("{name}<{}>", type_shape(&args[0])),
         TypeExprKind::Fun { params, ret } => format!("({} -> {})", type_shape(&params[0]), type_shape(ret)),
-        TypeExprKind::Infer => "_".to_string(),
+        TypeExprKind::Infer | TypeExprKind::Refused { .. } => "_".to_string(),
         TypeExprKind::Tuple(parts) => format!("({})", parts.iter().map(type_shape).collect::<Vec<_>>().join(" * ")),
     }
 }
@@ -270,11 +270,7 @@ fn each_construct_outside_the_subset_is_refused_where_it_is_written() {
         ("let main = if true then 1", "an `if` needs an `else` here: without one it has no value", ""),
         ("let main = not a b", "`not` takes one argument: write `not (f x)`", "b"),
         ("let f (x : float) = x\nlet main = 0", "unbound type constructor `float`", "float"),
-        (
-            "let main = (1 : nat)",
-            "an expression cannot be annotated: annotate a parameter, `(x : t)`, or a result, `: t =`",
-            ":",
-        ),
+        ("let main = [1 : nat]", "expected `;` or `]`, found `:`", ":"),
         ("let main = 5 % 2", "unexpected `%`: write `mod` for the remainder", "%"),
         ("let main = 1.5", FLOAT, "."),
         ("let main = [1.5]", FLOAT, "."),
@@ -623,9 +619,9 @@ fn each_everyday_refusal_is_reported_where_it_is_written() {
         ),
         ("let main = let ([], b) = ([1], 2) in b", "refutable pattern in `let`: `(_ :: _, _)` is not covered", "[], b"),
         ("let main = let (a, b) : nat * nat = (1, 2) in a", "a pattern cannot be annotated", ":"),
-        ("let main = let (x) = 1 in x", "only a name or a tuple pattern can stand here", "x"),
-        ("let f 0 = 1\nlet main = f 0", "a parameter is a name, `_` or a tuple of patterns", "0"),
-        ("let main = fun (x :: r) -> x", "a parameter is a name, `_` or a tuple of patterns", "x :: r"),
+        ("let main = let (x) = 1 in x", "only a name, a tuple or a record pattern can stand here", "x"),
+        ("let f 0 = 1\nlet main = f 0", "a parameter is a name, `_`, or a tuple or record pattern", "0"),
+        ("let main = fun (x :: r) -> x", "a parameter is a name, `_`, or a tuple or record pattern", "x :: r"),
         ("let f (0, b) = b\nlet main = f (0, 1)", "non-exhaustive match: `(1, _)` is not covered", "(0, b)"),
         ("let main = fun () -> 1", "`()` is not supported", "()"),
         (

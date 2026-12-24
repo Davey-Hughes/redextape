@@ -22,8 +22,8 @@ pub(super) struct Binding {
     pub span: Span,
 }
 
-/// One parameter as written: a name, or a tuple pattern matched against the hidden parameter that
-/// takes its place.
+/// One parameter as written: a name, or a pattern matched against the hidden parameter that takes its
+/// place.
 pub(super) enum Written {
     Name(Param),
     Pattern { param: Param, pattern: Pattern },

@@ -150,7 +150,7 @@ fn value_may_fault(g: &Lower<'_>, value: &Expr) -> bool {
             | Expr::Lambda { .. }
             | Expr::Qualified { .. } => {}
             Expr::Neg { operand, .. } => {
-                if !matches!(operand.as_ref(), Expr::Nat { .. }) {
+                if !matches!(operand.unannotated(), Expr::Nat { .. }) {
                     return true;
                 }
             }
@@ -167,12 +167,12 @@ fn value_may_fault(g: &Lower<'_>, value: &Expr) -> bool {
             Expr::List { items, .. } | Expr::Tuple { items, .. } => work.extend(items),
             Expr::Cons { head, tail, .. } => work.extend([head.as_ref(), tail.as_ref()]),
             Expr::Call { callee, args, .. }
-                if matches!(callee.as_ref(), Expr::Var { name, .. } if name == "cons") && !g.binds_cons() =>
+                if matches!(callee.unannotated(), Expr::Var { name, .. } if name == "cons") && !g.binds_cons() =>
             {
                 work.extend(args);
             }
             Expr::Project { recv, .. } | Expr::Field { recv, .. } => work.push(recv),
-            Expr::Not { operand, .. } => work.push(operand),
+            Expr::Not { operand, .. } | Expr::Annotated { operand, .. } => work.push(operand),
             Expr::RecordLit { fields, base, .. } => {
                 work.extend(fields.iter().map(|f| &f.value));
                 work.extend(base.as_deref());
@@ -1122,6 +1122,7 @@ fn lower_for_clause_at(g: &mut Lower<'_>, stmt: &Stmt, rest: Core, spans: &mut V
 }
 
 fn division_may_fault(op: crate::ast::BinOp, rhs: &Expr) -> bool {
+    let rhs = rhs.unannotated();
     matches!(op, crate::ast::BinOp::Div | crate::ast::BinOp::Mod)
         && !matches!(rhs, Expr::Nat { value, .. } if *value > 0)
         && !matches!(rhs, Expr::IntConst { value, .. } if *value > 0)
@@ -1403,6 +1404,7 @@ fn lower_ctl_expr_at(g: &mut Lower<'_>, expr: &Expr, cx: Cx, log: &mut Flags, sp
             Core::If(mint(g, *span, spans), test, then_c, else_c)
         }
         Expr::Block { block, .. } => lower_ctl_block_at(g, block, cx, log, spans),
+        Expr::Annotated { operand, .. } => lower_ctl_expr_at(g, operand, cx, log, spans),
         // A guard with an exit in it is tested on the spine, which needs a place for the value.
         Expr::Match { arms, .. }
             if cx.dest.is_none() && arms.iter().any(|a| a.guard.as_ref().is_some_and(|c| g.needs_ctl(c))) =>
@@ -1650,6 +1652,7 @@ fn assigned_names(program: &Program) -> BTreeSet<String> {
             | Expr::Not { operand: recv, .. }
             | Expr::Neg { operand: recv, .. }
             | Expr::Cast { operand: recv, .. }
+            | Expr::Annotated { operand: recv, .. }
             | Expr::Lambda { body: recv, .. } => exprs.push(recv),
             Expr::RecordLit { fields, base, .. } => {
                 exprs.extend(fields.iter().map(|f| &f.value));
@@ -1766,7 +1769,8 @@ fn children<'a>(e: &'a Expr, out: &mut Vec<(&'a Expr, Reach)>) {
         | Expr::Field { recv, .. }
         | Expr::Not { operand: recv, .. }
         | Expr::Neg { operand: recv, .. }
-        | Expr::Cast { operand: recv, .. } => {
+        | Expr::Cast { operand: recv, .. }
+        | Expr::Annotated { operand: recv, .. } => {
             out.push((recv, all));
         }
         Expr::RecordLit { fields, base, .. } => {
@@ -1873,6 +1877,9 @@ pub(crate) fn kept_parts(program: &Program) -> HashSet<*const Expr> {
                 }
                 Expr::Block { block, .. } => stored.extend(block.tail.as_deref().map(std::ptr::from_ref)),
                 Expr::Match { arms, .. } => stored.extend(arms.iter().map(|a| std::ptr::from_ref(&a.body))),
+                Expr::Annotated { operand, .. } => {
+                    stored.insert(std::ptr::from_ref(operand.as_ref()));
+                }
                 _ if ends_a_branch || matches!(e, Expr::Loop { .. }) => {
                     kept.insert(std::ptr::from_ref(e));
                 }
@@ -2002,7 +2009,7 @@ fn lower_val_at(
             // closure or `fn` that does, which the argument's own text does not show. Any other callee is
             // read first, into a `$tmp{n}`.
             let fixed_callee = match e {
-                Expr::Call { callee, .. } => match callee.as_ref() {
+                Expr::Call { callee, .. } => match callee.unannotated() {
                     Expr::Var { name, .. } => !g.is_assigned(name),
                     Expr::Qualified { .. } => true,
                     _ => false,
@@ -2037,7 +2044,8 @@ fn parts_of(e: &Expr) -> Vec<&Expr> {
         | Expr::Field { recv, .. }
         | Expr::Not { operand: recv, .. }
         | Expr::Neg { operand: recv, .. }
-        | Expr::Cast { operand: recv, .. } => vec![recv.as_ref()],
+        | Expr::Cast { operand: recv, .. }
+        | Expr::Annotated { operand: recv, .. } => vec![recv.as_ref()],
         _ => Vec::new(),
     }
 }
@@ -2102,6 +2110,9 @@ fn rebuild(e: &Expr, done: Vec<Expr>) -> Expr {
         Expr::Cast { target, operand, span } => {
             Expr::Cast { target: *target, operand: Box::new(next(operand)), span: *span }
         }
+        Expr::Annotated { operand, ty, span } => {
+            Expr::Annotated { operand: Box::new(next(operand)), ty: ty.clone(), span: *span }
+        }
         _ => e.clone(),
     }
 }
@@ -2114,7 +2125,7 @@ fn keep_at(
     pre: &mut Vec<Pre>,
     spans: &mut Vec<(NodeId, Span)>,
 ) -> Expr {
-    let fixed = match e.as_ref() {
+    let fixed = match e.unannotated() {
         Expr::Var { name, .. } => name.starts_with('$'),
         Expr::Nat { .. }
         | Expr::IntConst { .. }
@@ -2123,7 +2134,7 @@ fn keep_at(
         | Expr::Str { .. }
         | Expr::Qualified { .. }
         | Expr::Lambda { .. } => true,
-        Expr::Neg { operand, .. } => matches!(operand.as_ref(), Expr::Nat { .. }),
+        Expr::Neg { operand, .. } => matches!(operand.unannotated(), Expr::Nat { .. }),
         _ => false,
     };
     if fixed {
@@ -3061,6 +3072,12 @@ fn free_member_refs<'a>(members: Option<&BTreeSet<&str>>, params: &'a [Param], r
                 Expr::Not { operand, .. } | Expr::Neg { operand, .. } | Expr::Cast { operand, .. } => {
                     work.push(Work::E(operand, scope));
                 }
+                Expr::Annotated { operand, ty, .. } => {
+                    if members.is_none() {
+                        work.push(Work::Type(ty));
+                    }
+                    work.push(Work::E(operand, scope));
+                }
                 Expr::Return { value, .. } | Expr::Break { value, .. } => {
                     work.extend(value.as_deref().map(|v| Work::E(v, scope)));
                 }
@@ -3223,7 +3240,7 @@ fn free_member_refs<'a>(members: Option<&BTreeSet<&str>>, params: &'a [Param], r
                 }
             }
             Work::Type(ty) => match &ty.kind {
-                ast::TypeExprKind::Infer => {}
+                ast::TypeExprKind::Infer | ast::TypeExprKind::Refused { .. } => {}
                 ast::TypeExprKind::Named { name, args, .. } => {
                     out.types.insert(name.as_str());
                     work.extend(args.iter().map(Work::Type));
@@ -3803,7 +3820,7 @@ fn lower_expr_at(g: &mut Lower<'_>, expr: &Expr, spans: &mut Vec<(NodeId, Span)>
             Core::If(id, c, f, t)
         }
         Expr::Neg { operand, span } => {
-            if let Expr::Nat { value, .. } = operand.as_ref() {
+            if let Expr::Nat { value, .. } = operand.unannotated() {
                 Core::Int(mint(g, *span, spans), value.wrapping_neg().cast_signed())
             } else {
                 let zero = Core::Int(mint(g, *span, spans), 0);
@@ -3811,6 +3828,8 @@ fn lower_expr_at(g: &mut Lower<'_>, expr: &Expr, spans: &mut Vec<(NodeId, Span)>
                 Core::BinOp(mint(g, *span, spans), BinOp::ISub, Box::new(zero), Box::new(rhs))
             }
         }
+        // An annotation guides the checker alone: the operand's own nodes are all it lowers to.
+        Expr::Annotated { operand, .. } => lower_expr_at(g, operand, spans),
         Expr::Cast { target, operand, span } => {
             let lowered = lower_expr_at(g, operand, spans);
             let helper = match (g.types.get(&(*span, TypedSite::Cast)), target) {

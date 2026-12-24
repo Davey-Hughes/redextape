@@ -345,7 +345,10 @@ impl Lints {
                 self.expr(start);
                 self.expr(end);
             }
-            Expr::Not { operand, .. } | Expr::Neg { operand, .. } | Expr::Cast { operand, .. } => self.expr(operand),
+            Expr::Not { operand, .. }
+            | Expr::Neg { operand, .. }
+            | Expr::Cast { operand, .. }
+            | Expr::Annotated { operand, .. } => self.expr(operand),
             Expr::Return { value, .. } | Expr::Break { value, .. } => {
                 if let Some(value) = value {
                     self.expr(value);

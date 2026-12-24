@@ -369,7 +369,10 @@ impl<'a> Binder<'a> {
                 // are. A shorthand label is the name it binds, so it is that binding's definition and
                 // nothing else: one span holds one occurrence.
                 PatternKind::Record { name, name_span, fields, .. } => {
-                    if let Some(&def) = self.records.get(name.as_str()) {
+                    // An rxML pattern writes no type, only its fields: a zero-width name mentions none.
+                    if name_span.start < name_span.end
+                        && let Some(&def) = self.records.get(name.as_str())
+                    {
                         self.events.push(Ev::Ref { name, span: *name_span, def: Some(def) });
                     }
                     for f in fields {
@@ -426,6 +429,10 @@ impl<'a> Binder<'a> {
                 }
                 self.types(scope, Some(ret));
             }
+            TypeExprKind::Refused { params, written } => {
+                let inner = self.type_params(scope, params);
+                self.types(inner, Some(written));
+            }
             TypeExprKind::Infer => {}
         }
     }
@@ -479,6 +486,7 @@ impl<'a> Binder<'a> {
         }
     }
 
+    #[allow(clippy::too_many_lines, reason = "one arm per expression form, over one worklist")]
     fn expr(&mut self, e: &'a Expr, scope: usize, work: &mut Vec<Work<'a>>) {
         match e {
             // A string's synthetic `$cons`/`$nil` are no references, as a list literal's are not, a
@@ -561,6 +569,10 @@ impl<'a> Binder<'a> {
                 work.extend(args.iter().map(|a| Work::E(a, scope)));
             }
             Expr::Not { operand, .. } | Expr::Neg { operand, .. } | Expr::Cast { operand, .. } => {
+                work.push(Work::E(operand, scope));
+            }
+            Expr::Annotated { operand, ty, .. } => {
+                self.types(scope, Some(ty));
                 work.push(Work::E(operand, scope));
             }
             Expr::Return { value, .. } | Expr::Break { value, .. } => {
@@ -654,8 +666,8 @@ impl<'a> Binder<'a> {
                 Stmt::Error { .. } | Stmt::IntConsts { .. } => {
                     i += 1;
                 }
-                // An rxC `typedef`'s name was defined before the walk; the type it stands for mentions
-                // the declared types.
+                // An alias's name, rxC's `typedef` or rxML's abbreviation, was defined before the walk; the
+                // type it stands for mentions the declared types.
                 Stmt::TypeAlias { target, .. } => {
                     self.types(cur, Some(target));
                     i += 1;

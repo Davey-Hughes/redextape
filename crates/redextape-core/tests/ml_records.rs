@@ -177,59 +177,7 @@ fn each_refused_record_names_what_is_wrong() {
         ),
         (format!("{POINT}let main = (3).x"), "type mismatch: expected `{integer}`, found `point`", "3).x"),
         ("let xs = [1]\nlet main = xs.map".to_string(), "`{integer} list` has no field `map`", "map"),
-        (
-            format!("{POINT}let main = match {{ x = 1; y = 2 }} with {{ x; y }} -> x"),
-            "record patterns are not supported",
-            "{",
-        ),
-        (
-            format!(
-                "{POINT}type r = Yes of point | No\nlet main = match Yes {{ x = 1; y = 2 }} with Yes {{ x; y }} -> x | No -> 0"
-            ),
-            "record patterns are not supported",
-            "{",
-        ),
-        (
-            format!("{POINT}let main = match ({{ x = 1; y = 2 }}, 3) with ({{ x; y }}, z) -> z"),
-            "record patterns are not supported",
-            "{",
-        ),
-        (
-            format!("{POINT}let main = match [{{ x = 1; y = 2 }}] with {{ x; y }} :: _ -> x | [] -> 0"),
-            "record patterns are not supported",
-            "{",
-        ),
-        (format!("{POINT}let f = function {{ x; y }} -> x\nlet main = 0"), "record patterns are not supported", "{"),
-        (
-            format!("{POINT}let main = (fun {{ x; y }} -> x) {{ x = 1; y = 2 }}"),
-            "record patterns are not supported",
-            "{",
-        ),
-        (format!("{POINT}let f {{ x; y }} = x\nlet main = 0"), "record patterns are not supported", "{"),
-        (format!("{POINT}let rec f {{ x; y }} = x\nlet main = 0"), "record patterns are not supported", "{"),
-        (
-            format!("{POINT}let rec f p = g p\nand g {{ x; y }} = x\nlet main = 0"),
-            "record patterns are not supported",
-            "{",
-        ),
-        (format!("{POINT}let f (a, {{ x; y }}) = a\nlet main = 0"), "record patterns are not supported", "{"),
-        (format!("{POINT}let f ({{ x; y }} : point) = x\nlet main = 0"), "record patterns are not supported", "{"),
-        (format!("{POINT}let {{ x; y }} = {{ x = 1; y = 2 }}\nlet main = x"), "record patterns are not supported", "{"),
-        (
-            format!("{POINT}let rec {{ x; y }} = {{ x = 1; y = 2 }}\nlet main = 0"),
-            "record patterns are not supported",
-            "{",
-        ),
-        (
-            format!("{POINT}let main = let p = {{ x = 1; y = 2 }} in let {{ x; y }} = p in x"),
-            "record patterns are not supported",
-            "{",
-        ),
-        (
-            format!("{POINT}let main = let (a, {{ x; y }}) = (1, {{ x = 1; y = 2 }}) in a"),
-            "record patterns are not supported",
-            "{",
-        ),
+        (format!("{POINT}let rec {{ x; y }} = {{ x = 1; y = 2 }}\nlet main = 0"), "expected a name, found `{`", "{"),
         (format!("let f p = p.x\n{POINT}let main = f {{ x = 1; y = 2 }}"), "unbound record field `x`", "x"),
         (
             format!("{POINT}let main = let p = {{ x = 1; y = 2 }} in {{ p with }}"),

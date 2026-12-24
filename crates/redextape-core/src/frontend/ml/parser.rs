@@ -10,6 +10,9 @@
 //! the parser keeps the declared type names and a table from each constructor to its type and arity,
 //! and lowers a constructor to `Expr::Qualified` or `PatternKind::Variant` with all its fields at once.
 //!
+//! `type pair = int * int` declares an abbreviation, `Stmt::TypeAlias`, which the checker reads through.
+//! `abbreviations` orders a group's and bounds what they stand for before anything copies it.
+//!
 //! A `type` item may instead declare a record type, `Stmt::RecordType`. Each field name belongs to one
 //! record type in a program, so the parser names the type of a literal `{ x = 1; y = 2 }` or an update
 //! `{ p with x = 9 }` from its first field, and `p.x`, written after an atom, binds tighter than
@@ -24,10 +27,11 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::abbreviations::{Abbreviation, Abbreviations, Size};
 use super::lexer::{Keyword, Token, TokenKind, lex};
 use super::lower::{Binding, Lowering, Written, builtin_type_name, cons_pattern, patterned, type_param_name};
 use crate::ast::{
-    BinOp, Block, Expr, FieldInit, MatchArm, MatchForm, Param, Pattern, PatternKind, Program, Stmt, TypeExpr,
+    BinOp, Block, Expr, FieldInit, FieldPat, MatchArm, MatchForm, Param, Pattern, PatternKind, Program, Stmt, TypeExpr,
     TypeExprKind, TypeParam, Variant,
 };
 use crate::diagnostic::Diagnostic;
@@ -78,6 +82,7 @@ fn parse_items(
         types: HashSet::new(),
         ctors: HashMap::new(),
         fields: HashMap::new(),
+        abbreviations: Abbreviations::default(),
         library_types: HashSet::from([LIBRARY_OPTION.to_string()]),
         library_ctors: library_ctors(),
         decl: None,
@@ -121,6 +126,8 @@ struct Parser<'a> {
     /// Each record field declared so far and the record type that declares it: a field name belongs to
     /// one record type, so a literal's type is named by its fields.
     fields: HashMap<String, String>,
+    /// What each abbreviation declared so far costs written out, and what its uses may still copy.
+    abbreviations: Abbreviations,
     /// The library's type names the program has not replaced: `option` (`library::types(Language::Ml)`).
     /// Apart from `types`, as a program may declare these names again.
     library_types: HashSet<String>,
@@ -188,10 +195,12 @@ struct Decl {
     end: Span,
 }
 
-/// What a declaration declares: a sum type's constructors, or a record type's fields.
+/// What a declaration declares: a sum type's constructors, a record type's fields, or the type an
+/// abbreviation stands for.
 enum DeclBody {
     Sum(Vec<Variant>),
     Record(Vec<Param>),
+    Abbreviation(TypeExpr),
 }
 
 /// Where `main` stands among the top-level items.
@@ -428,8 +437,8 @@ impl Parser<'_> {
         let rec = self.is_kw(Keyword::Rec);
         if rec {
             self.bump();
-        } else if self.is(TokenKind::LParen) {
-            return Ok(vec![self.let_tuple(kw.span)?]);
+        } else if self.is(TokenKind::LParen) || self.is(TokenKind::LBrace) {
+            return Ok(vec![self.let_pattern(kw.span)?]);
         }
         let mut stmts = vec![self.binding(kw.span, rec, true)?];
         while self.is_kw(Keyword::And) {
@@ -444,9 +453,6 @@ impl Parser<'_> {
 
     fn binding(&mut self, kw: Span, rec: bool, first: bool) -> PResult<Stmt> {
         let name_tok = self.peek();
-        if name_tok.kind == TokenKind::LBrace {
-            return Err(record_pattern(name_tok.span));
-        }
         if name_tok.kind != TokenKind::Ident {
             return Err(self.unexpected("a name"));
         }
@@ -497,10 +503,10 @@ impl Parser<'_> {
         Ok(self.lowering.binding(b, rec.then_some(first)))
     }
 
-    /// `let (p, …) = e` after its `let` at `kw`: a tuple pattern whose parts may be any pattern, and no
-    /// annotation, or a tuple, a name or `_` that an `as` names whole, `let (a, b as p) = e` or
-    /// `let (x as y) = e`.
-    fn let_tuple(&mut self, kw: Span) -> PResult<Stmt> {
+    /// `let (p, …) = e` or `let { f = p; … } = e` after its `let` at `kw`: a tuple or record pattern whose
+    /// parts may be any pattern, and no annotation, or a tuple, a record, a name or `_` that an `as` names
+    /// whole, `let (a, b as p) = e` or `let (x as y) = e`.
+    fn let_pattern(&mut self, kw: Span) -> PResult<Stmt> {
         let pattern = self.atom_pattern()?;
         let mut whole = &pattern;
         while let PatternKind::As { pattern, .. } = &whole.kind {
@@ -508,12 +514,12 @@ impl Parser<'_> {
         }
         let named = matches!(pattern.kind, PatternKind::As { .. });
         let takes = match whole.kind {
-            PatternKind::Tuple(_) => true,
+            PatternKind::Tuple(_) | PatternKind::Record { .. } => true,
             PatternKind::Binding(_) | PatternKind::Wildcard => named,
             _ => false,
         };
         if !takes {
-            return Err(Diagnostic::error(pattern.span, "only a name or a tuple pattern can stand here"));
+            return Err(Diagnostic::error(pattern.span, "only a name, a tuple or a record pattern can stand here"));
         }
         if self.is(TokenKind::Colon) {
             return Err(Diagnostic::error(self.peek().span, "a pattern cannot be annotated"));
@@ -530,9 +536,10 @@ impl Parser<'_> {
         Param { name, span, ty, pattern: None }
     }
 
-    /// `x`, `_`, `(x)`, `(x : t)`, a tuple of patterns `(a, b)` or `((a, b) : t)`, or one of those in
-    /// parentheses named whole by `as`, `(a, b as p)` or `(x as y)`, as `let_tuple` takes one; with the
-    /// depth of its type after a missing annotation becomes `_`.
+    /// `x`, `_`, `(x)`, `(x : t)`, a tuple of patterns `(a, b)` or `((a, b) : t)`, a record pattern
+    /// `{ x; y }` or `({ x; y } : t)`, or one of those in parentheses named whole by `as`, `(a, b as p)` or
+    /// `(x as y)`, as `let_pattern` takes one; with the depth of its type after a missing annotation
+    /// becomes `_`.
     fn param(&mut self) -> PResult<(Written, usize)> {
         let t = self.peek();
         match t.kind {
@@ -572,19 +579,27 @@ impl Parser<'_> {
                 while let PatternKind::As { pattern, .. } = &whole.kind {
                     whole = pattern;
                 }
-                let named =
-                    matches!(whole.kind, PatternKind::Binding(_) | PatternKind::Wildcard | PatternKind::Tuple(_));
+                let named = matches!(
+                    whole.kind,
+                    PatternKind::Binding(_)
+                        | PatternKind::Wildcard
+                        | PatternKind::Tuple(_)
+                        | PatternKind::Record { .. }
+                );
                 let written = match pattern.kind {
                     PatternKind::Binding(name) => Written::Name(Param { name, span: pattern.span, ty, pattern: None }),
                     PatternKind::Wildcard => Written::Name(self.hidden_param(pattern.span, ty)),
-                    PatternKind::Tuple(_) | PatternKind::As { .. } if named => {
+                    PatternKind::Tuple(_) | PatternKind::Record { .. } | PatternKind::As { .. } if named => {
                         Written::Pattern { param: self.hidden_param(pattern.span, ty), pattern }
                     }
                     _ => return Err(not_a_parameter(pattern.span)),
                 };
                 Ok((written, depth))
             }
-            TokenKind::LBrace => Err(record_pattern(t.span)),
+            TokenKind::LBrace => {
+                let pattern = self.atom_pattern()?;
+                Ok((Written::Pattern { param: self.hidden_param(pattern.span, None), pattern }, 1))
+            }
             _ if self.starts_atom_pattern() => Err(not_a_parameter(t.span)),
             _ => Err(self.unexpected("a parameter")),
         }
@@ -655,7 +670,8 @@ impl Parser<'_> {
             }
             TokenKind::Ident => {
                 self.bump();
-                (self.named_type(t.span, Vec::new(), t.span)?, 1)
+                let ty = self.named_type(t.span, Vec::new(), t.span)?;
+                self.abbreviation_use(ty)
             }
             TokenKind::TyVar => {
                 self.bump();
@@ -734,6 +750,59 @@ impl Parser<'_> {
         Ok(TypeExpr { kind: TypeExprKind::Named { name, name_span, args }, span })
     }
 
+    /// `ty`, a name alone, and its depth, which for an abbreviation is that of the type it stands for.
+    /// Inside a declaration a name costs one level until `price_group` knows the whole group.
+    fn abbreviation_use(&mut self, mut ty: TypeExpr) -> (TypeExpr, usize) {
+        let size = if self.decl.is_some() { Size::ONE } else { self.abbreviations.price(&mut ty, &mut self.diags) };
+        (ty, size.depth)
+    }
+
+    /// Orders a group's abbreviations, each after those it mentions, into its `Stmt::TypeAlias`es, and
+    /// prices every type the group writes. One that stands for itself or is too large is reported and
+    /// refused, and costs a use no more than a name does, so no use of it is too large in turn.
+    fn price_group(&mut self, decls: &mut Vec<Decl>) -> Vec<Stmt> {
+        let mut group = Vec::new();
+        for d in decls.extract_if(.., |d| matches!(d.body, DeclBody::Abbreviation(_))) {
+            let DeclBody::Abbreviation(target) = d.body else { continue };
+            let span = d.kw.merge(d.end);
+            group.push(Abbreviation { name: d.name, name_span: d.name_span, target, mentions: d.names, span });
+        }
+        let ordered = self.abbreviations.declare(group, &mut self.diags);
+        for d in decls {
+            let types: Vec<&mut TypeExpr> = match &mut d.body {
+                DeclBody::Sum(variants) => variants.iter_mut().flat_map(|v| &mut v.fields).collect(),
+                DeclBody::Record(fields) => fields.iter_mut().filter_map(|f| f.ty.as_mut()).collect(),
+                DeclBody::Abbreviation(_) => Vec::new(),
+            };
+            for ty in types {
+                self.abbreviations.price_whole(ty, &mut self.diags);
+            }
+        }
+        ordered
+    }
+
+    /// The type an abbreviation stands for, `int * int` in `type pair = int * int`, and its last token. One
+    /// refused as written, for its type parameters or a `_`, is reported here.
+    fn abbreviation(&mut self, params: &[TypeParam]) -> PResult<(DeclBody, Span)> {
+        let (mut target, _) = self.ty()?;
+        let end = self.tokens[self.pos - 1].span;
+        let refusal = if let Some(param) = params.first() {
+            Some((param.span, "a type abbreviation takes no type parameters"))
+        } else {
+            target
+                .infer_span()
+                .map(|hole| (hole, "a type abbreviation must be written out in full: `_` is not allowed here"))
+        };
+        if let Some((span, message)) = refusal {
+            self.diags.push(Diagnostic::error(span, message));
+            target.refuse(params.to_vec());
+            if let Some(scope) = &mut self.decl {
+                scope.names.clear();
+            }
+        }
+        Ok((DeclBody::Abbreviation(target), end))
+    }
+
     /// `'a`, which only a type declaration's fields may name, and only among its own parameters.
     fn type_variable(&self, span: Span) -> PResult<TypeExpr> {
         let written = self.text(span);
@@ -797,6 +866,7 @@ impl Parser<'_> {
                     }
                     continue;
                 }
+                DeclBody::Abbreviation(_) => continue,
             };
             for v in variants {
                 if let Some(c) = self.ctors.get(&v.name).or_else(|| ctors.get(&v.name)) {
@@ -821,29 +891,29 @@ impl Parser<'_> {
             }
         }
         self.types.extend(decls.iter().map(|d| d.name.clone()));
-        Ok(decls
-            .into_iter()
-            .map(|d| match d.body {
-                DeclBody::Sum(variants) => Stmt::SumType {
-                    name: d.name,
-                    name_span: d.name_span,
-                    type_params: d.params,
-                    variants,
-                    span: d.kw.merge(d.end),
-                },
-                DeclBody::Record(fields) => Stmt::RecordType {
-                    name: d.name,
-                    name_span: d.name_span,
-                    type_params: d.params,
-                    fields,
-                    span: d.kw.merge(d.end),
-                },
-            })
-            .collect())
+        let mut stmts = self.price_group(&mut decls);
+        stmts.extend(decls.into_iter().filter_map(|d| match d.body {
+            DeclBody::Sum(variants) => Some(Stmt::SumType {
+                name: d.name,
+                name_span: d.name_span,
+                type_params: d.params,
+                variants,
+                span: d.kw.merge(d.end),
+            }),
+            DeclBody::Record(fields) => Some(Stmt::RecordType {
+                name: d.name,
+                name_span: d.name_span,
+                type_params: d.params,
+                fields,
+                span: d.kw.merge(d.end),
+            }),
+            DeclBody::Abbreviation(_) => None,
+        }));
+        Ok(stmts)
     }
 
-    /// `['a | ('a, …)] name = [|] C [of t * …] | …` or `… name = { f : t; … }`, after its `type` or `and`
-    /// at `kw`.
+    /// `['a | ('a, …)] name = [|] C [of t * …] | …`, `… name = { f : t; … }` or `name = t`, after its `type`
+    /// or `and` at `kw`.
     fn type_declaration(&mut self, kw: Span) -> PResult<Decl> {
         let mut written: Vec<String> = Vec::new();
         let mut params = Vec::new();
@@ -874,13 +944,21 @@ impl Parser<'_> {
         }
         self.expect(TokenKind::Eq, "`=`")?;
         let record = self.is(TokenKind::LBrace);
-        if !record && self.is(TokenKind::Bar) {
+        let abbreviation =
+            matches!(self.peek().kind, TokenKind::Ident | TokenKind::LParen | TokenKind::Underscore | TokenKind::TyVar);
+        let sum = !record && !abbreviation;
+        if sum && self.is(TokenKind::Bar) {
             self.bump();
+        } else if sum && params.is_empty() && !self.is(TokenKind::Ctor) {
+            return Err(self.unexpected("a type or a constructor"));
         }
-        // A record field's type is a whole type, so a `*` in it builds a tuple: it is never bare.
-        self.decl = Some(DeclScope { params: written, bare: !record, names: Vec::new() });
+        // A record field's type or an abbreviation's is a whole type, so a `*` in it builds a tuple: it is
+        // never bare.
+        self.decl = Some(DeclScope { params: written, bare: sum, names: Vec::new() });
         let result = if record {
             self.record_fields().map(|(fields, end)| (DeclBody::Record(fields), end))
+        } else if abbreviation {
+            self.abbreviation(&params)
         } else {
             self.variants().map(|(variants, end)| (DeclBody::Sum(variants), end))
         };
@@ -1305,16 +1383,15 @@ impl Parser<'_> {
         if self.is(TokenKind::RParen) {
             return Err(Diagnostic::error(open.span.merge(self.peek().span), "`()` is not supported"));
         }
+        let first = self.peek().span;
         let mut fields = vec![self.expr()?];
         while self.is(TokenKind::Comma) {
             self.bump();
             fields.push(self.expr()?);
         }
+        // An annotated group is one value whatever it holds, `(a, b : t)` a tuple.
         if self.is(TokenKind::Colon) {
-            return Err(Diagnostic::error(
-                self.peek().span,
-                "an expression cannot be annotated: annotate a parameter, `(x : t)`, or a result, `: t =`",
-            ));
+            return Ok(vec![self.annotated(open.span, first, fields)?]);
         }
         self.expect(TokenKind::RParen, "`,` or `)`")?;
         Ok(fields)
@@ -1444,13 +1521,11 @@ impl Parser<'_> {
                 if self.is(TokenKind::RParen) {
                     return Err(Diagnostic::error(t.span.merge(self.peek().span), "`()` is not supported"));
                 }
+                let start = self.peek().span;
                 let inner = self.expr()?;
                 match self.peek().kind {
-                    TokenKind::Colon => Err(Diagnostic::error(
-                        self.peek().span,
-                        "an expression cannot be annotated: annotate a parameter, `(x : t)`, or a result, `: t =`",
-                    )),
-                    TokenKind::Comma => self.tuple(t.span, inner),
+                    TokenKind::Colon => self.annotated(t.span, start, vec![inner]),
+                    TokenKind::Comma => self.tuple(t.span, start, inner),
                     _ => {
                         self.expect(TokenKind::RParen, "`)`")?;
                         Ok(inner)
@@ -1474,6 +1549,77 @@ impl Parser<'_> {
             TokenKind::LBrace => self.record(),
             _ => Err(self.unexpected("an expression")),
         }
+    }
+
+    /// `{ f = p; g; … }`, a trailing `; _` or `;` allowed: a value of the record type that declares its
+    /// first known field, each field written matching its pattern. A field alone, `g`, binds the variable
+    /// `g`. **`rest` IS ALWAYS SET**, at no width where no `_` is written: a field left out matches
+    /// anything in rxML, and the checker reads a `None` as every field being written.
+    fn record_pattern(&mut self) -> PResult<Pattern> {
+        let open = self.bump();
+        let mut fields = Vec::new();
+        let mut rest = None;
+        while !self.is(TokenKind::RBrace) {
+            if self.is(TokenKind::Underscore) {
+                rest = Some(self.bump().span);
+                if self.is(TokenKind::Semi) {
+                    self.bump();
+                }
+                if !self.is(TokenKind::RBrace) {
+                    return Err(self.unexpected("`}`"));
+                }
+                break;
+            }
+            fields.push(self.field_pattern()?);
+            if self.is(TokenKind::Semi) {
+                self.bump();
+            } else if self.is(TokenKind::Colon) {
+                return Err(Diagnostic::error(self.peek().span, "a pattern cannot be annotated"));
+            } else if !self.is(TokenKind::RBrace) {
+                return Err(self.unexpected("`;` or `}`"));
+            }
+        }
+        let close = self.bump();
+        let span = open.span.merge(close.span);
+        if fields.is_empty() {
+            return Err(Diagnostic::error(span, "a record pattern needs at least one field"));
+        }
+        let name = self.record_owner(fields.iter().map(|f| (f.name.as_str(), f.name_span)));
+        let name_span = Span::new(open.span.start, open.span.start);
+        let rest = rest.or(Some(Span::new(close.span.start, close.span.start)));
+        Ok(Pattern { kind: PatternKind::Record { name, name_span, fields, rest }, span })
+    }
+
+    /// `f = p`, or `f` alone, which binds the variable `f`.
+    fn field_pattern(&mut self) -> PResult<FieldPat> {
+        let name_tok = self.peek();
+        if name_tok.kind != TokenKind::Ident {
+            return Err(self.unexpected("a field name"));
+        }
+        self.bump();
+        let name = self.text(name_tok.span).to_string();
+        let shorthand = !self.is(TokenKind::Eq);
+        let pattern = if shorthand {
+            Pattern { kind: PatternKind::Binding(name.clone()), span: name_tok.span }
+        } else {
+            self.bump();
+            self.pattern()?
+        };
+        Ok(FieldPat { name, name_span: name_tok.span, pattern, shorthand })
+    }
+
+    /// The record type that declares the first known one of `fields`, or `""` when none is known. Every
+    /// field is checked, so each unbound one is reported.
+    fn record_owner<'f>(&mut self, fields: impl Iterator<Item = (&'f str, Span)>) -> String {
+        let mut owner = None;
+        for (name, span) in fields {
+            if let Some(o) = self.fields.get(name) {
+                owner.get_or_insert_with(|| o.clone());
+            } else {
+                self.diags.push(Diagnostic::error(span, format!("unbound record field `{name}`")));
+            }
+        }
+        owner.unwrap_or_default()
     }
 
     /// `{ f = e; g; … }` or `{ base with f = e; … }`, a trailing `;` allowed: a record of the type that
@@ -1507,18 +1653,8 @@ impl Parser<'_> {
             }
         }
         let close = self.bump();
-        // Every field is checked so each unbound one is reported; the first known one names the type, so
-        // a navigation tree keeps the literal.
-        let mut owner = None;
-        for f in &fields {
-            if let Some(o) = self.fields.get(&f.name) {
-                owner.get_or_insert_with(|| o.clone());
-            } else {
-                let message = format!("unbound record field `{}`", f.name);
-                self.diags.push(Diagnostic::error(f.name_span, message));
-            }
-        }
-        let name = owner.unwrap_or_default();
+        // The first known field names the type, so a navigation tree keeps the literal.
+        let name = self.record_owner(fields.iter().map(|f| (f.name.as_str(), f.name_span)));
         let name_span = Span::new(open.span.start, open.span.start);
         Ok(Expr::RecordLit { name, name_span, fields, base, written: None, span: open.span.merge(close.span) })
     }
@@ -1540,9 +1676,27 @@ impl Parser<'_> {
         Ok(FieldInit { name, name_span: name_tok.span, value, shorthand: false })
     }
 
-    /// `(e1, e2, …)` from its first part `first`, after the `(` at `open`, with the parser at the first
-    /// comma.
-    fn tuple(&mut self, open: Span, first: Expr) -> PResult<Expr> {
+    /// `(e : t)` or `(e1, e2, … : t)` after the `(` at `open`, whose `items` start at `start`, with the
+    /// parser at the `:`. Several items are one tuple, which spans them alone, so a mismatch points at
+    /// them and not at the type.
+    fn annotated(&mut self, open: Span, start: Span, mut items: Vec<Expr>) -> PResult<Expr> {
+        let items_span = start.merge(self.tokens[self.pos - 1].span);
+        self.bump();
+        let (ty, _) = self.ty()?;
+        let close = self.expect(TokenKind::RParen, "`)`")?;
+        let operand = match items.pop() {
+            Some(only) if items.is_empty() => only,
+            last => {
+                items.extend(last);
+                Expr::Tuple { items, span: items_span }
+            }
+        };
+        Ok(Expr::Annotated { operand: Box::new(operand), ty, span: open.merge(close.span) })
+    }
+
+    /// `(e1, e2, …)` or `(e1, e2, … : t)` from its first part `first`, which starts at `start` after the `(`
+    /// at `open`, with the parser at the first comma.
+    fn tuple(&mut self, open: Span, start: Span, first: Expr) -> PResult<Expr> {
         let mut items = vec![first];
         while self.is(TokenKind::Comma) {
             let comma = self.bump();
@@ -1552,10 +1706,7 @@ impl Parser<'_> {
             items.push(self.expr()?);
         }
         if self.is(TokenKind::Colon) {
-            return Err(Diagnostic::error(
-                self.peek().span,
-                "an expression cannot be annotated: annotate a parameter, `(x : t)`, or a result, `: t =`",
-            ));
+            return self.annotated(open, start, items);
         }
         let close = self.expect(TokenKind::RParen, "`,` or `)`")?;
         Ok(Expr::Tuple { items, span: open.merge(close.span) })
@@ -1790,7 +1941,7 @@ impl Parser<'_> {
             TokenKind::Char(c) => PatternKind::Char(c),
             TokenKind::Str => PatternKind::Str(self.string_chars(t.span)),
             TokenKind::Keyword(kw @ (Keyword::True | Keyword::False)) => PatternKind::Bool(kw == Keyword::True),
-            TokenKind::LBrace => return Err(record_pattern(t.span)),
+            TokenKind::LBrace => return self.record_pattern(),
             TokenKind::LParen => {
                 self.bump();
                 let (inner, joined) = self.pattern_in(Parts::Tuple)?;
@@ -1824,17 +1975,12 @@ impl Parser<'_> {
     }
 }
 
-/// The refusal for a record pattern, `{ x; y }` at its `{`, wherever a pattern or a parameter may stand.
-fn record_pattern(span: Span) -> Diagnostic {
-    Diagnostic::error(span, "record patterns are not supported")
-}
-
 /// The refusal for a parameter written as a pattern no parameter takes, `0` or `(x :: r)`.
 fn not_a_parameter(span: Span) -> Diagnostic {
-    Diagnostic::error(span, "a parameter is a name, `_` or a tuple of patterns")
+    Diagnostic::error(span, "a parameter is a name, `_`, or a tuple or record pattern")
 }
 
-fn type_too_deep(span: Span) -> Diagnostic {
+pub(super) fn type_too_deep(span: Span) -> Diagnostic {
     Diagnostic::error(span, "type nested too deeply")
 }
 

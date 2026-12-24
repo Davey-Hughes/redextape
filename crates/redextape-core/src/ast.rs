@@ -70,14 +70,32 @@ pub enum TypeExprKind {
     Fun { params: Vec<TypeExpr>, ret: Box<TypeExpr> },
     /// A type left for inference to fill in: a fresh flexible variable.
     Infer,
+    /// A type its parser has refused and reported. A program with one is not checked, so nothing that uses
+    /// the type is reported. In the tree the editor recovers, inference reads it as `Infer`, and hover and
+    /// navigation read `written`, whose `params` are the type parameters an rxML abbreviation declares and
+    /// may not take.
+    Refused { params: Vec<TypeParam>, written: Box<TypeExpr> },
 }
 
 impl TypeExpr {
-    /// The span of the first `_` written anywhere in this type, or `None` when it has none.
+    /// Mark this type refused, once its parser has reported it.
+    pub(crate) fn refuse(&mut self, params: Vec<TypeParam>) {
+        let kind = std::mem::replace(&mut self.kind, TypeExprKind::Infer);
+        self.kind = TypeExprKind::Refused { params, written: Box::new(TypeExpr { kind, span: self.span }) };
+    }
+
+    /// The type as the source has it, refused or not.
+    pub(crate) fn written(&self) -> &TypeExpr {
+        if let TypeExprKind::Refused { written, .. } = &self.kind { written } else { self }
+    }
+
+    /// The span of the first `_` written anywhere in this type, or `None` when it has none. A refused type
+    /// is reported already, so it has none.
     #[must_use]
     pub fn infer_span(&self) -> Option<Span> {
         match &self.kind {
             TypeExprKind::Infer => Some(self.span),
+            TypeExprKind::Refused { .. } => None,
             TypeExprKind::Named { args, .. } | TypeExprKind::Tuple(args) => args.iter().find_map(TypeExpr::infer_span),
             TypeExprKind::Fun { params, ret } => {
                 params.iter().find_map(TypeExpr::infer_span).or_else(|| ret.infer_span())
@@ -247,8 +265,8 @@ pub enum Stmt {
         items: Vec<IntConstItem>,
         span: Span,
     },
-    /// An rxC `typedef target name;`: `name` stands for `target` wherever a type is written. A
-    /// compile-time declaration of the top level, which lowers to nothing.
+    /// `name` stands for `target` wherever a type is written: rxC's `typedef target name;` and rxML's
+    /// `type name = target`. A compile-time declaration of the top level, which lowers to nothing.
     TypeAlias {
         name: String,
         name_span: Span,
@@ -394,6 +412,14 @@ pub enum Expr {
     Cast {
         target: CastTarget,
         operand: Box<Expr>,
+        span: Span,
+    },
+    /// rxML's `(operand : ty)`: `operand` as a value of type `ty`, whose `_`s inference fills in. `span`
+    /// covers the parentheses. It changes no value and lowers to its operand alone, so a pass that asks
+    /// what an expression is made of reads through it (`unannotated`).
+    Annotated {
+        operand: Box<Expr>,
+        ty: TypeExpr,
         span: Span,
     },
     /// `break`, or `break value` inside a `loop`: leaves the innermost loop of the same fn or closure
@@ -547,7 +573,8 @@ pub enum PatternKind {
     Or(Vec<Pattern>),
     /// `Name { x, y: p, .. }`: the value is a record of the struct type `name`, and each written field
     /// matches its pattern, in any order. `rest` is the span of a final `..`, which leaves the fields not
-    /// written unmatched; without it every field is written. `Empty {}` names a struct with none.
+    /// written unmatched; without it every field is written. rxML's `{ x; y = p; _ }` always has one, at no
+    /// width where no `_` is written. `Empty {}` names a struct with none.
     Record {
         name: String,
         name_span: Span,
@@ -761,7 +788,10 @@ fn take_expr_children(e: &mut Expr, work: &mut Vec<DropItem>) {
             work.push(DropItem::E(*std::mem::replace(recv, Box::new(leaf_expr()))));
             work.extend(std::mem::take(args).into_iter().map(DropItem::E));
         }
-        Expr::Not { operand, .. } | Expr::Neg { operand, .. } | Expr::Cast { operand, .. } => {
+        Expr::Not { operand, .. }
+        | Expr::Neg { operand, .. }
+        | Expr::Cast { operand, .. }
+        | Expr::Annotated { operand, .. } => {
             work.push(DropItem::E(*std::mem::replace(operand, Box::new(leaf_expr()))));
         }
         Expr::Return { value, .. } | Expr::Break { value, .. } => {
@@ -878,6 +908,16 @@ impl Expr {
         }
     }
 
+    /// The expression under every annotation written around it: `e` for `((e : t) : u)`.
+    #[must_use]
+    pub fn unannotated(&self) -> &Expr {
+        let mut e = self;
+        while let Expr::Annotated { operand, .. } = e {
+            e = operand;
+        }
+        e
+    }
+
     #[must_use]
     pub fn span(&self) -> Span {
         match self {
@@ -898,6 +938,7 @@ impl Expr {
             | Expr::Not { span, .. }
             | Expr::Neg { span, .. }
             | Expr::Cast { span, .. }
+            | Expr::Annotated { span, .. }
             | Expr::Char { span, .. }
             | Expr::Str { span, .. }
             | Expr::Break { span, .. }

@@ -242,7 +242,7 @@ fn navigation_recovers_inline_items_after_a_broken_type() {
         let src = format!("type broken = of nat {following}");
         let (tree, diags) = Language::Ml.parse(&src, ParseFor::Nav);
         let [diagnostic] = diags.as_slice() else { panic!("{src}: {diags:?}") };
-        assert_eq!(diagnostic.message, "expected a constructor, found `of`", "{src}");
+        assert_eq!(diagnostic.message, "expected a type or a constructor, found `of`", "{src}");
         assert!(tree.unwrap().block.tail.is_some(), "{src}");
 
         let index = binder::nav(Language::Ml, &src).unwrap();

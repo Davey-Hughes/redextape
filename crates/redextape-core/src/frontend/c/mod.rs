@@ -231,7 +231,9 @@ pub(crate) fn type_expr(out: &mut String, ty: &TypeExpr, enums: &HashSet<String>
             }
         },
         // rxC spells none of these. Its lowering gives `Infer` where the parser refused a type, and never the others.
-        TypeExprKind::Infer | TypeExprKind::Tuple(_) | TypeExprKind::Fun { .. } => out.push('?'),
+        TypeExprKind::Infer | TypeExprKind::Refused { .. } | TypeExprKind::Tuple(_) | TypeExprKind::Fun { .. } => {
+            out.push('?');
+        }
     }
 }
 

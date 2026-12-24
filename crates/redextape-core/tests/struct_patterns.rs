@@ -193,6 +193,12 @@ fn a_field_given_twice_is_refused_at_its_second_name() {
     assert_eq!((message.as_str(), at.as_str()), ("field `x` is given twice", "x"));
     let second = src.find("x: a").unwrap();
     assert_eq!(analyze(&src).diagnostics[0].span.start, second);
+    // A name the second one shares with another field, before it or after, is the same mistake and no
+    // second error.
+    for fields in ["x, x, y", "x: a, y: b, x: b", "x: a, x: b, y: b"] {
+        let src = format!("{POINT}match (Point {{ x: 1, y: 2 }}) {{ Point {{ {fields} }} => 0 }}");
+        assert_eq!(error(&src), refused("field `x` is given twice", "x"), "{fields}");
+    }
 }
 
 #[test]

@@ -61125,3 +61125,60 @@ still loops on `typedef list<T> T;` in a library file.
   nesting, each with a row in `scripts/check-doc-figures.sh`, and what counts as a level. The site exports `evaluate`
   from its wasm session and never calls it, so the part is about the command line alone. The part called "Both" is now
   "λ and the Turing machine". The CLI README's list of what counts as a level gains the characters of a string.
+
+#### RXML TAKES RECORD PATTERNS, TYPE ABBREVIATIONS AND ANNOTATED EXPRESSIONS (2026-12-22 to 2026-12-24 UTC, branch `rxml-record-patterns`, branched from `main` at `ecc0a461` (#348), rebased onto `99f56fc5` (#360))
+
+Two of these were on `docs/language.md`'s list of what rxML lacks. All three mean what OCaml means by them, in both
+currying modes and on every backend.
+
+##### WHAT LANDED
+
+- **Record patterns.** `{ x; y = p; _ }` stands wherever a pattern does, a parameter, a `let` and the inside of an
+  `as` included. The parser builds the `PatternKind::Record` redextape's struct patterns use, so coverage and desugar
+  needed no change, and the checker one, for both languages: a field given twice, `{ x; x }`, is one error wherever in
+  the record the second stands, where a name it binds again used to be another. `rest` is always set, at no width
+  where no `_` is written, because the checker reads a missing `rest` as every field being written, and rxML ignores
+  the ones left out. The pattern's type has an empty span at the `{`, and the binder now skips it, as it does a
+  literal's.
+- **Abbreviations.** `type pair = int * int` is the `Stmt::TypeAlias` rxC's `typedef` builds. What the checker leaves
+  to its caller, `frontend/ml/abbreviations.rs` settles before it runs: a group's abbreviations are put in the order
+  they mention each other, one that stands for itself is refused, once for the names that reach one another, and each
+  is priced by depth and nodes, as its uses are together. `t13` is the first of a chain of doublings to be refused. A
+  refused one is `TypeExprKind::Refused` and keeps its name, so a use of it still parses, and a program with one is
+  not checked, so no use is reported. The editor reads it as it was written, so hover shows `type q = p2` and the
+  names in it still navigate, and its inference reads the type as `_`.
+- **A `Some` above a program's own `option`** is refused at the `Some`, "`option` has no variant `Some`", when that
+  `option` is an abbreviation or a record, as it is when it is a variant without a `Some`. It used to say "unknown type
+  `option`", at no width.
+- **Annotated expressions.** `(e : t)` is a new shared node, `Expr::Annotated`, and not a `let` of a hidden name,
+  because all at once a block owes no arguments: after `let g = (add : int -> int -> int)`, `g 1` would have been
+  refused. It lowers to its operand and mints no id. A test compares the Core of programs with and without
+  annotations, ids included.
+- **The editor.** Hover shows an abbreviation as declared, `type pair = int * int`, and definition, references and the
+  outline treat it as rxC's `typedef`. A type of the library's now hovers in a constructor's field too, `option` in
+  `A of int option`. rxML still has no formatter.
+- **The grammar.** It reads the new syntax, and parentheses the front end already took and it did not,
+  `let f ((x)) = x + 1` and seven forms like it: no new capture, and three more `conflicts` rows. One program with all
+  three forms is in `ml::CORPUS` and in `capture-golden.json`, so the browser test reads the new syntax too.
+
+##### GATE
+
+- `cargo nextest run -p redextape-core -p redextape-native -p redextape-lsp -p redextape-grammar-check`: 3,568 tests
+  pass and 34 slow ones are skipped. Clippy with `-D warnings` and `cargo fmt --check` pass.
+- The oracles hold four new lists in both currying modes. `ML_RECORD_PATTERN_DEMOS`, `ML_ABBREVIATION_DEMOS` and
+  `ML_ANNOTATED_DEMOS` reach their values on the reference, λ, rxm, the three Turing machines, Cranelift and LLVM. In
+  `ML_RECORD_PATTERN_FAULT_DEMOS` the reference, rxm, Cranelift and LLVM divide by zero, and λ and the machines reach
+  their caps.
+- `scripts/check-all.sh --llvm-only` passes its 327, 55 and 66 tests on LLVM 23.1.7, and
+  `web/tests/browser/grammar-differential.test.ts` its 37.
+- `tree-sitter generate` leaves the committed grammar as it is, its 49 corpus cases pass, and
+  `scripts/check-grammar-wasm.sh` exits 0.
+- Twenty-six deliberate breaks, one at a time, each failed the test written for it: six in what reads inside
+  `(e : t)`, one in the hover of a constructor's field, and the rest in what a refusal says and what the editor keeps
+  of it.
+
+##### WHAT V1 LEAVES OUT
+
+- An abbreviation with type parameters, `type 'a pair = 'a * 'a`, which is refused by name.
+- An annotation inside a pattern, `{ x : int; y }`, which OCaml takes: no rxML pattern takes one.
+- `mutable` fields, a field name shared by two record types, `open`, modules and `ref`.

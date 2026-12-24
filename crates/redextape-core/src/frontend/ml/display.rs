@@ -245,8 +245,7 @@ fn write_pattern(out: &mut String, p: &Pat, tight: bool) {
             out.push('"');
         }
         other @ Pat::Ctor(Ctor::Num(_) | Ctor::Bool(_), _) => out.push_str(&crate::pattern::show(other)),
-        // rxML writes no record pattern, so no witness of its own holds one; one is spelled as a
-        // record literal is, `{ x = _; y = _ }`.
+        // Every field in declaration order, `{ x = 1; y = _ }`.
         Pat::Ctor(Ctor::Record(rec), fields) => {
             out.push('{');
             for (i, (name, f)) in rec.fields.iter().zip(fields).enumerate() {
@@ -320,10 +319,10 @@ pub(crate) fn constructor_text(v: &Variant, params: &[TypeParam]) -> String {
     let mut out = v.name.clone();
     for (i, f) in v.fields.iter().enumerate() {
         out.push_str(if i == 0 { " of " } else { " * " });
-        let arrow = match f.kind {
+        let arrow = match f.written().kind {
             TypeExprKind::Fun { .. } => v.fields.len() > 1,
             TypeExprKind::Tuple(_) => true,
-            TypeExprKind::Named { .. } | TypeExprKind::Infer => false,
+            TypeExprKind::Named { .. } | TypeExprKind::Infer | TypeExprKind::Refused { .. } => false,
         };
         if arrow {
             out.push('(');
@@ -345,11 +344,21 @@ pub(crate) fn field_text(field: &Param, params: &[TypeParam]) -> String {
     out
 }
 
+/// An abbreviation's declaration as written, refused or not: `type pair = int * int`, and the parameters
+/// of `type 'a pair = 'a * 'a`.
+pub(crate) fn abbreviation_text(name: &str, target: &TypeExpr) -> String {
+    let params = if let TypeExprKind::Refused { params, .. } = &target.kind { params.as_slice() } else { &[] };
+    let mut out = format!("type {} = ", type_head(name, params));
+    write_type_expr(&mut out, target, params, false);
+    out
+}
+
 /// A written type in ML's spelling. `wrap_arrow` preserves grouping where a bare arrow would bind
 /// differently. A written type nests no deeper than the parser's limit.
 fn write_type_expr(out: &mut String, t: &TypeExpr, params: &[TypeParam], wrap_arrow: bool) {
     match &t.kind {
         TypeExprKind::Infer => out.push('_'),
+        TypeExprKind::Refused { written, .. } => write_type_expr(out, written, params, wrap_arrow),
         TypeExprKind::Named { name, args, .. } => {
             match args.as_slice() {
                 [] => {}

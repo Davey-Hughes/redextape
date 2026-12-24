@@ -585,6 +585,113 @@ let main = let ((a, b) as p) = q in let (c, d as r) = p in r
           (identifier))))))
 
 ================================================================================
+more parentheses go around what a parameter or a let takes
+================================================================================
+
+let f ((x)) ((_)) (((a, b))) ((y) : int) = x + a + y
+let g ((x) as y) ((x as z)) ((a, b as p)) = fun (((c, d)) as q) -> y
+let ((a, b)) = (1, 2)
+let (((c, d as p) as q)) = (3, 4)
+let main = let (((x)) as y) = 1 in y
+
+---
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (parameters
+        (parameter
+          (parenthesized_pattern
+            (identifier)))
+        (parameter
+          (parenthesized_pattern
+            (wildcard)))
+        (parameter
+          (parenthesized_pattern
+            (tuple_pattern
+              (identifier)
+              (identifier))))
+        (parameter
+          (parenthesized_pattern
+            (identifier))
+          (primitive_type)))
+      (binary_expression
+        (binary_expression
+          (identifier)
+          (identifier))
+        (identifier))))
+  (let_definition
+    (binding
+      (identifier)
+      (parameters
+        (parameter
+          (as_pattern
+            (parenthesized_pattern
+              (identifier))
+            (identifier)))
+        (parameter
+          (parenthesized_pattern
+            (as_pattern
+              (identifier)
+              (identifier))))
+        (parameter
+          (parenthesized_pattern
+            (as_pattern
+              (tuple_pattern
+                (identifier)
+                (identifier))
+              (identifier)))))
+      (fun_expression
+        (parameters
+          (parameter
+            (as_pattern
+              (parenthesized_pattern
+                (tuple_pattern
+                  (identifier)
+                  (identifier)))
+              (identifier))))
+        (identifier))))
+  (let_definition
+    (binding
+      (parenthesized_pattern
+        (tuple_pattern
+          (identifier)
+          (identifier)))
+      (tuple
+        (number)
+        (number))))
+  (let_definition
+    (binding
+      (parenthesized_pattern
+        (parenthesized_pattern
+          (as_pattern
+            (parenthesized_pattern
+              (as_pattern
+                (tuple_pattern
+                  (identifier)
+                  (identifier))
+                (identifier)))
+            (identifier))))
+      (tuple
+        (number)
+        (number))))
+  (let_definition
+    (binding
+      (identifier)
+      (let_expression
+        (let_definition
+          (binding
+            (parenthesized_pattern
+              (as_pattern
+                (parenthesized_pattern
+                  (parenthesized_pattern
+                    (identifier)))
+                (identifier)))
+            (number)))
+        (identifier)))))
+
+================================================================================
 unary minus sits between multiplication and application, not in atoms
 ================================================================================
 
@@ -658,3 +765,87 @@ let main = match -1 :: [] with -1 :: r -> 0 | -2 -> 1 | _ -> 2
         (match_arm
           (wildcard)
           (number))))))
+
+================================================================================
+annotated expressions: one value or a tuple, as an atom
+================================================================================
+
+type point = { x : int }
+let a = (1 : int)
+let b = (1, true : int * bool)
+let c = Some (1, 2 : _ * int)
+let d = f (fun x -> x : int -> int) (p : point).x
+let main = (3 : int) |> ((add 1) : int -> int)
+
+---
+
+(source_file
+  (type_definition
+    (type_binding
+      (type_identifier)
+      (record_declaration
+        (field_declaration
+          (identifier)
+          (primitive_type)))))
+  (let_definition
+    (binding
+      (identifier)
+      (annotated_expression
+        (number)
+        (primitive_type))))
+  (let_definition
+    (binding
+      (identifier)
+      (annotated_expression
+        (tuple
+          (number)
+          (boolean))
+        (tuple_type
+          (primitive_type)
+          (primitive_type)))))
+  (let_definition
+    (binding
+      (identifier)
+      (constructor_expression
+        (constructor)
+        (annotated_expression
+          (tuple
+            (number)
+            (number))
+          (tuple_type
+            (wildcard)
+            (primitive_type))))))
+  (let_definition
+    (binding
+      (identifier)
+      (application_expression
+        (identifier)
+        (annotated_expression
+          (fun_expression
+            (parameters
+              (parameter
+                (identifier)))
+            (identifier))
+          (function_type
+            (primitive_type)
+            (primitive_type)))
+        (field_expression
+          (annotated_expression
+            (identifier)
+            (type_identifier))
+          (identifier)))))
+  (let_definition
+    (binding
+      (identifier)
+      (binary_expression
+        (annotated_expression
+          (number)
+          (primitive_type))
+        (annotated_expression
+          (parenthesized_expression
+            (application_expression
+              (identifier)
+              (number)))
+          (function_type
+            (primitive_type)
+            (primitive_type)))))))

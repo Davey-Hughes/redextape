@@ -166,6 +166,11 @@ const ML_RECORD_PROGRAM: &str =
 /// `as` keyword beside the `Option` and `String` modules.
 const ML_OPTION_PIPE_AS_PROGRAM: &str = "let first xs = match xs with h :: _ as all -> Some (h, all) | [] -> None\n\
      let main = ([1; 2] |> first, Option.map fst @@ first [3], String.length \"ab\")\n";
+/// An rxML program with record patterns, an abbreviation and both forms of an annotated expression, so the
+/// golden holds a pattern's field, and an abbreviation's name and `_` as types.
+const ML_RECORD_PATTERN_PROGRAM: &str = "type point = { x : int; y : int }\ntype pair = int * int\n\
+     let swap { x; y = b } = (b, x : pair)\n\
+     let main = let { x = a; _ } = { x = 1; y = 2 } in (swap { x = a; y = 3 } : _ * int)\n";
 
 /// The program the TM fixture is a lowering of, and it is not `PROGRAM`.
 ///
@@ -366,6 +371,12 @@ fn fixtures() -> Vec<Fixture> {
             name: "the Option and String modules, pipes and an as pattern",
             grammar: &ML,
             src: ML_OPTION_PIPE_AS_PROGRAM.to_string(),
+        },
+        Fixture {
+            language_id: "redextape_ml",
+            name: "record patterns, an abbreviation and annotated expressions",
+            grammar: &ML,
+            src: ML_RECORD_PATTERN_PROGRAM.to_string(),
         },
         Fixture {
             language_id: "redextape_ml",
@@ -739,6 +750,9 @@ fn every_fixture_agrees_with_its_own_authority() {
     }
     if let Err(why) = ml::compare(ML_OPTION_PIPE_AS_PROGRAM) {
         panic!("the rxML pipes and as fixture diverges from the ML classifier:\n{why}");
+    }
+    if let Err(why) = ml::compare(ML_RECORD_PATTERN_PROGRAM) {
+        panic!("the rxML record pattern fixture diverges from the ML classifier:\n{why}");
     }
     let (text, want) = lambda::printed_term(PROGRAM).expect("the λ printer must lower PROGRAM");
     if let Err(why) = lambda::compare_printed(&text, &want) {

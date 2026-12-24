@@ -554,13 +554,13 @@ let main = total [Square 3; Rect (2, 5)]
 (* => 19 *)
 ```
 
-It has `let` (including `let (a, b) = ...`), `let rec` with `and`, `fun`, `function`, `if`, `match`
-with guards and `|` patterns, lists with `::`, tuples written in parentheses (type `int * bool`, with
-`fst` and `snd`), strings (`"hi"`, joined with `^`, converted with `chars` and `string`), characters
-(`'a'`, converted with `code` and `char`; write `\u{0}` for NUL), and `type` declarations that can
-take parameters (`'a`) and refer to each other with `and`. Numbers have `+`, `-`, `*`, `/` and `mod`.
-Equality is `=` and `<>`, including on tuples and variant types whose fields hold no
-functions; `<`, `<=`, `>`, `>=` order numbers, characters and strings.
+It has `let` (including `let (a, b) = ...` and `let { x; y } = ...`), `let rec` with `and`, `fun`,
+`function`, `if`, `match` with guards and `|` patterns, lists with `::`, tuples written in
+parentheses (type `int * bool`, with `fst` and `snd`), strings (`"hi"`, joined with `^`, converted
+with `chars` and `string`), characters (`'a'`, converted with `code` and `char`; write `\u{0}` for
+NUL), and `type` declarations that can take parameters (`'a`) and refer to each other with `and`.
+Numbers have `+`, `-`, `*`, `/` and `mod`. Equality is `=` and `<>`, including on tuples and variant
+types whose fields hold no functions; `<`, `<=`, `>`, `>=` order numbers, characters and strings.
 
 ```ocaml
 let rec split_pairs = function
@@ -609,9 +609,9 @@ order, `{ x; y }` takes each field's value from the variable of the same name, a
 `{ p with x = 3 }` copies `p` with the fields written replaced, `p` first and then each field in the
 order written. `p.x` reads a field and binds tighter than application, so `f p.x` passes `p.x`. A
 field name belongs to one record type in a program, which is how `fun p -> p.x` knows the type of
-`p` without an annotation; that type is declared above any literal or read that names the field.
-Records compare with `=` and `<>` when their fields hold no functions, and
-print with their fields in the order the type declares them.
+`p` without an annotation; that type is declared above any literal, pattern or read that names the
+field. Records compare with `=` and `<>` when their fields hold no functions, and print with their
+fields in the order the type declares them.
 
 ```ocaml
 type point = { x : int; y : int }
@@ -626,18 +626,67 @@ let main =
 (* => ({ x = 6; y = 2 }, 12, [2; 7], { x = 0; y = 7 }) *)
 ```
 
+A record pattern takes one apart, wherever a pattern can stand: in a `match` or `function` arm, a
+parameter, or `let { x; y } = p`. `{ x; y = q }` binds `x` to the field of that name and matches the
+field `y` against the pattern `q`. The fields come in any order, and those you leave out can hold
+anything, with or without a final `_`, as in `{ x; _ }`. The pattern names at least one field, and that
+gives its type, so `fun { x; _ } -> x` needs no annotation. To annotate a parameter anyway, write
+`({ x; y } : point)`.
+
+```ocaml
+type point = { x : int; y : int }
+type line = { from : point; till : point }
+
+let width { from = { x = a; _ }; till = { x = b; _ } } = b - a
+
+let place = function
+  | { x = 0; y = 0 } -> "origin"
+  | { x = 0; _ } -> "y axis"
+  | { x; y } when x = y -> "diagonal"
+  | _ -> "plane"
+
+let main =
+  let l = { from = { x = 0; y = 3 }; till = { x = 4; y = 4 } } in
+  let { from; till } = l in
+  (width l, place from, place till)
+(* => (4, "y axis", "diagonal") *)
+```
+
+`type pair = int * int` is an abbreviation: `pair` is another name for `int * int` wherever a type is
+written, and an answer or an error shows `int * int`. It can stand for any type declared above it, and
+for the others in its own `and` group in any order. A variant or a record can hold itself through one,
+as `tree` does below, but an abbreviation can't stand for itself. It takes no type parameters, and its
+type is written in full, without `_`. Types that double at each step are refused once one is too large.
+
+`(e : t)` says that `e` has type `t`, always in parentheses. `t` can hold `_` for a part to be worked
+out, and `(a, b : t)` annotates the pair. It is one way to have a number read as a `nat`, but it converts
+nothing: where `i` is an `int`, write `nat i`, not `(i : nat)`.
+
+```ocaml
+type tree = Node of int * kids and kids = tree list
+type pair = int * int
+
+let rec size (t : tree) = match t with Node (_, ks) -> 1 + total ks
+and total (ks : kids) = match ks with [] -> 0 | k :: rest -> size k + total rest
+
+let flip ((a, b) : pair) : pair = (b, a)
+
+let main = (size (Node (1, [Node (2, []); Node (3, [])])), flip (1, 2), (3 - 5 : nat), ([] : _ list) = [1])
+(* => (3, (2, 1), 0, false) *)
+```
+
 A pattern can name the whole value it matches with `as`: `first :: _ as kept` matches a list of at
 least one item and names the list `kept`. As in OCaml, `as` is the loosest part of a pattern, below
 `|`, `,` and `::`, and names all that is written before it: `1 | 2 as n` names whichever alternative
 matched, and `(x, _ as p)` names the pair. What it names goes on as the first part of a later `,` or
 `|`, so `(_ as a, 1)` names the first part; parentheses name any one part, `(1, (_ as b))`, or a
 constructor's payload, `Some (h :: _ as xs)`. A parameter, and a `let` that takes its value apart, take
-an `as` only in parentheses and only around a name, `_` or a tuple: `let f (x as y)`,
-`fun ((a, b) as p) ->` and `let (a, b as p) = e` each name the whole value. A `match` or `function` arm
-takes an `as` around any pattern. The tail of a `::` pattern stays a name, `_` or a list pattern, so
-`h :: (t as r)` is refused. `x |> f` passes `x` to `f`, so a chain reads left to right in the order it
-runs; `f @@ x` is `f x` reaching as far right as it can, which saves parentheses around a long
-argument. `|>` groups with the comparisons and `@@` with `^`.
+an `as` only in parentheses and only around a name, `_`, a tuple or a record: `let f (x as y)`,
+`fun ((a, b) as p) ->`, `let (a, b as p) = e` and `let ({ x; _ } as p) = e` each name the whole
+value. A `match` or `function` arm takes an `as` around any pattern. The tail of a `::` pattern stays
+a name, `_` or a list pattern, so `h :: (t as r)` is refused. `x |> f` passes `x` to `f`, so a chain
+reads left to right in the order it runs; `f @@ x` is `f x` reaching as far right as it can, which
+saves parentheses around a long argument. `|>` groups with the comparisons and `@@` with `^`.
 
 ```ocaml
 let rec dedup = function
@@ -667,8 +716,7 @@ let main = span (3, 8)
 (* => (5, (3, 8)) *)
 ```
 
-It has no `()`, `ref`, `mutable` fields, record patterns, type abbreviations, `open` or user-defined
-modules.
+It has no `()`, `ref`, `mutable` fields, `open` or user-defined modules.
 
 ### The `List` module
 

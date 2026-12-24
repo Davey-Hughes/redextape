@@ -160,8 +160,8 @@ pub fn types_for(program: &Program) -> impl Iterator<Item = &'static Type> + '_ 
     types(program.language).iter().filter(|t| !declares_at_top(program, t.name()))
 }
 
-/// Whether `program` declares a type named `name` at its top level: an `enum`, a `struct` or a tagged
-/// rxC `enum`, accepted or not.
+/// Whether `program` declares a type named `name` at its top level: an `enum`, a `struct`, a tagged
+/// rxC `enum` or an alias, accepted or not.
 #[must_use]
 pub fn declares_at_top(program: &Program, name: &str) -> bool {
     program.block.stmts.iter().any(|stmt| match stmt {
@@ -1064,7 +1064,8 @@ impl<'a> Body<'a> {
             | Expr::Field { recv, .. }
             | Expr::Not { operand: recv, .. }
             | Expr::Neg { operand: recv, .. }
-            | Expr::Cast { operand: recv, .. } => {
+            | Expr::Cast { operand: recv, .. }
+            | Expr::Annotated { operand: recv, .. } => {
                 work.push(Work::E(recv, scope));
             }
             Expr::RecordLit { .. } => self.refuse("a struct literal"),
@@ -1201,7 +1202,7 @@ fn check_body<'a>(
                         Stmt::SumType { .. } => b.refuse("an enum declaration"),
                         Stmt::RecordType { .. } => b.refuse("a struct declaration"),
                         Stmt::IntConsts { .. } => b.refuse("an rxC `enum` declaration"),
-                        Stmt::TypeAlias { .. } => b.refuse("a `typedef`"),
+                        Stmt::TypeAlias { .. } => b.refuse("a type alias"),
                         // Library code loops with `while`, the one loop these checks were written for.
                         Stmt::StepLoop { body_first: false, .. } => b.refuse("an rxC `for` loop"),
                         Stmt::StepLoop { body_first: true, .. } => b.refuse("an rxC `do` loop"),

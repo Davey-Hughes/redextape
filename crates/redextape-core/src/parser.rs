@@ -3136,7 +3136,7 @@ mod tests {
     fn written(t: &TypeExpr) -> String {
         let list = |ts: &[TypeExpr]| ts.iter().map(written).collect::<Vec<_>>().join(", ");
         match &t.kind {
-            TypeExprKind::Infer => "_".to_string(),
+            TypeExprKind::Infer | TypeExprKind::Refused { .. } => "_".to_string(),
             TypeExprKind::Named { name, args, .. } if args.is_empty() => name.clone(),
             TypeExprKind::Named { name, args, .. } => format!("{name}<{}>", list(args)),
             TypeExprKind::Tuple(parts) => format!("({})", list(parts)),

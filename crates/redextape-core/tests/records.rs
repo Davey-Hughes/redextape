@@ -428,6 +428,7 @@ const ERROR_DEMOS: &[(&str, &str, &str)] = &[
     ("fn f() { struct P { x: Nat } 0 } f()", "a type declaration must be at the top level of the program", "P"),
     ("Foo { x: 1 }", "unknown type `Foo`", "Foo"),
     ("Nat { x: 1 }", "`Nat` is not a record type", "Nat"),
+    ("struct P { x: Nat } P::A", "`P` has no variant `A`", "A"),
     ("enum Option { None } Option {}", "`Option` is not a record type", "Option"),
     ("struct P { x: Nat } P { x: 1 }.z", "`P` has no field `z`", "z"),
     (

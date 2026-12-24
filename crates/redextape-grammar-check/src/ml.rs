@@ -15,9 +15,9 @@ unsafe extern "C" {
 /// The smallest program, then `three_way_oracle.rs`'s six `ML_DEMOS`, the golden fixture, cases for
 /// what those leave out (`;;`, comments, `_`, or-patterns, a leading `|`, every comparison), the six
 /// `ML_VARIANT_DEMOS` with their declarations, the eleven `ML_EVERYDAY_DEMOS`, all as written there,
-/// a program naming the `List` module, one with a record type, and one naming `Option` and `String` with
-/// `|>`, `@@` and `as`. Between them they fire every pattern in
-/// `queries/highlights.scm`.
+/// a program naming the `List` module, one with a record type, one naming `Option` and `String` with
+/// `|>`, `@@` and `as`, and one with record patterns, an abbreviation and annotated expressions. Between
+/// them they fire every pattern in `queries/highlights.scm`.
 pub const CORPUS: &[(&str, &str)] = &[
     ("the smallest program", "let main = 1"),
     (
@@ -146,6 +146,12 @@ let g = List.rev
         "let rec double x = x * 2\n\
          let first xs = match xs with h :: _ as all -> Some (h, all) | [] -> None\n\
          let main = ([1; 2] |> List.map double |> first, Option.map fst @@ first [3], String.length \"ab\")\n",
+    ),
+    (
+        "record patterns, an abbreviation and annotated expressions",
+        "type point = { x : int; y : int }\ntype pair = int * int\n\
+         let swap { x; y = b } = (b, x : pair)\n\
+         let main = let { x = a; _ } = { x = 1; y = 2 } in (swap { x = a; y = 3 } : _ * int)\n",
     ),
 ];
 

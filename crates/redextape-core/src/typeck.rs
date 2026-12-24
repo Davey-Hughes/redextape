@@ -121,7 +121,8 @@ struct Decls {
     sums: pattern::Sums,
     /// Each rxC `enum` tag, a name for `Int` wherever a type is written.
     enums: HashSet<String>,
-    /// Each rxC `typedef` name and the type it stands for wherever a type is written.
+    /// Each rxC `typedef`'s and rxML abbreviation's name, and the type it stands for wherever a type is
+    /// written.
     aliases: HashMap<String, Ty>,
     /// Each library type the program declares at its top level with another shape. Library code lowers
     /// against the program's declaration of the name, so a method whose type mentions it would build or
@@ -173,8 +174,8 @@ fn declare(program: &Program) -> (Decls, Vec<Diagnostic>) {
     (decls, diags)
 }
 
-/// Each typedef's type, in order, into `decls` and `inf`'s own: it names only the declared types and the
-/// typedefs before it, as the parser read it, so a field's type may name any of them.
+/// Each alias's type, in order, into `decls` and `inf`'s own: it names only the declared types and the
+/// aliases before it, as its parser read or ordered them, so a field's type may name any of them.
 fn resolve_aliases(inf: &mut Infer<'_>, decls: &mut Decls, aliases: Vec<(&String, &TypeExpr)>) {
     for (name, target) in aliases {
         let ty = inf.resolve_type(&[], target);
@@ -208,7 +209,7 @@ fn declare_stmts<'s>(
             if let Some(msg) = taken_type_name(language, &decls, name) {
                 diags.push(Diagnostic::error(*name_span, msg));
             } else {
-                // What it stands for is read once every name is declared. The parser has refused a typedef
+                // What it stands for is read once every name is declared. The parser has refused an alias
                 // whose name another declaration has.
                 aliases.push((name, target));
             }
@@ -1633,9 +1634,13 @@ impl<'a> Infer<'a> {
         subst_vars(&self.resolve(&scheme.ty), &mapping)
     }
 
-    /// The scheme of `ty::variant`, or whether the type (`true`) or the variant (`false`) is unknown.
+    /// The scheme of `ty::variant`, or whether the type (`true`) or the variant (`false`) is unknown. A
+    /// record or an alias is a known type with no variants. rxML reads a `Some` above a `type option = int`
+    /// as `option`'s, before it knows that the program has an `option` of its own.
     fn constructor(&self, ty: &str, variant: &str) -> Result<Scheme, bool> {
-        let ctors = self.decls.ctors.get(ty).ok_or(true)?;
+        let Some(ctors) = self.decls.ctors.get(ty) else {
+            return Err(!self.decls.defs.contains_key(ty) && !self.decls.aliases.contains_key(ty));
+        };
         ctors.iter().find(|(n, _)| n == variant).map(|(_, s)| s.clone()).ok_or(false)
     }
 
@@ -2014,7 +2019,7 @@ impl<'a> Infer<'a> {
     /// `MAX_PARSE_DEPTH`, which every written type passed through.
     fn resolve_type(&mut self, scope: &[(String, Ty)], ty: &TypeExpr) -> Ty {
         match &ty.kind {
-            TypeExprKind::Infer => self.fresh(),
+            TypeExprKind::Infer | TypeExprKind::Refused { .. } => self.fresh(),
             TypeExprKind::Tuple(parts) => Ty::Tuple(parts.iter().map(|p| self.resolve_type(scope, p)).collect()),
             TypeExprKind::Fun { params, ret } => {
                 let params = params.iter().map(|p| self.resolve_type(scope, p)).collect();
@@ -2504,6 +2509,16 @@ impl<'a> Infer<'a> {
         }
     }
 
+    /// The type `ty` writes, once the value at `at`, of type `vt`, has met it. A `Unit`, which the caller
+    /// has already reported there as a statement used as a value, is not compared.
+    fn meet_annotation(&mut self, env: &TyEnv, vt: &Ty, ty: &TypeExpr, at: Span) -> Ty {
+        let declared = self.resolve_type(&env.types, ty);
+        if self.resolve(vt) != Ty::Unit {
+            self.unify(&declared, vt, at);
+        }
+        declared
+    }
+
     /// One arm per statement kind, each delegating where it would run long.
     #[allow(clippy::too_many_lines)]
     fn infer_stmt(&mut self, env: &mut TyEnv, stmt: &'a Stmt) {
@@ -2517,13 +2532,7 @@ impl<'a> Infer<'a> {
                 // A statement used as a value is reported once, above, and the annotation then stands
                 // for the value.
                 let vt = match ty {
-                    Some(ty) => {
-                        let declared = self.resolve_type(&env.types, ty);
-                        if self.resolve(&vt) != Ty::Unit {
-                            self.unify(&declared, &vt, value.span());
-                        }
-                        declared
-                    }
+                    Some(ty) => self.meet_annotation(env, &vt, ty, value.span()),
                     None => vt,
                 };
                 self.record_value(value.span(), &vt);
@@ -3028,6 +3037,12 @@ impl<'a> Infer<'a> {
                 let t = self.infer_expr(env, operand);
                 self.expect(&t, &Ty::Int, operand.span());
                 Ty::Int
+            }
+            // As a `let`'s annotation: the operand is inferred unaided, then meets the written type.
+            Expr::Annotated { operand, ty, .. } => {
+                let vt = self.infer_expr(env, operand);
+                self.require_value(&vt, operand.span());
+                self.meet_annotation(env, &vt, ty, operand.span())
             }
             Expr::Cast { target, operand, span } => {
                 let t = self.infer_expr(env, operand);
@@ -3594,10 +3609,21 @@ impl<'a> Infer<'a> {
     fn infer_record_pattern(&mut self, p: &Pattern, expected: &Ty, names: &mut Vec<(String, Ty, Span)>) {
         let PatternKind::Record { fields, .. } = &p.kind else { return };
         let field_tys = self.record_field_types(p, expected);
+        let (given, repeated): (Vec<_>, Vec<_>) = (fields.iter().zip(field_tys).enumerate())
+            .partition(|(i, (field, _))| fields[..*i].iter().all(|f| f.name != field.name));
         // A field the struct gives no type still binds its names, so a body reads them unrefused.
-        for (field, ty) in fields.iter().zip(field_tys) {
+        for (_, (field, ty)) in given {
             let ty = ty.unwrap_or_else(|| self.fresh());
             self.infer_pattern(&field.pattern, &ty, names);
+        }
+        // A field given twice is reported at its label, and a name it shares with another field is that same
+        // mistake. It comes after every other field, or the name would be reported at one written later.
+        for (_, (field, _)) in repeated {
+            let ty = self.fresh();
+            let mut again = Vec::new();
+            self.infer_pattern(&field.pattern, &ty, &mut again);
+            again.retain(|(name, ..)| names.iter().all(|(n, ..)| n != name));
+            names.append(&mut again);
         }
     }
 

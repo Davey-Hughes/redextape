@@ -3651,6 +3651,240 @@ f(Point { x: 3, y: 4 }) + norm(Point { x: 0, y: 2 })
         );
     }
 
+    /// rxML abbreviations in the editor: each hovers as its declaration, declared or used, in a parameter, a
+    /// field, another's target or an annotated expression, and navigates to it from there; a library type an
+    /// abbreviation names hovers too; and the outline lists one as rxC's `typedef` is listed.
+    #[test]
+    fn ml_abbreviations_hover_navigate_and_outline() {
+        let uri = "file:///a.rxml";
+        let src = "type row = cell list and cell = int * (int -> bool)\n\
+                   type maybe = cell option\n\
+                   type r = { c : cell }\n\
+                   let f (x : cell) = (x : cell)\n\
+                   let main = (f, ([] : row))\n";
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        let out = did_open(&mut server, uri, "redextape_ml", src);
+        assert_eq!(published(&out).diagnostics, Vec::new());
+        let hover = |server: &mut Server, line, character| {
+            ask_at(server, "textDocument/hover", uri, line, character)["contents"]["value"].as_str().map(str::to_owned)
+        };
+        let at = |line: u64, needle: &str| {
+            let text = src.lines().nth(usize::try_from(line).expect("fits")).expect("a line");
+            u64::try_from(text.find(needle).expect("in the line")).expect("fits")
+        };
+        // Where each mention of `cell` starts, its declaration among them.
+        let declared = (0, at(0, "cell ="));
+        let mentions = [
+            (0, at(0, "cell list")),
+            declared,
+            (1, at(1, "cell option")),
+            (2, at(2, "cell }")),
+            (3, at(3, "cell) =")),
+            (3, at(3, "= (x : ") + 7),
+        ];
+        for (line, start) in mentions {
+            assert_eq!(
+                hover(&mut server, line, start + 1).as_deref(),
+                Some("type cell = int * (int -> bool)"),
+                "`cell` at {line}:{start}"
+            );
+            let definition = ask_at(&mut server, "textDocument/definition", uri, line, start + 1);
+            assert_eq!(
+                definition["range"],
+                json!({
+                    "start": {"line": declared.0, "character": declared.1},
+                    "end": {"line": declared.0, "character": declared.1 + 4}
+                }),
+                "`cell` at {line}:{start}"
+            );
+        }
+        assert_eq!(hover(&mut server, 4, at(4, "row")).as_deref(), Some("type row = cell list"));
+        assert_eq!(hover(&mut server, 1, at(1, "maybe")).as_deref(), Some("type maybe = cell option"));
+        let option = hover(&mut server, 1, at(1, "option")).expect("the library's type hovers in a target");
+        assert!(option.starts_with("type 'a option\n| None\n| Some of 'a"), "{option}");
+
+        let out = server.handle(request(
+            5,
+            "textDocument/references",
+            &json!({
+                "textDocument": {"uri": uri},
+                "position": {"line": 3, "character": mentions[4].1},
+                "context": {"includeDeclaration": true}
+            }),
+        ));
+        assert_eq!(ranges(&success_value(&out)), mentions.map(|(line, start)| (line, start, start + 4)));
+
+        assert_eq!(outline_of(&mut server, uri), "row cell maybe r[c] f");
+        let out = server.handle(request(6, "textDocument/documentSymbol", &json!({"textDocument": {"uri": uri}})));
+        let kinds: Vec<_> =
+            success_value(&out).as_array().expect("an array").iter().map(|s| s["kind"].clone()).collect();
+        let (type_parameter, struct_, variable) = (json!(26), json!(23), json!(13));
+        assert_eq!(kinds, [type_parameter.clone(), type_parameter.clone(), type_parameter, struct_, variable]);
+    }
+
+    /// An abbreviation the parser refuses still hovers as it was written, its type parameters included, and the
+    /// names it mentions navigate, as does a use refused because the uses before it copied too much.
+    #[test]
+    fn a_refused_ml_abbreviation_keeps_what_was_written() {
+        // Each name asked about, where it is declared, and its hover.
+        type Asked<'a> = &'a [(&'a str, &'a str, Option<&'a str>)];
+        let doublings =
+            (1..=13).fold("type t0 = int * int ".to_string(), |src, i| format!("{src}type t{i} = t{0} * t{0} ", i - 1));
+        let lists = " list".repeat(290);
+        let deep = format!("type c = int{lists} type d = c{lists}");
+        let deep_hover = format!("type d = c{lists}");
+        let to_t11 = doublings.split("type t12").next().expect("a prefix");
+        let over_budget = format!("{to_t11}let f (x : {}t11) = 0", "t11 * ".repeat(50));
+        let field = format!("type c = int{lists} type u = U of (c{lists} * int) ");
+        let field_hover = format!("U of (c{lists} * int)\nA constructor of `u`.");
+        let cases: [(&str, Asked); 7] = [
+            (
+                "type q = p2 and p2 = q ",
+                &[("p2 and", "p2 =", Some("type p2 = q")), ("q  ", "q =", Some("type q = p2"))],
+            ),
+            (
+                "type c = int type h = c * _",
+                &[("c * _", "c =", Some("type c = int")), ("h =", "h =", Some("type h = c * _"))],
+            ),
+            (
+                "type c = int type 'a p = 'a * c ",
+                &[
+                    ("c  ", "c =", Some("type c = int")),
+                    ("p =", "p =", Some("type 'a p = 'a * c")),
+                    ("'a *", "'a p", None),
+                ],
+            ),
+            (
+                &doublings,
+                &[
+                    ("t12 * t12", "t12 =", Some("type t12 = t11 * t11")),
+                    ("t13 =", "t13 =", Some("type t13 = t12 * t12")),
+                ],
+            ),
+            (&deep, &[("d =", "d =", Some(&deep_hover)), ("c list", "c =", None)]),
+            (&field, &[("U of", "U of", Some(&field_hover)), ("c list", "c =", None)]),
+            (&over_budget, &[("t11) =", "t11 =", Some("type t11 = t10 * t10"))]),
+        ];
+        for (line, asked) in cases {
+            let uri = "file:///refused.rxml";
+            let line = format!("{line} ");
+            let mut server = Server::new();
+            init_hierarchical(&mut server);
+            let out = did_open(&mut server, uri, "redextape_ml", &format!("{line}\nlet main = 0\n"));
+            assert_eq!(published(&out).diagnostics.len(), 1, "{line}: {:?}", published(&out).diagnostics);
+            let column = |needle: &str| u64::try_from(line.find(needle).expect(needle)).expect("fits");
+            for (used, declared, shown) in asked {
+                let definition = ask_at(&mut server, "textDocument/definition", uri, 0, column(used));
+                assert_eq!(definition["range"]["start"], json!({"line": 0, "character": column(declared)}), "{used}");
+                if let Some(shown) = shown {
+                    let hover = ask_at(&mut server, "textDocument/hover", uri, 0, column(used));
+                    assert_eq!(hover["contents"]["value"], json!(shown), "{used}");
+                }
+            }
+        }
+        let uri = "file:///refused.rxml";
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        did_open(&mut server, uri, "redextape_ml", "type h = int option * _\nlet main = 0\n");
+        let hover = ask_at(&mut server, "textDocument/hover", uri, 0, 13)["contents"]["value"].clone();
+        let hover = hover.as_str().expect("a library type in a refused target hovers");
+        assert!(hover.starts_with("type 'a option\n| None\n| Some of 'a"), "{hover}");
+
+        // Inference reads `_` for the refused type, so its `nat` does not reach the `3`.
+        let src = "type n = nat * _\nlet f ((a, b) : n) = a\nlet main = f (3, 4)\n";
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        did_open(&mut server, uri, "redextape_ml", src);
+        let hover = ask_at(&mut server, "textDocument/hover", uri, 2, 14);
+        assert_eq!(hover["contents"]["value"], json!("int\n3  ·  0x3  ·  0b11"));
+    }
+
+    /// A type of the library's hovers inside a constructor's field, whose own names keep their answers.
+    #[test]
+    fn a_library_type_in_an_ml_constructors_field_hovers() {
+        let uri = "file:///v.rxml";
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        let src = "type t = A of int option | B of (t option * int)\nlet main = 0\n";
+        let out = did_open(&mut server, uri, "redextape_ml", src);
+        assert_eq!(published(&out).diagnostics, Vec::new());
+        let mut hover = |character| {
+            ask_at(&mut server, "textDocument/hover", uri, 0, character)["contents"]["value"]
+                .as_str()
+                .map(str::to_owned)
+        };
+        for (i, _) in src.match_indices("option") {
+            let option = hover(u64::try_from(i).expect("fits")).expect("the field's type hovers");
+            assert!(option.starts_with("type 'a option\n| None\n| Some of 'a"), "{option}");
+        }
+        let t = "type t\n| A of int option\n| B of (t option * int)";
+        assert_eq!((hover(5).as_deref(), hover(33).as_deref()), (Some(t), Some(t)), "the type and its mention");
+    }
+
+    /// The names inside `e` of `(e : t)` resolve and are found from their declarations.
+    #[test]
+    fn a_name_inside_an_ml_annotation_navigates() {
+        let uri = "file:///e.rxml";
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        let out = did_open(&mut server, uri, "redextape_ml", "let inc n = n + 1\nlet main = (inc 2 : int)\n");
+        assert_eq!(published(&out).diagnostics, Vec::new());
+        let definition = ask_at(&mut server, "textDocument/definition", uri, 1, 12);
+        assert_eq!(definition["range"]["start"], json!({"line": 0, "character": 4}));
+        let out = server.handle(request(
+            5,
+            "textDocument/references",
+            &json!({
+                "textDocument": {"uri": uri},
+                "position": {"line": 0, "character": 4},
+                "context": {"includeDeclaration": true}
+            }),
+        ));
+        assert_eq!(ranges(&success_value(&out)), [(0, 4, 7), (1, 12, 15)]);
+    }
+
+    /// Both halves of `(e : t)` hover: a literal in `e`, and in `t` a type of the library's.
+    #[test]
+    fn both_halves_of_an_ml_annotation_hover() {
+        let uri = "file:///h.rxml";
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        let out = did_open(&mut server, uri, "redextape_ml", "let main = (Some 2 : int option)\n");
+        assert_eq!(published(&out).diagnostics, Vec::new());
+        let mut hover = |character| {
+            ask_at(&mut server, "textDocument/hover", uri, 0, character)["contents"]["value"]
+                .as_str()
+                .map(str::to_owned)
+        };
+        assert_eq!(hover(17).as_deref(), Some("int\n2  ·  0x2  ·  0b10"), "the literal");
+        let option = hover(25).expect("the annotation's type hovers");
+        assert!(option.starts_with("type 'a option\n| None\n| Some of 'a"), "{option}");
+    }
+
+    /// A record pattern in the editor: a label hovers and resolves as the field it names, a shorthand is the
+    /// variable it binds, and nothing stands at the `{`, whose type the program does not write.
+    #[test]
+    fn an_ml_record_pattern_navigates_by_its_fields_and_bindings() {
+        let uri = "file:///p.rxml";
+        let src = "type point = { x : int; y : int }\nlet f { x = a; y } = a + y\nlet main = f { x = 1; y = 2 }\n";
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        let out = did_open(&mut server, uri, "redextape_ml", src);
+        assert_eq!(published(&out).diagnostics, Vec::new());
+        let label = ask_at(&mut server, "textDocument/hover", uri, 1, 8);
+        assert_eq!(label["contents"]["value"], json!("x : int\nA field of `point`."));
+        let start = |server: &mut Server, character| {
+            ask_at(server, "textDocument/definition", uri, 1, character)["range"]["start"].clone()
+        };
+        assert_eq!(start(&mut server, 8), json!({"line": 0, "character": 15}), "the label is the field");
+        assert_eq!(start(&mut server, 21), json!({"line": 1, "character": 12}), "`a` is the pattern's");
+        assert_eq!(start(&mut server, 25), json!({"line": 1, "character": 15}), "`y` is the shorthand");
+        for method in ["textDocument/hover", "textDocument/definition"] {
+            assert_eq!(ask_at(&mut server, method, uri, 1, 6), serde_json::Value::Null, "{method} at the `{{`");
+        }
+    }
+
     /// A record type's parameters are spelled as the source writes them, in its head and its fields.
     #[test]
     fn ml_record_hover_uses_the_source_spelling_of_its_parameters() {

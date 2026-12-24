@@ -3182,6 +3182,10 @@ const OPTIMIZED: &[(&str, &[&str], Read)] = &[
     ("ML_OPTION_PIPE_AS_UNARY_CAPPED_DEMOS", ML_OPTION_PIPE_AS_UNARY_CAPPED_DEMOS, Read::Ml),
     ("ML_OPTION_PIPE_AS_LETTER_DEMOS", ML_OPTION_PIPE_AS_LETTER_DEMOS, Read::Ml),
     ("ML_OPTION_PIPE_AS_FAULT_DEMOS", ML_OPTION_PIPE_AS_FAULT_DEMOS, Read::Ml),
+    ("ML_RECORD_PATTERN_DEMOS", ML_RECORD_PATTERN_DEMOS, Read::Ml),
+    ("ML_ABBREVIATION_DEMOS", ML_ABBREVIATION_DEMOS, Read::Ml),
+    ("ML_ANNOTATED_DEMOS", ML_ANNOTATED_DEMOS, Read::Ml),
+    ("ML_RECORD_PATTERN_FAULT_DEMOS", ML_RECORD_PATTERN_FAULT_DEMOS, Read::Ml),
     ("C_EVERYDAY_DEMOS", C_EVERYDAY_DEMOS, Read::C),
     ("C_LETTER_DEMOS", C_LETTER_DEMOS, Read::C),
     ("C_LAMBDA_REFUSED_DEMOS", C_LAMBDA_REFUSED_DEMOS, Read::C),
@@ -3903,6 +3907,101 @@ fn native_matches_rxm_interp_on_the_ml_option_pipe_as_demos_in_both_modes() {
 #[test]
 fn ml_option_pipe_as_faults_diverge_on_native_in_both_modes() {
     for src in ML_OPTION_PIPE_AS_FAULT_DEMOS {
+        for options in both_modes() {
+            let reference = run_with(Language::Ml, options, src);
+            let core = desugar(&parsed_with(Language::Ml, options, src, &reference));
+            let program = lower_program(&core).unwrap_or_else(|e| panic!("lowering failed for `{src}`: {e:?}"));
+            match (reference, run_rxm(&program, DEFAULT_CAPS), run_native(&core, DEFAULT_CAPS)) {
+                (Err(RunError::Runtime(e)), RxmRun::Fault(rxm), NativeRun::Fault(native)) => {
+                    assert_eq!(rxm, e.message, "rxm fault for {src}");
+                    assert_eq!(native, e.message, "native fault for {src}");
+                }
+                (r, x, n) => panic!("expected faults for {src}:\n  reference={r:?}\n  rxm={x:?}\n  native={n:?}"),
+            }
+        }
+    }
+}
+
+/// Copies of `redextape-core`'s `three_way_oracle.rs` rxML record pattern, abbreviation and annotation lists,
+/// kept equal to them by that file's `ml_record_pattern_demos_stay_synced_with_every_copy`. That file says
+/// what each list does on each leg.
+const ML_RECORD_PATTERN_DEMOS: &[&str] = &[
+    "type point = { x : int; y : int } let dist { x; y } = x * x + y * y let main = dist { x = 3; y = 4 }",
+    "type point = { x : int; y : int } type seg = { a : point; b : point } let f s = match s with \
+     | { b = { x = 0; _ }; _ } -> 1 | { a = { y }; b = { x; _ } } when x > y -> x - y | { a; _ } -> a.x \
+     let main = f { a = { x = 5; y = 6 }; b = { x = 9; y = 7 } }",
+    "type point = { x : int; y : int } let main = let ({ y = b; _ } as p) = { x = 3; y = 4 } in let { x } = p in \
+     (x, b, p.y)",
+    "type bag = { tag : int option; items : int list } let pick = function | { tag = Some n; _ } -> n \
+     | { items = h :: _; tag = None } -> h | _ -> 0 \
+     let main = (pick { tag = Some 7; items = [] }, pick { tag = None; items = [3; 4] }, pick { tag = None; items \
+     = [] })",
+    "type point = { x : int; y : int } let main = List.map (fun { x; _ } -> x) [{ x = 1; y = 2 }; { x = 3; y = 4 }]",
+    "type 'a box = { value : 'a } let unbox { value } = value \
+     let main = (unbox { value = 5 }, unbox { value = true })",
+    "type point = { x : int; y : int } let add { x; _ } { y; _ } = x + y let g = add { x = 1; y = 2 } \
+     let main = g { x = 3; y = 4 }",
+    "type st = { n : int; acc : int } \
+     let rec run { n; acc } = if n = 0 then acc else run { n = n - 1; acc = acc + n } \
+     let main = run { n = 3; acc = 0 }",
+    "type point = { x : int; y : int } let f p = match p with { x = 1; y } | { x = y; _ } -> y \
+     let main = (f { x = 1; y = 8 }, f { x = 5; y = 8 })",
+    "type point = { x : int; y : int } let f { x; y } x = x + y let main = f { x = 1; y = 2 } 10",
+];
+
+const ML_ABBREVIATION_DEMOS: &[&str] = &[
+    "type pair = int * int let swap ((a, b) : pair) : pair = (b, a) let main = swap (3, 4)",
+    "type row = cell list and cell = int * bool let rec total (r : row) = match r with | [] -> 0 \
+     | (n, true) :: t -> n + total t | _ :: t -> total t let main = total [(4, true); (5, false); (6, true)]",
+    "type tree = Node of int * kids and kids = tree list let rec sum t = match t with Node (v, ks) -> v + sums ks \
+     and sums (ks : kids) = match ks with [] -> 0 | k :: r -> sum k + sums r \
+     let main = sum (Node (1, [Node (2, []); Node (4, [])]))",
+    "type op = int -> int -> int let apply (f : op) x y = f x y let main = apply (fun a b -> a * b) 3 4",
+    "type unop = int -> int let add : int -> unop = fun a -> fun b -> a + b let main = (add 1) 2",
+    "type point = { x : int; y : int } type p = point let right (q : p) : p = { q with x = q.x + 1 } \
+     let main = right { x = 5; y = 1 }",
+    "type found = int option let or_nine (f : found) = match f with Some n -> n | None -> 9 \
+     let main = (or_nine (Some 2), or_nine None)",
+    "type size = nat let less (n : size) : size = n - 5 let main = less 3",
+    "type option = int let next (x : option) = x + 1 let main = next 3",
+];
+
+const ML_ANNOTATED_DEMOS: &[&str] = &[
+    "let main = ((None : int option), (3 - 5 : nat), 3 - 5)",
+    "let add x y = x + y let g = (add : int -> int -> int) let h = g 1 let main = h 2",
+    "type point = { x : int; y : int } let up p = (p : point).y let main = up { x = 1; y = 7 }",
+    "let main = List.map (fun x -> x + 1 : int -> int) [1; 2]",
+    "let main = Some (1, 2 : int * int)",
+    "let main = ([] : int list) = []",
+    "let add x y = x + y let main = (3 : int) |> (add 1 : int -> int)",
+];
+
+const ML_RECORD_PATTERN_FAULT_DEMOS: &[&str] = &[
+    "type point = { x : int; y : int } let main = let { x; _ } = { x = 1; y = 1 / 0 } in x",
+    "let main = (1 / 0 : int)",
+];
+
+/// The record pattern, abbreviation and annotation demos on all four legs, and native against the rxm
+/// interpreter, in each mode.
+#[test]
+fn four_way_oracle_on_the_ml_record_pattern_and_abbreviation_demos_in_both_modes() {
+    let lists = || ML_RECORD_PATTERN_DEMOS.iter().chain(ML_ABBREVIATION_DEMOS).chain(ML_ANNOTATED_DEMOS);
+    for options in both_modes() {
+        for (_, kind) in machine_kinds() {
+            for src in lists() {
+                assert_four_way_with(Language::Ml, options, src, kind);
+            }
+        }
+        for src in lists() {
+            assert_native_matches_rxm_with(Language::Ml, options, src);
+        }
+    }
+}
+
+/// The two divisions by zero are native's and the rxm interpreter's faults too, in the reference's words.
+#[test]
+fn ml_record_pattern_faults_diverge_on_native_in_both_modes() {
+    for src in ML_RECORD_PATTERN_FAULT_DEMOS {
         for options in both_modes() {
             let reference = run_with(Language::Ml, options, src);
             let core = desugar(&parsed_with(Language::Ml, options, src, &reference));

@@ -1,5 +1,155 @@
 [
   {
+    "type": "annotated_expression",
+    "named": true,
+    "fields": {
+      "type": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "constructed_type",
+            "named": true
+          },
+          {
+            "type": "function_type",
+            "named": true
+          },
+          {
+            "type": "list_type",
+            "named": true
+          },
+          {
+            "type": "parenthesized_type",
+            "named": true
+          },
+          {
+            "type": "primitive_type",
+            "named": true
+          },
+          {
+            "type": "tuple_type",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          },
+          {
+            "type": "type_variable",
+            "named": true
+          },
+          {
+            "type": "wildcard",
+            "named": true
+          }
+        ]
+      },
+      "value": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "annotated_expression",
+            "named": true
+          },
+          {
+            "type": "application_expression",
+            "named": true
+          },
+          {
+            "type": "binary_expression",
+            "named": true
+          },
+          {
+            "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "character",
+            "named": true
+          },
+          {
+            "type": "cons_expression",
+            "named": true
+          },
+          {
+            "type": "constructor",
+            "named": true
+          },
+          {
+            "type": "constructor_expression",
+            "named": true
+          },
+          {
+            "type": "field_expression",
+            "named": true
+          },
+          {
+            "type": "fun_expression",
+            "named": true
+          },
+          {
+            "type": "function_expression",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "if_expression",
+            "named": true
+          },
+          {
+            "type": "let_expression",
+            "named": true
+          },
+          {
+            "type": "library_name",
+            "named": true
+          },
+          {
+            "type": "list",
+            "named": true
+          },
+          {
+            "type": "match_expression",
+            "named": true
+          },
+          {
+            "type": "not_expression",
+            "named": true
+          },
+          {
+            "type": "number",
+            "named": true
+          },
+          {
+            "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "record_expression",
+            "named": true
+          },
+          {
+            "type": "string",
+            "named": true
+          },
+          {
+            "type": "tuple",
+            "named": true
+          },
+          {
+            "type": "unary_expression",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "application_expression",
     "named": true,
     "fields": {
@@ -7,6 +157,10 @@
         "multiple": true,
         "required": true,
         "types": [
+          {
+            "type": "annotated_expression",
+            "named": true
+          },
           {
             "type": "boolean",
             "named": true
@@ -61,6 +215,10 @@
         "multiple": false,
         "required": true,
         "types": [
+          {
+            "type": "annotated_expression",
+            "named": true
+          },
           {
             "type": "boolean",
             "named": true
@@ -176,6 +334,10 @@
             "named": true
           },
           {
+            "type": "record_pattern",
+            "named": true
+          },
+          {
             "type": "string",
             "named": true
           },
@@ -199,6 +361,10 @@
         "multiple": false,
         "required": true,
         "types": [
+          {
+            "type": "annotated_expression",
+            "named": true
+          },
           {
             "type": "application_expression",
             "named": true
@@ -368,6 +534,10 @@
         "required": true,
         "types": [
           {
+            "type": "annotated_expression",
+            "named": true
+          },
+          {
             "type": "application_expression",
             "named": true
           },
@@ -471,6 +641,10 @@
         "multiple": false,
         "required": true,
         "types": [
+          {
+            "type": "annotated_expression",
+            "named": true
+          },
           {
             "type": "application_expression",
             "named": true
@@ -594,6 +768,10 @@
             "named": true
           },
           {
+            "type": "record_pattern",
+            "named": true
+          },
+          {
             "type": "tuple_pattern",
             "named": true
           }
@@ -656,6 +834,10 @@
         "multiple": false,
         "required": true,
         "types": [
+          {
+            "type": "annotated_expression",
+            "named": true
+          },
           {
             "type": "application_expression",
             "named": true
@@ -754,6 +936,10 @@
         "multiple": false,
         "required": true,
         "types": [
+          {
+            "type": "annotated_expression",
+            "named": true
+          },
           {
             "type": "application_expression",
             "named": true
@@ -895,6 +1081,10 @@
             "named": true
           },
           {
+            "type": "record_pattern",
+            "named": true
+          },
+          {
             "type": "string",
             "named": true
           },
@@ -1002,6 +1192,10 @@
       "multiple": true,
       "required": true,
       "types": [
+        {
+          "type": "annotated_expression",
+          "named": true
+        },
         {
           "type": "application_expression",
           "named": true
@@ -1170,6 +1364,10 @@
         "required": true,
         "types": [
           {
+            "type": "annotated_expression",
+            "named": true
+          },
+          {
             "type": "boolean",
             "named": true
           },
@@ -1280,6 +1478,10 @@
             "named": true
           },
           {
+            "type": "record_pattern",
+            "named": true
+          },
+          {
             "type": "string",
             "named": true
           },
@@ -1349,6 +1551,10 @@
         },
         {
           "type": "parenthesized_pattern",
+          "named": true
+        },
+        {
+          "type": "record_pattern",
           "named": true
         },
         {
@@ -1443,6 +1649,10 @@
         "required": true,
         "types": [
           {
+            "type": "annotated_expression",
+            "named": true
+          },
+          {
             "type": "boolean",
             "named": true
           },
@@ -1504,6 +1714,10 @@
         "multiple": false,
         "required": false,
         "types": [
+          {
+            "type": "annotated_expression",
+            "named": true
+          },
           {
             "type": "application_expression",
             "named": true
@@ -1601,6 +1815,92 @@
     }
   },
   {
+    "type": "field_pattern",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "pattern": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "as_pattern",
+            "named": true
+          },
+          {
+            "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "character",
+            "named": true
+          },
+          {
+            "type": "cons_pattern",
+            "named": true
+          },
+          {
+            "type": "constructor",
+            "named": true
+          },
+          {
+            "type": "constructor_pattern",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "list_pattern",
+            "named": true
+          },
+          {
+            "type": "negative_number",
+            "named": true
+          },
+          {
+            "type": "number",
+            "named": true
+          },
+          {
+            "type": "or_pattern",
+            "named": true
+          },
+          {
+            "type": "parenthesized_pattern",
+            "named": true
+          },
+          {
+            "type": "record_pattern",
+            "named": true
+          },
+          {
+            "type": "string",
+            "named": true
+          },
+          {
+            "type": "tuple_pattern",
+            "named": true
+          },
+          {
+            "type": "wildcard",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "fun_expression",
     "named": true,
     "fields": {
@@ -1608,6 +1908,10 @@
         "multiple": false,
         "required": true,
         "types": [
+          {
+            "type": "annotated_expression",
+            "named": true
+          },
           {
             "type": "application_expression",
             "named": true
@@ -1824,6 +2128,10 @@
         "required": true,
         "types": [
           {
+            "type": "annotated_expression",
+            "named": true
+          },
+          {
             "type": "application_expression",
             "named": true
           },
@@ -1922,6 +2230,10 @@
         "required": true,
         "types": [
           {
+            "type": "annotated_expression",
+            "named": true
+          },
+          {
             "type": "application_expression",
             "named": true
           },
@@ -2019,6 +2331,10 @@
         "multiple": false,
         "required": true,
         "types": [
+          {
+            "type": "annotated_expression",
+            "named": true
+          },
           {
             "type": "application_expression",
             "named": true
@@ -2138,6 +2454,10 @@
         "multiple": false,
         "required": true,
         "types": [
+          {
+            "type": "annotated_expression",
+            "named": true
+          },
           {
             "type": "application_expression",
             "named": true
@@ -2278,6 +2598,10 @@
       "multiple": true,
       "required": false,
       "types": [
+        {
+          "type": "annotated_expression",
+          "named": true
+        },
         {
           "type": "application_expression",
           "named": true
@@ -2430,6 +2754,10 @@
           "named": true
         },
         {
+          "type": "record_pattern",
+          "named": true
+        },
+        {
           "type": "string",
           "named": true
         },
@@ -2492,6 +2820,10 @@
         "multiple": false,
         "required": true,
         "types": [
+          {
+            "type": "annotated_expression",
+            "named": true
+          },
           {
             "type": "application_expression",
             "named": true
@@ -2590,6 +2922,10 @@
         "multiple": false,
         "required": false,
         "types": [
+          {
+            "type": "annotated_expression",
+            "named": true
+          },
           {
             "type": "application_expression",
             "named": true
@@ -2737,6 +3073,10 @@
             "named": true
           },
           {
+            "type": "record_pattern",
+            "named": true
+          },
+          {
             "type": "string",
             "named": true
           },
@@ -2760,6 +3100,10 @@
         "multiple": false,
         "required": true,
         "types": [
+          {
+            "type": "annotated_expression",
+            "named": true
+          },
           {
             "type": "application_expression",
             "named": true
@@ -2890,6 +3234,10 @@
         "required": true,
         "types": [
           {
+            "type": "annotated_expression",
+            "named": true
+          },
+          {
             "type": "boolean",
             "named": true
           },
@@ -2994,6 +3342,10 @@
           "named": true
         },
         {
+          "type": "record_pattern",
+          "named": true
+        },
+        {
           "type": "string",
           "named": true
         },
@@ -3074,6 +3426,14 @@
           "named": true
         },
         {
+          "type": "parenthesized_pattern",
+          "named": true
+        },
+        {
+          "type": "record_pattern",
+          "named": true
+        },
+        {
           "type": "tuple_pattern",
           "named": true
         },
@@ -3107,6 +3467,10 @@
       "multiple": false,
       "required": true,
       "types": [
+        {
+          "type": "annotated_expression",
+          "named": true
+        },
         {
           "type": "application_expression",
           "named": true
@@ -3259,6 +3623,10 @@
           "named": true
         },
         {
+          "type": "record_pattern",
+          "named": true
+        },
+        {
           "type": "string",
           "named": true
         },
@@ -3348,6 +3716,10 @@
         "multiple": false,
         "required": false,
         "types": [
+          {
+            "type": "annotated_expression",
+            "named": true
+          },
           {
             "type": "application_expression",
             "named": true
@@ -3455,6 +3827,25 @@
     }
   },
   {
+    "type": "record_pattern",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "field_pattern",
+          "named": true
+        },
+        {
+          "type": "wildcard",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "source_file",
     "named": true,
     "root": true,
@@ -3486,6 +3877,10 @@
       "multiple": true,
       "required": true,
       "types": [
+        {
+          "type": "annotated_expression",
+          "named": true
+        },
         {
           "type": "application_expression",
           "named": true
@@ -3638,6 +4033,10 @@
           "named": true
         },
         {
+          "type": "record_pattern",
+          "named": true
+        },
+        {
           "type": "string",
           "named": true
         },
@@ -3715,11 +4114,53 @@
             "named": true
           }
         ]
+      },
+      "type": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "constructed_type",
+            "named": true
+          },
+          {
+            "type": "function_type",
+            "named": true
+          },
+          {
+            "type": "list_type",
+            "named": true
+          },
+          {
+            "type": "parenthesized_type",
+            "named": true
+          },
+          {
+            "type": "primitive_type",
+            "named": true
+          },
+          {
+            "type": "tuple_type",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          },
+          {
+            "type": "type_variable",
+            "named": true
+          },
+          {
+            "type": "wildcard",
+            "named": true
+          }
+        ]
       }
     },
     "children": {
       "multiple": true,
-      "required": true,
+      "required": false,
       "types": [
         {
           "type": "constructor_declaration",
@@ -3770,6 +4211,10 @@
         "multiple": false,
         "required": true,
         "types": [
+          {
+            "type": "annotated_expression",
+            "named": true
+          },
           {
             "type": "application_expression",
             "named": true

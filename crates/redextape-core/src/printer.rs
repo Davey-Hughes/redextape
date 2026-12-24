@@ -356,8 +356,9 @@ impl<'a> Printer<'a> {
             // Echo the source verbatim. Unreachable through `format`, which never sees a recovered
             // tree — written as a real echo so a formatter for broken files has the mechanism
             // rather than a crash. `self.src` is `&'a str`, so binding it out first keeps the
-            // borrow off `&mut self`; see `comment_text`'s doc for the same pattern.
-            Expr::Error { span } => {
+            // borrow off `&mut self`; see `comment_text`'s doc for the same pattern. Only the rxML parser
+            // builds an `Annotated`, and only redextape formats.
+            Expr::Error { span } | Expr::Annotated { span, .. } => {
                 let text = self.src.get(span.start..span.end).unwrap_or("");
                 self.out.push_str(text);
             }
@@ -1350,8 +1351,8 @@ impl Printer<'_> {
                     self.out.push(';');
                 }
             }
-            // Only the rxC front-end builds a `StepLoop` or a `TypeAlias`, and only redextape formats; its
-            // source text is the answer that keeps this total.
+            // Only the rxC front-end builds a `StepLoop`, only it and rxML's a `TypeAlias`, and only redextape
+            // formats; the source text is the answer that keeps this total.
             Stmt::Error { span } | Stmt::StepLoop { span, .. } | Stmt::TypeAlias { span, .. } => {
                 let text = self.src.get(span.start..span.end).unwrap_or("");
                 self.out.push_str(text);
@@ -1603,6 +1604,7 @@ fn type_expr(out: &mut String, ty: &TypeExpr) {
             out.push_str(") -> ");
             type_expr(out, ret);
         }
+        TypeExprKind::Refused { written, .. } => type_expr(out, written),
         TypeExprKind::Infer => out.push('_'),
     }
 }

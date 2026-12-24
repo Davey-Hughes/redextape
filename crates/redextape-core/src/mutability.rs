@@ -86,6 +86,7 @@ fn expr<'a>(e: &'a mut Expr, blocks: &mut Vec<&'a mut Block>, exprs: &mut Vec<&'
         | Expr::Not { operand: inner, .. }
         | Expr::Neg { operand: inner, .. }
         | Expr::Cast { operand: inner, .. }
+        | Expr::Annotated { operand: inner, .. }
         | Expr::Lambda { body: inner, .. } => {
             exprs.push(inner);
         }

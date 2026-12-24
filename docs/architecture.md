@@ -413,6 +413,31 @@ the receiver with it. An rxML update runs its base before the fields written, so
 first for rxML and last for redextape. Values print as `{ x = 1; y = 2 }`, with lists and tuples
 inside in ML's own spelling.
 
+A record pattern, `{ x; y = p; _ }`, is redextape's `PatternKind::Record`, its type found from the first
+known field as a literal's is and its type span empty at `{`, so navigation reads no type there. The
+parser always sets `rest`, which is how the checker knows that fields may be missing: a written `_` or,
+at no width, the place before `}`.
+
+**Abbreviations.** `type pair = int * int` parses to the `Stmt::TypeAlias` rxC's `typedef` lowers to,
+and the checker reads it through the same way. Because the checker resolves aliases in source order and
+copies a target at every use, the parser settles both first (`frontend/ml/abbreviations.rs`). A group's
+abbreviations are emitted each after those it mentions, ahead of the group's variants and records. The
+components of that graph are its cycles, each one error at its first name; a variant or a record is no
+step of one, as a constructor or a field stands between the type and itself. Then every type the group
+writes is priced as if written out: a name costs the levels of what it stands for against the parser's
+depth limit, a target holds at most `MAX_INSTANTIATION_WORK` nodes, and all of a program's uses copy at
+most 16 times that. A refused abbreviation keeps its name, so a use of it still parses, and a program
+with one is not checked, so no use is reported for what the type would have been. The editor shows what
+was written (`TypeExprKind::Refused`), and its inference reads the type as `_`. All at once, an
+abbreviated arrow counts as one in parentheses, since only an arrow written bare to the right of
+another joins it.
+
+**Annotated expressions.** `(e : t)` is `Expr::Annotated`, which the checker treats as a `let`'s written
+type and desugar lowers to `e` alone, minting no id, so an annotation that changes no type changes no
+Core. Desugar and the arity pass look through it where they ask for a bare literal or name:
+`-(3 : int)` is the literal -3, and `(add : t)` owes the arguments `add` does. In `(a, b : t)` the tuple
+spans its parts alone.
+
 **Pipes and `as`.** `x |> f` parses to `let $argN = x in f $argN`, so `x` runs first, with the call's
 span starting at `f` as if `f $argN` were written, and `f @@ x` is the call `f x`. All at once, while a
 known `h` still owes arguments after `a`, the arity pass merges `x |> h a` into the one call `h a $argN`
@@ -430,13 +455,14 @@ parenthesis around it would, as a partial application lowers `h @@ x` and `h (x)
 `PatternKind::Tuple` and `TypeExprKind::Tuple`, of 2 to 64 parts, always in parentheses. A constructor's
 field list and a tuple are spelled alike, so the parser reads `P (a, b)` as fields only when `P`
 declares several, and `P of (nat * bool)` is one tuple field. A parameter written as a pattern,
-`(a, b)`, `_` or `((a, b) : t)`, or one of those named whole by `as`, `(a, b as p)`, becomes a fresh
-`$argN` parameter and a one-arm `match` on it around the body (`lower::patterned`), so it is checked for
-exhaustiveness as a `match` is; a later plain parameter that reuses a name a pattern bound is renamed
-and rebound inside that `match`, so the later one wins. `function arms` is a `fun` of one such parameter
-matched at once, and `let rec f = function …` gives `f` that parameter. `let (a, b) = e` is a
-`Stmt::LetPat` holding a tuple pattern, or a tuple, a name or `_` that an `as` names whole. The binder
-records no `$` name, so navigation sees only what the source writes.
+`(a, b)`, `{ x; y }`, `_` or `((a, b) : t)`, or one of those named whole by `as`, `(a, b as p)`,
+becomes a fresh `$argN` parameter and a one-arm `match` on it around the body (`lower::patterned`), so
+it is checked for exhaustiveness as a `match` is; a later plain parameter that reuses a name a pattern
+bound is renamed and rebound inside that `match`, so the later one wins. `function arms` is a `fun` of
+one such parameter matched at once, and `let rec f = function …` gives `f` that parameter.
+`let (a, b) = e` is a `Stmt::LetPat` holding a tuple or record pattern, or one of those, a name or `_`
+that an `as` names whole. The binder records no `$` name, so navigation sees only what the source
+writes.
 
 `fst` and `snd` are not prelude names: where nothing binds them, typeck gives each the type
 `'a * 'b -> 'a` (or `'b`) and records a `TypedSite::PairPart`, which desugar lowers to a lambda over

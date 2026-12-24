@@ -322,3 +322,79 @@ let main = 0
     (binding
       (identifier)
       (number))))
+
+================================================================================
+abbreviations: tuples, arrows, applied types and an and group with a variant
+================================================================================
+
+type pair = int * int
+type op = int -> int -> int and unop = (int -> int)
+type found = int option
+type ('a, 'b) either = L of 'a | R of 'b
+type both = (int, pair) either
+type tree = Node of int * kids and kids = tree list
+let main = 1
+
+---
+
+(source_file
+  (type_definition
+    (type_binding
+      (type_identifier)
+      (tuple_type
+        (primitive_type)
+        (primitive_type))))
+  (type_definition
+    (type_binding
+      (type_identifier)
+      (function_type
+        (primitive_type)
+        (function_type
+          (primitive_type)
+          (primitive_type))))
+    (type_binding
+      (type_identifier)
+      (parenthesized_type
+        (function_type
+          (primitive_type)
+          (primitive_type)))))
+  (type_definition
+    (type_binding
+      (type_identifier)
+      (constructed_type
+        (primitive_type)
+        (type_identifier))))
+  (type_definition
+    (type_binding
+      (type_parameters
+        (type_variable)
+        (type_variable))
+      (type_identifier)
+      (constructor_declaration
+        (constructor)
+        (type_variable))
+      (constructor_declaration
+        (constructor)
+        (type_variable))))
+  (type_definition
+    (type_binding
+      (type_identifier)
+      (constructed_type
+        (primitive_type)
+        (type_identifier)
+        (type_identifier))))
+  (type_definition
+    (type_binding
+      (type_identifier)
+      (constructor_declaration
+        (constructor)
+        (primitive_type)
+        (type_identifier)))
+    (type_binding
+      (type_identifier)
+      (list_type
+        (type_identifier))))
+  (let_definition
+    (binding
+      (identifier)
+      (number))))
