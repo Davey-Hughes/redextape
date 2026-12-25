@@ -61675,3 +61675,120 @@ Closes what #359 left open as "A long chain of undeclared tags overflows the sta
 - The parser still accepts such a chain without a word about its depth. Its tags are the errors to fix, and a chain
   whose tags are declared can't be written, since a typedef and a struct can't share a name unless the typedef names
   that struct.
+
+#### EVERY BACKEND IS COMPARED ON RANDOM WELL-TYPED PROGRAMS (2026-12-22 to 2026-12-25 UTC, branch `program-generator`, branched from `main` at `ecc0a461` (#348), rebased onto `99f56fc5` (#360), `03fe722b` (#361), `03b3222d` (#365) and `b098f45c` (#367))
+
+The oracles compared the backends on written demos and on small arithmetic expressions. A generator now writes whole
+redextape programs that type-check, and each leg is held to the reference on them. Tests only: no product code changed.
+
+##### WHAT LANDED
+
+- **`programs.rs` in `redextape-test-support` turns a list of choices into a program.** A choice of 0, or none left,
+  takes the simplest option, so proptest shrinks the list and still gets a program that type-checks. A program has
+  closures passed to list and `Option` methods, `let mut`, every loop, `match` with nested patterns and guards, exits
+  inside values and guards, and `fn`s, some recursive and some of those swapping their arguments. The sides of a
+  comparison are often equal or one apart, and half the `Nat` subtractions start from 0 or 1.
+- **A fault is `head([])`, a division or remainder by zero on either number type, `to_nat` of a negative, an `assert` or
+  a `panic`.** Three in four go where λ has to work a value out though nothing reads it: a bare `for` list or struct
+  base, a loop's test or bound, a scrutinee, a variant's field, a pattern's part, a statement of a closure or a block.
+- **`generated_programs.rs` in `redextape-core` and in `redextape-native` compares every leg with the reference**, each
+  but λ as built and optimized. By default λ and rxm run 500 programs, Cranelift 154, and the symbolic machine and the
+  optimized unary and binary ones 77. As built, unary and binary seldom finish such a program, so there they run 120
+  small ones, of a few constructs each. The slow tier runs 2,000, and 400 on each machine.
+- **Every construct and every kind of fault has its turn**, 77 in all: each program is drawn until it holds the one
+  whose turn it is and, for a machine, is short enough: 2,000 rxm steps at most, and for a small one 100 instructions.
+  So each is in its share of what every leg runs, whatever the seed. On the turn of a kind of fault the program also has
+  to reach its fault. On any other, one that goes round its fault is kept: only such a program shows a leg that runs a
+  fault it should not, or a reference that misses one.
+- **Only λ and unary may stop short, each for the reasons its row gives and under a ceiling for each.** The ceilings are
+  for any seed, since a change to the generator redraws every program. A broken one prints the first program that shows
+  it, or its twin if the leg stopped on that, with the command that runs it by hand and both caps where they differ.
+- **A cap is for a slow leg, not for one that stops at a fault where the reference has a value.** Unary fails if it is
+  seen to stay at a fault, whether or not the program holds one. λ fails if a program goes round its fault and λ answers
+  it with a harmless value there, but not the program itself in at least 5,000,000 steps. Where λ caps on both, or
+  the program holds no fault, its cap is still excused, under the ceiling.
+- **`every_operator_ends_on_every_machine` runs each operator on small numbers, 0 among them, where nothing may reach a
+  cap.** The ceilings are too wide to tell one operator that never ends. The optimizer works out an operator on two
+  numbers it knows, so the optimized form also runs on two that it does not, and has to hold the operator still.
+- **A fault on a machine counts as met only when the machine is seen to stay at it**, in a state whose one rule leads
+  back to itself and changes nothing. One that goes past the fault fails there, whether it then answers, overflows or
+  runs on. A program that answers and a loop that never ends, neither with a fault, have a test of that on every
+  machine.
+- **λ is excused by a rule.** It works out each statement before it goes on, so a gap `docs/language.md` names excuses
+  it only from inside the fault's innermost statement, or where the block that holds that statement goes unread. The
+  test decides that by running the reference on the program with a harmless value for the fault, and with others for its
+  place and its block: if any root variable changes, λ had to meet the fault. The body of a `fn` is also in every gap
+  around a call of it. A skipped fault has to give the harmless value's answer, a ceiling bounds how often λ may skip one,
+  and each of the other values has a floor on how many faults it is the first to tell of.
+- **`ml_library_types.rs` pins a fixed bug.** Lowered with the program's own type table, an rxML library function
+  changed when a `snd` of the program stood at the same bytes as one of its variables. A sweep puts `snd` over every
+  three-letter word of `list.rxml`, so an edit of the library moves the test with it.
+
+##### WHAT IT FOUND
+
+λ's answers in the first three are wrong. A later PR fixes the three that `lambda_misses_these_faults` pins, and the
+skipped second side of a `+` in a comparison, as in `z >= 5 + head([])`. The strict comparison with 0, `z > head([])`,
+and the range are pinned too, with no fix settled.
+
+- **λ skips a fault that a comparison of `Nat`s can settle without**: all of the lesser side of a strict one with 0, and
+  the second side of a `+` whose first is enough. After `let z: Nat = 0;`, `let b: Bool = z > head([]); 3` is `3` on λ, and
+  so it is with `z >= 5 + head([])`. The guide's list of what λ may skip names `z * head([])` and no comparison.
+  `lambda_misses_a_fault_that_a_nat_comparison_leaves_out` pins both, with a fault in a `fn` called there. The generator
+  puts no fault on the lesser side of a strict comparison, on the second side of a `+` in a comparison or in a `fn`, or
+  in the body of a `fn` called in either place. Elsewhere λ meets a fault on the second side of a `+`, and faults go
+  there.
+- **λ skips a fault in the start of a `Nat` range that ends at 0, where a block, `if` or `match` gives the start and the
+  end holds a `loop` or an exit**: after `let z: Nat = 0;`, `for a in ({ 1 / z })..(loop { break z; }) { } 3` is `3` on λ.
+  The test of the loop is a comparison with 0 as above, so desugar has λ work out each bound before it. But where the end
+  holds a `loop`, desugar takes the start out into a variable first, and has λ work out neither the variable nor the value
+  the block ends with. λ meets the fault without the `loop`, with an end of 1, with `..=`, and with a bare `1 / z` for
+  the start. The same test pins it, and the generator puts no fault in the start of such a range.
+- **Three more, found by the prototype, are pinned by `lambda_misses_these_faults`**: a value that ends a loop's body, a
+  `panic` in a statement that ends one, and a bare `panic` in a list in a block's `let`.
+- **The checker refuses a program that is well typed.** In code nothing reaches, a `break` does not give its `loop` a
+  type: `match 1 { _ => 3, _ => (loop { break (true, 1); }).1 }` stops at "this value's type is not known yet here", and a
+  struct's field there does too. With `5` for the first `_` it type-checks. This one is not fixed or pinned. The generator
+  writes the type of a `loop` that gives a tuple or a struct.
+- No other disagreement, on any leg.
+
+##### MEASURED
+
+Figures from the final code, but for the runs named as earlier.
+
+- **Seeds.** The default tier passes at the default seed and at 10 others, and the slow tier at the default seed and at
+  one other. Earlier runs, made when unary's check for a fault left out the twins and the programs with no fault, passed
+  both tiers at 21 others, and the default one on λ and rxm at 320 more, since three of the bugs above came up once in
+  hundreds of thousands of programs. The ceilings and floors were set over the spread of 70 seeds.
+- **At the default seed**, 20261222, 157 of the 500 programs fault. λ gives 465 values and meets 138 faults, 105 of
+  which it had to meet. It refuses 32 programs for a `let mut`, reaches its cap on 3 and skips 6 faults. Unary gives
+  120 values and meets 39 faults on the 120 small programs; on the 77 optimized ones it gives 70 values and meets 21
+  faults.
+- **Broken on purpose, one at a time**, the default tests fail each time but one. In desugar and λ: each of the ten
+  places that make λ work out a value left out, then all of them, then all in `fn` bodies, the items of a list not
+  worked out, and an `if` with a `panic` in it that never ends. In the reference: an unread `head` skipped, and a fault
+  in an argument nothing reads. In the lowering to rxm: a division in a branch run before the test of its `if`, and a
+  panic. In the cleanup: an `Int` division dropped with its fault, a wrong `Int` remainder. On the machines: a unary
+  `>=` that never ends on equal numbers, a unary `Nat` `%` that never ends, a unary `*` by 0 that never ends, a unary
+  `Int` `/` and `%` of 0 that never end, a unary `to_int` of 0 that never ends, a division by zero that goes on in unary
+  and in binary, a binary `to_nat` of a negative that goes on, a symbolic fault that halts. In Cranelift: a `Nat`
+  subtraction below 0, an unsigned `>=`, the wrong message for a division by zero. In the generator: five wrong gaps, no
+  turns, one kind of fault only, and other values that are never written or are the harmless one. In the tests: a cap
+  taken for a fault, a machine that answers taken for one at its fault, any state that leads to itself taken for one, a
+  skipped fault with another answer, a block's second value left out. The one they pass is a unary `*` over its own
+  first operand that never ends: no program they run has one. The ten places, the `fn` bodies, the skipped `head` and
+  the division in a branch fail at each of 20 seeds, and the `to_int` at 8 of 9.
+- **Cost.** In a debug build the core file's tests take 783 G instructions, of which unary 320 G, λ and rxm 210 G,
+  binary 118 G, the symbolic machine 106 G, the type check 10 G and the operators 9 G. Cranelift takes 154 G. In release
+  the slow tier takes 71 s and 36 s, two seeds at a time on a busy machine.
+
+##### WHAT WAS NOT DONE
+
+- Every leg runs the same Core, so a front-end or desugar bug that changes the program for all of them passes. The tests
+  check only that the reference's value fits the program's type.
+- rxC and rxML programs, LLVM, strings and characters are not generated.
+- An `Int` that overflows and `to_int` of too large a `Nat` are not among the faults. Both take a number near 2^63,
+  which λ refuses, and a Turing machine reports an overflow as a number too large for its field.
+- λ is excused where only a call of the faulting `fn` sits in a gap and no root variable tells, though it may have had to
+  run that call all the same, as in `({ let t: List<Int> = [f(1)]; t }).len()`, or another call that is in no gap. About
+  1 program in 2,500 is of the second kind.
+- Few programs tell of some of these breakages, so a change to the generator should try them again.

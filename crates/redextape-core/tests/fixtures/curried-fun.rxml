@@ -1,0 +1,5 @@
+type pt = { u : nat; v : nat list }
+type tree = Leaf | Node of tree * nat * tree
+let rec tsum t = match t with Leaf -> 0 | Node (l, n, r) -> tsum l + n + tsum r
+let f0 (a : nat) (b : nat list list) : nat option = (Some a)
+let main = let u0 = (if ((snd (1, true)) && (snd (0, true))) then (if (false && false) then (List.nth_opt [2; 0] 0) else (match [1] with [] -> (Some 2) | y :: z -> None | _ -> None)) else (Some (match [] with [] -> 2 | b :: z -> b | _ -> 1))) in let a = (List.fold_left (fun a b -> a + b) 0 (List.concat (match [2; 0] with [] -> [[1]; []] | c :: b when true -> [[1]; []] | _ -> [[1]; []]))) in [(List.map (fun b -> a) ({ u = 0; v = [1] }).v); (List.rev (if false then [] else [2; 0]))]

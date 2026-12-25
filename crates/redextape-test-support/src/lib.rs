@@ -6,26 +6,12 @@
 //! WASM-clean. A separate crate keeps that invariant intact while still letting `redextape-core` and
 //! `redextape-native` share one definition.
 //!
-//! `ScratchDir` (below) needs no `proptest` at all, so `arb_expr_over` and its `proptest` dependency
-//! sit behind this crate's own `proptest` feature (default-on, so `redextape-core` and
+//! `ScratchDir` (below) needs no `proptest` at all, so `arb_expr_over`, the `Sweep` of `programs` and
+//! their `proptest` dependency sit behind this crate's own `proptest` feature (default-on, so `redextape-core` and
 //! `redextape-native`'s bare `{ path = ... }` dev-dependency declarations are unaffected).
 //! `redextape-cli` only wants the directory guard, and declares `default-features = false` on its
 //! dev-dependency so building it alone never pulls `proptest` in at all.
-
-// Test code is exempt from `pedantic`, for the reason `clippy.toml` gives for the
-// unwrap/expect/panic set: an assertion is a deliberate panic, and a probe that casts a `u64` step
-// count to `f64` to print a ratio is not a defect. `ts_derive_scan` has an inline `#[cfg(test)]`
-// module, whose tests drive the override rule from source fixtures rather than from the filesystem
-// — which is what lets the rule be checked here while its WIRING is checked by the gate binaries
-// that call it.
-//
-// THE ATTRIBUTE BELOW IS INERT. `ts_derive_scan.rs` carries its own module-level
-// `#![allow(..., clippy::pedantic)]`, which covers the nested test module it holds, and that
-// module is this crate's only `#[cfg(test)]` block. Deleting the line below and running
-// `cargo clippy -p redextape-test-support --all-targets` recompiles the crate and emits zero
-// warnings. It stays for consistency with the other crates in this workspace.
-#![cfg_attr(test, allow(clippy::pedantic))]
-
+//!
 //! `ts_derive_scan` (below) is the second thing this crate holds for the same structural reason as
 //! the first: several crates need one definition and none can own it. It needs no `proptest` and is
 //! not behind that feature, so a consumer that opts out of `proptest` still gets it.
@@ -35,7 +21,11 @@
 //! declare `default-features = false` precisely to avoid paying for what they do not use, and `syn`
 //! still lands beneath them. See `Cargo.toml`'s note above the `syn` entry for why that cost
 //! was accepted and what it does not reach.
+//!
+//! `programs` writes random whole programs, for the `generated_programs` tests of `redextape-core` and
+//! `redextape-native`. The writing needs no `proptest`; only `Sweep`, which draws and shrinks them, does.
 
+pub mod programs;
 pub mod ts_derive_scan;
 
 #[cfg(feature = "proptest")]

@@ -562,6 +562,16 @@ Every backend is checked against every other on a shared corpus of programs:
 - `redextape-native`'s `tests/native_oracle.rs` adds native code. `tests/llvm_oracle.rs` holds
   Cranelift and LLVM to the same answer at every optimization level, and `tests/aot_oracle.rs` links a
   standalone binary and runs it as a subprocess.
+- `tests/generated_programs.rs`, one in each of those two crates, holds λ, rxm, the Turing machines and
+  Cranelift to the reference on random programs that type-check, which `redextape-test-support`'s
+  `programs.rs` writes in redextape. It cannot see a bug in the parser, the checker or desugar, since every
+  leg and the reference run the same Core, and it leaves out LLVM, strings, rxC and rxML. The constructs and the
+  kinds of fault take turns, so a program with each runs on every leg at any seed. As built, the unary and
+  binary machines run small programs of their own. A program that faults comes with others: a twin with a
+  harmless value in the fault's place, and that twin with other values there or for the block around the fault.
+  They tell whether λ had to meet the fault, as it may answer past one only where [the guide](language.md#λ)
+  says it can. λ is also known to miss a fault in six shapes the guide does not name; there its wrong answers
+  are pinned by tests of their own, and the generator does not write the shapes.
 - `redextape-llvm`'s `tests/agreement.rs` holds its LLVM IR stepper to the Cranelift JIT, in value, heap,
   fault and cap, and `tests/llvm_jit.rs` holds it to LLVM's. `redextape-clif`'s `tests/agreement.rs` does
   the first for the clif view's stepper. A deep run can still end apart, since each side has a bound the

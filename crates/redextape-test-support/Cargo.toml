@@ -10,8 +10,8 @@ publish = false
 workspace = true
 
 # Default-on so `redextape-core` and `redextape-native`'s dev-dependency declarations (bare
-# `{ path = "../redextape-test-support" }`, no `features = [...]`) get `arb_expr_over`. `redextape-cli`
-# wants ONLY `ScratchDir`, and opts out with `default-features = false` on its own declaration — see
+# `{ path = "../redextape-test-support" }`, no `features = [...]`) get `arb_expr_over` and `programs::Sweep`.
+# `redextape-cli` wants ONLY `ScratchDir`, and opts out with `default-features = false` on its own declaration — see
 # that crate's `Cargo.toml`.
 [features]
 default = ["proptest"]
