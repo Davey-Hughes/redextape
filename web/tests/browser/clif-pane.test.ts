@@ -135,6 +135,27 @@ describe('the CLIF view with a listing', () => {
   })
 })
 
+describe('the CLIF listing’s names', () => {
+  it('holds an instruction’s pc in the one element its marks are drawn on, and none where it has no pc', async () => {
+    const insts = listing.rows.flatMap((r, i) => (r.kind === 'Inst' && r.pc !== null ? [i] : []))
+    const [bare, named] = insts
+    if (bare === undefined || named === undefined) throw new Error('a listing with no two instructions')
+    const rows = listing.rows.map((r, i) => (i === bare ? { ...r, pc: null } : r))
+    const { host } = mount('ready', { listing: { ...listing, rows }, level: 'as-built' })
+    const columnOf = (row: number) =>
+      host.querySelector<HTMLElement>(`.clif-row[aria-rowindex="${row + 1}"] .rxm-pc`) as HTMLElement
+    const box = host.querySelector<HTMLElement>('.clif-listing') as HTMLElement
+    box.scrollTop = bare * ROW_HEIGHT
+    await until(() => columnOf(bare) !== null && columnOf(named) !== null, 'both rows to draw')
+    expect([...columnOf(named).children].map((e) => [e.className, e.textContent])).toEqual([
+      ['row-name', `pc${listing.rows[named]?.pc}`],
+    ])
+    expect(columnOf(bare).children).toHaveLength(0)
+    expect(columnOf(bare).textContent).toBe('')
+    expect(host.querySelectorAll('.is-label .row-name')).toHaveLength(0)
+  })
+})
+
 describe('the CLIF listing’s colours', () => {
   it('colours every row as the other listings, its labels too, one span to a line that loses nothing', async () => {
     const { host } = mount('ready', { listing, level: 'as-built' })

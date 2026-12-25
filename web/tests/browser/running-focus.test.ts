@@ -406,11 +406,11 @@ describe('the running focus', () => {
     await until(() => linkedSource() !== '')
     expect(linkedSource(), 'the focused block is `x + 2`’s own').toBe('x + 2')
 
-    // THE COINCIDENCE, AND WHY THE STATUS LINE CARRIES IT ALONE ON THIS LEG. The pinned rows carry
-    // BOTH classes on one element — `.state-row.is-linked` and `.state-row.is-focus` set `background`
-    // at equal specificity with `.is-focus` declared second, so the focus wash replaces the pin's
-    // (`linked-legs.ts`'s `LINKED` doc). Nothing in the δ table says "the run reached what you
-    // pinned"; `#link-status` is the whole signal, so it is asserted here.
+    // THE COINCIDENCE, AND WHY THE STATUS LINE NAMES IT ALONE ON THIS LEG. The pinned rows carry BOTH
+    // classes on one element and show both marks, the pin's ground and the line under the state's name, or
+    // the strong mark on the current state's (`marks.test.ts`), but the δ table has no mark that says "the
+    // run reached what you pinned" (`linked-legs.ts`'s `LINKED` doc); `#link-status` is the one signal that
+    // does, so it is asserted here.
     expect(tmFocusRows()[0]?.classList.contains('is-linked'), 'one row, both classes').toBe(true)
     expect(linkStatus()).toContain('the machine is here right now')
   }, 30_000)

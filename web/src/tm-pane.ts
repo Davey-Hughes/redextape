@@ -5,6 +5,7 @@ import { handOff, nearest } from './focus-handoff'
 import { createFollowToggle, type FollowToggle } from './follow-toggle'
 import { followedGridPanel } from './followed-grid-panel'
 import { n } from './format'
+import { rowName } from './listing-tokens'
 import { MachineViewChrome } from './machine-view-chrome'
 import type { PaneEvents } from './pane-chrome'
 import { createPanel, type Panel } from './panel'
@@ -841,7 +842,7 @@ export class TmPane extends MachineViewChrome {
     const compact = line.ruleIndex !== null && this.#form === 'compact'
     if (line.ruleIndex !== null) cell.classList.add(`is-${this.#form}`)
     else if (line.accept) row.classList.add('is-accept')
-    span(cell, 'rule-part rule-name', line.name ?? '')
+    span(cell, 'rule-part rule-name', rowName(line.name ?? '') ?? '')
     const rest = compact ? span(cell, 'rule-rest') : cell
     if (line.condition !== null) span(rest, 'rule-part rule-when', line.condition)
     const act = compact ? span(rest, 'rule-act') : cell
@@ -885,7 +886,7 @@ export class TmPane extends MachineViewChrome {
         if (row.kind === 'state') {
           el.classList.add('is-state')
           if (row.accept) el.classList.add('is-accept')
-          text.textContent = row.name
+          text.append(rowName(row.name) ?? '')
         } else if (row.kind === 'line') {
           this.#fillLine(row, el, text, i === next?.first)
         } else {

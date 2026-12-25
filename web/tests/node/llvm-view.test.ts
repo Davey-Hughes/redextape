@@ -230,16 +230,18 @@ describe('what the view says while it has no rows', () => {
 
   /**
    * **A STEP IS ONE RXM INSTRUCTION, ITS BLOCK AND ITS `cont` OR `trap` BLOCKS** (`llvmMarks`): the description says
-   * so, ties the outline to the instruction about to run, since the words *runs next* are for a screen reader alone,
-   * and says the tint is a part of the source's instructions, with no word that every tinted line has run or is a step
-   * of its own.
+   * so, ties the filled label to the instruction about to run, since the words *runs next* are for a screen reader
+   * alone, and says the underline is a part of the source's other instructions, with no word that every one of them has
+   * run or that a line is a step of its own.
    */
-  it('says that a step is one rxm instruction, what is outlined and what is tinted', () => {
+  it('says that a step is one rxm instruction, what is filled and what is underlined', () => {
     const steps = LLVM_COPY.steps
     expect(steps).toMatch(/\ba step runs one rxm instruction, not one line\b/i)
     expect(steps).toMatch(/\bcont or trap block/)
-    expect(steps).toMatch(/the outlined label is the instruction about to run/i)
-    expect(steps).toMatch(/tinted lines are those of every rxm instruction written for the same part of the source/)
+    expect(steps).toMatch(/the instruction about to run has its label filled and its lines tinted/i)
+    expect(steps).toMatch(
+      /the underlined labels are those of the other rxm instructions written for the same part of the source/,
+    )
     expect(steps, 'a sighted reader sees no words runs next').not.toMatch(/reads runs next/i)
     expect(steps).not.toMatch(/each line|every line is|have run|has run|already|register|heap|stack/i)
   })

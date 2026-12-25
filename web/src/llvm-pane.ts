@@ -2,6 +2,7 @@ import type { ControlState } from './controls'
 import { ListingPanel } from './listing-panel'
 import { appendTokens } from './listing-tokens'
 import {
+  BLOCK_LABEL,
   LLVM_COPY,
   type LlvmNotice,
   type LlvmRows,
@@ -289,5 +290,7 @@ function llvmLine(text: string): HTMLElement {
   const span = document.createElement('span')
   span.className = 'llvm-line'
   appendTokens(span, llvmTokens(text))
+  // THE LABEL'S OWN TOKEN IS THE ROW'S NAME, as `rowName`'s element is in the other views, so its colon is not marked.
+  if (BLOCK_LABEL.test(text)) span.firstElementChild?.classList.add('row-name')
   return span
 }

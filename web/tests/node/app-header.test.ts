@@ -88,9 +88,9 @@ describe('the help page', () => {
         ' instruction as a block named for its place in the rxm program, such as i10:, with its lines under the label' +
         " and, after the function's exit, a cont block for each runtime check it makes, where it carries on once the" +
         ' check passes. All of those lines are that one step, and none of them is a step of its own. While the run' +
-        ' can move, the outlined label is the instruction about to run, and a screen reader reads it as runs next.' +
-        ' The tinted lines are those of every rxm instruction written for the same part of the source as that' +
-        ' instruction, as the rxm view tints them: some of them may have run already and some not yet. Following' +
+        ' can move, the instruction about to run has its label filled and its lines tinted, and a screen reader reads' +
+        ' it as runs next. The underlined labels are those of the other rxm instructions written for the same part of' +
+        ' the source, as the rxm view underlines them: some of them may have run already and some not yet. Following' +
         ' keeps the block of the instruction about to run in view, not its cont blocks. The view has no registers,' +
         " call stack or heap of its own: the run is rxm's, and the rxm view shows its state. The asm view shows the" +
         ' emitted machine code, stepped one CPU instruction at a time: on x86-64, an instruction stepper runs the' +
@@ -99,8 +99,8 @@ describe('the help page', () => {
         ' of a run that halts, faults, or finds its call stack, heap or saved call frames full, where nothing runs' +
         ' next, the rxm, clif, llvm and asm listings and the state' +
         " diagram's program level show the row the run stopped on. In the llvm view that row is the block of the" +
-        ' instruction the run stopped on, where it has one, kept in view with no label outlined as runs next, though' +
-        ' the lines written for its part of the source can stay tinted. In the TM, rxm, clif, llvm and asm views,' +
+        ' instruction the run stopped on, where it has one, kept in view with no label filled as runs next, though' +
+        ' the labels of its part of the source can stay underlined. In the TM, rxm, clif, llvm and asm views,' +
         ' a value,' +
         ' an instruction or a line cut' +
         " short reads whole in a tooltip while the pointer rests on it. The rxm view gives its registers the room the run's widest value" +
@@ -132,10 +132,10 @@ describe('the help page', () => {
 
   /**
    * **THE PAGE SAYS WHAT THE LLVM LISTING'S DESCRIPTION SAYS, AND THE REST** (`LLVM_COPY.steps`): a step is one rxm
-   * instruction, its lines are not steps of their own, the outline is the label of the one about to run, the tint is a
-   * part of the source's instructions, some of which may not have run, following keeps the block in view and not its
-   * `cont` blocks, the end reads nothing next, and the view has no machine state of its own. Held to what each says,
-   * not to the paragraph's words.
+   * instruction, its lines are not steps of their own, the filled label and the tinted lines are the instruction about
+   * to run, the underlined labels are the other instructions of its part of the source, some of which may not have run,
+   * following keeps the block in view and not its `cont` blocks, the end reads nothing next, and the view has no machine
+   * state of its own. Held to what each says, not to the paragraph's words.
    */
   it('says what a step of the llvm view is and what its listing marks, as the listing’s description does', () => {
     const text = readRelative('../../help.html')
@@ -150,8 +150,8 @@ describe('the help page', () => {
     expect(llvm, 'precondition: the llvm paragraph found').toMatch(/^The llvm view shows .* In the llvm view /)
     for (const said of [
       'a step runs one rxm instruction, not one line',
-      'the outlined label is the instruction about to run',
-      'the tinted lines are those of every rxm instruction written for the same part of the source as that instruction',
+      'the instruction about to run has its label filled and its lines tinted',
+      'the underlined labels are those of the other rxm instructions written for the same part of the source',
     ]) {
       expect(llvm.toLowerCase()).toContain(said)
       expect(LLVM_COPY.steps.toLowerCase(), 'the description says it too').toContain(said)
@@ -165,7 +165,7 @@ describe('the help page', () => {
     expect(llvm).toMatch(
       /In the llvm view that row is the block of the instruction the run stopped on, where it has one/,
     )
-    expect(llvm).toMatch(/kept in view with no label outlined as runs next/)
+    expect(llvm).toMatch(/kept in view with no label filled as runs next/)
     expect(llvm).toMatch(/no registers, call stack or heap of its own/)
     expect(llvm).not.toMatch(/each line is a step|one llvm (line|instruction) at a time|stepped one llvm/i)
   })

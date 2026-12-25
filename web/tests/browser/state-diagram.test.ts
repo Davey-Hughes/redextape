@@ -101,6 +101,14 @@ describe('the program level, drawn as arcs', () => {
     expect(total).toBe(STATES - 1)
   })
 
+  it('holds each instruction’s name in the one element its marks are drawn on', () => {
+    for (const row of groupRows()) {
+      const names = [...row.querySelectorAll('.program-name > .row-name')]
+      expect(names.map((n) => n.textContent)).toEqual([row.querySelector('.program-name')?.textContent])
+    }
+    expect(programRows().filter((r) => r.classList.contains('is-label') && r.querySelector('.row-name'))).toEqual([])
+  })
+
   it('draws each jump and call as an arc, and a rule into overflow as a ⚠', () => {
     // `jmp skip1`, `jz r1, else2`, `jmp endif3` and the two `call fact.0`s; every other edge falls through.
     expect(diagram().querySelectorAll('.program-arc')).toHaveLength(5)

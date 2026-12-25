@@ -61387,3 +61387,110 @@ pattern was a parse error.
 - Half-open ranges, ranges of strings, named constants as ends, and `@` in rxML or rxC.
 - `0..9223372036854775808` alone, a `Nat` range that stops one short of what only a `Nat` can hold, misses `_` too: the
   checker keeps a range's last value and not that its end was written one past it.
+
+#### WHERE A RUN IS, MARKED ON THE ROW'S NAME, THE SAME IN EVERY VIEW (2026-12-24 to 2026-12-25 UTC, branch `current-highlight`, branched from `main` at `99f56fc5` (#360), rebased onto `03fe722b` (#361), `653eca81` (#362) and `ed54c778` (#363))
+
+The row that runs next was filled and outlined across the whole view, and the running construct's other rows were filled
+green and underlined across it, which was louder still. The strong marks are now on the rows' names. The design is
+`docs/superpowers/specs/2026-12-23-current-highlight-design.md`.
+
+##### WHAT LANDED
+
+- **One element for a row's name.** `rowName` in `listing-tokens.ts` makes a `.row-name`: `pc9` in rxm, clif and asm, a
+  state's name in the TM view's rules, and an instruction's or runtime part's name in the program diagram. In llvm a
+  block label's own token takes the class. One block of rules in `style.css` draws the marks for every view from the
+  classes the rows already had.
+- **The row that runs next** has a 9% tint of `--accent` and no outline, and its name has the strong mark: a 26% ground
+  that reaches 2px round it, and bold. In llvm every line of the instruction about to run has the tint, and only its
+  `i<pc>` label the strong mark. The TM view's current state has the strong mark, and no tint unless its row runs next.
+- **A symbolic machine's rules (#362) take the same marks.** The line with a state's name on it has its state's first
+  rule too, so when that rule fires next the line has the tint and its name the strong mark. A line below it has no
+  name, so a rule that fires there has the tint alone. In the split list the tint is on every line of the rule. The name
+  stands in a column that clips, which now keeps 2px at both sides for the mark's ground. In a narrow compact list, where
+  no column holds the name, what follows it on a rule's line starts 2px further right than #362 had it.
+- **The running construct's other rows** have a 2px green underline under a bold name, and no fill, so a row that is
+  pinned too shows both marks.
+- **The state diagram's current runtime box and current local node** take the strong mark over the whole box, in place
+  of a 3px bar and a 14% ground. Their sizes and borders stay as they were.
+- **Two columns are sized to their listing.** rxm's pc column and asm's offset column are as wide as their longest entry
+  and one character more, and at least 5 and 6 characters, so a name's ground touches nothing beside it. An rxm listing
+  that goes past `pc99` starts all its mnemonics one character further right.
+- **Forced colours,** which drop grounds, outline a name that has the strong mark, or the whole row where a row that
+  runs next has no name. An underlined name keeps its underline, and an llvm instruction's other lines lose their tint.
+  The diagram's two boxes get a `Highlight` border instead, which leaves the outline to the keyboard's focus.
+- **The words.** The llvm view's description and the help page say that the instruction about to run has its label
+  filled and its lines tinted, and that the underlined labels are those of the construct's other instructions.
+
+##### WHAT DAVEY DECIDED
+
+- **In the design: the green mark is an underline on the name.** The other candidate was a 7% fill and a 1px line across
+  the view, which kept the construct a block, but its stripes competed with the blue row in clif.
+- **2026-12-24: no bars.** The marks were tried with a 3px bar, at a marked name's left and at the view's edge on a next
+  row with no name, and without. So a next row with no name, such as asm's first, has the tint alone. That is the one
+  exception to the rule that no mark is colour alone: a screen reader still reads "runs next" or "fires next" there, and
+  forced colours outline the row.
+- **2026-12-24: the state diagram's two boxes** lose their bars too, and take the strong mark.
+
+##### THE CONTRAST THAT SET THE TEXT
+
+A marked name's text is 85% `--fg` and 15% `CanvasText`, because `--fg` alone falls under 4.5:1 in Material light, the
+default palette. Measured in Chrome:
+
+| Material light, text on | `--fg` | the mix |
+|---|---|---|
+| the strong mark's ground | 3.63:1 | 5.10:1 |
+| a pinned row's ground, under an underlined name | 3.88:1 | 5.46:1 |
+
+With the mix, the other nine built-in variants read 7.64:1 or higher on both grounds. A runtime box's count
+(`--fg-dim`) reads 3.46 to 4.39:1 on the strong ground in all ten, and its overflow warning (`--warn`) 2.42 to 4.27:1 in
+five, so in a current box both take the mix. `marks.test.ts` holds every marked name, and all the text in the two boxes,
+to 4.5:1 in every palette, light and dark.
+
+##### WHAT THE REVIEWS AND THE PICTURES CHANGED
+
+- **An underlined name had kept `--fg`,** 3.88:1 on a pinned row in Material light. It takes the mix, pinned or not.
+- **`pc100` in rxm and a six-digit offset in asm left no gap after them.** The first fix widened those rows alone, which
+  moved their mnemonics out of line with the rows above, so the columns are now sized to the listing.
+- **Firefox broke the underline at the p of `pc22`.** `text-decoration-skip-ink: none` keeps it whole.
+- **The state diagram's two boxes still had bars,** which the review of the whole branch noticed and Davey then dropped.
+- **Two tests hold more.** The forced-colours test holds an llvm instruction's other lines to no outline round the row.
+  The test that a current runtime box keeps its size and its text's place covers the warning sign too, and measures the
+  free room on a box without one.
+
+##### GATE
+
+Run on the branch rebased onto `ed54c778`, with the wasm packages rebuilt from its Rust:
+
+- `scripts/check-scoped.sh origin/main..HEAD` exits 0; no changed path needs a Rust check.
+- `pnpm exec vitest run --project node --project browser` over 28 files: 15 of the 16 that the branch changes, both of
+  `cut-text`, `pages` and `state-table` in node, and `clif-layout`, `link-hold`, `tm-view-narrow`, `panel-maximise`,
+  `llvm-recompile`, `tm-symbolic`, `tm-regs-row`, `virtual-grid` and `state-diagram-local`. All 723 tests pass.
+- The sixteenth, `asm-oracle.test.ts`, passes in a run of its own under `--project browser-timing`. Its one change is a
+  60 s limit for "Review Focus #2b", which CI's 15 s limit cut off on `main`.
+- `pnpm run typecheck`, `scripts/check-colours.sh`, `scripts/check-comments.mjs` and `scripts/check-doc-figures.sh`
+  exit 0.
+
+The deliberate breaks ran on `653eca81`, before the last rebase. #363 changes no file in `web/`.
+
+- Two deliberate breaks each failed the test on a current runtime box's size and text: its warning sign moved 2px, and
+  the box narrowed from 104px to 80px.
+- Fourteen deliberate breaks of the symbolic rows' marks, one at a time, each failed a case of `tm-rule-lines.test.ts`.
+  Two failed only cases that #362 wrote: the name's column without its margin at the end, and the narrow name with one.
+  One failed only the case of a halted run: the line of a state with no rule without its 2px of room.
+
+##### WHAT THIS LEAVES OUT
+
+- **In forced colours every listing row has a solid 3px left edge,** which comes from its transparent border. `main` has
+  it too.
+- **In forced colours a split rule that runs next has an outline round each line with no name,** so one rule shows as
+  several boxes.
+- **The fill of the state diagram's two current boxes is faint in Grayscale dark,** 1.10:1 against the boxes beside
+  them. Their bold, brighter text carries the mark there.
+- **The ground does nearly all the work of telling the current state's name from the others in the TM view's rules.**
+  Every state's name there is bold, and the mark's text is at most 1.41:1 from a plain name's. The ground is faintest in
+  Grayscale dark: 1.36:1 against the page, and 1.26:1 against the tint.
+- **At a return in a short rules panel the state's own line can be out of sight** (#362 keeps the rule about to fire
+  there), so the tint on that rule is the panel's only mark. In a split list a rule can fill a panel of five rows, and
+  then all of it is tinted.
+- **A symbolic rule's text in Material light reads 3.92:1 on the page,** as #362 has it, and 3.45:1 on the tint. On the
+  24% ground that a next rule had before, it read 2.80:1.

@@ -70,7 +70,7 @@ describe('a pointer on the rows a draw rebuilds', () => {
     await userEvent.keyboard('{ArrowDown}')
     expect(stateTable().matches(':focus-visible')).toBe(true)
     const active = stateTable().querySelector('.state-row.is-active') as HTMLElement
-    // `--row-active`'s ring is the only mark with a 2px spread.
+    // The active row's ring is the only mark on a row with a 2px spread.
     expect(getComputedStyle(active).boxShadow).toContain('0px 0px 0px 2px')
   })
 

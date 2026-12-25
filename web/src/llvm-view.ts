@@ -140,16 +140,16 @@ export const LLVM_COPY = {
   /**
    * What a step and the listing's marks are, said of the listing's disclosure while the view is on the page, whatever
    * the listing holds. **A STEP IS ONE RXM INSTRUCTION, NOT ONE LINE**: the view draws the rxm leg's frames, and an
-   * instruction is its `i<pc>` block and every `cont` or `trap` block its guards open (`llvmRows`). **THE TINT IS
-   * THE RUNNING FOCUS**, every rxm instruction of the construct the run is in, which can be several instructions'
-   * blocks, some run and some not; the rows `llvmMarks` marks current have no tint of their own. The next row's
-   * outline is what a sighted reader sees of *runs next*, which is the cell's clipped generated content, so the copy
-   * names the outline. The help page says the same at length.
+   * instruction is its `i<pc>` block and every `cont` or `trap` block its guards open (`llvmRows`). **THE
+   * UNDERLINE IS THE RUNNING FOCUS**, every other rxm instruction of the construct the run is in, which can be several
+   * instructions' blocks, some run and some not; the tint is on the rows `llvmMarks` marks current. The next row's
+   * filled label is what a sighted reader sees of *runs next*, which is the cell's clipped generated content, so the
+   * copy names the fill. The help page says the same at length.
    */
   steps:
-    'A step runs one rxm instruction, not one line: its block, such as i10:, and any cont or trap block. The outlined' +
-    ' label is the instruction about to run; the tinted lines are those of every rxm instruction written for the same' +
-    ' part of the source as that instruction.',
+    'A step runs one rxm instruction, not one line: its block, such as i10:, and any cont or trap block. The' +
+    ' instruction about to run has its label filled and its lines tinted; the underlined labels are those of the other' +
+    ' rxm instructions written for the same part of the source.',
 } as const
 
 export type LlvmNotice =
@@ -181,8 +181,8 @@ export function llvmNotice(load: ClifLoad, answer: LlvmShown, reason: string): L
 
 /** An LLVM name after its `@` or `%`, or a block's before its `:`: bare, quoted, or a number. */
 const NAME = String.raw`(?:"[^"]*"|[-a-zA-Z$._][-a-zA-Z$._0-9]*|\d+)`
-/** A block's label, which opens its line. */
-const BLOCK_LABEL = new RegExp(`^${NAME}(?=:)`)
+/** A block's label, which opens its line: `llvmTokens`' first token there, and the name `llvm-pane.ts` marks. */
+export const BLOCK_LABEL = new RegExp(`^${NAME}(?=:)`)
 /**
  * One token, tried at the scan's place in this order: a comment to the line's end, spaces, an `@` or `%` name, an
  * attribute group's `#0`, a string, an integer, a word, a punctuation mark, and any other character alone.

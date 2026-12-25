@@ -21,12 +21,14 @@ export type AsmToken = {
 
 /** Dynamic column widths in `ch` units for an `McListing`. */
 export type McMetrics = {
+  readonly offsetCh: number
   readonly pcCh: number
   readonly bytesCh: number
   readonly mnemonicCh: number
   readonly instrCh: number
 }
 
+const MIN_OFFSET_CH = 6
 const MIN_PC_CH = 5
 const MIN_MNEMONIC_CH = 8
 const MAX_INSTR_CH = 36
@@ -205,14 +207,16 @@ export function asmTokens(operands: string, target: McTarget, syntax: McSyntax):
   return tokens
 }
 
-/** Measure column widths in `ch` units for `listing` in `syntax`, accounting for trailing gaps on pc and mnemonics. */
+/** Measure column widths in `ch` units for `listing` in `syntax`, with a trailing gap on offsets, pcs and mnemonics. */
 export function mcListingMetrics(listing: McListing, syntax: McSyntax): McMetrics {
+  let widestOffset = 0
   let widestPc = 0
   let widestBytes = 0
   let widestMnemonic = 0
   let widestOperands = 0
   for (const r of listing.rows) {
     if (r.kind !== 'Inst') continue
+    widestOffset = Math.max(widestOffset, mcOffset(r.offset).length)
     widestPc = Math.max(widestPc, pcColumn(r.pc).length)
     widestBytes = Math.max(widestBytes, r.bytes.length / 2)
     const { mnemonic, operands } = splitAsm(rowText(r, syntax))
@@ -224,6 +228,7 @@ export function mcListingMetrics(listing: McListing, syntax: McSyntax): McMetric
   const mnemonicCh = Math.max(MIN_MNEMONIC_CH, widestMnemonic + 1)
   const widestInstr = mnemonicCh + (widestOperands === 0 ? 0 : 1 + widestOperands)
   return {
+    offsetCh: Math.max(MIN_OFFSET_CH, widestOffset + 1),
     pcCh,
     bytesCh,
     mnemonicCh,

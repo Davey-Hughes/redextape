@@ -326,6 +326,24 @@ describe('AsmPane header pickers and menu', () => {
 })
 
 describe('AsmPane listing, panels, linking, and marks', () => {
+  it('holds an instruction’s pc in the one element its marks are drawn on, and none where it has no pc', () => {
+    const { host } = mount()
+    const drawn = [...host.querySelectorAll<HTMLElement>('.asm-row:not(.is-label)')]
+    const mapped = drawn.filter((r) => !r.hasAttribute('data-unmapped'))
+    const unmapped = drawn.filter((r) => r.hasAttribute('data-unmapped'))
+    expect(mapped.length, 'precondition: a row with a pc').toBeGreaterThan(0)
+    expect(unmapped.length, 'precondition: a row with none').toBeGreaterThan(0)
+    for (const row of mapped) {
+      const pc = listings['x86-64'].rows[Number(row.getAttribute('aria-rowindex')) - 1]?.pc
+      const names = [...row.querySelectorAll('.rxm-pc > .row-name')]
+      expect(names.map((n) => n.textContent)).toEqual([`pc${pc}`])
+    }
+    for (const row of unmapped) {
+      expect(row.querySelector('.row-name')).toBeNull()
+      expect(row.querySelector('.rxm-pc')?.textContent).toBe('')
+    }
+  })
+
   it('links mapped rows, ignores unmapped rows, and paints link/focus marks', async () => {
     const { host, pane, linkInstr } = mount()
     const mappedIdx = listings['x86-64'].rows.findIndex((r, i) => r.kind === 'Inst' && r.pc !== null && i < 15)
@@ -832,6 +850,58 @@ describe('AsmPane column alignment and syntax colouring', () => {
     pane.setProgram({ kind: 'listing', listing: listingForPc(1000), config: DEFAULT_ASM_CONFIG, executable: true })
     await frames()
     assertPcGap(host, '.mc-bytes', 'pc1000')
+  })
+
+  it('keeps names in line, and a marked name’s ground clear of the offset before it, at every width and offset', async () => {
+    const listingAt = (offsets: readonly string[]): McListing => ({
+      target: 'x86-64',
+      functions: [{ name: 'u0:0', label: '$main', size: 1, first_row: 0 }],
+      rows: [
+        { kind: 'Function', function: 0, offset: 0, bytes: '', pc: null, text: '', intel: null, callee: null },
+        ...offsets.map((digits) => ({
+          kind: 'Inst' as const,
+          function: 0,
+          offset: Number.parseInt(digits, 16),
+          bytes: 'c3',
+          pc: 100,
+          text: 'retq',
+          intel: 'ret',
+          callee: null,
+        })),
+      ],
+    })
+    const { host, pane } = mount()
+    for (const width of [640, 480, 360]) {
+      host.style.width = `${width}px`
+      for (const [offsets, columns] of [
+        [['0029'], 6],
+        [['0029', '12345'], 6],
+        [['0029', '12345', '123456'], 7],
+        [['0029', '12345', '1234567'], 8],
+      ] as const) {
+        const program = listingAt(offsets)
+        pane.setProgram({ kind: 'listing', listing: program, config: DEFAULT_ASM_CONFIG, executable: true })
+        // THE LONGEST OFFSET'S ROW RUNS NEXT, the one whose name's ground has the least room.
+        pane.render(sampleState({ next: offsets.length, followRow: offsets.length }), CONTROLS)
+        await frames()
+        const at = `to ${offsets.at(-1)} at ${width}px`
+        const rows = instRows(host)
+        expect(rows.length, `${at}, precondition: every row drawn`).toBe(offsets.length)
+        expect(rows.at(-1)?.classList.contains('is-next'), `${at}, precondition: the last row runs next`).toBe(true)
+        for (const [i, row] of rows.entries()) {
+          const text = document.createRange()
+          text.selectNodeContents(row.querySelector('.mc-offset') as HTMLElement)
+          const digits = text.toString()
+          expect(digits, 'precondition: the offset').toBe(offsets[i])
+          const offset = text.getBoundingClientRect()
+          const name = (row.querySelector('.row-name') as HTMLElement).getBoundingClientRect().left
+          // THE GROUND REACHES 2PX ROUND THE NAME, which `marks.test.ts` holds.
+          expect(name - 2, `${at}: a gap after ${digits}`).toBeGreaterThan(offset.right + 1)
+          const ch = offset.width / digits.length
+          expect((name - offset.left) / ch, `${at}: ${digits}’s column`).toBeCloseTo(columns, 1)
+        }
+      }
+    }
   })
 
   it('adds extra gutter spacing after .rxm-pc on wide panes and collapses it on compact panes', async () => {

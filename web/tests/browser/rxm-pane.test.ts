@@ -103,6 +103,48 @@ describe('the rxm listing', () => {
     expect(rowOfPc(host, 5)?.querySelector('.rxm-mnemonic')?.textContent).toBe('jz')
   })
 
+  it('holds an instruction’s pc in the one element its marks are drawn on, and gives a label row none', () => {
+    const { host } = mount(FACT3)
+    const names = [...(rowOfPc(host, 2) as HTMLElement).querySelectorAll('.row-name')]
+    expect(names.map((n) => n.textContent)).toEqual(['pc2'])
+    expect(names[0]?.parentElement?.className).toBe('rxm-pc')
+    const label = rows(host)[1] as HTMLElement
+    expect(label.classList.contains('is-label'), 'precondition: a label row').toBe(true)
+    expect(label.querySelector('.row-name')).toBeNull()
+  })
+
+  it('starts every mnemonic of a listing in one column, a character past its longest pc and at least five in', async () => {
+    const { host, pane } = mount(LONG)
+    const box = (pc: number, part: string) =>
+      ((rowOfPc(host, pc) as HTMLElement).querySelector(part) as HTMLElement).getBoundingClientRect()
+    const mnemonicLeft = (pc: number) => box(pc, '.rxm-mnemonic').left
+    /** The characters from the start of instruction `pc`'s name to its mnemonic. */
+    const column = (pc: number) => {
+      const name = box(pc, '.row-name')
+      return (mnemonicLeft(pc) - name.left) / (name.width / `pc${pc}`.length)
+    }
+    const left = mnemonicLeft(9)
+    expect(column(9), 'a listing to pc400').toBeCloseTo(6, 1)
+    listing(host).scrollTop = 95 * 24
+    await until(() => rowOfPc(host, 99) !== undefined && rowOfPc(host, 100) !== undefined)
+    expect(mnemonicLeft(99), 'pc99’s mnemonic under pc9’s').toBeCloseTo(left, 2)
+    expect(mnemonicLeft(100), 'pc100’s mnemonic under pc9’s').toBeCloseTo(left, 2)
+    // THE MARK'S GROUND REACHES 2PX ROUND THE NAME, which `marks.test.ts` holds.
+    expect(mnemonicLeft(100) - box(100, '.row-name').right).toBeGreaterThan(2)
+
+    for (const [last, columns] of [
+      [9, 5],
+      [20, 5],
+      [99, 5],
+      [100, 6],
+      [1000, 7],
+    ] as const) {
+      pane.setProgram({ listing: Array.from({ length: last + 1 }, (_, i) => `li\tr0, #${i}`), labels: [] })
+      await until(() => rowOfPc(host, 0) !== undefined)
+      expect(column(0), `a listing to pc${last}`).toBeCloseTo(columns, 1)
+    }
+  })
+
   it('colours syntax tokens with palette variables and keeps row text lossless', () => {
     const { host } = mount({
       listing: ['li\tr0, #40', 'mov\tr0, a0', 'jmp\tskip1'],

@@ -164,6 +164,18 @@ describe('the llvm listing', () => {
     expect(getComputedStyle(target).fontWeight).toBe('600')
   })
 
+  it('gives a block’s label the class its marks are drawn on, without its colon, and no other line one', async () => {
+    const { host, pane } = mount()
+    const named = (text: string) =>
+      [...(rowStarting(host, text) as HTMLElement).querySelectorAll('.row-name')].map((n) => n.textContent)
+    expect(named('define i64')).toEqual([])
+    pane.render(frameOf({ step: 1, pc: 0, next: 1 }), CONTROLS)
+    expect(named('i1:')).toEqual(['i1'])
+    expect(named('  br i1 %trip')).toEqual([])
+    await scrollToLine(host, 'cont:')
+    expect(named('cont:')).toEqual(['cont'])
+  })
+
   it('marks every row of the pc about to run, its cont rows too, and reads runs next on its i<pc> row alone', async () => {
     const { host, pane } = mount()
     pane.render(frameOf({ step: 1, pc: 0, next: 1 }), CONTROLS)
@@ -272,7 +284,9 @@ describe('the llvm listing’s description', () => {
     expect(toggle.tabIndex, 'precondition: the toggle is on the Tab path').toBe(0)
     expect(said(host)).toBe(LLVM_COPY.steps)
     expect(said(host)).toMatch(/one rxm instruction, not one line/)
-    expect(said(host), 'the outline is the one about to run').toMatch(/outlined label is the instruction about to run/)
+    expect(said(host), 'the filled label is the one about to run').toMatch(
+      /the instruction about to run has its label filled and its lines tinted/i,
+    )
     expect(toggle.title, 'read by the pointer too').toBe(LLVM_COPY.steps)
     const note = document.getElementById(toggle.getAttribute('aria-describedby') ?? '') as HTMLElement
     expect(note.hidden, 'not drawn, and so no stop in the Tab order').toBe(true)

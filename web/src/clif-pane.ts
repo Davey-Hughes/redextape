@@ -15,7 +15,7 @@ import {
 } from './clif-view'
 import type { ControlState } from './controls'
 import { ListingPanel } from './listing-panel'
-import { appendTokens } from './listing-tokens'
+import { appendTokens, rowName } from './listing-tokens'
 import {
   callStackPanel,
   type HeapView,
@@ -311,7 +311,7 @@ export class ClifPane extends MachineViewChrome implements PaneView<ClifState> {
     const r = this.#instRow(ordinal)
     const pc = document.createElement('span')
     pc.className = 'rxm-pc'
-    pc.textContent = pcColumn(r?.pc ?? null)
+    pc.append(rowName(pcColumn(r?.pc ?? null)) ?? '')
     cell.append(pc, ' '.repeat(this.#lead(row)), clifLine(r?.text ?? '', 'Inst'))
   }
 

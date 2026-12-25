@@ -384,9 +384,9 @@ describe('the machine code rows', () => {
     }
   })
 
-  it('computes column metrics with pc growth, mnemonic minimum, separator width, and 36ch instr cap', () => {
-    expect(mcListingMetrics(CODE, 'att')).toEqual({ pcCh: 5, bytesCh: 8, mnemonicCh: 8, instrCh: 13 })
-    expect(mcListingMetrics(CODE, 'intel')).toEqual({ pcCh: 5, bytesCh: 8, mnemonicCh: 8, instrCh: 12 })
+  it('computes column metrics with offset and pc growth, mnemonic minimum, separator width, and 36ch instr cap', () => {
+    expect(mcListingMetrics(CODE, 'att')).toEqual({ offsetCh: 6, pcCh: 5, bytesCh: 8, mnemonicCh: 8, instrCh: 13 })
+    expect(mcListingMetrics(CODE, 'intel')).toEqual({ offsetCh: 6, pcCh: 5, bytesCh: 8, mnemonicCh: 8, instrCh: 12 })
 
     const widePcAndMnem: McListing = {
       target: 'x86-64',
@@ -397,6 +397,7 @@ describe('the machine code rows', () => {
       ],
     }
     expect(mcListingMetrics(widePcAndMnem, 'att')).toEqual({
+      offsetCh: 6,
       pcCh: 7,
       bytesCh: 8,
       mnemonicCh: 10,
@@ -417,12 +418,22 @@ describe('the machine code rows', () => {
     }
     expect(mcListingMetrics(pc100, 'att').pcCh).toBe(6)
 
+    for (const [offset, offsetCh] of [
+      [0x29, 6],
+      [0x1_2345, 6],
+      [0x12_3456, 7],
+    ] as const) {
+      const rows = [inst(0, 0, 'nop'), inst(offset, 1, 'retq')]
+      expect(mcListingMetrics({ ...pc99, rows }, 'att').offsetCh, `to ${offset.toString(16)}`).toBe(offsetCh)
+    }
+
     const capped: McListing = {
       target: 'x86-64',
       functions: [{ name: 'u0:11', label: '$main', size: 1, first_row: 0 }],
       rows: [inst(0, 1, 'movq 0x12345678(%rax,%rbx,8), %r12', { bytes: '488904d8' })],
     }
     expect(mcListingMetrics(capped, 'att')).toEqual({
+      offsetCh: 6,
       pcCh: 5,
       bytesCh: 11,
       mnemonicCh: 8,
@@ -431,6 +442,7 @@ describe('the machine code rows', () => {
 
     const empty: McListing = { target: 'x86-64', functions: [], rows: [] }
     expect(mcListingMetrics(empty, 'att')).toEqual({
+      offsetCh: 6,
       pcCh: 5,
       bytesCh: 0,
       mnemonicCh: 8,

@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
-import { page, userEvent } from 'vitest/browser'
+import { cdp, page, userEvent } from 'vitest/browser'
 import init, { compile } from '../../../pkg/redextape_wasm.js'
 import { watchCutText } from '../../src/cut-text'
 import type { LanguageId } from '../../src/lsp-protocol'
@@ -9,6 +9,7 @@ import { TmPane } from '../../src/tm-pane'
 import type { TmProgram, TmState } from '../../src/types'
 import { DEFAULT_TM_DISPLAY } from '../../src/workspace'
 import { COMPILED, state as cellState, tapeNamesOf, tmFrame } from '../node/tm-machines'
+import { chromiumOnly } from './engine'
 import { example } from './examples-fixture'
 import { controlState, frames, hearLoops, inertEvents, menuOf, moreOf, pick } from './harness'
 import { whole } from './machine-views'
@@ -516,6 +517,193 @@ describe('the marks on a symbolic machine’s rules', () => {
     const halt = rowsIn(list).find((row) => indexOf(row) === at) as HTMLElement
     await userEvent.hover(halt, { position: { x: 12, y: 12 } })
     expect(halt.outerHTML, 'whole, so no tooltip').not.toContain('title=')
+  })
+})
+
+describe('the mark on a symbolic machine’s current state', () => {
+  /** Each way a line is laid out, in columns or its parts one after another, at a width that has it. */
+  const PLACES = [
+    { form: 'compact', width: 744 },
+    { form: 'compact', width: 390 },
+    { form: 'split', width: 744 },
+    { form: 'split', width: 390 },
+  ] as const
+  const FORMS = ['compact', 'split'] as const
+  const CLEAR = 'rgba(0, 0, 0, 0)'
+  const look = (el: Element) => getComputedStyle(el)
+  const nameOn = (row: HTMLElement) => row.querySelector<HTMLElement>('.rule-name > .row-name')
+  const marked = (list: HTMLElement, mark: string) => rowsIn(list).filter((row) => row.classList.contains(mark))
+  /** The colour `value` computes to in `list`. */
+  const colourIn = (list: HTMLElement, value: string) => {
+    const probe = document.createElement('span')
+    probe.style.color = value
+    list.append(probe)
+    const { color } = look(probe)
+    probe.remove()
+    return color
+  }
+  const tint = (list: HTMLElement) => colourIn(list, 'color-mix(in oklab, var(--accent) 9%, var(--bg))')
+  const expectStrong = (list: HTMLElement, name: HTMLElement | null) => {
+    if (name === null) throw new Error('no name to mark')
+    const ground = colourIn(list, 'color-mix(in oklab, var(--accent) 26%, var(--bg))')
+    expect(look(name).backgroundColor).toBe(ground)
+    expect(look(name).boxShadow).toBe(`${ground} 0px 0px 0px 2px`)
+    expect(look(name).color).toBe(colourIn(list, 'color-mix(in oklab, var(--fg) 85%, CanvasText)'))
+  }
+  /** The run's first frame that passes `test`. */
+  const frameWhere = (test: (state: TmState, name: string) => boolean): TmState => {
+    const found = sum.states.find((s) => test(s, sum.program.states[s.state]?.name ?? ''))
+    if (found === undefined) throw new Error('precondition: no such step')
+    return found
+  }
+  /** A step about to fire a rule after its state's first, so on no line with a name. */
+  const further = () => frameWhere((s) => (s.rule ?? 0) > 0)
+  /** Where the text of each part of `row` starts, from the row's left edge. */
+  const texts = (row: HTMLElement) =>
+    partsOf(row).map((el) => {
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      return range.getBoundingClientRect().left - row.getBoundingClientRect().left
+    })
+
+  it.each(PLACES)(
+    'is round its name alone, cut at no side, and moves no text, $form at $width px',
+    async ({ form, width }) => {
+      const { list, show } = view(sum.program, width, form, 3200)
+      const state = frameWhere((_, name) => name === 'ret.pop.r4')
+      const first = new StateIndex(sum.program, form).rowOfState(state.state)
+      const line = () => rowsIn(list).find((row) => indexOf(row) === first) as HTMLElement
+      await show(frameWhere((s) => s.state !== state.state))
+      expect(line().classList.contains('is-current'), 'precondition: not marked yet').toBe(false)
+      const before = texts(line())
+      await show(state)
+      const row = line()
+      const name = nameOn(row) as HTMLElement
+      expectStrong(list, name)
+      expect(look(row).backgroundColor, 'its rule fires next, so its line has the tint').toBe(tint(list))
+      const grounds = [...list.querySelectorAll('.state-cell *')].filter((el) => look(el).backgroundColor !== CLEAR)
+      expect(grounds).toEqual([name])
+      expect(texts(row)).toEqual(before)
+      const { borderLeftWidth, paddingLeft } = look(row)
+      const start = Number.parseFloat(borderLeftWidth) + Number.parseFloat(paddingLeft)
+      expect(texts(row)[0], 'at the row’s own padding').toBeCloseTo(start, 2)
+      const own = name.getBoundingClientRect()
+      for (const box of [name.parentElement as HTMLElement, cellOf(row)]) {
+        const clip = box.getBoundingClientRect()
+        const room = [own.left - clip.left, clip.right - own.right, own.top - clip.top, clip.bottom - own.bottom]
+        for (const [side, each] of ['left', 'right', 'top', 'bottom'].map((s, i) => [s, room[i]] as const)) {
+          expect(each, `the room at its ${side} in ${box.className}`).toBeGreaterThan(1.95)
+        }
+      }
+    },
+  )
+
+  it.each(FORMS)('leaves a next rule’s lines with no name the tint alone, %s', async (form) => {
+    const { list, show } = view(sum.program, 744, form, 3200)
+    const bare = () => {
+      const rows = marked(list, 'is-next').filter((row) => nameOn(row) === null)
+      for (const row of rows) {
+        expect(row.querySelector('.row-name')).toBeNull()
+        expect(look(row).backgroundColor).toBe(tint(list))
+        expect(look(row).boxShadow).toBe('none')
+        expect(look(row).outlineStyle).toBe('none')
+      }
+      return rows.length
+    }
+    await show(further())
+    const current = marked(list, 'is-current')[0] as HTMLElement
+    expect(look(current).backgroundColor).toBe(CLEAR)
+    expectStrong(list, nameOn(current))
+    expect(bare()).toBe(marked(list, 'is-next').length)
+    expect(bare(), 'precondition').toBeGreaterThan(0)
+    await show(frameWhere((_, name) => name === 'ret.pop.r4'))
+    expect(bare(), 'the lines below the state’s, one for each further part').toBe(form === 'split' ? 3 : 0)
+  })
+
+  it.each(PLACES)('is on the name of a state with no rule, where a run halts, $form at $width px', async (place) => {
+    const { list, show } = view(sum.program, place.width, place.form, 3200)
+    const state = frameWhere((_, name) => name === 'halt')
+    expect(state.rule, 'precondition: no rule to run next').toBeNull()
+    const at = new StateIndex(sum.program, place.form).rowOfState(state.state)
+    const line = () => rowsIn(list).find((row) => indexOf(row) === at) as HTMLElement
+    await show(sum.states[0])
+    const before = texts(line())
+    await show(state)
+    const row = line()
+    const name = nameOn(row) as HTMLElement
+    expect(marked(list, 'is-current')).toEqual([row])
+    expect(marked(list, 'is-next')).toEqual([])
+    expectStrong(list, name)
+    expect(look(row).backgroundColor, 'no tint').toBe(CLEAR)
+    expect(texts(row)).toEqual(before)
+    const room = name.getBoundingClientRect().left - cellOf(row).getBoundingClientRect().left
+    expect(room, 'the room at its left in the cell, which clips').toBeGreaterThan(1.95)
+  })
+
+  it.for(FORMS)('is an outline in forced colours, round the row where it has no name, %s', async (form, ctx) => {
+    chromiumOnly(ctx, 'forced colours are CDP’s Emulation.setEmulatedMedia, which only Chromium has')
+    await cdp().send('Emulation.setEmulatedMedia', { features: [{ name: 'forced-colors', value: 'active' }] })
+    try {
+      expect(matchMedia('(forced-colors: active)').matches, 'precondition: forced colours').toBe(true)
+      const { list, show } = view(sum.program, 744, form, 3200)
+      const outline = (el: Element) => [look(el).outlineStyle, look(el).outlineWidth, look(el).outlineOffset]
+      await show(further())
+      const current = marked(list, 'is-current')[0] as HTMLElement
+      expect(outline(nameOn(current) as HTMLElement)).toEqual(['solid', '1px', '1px'])
+      expect(look(current).outlineStyle).toBe('none')
+      for (const row of marked(list, 'is-next')) expect(outline(row)).toEqual(['solid', '1px', '-1px'])
+      await show(frameWhere((_, name) => name === 'ret.pop.r4'))
+      const both = marked(list, 'is-next')[0] as HTMLElement
+      expect(outline(nameOn(both) as HTMLElement), 'the name of a line both current and next').toEqual([
+        'solid',
+        '1px',
+        '1px',
+      ])
+      expect(look(both).outlineStyle, 'and nothing round that line').toBe('none')
+    } finally {
+      await cdp().send('Emulation.setEmulatedMedia', { features: [] })
+    }
+  })
+
+  it.each(FORMS)('is not on a state only linked and focused, whose name is underlined, %s', async (form) => {
+    const { pane, list, show } = view(sum.program, 744, form, 3200)
+    const { state } = frameWhere((_, name) => name === 'ret.pop.r4')
+    pane.setLink([state], false)
+    pane.setFocus([state])
+    await show(frameWhere((s) => s.state !== state))
+    const [row] = marked(list, 'is-focus')
+    const name = row === undefined ? null : nameOn(row)
+    if (row === undefined || name === null) throw new Error('no focused name')
+    expect(look(name).textDecorationLine).toBe('underline')
+    expect(look(name).textDecorationColor).toBe(colourIn(list, 'var(--tok-operator)'))
+    expect(look(name).backgroundColor).toBe(CLEAR)
+    expect(look(row).backgroundColor, 'the pin’s own ground shows').toBe(colourIn(list, 'var(--link-bg)'))
+    expect(look(row).borderLeftStyle).toBe('dashed')
+  })
+
+  it.each(FORMS)('keeps the ellipsis of a name cut short, and its tooltip, %s', async (form) => {
+    const { list, show } = view(sum.program, 154, form)
+    const length = (s: TmState) => sum.program.states[s.state]?.name.length ?? 0
+    await show(sum.states.reduce((most, s) => (length(s) > length(most) ? s : most)))
+    const row = marked(list, 'is-current')[0] as HTMLElement
+    const name = nameOn(row) as HTMLElement
+    const column = name.parentElement as HTMLElement
+    expectStrong(list, name)
+    expect(whole(column), 'precondition: cut').toBe(false)
+    expect([look(column).textOverflow, look(column).overflowX]).toEqual(['ellipsis', 'hidden'])
+    // AN INLINE NAME IS WHAT THE COLUMN'S ELLIPSIS CAN CUT A CHARACTER AT A TIME: a box of its own would go whole.
+    expect(look(name).display).toBe('inline')
+    await userEvent.hover(name, { position: { x: 4, y: 8 } })
+    expect(cellOf(row).title).toBe(reads(row))
+  })
+
+  it('takes none of the five characters a narrow compact line keeps for a name', async () => {
+    const { list } = view(sum.program, 390, 'compact', 3200)
+    await frames()
+    const column = partsOf(rowsIn(list).find((row) => nameOn(row) === null) as HTMLElement)[0] as HTMLElement
+    const { width, paddingLeft, paddingRight } = look(column)
+    const room = Number.parseFloat(width) - Number.parseFloat(paddingLeft) - Number.parseFloat(paddingRight)
+    expect(room / chOf(list)).toBeCloseTo(5, 1)
   })
 })
 

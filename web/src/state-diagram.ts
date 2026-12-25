@@ -1,3 +1,4 @@
+import { rowName } from './listing-tokens'
 import { type Box, CAP_CHARS, layoutLocal, type Metrics } from './local-layout'
 import { type Local, localLevel, predecessors, REACH } from './local-level'
 import { type Arc, arcsOf, chipsOf, type Edges, type ProgramRow, programRows } from './program-level'
@@ -691,7 +692,7 @@ export class StateDiagram {
         if (this.#linked.has(row.group)) el.classList.add('is-linked')
         const name = document.createElement('span')
         name.className = 'program-name'
-        name.textContent = g.name
+        name.append(rowName(g.name) ?? '')
         cell.append(name)
         const line = g.instr === null ? undefined : this.#program?.listing[g.instr]
         if (line !== undefined) {

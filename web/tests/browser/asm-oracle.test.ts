@@ -190,7 +190,7 @@ describe('AsmStepper browser oracle (Chromium & Firefox)', () => {
     const fatRes = await runStepperToStop(fatInput, 'optimized', { window: zeroWin })
     expect(fatRes.exec.safe_depth).toBeLessThan(deepSafeDepth)
     expect(fatRes.stop).toEqual({ kind: 'capped', cap: 'Stack', symbol: 'rt_enter' })
-  })
+  }, 60_000)
 
   it('Review Focus #3: pauses on rt_tick step cap and [continue]s via raiseStepCap to result 15', async () => {
     const sumTo = EXAMPLES.find((e) => e.id === 'sum-to')

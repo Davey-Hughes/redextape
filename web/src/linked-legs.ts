@@ -96,13 +96,13 @@ export const LINKED: {
      * The clause said while the TM leg's running focus — the construct its CURRENT δ-step belongs to,
      * `TmState.source_node` — names this SAME pinned construct right now (`link.ts`'s
      * `isCoincident`). "The moment the app exists to show" (`2026-08-10-plan5c-dual-focus-design.md`
-     * §4.3), and worth a word here because THE δ-TABLE HAS NO SIGNAL OF ITS OWN FOR IT.
-     * `.state-row.is-focus` landing on an already-`.is-linked` row does not combine into a third class
-     * the way the source pane's `.is-focus-coincident` does: both rules set `background` at equal
-     * specificity and `.is-focus` is declared second in `style.css`, so the focus wash replaces the
-     * pin's. `TmPane.setFocus` never scrolls either, so the row can be off-screen entirely. THIS LINE IS
-     * THEREFORE THE TM LEG'S ONE SIGNAL THAT NAMES THE COINCIDENCE — which is more weight than a status
-     * line usually carries, and the reason to think twice before dropping it.
+     * §4.3), and worth a word here because THE δ-TABLE HAS NO MARK OF ITS OWN FOR IT.
+     * A `.state-row` both `.is-linked` and `.is-focus` shows the two marks at once, the pin's ground and
+     * dashed edge and the focus's line under the state's name, or the strong mark on the current state's,
+     * but not a third that says they are one construct, as the source pane's `.is-focus-coincident` does.
+     * `TmPane.setFocus` never scrolls either, so the row can be off-screen entirely. THIS LINE IS THEREFORE
+     * THE TM LEG'S ONE SIGNAL THAT NAMES THE COINCIDENCE — which is more weight than a status line usually
+     * carries, and the reason to think twice before dropping it.
      *
      * `#link-status` IS A PLAIN `<div>` THAT ANNOUNCES NOTHING TO A SCREEN READER. This is its
      * SECOND live-updating job (its first is the pin's own answer, in `link-status.ts`'s `linkStatus`) — both are

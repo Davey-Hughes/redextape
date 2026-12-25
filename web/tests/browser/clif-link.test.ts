@@ -480,14 +480,15 @@ describe('linking through the CLIF view', () => {
       const focused = where(rows, (r) => r.focus)
       expect(focused).toEqual(where(rows, (r) => CONSTRUCT_PCS.includes(r.pc)))
       expect(focused).toHaveLength(7)
-      // WHAT THE USER SEES OF THE FOCUS: its bottom edge, composed into the row's `box-shadow`, which a row out of the
-      // focus does not have. Not its wash: every focused row here is linked too, and the link has a background of its
-      // own.
-      const edge = ' 0px -2px 0px'
+      // WHAT THE USER SEES OF THE FOCUS: the line under its name, which a row out of the focus does not have.
+      const underlined = async (row: number) => {
+        const name = (await scrollTo(clif(), 'clif', row)).querySelector('.row-name') as HTMLElement
+        return getComputedStyle(name).textDecorationLine
+      }
       const onFocus = where(rows, (r) => r.focus && !r.next)[0] as number
-      const plain = where(rows, (r) => !r.focus && !r.next)[0] as number
-      expect(getComputedStyle(await scrollTo(clif(), 'clif', onFocus)).boxShadow).toContain(edge)
-      expect(getComputedStyle(await scrollTo(clif(), 'clif', plain)).boxShadow).not.toContain(edge)
+      const plain = where(rows, (r) => !r.focus && !r.next && r.pc !== '')[0] as number
+      expect(await underlined(onFocus)).toBe('underline')
+      expect(await underlined(plain)).toBe('none')
     },
     CASE_MS,
   )

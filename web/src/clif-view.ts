@@ -84,10 +84,10 @@ function hasPcColumn(r: ClifRow): r is ClifRow & { readonly at: ClifAt } {
 }
 
 /**
- * The columns an Inst row's pc column takes at least, `.rxm-pc`'s `min-width` in `style.css`; a longer label widens
- * it. **IN EXACT, AN INST ROW'S INDENT COUNTS THE PC COLUMN'S WIDTH**, as Cranelift's counts the srcloc it prints there
- * and pads to the indent, so its text starts in the column Cranelift's does whatever the label's width, four to the
- * right of its block's header.
+ * The columns an Inst row's pc column takes at least, `.rxm-pc`'s `min-width` in `style.css`, and the least the rxm
+ * view's takes (`rxm-pane.ts`'s `--rxm-pc`); a longer label widens it. **IN EXACT, AN INST ROW'S INDENT COUNTS THE PC
+ * COLUMN'S WIDTH**, as Cranelift's counts the srcloc it prints there and pads to the indent, so its text starts in the
+ * column Cranelift's does whatever the label's width, four to the right of its block's header.
  */
 export const PC_COLUMNS = 5
 

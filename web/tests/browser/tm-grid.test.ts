@@ -59,6 +59,18 @@ describe('the rule table as a grid', () => {
     }
   })
 
+  it('holds a state’s name in the one element its marks are drawn on, and gives a rule row none', () => {
+    const states = rows().filter((r) => r.classList.contains('is-state'))
+    const rules = rows().filter((r) => r.classList.contains('is-rule'))
+    expect(states.length, 'precondition: a state drawn').toBeGreaterThan(0)
+    expect(rules.length, 'precondition: a rule drawn').toBeGreaterThan(0)
+    for (const row of states) {
+      const names = [...row.querySelectorAll('.state-cell > .row-name')]
+      expect(names.map((n) => n.textContent)).toEqual([row.textContent])
+    }
+    expect(rules.flatMap((r) => [...r.querySelectorAll('.row-name')])).toEqual([])
+  })
+
   it('says which state is current and which rule fires next', async () => {
     // At step 0, where a run opens (`History`), a rule fires next; at the frontier the machine sits in `halt`, where
     // none does.

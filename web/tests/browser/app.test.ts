@@ -1137,7 +1137,7 @@ describe('the app, end to end', () => {
       expect(first?.getBoundingClientRect().height).toBe(ROW_HEIGHT)
     })
 
-    it('highlights the current state and outlines the rule about to fire', async () => {
+    it('marks the current state and the rule about to fire', async () => {
       await settled(view, 'let x: Nat = 40; x + 2')
       await toNewest('tm')
       // `settled` waits for the run's result, after the TM leg's first fill, inside which this program's TM run ends:

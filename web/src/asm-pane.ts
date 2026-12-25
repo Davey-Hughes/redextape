@@ -19,7 +19,7 @@ import { watchIntent } from './clif-intent'
 import type { ControlState } from './controls'
 import type { LinkedPane } from './linked-legs'
 import { ListingPanel } from './listing-panel'
-import { appendTokens, tokenClass } from './listing-tokens'
+import { appendTokens, rowName, tokenClass } from './listing-tokens'
 import {
   callStackPanel,
   type HeapView,
@@ -368,6 +368,7 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
     const style = this.#listing.panel.body.style
     const shown = this.#shown
     if (shown === null) {
+      style.removeProperty('--mc-offset')
       style.removeProperty('--mc-pc')
       style.removeProperty('--mc-bytes')
       style.removeProperty('--mc-mnemonic')
@@ -376,6 +377,7 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
     }
     const { syntax, bytes } = asmDisplay(this.#display)
     const metrics = mcListingMetrics(shown.listing, syntax)
+    style.setProperty('--mc-offset', `${metrics.offsetCh}ch`)
     style.setProperty('--mc-pc', `${metrics.pcCh}ch`)
     if (bytes && metrics.bytesCh > 0) style.setProperty('--mc-bytes', `${metrics.bytesCh}ch`)
     else style.removeProperty('--mc-bytes')
@@ -527,7 +529,9 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
       span.textContent = text
       return span
     }
-    cell.append(part('mc-offset', line.offset), part('rxm-pc', line.pc))
+    const pc = part('rxm-pc', '')
+    pc.append(rowName(line.pc) ?? '')
+    cell.append(part('mc-offset', line.offset), pc)
     if (bytes) cell.append(part('mc-bytes', line.bytes))
 
     const instr = document.createElement('span')

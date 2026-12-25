@@ -2099,18 +2099,7 @@ button.view-title[aria-expanded="true"] {
   height: 24px;
   line-height: 24px;
   padding-inline: 0.5rem;
-  /* THE ROW MARKS SHARE ONE `box-shadow`, composed from a variable per state, so a row that is both the
-     current state and in the running focus shows both cues rather than whichever rule came last (Plan 7
-     part 1, spec §11). The transparent left border is the linked row's channel, reserved on every row so
-     marking one does not shift its text. The grid's active row is the third cue, drawn only while the grid
-     has the keyboard's focus, as the λ view's is. */
-  --row-bar: 0 0 transparent;
-  --row-edge: 0 0 transparent;
-  --row-active: 0 0 transparent;
-  box-shadow:
-    inset var(--row-bar),
-    inset var(--row-edge),
-    inset var(--row-active);
+  /* The linked row's channel, reserved on every row so marking one does not shift its text. */
   border-inline-start: 3px solid transparent;
 }
 /* A row's one grid cell holds its text, so the text's clipping lives here and not on the row. */
@@ -2122,11 +2111,23 @@ button.view-title[aria-expanded="true"] {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* ROOM FOR A MARKED NAME'S GROUND (`.row-name` below), or its outline in forced colours, which reach 2px out of the
+   name and which the cell would clip: the padding takes the cell's edge out past them, and the margin gives the width
+   back, so the text stays at the row's padding. Not `overflow-clip-margin`, which engines do not agree on. */
+.state-cell,
+.rxm-cell,
+.clif-cell,
+.asm-cell,
+.program-cell {
+  padding-inline-start: 2px;
+  margin-inline-start: -2px;
+}
+/* The grid's active row, drawn only while the grid has the keyboard's focus, as the λ view's is. */
 .state-table:focus-visible .state-row.is-active,
 .rxm-listing:focus-visible .rxm-row.is-active,
 .clif-listing:focus-visible .clif-row.is-active,
 .asm-listing:focus-visible .asm-row.is-active {
-  --row-active: 0 0 0 2px var(--focus-ring);
+  box-shadow: inset 0 0 0 2px var(--focus-ring);
 }
 /* A mark's words for a screen reader — "fires next" — as generated content, so they are read and are not the
    row's text; clipped away, so they are not seen. The λ view's marks do the same (`.term [data-marks]`). */
@@ -2173,8 +2174,12 @@ button.view-title[aria-expanded="true"] {
   color: color-mix(in oklab, var(--fg) 85%, var(--bg));
   text-overflow: ellipsis;
 }
+/* A NAME'S PART KEEPS THE ROOM THE CELLS KEEP ("ROOM FOR A MARKED NAME'S GROUND" above), and at its end too, since it
+   clips its text there as well. */
 .rule-name {
   grid-column: 1;
+  padding-inline: 2px;
+  margin-inline: -2px;
   font-weight: 600;
   color: inherit;
 }
@@ -2255,15 +2260,17 @@ button.view-title[aria-expanded="true"] {
   .rule-rest > .rule-when {
     flex-grow: 1e6;
   }
+  /* No column holds the name here, so the room at its end is its own, and the five characters are inside both. */
   .is-compact > .rule-name {
-    min-width: 5ch;
+    min-width: calc(5ch + 4px);
+    margin-inline-end: 0;
   }
 }
 
-/* A linked state block. Layered UNDER `.is-current` and `.is-next` below, which are about the run
-   rather than about the selection — a row can legitimately be both, and equal specificity means
-   SOURCE ORDER decides which background shows: this rule has to come first so those two, declared
-   after it, are the ones that win. */
+/* A linked state block. Layered UNDER the tint of the row that runs next ("WHERE A RUN IS" below), which is about the
+   run rather than about the selection — a row can legitimately be both, and equal specificity means SOURCE ORDER
+   decides which background shows: this rule has to come first so the tint, declared after it, is the one that wins.
+   The dashed edge still shows there. The run's other marks are on a row's name and leave this ground showing. */
 .state-row.is-linked,
 .rxm-row.is-linked,
 .clif-row.is-linked,
@@ -2273,47 +2280,11 @@ button.view-title[aria-expanded="true"] {
   border-inline-start-color: var(--link-edge);
 }
 
-/* The RUNNING FOCUS on the delta table and the rxm listing: the first row of a state, which `state-table.ts`'s
-   `focusedRows` marks, and the instructions an rxm view marks, for whichever construct
-   `TmState.source_node` or `RxmState.source_node` names as the current step's own (set by the draw pass
-   `draw.ts`'s `createDraw` builds). SAME HUE AS `.is-focus-exact`/`.term .is-contractum` (`--tok-operator`)
-   — the views' "what the current step is working on" read as one system rather than independently
-   invented ones.
-
-   LAYERED BETWEEN `.is-linked` AND `.is-current`/`.is-next` BELOW, same reasoning as the comment on
-   `.is-linked` above: a row can legitimately be linked, focused, AND the machine's own current row all
-   at once, and equal specificity means source order decides which background shows. `.is-current`/
-   `.is-next` — the run's literal position — must still win, so they stay declared after this.
-
-   ITS CUE IS THE BOTTOM EDGE, composed through `--row-edge` so it survives beside the current row's bar. */
-.state-row.is-focus,
-.rxm-row.is-focus,
-.clif-row.is-focus,
-.asm-row.is-focus {
-  background: color-mix(in oklab, var(--tok-operator) 22%, var(--bg));
-  --row-edge: 0 -2px 0 var(--tok-operator);
-}
-
 .state-row,
 .rxm-row,
 .clif-row,
 .asm-row {
   cursor: pointer;
-}
-
-/* NO `--accent-soft` IN THE PALETTE: mixed from `--accent` rather than added to it, because this is one
-   feature's highlight, and PR #20's whole point was a palette that does not say everything twice. Both
-   operands are `light-dark()`, so the mix is theme-aware without a second declaration. */
-.state-row.is-current {
-  background: color-mix(in oklab, var(--accent) 14%, var(--bg));
-  --row-bar: 3px 0 0 var(--accent);
-}
-
-/* THE NEXT RULE — `TmState.rule`, the rule about to fire (Plan 7 part 4 spec §9.3). */
-.state-row.is-next {
-  background: color-mix(in oklab, var(--accent) 24%, var(--bg));
-  outline: 1px solid var(--accent);
-  outline-offset: -1px;
 }
 
 /* The construct a click linked, echoed in the source pane. Distinct from `.decline`, which is a
@@ -2336,7 +2307,7 @@ button.view-title[aria-expanded="true"] {
 
    A THIRD HUE, not `--accent` (already `.decline`) or `--tok-nat` (already `.linked`/`--link-edge`):
    mixed from `--tok-operator`, matching how `--link-bg`/`--link-edge` were themselves mixed from an
-   existing token colour rather than a new one — `--accent-soft`'s comment above has why, and this does
+   existing token colour rather than a new one — `--accent-soft`'s comment below has why, and this does
    not reopen it. Both operands are `light-dark()`, so every rule below is theme-aware without a second
    declaration for `:root[data-theme="dark"]`.
 
@@ -3095,8 +3066,9 @@ main {
   color: var(--accent);
   cursor: default;
 }
+/* Five characters in, past the room every cell keeps for a name's ground. */
 .program-row.is-steps .program-cell {
-  padding-inline-start: 5ch;
+  padding-inline-start: calc(5ch + 2px);
   gap: var(--space-1);
 }
 .program-step.is-now {
@@ -3108,10 +3080,6 @@ main {
   background: var(--link-bg);
   border-inline-start-style: dashed;
   border-inline-start-color: var(--link-edge);
-}
-.program-row.is-current {
-  background: color-mix(in oklab, var(--accent) 14%, var(--bg));
-  box-shadow: inset 3px 0 0 var(--accent);
 }
 .program-scroll:focus-visible .program-row.is-active {
   outline: 2px solid var(--focus-ring);
@@ -3171,10 +3139,6 @@ main {
   background: var(--link-bg);
   border-style: dashed;
   border-color: var(--link-edge);
-}
-.program-box.is-current {
-  background: color-mix(in oklab, var(--accent) 14%, var(--bg));
-  box-shadow: inset 3px 0 0 var(--accent);
 }
 
 /* **ON A LEVEL NARROWER THAN 14REM, A PHONE'S, THE ROWS TAKE ITS WIDTH, AND THE RUNTIME COLUMN LIES PAST IT, A SIDEWAYS
@@ -3280,11 +3244,6 @@ main {
   background: var(--link-bg);
   border-style: dashed;
   border-color: var(--link-edge);
-}
-.local-node.is-current {
-  background: color-mix(in oklab, var(--accent) 14%, var(--bg));
-  box-shadow: inset 3px 0 0 var(--accent);
-  font-weight: 600;
 }
 .local-node:focus-visible {
   outline: 2px solid var(--focus-ring);
@@ -3569,6 +3528,11 @@ main {
   min-width: 5ch;
   color: var(--fg-dim);
 }
+/* `--rxm-pc` IS THE LISTING'S LONGEST PC AND A GAP, which `rxm-pane.ts` sets on the panel's box. The clif and asm views
+   leave a gap of their own (`clifLeads`, `mcListingMetrics`). */
+.rxm-row .rxm-pc {
+  min-width: var(--rxm-pc, 5ch);
+}
 .rxm-mnemonic {
   display: inline-block;
   min-width: 7ch;
@@ -3612,11 +3576,12 @@ main {
 .asm-cell.is-function {
   font-weight: 600;
 }
-/* EMITTED MACHINE-CODE ROWS (`asm-pane.ts`): an offset, dynamic pc/bytes columns, an aligned mnemonic and
-   instruction span, and the function a relocation fills in after it. */
+/* EMITTED MACHINE-CODE ROWS (`asm-pane.ts`): dynamic offset, pc and bytes columns, an aligned mnemonic and
+   instruction span, and the function a relocation fills in after it. The offset's column keeps a gap after the longest,
+   so a marked name's ground stays off its last digit. */
 .mc-offset {
   display: inline-block;
-  min-width: 6ch;
+  min-width: var(--mc-offset, 6ch);
   color: var(--fg-dim);
 }
 .asm-pane {
@@ -3671,15 +3636,89 @@ main {
 .asm-notice.is-error {
   color: var(--error);
 }
-/* THE INSTRUCTION ABOUT TO RUN: the rule table's current-row bar and next-rule outline together, since for rxm the
-   two are one row. Its words, "runs next", are the cell's generated content. */
+/* WHERE A RUN IS, THE SAME IN EVERY VIEW: a faint tint on the row that runs next, the strong colour on its name alone
+   (`.row-name`), and a line under the names of the running construct's other rows. Those rows take no tint, so
+   the one that runs next stands out among them. In llvm the tint is on every line of the instruction about to run:
+   each is `.is-current`, and the one that opens its block is `.is-next` too, so one label is marked. AFTER THE
+   `.is-linked` RULES, whose specificity is the same, so the tint and a box's strong ground show over a pin's.
+
+   NO `--accent-soft` IN THE PALETTE: mixed from `--accent` rather than added to it, because this is one feature's
+   highlight. Both operands are `light-dark()`, so the mix is theme-aware without a second declaration. */
+.state-row.is-next,
 .rxm-row.is-next,
 .clif-row.is-next,
-.asm-row.is-next {
-  background: color-mix(in oklab, var(--accent) 24%, var(--bg));
-  outline: 1px solid var(--accent);
-  outline-offset: -1px;
-  --row-bar: 3px 0 0 var(--accent);
+.clif-row.is-current,
+.asm-row.is-next,
+.program-row.is-current {
+  background: color-mix(in oklab, var(--accent) 9%, var(--bg));
+}
+/* A MARKED NAME'S TEXT IS MIXED TOWARD `CanvasText`, black in light and white in dark, because `--fg` alone falls under
+   the 4.5:1 text floor in the default palette, on the strong mark's ground and on a pinned row's; `marks.test.ts` holds
+   every palette to it. */
+.row-name,
+.program-box.is-current,
+.local-node.is-current {
+  --name-text: color-mix(in oklab, var(--fg) 85%, CanvasText);
+  --name-ground: color-mix(in oklab, var(--accent) 26%, var(--bg));
+}
+/* THE STRONG MARK, on the name of the row that runs next and of the rule table's current state, whose row has the tint
+   only where it runs next too. ITS 2PX ROUND THE NAME ARE A SHADOW, SO IT TAKES NO ROOM AND MOVES NO TEXT; the cells
+   keep that room at its left. */
+.is-next .row-name,
+.state-row.is-current .row-name,
+.program-row.is-current .row-name {
+  background: var(--name-ground);
+  box-shadow: 0 0 0 2px var(--name-ground);
+  border-radius: 2px;
+  color: var(--name-text);
+  font-weight: 600;
+}
+/* THE STATE DIAGRAM'S CURRENT BOXES ARE A NAME'S SIZE, so each takes the strong mark whole, and its text one colour: a
+   count's own and a warning's fall under the text floor on that ground. */
+.program-box.is-current,
+.local-node.is-current {
+  background: var(--name-ground);
+  color: var(--name-text);
+  font-weight: 600;
+}
+.program-box.is-current > :is(.program-count, .program-warn) {
+  color: inherit;
+}
+/* THE RUNNING FOCUS: the rows of the construct the current step belongs to (`draw.ts`'s `createDraw`), in the rule
+   table each state's first row alone (`state-table.ts`'s `focusedRows`). SAME HUE AS `.is-focus-exact` and
+   `.term .is-contractum`, so the views' "what the current step is working on" read as one system. A LINE AND NO
+   GROUND, so a pinned row's ground shows; `text-decoration`, not a shadow, so forced colours keep it. THE LINE IS THE
+   MARK, so it stays whole under a descender, where Firefox would break it at the p of `pc22`. A row the run is at takes
+   the blue marks alone. */
+.is-focus:not(.is-next, .is-current) .row-name {
+  color: var(--name-text);
+  font-weight: 600;
+  text-decoration: underline solid var(--tok-operator) 2px;
+  text-decoration-skip-ink: none;
+  text-underline-offset: 0.2em;
+}
+/* FORCED COLOURS DROP GROUNDS AND SHADOWS, so what they would leave unmarked is outlined: the marked name, and the
+   whole row where there is no name, whose one mark is the tint. A box has its border, and keeps its outline for
+   the keyboard's focus. AN LLVM INSTRUCTION'S OTHER LINES ARE THE EXCEPTION: they lose their tint, and its outlined
+   label still says where the run is. */
+@media (forced-colors: active) {
+  .is-next .row-name,
+  .state-row.is-current .row-name,
+  .program-row.is-current .row-name {
+    outline: 1px solid Highlight;
+    outline-offset: 1px;
+  }
+  .state-row.is-next:not(:has(.row-name)),
+  .rxm-row.is-next:not(:has(.row-name)),
+  .clif-row.is-next:not(:has(.row-name)),
+  .asm-row.is-next:not(:has(.row-name)) {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+  .program-box.is-current,
+  .local-node.is-current {
+    border-color: Highlight;
+  }
 }
 
 /* THE WORD ON A RUN'S RESULT MARK, after the value it marks: smaller than the value, so the value stays what is read

@@ -1,6 +1,7 @@
+import { PC_COLUMNS, pcColumn } from './clif-view'
 import type { ControlState } from './controls'
 import { ListingPanel } from './listing-panel'
-import { appendTokens, tokenClass } from './listing-tokens'
+import { appendTokens, rowName, tokenClass } from './listing-tokens'
 import {
   callStackPanel,
   type HeapView,
@@ -144,10 +145,20 @@ export class RxmPane extends MachineViewChrome {
   setProgram(p: RxmProgram | null): void {
     this.#program = p
     this.#listing.setSource(p)
+    this.#setPcColumn(p?.listing.length ?? 0)
     this.#values.forget()
     this.#heap.forget()
     this.#frame = null
     this.#draw()
+  }
+
+  /**
+   * Give the pc column the room of the last of `instrs` pcs, the longest, and a gap that keeps a marked name's ground off
+   * the mnemonic: one width for the whole listing, so its mnemonics stay in line from `pc99` to `pc100`.
+   */
+  #setPcColumn(instrs: number): void {
+    const columns = Math.max(PC_COLUMNS, pcColumn(Math.max(instrs - 1, 0)).length + 1)
+    this.#listing.panel.body.style.setProperty('--rxm-pc', `${columns}ch`)
   }
 
   /** Mark the instructions a link pinned: `ListingPanel.setLink`. */
@@ -192,7 +203,9 @@ export class RxmPane extends MachineViewChrome {
   /** An instruction's row in the listing, which reads `pc5  jz  r1, else2`. */
   #fillInstr(at: number, cell: HTMLElement): void {
     const { mnemonic, operands } = instrParts(this.#program?.listing[at] ?? '')
-    const pc = this.#span('rxm-pc', `pc${at}`)
+    const pc = document.createElement('span')
+    pc.className = 'rxm-pc'
+    pc.append(rowName(`pc${at}`) ?? '')
     const m = document.createElement('b')
     m.className = `rxm-mnemonic ${tokenClass('mnemonic')}`
     m.textContent = mnemonic
@@ -213,12 +226,5 @@ export class RxmPane extends MachineViewChrome {
       { kind: 'punct', text: ':' },
     ])
     cell.append(label)
-  }
-
-  #span(className: string, text: string): HTMLSpanElement {
-    const el = document.createElement('span')
-    el.className = className
-    el.textContent = text
-    return el
   }
 }
