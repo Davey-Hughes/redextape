@@ -337,10 +337,10 @@ at the alias, so the editor leads from the error to the declaration.
 An alias's type is copied where it is used, so each copy is priced first. The copies one target makes share
 `MAX_INSTANTIATION_WORK` nodes, every copy in the program, its discarded code included, draws on
 `MAX_FIELD_TYPE_WORK` more, and none may nest deeper than `MAX_PARSE_DEPTH`, which a written type may reach.
-The price is redextape's alone: an rxC or rxML target is copied as it is. An alias whose type was refused
-gives each use a fresh type, so it is one error. One that names an alias refused for its size is refused with
-it and has no error of its own, and the budget that every use shares is reported once, at the use that ran
-past it.
+The price is redextape's alone: an rxC target is checked only for its depth, and rxML's parser has already
+priced its own. An alias whose type was refused gives each use a fresh type, so it is one error. One that
+names an alias refused for its size is refused with it and has no error of its own, and the budget that
+every use shares is reported once, at the use that ran past it.
 
 The lexer refuses a number larger than any `Nat` and gives its token no value, so no later step can take
 another number for it: the parser reads `_` for it in a pattern and an error node in an expression.
@@ -412,7 +412,8 @@ the enclosing depth limit, including targets in `for` clauses; a read's members 
 deepest level its receiver reached, so chains under parentheses add up. A typedef's name counts the
 levels its type would written out, so a chain of typedefs that name each other can't nest a type deeper
 than `list<…>` can. A type named by its tag is charged none where it is written, so a chain through tags
-that nothing declares can, and one that is long enough overflows the stack in type checking.
+that nothing declares gets past the parser, which reports the tags. The type checker holds that chain to the
+same limit: it leaves a use that would nest deeper to inference, without a message of its own.
 
 ### rxML
 

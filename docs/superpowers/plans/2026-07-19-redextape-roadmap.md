@@ -61630,3 +61630,48 @@ Fixes to the command line's file writes and to the `.tm` parsers, from one exter
 - **No write is synced to disk.** The rename protects a file from a killed process and not from a system crash. A sync
   for each file made formatting 400 files take 6.5 s, against 0.02 s without.
 - **A symbolic `.tm` file and an `.rxm` listing still build the navigation index,** which `run` and `fmt` don't use.
+
+#### THE TYPE CHECKER LIMITS HOW DEEP AN rxC TYPEDEF NESTS (2026-12-25 UTC, branch `rxc-typedef-depth`, branched from `main` at `ed54c778` (#363), rebased onto `00839ff7` (#366))
+
+Closes what #359 left open as "A long chain of undeclared tags overflows the stack in type checking".
+
+- **The cause.** `typedef list<struct t0> t1;` and so on, with no `struct tN` declared, nests a type one list deeper with
+  each typedef. The parser reports the tags, and charges a type's levels only where a typedef is written by its name.
+  Where the file declares a struct, the type checker runs before the parse errors are looked at, and it copied a
+  typedef's whole type at every use. A copy recurses once a level, and all the copies together grow with the square of
+  the chain, which #359's entry didn't say.
+- **The fix.** `Infer::alias_type` checks an rxC typedef's type with `reserve_alias`, which #363 added for redextape,
+  before it copies it. A use that would nest deeper than `MAX_PARSE_DEPTH` is left to inference and adds no message,
+  because the parser has already reported the tags such a chain needs.
+- **Depth only.** An rxC typedef can only nest lists, so its depth bounds its size. redextape's limit on what all of a
+  program's uses copy would refuse valid rxC files. rxML is left alone, as its parser prices every abbreviation first.
+
+##### WHAT IT MEASURED
+
+`redextape run` in a release build, on a chain in a file that declares a struct:
+
+| Stack | Typedefs | Before | After |
+|---|---|---|---|
+| 1 MiB | 5,000 | 1.5 GiB | 55 MiB |
+| 1 MiB | 5,500 | stack overflow | 60 MiB |
+| 2 MiB | 11,000 | stack overflow | 115 MiB |
+| 8 MiB | 12,000, in 400 KB | 8.6 GiB, 6.2 s | 126 MiB, 0.8 s |
+
+"Before" was measured at `99f56fc5` (#360). `MAX_TOKENS` refuses the file by 14,000 typedefs.
+
+##### GATE
+
+- Three new tests. A chain of 6,000 is analyzed, indexed and hovered on a 1 MiB stack; it aborts without the fix. Two
+  chains of 299 lists, the most a typedef can stand for, still mismatch when only what they hold differs. A file that
+  uses a typedef of 298 lists 1,000 times is accepted.
+- Three deliberate breaks each failed one of those tests and no other in the file: no limit, a limit two levels lower,
+  and redextape's limit on all uses.
+- The checker before and after gave the same diagnostics, values and hovers on 16,810 generated files. 7,394 of them had
+  no diagnostic, 3,915 ran to a value and 1,682 had a type mismatch. As a control, a limit of 200 levels changed the
+  diagnostics of 6 files in 2,937.
+
+##### WHAT IS LEFT
+
+- The parser still accepts such a chain without a word about its depth. Its tags are the errors to fix, and a chain
+  whose tags are declared can't be written, since a typedef and a struct can't share a name unless the typedef names
+  that struct.

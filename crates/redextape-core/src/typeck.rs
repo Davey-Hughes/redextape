@@ -123,8 +123,8 @@ struct Decls {
     /// Each rxC `enum` tag, a name for `Int` wherever a type is written.
     enums: HashSet<String>,
     /// Each type alias's name and the type it stands for wherever a type is written. A variable in one is a
-    /// part that was refused and reported, and each use of redextape's takes a fresh one there; `REFUSED_ALIAS`
-    /// is an alias refused whole.
+    /// part that was refused and reported, or that nests an rxC type too deep, and each use of redextape's takes a
+    /// fresh one there; `REFUSED_ALIAS` is an alias refused whole.
     aliases: HashMap<String, Ty>,
     /// What the declarations left of `Infer::alias_type_work`, which `infer_program`'s runs start from. A library
     /// file, which `fn_schemes` reads, declares no alias.
@@ -2254,12 +2254,20 @@ impl<'a> Infer<'a> {
     }
 
     /// The alias `name`, used at `at`, `depth` levels inside a written type: a copy of what it stands for.
-    /// redextape's is priced before it is made; another front-end's is copied as it is.
+    /// redextape's is priced before it is made, and rxML's parser has priced its own. An rxC typedef can only nest
+    /// lists, so its depth bounds its size: a use that would nest deeper than the parser lets a type is left to
+    /// inference. In a program only a chain through tags that nothing declares gets that far, and the parser has
+    /// reported those.
     fn alias_type(&mut self, name: &str, at: Span, depth: usize) -> Ty {
         let decls = Rc::clone(&self.decls);
         let target = decls.aliases.get(name).unwrap_or(&REFUSED_ALIAS);
-        if self.language != Language::Redextape {
-            return target.clone();
+        match self.language {
+            Language::Redextape => {}
+            Language::C => {
+                let mut unmetered = usize::MAX;
+                return if reserve_alias(target, depth, &mut unmetered) { target.clone() } else { self.fresh() };
+            }
+            Language::Ml => return target.clone(),
         }
         let Some(work) = self.alias_type_work else { return self.fresh() };
         let cap = work.min(MAX_INSTANTIATION_WORK);

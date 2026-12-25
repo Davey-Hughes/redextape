@@ -295,8 +295,8 @@ fn too_deep(src: &str) -> usize {
 }
 
 /// A chain of typedefs, each a list of the one before, is charged the levels its type has written out:
-/// each is read at 298 levels in a declaration and refused once at 299. Uncharged, the type checker,
-/// which walks a type by recursion, would meet one as deep as the program is long.
+/// each is read at 298 levels in a declaration and refused once at 299. Uncharged, one deeper than
+/// the type checker's own limit would be left to inference, and nothing would say so.
 #[test]
 fn a_typedef_costs_the_levels_of_the_type_it_stands_for() {
     let written =
@@ -309,6 +309,60 @@ fn a_typedef_costs_the_levels_of_the_type_it_stands_for() {
         assert_eq!((too_deep(&written(n)), too_deep(&chained(n))), (refusals, refusals), "{n} levels");
     }
     assert_eq!(value(&chained(298)), Ok(Value::Int(0)));
+}
+
+/// The deepest type a typedef can stand for, 299 lists, is told from another that differs only at its innermost item.
+/// Left to inference, it would match the other and the mismatch would go unreported. Both uses are parameters, as a
+/// local can hold only 298.
+#[test]
+fn a_typedef_at_the_depth_limit_keeps_its_innermost_type() {
+    let chain = |name: &str, innermost: &str| {
+        let links: String = (0..299).map(|i| format!("typedef list<{name}{i}> {name}{}; ", i + 1)).collect();
+        format!("typedef {innermost} {name}0; {links}")
+    };
+    let program = |innermost: &str| {
+        let chains = chain("t", "nat") + &chain("u", innermost);
+        format!(
+            "{chains}int f(t299 x) {{ return length(x); }} int g(u299 y) {{ return f(y); }} int main() {{ return 0; }}"
+        )
+    };
+    assert_eq!(value(&program("nat")), Ok(Value::Int(0)));
+    let refused = value(&program("bool")).unwrap_err();
+    assert!(refused.starts_with("type mismatch: "), "{refused}");
+}
+
+/// A typedef of 298 lists is read at each of 1,000 uses, which hold more levels together than all of a redextape
+/// program's uses of its aliases may.
+#[test]
+fn a_deep_typedef_is_read_however_often_it_is_used() {
+    let links: String = (0..298).map(|i| format!("typedef list<t{i}> t{}; ", i + 1)).collect();
+    let params: String = (0..9).map(|i| format!("t298 p{i}, ")).collect();
+    let uses: String = (0..100).map(|i| format!("int f{i}({params}t298 x) {{ return length(x); }} ")).collect();
+    let src = format!("typedef nat t0; {links}{uses}int main() {{ return 0; }}");
+    assert_eq!(reported(&src), []);
+}
+
+/// A chain of typedefs, each a list of the one before by its tag, is checked to an end on a 1 MiB stack, where the
+/// file holds a struct. The parser charges a tag that nothing declares no levels, so the type checker is what keeps
+/// the chain from nesting a type as deep as the file is long. The file reports its tags, the first hundred by name, and
+/// nothing about the depth.
+#[test]
+fn a_long_chain_of_typedefs_through_undeclared_tags_is_checked_on_a_small_stack() {
+    const LINKS: usize = 6000;
+    let links: String = (0..LINKS).map(|i| format!("typedef list<struct t{i}> t{}; ", i + 1)).collect();
+    let src = format!("struct s {{ struct t{LINKS} m; }}; typedef nat t0; {links}nat main() {{ return 1; }}");
+    let last = src.rfind(&format!("t{LINKS};")).unwrap();
+    let checked = std::thread::Builder::new().stack_size(1 << 20).spawn(move || {
+        let index = binder::nav(Language::C, &src).unwrap();
+        let title = hover::source(Language::C, &src, last, Some(&index)).map(|answer| answer.title);
+        (reported(&src), title)
+    });
+    let (diags, title) = checked.unwrap().join().unwrap();
+    let undeclared = |i: usize| (format!("no `struct t{i}` is declared"), format!("t{i}"));
+    let mut want: Vec<_> = std::iter::once(LINKS).chain(0..99).map(undeclared).collect();
+    want.push((format!("{} further parse errors not reported", LINKS - 99), String::new()));
+    assert_eq!(diags, want);
+    assert_eq!(title, Some(format!("typedef list<struct t{}> t{LINKS}", LINKS - 1)));
 }
 
 /// A member chain costs the same read from a typedef's parameter, and in a declaration's second value, as
