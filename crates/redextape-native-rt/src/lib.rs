@@ -12,8 +12,8 @@
 //! `link-names` feature, on by default, every `rt_*` function below is `#[unsafe(no_mangle)]` so its
 //! linker symbol is the literal name (`rt_cons`, `rt_head`, …) rather than a mangled Rust symbol —
 //! required for the staticlib case, and for no other: the JITs bind each function by address. A
-//! `no_mangle` function is exported from every `cdylib` that links the crate, so `redextape-clif`,
-//! which calls the runtime from Rust in a wasm32 build, turns the feature off.
+//! `no_mangle` function is exported from every `cdylib` that links the crate, so `redextape-clif` and
+//! `redextape-llvm`, which call the runtime from Rust in a wasm32 build, turn the feature off.
 
 // Test code is exempt from `pedantic`, for the reason `clippy.toml` gives for the
 // unwrap/expect/panic set: an assertion is a deliberate panic, and a probe that casts a `u64` step

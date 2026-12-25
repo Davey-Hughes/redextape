@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest'
  * but a `#[unsafe(no_mangle)]` function is exported from every `cdylib` its crate is linked into, so the runtime's
  * `link-names` feature, which only the AOT staticlib needs, must stay off in this build. It is on by default, and
  * `redextape-clif` turns it off. Any new path from this build to the runtime with its default features, such as
- * `redextape-native`'s JIT features, would turn it back on with every Rust build green.
+ * a dependency on `redextape-native-rt` that does not turn them off, would turn it back on with every Rust build green.
  */
 
 const WASM = fileURLToPath(new URL('../../../pkg-clif/redextape_clif_wasm_bg.wasm', import.meta.url))

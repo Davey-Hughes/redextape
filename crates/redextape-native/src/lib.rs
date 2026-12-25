@@ -62,6 +62,8 @@ mod codegen_snapshots;
 #[cfg(feature = "cranelift")]
 pub mod jit;
 #[cfg(feature = "ll")]
+mod ll_inst;
+#[cfg(feature = "ll")]
 mod ll_text;
 #[cfg(feature = "llvm")]
 pub mod llvm;
@@ -71,7 +73,9 @@ mod lower;
 pub mod measure;
 #[cfg(feature = "clif")]
 mod module_free;
-#[cfg(any(feature = "clif", feature = "llvm", feature = "ll"))]
+#[cfg(feature = "step")]
+mod rt_calls;
+#[cfg(any(feature = "clif", feature = "llvm", feature = "ll", feature = "step"))]
 mod rt_imports;
 #[cfg(any(feature = "clif", feature = "llvm", feature = "ll"))]
 pub mod shared;
@@ -79,13 +83,17 @@ pub mod shared;
 #[cfg(feature = "cranelift")]
 pub use aot::{LinkOptions, LinkerChoice, emit_object, link_executable};
 #[cfg(feature = "ll")]
+pub use ll_inst::{Intrinsic, LlBlock, LlBlockKind, LlBody, LlInst, LlOperand, LlPart, LlPred, ValueId};
+#[cfg(feature = "ll")]
 pub use ll_text::{LlFunction, LlLine, LlModule, llvm_text};
 #[cfg(feature = "clif")]
 pub use module_free::{
     CodeRange, CodeReloc, Listing, MachineFunction, build_clif, build_listing, isa_free_config, machine_code,
     machine_function, machine_isa,
 };
-#[cfg(feature = "clif")]
+#[cfg(feature = "step")]
+pub use rt_calls::{answer, refusal};
+#[cfg(any(feature = "clif", feature = "ll", feature = "step"))]
 pub use rt_imports::RtFn;
 #[cfg(any(feature = "clif", feature = "ll"))]
 pub use shared::decline_reason;

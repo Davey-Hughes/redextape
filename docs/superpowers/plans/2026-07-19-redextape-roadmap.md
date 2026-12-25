@@ -61494,3 +61494,80 @@ The deliberate breaks ran on `653eca81`, before the last rebase. #363 changes no
   then all of it is tinted.
 - **A symbolic rule's text in Material light reads 3.92:1 on the page,** as #362 has it, and 3.45:1 on the tint. On the
   24% ground that a next rule had before, it read 2.80:1.
+
+#### THE LLVM IR RUNS A STEP AT A TIME IN RUST (2026-12-24 to 2026-12-25 UTC, branch `llvm-stepper`, branched from `main` at `03fe722b` (#361), rebased onto `653eca81` (#362), `ed54c778` (#363) and `1efd5f63` (#364))
+
+The first of two pull requests that let the llvm view follow a run. This one runs the module the view lists, one
+instruction per step, and offers the run from `pkg-llvm`. The view does not use the stepper yet: nothing on the site
+changes, and the llvm pane still follows rxm's pc.
+
+##### WHAT LANDED
+
+- **The writer builds instruction values.** `ll_text.rs` pushes an `LlInst` for each instruction and prints the line
+  from it, so what a stepper runs and what the view lists cannot part. `ll_inst.rs` holds the types. No snapshot
+  changed.
+- **The runtime-call rules have one copy.** `redextape_native::rt_calls`, behind the `step` feature, says what each
+  `rt_*` call does to a `Runtime`, which cap refuses it and which tag its answer carries. clif's stepper reads it from
+  there too. `redextape-native` no longer turns on `redextape-native-rt`'s default `link-names`, so no browser package
+  exports the runtime's bare names. The comment in `web/tests/node/clif-exports.test.ts` gave `redextape-native`'s JIT
+  features as a way for those names to come back; it now gives a dependency that leaves the runtime's default features
+  on.
+- **The stepper.** `redextape_llvm::Stepper` runs those values, with `Runtime` answering the runtime calls. It ends
+  where the JIT does over the 81 snapshot programs, at the default caps and at tight ones, and over random programs. A
+  frame holds its slots and one rxm instruction's temporaries, 24 bytes each against `caps.mem`, so `measure-box30000`
+  finishes, which clif's stepper stops for frame memory. Compiled code has no such cap, so a deep run of a wide
+  function can stop here and finish there: at the default caps, a function with more than 26 slots and temporaries
+  meets it before the 100,000 calls the stack cap allows. Compiled code has a bound the steppers lack, the depth its
+  native stack holds of the program's widest function, which is under 100,000 from 94 registers up. So a run under a
+  raised `caps.mem`, or of a narrow function in a program with one that wide, can stop there and finish here.
+- **What a view reads.** `LlvmState` is one step cut to a window: the line, the temporaries, the slots with their tags
+  and whether anything has written them, the frames, the heap, and the returned value's cells. `LlvmProgram::setups`
+  says where each function's setup is, for the view that will treat it as one step.
+- **The leg and the class.** `LlvmLeg` pairs a cursor with a scout, as `ClifLeg` does, and `pkg-llvm` exports it as
+  `LlvmSession` beside `llvmIr`, which is unchanged.
+- **The comment budgets.** `scripts/comment-budget.json` raises `redextape-llvm-wasm` from 0.2727 to 0.3621:
+  `LlvmSession` and its imports add 30 comment lines to 42 of code. `redextape-clif`'s goes from 0.1756 to 0.1589, its
+  share now. Moving the call rules out did not lower that share, which was 0.1579 before; the old budget
+  only had room to spare.
+
+##### GATE
+
+Every run and count below is from the branch while it stood on `03fe722b`, so none includes the tests `main` has gained
+since.
+
+- **Before its review's fixes** the branch passed the gate. `scripts/check-all.sh --no-llvm --no-browser` exited 0, with
+  4,275 workspace tests passing and 40 slow ones skipped, and 3,104 in `redextape-core` with its TypeScript bindings and
+  34 skipped. `scripts/check-all.sh --llvm-only` passed 327, 55, 70 and 54 tests on LLVM 23.1.7. The last run is new:
+  `redextape-llvm`'s, which holds the stepper to LLVM's JIT. `cargo test --release -p redextape-llvm -- --ignored`
+  passed both slow tests, over the five `measure-` programs.
+- **The whole gate did not run again before the first rebase.** With the review's fixes in, the same legs listed 4,284
+  tests with 40 skipped, 3,104 with 34 skipped, and 327, 55, 71 and 60.
+- **With the review's fixes in,** the two crates whose Rust code they change beyond comments passed their tests:
+  `redextape-native` 216 with its default features, 29 with `ll,step` and 71 with `llvm,ll`; `redextape-llvm` 58, and
+  60 with `llvm-jit`, the two slow ones skipped each time. Clippy passed on both with their default features, and on
+  `redextape-llvm` with `llvm-jit`. The `llvm-jit` tests run the signed programs, the unsigned comparisons, every
+  faulting instruction and the snapshot programs through LLVM's JIT and through the stepper, the five `measure-`
+  programs at the tight caps only.
+- With `pkg`, `pkg-clif` and `pkg-llvm` built from that code, biome, the typecheck and the 31 tests of
+  `clif-exports.test.ts`, `llvm-exports.test.ts` and `llvm-package.test.ts` passed. `llvm-exports.test.ts` finds no
+  `rt_*` name in `pkg-llvm`, and calls every method of an `LlvmSession` built from `clifInput()`.
+- Thirty-three deliberate breaks, one at a time, each failed one of those tests: three in the writer, ten in
+  the runtime call rules, eleven in the stepper, five in its state and its leg, two in the names `LlvmSession` exports
+  and two in the programs the tests run. Seventeen earlier ones, in the writer, the stepper, its state and leg, how a
+  call names its callee and the runtime's features, each failed a test before the review's fixes and were not repeated.
+
+##### THE PACKAGE'S SIZE
+
+| `redextape_llvm_wasm_bg.wasm` | plain | `gzip -9` |
+|---|---|---|
+| at `03fe722b` | 161,721 bytes | 63,705 bytes |
+| here, before the review's fixes | 331,034 bytes | 124,230 bytes |
+
+Both were built on one machine, with `wasm-pack` 0.15.1 and, by that build's notes, `wasm-opt` 130. The growth is the
+stepper, the leg, and the decoder and printer of the run's value. With the review's fixes in, still before the first
+rebase, the package was 331,656 bytes, 124,863 with `gzip -9`. That build was on another machine, with `wasm-pack`
+0.15.2 and `wasm-opt` 134, so the difference from the row above is not the fixes' alone.
+
+##### WHAT THIS DID NOT CLOSE
+
+- The llvm view still follows rxm, and does so until the second pull request.

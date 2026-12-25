@@ -639,10 +639,10 @@ fn tm_decline_reason(e: &tm::LowerError) -> String {
     }
 }
 
-/// What the CLIF package builds its leg from: the program the rxm cursor runs, the program's type, which its end
-/// value is decoded by, the caps `compile` ran the program under, and the source language its end value prints in.
-/// Borrowed, because it exists only to be serialised on its way to the other wasm module, and `redextape-clif`
-/// reads these fields back by name.
+/// What the CLIF, LLVM and machine code packages build a leg from: the program the rxm cursor runs, its type, which
+/// its end value is decoded by, the caps `compile` ran it under, and the source language its end value prints in.
+/// Borrowed, because it exists only to be serialised on its way to another wasm module, where `redextape-clif`,
+/// `redextape-llvm` and `redextape-mc` each read these fields back by name.
 #[derive(serde::Serialize)]
 pub struct ClifInputRef<'a> {
     pub program: &'a Program,
@@ -1608,11 +1608,11 @@ impl Session {
         self.rxm_value_for(key)
     }
 
-    /// The rxm leg's program, the program's type and language and the caps `compile` ran it under, for the CLIF
-    /// package; `None` when the rxm leg is absent, since a program that did not lower has no `Program` to send.
+    /// The rxm leg's program, the program's type and language and the caps `compile` ran it under, for the CLIF, LLVM
+    /// and machine code packages; `None` when the rxm leg is absent, since then there is no `Program` to send.
     ///
-    /// **COMPILE'S CAPS, NOT THE CURSOR'S**, which a raised cap may have moved: the CLIF leg starts at step 0, where
-    /// `rewind_rxm` puts the rxm cursor back under compile's caps.
+    /// **COMPILE'S CAPS, NOT THE CURSOR'S**, which a raised cap may have moved: a leg built from this starts at step 0,
+    /// where `rewind_rxm` puts the rxm cursor back under compile's caps.
     pub fn clif_input(&self) -> Option<ClifInputRef<'_>> {
         self.clif_input_for(self.default_rxm_key.as_deref()?)
     }

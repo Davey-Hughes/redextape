@@ -13,7 +13,8 @@
 #
 # The AOT link resolves the emitted object's imports by these names, so a missing one breaks it. Every `cdylib`
 # that links the crate exports the bare names it defines, so one left bare without the feature leaks from the
-# browser builds, which turn it off. `web/tests/node/clif-exports.test.ts` reads one such build once it is built.
+# browser builds, which turn it off. `web/tests/node/clif-exports.test.ts` and `llvm-exports.test.ts` read them once
+# they are built.
 #
 # EACH CONFIGURATION BUILDS ALONE, in its own fresh target directory: `-p redextape-native-rt` alone keeps any
 # other workspace member's features out of the resolution, and a fresh directory holds no archive that another

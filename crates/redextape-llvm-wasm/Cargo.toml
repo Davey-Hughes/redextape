@@ -14,6 +14,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 redextape-llvm = { path = "../redextape-llvm" }
+redextape-wire = { path = "../redextape-wire" }
 serde = "1"
 wasm-bindgen = "0.2.130"
 serde-wasm-bindgen = "0.6.5"

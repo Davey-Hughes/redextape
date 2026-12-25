@@ -887,7 +887,7 @@ impl Session {
     }
 
     /// `clifInput()` -> `{ program, ty, caps, language } | null`: the rxm program, its type, compile's rxm caps and
-    /// the session's LSP id, which a CLIF session is built from; `null` when the rxm leg is absent.
+    /// the session's LSP id, which the CLIF, LLVM and machine code packages take; `null` with no rxm leg.
     ///
     /// **NOT THROUGH `to_value`**, whose serializer refuses a `u64` of 2^53 or more, and an `li` can load any
     /// word. This one writes every `u64` as a `BigInt`, and every `usize` too, since serde writes a `usize` as a

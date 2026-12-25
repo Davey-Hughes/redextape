@@ -7,7 +7,9 @@
 
 use std::path::Path;
 
-use redextape_llvm::{LlvmFunction, LlvmLine, LlvmListing};
+use redextape_llvm::{
+    LlvmFunction, LlvmLine, LlvmListing, LlvmProgram, LlvmSetup, LlvmSlot, LlvmState, LlvmStatus, LlvmTemp, LlvmWindow,
+};
 use redextape_test_support::ts_derive_scan::{
     assert_generated_covers_every_derive_site, assert_no_generated_type_carries_bigint,
     assert_overrides_match_field_nullability,
@@ -21,6 +23,13 @@ fn generated() -> Vec<(&'static str, String)> {
         ("LlvmFunction", LlvmFunction::export_to_string(&cfg).unwrap()),
         ("LlvmLine", LlvmLine::export_to_string(&cfg).unwrap()),
         ("LlvmListing", LlvmListing::export_to_string(&cfg).unwrap()),
+        ("LlvmProgram", LlvmProgram::export_to_string(&cfg).unwrap()),
+        ("LlvmSetup", LlvmSetup::export_to_string(&cfg).unwrap()),
+        ("LlvmSlot", LlvmSlot::export_to_string(&cfg).unwrap()),
+        ("LlvmState", LlvmState::export_to_string(&cfg).unwrap()),
+        ("LlvmStatus", LlvmStatus::export_to_string(&cfg).unwrap()),
+        ("LlvmTemp", LlvmTemp::export_to_string(&cfg).unwrap()),
+        ("LlvmWindow", LlvmWindow::export_to_string(&cfg).unwrap()),
     ]
 }
 

@@ -1136,9 +1136,13 @@ dependencies = [
 name = "redextape-llvm"
 version = "0.0.0"
 dependencies = [
+ "proptest",
+ "redextape-clif",
  "redextape-core",
  "redextape-native",
+ "redextape-native-rt",
  "redextape-test-support",
+ "redextape-wire",
  "serde",
  "serde_json",
  "ts-rs",
@@ -1150,6 +1154,7 @@ version = "0.0.0"
 dependencies = [
  "console_error_panic_hook",
  "redextape-llvm",
+ "redextape-wire",
  "serde",
  "serde-wasm-bindgen",
  "wasm-bindgen",

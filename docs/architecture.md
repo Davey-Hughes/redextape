@@ -45,7 +45,7 @@ Sixteen crates under `crates/`.
 | `redextape-wire` | the statuses and values the WASM modules answer with, and the TypeScript generated from them |
 | `redextape-clif` | the clif view's stepper, over Cranelift's interpreter |
 | `redextape-mc` | a program's machine code as rows, for x86-64 and arm64 |
-| `redextape-llvm` | a program's LLVM IR as lines, written without LLVM |
+| `redextape-llvm` | writes a program's LLVM IR as lines and steps it, without LLVM |
 
 The other five are the `#[wasm_bindgen]` surfaces the site loads, each built into a package of its own
 so the page downloads only what a view needs:
@@ -561,6 +561,15 @@ Every backend is checked against every other on a shared corpus of programs:
 - `redextape-native`'s `tests/native_oracle.rs` adds native code. `tests/llvm_oracle.rs` holds
   Cranelift and LLVM to the same answer at every optimization level, and `tests/aot_oracle.rs` links a
   standalone binary and runs it as a subprocess.
+- `redextape-llvm`'s `tests/agreement.rs` holds its LLVM IR stepper to the Cranelift JIT, in value, heap,
+  fault and cap, and `tests/llvm_jit.rs` holds it to LLVM's. `redextape-clif`'s `tests/agreement.rs` does
+  the first for the clif view's stepper. A deep run can still end apart, since each side has a bound the
+  other lacks. A stepper stops at a call whose frame would take the frames past the frame-memory cap, so
+  a deep run of a wide function can stop in the stepper and finish in the JIT. Compiled code stops at the
+  depth its native stack has room for, reckoned from the program's widest function
+  (`native_depth_cap`). Where that is below the stack cap, a run can stop in the JIT and finish in the
+  stepper: under a raised frame-memory cap, or when the function that recurses is much narrower than the
+  widest.
 - The λ text form and both `.tm` forms have a foreign reader (`tests/lambda_foreign_reader.rs`,
   `tests/tm_foreign_reader.rs`, `tests/tm_symbolic_foreign_reader.rs`): an independent reducer or
   simulator, and decoder, written from the doc comments alone. The λ and symbolic ones have a parser of

@@ -1,11 +1,11 @@
 {
   "crates/redextape-cli": 0.2192,
-  "crates/redextape-clif": 0.1756,
+  "crates/redextape-clif": 0.1589,
   "crates/redextape-clif-wasm": 0.3495,
   "crates/redextape-core": 0.2116,
   "crates/redextape-grammar-check": 0.4070,
   "crates/redextape-llvm": 0.1618,
-  "crates/redextape-llvm-wasm": 0.2727,
+  "crates/redextape-llvm-wasm": 0.3621,
   "crates/redextape-lsp": 0.3079,
   "crates/redextape-lsp-wasm": 0.2556,
   "crates/redextape-mc": 0.1454,

@@ -1,11 +1,19 @@
-//! The LLVM view's IR: the module the LLVM backend builds from a program, as `redextape_native::llvm_text`
+//! The llvm view's IR: the module the LLVM backend builds from a program, as `redextape_native::llvm_text`
 //! writes it without LLVM, turned into lines for a view to list. Each line carries the rxm pc whose
-//! instruction wrote it, so a view can follow a run through the IR.
+//! instruction wrote it, so a view can follow a run through the IR. A `Stepper` runs the same module one
+//! instruction at a time, and an `LlvmLeg` serves that run to a page.
+
+mod leg;
+mod state;
+mod stepper;
 
 use redextape_core::tm::{LowerError, Program};
 use redextape_native::{LlModule, llvm_text};
 
+pub use leg::{LlvmLeg, LlvmRunInput, LlvmStatus};
 pub use redextape_native::decline_reason;
+pub use state::{LlvmProgram, LlvmSetup, LlvmSlot, LlvmState, LlvmTemp, LlvmWindow, llvm_program};
+pub use stepper::{FRAME_BYTES_PER_VALUE, LlvmEnd, Stepper, temporaries_room};
 
 /// What a listing is built from: the `clifInput()` value the clif package takes, of which only the
 /// program is read, so its type, caps and language cross and are ignored.
@@ -51,17 +59,20 @@ pub struct LlvmListing {
 /// # Errors
 /// `llvm_text`'s: whatever the LLVM backend refuses.
 pub fn llvm_listing(prog: &Program) -> Result<LlvmListing, LowerError> {
-    Ok(listing(llvm_text(prog)?))
+    Ok(listing(&llvm_text(prog)?))
 }
 
-fn listing(module: LlModule) -> LlvmListing {
-    let index = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-    LlvmListing {
-        functions: module
-            .functions
-            .into_iter()
-            .map(|f| LlvmFunction { name: f.name, label: f.label, first_line: index(f.first_line) })
-            .collect(),
-        lines: module.lines.into_iter().map(|l| LlvmLine { text: l.text, pc: l.pc.map(index) }).collect(),
-    }
+fn listing(module: &LlModule) -> LlvmListing {
+    let functions = module.functions.iter().map(|function| LlvmFunction {
+        name: function.name.clone(),
+        label: function.label.clone(),
+        first_line: index(function.first_line),
+    });
+    let lines = module.lines.iter().map(|line| LlvmLine { text: line.text.clone(), pc: line.pc.map(index) });
+    LlvmListing { functions: functions.collect(), lines: lines.collect() }
+}
+
+/// A line's index or a pc as the page reads it.
+fn index(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
 }

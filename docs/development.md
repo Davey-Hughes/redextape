@@ -65,7 +65,7 @@ Then add what the change calls for. The script ends by naming what it can tell f
 |---|---|
 | web code | the Vitest files that cover it: `pnpm exec vitest run --project <project> <path>` in `web/`, then `pnpm run typecheck`. If code that goes into the wasm packages changed too, build them again first |
 | a Rust type exported to TypeScript, or the source of a wasm crate | `pnpm run typecheck` in `web/`, which regenerates the bindings first. For a wasm crate, build its package again before it |
-| `redextape-native`, `redextape-native-rt`, the rxm or `BinOp` that `redextape-native` compiles, `inkwell`, or a program in `web/src/examples/` | `scripts/check-all.sh --llvm-only`, which needs LLVM 23 |
+| `redextape-native`, `redextape-native-rt`, `redextape-llvm`, the rxm or `BinOp` that `redextape-native` compiles, `inkwell`, or a program in `web/src/examples/` | `scripts/check-all.sh --llvm-only`, which needs LLVM 23 |
 | `redextape-wasm`, `redextape-wire`, `wasm-bindgen` or `serde-wasm-bindgen` | `scripts/check-all.sh --browser-only`, which needs Chrome |
 | `Dockerfile`, `.dockerignore`, `deploy/nginx.conf`, `scripts/install-wasm-pack-ci.sh`, or which build outputs the web app imports | build the Docker image and start it, because CI's `docker` job never runs on a PR |
 

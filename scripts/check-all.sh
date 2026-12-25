@@ -206,6 +206,9 @@ LEGS=(
   "base|clippy|-p redextape-native --no-default-features --features ll --all-targets"
   "base|test|-p redextape-native --no-default-features --features ll"
   "base|wasm|-p redextape-native --lib --no-default-features --features ll"
+  # The pair the llvm stepper is built from: `step` answers the runtime calls its steps make.
+  "base|clippy|-p redextape-native --no-default-features --features ll,step --all-targets"
+  "base|test|-p redextape-native --no-default-features --features ll,step"
   "base|wasm|-p redextape-native-rt --lib"
   # The runtime as the browser builds link it, without `link-names`, which `--workspace` turns on.
   "base|clippy|-p redextape-native-rt --no-default-features --all-targets"
@@ -224,6 +227,9 @@ LEGS=(
   # it back into a module that prints the same.
   "llvm|clippy|-p redextape-native --no-default-features --features llvm,ll --all-targets"
   "llvm|test|-p redextape-native --no-default-features --features llvm,ll"
+  # The llvm view's stepper, held to LLVM's own JIT.
+  "llvm|clippy|-p redextape-llvm --features llvm-jit --all-targets"
+  "llvm|test|-p redextape-llvm --features llvm-jit"
   # The browser tier is one leg, and the probe leads it for the same reason `llvm|probe|` leads the
   # LLVM tier: a missing browser should fail in seconds, not after wasm-pack has built a module.
   "browser|browserprobe|"

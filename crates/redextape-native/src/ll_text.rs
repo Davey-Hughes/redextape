@@ -2,8 +2,11 @@
 //! through inkwell as LLVM itself prints it, for a page that has no LLVM to ask. It builds for wasm32 under
 //! the `ll` feature, with neither inkwell nor Cranelift.
 //!
+//! Each instruction line is printed from an instruction value (`ll_inst`), which the module keeps beside its
+//! lines, so that a stepper runs what the text says.
+//!
 //! Nothing compiles this text: the compiler builds its IR with inkwell's builder, and this writer exists only
-//! so the browser can show that IR. Two checks keep the two from parting. A native test holds the text to
+//! so the browser can show that IR and step it. Two checks keep the two from parting. A native test holds the text to
 //! the `.ll` snapshots, LLVM's own print of inkwell's module as built; and with both `llvm` and `ll` a test
 //! requires the text to be LLVM's print of inkwell's module, comments included, for programs no snapshot
 //! holds too, and has LLVM parse and verify it into a module that prints the same up to `; preds =` order.
@@ -39,6 +42,7 @@ use redextape_core::tm::{LowerError, Program, Reg, reg_str};
 use redextape_core::trace::ArithFault;
 
 use crate::analysis::{Subroutine, partition};
+use crate::ll_inst::{Intrinsic, LlBlock, LlBlockKind, LlBody, LlInst, LlOperand, LlPart, LlPred, ValueId};
 use crate::lower::{
     Banks, BodyPos, LowerFault, LowerProgram, LowerSink, div_mod_fault, lower_subroutine, signed_checked_bin_fault,
 };
@@ -77,6 +81,7 @@ pub struct LlFunction {
     pub label: String,
     /// The index of its `define` line in `LlModule::lines`.
     pub first_line: usize,
+    pub body: LlBody,
 }
 
 /// `prog`'s LLVM module as built, as lines.
@@ -161,59 +166,19 @@ pub fn llvm_text(prog: &Program) -> Result<LlModule, LowerError> {
     }
 
     let arity = |entry: usize| subs.iter().find(|s| s.entry == entry).map(param_count);
-    let callee = |entry: usize| subs.iter().position(|s| s.entry == entry).map(|k| names[k].clone());
+    let callee = |entry: usize| subs.iter().position(|s| s.entry == entry).map(index);
+    let names: Vec<String> = names.iter().map(|name| quoted(name)).collect();
     let mut functions = Vec::with_capacity(subs.len());
     let lowering = LowerProgram::new(prog);
     for (sub, name) in subs.iter().zip(&names) {
         out.plain("");
-        functions.push(LlFunction { name: quoted(name), label: sub.name.clone(), first_line: out.lines.len() });
-        write_function(&mut out, &lowering, sub, name, &arity, &callee)?;
+        let first_line = out.lines.len();
+        let body = write_function(&mut out, &lowering, sub, name, &names, &arity, &callee)?;
+        functions.push(LlFunction { name: name.clone(), label: sub.name.clone(), first_line, body });
     }
     out.plain("");
     out.plain(&format!("attributes #0 = {{ {INTRINSIC_ATTRS} }}"));
     Ok(LlModule { lines: out.lines, functions })
-}
-
-/// The arithmetic intrinsics `llvm.rs` declares at `i64`, in its order.
-#[derive(Clone, Copy)]
-enum Intrinsic {
-    UaddSat,
-    UsubSat,
-    UmulOverflow,
-    SaddOverflow,
-    SsubOverflow,
-    SmulOverflow,
-}
-
-impl Intrinsic {
-    const ALL: [Intrinsic; 6] = [
-        Intrinsic::UaddSat,
-        Intrinsic::UsubSat,
-        Intrinsic::UmulOverflow,
-        Intrinsic::SaddOverflow,
-        Intrinsic::SsubOverflow,
-        Intrinsic::SmulOverflow,
-    ];
-
-    fn name(self) -> &'static str {
-        match self {
-            Intrinsic::UaddSat => "llvm.uadd.sat.i64",
-            Intrinsic::UsubSat => "llvm.usub.sat.i64",
-            Intrinsic::UmulOverflow => "llvm.umul.with.overflow.i64",
-            Intrinsic::SaddOverflow => "llvm.sadd.with.overflow.i64",
-            Intrinsic::SsubOverflow => "llvm.ssub.with.overflow.i64",
-            Intrinsic::SmulOverflow => "llvm.smul.with.overflow.i64",
-        }
-    }
-
-    fn ret(self) -> &'static str {
-        match self {
-            Intrinsic::UaddSat | Intrinsic::UsubSat => "i64",
-            Intrinsic::UmulOverflow | Intrinsic::SaddOverflow | Intrinsic::SsubOverflow | Intrinsic::SmulOverflow => {
-                "{ i64, i1 }"
-            }
-        }
-    }
 }
 
 /// The lines written so far.
@@ -282,131 +247,114 @@ fn unsupported(what: String) -> LowerError {
     LowerError::Unsupported { node: NodeId::default(), what }
 }
 
-/// A word in the function being written.
-#[derive(Clone, Copy)]
-enum Val {
-    /// The `n`th named value, an index into `FnWriter::values`.
-    Named(usize),
-    /// A parameter, numbered as LLVM numbers unnamed values: the runtime pointer is `%0`.
-    Param(u32),
-    Const(u64),
+/// An index as an instruction value holds it. A program reaches memory's end long before `u32`'s.
+fn index(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
 }
 
-/// One block: its name, the lines in it and the blocks that branch to it, oldest branch first.
+/// One block and the blocks that branch to it, oldest branch first. `block.first_line` is 0 until
+/// `write_function` prints the block.
 struct Block {
-    name: String,
-    pc: Option<usize>,
-    body: Vec<String>,
-    preds: Vec<usize>,
+    block: LlBlock,
+    preds: Vec<u32>,
 }
 
-/// The function being written: the `LowerSink` that spells the walk's operations as LLVM's text.
+/// The function being written: the `LowerSink` that spells the walk's operations as LLVM's instructions.
 struct FnWriter<'c> {
-    /// Where `finish` leaves the blocks, for `write_function` to print.
-    done: &'c mut Option<Vec<Block>>,
+    /// Where `finish` leaves the function, for `write_function` to print.
+    done: &'c mut Option<Written>,
     names: SymbolTable,
     values: Vec<String>,
     blocks: Vec<Block>,
     /// The block the walk is writing into.
-    at: usize,
+    at: u32,
     /// One block per `body` entry, in `body`'s order, so a `BodyPos` indexes it.
-    body_blocks: Vec<usize>,
-    exit: usize,
-    args: u32,
-    locals: u32,
-    /// The slot names: `a<i>` per `Arg`, `r<i>` per `Loc`, then `rr`, as named values.
-    arg_slots: Vec<usize>,
-    loc_slots: Vec<usize>,
-    rr: usize,
-    callee: &'c dyn Fn(usize) -> Option<String>,
+    body_blocks: Vec<u32>,
+    exit: u32,
+    /// How many of `slots` are `Arg`s'.
+    args: usize,
+    /// The slots: `a<i>` per `Arg`, `r<i>` per `Loc`, then `rr`.
+    slots: Vec<ValueId>,
+    callee: &'c dyn Fn(usize) -> Option<u32>,
+}
+
+/// What a finished `FnWriter` leaves: the values' names, the slots and the blocks.
+struct Written {
+    values: Vec<String>,
+    slots: Vec<ValueId>,
+    blocks: Vec<Block>,
 }
 
 impl FnWriter<'_> {
-    fn value(&mut self, base: &str) -> usize {
+    fn value(&mut self, base: &str) -> ValueId {
         let name = self.names.take(base, false);
-        self.values.push(name);
-        self.values.len() - 1
+        self.values.push(quoted(&name));
+        index(self.values.len() - 1)
     }
 
-    fn block(&mut self, base: &str, pc: Option<usize>) -> usize {
-        let name = self.names.take(base, false);
-        self.blocks.push(Block { name, pc, body: Vec::new(), preds: Vec::new() });
-        self.blocks.len() - 1
+    fn block(&mut self, base: &str, kind: LlBlockKind, pc: Option<usize>) -> u32 {
+        let name = quoted(&self.names.take(base, false));
+        self.blocks.push(Block { block: LlBlock { name, kind, pc, insts: Vec::new(), first_line: 0 }, preds: vec![] });
+        index(self.blocks.len() - 1)
     }
 
-    fn emit(&mut self, line: String) {
-        self.blocks[self.at].body.push(line);
+    fn emit(&mut self, inst: LlInst) {
+        self.blocks[self.at as usize].block.insts.push(inst);
     }
 
-    fn operand(&self, v: Val) -> String {
-        match v {
-            Val::Named(k) => format!("%{}", quoted(&self.values[k])),
-            Val::Param(n) => format!("%{n}"),
-            // LLVM prints an integer constant signed.
-            Val::Const(n) => (n.cast_signed()).to_string(),
-        }
+    /// The pc of the block the walk is writing into.
+    fn pc(&self) -> Option<usize> {
+        self.blocks[self.at as usize].block.pc
     }
 
-    fn label(&self, block: usize) -> String {
-        format!("%{}", quoted(&self.blocks[block].name))
-    }
-
-    fn slot(&self, r: Reg) -> Option<usize> {
+    fn slot(&self, r: Reg) -> Option<ValueId> {
+        let (args, rest) = self.slots.split_at(self.args);
+        let (rr, locals) = rest.split_last()?;
         match r {
-            Reg::Loc(n) => self.loc_slots.get(n as usize).copied(),
-            Reg::Arg(n) => self.arg_slots.get(n as usize).copied(),
-            Reg::Rr => Some(self.rr),
+            Reg::Loc(n) => locals.get(n as usize).copied(),
+            Reg::Arg(n) => args.get(n as usize).copied(),
+            Reg::Rr => Some(*rr),
         }
     }
 
-    fn br(&mut self, to: usize) {
-        let line = format!("br label {}", self.label(to));
-        self.emit(line);
-        self.blocks[to].preds.push(self.at);
+    /// Make the slot `r`, holding `init`.
+    fn make_slot(&mut self, r: Reg, init: LlOperand) {
+        let slot = self.value(&reg_str(r));
+        self.emit(LlInst::Alloca { slot });
+        self.emit(LlInst::Store { value: init, slot });
+        self.slots.push(slot);
     }
 
-    /// `br i1 cond, true, false`. The order of the two `preds` pushes cannot show in the text: it matters only
+    fn br(&mut self, to: u32) {
+        self.emit(LlInst::Br { to });
+        self.blocks[to as usize].preds.push(self.at);
+    }
+
+    /// `br i1 cond, then, otherwise`. The order of the two `preds` pushes cannot show in the text: it matters only
     /// when both targets are one block, whose list then names this block twice either way.
-    fn cond_br(&mut self, cond: usize, if_true: usize, if_false: usize) {
-        let line = format!(
-            "br i1 {}, label {}, label {}",
-            self.operand(Val::Named(cond)),
-            self.label(if_true),
-            self.label(if_false)
-        );
-        self.emit(line);
-        self.blocks[if_false].preds.push(self.at);
-        self.blocks[if_true].preds.push(self.at);
+    fn cond_br(&mut self, cond: ValueId, then: u32, otherwise: u32) {
+        self.emit(LlInst::CondBr { cond, then, otherwise });
+        self.blocks[otherwise as usize].preds.push(self.at);
+        self.blocks[then as usize].preds.push(self.at);
     }
 
-    /// The runtime pointer followed by `words`, as a call's argument list.
-    fn rt_args(&self, words: &[Val]) -> String {
-        std::iter::once("ptr %0".to_string())
-            .chain(words.iter().map(|&w| format!("i64 {}", self.operand(w))))
-            .collect::<Vec<_>>()
-            .join(", ")
+    fn icmp(&mut self, base: &str, pred: LlPred, x: LlOperand, y: LlOperand) -> ValueId {
+        let dst = self.value(base);
+        self.emit(LlInst::Icmp { dst, pred, x, y });
+        dst
     }
 
-    fn call_i64(&mut self, base: &str, callee: &str, args: &str) -> Val {
-        let v = self.value(base);
-        let line = format!("{} = call i64 @{}({args})", self.operand(Val::Named(v)), quoted(callee));
-        self.emit(line);
-        Val::Named(v)
-    }
-
-    fn icmp(&mut self, base: &str, pred: &str, x: Val, y: Val) -> usize {
-        let bit = self.value(base);
-        let line = format!("%{} = icmp {pred} i64 {}, {}", quoted(&self.values[bit]), self.operand(x), self.operand(y));
-        self.emit(line);
-        bit
-    }
-
-    fn cmp(&mut self, pred: &str, x: Val, y: Val) -> Val {
+    fn cmp(&mut self, pred: LlPred, x: LlOperand, y: LlOperand) -> LlOperand {
         let bit = self.icmp("cmp", pred, x, y);
-        let word = self.value("cmpw");
-        let line = format!("%{} = zext i1 %{} to i64", quoted(&self.values[word]), quoted(&self.values[bit]));
-        self.emit(line);
-        Val::Named(word)
+        let dst = self.value("cmpw");
+        self.emit(LlInst::Zext { dst, bit });
+        LlOperand::Value(dst)
+    }
+
+    fn call_intrinsic(&mut self, base: &str, f: Intrinsic, x: LlOperand, y: LlOperand) -> ValueId {
+        let dst = self.value(base);
+        self.emit(LlInst::CallIntrinsic { dst, f, x, y });
+        dst
     }
 
     fn call_overflow_pair(
@@ -414,52 +362,41 @@ impl FnWriter<'_> {
         intrinsic: Intrinsic,
         call_base: &str,
         res_base: &str,
-        x: Val,
-        y: Val,
-    ) -> (usize, usize) {
-        let pair = self.value(call_base);
-        let ret_ty = intrinsic.ret();
-        let line = format!(
-            "%{} = call {ret_ty} @{}(i64 {}, i64 {})",
-            quoted(&self.values[pair]),
-            intrinsic.name(),
-            self.operand(x),
-            self.operand(y),
-        );
-        self.emit(line);
-        let mut extract = |i: u32, base: &str| {
-            let v = self.value(base);
-            let line =
-                format!("%{} = extractvalue {ret_ty} %{}, {i}", quoted(&self.values[v]), quoted(&self.values[pair]));
-            self.emit(line);
-            v
+        x: LlOperand,
+        y: LlOperand,
+    ) -> (ValueId, ValueId) {
+        let pair = self.call_intrinsic(call_base, intrinsic, x, y);
+        let mut extract = |part, base: &str| {
+            let dst = self.value(base);
+            self.emit(LlInst::Extract { dst, pair, part });
+            dst
         };
-        (extract(0, res_base), extract(1, "ovf"))
+        (extract(LlPart::Word, res_base), extract(LlPart::Flag, "ovf"))
     }
 
-    fn emit_trap_branch(&mut self, cond: usize, fault: ArithFault) -> Result<(), LowerError> {
-        let pc = self.blocks[self.at].pc;
-        let trap_blk = self.block("trap", pc);
-        let cont_blk = self.block("cont", pc);
+    fn emit_trap_branch(&mut self, cond: ValueId, fault: ArithFault) -> Result<(), LowerError> {
+        let pc = self.pc();
+        let trap_blk = self.block("trap", LlBlockKind::Trap, pc);
+        let cont_blk = self.block("cont", LlBlockKind::Cont, pc);
         self.cond_br(cond, trap_blk, cont_blk);
         self.at = trap_blk;
-        let _ = self.call_rt(RtFn::Trap, &[Val::Const(fault.trap_code())])?;
+        let _ = self.call_rt(RtFn::Trap, &[LlOperand::Const(fault.trap_code())])?;
         let exit = self.exit;
         self.br(exit);
         self.at = cont_blk;
         Ok(())
     }
 
-    fn checked_nonneg(&mut self, x: Val, fault: ArithFault) -> Result<Val, LowerError> {
-        let is_neg = self.icmp("neg", "slt", x, Val::Const(0));
+    fn checked_nonneg(&mut self, x: LlOperand, fault: ArithFault) -> Result<LlOperand, LowerError> {
+        let is_neg = self.icmp("neg", LlPred::Slt, x, LlOperand::Const(0));
         self.emit_trap_branch(is_neg, fault)?;
         Ok(x)
     }
 }
 
 impl LowerSink for FnWriter<'_> {
-    type Value = Val;
-    type Callee = usize;
+    type Value = LlOperand;
+    type Callee = u32;
     type Error = LowerError;
 
     fn missing_entry(entry: usize) -> LowerFault {
@@ -471,54 +408,45 @@ impl LowerSink for FnWriter<'_> {
         Ok(())
     }
 
-    fn read(&mut self, r: Reg) -> Result<Val, LowerError> {
-        let Some(slot) = self.slot(r) else { return Ok(Val::Const(0)) };
-        let v = self.value(&format!("{}.v", reg_str(r)));
-        let line =
-            format!("{} = load i64, ptr {}, align 8", self.operand(Val::Named(v)), self.operand(Val::Named(slot)));
-        self.emit(line);
-        Ok(Val::Named(v))
+    fn read(&mut self, r: Reg) -> Result<LlOperand, LowerError> {
+        let Some(slot) = self.slot(r) else { return Ok(LlOperand::Const(0)) };
+        let dst = self.value(&format!("{}.v", reg_str(r)));
+        self.emit(LlInst::Load { dst, slot });
+        Ok(LlOperand::Value(dst))
     }
 
-    fn write(&mut self, r: Reg, v: Val) -> Result<(), LowerError> {
+    fn write(&mut self, r: Reg, value: LlOperand) -> Result<(), LowerError> {
         if let Some(slot) = self.slot(r) {
-            let line = format!("store i64 {}, ptr {}, align 8", self.operand(v), self.operand(Val::Named(slot)));
-            self.emit(line);
+            self.emit(LlInst::Store { value, slot });
         }
         Ok(())
     }
 
-    fn constant(&mut self, n: u64) -> Result<Val, LowerError> {
-        Ok(Val::Const(n))
+    fn constant(&mut self, n: u64) -> Result<LlOperand, LowerError> {
+        Ok(LlOperand::Const(n))
     }
 
-    fn bin(&mut self, op: BinOp, x: Val, y: Val) -> Result<Val, LowerError> {
-        let args = format!("i64 {}, i64 {}", self.operand(x), self.operand(y));
+    fn bin(&mut self, op: BinOp, x: LlOperand, y: LlOperand) -> Result<LlOperand, LowerError> {
         Ok(match op {
-            BinOp::Add => self.call_i64("sadd", Intrinsic::UaddSat.name(), &args),
-            BinOp::Sub => self.call_i64("ssub", Intrinsic::UsubSat.name(), &args),
+            BinOp::Add => LlOperand::Value(self.call_intrinsic("sadd", Intrinsic::UaddSat, x, y)),
+            BinOp::Sub => LlOperand::Value(self.call_intrinsic("ssub", Intrinsic::UsubSat, x, y)),
             BinOp::Mul => {
                 let (product, overflowed) = self.call_overflow_pair(Intrinsic::UmulOverflow, "mulo", "prod", x, y);
-                let v = self.value("smul");
-                let line = format!(
-                    "%{} = select i1 %{}, i64 -1, i64 %{}",
-                    quoted(&self.values[v]),
-                    quoted(&self.values[overflowed]),
-                    quoted(&self.values[product])
-                );
-                self.emit(line);
-                Val::Named(v)
+                let dst = self.value("smul");
+                let (then, otherwise) = (LlOperand::Const(u64::MAX), LlOperand::Value(product));
+                self.emit(LlInst::Select { dst, cond: overflowed, then, otherwise });
+                LlOperand::Value(dst)
             }
-            BinOp::Eq | BinOp::IEq => self.cmp("eq", x, y),
-            BinOp::Ne | BinOp::INe => self.cmp("ne", x, y),
-            BinOp::Lt => self.cmp("ult", x, y),
-            BinOp::Le => self.cmp("ule", x, y),
-            BinOp::Gt => self.cmp("ugt", x, y),
-            BinOp::Ge => self.cmp("uge", x, y),
-            BinOp::ILt => self.cmp("slt", x, y),
-            BinOp::ILe => self.cmp("sle", x, y),
-            BinOp::IGt => self.cmp("sgt", x, y),
-            BinOp::IGe => self.cmp("sge", x, y),
+            BinOp::Eq | BinOp::IEq => self.cmp(LlPred::Eq, x, y),
+            BinOp::Ne | BinOp::INe => self.cmp(LlPred::Ne, x, y),
+            BinOp::Lt => self.cmp(LlPred::Ult, x, y),
+            BinOp::Le => self.cmp(LlPred::Ule, x, y),
+            BinOp::Gt => self.cmp(LlPred::Ugt, x, y),
+            BinOp::Ge => self.cmp(LlPred::Uge, x, y),
+            BinOp::ILt => self.cmp(LlPred::Slt, x, y),
+            BinOp::ILe => self.cmp(LlPred::Sle, x, y),
+            BinOp::IGt => self.cmp(LlPred::Sgt, x, y),
+            BinOp::IGe => self.cmp(LlPred::Sge, x, y),
             BinOp::Div | BinOp::Mod => return Err(div_mod_fault(op).into()),
             BinOp::IAdd | BinOp::ISub | BinOp::IMul | BinOp::IDiv | BinOp::IMod => {
                 return Err(signed_checked_bin_fault(op).into());
@@ -526,7 +454,7 @@ impl LowerSink for FnWriter<'_> {
         })
     }
 
-    fn signed_checked_bin(&mut self, op: BinOp, x: Val, y: Val) -> Result<Val, LowerError> {
+    fn signed_checked_bin(&mut self, op: BinOp, x: LlOperand, y: LlOperand) -> Result<LlOperand, LowerError> {
         match op {
             BinOp::IAdd | BinOp::ISub | BinOp::IMul => {
                 let (intrinsic, call_base) = match op {
@@ -536,73 +464,62 @@ impl LowerSink for FnWriter<'_> {
                 };
                 let (res, ovf) = self.call_overflow_pair(intrinsic, call_base, "res", x, y);
                 self.emit_trap_branch(ovf, ArithFault::Overflow)?;
-                Ok(Val::Named(res))
+                Ok(LlOperand::Value(res))
             }
             BinOp::IDiv | BinOp::IMod => {
-                let is_zero = self.icmp("z", "eq", y, Val::Const(0));
+                let is_zero = self.icmp("z", LlPred::Eq, y, LlOperand::Const(0));
                 let zero_fault = if op == BinOp::IDiv { ArithFault::DivByZero } else { ArithFault::ModByZero };
                 self.emit_trap_branch(is_zero, zero_fault)?;
-                let is_min = self.icmp("min", "eq", x, Val::Const(i64::MIN.cast_unsigned()));
-                let is_neg1 = self.icmp("neg1", "eq", y, Val::Const(u64::MAX));
+                let is_min = self.icmp("min", LlPred::Eq, x, LlOperand::Const(i64::MIN.cast_unsigned()));
+                let is_neg1 = self.icmp("neg1", LlPred::Eq, y, LlOperand::Const(u64::MAX));
                 let is_ovf = self.value("ovf");
-                let line = format!(
-                    "%{} = and i1 %{}, %{}",
-                    quoted(&self.values[is_ovf]),
-                    quoted(&self.values[is_min]),
-                    quoted(&self.values[is_neg1]),
-                );
-                self.emit(line);
+                self.emit(LlInst::And { dst: is_ovf, x: is_min, y: is_neg1 });
                 self.emit_trap_branch(is_ovf, ArithFault::Overflow)?;
-                let (base, instr) = if op == BinOp::IDiv { ("div", "sdiv") } else { ("rem", "srem") };
-                let res = self.value(base);
-                let line =
-                    format!("%{} = {instr} i64 {}, {}", quoted(&self.values[res]), self.operand(x), self.operand(y));
-                self.emit(line);
-                Ok(Val::Named(res))
+                let dst = self.value(if op == BinOp::IDiv { "div" } else { "rem" });
+                self.emit(if op == BinOp::IDiv { LlInst::Sdiv { dst, x, y } } else { LlInst::Srem { dst, x, y } });
+                Ok(LlOperand::Value(dst))
             }
             _ => Err(signed_checked_bin_fault(op).into()),
         }
     }
 
-    fn nat_to_int(&mut self, x: Val) -> Result<Val, LowerError> {
+    fn nat_to_int(&mut self, x: LlOperand) -> Result<LlOperand, LowerError> {
         self.checked_nonneg(x, ArithFault::Overflow)
     }
 
-    fn int_to_nat(&mut self, x: Val) -> Result<Val, LowerError> {
+    fn int_to_nat(&mut self, x: LlOperand) -> Result<LlOperand, LowerError> {
         self.checked_nonneg(x, ArithFault::NegativeNat)
     }
 
-    fn call_rt(&mut self, f: RtFn, words: &[Val]) -> Result<Val, LowerError> {
-        let args = self.rt_args(words);
-        Ok(self.call_i64(f.value_name(), f.symbol(), &args))
+    fn call_rt(&mut self, f: RtFn, words: &[LlOperand]) -> Result<LlOperand, LowerError> {
+        let dst = self.value(f.value_name());
+        self.emit(LlInst::CallRt { dst: Some(dst), f, args: words.to_vec() });
+        Ok(LlOperand::Value(dst))
     }
 
-    fn call_rt_void(&mut self, f: RtFn, words: &[Val]) -> Result<(), LowerError> {
-        let line = format!("call void @{}({})", quoted(f.symbol()), self.rt_args(words));
-        self.emit(line);
+    fn call_rt_void(&mut self, f: RtFn, words: &[LlOperand]) -> Result<(), LowerError> {
+        self.emit(LlInst::CallRt { dst: None, f, args: words.to_vec() });
         Ok(())
     }
 
     fn guard(&mut self, f: RtFn) -> Result<(), LowerError> {
-        let signal = self.call_i64(f.value_name(), f.symbol(), "ptr %0");
-        let trip = self.value("trip");
-        let line = format!("%{} = icmp ne i64 {}, 0", quoted(&self.values[trip]), self.operand(signal));
-        self.emit(line);
-        let cont = self.block("cont", self.blocks[self.at].pc);
+        let signal = self.call_rt(f, &[])?;
+        let trip = self.icmp("trip", LlPred::Ne, signal, LlOperand::Const(0));
+        let cont = self.block("cont", LlBlockKind::Cont, self.pc());
         let exit = self.exit;
         self.cond_br(trip, exit, cont);
         self.at = cont;
         Ok(())
     }
 
-    fn callee(&self, entry: usize) -> Option<usize> {
-        (self.callee)(entry).map(|_| entry)
+    fn callee(&self, entry: usize) -> Option<u32> {
+        (self.callee)(entry)
     }
 
-    fn call_sub(&mut self, callee: usize, args: &[Val]) -> Result<Val, LowerError> {
-        let name = (self.callee)(callee).ok_or_else(|| unsupported("call to non-subroutine".into()))?;
-        let args = self.rt_args(args);
-        Ok(self.call_i64("call", &name, &args))
+    fn call_sub(&mut self, callee: u32, args: &[LlOperand]) -> Result<LlOperand, LowerError> {
+        let dst = self.value("call");
+        self.emit(LlInst::CallSub { dst, callee, args: args.to_vec() });
+        Ok(LlOperand::Value(dst))
     }
 
     fn jump(&mut self, to: BodyPos) -> Result<(), LowerError> {
@@ -611,23 +528,20 @@ impl LowerSink for FnWriter<'_> {
         Ok(())
     }
 
-    fn jump_if_zero(&mut self, cond: Val, target: BodyPos, next: BodyPos) -> Result<(), LowerError> {
-        let is_zero = self.value("jz");
-        let line = format!("%{} = icmp eq i64 {}, 0", quoted(&self.values[is_zero]), self.operand(cond));
-        self.emit(line);
+    fn jump_if_zero(&mut self, cond: LlOperand, target: BodyPos, next: BodyPos) -> Result<(), LowerError> {
+        let is_zero = self.icmp("jz", LlPred::Eq, cond, LlOperand::Const(0));
         let (target, next) = (self.body_blocks[target.get()], self.body_blocks[next.get()]);
         self.cond_br(is_zero, target, next);
         Ok(())
     }
 
-    fn ret(&mut self, v: Val) -> Result<(), LowerError> {
-        let line = format!("ret i64 {}", self.operand(v));
-        self.emit(line);
+    fn ret(&mut self, value: LlOperand) -> Result<(), LowerError> {
+        self.emit(LlInst::Ret { value });
         Ok(())
     }
 
     fn finish(self) -> Result<(), LowerError> {
-        *self.done = Some(self.blocks);
+        *self.done = Some(Written { values: self.values, slots: self.slots, blocks: self.blocks });
         Ok(())
     }
 }
@@ -638,48 +552,55 @@ impl From<LowerFault> for LowerError {
     }
 }
 
-/// Write `sub` as the function `name`, as `llvm.rs`'s `LlvmSink` builds it, then print its blocks.
+/// Write `sub` as the function `name`, as `llvm.rs`'s `LlvmSink` builds it, then print its blocks. `functions` are
+/// the names a call prints, in `LlModule::functions`' order.
 fn write_function(
     out: &mut Out,
     lowering: &LowerProgram<'_>,
     sub: &Subroutine,
     name: &str,
+    functions: &[String],
     arity: &dyn Fn(usize) -> Option<u32>,
-    callee: &dyn Fn(usize) -> Option<String>,
-) -> Result<(), LowerError> {
+    callee: &dyn Fn(usize) -> Option<u32>,
+) -> Result<LlBody, LowerError> {
     let mut done = None;
     lower_subroutine(lowering, sub, arity, |banks, body, entry| Ok(prologue(banks, body, entry, callee, &mut done)))?;
-    let blocks = done.ok_or_else(|| unsupported(format!("subroutine `{}` was not written", sub.name)))?;
-    let pred_name = |k: usize| format!("%{}", quoted(&blocks[k].name));
+    let written = done.ok_or_else(|| unsupported(format!("subroutine `{}` was not written", sub.name)))?;
+    let params = param_count(sub);
+    let (blocks, preds): (Vec<LlBlock>, Vec<Vec<u32>>) = written.blocks.into_iter().map(|b| (b.block, b.preds)).unzip();
+    let mut body = LlBody { params, values: written.values, slots: written.slots, blocks };
 
     let params = std::iter::once("ptr %0".to_string())
-        .chain((1..=param_count(sub)).map(|n| format!("i64 %{n}")))
+        .chain((1..=params).map(|n| format!("i64 %{n}")))
         .collect::<Vec<_>>()
         .join(", ");
     let linkage = if sub.entry == 0 { "" } else { "private " };
-    out.plain(&format!("define {linkage}i64 @{}({params}) {{", quoted(name)));
-    for (k, block) in blocks.iter().enumerate() {
+    out.plain(&format!("define {linkage}i64 @{name}({params}) {{"));
+    for (k, preds) in preds.iter().enumerate() {
         if k > 0 {
-            out.lines.push(LlLine { text: String::new(), pc: None });
+            out.plain("");
         }
-        let mut label = format!("{}:", quoted(&block.name));
+        body.blocks[k].first_line = out.lines.len();
+        let block = &body.blocks[k];
+        let mut label = format!("{}:", block.name);
         if k > 0 {
             let width = label.chars().count();
             label.push_str(&" ".repeat(PREDS_COLUMN.saturating_sub(width).max(1)));
-            if block.preds.is_empty() {
+            if preds.is_empty() {
                 label.push_str("; No predecessors!");
             } else {
-                let preds: Vec<String> = block.preds.iter().rev().map(|&p| pred_name(p)).collect();
+                let preds: Vec<String> =
+                    preds.iter().rev().map(|&p| format!("%{}", body.blocks[p as usize].name)).collect();
                 let _ = write!(label, "; preds = {}", preds.join(", "));
             }
         }
         out.lines.push(LlLine { text: label, pc: block.pc });
-        for line in &block.body {
-            out.lines.push(LlLine { text: format!("  {line}"), pc: block.pc });
+        for inst in &block.insts {
+            out.lines.push(LlLine { text: format!("  {}", inst.print(&body, functions)), pc: block.pc });
         }
     }
     out.plain("}");
-    Ok(())
+    Ok(body)
 }
 
 /// The `prologue` block: one `alloca` per register, each initialised (the first `params` `Arg`s from the
@@ -688,8 +609,8 @@ fn prologue<'c>(
     banks: Banks,
     body: &[usize],
     entry: BodyPos,
-    callee: &'c dyn Fn(usize) -> Option<String>,
-    done: &'c mut Option<Vec<Block>>,
+    callee: &'c dyn Fn(usize) -> Option<u32>,
+    done: &'c mut Option<Written>,
 ) -> FnWriter<'c> {
     let mut w = FnWriter {
         done,
@@ -699,38 +620,26 @@ fn prologue<'c>(
         at: 0,
         body_blocks: Vec::new(),
         exit: 0,
-        args: banks.args,
-        locals: banks.locals,
-        arg_slots: Vec::new(),
-        loc_slots: Vec::new(),
-        rr: 0,
+        args: banks.args as usize,
+        slots: Vec::new(),
         callee,
     };
     // Every parameter is unnamed, so the numbers `%0`, `%1`, ... are theirs and take no name.
-    let prologue = w.block("prologue", None);
-    w.body_blocks = body.iter().map(|&idx| w.block(&format!("i{idx}"), Some(idx))).collect();
-    w.exit = w.block("exit", None);
+    let prologue = w.block("prologue", LlBlockKind::Prologue, None);
+    w.body_blocks = body.iter().map(|&idx| w.block(&format!("i{idx}"), LlBlockKind::Body, Some(idx))).collect();
+    w.exit = w.block("exit", LlBlockKind::Exit, None);
     w.at = prologue;
-    for i in 0..w.args {
-        let slot = w.value(&reg_str(Reg::Arg(i)));
-        w.emit(format!("%{} = alloca i64, align 8", quoted(&w.values[slot])));
-        let init = if i < banks.params { Val::Param(i + 1) } else { Val::Const(0) };
-        w.emit(format!("store i64 {}, ptr %{}, align 8", w.operand(init), quoted(&w.values[slot])));
-        w.arg_slots.push(slot);
+    for i in 0..banks.args {
+        w.make_slot(Reg::Arg(i), if i < banks.params { LlOperand::Param(i + 1) } else { LlOperand::Const(0) });
     }
-    for i in 0..w.locals {
-        let slot = w.value(&reg_str(Reg::Loc(i)));
-        w.emit(format!("%{} = alloca i64, align 8", quoted(&w.values[slot])));
-        w.emit(format!("store i64 0, ptr %{}, align 8", quoted(&w.values[slot])));
-        w.loc_slots.push(slot);
+    for i in 0..banks.locals {
+        w.make_slot(Reg::Loc(i), LlOperand::Const(0));
     }
-    w.rr = w.value(&reg_str(Reg::Rr));
-    w.emit(format!("%{} = alloca i64, align 8", quoted(&w.values[w.rr])));
-    w.emit(format!("store i64 0, ptr %{}, align 8", quoted(&w.values[w.rr])));
+    w.make_slot(Reg::Rr, LlOperand::Const(0));
     // The shared exit block returns a sentinel `0`: it is reached only once a guard has seen the runtime
     // latch a fault or a cap, and the driver reads the outcome from the runtime, not from this word.
     w.at = w.exit;
-    w.emit("ret i64 0".to_string());
+    w.emit(LlInst::Ret { value: LlOperand::Const(0) });
     w.at = prologue;
     let entry_block = w.body_blocks[entry.get()];
     w.br(entry_block);
@@ -739,6 +648,7 @@ fn prologue<'c>(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::path::Path;
 
     use redextape_core::desugar::desugar;
@@ -973,7 +883,260 @@ mod tests {
                 labels: vec![("signed_op".to_string(), 3)],
             },
         ));
+        let fails = Program { code: vec![Instr::Fail("stop".to_string())], labels: vec![] };
+        out.push(("a fail".to_string(), fails));
         out
+    }
+
+    /// Every program the tests below read: each snapshot's and each of `edge_programs`, with its module.
+    fn written() -> Vec<(String, Program, LlModule)> {
+        let snapshot_programs = snapshots().into_iter().map(|(key, text)| (key.clone(), program(&key, &source(&text))));
+        snapshot_programs
+            .chain(edge_programs())
+            .map(|(key, prog)| {
+                let module = llvm_text(&prog).unwrap_or_else(|e| panic!("{key}: {e:?}"));
+                (key, prog, module)
+            })
+            .collect()
+    }
+
+    /// Every instruction of `module` with its function, its block and its line's index.
+    fn instructions(module: &LlModule) -> impl Iterator<Item = (&LlFunction, &LlBlock, usize, &LlInst)> {
+        module.functions.iter().flat_map(|function| {
+            function.body.blocks.iter().flat_map(move |block| {
+                let line = move |i| block.first_line + 1 + i;
+                block.insts.iter().enumerate().map(move |(i, inst)| (function, block, line(i), inst))
+            })
+        })
+    }
+
+    /// The value `inst` sets and those it reads, a slot it loads or stores left out.
+    fn sets_and_reads(inst: &LlInst) -> (Option<ValueId>, Vec<ValueId>) {
+        let named = |operands: &[LlOperand]| {
+            operands
+                .iter()
+                .filter_map(|&operand| match operand {
+                    LlOperand::Value(value) => Some(value),
+                    LlOperand::Param(_) | LlOperand::Const(_) => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        match inst {
+            LlInst::Alloca { .. } | LlInst::Br { .. } => (None, vec![]),
+            LlInst::Load { dst, slot: _ } => (Some(*dst), vec![]),
+            LlInst::Store { value, slot: _ } | LlInst::Ret { value } => (None, named(&[*value])),
+            LlInst::CondBr { cond, .. } => (None, vec![*cond]),
+            LlInst::CallRt { dst, args, .. } => (*dst, named(args)),
+            LlInst::CallSub { dst, args, .. } => (Some(*dst), named(args)),
+            LlInst::CallIntrinsic { dst, x, y, .. }
+            | LlInst::Icmp { dst, x, y, .. }
+            | LlInst::Sdiv { dst, x, y }
+            | LlInst::Srem { dst, x, y } => (Some(*dst), named(&[*x, *y])),
+            LlInst::Extract { dst, pair, .. } => (Some(*dst), vec![*pair]),
+            LlInst::Zext { dst, bit } => (Some(*dst), vec![*bit]),
+            LlInst::Select { dst, cond, then, otherwise } => {
+                (Some(*dst), [vec![*cond], named(&[*then, *otherwise])].concat())
+            }
+            LlInst::And { dst, x, y } => (Some(*dst), vec![*x, *y]),
+        }
+    }
+
+    /// The kind of a block named `name` whose instructions belong to `pc`, as `LlBlockKind` says what each is for.
+    /// A `cont` or `trap` can end in the number that sets it apart from the ones before it.
+    fn kind_named(name: &str, pc: Option<usize>) -> Option<LlBlockKind> {
+        match (name.trim_end_matches(|c: char| c.is_ascii_digit()), pc) {
+            ("prologue", None) => Some(LlBlockKind::Prologue),
+            ("exit", None) => Some(LlBlockKind::Exit),
+            ("i", Some(pc)) if name == format!("i{pc}") => Some(LlBlockKind::Body),
+            ("cont", Some(_)) => Some(LlBlockKind::Cont),
+            ("trap", Some(_)) => Some(LlBlockKind::Trap),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn each_instruction_prints_its_line() {
+        for (key, _, module) in written() {
+            let names: Vec<String> = module.functions.iter().map(|f| f.name.clone()).collect();
+            // How many labels and instructions claim each line.
+            let mut claims = vec![0; module.lines.len()];
+            for function in &module.functions {
+                for block in &function.body.blocks {
+                    let label = &module.lines[block.first_line];
+                    assert!(label.text.starts_with(&format!("{}:", block.name)), "{key}: {label:?} is {}", block.name);
+                    assert_eq!(label.pc, block.pc, "{key}: {label:?}");
+                    assert_eq!(kind_named(&block.name, block.pc), Some(block.kind), "{key}: {label:?}");
+                    claims[block.first_line] += 1;
+                }
+            }
+            for (function, block, line, inst) in instructions(&module) {
+                let text = format!("  {}", inst.print(&function.body, &names));
+                assert_eq!(module.lines[line], LlLine { text, pc: block.pc }, "{key}: line {line}, {inst:?}");
+                claims[line] += 1;
+            }
+            for function in &module.functions {
+                let inside = module.lines[function.first_line + 1..].iter().take_while(|line| line.text != "}");
+                for (line, claimed) in inside.zip(&claims[function.first_line + 1..]) {
+                    assert_eq!(*claimed, usize::from(!line.text.is_empty()), "{key}: {line:?}");
+                }
+            }
+        }
+    }
+
+    /// The callee is the one the rxm `call` names, which the line alone cannot show, since it prints the name the
+    /// index gives.
+    #[test]
+    fn a_call_names_its_callee_by_index() {
+        let (mut quoted_names, mut numbered) = (0, 0);
+        for (key, prog, module) in written() {
+            for (_, block, line, inst) in instructions(&module) {
+                let LlInst::CallSub { callee, .. } = inst else { continue };
+                let called = &module.functions[*callee as usize];
+                let source = &prog.code[block.pc.unwrap()];
+                assert_eq!(source, &Instr::Call(called.label.clone()), "{key}: line {line}");
+                let text = &module.lines[line].text;
+                assert!(text.contains(&format!("@{}(", called.name)), "{key}: {text} calls {}", called.name);
+                quoted_names += usize::from(called.name.starts_with('"'));
+                let number = called.name.strip_prefix(&called.label).and_then(|rest| rest.strip_prefix('.'));
+                numbered += usize::from(number.is_some_and(|number| number.parse::<u32>().is_ok()));
+            }
+        }
+        assert!(quoted_names > 0, "no program calls a function whose name LLVM quotes");
+        assert!(numbered > 0, "no program calls a function whose name LLVM numbers");
+    }
+
+    /// A stepper keeps the temporaries of one rxm instruction at a time, which this lets it do.
+    #[test]
+    fn a_temporary_is_used_only_by_its_own_rxm_instruction() {
+        for (key, _, module) in written() {
+            for function in &module.functions {
+                let body = &function.body;
+                let is_slot = |value: ValueId| body.slots.contains(&value);
+                let mut set_at: Vec<Vec<Option<usize>>> = vec![Vec::new(); body.values.len()];
+                let mut read_at = set_at.clone();
+                for block in &body.blocks {
+                    for inst in &block.insts {
+                        let (set, reads) = sets_and_reads(inst);
+                        set.into_iter().for_each(|value| set_at[value as usize].push(block.pc));
+                        reads.into_iter().for_each(|value| read_at[value as usize].push(block.pc));
+                    }
+                }
+                for (value, name) in (0..).zip(&body.values) {
+                    let (set, read) = (&set_at[value as usize], &read_at[value as usize]);
+                    let what = format!("{key}: %{name} of {}, set at {set:?}, read at {read:?}", function.name);
+                    if is_slot(value) {
+                        assert!(set.is_empty() && read.is_empty(), "{what}");
+                        continue;
+                    }
+                    assert!(matches!(set[..], [Some(_)]), "{what}");
+                    assert!(read.iter().all(|pc| *pc == set[0]), "{what}");
+                }
+            }
+        }
+    }
+
+    /// A stepper finds an rxm instruction's temporaries by a binary search of their ids, which works while a run
+    /// sets them in ascending order. It does: the instruction's blocks set ascending ids in the order the text
+    /// lists the blocks, and a branch between two of them only goes on down the text.
+    #[test]
+    fn an_rxm_instruction_sets_its_temporaries_in_ascending_order() {
+        for (key, _, module) in written() {
+            for function in &module.functions {
+                let body = &function.body;
+                let mut last_set: HashMap<usize, ValueId> = HashMap::new();
+                for (at, block) in body.blocks.iter().enumerate() {
+                    let what = format!("{key}: {} of {}", block.name, function.name);
+                    for inst in &block.insts {
+                        if let (Some(value), _) = sets_and_reads(inst) {
+                            let pc = block.pc.unwrap_or_else(|| panic!("{what} sets a temporary outside the body"));
+                            let last = last_set.insert(pc, value);
+                            assert!(last < Some(value), "{what} sets value {value} after {last:?}");
+                        }
+                        let targets = match inst {
+                            LlInst::Br { to } => vec![*to],
+                            LlInst::CondBr { then, otherwise, .. } => vec![*then, *otherwise],
+                            _ => vec![],
+                        };
+                        for to in targets.into_iter().map(|to| to as usize) {
+                            let target = &body.blocks[to];
+                            if matches!(target.kind, LlBlockKind::Cont | LlBlockKind::Trap) {
+                                assert!(to > at && target.pc == block.pc, "{what} branches to {}", target.name);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_form_is_written() {
+        let form = |inst: &LlInst| match inst {
+            LlInst::Alloca { .. } => "alloca",
+            LlInst::Load { .. } => "load",
+            LlInst::Store { .. } => "store",
+            LlInst::Br { .. } => "br",
+            LlInst::CondBr { .. } => "br i1",
+            LlInst::CallRt { .. } => "call rt",
+            LlInst::CallSub { .. } => "call sub",
+            LlInst::CallIntrinsic { .. } => "call intrinsic",
+            LlInst::Extract { .. } => "extractvalue",
+            LlInst::Icmp { .. } => "icmp",
+            LlInst::Zext { .. } => "zext",
+            LlInst::Select { .. } => "select",
+            LlInst::And { .. } => "and",
+            LlInst::Sdiv { .. } => "sdiv",
+            LlInst::Srem { .. } => "srem",
+            LlInst::Ret { .. } => "ret",
+        };
+        let forms = [
+            "alloca",
+            "load",
+            "store",
+            "br",
+            "br i1",
+            "call rt",
+            "call sub",
+            "call intrinsic",
+            "extractvalue",
+            "icmp",
+            "zext",
+            "select",
+            "and",
+            "sdiv",
+            "srem",
+            "ret",
+        ];
+        let preds = [
+            LlPred::Eq,
+            LlPred::Ne,
+            LlPred::Ult,
+            LlPred::Ule,
+            LlPred::Ugt,
+            LlPred::Uge,
+            LlPred::Slt,
+            LlPred::Sle,
+            LlPred::Sgt,
+            LlPred::Sge,
+        ];
+        let modules = written();
+        let insts: Vec<&LlInst> =
+            modules.iter().flat_map(|(.., module)| instructions(module).map(|(.., inst)| inst)).collect();
+        let holds = |what: String, is: &dyn Fn(&LlInst) -> bool| {
+            assert!(insts.iter().any(|inst| is(inst)), "no program writes {what}");
+        };
+        for name in forms {
+            holds(name.to_string(), &|inst| form(inst) == name);
+        }
+        for pred in preds {
+            holds(format!("{pred:?}"), &|inst| matches!(inst, LlInst::Icmp { pred: p, .. } if *p == pred));
+        }
+        for intrinsic in Intrinsic::ALL {
+            holds(format!("{intrinsic:?}"), &|inst| matches!(inst, LlInst::CallIntrinsic { f, .. } if *f == intrinsic));
+        }
+        for import in RtFn::ALL {
+            holds(format!("{import:?}"), &|inst| matches!(inst, LlInst::CallRt { f, .. } if *f == import));
+        }
     }
 
     #[test]

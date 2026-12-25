@@ -4,65 +4,26 @@
 // Test target: a failure IS the report, so panicking is deliberate, as in `redextape-clif`'s tests.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::pedantic)]
 
-use std::path::PathBuf;
+// Each test target uses its own part of the shared helpers.
+#[allow(dead_code)]
+mod common;
 
-use redextape_core::desugar::desugar;
-use redextape_core::parser::parse;
-use redextape_core::tm::{Program, lower_program, parse_rxm};
+use common::{built, corpus};
 use redextape_llvm::{LlvmInput, llvm_listing};
 use redextape_native::analysis::partition;
 
-const SNAPSHOT_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../redextape-native/snapshots");
-const BUILT: &str = ";; ==== built: O0 O1 O2 O3 ====\n";
-
-/// Every `.ll` snapshot's key, program and built module, the program read back from its header as
-/// `redextape-clif`'s tests read it.
-fn corpus() -> Vec<(String, Program, String)> {
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(SNAPSHOT_DIR)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "ll"))
-        .filter(|path| !path.to_string_lossy().ends_with(".opt.ll"))
-        .collect();
-    paths.sort();
-    assert!(!paths.is_empty(), "no .ll snapshots in {SNAPSHOT_DIR}");
-    paths
-        .iter()
-        .map(|path| {
-            let text = std::fs::read_to_string(path).unwrap();
-            let mut lines = text.lines();
-            let key = lines.next().and_then(|line| line.strip_prefix(";; ")).unwrap().to_string();
-            assert_eq!(lines.next(), Some(";; source:"), "{key}: no source marker");
-            let mut src = String::new();
-            for line in lines.take_while(|line| !line.starts_with(";; ==== ")) {
-                src.push_str(if line == ";;" { "" } else { line.strip_prefix(";;   ").unwrap() });
-                src.push('\n');
-            }
-            let prog = if key.starts_with("rxm-") {
-                parse_rxm(&src).0.unwrap()
-            } else {
-                lower_program(&desugar(&parse(&src).0.unwrap())).unwrap()
-            };
-            let at = text.find(BUILT).unwrap_or_else(|| panic!("{key}: no built section"));
-            let built = &text[at + BUILT.len()..];
-            let built = built.find("\n;; ==== ").map_or(built, |end| &built[..=end]);
-            (key, prog, built.to_string())
-        })
-        .collect()
-}
-
 #[test]
 fn every_listing_is_its_snapshots_built_module() {
-    for (key, prog, built) in corpus() {
+    for (key, prog) in corpus() {
         let listing = llvm_listing(&prog).unwrap();
         let text: String = listing.lines.iter().map(|line| format!("{}\n", line.text)).collect();
-        assert_eq!(text, built, "{key}");
+        assert_eq!(text, built(&key), "{key}");
     }
 }
 
 #[test]
 fn each_function_starts_at_its_define_and_marks_only_its_own_pcs() {
-    for (key, prog, _) in corpus() {
+    for (key, prog) in corpus() {
         let listing = llvm_listing(&prog).unwrap();
         let subs = partition(&prog).unwrap();
         assert_eq!(listing.functions.len(), subs.len(), "{key}");
@@ -90,7 +51,7 @@ fn each_function_starts_at_its_define_and_marks_only_its_own_pcs() {
 /// The package takes the `clifInput()` value, of which it reads the program alone.
 #[test]
 fn an_input_is_read_for_its_program_alone() {
-    let (_, prog, _) = corpus().into_iter().next().unwrap();
+    let (_, prog) = corpus().into_iter().next().unwrap();
     let json = serde_json::json!({ "program": prog, "ty": "unary", "caps": null });
     let input: LlvmInput = serde_json::from_value(json).unwrap();
     assert_eq!(input.program, prog);

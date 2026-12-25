@@ -10,15 +10,27 @@ publish = false
 workspace = true
 
 [features]
-ts = ["dep:ts-rs"]
+# Forwards to core's and wire's because the generated files import theirs: `LlvmTemp::word` is core's `RxmWord`
+# and `LlvmStatus::run` wire's `RunStatus`.
+ts = ["dep:ts-rs", "redextape-core/ts", "redextape-wire/ts"]
+# For `tests/llvm_jit.rs` alone, which compares the stepper with LLVM's own JIT and so needs LLVM installed.
+llvm-jit = ["redextape-native/llvm"]
 
 [dependencies]
 redextape-core = { path = "../redextape-core", features = ["serde"] }
-# `ll` alone, the writer, which builds for wasm32 with neither LLVM nor Cranelift.
-redextape-native = { path = "../redextape-native", default-features = false, features = ["ll"] }
+# `ll` is the writer and `step` answers the runtime calls; both build for wasm32 with neither LLVM nor Cranelift.
+redextape-native = { path = "../redextape-native", default-features = false, features = ["ll", "step"] }
+# Without `link-names`: the stepper calls the runtime from Rust, and `pkg-llvm/` has no use for its linker symbols.
+redextape-native-rt = { path = "../redextape-native-rt", default-features = false }
+redextape-wire = { path = "../redextape-wire" }
 serde = { version = "1", features = ["derive"] }
 ts-rs = { version = "12", optional = true }
 
 [dev-dependencies]
+proptest = "1"
+# Its leg's values are compared with this one's.
+redextape-clif = { path = "../redextape-clif" }
+# The default features add the JIT, whose ends the stepper's are compared with.
+redextape-native = { path = "../redextape-native" }
 redextape-test-support = { path = "../redextape-test-support" }
 serde_json = "1"

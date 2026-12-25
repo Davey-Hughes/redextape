@@ -11,8 +11,9 @@ workspace = true
 
 [dependencies]
 redextape-core = { path = "../redextape-core", features = ["serde"] }
-# `clif` alone builds CLIF with no ISA, which a wasm32 build needs; the JIT's features do not build there.
-redextape-native = { path = "../redextape-native", default-features = false, features = ["clif"] }
+# `clif` alone builds CLIF with no ISA, which a wasm32 build needs; the JIT's features do not build there. `step`
+# answers the runtime calls.
+redextape-native = { path = "../redextape-native", default-features = false, features = ["clif", "step"] }
 # Without `link-names`: the stepper calls the runtime from Rust, and `pkg-clif/` has no use for its linker symbols.
 redextape-native-rt = { path = "../redextape-native-rt", default-features = false }
 redextape-wire = { path = "../redextape-wire" }
