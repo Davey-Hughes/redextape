@@ -353,6 +353,7 @@ pub fn every_form() -> Machine {
 mod tests {
     use super::*;
     use crate::tm::symbolic::machine::one_spelling;
+    use crate::tm::syntax::MAX_REPORTED_DIAGNOSTICS;
     use crate::tm::test_fixtures::every_op;
 
     /// A tape of every role. A new role breaks the match, which is where it joins the list.
@@ -398,5 +399,40 @@ mod tests {
         let m = Machine { tapes, states, start: 0 };
         let (d, _) = parse_symbolic_nav(&print_symbolic(&m, &Ty::Nat));
         assert_eq!((d.machine, d.diagnostics), (Some(m), Vec::new()));
+    }
+
+    /// One cause can be an error on every rule, whether the line does not read, its `goto` names no state, or
+    /// `Machine::problems` finds it. The cap bounds what is reported and nothing else: every name is still indexed,
+    /// and a file at the cap reports every one.
+    #[test]
+    fn the_diagnostic_cap_bounds_the_report_and_not_the_index() {
+        let states = vec![State { name: "s".to_string(), accept: true, rules: Vec::new() }];
+        let tapes = [TapeRole::Reg(Reg::Rr)].into_iter().chain(every_role()).collect();
+        let good = print_symbolic(&Machine { tapes, states, start: 0 }, &Ty::Nat);
+        for (state, rule, message) in [
+            ("state x:", "-> nope := 1, goto x", "unknown tape `nope`"),
+            ("state x:", "-> goto nowhere", "unknown goto target `nowhere`"),
+            ("state x:", "-> move rr R, goto x", "a `rr` tape's head stays on cell 0"),
+        ] {
+            let with = |rules: usize| format!("{good}{state}\n{}", format!("  {rule}\n").repeat(rules));
+
+            let src = with(300);
+            let (doc, nav) = parse_symbolic_nav(&src);
+            assert!(doc.machine.is_none(), "{rule}");
+            let (last, kept) = doc.diagnostics.split_last().unwrap();
+            assert_eq!(kept.len(), MAX_REPORTED_DIAGNOSTICS, "{rule}");
+            assert!(kept.iter().all(|d| d.message.contains(message)), "{rule}: {:?}", kept[0]);
+            assert_eq!(
+                (last.message.as_str(), last.span),
+                ("200 further parse errors not reported", crate::Span::new(src.len(), src.len())),
+                "{rule}"
+            );
+            let gotos = (0..).map_while(|i| nav.get(i)).filter(|o| o.def_kind().is_none()).count();
+            assert_eq!(gotos, 301, "{rule}: `start` and 300 gotos");
+
+            let at_cap = parse_symbolic_nav(&with(MAX_REPORTED_DIAGNOSTICS)).0.diagnostics;
+            assert_eq!(at_cap.len(), MAX_REPORTED_DIAGNOSTICS, "{rule}");
+            assert!(at_cap.iter().all(|d| d.message.contains(message)), "{rule}: with no summary");
+        }
     }
 }

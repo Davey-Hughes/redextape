@@ -104,7 +104,19 @@ key.
     redextape emit p.rxt --lang lambda -o p.rxlambda
     redextape emit p.rxt --lang rxm
 
-Output goes to standard output unless `-o` names a file.
+Output goes to standard output unless `-o PATH` names a file:
+
+- A regular file is replaced whole, in one step, so a run that fails never leaves part of one. That takes
+  permission to create a file in its directory, whatever the file's own permissions are.
+- A symlink is followed and stays a link: the file it names is replaced, or created if there is none.
+- A named pipe or a device, such as `/dev/null`, is written to as it is. As with `>`, writing to a named pipe
+  waits until something opens it to read.
+- `/dev/stdout` means standard output, so `-o /dev/stdout >> out.txt` adds to `out.txt`. The file's own path
+  doesn't: `-o out.txt >> out.txt` replaces it.
+- A path to any other open file by its descriptor, such as `/dev/fd/3`, is refused and the file left alone.
+  Redirect standard output to it instead. A pipe is still written to, so `-o >(command)` works.
+
+If `PATH` can't be written, `emit` says ``cannot write `PATH` `` with the reason and exits `2`.
 
 | `--lang` | What it writes | Can `redextape run` take it? |
 |---|---|---|
@@ -156,7 +168,9 @@ written with no note, and `run` reports it.
 - Line endings are written as LF. A file with CRLF endings fails `--check`, and keeps failing if an
   editor or git's `core.autocrlf` puts them back.
 
-A file that doesn't parse is reported and left alone, and the other files named are still formatted.
+A file that doesn't parse is reported and left alone, and the other files named are still formatted. A
+path that isn't a regular file, such as a named pipe, is refused the same way, since it can't be formatted in
+place. `--check` still reads one.
 
 ## `lint`
 

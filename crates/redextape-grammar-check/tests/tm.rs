@@ -537,6 +537,7 @@ fn the_grammar_and_the_parser_part_where_the_readme_says() {
         (CHAR, "state t:", "statet:", true, Err("unrecognized line")),
         (CHAR, "tape 0 #1##", "tape0 #1##", true, Err("unrecognized line")),
         (CHAR, "tape 0 #1##", "tape 0#1##", true, Err("expected `tape <index> <cells>`")),
+        (CHAR, "[* 1]", "[*1]", true, Err("bad symbol `*1` (expected a single character, found 2)")),
         (CHAR, "move [S R]", "move [SR]", true, Err("bad move (expected L/R/S)")),
         (CHAR, "width 4", "width\t4", true, Err("unrecognized line")),
         (REDUCED, "fold, single", "fold,single", true, Err("expected `reduced` followed by")),

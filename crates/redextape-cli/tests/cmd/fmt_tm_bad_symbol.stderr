@@ -1,0 +1,14 @@
+Error: bad symbol `*x` (expected a single character, found 2)
+   ╭─[ p.tm:5:1 ]
+   │
+ 5 │   [1] -> write [*x], move [R], goto a
+   │ ──────────────────┬──────────────────  
+   │                   ╰──────────────────── bad symbol `*x` (expected a single character, found 2)
+───╯
+Error: bad symbol `**` (expected a single character, found 2)
+   ╭─[ p.tm:6:1 ]
+   │
+ 6 │   [**] -> write [1], move [S], goto halt
+   │ ────────────────────┬───────────────────  
+   │                     ╰───────────────────── bad symbol `**` (expected a single character, found 2)
+───╯

@@ -47,7 +47,7 @@ use crate::tm::build::MAX_TAPES;
 use crate::tm::comments::{self, AnchoredComment, CommentWriter, TmAnchor, TmDirective, attach};
 use crate::tm::file::Form;
 use crate::tm::header::{HeaderParts, TmHeader, write_header};
-use crate::tm::machine::{BLANK, Machine, Move, Rule, State, StateId, Symbol};
+use crate::tm::machine::{Machine, Move, Rule, State, StateId, Symbol};
 use crate::tm::symbolic;
 use crate::{Diagnostic, Span};
 
@@ -211,12 +211,45 @@ pub(super) fn err(span: Span, message: impl Into<String>) -> Diagnostic {
     Diagnostic { span, severity: Severity::Error, message: message.into() }
 }
 
-/// A rule whose `goto` is still a name (resolved after all states are seen).
-struct RawRule {
+/// Diagnostics past which the parser of either form of `.tm` file only counts them, as the `.rxt` parser does: one
+/// wrong `tapes` line is an error on every rule of the file.
+pub(super) const MAX_REPORTED_DIAGNOSTICS: usize = 100;
+
+/// The diagnostics of one parse. Every one is counted and the first `MAX_REPORTED_DIAGNOSTICS` are kept.
+#[derive(Default)]
+pub(super) struct Reported {
+    kept: Vec<Diagnostic>,
+    count: usize,
+}
+
+impl Reported {
+    pub(super) fn push(&mut self, d: Diagnostic) {
+        self.count += 1;
+        if self.count <= MAX_REPORTED_DIAGNOSTICS {
+            self.kept.push(d);
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// The diagnostics kept, then one at the end of `src` that counts the rest.
+    pub(super) fn finish(mut self, src: &str) -> Vec<Diagnostic> {
+        if let Some(n) = self.count.checked_sub(MAX_REPORTED_DIAGNOSTICS).filter(|n| *n > 0) {
+            let end = src.len();
+            self.kept.push(err(Span { start: end, end }, format!("{n} further parse errors not reported")));
+        }
+        self.kept
+    }
+}
+
+/// A rule whose `goto` is still a name (resolved after all states are seen), as a slice of the source.
+struct RawRule<'s> {
     read: Vec<Option<Symbol>>,
     write: Vec<Option<Symbol>>,
     moves: Vec<Move>,
-    goto: String,
+    goto: &'s str,
     span: Span,
     /// Where the goto target begins, relative to the start of the line `parse_rule_line` was
     /// given — which is the line already trimmed of its indentation. The caller adds the line's
@@ -224,16 +257,26 @@ struct RawRule {
     goto_at: usize,
 }
 
-struct RawState {
-    name: String,
+struct RawState<'s> {
+    name: &'s str,
     accept: bool,
-    rules: Vec<RawRule>,
+    rules: Vec<RawRule<'s>>,
 }
 
 /// Parse one read/write symbol token: `*` -> wildcard/unchanged, any other single char -> that symbol
-/// (`_` is the blank symbol). A multi-char token uses its first char.
-fn parse_sym(tok: &str) -> Option<Symbol> {
-    if tok == "*" { None } else { Some(tok.chars().next().unwrap_or(BLANK)) }
+/// (`_` is the blank symbol). A longer token is refused: taking its first char would turn `*x` into a
+/// concrete `*`, which the printer can only write back as the wildcard. The message counts its characters, since a
+/// letter and a combining mark are two and look like one.
+fn parse_sym(tok: &str, span: Span) -> Result<Option<Symbol>, Diagnostic> {
+    let mut chars = tok.chars();
+    match (chars.next(), chars.next()) {
+        (Some('*'), None) => Ok(None),
+        (Some(c), None) => Ok(Some(c)),
+        _ => {
+            let found = tok.chars().count();
+            Err(err(span, format!("bad symbol `{tok}` (expected a single character, found {found})")))
+        }
+    }
 }
 
 /// `s` with surrounding whitespace removed, plus how far into `s` the result begins.
@@ -271,7 +314,7 @@ fn bracket(s: &str, span: Span) -> Result<(&str, &str), Diagnostic> {
 }
 
 /// Parse a single rule line body (already known to start with `[`). Strips a trailing `;` comment.
-fn parse_rule_line(line: &str, span: Span) -> Result<RawRule, Diagnostic> {
+fn parse_rule_line(line: &str, span: Span) -> Result<RawRule<'_>, Diagnostic> {
     let line = comments::content_before_comment(line);
     let (read_s, rest) = bracket(line, span)?;
     let rest = rest.trim_start().strip_prefix("->").ok_or_else(|| err(span, "expected `->`"))?;
@@ -289,8 +332,8 @@ fn parse_rule_line(line: &str, span: Span) -> Result<RawRule, Diagnostic> {
     // `line` here is the comment-stripped line; every slice above came from it by prefix
     // stripping, so the goto's offset is the whole line's length minus what is left after it.
     let goto_at = line.len() - after_goto.len() + goto_pad;
-    let read = read_s.split_whitespace().map(parse_sym).collect();
-    let write = write_s.split_whitespace().map(parse_sym).collect();
+    let read = read_s.split_whitespace().map(|tok| parse_sym(tok, span)).collect::<Result<_, _>>()?;
+    let write = write_s.split_whitespace().map(|tok| parse_sym(tok, span)).collect::<Result<_, _>>()?;
     // Named `moves_s` (not `move_s`) to stay clear of `moves` below (`clippy::similar_names`),
     // keeping the `<field>_s` (raw bracket text) vs `<field>` (parsed value) convention that
     // `read_s`/`write_s` already use.
@@ -299,7 +342,7 @@ fn parse_rule_line(line: &str, span: Span) -> Result<RawRule, Diagnostic> {
         .map(parse_move)
         .collect::<Option<Vec<_>>>()
         .ok_or_else(|| err(span, "bad move (expected L/R/S)"))?;
-    Ok(RawRule { read, write, moves, goto: goto.to_string(), span, goto_at })
+    Ok(RawRule { read, write, moves, goto, span, goto_at })
 }
 
 /// What one rule line says, read out of that line alone.
@@ -326,7 +369,7 @@ pub fn rule_at(src: &str, offset: usize) -> Option<(Span, RuleFacts)> {
     let (line_span, line) = line_containing(src, offset)?;
     let trimmed = line.trim_start();
     let raw = parse_rule_line(trimmed, line_span).ok()?;
-    Some((line_span, RuleFacts { reads: raw.read, writes: raw.write, moves: raw.moves, goto: raw.goto }))
+    Some((line_span, RuleFacts { reads: raw.read, writes: raw.write, moves: raw.moves, goto: raw.goto.to_string() }))
 }
 
 /// How many rule lines follow the `state` line that `state_span` sits on, before the next one, in a `.tm`
@@ -488,18 +531,28 @@ fn directive_anchor(key: &str, rest: &str) -> Option<TmDirective> {
 /// Parse the TM text form.
 ///
 /// `parse_tm_nav`'s document half, exactly as `print_tm_with` is `print_tm_with_mapped`'s text half. One
-/// parser, two entry points, and no way for them to disagree.
+/// parser, two entry points, and no way for them to disagree: this one only skips the navigation index,
+/// which costs an allocation for each state and each rule of a machine nothing will navigate.
 ///
-/// **REFERENCES ELSEWHERE TO THIS FUNCTION DIAGNOSING OR CAPPING SOMETHING MEAN THE LOOP IN
-/// `parse_tm_nav`.** This function is one line, a call to `parse_tm_nav`, so a reader following
+/// **REFERENCES ELSEWHERE TO THIS FUNCTION OR TO `parse_tm_nav` DIAGNOSING OR CAPPING SOMETHING MEAN THE
+/// LOOP IN `parse_tm_into`.** Each of the two is a call to it, so a reader following
 /// such a pointer should continue there rather than conclude the check is unenforced.
 #[must_use]
 pub fn parse_tm_full(src: &str) -> TmDocument {
-    parse_tm_nav(src).0
+    parse_tm_into(src, None)
 }
 
-/// Parse the TM text form, returning the header and a navigation index too. Iterative (flat
-/// grammar, no recursion). Never panics.
+/// Parse the TM text form, returning the header and a navigation index too.
+#[must_use]
+pub fn parse_tm_nav(src: &str) -> (TmDocument, NameIndex) {
+    let mut nav = NameIndex::default();
+    let document = parse_tm_into(src, Some(&mut nav));
+    nav.link();
+    (document, nav)
+}
+
+/// The parser behind `parse_tm_full` and `parse_tm_nav`, which records each name in `nav` when given one.
+/// Iterative (flat grammar, no recursion). Never panics.
 ///
 /// A `None` header means the file carried none, which is NOT an error — see `HeaderParts::finish`.
 ///
@@ -507,12 +560,11 @@ pub fn parse_tm_full(src: &str) -> TmDocument {
 /// mutable state is shared across every line kind. Splitting it would mean threading that state through
 /// new function boundaries for no gain in clarity — the loop body's length comes from the number of line
 /// kinds the grammar has, not from doing too much in one place.
-#[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn parse_tm_nav(src: &str) -> (TmDocument, NameIndex) {
-    let mut diags: Vec<Diagnostic> = Vec::new();
+fn parse_tm_into(src: &str, mut nav: Option<&mut NameIndex>) -> TmDocument {
+    let mut diags = Reported::default();
     let mut tapes: Option<usize> = None;
-    let mut start_name: Option<(String, Span)> = None;
+    let mut start_name: Option<(&str, Span)> = None;
     let mut states: Vec<RawState> = Vec::new();
     // The name of every `state` line seen so far, as slices of `src`, so a duplicate is found in one
     // lookup; scanning `states` for it would compare each line's name with every earlier one,
@@ -527,8 +579,6 @@ pub fn parse_tm_nav(src: &str) -> (TmDocument, NameIndex) {
     // Own-line comments seen but not yet attached: they belong to the NEXT line that parses, which
     // has not been read. Drained at each anchor and, if any survive, at end of input.
     let mut pending: Vec<String> = Vec::new();
-    let mut nav = NameIndex::default();
-
     let mut offset = 0usize;
     for raw_line in src.split_inclusive('\n') {
         let line_start = offset;
@@ -621,14 +671,16 @@ pub fn parse_tm_nav(src: &str) -> (TmDocument, NameIndex) {
             // the span correct only for a single space after the keyword. Stripping the comment is
             // safe here because a comment is removed from the END.
             let (name, pad) = trimmed_at(comments::split_trailing(rest).0);
-            if !name.is_empty() {
+            if let Some(nav) = nav.as_deref_mut()
+                && !name.is_empty()
+            {
                 let at = line_start + indent + "start ".len() + pad;
                 nav.push_reference(name, Span { start: at, end: at + name.len() });
             }
             if start_name.is_some() {
                 diags.push(err(span, "duplicate `start` line"));
             } else {
-                start_name = Some((comments::content_before_comment(rest).to_string(), span));
+                start_name = Some((comments::content_before_comment(rest), span));
                 attach(&mut comments, &mut pending, TmAnchor::Start, content);
             }
         } else if let Some(read) = state_line(content, Form::Char) {
@@ -650,9 +702,11 @@ pub fn parse_tm_nav(src: &str) -> (TmDocument, NameIndex) {
             }
             // Recorded even when this line also produced a `duplicate state name` diagnostic:
             // the file really does define the name twice, and an outline should show that.
-            let at = line_start + at;
-            nav.push_definition(name, Span { start: at, end: at + name.len() }, DefKind::State, None);
-            states.push(RawState { name: name.to_string(), accept, rules: Vec::new() });
+            if let Some(nav) = nav.as_deref_mut() {
+                let at = line_start + at;
+                nav.push_definition(name, Span { start: at, end: at + name.len() }, DefKind::State, None);
+            }
+            states.push(RawState { name, accept, rules: Vec::new() });
             #[allow(clippy::cast_possible_truncation)] // see the `ids` map below for why this is sound
             let id = (states.len() - 1) as StateId;
             attach(&mut comments, &mut pending, TmAnchor::State(id), content);
@@ -672,8 +726,10 @@ pub fn parse_tm_nav(src: &str) -> (TmDocument, NameIndex) {
             }
             match parse_rule_line(trimmed, span) {
                 Ok(r) => {
-                    let at = line_start + indent + r.goto_at;
-                    nav.push_reference(&r.goto, Span { start: at, end: at + r.goto.len() });
+                    if let Some(nav) = nav.as_deref_mut() {
+                        let at = line_start + indent + r.goto_at;
+                        nav.push_reference(r.goto, Span { start: at, end: at + r.goto.len() });
+                    }
                     let Some(state) = owner else {
                         stray_rules.push(r);
                         continue;
@@ -689,15 +745,15 @@ pub fn parse_tm_nav(src: &str) -> (TmDocument, NameIndex) {
         } else {
             // A symbolic machine's rule is an error here, but its file is read as a char machine's while the
             // `encoding` line is being typed, and an editor still asks where the rule goes.
-            if let Some((goto, at)) = symbolic::rule_target(content) {
+            if let Some(nav) = nav.as_deref_mut()
+                && let Some((goto, at)) = symbolic::rule_target(content)
+            {
                 let at = line_start + at;
                 nav.push_reference(goto, Span { start: at, end: at + goto.len() });
             }
             diags.push(err(span, "unrecognized line"));
         }
     }
-    nav.link();
-
     for text in pending.drain(..) {
         comments.push(AnchoredComment { text, anchor: TmAnchor::Eof, own_line: true });
     }
@@ -705,7 +761,7 @@ pub fn parse_tm_nav(src: &str) -> (TmDocument, NameIndex) {
 
     let Some(tapes) = tapes else {
         diags.push(err(Span { start: 0, end: 0 }, "missing `tapes <n>`"));
-        return (TmDocument { machine: None, header: None, comments: Vec::new(), diagnostics: diags }, nav);
+        return TmDocument { machine: None, header: None, comments: Vec::new(), diagnostics: diags.finish(src) };
     };
 
     let (parsed_header, header_errs) = header.finish(tapes);
@@ -713,8 +769,8 @@ pub fn parse_tm_nav(src: &str) -> (TmDocument, NameIndex) {
         diags.push(err(sp.unwrap_or(Span { start: 0, end: 0 }), msg));
     }
 
-    // Resolve names -> ids (definition order). Owned keys, so it does not borrow `states` and the
-    // final builder can consume `states` freely. (Duplicate names were diagnosed above; if any exist
+    // Resolve names -> ids (definition order). Keys are slices of `src`, so it does not borrow `states`
+    // and the final builder can consume `states` freely. (Duplicate names were diagnosed above; if any exist
     // the error gate below returns `None` before this map is used to build.)
     // Bounded by `src.len()`, not by any explicit cap: `states` holds one entry per `state <name>:`
     // LINE actually present in `src`, which this function takes as a single in-memory `&str` up
@@ -730,21 +786,21 @@ pub fn parse_tm_nav(src: &str) -> (TmDocument, NameIndex) {
     // which records the corollary this site is an instance of: `MAX_MACHINE_STATES` bounds machines
     // built through `Builder`, not machines parsed from text.
     #[allow(clippy::cast_possible_truncation)]
-    let ids: std::collections::HashMap<String, StateId> =
-        states.iter().enumerate().map(|(i, s)| (s.name.clone(), i as StateId)).collect();
+    let ids: std::collections::HashMap<&str, StateId> =
+        states.iter().enumerate().map(|(i, s)| (s.name, i as StateId)).collect();
     for rr in states.iter().flat_map(|rs| &rs.rules).chain(&stray_rules) {
         if rr.read.len() != tapes || rr.write.len() != tapes || rr.moves.len() != tapes {
             diags.push(err(rr.span, format!("rule arity does not match `tapes {tapes}`")));
         }
-        if !ids.contains_key(&rr.goto) {
+        if !ids.contains_key(rr.goto) {
             diags.push(err(rr.span, format!("unknown goto target `{}`", rr.goto)));
         }
     }
-    let start = if let Some((name, span)) = &start_name {
+    let start = if let Some((name, span)) = start_name {
         if let Some(id) = ids.get(name).copied() {
             id
         } else {
-            diags.push(err(*span, format!("unknown start state `{name}`")));
+            diags.push(err(span, format!("unknown start state `{name}`")));
             0
         }
     } else {
@@ -752,8 +808,8 @@ pub fn parse_tm_nav(src: &str) -> (TmDocument, NameIndex) {
         0
     };
 
-    if diags.iter().any(|d| d.severity == Severity::Error) {
-        return (TmDocument { machine: None, header: None, comments: Vec::new(), diagnostics: diags }, nav);
+    if diags.kept.iter().any(|d| d.severity == Severity::Error) {
+        return TmDocument { machine: None, header: None, comments: Vec::new(), diagnostics: diags.finish(src) };
     }
 
     let machine = Machine {
@@ -762,7 +818,7 @@ pub fn parse_tm_nav(src: &str) -> (TmDocument, NameIndex) {
         states: states
             .into_iter()
             .map(|rs| State {
-                name: rs.name,
+                name: rs.name.to_string(),
                 accept: rs.accept,
                 rules: rs
                     .rules
@@ -771,7 +827,7 @@ pub fn parse_tm_nav(src: &str) -> (TmDocument, NameIndex) {
                         read: rr.read,
                         write: rr.write,
                         moves: rr.moves,
-                        next: ids.get(&rr.goto).copied().unwrap_or(0),
+                        next: ids.get(rr.goto).copied().unwrap_or(0),
                     })
                     .collect(),
             })
@@ -780,7 +836,7 @@ pub fn parse_tm_nav(src: &str) -> (TmDocument, NameIndex) {
     // Comments ride with a machine or not at all. A document with `machine: None` is never printed,
     // so a partial recovery from a half-parsed file would be a value nothing can be right or wrong
     // about — and it is the shape in which an anchor could name a line the printer never emits.
-    (TmDocument { machine: Some(machine), header: parsed_header, comments, diagnostics: diags }, nav)
+    TmDocument { machine: Some(machine), header: parsed_header, comments, diagnostics: diags.finish(src) }
 }
 
 #[cfg(test)]
@@ -1080,6 +1136,51 @@ state halt: accept
         let TmDocument { machine: m, diagnostics: ds, .. } = parse_tm_full(src);
         assert!(m.is_none());
         assert!(ds.iter().any(|d| d.message.contains("arity") || d.message.contains("tapes")));
+    }
+
+    /// Reading `*x` by its first character would give a concrete `*`, which prints as the wildcard, so `fmt` would
+    /// change what the machine does. `e\u{301}` looks like one character, and the message says why it is refused.
+    #[test]
+    fn a_symbol_token_of_more_than_one_character_is_refused() {
+        for (read, write, bad, found) in [
+            ("*x", "*", "*x", 2),
+            ("**", "1", "**", 2),
+            ("1", "*x", "*x", 2),
+            ("abc", "*", "abc", 3),
+            ("e\u{301}", "*", "e\u{301}", 2),
+        ] {
+            let src = format!("tapes 1\nstart s\nstate s:\n  [{read}] -> write [{write}], move [S], goto s\n");
+            let doc = parse_tm_full(&src);
+            let got: Vec<(&str, usize, usize)> =
+                doc.diagnostics.iter().map(|d| (d.message.as_str(), d.span.start, d.span.end)).collect();
+            let want = format!("bad symbol `{bad}` (expected a single character, found {found})");
+            assert_eq!(got, vec![(want.as_str(), 25, src.len() - 1)], "{src}");
+            assert!(doc.machine.is_none(), "{src}");
+        }
+        let m = parse_ok("tapes 2\nstart s\nstate s:\n  [𝟙 *] -> write [* _], move [S S], goto s\n");
+        assert_eq!(m.states[0].rules[0].read, vec![Some('𝟙'), None]);
+        assert_eq!(m.states[0].rules[0].write, vec![None, Some('_')]);
+    }
+
+    /// One cause can be an error on every line. The cap bounds what is reported and nothing else: the names are
+    /// all still indexed, and a file under the cap reports every one.
+    #[test]
+    fn the_diagnostic_cap_bounds_the_report_and_not_the_index() {
+        let rules = "  [1] -> write [*], move [S], goto s\n".repeat(300);
+        let src = format!("tapes 2\nstart s\nstate s:\n{rules}bogus\n");
+        let (doc, nav) = parse_tm_nav(&src);
+        assert!(doc.machine.is_none());
+        assert_eq!(doc.diagnostics.len(), MAX_REPORTED_DIAGNOSTICS + 1);
+        assert_eq!(doc.diagnostics[0].message, "unrecognized line", "in the order found");
+        assert!(doc.diagnostics[1..100].iter().all(|d| d.message == "rule arity does not match `tapes 2`"));
+        let last = &doc.diagnostics[MAX_REPORTED_DIAGNOSTICS];
+        assert_eq!((last.message.as_str(), last.span.start), ("201 further parse errors not reported", src.len()));
+        assert_eq!(nav.references_to(1).count() + nav.definitions().count(), 302, "start, the state, 300 gotos");
+
+        let at_cap = "bogus\n".repeat(MAX_REPORTED_DIAGNOSTICS - 1);
+        let ds = parse_tm_full(&at_cap).diagnostics;
+        assert_eq!(ds.len(), MAX_REPORTED_DIAGNOSTICS, "99 lines and the missing `tapes`, with no summary");
+        assert_eq!(ds.last().map(|d| d.message.as_str()), Some("missing `tapes <n>`"));
     }
 
     #[test]
@@ -1906,14 +2007,16 @@ state s: accept
 
     #[test]
     fn parse_tm_full_is_exactly_the_documents_half_of_parse_tm_nav() {
-        // **A TAUTOLOGY TODAY, AND SAYING SO IS THE POINT.** `parse_tm_full` is *defined* as
-        // `parse_tm_nav(src).0`, so this expands to `x == x` and no sabotage can redden it. It is kept
-        // as a guard for the day someone de-delegates the wrapper into a second parser — the
-        // drift `parse_tm_full`'s own doc rules out by delegating — at which point it
-        // becomes live. It is NOT evidence that the two agree; the function body is that.
-        for src in [NAV_TM, "tapes 1\nstate q0:\n", "", "tapes\n"] {
+        // The two share `parse_tm_into` and differ in whether it is handed an index to fill, so the
+        // sources reach each place the index is written: a `start`, a state, a rule's `goto`, a rule
+        // below a refused state, and a symbolic rule among a char machine's.
+        let stray = "tapes 1\nstart s\nstate:\n  [*] -> write [*], move [S], goto t\nstate s: accept\n";
+        let symbolic = "tapes 1\nstart s\nstate s:\n  if r0 == 0 -> goto halt\n";
+        let broken = "tapes 2\nstart nowhere\nstate s:\n  [*] -> write [*], move [S], goto t\nstate s:\n";
+        for src in [NAV_TM, stray, symbolic, broken, "tapes 1\nstate q0:\n", "", "tapes\n"] {
             assert_eq!(parse_tm_full(src), parse_tm_nav(src).0, "disagreement on {src:?}");
         }
+        assert_eq!(parse_tm_full(NAV_TM).machine, Some(increment()));
     }
 
     /// **`line_containing` MUST RESOLVE AN OFFSET SITTING INSIDE A LINE'S TERMINATOR, CRLF

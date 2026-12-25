@@ -240,7 +240,7 @@ where a half-typed buffer is not an error worth underlining:
    `\r` only from a line's end, so `reduced fold\r, single-tape 5` reaches `parse_stages` as the item
    `fold\r`, matches no stage name, and is a diagnostic.
 6. **The blanks between a line's words are not checked.** Words may run together: `version1`,
-   `statet: accept`, `tape0 #1##`, `tape 0#1##`, `move [SR]` and, in a symbolic file, `tapes rrr1`,
+   `statet: accept`, `tape0 #1##`, `tape 0#1##`, `[*1]`, `move [SR]` and, in a symbolic file, `tapes rrr1`,
    `rr :=r1+1` and `->goto s`. A char machine's file may have a tab for the space in `width 4`, and its
    `reduced` line other blanks than the printer's, as in `fold,single-tape 5`. The authority looks for a
    space after a char line's first word and after a `tape` line's index, and parts the words of a symbolic

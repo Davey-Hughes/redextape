@@ -7,7 +7,7 @@
 //! line. The rxm target writes a header comment naming the function that reads it back.
 
 use crate::form::Form;
-use crate::input::{Input, write_atomic};
+use crate::input::{Input, write_output};
 use crate::machine::{
     DEFAULT_ENCODING, SYMBOLIC_HAS_NO_FIELD, no_lambda_lowering, no_tm_lowering, reg_tapes_off_encoding,
     symbolic_too_large, tm_too_large, write_curried_hint,
@@ -321,7 +321,12 @@ pub fn run(
         }
     };
     match dest {
-        Some(p) => write_atomic(p, &text)?,
+        Some(p) => {
+            if let Err(e) = write_output(p, &text, out) {
+                writeln!(err, "cannot write `{}`: {e}", p.display())?;
+                return Ok(Outcome::ToolFailed);
+            }
+        }
         None => write!(out, "{text}")?,
     }
     Ok(Outcome::Emitted)

@@ -17,6 +17,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::counter::nat::Nat;
 use crate::counter::program::{Macro, Program, ProgramError};
+use crate::tm::build::MAX_TAPES;
 use crate::tm::machine::{Machine, Move, StateId, Symbol};
 use crate::tm::two_symbol::Code;
 
@@ -55,7 +56,7 @@ pub struct Compiled {
 pub enum CompileError {
     /// `Machine::validate` found problems, or there are more initial tapes than the machine has.
     InvalidMachine,
-    /// The program would hold more than [`MAX_MACROS`] macros.
+    /// The program would hold more than [`MAX_MACROS`] macros, or the machine has more than `MAX_TAPES` tapes.
     TooLarge,
     /// The emitted program failed its own check — a defect in this compiler, reported rather than run.
     Program(ProgramError),
@@ -180,10 +181,14 @@ impl Emitter<'_> {
 /// # Errors
 ///
 /// [`CompileError::InvalidMachine`] for a machine `Machine::validate` refuses or more initial tapes than
-/// `m.tapes`, [`CompileError::TooLarge`] past [`MAX_MACROS`].
+/// `m.tapes`, [`CompileError::TooLarge`] past [`MAX_MACROS`] or past `MAX_TAPES` tapes.
 pub fn compile(m: &Machine, inits: &[Vec<Symbol>]) -> Result<Compiled, CompileError> {
     if !m.validate().is_empty() || inits.len() > m.tapes {
         return Err(CompileError::InvalidMachine);
+    }
+    // `validate` does not bound `tapes`, and the counters below are sized by it.
+    if m.tapes > MAX_TAPES {
+        return Err(CompileError::TooLarge);
     }
     let symbols = Code::new(m, inits).symbols().to_vec();
     let digit: HashMap<Symbol, usize> = symbols.iter().enumerate().map(|(d, s)| (*s, d)).collect();
@@ -398,6 +403,18 @@ mod tests {
         let run = run_accelerated(&c.program, c.counters, WIDE, None).unwrap();
         assert!(matches!(run.end, End::Spun { .. }), "{:?}", run.end);
         assert_eq!(simulate_final(&m, &inits, TM).2, Status::HitCap);
+    }
+
+    /// A machine with no rules is valid at any tape count, so the count is refused before it sizes anything.
+    #[test]
+    fn more_tapes_than_a_file_can_declare_is_refused_before_allocating() {
+        let accept_only = |tapes| Machine { tapes, start: 0, states: vec![toys::increment().states[1].clone()] };
+        for tapes in [MAX_TAPES + 1, usize::MAX / 2 + 1, usize::MAX] {
+            let m = accept_only(tapes);
+            assert!(m.validate().is_empty(), "the premise: an accept state alone is valid");
+            assert_eq!(compile(&m, &[]), Err(CompileError::TooLarge), "{tapes} tapes");
+        }
+        assert_eq!(compile(&accept_only(MAX_TAPES), &[]).map(|c| c.program.counters), Ok(2 * MAX_TAPES + 1));
     }
 
     /// More initial tapes than the machine has is refused, not truncated.

@@ -61571,3 +61571,62 @@ rebase, the package was 331,656 bytes, 124,863 with `gzip -9`. That build was on
 ##### WHAT THIS DID NOT CLOSE
 
 - The llvm view still follows rxm, and does so until the second pull request.
+
+#### THE COMMAND LINE WRITES `-o` WHERE THE USER POINTED IT, AND A BROKEN `.tm` FILE GETS A BOUNDED REPORT (2026-12-24 to 2026-12-25 UTC, branch `cli-and-tm-file-fixes`, branched from `main` at `03fe722b` (#361), rebased onto `03b3222d` (#365))
+
+Fixes to the command line's file writes and to the `.tm` parsers, from one external set of patches and its review.
+
+##### WHAT LANDED
+
+- **A `.tm` symbol is one character.** The char parser read `*x` by its first character, so it became a concrete `*`,
+  which prints as the wildcard, and `fmt` changed what a hand-written machine does. A longer token is now an error
+  that says how many characters it has, so a letter with a combining mark explains itself. The tm grammar still takes
+  `[*1]` as two symbols, and its README lists that beside `move [SR]`.
+- **`emit -o` follows links and leaves pipes and devices in place.** It used to rename a new file over whatever was at
+  the path, so a symlink or a named pipe became a regular file. It now follows a link one step at a time to what it
+  names. The file it names is written in one step, or created if there is none. A pipe or a device is opened and
+  written. A path that can't be written is named in the message.
+- **`emit -o` never renames over a file by a descriptor's name.** `/dev/stdout`, `/dev/fd/N` and `/proc/PID/fd/N` lead
+  to a file someone has open, and a rename takes its name away from whoever is still writing to it: in
+  `{ echo HEADER; redextape emit … -o /dev/stdout; echo FOOTER; } >> out.txt` only the listing would survive. Such a
+  name for standard output is written as standard output. For any other regular file it is refused and the file left as
+  it was, as on `main`, and the message says to redirect standard output. A pipe or a device named that way is written
+  to, process substitution included. A file's own path still replaces the file, `-o out.txt >> out.txt` too.
+- **Standard output is known by its device and inode.** On macOS `stat` of a regular file's entry in `/dev/fd` gives
+  the device number of `/dev`. So there, entry 1 is taken as standard output by its number, and any other entry is opened for
+  writing, with nothing created or truncated, and the open file is compared. On Linux `/dev/fd` leads into `/proc`,
+  and that open never happens.
+- **The temporary beside a file has a name that fits.** It was the target's name with a suffix, which is longer than
+  255 bytes for a target within about twenty of that, and `fmt` and `emit` failed on such a name. The start of the name is
+  now kept and a hash of the whole added, when it doesn't fit.
+- **At most 100 diagnostics for a `.tm` file,** then one that counts the rest, for a char machine and a symbolic one.
+  One wrong `tapes` line is an error on every rule. A `.rxm` file has no cap. The report indexes the file once and not
+  once for each diagnostic.
+- **`run` and `fmt` read a char machine without its navigation index.** On a 74 MB reduced machine of 1.86 million
+  lines, peak memory went from 923 MB to 656 MB and CPU time from about 4.2 s to 2.6 s.
+- **The counter compiler refuses a machine of more than `MAX_TAPES` tapes** before it sizes anything by the count.
+- **`fmt` refuses a path that is not a regular file,** a named pipe for one, which it used to replace with a regular
+  file. `fmt --check` still reads one.
+
+##### GATE
+
+- `cargo nextest run` over `redextape-cli`, `redextape-grammar-check` and the `tm` tests of `redextape-core`: 1,080
+  tests pass. Clippy with `-D warnings` and the pre-commit hooks pass on every commit of the fixes. The rest is CI's.
+- Each test the fixes added failed with its fix taken out, and so did the named pipe's with a pipe replaced again.
+- `cargo llvm-cov nextest -p redextape-cli --test emit_out` passes. One test limits the size of the files `emit`
+  writes, and without `LLVM_PROFILE_FILE=/dev/null` there the cut profile fails the whole coverage run.
+- On a Mac (macOS 27.2.1, arm64) at `b1820a7a`, the `emit_out` and `fmt_pipe` tests and the unit tests of the CLI's
+  `input` module pass, 32 in all.
+- In release, four times the lines take 4.14 times as long to report, and 15.97 times with the file indexed again for
+  each diagnostic. The bound is 10.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **CI has no macOS job,** so the rule for a real `/dev/fd` was run on a Mac once, by hand. On Linux its unit tests use
+  ordinary files as the entries.
+- **`emit` exits 0 and writes nothing when standard output is open for reading only,** with `-o /dev/stdout` or without
+  `-o`: Rust's standard library drops that error.
+- **`redextape fmt /dev/stdin < a.rxt` rewrites `a.rxt` in place,** as on `main`: the path leads to a regular file.
+- **No write is synced to disk.** The rename protects a file from a killed process and not from a system crash. A sync
+  for each file made formatting 400 files take 6.5 s, against 0.02 s without.
+- **A symbolic `.tm` file and an `.rxm` listing still build the navigation index,** which `run` and `fmt` don't use.

@@ -120,6 +120,19 @@ fn one(
             return Ok(Outcome::Failed);
         }
     };
+    // Before the read, which would empty a pipe and leave nothing at the path to put back. A directory is left to
+    // the read, whose error says what it is.
+    if !check
+        && let Input::Path(p) = input
+        && std::fs::metadata(p).is_ok_and(|meta| !meta.is_file() && !meta.is_dir())
+    {
+        writeln!(
+            err,
+            "error: `{label}` is not a regular file, so `fmt` cannot format it in place\n  \
+             `fmt --check` reads it and prints what would change, and `fmt -` formats standard input"
+        )?;
+        return Ok(Outcome::Failed);
+    }
     let src = match input.read() {
         Ok(s) => s,
         Err(e) => {
@@ -352,9 +365,8 @@ mod tests {
     // test — a run as any non-root uid would still pass, and never expose that the assertion is no
     // longer live under root.
     //
-    // Instead, plant something at the exact path `write_atomic` will use for its sibling temporary —
-    // `<file name>.redextape-tmp.<pid>`, per that function's own doc, and computable in advance from
-    // inside this same test process, the same trick `input.rs`'s
+    // Instead, plant something at the exact path `write_atomic` will use for its sibling temporary,
+    // which `input::temp_path` gives in this process as it does there, the same trick `input.rs`'s
     // `write_atomic_refuses_to_follow_a_symlink_planted_at_the_temp_path` already relies on. Its
     // `create_new` open then fails with `AlreadyExists`: an existence check, not a permission check,
     // so root is not exempt from it either.
@@ -363,7 +375,7 @@ mod tests {
         let d = tmpdir("write-fails");
         let unwritable = d.join("a.rxt");
         std::fs::write(&unwritable, "let   x=1;\nx+1").unwrap();
-        let blocked_tmp = d.join(format!("a.rxt.redextape-tmp.{}", std::process::id()));
+        let blocked_tmp = crate::input::temp_path(&unwritable);
         std::fs::create_dir_all(&blocked_tmp).unwrap();
         let good = d.join("good.rxt");
         std::fs::write(&good, "let   y=2;\ny+1").unwrap();

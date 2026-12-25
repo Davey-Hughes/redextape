@@ -11,7 +11,7 @@ use crate::tm::symbolic::machine::{Expr, MAX_EXPR_DEPTH, Machine, Part, Pat, Rul
 use crate::tm::symbolic::syntax::{
     ARITHMETIC, FIXED_TAPES, REQUIRED, SYMBOLIC_HEADER_VERSION, SymbolicDocument, operator,
 };
-use crate::tm::syntax::{StateLine, err, header_position, line_containing, state_line};
+use crate::tm::syntax::{Reported, StateLine, err, header_position, line_containing, state_line};
 use crate::tm::{Move, Reg, StateId, reg_str};
 use crate::ty::Ty;
 use crate::{Diagnostic, Span};
@@ -186,7 +186,7 @@ pub fn parse_symbolic_nav(src: &str) -> (SymbolicDocument, NameIndex) {
         parser.line(line.trim_end_matches(['\r', '\n']), offset);
         offset += line.len();
     }
-    parser.finish()
+    parser.finish(src)
 }
 
 /// What the lines read so far come to.
@@ -211,7 +211,7 @@ struct Parser<'s> {
     /// The own-line comments that wait for the line below them.
     pending: Vec<String>,
     nav: NameIndex,
-    diagnostics: Vec<Diagnostic>,
+    diagnostics: Reported,
 }
 
 impl<'s> Parser<'s> {
@@ -493,14 +493,14 @@ impl<'s> Parser<'s> {
         }
     }
 
-    fn finish(mut self) -> (SymbolicDocument, NameIndex) {
+    fn finish(mut self, src: &str) -> (SymbolicDocument, NameIndex) {
         self.nav.link();
         for text in self.pending.drain(..) {
             self.comments.push(AnchoredComment { text, anchor: TmAnchor::Eof, own_line: true });
         }
         self.result.place_comments(&mut self.comments);
         let (nav, comments) = (std::mem::take(&mut self.nav), std::mem::take(&mut self.comments));
-        let document = match self.build() {
+        let document = match self.build(src) {
             Ok((machine, result)) => {
                 SymbolicDocument { machine: Some(machine), result: Some(result), comments, diagnostics: Vec::new() }
             }
@@ -509,8 +509,8 @@ impl<'s> Parser<'s> {
         (document, nav)
     }
 
-    /// The machine and type the lines come to, or everything wrong with the file.
-    fn build(self) -> Result<(Machine, Ty), Vec<Diagnostic>> {
+    /// The machine and type the lines of `src` come to, or what is wrong with the file.
+    fn build(self, src: &str) -> Result<(Machine, Ty), Vec<Diagnostic>> {
         // Where an error about no one line goes, as in a char machine's file.
         let nowhere = Span::new(0, 0);
         let mut wrong = self.diagnostics;
@@ -560,7 +560,7 @@ impl<'s> Parser<'s> {
             machine.states.push(State { name: state.name.to_string(), accept: state.accept, rules });
         }
         let astray = self.stray_rules.iter().filter(|raw| !ids.contains_key(raw.goto));
-        wrong.extend(astray.map(|raw| unknown(raw.goto, raw.span)));
+        astray.for_each(|raw| wrong.push(unknown(raw.goto, raw.span)));
         let start_at = self.start.map(|(_, span)| span);
         if let Some((name, span)) = self.start {
             match ids.get(name) {
@@ -570,7 +570,7 @@ impl<'s> Parser<'s> {
         }
 
         // A type is lacking only where its line is missing or wrong, which is in `wrong` already.
-        let Some(result) = result.filter(|_| wrong.is_empty()) else { return Err(wrong) };
+        let Some(result) = result.filter(|_| wrong.is_empty()) else { return Err(wrong.finish(src)) };
         for (part, what) in machine.problems() {
             let line = match part {
                 Part::Whole => None,
@@ -581,7 +581,7 @@ impl<'s> Parser<'s> {
             };
             wrong.push(err(line.unwrap_or(nowhere), what));
         }
-        if wrong.is_empty() { Ok((machine, result)) } else { Err(wrong) }
+        if wrong.is_empty() { Ok((machine, result)) } else { Err(wrong.finish(src)) }
     }
 }
 

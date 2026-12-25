@@ -29,6 +29,8 @@ pub fn render(
     color: bool,
 ) -> std::io::Result<()> {
     let config = Config::default().with_index_type(IndexType::Byte).with_color(color);
+    // Indexed once: `Source::from` reads all of `src`, and a file can carry many diagnostics.
+    let source = Source::from(src);
     for d in ds {
         let kind = match d.severity {
             Severity::Error => ReportKind::Error,
@@ -40,7 +42,7 @@ pub fn render(
             .with_message(&d.message)
             .with_label(Label::new(span).with_message(&d.message))
             .finish()
-            .write((label, Source::from(src)), &mut *w)?;
+            .write((label, &source), &mut *w)?;
     }
     Ok(())
 }
@@ -124,6 +126,41 @@ mod tests {
         let mut buf = Vec::new();
         render(&mut buf, "a.rxt", src, &ds, false).unwrap();
         assert!(!buf.contains(&0x1b), "no ESC byte may appear with colour off");
+    }
+
+    /// A file of `n` lines, each a warning of its own, in time proportional to `n`. Four times the lines may take
+    /// 10x as long, where indexing the file again for each diagnostic takes about 16x and indexing it once about 4x.
+    /// The two files are rendered in turn and each keeps its fastest time, so a load that lasts slows both.
+    ///
+    /// Its name is one `scripts/check-slow.sh` runs apart from the sweeps, which would load the machine.
+    #[test]
+    #[ignore = "slow tier: times real reports; run via scripts/check-slow.sh"]
+    fn report_time_grows_linearly_with_diagnostics() {
+        const SMALL: usize = 4_000;
+        const MAX_RATIO: f64 = 10.0;
+        let files = [SMALL, 4 * SMALL].map(|n| {
+            let line = "let mut x = 1;\n";
+            let warn = |i: usize| Diagnostic {
+                span: redextape_core::Span::new(i * line.len(), (i + 1) * line.len() - 1),
+                severity: Severity::Warning,
+                message: "unused".to_string(),
+            };
+            (line.repeat(n), (0..n).map(warn).collect::<Vec<_>>())
+        });
+        let mut fastest = [std::time::Duration::MAX; 2];
+        for _ in 0..5 {
+            for ((src, ds), fastest) in files.iter().zip(&mut fastest) {
+                let mut buf = Vec::new();
+                let started = std::time::Instant::now();
+                render(&mut buf, "a.rxt", src, ds, false).unwrap();
+                *fastest = (*fastest).min(started.elapsed());
+                let reports = String::from_utf8(buf).unwrap().matches("Warning: unused").count();
+                assert_eq!(reports, ds.len());
+            }
+        }
+        let ratio = fastest[1].as_secs_f64() / fastest[0].as_secs_f64();
+        println!("reports: {fastest:.2?}, ratio {ratio:.2} (bound {MAX_RATIO})");
+        assert!(ratio < MAX_RATIO, "four times the lines took {ratio:.2}x as long: {fastest:?}");
     }
 
     #[test]

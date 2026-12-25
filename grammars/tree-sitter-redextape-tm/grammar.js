@@ -29,7 +29,7 @@
  *   4. a `reduced` line's stages need not be the STRICTLY ASCENDING list `header.rs`'s `is_stage_list`
  *      demands: `reduced` here is `_stage (',' _stage)*`, so a repeat and a reordering both parse;
  *   5. a stage name may end in a `\r` MID-LINE, because `fold` is `/fold\r?/` (see the rule);
- *   6. the blanks between a line's words are not checked: words may run together, as in `version1`,
+ *   6. the blanks between a line's words are not checked: words may run together, as in `version1`, `[*1]`,
  *      `move [SR]` or `rr :=r0+1`, and a tab may stand where a char machine's line needs a space;
  *   7. a file may mix the two forms: a rule, a directive or a `tapes` line of one under an `encoding`
  *      that names the other. Which form a file has is a whole-file property, as in 3.

@@ -55,12 +55,16 @@ fn tape_lines(n: usize) -> String {
 }
 
 /// Every line of a `tape_lines` file got past the duplicate check, so the time includes that check for
-/// every line. A diagnostic count cannot show this: a `tape` line malformed before the check also yields
+/// every line. The count alone cannot show this: a `tape` line malformed before the check also yields
 /// exactly one diagnostic. `out of range` can, because `HeaderParts::finish` reports it only for an index
-/// `HeaderParts::directive` stored, and `directive` stores one only after the duplicate check.
+/// `HeaderParts::directive` stored, and `directive` stores one only after the duplicate check. The parser
+/// keeps the first diagnostics and counts the rest in the last one. A line that failed before the check
+/// was reported before `finish` ran, so it is among those kept.
 fn every_tape_line_reached_the_duplicate_check(doc: &TmDocument, lines: usize) {
-    assert_eq!(doc.diagnostics.len(), lines, "{lines} `tape` lines must yield one diagnostic each");
-    if let Some(d) = doc.diagnostics.iter().find(|d| !d.message.contains("out of range")) {
+    let (rest, kept) = doc.diagnostics.split_last().expect("every `tape` line is out of range");
+    let further = format!("{} further parse errors not reported", lines - kept.len());
+    assert_eq!(rest.message, further, "{lines} `tape` lines must yield one diagnostic each");
+    if let Some(d) = kept.iter().find(|d| !d.message.contains("out of range")) {
         panic!("a `tape` line failed before the duplicate check, so this test does not time that check: {d:?}");
     }
 }

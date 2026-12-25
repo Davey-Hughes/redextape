@@ -9,7 +9,7 @@ use crate::nav::NameIndex;
 use crate::tm::comments::content_before_comment;
 use crate::tm::header::MachineKind;
 use crate::tm::symbolic::{SymbolicDocument, parse_symbolic_nav, print_symbolic_doc};
-use crate::tm::syntax::{TmDocument, parse_tm_nav, print_tm_doc, state_line};
+use crate::tm::syntax::{TmDocument, parse_tm_full, parse_tm_nav, print_tm_doc, state_line};
 
 /// A `.tm` file, as the parser of its form read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,7 +51,7 @@ impl TmFile {
 /// Reads a `.tm` file of either form.
 #[must_use]
 pub fn parse_tm_file(src: &str) -> TmFile {
-    parse_tm_file_nav(src).0
+    if is_symbolic(src) { TmFile::Symbolic(parse_symbolic_nav(src).0) } else { TmFile::Char(parse_tm_full(src)) }
 }
 
 /// `parse_tm_file`, with the index of the file's state names.
