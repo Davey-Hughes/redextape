@@ -43,6 +43,7 @@ const MACHINE: TmProgram = {
   start: 0,
   listing: ['s', ...Array.from({ length: 9 }, (_, i) => `q${i + 1}`)],
   labels: [],
+  symbolic: null,
 }
 
 const level = () => diagram().querySelector('.local-level') as HTMLElement

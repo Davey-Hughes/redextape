@@ -73,10 +73,14 @@ export const DEFAULT_DISPLAY: LambdaDisplay = { layout: 'code', vars: 'names', m
 /** Each λ view's display settings, by leaf — a view with none stored draws with `DEFAULT_DISPLAY`. */
 export type Displays = Readonly<Record<LeafId, LambdaDisplay>>
 
-/** How a TM view draws its state diagram (Plan 7 part 4, spec §8 and amendment 11): its level, and the edges. */
+/**
+ * How a TM view draws its state diagram (Plan 7 part 4, spec §8 and amendment 11), its level and the edges, and a
+ * symbolic machine's rules (`state-table.ts`'s `RuleForm`), stored only once chosen and compact until then.
+ */
 export type TmDisplay = {
   readonly level: 'program' | 'local'
   readonly edges: 'arcs' | 'chips'
+  readonly rules?: 'compact' | 'split'
 }
 
 export const DEFAULT_TM_DISPLAY: TmDisplay = { level: 'program', edges: 'arcs' }
@@ -155,10 +159,11 @@ export const LEG_DISPLAY: {
     fallback: DEFAULT_TM_DISPLAY,
     parse(entry) {
       if (typeof entry !== 'object' || entry === null) return null
-      const { level, edges } = entry as Record<string, unknown>
+      const { level, edges, rules } = entry as Record<string, unknown>
       if (level !== 'program' && level !== 'local') return null
       if (edges !== 'arcs' && edges !== 'chips') return null
-      return { level, edges }
+      if (rules !== undefined && rules !== 'compact' && rules !== 'split') return null
+      return { level, edges, ...(rules === undefined ? {} : { rules }) }
     },
   },
   clif: {

@@ -9,6 +9,7 @@ import {
   type LegKey,
   legOfKey,
   rxmKeyOf,
+  SYMBOLIC,
 } from './flag-keys'
 import { History } from './history'
 import type { SplitChoices } from './pane-chrome'
@@ -114,7 +115,7 @@ export function defaultLegKey(leg: Leg): LegKey {
     case 'rxm':
       return DEFAULT_RXM_KEY
     case 'tm':
-      return defaultTmKey('unary', null)
+      return defaultTmKey(SYMBOLIC, null)
     case 'clif':
       return defaultClifKey('as-built')
     case 'asm':

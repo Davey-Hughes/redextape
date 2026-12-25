@@ -1,8 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import init, { compile, tapeNames } from '../../../pkg/redextape_wasm.js'
+import { SYMBOLIC } from '../../src/flag-keys'
 import { FRAME_BYTES, RXM_WINDOW, SPAN_WIRE_BYTES } from '../../src/protocol'
 import { decorationRanges } from '../../src/spans'
-import type { LambdaState, RxmState, RxmWindow, TmProgram, TmState } from '../../src/types'
+import type {
+  CellRuleView,
+  LambdaState,
+  RxmState,
+  RxmWindow,
+  SymbolicRuleView,
+  TmProgram,
+  TmState,
+} from '../../src/types'
 
 /**
  * THE `types.ts` SHAPES THIS FILE READS ARE MEASURED HERE, NOT DESIGNED. `pkg`'s generated declarations
@@ -20,6 +29,7 @@ type Session = {
   lambdaValue(): unknown
   tmValue(): unknown
   stepTm(): boolean
+  tapeSlice(tape: number, from: number, to: number): string[]
   free(): void
 }
 
@@ -56,6 +66,7 @@ describe('wire shapes', () => {
     const program = session.tmProgram()
     expect(program.tapes).toBe(5)
     expect(program.width).toBe(64)
+    expect(program.symbolic, 'a unary machine has none, and says so with a null').toBeNull()
     expect(program.states.length).toBe(123)
     expect(typeof program.states[0]?.name).toBe('string')
     expect(typeof program.states[0]?.accept).toBe('boolean')
@@ -67,7 +78,7 @@ describe('wire shapes', () => {
     // because `to_value` sets `serialize_missing_as_null`.
     const ruled = program.states.find((s) => s.rules.length > 0)
     expect(ruled).toBeDefined()
-    const rule = ruled?.rules[0]
+    const rule = ruled?.rules[0] as CellRuleView | undefined
     expect(rule?.read.length).toBe(5)
     expect(rule?.write.length).toBe(5)
     expect(rule?.moves.length).toBe(5)
@@ -122,12 +133,56 @@ describe('wire shapes', () => {
       session.stepTm()
       expect(session.tmState(40).state).toBe(expected)
     }
-    // A TAPE'S WINDOW IS ONE STRING, A CELL A CHARACTER (`viewmodel.rs`'s `TmState.window`; `Symbol` is `char` in
+    // A TAPE'S WINDOW IS ONE STRING, HERE A CELL A CHARACTER (`viewmodel.rs`'s `TmState.window`; `Symbol` is `char` in
     // Rust). Iterating an array of one-character strings would pass a check made cell by cell, so the type is the
     // check.
     expect(second.window.map((tape) => typeof tape)).toEqual(['string', 'string', 'string', 'string', 'string'])
     expect(second.window[0]?.length).toBeGreaterThan(0)
 
+    session.free()
+  })
+
+  it('a symbolic machine’s program, frame and tape slice arrive in the shapes types.ts declares', async () => {
+    await init()
+    const { session } = compile('let x: Nat = 40; [x, x + 2]', SYMBOLIC) as { session: Session | null }
+    expect(session).not.toBeNull()
+    if (!session) return
+
+    const program = session.tmProgram()
+    expect(program.width, 'cells with no width, said with a null').toBeNull()
+    const tapes = program.symbolic ?? []
+    expect(tapes.length).toBe(program.tapes)
+    const rr = tapes.findIndex((tape) => tape.name === 'rr')
+    expect(tapes[rr]).toEqual({ name: 'rr', kind: 'register', registers: [] })
+    expect(tapes.slice(-4).map(({ name, kind }) => [name, kind])).toEqual([
+      ['work', 'cells'],
+      ['stack', 'cells'],
+      ['heap', 'cells'],
+      ['box', 'cells'],
+    ])
+
+    const rules = program.states.flatMap((state) => state.rules) as SymbolicRuleView[]
+    expect(Object.keys(rules[0] ?? {}).sort()).toEqual(['next', 'parts', 'text', 'writes'])
+    for (const rule of rules) {
+      expect(typeof rule.text).toBe('string')
+      expect(rule.parts.every((part) => typeof part === 'string')).toBe(true)
+      expect(rule.writes.every((tape) => tape < tapes.length)).toBe(true)
+      expect(program.states[rule.next]).toBeDefined()
+    }
+
+    while (session.stepTm()) {}
+    const last = session.tmState(40)
+    expect(last.window.length).toBe(tapes.length)
+    // A WINDOW'S CELLS STAND A SPACE APART, each a whole number, and a slice of the same cells is a string each.
+    const cells = last.window.map((window) => window.split(' '))
+    expect(cells[rr]?.length).toBe(1)
+    expect(cells[tapes.findIndex((tape) => tape.name === 'heap')]).toEqual(expect.arrayContaining(['40', '42']))
+    const slices = cells.map(({ length }, tape) => {
+      const from = last.window_start[tape] ?? 0
+      return session.tapeSlice(tape, from, from + length)
+    })
+    expect(slices).toEqual(cells)
+    expect(session.tmValue()).toEqual({ Value: { text: '[40, 42]' } })
     session.free()
   })
 

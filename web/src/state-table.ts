@@ -1,17 +1,36 @@
-import type { Move, TmProgram, TmState } from './types'
+import type { CellRuleView, RuleView, StateView, TmProgram, TmState } from './types'
+import type { TmDisplay } from './workspace'
 
-/** One table row. A state and a rule are both rows because `virtual-list.ts` needs a fixed row height. */
+/** One table row: a unary or binary machine's state or rule, or a line of a symbolic machine's list. */
 export type Row =
   | { kind: 'state'; id: number; name: string; accept: boolean }
-  | {
-      kind: 'rule'
-      stateId: number
-      ruleIndex: number
-      read: (string | null)[]
-      write: (string | null)[]
-      moves: Move[]
-      next: number
-    }
+  | ({ kind: 'rule'; stateId: number; ruleIndex: number } & CellRuleView)
+  | LineRow
+
+/**
+ * A line of a symbolic machine's list: `name` on its state's first alone, `text`, the rule as the core prints it, on
+ * its rule's first, and `next` on its rule's last. A state with no rule is one line, its `ruleIndex` `null`.
+ */
+export type LineRow = {
+  kind: 'line'
+  stateId: number
+  name: string | null
+  accept: boolean
+  ruleIndex: number | null
+  text: string | null
+  /** Whether the rule has a condition, on every line of it; `condition` is on the line that shows it. */
+  conditioned: boolean
+  condition: string | null
+  /** What the line shows of the rule's writes and moves, `''` for none. */
+  does: string
+  next: number | null
+}
+
+/** How a symbolic machine's rules are laid out: a line for each rule, or a line for each part of one. */
+export type RuleForm = NonNullable<TmDisplay['rules']>
+
+/** The rows from `first` to `last`, both in it. */
+export type RowSpan = { readonly first: number; readonly last: number }
 
 /**
  * A prefix-sum index over `TmProgram`, and the resolution of a row number across it.
@@ -19,25 +38,27 @@ export type Row =
  * NOT A FLATTENED ARRAY, AND THE MEASUREMENT IS WHY. `list60` is 33,699 states and 94,182 rules —
  * 127,881 rows (design §3.1) — so materializing one object per row is 12-25 MB to hold a list of which
  * ~40 are on screen, duplicating fields the `TmProgram` is already holding. `rowStart` is one `Int32Array`
- * of 33,699 entries instead: 135 KB, and a row resolves by binary search.
+ * of 33,699 entries instead: 135 KB, and a row resolves by binary search and a walk of its one state's rules.
  *
- * BUILT ONCE PER COMPILE, never per step, which is the property `programs.tm` already has and for the
- * same reason (`protocol.ts`'s `compiled` reply: "`programs` IS SENT ONCE, HERE"). Only the highlight  check-attributions: allow
- * moves.
+ * BUILT ONCE PER COMPILE AND FORM, never per step. Only the highlight moves.
  */
 export class StateIndex {
   #program: TmProgram
-  /** `#rowStart[s]` is the row index of state `s`'s HEADER row. Its rules follow it. */
+  /** `null` for a unary or binary machine, whose rows are a state's name and then its rules. */
+  #form: RuleForm | null
+  /** `#rowStart[s]` is the first row of state `s`. */
   #rowStart: Int32Array
   #rowCount: number
 
-  constructor(program: TmProgram) {
+  constructor(program: TmProgram, form: RuleForm = 'compact') {
     this.#program = program
+    this.#form = program.symbolic === null ? null : form
     this.#rowStart = new Int32Array(program.states.length)
     let acc = 0
-    for (let s = 0; s < program.states.length; s += 1) {
+    for (const [s, { rules }] of program.states.entries()) {
       this.#rowStart[s] = acc
-      acc += 1 + (program.states[s]?.rules.length ?? 0)
+      const lines = rules.reduce((sum, rule) => sum + this.#linesOf(rule), 0)
+      acc += this.#form === null ? 1 + lines : Math.max(1, lines)
     }
     this.#rowCount = acc
   }
@@ -50,18 +71,72 @@ export class StateIndex {
     return this.#rowStart[s] ?? 0
   }
 
+  /** Every row of state `s`, or `null` for an id past the end, which a clamp would answer with the first state's. */
+  rowsOfState(s: number): RowSpan | null {
+    const first = this.#rowStart[s]
+    return first === undefined ? null : { first, last: (this.#rowStart[s + 1] ?? this.#rowCount) - 1 }
+  }
+
+  /** Every row of rule `r` of state `s`, or `null` where there is no such rule. */
+  rowsOfRule(s: number, r: number): RowSpan | null {
+    const rules = this.#program.states[s]?.rules ?? []
+    const rule = rules[r]
+    if (rule === undefined) return null
+    const before = rules.slice(0, r).reduce((sum, each) => sum + this.#linesOf(each), this.#form === null ? 1 : 0)
+    const first = this.rowOfState(s) + before
+    return { first, last: first + this.#linesOf(rule) - 1 }
+  }
+
+  /** The first row here of what `row`, from an index over the same program in the other form, belongs to. */
+  rowLike(row: Row): number {
+    if (row.kind === 'state') return this.rowOfState(row.id)
+    const rule = row.ruleIndex === null ? null : this.rowsOfRule(row.stateId, row.ruleIndex)
+    return rule?.first ?? this.rowOfState(row.stateId)
+  }
+
   /** The row at `i`, or `null` when `i` is outside the table. Never clamps — a clamp would draw a real row for a bad index. */
   row(i: number): Row | null {
     if (i < 0 || i >= this.#rowCount) return null
     const s = this.#stateAt(i)
-    const start = this.#rowStart[s] ?? 0
+    const at = i - this.rowOfState(s)
     const state = this.#program.states[s]
     if (state === undefined) return null
-    if (i === start) return { kind: 'state', id: s, name: state.name, accept: state.accept }
-    const ruleIndex = i - start - 1
-    const r = state.rules[ruleIndex]
-    if (r === undefined) return null
-    return { kind: 'rule', stateId: s, ruleIndex, read: r.read, write: r.write, moves: r.moves, next: r.next }
+    if (this.#form !== null) return this.#line(s, state, at)
+    if (at === 0) return { kind: 'state', id: s, name: state.name, accept: state.accept }
+    const r = state.rules[at - 1]
+    return r === undefined || 'text' in r ? null : { kind: 'rule', stateId: s, ruleIndex: at - 1, ...r }
+  }
+
+  /** Line `at` of the state `s`. */
+  #line(s: number, state: StateView, at: number): LineRow {
+    const line = { kind: 'line', stateId: s, name: at === 0 ? state.name : null, accept: state.accept } as const
+    let first = 0
+    for (const [ruleIndex, rule] of state.rules.entries()) {
+      const own = at - first
+      const lines = this.#linesOf(rule)
+      first += lines
+      if (own >= lines || !('text' in rule)) continue
+      const { parts, text, next } = rule
+      // THE CORE PUTS A RULE'S CONDITION FIRST, and no write or move starts with its keyword.
+      const conditioned = parts[0]?.startsWith('if ') ?? false
+      const condition = conditioned && own === 0 ? (parts[0] ?? null) : null
+      const shown = this.#form === 'split' ? parts.slice(own, own + 1) : parts
+      return {
+        ...line,
+        ruleIndex,
+        text: own === 0 ? text : null,
+        conditioned,
+        condition,
+        does: shown.slice(condition === null ? 0 : 1).join(', '),
+        next: own === lines - 1 ? next : null,
+      }
+    }
+    return { ...line, ruleIndex: null, text: null, conditioned: false, condition: null, does: '', next: null }
+  }
+
+  /** How many rows `rule` takes. */
+  #linesOf(rule: RuleView): number {
+    return this.#form === 'split' && 'text' in rule ? Math.max(1, rule.parts.length) : 1
   }
 
   /** The largest `s` with `rowStart[s] <= i`. `rowStart` is non-decreasing by construction, so this is a binary search. */
@@ -78,71 +153,49 @@ export class StateIndex {
 }
 
 /**
- * Which rows the current frame highlights.
+ * Which rows the current frame highlights: the current state's first, and every row of the next rule.
  *
- * `ruleRow` is `-1` when `frame.rule` is null — at an accept state, at `halt`, or stuck. That is a real
- * answer about the run rather than a missing one, so it is a distinguishable value rather than an
- * absent field.
+ * `rule` is `null` when `frame.rule` is — at an accept state, at `halt`, or stuck. That is a real answer about the
+ * run rather than a missing one.
  */
-export function highlight(index: StateIndex, frame: TmState | null): { stateRow: number; ruleRow: number } | null {
+export function highlight(index: StateIndex, frame: TmState | null): { stateRow: number; rule: RowSpan | null } | null {
   if (frame === null) return null
-  const stateRow = index.rowOfState(frame.state)
-  return { stateRow, ruleRow: frame.rule === null ? -1 : stateRow + 1 + frame.rule }
+  const rule = frame.rule === null ? null : index.rowsOfRule(frame.state, frame.rule)
+  return { stateRow: index.rowOfState(frame.state), rule }
 }
 
 /**
- * Every row a link highlights: each linked state's header row and all of its rule rows.
+ * Every row a link highlights: all of each linked state's.
  *
  * A SET RATHER THAN A RANGE, because a node's state block is not contiguous — `node_to_tm` collects
  * whichever states a lowering emitted for one construct, and a lowering interleaves constructs. The
  * set is built once per link, not per draw: a per-row scan over the block would be O(visible x block)
  * on every scroll.
- *
- * A STATE ID PAST THE END CONTRIBUTES NOTHING rather than a clamped row. `StateIndex.rowOfState`
- * clamps to 0, which would silently light the first state — the same no-fallback rule `tm_owner`
- * follows one layer in.
  */
 export function linkedRows(index: StateIndex, states: number[]): Set<number> {
   const out = new Set<number>()
   for (const s of states) {
-    const start = index.rowOfState(s)
-    const header = index.row(start)
-    if (header === null || header.kind !== 'state' || header.id !== s) continue
-    out.add(start)
-    for (let i = start + 1; ; i += 1) {
-      const row = index.row(i)
-      if (row === null || row.kind !== 'rule' || row.stateId !== s) break
-      out.add(i)
-    }
+    const rows = index.rowsOfState(s)
+    if (rows === null) continue
+    for (let i = rows.first; i <= rows.last; i += 1) out.add(i)
   }
   return out
 }
 
 /**
- * Which rows the RUNNING FOCUS marks: the state HEADER of each state in `states`, and none of
- * its rules.
+ * Which rows the RUNNING FOCUS marks: the first row of each state in `states`, the one with its name, and no other.
  *
- * HEADERS ONLY, UNLIKE `linkedRows`'S FULL BLOCK — this is the one place the two diverge. The pin is a
+ * ONE ROW, UNLIKE `linkedRows`'S FULL BLOCK — this is the one place the two diverge. The pin is a
  * click, a deliberate "look here" that earns the full block, rules included, because a user asked to
  * inspect it. The running focus moves every δ-step instead — `player.ts`'s `createPlayer` repaints on
  * every animation frame while a leg plays — and repainting dozens of rule rows on every frame is a
- * flicker nobody asked for. The header alone answers "which construct is the machine working on right
- * now" without competing for attention with `highlight()`'s `is-current`/`is-next`, which already
- * marks the single row the machine is literally sitting on.
+ * flicker nobody asked for.
  *
  * EMPTY IS THE COMMON CASE, NOT AN EDGE ONE. A construct with no TM block is routine, not rare
- * (`link-status.ts`'s doc gives the share across the demo corpus), so a focus naming a node with no TM
- * block arrives here as `states: []`, and an empty `Set` is the unremarkable, correct answer for it,
- * exactly as `linkedRows` already gives the pin.
+ * (`link-status.ts`'s doc gives the share across the demo corpus).
  */
 export function focusedRows(index: StateIndex, states: number[]): Set<number> {
-  const out = new Set<number>()
-  for (const s of states) {
-    const row = index.rowOfState(s)
-    const header = index.row(row)
-    if (header !== null && header.kind === 'state' && header.id === s) out.add(row)
-  }
-  return out
+  return new Set(states.flatMap((s) => index.rowsOfState(s)?.first ?? []))
 }
 
 /** The table's row height in pixels. Must match `.state-row`'s height in `style.css`, and `.program-row`'s. */
@@ -281,7 +334,7 @@ const owners = new WeakMap<Element, { readonly follow: Follow; readonly axis: 't
 
 /**
  * Record that `follow` owns `box`'s scroll, so `restoreScroll` tells it of a write there: its `scrollTop`, or its
- * `scrollLeft` for a box that follows sideways (`axis` `left`, a tape row).
+ * `scrollLeft` for a box that follows sideways (`axis` `left`, a tape row whose cells have no names).
  */
 export function ownScroll(box: Element, follow: Follow, axis: 'top' | 'left' = 'top'): void {
   owners.set(box, { follow, axis })

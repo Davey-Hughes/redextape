@@ -1,6 +1,8 @@
 import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
+import { FIRST_LOAD } from '../../src/examples'
 import { MIN_PANE_FRACTION } from '../../src/layout'
+import { PROGRAM_STORAGE_KEY, serializeProgram } from '../../src/program-store'
 import { mousePointerId } from './engine'
 import { SHELL, storeFourViews } from './harness'
 
@@ -100,6 +102,8 @@ describe('a pane at the floor', () => {
     for (const { width, height } of SIZES) {
       localStorage.clear()
       storeFourViews()
+      // A MACHINE OF CHARACTERS, whose tapes are the wide ones: the TM reading is of a tape's cells against its row.
+      localStorage.setItem(PROGRAM_STORAGE_KEY, serializeProgram({ text: FIRST_LOAD.text, encoding: 'binary' }))
       document.body.innerHTML = SHELL
       document.body.style.width = `${width}px`
       // `body`'s own rule sets `min-height: 100vh`. Left alone, that floor — not the height imposed

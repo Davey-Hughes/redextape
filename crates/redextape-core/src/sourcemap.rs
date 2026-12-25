@@ -3,8 +3,9 @@
 //! construct in every pane at once.
 //!
 //! THE TM HALF ADDS NO LOWERING. It inverts the existing chain: `lower_tm_mapped_with` gives
-//! `state -> code index`, `lower_rxm_mapped` gives `code index -> NodeId`. `attribute.rs` composes these
-//! forwards to attribute step counts; this inverts the same composition.
+//! `state -> code index`, as `symbolic::Lowering::origins` does for a symbolic machine, and
+//! `lower_rxm_mapped` gives `code index -> NodeId`. `attribute.rs` composes these forwards to attribute step
+//! counts; this inverts the same composition.
 //!
 //! THE RXM HALF IS THE CHAIN'S MIDDLE LINK, KEPT. `lower_rxm_mapped`'s `code index -> NodeId` is what the
 //! TM half composes through; `rxm_owner` records it on its own, because the rxm view links instructions
@@ -12,11 +13,13 @@
 //! the machine.
 //!
 //! THE NAME INDEX IS NOT A HALF OF ITS OWN. `tm_name_to_node` is `node_to_tm` inverted through the very
-//! machine `build_tm_map` just lowered, kept because a state's identity in PRINTED text is its name, not its
-//! id. Deriving it outside would mean a caller holding a `Machine` next to a `SourceMap` with nothing
+//! machine whose states `node_to_tm` names, kept because a state's identity in PRINTED text is its name, not
+//! its id. Deriving it outside would mean a caller holding a `Machine` next to a `SourceMap` with nothing
 //! checking the two came from one lowering — a map built at one encoding, indexed through a machine
 //! lowered at another, resolves every id to some plausible name and mis-attributes most of them in
-//! silence. Recording the association where the right machine is in hand removes the second object.
+//! silence. `build_tm_map` lowers the machine itself, so there is no second object to mismatch.
+//! `build_symbolic_tm_map` is handed its machine, already lowered, and does not check it: its caller answers
+//! for the two arguments being one program's, and a mismatched pair mis-attributes as silently.
 //!
 //! THREE EXCLUSIONS ARE PRINCIPLED, NOT CONVENIENCE. Ids that `defunc` MINTED have no source
 //! construct to point at — which is exactly why `defunc_mapped` returns that set — and are omitted
@@ -43,7 +46,7 @@ use crate::span::Span;
 use crate::tm::machine::StateId;
 use crate::tm::{
     Encoding, FrameMode, LowerError, Lowered, OptConfig, lower_program_mapped, lower_program_mapped_with,
-    lower_tm_mapped_with, print_instr,
+    lower_tm_mapped_with, print_instr, symbolic,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -334,9 +337,9 @@ fn rxm_half(core: &Core) -> Option<Lowered> {
     lower_program_mapped(core).ok()
 }
 
-/// Everything `build_tm_map` records about one lowering: the two owner indexes, the instruction index, and
-/// the listing and labels those instruction indices point into. `Default` is the empty map every refusal
-/// returns.
+/// Everything `build_tm_map` or `build_symbolic_tm_map` records about one lowering: the two owner indexes,
+/// the instruction index, and the listing and labels those instruction indices point into. `Default` is the
+/// empty map every refusal returns.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TmMap {
     pub node_to_tm: BTreeMap<NodeId, Vec<StateId>>,
@@ -350,7 +353,6 @@ pub struct TmMap {
 /// returning `TmMap::default()` if the TM refuses to lay out the machine.
 #[must_use]
 pub fn build_tm_map(lowered: &Lowered, enc: &dyn Encoding, mode: FrameMode) -> TmMap {
-    let Lowered { program: prog, origins, synthetic } = lowered;
     // `None` is any of `lower_tm_mapped_with`'s five layout refusals (`MAX_SLOTS`, `MAX_FRAME_LOC`, the
     // `Mul` and `Div`/`Mod` counts, `MAX_MACHINE_STATES`; see its doc). NONE is re-derived here: `rxm_half`
     // handles another error, `LowerError`'s `Unsupported`/`TooDeep` from `tm::lower_program_mapped`.
@@ -359,32 +361,44 @@ pub fn build_tm_map(lowered: &Lowered, enc: &dyn Encoding, mode: FrameMode) -> T
     // what it checks. It gives back empty TM maps, as `build` does when `rxm_half` refuses: a refused
     // program built no machine, so there is no state to own anything. The rxm half is unaffected — the
     // program still lowered.
-    let Some((machine, state_origins)) = lower_tm_mapped_with(prog, enc, mode) else {
+    let Some((machine, state_origins)) = lower_tm_mapped_with(&lowered.program, enc, mode) else {
         return TmMap::default();
     };
+    let names: Vec<&str> = machine.states.iter().map(|s| s.name.as_str()).collect();
+    map_states(lowered, &names, &state_origins)
+}
+
+/// The TM half for the symbolic machine `lowering` holds, which has to be `lowered`'s program lowered:
+/// `lowering.origins` index that program's code.
+#[must_use]
+pub fn build_symbolic_tm_map(lowered: &Lowered, lowering: &symbolic::Lowering) -> TmMap {
+    let names: Vec<&str> = lowering.machine.states.iter().map(|s| s.name.as_str()).collect();
+    map_states(lowered, &names, &lowering.origins)
+}
+
+/// The map of a machine lowered from `lowered`'s program, given each state's name and the instruction it was
+/// built for.
+fn map_states(lowered: &Lowered, names: &[&str], state_origins: &[Option<usize>]) -> TmMap {
+    let Lowered { program: prog, origins, synthetic } = lowered;
     let mut out: BTreeMap<NodeId, Vec<StateId>> = BTreeMap::new();
     let mut tm_name_to_instr: BTreeMap<String, usize> = BTreeMap::new();
-    for state in 0..machine.states.len() {
+    for (state, name) in names.iter().enumerate() {
         // `None` is machine scaffolding with no instruction behind it; skip rather than invent an owner.
         let Some(Some(code_index)) = state_origins.get(state) else {
             continue;
         };
         // BEFORE THE `synthetic` SKIP BELOW: a state built for a construct `defunc` minted has no owner
         // to name, but it was still built for this instruction.
-        if let Some(s) = machine.states.get(state) {
-            tm_name_to_instr.entry(s.name.clone()).or_insert(*code_index);
-        }
+        tm_name_to_instr.entry((*name).to_string()).or_insert(*code_index);
         let Some(&node) = origins.get(*code_index) else {
             continue;
         };
         if synthetic.contains(&node) {
             continue;
         }
-        // `state` is a loop index over `machine.states`, a `Vec<State>` this function only ever gets
-        // from `lower_tm_mapped_with` — built via `Builder::state`/`accept` (push-only, one call per
-        // state) and nothing else. Both enforce `MAX_MACHINE_STATES`, which is 4,295x under
-        // `StateId::MAX`, so the narrowing cannot truncate. The `#[allow]` stays only because clippy
-        // cannot see a guard two modules away.
+        // `state` is a loop index over the states of a machine one of the two lowerings built, and both
+        // enforce `MAX_MACHINE_STATES`, which is 4,295x under `StateId::MAX`, so the narrowing cannot
+        // truncate. The `#[allow]` stays only because clippy cannot see a guard two modules away.
         #[allow(clippy::cast_possible_truncation)]
         out.entry(node).or_default().push(state as StateId);
     }
@@ -392,14 +406,14 @@ pub fn build_tm_map(lowered: &Lowered, enc: &dyn Encoding, mode: FrameMode) -> T
 
     // Now the same claim keyed by name, taken from `out` rather than from the loop above so that the
     // FIRST claim on a name is settled in the order the block map records it — ascending node, then
-    // ascending state. Duplicate names are unreachable in a machine `lower_tm_mapped_with` builds, so the
+    // ascending state. Duplicate names are unreachable in a machine either lowering builds, so the
     // tie-break decides nothing today; it is pinned anyway, because two fields describing one lowering
     // must not be able to disagree.
     let mut tm_name_to_node: BTreeMap<String, NodeId> = BTreeMap::new();
     for (node, block) in &out {
         for state in block {
-            if let Some(s) = machine.states.get(*state as usize) {
-                tm_name_to_node.entry(s.name.clone()).or_insert(*node);
+            if let Some(name) = names.get(*state as usize) {
+                tm_name_to_node.entry((*name).to_string()).or_insert(*node);
             }
         }
     }
@@ -746,5 +760,47 @@ mod tests {
         assert_eq!(tm.tm_name_to_instr, full_map.tm_name_to_instr);
         assert_eq!(tm.tm_listing, full_map.tm_listing);
         assert_eq!(tm.tm_labels, full_map.tm_labels);
+    }
+
+    /// Over every web example, as built and optimized, that both machines are built for. A state of the symbolic
+    /// machine is its instruction's when its name starts with that instruction's `pc{i}`, and the rest are `halt`,
+    /// `overflow` and the shared `ret` routine.
+    #[test]
+    fn a_symbolic_machine_links_the_constructs_a_char_machine_links() {
+        use crate::language::{Language, ParseFor};
+        use crate::tm::symbolic::{RegTapes, lower_for};
+        use crate::tm::{EncodingKind, MIN_FIELD_WIDTH, OptLevel};
+
+        const EXAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/src/examples");
+        let mut compared = 0;
+        for entry in std::fs::read_dir(EXAMPLES).expect(EXAMPLES) {
+            let path = entry.expect("an entry").path();
+            let language = path.extension().and_then(|e| Language::from_extension(e.to_str()?)).expect("a language");
+            let src = std::fs::read_to_string(&path).expect("a text file");
+            let mut prepared = Prepared::from_program(&language.parse(&src, ParseFor::Run).0.expect("a program"));
+            for level in [OptLevel::O0, OptLevel::O2] {
+                let what = format!("{} {level:?}", path.display());
+                let config = OptConfig::for_level(level);
+                let lowered = prepared.lower(config).expect("the example lowers");
+                let lowering = lower_for(&lowered.program, config, RegTapes::Auto).expect("the count is in range");
+                let lowering = lowering.unwrap_or_else(|| panic!("{what}: no symbolic machine"));
+                let symbolic = build_symbolic_tm_map(lowered, &lowering);
+                for state in &lowering.machine.states {
+                    let instr = state.name.strip_prefix("pc").and_then(|rest| rest.split('.').next()?.parse().ok());
+                    assert_eq!(symbolic.tm_name_to_instr.get(&state.name).copied(), instr, "{what}: {}", state.name);
+                    if instr.is_none() {
+                        assert_eq!(symbolic.tm_name_to_node.get(&state.name), None, "{what}: {}", state.name);
+                    }
+                }
+                let char = build_tm_map(lowered, &*EncodingKind::Binary.at(MIN_FIELD_WIDTH), config.frame_mode());
+                if char == TmMap::default() {
+                    continue;
+                }
+                compared += 1;
+                assert!(symbolic.node_to_tm.keys().eq(char.node_to_tm.keys()), "{what}: the constructs linked");
+                assert_eq!((symbolic.tm_listing, symbolic.tm_labels), (char.tm_listing, char.tm_labels), "{what}");
+            }
+        }
+        assert!(compared > 0, "no example has both machines");
     }
 }

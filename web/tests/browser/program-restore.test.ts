@@ -1,6 +1,7 @@
 import type { EditorView } from '@codemirror/view'
 import { describe, expect, it } from 'vitest'
 import { encodings } from '../../../pkg/redextape_wasm.js'
+import { DEFAULT_ENCODING } from '../../src/examples'
 import { PROGRAM_STORAGE_KEY, parseProgram, serializeProgram } from '../../src/program-store'
 import { chooseEncoding, encodingShown, SHELL, segments, stateIdle, until } from './harness'
 import { stored } from './share-open-hashchange-fixture'
@@ -11,11 +12,8 @@ import { stored } from './share-open-hashchange-fixture'
  * stored it, over the one `setup.ts` stores for every file. It has a function so that the outline can say which text
  * the language server was given. ONE MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
  *
- * **IT IS STORED UNDER `binary`, WHICH IS NOT THE FIRST ENCODING, SO A START-UP THAT LEFT THE ENCODING ON ITS FIRST
- * OPTION FAILS THE FIRST CASE.** That case cannot fail a start-up that took the default encoding in place of the stored
- * one, since `binary` is the default too: with two encodings, one stored value differs from one wrong source and equals
- * the other. `share-open-unreadable.test.ts` is the other half. It opens on the program `setup.ts` stores, under
- * `unary`, and holds the encoding group there, which fails that one and cannot fail this one.
+ * **IT IS STORED UNDER `binary`, WHICH IS NEITHER THE FIRST ENCODING NOR THE DEFAULT, SO A START-UP THAT LEFT THE
+ * ENCODING ON ITS FIRST OPTION, OR TOOK THE DEFAULT IN PLACE OF THE STORED ONE, FAILS THE FIRST CASE.**
  */
 
 const STORED = { text: 'fn times4(y) {\n    y * 4\n}\ntimes4(5)\n', encoding: 'binary' }
@@ -31,8 +29,9 @@ describe('a stored program', () => {
     document.body.innerHTML = SHELL
     view = await (await import('../../src/main')).ready
     expect(view.state.doc.toString()).toBe(STORED.text)
-    // WHAT THE STORED VALUE IS TOLD APART FROM: were `binary` the first encoding, this case would hold nothing.
+    // WHAT THE STORED VALUE IS TOLD APART FROM: were `binary` one of these, this case could not fail a start-up on it.
     expect(encodings()[0], 'precondition: binary is not the first encoding').not.toBe('binary')
+    expect(DEFAULT_ENCODING, 'precondition: binary is not the default encoding').not.toBe('binary')
     expect(encodingShown()).toBe('binary')
     await until(() => stateIdle() && segments().length > 0, 'the first compile')
     expect(segments()[0]).toMatch(/^λ 20 · /)

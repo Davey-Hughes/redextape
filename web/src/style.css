@@ -1397,7 +1397,7 @@ button.view-title[aria-expanded="true"] {
   text-overflow: ellipsis;
 }
 
-/* Tape rows scroll horizontally INSIDE the pane. A wide tape must never make the page scroll. */
+/* A row of cells scrolls sideways INSIDE the pane, and a row of named cells wraps: no tape may make the page scroll. */
 .tapes {
   display: grid;
   gap: var(--space-1);
@@ -1430,24 +1430,104 @@ button.view-title[aria-expanded="true"] {
   padding: 0.1em 0;
   border: 1px solid transparent;
 }
-.cell.head {
+.cell.head,
+.cell.written {
   border-color: currentColor;
   border-radius: var(--radius);
   font-weight: 600;
 }
-/* THE RUN'S RESULT ON THE REG TAPE, FIELD 0'S CELLS IN ONE BOX: the tint and an inset edge, which take no room, so the
-   cells stand where they would unmarked, and only the word after the box (`.cells > .result-word`) moves the rest of
-   the row. */
+/* A REGISTER'S CELL, its name above its value, both ending at its right edge, and **AS WIDE AND AS HIGH WHATEVER IT
+   HOLDS**, so that no register and no last digit moves as a run steps. Every cell is a column wide but `rr`'s, which is
+   two, so the lines a row wraps onto stand in the same columns: two show the 9 digits of an answer, and one 4
+   characters. A longer value is cut. Only a view with no room for two columns narrows a cell, so a tooltip starts at
+   what one shows in a view down to 120 px, `regs-row.ts`'s `ALWAYS_WHOLE`. */
+.reg {
+  --columns: 1;
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  align-items: end;
+  width: calc(var(--columns) * (4.5ch + 4px));
+  min-width: 0;
+  height: var(--reg-height);
+  padding-inline-end: 2px;
+}
+.reg.is-answer {
+  --columns: 2;
+}
+/* THE WORD `result` IS DRAWN WHOLE OR NOT AT ALL: with no room beside the name it wraps below this one line, which
+   clips it (`.program-count-number` has why not `hidden`), and stays in the text a screen reader is given. */
+.reg-line {
+  display: flex;
+  flex-flow: row-reverse wrap;
+  align-items: baseline;
+  max-width: 100%;
+  height: calc(var(--leading) * var(--step--2));
+  overflow: clip;
+}
+.reg-name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--step--2);
+  color: var(--fg-dim);
+  text-overflow: ellipsis;
+}
+.reg > .cell {
+  max-width: 100%;
+  overflow: hidden;
+  text-align: end;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.reg > .cell:empty::before {
+  content: "\200b";
+}
+/* THEIR ROW SHOWS 5 LINES AT MOST, and scrolls up and down past that. How many it has follows from the program and the
+   view's width, so no step brings a bar or drops one. The label stands on the line of the first names. The lines end as
+   far from the view's edge as its text starts from the other, or less where that leaves no room for two columns. */
+.tape:has(.reg) {
+  --reg-height: calc(var(--leading) * var(--step--2) + (var(--leading) + 0.2) * var(--step-0) + 2px);
+  align-items: baseline;
+}
+.tape:has(.reg) > .cells {
+  flex-wrap: wrap;
+  row-gap: var(--space-1);
+  max-height: calc(5 * var(--reg-height) + 4 * var(--space-1));
+  overflow: hidden auto;
+  padding-inline-end: clamp(1px, 100% - 9ch - 9px, var(--space-2));
+}
+/* A SYMBOLIC MACHINE'S CELLS ARE NUMBERS, SO THEY STAND APART, and its longest label is `shared`. The room between two
+   is their margins, not a gap, so a result's box takes it in and no cell moves at the step that boxes them. */
+.tapes.is-symbolic > .tape {
+  grid-template-columns: 6ch 1fr;
+}
+.tapes.is-symbolic .cell {
+  padding-inline: 2px;
+}
+.tapes.is-symbolic .cells > .cell,
+.tapes.is-symbolic .tm-result > .cell {
+  margin-inline: 0.35ch;
+}
+.tapes.is-symbolic .reg > .cell {
+  padding-inline-end: 1px;
+}
+/* THE RUN'S RESULT IN ONE BOX, REG'S FIELD 0 OR `rr`'S CELL: the tint and an inset edge, which take no room, so the
+   cells stand where they would unmarked, and only the word after REG's box (`.cells > .result-word`) moves the rest
+   of its row. */
 .tm-result {
   display: flex;
   flex: 0 0 auto;
   background: var(--result-bg);
   box-shadow: inset 0 0 0 1px var(--result);
 }
-/* **IN FORCED COLOURS A BOX WITH NO WORD AFTER IT, A LIST'S CELLS ON HEAP, IS OUTLINED IN `Highlight`**, for a lit heap
-   line's reason. REG's box keeps the word after it, which forced colours leave. */
+.tm-result:has(> .reg) {
+  flex-shrink: 1;
+  min-width: 0;
+}
+/* **IN FORCED COLOURS A BOX WITH NO WORD, A LIST'S CELLS ON HEAP, IS OUTLINED IN `Highlight`**, for a lit heap line's
+   reason. The result's own box keeps the word after it, or in it, which forced colours leave. */
 @media (forced-colors: active) {
-  .tm-result:not(:has(+ .result-word)) {
+  .tm-result:not(:has(+ .result-word, .result-word)) {
     outline: 1px solid Highlight;
     outline-offset: -1px;
   }
@@ -2078,6 +2158,108 @@ button.view-title[aria-expanded="true"] {
   opacity: 0.85;
 }
 
+/* A SYMBOLIC MACHINE'S LINE, a part in each column. Each line is a grid of its own, so its columns come from the
+   list's width and never from its text: nothing moves as the list scrolls. They are the widest name, condition and
+   `goto` of the examples. A compact line gives the rest to what its rule does, which takes the condition's column too
+   where there is none. A split line keeps its columns in a list with too little left, narrower, the `goto`'s last of
+   all. The cell keeps one weight, as `ch` is the font's. */
+.state-table {
+  container: rule-list / inline-size;
+}
+.rule-part {
+  grid-row: 1;
+  grid-column: 2;
+  overflow: hidden;
+  color: color-mix(in oklab, var(--fg) 85%, var(--bg));
+  text-overflow: ellipsis;
+}
+.rule-name {
+  grid-column: 1;
+  font-weight: 600;
+  color: inherit;
+}
+.rule-goto {
+  grid-column: -2;
+}
+.rule-word {
+  color: var(--fg-dim);
+}
+.state-cell.is-split {
+  display: grid;
+  grid-template-columns: minmax(0, 13fr) minmax(0, 18fr) minmax(0, 19fr);
+  column-gap: 1ch;
+}
+.is-split > .rule-does.is-under {
+  padding-inline-start: 2ch;
+}
+@container rule-list (width >= 50ch) {
+  .state-cell.is-split {
+    grid-template-columns: minmax(0, 13fr) minmax(0, 18fr) 19ch;
+  }
+}
+@container rule-list (width >= 69ch) {
+  .state-cell.is-split {
+    grid-template-columns: 14ch 30ch 19ch;
+    column-gap: 1.5ch;
+  }
+}
+.rule-rest,
+.rule-act {
+  display: contents;
+}
+@container rule-list (width >= 88ch) {
+  .state-cell.is-compact {
+    display: grid;
+    grid-template-columns: 14ch 18ch minmax(0, 46ch) 19ch;
+    column-gap: 1.5ch;
+  }
+  .is-compact .rule-does {
+    grid-column: 2 / span 2;
+  }
+  .is-compact .rule-does.is-under {
+    grid-column: 3;
+  }
+}
+/* A COMPACT LINE WITH TOO LITTLE LEFT: its parts follow on one another, and what the rule does gives way first, then its
+   condition, for a rule says little without its next state. **ONE WITH NO ROOM FOR THREE CHARACTERS AND AN ELLIPSIS IS
+   LEFT OUT**, as a register's name cut short reads as another's: it wraps to a second line, which the cell's height
+   hides. So each part asks for that room and grows into what is free, the condition before what the rule does. What
+   must stay is first on its line and drawn at the right by the reversed row, so a part left out leaves no gap. */
+@container rule-list (width < 88ch) {
+  .state-cell.is-compact,
+  .rule-rest,
+  .rule-act {
+    display: flex;
+    column-gap: 1.5ch;
+    height: 1lh;
+  }
+  .rule-rest,
+  .rule-act {
+    flex: 1 1 auto;
+    flex-flow: row-reverse wrap;
+    align-content: flex-start;
+    justify-content: flex-end;
+    width: min-content;
+    min-width: 0;
+  }
+  .rule-act,
+  .rule-act > .rule-goto {
+    order: -1;
+  }
+  .rule-rest > .rule-when,
+  .rule-act > .rule-does {
+    flex-grow: 1;
+    width: 4.5ch;
+    max-width: max-content;
+  }
+  .rule-rest > .rule-when {
+    flex-grow: 1e6;
+  }
+  .is-compact > .rule-name {
+    min-width: 5ch;
+  }
+}
+
 /* A linked state block. Layered UNDER `.is-current` and `.is-next` below, which are about the run
    rather than about the selection — a row can legitimately be both, and equal specificity means
    SOURCE ORDER decides which background shows: this rule has to come first so those two, declared
@@ -2091,7 +2273,7 @@ button.view-title[aria-expanded="true"] {
   border-inline-start-color: var(--link-edge);
 }
 
-/* The RUNNING FOCUS on the delta table and the rxm listing: the state header `state-table.ts`'s
+/* The RUNNING FOCUS on the delta table and the rxm listing: the first row of a state, which `state-table.ts`'s
    `focusedRows` marks, and the instructions an rxm view marks, for whichever construct
    `TmState.source_node` or `RxmState.source_node` names as the current step's own (set by the draw pass
    `draw.ts`'s `createDraw` builds). SAME HUE AS `.is-focus-exact`/`.term .is-contractum` (`--tok-operator`)
@@ -2999,7 +3181,7 @@ main {
    SCROLL AWAY.** The column is 11rem whatever the level's width — `state-diagram.ts`' `#drawLinks` lays its lanes, its
    104px boxes and the lanes between routines across all of it — and the rows would take what is left: at 390px in
    Explorer 13px, at 320px 0px, with the column running 22px past the view, which would scroll sideways. So on a level
-   narrower than 14rem the rows take its whole width and the level scrolls sideways, as each tape's cells do: the column
+   narrower than 14rem the rows take its whole width and the level scrolls sideways, as a row of cells does: the column
    is drawn beside the rows, and each connector still meets its row. The user chose this on 2026-10-05, over stacking
    the column under the rows, which cannot draw a connector to a row, and over letting the column shrink, which clips
    its connectors, and for a narrow level only, so a wider level's rows are squeezed beside the whole column (Debugger
@@ -3507,12 +3689,16 @@ main {
   font-size: 0.75em;
   color: var(--result-word);
 }
-/* The word among REG's cells, a flex row: it keeps its own width rather than shrink with the row, is centred since it
+/* The word among a row's cells, a flex row: it keeps its own width rather than shrink with the row, is centred since it
    is smaller than the cells, and is padded so it touches neither the box's edge nor the cell after it. */
 .cells > .result-word {
   flex: 0 0 auto;
   align-self: center;
   padding-inline: 0.5ch;
+}
+.reg-line > .result-word {
+  margin-inline: 2px 0.5ch;
+  line-height: 1;
 }
 
 /* THE REGISTERS (spec §6.3): name and word in a wrapping grid. The register the last instruction wrote is outlined —

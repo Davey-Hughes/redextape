@@ -53,6 +53,7 @@ const LEVEL: TmProgram = {
   start: 3,
   listing: ['bmul17.s9'],
   labels: [],
+  symbolic: null,
 }
 
 type Box = { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number }

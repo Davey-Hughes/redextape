@@ -21,7 +21,7 @@ import {
 /**
  * **THE LINK LINE IS ABOUT THE PROGRAM, WHICHEVER VIEWS ARE SHOWN**: with no TM view on the page, a pin on a construct
  * that owns machine states says nothing of them, under the encoding and width the program was compiled at. The page
- * opens under `binary`, a first visit's encoding, where `setup.ts` stores `unary`.
+ * opens under `binary`, where `setup.ts` stores `unary`.
  */
 
 const SRC = 'let x = 40; x + 2'

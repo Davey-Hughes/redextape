@@ -1,8 +1,11 @@
 import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
+import type { RuleView, TmProgram } from '../../src/types'
+import { ONE_RULE_PROGRAM, tmStateOf } from '../node/tm-machines'
 import {
   control,
+  controlState,
   diagram,
   diagramChoice,
   diagramShows,
@@ -14,6 +17,7 @@ import {
   tmState,
   until,
 } from './harness'
+import { mountTmFixture } from './tm-fixture'
 
 /**
  * The state diagram's local level and its switch (Plan 7 part 4, spec §7, §8 and amendment 10): the current state
@@ -300,5 +304,60 @@ describe('the local level (spec §8)', () => {
     expect(marked).toHaveLength(1)
     expect(marked[0]?.dataset.to).toBe(exit.dataset.state)
     expect(marked[0]?.dataset.from).not.toBe(marked[0]?.dataset.to)
+  })
+})
+
+/** On a TM view of its own, around a machine given as each state's rules: the app's program is a character machine. */
+describe('what the nodes say of their rules, word for word', () => {
+  async function levelOf(...rules: RuleView[][]) {
+    const states = rules.map((r, i) => ({ name: `s${i}`, accept: r.length === 0, rules: r, instr: null }))
+    const program: TmProgram = { ...ONE_RULE_PROGRAM, states, tapes: 2 }
+    const { host, pane } = mountTmFixture(program, ['t', 'u'], { width: 600, height: 600 })
+    const tapes = { heads: [0, 0], window_start: [0, 0], window: ['a', 'a'] }
+    /** Each node's description, in state order, with rule `rule` of `s0` about to fire. */
+    const said = async (rule: number) => {
+      pane.render(tmStateOf(0, 0, 'a', { ...tapes, rule }), controlState(false, 'step 0'))
+      await frame()
+      return [...host.querySelectorAll('.local-node')].map((n) => n.getAttribute('aria-description'))
+    }
+    await said(0)
+    host.querySelector<HTMLElement>('[data-panel="diagram"] .diagram-mode[data-value="local"]')?.click()
+    await until(() => host.querySelectorAll('.local-node').length === rules.length, 'the level around s0')
+    return said
+  }
+
+  it('says a character rule by where it goes and the tapes it touches', async () => {
+    const said = await levelOf(
+      [
+        { read: ['a', 'a'], write: ['b', null], moves: ['R', 'S'], next: 1 },
+        { read: ['_', null], write: [null, null], moves: ['S', 'S'], next: 1 },
+      ],
+      [],
+    )
+    expect(await said(0)).toEqual(['the current state; to s1 on t:a/b R u:a, t:_, fires next', '1 rule ahead'])
+  })
+
+  it('says each symbolic rule as its text, in the order they are tried, and marks the one that fires next', async () => {
+    const zero = 'if r3 == 0 -> r0 := 1, goto s1'
+    const pop = 'if stack is number -> r12 := stack, stack := _, move stack L, goto s2'
+    const popped = ['if stack is number', 'r12 := stack', 'stack := _', 'move stack L']
+    const said = await levelOf(
+      [
+        { text: zero, parts: ['if r3 == 0', 'r0 := 1'], writes: [1], next: 1 },
+        { text: pop, parts: popped, writes: [2, 3], next: 2 },
+        { text: '-> goto s1', parts: [], writes: [], next: 1 },
+      ],
+      [{ text: '-> goto s2', parts: [], writes: [], next: 2 }],
+      [],
+    )
+    const others = ['1 rule ahead; rule: -> goto s2', '1 rule ahead']
+    expect(await said(2), 'the last rule, whose edge the first shares').toEqual([
+      `the current state; rule: ${zero}; rule: ${pop}; rule: -> goto s1, fires next`,
+      ...others,
+    ])
+    expect(await said(0), 'the first, in the same state').toEqual([
+      `the current state; rule: ${zero}, fires next; rule: ${pop}; rule: -> goto s1`,
+      ...others,
+    ])
   })
 })

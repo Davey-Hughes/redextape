@@ -1,5 +1,7 @@
 import type { ControlState } from './controls'
 import { fieldWidthControl } from './field-width'
+import { SYMBOLIC } from './flag-keys'
+import { handOff, nearest } from './focus-handoff'
 import { createFollowToggle, type FollowToggle } from './follow-toggle'
 import { followedGridPanel } from './followed-grid-panel'
 import { n } from './format'
@@ -7,10 +9,21 @@ import { MachineViewChrome } from './machine-view-chrome'
 import type { PaneEvents } from './pane-chrome'
 import { createPanel, type Panel } from './panel'
 import { PanelStack, type Shares } from './panel-stack'
+import { drawCell, drawNamedCell, drawRegCells, namedCell, resultWord } from './regs-row'
 import { StateDiagram } from './state-diagram'
-import { focusedRows, highlight, linkedRows, StateIndex } from './state-table'
-import { resultField, resultRuns, type TapeRow, tapeLabel, tapeRows } from './tape'
-import { TapeFollow } from './tape-follow'
+import { focusedRows, highlight, type LineRow, linkedRows, type RuleForm, StateIndex } from './state-table'
+import {
+  type RegCell,
+  regCells,
+  regsLabel,
+  resultField,
+  resultRuns,
+  resultTape,
+  type TapeRow,
+  tapeLabel,
+  tapeRows,
+} from './tape'
+import { type FollowedRow, TapeFollow } from './tape-follow'
 import type { TmProgram, TmState } from './types'
 import { radioGroup } from './view-header'
 import type { GridRows, VirtualGrid } from './virtual-grid'
@@ -21,7 +34,8 @@ export { OVERSCAN } from './virtual-grid'
 
 /**
  * A tape row's cells with each of `fields`' in a `span.tm-result` box, and when `word` is set the word `result` right
- * after the first, which pushes the rest of the row right. `fields` are ascending and apart.
+ * after the first, which pushes the rest of the row right; a named cell has it inside instead (`drawNamedCell`).
+ * `fields` are ascending and apart.
  */
 function withResult(
   cells: readonly HTMLElement[],
@@ -35,33 +49,25 @@ function withResult(
     box.className = 'tm-result'
     box.append(...cells.slice(field.from, field.to))
     out.push(...cells.slice(at, field.from), box)
-    if (word && i === 0) {
-      const said = document.createElement('span')
-      said.className = 'result-word'
-      said.textContent = 'result'
-      out.push(said)
-    }
+    if (word && i === 0) out.push(resultWord())
     at = field.to
   }
   return [...out, ...cells.slice(at)]
 }
 
 /** A tape row's elements, kept from one draw to the next (`TmPane`'s `#rows`), and what its last draw boxed. */
-type KeptRow = {
+type KeptRow = FollowedRow & {
   readonly el: HTMLElement
   readonly label: HTMLElement
-  /** The box that scrolls sideways (`style.css`'s `.cells`). */
-  readonly cells: HTMLElement
-  /** The row's cell spans in order, each in `cells` itself or in one of its `span.tm-result` boxes. */
+  /** The row's cells in order, each in `cells` itself or in one of its `span.tm-result` boxes. */
   readonly drawn: HTMLElement[]
-  /** The head's place in `drawn` at the last draw, `null` where the head was outside the window: what is followed. */
-  head: number | null
-  /** The boxes and the word the last draw put round `drawn`, as `drawRow` writes them: `''` for none. */
+  followed: number | null
+  /** The boxes and the word the last draw put round `drawn`, as `boxCells` writes them: `''` for none. */
   boxed: string
 }
 
-/** A tape row with no cells yet: `drawRow` fills it. */
-function newRow(): KeptRow {
+/** A tape row with no cells yet: `drawRow` fills it, or `drawRegs` the `regs` row. */
+function newRow(place: FollowedRow['place']): KeptRow {
   const el = document.createElement('div')
   el.className = 'tape'
   // A LABELLED GROUP (spec §9.3): where the head is and what it reads, said when a reader reaches the row.
@@ -71,7 +77,7 @@ function newRow(): KeptRow {
   const cells = document.createElement('span')
   cells.className = 'cells'
   el.append(label, cells)
-  return { el, label, cells, drawn: [], head: null, boxed: '' }
+  return { el, label, cells, drawn: [], followed: null, place, boxed: '' }
 }
 
 /** Write an attribute only where it changes, so a kept row's unchanged words are not written again at every step. */
@@ -80,15 +86,44 @@ function setAttr(el: HTMLElement, name: string, value: string): void {
 }
 
 /**
+ * Put a kept row's cells on the page with `fields` boxed as `withResult` boxes them, `cells` of them before this draw.
+ * **REGROUPED ONLY WHERE THE BOXES OR THE CELLS' COUNT CHANGE**, and then inside the same `.cells`, so the step that
+ * boxes a result keeps the row's scroll as every other step does.
+ */
+function boxCells(
+  kept: KeptRow,
+  fields: readonly { readonly from: number; readonly to: number }[],
+  word: boolean,
+  cells: number,
+): void {
+  const { drawn } = kept
+  const boxed = fields.length === 0 ? '' : `${word} ${fields.map((f) => `${f.from}-${f.to}`).join(' ')}`
+  if (drawn.length === cells && boxed === kept.boxed) return
+  kept.cells.replaceChildren(...(fields.length > 0 ? withResult(drawn, fields, word) : drawn))
+  kept.boxed = boxed
+}
+
+/** Bring the kept `regs` row to `cells`: what it says, each cell, and the mark on the run's result. */
+function drawRegs(kept: KeptRow, cells: readonly RegCell[], stepped: boolean): void {
+  setAttr(kept.el, 'aria-label', regsLabel(cells, stepped))
+  const before = kept.drawn.length
+  kept.followed = drawRegCells(kept.drawn, cells)
+  boxCells(
+    kept,
+    cells.flatMap((c, i) => (c.result ? [{ from: i, to: i + 1 }] : [])),
+    false,
+    before,
+  )
+}
+
+/**
  * Bring a kept row to `row`: its label, what it says, and each cell's symbol and the head's border, in the spans it
- * has, with spans added or dropped at the end where the window is longer or shorter. `fields` are boxed as
- * `withResult` boxes them, with the word where `word` is set, and `description` is HEAP's word that a list result is
- * marked, or `null`.
+ * has, with spans added or dropped at the end where the window is longer or shorter. `fields` and `word` are
+ * `boxCells`', and `description` is HEAP's word that a list result is marked, or `null`.
  *
  * **EVERY MARK A ROW CARRIES SOME OF THE TIME IS WRITTEN AT EVERY DRAW, SET OR TAKEN OFF**: a kept row keeps the last
  * draw's otherwise, so the step before a result would still say HEAP's cells are marked, or border the cell the head
- * left. **THE CELLS ARE REGROUPED ONLY WHERE THE BOXES OR THEIR COUNT CHANGE**, and then inside the same `.cells`, so
- * the step that boxes a result keeps the row's scroll as every other step does.
+ * left.
  */
 function drawRow(
   kept: KeptRow,
@@ -102,27 +137,26 @@ function drawRow(
   else setAttr(kept.el, 'aria-description', description)
   if (kept.label.textContent !== row.label) kept.label.textContent = row.label
   const { drawn } = kept
-  kept.head = row.headInWindow ? row.headIndex : null
-  const counted = drawn.length === row.cells.length
-  while (drawn.length < row.cells.length) drawn.push(document.createElement('span'))
+  const { registers } = row
+  kept.followed = row.headInWindow ? row.headIndex : null
+  const before = drawn.length
+  while (drawn.length < row.cells.length) drawn.push(registers === null ? document.createElement('span') : namedCell())
   drawn.length = row.cells.length
   for (const [i, symbol] of row.cells.entries()) {
     const cell = drawn[i] as HTMLElement
-    const className = i === kept.head ? 'cell head' : 'cell'
-    if (cell.className !== className) cell.className = className
-    if (cell.textContent !== symbol) cell.textContent = symbol
+    const outline = i === kept.followed ? 'head' : null
+    if (registers === null) drawCell(cell, symbol, outline)
+    else drawNamedCell(cell, registers[i] ?? '', symbol, outline, word && i === fields[0]?.from)
   }
-  const boxed = fields.length === 0 ? '' : `${word} ${fields.map((f) => `${f.from}-${f.to}`).join(' ')}`
-  if (counted && boxed === kept.boxed) return
-  kept.cells.replaceChildren(...(fields.length > 0 ? withResult(drawn, fields, word) : drawn))
-  kept.boxed = boxed
+  boxCells(kept, fields, word && registers === null, before)
 }
 
 /** Mints each pane's grid a prefix for its cells' ids, which `aria-activedescendant` names. */
 let gridsMinted = 0
 
 /**
- * The TM pane: a row per tape, a status line, and the δ function as a virtualized table.
+ * The TM pane: a row per tape, but one for all of a symbolic machine's registers, a status line, and the δ function as
+ * a virtualized table.
  *
  * EVERY TAPE, NOT ONE. §6.1's mockup shows a single tape; the lowering emits `TAPES = 5` and showing
  * them together is the point — you cannot watch STACK move while REG is read otherwise. A file reduced
@@ -155,7 +189,7 @@ export class TmPane extends MachineViewChrome {
   #stepWidest = ''
   /** The count the step line names and the widest any head position gives (`ControlState.stepCount`). */
   #stepCount: ControlState['stepCount'] = null
-  /** Whether `#frame` is the run's result, whose REG field 0 and HEAP cells the tapes mark: `setResult`. */
+  /** Whether `#frame` is the run's result, which the tapes mark, a list's cells on HEAP too: `setResult`. */
   #result = false
   /** Whether the run's fields read least significant digit first, which the status line says beside the result. */
   #littleEndian = false
@@ -165,19 +199,21 @@ export class TmPane extends MachineViewChrome {
    */
   #endian: HTMLElement | null = null
   #tapes: HTMLElement
+  /** A symbolic machine's `regs` row, the first in `#tapes` and kept as `#rows` are; `null` for a character machine. */
+  #regs: KeptRow | null = null
   /**
-   * The rows `#tapes` holds, one for each tape, kept from one draw to the next with their cells, which each draw
-   * brings to its frame in place (`drawRow`). **EACH ROW'S `.cells` IS THE BOX THAT SCROLLS SIDEWAYS**, and a box built
+   * The rows `#tapes` holds for `tapeRows`, kept from one draw to the next with their cells, which each draw
+   * brings to its frame in place (`drawRow`). **EACH ROW'S `.cells` IS THE BOX THAT SCROLLS**, and a box built
    * anew starts at its first cell: a draw that replaced it would put a tape the user had scrolled back at its start at
    * every step, and draw its scroll bar again. Empty where no rows are drawn; built anew where the frame's tapes are
    * not as many; and emptied by a new program, whose tapes start at their first cell as its rule table starts at its
    * top.
    */
   #rows: KeptRow[] = []
-  /** Whether the rows keep their heads centred, and the scrolls that do it; on until a row is scrolled by hand. */
+  /** Whether the rows keep to what they follow, and the scrolls that do it; on until a row is scrolled by hand. */
   #tapeFollow: TapeFollow
   /**
-   * Puts `⋯`'s *follow tape heads* check in step with following, which a row scrolled by hand turns off while the menu
+   * Puts `⋯`'s *follow the tapes* check in step with following, which a row scrolled by hand turns off while the menu
    * can be open.
    */
   #tapesFollow: { readonly sync: () => void }
@@ -215,9 +251,14 @@ export class TmPane extends MachineViewChrome {
   #onDisplay: ((d: TmDisplay) => void) | undefined
   /** The program's width box, in the view's header; absent where the view was built without a width. */
   #width: ReturnType<typeof fieldWidthControl> | null
+  /** `⋯`'s *compact* check, there while the machine is symbolic. */
+  #compact: { readonly sync: () => void }
   /** For `⋯`'s encoding group: the program's encoding now, the group's sync, the one last synced; `null` without. */
   #encoding: { readonly current: () => string; readonly sync: () => void; shown: string } | null = null
   #index: StateIndex | null = null
+  /** The states `setLink` and `setFocus` were last given, whose rows `#linked` and `#focused` hold. */
+  #linkedStates: number[] = []
+  #focusedStates: number[] = []
   #linked: Set<number> = new Set()
   /**
    * The running focus's own rows — a SECOND, INDEPENDENT layer from `#linked` above, mirroring the
@@ -308,13 +349,22 @@ export class TmPane extends MachineViewChrome {
     // THE TAPES' FOLLOWING, A SETTING IN `⋯` AND NOT A TOGGLE ON THE BAR: the TM width design keeps the bar one row at
     // 1280 px in Explorer (decisions 25 and 27), and a toggle there wraps it. After the encoding, as a λ view's checks
     // come after its groups.
-    this.#tapesFollow = this.menu.addCheck('tapes-follow', 'follow tape heads', {
+    this.#tapesFollow = this.menu.addCheck('tapes-follow', 'follow the tapes', {
       on: () => this.#tapeFollow.following,
       set: (on) => {
         if (on) this.#tapeFollow.attach()
         else this.#tapeFollow.detach()
       },
     })
+    this.#compact = this.menu.addCheck(
+      'tm-compact',
+      'compact',
+      {
+        on: () => this.#form === 'compact',
+        set: (on) => this.#setDisplay({ ...this.#display, rules: on ? 'compact' : 'split' }),
+      },
+      () => (this.#program?.symbolic ?? null) !== null,
+    )
 
     // THE STATE DIAGRAM (Plan 7 part 4 spec §8): a panel beside the rules, open by default since it is the view's
     // map of the machine, with *program | local* and *arcs | chips* (Plan 7 part 4 spec amendment 11) among its
@@ -431,9 +481,12 @@ export class TmPane extends MachineViewChrome {
   setProgram(p: TmProgram | null, names: string[]): void {
     this.#program = p
     this.#names = names
-    this.#index = p === null ? null : new StateIndex(p)
+    this.#index = p === null ? null : new StateIndex(p, this.#form)
+    this.#compact.sync()
     // A new compile invalidates every state id — the block a stale link named may no longer exist,
     // or may now name something else entirely.
+    this.#linkedStates = []
+    this.#focusedStates = []
     this.#linked = new Set()
     this.#focused = new Set()
     // The first row active, following on, and the table at the top — `VirtualGrid.reset`'s doc says why its
@@ -442,6 +495,7 @@ export class TmPane extends MachineViewChrome {
     // ITS TAPES AT THEIR FIRST CELL, as its table at its top: the next draw builds its rows. THE ROWS DRAWN STAY UNTIL
     // THEN, so no frame between the two programs paints the view with no tapes (the recompile swap), though no longer
     // followed. Following on again, as the table's is.
+    this.#regs = null
     this.#rows = []
     this.#tapeFollow.setRows([])
     this.#tapeFollow.attach()
@@ -453,9 +507,31 @@ export class TmPane extends MachineViewChrome {
     this.#syncDiagramReattach()
   }
 
+  /** How a symbolic machine's rules are laid out. */
+  get #form(): RuleForm {
+    return this.#display.rules ?? 'compact'
+  }
+
+  /** Lay the rules out again in `#form`, where each row held here or by the grid is another. */
+  #layRules(): void {
+    const was = this.#index
+    if (was === null || this.#program === null) return
+    const now = new StateIndex(this.#program, this.#form)
+    this.#index = now
+    this.#linked = linkedRows(now, this.#linkedStates)
+    this.#focused = focusedRows(now, this.#focusedStates)
+    this.#grid.renumber((i) => {
+      const row = was.row(i)
+      return row === null ? 0 : now.rowLike(row)
+    })
+    this.#drawTable()
+  }
+
   /** Record a changed display, draw it, and report it for the workspace — `LambdaPane.#setDisplay`'s shape. */
   #setDisplay(d: TmDisplay): void {
+    const form = this.#form
     this.#display = d
+    if (this.#form !== form) this.#layRules()
     this.#diagram.setEdges(d.edges)
     this.#diagram.setLevel(d.level)
     this.#levelChoice.sync()
@@ -493,9 +569,9 @@ export class TmPane extends MachineViewChrome {
    * every fresh compile.
    *
    * "UNTIL THE MACHINE MOVES" NAMES THE STEP, NOT THE ROW (Plan 7 part 5 spec amendment 21). The hold is keyed
-   * on `#tableRows`'s `frame` — this pane's `#frame.step` — because the row above, the current state's own
-   * header, is exactly the one row a self-looping step leaves in place, so a hold keyed on that row instead
-   * would outlive such a step, which a compiled machine takes often.
+   * on `#tableRows`'s `frame` — this pane's `#frame.step` — because the rows it follows, the current state's
+   * header and in a symbolic machine the next rule, can all stay in place over a self-looping step, so a hold
+   * keyed on them instead would outlive such a step, which a unary or binary machine takes often.
    *
    * **A PIN WITH NO ROWS HERE RELEASES THE HOLD** (`VirtualGrid.release`): a pin cleared, or moved to a construct
    * with no states, leaves nothing for the table to be parked on, and an earlier link's hold would otherwise keep
@@ -503,6 +579,7 @@ export class TmPane extends MachineViewChrome {
    * table passes `scrollTo` false and so leaves the table where it was clicked, as it leaves a scroll.
    */
   setLink(states: number[], scrollTo: boolean): void {
+    this.#linkedStates = states
     this.#linked = this.#index === null ? new Set() : linkedRows(this.#index, states)
     this.#diagram.setLinked(states)
     if (scrollTo) {
@@ -514,8 +591,8 @@ export class TmPane extends MachineViewChrome {
   }
 
   /**
-   * Highlight the running focus's own block: the state header (never the rules — `focusedRows`'s own
-   * doc says why) of every state `states` names.
+   * Highlight the running focus's own block: the first row (`focusedRows`'s own doc says why) of every state
+   * `states` names.
    *
    * NO `scrollTo`, UNLIKE `setLink`. A link's scroll is a direct user gesture, and it holds over the follow
    * target until the machine moves (`setLink`'s own doc, 5b design §5.1, Plan 7 part 5 spec amendment 21); the
@@ -538,17 +615,32 @@ export class TmPane extends MachineViewChrome {
    * view's render.
    */
   setFocus(states: number[]): void {
+    this.#focusedStates = states
     this.#focused = this.#index === null ? new Set() : focusedRows(this.#index, states)
   }
 
   /**
-   * `LinkedPane`'s word of the run's result: at it the next `render` boxes REG's field 0 with the word `result` after
-   * it and a list's cells on HEAP, and the status line says `little-endian` where `littleEndian` says the run's fields
-   * read so. A pure setter, for `setFocus`'s reason.
+   * `LinkedPane`'s word of the run's result: at it the next `render` boxes REG's field 0 or `rr`'s cell, with the word
+   * `result` after the field or inside the cell, and a list's cells on HEAP, and the status line says `little-endian`
+   * where `littleEndian` says the run's fields read so. A pure setter, for `setFocus`'s reason.
    */
   setResult(on: boolean, littleEndian: boolean): void {
     this.#result = on
     this.#littleEndian = littleEndian
+  }
+
+  /** Brings the width box to the program's width, and hides it for a machine whose cells hold whole numbers. */
+  #syncWidth(): void {
+    const width = this.#width
+    if (width === null) return
+    const hidden = this.#encoding?.current() === SYMBOLIC
+    if (hidden && !width.el.hidden) {
+      // ITS ENTRY FIRST: applied as the focus leaves the box, it would pin the program that has just opened.
+      width.drop()
+      handOff(width.el, nearest(this.header.el, width.el))
+    }
+    width.sync()
+    width.el.hidden = hidden
   }
 
   /** Syncs `⋯`'s group **ONLY ON A CHANGE**: `render` runs every frame of a run, and a sync writes every choice. */
@@ -574,13 +666,14 @@ export class TmPane extends MachineViewChrome {
     this.steps.update(controls)
     this.#stepWidest = controls.stepTextWidest
     this.#stepCount = controls.stepCount
-    this.#width?.sync()
+    this.#syncWidth()
     this.#syncEncoding()
     this.#diagram.render(this.#program === null ? null : frame, before)
     this.#syncDiagramReattach()
     if (frame === null || this.#program === null) {
       this.#drawStatus()
       // THE KEPT ROWS GO WITH THE ROWS ON THE PAGE: kept, the next frame would be drawn into rows not in `#tapes`.
+      this.#regs = null
       this.#rows = []
       this.#tapeFollow.setRows([])
       this.#tapes.replaceChildren()
@@ -590,22 +683,31 @@ export class TmPane extends MachineViewChrome {
 
     this.#drawStatus()
 
-    const field = this.#result ? resultField(frame) : null
+    const program = this.#program
+    const held = resultTape(program)
+    const field = this.#result ? resultField(frame, program) : null
     // A list result's cells on HEAP, found by the name the core gives the tape, lit where the window shows them; the
-    // word stays on REG's field 0.
-    const heap = this.#names.indexOf('HEAP')
-    const runs = this.#result ? resultRuns(frame, heap) : []
-    const rows = tapeRows(frame, this.#names)
-    if (this.#rows.length !== rows.length) {
-      this.#rows = rows.map(() => newRow())
-      this.#tapes.replaceChildren(...this.#rows.map((kept) => kept.el))
-      this.#tapeFollow.setRows(this.#rows)
+    // word stays on the result's own cells.
+    const heap = this.#names.indexOf(program.symbolic === null ? 'HEAP' : 'heap')
+    const runs = this.#result ? resultRuns(frame, heap, program) : []
+    const regs = regCells(frame, program, before, this.#result)
+    const rows = tapeRows(frame, this.#names, program)
+    if (this.#rows.length !== rows.length || (this.#regs?.drawn.length ?? 0) !== regs.length) {
+      this.#regs = regs.length === 0 ? null : newRow('nearest')
+      if (this.#regs !== null) this.#regs.label.textContent = 'regs'
+      this.#rows = rows.map((row) => newRow(row.registers === null ? 'centre' : 'nearest'))
+      const all = this.#regs === null ? this.#rows : [this.#regs, ...this.#rows]
+      this.#tapes.classList.toggle('is-symbolic', program.symbolic !== null)
+      this.#tapes.replaceChildren(...all.map((kept) => kept.el))
+      this.#tapeFollow.setRows(all)
     }
     this.#tapeFollow.update(() => {
-      for (const [tape, row] of rows.entries()) {
-        const lit = tape === 0 ? (field === null ? [] : [field]) : tape === heap ? runs : []
+      if (this.#regs !== null) drawRegs(this.#regs, regs, before !== null)
+      for (const [i, row] of rows.entries()) {
+        const { tape } = row
+        const lit = tape === held ? (field === null ? [] : [field]) : tape === heap ? runs : []
         const marked = tape === heap && runs.length > 0 ? 'the result’s cells marked' : null
-        drawRow(this.#rows[tape] as KeptRow, row, lit, tape === 0, marked)
+        drawRow(this.#rows[i] as KeptRow, row, lit, tape === held, marked)
       }
     })
 
@@ -650,7 +752,7 @@ export class TmPane extends MachineViewChrome {
       parts.push(el)
       return el
     }
-    if (named) part(`width ${n(program.width)}`)
+    if (named && program.width !== null) part(`width ${n(program.width)}`)
     const step = this.steps.step
     const drawn = this.#stepsShown && step.textContent !== ''
     // THE READOUT ALONE IS CUT TO ONE LINE, ITS WHOLE TEXT ITS TOOLTIP (the TM width design, decision 34): before a
@@ -724,29 +826,68 @@ export class TmPane extends MachineViewChrome {
   }
 
   /**
-   * The rule table's rows for one draw: one per state and one per rule (`StateIndex`), the current state's row as
-   * the one following keeps centred, and each row's text and marks.
+   * Draw a line of a symbolic machine's list, each part of it in a column (`style.css`'s `.rule-part`). A rule's first
+   * line is said as the rule's whole text, after its state's name and `fires next` where they are on it. A compact
+   * line's parts are nested, `.rule-rest` in the line and `.rule-act` in that, for the stylesheet to leave them out by.
+   */
+  #fillLine(line: LineRow, row: HTMLElement, cell: HTMLElement, fires: boolean): void {
+    const span = (into: HTMLElement, name: string, ...content: (string | Node)[]): HTMLElement => {
+      const el = document.createElement('span')
+      el.className = name
+      el.append(...content)
+      into.append(el)
+      return el
+    }
+    const compact = line.ruleIndex !== null && this.#form === 'compact'
+    if (line.ruleIndex !== null) cell.classList.add(`is-${this.#form}`)
+    else if (line.accept) row.classList.add('is-accept')
+    span(cell, 'rule-part rule-name', line.name ?? '')
+    const rest = compact ? span(cell, 'rule-rest') : cell
+    if (line.condition !== null) span(rest, 'rule-part rule-when', line.condition)
+    const act = compact ? span(rest, 'rule-act') : cell
+    if (line.does !== '') span(act, `rule-part rule-does${line.conditioned ? ' is-under' : ''}`, line.does)
+    if (line.next !== null) {
+      const to = span(act, 'rule-part rule-goto')
+      span(to, 'rule-word', 'goto')
+      to.append(` ${this.#program?.states[line.next]?.name ?? line.next}`)
+    }
+    if (line.text !== null) {
+      const said = [line.name, fires ? 'fires next' : null, line.text]
+      cell.setAttribute('aria-label', said.filter((words) => words !== null).join(' '))
+    }
+  }
+
+  /**
+   * The rule table's rows for one draw (`StateIndex`), each row's text and marks, and what following keeps in view: the
+   * current state's first row and, in a symbolic machine, the next rule, which can be far below it.
    */
   #tableRows(): GridRows {
     const index = this.#index
     if (index === null) return { count: null, follow: null, frame: null, fill: () => {} }
     const marks = highlight(index, this.#frame)
+    const state = this.#frame === null ? undefined : this.#program?.states[this.#frame.state]
+    const among = this.#program?.symbolic != null && (state?.rules.length ?? 0) > 1 ? marks?.rule : null
     return {
       count: index.rowCount,
       follow: marks === null ? null : marks.stateRow,
+      followLast: among?.last ?? null,
+      followRest: among?.first ?? null,
       // THE STEP THIS DRAW SHOWS, NOT WHETHER THE FOLLOWED ROW MOVED. `VirtualGrid`'s link hold keys on
-      // this (`GridRows.frame`'s own doc, Plan 7 part 5 spec amendment 21): the row above is the CURRENT STATE's
-      // header, which a step that loops in its own state — the ordinary case in a compiled machine — leaves
-      // unchanged, so a hold keyed on that row alone would never release.
+      // this (`GridRows.frame`'s own doc, Plan 7 part 5 spec amendment 21): `follow` is the CURRENT STATE's
+      // header, and `followRest` its next rule. A step that loops — the ordinary case in a unary or
+      // binary machine — can leave both unchanged, so a hold keyed on them alone would never release.
       frame: this.#frame?.step ?? null,
       fill: (i, el, text) => {
         const row = index.row(i)
         if (row === null) return
         text.className = 'state-cell'
+        const next = marks?.rule ?? null
         if (row.kind === 'state') {
           el.classList.add('is-state')
           if (row.accept) el.classList.add('is-accept')
           text.textContent = row.name
+        } else if (row.kind === 'line') {
+          this.#fillLine(row, el, text, i === next?.first)
         } else {
           el.classList.add('is-rule')
           const cell = (v: string | null) => v ?? '*'
@@ -760,9 +901,9 @@ export class TmPane extends MachineViewChrome {
           el.classList.add('is-current')
           el.setAttribute('aria-current', 'step')
         }
-        if (marks !== null && i === marks.ruleRow) {
+        if (next !== null && i >= next.first && i <= next.last) {
           el.classList.add('is-next')
-          text.dataset.marks = 'fires next'
+          if (i === next.first) text.dataset.marks = 'fires next'
         }
         if (this.#linked.has(i)) el.classList.add('is-linked')
         if (this.#focused.has(i)) el.classList.add('is-focus')

@@ -17,6 +17,7 @@
 
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 use crate::analysis::TokenClass;
 use crate::core::NodeId;
@@ -25,6 +26,7 @@ use crate::sourcemap::SourceMap;
 use crate::span::Span;
 use crate::tm::machine::{Machine, Move, StateId, Symbol};
 use crate::tm::rxm::{Program, print_instr, reg_str};
+use crate::tm::symbolic::{self, Cell, SymbolicCursor, TapeRole, rule_text};
 use crate::trace::{LambdaCursor, RxmCursor, RxmStatus, TmCursor, WordTag};
 use crate::ty::Ty;
 
@@ -140,13 +142,24 @@ pub struct StateView {
     pub instr: Option<usize>,
 }
 
-/// One transition, projected for a renderer. `read`/`write` carry one entry PER TAPE and `None` is a
+/// One transition, projected for a renderer, in its machine's form. No tag crosses the wire: a `SymbolicRuleView`
+/// is the one with a `text`, and both have a `next`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(untagged))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub enum RuleView {
+    Cells(CellRuleView),
+    Symbolic(SymbolicRuleView),
+}
+
+/// A rule of a unary or binary machine. `read`/`write` carry one entry PER TAPE and `None` is a
 /// wildcard — `RuleSpec` defaults every untouched tape to (wildcard read, unchanged write, `Stay`),
 /// which is what lets a gadget name only the tapes it touches.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-pub struct RuleView {
+pub struct CellRuleView {
     pub read: Vec<Option<Symbol>>,
     pub write: Vec<Option<Symbol>>,
     /// Head moves, one per tape, as `move_text` prints them.
@@ -159,13 +172,25 @@ pub struct RuleView {
     /// field stays stringly typed and the TypeScript is narrowed by attribute instead.
     ///
     /// THE OVERRIDE SPELLS `as`, NOT `type`, AND THE DIFFERENCE IS NOT COSMETIC. `type` substitutes
-    /// rendered text and registers no dependency, so it would generate a `RuleView.ts` that names
+    /// rendered text and registers no dependency, so it would generate a `CellRuleView.ts` that names
     /// `Move` without importing it — a file no `tsc` run in this repository would see until
     /// `web/src/types.ts` imports it. `as` routes through `Vec<Move>`'s own `TS` impl, so the import
     /// is emitted with the name. `move_text_matches_the_text_forms_own_vocabulary` is what pins the
     /// three strings this override claims.
     #[cfg_attr(feature = "ts", ts(as = "Vec<Move>"))]
     pub moves: Vec<String>,
+    pub next: StateId,
+}
+
+/// A rule of a symbolic machine, as `tm::symbolic::rule_text` prints it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SymbolicRuleView {
+    pub text: String,
+    pub parts: Vec<String>,
+    /// The tapes it writes, in tape order.
+    pub writes: Vec<usize>,
     pub next: StateId,
 }
 
@@ -176,9 +201,11 @@ pub struct RuleView {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct TmProgram {
     pub states: Vec<StateView>,
+    /// Empty for a symbolic machine, whose cells hold numbers.
     pub alphabet: Vec<Symbol>,
     pub tapes: usize,
-    pub width: usize,
+    /// `None` for a symbolic machine, which holds a number in one cell.
+    pub width: Option<usize>,
     /// The state the machine enters at step 0, as an index into `states`.
     pub start: StateId,
     /// The rxm program this machine was lowered from, one instruction per line as `print_instr` writes
@@ -186,6 +213,35 @@ pub struct TmProgram {
     pub listing: Vec<String>,
     /// That program's labels, each with the `listing` line it precedes — `SourceMap::tm_labels`.
     pub labels: Vec<(String, usize)>,
+    /// What each tape of a symbolic machine holds, in tape order. `None` for a unary or binary machine.
+    pub symbolic: Option<Vec<SymbolicTape>>,
+}
+
+/// One tape of a symbolic machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SymbolicTape {
+    pub name: String,
+    pub kind: SymbolicTapeKind,
+    /// The registers on a `Shared` tape, a cell each in this order. Empty for every other kind.
+    pub registers: Vec<String>,
+}
+
+/// What a tape of a symbolic machine holds, for a renderer choosing how to draw it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "lowercase"))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub enum SymbolicTapeKind {
+    /// One register, which the tape is named after.
+    Register,
+    /// How many pairs or boxes there are.
+    Count,
+    /// Several registers.
+    Shared,
+    /// What a head walks along or works at: WORK, STACK, HEAP or BOX.
+    Cells,
 }
 
 /// `source_node` IS THE CORE NODE THAT PRODUCED THE CURRENT STATE, resolved through the `SourceMap`
@@ -205,12 +261,12 @@ pub struct TmProgram {
 ///
 /// `heads` AND `window_start` ARE BOTH MATERIALIZED-TAPE COORDINATES, not window-relative ones:
 /// `heads[i]` is tape `i`'s head index against the tape as currently materialized
-/// (`sim::Tape::head_index`, i.e. `left.len()`), and `window_start[i]` is the index of tape `i`'s first
-/// window cell in that same space. A marker's position inside the window is therefore `heads[i] -
-/// window_start[i]`, and a scrolling call that addresses the tape directly — `tapeSlice(tape, from, to)` —
-/// has these as a coordinate space to speak in, rather than only a window-relative index with nothing to
-/// scroll against. See `TmState::window`'s doc for the one caveat on what "materialized" bounds this
-/// coordinate to.
+/// (`head_index` of `sim::Tape`, i.e. `left.len()`, or of `symbolic::Tape`), and `window_start[i]` is the
+/// index of tape `i`'s first window cell in that same space. A marker's position inside the window is
+/// therefore `heads[i] - window_start[i]`, and a scrolling call that addresses the tape directly —
+/// `tapeSlice(tape, from, to)` — has these as a coordinate space to speak in, rather than only a
+/// window-relative index with nothing to scroll against. See `TmState::window`'s doc for the one caveat on
+/// what "materialized" bounds this coordinate to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -222,14 +278,13 @@ pub struct TmState {
     pub heads: Vec<usize>,
     /// The index of each tape's first window cell, in the same materialized-tape coordinates as `heads`.
     pub window_start: Vec<usize>,
-    /// Each tape's cells from `window_start[i]`, at most `radius` either side of its head.
+    /// Each tape's cells from `window_start[i]`, at most `radius` either side of its head. A tape's are one string,
+    /// because the web app records a TM leg a frame a step.
     ///
-    /// **ON THE WIRE A TAPE'S WINDOW IS ONE STRING, A CELL A CHARACTER** (`tape_windows`), because the web app
-    /// records a TM leg a frame a step. **A CELL IS A `char`, NOT A UTF-16 UNIT**: a symbol outside the basic plane
-    /// is two units of the string, so a reader takes the cells by code point.
-    #[cfg_attr(feature = "serde", serde(with = "tape_windows"))]
-    #[cfg_attr(feature = "ts", ts(type = "Array<string>"))]
-    pub window: Vec<Vec<Symbol>>,
+    /// **A UNARY OR BINARY MACHINE'S CELL IS A `char`, NOT A UTF-16 UNIT**: a symbol outside the basic plane is two
+    /// units of the string, so a reader takes the cells by code point. A symbolic machine's cell is `_`, `#` or a
+    /// number, with one space between two cells. `TmProgram.symbolic` says which machine a frame is of.
+    pub window: Vec<String>,
     pub source_node: Option<NodeId>,
     /// The index into `states[state].rules` of the rule ABOUT TO FIRE, or `None` when nothing matches.
     ///
@@ -258,11 +313,12 @@ pub struct TmState {
     /// beside it; on wasm32 they are the same width and cross as plain numbers.
     pub rule: Option<usize>,
     /// On the frame of the accept state the machine halts in, where the result is a list, the HEAP cells it reaches,
-    /// as `tm::result_heap_runs` finds them; the HEAP's materialized coordinates, as `heads`. The cursor's `status()`
-    /// still reads `None` on that frame: it reports `Halted` from the next call, which takes no step, so no frame a
-    /// recorder takes per step has the status set. `None` on every other frame, for a halt in the overflow guard,
-    /// which is not an accept state, for `nil`, for a result that is not a list or that the leg does not decode and
-    /// print (`ResultCells`), and from `window`, which has no type to read the HEAP by: `Session::tm_state` sets it.
+    /// as `tm::result_heap_runs` finds them, or `tm::symbolic::result_heap_runs` on a symbolic machine; the HEAP's
+    /// materialized coordinates, as `heads`. The cursor's `status()` still reads `None` on that frame: it reports
+    /// `Halted` from the next call, which takes no step, so no frame a recorder takes per step has the status set.
+    /// `None` on every other frame, for a halt in the overflow guard, which is not an accept state, for `nil`, for a
+    /// result that is not a list or that the leg does not decode and print (`ResultCells`), and from `window` and
+    /// `window_symbolic`, which have no type to read the HEAP by: `Session::tm_state` sets it.
     pub result: Option<Vec<TapeRun>>,
 }
 
@@ -582,11 +638,13 @@ impl TmProgram {
                 rules: s
                     .rules
                     .iter()
-                    .map(|r| RuleView {
-                        read: r.read.clone(),
-                        write: r.write.clone(),
-                        moves: r.moves.iter().map(|&mv| move_text(mv).to_string()).collect(),
-                        next: r.next,
+                    .map(|r| {
+                        RuleView::Cells(CellRuleView {
+                            read: r.read.clone(),
+                            write: r.write.clone(),
+                            moves: r.moves.iter().map(|&mv| move_text(mv).to_string()).collect(),
+                            next: r.next,
+                        })
                     })
                     .collect(),
             })
@@ -598,11 +656,55 @@ impl TmProgram {
             states,
             alphabet: m.alphabet(),
             tapes: m.tapes,
-            width,
+            width: Some(width),
             start: m.start,
             listing: map.map_or_default(|m| m.tm_listing.clone()),
             labels: map.map_or_default(|m| m.tm_labels.clone()),
+            symbolic: None,
         }
+    }
+
+    /// `of` for a symbolic machine, with a map `build_symbolic_tm_map` made of the same lowering.
+    #[must_use]
+    pub fn of_symbolic(m: &symbolic::Machine, map: Option<&SourceMap>) -> TmProgram {
+        let rule = |r: &symbolic::Rule| {
+            let symbolic::RuleText { text, parts } = rule_text(m, r);
+            let mut writes: Vec<usize> = r.writes.iter().map(|&(tape, _)| tape).collect();
+            writes.sort_unstable();
+            RuleView::Symbolic(SymbolicRuleView { text, parts, writes, next: r.next })
+        };
+        let states = m
+            .states
+            .iter()
+            .map(|s| StateView {
+                name: s.name.clone(),
+                accept: s.accept,
+                instr: map.and_then(|m| m.tm_instr(&s.name)),
+                rules: s.rules.iter().map(rule).collect(),
+            })
+            .collect();
+        TmProgram {
+            states,
+            alphabet: Vec::new(),
+            tapes: m.tapes.len(),
+            width: None,
+            start: m.start,
+            listing: map.map_or_default(|m| m.tm_listing.clone()),
+            labels: map.map_or_default(|m| m.tm_labels.clone()),
+            symbolic: Some(m.tapes.iter().map(SymbolicTape::of).collect()),
+        }
+    }
+}
+
+impl SymbolicTape {
+    fn of(role: &TapeRole) -> SymbolicTape {
+        let (kind, registers) = match role {
+            TapeRole::Reg(_) => (SymbolicTapeKind::Register, Vec::new()),
+            TapeRole::Pairs | TapeRole::Boxes => (SymbolicTapeKind::Count, Vec::new()),
+            TapeRole::Shared(regs) => (SymbolicTapeKind::Shared, regs.iter().map(|&r| reg_str(r)).collect()),
+            TapeRole::Work | TapeRole::Stack | TapeRole::Heap | TapeRole::Box => (SymbolicTapeKind::Cells, Vec::new()),
+        };
+        SymbolicTape { name: role.name(), kind, registers }
     }
 }
 
@@ -623,7 +725,7 @@ impl TmState {
     /// **`Option<&SourceMap>` BECAUSE A CALLER CAN HONESTLY HAVE NO MAP AT ALL**: a machine read from `.tm`
     /// text was never lowered from a Core, so there is no lowering for `tm_owner` to have recorded anything
     /// in, and `source_node` is `None` on exactly the path where it has no meaning. `redextape-wasm`'s
-    /// `Session::tm_state` always passes `Some(&self.map)`; core keeps the `Option` for such a machine,
+    /// `TmLeg::state` always passes its leg's own map; core keeps the `Option` for such a machine,
     /// which its own tests project. See `docs/superpowers/specs/2026-08-11-plan5d-i-session-model-design.md`
     /// §3.1.
     ///
@@ -658,7 +760,7 @@ impl TmState {
             let (cells, start) = tape.window(radius);
             heads.push(tape.head_index());
             window_start.push(start);
-            window.push(cells);
+            window.push(cells.into_iter().collect());
         }
         let state = c.state();
         // `get`, never `[]`: a `StateId` past the end must answer `None` rather than abort a renderer.
@@ -671,6 +773,43 @@ impl TmState {
         let rule = entry.and_then(|s| s.rules.iter().position(|r| crate::tm::sim::rule_matches(&r.read, c.tapes())));
         TmState { state, step: c.steps_taken(), heads, window_start, window, source_node, rule, result: None }
     }
+
+    /// `window` for a symbolic machine, with a map `build_symbolic_tm_map` made of the same lowering.
+    pub fn window_symbolic<M: Borrow<symbolic::Machine>>(
+        c: &SymbolicCursor<M>,
+        map: Option<&SourceMap>,
+        radius: usize,
+    ) -> TmState {
+        let mut window = Vec::with_capacity(c.tapes().len());
+        let mut window_start = Vec::with_capacity(c.tapes().len());
+        for tape in c.tapes() {
+            let (cells, start) = tape.window(radius);
+            window_start.push(start);
+            window.push(spaced(&cells));
+        }
+        let state = c.state();
+        let entry = c.machine().states.get(state as usize);
+        TmState {
+            state,
+            step: c.steps_taken(),
+            heads: c.tapes().iter().map(symbolic::Tape::head_index).collect(),
+            window_start,
+            window,
+            source_node: entry.and_then(|s| map.and_then(|m| m.tm_owner(&s.name))),
+            rule: c.rule(),
+            result: None,
+        }
+    }
+}
+
+/// `cells` with one space between two, which no cell's text holds.
+fn spaced(cells: &[Cell]) -> String {
+    let mut out = String::new();
+    for (i, cell) in cells.iter().enumerate() {
+        let gap = if i == 0 { "" } else { " " };
+        let _ = write!(out, "{gap}{cell}");
+    }
+    out
 }
 
 /// `LambdaState::spans` on the wire: one byte string, three little-endian `u32`s a span (start, end, class index), and
@@ -740,22 +879,6 @@ mod span_words {
             }
         }
         d.deserialize_bytes(Bytes)
-    }
-}
-
-/// `TmState::window` on the wire: one string a tape, a cell a character, and back.
-#[cfg(feature = "serde")]
-mod tape_windows {
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    use crate::tm::Symbol;
-
-    pub(super) fn serialize<S: Serializer>(windows: &[Vec<Symbol>], s: S) -> Result<S::Ok, S::Error> {
-        s.collect_seq(windows.iter().map(|tape| tape.iter().collect::<String>()))
-    }
-
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Vec<Symbol>>, D::Error> {
-        Ok(Vec::<String>::deserialize(d)?.into_iter().map(|tape| tape.chars().collect()).collect())
     }
 }
 
@@ -842,7 +965,8 @@ pub fn reached_by_ty(root: u64, ty: &Ty, cells: &[(u64, u64)]) -> BTreeSet<usize
 
 /// `reached_by_ty`'s walk and its count of `(cell, type, position, depth)` states.
 ///
-/// The TM's `tm::decode::result_heap_runs` shares this walk and its depth and type budgets.
+/// The TM's `tm::decode::result_heap_runs` and `tm::symbolic::result_heap_runs` share this walk and its depth and
+/// type budgets.
 fn walk_by_ty(root: u64, ty: &Ty, cells: &[(u64, u64)]) -> (BTreeSet<usize>, usize) {
     crate::tm::decode::reached_cells(root, ty, cells)
 }
@@ -1160,10 +1284,11 @@ mod tests {
             ],
             alphabet: Vec::new(),
             tapes: 1,
-            width: 1,
+            width: Some(1),
             start: 0,
             listing: Vec::new(),
             labels: Vec::new(),
+            symbolic: None,
         };
         let map = SourceMap {
             tm_name_to_node: [("s0".to_string(), NodeId::MAX)].into_iter().collect(),
@@ -1194,10 +1319,11 @@ mod tests {
             states: Vec::new(),
             alphabet: Vec::new(),
             tapes: 1,
-            width: 1,
+            width: Some(1),
             start: 0,
             listing: Vec::new(),
             labels: Vec::new(),
+            symbolic: None,
         };
         for program in [None, Some(&program)] {
             let index = LinkIndex::build(None, program, &map, 0, 0);

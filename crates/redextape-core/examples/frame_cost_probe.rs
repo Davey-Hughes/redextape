@@ -280,7 +280,7 @@ fn record_tm(c: &mut TmCursor<Rc<Machine>>, map: &SourceMap, radius: usize) -> L
         let st = TmState::window(c, Some(map), radius);
         render_total += t.elapsed();
 
-        let cells: usize = st.window.iter().map(Vec::len).sum();
+        let cells: usize = st.window.iter().map(|tape| tape.chars().count()).sum();
         max_bytes = max_bytes.max(cells);
         sum_bytes += cells;
         if let (Some(m), Some(s), Some(j)) = (max_json.as_mut(), sum_json.as_mut(), json_len(&st)) {

@@ -61182,3 +61182,86 @@ currying modes and on every backend.
 - An abbreviation with type parameters, `type 'a pair = 'a * 'a`, which is refused by name.
 - An annotation inside a pattern, `{ x : int; y }`, which OCaml takes: no rxML pattern takes one.
 - `mutable` fields, a field name shared by two record types, `open`, modules and `ref`.
+
+#### THE SITE'S TURING MACHINE VIEW RUNS THE SYMBOLIC MACHINE, AND A FIRST VISIT OPENS ON IT (2026-12-23 to 2026-12-24 UTC, branch `symbolic-tm-web`, branched from `main` at `d1e3cf61` (#356), rebased onto `9909bd24` (#357), `b55483d7` (#359), `99f56fc5` (#360) and `03fe722b` (#361))
+
+The last of three PRs for the machine whose cells hold whole numbers. #344 built it inside the core crate and #356 gave
+it a text form and the command line's flags. This one puts it in the web app. The design is
+`docs/superpowers/specs/2026-12-18-symbolic-tm-design.md` and the plan
+`docs/superpowers/plans/2026-12-23-symbolic-tm-pr3.md`.
+
+##### WHAT A VISITOR GETS
+
+- **`symbolic` is a third choice in a TM view's ⋯ menu,** beside unary and binary, and the one a first visit opens on.
+  A stored program and a share link keep the encoding they carry. In a view's flags line, no `--encoding` now means
+  symbolic, where it meant unary. The command line's default stays binary.
+- **The registers stand in one row, `regs`,** each a cell with its name above it, `rr` first, then the counts of pairs
+  and boxes, then the rest. They stand in even columns, so none moves when a number gains a digit. They wrap onto up
+  to five lines, and past that the row scrolls up and down. The cells the last step wrote are outlined. A number too
+  long for its cell is cut, and a tooltip has it whole. Registers that share a tape have a row like it, `shared`. WORK,
+  STACK, HEAP and BOX have a row each, as a character machine's tapes do.
+- **The rules stand in columns:** the state, the condition, what the rule writes and moves, and the state it goes to.
+  *compact*, on by default in the ⋯ menu, gives a rule one line. With it off, each part has a line of its own.
+- **Following keeps the rule about to fire in sight.** Every return to a caller goes through one state, `ret.dispatch`,
+  with a rule for each place a function returns to: 14 in `map-fold.rxml`. The list shows that state's line and the
+  rule where both fit, and the rule alone where they do not. Unary and binary lists follow the state's line as before.
+- **An overflow says a signed number left the 64-bit range,** and the run can still be stepped to it. The width box is
+  hidden, since there is no field, and a pinned width comes back with binary or unary.
+- **The help page has a section on the TM view,** whose quoted rules and tape names a test compares with the machine the
+  first-load example builds.
+
+##### HOW IT IS BUILT
+
+- **One stepping loop.** `SymbolicCursor` steps the machine and `simulate` is a loop over it, so the page's run and the
+  command line's cannot differ in order, caps or the stop at an overflow.
+- **A rule's text comes from core's printer.** `rule_text` gives the line as the `.tm` file has it and the same line in
+  parts. TypeScript sets the parts in columns, joins a compact line's writes and moves with commas, writes the `goto`
+  after them, and gives a screen reader core's line whole.
+- **The session's TM leg is a module of its own,** `tm_leg.rs` in the wasm crate, with one enum, `TmLeg`, of two kinds,
+  `Char` and `Symbolic`. The worker and the recorder kept their shape.
+- **The wire names each tape and says what it holds.** A `SymbolicTapeKind` is `register`, `count`, `shared` or
+  `cells`, and the page puts the first two in `regs`. A frame is still one string a tape, its cells joined by spaces,
+  which no cell's text contains.
+
+##### WHAT IT MEASURED
+
+- **Steps and states,** each of the 36 examples as built, on 2026-12-23. The symbolic machine ends all 36, in 5 to
+  11,803 steps on 6 to 2,501 states. Binary ends 35, in 81 to 1,687 times as many steps, and unary 33. `map-fold.rxml`
+  stops both at 5,000,000 steps, and unary refuses `fact-12.rxt` and `parse-digits.rxc`, whose numbers do not fit it.
+  `sum-to.rxt` takes 111 steps on 52 states, 12,976 on 1,561 in binary and 40,261 on 1,379 in unary.
+- **What a frame costs,** on 2026-12-23, in `session-memory.test.ts`: `map-fold.rxml`, with 64 tapes, keeps 0.785 bytes
+  for each byte `tmFrameBytes` charges, over all 11,804 frames. Many tapes are not the worst case: a loop that
+  counts to 1,000,000 on 16 tapes keeps 1.056, so its full history is about 1.9 MB over its 32 MiB. The charge stayed as
+  it was, since a higher one would shorten every symbolic recording to cover that.
+
+##### WHAT THE REVIEWS FOUND
+
+- **A part cut short can read as another name.** In a narrow view Firefox drew `r11 := stack` as `r1`, with no ellipsis.
+  What a rule tests or does now shows at least three characters and an ellipsis, or is left out.
+- **What fits in a wide view says nothing of a narrow one.** The tooltip went by the room a cell has at full width, so
+  an answer cut in a view 150 px wide had none. It now goes by what a cell shows in a view of 120 px.
+- **A rule in parts needs its punctuation back when it is read aloud.** The state diagram's spoken description joined
+  the parts with spaces, so nothing said where a condition ended. It now gives core's text of the rule.
+- **The state's line alone was the wrong thing to follow.** The rule about to fire was off the screen at 7 of the last 8
+  returns of `map-fold.rxml` in a window 1000 px high, with another rule shaded. A test now holds it at all 30.
+- **Two older session tests let a fault through.** One checked a frame's source node only where there was one. The
+  other read a tape's cells on one tape, where a shift of one cell reads the same.
+
+##### CHECKS
+
+- **At `213bde62`,** the last commit before this entry, in Chromium: 18 files of the `browser` project, 287 tests, on
+  the TM view, its registers and rules, the grid all the listings share, following, and links in the rxm, clif, asm and
+  llvm views. The two files on the symbolic machine's rules and view pass in Firefox too, 58 tests. The 2,612 tests of
+  the node project and the typecheck pass.
+- **Broken on purpose,** each alone and then restored. The list following the state's line alone, the rule alone, or a
+  one-rule state's rule each fail a case of `following a symbolic machine` in `tm-rule-lines.test.ts`, as does a unary
+  or binary list that follows the rule.
+
+##### WHAT IS LEFT
+
+- **A control on the page for the number of register tapes.** The page builds with `auto`. A view's flags line takes
+  `--reg-tapes`, but the page has no place to type one.
+- **The marks on the current state and the next rule** are the ones the list had. A new highlight, the same in every
+  machine view, is another branch.
+- **The reductions, the universal machine and the counter machine** still take only machines whose cells are single
+  characters.

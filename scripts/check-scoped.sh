@@ -228,12 +228,13 @@ for f in "${files[@]}"; do
     docs/*) ;;
     *.rxt) need_lint=1; add_term "package(=redextape-lsp)" ;;
   esac
-  # `redextape-cli`'s unit tests include a core fixture. `three_way_oracle` holds the demo lists that other
-  # tests and examples copy, and its `stay_synced` tests compare them: they run for any test or example source,
-  # so a new copy needs no edit here. nextest rejects a binary name it can't find, so renaming `three_way_oracle` or
-  # `option_library` fails here until this list follows.
+  # `redextape-cli`'s unit tests include a core fixture, and `redextape-wasm`'s the core tests' list of examples.
+  # `three_way_oracle` holds the demo lists that other tests and examples copy, and its `stay_synced` tests compare
+  # them: they run for any test or example source, so a new copy needs no edit here. nextest rejects a binary name it
+  # can't find, so renaming `three_way_oracle` or `option_library` fails here until this list follows.
   case "$f" in
     crates/redextape-core/tests/fixtures/*) add_term "package(=redextape-cli)" ;;
+    crates/redextape-core/tests/common/site_examples.rs) add_term "package(=redextape-wasm)" ;;
     crates/redextape-core/tests/three_way_oracle.rs) add_term "binary(=option_library)" ;;
     crates/redextape-core/tests/option_library.rs)
       add_term "binary(=option_library)"; add_term "(binary(=three_way_oracle) & test(stay_synced))" ;;

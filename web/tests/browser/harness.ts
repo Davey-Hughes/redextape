@@ -971,7 +971,7 @@ export const encodingChoices = (): string[] => {
 /**
  * Choose `name` as the program's encoding as a user does: open the first TM view's `⋯` with the pointer, press the
  * choice, and shut the menu with Escape, which a choice leaves open (`viewMenu`'s doc). **CHOOSING THE ENCODING IN
- * FORCE CHANGES NOTHING**, so a case that needs a compile chooses the other.
+ * FORCE CHANGES NOTHING**, so a case that needs a compile chooses another.
  * `vitest/browser` is imported when it is called, as `chooseSetting` says why.
  */
 export async function chooseEncoding(name: string): Promise<void> {

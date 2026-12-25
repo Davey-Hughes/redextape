@@ -34,6 +34,7 @@ const MACHINE: TmProgram = {
   start: 0,
   listing: [],
   labels: [],
+  symbolic: null,
 }
 
 /**

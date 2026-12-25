@@ -1,6 +1,7 @@
 //! The symbolic machine as data, and `Machine::validate`, the check that it is a Turing machine.
 
 use std::collections::{BTreeSet, HashSet};
+use std::fmt;
 
 use crate::core::BinOp;
 use crate::tm::build::OVERFLOW_STATE;
@@ -32,6 +33,18 @@ impl Cell {
             Cell::Nat(n) => Some(n),
             Cell::Int(i) => Some(i.cast_unsigned()),
             Cell::Blank | Cell::Mark => None,
+        }
+    }
+}
+
+/// As the text form writes what a cell holds.
+impl fmt::Display for Cell {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Cell::Blank => f.write_str("_"),
+            Cell::Mark => f.write_str("#"),
+            Cell::Nat(n) => write!(f, "{n}"),
+            Cell::Int(i) => write!(f, "{i}"),
         }
     }
 }

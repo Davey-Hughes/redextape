@@ -10,6 +10,7 @@ import {
   ML_EXAMPLES,
   pickedProgram,
 } from '../../src/examples'
+import { SYMBOLIC } from '../../src/flag-keys'
 import { LEGS } from '../../src/legs'
 import { EXTENSION_OF_LANGUAGE, LANGUAGE_IDS, type LanguageId } from '../../src/lsp-protocol'
 
@@ -91,6 +92,11 @@ describe('the examples manifest', () => {
           new Set(EXAMPLE_ENCODINGS.map((encoding) => e.outcomes[encoding][leg])).size,
           `${fileOf(e)} ${leg}`,
         ).toBe(1)
+  })
+
+  /** Its cells hold whole numbers, so no value is too wide for it, and a run of it is short (spec, *Web*). */
+  it('ends the TM leg of every example under symbolic', () => {
+    for (const e of EVERY_EXAMPLE) expect(e.outcomes[SYMBOLIC].tm, fileOf(e)).toBe('ended')
   })
 
   /** The two factorials stand together, the smaller first (spec §4.1's note of 2026-11-30). */

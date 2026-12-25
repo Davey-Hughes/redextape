@@ -15,10 +15,8 @@ import { encodingShown, noticeText, readout, SHELL, stateIdle, undoButton, until
  * back the program alone. ONE MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
  *
  * **STORAGE HOLDS `unary` HERE, WHICH IS NOT THE DEFAULT ENCODING, SO A START-UP THAT FELL BACK TO THE DEFAULT FAILS
- * THIS FILE.** It cannot fail a start-up that fell back to the first encoding, which is `unary` too: with two
- * encodings, one stored value differs from one wrong fallback and equals the other. `share-open-alone-binary.test.ts`
- * is the other half, the same open with `binary` stored, which fails that one and cannot fail this one. It takes the
- * pair to hold the encoding as storage's.
+ * THIS FILE.** It cannot fail a start-up that fell back to the first encoding, which is `unary` too.
+ * `share-open-alone-binary.test.ts` is the same open with `binary` stored, which is neither, and fails that one.
  *
  * **THE LINK CARRIES A SHORT PROGRAM, NOT AN EXAMPLE**: no case here is about a recording, and at a tenth of a core an
  * example's first compile would outlast the start-up notice, and the `undo` on it.

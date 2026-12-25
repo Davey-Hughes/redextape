@@ -73,6 +73,7 @@ const MACHINE: TmProgram = {
   start: 0,
   listing: [LONG, 'done'],
   labels: [],
+  symbolic: null,
 }
 
 /** `sum_to(5)`, whose TM run under binary is five digits long. */

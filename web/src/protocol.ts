@@ -96,21 +96,21 @@ export const CLIF_WINDOW: ClifWindow = { values: 64, frames: 8, cells: 16, boxes
  * RATES.** `tests/browser/session-memory.test.ts` reads the retained heap of a λ or TM leg's frames against
  * what its sizer charges for them, in real Chromium after forced collection:
  *
- *   * TM leg — **0.8744705880483015**: 29,342,720.67 bytes of retained heap against the 33,554,840
+ *   * TM leg, character machine — **0.8744705880483015**: 29,342,720.67 bytes of retained heap against the 33,554,840
  *     `tmFrameBytes` charged for 75,023 frames. A tape's window is one string, charged 2 bytes a UTF-16
  *     unit, which V8 holds in one byte a character when every character is Latin-1.
  *   * λ leg — **0.19451407924488462**: 1,233,805.33 bytes against the 6,343,013 `lambdaFrameBytes`
  *     charged for 253 frames. The ring is charged 5.14 bytes for each byte it holds, because `SPAN_BYTES`
  *     is (its doc).
  *
- * A full TM ring retains 29.3 MB (the TM row above).
+ * So a character machine's full ring retains 29.3 MB; a symbolic machine's can retain a little more than its charge.
  *
  * `tmFrameBytes` charges nothing for the ring's own two parallel arrays — `History`'s `#frames` and
  * `#sizes` are 8 bytes an entry each, about 16 B/frame here, and more on a ring that evicts, whose arrays
  * hold up to as many evicted places again as frames kept before each cut (`History`'s `#evict`): about
- * 1.5 MB at most, against the 29.3 MB a full TM ring retains. **Left as is, and deliberately.**
- * Re-scaling the constant to make its units retained bytes would change every recording length in the
- * app on the strength of one fixture's cell geometry.
+ * 1.5 MB at most, against the 29.3 MB a character machine's full ring retains. **Left as is, and
+ * deliberately.** Re-scaling the constant to make its units retained bytes would change every recording
+ * length in the app on the strength of one fixture's cell geometry.
  */
 export const HISTORY_BYTES = 32 * 1024 * 1024
 
@@ -315,9 +315,10 @@ export function lambdaFrameBytes(f: LambdaState): number {
  *
  * **A TAPE'S WINDOW IS ONE STRING, CHARGED TWO BYTES A UTF-16 UNIT**, so a symbol outside the basic plane is charged
  * four: counted in the string's own length, rather than in cells. A charge, not what the string occupies: V8 holds a
- * Latin-1 string in one byte a character, and a full TM ring retains less than it is charged (`HISTORY_BYTES`). For
- * every symbol in the basic plane the count is the one this function gave when a window was an array of
- * one-character strings, so a history holds as many frames as it did.
+ * Latin-1 string in one byte a character, and a character machine's full ring retains less than it is charged
+ * (`HISTORY_BYTES`). **A SYMBOLIC MACHINE'S CAN RETAIN A LITTLE MORE THAN IT IS CHARGED.** For every symbol in the
+ * basic plane the count is the one this function gave when a window was an array of one-character strings, so a history
+ * holds as many frames as it did.
  */
 export function tmFrameBytes(f: TmState): number {
   let cells = 0
@@ -490,9 +491,9 @@ export type RunRequest =
   /**
    * Compile Core and λ once, then materialize each requested view leg in `legs`.
    *
-   * **A WIDTH IS IN A TM LEG'S FLAGS ONLY WHEN PINNED**: absent, wasm fits the width itself (auto). **A CLIF OR ASM LEG
-   * IS IN `legs` ONLY WHILE A VIEW SHOWS ONE**, and the worker builds and records it once the other legs have posted
-   * their `result`, so a compile never waits on it.
+   * **A WIDTH IS IN A TM LEG'S FLAGS ONLY WHEN PINNED**: absent, wasm fits the width itself (auto), or the machine is
+   * symbolic and has none. **A CLIF OR ASM LEG IS IN `legs` ONLY WHILE A VIEW SHOWS ONE**, and the worker builds and
+   * records it once the other legs have posted their `result`, so a compile never waits on it.
    */
   | {
       kind: 'compile'
@@ -753,7 +754,7 @@ export type ClifCompiled =
  * `Session.programs.tm`.
  *
  * **`program` AND `tapeNames` ARE `TmPane.setProgram`'s TWO ARGUMENTS, AND THEY ARE ONE VALUE BECAUSE
- * THEY ARE ONLY MEANINGFUL TOGETHER.** `TmProgram` says `tapes: 5` and nothing about what any of them is
+ * THEY ARE ONLY MEANINGFUL TOGETHER.** A character machine's `TmProgram` says `tapes: 5` and not what any of them is
  * called; `tapeNames` is what `tapeRows` labels them with. Two nullable fields side by side on the entry
  * would make "a program with no names" and "names with no program" representable states that no producer
  * can produce and no consumer could render — one nullable envelope has exactly the two states the wire has.

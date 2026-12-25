@@ -94,7 +94,7 @@ describe('PaneSlot', () => {
   it('renders a λ slot and a TM slot of the session into two panes at the same time', () => {
     const s = session({ lambda: ['(λx. x) 1'], tm: [3] })
     const lambda = new PaneSlot('lambda')
-    const tm = new PaneSlot('tm')
+    const tm = new PaneSlot('tm', 'tm', TM_KEY)
     const paneL = recorder<LambdaState>()
     const paneT = recorder<TmState>()
 
@@ -134,7 +134,7 @@ describe('PaneSlot', () => {
   it('drives the control strip from the leg it resolved, not from a shared head', () => {
     const s = session({ lambda: ['a', 'b', 'c'], tm: [0] })
     const lambda = new PaneSlot('lambda')
-    const tm = new PaneSlot('tm')
+    const tm = new PaneSlot('tm', 'tm', TM_KEY)
     const paneL = recorder<LambdaState>()
     const paneT = recorder<TmState>()
 
@@ -296,7 +296,7 @@ describe('▶, ⏭, ⏵, ◀ and ↺ on a leg', () => {
     const gen = client.supersede()
     port.deliver({ kind: 'frames', key: 'tm:0:unary:auto', leg: 'tm', gen, epoch: 0, frames: [], done: null })
     tm.gen = gen
-    const on = stepTransport(session({}, { client, legs: { [TM_KEY]: tm } })).events(new PaneSlot('tm'))
+    const on = stepTransport(session({}, { client, legs: { [TM_KEY]: tm } })).events(new PaneSlot('tm', 'tm', TM_KEY))
     const chunk = (): void => {
       for (let i = 0; i < 256; i += 1) tm.hist.push(tmFrame(0, i, '_'), 1)
     }
@@ -817,7 +817,9 @@ describe('↺ on a leg', () => {
     tm.gen = gen
     if (branch === 'awaiting') client.supersede()
     if (branch === 'unparsed') port.deliver(noSessionReply(client.supersede()))
-    const restart = stepTransport(session({}, { client, legs: { [TM_KEY]: tm } })).events(new PaneSlot('tm')).restart
+    const restart = stepTransport(session({}, { client, legs: { [TM_KEY]: tm } })).events(
+      new PaneSlot('tm', 'tm', TM_KEY),
+    ).restart
     return { port, client, tm, restart }
   }
 

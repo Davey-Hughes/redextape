@@ -36,7 +36,7 @@ export const LEFT_OUT = "opened a shared link's program — its encoding, worksp
 export const workspaceName = () => document.querySelector('#workspace')?.textContent
 /** The program storage holds: the last write that went through. */
 export const stored = () =>
-  parseProgram(localStorage.getItem(PROGRAM_STORAGE_KEY), ['unary', 'binary'], fieldWidths() as number[])
+  parseProgram(localStorage.getItem(PROGRAM_STORAGE_KEY), ['unary', 'binary', 'symbolic'], fieldWidths() as number[])
 
 /** Every compile the page has posted, in order: the text and the encoding of each `compile` request. */
 export const runs: { src: string; encoding: string }[] = []

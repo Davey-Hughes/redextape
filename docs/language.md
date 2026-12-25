@@ -861,16 +861,19 @@ string literal is a level. The Turing machine allows
 
 ### Turing machine
 
+- A first visit to the site opens on the symbolic machine, which keeps a whole number in each cell, so it
+  has no field to outgrow. A TM view's ⋯ menu switches to unary or binary. On the command line binary is
+  the default, and [`--encoding symbolic`](../crates/redextape-cli/README.md#run) picks the
+  symbolic machine.
 - In unary and binary, numbers have to fit a tape field, which is 64 cells at most. In unary that's a
   `Nat` up to 63, so even the string `"hi"` is too big. An `Int` is stored as its place in the order 0,
   -1, 1, -2, 2 and so on, so in unary it runs from -32 to 31. Binary holds far larger numbers.
-- `parse_nat` and `parse_int` run in both unary and binary, but they take many steps. Without
+- In unary and binary, `parse_nat` and `parse_int` take many steps. Without
   [`-O`](../crates/redextape-cli/README.md#run), a few short `parse_int` calls in one program can pass
   the step limit in unary, and one long number can in binary. `-O` cuts the steps, but the longest
   numbers can still pass it.
-- The machine's own heap addresses have to fit too, so a long list can be too big in unary.
-- The command-line tool has a third machine, [`--encoding symbolic`](../crates/redextape-cli/README.md#run),
-  which keeps a whole number in each cell, so it has no field to outgrow.
+- In unary and binary, the machine's own heap addresses have to fit a field too, so a long list can be
+  too big in unary.
 
 ### λ and the Turing machine
 

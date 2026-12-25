@@ -31,7 +31,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::pedantic)]
 
 use js_sys::{Array, Function, JSON, Object, Reflect, Uint8Array};
-use redextape_core::tm::EncodingKind;
+use redextape_core::tm::MachineKind;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_test::*;
 
@@ -216,7 +216,8 @@ fn compile_step_and_read_both_legs() {
     assert_eq!(num(&tm_state, "step"), 2870.0);
     let window: Array = get(&tm_state, "window").unchecked_into();
     assert_eq!(window.length(), 5, "one window per tape");
-    // A TAPE'S WINDOW CROSSES AS ONE STRING, A CELL A CHARACTER (`TmState.window`'s doc in `redextape-core`).
+    // A TAPE'S WINDOW CROSSES AS ONE STRING, ON THIS MACHINE A CELL A CHARACTER (`TmState.window`'s doc in
+    // `redextape-core`).
     let tape0: Vec<char> = window.get(0).as_string().expect("a tape's window is one string").chars().collect();
     assert!(tape0.len() <= 7, "radius 3 yields at most 7 cells, got {}", tape0.len());
 
@@ -450,6 +451,8 @@ fn a_width_outside_field_widths_is_refused_at_the_boundary() {
     for w in [None, Some(1), Some(4), Some(64)] {
         assert!(redextape_wasm::compile("1 + 2", "binary", w, None, None).is_ok(), "width {w:?}");
     }
+    assert!(redextape_wasm::compile("1 + 2", "symbolic", None, None, None).is_ok(), "symbolic takes no width");
+    assert!(redextape_wasm::compile("1 + 2", "symbolic", Some(8), None, None).is_err(), "symbolic at width 8");
 }
 
 /// `fieldWidths()` lists exactly core's widths, narrowest first, and a width from it reaches the TM leg: `1 + 2`
@@ -875,18 +878,18 @@ fn all_three_legs_agree_across_the_boundary() {
 
 /// TM views offer `encodings()`; a new name fails the browser `examples.test.ts` until `EXAMPLE_ENCODINGS` lists it.
 ///
-/// THREE ASSERTIONS, NOT ONE: that the list is non-empty and names both shipped kinds, that every
+/// THREE ASSERTIONS, NOT ONE: that the list is non-empty and names the shipped kinds, that every
 /// name it advertises is one `compile` actually accepts, and that the list is exactly
-/// `EncodingKind::ALL`'s names in declaration order. The second is what makes this a check on the
+/// `MachineKind::ALL`'s names in declaration order. The second is what makes this a check on the
 /// `encoding_kinds!` registry rather than on a copy of it — a row added to the macro with a broken
 /// `parse` arm would pass the first and fail the second. But soundness alone is silent about a row the
-/// export drops: a hand-written `vec!["unary", "binary"]` would pass both of those checks forever. The
-/// third assertion is the completeness half — it fails the moment `EncodingKind::ALL` grows a kind that
+/// export drops: a hand-written `vec!["unary", "binary", "symbolic"]` would pass both of those checks forever. The
+/// third assertion is the completeness half — it fails the moment `MachineKind::ALL` grows a kind that
 /// `encodings()` does not report, which is the exact drift this export exists to prevent.
 #[wasm_bindgen_test]
 fn encodings_lists_every_name_compile_accepts() {
     let names: Array = redextape_wasm::encodings().expect("marshals").unchecked_into();
-    assert!(names.length() >= 2, "the registry ships at least unary and binary");
+    assert!(names.length() >= 3, "the registry ships at least unary, binary and symbolic");
 
     let mut seen: Vec<String> = Vec::new();
     for i in 0..names.length() {
@@ -899,9 +902,10 @@ fn encodings_lists_every_name_compile_accepts() {
     }
     assert!(seen.iter().any(|n| n == "unary"), "got {seen:?}");
     assert!(seen.iter().any(|n| n == "binary"), "got {seen:?}");
+    assert!(seen.iter().any(|n| n == "symbolic"), "got {seen:?}");
 
-    let expected: Vec<&str> = EncodingKind::ALL.iter().map(|k| k.name()).collect();
-    assert_eq!(seen, expected, "`encodings()` must list exactly `EncodingKind::ALL`, in declaration order");
+    let expected: Vec<&str> = MachineKind::ALL.iter().map(|k| k.name()).collect();
+    assert_eq!(seen, expected, "`encodings()` must list exactly `MachineKind::ALL`, in declaration order");
 }
 
 /// `tapeNames` crosses as an array of strings, and its length is the lowering's `TAPES`.
@@ -1305,10 +1309,24 @@ fn keyed_compile_core_and_flags_cross_the_boundary() {
     assert_eq!(get(&bad, "flag").as_string().as_deref(), Some("--encoding"));
     assert_eq!(get(&bad, "view").as_string().as_deref(), Some("rxm"));
 
-    let auto = redextape_wasm::parse_flags("tm", "--field-width auto").expect("parseFlags auto ok");
+    for (line, flag, encoding) in [
+        ("--encoding binary --reg-tapes 3", "--reg-tapes", JsValue::from_str("binary")),
+        ("--field-width 8", "--field-width", JsValue::NULL),
+    ] {
+        let refused = redextape_wasm::parse_flags("tm", line).expect("parseFlags err object");
+        assert_eq!(get(&refused, "ok"), JsValue::FALSE, "{line}");
+        assert_eq!(get(&refused, "kind").as_string().as_deref(), Some("NotWithEncoding"), "{line}");
+        assert_eq!(get(&refused, "flag").as_string().as_deref(), Some(flag), "{line}");
+        assert_eq!(get(&refused, "encoding"), encoding, "{line}");
+    }
+
+    let auto = redextape_wasm::parse_flags("tm", "--encoding unary --field-width auto").expect("parseFlags auto ok");
     assert_eq!(get(&auto, "ok"), JsValue::TRUE);
-    assert_eq!(get(&auto, "encoding"), JsValue::NULL);
     assert_eq!(get(&auto, "field_width"), JsValue::NULL);
+
+    let bare = redextape_wasm::parse_flags("tm", "").expect("parseFlags empty ok");
+    assert_eq!(get(&bare, "ok"), JsValue::TRUE);
+    assert_eq!(get(&bare, "encoding"), JsValue::NULL);
 
     let out = redextape_wasm::compile_core(include_str!("../../../web/src/examples/fact.rxt"), None, None)
         .expect("compileCore must not throw");

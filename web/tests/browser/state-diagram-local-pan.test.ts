@@ -36,6 +36,7 @@ function line(names: readonly string[], feeding: readonly string[] = []): TmProg
     start: 0,
     listing: all,
     labels: [],
+    symbolic: null,
   }
 }
 

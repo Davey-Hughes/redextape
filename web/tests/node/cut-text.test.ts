@@ -40,6 +40,7 @@ const TITLED: Record<string, string> = {
   '.machine-panel .panel-note': "the count's, `machine-panels.ts`",
   '.controls .step': "the step readout's, `step-controls.ts`",
   '.llvm-held-note': "the held llvm listing's words, `llvm-pane.ts`",
+  '.reg > .cell': "the register cell's, `regs-row.ts`",
 }
 
 const cut = ellipsisSelectors(css)

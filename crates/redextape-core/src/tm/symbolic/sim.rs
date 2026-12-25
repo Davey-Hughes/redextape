@@ -1,8 +1,9 @@
 //! The symbolic machine's simulator. A step reads every cell under the heads, then tries the state's
 //! rules in order; the first whose tests, guard and writes all hold writes, moves its heads and goes to
-//! its next state. A run ends where `TmCursor::next` would end a char machine's, in the same order.
+//! its next state. `SymbolicCursor` takes the steps and says when a run ends.
 
 use crate::tm::lower_tm::is_signed_arith;
+use crate::tm::symbolic::cursor::SymbolicCursor;
 use crate::tm::symbolic::machine::{Cell, Expr, Machine, Pat, Rule, TapeRole, Write};
 use crate::tm::{Move, StateId, TmCaps, TmStatus};
 use crate::trace::{checked_int_to_nat, checked_nat_to_int, eval_bin};
@@ -49,6 +50,32 @@ impl Tape {
     #[must_use]
     pub fn cells(&self) -> usize {
         self.right.len() + self.left.len()
+    }
+
+    /// The cell the head is on, counted from the leftmost cell written or visited, as `sim::Tape::head_index`
+    /// counts a char tape's.
+    #[must_use]
+    pub fn head_index(&self) -> usize {
+        match place(self.head) {
+            (true, k) => self.left.len() + k,
+            (false, k) => self.left.len().saturating_sub(k + 1),
+        }
+    }
+
+    /// The cells at most `radius` from the head, of those written or visited, and the first one's place counted as
+    /// `head_index` counts.
+    #[must_use]
+    pub fn window(&self, radius: usize) -> (Vec<Cell>, usize) {
+        let head = self.head_index();
+        let from = head.saturating_sub(radius);
+        (self.slice(from, head.saturating_add(radius).saturating_add(1)), from)
+    }
+
+    /// Cells `from..to` counted as `head_index` counts, of those written or visited, as `sim::Tape::slice` gives a
+    /// char tape's.
+    #[must_use]
+    pub fn slice(&self, from: usize, to: usize) -> Vec<Cell> {
+        self.left.iter().rev().chain(&self.right).skip(from).take(to.saturating_sub(from)).copied().collect()
     }
 
     /// The cell under the head, which `new` or the move that reached it has pushed.
@@ -105,52 +132,20 @@ pub struct Final {
 /// Runs `m` from `initial_tapes` until it halts or meets a cap. `watch` sees the start state and then
 /// each state a step enters, so a caller can line a step up with the instruction that entered it.
 pub fn simulate(m: &Machine, caps: TmCaps, watch: &mut dyn FnMut(StateId)) -> Final {
-    let mut tapes = initial_tapes(m);
-    let mut state = m.start;
-    let mut steps = 0;
-    let mut read = Vec::with_capacity(tapes.len());
-    let mut pending = Vec::new();
-    watch(state);
-    let status = loop {
-        let Some(s) = m.states.get(state as usize) else {
-            break TmStatus::Halted;
-        };
-        if s.accept {
-            break TmStatus::Halted;
-        }
-        if steps >= caps.steps || tapes.iter().map(Tape::cells).sum::<usize>() as u64 > caps.cells {
-            break TmStatus::HitCap;
-        }
-        read.clear();
-        read.extend(tapes.iter().map(|t| t.cell(t.head)));
-        let Some(rule) = s.rules.iter().find(|r| fires(r, &read, &mut pending)) else {
-            break TmStatus::Halted;
-        };
-        // As `TmCursor::next` does with a rule to no state: halt before it writes, so the tapes and the
-        // step count are the ones the run reached.
-        if m.states.get(rule.next as usize).is_none() {
-            break TmStatus::Halted;
-        }
-        for (t, c) in pending.drain(..) {
-            if let Some(cell) = tapes.get_mut(t).and_then(Tape::under) {
-                *cell = c;
-            }
-        }
-        for &(t, mv) in &rule.moves {
-            if let Some(tape) = tapes.get_mut(t) {
-                tape.step(mv);
-            }
-        }
-        state = rule.next;
-        steps += 1;
-        watch(state);
-    };
-    Final { tapes, state, status, steps }
+    let mut cursor = SymbolicCursor::new(m, caps);
+    watch(cursor.state());
+    while cursor.step() {
+        watch(cursor.state());
+    }
+    // `None` only if `step` stopped without saying why, which it never does; the run is over either way.
+    let status = cursor.status().unwrap_or(TmStatus::Halted);
+    let (state, steps) = (cursor.state(), cursor.steps_taken());
+    Final { tapes: cursor.into_tapes(), state, status, steps }
 }
 
 /// Whether `rule` fires on `read`, the cells under the heads, leaving what it writes in `pending` when it
 /// does. Every write is computed from `read` before any lands, so `t0 := t1, t1 := t0` swaps.
-fn fires(rule: &Rule, read: &[Cell], pending: &mut Vec<(usize, Cell)>) -> bool {
+pub(super) fn fires(rule: &Rule, read: &[Cell], pending: &mut Vec<(usize, Cell)>) -> bool {
     pending.clear();
     rule.tests.iter().all(|&(t, p)| read.get(t).is_some_and(|&c| holds(p, c)))
         && rule.guard.as_ref().is_none_or(|g| eval(g, read).and_then(Cell::word).is_some_and(|v| v != 0))
@@ -164,6 +159,20 @@ fn fires(rule: &Rule, read: &[Cell], pending: &mut Vec<(usize, Cell)>) -> bool {
             }
             cell.is_some()
         })
+}
+
+/// Lands the writes `fires` left in `pending` for `rule`, emptying it, then makes the rule's moves.
+pub(super) fn apply(rule: &Rule, pending: &mut Vec<(usize, Cell)>, tapes: &mut [Tape]) {
+    for (t, c) in pending.drain(..) {
+        if let Some(cell) = tapes.get_mut(t).and_then(Tape::under) {
+            *cell = c;
+        }
+    }
+    for &(t, mv) in &rule.moves {
+        if let Some(tape) = tapes.get_mut(t) {
+            tape.step(mv);
+        }
+    }
 }
 
 fn holds(p: Pat, c: Cell) -> bool {
@@ -278,6 +287,31 @@ mod tests {
             Some(RxmStatus::Halted) => (2, if signed { Cell::Int(rr.cast_signed()) } else { Cell::Nat(rr) }),
             Some(RxmStatus::Faulted(_)) => (3, Cell::Nat(0)),
             other => panic!("rxm ended {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_window_counts_its_cells_from_the_leftmost_one() {
+        let mut tape = Tape::new([0, 1, 2].map(Cell::Nat).to_vec());
+        assert_eq!((tape.head_index(), tape.window(0)), (0, (vec![Cell::Nat(0)], 0)));
+        tape.step(Move::L);
+        tape.step(Move::L);
+        *tape.under().expect("a cell under the head") = Cell::Int(-3);
+        let all = [Cell::Int(-3), Cell::Blank, Cell::Nat(0), Cell::Nat(1), Cell::Nat(2)];
+        for from in 0..=all.len() + 1 {
+            for to in [0, 1, 2, 4, 5, 9, usize::MAX] {
+                let want = all.get(from..to.min(all.len())).unwrap_or(&[]);
+                assert_eq!(tape.slice(from, to), want, "{from}..{to}");
+            }
+        }
+        for head in 0..all.len() {
+            assert_eq!(tape.head_index(), head);
+            for radius in [0, 1, 2, 4, usize::MAX] {
+                let from = head.saturating_sub(radius);
+                let to = head.saturating_add(radius).min(all.len() - 1);
+                assert_eq!(tape.window(radius), (all[from..=to].to_vec(), from), "head {head}, radius {radius}");
+            }
+            tape.step(Move::R);
         }
     }
 

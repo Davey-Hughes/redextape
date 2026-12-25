@@ -1,6 +1,7 @@
 import type { EditorView } from '@codemirror/view'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
+import { SYMBOLIC } from '../../src/flag-keys'
 import { NOTICE_MS } from '../../src/notice'
 import {
   chooseEncoding,
@@ -61,6 +62,8 @@ const PageWorker = globalThis.Worker
 /** What a frame paints of the three views, as far as a recompile can empty or move it. */
 type Sample = {
   readonly tapes: number
+  /** Each TM tape row's name, and its whole text: its cells, or its registers with their names. */
+  readonly rows: readonly (readonly [name: string, text: string])[]
   readonly registers: number
   readonly layout: string
   readonly lines: readonly string[]
@@ -71,6 +74,10 @@ const read = (): Sample => {
   const tm = paneByLeaf('tm-0')
   return {
     tapes: tm.querySelector('.tapes')?.childElementCount ?? -1,
+    rows: [...tm.querySelectorAll('.tapes > .tape')].map((row) => [
+      row.querySelector('.tape-label')?.textContent ?? '',
+      row.textContent ?? '',
+    ]),
     registers: paneByLeaf('rxm-0').querySelector('.rxm-registers')?.childElementCount ?? -1,
     layout: paneByLeaf('lambda-0').querySelector<HTMLElement>('.term')?.dataset.layout ?? '',
     lines: LEAVES.map((leaf) => stepTextOf(leaf)),
@@ -263,11 +270,29 @@ describe('a recompile, in the app with the λ, rxm and TM views and their panels
   }, 60_000)
 
   it('swaps in one frame on a change of encoding', async () => {
-    // THE OTHER ENCODING, WHICHEVER THE PAGE IS ON: choosing the one in force recompiles nothing.
+    // ANOTHER ENCODING THAN THE PAGE IS ON: choosing the one in force recompiles nothing.
     const was = encodingShown()
     const { before, samples } = await recompile(() => chooseEncoding(was === 'unary' ? 'binary' : 'unary'))
     expect(flashes(before, samples)).toEqual([])
     await chooseEncoding(was)
+  }, 60_000)
+
+  /**
+   * **NO FRAME DRAWS ONE MACHINE'S CELLS UNDER THE OTHER'S TAPE NAMES**: the two name different tapes and write their
+   * cells differently, so the rows are the old machine's, whole, until they are the new one's.
+   */
+  it('swaps in one frame to the symbolic machine and back', async () => {
+    const was = encodingShown()
+    for (const next of [SYMBOLIC, was]) {
+      const { before, samples } = await recompile(() => chooseEncoding(next))
+      const drawn = [before, ...samples]
+        .map((s) => s.rows)
+        .filter((rows, i, all) => String(rows) !== String(all[i - 1]))
+      expect(drawn, next).toEqual([before.rows, samples.at(-1)?.rows])
+      expect(flashes(before, samples), next).toEqual([])
+      const names = drawn.map((rows) => rows.map(([name]) => name))
+      expect(names[0], `precondition: ${next} names other tapes`).not.toEqual(names[1])
+    }
   }, 60_000)
 
   it('swaps in one frame on an example', async () => {

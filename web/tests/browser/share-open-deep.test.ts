@@ -14,10 +14,9 @@ import { encodingShown, mainLeafIds, readout, SHELL, stateIdle, until } from './
  * `app.test.ts` gives.
  *
  * **THE LINK CARRIES `unary` OVER A PROGRAM STORED UNDER `binary`, SO A START-UP THAT TOOK THE DEFAULT ENCODING, OR
- * STORAGE'S, IN PLACE OF THE LINK'S FAILS THE FIRST CASE.** `binary` is both of those. It cannot fail a start-up that
- * left the encoding on its first option, which is `unary` too: with two encodings, one value differs from some wrong
- * sources and equals another. `share-open.test.ts` is the other half, a link carrying `binary` over a program stored
- * under `unary`, which fails that one and cannot fail a start-up that took the default.
+ * STORAGE'S, IN PLACE OF THE LINK'S FAILS THE FIRST CASE.** It cannot fail a start-up that left the encoding on its
+ * first option, which is `unary` too. `share-open.test.ts`, a link carrying `binary` over a program stored under
+ * `unary`, fails that one.
  */
 
 const DEPTH = 6000

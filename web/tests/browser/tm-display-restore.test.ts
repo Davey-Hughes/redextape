@@ -2,7 +2,19 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { page } from 'vitest/browser'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
 import { serializeWorkspace } from '../../src/workspace'
-import { diagram, diagramChoice, diagramShows, fourViewWorkspace, SHELL, stateIdle, tmPane, until } from './harness'
+import {
+  chooseEncoding,
+  diagram,
+  diagramChoice,
+  diagramShows,
+  fourViewWorkspace,
+  menuOf,
+  moreOf,
+  SHELL,
+  stateIdle,
+  tmPane,
+  until,
+} from './harness'
 
 /**
  * **A TM VIEW IS BUILT WITH THE DISPLAY ITS WORKSPACE STORED** (Plan 7 part 4, spec §8 and §11). Seeded before
@@ -11,14 +23,17 @@ import { diagram, diagramChoice, diagramShows, fourViewWorkspace, SHELL, stateId
  * answering for the leaf, and `pane-host.ts` building the view with it. A click reads a display this page wrote a
  * moment earlier, never one it loaded.
  *
- * **BOTH FIELDS AWAY FROM THEIR DEFAULTS, AND ONE OF THEM DISABLED**: at the local level *arcs | chips* cannot
+ * **EVERY FIELD AWAY FROM ITS DEFAULT, AND ONE OF THEM DISABLED**: at the local level *arcs | chips* cannot
  * apply, so the stored *chips* is only seen once the level is switched back — and it must still be there.
  */
 beforeAll(async () => {
   await page.viewport(1280, 2400)
   localStorage.setItem(
     LAYOUT_STORAGE_KEY,
-    serializeWorkspace({ ...fourViewWorkspace(), tmDisplay: { 'tm-0': { level: 'local', edges: 'chips' } } }),
+    serializeWorkspace({
+      ...fourViewWorkspace(),
+      tmDisplay: { 'tm-0': { level: 'local', edges: 'chips', rules: 'split' } },
+    }),
   )
   document.body.innerHTML = SHELL
   await (await import('../../src/main')).ready
@@ -43,6 +58,15 @@ describe('a TM view restored from a stored workspace', () => {
     expect(diagram().querySelectorAll('.program-arc')).toHaveLength(0)
     const chips = diagram().querySelector('.program-chips') as HTMLElement
     expect(chips.classList.contains('visually-hidden')).toBe(false)
+  })
+
+  it('lays a symbolic machine’s rules out in the form the workspace stored for it', async () => {
+    await chooseEncoding('symbolic')
+    await until(() => stateIdle() && tmPane().querySelector('.rule-part') !== null, 'the symbolic machine’s rules')
+    const compact = menuOf(moreOf(tmPane())).querySelector('button.tm-compact')
+    expect(compact?.getAttribute('aria-checked')).toBe('false')
+    expect(tmPane().querySelector('.state-cell.is-split')).not.toBeNull()
+    expect(tmPane().querySelector('.state-cell.is-compact')).toBeNull()
   })
 
   /**

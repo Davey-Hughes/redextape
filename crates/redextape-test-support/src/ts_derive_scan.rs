@@ -607,8 +607,8 @@ pub fn assert_generated_covers_every_derive_site(crate_root: &Path, generated: &
 ///
 /// **WHAT THIS DOES NOT COVER, NAMED RATHER THAN DENIED.** A field with NO override and no inherited
 /// `optional_fields` is never examined: ts-rs maps `Option` to `| null` on its own, and nothing here
-/// would notice that changing. Nullability INSIDE a generic is invisible — `RuleView::read` is
-/// `Vec<Option<Symbol>>`, and an override rewriting the element type passes a rule that asks only
+/// would notice that changing. Nullability INSIDE a generic is invisible — `CellRuleView::read`
+/// is `Vec<Option<Symbol>>`, and an override rewriting the element type passes a rule that asks only
 /// whether the field's own outermost type is an `Option`. A `type` alias for an `Option` reads as
 /// not-an-`Option`, because `syn` parses one file and resolves no names. And a field introduced by a
 /// macro is invisible, because nothing here expands macros — the same boundary the sibling scan names.

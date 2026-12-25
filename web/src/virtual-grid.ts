@@ -25,12 +25,15 @@ export type GridRows = {
    * absent, the block is `follow` alone.
    */
   readonly followLast?: number | null
+  /** The row the block begins at instead where the whole is taller than the box; absent, its top is what shows. */
+  readonly followRest?: number | null
   /**
    * The frame this draw shows — a view's step number — or `null` when it has none. **REQUIRED, NOT
    * OPTIONAL**, so a view cannot silently fall back to keying the hold on `follow` alone by omitting it:
-   * a link's scroll hold (`VirtualGrid.scrollToRow`) is keyed on this field, because a view whose follow
-   * row is the current run's position — the TM rule table's state header — can show a NEW frame at the
-   * SAME follow row, a self-looping step being the ordinary case (Plan 7 part 5 spec amendment 21).
+   * a link's scroll hold (`VirtualGrid.scrollToRow`) is keyed on this field, because a view that follows the
+   * run's position — in the TM rule table the state's header, and in a symbolic machine the next rule — can show a
+   * NEW frame at the SAME rows, a self-looping step being the ordinary case in a unary or binary machine (Plan 7
+   * part 5 spec amendment 21).
    * Each view's grid keys its own hold on its own frame; this is this draw's own.
    */
   readonly frame: number | null
@@ -73,9 +76,9 @@ export type GridOptions = {
   readonly afterDraw?: (drawn: VisibleWindow) => void
   /**
    * Whether the count can fall between two draws of the same content — the state diagram's, whose sub-steps row goes
-   * when the run steps into a routine that has no row of its own. The rule table's and the rxm listing's counts are
-   * fixed for a program, and `reset` covers a new one; a grid that says so here pays two more reads of the layout per
-   * draw for the clamp a shrinking spacer causes (`draw`).
+   * when the run steps into a routine that has no row of its own. The rxm listing's count is fixed for a program and
+   * the rule table's for a program and a form, and `reset` and `renumber` cover a new one; a grid that says so here
+   * pays two more reads of the layout per draw for the clamp a shrinking spacer causes (`draw`).
    */
   readonly shrinks?: boolean
 }
@@ -125,12 +128,16 @@ export class VirtualGrid {
    */
   #pendingRow: number | null = null
   /**
-   * The frame a link's scroll was written against, while that scroll holds the box — see `scrollToRow`. `null`
-   * when no link holds it; `{ frame: null }` is a hold for a view with no frame on display.
+   * The frame a link's scroll was written against and the link's row, while that scroll holds the box — see
+   * `scrollToRow`. `null` when no link holds it; a `frame` of `null` is a hold for a view with no frame on display.
    */
-  #hold: { frame: number | null } | null = null
+  #hold: { frame: number | null; row: number } | null = null
   /** The box's height at the last draw — how its `scroll` handler tells a clamp from a user's scroll. */
   #drawnHeight = 0
+  /** Where the box was scrolled to at the last draw, which a box that is not rendered no longer says. */
+  #drawnTop = 0
+  /** The row `renumber` keeps in place, and how far its top is from the box's middle, until a draw can write it. */
+  #kept: { row: number; offset: number } | null = null
 
   constructor(opts: GridOptions) {
     this.#opts = opts
@@ -275,6 +282,8 @@ export class VirtualGrid {
     // A link's row named the old content, and one recorded off the page can still be waiting for a draw.
     this.#pendingRow = null
     this.#hold = null
+    this.#kept = null
+    this.#drawnTop = 0
     this.#follow.attach()
     this.#follow.onProgrammaticScroll(0)
     this.el.scrollTop = 0
@@ -294,11 +303,11 @@ export class VirtualGrid {
    * another frame, on `attach`, or on `reset`.
    *
    * **KEYED ON THE FRAME, NOT THE FOLLOW ROW** (Plan 7 part 5 spec amendment 21). The TM rule table follows the
-   * current state's own row, and a step that loops in its state — the ordinary case in a compiled machine —
-   * leaves that row exactly where it was: a hold keyed on the row instead of the frame would outlive such a
+   * current state's row, and in a symbolic machine the next rule's, and a step that loops on them — the ordinary
+   * case in a unary or binary machine — leaves them exactly where they were: a hold keyed on them would outlive such a
    * step, leaving the table parked on the linked block with the current rule off screen and
    * "follow current rule" hidden because following itself was never touched. A frame the view draws is a step;
-   * the run has moved the instant that number changes, whether or not the row it follows moved with it.
+   * the run has moved the instant that number changes, whether or not the rows it follows moved with it.
    *
    * **THE ROW IS RECORDED, NOT ITS PIXELS, AND THE HOLD STARTS AT THE DRAW THAT WRITES THEM.** A box off the page —
    * a view Stage is not showing, which every link made in another view reaches — reports a height of 0, so a
@@ -327,6 +336,26 @@ export class VirtualGrid {
   release(): void {
     this.#pendingRow = null
     this.#hold = null
+  }
+
+  /**
+   * The same content, laid out in other rows: `to` says where each old row now stands. The active row and a link's
+   * waiting one move with it. A link's row that holds the box stays where it is in it, or what is in the middle does, so
+   * a list parked on a link or where the user left it still shows that. **A ROW IS KEPT, NOT PIXELS**, for the next draw
+   * against a rendered box to write: a closed one gets its old pixels back when it opens. **DOES NOT DRAW.**
+   */
+  renumber(to: (row: number) => number): void {
+    this.#active = to(this.#active)
+    if (this.#pendingRow !== null) this.#pendingRow = to(this.#pendingRow)
+    if (this.#kept === null) {
+      const half = this.#drawnHeight / 2
+      const middle = this.#drawnTop + half
+      const inBox = (row: number) => Math.abs((row + 0.5) * ROW_HEIGHT - middle) < half
+      const row = this.#hold !== null && inBox(this.#hold.row) ? this.#hold.row : Math.floor(middle / ROW_HEIGHT)
+      this.#kept = { row, offset: row * ROW_HEIGHT - middle }
+    }
+    this.#kept.row = to(this.#kept.row)
+    if (this.#hold !== null) this.#hold.row = to(this.#hold.row)
   }
 
   /**
@@ -388,6 +417,13 @@ export class VirtualGrid {
     // row, and every draw renders every row. The browser tier loads `style.css` (`tests/browser/setup.ts`) and
     // asserts the rule table stays bounded, so that gap fails a test rather than silently costing O(rows) per frame.
     this.#drawnHeight = viewportHeight
+    if (this.#kept !== null) {
+      // CLAMPED TO THE NEW CONTENT HERE: the rows drawn before can hold the range past it until they are replaced.
+      const top = this.#kept.row * ROW_HEIGHT - this.#kept.offset - viewportHeight / 2
+      this.el.scrollTop = Math.max(0, Math.min(top, total - viewportHeight))
+      this.#follow.onProgrammaticScroll(this.el.scrollTop)
+      this.#kept = null
+    }
     // A PENDING LINK ROW WINS OVER THE FOLLOW TARGET, is consumed, and then holds the box until the frame on
     // display changes — `scrollToRow`. Read and cleared together so a link recorded during THIS call is what the
     // very next draw writes, never twice: `Follow`'s expectation is armed ONCE below, by whichever branch runs,
@@ -396,7 +432,7 @@ export class VirtualGrid {
     const pending = this.#pendingRow
     this.#pendingRow = null
     if (pending !== null) {
-      this.#hold = { frame: rows.frame }
+      this.#hold = { frame: rows.frame, row: pending }
       // Shared with `Follow.targetScrollTop` via `centredScrollTop` — see that function's doc.
       const top = centredScrollTop(pending, ROW_HEIGHT, viewportHeight, count * ROW_HEIGHT)
       if (top !== this.el.scrollTop) {
@@ -407,7 +443,9 @@ export class VirtualGrid {
       this.#hold = null
       if (rows.follow !== null) {
         const last = Math.max(rows.follow, rows.followLast ?? rows.follow)
-        const top = this.#follow.targetScrollTop(rows.follow, ROW_HEIGHT, viewportHeight, count * ROW_HEIGHT, last)
+        const fits = (last - rows.follow + 1) * ROW_HEIGHT <= viewportHeight
+        const first = fits ? rows.follow : (rows.followRest ?? rows.follow)
+        const top = this.#follow.targetScrollTop(first, ROW_HEIGHT, viewportHeight, count * ROW_HEIGHT, last)
         if (top !== null && top !== this.el.scrollTop) {
           this.#follow.onProgrammaticScroll(top)
           this.el.scrollTop = top
@@ -415,7 +453,8 @@ export class VirtualGrid {
       }
     }
 
-    const w = visibleWindow(count, ROW_HEIGHT, viewportHeight, this.el.scrollTop, OVERSCAN)
+    this.#drawnTop = this.el.scrollTop
+    const w = visibleWindow(count, ROW_HEIGHT, viewportHeight, this.#drawnTop, OVERSCAN)
     // THE ACTIVE ROW COMES WITH THE VIEW: kept to the whole rows on screen, not the overscan, so whatever moved the
     // view — following, a link, the user — leaves `aria-activedescendant` naming a drawn row.
     const firstWhole = Math.ceil(this.el.scrollTop / ROW_HEIGHT)

@@ -14,6 +14,10 @@ pub const MAX_LINE_BYTES: usize = 512;
 /// Most whitespace-separated tokens accepted on one flags line, checked before parsing.
 pub const MAX_LINE_TOKENS: usize = 64;
 
+/// The machine a TM line that names no encoding asks for: the one the site opens on. The command line has a default of
+/// its own.
+pub const VIEW_ENCODING: MachineKind = MachineKind::Symbolic;
+
 /// A view that accepts a flags line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum View {
@@ -165,12 +169,12 @@ impl ViewFlags {
         rxm_key(self.opt)
     }
 
-    /// Canonical cache key for `view`, resolving omitted TM settings to `Unary` and `Auto`.
+    /// Canonical cache key for `view`, resolving omitted TM settings to `VIEW_ENCODING` and `Auto`.
     #[must_use]
     pub fn leg_key(self, view: View) -> String {
         match view {
             View::Rxm | View::Llvm => rxm_key(self.opt),
-            View::Tm => match self.encoding.unwrap_or(MachineKind::Unary).encoding() {
+            View::Tm => match self.encoding.unwrap_or(VIEW_ENCODING).encoding() {
                 Some(encoding) => tm_key(self.opt, encoding, self.field_width.unwrap_or(FieldWidth::Auto)),
                 None => symbolic_tm_key(self.opt, self.reg_tapes.unwrap_or_default()),
             },
@@ -318,8 +322,9 @@ fn parse_value<'a, T>(
 /// Returns `FlagError::TooLong` if `line` exceeds `MAX_LINE_BYTES` or `MAX_LINE_TOKENS`, checked
 /// before parsing any token. Otherwise returns the first problem encountered left to right:
 /// unknown spelling, flag not taken by `view`, missing or bad value, or repeat/conflict. A line with
-/// none of these is refused as `FlagError::NotWithEncoding` for `--reg-tapes` without `--encoding
-/// symbolic`, or `--field-width` with it; `--encoding` may follow either, so they are checked last.
+/// none of these is refused as `FlagError::NotWithEncoding` for `--reg-tapes` with a unary or binary
+/// machine, or `--field-width` with the symbolic one, `VIEW_ENCODING` standing in for no `--encoding`;
+/// `--encoding` may follow either, so they are checked last.
 pub fn parse_line(view: View, line: &str) -> Result<ViewFlags, FlagError> {
     if line.len() > MAX_LINE_BYTES {
         return Err(FlagError::TooLong);
@@ -404,9 +409,9 @@ pub fn parse_line(view: View, line: &str) -> Result<ViewFlags, FlagError> {
         }
     }
 
-    let misplaced = match encoding {
-        None | Some(MachineKind::Unary | MachineKind::Binary) => reg_tapes.is_some().then_some("--reg-tapes"),
-        Some(MachineKind::Symbolic) => field_width.is_some().then_some("--field-width"),
+    let misplaced = match encoding.unwrap_or(VIEW_ENCODING) {
+        MachineKind::Unary | MachineKind::Binary => reg_tapes.is_some().then_some("--reg-tapes"),
+        MachineKind::Symbolic => field_width.is_some().then_some("--field-width"),
     };
     if let Some(flag) = misplaced {
         return Err(FlagError::NotWithEncoding { flag, encoding });
@@ -532,6 +537,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_view_line_with_no_encoding_is_the_sites_machine() {
+        for (line, key) in [
+            ("", "tm:0:symbolic:auto"),
+            ("--reg-tapes auto", "tm:0:symbolic:auto"),
+            ("--reg-tapes 3", "tm:0:symbolic:3"),
+        ] {
+            let f = ok(View::Tm, line);
+            assert_eq!((f.encoding, f.leg_key(View::Tm).as_str()), (None, key), "{line:?}");
+        }
+        for line in ["--field-width 8", "--field-width auto", "--reg-tapes 3 --field-width 8"] {
+            let refused = FlagError::NotWithEncoding { flag: "--field-width", encoding: None };
+            assert_eq!(err(View::Tm, line), refused, "{line}");
+        }
+    }
+
     /// Wherever `--encoding` sits on the line, since it is read before the two flags it rules on are checked.
     #[test]
     fn a_tm_line_takes_only_the_layout_flag_its_encoding_has() {
@@ -545,8 +566,6 @@ mod tests {
             assert_eq!((f.encoding, f.reg_tapes, f.field_width), (symbolic, want, None), "{line}");
         }
         for (line, flag, encoding) in [
-            ("--reg-tapes auto", "--reg-tapes", None),
-            ("--reg-tapes 3 --field-width 8", "--reg-tapes", None),
             ("--encoding unary --reg-tapes 3", "--reg-tapes", Some(MachineKind::Unary)),
             ("--reg-tapes 3 --encoding binary", "--reg-tapes", Some(MachineKind::Binary)),
             ("--encoding symbolic --field-width auto", "--field-width", symbolic),
@@ -725,12 +744,12 @@ mod tests {
             assert_eq!(leg, rxm);
         }
 
-        for line in ["", "--encoding unary", "--field-width 0", "--field-width auto"] {
+        for line in ["--encoding unary", "--encoding unary --field-width 0", "--field-width auto --encoding unary"] {
             assert_eq!(ok(View::Tm, line).leg_key(View::Tm), "tm:0:unary:auto", "{line:?}");
         }
 
         for line in
-            ["--encoding symbolic", "--encoding symbolic --reg-tapes auto", "--reg-tapes auto --encoding symbolic"]
+            ["", "--encoding symbolic", "--encoding symbolic --reg-tapes auto", "--reg-tapes auto --encoding symbolic"]
         {
             assert_eq!(ok(View::Tm, line).leg_key(View::Tm), "tm:0:symbolic:auto", "{line:?}");
         }

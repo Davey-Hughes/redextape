@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import init, { parseFlags } from '../../../pkg/redextape_wasm.js'
 import { EXAMPLE_GROUPS, type Example } from '../../src/examples'
 import { LAMBDA_KEY, type LegKey } from '../../src/flag-keys'
-import type { FramesReply, LambdaLeg, LegWant, RunReply, RunRequest } from '../../src/protocol'
+import type { FramesReply, LambdaLeg, LegWant, RunReply, RunRequest, TmCompiled } from '../../src/protocol'
 import type { RxmProgram, TmProgram } from '../../src/types'
 import { LOOP, LOOP_SHORT } from './clif-fixture'
 import { filled, LONG_SRC, paceRuns } from './harness'
@@ -434,6 +434,38 @@ describe('multi-flag-set session worker', () => {
     CASE_MS,
   )
 
+  /** A symbolic machine has a tape a register, so its names come with its own program, on each path that posts one. */
+  it(
+    'names_each_tm_programs_own_tapes_from_a_compile_and_from_an_ensure',
+    async () => {
+      const want = (encoding: string): LegWant => ({ view: 'tm', flags: `--encoding ${encoding}` })
+      const s = listenWorker()
+      try {
+        for (const [gen, first, then] of [
+          [1, 'symbolic', 'binary'],
+          [2, 'binary', 'symbolic'],
+        ] as const) {
+          s.worker.postMessage({ kind: 'compile', gen, src: FACT_4, legs: [want(first)] } as RunRequest)
+          await s.wait(`the compile under ${first}`, (rs) => ofKind(rs, 'result').some((r) => r.gen === gen))
+          s.worker.postMessage({ kind: 'ensure-leg', gen, want: want(then) } as RunRequest)
+          await s.wait(`the ${then} leg ensured`, (rs) => ofKind(rs, 'leg-ready').some((r) => r.gen === gen))
+          const { key } = await keyFor('tm', want(first).flags)
+          const sent = {
+            [first]: ofKind(s.replies, 'compiled').find((r) => r.gen === gen)?.programs[key],
+            [then]: ofKind(s.replies, 'leg-ready').find((r) => r.gen === gen)?.program,
+          } as Record<string, TmCompiled | undefined>
+          const own = sent.symbolic?.program.symbolic?.map((tape) => tape.name)
+          expect(own, 'precondition: a tape a register').toContain('rr')
+          expect(sent.symbolic?.tapeNames, `symbolic, after ${first}`).toEqual(own)
+          expect(sent.binary?.tapeNames, `binary, after ${first}`).toEqual(['REG', 'WORK', 'STACK', 'HEAP', 'BOX'])
+        }
+      } finally {
+        s.worker.terminate()
+      }
+    },
+    CASE_MS,
+  )
+
   /**
    * **THE BUILD OWES ONE `result`, POSTED WHEN ITS LAST LEG HAS FILLED OR GONE**: the TM leg is the last to fill, so
    * dropping it then is what posts that `result`.
@@ -483,7 +515,7 @@ describe('multi-flag-set session worker', () => {
           'tm',
           'let mut n = 3; while n > 0 { n = n - 1; } n',
           { view: 'tm', flags: '--encoding binary' },
-          { view: 'tm', flags: '' },
+          { view: 'tm', flags: '--encoding unary' },
         ],
       ] as const
     ).flatMap(([name, ...rest]) => ASKED_AGAIN.map((asks) => [name, asks.join('_then_'), asks, ...rest] as const)),
@@ -529,7 +561,8 @@ describe('multi-flag-set session worker', () => {
   it(
     'a_leg_rewound_again_once_its_fill_is_over_keeps_the_later_part_in_the_first_result',
     async () => {
-      const tm = (await keyFor('tm', '')).key
+      const flags = '--encoding unary'
+      const tm = (await keyFor('tm', flags)).key
       const s = listenWorker({
         [LAMBDA_KEY]: [{ kind: 'rewind', gen: 1, key: LAMBDA_KEY, epoch: 1 }],
         [tm]: [
@@ -542,7 +575,7 @@ describe('multi-flag-set session worker', () => {
           kind: 'compile',
           gen: 1,
           src: LONG_SRC,
-          legs: [{ view: 'tm', flags: '' }],
+          legs: [{ view: 'tm', flags }],
         } as RunRequest)
         await s.wait('the build’s result', (rs) => ofKind(rs, 'result').length > 0)
         const again = framesFor(s.replies, LAMBDA_KEY, 1) as FramesReply<'lambda'>[]

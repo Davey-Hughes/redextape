@@ -3,7 +3,8 @@ import { icon } from './icons'
 /**
  * THE PROGRAM'S FIELD WIDTH: `null` for auto, where wasm fits the width itself, or a width every TM run of the program
  * is pinned to (the TM width design). **ONE FOR THE PROGRAM, AS THE ENCODING IS**: every TM view of the program shows
- * it in its header and sets it there, so a choice in one view is the value every other one shows.
+ * it in its header and sets it there, so a choice in one view is the value every other one shows. **UNDER `SYMBOLIC`
+ * IT IS KEPT, AND NEITHER USED NOR SHOWN**: that machine's cells hold whole numbers.
  */
 export type FieldWidth = {
   /** wasm's `fieldWidths()`, read once: the widths a run can be pinned to, narrowest first. */
@@ -41,7 +42,12 @@ const NUMBER = /^\d+(?:\.\d+)?$/
  * **A TEXT FIELD THAT IS A SPIN BUTTON, NOT A NUMBER INPUT** (decision 33): a number input's value is not the text it
  * shows, which an entry is judged on, and its browser's own steps leave the plain order.
  */
-export function fieldWidthControl(on: FieldWidth): { readonly el: HTMLLabelElement; sync(): void } {
+export function fieldWidthControl(on: FieldWidth): {
+  readonly el: HTMLLabelElement
+  sync(): void
+  /** Puts the box back to the program's width, as Escape does, whatever entry it holds. */
+  drop(): void
+} {
   const [min, max] = [on.widths[0] ?? 0, on.widths.at(-1) ?? 0]
   const box = document.createElement('input')
   box.type = 'text'
@@ -165,5 +171,6 @@ export function fieldWidthControl(on: FieldWidth): { readonly el: HTMLLabelEleme
     sync() {
       if (!entered) show()
     },
+    drop: show,
   }
 }

@@ -7,9 +7,9 @@ import { controlState, frames } from './harness'
 import { mountTmFixture } from './tm-fixture'
 
 /**
- * **A TM VIEW'S TAPE ROWS FOLLOW THEIR HEADS** (the user's choice): each row keeps its own head at its middle, as the
+ * **A TM VIEW'S TAPE ROWS FOLLOW THEIR HEADS** (the user's choice): a row with a head keeps it at its middle, as the
  * rule table and the state diagram keep the current state in view, until the user scrolls a row by hand; that stops
- * every row following, and the *follow tape heads* check in the view's `⋯` menu starts them again. Following is on
+ * every row following, and the *follow the tapes* check in the view's `⋯` menu starts them again. Following is on
  * for a new program, as the table's is (`tape-follow.ts`).
  *
  * In a TM view 300 px wide, built by hand, two tapes overflow their rows: WORK, whose window is the same 81 cells at
@@ -34,6 +34,7 @@ const MACHINE: TmProgram = {
   start: 0,
   listing: [],
   labels: [],
+  symbolic: null,
 }
 
 /** The frame at `step`: WORK's head at cell `WORK_HEAD + step` of 81, STACK's `TM_RADIUS + step`, every other blank. */
@@ -65,7 +66,7 @@ const following = (host: HTMLElement) => itemOf(host).getAttribute('aria-checked
 const openMenu = async (host: HTMLElement): Promise<void> => {
   if (!menuOf(host).matches(':popover-open')) await userEvent.click(host.querySelector('.view-more') as HTMLElement)
 }
-/** Tick or untick *follow tape heads* as the user does: `⋯` opened, then the check clicked. */
+/** Tick or untick *follow the tapes* as the user does: `⋯` opened, then the check clicked. */
 const check = async (host: HTMLElement): Promise<void> => {
   await openMenu(host)
   await userEvent.click(itemOf(host))
@@ -131,7 +132,7 @@ describe('a TM view’s tape rows, following their heads', () => {
         disabled: item.disabled,
       },
       'the tapes’ check',
-    ).toEqual({ menu: true, bar: null, role: 'checkbox', checked: 'true', name: 'follow tape heads', disabled: false })
+    ).toEqual({ menu: true, bar: null, role: 'checkbox', checked: 'true', name: 'follow the tapes', disabled: false })
   })
 
   /**

@@ -28,7 +28,7 @@ import { userSplit } from './user-event-fixture'
  * where its first fill ends; `fact(4)`'s λ at 9,000 run to its end and clamped there, with the open's `undo` on the
  * notice that says so though another gesture's notice took the open's off the line; a step gesture; a depth stop.
  * Each link is pasted into the open page, a `hashchange`, **UNDER `binary`**, but the depth stop's under `unary`: λ
- * records the same steps under both encodings, a link's run waits for the run's `result`, which comes after TM's first
+ * records the same steps under every encoding, a link's run waits for the run's `result`, which comes after TM's first
  * fill, and `fact(4)`'s TM records fewer steps under `binary` (spec §2.7).
  *
  * **EVERY REQUEST AND EVERY REPLY IS COUNTED**, by wrapping `Worker`'s own `postMessage` and `addEventListener` before

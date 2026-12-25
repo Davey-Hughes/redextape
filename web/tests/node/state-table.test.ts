@@ -1,19 +1,25 @@
-import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { beforeAll, describe, expect, it } from 'vitest'
+import { compile, initSync, type Session } from '../../../pkg/redextape_wasm.js'
+import { EXAMPLE_GROUPS } from '../../src/examples'
+import type { LanguageId } from '../../src/lsp-protocol'
 import {
   centredScrollTop,
   Follow,
   focusedRows,
   highlight,
+  type LineRow,
   linkedRows,
   ownScroll,
   ROW_HEIGHT,
   restoreScroll,
   StateIndex,
 } from '../../src/state-table'
-import type { RuleView, StateView, TmProgram, TmState } from '../../src/types'
+import type { CellRuleView, StateView, SymbolicRuleView, TmProgram, TmState } from '../../src/types'
 import { tmStateOf } from './tm-machines'
 
-const rule = (next: number): RuleView => ({
+const rule = (next: number): CellRuleView => ({
   read: [null, 'a', null, null, null],
   write: ['b', null, null, null, null],
   moves: ['R', 'S', 'S', 'S', 'L'],
@@ -40,6 +46,7 @@ const program = (): TmProgram => ({
   start: 0,
   listing: [],
   labels: [],
+  symbolic: null,
 })
 
 const frame = (over: Partial<TmState> = {}): TmState => tmStateOf(0, 0, 'a', over)
@@ -113,15 +120,205 @@ describe('StateIndex', () => {
   })
 })
 
+/**
+ * A SYMBOLIC MACHINE'S LIST, IN BOTH ITS FORMS. State `pc0` has a rule of every shape: a condition with what it does, a
+ * condition alone, two writes and a move with no condition, and nothing but a `goto`. `halt` accepts, and `stuck` has
+ * no rule and does not.
+ *
+ * compact                     split
+ *   0-3 pc0, a line a rule      0-2 rule 0   3 rule 1   4-6 rule 2   7 rule 3
+ *   4   halt                    8   halt
+ *   5   pc1                     9   pc1
+ *   6   stuck                   10  stuck
+ */
+describe('a symbolic machine’s lines', () => {
+  const symbolicRule = (parts: string[], next: number, text: string): SymbolicRuleView => ({
+    text,
+    parts,
+    writes: [],
+    next,
+  })
+  const RULES = [
+    symbolicRule(['if r3 == 0', 'r0 := 1', 'move stack L'], 2, 'if r3 == 0 -> r0 := 1, move stack L, goto pc1'),
+    symbolicRule(['if r3 == 1'], 1, 'if r3 == 1 -> goto halt'),
+    symbolicRule(['r0 := r1', 'stack := _', 'move stack R'], 0, '-> r0 := r1, stack := _, move stack R, goto pc0'),
+    symbolicRule([], 1, '-> goto halt'),
+  ]
+  const machine: TmProgram = {
+    ...program(),
+    states: [
+      { ...st('pc0', 0), rules: RULES },
+      st('halt', 0, true),
+      { ...st('pc1', 0), rules: [symbolicRule(['r1 := 2'], 1, '-> r1 := 2, goto halt')] },
+      st('stuck', 0),
+    ],
+    symbolic: [],
+  }
+  const index = (form: 'compact' | 'split') => new StateIndex(machine, form)
+  const lines = (i: StateIndex) => Array.from({ length: i.rowCount }, (_, at) => i.row(at) as LineRow)
+  /** A line as it is drawn: the name, the condition, what it does (`>` before it under a condition), the `goto`. */
+  const drawn = ({ name, condition, does, conditioned, next }: LineRow) =>
+    [name ?? '', condition ?? '', does === '' ? '' : `${conditioned ? '> ' : ''}${does}`, next ?? ''].join('|')
+
+  it('is compact unless it is told otherwise', () => {
+    expect(lines(new StateIndex(machine))).toEqual(lines(index('compact')))
+  })
+
+  it('gives each rule one line in compact, its state’s name on the first', () => {
+    expect(lines(index('compact')).map(drawn)).toEqual([
+      'pc0|if r3 == 0|> r0 := 1, move stack L|2',
+      '|if r3 == 1||1',
+      '||r0 := r1, stack := _, move stack R|0',
+      '|||1',
+      'halt|||',
+      'pc1||r1 := 2|1',
+      'stuck|||',
+    ])
+  })
+
+  it('gives each part of a rule a line in split, the next state on its last', () => {
+    expect(lines(index('split')).map(drawn)).toEqual([
+      'pc0|if r3 == 0||',
+      '||> r0 := 1|',
+      '||> move stack L|2',
+      '|if r3 == 1||1',
+      '||r0 := r1|',
+      '||stack := _|',
+      '||move stack R|0',
+      '|||1',
+      'halt|||',
+      'pc1||r1 := 2|1',
+      'stuck|||',
+    ])
+  })
+
+  it('gives a rule’s whole text on its first line alone, and says which state accepts', () => {
+    for (const form of ['compact', 'split'] as const) {
+      const texts = lines(index(form)).flatMap(({ text }) => (text === null ? [] : [text]))
+      expect(texts, form).toEqual([...RULES.map(({ text }) => text), '-> r1 := 2, goto halt'])
+      const accepts = lines(index(form)).flatMap((l) => (l.accept ? [l.name] : []))
+      expect(accepts, form).toEqual(['halt'])
+    }
+  })
+
+  it('answers null outside the list in both forms', () => {
+    for (const form of ['compact', 'split'] as const) {
+      expect(index(form).row(-1), form).toBeNull()
+      expect(index(form).row(index(form).rowCount), form).toBeNull()
+    }
+  })
+
+  it('marks the current state’s first line and every line of the next rule', () => {
+    expect(highlight(index('compact'), frame({ state: 0, rule: 0 }))).toEqual({
+      stateRow: 0,
+      rule: { first: 0, last: 0 },
+    })
+    expect(highlight(index('compact'), frame({ state: 0, rule: 2 }))).toEqual({
+      stateRow: 0,
+      rule: { first: 2, last: 2 },
+    })
+    expect(highlight(index('split'), frame({ state: 0, rule: 0 }))).toEqual({
+      stateRow: 0,
+      rule: { first: 0, last: 2 },
+    })
+    expect(highlight(index('split'), frame({ state: 0, rule: 2 }))).toEqual({
+      stateRow: 0,
+      rule: { first: 4, last: 6 },
+    })
+    expect(highlight(index('split'), frame({ state: 2, rule: 0 }))).toEqual({
+      stateRow: 9,
+      rule: { first: 9, last: 9 },
+    })
+    expect(highlight(index('split'), frame({ state: 1, rule: null }))).toEqual({ stateRow: 8, rule: null })
+  })
+
+  it('links every line of a state and focuses its first', () => {
+    expect([...linkedRows(index('compact'), [0, 2])]).toEqual([0, 1, 2, 3, 5])
+    expect([...linkedRows(index('split'), [0, 2])]).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 9])
+    expect([...linkedRows(index('split'), [1, 99])]).toEqual([8])
+    expect([...focusedRows(index('compact'), [0, 2, 99])]).toEqual([0, 5])
+    expect([...focusedRows(index('split'), [0, 2, 99])]).toEqual([0, 9])
+  })
+
+  it('says where a line’s rule stands in the other form', () => {
+    const [compact, split] = [index('compact'), index('split')]
+    const across = (from: StateIndex, to: StateIndex) => lines(from).map((line) => to.rowLike(line))
+    expect(across(compact, split)).toEqual([0, 3, 4, 7, 8, 9, 10])
+    expect(across(split, compact)).toEqual([0, 0, 0, 1, 2, 2, 2, 3, 4, 5, 6])
+  })
+
+  it('draws a unary or binary machine’s table the same whatever the form', () => {
+    const [compact, split] = [new StateIndex(program(), 'compact'), new StateIndex(program(), 'split')]
+    expect(split.rowCount).toBe(10)
+    for (let i = 0; i < 10; i += 1) expect(split.row(i)).toEqual(compact.row(i))
+  })
+
+  describe('of the examples', () => {
+    beforeAll(() => {
+      initSync({ module: readFileSync(fileURLToPath(new URL('../../../pkg/redextape_wasm_bg.wasm', import.meta.url))) })
+    })
+    const compiled = (id: string, language: LanguageId): TmProgram => {
+      const source = EXAMPLE_GROUPS.flatMap((g) => g.examples).find((e) => e.id === id && e.language === language)
+      const { session } = compile(source?.text ?? '', 'symbolic', null, language) as { session: Session | null }
+      if (session === null) throw new Error(`no session for ${id}`)
+      const built = session.tmProgram() as TmProgram
+      session.free()
+      return built
+    }
+
+    it.each([
+      { id: 'sum-to', language: 'redextape', compact: 54, split: 108 },
+      { id: 'map-fold', language: 'redextape_ml', compact: 2603, split: 4899 },
+    ] as const)(
+      'are $compact in compact and $split in split for $id, each line its rule’s',
+      ({ id, language, ...counts }) => {
+        const built = compiled(id, language)
+        for (const form of ['compact', 'split'] as const) {
+          const i = new StateIndex(built, form)
+          expect(i.rowCount, form).toBe(counts[form])
+          // A WALK OF THE WHOLE PROGRAM, WHICH THE INDEX DOES NOT TAKE, holds the row at every index.
+          const walked = built.states.flatMap((state, stateId) =>
+            state.rules.length === 0
+              ? [[stateId, null, 0]]
+              : state.rules.flatMap((rule, ruleIndex) => {
+                  const parts = 'parts' in rule ? rule.parts.length : 0
+                  return Array.from({ length: form === 'split' ? Math.max(parts, 1) : 1 }, () => [
+                    stateId,
+                    ruleIndex,
+                    rule.next,
+                  ])
+                }),
+          )
+          const rows = lines(i)
+          expect(
+            rows.map((l) => [l.stateId, l.ruleIndex]),
+            form,
+          ).toEqual(walked.map(([s, r]) => [s, r]))
+          for (const [at, l] of rows.entries()) {
+            const [state, rule] = walked[at] ?? []
+            const [before, after] = [walked[at - 1], walked[at + 1]]
+            const starts = before?.[0] !== state
+            const ends = after?.[0] !== state || after?.[1] !== rule
+            expect([l.name !== null, l.next], `${form} ${at}`).toEqual([
+              starts,
+              rule === null || !ends ? null : walked[at]?.[2],
+            ])
+          }
+        }
+      },
+    )
+  })
+})
+
 describe('highlight', () => {
   it('names the state header row and the rule row beneath it', () => {
     const i = new StateIndex(program())
-    expect(highlight(i, frame({ state: 2, rule: 1 }))).toEqual({ stateRow: 5, ruleRow: 7 })
+    expect(highlight(i, frame({ state: 2, rule: 1 }))).toEqual({ stateRow: 5, rule: { first: 7, last: 7 } })
   })
 
   it('names the header alone when no rule matches', () => {
     const i = new StateIndex(program())
-    expect(highlight(i, frame({ state: 1, rule: null }))).toEqual({ stateRow: 4, ruleRow: -1 })
+    expect(highlight(i, frame({ state: 1, rule: null }))).toEqual({ stateRow: 4, rule: null })
   })
 
   it('highlights nothing without a frame', () => {

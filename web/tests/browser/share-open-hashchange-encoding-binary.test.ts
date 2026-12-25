@@ -29,8 +29,8 @@ import {
  * `binary` while storage refuses the program's write.
  *
  * **EACH PASTE OF A `ternary` LINK FAILS A FALLBACK TO A DIFFERENT WRONG ENCODING.** The first, onto the page as it
- * started on `binary`, fails the first encoding, which is what `encodings()` lists first. The second, once `unary` is
- * chosen, fails the default (`DEFAULT_ENCODING`), and fails the program storage opened on, `binary` still. The third,
+ * started on `binary`, fails the first encoding, which is what `encodings()` lists first, and the default. The second,
+ * once `unary` is chosen, fails the default too, and fails the program storage opened on, `binary` still. The third,
  * once `binary` is chosen again with the program's write refused, fails the encoding group's first choice, and fails
  * the last program stored, `unary` still. Each such case asserts the value it must differ from. The other half says
  * what the two values storage holds are, and why the write is refused. A SECOND FILE, BECAUSE EACH MOUNTS ONCE, for the
@@ -41,8 +41,7 @@ import {
  *
  * **THE `undo` OF A LINK WHOSE ENCODING THIS BUILD LACKS PUTS BACK AN ENCODING THE OPEN NEVER MOVED**, and no open in
  * this file moves it, so an `undo` that leaves the encoding where it is passes this file; the other half's link with
- * its own encoding fails it. An `undo` that puts back the first encoding fails this file's third case, and one that
- * puts back the default fails the other half's.
+ * its own encoding fails it. An `undo` that puts back the first encoding or the default fails this file's third case.
  *
  * **WHAT A COMPILE POSTS IS READ WHERE IT LEAVES, AT `Worker.prototype.postMessage`**, for the reason the other half
  * gives, and the links carry short programs, for the reason `share-open-hashchange.test.ts` gives.
@@ -58,8 +57,9 @@ afterAll(unwrapPost)
 
 describe('a link pasted into a page that started on binary, whose encoding this build does not have', () => {
   it('opens its program alone under the page’s encoding, compiles it under that, and clears the fragment', async () => {
-    // WHAT THE PAGE'S ENCODING IS TOLD APART FROM: were `binary` the first encoding, this case would hold nothing.
+    // WHAT THE PAGE'S ENCODING IS TOLD APART FROM: were `binary` one of these, a fallback to it would pass here.
     expect(encodings()[0], 'precondition: binary is not the first encoding').not.toBe('binary')
+    expect(DEFAULT_ENCODING, 'precondition: binary is not the default encoding').not.toBe('binary')
     expect(encodingShown(), 'precondition: the page is on binary').toBe('binary')
     expect(workspaceName(), 'precondition: the page is in Explorer').toBe('Explorer ▾')
     expect(runs, 'precondition: the start-up compile is heard').toEqual([{ src: PAGE, encoding: 'binary' }])

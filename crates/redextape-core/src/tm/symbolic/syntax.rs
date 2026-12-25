@@ -196,7 +196,7 @@ mod print;
 
 pub use parse::{SymbolicRuleFacts, parse_symbolic_nav, rule_at};
 pub(in crate::tm) use parse::{ends_word, is_rule, rule_target};
-pub use print::{print_symbolic, print_symbolic_doc, print_symbolic_mapped};
+pub use print::{RuleText, print_symbolic, print_symbolic_doc, print_symbolic_mapped, rule_text};
 
 use crate::Diagnostic;
 use crate::core::BinOp;

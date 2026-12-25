@@ -24,7 +24,7 @@ const refused: StoredProgram[] = []
 const passthroughSetItem = localStorage.setItem.bind(localStorage)
 localStorage.setItem = (key: string, value: string): void => {
   if (refuse && key === PROGRAM_STORAGE_KEY) {
-    const program = parseProgram(value, ['unary', 'binary'], [])
+    const program = parseProgram(value, ['unary', 'binary', 'symbolic'], [])
     if (program !== null) refused.push(program)
     throw new DOMException('quota', 'QuotaExceededError')
   }
@@ -73,16 +73,16 @@ describe('a program write refused by storage, with the program put back', () => 
 
   /** THE ENCODING IS HALF OF WHAT A RELOAD RESTORES, so a change of it alone is a change, and putting it back is too. */
   it('counts a change of encoding alone, and takes it back when the encoding is put back', async () => {
-    // THE PAGE OPENED UNDER THE DEFAULT ENCODING, so `unary` is the change and `binary` puts it back.
-    expect(encodingShown(), 'precondition: the page is on the encoding it opened under').toBe('binary')
+    // THE PAGE OPENED UNDER THE DEFAULT ENCODING, so `unary` is the change and `symbolic` puts it back.
+    expect(encodingShown(), 'precondition: the page is on the encoding it opened under').toBe('symbolic')
     const seen = refused.length
     await chooseEncoding('unary')
     await until(() => refused.length > seen && lastRefused()?.encoding === 'unary', 'the encoding, refused')
     expect(lastRefused()?.text).toBe(A)
     expect(noticeElText()).toBe(PROGRAM_LINE)
     const back = refused.length
-    await chooseEncoding('binary')
-    await until(() => refused.length > back && lastRefused()?.encoding === 'binary', 'the encoding put back, refused')
+    await chooseEncoding('symbolic')
+    await until(() => refused.length > back && lastRefused()?.encoding === 'symbolic', 'the encoding put back, refused')
     expect(noticeEl().hidden).toBe(true)
   })
 

@@ -180,12 +180,11 @@ describe('a whole link pasted into an open page', () => {
   })
 
   /**
-   * **THE ENCODING IS THE LINK'S, NOT THE DEFAULT.** Every whole link above carries `binary`, which the page was not on
-   * and which is the default encoding too, so none of them can fail an open that took the default in place of the
-   * link's. This link carries `unary` onto a page on `binary`. Its `undo` leaves the page as the case above left it,
-   * which the cases below start from.
+   * **THE ENCODING IS THE LINK'S, NOT ONE EVERY OPEN TAKES.** Every whole link above carries `binary`, so none of them
+   * can fail an open that took `binary` whatever its link names. This link carries `unary` onto a page on `binary`. Its
+   * `undo` leaves the page as the case above left it, which the cases below start from.
    */
-  it('takes a whole link’s encoding where that is not the default', async () => {
+  it('takes a whole link’s encoding where that is neither the page’s nor the one the links above carry', async () => {
     expect(DEFAULT_ENCODING, 'precondition: unary is not the default encoding').not.toBe('unary')
     expect(encodingShown(), 'precondition: the page is on binary').toBe('binary')
     expect(view.state.doc.toString()).toBe(LINKED)

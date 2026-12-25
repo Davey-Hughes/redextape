@@ -2,15 +2,19 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { KeyBinding } from '@codemirror/view'
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
+import { compile, initSync, type Session } from '../../../pkg/redextape_wasm.js'
 import { CYCLE } from '../../src/arrangements'
 import { switchKey, tabKeymap } from '../../src/editor-tab'
-import { EXAMPLE_ENCODINGS } from '../../src/examples'
+import { DEFAULT_ENCODING, EXAMPLE_ENCODINGS, FIRST_LOAD } from '../../src/examples'
 import { HEADER_ORDER, KIND_WORD, MOVE_DIRECTIONS } from '../../src/layout'
 import { LINK_KEY } from '../../src/link-wiring'
 import { navKeymap } from '../../src/lsp-nav'
 import { CURRYING_MODES, CURRYING_NAME, CURRYING_SETTING } from '../../src/lsp-protocol'
 import { PROGRAM_STORAGE_KEY, type StoredProgram, serializeProgram } from '../../src/program-store'
+import { TM_RADIUS } from '../../src/protocol'
+import { StateIndex } from '../../src/state-table'
+import type { SymbolicTapeKind, TmProgram, TmState } from '../../src/types'
 import { HINT_ROWS, PREFIX, PREFIX_LABEL, VIEW_KEYS } from '../../src/view-keys'
 import { REMOVED_HELP_WORDS } from '../removed-wording'
 import { readRelative } from './read-fixture'
@@ -19,12 +23,19 @@ import { readRelative } from './read-fixture'
 const PAGES = ['about', 'help', 'licences', 'privacy'] as const
 const html = (name: string): string => readRelative(`../../${name}.html`)
 
-/** An element of the help page as a reader has it, `<tag id>`: its tags gone, and each run of white space one space. */
-const prose = (id: string, tag = 'p'): string =>
-  (new RegExp(`<${tag} id="${id}">([\\s\\S]*?)</${tag}>`).exec(html('help'))?.[1] ?? '')
+/** What the help page has between an element's tags, `<tag id>`. */
+const inner = (id: string, tag = 'p'): string =>
+  new RegExp(`<${tag} id="${id}">([\\s\\S]*?)</${tag}>`).exec(html('help'))?.[1] ?? ''
+
+/** `markup` as a reader has it: its tags gone, and each run of white space one space. */
+const read = (markup: string): string =>
+  markup
     .replace(/<[^>]+>/g, '')
     .replace(/\s+/g, ' ')
     .trim()
+
+/** An element of the help page as a reader has it. */
+const prose = (id: string, tag = 'p'): string => read(inner(id, tag))
 
 /**
  * The `data-key` of every row in `#id`'s table on `page`.
@@ -226,6 +237,97 @@ describe('the help page', () => {
     const words = Object.values(KIND_WORD)
     const named = [...sentence.matchAll(/[^\s,.]+/g)].map((m) => m[0]).filter((w) => words.includes(w))
     expect(named).toEqual(['source', 'λ', 'rxm', 'clif', 'llvm', 'asm'])
+  })
+})
+
+describe('the help page’s Turing machine section', () => {
+  /** The machine a first visit opens on, and its tapes before the first step. */
+  let machine: TmProgram
+  let start: TmState
+
+  beforeAll(() => {
+    initSync({ module: readFileSync(fileURLToPath(new URL('../../../pkg/redextape_wasm_bg.wasm', import.meta.url))) })
+    const { session } = compile(FIRST_LOAD.text, DEFAULT_ENCODING) as { session: Session | null }
+    if (session === null) throw new Error('no session for the first-load example')
+    machine = session.tmProgram() as TmProgram
+    start = session.tmState(1) as TmState
+    session.free()
+  })
+
+  const named = (kind: SymbolicTapeKind) => (machine.symbolic ?? []).filter((t) => t.kind === kind).map((t) => t.name)
+  const bold = (id: string) => [...inner(id).matchAll(/<strong>([^<]+)<\/strong>/g)].map((m) => m[1])
+
+  it('says what the regs row is, naming its result as the machine does', () => {
+    expect(named('register')).toContain('rr')
+    expect(bold('tm-regs')).toEqual(['regs', 'rr'])
+    expect(prose('tm-regs')).toContain('each cell in it is a tape of its own, with one cell')
+    expect(prose('tm-regs')).toContain('An outlined cell in this row was written by the step that led here.')
+    expect(prose('tm-regs')).toContain(
+      'A number too long for its cell is cut, and resting the pointer on it shows it whole.',
+    )
+    expect(prose('tm-regs')).toContain('on as many lines as they need')
+    expect(prose('tm-regs')).toContain('Past five lines, the row scrolls up and down.')
+  })
+
+  it('names the rows under it in the machine’s order, then the counts of two of them, then the shared one', () => {
+    expect(bold('tm-tapes')).toEqual([...named('cells'), ...named('count'), 'shared'])
+    expect(prose('tm-tapes')).toContain(`At the start of regs, after rr, ${named('count')[0]} counts`)
+    expect(prose('tm-tapes')).toContain(
+      `A register more than ${TM_RADIUS} cells from the outline there shows no number`,
+    )
+  })
+
+  it('shows each sign a tape starts with that is no number', () => {
+    const signs = start.window.flatMap((w) => w.split(' ')).filter((c) => !/^-?\d+$/.test(c))
+    const shown = ['tm-regs', 'tm-tapes'].flatMap((id) => [...inner(id).matchAll(/<code>([^<]+)<\/code>/g)])
+    expect(shown.map((m) => m[1])).toEqual([...new Set(signs)])
+  })
+
+  it('quotes rules a first visit has on the screen, column by column', () => {
+    const quoted = [...inner('tm-rules').matchAll(/<code>([^<]+)<\/code> <code>([^<]+)<\/code>/g)].map((m) => [
+      m[1],
+      m[2],
+    ])
+    expect(quoted.flat(), 'each quoted column stands in such a pair').toEqual(
+      [...inner('tm-rules').matchAll(/<code>([^<]+)<\/code>/g)].map((m) => m[1]),
+    )
+    const index = new StateIndex(machine)
+    const rules = Array.from({ length: index.rowCount }, (_, i) => index.row(i)).flatMap((row) => {
+      if (row?.kind !== 'line' || row.next === null) return []
+      return [[row.condition, row.does, `goto ${machine.states[row.next]?.name}`].filter((column) => column)]
+    })
+    expect(quoted.length).toBeGreaterThan(0)
+    expect(rules).toEqual(expect.arrayContaining(quoted))
+  })
+
+  it('explains each sign a unary or binary rule is drawn with that is no character of a tape', () => {
+    const { session } = compile(FIRST_LOAD.text, 'binary') as { session: Session | null }
+    if (session === null) throw new Error('no session under binary')
+    const { states } = session.tmProgram() as TmProgram
+    session.free()
+    const rules = states.flatMap((s) => s.rules).filter((r) => 'moves' in r)
+    for (const part of ['read', 'write'] as const) {
+      expect(
+        rules.some((r) => r[part].includes(null)),
+        `precondition: a \`*\` to ${part}`,
+      ).toBe(true)
+    }
+    const explained = new Set([...inner('tm-strict').matchAll(/<code>([^<]+)<\/code>/g)].map((m) => m[1]))
+    expect(explained).toEqual(new Set(['*', ...rules.flatMap((r) => r.moves)]))
+    expect(prose('tm-strict')).toContain(
+      'A * to find is any character, and a * to write leaves the cell as it is. L, R and S are left, right and stay.',
+    )
+  })
+
+  /** The symbolic machine has neither, so a reader told of them anywhere else would look for what is not there. */
+  it('says little-endian and tape field of the unary and binary machines alone', () => {
+    const strict = prose('tm-strict')
+    const from = strict.indexOf('Unary and binary are stricter')
+    expect(from, 'where the paragraph turns to the two').toBeGreaterThan(-1)
+    for (const words of ['little-endian', 'tape field', 'REG']) {
+      expect(strict.indexOf(words), words).toBeGreaterThan(from)
+      expect(read(html('help').replace(inner('tm-strict'), '')), 'the rest of the page').not.toContain(words)
+    }
   })
 })
 

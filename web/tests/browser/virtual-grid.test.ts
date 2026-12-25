@@ -315,6 +315,30 @@ describe('a virtual grid', () => {
     expect(made.grid.following).toBe(true)
   })
 
+  it('goes back to the top on reset, though its rows were laid out again while its panel was closed', () => {
+    const made = make(1000)
+    made.grid.el.scrollTop = 4800
+    made.grid.draw()
+    made.set({ open: false })
+    made.grid.renumber((row) => row * 2)
+    made.grid.reset()
+    made.set({ open: true })
+    made.grid.draw()
+    expect(made.grid.el.scrollTop).toBe(0)
+  })
+
+  it('stays at the top after reset, though its rows are laid out again before its panel opens', () => {
+    const made = make(1000)
+    made.grid.el.scrollTop = 4800
+    made.grid.draw()
+    made.set({ open: false })
+    made.grid.reset()
+    made.grid.renumber((row) => row)
+    made.set({ open: true })
+    made.grid.draw()
+    expect(made.grid.el.scrollTop).toBe(0)
+  })
+
   it('reads no scroll as the user’s while its panel is closed', async () => {
     const made = make(1000)
     made.set({ follow: 500 })

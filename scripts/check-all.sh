@@ -30,8 +30,8 @@
 # invariant below, so "full gate" would quietly stop meaning full, and it would be a script nobody
 # runs. The browser leg covers what nothing else can: the wasm32 rows below check that the crates
 # BUILD for wasm32, while `#[wasm_bindgen]`'s generated glue and `serde-wasm-bindgen`'s marshalling
-# only execute in a browser. `session.rs` is natively tested precisely so logic lives outside that
-# shell — which means a wasm-bindgen or serde-wasm-bindgen bump can break the boundary with every
+# only execute in a browser. `session.rs` and `tm_leg.rs` are natively tested precisely so logic lives outside
+# that shell — which means a wasm-bindgen or serde-wasm-bindgen bump can break the boundary with every
 # other leg green.
 #
 # This gate runs the FAST test tier only. The slow tier (exhaustive sweeps, marked

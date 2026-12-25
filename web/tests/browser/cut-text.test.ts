@@ -7,6 +7,7 @@ import { ROW_HEIGHT } from '../../src/state-table'
 import { TmPane } from '../../src/tm-pane'
 import type { LlvmListing, TmProgram } from '../../src/types'
 import { OVERSCAN } from '../../src/virtual-grid'
+import { SUM_FRAMES, SYMBOLIC_SUM, tapeNamesOf } from '../node/tm-machines'
 import { controlState, frames, hearLoops, inertEvents, menuOf, moreOf, pick, until } from './harness'
 import {
   type Counts,
@@ -20,14 +21,16 @@ import {
   type View,
   whole,
 } from './machine-views'
+import { mountTmFixture } from './tm-fixture'
 
 /**
  * A CUT TEXT READS WHOLE IN THE BROWSER'S TOOLTIP WHILE THE POINTER RESTS ON IT, AND ONLY WHILE IT IS CUT (the cut-text
  * tooltips design, `cut-text.ts`): a value, a panel's name and a listing row in an rxm view and a clif view built by
- * hand, a coloured row of a clif view's listing and of an llvm view's, and an accept state in a TM view's rule table. A
- * frame and a heap line go on below rather than cut (`machine-room.test.ts`). A tooltip cannot be seen from here, so
- * each case reads the `title` a real hover leaves, and first holds the text cut or whole, so that no case passes
- * because a text happened to fit. A view built by hand has no app to add the watcher, so this file adds it.
+ * hand, a coloured row of a clif view's listing and of an llvm view's, and an accept state in a TM view's rule table
+ * and a register's name on its tapes. A frame and a heap line go on below rather than cut (`machine-room.test.ts`). A
+ * tooltip cannot be seen from here, so each case reads the `title` a real hover leaves, and first holds the text cut or
+ * whole, so that no case passes because a text happened to fit. A view built by hand has no app to add the watcher, so
+ * this file adds it.
  */
 
 loadViews()
@@ -378,6 +381,7 @@ const ACCEPTS: TmProgram = {
   start: 0,
   listing: [],
   labels: [],
+  symbolic: null,
 }
 
 describe('in the TM rule table', () => {
@@ -404,6 +408,24 @@ describe('in the TM rule table', () => {
     expect(c.scrollWidth, 'precondition: its ` · accept` runs past its box').toBeGreaterThan(c.clientWidth)
     await hover(c, 2)
     expect(c.title, 'the accept state').toBe(name)
+  })
+})
+
+describe('on the TM tapes', () => {
+  it('gives a register’s name its tooltip where its cell cuts it, and none where the cell shows it whole', async () => {
+    const { host, pane } = mountTmFixture(SYMBOLIC_SUM, tapeNamesOf(SYMBOLIC_SUM), { width: 90, height: 600 })
+    pane.render(SUM_FRAMES[0] ?? null, controlState(true, 'step 0 of 4'), null)
+    await frames()
+    const name = [...host.querySelectorAll<HTMLElement>('.reg-name')].find((e) => e.textContent === 'pairs')
+    if (name === undefined) throw new Error('no cell is named pairs')
+    expect(whole(name), 'precondition: pairs is cut at 90 px').toBe(false)
+    await hover(name, 2)
+    expect(name.title).toBe('pairs')
+    await userEvent.hover(host.querySelector('.tape-label') as HTMLElement)
+    await resize(host, 320)
+    expect(whole(name), 'precondition: pairs is whole at 320 px').toBe(true)
+    await hover(name, 2)
+    expect(name.hasAttribute('title'), 'at 320 px, the name has a tooltip').toBe(false)
   })
 })
 

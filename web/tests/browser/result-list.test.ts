@@ -990,6 +990,7 @@ const HALTED: TmProgram = {
   start: 0,
   listing: [],
   labels: [],
+  symbolic: null,
 }
 
 describe('a TM view built by hand', () => {

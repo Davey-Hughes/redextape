@@ -41,27 +41,26 @@
           again from step 0. Play goes on past the step cap while a view shows the run; <strong>▶</strong> and
           <strong>⏭</strong> stop at it, <strong>continue</strong> takes the run further, and <strong>⏭</strong>
           pressed again stops where the run has got to. At the last step of a run that ends with a number, a Bool or a
-          list, the TM, rxm, clif and asm views mark the result with a tinted box and the word result: the first field
-          of the REG tape, the register rr, the value main returns and the register rax, which the rxm, clif and asm
-          views show whole in their first row. For a list, that is its pointer, and the cells the list reaches are
-          tinted and edged too: the rxm, clif and asm heaps light every one the frame holds, as one box where they sit
-          together, and say how many more there are; the TM view boxes them on the HEAP tape where its window shows
-          them. A tuple is kept as the list of its parts, so it is marked and its cells tinted as a list's are, and the
-          results line writes it in parentheses, (1, [2]). The λ view marks the term the same way: round it on one line,
-          with the word after it when the line has room for it, or as one tinted block when it runs over several, the
-          word after its first row, which has room for it wherever the view shows eleven columns. A character is marked
-          as a number is, and a string as the list of its characters is. The results line at the foot of the page writes
+          list, the TM, rxm, clif and asm views mark the result with a tinted box and the word result: the register
+          rr in the TM view and in the rxm view, the value main returns in the clif view, and the register rax in the
+          asm view. The rxm, clif and asm views show it whole in their first row. For a list, it is the list's pointer,
+          and the cells the list reaches are tinted and edged too: the rxm, clif and asm heaps light every one the frame
+          holds, as one box where they sit together, and say how many more there are; the TM view boxes them on the heap
+          tape where its window shows them. A tuple is kept as the list of its parts, so it is marked and its cells
+          tinted as a list's are, and the results line writes it in parentheses, (1, [2]). The λ view marks the term the
+          same way: round it on one line, with the word after it when the line has room for it, or as one tinted block
+          when it runs over several, the word after its first row, which has room for it wherever the view shows eleven
+          columns. A character is marked as a number is, and a string as the list of its characters is. The results line
+          at the foot of the page writes
           them as 'a' and "hi", while the registers, heaps, tapes and the λ-term still show their code points. An Int
-          does not look the same in every view: the TM's tapes hold n as 2n, or as -2n - 1 when it is negative, so a
-          result of -5 is 9 there. The rxm view writes -5, while the clif view and the asm view's heap write the
-          unsigned 64-bit number with the same bits, 18446744073709551611, and the asm view's registers write those
-          bits in hex. The results line gives a function's value as &lt;fn&gt;, or [&lt;fn&gt;, &lt;fn&gt;] for a list of two, for every
-          leg; in an rxML program it is &lt;fun&gt;. At the end of such a run each view marks it as it marks a number, the
-          term, the first field of the REG tape, rr, the value main returns and rax, and tints none of the heap cells it
-          reaches, as &lt;fn&gt; shows nothing of them. A run that ends with () or with a value too large to print has
-          no mark. A TM view's ⋯ menu chooses the encoding, unary or binary, for the whole program. Under the binary
-          encoding the TM view's status line adds little-endian when it has room: a field's leftmost cell is its least
-          significant digit.
+          does not look the same in every view: a result of -5 is -5 in the rxm view and in the TM view as a first visit
+          shows it (see <a href="#tm-view">The TM view</a>), while the clif view and the asm view's heap write the
+          unsigned 64-bit number with the same bits, 18446744073709551611, and the asm view's registers write those bits
+          in hex. The results line gives a
+          function's value as &lt;fn&gt;, or [&lt;fn&gt;, &lt;fn&gt;] for a list of two, for every leg; in an rxML
+          program it is &lt;fun&gt;. At the end of such a run each view marks it as it marks a number, the term, rr, the
+          value main returns and rax, and tints none of the heap cells it reaches, as &lt;fn&gt; shows nothing of them. A
+          run that ends with () or with a value too large to print has no mark.
         </li>
         <li id="functions">
           For an rxML program, the source view's ⋯ menu also has <strong>functions</strong>. Under
@@ -124,6 +123,49 @@
           leaving the editor.
         </li>
       </ol>
+
+      <h2 id="tm-view">The TM view</h2>
+      <p id="tm-regs">
+        A Turing machine works on tapes of cells, one step at a time. The one a first visit opens on is called symbolic.
+        A cell of it holds a whole number, or is empty and shows <code>_</code>. The row at the top,
+        <strong>regs</strong>, puts many short tapes side by side, on as many lines as they need: each cell in it is a
+        tape of its own, with one cell, and has the tape's name above it. Most are the program's registers, the numbers
+        it is working on, and the answer ends up in <strong>rr</strong>. An outlined cell in this row was written by the
+        step that led here. A number too long for its cell is cut, and resting the pointer on it shows it whole. Past
+        five lines, the row scrolls up and down.
+      </p>
+      <p id="tm-tapes">
+        Every other tape has a row to itself, and the outline there is round the cell the machine is at.
+        <strong>work</strong> holds a number set aside for a moment, and <strong>stack</strong> the calls that have not
+        returned yet. <strong>heap</strong> holds lists and other values made of parts, as pairs of cells, one pair for
+        each item of a list. <strong>box</strong> starts with a <code>#</code> and then holds variables that can change
+        and that a function uses from outside itself. At the start of regs, after rr, <strong>pairs</strong> counts the
+        pairs on heap and <strong>boxes</strong> the variables on box. A machine can have only so many tapes, so a
+        program with a great many registers keeps some of them together on one, the row <strong>shared</strong>, drawn
+        as regs is, each with its name above it. A register more than 40 cells from the outline there shows no number
+        until the machine comes nearer.
+      </p>
+      <p id="tm-rules">
+        The machine is always in one state, its place in the program, and the rules say what it does there. A symbolic
+        machine's list has a line for each rule, the first beside its state's name: what must hold for the rule to
+        apply, if anything, then what it writes and which tapes it moves on, then the state it goes to.
+        <code>r1 := r8 + r9</code> <code>goto pc10</code> puts r8 plus r9 in r1 and goes to state pc10, and
+        <code>if r3 == 0</code> <code>goto pc17</code> goes to state pc17, but only when r3 is 0. State pc10 is where
+        the instruction the rxm view lists as pc10 starts. With <strong>compact</strong> off, in the view's ⋯ menu,
+        each part of a rule has a line of its own.
+      </p>
+      <p id="tm-strict">
+        A TM view's ⋯ menu chooses the encoding, unary, binary or symbolic, for the whole program. Unary and binary are
+        stricter machines: a cell holds one character, so a number takes a run of cells, called a tape field, and adding
+        two numbers takes many steps. Unary writes a number as that many 1s, and binary writes it in 0s and 1s. A rule
+        there lists the character to find on each tape, the one to write, which way to move, and the next state. A
+        <code>*</code> to find is any character, and a <code>*</code> to write leaves the cell as it is.
+        <code>L</code>, <code>R</code> and <code>S</code> are left, right and stay. The registers are the fields of one
+        tape, REG, with rr first. An Int n is written as 2n, or as -2n - 1 when it is negative, so -5 is 9 there. The
+        view's <strong>width</strong> box sets how many cells a field has; left empty, the page picks a width that fits.
+        A number too big for its field stops the run. Where a binary run's result is marked, the status line adds
+        little-endian when it has room: a field's digits read from right to left.
+      </p>
 
       <h2>Keys in the source editor</h2>
       <table id="editor-keys">

@@ -736,7 +736,7 @@ jobs:
   # `rust`'s wasm legs prove the crates BUILD for wasm32. They cannot prove the boundary WORKS:
   # `#[wasm_bindgen]`'s generated glue and `serde-wasm-bindgen`'s marshalling only execute in a
   # browser, and `redextape-wasm` is deliberately structured so that every branch lives in
-  # `session.rs` and is tested natively — which means a wasm-bindgen or serde-wasm-bindgen bump can
+  # `session.rs` or `tm_leg.rs` and is tested natively — which means a wasm-bindgen or serde-wasm-bindgen bump can
   # change what actually crosses the boundary with every other job in this file green. The wire shape
   # `web/` codes against is asserted here and nowhere else.
   #

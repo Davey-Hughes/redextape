@@ -17,11 +17,11 @@ localStorage.setItem(
 )
 
 describe('a stored program under an encoding the build does not offer', () => {
-  it('is set aside for sum_to(5) under binary, with nothing said', async () => {
+  it('is set aside for sum_to(5) under symbolic, with nothing said', async () => {
     document.body.innerHTML = SHELL
     const view: EditorView = await (await import('../../src/main')).ready
     expect(view.state.doc.toString()).toBe(FIRST_LOAD.text)
-    expect(encodingShown()).toBe('binary')
+    expect(encodingShown()).toBe('symbolic')
     await until(stateIdle, 'the first compile')
     expect(document.querySelector<HTMLElement>('#notice')?.hidden).toBe(true)
   })

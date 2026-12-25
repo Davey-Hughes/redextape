@@ -10,6 +10,7 @@ import {
   LAMBDA_KEY,
   legOfKey,
   rxmKeyOf,
+  SYMBOLIC,
   tmEncodingOfKey,
 } from '../../src/flag-keys'
 
@@ -23,6 +24,7 @@ describe('flag-keys', () => {
     expect(defaultTmKey('unary', null)).toBe('tm:0:unary:auto')
     expect(defaultTmKey('binary', null)).toBe('tm:0:binary:auto')
     expect(defaultTmKey('binary', 8)).toBe('tm:0:binary:8')
+    for (const width of [null, 8]) expect(defaultTmKey(SYMBOLIC, width), `width ${width}`).toBe('tm:0:symbolic:auto')
     expect(defaultClifKey('as-built')).toBe('clif:0:none')
     expect(defaultClifKey('optimized')).toBe('clif:0:speed')
     expect(defaultAsmKey({ emitter: 'clif', target: 'x86-64', listing: 'as-built' })).toBe('asm:0:none:x86-64')
@@ -84,6 +86,7 @@ describe('flag-keys', () => {
     expect(flagsLineForTm('unary', null)).toBe('--encoding unary')
     expect(flagsLineForTm('binary', null)).toBe('--encoding binary')
     expect(flagsLineForTm('binary', 8)).toBe('--encoding binary --field-width 8')
+    for (const width of [null, 8]) expect(flagsLineForTm(SYMBOLIC, width), `width ${width}`).toBe('--encoding symbolic')
     expect(flagsLineForClif('as-built')).toBe('--cranelift-opt none')
     expect(flagsLineForClif('optimized')).toBe('--cranelift-opt speed')
     expect(flagsLineForAsm({ emitter: 'clif', target: 'x86-64', listing: 'as-built' })).toBe(

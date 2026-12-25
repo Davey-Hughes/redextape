@@ -329,6 +329,7 @@ describe('text that measures differently after the level is laid out', () => {
     start: 0,
     listing: ['s', 't'],
     labels: [],
+    symbolic: null,
   }
   let host: HTMLElement
   const shortLevel = () => host.querySelector('.local-level') as HTMLElement

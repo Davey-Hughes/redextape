@@ -2,7 +2,14 @@ import type { EditorView } from '@codemirror/view'
 import { describe, expect, it, vi } from 'vitest'
 import { type AsmState, DEFAULT_ASM_CONFIG } from '../../src/asm-view'
 import { createDraw } from '../../src/draw'
-import { DEFAULT_RXM_KEY, defaultAsmKey, defaultClifKey, defaultTmKey, LAMBDA_KEY } from '../../src/flag-keys'
+import {
+  DEFAULT_RXM_KEY,
+  defaultAsmKey,
+  defaultClifKey,
+  defaultTmKey,
+  LAMBDA_KEY,
+  type LegKey,
+} from '../../src/flag-keys'
 import { createHeadReporter, type HeadOf } from '../../src/head-report'
 import { LambdaTrees } from '../../src/lambda-trees'
 import { LEGS } from '../../src/legs'
@@ -12,7 +19,7 @@ import { LlvmIr } from '../../src/llvm-ir'
 import type { LlvmShown } from '../../src/llvm-view'
 import { PaneCollection } from '../../src/panes'
 import { createPlayer } from '../../src/player'
-import type { FramesReply, RecordEnd, RunReply } from '../../src/protocol'
+import type { FramesReply, Leg, RecordEnd, RunReply } from '../../src/protocol'
 import {
   ASM_ABSENT,
   CLIF_ABSENT,
@@ -90,6 +97,8 @@ import { wireOf } from './tree-fixture'
 const TM_KEY = defaultTmKey('unary', null)
 const CLIF_KEY = defaultClifKey('as-built')
 const ASM_KEY = defaultAsmKey(DEFAULT_ASM_CONFIG)
+/** The key `freshSession` has `leg` under. */
+const keyOf = (leg: Leg): LegKey => (leg === 'tm' ? TM_KEY : defaultLegKey(leg))
 
 /** The program's session with every leg and nothing compiled yet, exactly as `main.ts` builds it. */
 function freshSession(): Session {
@@ -332,7 +341,7 @@ describe('a `clif-listing` reply with no listing', () => {
     const { replies } = driver(entry)
     const run = vi.fn()
     const positions = new LinkPositions({
-      legOf: (l) => entry.leg(defaultLegKey(l)) as LegState<unknown>,
+      legOf: (l) => entry.leg(keyOf(l)) as LegState<unknown>,
       run,
       awaitingRun: () => false,
       short: () => undefined,
@@ -857,7 +866,7 @@ describe('a recording chunk redraws once per frame', () => {
     return {
       q,
       send: (r: RunReply) => d.replies.onReply(r),
-      leg: () => entry.leg(defaultLegKey(leg)) as LegState<unknown>,
+      leg: () => entry.leg(keyOf(leg)) as LegState<unknown>,
       drawn: d.drawn,
     }
   }
@@ -1304,7 +1313,7 @@ describe('the `compiled` arm sets `total` and `totalCapped`', () => {
 
     const kept = Object.fromEntries(
       LEGS.map((leg) => {
-        const s = entry.leg(defaultLegKey(leg))
+        const s = entry.leg(keyOf(leg))
         return [leg, { total: s.total, totalCapped: s.totalCapped }]
       }),
     )

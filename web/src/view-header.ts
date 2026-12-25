@@ -197,9 +197,15 @@ export type ViewMenu = {
    * Add a display setting that is on or off at the menu's end, built as "expand all" is, and mount `⋯` if it was not.
    * For a setting the view can read only once its own constructor has run: a `MachineViewChrome` view's, whose menu
    * the chrome builds before the view's fields exist. Opening the menu puts the check in step with `check.on()`; the
-   * `sync` returned does it at once, for a setting that can change from elsewhere while the menu is open.
+   * `sync` returned does it at once, for a setting that can change from elsewhere while the menu is open. `visible` is
+   * `addGroup`'s.
    */
-  addCheck(className: string, label: string, check: DisplayCheck): { readonly sync: () => void }
+  addCheck(
+    className: string,
+    label: string,
+    check: DisplayCheck,
+    visible?: () => boolean,
+  ): { readonly sync: () => void }
   /**
    * Add a mutually exclusive setting group at the menu's end, optionally gated by `visible` so inapplicable groups
    * leave the DOM when the view's config changes.
@@ -675,6 +681,17 @@ export function viewMenu(actions: HTMLElement, opts: ViewMenuOptions): ViewMenu 
   // in `actions` before the view appends anything of its own, so a view with settings prepends its actions.
   if (fmt !== null || displayItems.length > 0) sync()
 
+  /** An item added after the menu was built: mounted now, and again at each `sync`, which can show or hide it. */
+  const mounted = (added: { readonly sync: () => void }): { readonly sync: () => void } => {
+    sync()
+    return {
+      sync() {
+        added.sync()
+        sync()
+      },
+    }
+  }
+
   return {
     sync,
     setLayout(nextClose: boolean, nextTiled: boolean): void {
@@ -683,22 +700,12 @@ export function viewMenu(actions: HTMLElement, opts: ViewMenuOptions): ViewMenu 
       tiled = nextTiled
       sync()
     },
-    addCheck(className: string, label: string, check: DisplayCheck): { readonly sync: () => void } {
+    addCheck(className, label, check, visible) {
       const added = checkItem(className, label, check)
       syncs.push(added.sync)
-      displayItems.push({ el: added.el })
-      sync()
-      return { sync: added.sync }
+      displayItems.push({ el: added.el, ...(visible === undefined ? {} : { visible }) })
+      return mounted(added)
     },
-    addGroup(g: DisplayGroup, visible?: () => boolean): { readonly sync: () => void } {
-      const added = addGroupItem(g, visible)
-      sync()
-      return {
-        sync() {
-          added.sync()
-          sync()
-        },
-      }
-    },
+    addGroup: (g, visible) => mounted(addGroupItem(g, visible)),
   }
 }

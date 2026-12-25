@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import init, { compile } from '../../../pkg/redextape_wasm.js'
-import { defaultTmKey, LAMBDA_KEY } from '../../src/flag-keys'
+import mapFoldMl from '../../src/examples/map-fold.rxml?raw'
+import { defaultTmKey, flagsLineForTm, LAMBDA_KEY, SYMBOLIC } from '../../src/flag-keys'
 import { History } from '../../src/history'
+import type { LanguageId } from '../../src/lsp-protocol'
 import type { RunReply } from '../../src/protocol'
 import { FRAME_BYTES, HISTORY_BYTES, lambdaFrameBytes, TM_RADIUS, tmFrameBytes } from '../../src/protocol'
 import { SessionClient } from '../../src/session-client'
@@ -17,7 +19,7 @@ import { heapNow, mean, requireHeapHarness } from './probe-fixture'
  * measurement (a zero delta, a run that recorded nothing, a reading in the wrong units). None of them pins a
  * measured figure: a probe that failed the build the first time a browser update moved a heap reading two percent
  * would be retired within a week. The console output IS the deliverable, and `HISTORY_BYTES`'s doc in
- * `protocol.ts` records the first case's figures.
+ * `protocol.ts` records the first case's λ and unary figures.
  *
  * THE HARNESS IS `frame-cost.test.ts`'s, SHARED THROUGH `probe-fixture.ts`, AND WHAT IT NEEDS IS NOT
  * RE-DERIVED HERE: `frame-cost.test.ts` has why a heap reading is taken after a forced collection, and
@@ -32,7 +34,7 @@ import { heapNow, mean, requireHeapHarness } from './probe-fixture'
 const HEAP = 'its figures are V8 heap bytes, read through performance.memory and gc, which only Chromium gives a page'
 
 /**
- * THE ONE PROGRAM THIS FILE RUNS.
+ * THE PROGRAM EVERY ROUND RUNS BUT THE SYMBOLIC MACHINE'S.
  *
  * IT IS THIS ONE BECAUSE ITS TM LEG ACTUALLY FILLS THE RING. The measurement is about what
  * `HISTORY_BYTES` costs when it is spent, and almost no program spends it. This one fills the
@@ -42,6 +44,18 @@ const HEAP = 'its figures are V8 heap bytes, read through performance.memory and
 const MAP =
   'fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } fn add1(x) { x + 1 } [3, 1, 2, 4].map(add1)'
 
+/** What a round runs: a program, and the machine its TM leg is. */
+type Program = { src: string; language: LanguageId; encoding: string }
+
+const UNARY_MAP: Program = { src: MAP, language: 'redextape', encoding: 'unary' }
+
+/**
+ * An example whose symbolic machine has `MAX_TAPES` tapes, the most one is built with, so the most strings a frame. Its
+ * whole run fits in the ring, and what a frame costs does not depend on a full one. **ITS RATIO IS NOT THE HIGHEST A
+ * SYMBOLIC RUN HAS**: a frame has a fixed cost past what it is charged, which this many tapes hide.
+ */
+const SYMBOLIC_MAP_FOLD: Program = { src: mapFoldMl, language: 'redextape_ml', encoding: SYMBOLIC }
+
 /** One session's retained history, and what the ring was told each frame cost. */
 type Rings = {
   lambda: History<LambdaState> | null
@@ -49,6 +63,8 @@ type Rings = {
   /** Bytes the sizers charged, summed over every frame PUSHED — the units `HISTORY_BYTES` is spent in. */
   accounted: { lambda: number; tm: number }
   frames: { lambda: number; tm: number }
+  /** The tapes of a TM frame, which say which machine was recorded. */
+  tapes: number
 }
 
 /** A round's loaded session, and the one way to give its memory back. */
@@ -57,12 +73,12 @@ type Loaded = {
   release(): void
 }
 
-/** What a round's session retains: which legs. */
-type Slot = { legs: { lambda: boolean; tm: boolean } }
+/** What a round's session runs, and which legs of it are retained. */
+type Slot = { program: Program; legs: { lambda: boolean; tm: boolean } }
 
 /**
- * Give the slot a worker of its own, which a round ends, run `MAP` on it, and retain the frames for the legs `legs`
- * names — through a REAL `SessionClient`, the REAL `session-worker.ts`, and the REAL `History`, sized and pushed
+ * Give the slot a worker of its own, which a round ends, run its program on it, and retain the frames for the legs
+ * `legs` names — through a REAL `SessionClient`, the REAL `session-worker.ts`, and the REAL `History`, sized and pushed
  * exactly as `replies.ts`'s `onReply` does it.
  *
  * A LEG THE SLOT DOES NOT NAME IS RECEIVED AND DROPPED, so a slot naming one leg retains one ring of that frame
@@ -75,6 +91,7 @@ function record(slot: Slot): { rings: Rings; done: Promise<void>; worker: Worker
     tm: slot.legs.tm ? new History<TmState>(HISTORY_BYTES) : null,
     accounted: { lambda: 0, tm: 0 },
     frames: { lambda: 0, tm: 0 },
+    tapes: 0,
   }
   let settle: (() => void) | null = null
   const done = new Promise<void>((resolve) => {
@@ -90,8 +107,10 @@ function record(slot: Slot): { rings: Rings; done: Promise<void>; worker: Worker
     const bytes = tmFrameBytes(f)
     rings.frames.tm += 1
     rings.accounted.tm += bytes
+    rings.tapes = f.window.length
     rings.tm?.push(f, bytes)
   }
+  const { src, language, encoding } = slot.program
   const worker = new Worker(new URL('../../src/session-worker.ts', import.meta.url), { type: 'module' })
   const client = new SessionClient(
     worker,
@@ -99,7 +118,7 @@ function record(slot: Slot): { rings: Rings; done: Promise<void>; worker: Worker
       // STEP 0 COMES ON `compiled`, the chunks record on from step 1, and `onReply` keeps both.
       if (r.kind === 'compiled') {
         const lambdaFirst = r.first[LAMBDA_KEY] as LambdaState | null | undefined
-        const tmFirst = r.first[defaultTmKey('unary', null)] as TmState | null | undefined
+        const tmFirst = r.first[defaultTmKey(encoding, null)] as TmState | null | undefined
         if (lambdaFirst !== null && lambdaFirst !== undefined) keepLambda(lambdaFirst)
         if (tmFirst !== null && tmFirst !== undefined) keepTm(tmFirst)
       } else if (r.kind === 'frames' && r.leg === 'lambda') {
@@ -114,14 +133,15 @@ function record(slot: Slot): { rings: Rings; done: Promise<void>; worker: Worker
     },
     noRepaint,
   )
-  client.request(client.supersede(), MAP, [
+  const wants = [
     { view: 'rxm', flags: '' },
-    { view: 'tm', flags: '--encoding unary' },
-  ])
+    { view: 'tm', flags: flagsLineForTm(encoding, null) },
+  ] as const
+  client.request(client.supersede(), src, wants, language)
   return { rings, done, worker }
 }
 
-/** Run `MAP` in a worker of its own, retaining what `slot` names, and resolve once the run has finished. */
+/** Run `slot`'s program in a worker of its own, retaining what `slot` names, and resolve once the run has finished. */
 async function load(slot: Slot): Promise<Loaded> {
   const { rings, done, worker } = record(slot)
   await done
@@ -132,18 +152,20 @@ describe('session memory', () => {
   /**
    * WHAT THE KNOB'S UNITS ARE ACTUALLY WORTH. `HISTORY_BYTES` is spent in `lambdaFrameBytes` and
    * `tmFrameBytes`, and neither is retained heap — they are the ring's own accounting. This measures
-   * the exchange rate, one leg at a time, because the two legs do not share one.
+   * the exchange rate, one leg at a time, because the two legs do not share one, and nor do a character machine's
+   * frames, of five long strings, and a symbolic machine's, of a short one a register.
    *
    * ONE LEG PER ROUND AND THE OTHER DISCARDED, so each figure is that leg's ring and nothing else.
-   * Both arms still run the whole program in the worker; only the retention differs.
+   * Every arm still runs its whole program in the worker; only the retention differs.
    */
   it('measures what a leg of history really costs against what the ring charged it', {
     timeout: 300_000,
   }, async (ctx) => {
     chromiumOnly(ctx, HEAP)
     const collect = requireHeapHarness()
-    const LAMBDA_ONLY: Slot = { legs: { lambda: true, tm: false } }
-    const TM_ONLY: Slot = { legs: { lambda: false, tm: true } }
+    const LAMBDA_ONLY: Slot = { program: UNARY_MAP, legs: { lambda: true, tm: false } }
+    const TM_ONLY: Slot = { program: UNARY_MAP, legs: { lambda: false, tm: true } }
+    const SYMBOLIC_ONLY: Slot = { program: SYMBOLIC_MAP_FOLD, legs: { lambda: false, tm: true } }
 
     // HELD IN THIS OUTER SCOPE, `frame-cost.test.ts`'s rule for its reason: nothing measured may be collectable
     // before the reading that depends on it being alive. BUT RELEASED BETWEEN ROUNDS RATHER THAN ACCUMULATED, so that
@@ -157,7 +179,7 @@ describe('session memory', () => {
       held?.release()
       held = null
     }
-    const round = async (slot: Slot): Promise<{ real: number; accounted: number; kept: number }> => {
+    const round = async (slot: Slot): Promise<{ real: number; accounted: number; kept: number; tapes: number }> => {
       releaseHeld()
       // THE RELEASE NEEDS A TASK BOUNDARY BEFORE A COLLECTION CAN SEE IT. `release` terminates the round's worker,
       // but without this `await` the previous round's frames stay reachable across two immediate `collect()` calls,
@@ -177,46 +199,63 @@ describe('session memory', () => {
       const accounted = (rings.lambda ? rings.accounted.lambda : 0) + (rings.tm ? rings.accounted.tm : 0)
       const kept = (rings.lambda?.length ?? 0) + (rings.tm?.length ?? 0)
       console.log(
-        `leg=${rings.lambda ? 'lambda' : 'tm'} real=${real} accounted=${accounted} kept=${kept} evicted=${(rings.lambda?.oldestStep ?? 0) + (rings.tm?.oldestStep ?? 0)}`,
+        `leg=${rings.lambda ? 'lambda' : `tm ${slot.program.encoding} tapes=${rings.tapes}`} real=${real} accounted=${accounted} kept=${kept} evicted=${(rings.lambda?.oldestStep ?? 0) + (rings.tm?.oldestStep ?? 0)}`,
       )
-      return { real, accounted, kept }
+      return { real, accounted, kept, tapes: rings.tapes }
     }
 
     // ONE DISCARDED WARM-UP ROUND PER ARM, for `frame-cost.test.ts`'s reason: the first round pays one-time costs
     // (module fetch and compile in a fresh worker, V8's first-run tiering). Discarded rather than kept, unlike that
-    // file's, because each round reads its own `base` and needs no earlier frames held. THEN ALTERNATING PAIRS, so a
-    // drift from unrelated allocation shows as noise in both arms rather than charged to whichever ran last.
+    // file's, because each round reads its own `base` and needs no earlier frames held. THEN ALTERNATING ROUNDS, so a
+    // drift from unrelated allocation shows as noise in every arm rather than charged to whichever ran last.
     await round(LAMBDA_ONLY)
     await round(TM_ONLY)
+    await round(SYMBOLIC_ONLY)
     const lam: { real: number; accounted: number }[] = []
     const tm: { real: number; accounted: number }[] = []
+    const symbolic: { real: number; accounted: number; tapes: number }[] = []
     for (let r = 0; r < 3; r++) {
       lam.push(await round(LAMBDA_ONLY))
       tm.push(await round(TM_ONLY))
+      symbolic.push(await round(SYMBOLIC_ONLY))
     }
     const lamReal = mean(lam.map((x) => x.real))
     const tmReal = mean(tm.map((x) => x.real))
+    const symbolicReal = mean(symbolic.map((x) => x.real))
     const lamAcc = mean(lam.map((x) => x.accounted))
     const tmAcc = mean(tm.map((x) => x.accounted))
+    const symbolicAcc = mean(symbolic.map((x) => x.accounted))
 
     // EACH FIGURE CARRIES ONE `SessionClient` AND ONE `Worker` HANDLE, the size the last case's doc gives.
     // Left in rather than subtracted: it is a small part of either figure, and a correction that small is not worth
     // the chance of subtracting it in the wrong place.
     console.log('lambda leg: real', lamReal, 'accounted', lamAcc, 'real/accounted', lamReal / lamAcc)
     console.log('tm     leg: real', tmReal, 'accounted', tmAcc, 'real/accounted', tmReal / tmAcc)
+    console.log(
+      'symbolic tm: real',
+      symbolicReal,
+      'accounted',
+      symbolicAcc,
+      'real/accounted',
+      symbolicReal / symbolicAcc,
+    )
 
     // Sanity only: a ratio at or near zero means nothing was retained, and one past 5 means the
     // sizers are not measuring the same objects the heap is. The figures themselves are the output,
-    // and `HISTORY_BYTES`'s doc in `protocol.ts` is where they are written down. **THE λ FLOOR IS 0.1
+    // and `HISTORY_BYTES`'s doc in `protocol.ts` is where the λ and unary ones are written down. **THE λ FLOOR IS 0.1
     // BECAUSE A λ FRAME'S SPANS CROSS AS BYTES**: `SPAN_BYTES` charges a span 80 and it holds 12.56
     // (`frame-cost.test.ts`), so the λ ring reads 0.1945 of its charge; a ring keeping its frames without
     // their spans read 0.048.
     expect(lamReal / lamAcc).toBeGreaterThan(0.1)
     expect(tmReal / tmAcc).toBeGreaterThan(0.5)
-    for (const ratio of [lamReal / lamAcc, tmReal / tmAcc]) expect(ratio).toBeLessThan(5)
+    expect(symbolicReal / symbolicAcc).toBeGreaterThan(0.5)
+    for (const ratio of [lamReal / lamAcc, tmReal / tmAcc, symbolicReal / symbolicAcc]) expect(ratio).toBeLessThan(5)
     // THE TM RING MUST HAVE FILLED: the knob's worth is a question about a spent budget (`MAP`'s doc), and a ring
     // that never reached it answers another. The bytes pushed say so, since a ring keeps the recording that fills it.
     for (const r of tm) expect(r.accounted).toBeGreaterThanOrEqual(HISTORY_BYTES)
+    // THE SYMBOLIC ARM MUST HAVE RECORDED A SYMBOLIC MACHINE OF `MAX_TAPES` TAPES: a character machine's five would
+    // read a ratio inside the bounds above and answer the unary arm's question again.
+    for (const r of symbolic) expect(r.tapes).toBe(64)
     releaseHeld()
   })
 

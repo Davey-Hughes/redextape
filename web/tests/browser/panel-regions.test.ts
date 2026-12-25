@@ -75,6 +75,7 @@ describe('the TM view’s rules and diagram', () => {
     start: 0,
     listing: Array.from({ length: STATES }, (_, i) => `li\tr0, #${i}`),
     labels: [],
+    symbolic: null,
   }
   const FRAME: TmState = {
     state: 0,

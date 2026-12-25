@@ -43,15 +43,22 @@ pub fn result_heap_runs(tapes: &[Tape], ty: &Ty, enc: &dyn Encoding) -> Vec<(usi
     let (reached, _) = reached_cells(word, ty, &conses);
     let cells = tape.snapshot().0;
     let starts: Vec<usize> = cells.iter().enumerate().filter(|&(_, &c)| c == AT).map(|(at, _)| at).collect();
-    let mut runs: Vec<(usize, usize)> = Vec::new();
-    for from in reached.into_iter().filter_map(|i| starts.get(i).copied()) {
+    joined(reached.into_iter().filter_map(|i| starts.get(i).copied()).map(|from| {
         let to = cells[from + 1..].iter().position(|&c| c == AT || c == BLANK).map_or(cells.len(), |n| from + 1 + n);
-        match runs.last_mut() {
+        (from, to)
+    }))
+}
+
+/// `runs`, which ascend, with each run that starts where the one before it ends merged into it.
+pub(in crate::tm) fn joined(runs: impl Iterator<Item = (usize, usize)>) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for (from, to) in runs {
+        match out.last_mut() {
             Some(run) if run.1 == from => run.1 = to,
-            _ => runs.push((from, to)),
+            _ => out.push((from, to)),
         }
     }
-    runs
+    out
 }
 
 /// The indices into `conses` of the cells `word` reaches at `ty`, and the count of `(cell, type, position, depth)`

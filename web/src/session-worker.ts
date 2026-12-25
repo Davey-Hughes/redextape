@@ -68,6 +68,7 @@ import type {
   RunReply,
   RunRequest,
   RxmLeg,
+  TmCompiled,
   TmLeg,
 } from './protocol'
 import {
@@ -134,6 +135,7 @@ type ParsedFlagsErr = {
   readonly first?: string
   readonly second?: string
   readonly view?: string
+  readonly encoding?: string | null
 }
 type ParsedViewFlags = ParsedFlagsOk | ParsedFlagsErr
 
@@ -451,6 +453,10 @@ function formatParsedError(parsed: ParsedFlagsErr): string {
       return `flags ${parsed.first ?? ''} and ${parsed.second ?? ''} conflict`
     case 'NotTaken':
       return `flag ${parsed.flag ?? ''} is not accepted by view ${JSON.stringify(parsed.view ?? '')}`
+    case 'NotWithEncoding':
+      return (parsed.encoding ?? null) === null
+        ? `flag ${parsed.flag ?? ''} is not accepted without an encoding that takes it`
+        : `flag ${parsed.flag ?? ''} is not accepted with encoding ${JSON.stringify(parsed.encoding)}`
     default:
       return `unknown view ${JSON.stringify(parsed.view ?? '')}`
   }
@@ -705,6 +711,12 @@ function lambdaLeg(session: Session): LambdaLeg {
   }
 }
 
+/** `key`'s machine with its tapes' names: its own for a symbolic one, whose registers each have a tape. */
+function tmCompiled(session: Session, key: LegKey): TmCompiled {
+  const program = session.tmProgramFor(key)
+  return { program, tapeNames: program.symbolic?.map((tape) => tape.name) ?? (tapeNames() as string[]) }
+}
+
 function tmLeg(session: Session, key: LegKey): TmLeg {
   const status = session.tmStatusFor(key)
   if (!status.available) return { status, value: null }
@@ -871,9 +883,7 @@ async function onCompile(req: Extract<RunRequest, { kind: 'compile' }>): Promise
         statuses[tmKey] = st
         // GUARDED: `tmProgramFor` and `tmCompileCappedFor` throw `TmAbsent` for a declined leg, and a throw lands in
         // the listener's `catch`, which drops the whole session.
-        programs[tmKey] = st.available
-          ? { program: session.tmProgramFor(tmKey), tapeNames: tapeNames() as string[] }
-          : null
+        programs[tmKey] = st.available ? tmCompiled(session, tmKey) : null
         capped[tmKey] = st.available && session.tmCompileCappedFor(tmKey)
         recordLegs.push(tmRecord(tmKey))
         break
@@ -1430,7 +1440,7 @@ async function onEnsureLeg(req: Extract<RunRequest, { kind: 'ensure-leg' }>): Pr
         )
         return
       }
-      const program = { program: held.session.tmProgramFor(tmKey), tapeNames: tapeNames() as string[] }
+      const program = tmCompiled(held.session, tmKey)
       const capped = held.session.tmCompileCappedFor(tmKey)
       await streams.fresh(req.gen, record, reqEpoch, (first) => {
         const owner = held.session.tmOwnerFor(tmKey)

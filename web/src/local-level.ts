@@ -1,4 +1,4 @@
-import type { RuleView, TmProgram } from './types'
+import type { CellRuleView, RuleView, TmProgram } from './types'
 
 /**
  * The state diagram's local level as data (Plan 7 part 4, spec §8 and amendment 10): the current state and every
@@ -20,7 +20,7 @@ export type LocalNode = { readonly state: number; readonly column: number }
 /**
  * The rules from one state on the level to another, as one edge: `labels` holds each rule's label once
  * (`ruleLabel`), in rule order, and `next` is whether the rule about to fire is among them. Lists rather than one
- * joined string, since the diagram sets each tape of each rule on a line of its own.
+ * joined string, since the diagram sets each part of each rule on a line of its own.
  */
 export type LocalEdge = {
   readonly from: number
@@ -51,9 +51,14 @@ export function predecessors(p: TmProgram): number[][] {
  * One rule's label, a part per tape it touches — reads a symbol, writes one or moves — in tape order: `name:read`,
  * then `/write` if it writes and the move if it moves (`reg:1 L`, "on `reg` read 1, move left"). A tape it leaves
  * alone is not named, so a gadget that works one tape of five reads as that one tape. A rule that touches nothing at
- * all is `*`.
+ * all is `*`. A symbolic rule's parts are its own, and name its tapes themselves.
  */
 export function ruleLabel(rule: RuleView, names: readonly string[]): readonly string[] {
+  const parts = 'text' in rule ? rule.parts : cellParts(rule, names)
+  return parts.length === 0 ? ['*'] : parts
+}
+
+function cellParts(rule: CellRuleView, names: readonly string[]): string[] {
   const parts: string[] = []
   for (let i = 0; i < rule.read.length; i += 1) {
     const read = rule.read[i] ?? null
@@ -63,7 +68,7 @@ export function ruleLabel(rule: RuleView, names: readonly string[]): readonly st
     const name = names[i] ?? `tape ${i}`
     parts.push(`${name}:${read ?? '*'}${write === null ? '' : `/${write}`}${move === 'S' ? '' : ` ${move}`}`)
   }
-  return parts.length === 0 ? ['*'] : parts
+  return parts
 }
 
 /** Breadth-first distances from `start` along `step`, up to `REACH`. */

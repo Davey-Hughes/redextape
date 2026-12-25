@@ -9,9 +9,9 @@ repository.workspace = true
 workspace = true
 
 # `rlib` ALONGSIDE `cdylib` ON PURPOSE. `cdylib` is what wasm-pack links; `rlib` is what lets
-# `cargo test` compile `session.rs` natively, which is where every branch in this crate lives. Without
-# it the inner module could only be exercised in a browser, and `cargo llvm-cov` instruments the
-# native build — the whole crate would land in the coverage denominator uncovered.
+# `cargo test` compile `session.rs` and `tm_leg.rs` natively, which is where every branch in this crate
+# lives. Without it the inner modules could only be exercised in a browser, and `cargo llvm-cov` instruments
+# the native build — the whole crate would land in the coverage denominator uncovered.
 [lib]
 crate-type = ["cdylib", "rlib"]
 

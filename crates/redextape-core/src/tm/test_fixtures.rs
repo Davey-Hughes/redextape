@@ -2,11 +2,13 @@
 
 use crate::core::{BinOp, Core};
 use crate::desugar::desugar;
+use crate::language::{Language, ParseFor};
 use crate::parser::parse;
 use crate::tm::machine::{Machine, Move, Rule, State, Symbol};
 use crate::tm::rxm::{Instr, Program, Reg};
-use crate::tm::symbolic::{RegTapes, lower_for, print_symbolic};
+use crate::tm::symbolic::{self, RegTapes, lower_for, print_symbolic};
 use crate::tm::{OptConfig, RxmForm, lower_program_as};
+use crate::ty::Ty;
 use crate::typeck::result_type;
 
 /// A one-tape unary incrementer: skip the `1`s, write a `1` on the first blank, accept.
@@ -167,16 +169,23 @@ pub(crate) fn core_of(src: &str) -> Core {
     desugar(&prog.unwrap())
 }
 
-/// The symbolic machine's file for `src` in `form`, with as many register tapes as `RegTapes::Auto` gives it.
-pub(crate) fn symbolic_text(src: &str, form: RxmForm) -> String {
-    let (prog, ds) = parse(src);
+/// The symbolic machine `src` lowers to in `form`, with as many register tapes as `RegTapes::Auto` gives it, and
+/// the type of its answer.
+pub(crate) fn symbolic_machine(language: Language, src: &str, form: RxmForm) -> (symbolic::Machine, Ty) {
+    let (prog, ds) = language.parse(src, ParseFor::Run);
     assert!(ds.is_empty(), "parse errors for {src}: {ds:?}");
-    let ty = result_type(&prog.expect("a program")).unwrap_or_else(|e| panic!("type errors for {src}: {e:?}"));
-    let rxm = lower_program_as(&core_of(src), form).unwrap_or_else(|e| panic!("{src} does not lower: {e:?}"));
+    let prog = prog.expect("a program");
+    let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors for {src}: {e:?}"));
+    let rxm = lower_program_as(&desugar(&prog), form).unwrap_or_else(|e| panic!("{src} does not lower: {e:?}"));
     let config = OptConfig::for_level(form.level());
     let lowering = lower_for(&rxm, config, RegTapes::Auto).expect("the automatic count is in range");
-    let lowering = lowering.expect("not refused");
-    print_symbolic(&lowering.machine, &ty)
+    (lowering.expect("not refused").machine, ty)
+}
+
+/// `symbolic_machine`'s file, for a redextape program.
+pub(crate) fn symbolic_text(src: &str, form: RxmForm) -> String {
+    let (machine, ty) = symbolic_machine(Language::Redextape, src, form);
+    print_symbolic(&machine, &ty)
 }
 
 /// `n` of the shape `what` names, the shapes the two lowerings' `TooDeep` tests hold their sentence to: a list

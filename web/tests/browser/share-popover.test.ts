@@ -29,7 +29,7 @@ import {
  * the reason `app.test.ts` gives.
  */
 
-const ENCODINGS = ['unary', 'binary']
+const ENCODINGS = ['unary', 'binary', 'symbolic']
 const copyButton = () => shareMenu().querySelector<HTMLButtonElement>('button.share-copy')
 const fragmentOf = (link: string): string => link.slice(link.indexOf('#'))
 

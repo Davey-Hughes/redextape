@@ -2,7 +2,9 @@ import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { OVERSCAN, ROW_HEIGHT, TmPane } from '../../src/tm-pane'
+import { ONE_RULE_PROGRAM } from '../node/tm-machines'
 import { frame, idle, SHELL, stateTable, tmPane, tmWalk, until, walkInParts } from './harness'
+import { mountTmFixture } from './tm-fixture'
 
 /**
  * The rule table as a grid, and as a share of its view's height — Plan 7 part 4, spec §9.1 and §9.2
@@ -211,5 +213,19 @@ describe("the rule table's height is its view's (spec §9.1)", () => {
     await frame()
     expect(reattach.disabled).toBe(false)
     expect(reattach.getAttribute('aria-pressed')).toBe('true')
+  })
+})
+
+describe('a rule row', () => {
+  it('reads a character rule tape by tape, under its state’s', async () => {
+    const rules = [{ read: ['a'], write: [null], moves: ['R' as const], next: 0 }]
+    const states = [{ name: 'pc0', accept: false, rules, instr: null }]
+    const { host } = mountTmFixture({ ...ONE_RULE_PROGRAM, states }, ['t'], { width: 600, height: 600 })
+    await frame()
+    await frame()
+    expect([...host.querySelectorAll('.state-row')].map((row) => [row.className, row.textContent])).toEqual([
+      ['state-row is-state is-active', 'pc0'],
+      ['state-row is-rule', '[a] → [*] R → pc0'],
+    ])
   })
 })

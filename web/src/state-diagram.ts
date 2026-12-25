@@ -4,7 +4,7 @@ import { type Arc, arcsOf, chipsOf, type Edges, type ProgramRow, programRows } f
 import { DRAG_THRESHOLD } from './separator'
 import { type Groups, groupStates, stepOf } from './state-groups'
 import { ROW_HEIGHT } from './state-table'
-import type { TmProgram, TmState } from './types'
+import type { RuleView, TmProgram, TmState } from './types'
 import { type GridRows, VirtualGrid } from './virtual-grid'
 import type { VisibleWindow } from './virtual-list'
 
@@ -28,6 +28,8 @@ const ZOOM_FLOOR = 0.5
 const ZOOM_MIN = 0.05
 /** A wheel's delta that makes one notch, in each of `WheelEvent.deltaMode`'s units: pixels, lines and pages. */
 const PER_NOTCH = [100, 3, 1]
+
+type NextEdge = { readonly from: number; readonly to: number; readonly rule: RuleView }
 
 /** A mouse press on the local level that may yet pan it (`#panLocal`). */
 interface Press {
@@ -1242,7 +1244,7 @@ export class StateDiagram {
   }
 
   /**
-   * The state and target of the rule about to fire, read fresh from the frame on every call — NOT from
+   * The rule about to fire, with its state and target, read fresh from the frame on every call — NOT from
    * `this.#local`'s frozen layout.
    *
    * **`TmState.rule` NAMES WHAT HAPPENS NEXT, NOT WHAT PRODUCED THIS STATE** (`TmState.rule`'s own doc): a
@@ -1251,35 +1253,37 @@ export class StateDiagram {
    * (it lays out when the state changes). So the next-rule mark is repainted from here every
    * frame, in `#paintLocal`, rather than baked once into `this.#local.edges` at layout time.
    */
-  #nextEdge(): { readonly from: number; readonly to: number } | null {
+  #nextEdge(): NextEdge | null {
     const frame = this.#frame
     if (frame === null || frame.rule === null) return null
-    const to = this.#program?.states[frame.state]?.rules[frame.rule]?.next
-    return to === undefined ? null : { from: frame.state, to }
+    const rule = this.#program?.states[frame.state]?.rules[frame.rule]
+    return rule === undefined ? null : { from: frame.state, to: rule.next, rule }
   }
 
   /**
    * What a node says beyond its name, for a reader who cannot see the level: its distance from the current state, and
    * each edge out of it with its label, the next rule's marked — the SVG that draws them is `aria-hidden`. `next` is
    * `#nextEdge`'s answer, not `this.#local.edges`' own frozen flag, so this stays right across a repaint.
+   * A symbolic rule is said as its text, which ends in where it goes, in the order the state tries its rules.
    */
-  #said(
-    p: TmProgram,
-    state: number,
-    column: number,
-    next: { readonly from: number; readonly to: number } | null,
-  ): string {
+  #said(p: TmProgram, state: number, column: number, next: NextEdge | null): string {
     const where =
       column === 0
         ? 'the current state'
         : `${Math.abs(column)} ${Math.abs(column) === 1 ? 'rule' : 'rules'} ${column > 0 ? 'ahead' : 'behind'}`
-    const out = this.#local.edges
-      .filter((e) => e.from === state)
-      .map((e) => {
-        const fires = next !== null && next.from === state && next.to === e.to
-        const on = e.labels.map((l) => l.join(' ')).join(', ')
-        return `to ${p.states[e.to]?.name ?? e.to} on ${on}${fires ? ', fires next' : ''}`
-      })
+    const edges = this.#local.edges.filter((e) => e.from === state)
+    const texts = (p.states[state]?.rules ?? []).flatMap((r) => {
+      if (!('text' in r) || !edges.some((e) => e.to === r.next)) return []
+      return [`rule: ${r.text}${next?.from === state && next.rule === r ? ', fires next' : ''}`]
+    })
+    const out =
+      texts.length > 0
+        ? texts
+        : edges.map((e) => {
+            const fires = next !== null && next.from === state && next.to === e.to
+            const on = e.labels.map((l) => l.join(' ')).join(', ')
+            return `to ${p.states[e.to]?.name ?? e.to} on ${on}${fires ? ', fires next' : ''}`
+          })
     return out.length === 0 ? where : `${where}; ${out.join('; ')}`
   }
 

@@ -1,7 +1,7 @@
 import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import type { AsmState } from '../../src/asm-view'
-import { DEFAULT_ENCODING, EXAMPLE_GROUPS, EXAMPLES, type Example } from '../../src/examples'
+import { EXAMPLE_GROUPS, EXAMPLES, type Example } from '../../src/examples'
 import { defaultTmKey, flagsLineForTm, type LegKey, legOfKey } from '../../src/flag-keys'
 import { LambdaTrees } from '../../src/lambda-trees'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
@@ -75,12 +75,18 @@ const SUM_TO_N = 2750
 const SUM_TO = textOf('sum-to').replace('sum_to(5)', `sum_to(${SUM_TO_N})`)
 if (!SUM_TO.endsWith(`sum_to(${SUM_TO_N})\n`)) throw new Error('sum-to.rxt no longer ends on sum_to(5)')
 
-/** The legs a compile of today's page asks for with no CLIF or asm view shown, and the key each records under. */
+/**
+ * The TM leg's encoding: a machine of characters takes far more steps on fact-12 than the symbolic one the site opens
+ * on, so its recording is long enough to time.
+ */
+const ENCODING = 'binary'
+
+/** The legs a compile of the page asks for with no CLIF or asm view shown, and the key each records under. */
 const DEFAULT_LEGS: readonly LegWant[] = [
   { view: 'rxm', flags: '' },
-  { view: 'tm', flags: flagsLineForTm(DEFAULT_ENCODING, null) },
+  { view: 'tm', flags: flagsLineForTm(ENCODING, null) },
 ]
-const keyOf = (leg: Leg): LegKey => (leg === 'tm' ? defaultTmKey(DEFAULT_ENCODING, null) : defaultLegKey(leg))
+const keyOf = (leg: Leg): LegKey => (leg === 'tm' ? defaultTmKey(ENCODING, null) : defaultLegKey(leg))
 
 type Compiled = Extract<RunReply, { kind: 'compiled' }>
 type LegHeard = { ms: number; frames: number; replies: number; done: RecordEnd | null }
@@ -283,7 +289,7 @@ describe('an edit with several flag sets open', () => {
   const rxm = (flags: string): LegWant => ({ view: 'rxm', flags })
   const tm = (flags: string): LegWant => ({
     view: 'tm',
-    flags: `${flags} ${flagsLineForTm(DEFAULT_ENCODING, null)}`.trim(),
+    flags: `${flags} ${flagsLineForTm(ENCODING, null)}`.trim(),
   })
   const SHAPES: Readonly<Record<string, readonly LegWant[]>> = {
     'λ alone': [],
@@ -525,7 +531,7 @@ describe('stepping in the mounted app', () => {
     await mountAt(1280, 896)
     view = await (await import('../../src/main')).ready
     await showWideDefault()
-    await chooseEncoding(DEFAULT_ENCODING)
+    await chooseEncoding(ENCODING)
   }, CASE_MS)
 
   const fresh = async (): Promise<void> => {

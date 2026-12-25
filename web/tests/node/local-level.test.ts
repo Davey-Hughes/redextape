@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { localLevel, predecessors, REACH, ruleLabel } from '../../src/local-level'
-import type { RuleView, TmProgram } from '../../src/types'
+import type { CellRuleView, SymbolicRuleView, TmProgram } from '../../src/types'
 import { COMPILED, state } from './tm-machines'
 
 /** Section and amendment citations here are the Plan 7 part 4 spec's. */
 
-const rule = (over: Partial<RuleView>): RuleView => ({
+const rule = (over: Partial<CellRuleView>): CellRuleView => ({
   read: [null, null],
   write: [null, null],
   moves: ['S', 'S'],
@@ -28,6 +28,18 @@ describe('a rule as an edge label (spec §8)', () => {
   it('says `*` for a rule that touches no tape, and numbers a tape it has no name for', () => {
     expect(ruleLabel(rule({}), ['reg', 'work'])).toEqual(['*'])
     expect(ruleLabel(rule({ read: ['1', null] }), [])).toEqual(['tape 0:1'])
+  })
+
+  it('labels a symbolic edge with the rule’s parts, and a bare goto with *', () => {
+    const symbolicRule: SymbolicRuleView = {
+      text: 'if r3 == 0 -> r0 := 1, goto pc1',
+      parts: ['if r3 == 0', 'r0 := 1'],
+      writes: [1],
+      next: 1,
+    }
+    const gotoOnly: SymbolicRuleView = { text: '-> goto pc1', parts: [], writes: [], next: 1 }
+    expect(ruleLabel(symbolicRule, [])).toEqual(['if r3 == 0', 'r0 := 1'])
+    expect(ruleLabel(gotoOnly, [])).toEqual(['*'])
   })
 })
 

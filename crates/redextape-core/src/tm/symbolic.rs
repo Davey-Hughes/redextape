@@ -10,21 +10,24 @@
 //!
 //! Its text form is documented at the head of `tm/symbolic/syntax.rs`.
 
+mod cursor;
 mod lower;
 mod machine;
 mod sim;
 mod syntax;
 
+pub use cursor::SymbolicCursor;
 pub use lower::{Lowering, MAX_REG_TAPES, RegTapes, RegTapesError, lower, lower_for, lower_with, resolve_reg_tapes};
 pub use machine::{Cell, Expr, MAX_EXPR_DEPTH, Machine, Pat, Rule, State, TapeRole, Write};
 pub use sim::{Final, Tape, initial_tapes, simulate};
 pub use syntax::{
-    ARITHMETIC, FIXED_TAPES, OPERATORS, SYMBOLIC_HEADER_VERSION, SymbolicDocument, SymbolicRuleFacts, every_form,
-    parse_symbolic_nav, print_symbolic, print_symbolic_doc, print_symbolic_mapped, rule_at,
+    ARITHMETIC, FIXED_TAPES, OPERATORS, RuleText, SYMBOLIC_HEADER_VERSION, SymbolicDocument, SymbolicRuleFacts,
+    every_form, parse_symbolic_nav, print_symbolic, print_symbolic_doc, print_symbolic_mapped, rule_at, rule_text,
 };
 pub(in crate::tm) use syntax::{ends_word, is_rule, rule_target};
 
 use crate::core::Core;
+use crate::tm::decode::{joined, reached_cells};
 use crate::tm::rxm::decode_rxm_ty_untagged_reason;
 use crate::tm::{
     DecodeFailure, LowerError, OptConfig, Program, Reg, RunFailure, RxmForm, RxmOutcome, TmCaps, TmStatus,
@@ -32,6 +35,10 @@ use crate::tm::{
 };
 use crate::ty::Ty;
 use crate::value::Value;
+
+/// What a halt in `overflow` means. A cell holds every number the language has, so only a signed result, or a `Nat`
+/// turned into an `Int`, leaves a range there.
+pub const SIGNED_OVERFLOW: &str = "a signed number left the 64-bit range";
 
 /// How a run of the symbolic machine ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,9 +82,8 @@ const BROKEN_PAIR: (u64, u64) = (u64::MAX, u64::MAX);
 /// place, so one that is not two numbers is kept, as `BROKEN_PAIR`. Only a file someone wrote or changed by
 /// hand has one: a lowered machine fills HEAP in order.
 fn heap_pairs(m: &Machine, tapes: &[Tape]) -> Vec<(u64, u64)> {
-    let heap = m.tapes.iter().position(|role| *role == TapeRole::Heap).and_then(|t| tapes.get(t));
     let (mut pairs, mut whole) = (Vec::new(), 0);
-    for cells in heap.map_or(&[][..], Tape::cells_from_zero).chunks(2) {
+    for cells in heap(m, tapes).map_or(&[][..], Tape::cells_from_zero).chunks(2) {
         if let [head, tail] = cells
             && let Some(pair) = head.word().zip(tail.word())
         {
@@ -89,6 +95,23 @@ fn heap_pairs(m: &Machine, tapes: &[Tape]) -> Vec<(u64, u64)> {
     }
     pairs.truncate(whole);
     pairs
+}
+
+fn heap<'t>(m: &Machine, tapes: &'t [Tape]) -> Option<&'t Tape> {
+    m.tapes.iter().position(|role| *role == TapeRole::Heap).and_then(|t| tapes.get(t))
+}
+
+/// The HEAP cells the answer `tapes` hold reaches when read as a `ty`, as `from..to` runs that ascend and never
+/// touch, counted as `Tape::window` counts. `tm::result_heap_runs` gives a char machine's. Empty for an answer that
+/// no pair holds, such as a number or an empty list, and for a machine with no number in `rr`'s cell.
+#[must_use]
+pub fn result_heap_runs(m: &Machine, tapes: &[Tape], ty: &Ty) -> Vec<(usize, usize)> {
+    let (Some(word), Some(heap)) = (result_word(m, tapes), heap(m, tapes)) else {
+        return Vec::new();
+    };
+    let (reached, _) = reached_cells(word, ty, &heap_pairs(m, tapes));
+    let zero = heap.cells() - heap.cells_from_zero().len();
+    joined(reached.into_iter().map(|i| (zero + 2 * i, zero + 2 * i + 2)))
 }
 
 /// The value a finished run of `m` leaves as a `result`, by the rules under "Running" and "Reading the answer"
@@ -241,6 +264,41 @@ mod tests {
             ("(Nat) -> Nat", "2", &["9", "0", "0", "1"], Some("<fn>")),
             ("List<(Nat) -> Nat>", "2", &["0", "0", "1", "0"], Some("[<fn>]")),
         ]);
+    }
+
+    /// The HEAP cells the file `text`'s answer reaches.
+    fn lit(text: &str) -> Vec<(usize, usize)> {
+        let (machine, result) = read(text);
+        result_heap_runs(&machine, &simulate(&machine, CAPS, &mut |_| {}).tapes, &result)
+    }
+
+    #[test]
+    fn an_answers_pairs_are_runs_of_heap_cells() {
+        /// `leaving`'s arguments, and the runs.
+        type Reach<'a> = (&'a str, &'a str, &'a [&'a str], &'a [(usize, usize)]);
+        let cases: [Reach<'_>; 8] = [
+            ("Nat", "1", &["7", "0"], &[]),
+            ("List<Nat>", "0", &["7", "0"], &[]),
+            ("(Nat) -> Nat", "1", &["0", "0"], &[]),
+            ("List<Nat>", "2", &["7", "0", "8", "0"], &[(2, 4)]),
+            // Pairs side by side are one run, and one the answer passes over parts two.
+            ("List<Nat>", "2", &["7", "0", "8", "1"], &[(0, 4)]),
+            ("List<Nat>", "3", &["7", "0", "9", "0", "8", "1"], &[(0, 2), (4, 6)]),
+            ("String", "2", &["105", "0", "104", "1"], &[(0, 4)]),
+            (SHAPE, "3", &["5", "0", "6", "0", "1", "1"], &[(0, 2), (4, 6)]),
+        ];
+        for (result, rr, cells, want) in cases {
+            assert_eq!(lit(&leaving(result, rr, cells)), want, "{result:?} from rr {rr} and heap {cells:?}");
+        }
+    }
+
+    /// A frame counts HEAP's cells from the leftmost one its head has visited, which here is the one before cell 0.
+    #[test]
+    fn an_answers_pairs_are_counted_as_a_frame_counts_them() {
+        let text = leaving("List<Nat>", "2", &["7", "0", "8", "0"]).replace("start s0", "start left")
+            + "state left:\n  -> move heap L, goto right\nstate right:\n  -> move heap R, goto s0\n";
+        assert_eq!(answer(&text).as_deref(), Ok("[8]"));
+        assert_eq!(lit(&text), [(3, 5)]);
     }
 
     /// A pair with a cell that is no number is no obstacle to an answer that does not reach it, wherever it stands

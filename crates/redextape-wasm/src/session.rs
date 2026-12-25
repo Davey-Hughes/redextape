@@ -1,4 +1,4 @@
-//! The Session, and every decision in this crate.
+//! The Session, and with `tm_leg.rs`, which holds its TM leg, every decision in this crate.
 //!
 //! NOTHING HERE IS `#[wasm_bindgen]`, AND THAT IS THE POINT. `lib.rs` is the shell that JavaScript
 //! sees; this module is ordinary Rust that `cargo test` compiles natively. `wasm-bindgen-test` runs in
@@ -13,19 +13,21 @@ use redextape_core::core::NodeId;
 use redextape_core::flags::{self, FieldWidth, FlagError, View, ViewFlags};
 use redextape_core::lambda::{self, LambdaTerm, LowerError};
 use redextape_core::language::{Language, Options, ParseFor};
-use redextape_core::sourcemap::{Prepared, SourceMap, TmMap, build_tm_map, rxm_owners};
-use redextape_core::tm::machine::Machine;
+use redextape_core::sourcemap::{Prepared, SourceMap, TmMap, build_symbolic_tm_map, build_tm_map, rxm_owners};
 use redextape_core::tm::rxm::{Program, RxmOutcome};
-use redextape_core::tm::{self, EncodingKind, Lowered, MachineKind, OptConfig, Symbol, Tape, TmRun};
-use redextape_core::trace::{self, LambdaCheckpoints, LambdaCursor, RxmCursor, TmCursor};
+use redextape_core::tm::symbolic::{self, RegTapes};
+use redextape_core::tm::{self, EncodingKind, Lowered, MachineKind, OptConfig, TmRun};
+use redextape_core::trace::{self, LambdaCheckpoints, LambdaCursor, RxmCursor};
 use redextape_core::viewmodel::{
-    LambdaState, LambdaTree, LinkIndex, RxmProgram, RxmState, RxmWindow, TapeRun, TmProgram, TmState, TreeAnswer,
-    cells_light, encode_rxm_owners, encode_tm_owners,
+    LambdaState, LambdaTree, LinkIndex, RxmProgram, RxmState, RxmWindow, TmProgram, TmState, TreeAnswer, cells_light,
+    encode_rxm_owners, encode_tm_owners,
 };
 use redextape_core::{Diagnostic, Severity, Span, lints, typeck};
 use redextape_wire::{
     Decoded, LambdaStatus, RunStatus, RxmStatus, TmStatus, decoded_of, decoded_or_undecodable, rxm_fault,
 };
+
+use crate::tm_leg::{CharLeg, FieldFrom, RunEnd, SymbolicLeg, TmLeg};
 
 /// The deepest term any print through the session may walk — the two big-budget prints
 /// (`lambda_state`, `link_index`) and the per-frame `lambdaState(FRAME_BYTES)` path alike.
@@ -66,8 +68,8 @@ pub const MAX_PRINT_DEPTH: u32 = 1_000;
 /// `HitCap` is deliberately NOT here — a run that started and ran out of budget produces a working
 /// cursor, which is what `raise_cap` exists for.
 ///
-/// `Overflow` IS AUTO-FIT'S ONLY. A pinned width that a number outgrows keeps its leg, a machine that halts in its
-/// overflow guard, because watching a value run out of bits at a width the user chose is what pinning is for.
+/// `Overflow` IS AUTO-FIT'S ONLY. A pinned width that a number outgrows keeps its leg, which halts in its overflow
+/// guard: watching a value run out of bits is what pinning is for. So does the symbolic machine, which has no width.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TmDecline {
     TooLarge,
@@ -173,8 +175,8 @@ pub struct ParsedFlagsErr {
     pub error: FlagErrorKind,
 }
 
-/// Wire representation of `FlagError`, plus `UnknownView` for an unrecognized view name. `NotWithEncoding` has no
-/// variant here: `flag_error_kind` answers it as `BadValue` or `NotTaken`.
+/// Wire representation of `FlagError`, plus `UnknownView` for an unrecognized view name. `NotWithEncoding`'s
+/// `encoding` is `None` for a line that names none.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "kind")]
 pub enum FlagErrorKind {
@@ -185,19 +187,13 @@ pub enum FlagErrorKind {
     Repeated { flag: &'static str },
     Conflict { first: &'static str, second: &'static str },
     NotTaken { flag: &'static str, view: &'static str },
+    NotWithEncoding { flag: &'static str, encoding: Option<&'static str> },
     UnknownView { view: String },
 }
 
-/// `err` as a session answers it. **NO SESSION RUNS THE SYMBOLIC MACHINE, AND ONLY THAT ONE HAS REGISTER TAPES**, so a
-/// line's `--reg-tapes` is a flag this view does not take, whatever the parser found wrong with it: its own answer
-/// would ask for the encoding, or for a count, that is refused next.
+/// `err` with its view or its encoding by name.
 fn flag_error_kind(err: FlagError) -> FlagErrorKind {
     match err {
-        FlagError::NotWithEncoding { encoding: Some(kind @ MachineKind::Symbolic), .. } => not_run(kind),
-        FlagError::NotWithEncoding { flag, encoding: None | Some(MachineKind::Unary | MachineKind::Binary) }
-        | FlagError::MissingValue(flag @ "--reg-tapes")
-        | FlagError::BadValue { flag: flag @ "--reg-tapes", .. }
-        | FlagError::Repeated(flag @ "--reg-tapes") => FlagErrorKind::NotTaken { flag, view: View::Tm.name() },
         FlagError::TooLong => FlagErrorKind::TooLong,
         FlagError::Unknown(token) => FlagErrorKind::Unknown { token },
         FlagError::MissingValue(flag) => FlagErrorKind::MissingValue { flag },
@@ -205,23 +201,19 @@ fn flag_error_kind(err: FlagError) -> FlagErrorKind {
         FlagError::Repeated(flag) => FlagErrorKind::Repeated { flag },
         FlagError::Conflict { first, second } => FlagErrorKind::Conflict { first, second },
         FlagError::NotTaken { flag, view } => FlagErrorKind::NotTaken { flag, view: view.name() },
+        FlagError::NotWithEncoding { flag, encoding } => {
+            FlagErrorKind::NotWithEncoding { flag, encoding: encoding.map(MachineKind::name) }
+        }
     }
 }
 
-/// The refusal of a machine no session runs, which is the parser's for a value it does not know.
-fn not_run(kind: MachineKind) -> FlagErrorKind {
-    FlagErrorKind::BadValue { flag: "--encoding", value: kind.name().to_owned() }
-}
-
-/// `flags::parse_line` for a leg a session can make, with the encoding the line names, if it names one.
+/// `flags::parse_line`, its refusals as the wire says them.
 ///
 /// # Errors
 ///
-/// What the parser refuses, and a machine with no `EncodingKind`, which no session runs.
-fn parse_leg_line(view: View, line: &str) -> Result<(ViewFlags, Option<EncodingKind>), FlagErrorKind> {
-    let parsed = flags::parse_line(view, line).map_err(flag_error_kind)?;
-    let encoding = parsed.encoding.map(|kind| kind.encoding().ok_or_else(|| not_run(kind))).transpose()?;
-    Ok((parsed, encoding))
+/// What the parser refuses.
+fn parse_leg_line(view: View, line: &str) -> Result<ViewFlags, FlagErrorKind> {
+    flags::parse_line(view, line).map_err(flag_error_kind)
 }
 
 /// Words a `FlagErrorKind` for the shell's thrown `JsValue` errors.
@@ -234,6 +226,12 @@ fn format_flag_error(err: &FlagErrorKind) -> String {
         FlagErrorKind::Repeated { flag } => format!("flag {flag} repeated"),
         FlagErrorKind::Conflict { first, second } => format!("flags {first} and {second} conflict"),
         FlagErrorKind::NotTaken { flag, view } => format!("flag {flag} is not accepted by view {view:?}"),
+        FlagErrorKind::NotWithEncoding { flag, encoding: Some(encoding) } => {
+            format!("flag {flag} is not accepted with encoding {encoding:?}")
+        }
+        FlagErrorKind::NotWithEncoding { flag, encoding: None } => {
+            format!("flag {flag} is not accepted without an encoding that takes it")
+        }
         FlagErrorKind::UnknownView { view } => format!("unknown view {view:?}"),
     }
 }
@@ -261,13 +259,13 @@ pub fn parse_view_flags(view: &str, line: &str) -> ParsedViewFlags {
             error: FlagErrorKind::UnknownView { view: view.to_owned() },
         });
     };
-    let parsed = parse_leg_line(view, line).and_then(|(parsed, encoding)| {
+    let parsed = parse_leg_line(view, line).and_then(|parsed| {
         Ok(ParsedFlagsOk {
             ok: Always,
             key: parsed.leg_key(view),
             rxm_key: parsed.rxm_key(),
             opt_bits: parsed.opt.bits(),
-            encoding: encoding.map(EncodingKind::name),
+            encoding: parsed.encoding.map(MachineKind::name),
             field_width: wire_width(parsed.field_width).map_err(flag_error_kind)?,
             cranelift: parsed.cranelift.name(),
             target: parsed.target.name(),
@@ -337,7 +335,7 @@ pub struct Session {
     pub(crate) rxm_caps: tm::rxm::Caps,
     /// Keyed rxm legs, one entry per distinct `OptConfig` (`flags::rxm_key`).
     pub(crate) rxm_legs: BTreeMap<String, RxmEntry>,
-    /// Keyed TM legs, one entry per distinct `(OptConfig, EncodingKind, FieldWidth)` (`flags::tm_key`).
+    /// Keyed TM legs, one entry per distinct `(OptConfig, TmMachine)` (`TmMachine::key`).
     pub(crate) tm_legs: BTreeMap<String, TmEntry>,
     /// Default rxm key ensured by `compile_with_caps` for the 0-arg compatibility accessors.
     pub(crate) default_rxm_key: Option<String>,
@@ -358,37 +356,22 @@ pub(crate) struct RxmEntry {
     pub(crate) owners: Vec<i32>,
 }
 
-/// One keyed TM leg: what it was built from, how its run ended, and its parts and map.
+/// One keyed TM leg: the flags it was built from, its run's length, the leg and its map.
 pub(crate) struct TmEntry {
     pub(crate) opt: OptConfig,
-    /// The encoding the tapes were produced under. NO WIDTH IS KEPT ALONGSIDE IT FOR THE DECODE: `TmRun::Ran`'s own
-    /// doc records that both encodings decode structurally, delimiter to delimiter, so any instance
-    /// decodes tapes produced at any width.
-    pub(crate) kind: EncodingKind,
-    /// `Pinned` when the leg was handed its width, `Fit` when it fitted one. Only the words of
-    /// `tm_value`'s overflow fault depend on it: a caller who pinned a width gets a wider width or auto to choose
-    /// from, while an auto-fit run is not fitted again.
-    pub(crate) width_from: FieldFrom,
-    /// How the run `ensure_tm_with` performed ended: see `RunEnd`.
+    /// δ-steps the run `ensure_tm_with` performed took. `None` when the lowering refused, at the first width or a
+    /// wider one.
     ///
-    /// **WRITTEN ONCE, BY `ensure_tm_with`, AND NEVER UPDATED.** A cap raised afterwards can carry the CURSOR
-    /// to a halt, and that halt is not recorded here; `tm_value` reads the cursor as a fallback for
-    /// exactly that case. Nothing else may treat this field as "has the run finished" — `tm_status().run`
-    /// is the only honest answer to that question.
-    pub(crate) run_end: RunEnd,
-    /// δ-steps the run `ensure_tm_with` performed took, from `DescribedRun.steps`. `None` when the lowering or the
-    /// described run answered `Err`, which is exactly the program that never ran a step.
-    ///
-    /// **`Some` HERE DOES NOT MEAN THE LEG IS AVAILABLE.** `Overflow` arrives inside an `Ok`, carrying the real count
-    /// of the attempt that produced it, and declines the leg under auto-fit (a pinned width keeps it).
+    /// **`Some` HERE DOES NOT MEAN THE LEG IS AVAILABLE.** An auto-fit overflow has a real count, of the attempt that
+    /// produced it, and still declines the leg (a pinned width keeps it).
     /// `tm_status` is where that is withheld: a declined leg reports `None` however this field reads,
     /// because a length beside `available: false` describes a run the caller has no cursor to reach.
     pub(crate) total_steps: Option<u64>,
-    /// The projected program AND the cursor that walks it, TRAVELLING TOGETHER IN ONE
+    /// The leg: the projected program AND the cursor that walks it, TRAVELLING TOGETHER IN ONE
     /// `Result` RATHER THAN IN TWO FIELDS.
     ///
-    /// **THE PAIRING IS WHAT MAKES A CURSOR WITHOUT ITS PROGRAM UNREPRESENTABLE.** `build_tm_leg`
-    /// derives both from one machine and hands them back as a pair, so that combination is not a
+    /// **THE PAIRING IS WHAT MAKES A CURSOR WITHOUT ITS PROGRAM UNREPRESENTABLE.** Either kind of leg
+    /// derives both from one machine and hands them back as one leg, so that combination is not a
     /// state this code can REACH — only one a `Result` beside an `Option` could SPELL. Spelling it
     /// is not free: a match on both fields needs an arm for the combination that cannot occur,
     /// which cannot be an `unreachable!()` — a panic under wasm aborts the module — so it would
@@ -399,14 +382,7 @@ pub(crate) struct TmEntry {
     /// in one place and off the `Result` in another, two encodings of one boolean that only the
     /// constructor keeps in step. One `Result` collapses both costs: the type states what `ensure_tm_with`
     /// always guarantees.
-    ///
-    /// The projection is built ONCE and cached — see `build_tm_leg`.
-    ///
-    /// **THE HEADER JOINS THE PAIR, FOR THE REASON THE PARAGRAPHS ABOVE GIVE FOR THE PAIR ITSELF**: a header exists
-    /// exactly when this `Result` is `Ok`. It is retained because `tm_value` reads its width.
-    /// Cost is O(tapes x width), not O(states). The `TmStart` joins too, for the same reason: it is what the cursor was
-    /// opened from, for `rewind_tm` to open again.
-    pub(crate) tm: Result<TmLegParts, TmDecline>,
+    pub(crate) tm: Result<TmLeg, TmDecline>,
     /// Minimal `SourceMap` holding only `TmMap` fields so `TmProgram::of` and `TmState::window` run
     /// without repeating `lambda_half` or copying `node_to_source`.
     pub(crate) tm_map: SourceMap,
@@ -414,55 +390,52 @@ pub(crate) struct TmEntry {
     pub(crate) owners: Vec<i32>,
 }
 
-/// How the run `compile` performed ended, which is all `tm_value` needs of it.
-///
-/// **ONE FIELD, NOT THE FINAL TAPES BESIDE AN OVERFLOW FLAG.** Two fields for one fact can disagree, and "final
-/// tapes from a run that overflowed" is a state no run reaches but two fields could spell.
-#[derive(Debug)]
-pub(crate) enum RunEnd {
-    /// `TmRun::Ran`: the run halted, and these are its final tapes.
-    Halted(Vec<Tape>),
-    /// A pinned width's run halted in its overflow guard. Its tapes are not kept: they hold fields cut to the width,
-    /// which decode without complaint to a wrong value.
-    Overflowed,
-    /// No final configuration: the run hit a cap, or there is no leg. `tm_value` answers `Unfinished` for the first
-    /// rather than `Undecodable`.
-    NoHalt,
-}
-
 /// The widths `compile_at` builds a machine at, narrowest first: core's own pinnable range, so the width box cannot
 /// offer a width the encodings refuse.
 pub const FIELD_WIDTHS: std::ops::RangeInclusive<usize> = tm::PINNED_FIELD_WIDTHS;
 
-/// The TM leg of every run `compile` keeps: `Ran`, `HitCap` and a pinned width's `Overflow` build the same
-/// cursor and the same projected program, and differ only in how the run ended.
+/// The machine and the pinned width that `compile`'s `encoding` and `width` ask for.
 ///
-/// **HOW THE RUN ENDED IS PAIRED ON AT THE CALL SITE RATHER THAN PASSED THROUGH HERE.** Taking it as a
-/// parameter and returning it untouched, purely to shape the return tuple, would add a parameter that
-/// cannot affect the result and reads as though it might.
+/// # Errors
 ///
-/// `caps` IS THE BUDGET THE DESCRIBED RUN ALREADY SPENT, handed on so the cursor starts life with the
-/// same one. A cursor budgeted differently from the run whose outcome the session reports would stop
-/// somewhere that outcome never mentions.
-///
-/// `header` BY REFERENCE: both uses (`init`, `.width`) only ever read it, and the call site still owns
-/// its `TmHeader` afterward — there is nothing here for taking it by value to buy.
-///
-/// `tm_map` IS THIS LEG'S OWN, BUILT AT `header.width` — `ensure_tm_with` says why it has to be — and gives
-/// the projection each state's instruction and the listing.
-fn build_tm_leg(
-    header: &tm::TmHeader,
-    machine: Machine,
-    caps: tm::TmCaps,
-    tm_map: &SourceMap,
-) -> (TmProgram, TmCursor<Rc<Machine>>, TmStart) {
-    // `TmProgram` is projected ONCE, here, and cached — never per step. The `map` demo is 3,203 states
-    // over 344,999 steps; re-projecting per `tmState` is the cost the `TmProgram`/`TmState` split
-    // exists to avoid.
-    let program = TmProgram::of(&machine, header.width, Some(tm_map));
-    let init = header.init(machine.tapes);
-    let start = TmStart { machine: Rc::new(machine), init, caps };
-    (program, start.cursor(), start)
+/// The words `compile` throws, naming what it was sent: an encoding no machine has, a width outside `FIELD_WIDTHS`, or
+/// any width beside the symbolic machine, which has no field.
+pub fn compile_machine(encoding: &str, width: Option<u32>) -> Result<(MachineKind, Option<usize>), String> {
+    let kind = MachineKind::parse(encoding).ok_or_else(|| format!("unknown encoding {encoding:?}"))?;
+    let Some(asked) = width else { return Ok((kind, None)) };
+    match kind {
+        MachineKind::Unary | MachineKind::Binary => {
+            let width = usize::try_from(asked).ok().filter(|w| FIELD_WIDTHS.contains(w));
+            width.map(|w| (kind, Some(w))).ok_or_else(|| format!("width {asked} is not one of fieldWidths()"))
+        }
+        MachineKind::Symbolic => Err(format!("width {asked} is not accepted with encoding {encoding:?}")),
+    }
+}
+
+/// The machine a TM leg runs, laid out as its flags ask: the width of a char machine's fields, or how many tapes the
+/// symbolic one keeps its registers on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TmMachine {
+    Char(EncodingKind, FieldWidth),
+    Symbolic(RegTapes),
+}
+
+impl TmMachine {
+    /// `kind`'s machine, laid out by whichever of the two settings it has.
+    fn new(kind: MachineKind, width: FieldWidth, reg_tapes: RegTapes) -> TmMachine {
+        match kind {
+            MachineKind::Unary => TmMachine::Char(EncodingKind::Unary, width),
+            MachineKind::Binary => TmMachine::Char(EncodingKind::Binary, width),
+            MachineKind::Symbolic => TmMachine::Symbolic(reg_tapes),
+        }
+    }
+
+    fn key(self, opt: OptConfig) -> String {
+        match self {
+            TmMachine::Char(kind, width) => flags::tm_key(opt, kind, width),
+            TmMachine::Symbolic(reg_tapes) => flags::symbolic_tm_key(opt, reg_tapes),
+        }
+    }
 }
 
 /// Wrap a `TmMap` in a `SourceMap` with empty λ, source, and rxm tables so `TmProgram::of` and
@@ -475,23 +448,6 @@ fn source_map_from_tm(tm_map: TmMap) -> SourceMap {
         tm_listing: tm_map.tm_listing,
         tm_labels: tm_map.tm_labels,
         ..SourceMap::default()
-    }
-}
-
-/// The TM leg's parts: the projection, the cursor, the header and what the cursor was opened from.
-pub(crate) type TmLegParts = (TmProgram, TmCursor<Rc<Machine>>, tm::TmHeader, TmStart);
-
-/// What a TM leg's cursor was opened from, kept so that a rewind opens the same cursor again.
-pub(crate) struct TmStart {
-    machine: Rc<Machine>,
-    init: Vec<Vec<Symbol>>,
-    caps: tm::TmCaps,
-}
-
-impl TmStart {
-    /// A fresh cursor at step 0, under the caps the first one was opened with.
-    fn cursor(&self) -> TmCursor<Rc<Machine>> {
-        TmCursor::new(Rc::clone(&self.machine), &self.init, self.caps)
     }
 }
 
@@ -519,7 +475,7 @@ pub(crate) struct RxmLeg {
     /// Projected once, by `run`, and cloned per `rxm_program` — never printed again.
     program: RxmProgram,
     /// A FRESH cursor, at step 0, over the program `compile`'s run stepped and under the caps it ran with —
-    /// `build_tm_leg`'s rule: a cursor budgeted differently from the run whose outcome the session reports
+    /// `CharLeg::new`'s rule: a cursor budgeted differently from the run whose outcome the session reports
     /// would stop somewhere that outcome never mentions.
     cursor: RxmCursor<SharedProgram>,
     /// Steps `compile`'s run took, as `steps_of` counts them. `RxmStatus::total_steps` says what it means for a capped
@@ -790,47 +746,6 @@ fn lambda_run_status(c: &LambdaCursor) -> RunStatus {
     }
 }
 
-/// No `DepthRefused` arm: a machine has no term to recurse over. Under a product cap every `HitCap` is the step or
-/// live-cell budget running out, and `raise_tm_cap` raises both; `TmCursor::new`'s tape-count refusal, which no raise
-/// clears, needs a cap of fewer cells than the machine has tapes, and no product cap is that small.
-fn tm_run_status(status: Option<tm::TmStatus>) -> RunStatus {
-    match status {
-        None => RunStatus::Running,
-        Some(tm::TmStatus::Halted) => RunStatus::Ended,
-        Some(tm::TmStatus::HitCap) => RunStatus::Capped,
-    }
-}
-
-/// Where the width of a machine that halted in its overflow guard came from, which `overflowed_at` names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FieldFrom {
-    /// The session's leg under auto-fit: chosen from `compile`'s run, which a raised cap carried further.
-    Fit,
-    /// The session's leg at a width its caller pinned.
-    Pinned,
-}
-
-/// The answer for a machine that halted in its overflow guard at `width`: a fault, never the value its cut fields
-/// decode to. Nothing is fitted or run again, so below the widest width the words point at a wider one. At it they
-/// say only that the program may be fine: a number too wide for the encoding and a signed result past 64 bits, which
-/// is the program's own fault, halt there alike. A pinned width's pointer is the width select's other choices, to try
-/// rather than promised: some programs fit no width.
-fn overflowed_at(width: usize, from: FieldFrom) -> Decoded {
-    let what = tm::OVERFLOWING_NUMBER;
-    let field = match from {
-        FieldFrom::Fit => format!("the {width}-cell tape field this run was fitted to"),
-        FieldFrom::Pinned => format!("the {width}-cell tape field chosen for this run"),
-    };
-    let message = if width >= tm::MAX_FIELD_WIDTH {
-        format!("{what} outgrew {field}, the widest there is; the program may be fine")
-    } else if from == FieldFrom::Pinned {
-        format!("{what} outgrew {field}; try a wider width, or auto")
-    } else {
-        format!("{what} outgrew {field}; it needs a field wider than {width} cells")
-    };
-    Decoded::Fault { message }
-}
-
 /// Advance `leg` up to `budget` β-steps, then report where the run stands. `Session::run_lambda`'s
 /// doc carries the argument for why this is chunked at all.
 ///
@@ -853,13 +768,13 @@ fn run_lambda_cursor(leg: &mut LambdaLeg, budget: u64) -> RunStatus {
 ///
 /// OVER THE LEGS RATHER THAN THE `Session`, as the three beside it are, so that a caller can hold the session's default
 /// key, its type or its language as it reads or steps a leg.
-fn tm_leg<'a>(legs: &'a BTreeMap<String, TmEntry>, key: &str) -> Result<(&'a TmEntry, &'a TmLegParts), SessionError> {
+fn tm_leg<'a>(legs: &'a BTreeMap<String, TmEntry>, key: &str) -> Result<(&'a TmEntry, &'a TmLeg), SessionError> {
     let entry = legs.get(key).ok_or_else(|| SessionError::NoTmLeg(key.to_string()))?;
     Ok((entry, entry.tm.as_ref().map_err(|_| SessionError::TmAbsent)?))
 }
 
 /// `tm_leg`, to step, raise or rewind.
-fn tm_leg_mut<'a>(legs: &'a mut BTreeMap<String, TmEntry>, key: &str) -> Result<&'a mut TmLegParts, SessionError> {
+fn tm_leg_mut<'a>(legs: &'a mut BTreeMap<String, TmEntry>, key: &str) -> Result<&'a mut TmLeg, SessionError> {
     let entry = legs.get_mut(key).ok_or_else(|| SessionError::NoTmLeg(key.to_string()))?;
     entry.tm.as_mut().map_err(|_| SessionError::TmAbsent)
 }
@@ -879,17 +794,18 @@ fn rxm_leg_mut<'a>(legs: &'a mut BTreeMap<String, RxmEntry>, key: &str) -> Resul
 impl TmEntry {
     fn status(&self) -> TmStatus {
         match &self.tm {
-            Ok((p, c, _, _)) => TmStatus {
+            Ok(leg) => TmStatus {
                 available: true,
                 reason: String::new(),
-                width: Some(p.width),
-                run: Some(tm_run_status(c.status())),
+                width: leg.program().width,
+                run: Some(leg.status()),
                 // When the leg's own run stopped at a cap, a raised one can carry the cursor past it, to the halt
                 // `value` reads or to a later cap, and the run has then gone as far as the cursor: its count is the
                 // length beside that answer, or the "stopped after" count beside `Unfinished`.
-                total_steps: match &self.run_end {
-                    RunEnd::NoHalt => self.total_steps.map(|compiled| compiled.max(c.steps_taken())),
-                    RunEnd::Halted(_) | RunEnd::Overflowed => self.total_steps,
+                total_steps: if leg.compile_capped() {
+                    self.total_steps.map(|compiled| compiled.max(leg.steps_taken()))
+                } else {
+                    self.total_steps
                 },
             },
             Err(d) => {
@@ -906,58 +822,6 @@ impl TmEntry {
                 TmStatus { available: false, reason, width: None, run: None, total_steps: None }
             }
         }
-    }
-
-    /// `Session::tm_state` for a leg that is there.
-    fn state(
-        &self,
-        (_, c, _, _): &TmLegParts,
-        radius: usize,
-        ty: &redextape_core::ty::Ty,
-        language: Language,
-    ) -> TmState {
-        let mut state = TmState::window(c, Some(&self.tm_map), radius);
-        // The accept state rather than `TmStatus::Halted`: the cursor reports the halt only from the step call after
-        // the one that reached that state, a call that takes no step, so a recorder taking one frame per step taken
-        // records the accept state's frame last and none with the status set. The overflow guard is not an accept
-        // state, so a run halted there, whose fields are cut to its width, names no cells.
-        if cells_light(ty) && c.machine().states.get(c.state() as usize).is_some_and(|s| s.accept) {
-            let enc = self.kind.at(tm::MIN_FIELD_WIDTH);
-            let runs = tm::result_heap_runs(c.tapes(), ty, &*enc);
-            // `tm_value`'s decode of the cursor's own tapes, not `tm_value`, which answers `Unfinished` on this frame
-            // for a run its own cap stopped: it reads the cursor only once the cursor reports the halt.
-            let marked = || {
-                matches!(
-                    decoded_or_undecodable(tm::decode_tape_ty_opaque(c.tapes(), ty, &*enc), ty, language),
-                    Decoded::Value { .. }
-                )
-            };
-            if !runs.is_empty() && marked() {
-                state.result = Some(runs.into_iter().map(|(from, to)| TapeRun { from, to }).collect());
-            }
-        }
-        state
-    }
-
-    /// `Session::tm_value` for a leg that is there.
-    fn value(&self, (_, cursor, header, _): &TmLegParts, ty: &redextape_core::ty::Ty, language: Language) -> Decoded {
-        let tapes: &[Tape] = match &self.run_end {
-            // Answered from the moment the leg is ensured, as a halted run's value is: `Unfinished` would read as a
-            // run stopped at a cap.
-            RunEnd::Overflowed => return overflowed_at(header.width, self.width_from),
-            RunEnd::Halted(t) => t,
-            // Only the cursor can be here: `Halted` holds a `TmRun::Ran`, which never ended in the guard.
-            RunEnd::NoHalt
-                if cursor.status() == Some(tm::TmStatus::Halted)
-                    && tm::is_overflow_guard(cursor.machine(), cursor.state()) =>
-            {
-                return overflowed_at(header.width, self.width_from);
-            }
-            RunEnd::NoHalt if cursor.status() == Some(tm::TmStatus::Halted) => cursor.tapes(),
-            RunEnd::NoHalt => return Decoded::Unfinished,
-        };
-        let enc = self.kind.at(tm::MIN_FIELD_WIDTH);
-        decoded_or_undecodable(tm::decode_tape_ty_opaque(tapes, ty, &*enc), ty, language)
     }
 }
 
@@ -1032,7 +896,8 @@ impl Session {
         }
     }
 
-    /// Parse, typecheck, and build whichever legs the backends accept, the TM at a fitted or a pinned `width`.
+    /// Parse, typecheck, and build whichever legs the backends accept, the TM at a fitted or a pinned `width`, which
+    /// only a char machine has: `compile_machine` refuses one beside the symbolic machine.
     ///
     /// Delegates Core + λ setup to `compile_core_with_caps`, then ensures the default O0 rxm leg and
     /// default `(O0, kind, width)` TM leg so existing 0-arg accessors keep working unchanged.
@@ -1040,7 +905,7 @@ impl Session {
         language: Language,
         options: Options,
         src: &str,
-        kind: EncodingKind,
+        kind: impl Into<MachineKind>,
         width: Option<usize>,
     ) -> Compiled {
         Session::compile_with_caps(language, options, src, kind, width, tm::TM_DEFAULT_CAPS, tm::rxm::DEFAULT_CAPS)
@@ -1048,7 +913,7 @@ impl Session {
 
     /// `compile_at` under auto-fit, the case almost every test here is about.
     #[cfg(test)]
-    pub fn compile(src: &str, kind: EncodingKind) -> Compiled {
+    pub fn compile(src: &str, kind: impl Into<MachineKind>) -> Compiled {
         Session::compile_at(Language::Redextape, Options::default(), src, kind, None)
     }
 
@@ -1061,9 +926,9 @@ impl Session {
     ///
     /// EVERY PRODUCT CALLER PASSES `TM_DEFAULT_CAPS` AND `tm::rxm::DEFAULT_CAPS`; the one export that passes others,
     /// `compileWithCaps`, is for tests. They are parameters because `TM_DEFAULT_CAPS` is 5,000,000
-    /// δ-steps, so `ensure_tm_with`'s `HitCap` arm is otherwise only reachable by simulating five million steps and
+    /// δ-steps, so `char_entry`'s `HitCap` arm is otherwise only reachable by simulating five million steps and
     /// then five million more through the cursor to reach the same wall. A test that cannot afford that is
-    /// a test that never runs, and the arm it cannot reach is the one where `run_end` is `NoHalt` and
+    /// a test that never runs, and the arm it cannot reach is the one where `TmLeg::compile_capped` holds and
     /// every question about a continued run is decided. With a budget of ten the same arm is reached in
     /// milliseconds, by the same code, from the same source program.
     ///
@@ -1075,7 +940,7 @@ impl Session {
         language: Language,
         options: Options,
         src: &str,
-        kind: EncodingKind,
+        kind: impl Into<MachineKind>,
         width: Option<usize>,
         caps: tm::TmCaps,
         rxm_caps: tm::rxm::Caps,
@@ -1085,7 +950,7 @@ impl Session {
             let opt = OptConfig::default();
             let field_width = width.map_or(FieldWidth::Auto, FieldWidth::Pinned);
             let rxm_key = session.ensure_rxm_with(opt);
-            let tm_key = session.ensure_tm_with(opt, kind, field_width);
+            let tm_key = session.ensure_tm_with(opt, TmMachine::new(kind.into(), field_width, RegTapes::Auto));
             session.default_rxm_key = Some(rxm_key);
             session.default_tm_key = Some(tm_key);
         }
@@ -1138,7 +1003,41 @@ impl Session {
         key
     }
 
-    /// Ensure a TM leg exists for `(opt, kind, width)`, returning its canonical `tm_key`.
+    /// Ensure a TM leg exists for `(opt, machine)`, returning its key.
+    fn ensure_tm_with(&mut self, opt: OptConfig, machine: TmMachine) -> String {
+        let key = machine.key(opt);
+        if !self.tm_legs.contains_key(&key) {
+            let entry = match machine {
+                TmMachine::Char(kind, width) => self.char_entry(opt, kind, width),
+                TmMachine::Symbolic(reg_tapes) => self.symbolic_entry(opt, reg_tapes),
+            };
+            self.tm_legs.insert(key.clone(), entry);
+        }
+        key
+    }
+
+    /// The entry of a leg of the symbolic machine, its run performed.
+    fn symbolic_entry(&mut self, opt: OptConfig, reg_tapes: RegTapes) -> TmEntry {
+        let declined =
+            |why| TmEntry { opt, total_steps: None, tm: Err(why), tm_map: SourceMap::default(), owners: Vec::new() };
+        let lowered = match self.prepared.lower(opt) {
+            Ok(lowered) => lowered,
+            Err(e) => return declined(TmDecline::Lower(tm_decline_reason(e))),
+        };
+        let lowering = match symbolic::lower_for(&lowered.program, opt, reg_tapes) {
+            Ok(Some(lowering)) => lowering,
+            Ok(None) => return declined(TmDecline::TooLarge),
+            // A count out of range, which no flags line gives.
+            Err(e) => return declined(TmDecline::Lower(e.to_string())),
+        };
+        let tm_map = source_map_from_tm(build_symbolic_tm_map(lowered, &lowering));
+        let (leg, steps) = SymbolicLeg::run(lowering.machine, self.tm_caps, &tm_map);
+        let leg = TmLeg::Symbolic(leg);
+        let owners = encode_tm_owners(leg.program(), &tm_map.tm_name_to_node);
+        TmEntry { opt, total_steps: Some(steps), tm: Ok(leg), tm_map, owners }
+    }
+
+    /// The entry of a leg of a unary or binary machine, its run performed.
     ///
     /// **THE MACHINE RUNS FIRST, AND THE MAP IS BUILT AT THE WIDTH IT RAN AT.** The map keys the TM half on
     /// state NAMES, and names depend on the field width, so a map built at `MIN_FIELD_WIDTH` before the run would leave
@@ -1146,11 +1045,7 @@ impl Session {
     /// `every_billed_state_resolves_at_the_width_the_run_fitted` below holds all of them. One `Prepared` holds
     /// the desugar and the lowering, so the run reads the lowering before the width is known and the map is
     /// built from the same `Prepared` after it.
-    fn ensure_tm_with(&mut self, opt: OptConfig, kind: EncodingKind, width: FieldWidth) -> String {
-        let key = flags::tm_key(opt, kind, width);
-        if self.tm_legs.contains_key(&key) {
-            return key;
-        }
+    fn char_entry(&mut self, opt: OptConfig, kind: EncodingKind, width: FieldWidth) -> TmEntry {
         let pinned = match width {
             FieldWidth::Auto => None,
             FieldWidth::Pinned(w) => Some(w),
@@ -1197,7 +1092,7 @@ impl Session {
                 TmRun::HitCap => Ok((d.header, d.machine, RunEnd::NoHalt)),
             },
         };
-        let (tm, run_end, tm_map, owners) = match kept {
+        let (tm, tm_map, owners) = match kept {
             Ok((header, machine, end)) => {
                 // AT THE WIDTH THE MACHINE RAN AT, for the reason this function's doc gives.
                 let enc = kind.at(header.width);
@@ -1206,26 +1101,14 @@ impl Session {
                     None => TmMap::default(),
                 };
                 let tm_map = source_map_from_tm(raw_map);
-                let (program, cursor, start) = build_tm_leg(&header, machine, self.tm_caps, &tm_map);
-                let owners = encode_tm_owners(&program, &tm_map.tm_name_to_node);
-                (Ok((program, cursor, header, start)), end, tm_map, owners)
+                let width_from = if pinned.is_some() { FieldFrom::Pinned } else { FieldFrom::Fit };
+                let leg = TmLeg::Char(CharLeg::new(kind, width_from, &header, machine, self.tm_caps, end, &tm_map));
+                let owners = encode_tm_owners(leg.program(), &tm_map.tm_name_to_node);
+                (Ok(leg), tm_map, owners)
             }
-            Err(decline) => (Err(decline), RunEnd::NoHalt, SourceMap::default(), Vec::new()),
+            Err(decline) => (Err(decline), SourceMap::default(), Vec::new()),
         };
-        self.tm_legs.insert(
-            key.clone(),
-            TmEntry {
-                opt,
-                kind,
-                width_from: if pinned.is_some() { FieldFrom::Pinned } else { FieldFrom::Fit },
-                run_end,
-                total_steps,
-                tm,
-                tm_map,
-                owners,
-            },
-        );
-        key
+        TmEntry { opt, total_steps, tm, tm_map, owners }
     }
 
     /// Parse `flags_line` for `view` (`Rxm`, `Clif`, `Llvm`, or `Asm`), ensure its rxm lowering and
@@ -1239,7 +1122,7 @@ impl Session {
         if view == View::Tm {
             return Err(EnsureError::NotOverRxm { view: view.name().to_owned() });
         }
-        let (parsed, _) = parse_leg_line(view, flags_line)?;
+        let parsed = parse_leg_line(view, flags_line)?;
         Ok(self.ensure_rxm_with(parsed.opt))
     }
 
@@ -1251,9 +1134,13 @@ impl Session {
     ///
     /// `Flags` with the error `parse_leg_line` returns.
     pub fn ensure_tm(&mut self, flags_line: &str) -> Result<String, EnsureError> {
-        let (parsed, encoding) = parse_leg_line(View::Tm, flags_line)?;
-        let width = parsed.field_width.unwrap_or(FieldWidth::Auto);
-        Ok(self.ensure_tm_with(parsed.opt, encoding.unwrap_or(EncodingKind::Unary), width))
+        let parsed = parse_leg_line(View::Tm, flags_line)?;
+        let machine = TmMachine::new(
+            parsed.encoding.unwrap_or(flags::VIEW_ENCODING),
+            parsed.field_width.unwrap_or(FieldWidth::Auto),
+            parsed.reg_tapes.unwrap_or_default(),
+        );
+        Ok(self.ensure_tm_with(parsed.opt, machine))
     }
 
     /// Remove the rxm leg for `key` and drop its `Prepared` lowering if no other leg references it.
@@ -1422,54 +1309,49 @@ impl Session {
 
     /// `tm_compile_capped` for `key`'s leg.
     pub fn tm_compile_capped_for(&self, key: &str) -> Result<bool, SessionError> {
-        let (entry, _) = tm_leg(&self.tm_legs, key)?;
-        Ok(matches!(entry.run_end, RunEnd::NoHalt))
+        let (_, leg) = tm_leg(&self.tm_legs, key)?;
+        Ok(leg.compile_capped())
     }
 
     /// `tm_program` for `key`'s leg.
     pub fn tm_program_for(&self, key: &str) -> Result<TmProgram, SessionError> {
-        let (_, (p, _, _, _)) = tm_leg(&self.tm_legs, key)?;
-        Ok(p.clone())
+        let (_, leg) = tm_leg(&self.tm_legs, key)?;
+        Ok(leg.program().clone())
     }
 
     /// `step_tm` for `key`'s leg.
     pub fn step_tm_for(&mut self, key: &str) -> Result<bool, SessionError> {
-        let (_, c, _, _) = tm_leg_mut(&mut self.tm_legs, key)?;
-        Ok(c.next().is_some())
+        Ok(tm_leg_mut(&mut self.tm_legs, key)?.step())
     }
 
     /// `tm_state` for `key`'s leg.
     pub fn tm_state_for(&self, key: &str, radius: usize) -> Result<TmState, SessionError> {
         let (entry, leg) = tm_leg(&self.tm_legs, key)?;
-        Ok(entry.state(leg, radius, &self.ty, self.language))
+        Ok(leg.state(&entry.tm_map, radius, &self.ty, self.language))
     }
 
     /// `tape_slice` for `key`'s leg.
-    pub fn tape_slice_for(&self, key: &str, tape: usize, from: usize, to: usize) -> Result<Vec<Symbol>, SessionError> {
-        let (_, (_, c, _, _)) = tm_leg(&self.tm_legs, key)?;
-        let tapes = c.tapes();
-        let t = tapes.get(tape).ok_or(SessionError::NoSuchTape { tape, tapes: tapes.len() })?;
-        Ok(t.slice(from, to))
+    pub fn tape_slice_for(&self, key: &str, tape: usize, from: usize, to: usize) -> Result<Vec<String>, SessionError> {
+        let (_, leg) = tm_leg(&self.tm_legs, key)?;
+        leg.tape_slice(tape, from, to)
     }
 
     /// `raise_tm_cap` for `key`'s leg.
     pub fn raise_tm_cap_for(&mut self, key: &str, extra_steps: u64, extra_cells: u64) -> Result<(), SessionError> {
-        let (_, c, _, _) = tm_leg_mut(&mut self.tm_legs, key)?;
-        c.raise_cap(extra_steps, extra_cells);
+        tm_leg_mut(&mut self.tm_legs, key)?.raise_cap(extra_steps, extra_cells);
         Ok(())
     }
 
     /// `rewind_tm` for `key`'s leg.
     pub fn rewind_tm_for(&mut self, key: &str) -> Result<(), SessionError> {
-        let (_, c, _, start) = tm_leg_mut(&mut self.tm_legs, key)?;
-        *c = start.cursor();
+        tm_leg_mut(&mut self.tm_legs, key)?.rewind();
         Ok(())
     }
 
     /// `tm_value` for `key`'s leg.
     pub fn tm_value_for(&self, key: &str) -> Result<Decoded, SessionError> {
-        let (entry, leg) = tm_leg(&self.tm_legs, key)?;
-        Ok(entry.value(leg, &self.ty, self.language))
+        let (_, leg) = tm_leg(&self.tm_legs, key)?;
+        Ok(leg.value(&self.ty, self.language))
     }
 
     pub fn tm_status(&self) -> TmStatus {
@@ -1488,8 +1370,6 @@ impl Session {
     /// Whether `compile`'s run of the TM leg stopped at a step or cells cap, `total_steps` where it stopped, rather
     /// than at a final configuration. The step line writes that total `of T+`, since it is not the run's length;
     /// `tm_status().run` cannot say so, as it reads the cursor, which starts at step 0.
-    ///
-    /// **THE LEG IS READ BEFORE `run_end`**, which is `NoHalt` for a declined leg too.
     pub fn tm_compile_capped(&self) -> Result<bool, SessionError> {
         let key = self.default_tm_key.as_deref().ok_or(SessionError::TmAbsent)?;
         self.tm_compile_capped_for(key)
@@ -1509,8 +1389,7 @@ impl Session {
     /// which, and is the only thing that can.
     pub fn step_tm(&mut self) -> Result<bool, SessionError> {
         let key = self.default_tm_key.as_deref().ok_or(SessionError::TmAbsent)?;
-        let (_, c, _, _) = tm_leg_mut(&mut self.tm_legs, key)?;
-        Ok(c.next().is_some())
+        Ok(tm_leg_mut(&mut self.tm_legs, key)?.step())
     }
 
     /// The cursor's machine with `radius` cells of tape round each head, and once it stands in an accept state,
@@ -1522,12 +1401,12 @@ impl Session {
         self.tm_state_for(key, radius)
     }
 
-    /// Cells `from..to` of tape `tape`, in the same materialized coordinates `tm_state` reports its
+    /// Cells `from..to` of tape `tape`, each as its text, in the same materialized coordinates `tm_state` reports its
     /// `heads` and `window_start` in — so a scrolling renderer can relate the two.
     ///
-    /// `get`, NEVER `[]`: an absent tape answers `Err` rather than indexing out of bounds. `from`/`to`
-    /// need no such guard because `Tape::slice` clamps both.
-    pub fn tape_slice(&self, tape: usize, from: usize, to: usize) -> Result<Vec<Symbol>, SessionError> {
+    /// AN ABSENT TAPE ANSWERS `Err` rather than indexing out of bounds. `from`/`to` need no such guard, because the leg
+    /// clamps both to the tape.
+    pub fn tape_slice(&self, tape: usize, from: usize, to: usize) -> Result<Vec<String>, SessionError> {
         let key = self.default_tm_key.as_deref().ok_or(SessionError::TmAbsent)?;
         self.tape_slice_for(key, tape, from, to)
     }
@@ -1535,16 +1414,14 @@ impl Session {
     /// Extend a capped run's budget. Additive and saturating, like the λ leg's.
     pub fn raise_tm_cap(&mut self, extra_steps: u64, extra_cells: u64) -> Result<(), SessionError> {
         let key = self.default_tm_key.as_deref().ok_or(SessionError::TmAbsent)?;
-        let (_, c, _, _) = tm_leg_mut(&mut self.tm_legs, key)?;
-        c.raise_cap(extra_steps, extra_cells);
+        tm_leg_mut(&mut self.tm_legs, key)?.raise_cap(extra_steps, extra_cells);
         Ok(())
     }
 
     /// Back to step 0 under compile's caps.
     pub fn rewind_tm(&mut self) -> Result<(), SessionError> {
         let key = self.default_tm_key.as_deref().ok_or(SessionError::TmAbsent)?;
-        let (_, c, _, start) = tm_leg_mut(&mut self.tm_legs, key)?;
-        *c = start.cursor();
+        tm_leg_mut(&mut self.tm_legs, key)?.rewind();
         Ok(())
     }
 
@@ -1553,14 +1430,14 @@ impl Session {
     /// **NO SECOND RUN.** `ensure_tm_with` simulates the machine to a halt, and driving the cursor for the same answer
     /// would simulate the run twice. The cursor exists for WATCHING a run.
     ///
-    /// **THE CURSOR IS THE FALLBACK, AND ONLY THE FALLBACK.** A `HitCap` compile records `RunEnd::NoHalt`, and
-    /// `raise_tm_cap` then lets a caller drive the cursor to a halt; read alone, `run_end` would answer `Unfinished`
+    /// **THE CURSOR IS THE FALLBACK, AND ONLY THE FALLBACK.** A `HitCap` compile records no halt, and
+    /// `raise_tm_cap` then lets a caller drive the cursor to one; read alone, that record would answer `Unfinished`
     /// forever beside a `tm_status().run` of `Ended`. The fallback decodes tapes the cursor already holds, so there
     /// is still no second run, and `Unfinished` means no final configuration at all.
     ///
     /// **A CURSOR HALTED IN THE OVERFLOW GUARD ANSWERS A `Fault`, NEVER A VALUE**: a capped attempt can stop before
     /// the number that outgrows its width is written, and the guard's tapes hold fields cut to that width. The fault
-    /// names the width (`overflowed_at`); `tm_status().run` reads `Ended` beside it, since the machine did halt.
+    /// names the width, or the symbolic machine's 64-bit range; `tm_status().run` reads `Ended`, since it did halt.
     ///
     /// `TooLargeToPrint` is a real outcome too: the decode succeeded and only `decoded_value`'s capped print refused.
     pub fn tm_value(&self) -> Result<Decoded, SessionError> {
@@ -1846,8 +1723,10 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use redextape_core::trace::RxmCap;
+    use redextape_core::viewmodel::TapeRun;
 
     use super::*;
+    use crate::tm_leg::overflowed_at;
     use redextape_core::tm::EncodingKind;
 
     /// From `three_way_oracle.rs`'s `LAMBDA_LIMITATION_DEMOS` — the corpus of programs the λ backend
@@ -2679,7 +2558,7 @@ mod tests {
         let p = s.tm_program().expect("TM available");
         assert!(!p.states.is_empty());
         assert!(p.states.get(p.start as usize).is_some(), "the entry state must name a state that exists");
-        assert_eq!(s.tm_status().width, Some(p.width), "tmStatus and tmProgram must agree on the width");
+        assert_eq!(s.tm_status().width, p.width, "tmStatus and tmProgram must agree on the width");
 
         for _ in 0..50 {
             if !s.step_tm().expect("TM available") {
@@ -2689,56 +2568,106 @@ mod tests {
         let st = s.tm_state(3).expect("TM available");
         assert_eq!(st.window.len(), p.tapes);
         for w in &st.window {
-            assert!(w.len() <= 7, "radius 3 yields at most 7 cells, got {}", w.len());
+            let cells = w.chars().count();
+            assert!(cells <= 7, "radius 3 yields at most 7 cells, got {cells}");
         }
     }
 
     /// The slice must speak the same coordinates the window reports, or a scrolling renderer cannot
-    /// relate the two.
+    /// relate the two. On every tape, since a tape of like cells reads the same a cell off.
     #[test]
     fn tape_slice_agrees_with_the_window_it_overlaps() {
-        let mut s = Session::compile("let x: Nat = 40; x + 2", EncodingKind::Unary).session.expect("compiles");
-        for _ in 0..50 {
-            if !s.step_tm().expect("TM available") {
-                break;
+        for (kind, src) in [(MachineKind::Unary, "let x: Nat = 40; x + 2"), (MachineKind::Symbolic, "[1, 2, 3, 4, 5]")]
+        {
+            let mut s = Session::compile(src, kind).session.expect("compiles");
+            for _ in 0..50 {
+                if !s.step_tm().expect("TM available") {
+                    break;
+                }
+            }
+            let st = s.tm_state(3).expect("TM available");
+            assert!(
+                st.window_start.iter().any(|&from| from > 0),
+                "{kind:?}: the premise, a window past a tape's start"
+            );
+            for (tape, (window, from)) in st.window.iter().zip(&st.window_start).enumerate() {
+                let shown: Vec<String> = match kind {
+                    MachineKind::Unary | MachineKind::Binary => window.chars().map(String::from).collect(),
+                    MachineKind::Symbolic => window.split(' ').map(String::from).collect(),
+                };
+                let got = s.tape_slice(tape, *from, from + shown.len()).expect("TM available");
+                assert_eq!(got, shown, "{kind:?}: tape {tape}");
             }
         }
-        let st = s.tm_state(3).expect("TM available");
-        let from = st.window_start[0];
-        let got = s.tape_slice(0, from, from + st.window[0].len()).expect("TM available");
-        assert_eq!(got, st.window[0]);
     }
 
     #[test]
     fn a_source_span_resolves_for_a_node_the_map_knows() {
-        let s = Session::compile("let x: Nat = 40; x + 2", EncodingKind::Unary).session.expect("compiles");
-        let st = s.tm_state(1).expect("TM available");
-        if let Some(node) = st.source_node {
-            assert!(s.source_span(node).is_some(), "a node the TM leg named must resolve in the source leg");
+        for &kind in MachineKind::ALL {
+            let s = Session::compile("let x: Nat = 40; x + 2", kind).session.expect("compiles");
+            let st = s.tm_state(1).expect("TM available");
+            let node = st.source_node.expect("the first state is an instruction's");
+            assert!(s.source_span(node).is_some(), "{kind:?}: a node the TM leg named must resolve in the source leg");
         }
     }
 
     #[test]
     fn an_out_of_range_tape_index_is_an_error_not_a_panic() {
-        let s = Session::compile("let x: Nat = 40; x + 2", EncodingKind::Unary).session.expect("compiles");
-        let tapes = s.tm_program().expect("TM available").tapes;
-        assert_eq!(
-            s.tape_slice(9_999, 0, 10),
-            Err(SessionError::NoSuchTape { tape: 9_999, tapes }),
-            "an absent tape must not index out of bounds"
-        );
+        for &kind in MachineKind::ALL {
+            let s = Session::compile("let x: Nat = 40; x + 2", kind).session.expect("compiles");
+            let tapes = s.tm_program().expect("TM available").tapes;
+            assert_eq!(
+                s.tape_slice(9_999, 0, 10),
+                Err(SessionError::NoSuchTape { tape: 9_999, tapes }),
+                "{kind:?}: an absent tape must not index out of bounds"
+            );
+        }
     }
 
     /// Raising the TM cap is reachable and harmless on a run that already halted — it clears `HitCap`
     /// and nothing else, so a halted run stays halted rather than restarting.
     #[test]
     fn raising_the_tm_cap_leaves_a_halted_run_halted() {
-        let mut s = Session::compile("let x: Nat = 40; x + 2", EncodingKind::Unary).session.expect("compiles");
-        while s.step_tm().unwrap_or(false) {}
-        let ended = s.tm_state(0).expect("TM available").step;
-        s.raise_tm_cap(1_000_000, 1_000_000).expect("TM available");
-        assert!(!s.step_tm().expect("TM available"), "a halted machine does not resume");
-        assert_eq!(s.tm_state(0).expect("TM available").step, ended);
+        for &kind in MachineKind::ALL {
+            let mut s = Session::compile("let x: Nat = 40; x + 2", kind).session.expect("compiles");
+            while s.step_tm().unwrap_or(false) {}
+            let ended = s.tm_state(0).expect("TM available").step;
+            s.raise_tm_cap(1_000_000, 1_000_000).expect("TM available");
+            assert!(!s.step_tm().expect("TM available"), "{kind:?}: a halted machine does not resume");
+            assert_eq!(s.tm_state(0).expect("TM available").step, ended, "{kind:?}");
+        }
+    }
+
+    /// What `s`'s default TM leg is made of, for a test whose premise no answer of the leg shows.
+    fn char_leg(s: &Session) -> &CharLeg {
+        match s.default_tm_entry().expect("default tm").tm.as_ref().expect("TM available") {
+            TmLeg::Char(leg) => leg,
+            TmLeg::Symbolic(_) => panic!("the default leg is a symbolic one"),
+        }
+    }
+
+    /// The runs of HEAP cells the walk finds from `rr` where `key`'s cursor stands, whether or not a frame names them.
+    fn tm_walk(s: &Session, key: &str) -> Vec<(usize, usize)> {
+        match tm_leg(&s.tm_legs, key).expect("TM available").1 {
+            TmLeg::Char(leg) => tm::result_heap_runs(leg.cursor.tapes(), &s.ty, &*leg.kind.at(tm::MIN_FIELD_WIDTH)),
+            TmLeg::Symbolic(leg) => symbolic::result_heap_runs(leg.cursor.machine(), leg.cursor.tapes(), &s.ty),
+        }
+    }
+
+    fn default_key(s: &Session) -> &str {
+        s.default_tm_key.as_deref().expect("default tm")
+    }
+
+    /// How many of the heap's cells stand in `from..to` of HEAP: an `@` each on a char machine, and two numbers on the
+    /// symbolic one.
+    fn heap_cells(s: &Session, from: usize, to: usize) -> usize {
+        match s.tm_program().expect("TM available").symbolic {
+            None => s.tape_slice(tm::HEAP, from, to).expect("HEAP").iter().filter(|c| c.starts_with(tm::AT)).count(),
+            Some(tapes) => {
+                let heap = tapes.iter().position(|t| t.name == "heap").expect("a heap");
+                s.tape_slice(heap, from, to).expect("HEAP").iter().filter(|c| *c != "_").count() / 2
+            }
+        }
     }
 
     /// The last two frames a recording of the TM run holds: one per `step_tm` that returned true, as the page's
@@ -2752,22 +2681,19 @@ mod tests {
         (before, last)
     }
 
-    /// The last frame a recording holds names the HEAP cells the result reaches, a list of lists' cells too, in
-    /// either encoding: five of the heap's seven cells, `[9]`'s and `cons`'s being garbage. A frame read after the
+    /// The last frame a recording holds names the HEAP cells the result reaches, a list of lists' cells too, on
+    /// every machine: five of the heap's seven cells, `[9]`'s and `cons`'s being garbage. A frame read after the
     /// halt is found names the same. The frame before it, and the last of a `nil` or a number, name none.
     #[test]
     fn a_halted_tm_frame_names_the_heap_cells_its_result_reaches() {
-        // A session runs a machine with an `EncodingKind`, so not the symbolic one.
-        for kind in [EncodingKind::Unary, EncodingKind::Binary] {
+        for &kind in MachineKind::ALL {
             let mut s = Session::compile("tail(cons([9], [[1], [2, 3]]))", kind).session.expect("compiles");
             let (before, last) = last_tm_frames(&mut s);
             assert_eq!(before.result, None, "{kind:?}: not halted");
             let runs = last.result.expect("a list");
             assert_eq!(s.tm_state(0).expect("TM available").result.as_ref(), Some(&runs), "{kind:?}: after the halt");
-            let ats =
-                |from, to| s.tape_slice(tm::HEAP, from, to).expect("HEAP").iter().filter(|&&c| c == tm::AT).count();
-            assert_eq!(runs.iter().map(|r| ats(r.from, r.to)).sum::<usize>(), 5, "{kind:?}: {runs:?}");
-            assert_eq!(ats(0, usize::MAX), 7, "{kind:?}");
+            assert_eq!(runs.iter().map(|r| heap_cells(&s, r.from, r.to)).sum::<usize>(), 5, "{kind:?}: {runs:?}");
+            assert_eq!(heap_cells(&s, 0, usize::MAX), 7, "{kind:?}");
             for src in ["tail(cons(1, nil))", "head(cons(7, nil))"] {
                 let mut s = Session::compile(src, kind).session.expect("compiles");
                 assert_eq!(last_tm_frames(&mut s).1.result, None, "{src} {kind:?}");
@@ -2779,14 +2705,12 @@ mod tests {
     /// `["ab", ""]` reaches the two cells of `"ab"` and the outer list's two.
     #[test]
     fn a_halted_tm_frame_names_a_strings_heap_cells() {
-        // A session runs a machine with an `EncodingKind`, so not the symbolic one.
-        for kind in [EncodingKind::Unary, EncodingKind::Binary] {
+        for &kind in MachineKind::ALL {
             for (src, cells) in [("\"12\"", 2), ("[\"12\", \"\"]", 4)] {
                 let mut s = Session::compile(src, kind).session.expect("compiles");
                 let runs = last_tm_frames(&mut s).1.result.expect("a string is a list");
-                let ats =
-                    |from, to| s.tape_slice(tm::HEAP, from, to).expect("HEAP").iter().filter(|&&c| c == tm::AT).count();
-                assert_eq!(runs.iter().map(|r| ats(r.from, r.to)).sum::<usize>(), cells, "{src} {kind:?}: {runs:?}");
+                let lit: usize = runs.iter().map(|r| heap_cells(&s, r.from, r.to)).sum();
+                assert_eq!(lit, cells, "{src} {kind:?}: {runs:?}");
             }
         }
     }
@@ -2795,15 +2719,13 @@ mod tests {
     /// they are two runs of one cell each, apart.
     #[test]
     fn a_cell_the_result_does_not_reach_splits_its_heap_runs() {
-        // A session runs a machine with an `EncodingKind`, so not the symbolic one.
-        for kind in [EncodingKind::Unary, EncodingKind::Binary] {
+        for &kind in MachineKind::ALL {
             let mut s =
                 Session::compile("let xs = [1]; let g = [5]; cons(head(g), xs)", kind).session.expect("compiles");
             let runs = last_tm_frames(&mut s).1.result.expect("a list");
-            let ats =
-                |from, to| s.tape_slice(tm::HEAP, from, to).expect("HEAP").iter().filter(|&&c| c == tm::AT).count();
-            assert_eq!(ats(0, usize::MAX), 3, "{kind:?}: the premise, three cells");
-            assert_eq!(runs.iter().map(|r| ats(r.from, r.to)).collect::<Vec<_>>(), [1, 1], "{kind:?}: {runs:?}");
+            assert_eq!(heap_cells(&s, 0, usize::MAX), 3, "{kind:?}: the premise, three cells");
+            let lit: Vec<usize> = runs.iter().map(|r| heap_cells(&s, r.from, r.to)).collect();
+            assert_eq!(lit, [1, 1], "{kind:?}: {runs:?}");
             assert!(runs[0].to < runs[1].from, "{kind:?}: apart, {runs:?}");
         }
     }
@@ -2822,11 +2744,9 @@ mod tests {
         .session
         .expect("compiles");
         let (_, last) = last_tm_frames(&mut s);
-        let entry = s.default_tm_entry().expect("default tm");
-        let (_, cursor, _, _) = entry.tm.as_ref().expect("TM available");
+        let cursor = &char_leg(&s).cursor;
         assert!(tm::is_overflow_guard(cursor.machine(), cursor.state()), "the premise: it halted in the guard");
-        let runs = tm::result_heap_runs(cursor.tapes(), &s.ty, &*entry.kind.at(tm::MIN_FIELD_WIDTH));
-        assert!(!runs.is_empty(), "the premise: rr names a list");
+        assert!(!tm_walk(&s, default_key(&s)).is_empty(), "the premise: rr names a list");
         assert_eq!((last.result, s.tm_state(0).expect("TM available").result), (None, None));
     }
 
@@ -2851,10 +2771,7 @@ mod tests {
         assert_eq!(st.source_node, owner, "the frame without the result's cells names its owner still");
 
         let last = last_tm_frames(&mut s).1;
-        let tm_entry = s.default_tm_entry().expect("default tm");
-        let (_, cursor, _, _) = tm_entry.tm.as_ref().expect("TM available");
-        let runs = tm::result_heap_runs(cursor.tapes(), &s.ty, &*tm_entry.kind.at(tm::MIN_FIELD_WIDTH));
-        assert!(!runs.is_empty(), "the premise: the TM's walk finds the list's cell");
+        assert!(!tm_walk(&s, default_key(&s)).is_empty(), "the premise: the TM's walk finds the list's cell");
         assert_eq!(last.result, None);
     }
 
@@ -2884,14 +2801,13 @@ mod tests {
     /// A bare function reaches no HEAP cell on the TM, so a list is the case that can tell.
     #[test]
     fn a_list_of_functions_lights_no_tm_cell() {
-        let mut s = Session::compile("[|x| x, |y| y + 1]", EncodingKind::Unary).session.expect("compiles");
-        assert_eq!(s.tm_value(), Ok(Decoded::Value { text: "[<fn>, <fn>]".into() }), "the word marks");
-        let last = last_tm_frames(&mut s).1;
-        let tm_entry = s.default_tm_entry().expect("default tm");
-        let (_, cursor, _, _) = tm_entry.tm.as_ref().expect("TM available");
-        let runs = tm::result_heap_runs(cursor.tapes(), &s.ty, &*tm_entry.kind.at(tm::MIN_FIELD_WIDTH));
-        assert!(!runs.is_empty(), "the premise: the TM's walk finds the spine");
-        assert_eq!((last.result, s.tm_state(0).expect("TM available").result), (None, None));
+        for &kind in MachineKind::ALL {
+            let mut s = Session::compile("[|x| x, |y| y + 1]", kind).session.expect("compiles");
+            assert_eq!(s.tm_value(), Ok(Decoded::Value { text: "[<fn>, <fn>]".into() }), "{kind:?}: the word marks");
+            let last = last_tm_frames(&mut s).1;
+            assert!(!tm_walk(&s, default_key(&s)).is_empty(), "{kind:?}: the premise, the TM's walk finds the spine");
+            assert_eq!((last.result, s.tm_state(0).expect("TM available").result), (None, None), "{kind:?}");
+        }
     }
 
     /// `[0, 0]` paired with itself 22 times, each pair holding the one before twice: 46 cells, and past
@@ -2919,13 +2835,17 @@ mod tests {
         assert!(owner.is_some(), "the premise: the halt has an owner");
         assert_eq!(st.source_node, owner, "the frame without the result's cells names its owner still");
 
-        let last = last_tm_frames(&mut s).1;
-        assert_eq!(s.tm_value(), Ok(Decoded::TooLargeToPrint), "the premise: the TM decodes it and refuses the print");
-        let tm_entry = s.default_tm_entry().expect("default tm");
-        let (_, cursor, _, _) = tm_entry.tm.as_ref().expect("TM available");
-        let runs = tm::result_heap_runs(cursor.tapes(), &s.ty, &*tm_entry.kind.at(tm::MIN_FIELD_WIDTH));
-        assert!(!runs.is_empty(), "the premise: the TM's walk finds the list's cells");
-        assert_eq!(last.result, None);
+        for kind in [MachineKind::Binary, MachineKind::Symbolic] {
+            let mut s = Session::compile(&shared_pairs(), kind).session.expect("compiles");
+            let last = last_tm_frames(&mut s).1;
+            assert_eq!(
+                s.tm_value(),
+                Ok(Decoded::TooLargeToPrint),
+                "{kind:?}: the premise, it decodes and is not printed"
+            );
+            assert!(!tm_walk(&s, default_key(&s)).is_empty(), "{kind:?}: the premise, the walk finds the list's cells");
+            assert_eq!(last.result, None, "{kind:?}");
+        }
     }
 
     /// The mirror of the λ case: every TM method answers `Err` when the leg is absent rather than
@@ -3150,8 +3070,8 @@ mod tests {
     /// **`tmValue()` AND `tmStatus().run` MUST NOT CONTRADICT EACH OTHER**, and a raised cap is the
     /// one place they could. `RunStatus::Capped` exists specifically so a renderer can offer
     /// "continue"; taking that offer would produce a UI showing a halted machine with no answer,
-    /// permanently, if `run_end` alone were read: it is written once in `compile` and a capped
-    /// compile writes `NoHalt`.
+    /// permanently, if `CharLeg::run_end` alone were read: `CharLeg::new` writes it once, and a capped
+    /// compile's is `NoHalt`.
     ///
     /// THE SEQUENCE IS DRIVEN, NOT CONSTRUCTED. Every step here is one a renderer takes: step until the
     /// cursor stops, read `run` to learn the run may continue, raise, step again, read the answer.
@@ -3174,7 +3094,7 @@ mod tests {
         .session
         .expect("a capped run yields a working session, which is the point of the HitCap arm");
         assert!(
-            matches!(s.default_tm_entry().expect("default tm").run_end, RunEnd::NoHalt),
+            matches!(char_leg(&s).run_end, RunEnd::NoHalt),
             "a capped compile reached no final configuration to record"
         );
 
@@ -3224,7 +3144,7 @@ mod tests {
         s.raise_tm_cap(1_000_000, 0).expect("TM available");
         while s.step_tm().expect("TM available") {}
         assert_eq!(s.tm_status().run, Some(RunStatus::Ended));
-        let (_, cursor, _, _) = s.default_tm_entry().expect("default tm").tm.as_ref().expect("TM available");
+        let cursor = &char_leg(&s).cursor;
         let halted = &cursor.machine().states[cursor.state() as usize];
         assert!(
             halted.name == tm::build::OVERFLOW_STATE && !halted.accept,
@@ -3294,7 +3214,7 @@ mod tests {
             .session
             .expect("compiles");
         assert_eq!(s.tm_status().width, Some(16));
-        assert_eq!(s.tm_program().expect("TM available").width, 16);
+        assert_eq!(s.tm_program().expect("TM available").width, Some(16));
         assert_eq!(s.tm_value(), Ok(Decoded::Value { text: "3".to_string() }));
     }
 
@@ -3346,7 +3266,7 @@ mod tests {
 
         while s.step_tm().expect("TM available") {}
         assert_eq!(s.tm_status().run, Some(RunStatus::Ended));
-        let (_, cursor, _, _) = s.default_tm_entry().expect("default tm").tm.as_ref().expect("TM available");
+        let cursor = &char_leg(&s).cursor;
         assert!(tm::is_overflow_guard(cursor.machine(), cursor.state()), "the premise: it halted in the guard");
         assert_eq!(s.tm_state(0).expect("TM available").step, n, "the cursor's halt is the run compile performed");
         assert_eq!(s.tm_value(), pinned_overflow_at_4(), "at the halt");
@@ -3398,7 +3318,7 @@ mod tests {
         let n = st.total_steps.expect("the run compile performed has a length");
         while s.step_tm().expect("TM available") {}
         assert_eq!(s.tm_status().run, Some(RunStatus::Ended));
-        let (_, cursor, _, _) = s.default_tm_entry().expect("default tm").tm.as_ref().expect("TM available");
+        let cursor = &char_leg(&s).cursor;
         assert!(tm::is_overflow_guard(cursor.machine(), cursor.state()), "it halted in the guard");
         assert_eq!(s.tm_state(0).expect("TM available").step, n, "the cursor's halt is the run compile performed");
         assert_eq!(s.tm_value(), pinned_overflow_at_4(), "at the halt");
@@ -3444,7 +3364,7 @@ mod tests {
 
         s.raise_tm_cap(1_000_000, 0).expect("TM available");
         while s.step_tm().expect("TM available") {}
-        let (_, cursor, _, _) = s.default_tm_entry().expect("default tm").tm.as_ref().expect("TM available");
+        let cursor = &char_leg(&s).cursor;
         assert!(tm::is_overflow_guard(cursor.machine(), cursor.state()), "the premise: it halted in the guard");
         assert_eq!(s.tm_value(), pinned_overflow_at_4());
     }
@@ -3537,6 +3457,234 @@ mod tests {
             .expect("a declined TM leg is still a session");
         assert!(!s.tm_status().available, "the fixture must decline, or this test asserts nothing");
         assert_eq!(s.tm_value(), Err(SessionError::TmAbsent));
+    }
+
+    // --- the symbolic machine -----------------------------------------------------------------
+
+    const SYMBOLIC: &str = "--encoding symbolic";
+
+    /// `src` with the TM leg `line` asks for, its run and its cursor under `caps`, and that leg's key.
+    fn with_tm(language: Language, src: &str, line: &str, caps: tm::TmCaps) -> (Session, String) {
+        let c = Session::compile_core_with_caps(language, Options::default(), src, caps, tm::rxm::DEFAULT_CAPS);
+        let mut s = c.session.unwrap_or_else(|| panic!("{src} compiles: {:?}", c.diagnostics));
+        let key = s.ensure_tm(line).unwrap_or_else(|e| panic!("{line:?}: {e}"));
+        (s, key)
+    }
+
+    /// `with_tm` for a redextape program on the symbolic machine.
+    fn symbolic_of(src: &str, caps: tm::TmCaps) -> (Session, String) {
+        with_tm(Language::Redextape, src, SYMBOLIC, caps)
+    }
+
+    /// The frames from where `key`'s cursor stands to where it stops.
+    fn tm_frames(s: &mut Session, key: &str) -> Vec<TmState> {
+        frames_to_end(
+            s,
+            |s| s.tm_state_for(key, 40).expect("TM available"),
+            |s| s.step_tm_for(key).expect("TM available"),
+        )
+    }
+
+    /// Where `key`'s run stands, how long it is said to be, and its answer.
+    fn tm_end(s: &Session, key: &str) -> (Option<RunStatus>, Option<u64>, Decoded) {
+        let status = s.tm_status_for(key);
+        assert_eq!((status.available, status.width), (true, None), "{key}: a leg with no width");
+        (status.run, status.total_steps, s.tm_value_for(key).expect("TM available"))
+    }
+
+    fn value(text: &str) -> Decoded {
+        Decoded::Value { text: text.to_string() }
+    }
+
+    #[test]
+    fn a_symbolic_leg_steps_to_its_value() {
+        let (mut s, key) = symbolic_of("1 + 2", tm::TM_DEFAULT_CAPS);
+        assert_eq!(key, "tm:0:symbolic:auto");
+        assert_eq!(tm_end(&s, &key), (Some(RunStatus::Running), Some(4), value("3")), "before a step");
+        assert_eq!(s.tm_compile_capped_for(&key), Ok(false));
+
+        let program = s.tm_program_for(&key).expect("TM available");
+        assert_eq!((program.tapes, program.width), (9, None));
+        let frames = tm_frames(&mut s, &key);
+        let names: Vec<&str> = frames.iter().map(|f| program.states[f.state as usize].name.as_str()).collect();
+        assert_eq!(names, ["pc0", "pc1", "pc2", "pc3", "halt"]);
+        assert_eq!(frames.iter().map(|f| f.window[0].as_str()).collect::<Vec<_>>(), ["0", "0", "0", "3", "3"], "rr");
+        assert_eq!(tm_end(&s, &key), (Some(RunStatus::Ended), Some(4), value("3")));
+    }
+
+    #[test]
+    fn a_register_tape_count_makes_a_leg_of_its_own() {
+        let (mut s, auto) = symbolic_of("1 + 2", tm::TM_DEFAULT_CAPS);
+        let two = s.ensure_tm("--encoding symbolic --reg-tapes 2").expect("a count the machine takes");
+        assert_eq!(two, "tm:0:symbolic:2");
+        assert_eq!(s.tm_legs.len(), 2);
+        // The registers each leg's shared tape holds.
+        let shared = |key: &str| {
+            let program = s.tm_program_for(key).expect("TM available");
+            let tapes = program.symbolic.expect("a symbolic machine's tapes");
+            assert_eq!(tapes.len(), program.tapes, "{key}");
+            (tapes.len(), tapes.into_iter().map(|t| t.registers).filter(|r| !r.is_empty()).collect::<Vec<_>>())
+        };
+        assert_eq!(shared(&auto), (9, vec![]));
+        assert_eq!(shared(&two), (8, vec![vec!["rr".to_string(), "r1".to_string()]]));
+        assert_eq!(s.tm_value_for(&two), Ok(value("3")));
+    }
+
+    /// Under a step cap and under a cell cap, which the nine tapes meet before the first step.
+    #[test]
+    fn a_symbolic_leg_rewinds_and_raises_its_cap() {
+        let by_steps = tm::TmCaps { steps: 2, ..tm::TM_DEFAULT_CAPS };
+        let by_cells = tm::TmCaps { cells: 8, ..tm::TM_DEFAULT_CAPS };
+        for (caps, stopped_at, (extra_steps, extra_cells)) in [(by_steps, 2, (2, 0)), (by_cells, 0, (0, 1))] {
+            let (mut s, key) = symbolic_of("1 + 2", caps);
+            assert_eq!(s.tm_compile_capped_for(&key), Ok(true), "{caps:?}");
+            assert_eq!(tm_end(&s, &key), (Some(RunStatus::Running), Some(stopped_at), Decoded::Unfinished), "{caps:?}");
+            let fresh = tm_frames(&mut s, &key);
+            assert_eq!(tm_end(&s, &key), (Some(RunStatus::Capped), Some(stopped_at), Decoded::Unfinished), "{caps:?}");
+
+            s.raise_tm_cap_for(&key, extra_steps, extra_cells).expect("TM available");
+            assert_eq!(s.tm_status_for(&key).run, Some(RunStatus::Running), "{caps:?}");
+            tm_frames(&mut s, &key);
+            assert_eq!(tm_end(&s, &key), (Some(RunStatus::Ended), Some(4), value("3")), "{caps:?}");
+
+            // Under the caps it was built with, so it records what it first did.
+            s.rewind_tm_for(&key).expect("TM available");
+            assert_eq!(tm_end(&s, &key), (Some(RunStatus::Running), Some(stopped_at), Decoded::Unfinished), "{caps:?}");
+            assert_eq!(tm_frames(&mut s, &key), fresh, "{caps:?}");
+            assert_eq!(tm_end(&s, &key), (Some(RunStatus::Capped), Some(stopped_at), Decoded::Unfinished), "{caps:?}");
+        }
+    }
+
+    /// Each program with the list `rr` names when it faults, which is no result: `one`'s, or none.
+    const FAULTS_BESIDE_A_LIST: [(&str, bool); 2] = [("", false), ("fn one(n) { [n] } let xs = one(1); ", true)];
+
+    /// **IT NAMES THE RANGE A SIGNED NUMBER LEFT, NOT A WIDTH**, from the moment the leg is there, and the run can be
+    /// stepped to it. The same words answer for a run its cap stopped before the sum, once a raise carries it there.
+    #[test]
+    fn a_signed_overflow_names_the_range_and_no_width() {
+        let fault = Decoded::Fault { message: "integer overflow: a signed number left the 64-bit range".into() };
+        let sum = "9223372036854775807 + 1";
+        for (before, lists) in FAULTS_BESIDE_A_LIST {
+            let src = if lists { format!("{before}cons({sum}, xs)") } else { sum.to_string() };
+            let (mut s, key) = symbolic_of(&src, tm::TM_DEFAULT_CAPS);
+            let steps = s.tm_status_for(&key).total_steps;
+            assert_eq!(tm_end(&s, &key), (Some(RunStatus::Running), steps, fault.clone()), "{src}: before a step");
+            assert_eq!(s.tm_compile_capped_for(&key), Ok(false), "{src}");
+
+            let frames = tm_frames(&mut s, &key);
+            let last = frames.last().expect("a frame");
+            assert_eq!(s.tm_program_for(&key).expect("TM available").states[last.state as usize].name, "overflow");
+            assert_eq!(Some(last.step), steps, "{src}");
+            assert_eq!(tm_end(&s, &key), (Some(RunStatus::Ended), steps, fault.clone()), "{src}");
+            assert_eq!(!tm_walk(&s, &key).is_empty(), lists, "{src}: the premise, what rr names");
+            assert!(frames.iter().all(|f| f.result.is_none()), "{src}");
+        }
+
+        let (mut s, key) = symbolic_of(sum, tm::TmCaps { steps: 1, ..tm::TM_DEFAULT_CAPS });
+        tm_frames(&mut s, &key);
+        assert_eq!(tm_end(&s, &key), (Some(RunStatus::Capped), Some(1), Decoded::Unfinished));
+        s.raise_tm_cap_for(&key, 100, 0).expect("TM available");
+        tm_frames(&mut s, &key);
+        assert_eq!(tm_end(&s, &key), (Some(RunStatus::Ended), Some(3), fault));
+    }
+
+    /// The machine spins on the fault, so a raised cap only takes it further.
+    #[test]
+    fn a_division_by_zero_stops_at_the_cap_and_marks_nothing() {
+        for (before, lists) in FAULTS_BESIDE_A_LIST {
+            let src = if lists { format!("{before}cons(1 / 0, xs)") } else { "1 / 0".to_string() };
+            let (mut s, key) = symbolic_of(&src, tm::TmCaps { steps: 100, ..tm::TM_DEFAULT_CAPS });
+            let mut frames = tm_frames(&mut s, &key);
+            assert_eq!(tm_end(&s, &key), (Some(RunStatus::Capped), Some(100), Decoded::Unfinished), "{src}");
+            s.raise_tm_cap_for(&key, 50, 0).expect("TM available");
+            frames.extend(tm_frames(&mut s, &key));
+            assert_eq!(tm_end(&s, &key), (Some(RunStatus::Capped), Some(150), Decoded::Unfinished), "{src}");
+            assert_eq!(!tm_walk(&s, &key).is_empty(), lists, "{src}: the premise, what rr names");
+            assert!(frames.iter().all(|f| f.result.is_none()), "{src}");
+        }
+    }
+
+    #[test]
+    fn a_symbolic_run_gives_every_examples_value() {
+        let examples = crate::site_examples::site_examples();
+        assert!(!examples.is_empty());
+        for (name, language, src) in examples {
+            let (mut s, key) = with_tm(language, &src, SYMBOLIC, tm::TM_DEFAULT_CAPS);
+            let rxm = s.ensure_rxm_for(View::Rxm, "").expect("valid flags");
+            let answer = s.tm_value_for(&key);
+            assert!(matches!(answer, Ok(Decoded::Value { .. })), "{name}: {answer:?}");
+            assert_eq!(answer, s.rxm_value_for(&rxm), "{name}");
+
+            let mut steps = 0;
+            while s.step_tm_for(&key).expect("TM available") {
+                steps += 1;
+            }
+            let status = s.tm_status_for(&key);
+            assert_eq!((status.run, status.total_steps), (Some(RunStatus::Ended), Some(steps)), "{name}");
+        }
+    }
+
+    /// The pairs of `[4, -1]`, its last built first. A run its cap stopped short, raised, marks them too: what a frame
+    /// names is read off its own tapes, before the leg has an answer.
+    #[test]
+    fn a_symbolic_list_marks_its_pairs_at_the_halt() {
+        for steps in [tm::TM_DEFAULT_CAPS.steps, 3] {
+            let (mut s, key) = symbolic_of("[4, -1]", tm::TmCaps { steps, ..tm::TM_DEFAULT_CAPS });
+            let mut frames = tm_frames(&mut s, &key);
+            if s.tm_status_for(&key).run == Some(RunStatus::Capped) {
+                s.raise_tm_cap_for(&key, 1_000, 0).expect("TM available");
+                frames.extend(tm_frames(&mut s, &key));
+            }
+            assert_eq!(s.tm_value_for(&key), Ok(value("[4, -1]")), "{steps}");
+            let last = frames.pop().expect("a frame");
+            assert!(frames.iter().all(|f| f.result.is_none()), "{steps}: a mark before the halt");
+            assert_eq!(last.result, Some(vec![TapeRun { from: 0, to: 4 }]), "{steps}");
+            let tapes = s.tm_program_for(&key).expect("TM available").symbolic.expect("a symbolic machine's tapes");
+            let heap = tapes.iter().position(|t| t.name == "heap").expect("a heap");
+            let cells = s.tape_slice_for(&key, heap, 0, 4).expect("HEAP");
+            assert_eq!(cells, ["-1", "0", "4", "1"], "{steps}");
+        }
+    }
+
+    /// Every state's owner is the one the rxm leg gives its instruction, so the two views and the source light one
+    /// another through a leg's own map, whichever passes and frames its flags pick.
+    #[test]
+    fn a_symbolic_states_owner_is_its_instructions() {
+        for level in ["", "-O2"] {
+            let (mut s, key) = with_tm(Language::Redextape, FACT, &format!("{SYMBOLIC} {level}"), tm::TM_DEFAULT_CAPS);
+            let rxm = s.ensure_rxm_for(View::Rxm, level).expect("valid flags");
+            let program = s.tm_program_for(&key).expect("TM available");
+            assert_eq!(program.listing, s.rxm_program_for(&rxm).expect("rxm available").listing, "{level:?}");
+            let by_instr = s.rxm_owner_for(&rxm);
+            let want: Vec<i32> = program.states.iter().map(|st| st.instr.map_or(-1, |i| by_instr[i])).collect();
+            assert!(want.iter().any(|&owner| owner >= 0), "{level:?}: the premise, some states have an owner");
+            assert_eq!(s.tm_owner_for(&key), want, "{level:?}");
+        }
+    }
+
+    /// The three ways there is no symbolic machine to run: past the state ceiling, which 1,024 reads of one register
+    /// on a shared tape reach, a program that does not lower, and a tape count no line can ask for.
+    #[test]
+    fn a_symbolic_leg_declines_with_its_reason() {
+        let sum = std::iter::successors(Some("a".to_string()), |a| Some(format!("({a} + {a})"))).nth(10);
+        let wide = format!("let a = 1; {}", sum.expect("ten doublings"));
+        let deep = format!("[{}]", (0..2048).map(|i| i.to_string()).collect::<Vec<_>>().join(", "));
+        let (large, large_key) =
+            with_tm(Language::Redextape, &wide, "--encoding symbolic --reg-tapes 1", tm::TM_DEFAULT_CAPS);
+        let (unlowered, unlowered_key) = symbolic_of(&deep, tm::TM_DEFAULT_CAPS);
+        let (mut uncounted, _) = symbolic_of("1 + 2", tm::TM_DEFAULT_CAPS);
+        let uncounted_key = uncounted.ensure_tm_with(OptConfig::default(), TmMachine::Symbolic(RegTapes::Count(0)));
+        for (s, key, reason) in [
+            (large, large_key, "the machine this program needs is too large to build"),
+            (unlowered, unlowered_key, "the program nests deeper than the rxm lowering's"),
+            (uncounted, uncounted_key, "the register tape count must be between 1 and 58, not 0"),
+        ] {
+            let status = s.tm_status_for(&key);
+            assert_eq!((status.available, status.total_steps), (false, None), "{key}");
+            assert!(status.reason.contains(reason), "{key}: {}", status.reason);
+            assert_eq!(s.tm_state_for(&key, 1), Err(SessionError::TmAbsent), "{key}");
+            assert!(s.tm_owner_for(&key).is_empty(), "{key}");
+        }
     }
 
     // --- the rxm leg --------------------------------------------------------------------------
@@ -3993,7 +4141,7 @@ mod tests {
 
         let p = s.tm_program().expect("TM available");
         assert_eq!(p.tapes, 5);
-        assert_eq!(p.width, 64);
+        assert_eq!(p.width, Some(64));
         assert_eq!(p.states.len(), 123);
         assert_eq!(p.start, 2);
 
@@ -4175,7 +4323,7 @@ mod tests {
     }
 
     /// **EVERY STATE THE RUN BILLS TO AN INSTRUCTION RESOLVES — ITS INSTRUCTION, AND FOR A FIRST-ORDER PROGRAM ITS
-    /// OWNER.** State names depend on the field width, so this holds only because `ensure_tm_with` builds a leg's map at
+    /// OWNER.** State names depend on the field width, so this holds only because `char_entry` builds a leg's map at
     /// the width its run fitted or was pinned to.
     ///
     /// **THIS COUNTS RATHER THAN STEPPING UNTIL ONE STATE RESOLVES AN OWNER**, which a map built at
@@ -4218,15 +4366,16 @@ mod tests {
             .session
             .expect("compiles");
             let program = s.tm_program().expect("the TM leg runs this");
+            let width = program.width.expect("a character machine has a width");
             if widens {
-                assert!(program.width > tm::MIN_FIELD_WIDTH, "{src} {kind:?}: fits at the narrowest width");
+                assert!(width > tm::MIN_FIELD_WIDTH, "{src} {kind:?}: fits at the narrowest width");
             }
             if let Some(w) = pin {
-                assert_eq!(program.width, w, "{src} {kind:?}: the pin is the width");
+                assert_eq!(width, w, "{src} {kind:?}: the pin is the width");
             }
             let tm_entry = s.default_tm_entry().expect("default tm");
             if src == overflows {
-                assert!(matches!(tm_entry.run_end, RunEnd::Overflowed), "the premise: kept although it overflowed");
+                assert!(matches!(char_leg(&s).run_end, RunEnd::Overflowed), "the premise: kept although it overflowed");
             }
 
             let (rxm, first_order) = match tm::lower_rxm(s.prepared.core()) {
@@ -4237,7 +4386,7 @@ mod tests {
                 ),
                 Err(e) => panic!("{src}: the fixture lowers: {e:?}"),
             };
-            let (machine, origins) = tm::lower_tm_mapped(&rxm, &*kind.at(program.width)).expect("the fixture lays out");
+            let (machine, origins) = tm::lower_tm_mapped(&rxm, &*kind.at(width)).expect("the fixture lays out");
             assert_eq!(machine.states.len(), program.states.len(), "{src} {kind:?}: the run's machine");
             let (mut billed, mut owned) = (0, 0);
             for (s_id, (state, origin)) in program.states.iter().zip(&origins).enumerate() {
@@ -4404,7 +4553,7 @@ mod tests {
         assert!(owners.iter().any(|&o| o >= 0), "expected at least one owned TM state");
 
         let lowered = s.prepared.lowered_for(o2).expect("O2 cached").expect("O2 lowers");
-        let enc = EncodingKind::Binary.at(prog.width);
+        let enc = EncodingKind::Binary.at(prog.width.expect("a binary machine has a width"));
         let full_map = build_tm_map(lowered, &*enc, tm::FrameMode::FullBank);
         let full_owners = encode_tm_owners(&prog, &full_map.tm_name_to_node);
         assert_ne!(owners, full_owners.as_slice(), "FullBank map must disagree with LiveLocs machine owners");
@@ -4517,7 +4666,7 @@ mod tests {
         assert_eq!(tm.rxm_key, rxm_o2);
         assert_eq!((tm.encoding, tm.field_width), (Some("binary"), Some(16)));
 
-        let tm_auto = check_ok("tm", "--field-width auto");
+        let tm_auto = check_ok("tm", "--encoding binary --field-width auto");
         assert_eq!(tm_auto.field_width, None);
 
         let clif = check_ok("clif", "-O2 --cranelift-opt none");
@@ -4560,13 +4709,9 @@ mod tests {
         assert!(matches!(check_err("bogus", ""), FlagErrorKind::UnknownView { view } if view == "bogus"));
     }
 
-    /// How the tm view's two doors refuse `line`: the kind `parse_view_flags` answers with, and the words `ensure_tm`
-    /// gives, which make no leg.
-    fn refused_at_both_doors(line: &str) -> (FlagErrorKind, String) {
-        let ParsedViewFlags::Err(parsed) = parse_view_flags("tm", line) else {
-            panic!("{line:?}: `parse_view_flags` gave a key")
-        };
-        let mut s = Session::compile_core_with_caps(
+    /// `1 + 2` with no leg yet.
+    fn bare_session() -> Session {
+        Session::compile_core_with_caps(
             Language::Redextape,
             Options::default(),
             "1 + 2",
@@ -4574,42 +4719,73 @@ mod tests {
             tm::rxm::DEFAULT_CAPS,
         )
         .session
-        .expect("compiles");
-        let thrown = s.ensure_tm(line).expect_err(line).to_string();
-        assert!(s.tm_legs.is_empty(), "{line:?}: a refused line makes no leg");
-        (parsed.error, thrown)
+        .expect("compiles")
     }
 
-    /// No session runs the symbolic machine, so neither door may answer with its key, or with another machine's.
+    /// The tm view's two doors, `parse_view_flags` and `ensure_tm`, agree on a line's key, which is the leg's.
     #[test]
-    fn a_line_for_the_symbolic_machine_is_refused_at_both_doors() {
-        for line in [
-            "--encoding symbolic",
-            "-O2 --encoding=symbolic",
-            "--encoding symbolic --reg-tapes 3",
-            "--field-width 8 --encoding symbolic",
+    fn a_symbolic_line_is_taken_at_both_doors_and_so_is_one_that_names_no_encoding() {
+        let o2 = OptConfig::for_level(tm::OptLevel::O2).bits();
+        let named = Some("symbolic");
+        for (line, encoding, key) in [
+            ("--encoding symbolic", named, "tm:0:symbolic:auto".to_string()),
+            ("--reg-tapes auto --encoding=symbolic", named, "tm:0:symbolic:auto".to_string()),
+            ("-O2 --encoding symbolic", named, format!("tm:{o2:x}:symbolic:auto")),
+            ("--encoding symbolic --reg-tapes 3", named, "tm:0:symbolic:3".to_string()),
+            ("", None, "tm:0:symbolic:auto".to_string()),
+            ("-O2 --reg-tapes 3", None, format!("tm:{o2:x}:symbolic:3")),
         ] {
-            let (kind, thrown) = refused_at_both_doors(line);
-            assert_eq!(kind, FlagErrorKind::BadValue { flag: "--encoding", value: "symbolic".to_owned() }, "{line:?}");
-            assert_eq!(thrown, "bad value \"symbolic\" for --encoding", "{line:?}");
+            let ParsedViewFlags::Ok(parsed) = parse_view_flags("tm", line) else { panic!("{line:?} is refused") };
+            assert_eq!((&parsed.key, parsed.encoding, parsed.field_width), (&key, encoding, None), "{line:?}");
+            let mut s = bare_session();
+            assert_eq!(s.ensure_tm(line), Ok(key.clone()), "{line:?}");
+            assert_eq!(s.tm_legs.keys().collect::<Vec<_>>(), [&key], "{line:?}");
+            assert!(s.tm_status_for(&key).available, "{line:?}");
         }
     }
 
-    /// Only the symbolic machine has register tapes, so the refusal may not ask for that machine, or for another count:
-    /// a line that does as it says is refused as well.
     #[test]
-    fn a_register_tape_count_is_refused_as_a_flag_the_tm_view_does_not_take() {
-        for line in [
-            "--reg-tapes 3",
-            "--reg-tapes auto",
-            "--reg-tapes 3 --encoding binary",
-            "--reg-tapes",
-            "--reg-tapes 0",
-            "--reg-tapes 3 --reg-tapes 3",
+    fn a_flag_the_encoding_does_not_take_names_the_encoding() {
+        for (line, flag, encoding, words) in [
+            (
+                "--encoding binary --reg-tapes 3",
+                "--reg-tapes",
+                Some("binary"),
+                "flag --reg-tapes is not accepted with encoding \"binary\"",
+            ),
+            (
+                "--field-width 8 --encoding symbolic",
+                "--field-width",
+                Some("symbolic"),
+                "flag --field-width is not accepted with encoding \"symbolic\"",
+            ),
+            (
+                "--field-width 8",
+                "--field-width",
+                None,
+                "flag --field-width is not accepted without an encoding that takes it",
+            ),
         ] {
-            let (kind, thrown) = refused_at_both_doors(line);
-            assert_eq!(kind, FlagErrorKind::NotTaken { flag: "--reg-tapes", view: "tm" }, "{line:?}");
-            assert_eq!(thrown, "flag --reg-tapes is not accepted by view \"tm\"", "{line:?}");
+            let ParsedViewFlags::Err(parsed) = parse_view_flags("tm", line) else { panic!("{line:?} gave a key") };
+            assert_eq!(parsed.error, FlagErrorKind::NotWithEncoding { flag, encoding }, "{line:?}");
+            let mut s = bare_session();
+            assert_eq!(s.ensure_tm(line).expect_err(line).to_string(), words, "{line:?}");
+            assert!(s.tm_legs.is_empty(), "{line:?}: a refused line makes no leg");
         }
+    }
+
+    /// `compile` takes its encoding and width apart, so nothing before it has refused the pair.
+    #[test]
+    fn a_width_pinned_beside_symbolic_is_refused_by_compile() {
+        let refused = |words: &str| Err(words.to_string());
+        assert_eq!(compile_machine("symbolic", None), Ok((MachineKind::Symbolic, None)));
+        for width in [0, 8] {
+            let words = format!("width {width} is not accepted with encoding \"symbolic\"");
+            assert_eq!(compile_machine("symbolic", Some(width)), refused(&words));
+        }
+        assert_eq!(compile_machine("unary", None), Ok((MachineKind::Unary, None)));
+        assert_eq!(compile_machine("binary", Some(8)), Ok((MachineKind::Binary, Some(8))));
+        assert_eq!(compile_machine("binary", Some(65)), refused("width 65 is not one of fieldWidths()"));
+        assert_eq!(compile_machine("ternary", None), refused("unknown encoding \"ternary\""));
     }
 }

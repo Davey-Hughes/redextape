@@ -10,7 +10,7 @@ import {
 import { hostileStorage, memoryStorage } from './storage-fixture'
 
 /** The encodings `main.ts` hands in, as `encodings()` lists them today. */
-const ENCODINGS = ['unary', 'binary']
+const ENCODINGS = ['unary', 'binary', 'symbolic']
 
 /** The widths `main.ts` hands in, as `fieldWidths()` lists them today. */
 const WIDTHS = Array.from({ length: 64 }, (_, i) => i + 1)

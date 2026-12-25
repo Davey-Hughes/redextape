@@ -1,15 +1,18 @@
 import type { EditorView } from '@codemirror/view'
 import { describe, expect, it } from 'vitest'
-import { fieldWidths } from '../../../pkg/redextape_wasm.js'
-import { FIRST_LOAD } from '../../src/examples'
+import { fieldWidths, parseFlags } from '../../../pkg/redextape_wasm.js'
+import { DEFAULT_ENCODING, FIRST_LOAD } from '../../src/examples'
+import { defaultTmKey } from '../../src/flag-keys'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
-import { PROGRAM_STORAGE_KEY, parseProgram } from '../../src/program-store'
-import { encodingShown, SHELL, segments, stateIdle, until } from './harness'
+import { PROGRAM_STORAGE_KEY, parseProgram, serializeProgram } from '../../src/program-store'
+import { defaultLegKey } from '../../src/sessions'
+import { mount } from './examples-fixture'
+import { encodingShown, segments, stateIdle, until } from './harness'
 
 /**
  * **A FIRST VISIT OPENS ON `sum_to(5)`, UNDER THE DEFAULT ENCODING, IN EXPLORER** — Plan 7 part 6a spec §4.4 and
  * row 3. `setup.ts` stores `let x: Nat = 40; x + 2` for every file, so this one removes it at module scope, before
- * `main()` runs: nothing stored is what a first visit has. ONE MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
+ * `main()` runs: nothing stored is what a first visit has. The last case stores a program and loads the page again.
  *
  * **AND ON THE SOURCE AND THE TM VIEW** (the view layouts spec §8). `setup.ts` stores a four-view workspace for every
  * file too, so that goes with the program; `first-load-views.test.ts` has what the two views look like.
@@ -26,11 +29,10 @@ describe('a first visit', () => {
     expect(localStorage.getItem(LAYOUT_STORAGE_KEY)).toBeNull()
   })
 
-  it('opens on sum_to(5) under binary, in Explorer', async () => {
-    document.body.innerHTML = SHELL
-    view = await (await import('../../src/main')).ready
+  it('opens on sum_to(5) under symbolic, in Explorer', async () => {
+    view = await mount()
     expect(view.state.doc.toString()).toBe(FIRST_LOAD.text)
-    expect(encodingShown()).toBe('binary')
+    expect(encodingShown()).toBe('symbolic')
     expect(document.querySelector('#workspace')?.textContent?.trim()).toBe('Explorer ▾')
     expect([...document.querySelectorAll<HTMLElement>('main [data-leaf]')].map((el) => el.dataset.leaf)).toEqual([
       'source',
@@ -47,15 +49,32 @@ describe('a first visit', () => {
   })
 
   it('stores it as its compile posts it', () => {
-    expect(parseProgram(localStorage.getItem(PROGRAM_STORAGE_KEY), ['binary'], fieldWidths() as number[])).toEqual({
+    expect(parseProgram(localStorage.getItem(PROGRAM_STORAGE_KEY), ['symbolic'], fieldWidths() as number[])).toEqual({
       text: FIRST_LOAD.text,
       language: 'redextape',
       currying: 'curried',
-      encoding: 'binary',
+      encoding: 'symbolic',
       width: null,
       listing: 'as-built',
       asmTarget: 'x86-64',
       asmListing: 'as-built',
     })
+  })
+
+  /** Every line the page writes names one, so nothing else shows the two defaults, or a view's first key, apart. */
+  it('agrees with core about a line that names no encoding', () => {
+    const { key } = parseFlags('tm', '') as { key?: string }
+    expect(key).toBe(defaultTmKey(DEFAULT_ENCODING, null))
+    expect(defaultLegKey('tm')).toBe(key)
+  })
+})
+
+describe('a visit with a program stored', () => {
+  it('keeps a stored program’s own encoding', async () => {
+    localStorage.setItem(PROGRAM_STORAGE_KEY, serializeProgram({ text: FIRST_LOAD.text, encoding: 'binary' }))
+    view = await mount()
+    expect(encodingShown()).toBe('binary')
+    await until(() => stateIdle() && segments().length > 0, 'the compile')
+    expect(segments()[2], 'a machine with a width').toMatch(/^TM 15 · [\d,]+ transitions · width \d+$/)
   })
 })

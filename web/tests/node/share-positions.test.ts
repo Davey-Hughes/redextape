@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
-import { DEFAULT_RXM_KEY, defaultAsmKey, defaultClifKey, defaultTmKey, LAMBDA_KEY } from '../../src/flag-keys'
+import { DEFAULT_RXM_KEY, defaultAsmKey, defaultClifKey, LAMBDA_KEY } from '../../src/flag-keys'
 import { History } from '../../src/history'
 import type { Leg, LegFrame, RecordEnd, RunReply } from '../../src/protocol'
 import { defaultLegKey, holdClifLeg, type LegState, rewindLeg } from '../../src/sessions'
@@ -56,14 +56,14 @@ const compiled = (declined: readonly Leg[] = [], gen = GEN): RunReply =>
     statuses: {
       [LAMBDA_KEY]: { available: !declined.includes('lambda'), reason: '' },
       [DEFAULT_RXM_KEY]: { available: !declined.includes('rxm'), reason: '' },
-      [defaultTmKey('unary', null)]: { available: !declined.includes('tm'), reason: '' },
+      [defaultLegKey('tm')]: { available: !declined.includes('tm'), reason: '' },
       [defaultClifKey('as-built')]: { available: !declined.includes('clif'), reason: '' },
       [defaultAsmKey({ emitter: 'clif', target: 'x86-64', listing: 'as-built' })]: {
         available: !declined.includes('asm'),
         reason: '',
       },
     },
-    capped: { [defaultTmKey('unary', null)]: false, [DEFAULT_RXM_KEY]: false },
+    capped: { [defaultLegKey('tm')]: false, [DEFAULT_RXM_KEY]: false },
   }) as unknown as RunReply
 
 /**

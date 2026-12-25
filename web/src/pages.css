@@ -92,6 +92,10 @@
 .page td code {
   overflow-wrap: anywhere;
 }
+/* A RULE GOES TO THE NEXT LINE WHOLE where this one has no room, or the line breaks after the hyphen of its `->`. */
+.page #tm-rules code {
+  display: inline-block;
+}
 
 /* THE LICENCE TEXTS: each in a `<details>`, whose text keeps its own line breaks and scrolls inside itself rather
    than widening the page at a phone's width. */

@@ -26,14 +26,32 @@ pub fn print_symbolic_doc(d: &SymbolicDocument) -> Option<String> {
     Some(print_with(d.machine.as_ref()?, d.result.as_ref()?, &d.comments).0)
 }
 
-fn print_with(m: &Machine, result: &Ty, comments: &[AnchoredComment<TmAnchor>]) -> (String, Classified) {
-    let mut p = Printer {
-        machine: m,
-        names: m.tapes.iter().map(TapeRole::name).collect(),
-        comments: CommentWriter::new(comments),
-        out: String::new(),
-        spans: Vec::new(),
+/// One rule as text, for a reader that shows it apart from its machine's file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuleText {
+    /// The rule's line in the file, without its indent.
+    pub text: String,
+    /// The condition if it has one, then each write, then each move. The `goto` is left out, for a reader that
+    /// draws where the rule goes.
+    pub parts: Vec<String>,
+}
+
+/// `rule`, one of `m`'s, as text.
+#[must_use]
+pub fn rule_text(m: &Machine, rule: &Rule) -> RuleText {
+    let printed = |print: &dyn Fn(&mut Printer)| {
+        let mut p = Printer::new(m, &[]);
+        print(&mut p);
+        p.out
     };
+    let condition = Some(printed(&|p| p.condition(rule))).filter(|text| !text.is_empty());
+    let writes = rule.writes.iter().map(|(t, write)| printed(&|p| p.write(*t, write)));
+    let moves = rule.moves.iter().map(|&(t, way)| printed(&|p| p.head_move(t, way)));
+    RuleText { text: printed(&|p| p.rule(rule)), parts: condition.into_iter().chain(writes).chain(moves).collect() }
+}
+
+fn print_with(m: &Machine, result: &Ty, comments: &[AnchoredComment<TmAnchor>]) -> (String, Classified) {
+    let mut p = Printer::new(m, comments);
     p.header(result);
     p.out.push('\n');
     for (id, state) in (0..).zip(&m.states) {
@@ -45,14 +63,16 @@ fn print_with(m: &Machine, result: &Ty, comments: &[AnchoredComment<TmAnchor>]) 
 
 struct Printer<'a> {
     machine: &'a Machine,
-    /// Each tape's name, by index.
-    names: Vec<String>,
     comments: CommentWriter<'a, TmAnchor>,
     out: String,
     spans: Classified,
 }
 
-impl Printer<'_> {
+impl<'a> Printer<'a> {
+    fn new(machine: &'a Machine, comments: &'a [AnchoredComment<TmAnchor>]) -> Self {
+        Printer { machine, comments: CommentWriter::new(comments), out: String::new(), spans: Vec::new() }
+    }
+
     fn put(&mut self, text: &str, class: C) {
         push_span(&mut self.out, &mut self.spans, text, class);
     }
@@ -130,57 +150,79 @@ impl Printer<'_> {
     }
 
     fn rule(&mut self, rule: &Rule) {
-        let mut joint = "if";
-        for &(t, pat) in &rule.tests {
-            self.word(joint, C::Keyword);
-            joint = "and";
+        if !rule.tests.is_empty() || rule.guard.is_some() {
+            self.condition(rule);
+            self.out.push(' ');
+        }
+        self.word("->", C::Punct);
+        for (t, write) in &rule.writes {
+            self.write(*t, write);
+            self.word(",", C::Punct);
+        }
+        for &(t, way) in &rule.moves {
+            self.head_move(t, way);
+            self.word(",", C::Punct);
+        }
+        self.word("goto", C::Keyword);
+        self.state_name(rule.next);
+    }
+
+    /// Each test, then the guard, joined into one condition. Nothing for a rule that has neither.
+    fn condition(&mut self, rule: &Rule) {
+        for (i, &(t, pat)) in rule.tests.iter().enumerate() {
+            self.joint(i == 0);
             self.tape(t);
             self.out.push(' ');
             match pat {
                 Pat::Blank => {
                     self.word("==", C::Operator);
-                    self.word("_", C::TapeSymbol);
+                    self.put("_", C::TapeSymbol);
                 }
                 Pat::Mark => {
                     self.word("==", C::Operator);
-                    self.word("#", C::TapeSymbol);
+                    self.put("#", C::TapeSymbol);
                 }
                 Pat::Number => {
                     self.word("is", C::Keyword);
-                    self.word("number", C::Keyword);
+                    self.put("number", C::Keyword);
                 }
             }
         }
         if let Some(guard) = &rule.guard {
-            self.word(joint, C::Keyword);
+            self.joint(rule.tests.is_empty());
             self.expr(guard);
-            self.out.push(' ');
         }
-        self.word("->", C::Punct);
-        for (t, write) in &rule.writes {
-            self.tape(*t);
+    }
+
+    fn joint(&mut self, first: bool) {
+        if first {
+            self.word("if", C::Keyword);
+        } else {
             self.out.push(' ');
-            self.word(":=", C::Operator);
-            match write {
-                Write::Blank => self.put("_", C::TapeSymbol),
-                Write::Value(e) => self.expr(e),
-            }
-            self.word(",", C::Punct);
+            self.word("and", C::Keyword);
         }
-        for &(t, m) in &rule.moves {
-            self.word("move", C::Keyword);
-            self.tape(t);
-            self.out.push(' ');
-            let way = match m {
-                Move::L => "L",
-                Move::R => "R",
-                Move::S => "S",
-            };
-            self.put(way, C::Move);
-            self.word(",", C::Punct);
+    }
+
+    fn write(&mut self, t: usize, write: &Write) {
+        self.tape(t);
+        self.out.push(' ');
+        self.word(":=", C::Operator);
+        match write {
+            Write::Blank => self.put("_", C::TapeSymbol),
+            Write::Value(e) => self.expr(e),
         }
-        self.word("goto", C::Keyword);
-        self.state_name(rule.next);
+    }
+
+    fn head_move(&mut self, t: usize, way: Move) {
+        self.word("move", C::Keyword);
+        self.tape(t);
+        self.out.push(' ');
+        let way = match way {
+            Move::L => "L",
+            Move::R => "R",
+            Move::S => "S",
+        };
+        self.put(way, C::Move);
     }
 
     fn expr(&mut self, e: &Expr) {
@@ -221,8 +263,8 @@ impl Printer<'_> {
 
     /// Tape `t`'s name, or a stand-in, so that printing is total over a machine `validate` refuses.
     fn tape(&mut self, t: usize) {
-        match self.names.get(t) {
-            Some(name) => push_span(&mut self.out, &mut self.spans, name, C::Register),
+        match self.machine.tapes.get(t) {
+            Some(role) => self.put(&role.name(), C::Register),
             None => self.put(&format!("<tape {t}>"), C::Register),
         }
     }
@@ -233,5 +275,55 @@ impl Printer<'_> {
             Some(state) => self.put(&state.name, C::StateName),
             None => self.put(&format!("<state {id}>"), C::StateName),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::language::Language;
+    use crate::tm::RxmForm;
+    use crate::tm::symbolic::every_form;
+    use crate::tm::test_fixtures::symbolic_machine;
+
+    const EXAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/src/examples");
+
+    #[test]
+    fn a_rule_alone_reads_as_its_line_in_the_file() {
+        let mut checked = 0;
+        for entry in std::fs::read_dir(EXAMPLES).expect(EXAMPLES) {
+            let path = entry.expect("an entry").path();
+            let name = path.display();
+            let language = path.extension().and_then(|e| Language::from_extension(e.to_str()?));
+            let language = language.unwrap_or_else(|| panic!("{name} is in no language"));
+            let src = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let (m, ty) = symbolic_machine(language, &src, RxmForm::AsBuilt);
+            let file = print_symbolic(&m, &ty);
+            let mut lines = file.lines().filter_map(|l| l.strip_prefix("  "));
+            for rule in m.states.iter().flat_map(|s| &s.rules) {
+                assert_eq!(Some(rule_text(&m, rule).text.as_str()), lines.next(), "{name}");
+                checked += 1;
+            }
+            assert_eq!(lines.next(), None, "{name} has a line no rule gave");
+        }
+        assert!(checked > 0, "no example has a rule");
+    }
+
+    #[test]
+    fn a_rules_parts_are_its_condition_then_what_it_does() {
+        let src = std::fs::read_to_string(format!("{EXAMPLES}/sum-to.rxt")).expect("sum-to.rxt");
+        let (m, _) = symbolic_machine(Language::Redextape, &src, RxmForm::AsBuilt);
+        let parts = |state: &str, rule: usize| {
+            let state = m.states.iter().find(|s| s.name == state).expect(state);
+            rule_text(&m, &state.rules[rule]).parts
+        };
+        assert_eq!(parts("ret", 1), ["if stack is number", "r12 := stack", "stack := _", "move stack L"]);
+        assert_eq!(parts("pc0", 0), [] as [&str; 0]);
+
+        // Tests and a guard together are one condition.
+        let m = every_form();
+        let parts = rule_text(&m, &m.states[0].rules[0]).parts;
+        let condition = "if stack is number and box == # and ((rr - r0) + 1) > 0";
+        assert_eq!(parts, [condition, "r0 := stack", "stack := _", "move stack L", "move heap R"]);
     }
 }

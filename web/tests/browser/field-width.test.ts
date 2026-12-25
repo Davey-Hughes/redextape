@@ -4,7 +4,9 @@ import { cdp, page, userEvent } from 'vitest/browser'
 import { fieldWidths } from '../../../pkg/redextape_wasm.js'
 import { contrastRatio } from '../../src/contrast'
 import { STEP_PAUSE_MS } from '../../src/field-width'
+import { SYMBOLIC } from '../../src/flag-keys'
 import { SessionClient } from '../../src/session-client'
+import { encodeLink } from '../../src/share-link'
 import { STYLE_IDS } from '../../src/skin'
 import { chromiumOnly } from './engine'
 import {
@@ -14,6 +16,7 @@ import {
   examplesButton,
   isShown,
   linkAt,
+  moreOf,
   noticeText,
   paneOrThrow,
   rect,
@@ -369,6 +372,44 @@ describe('the width box', () => {
     await choose('auto', 'tm-0')
     expect(widthShown(second)).toBe('auto')
     expect(tmSegment()).toMatch(AUTO_AT_8)
+  })
+
+  /** A symbolic machine's cells hold whole numbers, so it has no width to set; the program keeps its own meanwhile. */
+  it('is in no TM view under symbolic, and back in each with its width under binary', async () => {
+    const { request } = await at('16')
+    if (tmLeaves().length === 1) splitSame('tm-0', 'row')
+    await until(() => tmLeaves().length === 2, 'two TM views')
+    const boxes = () => tmLeaves().map((leaf) => (isShown(widthBox(leaf)) ? widthShown(leaf) : 'none'))
+    expect(boxes(), 'precondition: a box in each').toEqual(['16', '16'])
+    await chooseEncoding(SYMBOLIC)
+    await until(stateIdle, 'the compile under symbolic')
+    expect(boxes()).toEqual(['none', 'none'])
+    expect(tmSegment(), 'a run no width pins').toMatch(/^TM 18 · [\d,]+ transitions$/)
+    await chooseEncoding('binary')
+    await until(stateIdle, 'the compile under binary')
+    expect(boxes()).toEqual(['16', '16'])
+    expect(askedWidths(request)).toEqual([null, 16])
+  })
+
+  /** An open that leaves the focus where it is, unlike a whole link's, over a box still holding an entry. */
+  it('hands the focus to ⋯ and drops its entry when a link opens a symbolic program under it', async () => {
+    await at('auto')
+    await typeOver('8')
+    expect(document.activeElement, 'precondition: the focus in the box').toBe(widthBox())
+    const program = 'let y = 10; y + 5'
+    location.hash = await encodeLink({
+      program,
+      language: 'redextape',
+      encoding: SYMBOLIC,
+      workspace: '{}',
+      positions: {},
+    })
+    await until(() => view.state.doc.toString() === program && stateIdle(), 'the link’s compile')
+    expect(isShown(widthBox()), 'precondition: no box').toBe(false)
+    expect(document.activeElement).toBe(moreOf(tmPane()))
+    await chooseEncoding('binary')
+    await until(stateIdle, 'the compile under binary')
+    expect(widthShown(), 'the link’s width').toBe('auto')
   })
 
   /**

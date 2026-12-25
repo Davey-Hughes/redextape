@@ -70,8 +70,8 @@ describe('focus when a frontier control is withdrawn', () => {
     const pane = mustFind<HTMLElement>('[data-leaf="tm-0"]')
     moreOf(pane).click()
     await until(() => viewMenu(pane).matches(':popover-open'), 'the TM view’s menu to open')
-    // Two encodings (`unary`, `binary`), so a different one is always offered — pressed, so the gesture below is a
-    // user actually choosing a different encoding rather than a bare event standing in for one.
+    // Another encoding than the one shown is always offered — pressed, so the gesture below is a user actually choosing
+    // a different encoding rather than a bare event standing in for one.
     const originalEncoding = encodingShown()
     const other = mustFind<HTMLButtonElement>(
       `[data-leaf="tm-0"] .view-menu-group[aria-label="encoding"] [role="radio"]:not([data-value="${originalEncoding}"])`,

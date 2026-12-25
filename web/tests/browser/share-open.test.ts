@@ -2,6 +2,7 @@ import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { encodings } from '../../../pkg/redextape_wasm.js'
+import { DEFAULT_ENCODING } from '../../src/examples'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
 import { encodeLink } from '../../src/share-link'
 import { PRESETS, parseWorkspace, serializeWorkspace } from '../../src/workspace'
@@ -24,10 +25,8 @@ import {
  * both stores: the page opens on it and clears the fragment; its `undo` puts back the stored program and workspace. ONE
  * MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
  *
- * **THE LINK CARRIES `binary` OVER A PROGRAM STORED UNDER `unary`, SO A START-UP THAT TOOK STORAGE'S ENCODING, OR THE
- * FIRST ENCODING, IN PLACE OF THE LINK'S FAILS HERE.** `unary` is both of those. It cannot fail a start-up that took
- * the default encoding, which is `binary` too. `share-open-deep.test.ts` is the other half, a link carrying `unary`
- * over a program stored under `binary`, which fails that one and cannot fail the encoding group's first choice.
+ * **THE LINK CARRIES `binary` OVER A PROGRAM STORED UNDER `unary`, SO A START-UP THAT TOOK STORAGE'S ENCODING, THE
+ * FIRST ENCODING OR THE DEFAULT IN PLACE OF THE LINK'S FAILS HERE.** `unary` is the first two of those.
  *
  * **THE LINK CARRIES A SHORT PROGRAM, NOT AN EXAMPLE**: no case here is about a recording, and at a tenth of a core an
  * example's first compile would outlast the start-up notice, and the `undo` on it.
@@ -74,9 +73,9 @@ describe('a link at start-up', () => {
 
   it("opens the link's program under its encoding", async () => {
     expect(view.state.doc.toString()).toBe(LINKED)
-    // WHAT THE LINK'S ENCODING IS TOLD APART FROM: were `binary` the first encoding, this case could not fail a
-    // start-up that left the encoding there.
+    // WHAT THE LINK'S ENCODING IS TOLD APART FROM: were `binary` one of these, a start-up on it would pass here.
     expect(encodings()[0], 'precondition: binary is not the first encoding').not.toBe('binary')
+    expect(DEFAULT_ENCODING, 'precondition: binary is not the default encoding').not.toBe('binary')
     expect(encodingShown()).toBe('binary')
     expect(readout()).toContain('λ value = 15')
     expect(readout()).toContain('TM value = 15')

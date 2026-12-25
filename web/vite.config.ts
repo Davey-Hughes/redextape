@@ -110,6 +110,7 @@ export const SCROLLBAR_FILES = [
   'tests/browser/machine-room-scrollbars.test.ts',
   'tests/browser/machine-row-scrollbars.test.ts',
   'tests/browser/state-diagram-local-scrollbars.test.ts',
+  'tests/browser/tm-regs-row-scrollbars.test.ts',
 ]
 
 /**

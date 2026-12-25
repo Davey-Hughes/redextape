@@ -20,8 +20,8 @@ use redextape_core::span::Span;
 use redextape_core::tm::machine::Move;
 use redextape_core::trace::{RxmCap, WordTag};
 use redextape_core::viewmodel::{
-    LambdaState, ResultCells, RuleView, RxmBox, RxmCallFrame, RxmCell, RxmProgram, RxmState, RxmWindow, RxmWord,
-    StateView, TapeRun, TmProgram, TmState,
+    CellRuleView, LambdaState, ResultCells, RuleView, RxmBox, RxmCallFrame, RxmCell, RxmProgram, RxmState, RxmWindow,
+    RxmWord, StateView, SymbolicRuleView, SymbolicTape, SymbolicTapeKind, TapeRun, TmProgram, TmState,
 };
 use redextape_test_support::ts_derive_scan::{
     assert_generated_covers_every_derive_site, assert_no_generated_type_carries_bigint,
@@ -37,6 +37,7 @@ fn generated() -> Vec<(&'static str, String)> {
     // ts-rs 12.0.1 reads but `TS_RS_EXPORT_DIR`; a cargo `[env]` table can still set any of them.
     let cfg = ts_rs::Config::new();
     vec![
+        ("CellRuleView", CellRuleView::export_to_string(&cfg).unwrap()),
         ("Cut", Cut::export_to_string(&cfg).unwrap()),
         ("Diagnostic", Diagnostic::export_to_string(&cfg).unwrap()),
         ("LambdaState", LambdaState::export_to_string(&cfg).unwrap()),
@@ -55,6 +56,9 @@ fn generated() -> Vec<(&'static str, String)> {
         ("Severity", Severity::export_to_string(&cfg).unwrap()),
         ("Span", Span::export_to_string(&cfg).unwrap()),
         ("StateView", StateView::export_to_string(&cfg).unwrap()),
+        ("SymbolicRuleView", SymbolicRuleView::export_to_string(&cfg).unwrap()),
+        ("SymbolicTape", SymbolicTape::export_to_string(&cfg).unwrap()),
+        ("SymbolicTapeKind", SymbolicTapeKind::export_to_string(&cfg).unwrap()),
         ("TapeRun", TapeRun::export_to_string(&cfg).unwrap()),
         ("TmProgram", TmProgram::export_to_string(&cfg).unwrap()),
         ("TmState", TmState::export_to_string(&cfg).unwrap()),

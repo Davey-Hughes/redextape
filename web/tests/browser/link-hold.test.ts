@@ -53,7 +53,7 @@ let view: EditorView
 const box = (leaf: Grid) =>
   paneByLeaf(leaf)?.querySelector<HTMLElement>(leaf === 'tm-0' ? '.state-table' : '.rxm-listing') ?? null
 const LINKED: Record<Grid, string> = { 'tm-0': '.state-row.is-linked', 'rxm-0': '.rxm-row.is-linked' }
-/** The row following keeps in view: the TM view's current state, the rxm view's instruction about to run. */
+/** The row that says where the run is: the TM view's current state, the rxm view's instruction about to run. */
 const CURRENT: Record<Grid, string> = { 'tm-0': '.state-row.is-current', 'rxm-0': '.rxm-row.is-next' }
 /** Whether `el`'s middle is inside `b`, the grid box that draws it. */
 function within(b: HTMLElement, el: HTMLElement): boolean {

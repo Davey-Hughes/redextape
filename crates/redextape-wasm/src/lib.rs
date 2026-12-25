@@ -1,5 +1,5 @@
-//! The `#[wasm_bindgen]` surface. Marshalling only — every decision lives in `session.rs`; see that
-//! module's header for why.
+//! The `#[wasm_bindgen]` surface. Marshalling only — every decision lives in `session.rs` and `tm_leg.rs`; see
+//! `session.rs`'s header for why.
 //!
 //! NO PANIC MAY CROSS THIS BOUNDARY. A Rust panic under wasm is an abort that poisons the module —
 //! there is no unwinding to catch it — so every fallible export returns `Result<_, JsValue>`.
@@ -14,10 +14,14 @@
 #![cfg_attr(test, allow(clippy::pedantic))]
 
 mod session;
+#[cfg(test)]
+#[path = "../../redextape-core/tests/common/site_examples.rs"]
+mod site_examples;
+mod tm_leg;
 
 use redextape_core::flags::View;
 use redextape_core::language::{Currying, Language, Options};
-use redextape_core::tm::EncodingKind;
+use redextape_core::tm::MachineKind;
 use redextape_core::tm::rxm::Caps;
 use redextape_wire::to_value;
 use serde::Serialize;
@@ -36,22 +40,22 @@ pub struct Session(session::Session);
 
 /// `compile(src, encoding, width?, language?, currying?)` -> `{ diagnostics: Diagnostic[], session: Session | null }`.
 ///
-/// BUILT WITH `js_sys::Object` RATHER THAN SERIALIZED WHOLE, because the two halves cross the boundary
-/// differently and cannot both go through serde: `diagnostics` is plain data, while `session` is an
-/// exported class whose Rust value stays on this side of the wall with only a handle going over.
-/// `serde_wasm_bindgen` has no way to place that handle inside a serialized object, which is what
-/// `js-sys` is in the dependency table for.
+/// BUILT WITH `js_sys::Object` RATHER THAN SERIALIZED WHOLE: `diagnostics` is plain data, while `session` is an
+/// exported class whose Rust value stays on this side of the wall with only a handle going over, which
+/// `serde_wasm_bindgen` cannot place inside a serialized object.
 ///
 /// An unknown `encoding`, `language` (an LSP id, absent meaning redextape) or `currying` (`curried` or `all-at-once`,
-/// absent meaning curried) is an error rather than a silent default, and a `width` (absent or `null` fits one) outside `fieldWidths()` an error rather than a TM leg declined as too
-/// large to build, which would be a claim about the program rather than about the request.
+/// absent meaning curried) is an error rather than a silent default. So is a `width` (absent or `null` fits one)
+/// outside `fieldWidths()`, since a leg declined as too large would be a claim about the program, and any beside
+/// `symbolic`, which has no field and would drop it unsaid.
 ///
 /// # Errors
 ///
 /// Returns `Err` when `encoding`, `width`, `language` or `currying` is not one `compile` accepts; the JS caller
 /// receives a thrown string naming the value it sent (`unknown encoding "..."`, `width ... is not one of
-/// fieldWidths()`, `unknown language "..."`, `unknown currying "..."`). A `to_value`/`Reflect::set` marshalling failure is also possible in principle but not
-/// expected for the types this crate marshals; either way it crosses as a thrown JS exception.
+/// fieldWidths()`, `width ... is not accepted with encoding "symbolic"`, `unknown language "..."`, `unknown currying
+/// "..."`). A `to_value`/`Reflect::set` marshalling failure is also possible in principle but not expected for the
+/// types this crate marshals; either way it crosses as a thrown JS exception.
 #[allow(clippy::needless_pass_by_value, reason = "wasm-bindgen takes no `Option<&str>`")]
 #[wasm_bindgen]
 pub fn compile(
@@ -125,19 +129,9 @@ fn source_options(currying: Option<&str>) -> Result<Options, JsValue> {
 fn compiled(
     encoding: &str,
     width: Option<u32>,
-    build: impl FnOnce(EncodingKind, Option<usize>) -> session::Compiled,
+    build: impl FnOnce(MachineKind, Option<usize>) -> session::Compiled,
 ) -> Result<JsValue, JsValue> {
-    let kind =
-        EncodingKind::parse(encoding).ok_or_else(|| JsValue::from_str(&format!("unknown encoding {encoding:?}")))?;
-    let width = match width {
-        None => None,
-        Some(w) => Some(
-            usize::try_from(w)
-                .ok()
-                .filter(|w| session::FIELD_WIDTHS.contains(w))
-                .ok_or_else(|| JsValue::from_str(&format!("width {w} is not one of fieldWidths()")))?,
-        ),
-    };
+    let (kind, width) = session::compile_machine(encoding, width).map_err(|e| JsValue::from_str(&e))?;
     compiled_to_js(build(kind, width))
 }
 
@@ -167,11 +161,11 @@ pub fn analyze(src: &str, language: Option<String>, currying: Option<String>) ->
     to_value(&session::analyze(source_language(language.as_deref())?, source_options(currying.as_deref())?, src))
 }
 
-/// `encodings()` -> every encoding name `compile` accepts, in `EncodingKind::ALL`'s declaration order.
+/// `encodings()` -> the encodings a TM view offers, each a machine `compile` builds: `MachineKind::NAMES`.
 ///
 /// EXPORTED RATHER THAN HARDCODED IN THE UI. A TypeScript array of names would be a second authoritative
 /// registry, which is what `encoding_kinds!` exists to prevent, and one the Rust compiler could not check.
-/// Generated from the same rows as `ALL`, `name` and `parse`, so a third encoding reaches a TM view's encoding
+/// Generated from the same rows as `ALL`, `name` and `parse`, so a new machine reaches a TM view's encoding
 /// choices with no TypeScript edit; the examples' outcome manifest, `EXAMPLE_ENCODINGS` in `web/src/examples.ts`,
 /// must be edited for it, and the browser `examples.test.ts` fails until it is.
 ///
@@ -181,7 +175,7 @@ pub fn analyze(src: &str, language: Option<String>, currying: Option<String>) ->
 /// types this crate marshals. It crosses as a thrown JS exception like any other failure at this boundary.
 #[wasm_bindgen]
 pub fn encodings() -> Result<JsValue, JsValue> {
-    to_value(&EncodingKind::ALL.iter().map(|k| k.name()).collect::<Vec<_>>())
+    to_value(&MachineKind::NAMES)
 }
 
 /// `fieldWidths()` -> every width `compile` pins, narrowest first.
@@ -984,11 +978,11 @@ impl Session {
 // EVERY `usize as u32` BELOW IS THE IDENTITY, NOT A TRUNCATION, ON THE ONLY TARGET THIS FUNCTION
 // EVER RUNS ON. `#[wasm_bindgen]`'s generated glue and `js_sys`'s typed-array calls execute only
 // compiled to `wasm32-unknown-unknown`: `Cargo.toml`'s `[lib]` comment says `rlib` exists solely so
-// `cargo test` can link `session.rs` natively, while `cdylib` — what `wasm-pack` actually builds
+// `cargo test` can link `session.rs` and `tm_leg.rs` natively, while `cdylib` — what `wasm-pack` actually builds
 // and a browser runs — is wasm32-only. `usize` is 32 bits there, bit-for-bit identical to `u32`, so
 // every cast in this function is a no-op on the only target it executes on. This is not merely an
 // argument from target width; the crate is structured so it is also true operationally — this
-// file's own header states every branch lives in `session.rs`, tested natively, BECAUSE `lib.rs`'s
+// file's own header states every branch lives in the inner modules, tested natively, BECAUSE `lib.rs`'s
 // glue (this function included) cannot be exercised outside a browser.
 // `crates/redextape-wasm/tests/browser.rs` says the same from the test side (its module doc: that
 // tier does not run under `cargo test`), and `.forgejo/workflows/ci.yml`'s browser job says it again

@@ -25,20 +25,19 @@ import {
  * heard as `hashchange`. The link carries `ternary`, with a workspace and positions `decodeLink` takes, so the encoding
  * alone is why its program opens alone: under the encoding the page is on, the page's workspace kept, and the compile
  * that follows posts under the page's encoding. The notice names what was left out, its `undo` puts back the program
- * and the encoding, and the fragment is cleared. Later the encoding group is set to the other encoding and the link
+ * and the encoding, and the fragment is cleared. Later the encoding group is set to another encoding and the link
  * pasted again, and then set back while storage refuses the program's write and a link pasted once more: each opens
  * under the encoding the encoding group holds. ONE MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
  *
- * **EACH PASTE OF A `ternary` LINK FAILS A FALLBACK TO A DIFFERENT WRONG ENCODING**, since with two encodings the
- * page's encoding differs from one wrong value and equals the other. The first, onto the page as it started on `unary`,
- * fails the default (`DEFAULT_ENCODING`). The second, once `binary` is chosen, fails the first encoding, and fails the
- * program storage opened on (`storedProgram` in `main.ts`, which the start-up open falls back to), `unary` still. The
- * third, once `unary` is chosen again with the program's write refused, fails the default, and fails the last program
- * stored (`restorable`), `binary` still: `restorable` is written as each compile is posted, so while writes go through
- * it holds whatever the encoding group was last set to once that compile has been posted. Each such case asserts the
- * value it must differ from. `share-open-hashchange-encoding-binary.test.ts` is the same with the two encodings the
- * other way round. At start-up the encoding is storage's: `share-open-alone.test.ts` and
- * `share-open-alone-binary.test.ts` hold that.
+ * **EACH PASTE OF A `ternary` LINK FAILS A FALLBACK TO A DIFFERENT WRONG ENCODING.** The first, onto the page as it
+ * started on `unary`, fails the default (`DEFAULT_ENCODING`). The second, once `binary` is chosen, fails the default
+ * too, and the first encoding, and the program storage opened on (`storedProgram` in `main.ts`, which the start-up open
+ * falls back to), `unary` still. The third, once `unary` is chosen again with the program's write refused, fails the
+ * default, and fails the last program stored (`restorable`), `binary` still: `restorable` is written as each compile is
+ * posted, so while writes go through it holds whatever the encoding group was last set to once that compile has been
+ * posted. Each such case asserts the value it must differ from. `share-open-hashchange-encoding-binary.test.ts` is the
+ * same with the two encodings the other way round. At start-up the encoding is storage's: `share-open-alone.test.ts`
+ * and `share-open-alone-binary.test.ts` hold that.
  *
  * **ONE CASE PASTES A LINK WHOSE ENCODING THIS BUILD HAS**, `binary`, with a workspace it cannot read: its program
  * opens alone under its own encoding. It is the other half of `share-open-hashchange.test.ts`'s case, a `unary` link
@@ -55,7 +54,7 @@ import {
  * **WHAT A COMPILE POSTS IS READ WHERE IT LEAVES, AT `Worker.prototype.postMessage`**, as
  * `keystrokes-in-flight.test.ts` reads it: the `compile` request names the text and the encoding the worker compiles
  * under, which is the property. The encoding group is held too, but it is what the compile reads, not what it posted.
- * The readout prints each leg's value decoded, the same under either encoding, and tells the two apart only by the TM
+ * The readout prints each leg's value decoded, the same under any encoding, and tells them apart only by the TM
  * leg's transitions and tape width, figures the compiler's output decides.
  *
  * **THE LINKS CARRY SHORT PROGRAMS, NOT EXAMPLES**, for the reason `share-open-hashchange.test.ts` gives.
@@ -141,6 +140,7 @@ describe('a link pasted into a page that started on unary, whose encoding this b
    */
   it('opens a later link under the encoding chosen since start-up, not the one storage opened on', async () => {
     expect(encodings()[0], 'precondition: binary is not the first encoding').not.toBe('binary')
+    expect(DEFAULT_ENCODING, 'precondition: binary is not the default encoding').not.toBe('binary')
     expect(runs[0]?.encoding, 'precondition: storage opened on another encoding than the one chosen').not.toBe('binary')
     expect(encodingShown(), 'precondition: the page is on unary').toBe('unary')
     expect(view.state.doc.toString(), 'precondition: the page is on its program').toBe(PAGE)

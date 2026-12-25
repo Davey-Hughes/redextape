@@ -214,10 +214,25 @@ describe('parseWorkspace', () => {
       { 'tm-0': { level: 'program', edges: 'boxes' } },
       { 'tm-0': { level: 'states', edges: 'arcs' } },
       { 'tm-0': { edges: 'arcs' } },
+      { 'tm-0': { level: 'local', edges: 'chips', rules: 'wide' } },
       { 'nowhere-9': { level: 'program', edges: 'arcs' } },
       [],
     ]) {
       expect(parseWorkspace(JSON.stringify({ ...base, tmDisplay: bad })), JSON.stringify(bad)).toBeNull()
+    }
+  })
+
+  it('reads a TM display with the rules’ form, and keeps the rest of one stored without it', () => {
+    const base = { version: 2, tree: SPLIT, switches: PRESETS.explorer, speed: 8, focused: 'lambda-0', panels: {} }
+    for (const own of [
+      { level: 'local', edges: 'chips' },
+      { level: 'local', edges: 'chips', rules: 'split' },
+      { level: 'local', edges: 'chips', rules: 'compact' },
+    ]) {
+      const ws = parseWorkspace(JSON.stringify({ ...base, tmDisplay: { 'tm-0': own } }))
+      if (ws === null) throw new Error(`refused ${JSON.stringify(own)}`)
+      expect(ws.tmDisplay).toEqual({ 'tm-0': own })
+      expect(JSON.parse(serializeWorkspace(ws)).tmDisplay).toEqual({ 'tm-0': own })
     }
   })
 

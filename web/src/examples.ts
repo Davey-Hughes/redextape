@@ -58,7 +58,7 @@ import type { Leg } from './protocol'
 export type Outcome = 'ended' | 'unfinished' | 'capped' | 'declined'
 
 /** What `encodings()` lists, held equal by the browser `examples.test.ts`; written out so node tests need no wasm. */
-export const EXAMPLE_ENCODINGS = ['unary', 'binary'] as const
+export const EXAMPLE_ENCODINGS = ['unary', 'binary', 'symbolic'] as const
 export type ExampleEncoding = (typeof EXAMPLE_ENCODINGS)[number]
 
 /** Each leg's outcome, under one encoding. */
@@ -84,15 +84,17 @@ export type Example = {
 /**
  * The encoding a first visit opens under, and a refused stored program falls back to: there is no choice of the
  * user's yet to keep. **NOT THE FIRST OF `encodings()`**, which lists them in the order Rust declares them, `unary`
- * first: the TM view's encoding choices follow that order, and only the default is this one.
+ * first: the TM view's encoding choices follow that order, and only the default is symbolic. Core's `VIEW_ENCODING` is
+ * the same.
  */
-export const DEFAULT_ENCODING: ExampleEncoding = 'binary'
+export const DEFAULT_ENCODING: ExampleEncoding = 'symbolic'
 
 /** Every leg ends, the same under every encoding. */
 const EVERY_LEG_ENDS: Outcomes = { lambda: 'ended', rxm: 'ended', tm: 'ended', clif: 'ended', asm: 'ended' }
 const underEveryEncoding = (outcomes: Outcomes): Readonly<Record<ExampleEncoding, Outcomes>> => ({
   unary: outcomes,
   binary: outcomes,
+  symbolic: outcomes,
 })
 
 const SUM_TO: Example = {
@@ -155,12 +157,13 @@ export const EXAMPLES: readonly Example[] = [
     id: 'fact-12',
     language: 'redextape',
     title: 'fact(12)',
-    description: 'a value too wide for unary: rxm, clif and asm end, the TM under binary only, λ keeps reducing',
+    description: 'a value too wide for unary: rxm, clif and asm end, the TM under all but unary, λ keeps reducing',
     text: fact12,
     value: '479001600',
     outcomes: {
       unary: { lambda: 'unfinished', rxm: 'ended', tm: 'declined', clif: 'ended', asm: 'ended' },
       binary: { lambda: 'unfinished', rxm: 'ended', tm: 'ended', clif: 'ended', asm: 'ended' },
+      symbolic: { lambda: 'unfinished', rxm: 'ended', tm: 'ended', clif: 'ended', asm: 'ended' },
     },
   },
   {
@@ -297,12 +300,13 @@ export const C_EXAMPLES: readonly Example[] = [
   c(
     'parse-digits',
     'parse("42") == 42',
-    'a do loop reads a string of digits as a number: rxm, clif and asm end at true, the TM under binary only, λ keeps reducing',
+    'a do loop reads a string of digits as a number: rxm, clif and asm end at true, the TM under all but unary, λ keeps reducing',
     parseDigitsC,
     'true',
     {
       unary: { ...EVERY_LEG_ENDS, lambda: 'unfinished', tm: 'declined' },
       binary: { ...EVERY_LEG_ENDS, lambda: 'unfinished' },
+      symbolic: { ...EVERY_LEG_ENDS, lambda: 'unfinished' },
     },
   ),
   c(
@@ -336,10 +340,14 @@ export const ML_EXAMPLES: readonly Example[] = [
   ml(
     'map-fold',
     'map and fold',
-    'functions passed to functions, one argument at a time; the TM stops at a cap, every other leg ends at 9',
+    'functions passed to functions, one argument at a time; every leg ends at 9, the TM under symbolic only',
     mapFoldMl,
     '9',
-    { ...EVERY_LEG_ENDS, tm: 'capped' },
+    {
+      unary: { ...EVERY_LEG_ENDS, tm: 'capped' },
+      binary: { ...EVERY_LEG_ENDS, tm: 'capped' },
+      symbolic: EVERY_LEG_ENDS,
+    },
   ),
   ml(
     'shapes',

@@ -1,12 +1,11 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
-import { DEFAULT_ENCODING, EXAMPLES } from '../../src/examples'
+import { EXAMPLES } from '../../src/examples'
 import {
   chooseEncoding,
   compile,
   diagram,
   diagramChoice,
-  encodingShown,
   frames,
   host,
   PREFIX,
@@ -82,8 +81,9 @@ beforeAll(async () => {
   await page.viewport(WIDTH, 1600)
   document.body.innerHTML = SHELL
   const view = await (await import('../../src/main')).ready
-  // FACT(12)'S TM LEG IS DECLINED UNDER UNARY: its result does not fit. Under this encoding its TM leg runs.
-  if (encodingShown() !== DEFAULT_ENCODING) await chooseEncoding(DEFAULT_ENCODING)
+  // FACT(12)'S TM LEG IS DECLINED UNDER UNARY, which its result does not fit, and a symbolic machine's rules are short
+  // enough to be drawn whole at `WIDTH`. Under this encoding its TM leg runs, and some of its rules are cut.
+  await chooseEncoding('binary')
   await compile(view, FACT_12?.text ?? '')
   await userEvent.keyboard(PREFIX)
   await userEvent.keyboard('5')

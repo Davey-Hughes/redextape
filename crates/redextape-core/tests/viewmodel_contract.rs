@@ -6,40 +6,42 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::pedantic)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::cell::Cell;
 
 use redextape_core::core::BinOp;
 use redextape_core::lambda::reduce::MAX_TERM_DEPTH;
-use redextape_core::sourcemap::{Prepared, SourceMap};
+use redextape_core::language::{Language, ParseFor};
+use redextape_core::sourcemap::{Prepared, SourceMap, build_symbolic_tm_map};
+use redextape_core::tm::OptConfig;
 use redextape_core::tm::rxm::{Instr, Program, Reg, print_instr};
+use redextape_core::tm::symbolic::{self, RegTapes, SymbolicCursor, TapeRole};
 use redextape_core::trace::{RxmCursor, RxmStatus, WordTag};
-use redextape_core::viewmodel::{LambdaState, LinkIndex, RxmProgram, RxmState, RxmWindow, RxmWord, TmProgram, TmState};
+use redextape_core::ty::Ty;
+use redextape_core::viewmodel::{
+    LambdaState, LinkIndex, RuleView, RxmProgram, RxmState, RxmWindow, RxmWord, SymbolicRuleView, SymbolicTape,
+    SymbolicTapeKind, TmProgram, TmState,
+};
 
 mod common;
-use common::one_rule_machine;
+use common::{core_and_ty, one_rule_machine};
 
-/// Counts bytes requested through the global allocator, so a test can measure what a call actually
-/// allocates instead of timing it. Scoped to this one integration test binary: each file under
-/// `tests/` is its own crate and its own process image, and cargo-nextest — this repository's
-/// FAST-TIER runner (`scripts/check-all.sh`) — gives every test its own OS process, so under nextest
-/// `BYTES_ALLOCATED` never mixes bookkeeping across tests.
-///
-/// NOT TRUE OF EVERY RUNNER THIS REPOSITORY USES, THOUGH: CI's `rust-slow` job runs
-/// `scripts/check-slow.sh`, which drives `cargo test --release --workspace`, sharing one process
-/// across every non-`#[ignore]`d test in this binary at default thread parallelism. This test is not
-/// `#[ignore]`d, so `check-slow.sh --all` would run it alongside others in that shared process; it
-/// escapes today only because the bare `check-slow.sh` invocation (no `--all`) passes `--ignored`,
-/// filtering it out. The allocation assertion below is therefore a BOUND, not an exact-equality
-/// delta: a concurrent allocation landing inside the measurement window can only push `bytes_large`
-/// up, and the margin between what `TmState::window` allocates (~12 bytes) and the 4KiB bound is wide
-/// enough to absorb that, so the assertion does not depend on which runner drives it.
+/// Counts the bytes each thread asks the global allocator for, so a test can measure what a call actually
+/// allocates instead of timing it. **BY THREAD**, because a runner that shares this binary's process between
+/// tests still gives each a thread of its own, so no test's count holds another's allocations.
 struct CountingAlloc;
 
-static BYTES_ALLOCATED: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    static BYTES_ALLOCATED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The bytes this thread has asked for so far.
+fn bytes_allocated() -> usize {
+    BYTES_ALLOCATED.with(Cell::get)
+}
 
 unsafe impl GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        BYTES_ALLOCATED.fetch_add(layout.size(), Ordering::SeqCst);
+        BYTES_ALLOCATED.with(|bytes| bytes.set(bytes.get() + layout.size()));
         unsafe { System.alloc(layout) }
     }
 
@@ -134,7 +136,8 @@ fn the_window_is_bounded_by_its_radius_and_clamped_at_tape_ends() {
         let st = TmState::window(&cursor, Some(&empty_map()), radius);
         assert_eq!(st.window.len(), machine.tapes, "one window per tape");
         for w in &st.window {
-            assert!(w.len() <= 2 * radius + 1, "radius {radius} yielded {} cells", w.len());
+            let cells = w.chars().count();
+            assert!(cells <= 2 * radius + 1, "radius {radius} yielded {cells} cells");
         }
         assert_eq!(st.heads.len(), machine.tapes);
     }
@@ -169,7 +172,8 @@ fn the_window_costs_the_same_regardless_of_how_large_the_tape_has_grown() {
         let st = TmState::window(cursor, Some(&empty_map()), 2);
         assert_eq!(st.window.len(), 1, "one window per tape");
         for w in &st.window {
-            assert!(w.len() <= 5, "radius 2 must yield at most 5 cells, got {}", w.len());
+            let cells = w.chars().count();
+            assert!(cells <= 5, "radius 2 must yield at most 5 cells, got {cells}");
         }
     }
     // Confirms the fixture really did materialize the claimed tape sizes -- via `snapshot`, the one
@@ -188,20 +192,16 @@ fn the_window_costs_the_same_regardless_of_how_large_the_tape_has_grown() {
     // readings answer different questions.
     let map = empty_map();
 
-    let before_small = BYTES_ALLOCATED.load(Ordering::SeqCst);
+    let before_small = bytes_allocated();
     let _ = TmState::window(&small, Some(&map), 2);
-    let bytes_small = BYTES_ALLOCATED.load(Ordering::SeqCst) - before_small;
+    let bytes_small = bytes_allocated() - before_small;
 
-    let before_large = BYTES_ALLOCATED.load(Ordering::SeqCst);
+    let before_large = bytes_allocated();
     let _ = TmState::window(&large, Some(&map), 2);
-    let bytes_large = BYTES_ALLOCATED.load(Ordering::SeqCst) - before_large;
+    let bytes_large = bytes_allocated() - before_large;
 
-    // A bound, not `assert_eq!(bytes_small, bytes_large)`: `BYTES_ALLOCATED` is a process-wide
-    // `AtomicUsize`, and under a runner that shares this binary's process across threads (see the
-    // `#[global_allocator]` doc above), a concurrent test's allocation landing inside this window would be
-    // charged to `bytes_large` and break an exact-equality delta without this test's own behaviour having
-    // changed at all. A bound has the same discriminating power against a `snapshot`-based path, which
-    // would allocate far past it.
+    // A bound, not a figure: what a window of this radius allocates may change, so long as it does not grow with
+    // the tape. A `snapshot`-based path would allocate far past it.
     assert!(
         bytes_large < 4096,
         "sanity bound: a radius-2, one-tape window should allocate well under 4KiB regardless of how \
@@ -213,13 +213,44 @@ fn the_window_costs_the_same_regardless_of_how_large_the_tape_has_grown() {
     );
 }
 
+/// Both directions, because a symbolic tape keeps the cells left of cell 0 apart from the rest, and a copy of
+/// either half is a cost that grows with the run.
+#[test]
+fn a_symbolic_window_costs_the_same_however_far_its_tape_reaches_either_way() {
+    use redextape_core::tm::{Move, TmCaps};
+    use symbolic::{Rule, State};
+
+    const STEPS: usize = 200_000;
+    let map = empty_map();
+    let bytes_for = |toward: Move| {
+        let rule = Rule { tests: vec![], guard: None, writes: vec![], moves: vec![(0, toward)], next: 0 };
+        let machine = symbolic::Machine {
+            tapes: vec![TapeRole::Stack],
+            states: vec![State { name: "go".to_string(), accept: false, rules: vec![rule] }],
+            start: 0,
+        };
+        let mut c = SymbolicCursor::new(&machine, TmCaps { steps: u64::MAX, cells: u64::MAX });
+        while c.steps_taken() < STEPS as u64 && c.step() {}
+        assert_eq!(c.tapes()[0].cells(), STEPS + 1, "a cell visited each step");
+
+        let before = bytes_allocated();
+        let st = TmState::window_symbolic(&c, Some(&map), 2);
+        let bytes = bytes_allocated() - before;
+        assert_eq!(st.window, ["_ _ _"], "the head's cell and the two it came from");
+        bytes
+    };
+    let bytes = [Move::R, Move::L].map(bytes_for);
+    assert!(bytes.iter().all(|b| *b < 4096), "bytes for a tape long to the right, then to the left: {bytes:?}");
+}
+
 #[test]
 fn tm_program_projects_the_machine_and_agrees_with_its_alphabet() {
     let (machine, _) = tm_fixture("let x = 40; x + 2");
     let p = TmProgram::of(&machine, 64, None);
     assert_eq!(p.states.len(), machine.states.len());
     assert_eq!(p.tapes, machine.tapes);
-    assert_eq!(p.width, 64);
+    assert_eq!(p.width, Some(64));
+    assert_eq!(p.symbolic, None);
     assert_eq!(p.alphabet, machine.alphabet(), "the projection must not re-derive the alphabet");
 }
 
@@ -236,8 +267,9 @@ fn a_tape_can_be_sliced_in_the_same_coordinates_the_window_reports() {
     let tape0 = &c.tapes()[0];
 
     // The window is the slice its own coordinates name.
-    let via_slice = tape0.slice(st.window_start[0], st.window_start[0] + st.window[0].len());
-    assert_eq!(via_slice, st.window[0], "slice and window must agree in the same space");
+    let shown: Vec<char> = st.window[0].chars().collect();
+    let via_slice = tape0.slice(st.window_start[0], st.window_start[0] + shown.len());
+    assert_eq!(via_slice, shown, "slice and window must agree in the same space");
 
     // The head sits where the window says.
     assert_eq!(tape0.head_index(), st.heads[0], "head_index is the coordinate window_start counts from");
@@ -265,7 +297,7 @@ fn a_tape_can_be_sliced_in_the_same_coordinates_the_window_reports() {
     }
 
     // Out-of-range is clamped, not a panic.
-    assert!(tape0.slice(0, usize::MAX).len() >= st.window[0].len());
+    assert!(tape0.slice(0, usize::MAX).len() >= shown.len());
     assert!(tape0.slice(usize::MAX, usize::MAX).is_empty(), "a start past the end yields nothing");
     assert!(tape0.slice(5, 2).is_empty(), "an inverted range yields nothing rather than panicking");
 }
@@ -366,6 +398,59 @@ fn every_view_model_round_trips_through_json() {
     let ts = TmState::window(&c, Some(&empty_map()), 8);
     let back: TmState = serde_json::from_str(&serde_json::to_string(&ts).expect("serialize")).expect("deserialize");
     assert_eq!(ts, back);
+
+    let (machine, map) = symbolic_fixture(Language::Redextape, "1 + 2");
+    let p = TmProgram::of_symbolic(&machine, Some(&map));
+    let back: TmProgram = serde_json::from_str(&serde_json::to_string(&p).expect("serialize")).expect("deserialize");
+    assert_eq!(p, back);
+
+    let ts = TmState::window_symbolic(&SymbolicCursor::new(&machine, tm_caps()), Some(&map), 8);
+    let back: TmState = serde_json::from_str(&serde_json::to_string(&ts).expect("serialize")).expect("deserialize");
+    assert_eq!(ts, back);
+}
+
+/// The page tells the two machines apart by `symbolic`, which is there and null for a character machine.
+#[cfg(feature = "serde")]
+#[test]
+fn a_program_says_on_the_wire_which_machine_it_is() {
+    let (machine, _) = tm_fixture("1 + 2");
+    let wire = serde_json::to_value(TmProgram::of(&machine, 64, None)).expect("serialize");
+    assert_eq!((&wire["width"], wire.get("symbolic")), (&serde_json::json!(64), Some(&serde_json::Value::Null)));
+
+    let (machine, _) = symbolic_fixture(Language::Ml, &example("map-fold.rxml"));
+    let mut wire = serde_json::to_value(TmProgram::of_symbolic(&machine, None)).expect("serialize");
+    assert_eq!(wire.get("width"), Some(&serde_json::Value::Null));
+    let tapes = wire["symbolic"].as_array_mut().expect("a tape each");
+    assert_eq!(tapes[0], serde_json::json!({ "name": "rr", "kind": "register", "registers": [] }));
+    let mut kinds: Vec<serde_json::Value> = tapes.iter_mut().map(|t| t["kind"].take()).collect();
+    kinds.dedup();
+    assert_eq!(kinds, ["register", "shared", "count", "cells"]);
+}
+
+/// The page tells the two forms of a rule apart by their fields, so neither crosses with a tag around it.
+#[cfg(feature = "serde")]
+#[test]
+fn a_rule_crosses_the_wire_with_no_tag() {
+    use redextape_core::tm::machine::{Move, Rule};
+
+    let scan = Rule { read: vec![Some('1')], write: vec![None], moves: vec![Move::R], next: 0 };
+    let cells = TmProgram::of(&one_rule_machine("scan", scan), 4, None).states[0].rules[0].clone();
+    let symbolic = RuleView::Symbolic(SymbolicRuleView {
+        text: "-> r0 := 1, goto pc1".to_string(),
+        parts: vec!["r0 := 1".to_string()],
+        writes: vec![1],
+        next: 1,
+    });
+    for (rule, json) in [
+        (cells, serde_json::json!({ "read": ["1"], "write": [null], "moves": ["R"], "next": 0 })),
+        (
+            symbolic,
+            serde_json::json!({ "text": "-> r0 := 1, goto pc1", "parts": ["r0 := 1"], "writes": [1], "next": 1 }),
+        ),
+    ] {
+        assert_eq!(serde_json::to_value(&rule).expect("serialize"), json);
+        assert_eq!(serde_json::from_value::<RuleView>(json).expect("deserialize"), rule);
+    }
 }
 
 /// **A λ FRAME PUTS ITS SPANS ON THE WIRE AS ONE BYTE STRING, THREE LITTLE-ENDIAN `u32`S A SPAN, AND READS THEM BACK.**
@@ -393,8 +478,7 @@ fn a_lambda_frame_puts_its_spans_on_the_wire_as_one_byte_string() {
     assert_eq!(back, ls);
 }
 
-/// **A TM FRAME PUTS EACH TAPE'S WINDOW ON THE WIRE AS ONE STRING, AND READS ONE BACK AS CELLS.** The web app records a
-/// TM leg a frame a step. The Rust type keeps a cell a `Symbol`; only what serde writes is one string.
+/// **A TM FRAME PUTS EACH TAPE'S WINDOW ON THE WIRE AS ONE STRING.** The web app records a TM leg a frame a step.
 ///
 /// A SYMBOL OUTSIDE THE BASIC PLANE, ON PURPOSE: `𝟙` is one `char` and two UTF-16 units, so a reader that indexed the
 /// string by unit would find two cells where the tape has one. The text form accepts it (`symbol_representable`), and a
@@ -409,12 +493,181 @@ fn a_tm_frame_puts_each_tapes_window_on_the_wire_as_one_string() {
     let mut c = redextape_core::trace::TmCursor::new(&machine, &[vec![], vec!['a', 'b']], tm_caps());
     c.by_ref().take(3).count();
     let ts = TmState::window(&c, None, 4);
-    assert_eq!(ts.window[0], vec!['𝟙', '𝟙', '𝟙', '_'], "precondition: three marks written and the head past them");
 
     let wire = serde_json::to_value(&ts).expect("serialize");
     assert_eq!(wire["window"], serde_json::json!(["𝟙𝟙𝟙_", "ab"]));
     let back: TmState = serde_json::from_value(wire).expect("deserialize");
     assert_eq!(back, ts);
+}
+
+/// The machine `src` lowers to as built, and the map from its states to `src`.
+fn symbolic_fixture(language: Language, src: &str) -> (symbolic::Machine, SourceMap) {
+    let (program, ds) = language.parse(src, ParseFor::Run);
+    assert!(ds.is_empty(), "parse errors in {src:?}: {ds:?}");
+    let prepared = Prepared::new(&program.expect("fixture parses"));
+    let lowered = prepared.lowered().expect("lowers");
+    let lowering = symbolic::lower_for(&lowered.program, OptConfig::default(), RegTapes::Auto).expect("in range");
+    let lowering = lowering.expect("not refused");
+    let tm = build_symbolic_tm_map(lowered, &lowering);
+    let map = SourceMap {
+        node_to_tm: tm.node_to_tm,
+        tm_name_to_node: tm.tm_name_to_node,
+        tm_name_to_instr: tm.tm_name_to_instr,
+        tm_listing: tm.tm_listing,
+        tm_labels: tm.tm_labels,
+        ..SourceMap::build_base(prepared.core(), prepared.spans())
+    };
+    (lowering.machine, map)
+}
+
+/// The text of the web example `file`.
+fn example(file: &str) -> String {
+    let path = format!("{}/../../web/src/examples/{file}", env!("CARGO_MANIFEST_DIR"));
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
+}
+
+#[test]
+fn a_symbolic_frame_holds_each_tapes_cells() {
+    let (machine, _) = symbolic_fixture(Language::Redextape, "1 + 2");
+    let mut c = SymbolicCursor::new(&machine, tm_caps());
+    for _ in 0..3 {
+        assert!(c.step());
+    }
+    let st = TmState::window_symbolic(&c, None, 40);
+    assert_eq!(machine.states[st.state as usize].name, "pc3");
+    assert_eq!((st.step, st.rule), (3, Some(0)));
+    assert_eq!((st.heads, st.window_start), (vec![0; 9], vec![0; 9]));
+    assert_eq!(st.window, ["3", "1", "2", "0", "0", "0", "_", "_", "#"]);
+
+    let (machine, _) = symbolic_fixture(Language::Redextape, "1 - 4");
+    let mut c = SymbolicCursor::new(&machine, tm_caps());
+    while c.step() {}
+    assert_eq!(TmState::window_symbolic(&c, None, 0).window[0], "-3");
+}
+
+#[test]
+fn a_symbolic_window_is_cut_to_the_radius_and_says_where_it_starts() {
+    let (machine, _) = symbolic_fixture(Language::Redextape, &example("sum-to.rxt"));
+    let stack = machine.tapes.iter().position(|role| *role == TapeRole::Stack).expect("a stack");
+    let mut c = SymbolicCursor::new(&machine, tm_caps());
+    let (mut frames, mut cut_left, mut cut_right) = (0, false, false);
+    while c.step() {
+        if !machine.states[c.state() as usize].name.starts_with("ret.pop.") {
+            continue;
+        }
+        frames += 1;
+        let st = TmState::window_symbolic(&c, None, 2);
+        for (i, tape) in c.tapes().iter().enumerate() {
+            let cells: Vec<&str> = st.window[i].split(' ').collect();
+            assert!(cells.len() <= 5, "tape {i} shows {} cells", cells.len());
+            assert_eq!(cells[st.heads[i] - st.window_start[i]], tape.cell(tape.head()).to_string(), "tape {i}");
+        }
+        cut_left |= st.window_start[stack] > 0;
+        cut_right |= st.window_start[stack] + st.window[stack].split(' ').count() < c.tapes()[stack].cells();
+    }
+    assert!(frames > 0 && cut_left && cut_right, "{frames} frames, cut left {cut_left}, cut right {cut_right}");
+}
+
+/// Each step of `1 + 2` is in the state of one instruction, and the map names the text that instruction came from.
+#[test]
+fn a_symbolic_frame_names_the_source_of_its_state() {
+    let src = "1 + 2";
+    let (machine, map) = symbolic_fixture(Language::Redextape, src);
+    let mut c = SymbolicCursor::new(&machine, tm_caps());
+    let mut texts = Vec::new();
+    loop {
+        let node = TmState::window_symbolic(&c, Some(&map), 0).source_node;
+        assert_eq!(TmState::window_symbolic(&c, None, 0).source_node, None, "no map, no owner");
+        texts.push(node.and_then(|n| map.source_span(n)).map(|s| &src[s.start..s.end]));
+        if !c.step() {
+            break;
+        }
+    }
+    assert_eq!(texts, [Some("1"), Some("2"), Some("1 + 2"), Some("1 + 2"), None]);
+}
+
+#[test]
+fn a_symbolic_program_says_what_each_tape_holds() {
+    use SymbolicTapeKind::{Cells, Count, Register, Shared};
+
+    let (machine, map) = symbolic_fixture(Language::Redextape, "1 + 2");
+    let p = TmProgram::of_symbolic(&machine, Some(&map));
+    assert_eq!((p.width, p.tapes, p.start, p.alphabet.as_slice()), (None, 9, machine.start, &[][..]));
+    let tapes = p.symbolic.expect("a symbolic machine's tapes");
+    let names: Vec<&str> = tapes.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["rr", "r0", "r1", "pairs", "boxes", "work", "stack", "heap", "box"]);
+    let kinds: Vec<SymbolicTapeKind> = tapes.iter().map(|t| t.kind).collect();
+    assert_eq!(kinds, [Register, Register, Register, Count, Count, Cells, Cells, Cells, Cells]);
+    assert!(tapes.iter().all(|t| t.registers.is_empty()), "{tapes:?}");
+
+    let (machine, _) = symbolic_fixture(Language::Ml, &example("map-fold.rxml"));
+    let tapes = TmProgram::of_symbolic(&machine, None).symbolic.expect("a symbolic machine's tapes");
+    let shared: Vec<&SymbolicTape> = tapes.iter().filter(|t| t.kind == Shared).collect();
+    assert_eq!(shared.len(), 1);
+    assert_eq!(shared[0].registers[0], "r52");
+}
+
+#[test]
+fn a_symbolic_program_carries_its_states_and_its_listing() {
+    let (machine, map) = symbolic_fixture(Language::Redextape, "1 + 2");
+    let p = TmProgram::of_symbolic(&machine, Some(&map));
+    let states: Vec<(&str, bool, Option<usize>)> =
+        p.states.iter().map(|s| (s.name.as_str(), s.accept, s.instr)).collect();
+    assert_eq!(
+        states,
+        [
+            ("pc0", false, Some(0)),
+            ("pc1", false, Some(1)),
+            ("pc2", false, Some(2)),
+            ("pc3", false, Some(3)),
+            ("halt", true, None),
+            ("overflow", false, None),
+        ]
+    );
+    assert_eq!((p.listing, p.labels), (map.tm_listing, map.tm_labels));
+    let add = &p.states[2].rules[0];
+    let RuleView::Symbolic(add) = add else { panic!("{add:?}") };
+    assert_eq!((add.text.as_str(), add.next), ("-> rr := r0 +i r1, goto pc3", 3));
+
+    let unmapped = TmProgram::of_symbolic(&machine, None);
+    assert!(unmapped.states.iter().all(|s| s.instr.is_none()));
+    assert!(unmapped.listing.is_empty() && unmapped.labels.is_empty());
+}
+
+/// The text keeps the order the rule has them in, which is the order it prints in.
+#[test]
+fn a_symbolic_rule_names_the_tapes_it_writes_in_tape_order() {
+    use symbolic::{Expr, Rule, State, Write};
+
+    let put = |tape: usize, n: u64| (tape, Write::Value(Expr::Lit(n)));
+    let rule = Rule { tests: vec![], guard: None, writes: vec![put(2, 7), put(0, 8)], moves: vec![], next: 0 };
+    let machine = symbolic::Machine {
+        tapes: vec![TapeRole::Reg(Reg::Rr), TapeRole::Reg(Reg::Loc(0)), TapeRole::Reg(Reg::Loc(1))],
+        states: vec![State { name: "go".to_string(), accept: false, rules: vec![rule] }],
+        start: 0,
+    };
+    assert_eq!(machine.validate(), Vec::<String>::new());
+    let view = SymbolicRuleView {
+        text: "-> r1 := 7, rr := 8, goto go".to_string(),
+        parts: vec!["r1 := 7".to_string(), "rr := 8".to_string()],
+        writes: vec![0, 2],
+        next: 0,
+    };
+    assert_eq!(TmProgram::of_symbolic(&machine, None).states[0].rules, [RuleView::Symbolic(view)]);
+}
+
+/// `x`'s pair is on HEAP too, before the answer's two, and is not among them.
+#[test]
+fn a_symbolic_list_result_names_the_pairs_it_reaches() {
+    let src = "let x = [9]; [1, 2]";
+    let (_, ty) = core_and_ty(src);
+    let (machine, _) = symbolic_fixture(Language::Redextape, src);
+    let mut c = SymbolicCursor::new(&machine, tm_caps());
+    while c.step() {}
+    let heap = machine.tapes.iter().position(|role| *role == TapeRole::Heap).expect("a heap");
+    assert!(TmState::window_symbolic(&c, None, 40).window[heap].starts_with("9 0 2 0 1 2"), "precondition");
+    assert_eq!(symbolic::result_heap_runs(&machine, c.tapes(), &ty), [(2, 6)]);
+    assert_eq!(symbolic::result_heap_runs(&machine, c.tapes(), &Ty::Nat), []);
 }
 
 /// A flat 200-element list, then `head` of it — a sizeable first-order term with no recursion, big

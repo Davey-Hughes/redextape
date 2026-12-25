@@ -59,14 +59,15 @@ so the page downloads only what a view needs:
 | `redextape-llvm-wasm` | `pkg-llvm/` | the llvm view |
 
 `redextape-wasm` compiles to WASM through **eleven exported functions** — the eighth, `tapeNames()`,
-labels the five tapes from the lowering's own constants, so it speaks only for machines this compiler
-produced. `compileCore` keeps Core, the base `SourceMap` and the λ leg once in `redextape-wasm`'s
-`Session`, while `parseFlags` resolves a view's flags line and `ensureRxmFor`, `ensureTm`, `dropRxm`
-and `dropTm` create or drop keyed rxm and TM legs per effective flag set on demand. `compileWithCaps`
-and `compileCoreWithCaps` are `compile` and `compileCore` with run caps the caller sets, and are for
-tests alone. So are `compile` itself and each `Session` method that answers for the default rxm or TM
-leg beside one that takes a key, as `tmStatus` does beside `tmStatusFor`: the site calls `compileCore`
-and the keyed methods.
+labels the five tapes of a unary or binary machine from the lowering's own constants, so it speaks only
+for machines this compiler produced; a symbolic machine's program names its own. `compileCore` keeps
+Core, the base `SourceMap` and the λ leg once in `redextape-wasm`'s `Session`, while `parseFlags`
+resolves a view's flags line and `ensureRxmFor`, `ensureTm`, `dropRxm` and `dropTm` create or drop
+keyed rxm and TM legs per effective flag set on demand. `TmLeg`, in `tm_leg.rs`, is a TM leg of either
+kind, a unary or binary machine's or a symbolic one's. `compileWithCaps` and `compileCoreWithCaps` are
+`compile` and `compileCore` with run caps the caller sets, and are for tests alone. So are `compile`
+itself and each `Session` method that answers for the default rxm or TM leg beside one that takes a key,
+as `tmStatus` does beside `tmStatusFor`: the site calls `compileCore` and the keyed methods.
 
 ## The core crate
 
@@ -192,7 +193,7 @@ copies builds at), no cycle in the program is copied.
 `OptConfig::from_flags` is where a level and its `--opt` and `--no-opt` flags resolve, for `run` and
 `emit` alike. `flags.rs` reads the same flags, with `--encoding`, `--field-width`, `--reg-tapes`,
 `--cranelift-opt` and `--target`, as one view's flags line (`parse_line`), and a CLI test holds it to
-what `emit` accepts.
+what `emit` accepts, but for a TM line that names no encoding, where each has its own default.
 
 The optimized form's machines, the symbolic one below among them, also use live-`Loc` frames
 (`FrameMode::LiveLocs` in `lower_tm.rs`). As built, a `Call` pushes its return tag and then every
@@ -240,16 +241,21 @@ is decided: a tape per register, capped at `MAX_REG_TAPES` so the machine stays 
 Below a tape per register, the registers the code names most keep their own tapes and the rest share
 one, whose head the lowering tracks and walks back to its first cell at every label and every call.
 `redextape emit` and `redextape run` take the machine as `--encoding symbolic`, with `--reg-tapes` for the
-number of register tapes. The web app does not run it: [Not built yet](#not-built-yet).
+number of register tapes, and build a binary one by default. The web app runs all three machines and
+leaves the register tapes on `Auto`. Both of its defaults are the symbolic machine: `DEFAULT_ENCODING` in
+`web/src/examples.ts`, which a first visit opens on, and `VIEW_ENCODING` in `flags.rs`, which a TM
+view's flags line means when it names no encoding.
 
 ### Shared layers
 
 - `sourcemap` maps a `NodeId` to its λ-subterm path, rxm instructions and Turing machine states.
   `Prepared` holds Core once with per-`OptConfig` lowerings, and `SourceMap` honours `FrameMode`:
-  `build_base` records the λ and source maps once, while `build_prepared_with`, `build_tm_map` and
-  `rxm_owners` build per-lowering maps matching that config's lowering and frame layout.
+  `build_base` records the λ and source maps once, while `build_prepared_with`, `build_tm_map`,
+  `build_symbolic_tm_map` and `rxm_owners` build per-lowering maps matching that config's lowering and
+  frame layout.
 - `trace` gives both backends one vocabulary of step events, stepped lazily, so a renderer never holds
-  the whole run.
+  the whole run. The symbolic machine has a cursor of its own, `SymbolicCursor`
+  (`src/tm/symbolic/cursor.rs`).
 - `analysis` classifies tokens for all six text formats. It gives classes, never colours.
 
 ## The site
@@ -260,7 +266,7 @@ number of register tapes. The web app does not run it: [Not built yet](#not-buil
 |---|---|---|
 | source | the editor, with diagnostics, hover and tree-sitter highlighting | |
 | λ | the term, as a tree you can fold | one β-reduction |
-| TM | five tapes, the rules and a state diagram | one move |
+| TM | a unary, binary or symbolic machine: its tapes, its rules and a state diagram | one move |
 | rxm | the register machine's listing | one instruction |
 | clif | Cranelift IR, as built or optimized | one instruction, in Cranelift's interpreter |
 | llvm | the module the LLVM backend builds, before any pass | follows rxm |
@@ -559,8 +565,6 @@ that cap is `MAX_TERM_DEPTH` and not `MAX_REDUCTION_STEPS`, because the term gro
 
 ## Not built yet
 
-- **The symbolic machine on the site.** The site's Turing machine view runs the unary and binary machines
-  only. [The spec](superpowers/specs/2026-12-18-symbolic-tm-design.md) has the design.
 - **The site's accessibility pass.** It waits until the controls stop changing shape, and is the last
   part of the roadmap's Plan 7.
 - **In the language server:** rename, and navigation and hover for `.rxlambda`, whose de Bruijn terms

@@ -47,7 +47,7 @@ const letGo = (): void => {
 }
 const heldOf = (kind: string) => held.filter((h) => h.kind === kind).length
 
-const ENCODINGS = ['unary', 'binary']
+const ENCODINGS = ['unary', 'binary', 'symbolic']
 const FACT = EXAMPLES.find((e) => e.id === 'fact')?.text ?? ''
 
 /** A link to `program` under `encoding`, in the four-view workspace, with `positions`. */

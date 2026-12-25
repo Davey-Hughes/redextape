@@ -1,14 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import type {
+  CellRuleView,
   ClifRow,
   ClifState,
   ClifStatus,
   LambdaState,
   LambdaStatus,
-  RuleView,
   RxmState,
   RxmStatus,
   StateView,
+  TmProgram,
   TmState,
   TmStatus,
 } from '../../src/types'
@@ -48,6 +49,8 @@ describe('the generated bindings keep the nullability the wire carries', () => {
     const lambdaStatusRun: LambdaStatus['run'] = null
     const lambdaStateCut: LambdaState['cut'] = null
     const lambdaStateRedexSpan: LambdaState['redex_span'] = null
+    const tmProgramWidth: TmProgram['width'] = null
+    const tmProgramSymbolic: TmProgram['symbolic'] = null
     const tmStateSourceNode: TmState['source_node'] = null
     const tmStateRule: TmState['rule'] = null
     const tmStateResult: TmState['result'] = null
@@ -55,8 +58,8 @@ describe('the generated bindings keep the nullability the wire carries', () => {
     const tmStatusRun: TmStatus['run'] = null
     const tmStatusTotalSteps: TmStatus['total_steps'] = null
     const stateViewInstr: StateView['instr'] = null
-    const ruleViewRead: RuleView['read'][number] = null
-    const ruleViewWrite: RuleView['write'][number] = null
+    const cellRuleViewRead: CellRuleView['read'][number] = null
+    const cellRuleViewWrite: CellRuleView['write'][number] = null
     const rxmStateNext: RxmState['next'] = null
     const rxmStateWrote: RxmState['wrote'] = null
     const rxmStateSourceNode: RxmState['source_node'] = null
@@ -77,6 +80,8 @@ describe('the generated bindings keep the nullability the wire carries', () => {
     expect(lambdaStatusRun).toBeNull()
     expect(lambdaStateCut).toBeNull()
     expect(lambdaStateRedexSpan).toBeNull()
+    expect(tmProgramWidth).toBeNull()
+    expect(tmProgramSymbolic).toBeNull()
     expect(tmStateSourceNode).toBeNull()
     expect(tmStateRule).toBeNull()
     expect(tmStateResult).toBeNull()
@@ -84,8 +89,8 @@ describe('the generated bindings keep the nullability the wire carries', () => {
     expect(tmStatusRun).toBeNull()
     expect(tmStatusTotalSteps).toBeNull()
     expect(stateViewInstr).toBeNull()
-    expect(ruleViewRead).toBeNull()
-    expect(ruleViewWrite).toBeNull()
+    expect(cellRuleViewRead).toBeNull()
+    expect(cellRuleViewWrite).toBeNull()
     expect(rxmStateNext).toBeNull()
     expect(rxmStateWrote).toBeNull()
     expect(rxmStateSourceNode).toBeNull()

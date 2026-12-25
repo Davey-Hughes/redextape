@@ -46,6 +46,7 @@ const PROGRAM: TmProgram = {
   start: 0,
   listing: [],
   labels: [],
+  symbolic: null,
 }
 
 /** The last state: the row the table follows sits at its very end, where growing clamps the scroll. */

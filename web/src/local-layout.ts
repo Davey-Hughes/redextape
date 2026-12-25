@@ -32,7 +32,7 @@ const LANE_GAP = 3
 const NUDGE = 2
 /**
  * The blank between one rule and the next in a label where a rule takes several lines: without it, two rules of two
- * tapes each read as four lines with nothing to say where one rule ends.
+ * parts each read as four lines with nothing to say where one rule ends.
  */
 export const RULE_GAP = 4
 /**
@@ -363,7 +363,7 @@ type Place = { readonly label: PlacedLabel; readonly dx: number; readonly dy: nu
  */
 type Drawn = { edge: LocalEdge; path: Cubic; points: readonly Point[]; places: readonly Place[]; label: PlacedLabel }
 type Side = 'above' | 'below'
-/** An edge's rules, each a list of its tapes' parts (`ruleLabel`). */
+/** An edge's rules, each a list of its parts (`ruleLabel`). */
 type Rules = readonly (readonly string[])[]
 
 /**
@@ -385,7 +385,7 @@ export function layoutLocal(
     m.cap,
   )
   const step = m.ascent + m.descent
-  /** Each line's baseline below the first's: a line a tape, and `RULE_GAP` between rules once any is several. */
+  /** Each line's baseline below the first's: a line a part, and `RULE_GAP` between rules once any is several. */
   const offsets = (rules: Rules): number[] => {
     const gap = rules.some((r) => r.length > 1) ? RULE_GAP : 0
     const out: number[] = []

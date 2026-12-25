@@ -78,6 +78,7 @@ const ONE_STATE: TmProgram = {
   start: 0,
   listing: [],
   labels: [],
+  symbolic: null,
 }
 
 // A VIEWPORT AS WIDE AS A VIEW: the default is 414 pixels, narrower than the hosts below, and a real click aimed at the

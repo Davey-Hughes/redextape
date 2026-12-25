@@ -10,9 +10,8 @@ import { encodingShown, SHELL, segments, stateIdle, until } from './harness'
  *
  * **THE STORED PROGRAM IS UNDER `unary`, WHICH IS NOT THE DEFAULT ENCODING, SO A START-UP THAT TOOK THE DEFAULT IN
  * PLACE OF THE STORED ENCODING FAILS THE FIRST CASE.** That case cannot fail a start-up that left the encoding on its
- * first option, which is `unary` too: with two encodings, one stored value differs from one wrong source and equals the
- * other. `program-restore.test.ts` is the other half. It stores a program under `binary` and holds the encoding there,
- * which fails that one and cannot fail this one.
+ * first option, which is `unary` too. `program-restore.test.ts` stores a program under `binary`, which is neither, and
+ * fails that one.
  */
 
 let view: EditorView

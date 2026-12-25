@@ -61,9 +61,10 @@ form using the program's type.
 
 The Turing machine backend first compiles the program to rxm, a register machine with instructions
 for arithmetic, jumps, calls, pairs and mutable cells. Each rxm instruction then becomes a block of
-states on a five-tape machine, with tapes for the registers, scratch work, the call stack, the heap
-and mutable cells. The finished machine can be merged onto a single tape and cut down to two symbols.
-Native code, through Cranelift or LLVM, is compiled from rxm too.
+states on a machine with tapes for the registers, scratch work, the call stack, the heap and mutable
+cells. On the machine the site opens with, a cell holds a whole number. Two stricter machines spell
+numbers out in unary or binary, one character a cell, and those can be merged onto a single tape and
+cut down to two symbols. Native code, through Cranelift or LLVM, is compiled from rxm too.
 
 Every node of the core program has an ID, and a source map records which part of the λ-term, which
 rxm instructions and which machine states came from it. That's how a click in one view finds the

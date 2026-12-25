@@ -17,7 +17,7 @@ use crate::opt::OptRequest;
 use crate::report;
 use redextape_core::RunError;
 use redextape_core::language::{Language, Options, ParseFor};
-use redextape_core::tm::symbolic::{RegTapes, SymbolicDocument};
+use redextape_core::tm::symbolic::{RegTapes, SIGNED_OVERFLOW, SymbolicDocument};
 use redextape_core::tm::{EncodingKind, MachineKind, OptConfig, TmDocument, TmFile};
 
 /// Which evaluator runs a `.rxt`, `.rxc` or `.rxml` program. A `.tm` or `.rxm` file is already compiled and takes
@@ -341,9 +341,6 @@ fn run_symbolic_file(
     };
     report_tm_decode(decoded, label, &result, out, err)
 }
-
-/// What a symbolic machine's halt in `overflow` means.
-const SIGNED_OVERFLOW: &str = "a signed number left the 64-bit range";
 
 /// What stopped a machine that met `TM_DEFAULT_CAPS`, after `error: `.
 fn default_caps_met() -> String {

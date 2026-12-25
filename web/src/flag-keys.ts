@@ -44,9 +44,15 @@ export function tmEncodingOfKey(key: LegKey): string | null {
   return parts[0] === 'tm' && parts.length === 4 && parts.every((p) => p !== '') ? (parts[2] as string) : null
 }
 
+/** The machine whose cells hold whole numbers. */
+export const SYMBOLIC = 'symbolic'
+
+/** The width `encoding`'s flags take: none under `SYMBOLIC`, which refuses one, though the program keeps its own. */
+const widthUnder = (encoding: string, width: number | null): number | null => (encoding === SYMBOLIC ? null : width)
+
 /** Canonical TM leg key at `-O0` for `encoding` and optional pinned `width` (`null` means `auto`). */
 export function defaultTmKey(encoding: string, width: number | null): LegKey {
-  return `tm:0:${encoding}:${width ?? 'auto'}`
+  return `tm:0:${encoding}:${widthUnder(encoding, width) ?? 'auto'}`
 }
 
 /** Canonical CLIF leg key at `-O0` for `listing`. */
@@ -61,7 +67,8 @@ export function defaultAsmKey(config: AsmConfig): LegKey {
 
 /** CLI-compatible flags line representing TM `encoding` and optional pinned `width`. */
 export function flagsLineForTm(encoding: string, width: number | null): string {
-  return width === null ? `--encoding ${encoding}` : `--encoding ${encoding} --field-width ${width}`
+  const pinned = widthUnder(encoding, width)
+  return pinned === null ? `--encoding ${encoding}` : `--encoding ${encoding} --field-width ${pinned}`
 }
 
 /** CLI-compatible flags line representing CLIF `listing`. */

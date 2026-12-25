@@ -32,12 +32,12 @@ import {
 
 /**
  * **THE PROGRAM'S ENCODING, IN EVERY TM VIEW'S `⋯`** (Plan 7 part 6a spec §4.5's note of 2026-11-30). Each TM view's
- * `⋯` menu carries a two-choice group, the program's one encoding, which a choice recompiles, stores for a reload, and
+ * `⋯` menu carries a group of choices, the program's one encoding, which a choice recompiles, stores for a reload, and
  * shows in every TM view at once. Driven by real gestures, because a synthetic event is not one. The page opens on the
  * program `setup.ts` stores, under `unary`. ONE MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
  */
 
-/** `9 + 9`: a TM run whose length differs between the two encodings. */
+/** `9 + 9`: a TM run whose length differs under each encoding. */
 const SUM = 'let a = 9; let b = 9; a + b'
 
 /** Two loops, one in the other: a TM run far longer than its first fill, whose values unary's widest field holds. */
