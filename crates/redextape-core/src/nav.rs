@@ -80,8 +80,8 @@ pub enum DefKind {
     IntConsts,
     /// One rxC enumerator, a named integer constant. Extentless, as a variant is.
     IntConst,
-    /// An rxC `typedef`'s or rxML abbreviation's name, another name for the type it is declared as, over
-    /// the whole declaration.
+    /// A type alias's name, as redextape's `type`, rxC's `typedef` and rxML's abbreviation declare one:
+    /// another name for the type it is declared as, over the whole declaration.
     TypeAlias,
 }
 

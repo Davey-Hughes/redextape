@@ -1,8 +1,7 @@
 //! Struct patterns, and patterns in `let`, `for` and parameters, through the public entry points: what
 //! each demo runs to, the refusals at the text they point at, the missing case a struct match reports,
-//! the closure parameter list that a `|` must not read as an or-pattern, and the plain parameter that
-//! rebinds a name an earlier pattern bound. `three_way_oracle.rs`'s `STRUCT_PATTERN_DEMOS` run the same
-//! programs on every leg.
+//! the closure parameter list that a `|` must not read as an or-pattern, and a plain parameter after
+//! a pattern. `three_way_oracle.rs`'s `STRUCT_PATTERN_DEMOS` run the same programs on every leg.
 //!
 //! One property to a `#[test]`: a sabotage stops at its first failed assertion, so a property that
 //! shared a test with an earlier one could break unseen behind it.
@@ -101,10 +100,9 @@ fn a_fn_parameter_is_a_struct_pattern() {
     assert_eq!(value(&src), "25");
 }
 
-/// The plain `a` after the tuple rebinds the name, so the body reads 5, not the tuple's 1.
 #[test]
-fn a_later_plain_parameter_rebinds_a_name_an_earlier_pattern_bound() {
-    assert_eq!(value("fn pick((a, b), a) { a + b } pick((1, 2), 5)"), "7");
+fn a_plain_parameter_may_follow_a_pattern() {
+    assert_eq!(value("fn pick((a, b), c) { a + b + c } pick((1, 2), 5)"), "8");
 }
 
 #[test]

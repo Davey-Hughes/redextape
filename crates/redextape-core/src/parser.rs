@@ -4,7 +4,7 @@
 
 use crate::ast::{
     BinOp, Block, Expr, FieldInit, FieldPat, IfLetElse, ListRest, MatchArm, MatchForm, Message, Param, Pattern,
-    PatternKind, Program, RestBinding, Stmt, TypeExpr, TypeExprKind, TypeParam, Variant,
+    PatternKind, Program, RangeEnd, RangeValue, RestBinding, Stmt, TypeExpr, TypeExprKind, TypeParam, Variant,
 };
 use crate::diagnostic::Diagnostic;
 use crate::language::Language;
@@ -133,6 +133,7 @@ fn parse_inner(src: &str) -> (Parsed<'_>, Vec<Diagnostic>, Completeness) {
         no_struct: false,
         hidden: 0,
         record_braces: 0,
+        closers: Vec::new(),
     };
     let program = p.parse_program();
     p.finish_diagnostics();
@@ -182,8 +183,33 @@ const MAX_RECOVERED_DIAGNOSTICS: usize = 100;
 /// The message for a `fn` or closure parameter written as a pattern no parameter can be.
 const NOT_A_PARAMETER: &str = "a parameter is a name, `_`, a tuple pattern or a struct pattern";
 
-/// The message for an `@` anywhere but before the `..` of a list pattern's rest.
-const AT_BINDS_ONLY_A_REST: &str = "`@` binds only the rest of a list: write `name @ ..`";
+/// The message for a `let` of a pattern no `let` can take apart.
+const NOT_A_LET: &str = "a `let` takes a name, a tuple pattern or a struct pattern";
+
+/// The message for a `mut` in a pattern, whose names cannot be changed.
+const NO_MUT_IN_A_PATTERN: &str = "a name a pattern binds cannot be `mut`";
+
+/// The message for a `mut` before a parameter that is a name alone.
+const NO_MUT_ON_A_PARAMETER: &str = "a parameter takes no `mut`: a name there can be changed without it";
+
+/// The message for `()` where a pattern stands. It says no more, since `_` is refused too where the value matched is
+/// `()` itself.
+const UNIT_IS_NO_PATTERN: &str = "`()` is not a pattern";
+
+/// The message for `()` as a whole parameter or `for` head, where a `_` takes any value.
+const UNIT_IS_NO_PARAMETER: &str = "`()` is not a pattern: write `_` to match it";
+
+/// The message for `let () = …;`. A `let` takes no `()` as its value, so `let _` would be refused too.
+const UNIT_IS_NO_LET: &str = "a `let` cannot take `()` apart: write the call alone, as `f();`";
+
+/// The message for a list pattern's rest beside a `|`.
+const REST_IS_NO_ALTERNATIVE: &str = "the rest of a list cannot be one of several alternatives";
+
+/// The message for a range pattern written without one of its ends.
+const RANGE_NEEDS_BOTH_ENDS: &str = "a range pattern needs both ends";
+
+/// The message for a range pattern between anything but two numbers or two characters.
+const NOT_RANGE_ENDS: &str = "a range pattern's ends are two numbers or two characters";
 
 struct Parser<'a> {
     src: &'a str,
@@ -211,9 +237,12 @@ struct Parser<'a> {
     /// How many hidden parameters, `$arg{n}`, have been named: one for each `fn` or closure parameter
     /// written as a tuple or struct pattern.
     hidden: usize,
-    /// How many struct patterns' `{` the pattern being read has opened and not closed. A pattern that
-    /// fails reads through each of their `}`, so the enclosing construct recovers past the pattern.
+    /// How many struct patterns' `{` the pattern being read, or just refused, has opened and not closed.
+    /// `skip_open_records` reads through each of their `}`, so the enclosing construct recovers past the pattern.
     record_braces: usize,
+    /// For each position, that of the bracket which closes the one opened there, any kind closing any other, or
+    /// `None` where a token no pattern holds comes first. Empty until `past_part` meets an opening bracket.
+    closers: Vec<Option<usize>>,
 }
 
 type PResult<T> = Result<T, Diagnostic>;
@@ -224,6 +253,11 @@ enum BlockItem {
     Tail(Expr),
 }
 
+/// One end of a range pattern, or a literal that is a pattern of its own: its value and its span. The value is
+/// `None` for a number the lexer refused, and the pattern it is part of reads as `_`, which no check after this
+/// one can object to.
+type ReadEnd = (Option<RangeValue>, Span);
+
 struct PatternFrame {
     open: Token,
     parts: Vec<Pattern>,
@@ -233,6 +267,13 @@ struct PatternFrame {
     /// For a struct pattern `Name {`, its name and the fields read so far; `None` otherwise. `open` is
     /// then the `{`.
     record: Option<Box<RecordFrame>>,
+}
+
+impl PatternFrame {
+    /// A tuple's, group's or list's, opened at `open` after the alternatives read before it.
+    fn new(open: Token, outer_alternatives: Vec<Pattern>) -> Self {
+        PatternFrame { open, parts: Vec::new(), outer_alternatives, variant: None, record: None }
+    }
 }
 
 /// A struct pattern's name and fields, held while a field's pattern is read.
@@ -338,6 +379,7 @@ impl Parser<'_> {
             TokenKind::Assert => return Ok(BlockItem::Stmt(self.parse_assert()?)),
             TokenKind::Enum => return Ok(BlockItem::Stmt(self.parse_enum()?)),
             TokenKind::Struct => return Ok(BlockItem::Stmt(self.parse_struct()?)),
+            TokenKind::Type => return Ok(BlockItem::Stmt(self.parse_type_alias()?)),
             _ => {}
         }
         // An identifier, any run of `.field` or `.k` after it, then `=` or a compound `op=`, is an
@@ -523,11 +565,10 @@ impl Parser<'_> {
         } else {
             false
         };
-        if self.peek().kind == TokenKind::LParen {
-            return self.parse_let_tuple(kw, mutable);
-        }
-        if self.peek().kind == TokenKind::Ident && self.tokens[self.pos + 1].kind == TokenKind::LBrace {
-            return self.parse_let_struct(kw, mutable);
+        let start = self.pos;
+        if let Some(read) = self.parse_let_pattern(mutable) {
+            let pattern = self.or_refused(start, read, &[TokenKind::Assign, TokenKind::Colon])?;
+            return self.finish_let_pattern(kw, pattern);
         }
         // Still propagating: with no name, or a name but no `=`, there is no well-formed binding
         // to salvage, and the statement is a `Stmt::Error` in full. Recovery in place begins at
@@ -541,11 +582,41 @@ impl Parser<'_> {
         Ok(Stmt::Let { name, name_span: name_tok.span, mutable, value, span: kw.span.merge(semi), ty })
     }
 
-    /// `let (p, q, ...) = value;`, entered at the `(` with `let` (and any `mut`) consumed.
+    /// The pattern of a `let`, entered with `let` (and any `mut`) consumed. One no `let` can take apart is refused.
+    /// `None`, with nothing read, at a name alone or at what starts no pattern.
+    fn parse_let_pattern(&mut self, mutable: bool) -> Option<PResult<Pattern>> {
+        if let Some(unit) = self.lone_unit() {
+            return Some(Err(Diagnostic::error(unit, UNIT_IS_NO_LET)));
+        }
+        let kind = self.peek().kind;
+        if kind == TokenKind::LParen {
+            return Some(self.parse_let_tuple(mutable));
+        }
+        let after = self.tokens.get(self.pos + 1).map(|t| t.kind);
+        let no_mut = match (kind, after) {
+            (TokenKind::Ident, Some(TokenKind::LBrace)) => Some("`let mut` cannot destructure a struct"),
+            (TokenKind::Ident, Some(TokenKind::At)) => Some("`let mut` cannot bind with `@`"),
+            (TokenKind::Ident, Some(TokenKind::ColonColon)) | (TokenKind::DotDot | TokenKind::DotDotEq, _) => None,
+            (TokenKind::Ident, _) => return None,
+            _ if starts_pattern(kind) => None,
+            _ => return None,
+        };
+        if let Some(message) = no_mut.filter(|_| mutable) {
+            self.record(Diagnostic::error(self.peek().span, message));
+        }
+        Some(self.parse_pattern_no_top_or().and_then(|pattern| match pattern.under_ats().kind {
+            PatternKind::Wildcard | PatternKind::Binding(_) | PatternKind::Tuple(_) | PatternKind::Record { .. } => {
+                Ok(pattern)
+            }
+            _ => Err(Diagnostic::error(pattern.span, NOT_A_LET)),
+        }))
+    }
+
+    /// `(p, q, ...)` in a `let`, entered at the `(`.
     ///
     /// Two or more patterns, with a trailing comma accepted after the second as a tuple literal takes
     /// one. `mut` is refused here rather than at the `let`: `let mut x` stays a binding.
-    fn parse_let_tuple(&mut self, kw: Token, mutable: bool) -> PResult<Stmt> {
+    fn parse_let_tuple(&mut self, mutable: bool) -> PResult<Pattern> {
         let open = self.bump(); // `(` (checked by caller)
         if mutable {
             return Err(Diagnostic::error(open.span, "`let mut` cannot destructure a tuple"));
@@ -573,24 +644,115 @@ impl Parser<'_> {
         if parts.len() < 2 {
             return Err(Diagnostic::error(open.span.merge(close.span), "a tuple pattern needs two or more names"));
         }
-        let pattern = Pattern { kind: PatternKind::Tuple(parts), span: open.span.merge(close.span) };
-        self.finish_let_pattern(kw, pattern)
+        Ok(Pattern { kind: PatternKind::Tuple(parts), span: open.span.merge(close.span) })
     }
 
-    /// `let Name { x, .. } = value;`, entered at the struct's name with `let` (and any `mut`) consumed.
-    fn parse_let_struct(&mut self, kw: Token, mutable: bool) -> PResult<Stmt> {
-        if mutable {
-            self.record(Diagnostic::error(self.peek().span, "`let mut` cannot destructure a struct"));
+    /// The span of the `()` where a whole pattern is one, under any `name @` and in any parentheses. A `_ @` has an
+    /// error of its own to give.
+    fn lone_unit(&self) -> Option<Span> {
+        let (mut at, mut groups) = (self.pos, 0);
+        let kind = |at: usize| self.tokens.get(at).map(|t| t.kind);
+        loop {
+            match (kind(at), kind(at + 1)) {
+                (Some(TokenKind::Ident), Some(TokenKind::At)) if self.text(self.tokens[at].span) != "_" => at += 2,
+                (Some(TokenKind::LParen), Some(TokenKind::RParen)) => break,
+                (Some(TokenKind::LParen), _) => (at, groups) = (at + 1, groups + 1),
+                _ => return None,
+            }
         }
-        let pattern = self.parse_pattern_no_top_or()?;
-        self.finish_let_pattern(kw, pattern)
+        let closed = (at + 2..at + 2 + groups).all(|at| kind(at) == Some(TokenKind::RParen));
+        closed.then(|| self.tokens[at].span.merge(self.tokens[at + 1].span))
+    }
+
+    /// The pattern of a parameter or a `for` head, before one of `ends`.
+    fn parse_binder(&mut self, ends: &[TokenKind]) -> PResult<Pattern> {
+        let start = self.pos;
+        let read = match self.lone_unit() {
+            Some(unit) => Err(Diagnostic::error(unit, UNIT_IS_NO_PARAMETER)),
+            None => self.parse_pattern_no_top_or(),
+        };
+        self.or_refused(start, read, ends)
+    }
+
+    /// The pattern `read` from `start`, or, where it was refused, its error and a `_` that stands in for all of it up
+    /// to the one of `ends` that may follow it here. Reading on from there keeps a brace later in the statement from
+    /// ending it early, which would add an error. The refusal is passed on where none of `ends` follows, or no pattern
+    /// stands before it.
+    fn or_refused(&mut self, start: usize, read: PResult<Pattern>, ends: &[TokenKind]) -> PResult<Pattern> {
+        let Err(refusal) = read else { return read };
+        let mut at = start;
+        while let Some(next) = self.past_part(at) {
+            at = next;
+            if ends.contains(&self.tokens[at].kind) {
+                let span = self.tokens[start].span.merge(self.tokens[at - 1].span);
+                self.pos = at;
+                self.record_braces = 0;
+                self.record(refusal);
+                return Ok(Pattern { kind: PatternKind::Wildcard, span });
+            }
+        }
+        self.skip_open_records();
+        Err(refusal)
+    }
+
+    /// The position past the token at `at`, or past the whole group where it opens one. `None` where it cannot stand
+    /// in a pattern, or opens a group that is not closed before a token no pattern holds.
+    ///
+    /// Every group's end is found in one pass over the file: a scan that looked for its own would read to the end of
+    /// the file from each bracket left open.
+    fn past_part(&mut self, at: usize) -> Option<usize> {
+        let kind = self.tokens[at].kind;
+        if !matches!(kind, TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace) {
+            return stands_in_pattern(kind).then_some(at + 1);
+        }
+        if self.closers.is_empty() {
+            self.closers = vec![None; self.tokens.len()];
+            let mut open = Vec::new();
+            for (at, t) in self.tokens.iter().enumerate() {
+                match t.kind {
+                    TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => open.push(at),
+                    TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                        if let Some(open) = open.pop() {
+                            self.closers[open] = Some(at);
+                        }
+                    }
+                    kind if stands_in_pattern(kind) => {}
+                    _ => open.clear(),
+                }
+            }
+        }
+        self.closers[at].map(|close| close + 1)
+    }
+
+    /// Whether `pattern` is, under any `name @`, the `_` that stands in for one already refused, by `or_refused` or as
+    /// a number past every `Nat`. That has its error, so nothing more is said of it.
+    fn is_refused(&self, pattern: &Pattern) -> bool {
+        let pattern = pattern.under_ats();
+        pattern.kind == PatternKind::Wildcard && self.text(pattern.span) != "_"
     }
 
     /// The `= value;` of a `let` whose pattern has been read.
     fn finish_let_pattern(&mut self, kw: Token, pattern: Pattern) -> PResult<Stmt> {
+        let refused = self.is_refused(&pattern);
+        // With no `name @` before it, a name or `_` got here past a refused `_ @`, and takes a type without it.
+        let single = matches!(pattern.kind, PatternKind::Binding(_) | PatternKind::Wildcard);
+        if let Some(ty) = self.parse_annotation()?
+            && !refused
+            && !single
+        {
+            // Recorded, not propagated: the type was read whole, so the `let` goes on past it.
+            self.record(Diagnostic::error(ty.span, "a `let` takes a type only after a single name"));
+        }
         self.expect(TokenKind::Assign, "`=`")?;
         let value = self.parse_expr_recovering();
-        let semi = self.expect_or_record(TokenKind::Semi, "`;`");
+        let mut semi = None;
+        // Rust's `let … else …;` is there for the patterns a `let` refuses here, so its `else` is no second error, unless
+        // an outermost `{ … }` in it comes before anything but an `else` or the `;`: `resync` stops past that.
+        if refused && self.peek().kind == TokenKind::Else {
+            self.resync();
+            semi = Some(self.tokens[self.pos - 1]).filter(|t| t.kind == TokenKind::Semi).map(|t| t.span);
+        }
+        let semi = semi.unwrap_or_else(|| self.expect_or_record(TokenKind::Semi, "`;`"));
         Ok(Stmt::LetPat { pattern, value, span: kw.span.merge(semi) })
     }
 
@@ -638,6 +800,20 @@ impl Parser<'_> {
         let close = self.expect(TokenKind::RBrace, "`}`")?;
         let name = self.text(name_tok.span);
         Ok(Stmt::RecordType { name, name_span: name_tok.span, type_params, fields, span: kw.span.merge(close.span) })
+    }
+
+    /// `type Name = T;`. Read wherever a statement may stand; typeck refuses one below the top level.
+    fn parse_type_alias(&mut self) -> PResult<Stmt> {
+        let kw = self.expect(TokenKind::Type, "`type`")?;
+        let name_tok = self.expect(TokenKind::Ident, "a type name")?;
+        if self.peek().kind == TokenKind::Lt {
+            return Err(Diagnostic::error(self.peek().span, "a type alias takes no type parameters"));
+        }
+        self.expect(TokenKind::Assign, "`=`")?;
+        let target = self.parse_type()?;
+        let semi = self.expect_or_record(TokenKind::Semi, "`;`");
+        let name = self.text(name_tok.span);
+        Ok(Stmt::TypeAlias { name, name_span: name_tok.span, target, span: kw.span.merge(semi) })
     }
 
     /// Parse the head of an `if`, `while`, `for` or `match`, where `Ident {` starts the body.
@@ -714,7 +890,9 @@ impl Parser<'_> {
     /// parentheses, as Rust asks, so that a later let chain cannot change what a head means.
     fn parse_let_head(&mut self) -> PResult<(Pattern, Expr)> {
         self.expect(TokenKind::Let, "`let`")?;
-        let pattern = self.parse_pattern()?;
+        let start = self.pos;
+        let read = self.parse_pattern();
+        let pattern = self.or_refused(start, read, &[TokenKind::Assign])?;
         self.expect(TokenKind::Assign, "`=` and the value to match")?;
         let scrutinee = self.parse_head_with_lazy_ops(false)?;
         Ok((pattern, scrutinee))
@@ -725,10 +903,11 @@ impl Parser<'_> {
     /// top-level `|`. Propagate header errors for the statement loop to recover.
     fn parse_for(&mut self) -> PResult<Stmt> {
         let kw = self.expect(TokenKind::For, "`for`")?;
-        if !starts_pattern(self.peek().kind) {
+        // A `mut` is the pattern's to refuse.
+        if !starts_pattern(self.peek().kind) && self.peek().kind != TokenKind::Mut {
             return Err(Diagnostic::error(self.peek().span, "expected a loop variable name"));
         }
-        let mut pattern = self.parse_pattern_no_top_or()?;
+        let mut pattern = self.parse_binder(&[TokenKind::In])?;
         // A bare `_` names the element `_`, so a body that reads `_` sees it.
         if pattern.kind == PatternKind::Wildcard {
             pattern.kind = PatternKind::Binding("_".to_string());
@@ -742,7 +921,10 @@ impl Parser<'_> {
         };
         // A range loop counts in one variable, so its head is a name, `_` among them.
         let PatternKind::Binding(name) = pattern.kind else {
-            return Err(Diagnostic::error(pattern.span, "a range loop binds one name"));
+            if !self.is_refused(&pattern) {
+                self.record(Diagnostic::error(pattern.span, "a range loop binds one name"));
+            }
+            return Ok(Stmt::ForEach { pattern, list: Box::new(head), body, span });
         };
         let var = Param { name, span: pattern.span, ty: None, pattern: None };
         // `Expr` has a `Drop`, so its fields are swapped out rather than moved.
@@ -853,7 +1035,11 @@ impl Parser<'_> {
         while self.peek().kind == TokenKind::Dot {
             self.bump();
             let seg = self.bump(); // Ident or Nat (checked by `assign_path_end`)
-            if matches!(seg.kind, TokenKind::Nat(_)) {
+            if let TokenKind::Nat(index) = seg.kind {
+                // One the lexer refused has its error already.
+                if index.is_none() {
+                    continue;
+                }
                 return Err(Diagnostic::error(seg.span, "a tuple part cannot be assigned"));
             }
             // Each field costs one level, as it does in an expression: the path rebuilds by recursion.
@@ -879,7 +1065,7 @@ impl Parser<'_> {
         let mut params = Vec::new();
         // A closure's list may also end at a `||`: `closing_pipe` splits it.
         while self.peek().kind != close && !(close == TokenKind::Pipe && self.peek().kind == TokenKind::OrOr) {
-            params.push(self.parse_param()?);
+            params.push(self.parse_param(close)?);
             if self.peek().kind == TokenKind::Comma {
                 self.bump();
             } else {
@@ -889,21 +1075,38 @@ impl Parser<'_> {
         Ok(params)
     }
 
-    /// One `fn` or closure parameter: a name, `_`, a tuple pattern or a struct pattern, then an
-    /// optional `: T`. A pattern here never takes a top-level `|`, which in a closure's list is the
-    /// `|` that closes it. A lone `_` names its value `_`, as a `for` head's does. Any other pattern keeps
-    /// its pattern and takes a hidden name, `$arg{n}`, which no source can bind.
-    fn parse_param(&mut self) -> PResult<Param> {
+    /// One `fn` or closure parameter: a name, `_`, a tuple pattern or a struct pattern, any of them after
+    /// `name @`, then an optional `: T`. A pattern here never takes a top-level `|`, which in a closure's
+    /// list is the `|` that closes it. A lone `_` names its value `_`, as a `for` head's does. Any other
+    /// pattern keeps its pattern and takes a hidden name, `$arg{n}`, which no source can bind.
+    fn parse_param(&mut self, close: TokenKind) -> PResult<Param> {
         let t = self.peek();
-        if !starts_pattern(t.kind) {
+        if !starts_pattern(t.kind) && t.kind != TokenKind::Mut {
             return Err(Diagnostic::error(t.span, "expected a parameter name"));
         }
-        let mut pattern = self.parse_pattern_no_top_or()?;
+        // A closure's list may end at a `||`, as in `parse_param_list`.
+        let last = if close == TokenKind::Pipe { TokenKind::OrOr } else { close };
+        let ends = [TokenKind::Comma, TokenKind::Colon, close, last];
+        // Only a name that is the whole parameter can be changed; one a pattern binds cannot.
+        let whole = t.kind == TokenKind::Mut
+            && self.tokens[self.pos + 1].kind == TokenKind::Ident
+            && !matches!(
+                self.tokens[self.pos + 2].kind,
+                TokenKind::At | TokenKind::LBrace | TokenKind::ColonColon | TokenKind::LParen
+            );
+        let mut pattern = if whole {
+            self.or_refused(self.pos, Err(Diagnostic::error(t.span, NO_MUT_ON_A_PARAMETER)), &ends)?
+        } else {
+            self.parse_binder(&ends)?
+        };
         if pattern.kind == PatternKind::Wildcard {
             pattern.kind = PatternKind::Binding("_".to_string());
         }
         // Recorded, not propagated: the pattern was read whole, so the list goes on past it.
-        if !matches!(pattern.kind, PatternKind::Binding(_) | PatternKind::Tuple(_) | PatternKind::Record { .. }) {
+        if !matches!(
+            pattern.under_ats().kind,
+            PatternKind::Wildcard | PatternKind::Binding(_) | PatternKind::Tuple(_) | PatternKind::Record { .. }
+        ) {
             self.record(Diagnostic::error(pattern.span, NOT_A_PARAMETER));
         }
         let ty = self.parse_annotation()?;
@@ -1096,6 +1299,8 @@ impl Parser<'_> {
                     self.bump();
                     let index_tok = self.bump();
                     let TokenKind::Nat(index) = index_tok.kind else { unreachable!("checked by the guard") };
+                    // One the lexer refused names no part, and the receiver's own names still matter.
+                    let Some(index) = index else { continue };
                     self.descend();
                     if self.depth > self.depth_limit {
                         return Err(Diagnostic::error(index_tok.span, "projection chain nested too deeply"));
@@ -1189,7 +1394,7 @@ impl Parser<'_> {
         match t.kind {
             TokenKind::Nat(value) => {
                 self.bump();
-                Ok(Expr::Nat { value, span: t.span })
+                Ok(value.map_or(Expr::Error { span: t.span }, |value| Expr::Nat { value, span: t.span }))
             }
             TokenKind::True => {
                 self.bump();
@@ -1468,6 +1673,10 @@ impl Parser<'_> {
             }
             TokenKind::LParen => {
                 self.bump();
+                if self.peek().kind == TokenKind::RParen {
+                    let span = t.span.merge(self.peek().span);
+                    return Err(Diagnostic::error(span, "`()` is not a type: a tuple type needs two or more parts"));
+                }
                 let mut parts = vec![self.parse_type()?];
                 if self.peek().kind == TokenKind::Comma {
                     let comma = self.bump();
@@ -1653,7 +1862,7 @@ impl Parser<'_> {
     fn parse_match_arms(&mut self) -> PResult<Vec<MatchArm>> {
         let mut arms = Vec::new();
         while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
-            let pattern = self.parse_pattern()?;
+            let pattern = self.parse_pattern().inspect_err(|_| self.skip_open_records())?;
             let guard = if self.peek().kind == TokenKind::If {
                 self.bump();
                 Some(self.parse_expr()?)
@@ -1692,9 +1901,19 @@ impl Parser<'_> {
         }
     }
 
-    /// One pattern: alternatives separated by `|`, each a pattern atom. Open tuples, groups and
-    /// lists use explicit frames so descending into any part costs the same native stack space.
-    /// Each nested part still counts toward the shared depth limit for recursive AST consumers.
+    /// Past the `}` of each struct pattern a refused pattern left open, or to the end of the file where one has none.
+    /// So this is only for a refusal that is passed on: a caller that then went back to read on from the pattern would
+    /// come here from the next one too, and take time that grows with the square of the file's length.
+    fn skip_open_records(&mut self) {
+        for _ in 0..std::mem::take(&mut self.record_braces) {
+            self.skip_past_close_brace();
+        }
+    }
+
+    /// One pattern: alternatives separated by `|`, each a pattern atom after any number of `name @`.
+    /// Open tuples, groups and lists use explicit frames, and names waiting for their pattern a list, so
+    /// descending into any part costs the same native stack space. Each nested part and each `name @`
+    /// still counts toward the shared depth limit for recursive AST consumers.
     fn parse_pattern(&mut self) -> PResult<Pattern> {
         self.parse_pattern_with(true)
     }
@@ -1707,24 +1926,16 @@ impl Parser<'_> {
     }
 
     fn parse_pattern_with(&mut self, top_or: bool) -> PResult<Pattern> {
-        let open = self.record_braces;
-        let read = self.pattern_frames(top_or);
-        if read.is_err() {
-            while self.record_braces > open && self.skip_past_close_brace().is_some() {
-                self.record_braces -= 1;
-            }
-        }
-        self.record_braces = open;
-        read
-    }
-
-    fn pattern_frames(&mut self, top_or: bool) -> PResult<Pattern> {
         let mut frames: Vec<PatternFrame> = Vec::new();
         let mut alternatives = Vec::new();
+        // Each `name @` whose pattern is not read yet, with how many frames were open at it.
+        let mut names: Vec<(Token, usize)> = Vec::new();
         'atom: loop {
+            let open = frames.len();
             let mut atom = if let Some(frame) = frames.last_mut()
                 && frame.open.kind == TokenKind::LBracket
-                && alternatives.is_empty()
+                // Only where an item starts: past a `|` or an `@`, one is being read already.
+                && matches!(self.tokens[self.pos - 1].kind, TokenKind::LBracket | TokenKind::Comma)
                 && let Some(list) = self.try_finish_list_pattern(frame)?
             {
                 // A list's rest or closing bracket is not itself a nested item.
@@ -1733,35 +1944,35 @@ impl Parser<'_> {
                 list
             } else {
                 let token = self.peek();
-                if self.depth as usize + frames.len() >= self.depth_limit as usize {
+                let levels = open + names.len();
+                if self.depth as usize + levels >= self.depth_limit as usize {
                     return Err(Diagnostic::error(token.span, "pattern nested too deeply"));
                 }
-                self.reach(self.depth + u32::try_from(frames.len() + 1).unwrap_or(u32::MAX));
+                self.reach(self.depth + u32::try_from(levels + 1).unwrap_or(u32::MAX));
+                if self.at_names_a_pattern() {
+                    if let Some(name) = self.parse_pattern_name() {
+                        names.push((name, open));
+                    }
+                    continue 'atom;
+                }
+                if token.kind == TokenKind::LParen && self.tokens[self.pos + 1].kind == TokenKind::RParen {
+                    let close = self.tokens[self.pos + 1].span;
+                    return Err(Diagnostic::error(token.span.merge(close), UNIT_IS_NO_PATTERN));
+                }
                 if matches!(token.kind, TokenKind::LParen | TokenKind::LBracket) {
-                    frames.push(PatternFrame {
-                        open: self.bump(),
-                        parts: Vec::new(),
-                        outer_alternatives: std::mem::take(&mut alternatives),
-                        variant: None,
-                        record: None,
-                    });
+                    frames.push(PatternFrame::new(self.bump(), std::mem::take(&mut alternatives)));
                     continue 'atom;
                 }
                 if token.kind == TokenKind::Ident && self.tokens[self.pos + 1].kind == TokenKind::LBrace {
                     let name = self.bump();
                     self.record_braces += 1;
-                    let mut frame = PatternFrame {
-                        open: self.bump(),
-                        parts: Vec::new(),
-                        outer_alternatives: Vec::new(),
-                        variant: None,
-                        record: Some(Box::new(RecordFrame {
-                            name: self.text(name.span),
-                            name_span: name.span,
-                            fields: Vec::new(),
-                            pending: None,
-                        })),
-                    };
+                    let mut frame = PatternFrame::new(self.bump(), Vec::new());
+                    frame.record = Some(Box::new(RecordFrame {
+                        name: self.text(name.span),
+                        name_span: name.span,
+                        fields: Vec::new(),
+                        pending: None,
+                    }));
                     if let Some(closed) = self.record_pattern_fields(&mut frame)? {
                         closed
                     } else {
@@ -1778,23 +1989,24 @@ impl Parser<'_> {
                             let msg = "a variant with no fields is written without parentheses";
                             return Err(Diagnostic::error(open.span.merge(close), msg));
                         }
-                        frames.push(PatternFrame {
-                            open,
-                            parts: Vec::new(),
-                            outer_alternatives: std::mem::take(&mut alternatives),
-                            variant: Some(Box::new(path)),
-                            record: None,
-                        });
+                        let mut frame = PatternFrame::new(open, std::mem::take(&mut alternatives));
+                        frame.variant = Some(Box::new(path));
+                        frames.push(frame);
                         continue 'atom;
                     }
                     let span = path.ty_span.merge(path.variant_span);
                     let VariantPath { ty, ty_span, variant, variant_span } = path;
                     Pattern { kind: PatternKind::Variant { ty, ty_span, variant, variant_span, fields: None }, span }
                 } else {
-                    self.parse_pattern_leaf(token)?
+                    self.parse_pattern_leaf(token, &frames, !alternatives.is_empty())?
                 }
             };
             loop {
+                self.refuse_range_from(&atom)?;
+                // `@` binds tighter than `|`, so its pattern ends here, before a `|` is looked for.
+                while let Some((name, _)) = names.pop_if(|&mut (_, at)| at == frames.len()) {
+                    atom = self.name_pattern(name, atom);
+                }
                 if self.peek().kind == TokenKind::Pipe && (top_or || !frames.is_empty()) {
                     self.bump();
                     alternatives.push(atom);
@@ -1826,24 +2038,49 @@ impl Parser<'_> {
         Ok(VariantPath { ty, ty_span: *ty_span, variant, variant_span: *variant_span })
     }
 
-    fn parse_pattern_leaf(&mut self, t: Token) -> PResult<Pattern> {
-        let kind = match t.kind {
-            TokenKind::Ident => {
-                if self.tokens[self.pos + 1].kind == TokenKind::At {
-                    let at = self.tokens[self.pos + 1].span;
-                    return Err(Diagnostic::error(t.span.merge(at), AT_BINDS_ONLY_A_REST));
-                }
-                if self.tokens[self.pos + 1].kind == TokenKind::LParen {
-                    return Err(Diagnostic::error(t.span, "a variant pattern names its type, as `Option::Some(…)`"));
-                }
-                self.bump();
-                let name = self.text(t.span);
-                if name == "_" { PatternKind::Wildcard } else { PatternKind::Binding(name) }
-            }
-            TokenKind::Nat(value) => {
-                self.bump();
-                PatternKind::Nat(value)
-            }
+    /// Whether a `name @` stands here.
+    fn at_names_a_pattern(&self) -> bool {
+        self.peek().kind == TokenKind::Ident && self.tokens[self.pos + 1].kind == TokenKind::At
+    }
+
+    /// Read a `name @`, and answer the name. `_ @` is refused and names nothing; its pattern is read on.
+    fn parse_pattern_name(&mut self) -> Option<Token> {
+        let name = self.bump();
+        let at = self.bump();
+        if self.text(name.span) != "_" {
+            return Some(name);
+        }
+        let msg = "`_` binds nothing: write the pattern without `_ @`";
+        self.record(Diagnostic::error(name.span.merge(at.span), msg));
+        None
+    }
+
+    /// `name @ pattern`, `pattern` just read: its span ends where the reading did, past any `)` that
+    /// grouped `pattern`.
+    fn name_pattern(&self, name: Token, pattern: Pattern) -> Pattern {
+        let span = name.span.merge(self.tokens[self.pos - 1].span);
+        let kind = PatternKind::As { pattern: Box::new(pattern), name: self.text(name.span), name_span: name.span };
+        Pattern { kind, span }
+    }
+
+    /// Refuse a `..` or `..=` after a whole pattern: `parse_pattern_leaf` read past it where that pattern
+    /// can start a range. A `..` no pattern follows is left to the enclosing construct, as `[a ..]` is.
+    fn refuse_range_from(&self, start: &Pattern) -> PResult<()> {
+        let t = self.peek();
+        let next = self.tokens.get(self.pos + 1).is_some_and(|next| starts_pattern(next.kind));
+        if t.kind == TokenKind::DotDotEq || (t.kind == TokenKind::DotDot && next) {
+            return Err(Diagnostic::error(start.span.merge(t.span), NOT_RANGE_ENDS));
+        }
+        Ok(())
+    }
+
+    /// A number, signed or not, or a character: a pattern of its own, or an end of a range. `None`, with
+    /// nothing read, at any other token.
+    fn parse_range_end(&mut self) -> PResult<Option<ReadEnd>> {
+        let t = self.peek();
+        let value = match t.kind {
+            TokenKind::Nat(value) => value.map(RangeValue::Nat),
+            TokenKind::Char(value) => Some(RangeValue::Char(value)),
             TokenKind::Minus => {
                 self.bump();
                 let num = self.peek();
@@ -1852,30 +2089,127 @@ impl Parser<'_> {
                 };
                 self.bump();
                 let span = t.span.merge(num.span);
-                if v > i64::MIN.unsigned_abs() {
+                if v.is_some_and(|v| v > i64::MIN.unsigned_abs()) {
                     let digits = self.text(num.span);
                     return Err(Diagnostic::error(
                         span,
                         format!("integer literal `-{digits}` is out of range for `Int`"),
                     ));
                 }
-                return Ok(Pattern { kind: PatternKind::Int(v.cast_signed().wrapping_neg()), span });
+                return Ok(Some((v.map(|v| RangeValue::Int(v.cast_signed().wrapping_neg())), span)));
+            }
+            _ => return Ok(None),
+        };
+        self.bump();
+        Ok(Some((value, t.span)))
+    }
+
+    /// The rest of a range pattern after its start, at the `..` or `..=`. An empty one is recorded here,
+    /// since typeck reads no pattern of a dead arm; the pattern was read whole, so parsing goes on.
+    fn parse_range_rest(&mut self, (low, low_span): ReadEnd) -> PResult<Pattern> {
+        let op = self.bump();
+        let next = self.peek();
+        let Some((high, high_span)) = self.parse_range_end()? else {
+            return Err(if starts_pattern(next.kind) {
+                Diagnostic::error(low_span.merge(next.span), NOT_RANGE_ENDS)
+            } else {
+                Diagnostic::error(low_span.merge(op.span), RANGE_NEEDS_BOTH_ENDS)
+            });
+        };
+        let span = low_span.merge(high_span);
+        let is_char = |end| matches!(end, Some(RangeValue::Char(_)));
+        if is_char(low) != is_char(high) {
+            return Err(Diagnostic::error(span, NOT_RANGE_ENDS));
+        }
+        let (Some(low), Some(high)) = (low, high) else { return Ok(Pattern { kind: PatternKind::Wildcard, span }) };
+        let (start, end) = (RangeEnd { value: low, span: low_span }, RangeEnd { value: high, span: high_span });
+        let inclusive = op.kind == TokenKind::DotDotEq;
+        let pattern = Pattern { kind: PatternKind::Range { start, end, inclusive }, span };
+        if start.position() + i128::from(!inclusive) > end.position() {
+            let range = crate::printer::pattern_text(&pattern);
+            self.record(Diagnostic::error(span, format!("the range `{range}` is empty")));
+        }
+        Ok(pattern)
+    }
+
+    /// Why a `..` that is not a list pattern's whole last item is refused, inside `frames` and before `after`. In a
+    /// list, a `(` that only groups or a `|` came before it. `alternative` is whether a `|` stands before it in its own
+    /// brackets; one before or after a group it is alone in counts too.
+    fn misplaced_rest(&mut self, frames: &[PatternFrame], alternative: bool, after: usize) -> &'static str {
+        let may_group =
+            |f: &&PatternFrame| f.open.kind == TokenKind::LParen && f.variant.is_none() && f.parts.is_empty();
+        let groups = frames.iter().rev().take_while(may_group).count();
+        let in_list = frames.iter().rev().nth(groups).is_some_and(|f| f.open.kind == TokenKind::LBracket);
+        let ahead = &self.tokens[after..];
+        let closed = ahead.iter().take(groups).take_while(|t| t.kind == TokenKind::RParen).count();
+        let before_bar = ahead.get(closed).is_some_and(|t| t.kind == TokenKind::Pipe);
+        let after_bar = alternative || frames.iter().rev().take(groups).any(|f| !f.outer_alternatives.is_empty());
+        if !in_list || !self.only_group(groups, after) {
+            "`..` stands for the rest of a list, in a list pattern only"
+        } else if before_bar || after_bar {
+            REST_IS_NO_ALTERNATIVE
+        } else {
+            "the rest of a list takes no parentheses"
+        }
+    }
+
+    /// Whether the innermost `groups` open `(` all only group, with what is at `at` still to come in them: none has a
+    /// `,` of its own, which would make it a tuple. One the pattern ends without closing is no tuple yet.
+    fn only_group(&mut self, mut groups: usize, mut at: usize) -> bool {
+        while groups > 0 {
+            match self.tokens[at].kind {
+                TokenKind::RParen => (groups, at) = (groups - 1, at + 1),
+                TokenKind::Comma => return false,
+                _ => match self.past_part(at) {
+                    Some(next) => at = next,
+                    None => break,
+                },
+            }
+        }
+        true
+    }
+
+    /// The pattern of one token at `t`, or a range. `frames` are the brackets open around it, and
+    /// `alternative` is whether a `|` stands before it.
+    fn parse_pattern_leaf(&mut self, t: Token, frames: &[PatternFrame], alternative: bool) -> PResult<Pattern> {
+        if let Some((value, span)) = self.parse_range_end()? {
+            if matches!(self.peek().kind, TokenKind::DotDot | TokenKind::DotDotEq) {
+                return self.parse_range_rest((value, span));
+            }
+            let kind = match value {
+                Some(RangeValue::Nat(value)) => PatternKind::Nat(value),
+                Some(RangeValue::Int(value)) => PatternKind::Int(value),
+                Some(RangeValue::Char(value)) => PatternKind::Char(value),
+                None => PatternKind::Wildcard,
+            };
+            return Ok(Pattern { kind, span });
+        }
+        let kind = match t.kind {
+            TokenKind::Ident => {
+                if self.tokens[self.pos + 1].kind == TokenKind::LParen {
+                    return Err(Diagnostic::error(t.span, "a variant pattern names its type, as `Option::Some(…)`"));
+                }
+                self.bump();
+                let name = self.text(t.span);
+                if name == "_" { PatternKind::Wildcard } else { PatternKind::Binding(name) }
             }
             TokenKind::True | TokenKind::False => {
                 self.bump();
                 PatternKind::Bool(t.kind == TokenKind::True)
             }
-            TokenKind::Char(value) => {
-                self.bump();
-                PatternKind::Char(value)
-            }
             TokenKind::Str => {
                 self.bump();
                 PatternKind::Str(crate::escape::scan(self.src, t.span.start).chars)
             }
-            TokenKind::DotDot => {
-                return Err(Diagnostic::error(t.span, "`..` stands for the rest of a list, in a list pattern only"));
+            TokenKind::DotDotEq => return Err(Diagnostic::error(t.span, RANGE_NEEDS_BOTH_ENDS)),
+            TokenKind::DotDot if starts_literal(self.tokens[self.pos + 1].kind) => {
+                return Err(Diagnostic::error(t.span, RANGE_NEEDS_BOTH_ENDS));
             }
+            TokenKind::DotDot => {
+                let message = self.misplaced_rest(frames, alternative, self.pos + 1);
+                return Err(Diagnostic::error(t.span, message));
+            }
+            TokenKind::Mut => return Err(Diagnostic::error(t.span, NO_MUT_IN_A_PATTERN)),
             _ => return Err(Diagnostic::error(t.span, "expected a pattern")),
         };
         Ok(Pattern { kind, span: t.span })
@@ -1978,6 +2312,7 @@ impl Parser<'_> {
                         _ => return Err(Diagnostic::error(self.peek().span, "expected `,` or `}`")),
                     }
                 }
+                TokenKind::Mut => return Err(Diagnostic::error(t.span, NO_MUT_IN_A_PATTERN)),
                 _ => return Err(Diagnostic::error(t.span, "expected a field name")),
             }
         }
@@ -2016,27 +2351,37 @@ impl Parser<'_> {
         Ok(Pattern { kind, span: frame.open.span.merge(close.span) })
     }
 
+    /// A list pattern's rest, `..` or `name @ ..`, and the comma that may follow it, where an item starts.
+    /// `None`, with nothing read, where the item is another: a `name @` before any other pattern, or a `..` a
+    /// literal follows, a range with one end. Every `name @` before the `..` is read here, so that what is
+    /// wrong with them is one error.
     fn parse_list_rest(&mut self) -> PResult<Option<ListRest>> {
-        let t = self.peek();
-        let rest = match t.kind {
-            TokenKind::DotDot => {
-                self.bump();
-                ListRest { binding: None, span: t.span }
-            }
-            TokenKind::Ident if self.tokens[self.pos + 1].kind == TokenKind::At => {
-                self.bump();
-                let at = self.bump();
-                if self.peek().kind != TokenKind::DotDot {
-                    return Err(Diagnostic::error(t.span.merge(at.span), AT_BINDS_ONLY_A_REST));
-                }
-                let dots = self.bump();
-                // `_ @ ..` binds nothing, as `_` alone does.
-                let name = self.text(t.span);
-                let binding = (name != "_").then_some(RestBinding { name, span: t.span });
-                ListRest { binding, span: t.span.merge(dots.span) }
-            }
-            _ => return Ok(None),
-        };
+        let first = self.pos;
+        let mut at = first;
+        while self.tokens[at].kind == TokenKind::Ident && self.tokens[at + 1].kind == TokenKind::At {
+            at += 2;
+        }
+        let dots = self.tokens[at];
+        if dots.kind != TokenKind::DotDot || starts_literal(self.tokens[at + 1].kind) {
+            return Ok(None);
+        }
+        self.pos = at + 1;
+        let (blanks, names): (Vec<usize>, Vec<usize>) =
+            (first..at).step_by(2).partition(|&i| self.text(self.tokens[i].span) == "_");
+        if names.len() > 1 {
+            return Err(Diagnostic::error(dots.span, "the rest of a list takes one name, as `rest @ ..`"));
+        }
+        let binding =
+            names.first().map(|&i| self.tokens[i].span).map(|span| RestBinding { name: self.text(span), span });
+        if let Some(&i) = blanks.first() {
+            let name = binding.as_ref().map_or_else(String::new, |b| format!("{} @ ", b.name));
+            let span = self.tokens[i].span.merge(self.tokens[i + 1].span);
+            self.record(Diagnostic::error(span, format!("`_` binds nothing: write `{name}..`")));
+        }
+        let rest = ListRest { binding, span: self.tokens[first].span.merge(dots.span) };
+        if self.peek().kind == TokenKind::Pipe {
+            return Err(Diagnostic::error(dots.span, REST_IS_NO_ALTERNATIVE));
+        }
         if self.peek().kind == TokenKind::Comma {
             self.bump();
         }
@@ -2050,17 +2395,31 @@ impl Parser<'_> {
 /// True for a token that can start a pattern. A parameter or a `for` head that starts any other way
 /// is refused as a missing name, before any pattern is read.
 fn starts_pattern(kind: TokenKind) -> bool {
+    starts_literal(kind) || matches!(kind, TokenKind::Ident | TokenKind::LParen | TokenKind::LBracket)
+}
+
+/// True for a token that can stand in a pattern, its closing brackets aside. A scan for a pattern's end stops at any
+/// other, so that a bracket left open is not followed through the rest of the file.
+fn stands_in_pattern(kind: TokenKind) -> bool {
+    starts_pattern(kind)
+        || matches!(
+            kind,
+            TokenKind::Mut
+                | TokenKind::At
+                | TokenKind::Pipe
+                | TokenKind::ColonColon
+                | TokenKind::DotDot
+                | TokenKind::DotDotEq
+                | TokenKind::Comma
+                | TokenKind::Colon
+        )
+}
+
+/// True for a token that can start a literal pattern: after a `..`, it is the end of a range.
+fn starts_literal(kind: TokenKind) -> bool {
     matches!(
         kind,
-        TokenKind::Ident
-            | TokenKind::Nat(_)
-            | TokenKind::Minus
-            | TokenKind::True
-            | TokenKind::False
-            | TokenKind::Char(_)
-            | TokenKind::Str
-            | TokenKind::LParen
-            | TokenKind::LBracket
+        TokenKind::Nat(_) | TokenKind::Minus | TokenKind::True | TokenKind::False | TokenKind::Char(_) | TokenKind::Str
     )
 }
 
@@ -3201,7 +3560,7 @@ mod tests {
     #[test]
     fn each_malformed_type_is_a_parse_error_at_its_place() {
         for (src, message, at) in [
-            ("let x: () = 1;", "expected a type", ")"),
+            ("let x: () = 1;", "`()` is not a type: a tuple type needs two or more parts", "()"),
             ("let x: (Nat,) = 1;", "a tuple type needs two or more parts", ","),
             ("let f: fn(Nat) = 1;", "expected `->` and the function type's result", "="),
             ("let x: List<> = [];", "expected a type", ">"),
@@ -3417,14 +3776,6 @@ mod match_tests {
         assert_eq!(&src[rest.span.start..rest.span.end], "t @ ..");
         assert!(matches!(kinds[11], PatternKind::Or(alts) if alts.len() == 2));
         assert_eq!(kinds[12], &PatternKind::Nat(1), "`(p)` is `p`");
-        let src = "match t { [_ @ ..] => 0 }";
-        let rest_arms = self::arms(src);
-        let PatternKind::List { tail: Some(rest), .. } = &rest_arms[0].pattern.kind else { panic!("a rest") };
-        assert_eq!(
-            (rest.binding.as_ref(), &src[rest.span.start..rest.span.end]),
-            (None, "_ @ .."),
-            "`_ @ ..` binds nothing"
-        );
     }
 
     #[test]
@@ -3467,18 +3818,39 @@ mod match_tests {
     }
 
     #[test]
+    fn a_name_at_a_pattern_spans_both() {
+        let src = "match n { a @ b @ (1 | 2) => 1, (n @ (x, _), 'a'..='z') => 2, [f @ -3..4, r @ ..] => 3 }";
+        let arms = arms(src);
+        let slice = |s: Span| &src[s.start..s.end];
+        let PatternKind::As { pattern, name, name_span } = &arms[0].pattern.kind else { panic!("a name") };
+        assert_eq!((name.as_str(), slice(*name_span)), ("a", "a"));
+        assert_eq!(slice(arms[0].pattern.span), "a @ b @ (1 | 2)", "past the `)` that groups the alternatives");
+        assert!(matches!(&pattern.kind, PatternKind::As { pattern, .. } if matches!(pattern.kind, PatternKind::Or(_))));
+        let PatternKind::Tuple(parts) = &arms[1].pattern.kind else { panic!("a tuple") };
+        assert_eq!(slice(parts[0].span), "n @ (x, _)");
+        let PatternKind::Range { start, end, inclusive: true } = &parts[1].kind else { panic!("a range") };
+        assert_eq!((start.value, slice(start.span)), (RangeValue::Char('a'), "'a'"));
+        assert_eq!((end.value, slice(end.span)), (RangeValue::Char('z'), "'z'"));
+        let PatternKind::List { items, tail: Some(rest) } = &arms[2].pattern.kind else { panic!("a list") };
+        assert!(matches!(rest.binding, Some(RestBinding { .. })));
+        let PatternKind::Range { start, end, inclusive: false } = &items[0].under_ats().kind else { panic!("a range") };
+        assert_eq!((start.value, slice(start.span)), (RangeValue::Int(-3), "-3"));
+        assert_eq!((end.value, slice(end.span)), (RangeValue::Nat(4), "4"));
+    }
+
+    /// `name @ p` lists its name first, where it is written.
+    #[test]
+    fn a_name_before_its_pattern_is_the_first_it_binds() {
+        let arms = arms("match n { n @ (a, m @ [b, c @ ..]) => 1 }");
+        let names: Vec<&str> = arms[0].pattern.bindings().into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["n", "a", "m", "b", "c"]);
+    }
+
+    #[test]
     fn each_match_parse_error_has_its_message() {
         assert_eq!(only_error("match 1 { }").message, "a `match` needs at least one arm");
         assert_eq!(only_error("match xs { [.., a] => 1 }").message, "`..` must come last in a list pattern");
         assert_eq!(only_error("match xs { [t @ .., a] => 1 }").message, "`..` must come last in a list pattern");
-        assert_eq!(
-            only_error("match xs { x @ [] => 1 }").message,
-            "`@` binds only the rest of a list: write `name @ ..`"
-        );
-        assert_eq!(
-            only_error("match xs { [t @ a] => 1 }").message,
-            "`@` binds only the rest of a list: write `name @ ..`"
-        );
         assert_eq!(only_error("match xs { | 1 => 1 }").message, "expected a pattern");
         assert_eq!(only_error("match xs { 1 if => 1 }").message, "expected an expression");
         assert_eq!(only_error("match xs { (1,) => 1 }").message, "a tuple pattern needs two or more parts");

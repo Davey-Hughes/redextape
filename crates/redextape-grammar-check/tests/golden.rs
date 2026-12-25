@@ -135,6 +135,11 @@ const RECORD_CLOSURE_HEAD: &str = "struct P { x: Nat }\nmatch || P { x: 1 } { _ 
 const STRUCT_PATTERN_PROGRAM: &str = "struct Point { x: Nat, y: Nat }\nfn norm(Point { x, y }: Point) -> Nat { x * y }\n\
 let Point { x: a, .. } = Point { x: 3, y: 4 };\nlet mut s = 0;\nfor (i, _) in [(1, 2)] { s += i; }\n\
 match (Point { x: 0, y: a }) { Point { x: 0, y } => y + s, Point { .. } => norm(Point { x: a, y: 1 }) }\n";
+/// A type alias, `type` as a parameter's name, `name @ pattern` in a `let` and in arms, and ranges of numbers,
+/// negative ones included, and of characters.
+const ALIAS_AT_RANGE_PROGRAM: &str = "type Pair = (Int, Int);\nfn grade(type: Int) -> Int {\n    match type {\n        \
+    low @ -9..0 => low,\n        mid @ (0 | 1..=9) => mid,\n        _ => type + 1,\n    }\n}\n\
+    let p: Pair = (3, grade(4));\nlet whole @ (a, _) = p;\nmatch 'q' { 'a'..='z' => a + whole.1, _ => 0 }\n";
 const TM_RECORD_FILE: &str = "tapes 1\nstart s\nversion 1\nencoding unary\nwidth 4\nslots 1\nresult P<Nat>\nenum Option<T> { None, Some(T) }\nstruct P<T> { x: Option<T> }\n\nstate s: accept\n";
 
 /// The rxC fixture: `PROGRAM`'s comment, function, parameter, operator and call, as C writes them,
@@ -317,6 +322,12 @@ fn fixtures() -> Vec<Fixture> {
             name: "struct patterns in a parameter, a let, a for and match arms",
             grammar: &MINI,
             src: STRUCT_PATTERN_PROGRAM.to_string(),
+        },
+        Fixture {
+            language_id: "redextape",
+            name: "a type alias, a name before an @ and range patterns",
+            grammar: &MINI,
+            src: ALIAS_AT_RANGE_PROGRAM.to_string(),
         },
         Fixture {
             language_id: "redextape_c",
@@ -729,6 +740,9 @@ fn every_fixture_agrees_with_its_own_authority() {
     }
     if let Err(why) = mini::compare(STRUCT_PATTERN_PROGRAM) {
         panic!("the struct pattern fixture diverges from classify_source:\n{why}");
+    }
+    if let Err(why) = mini::compare(ALIAS_AT_RANGE_PROGRAM) {
+        panic!("the alias and range pattern fixture diverges from classify_source:\n{why}");
     }
     if let Err(why) = c::compare(C_PROGRAM) {
         panic!("the rxC fixture diverges from the C classifier:\n{why}");

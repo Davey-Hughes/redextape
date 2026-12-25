@@ -13,7 +13,7 @@
 //! nothing to say about it, and LSP spells that `null`. Nothing here is an error path.
 
 use crate::ast::{
-    Block, Expr, MatchForm, Param, Pattern, PatternKind, Program, Stmt, TypeExpr, TypeExprKind, TypeParam,
+    Block, Expr, MatchForm, Param, Pattern, PatternKind, Program, RangeValue, Stmt, TypeExpr, TypeExprKind, TypeParam,
 };
 use crate::language::{Language, ParseFor};
 use crate::nav::NameIndex;
@@ -170,7 +170,7 @@ fn record_int_consts(
 }
 
 /// An rxC `typedef`: `typedef nat u64`, its target as written, at its name.
-fn record_type_alias(out: &mut Walked, name: &str, name_span: Span, target: &TypeExpr) {
+fn record_typedef(out: &mut Walked, name: &str, name_span: Span, target: &TypeExpr) {
     let mut head = String::from("typedef ");
     crate::frontend::c::type_expr(&mut head, target, &out.enums);
     head.push(' ');
@@ -311,8 +311,14 @@ fn walk(program: &Program, offset: usize) -> Walked {
                     let head = crate::frontend::ml::display::abbreviation_text(name, target);
                     out.records.push((*name_span, head, Vec::new()));
                 }
+                Stmt::TypeAlias { name, name_span, target, .. } if program.language == Language::C => {
+                    record_typedef(&mut out, name, *name_span, target);
+                }
                 Stmt::TypeAlias { name, name_span, target, .. } => {
-                    record_type_alias(&mut out, name, *name_span, target);
+                    record_type_names(&mut out, Some(target));
+                    let mut head = String::new();
+                    crate::printer::type_alias(&mut head, name, target);
+                    out.records.push((*name_span, head, Vec::new()));
                 }
                 // Both bounds and the body: a literal can sit in any of the three.
                 Stmt::For { start, end, body, .. } => {
@@ -511,6 +517,17 @@ fn pattern_literal(pattern: &Pattern, offset: usize, out: &mut Walked) {
             PatternKind::Bool(value) => Lit::Bool(*value),
             PatternKind::Char(value) => Lit::Char(*value),
             PatternKind::Str(chars) => Lit::Str(chars.len()),
+            PatternKind::Range { start, end, .. } => {
+                for at in [start, end] {
+                    let lit = match at.value {
+                        RangeValue::Nat(value) => Lit::Nat(value),
+                        RangeValue::Int(value) => Lit::Int(value),
+                        RangeValue::Char(value) => Lit::Char(value),
+                    };
+                    record_literal(out, offset, at.span, lit);
+                }
+                continue;
+            }
             PatternKind::Variant { ty, ty_span, variant_span, fields, .. } => {
                 record_path(out, ty, *ty_span, *variant_span);
                 pats.extend(fields.iter().flatten());

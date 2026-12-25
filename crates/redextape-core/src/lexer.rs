@@ -55,9 +55,13 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<Comment>, Vec<Diagnostic>) {
             while i < bytes.len() && bytes[i].is_ascii_digit() {
                 i += 1;
             }
-            let text = &src[start..i];
-            let value: u64 = text.parse().unwrap_or(u64::MAX);
-            toks.push(Token { kind: TokenKind::Nat(value), span: Span::new(start, i) });
+            let (text, span) = (&src[start..i], Span::new(start, i));
+            let value: Option<u64> = text.parse().ok();
+            if value.is_none() {
+                let msg = format!("`{text}` is larger than the largest `Nat`, {}", u64::MAX);
+                diags.push(Diagnostic::error(span, msg));
+            }
+            toks.push(Token { kind: TokenKind::Nat(value), span });
             continue;
         }
         // Identifiers and keywords.
@@ -67,6 +71,15 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<Comment>, Vec<Diagnostic>) {
                 i += 1;
             }
             let kind = keyword_kind(&src[start..i]).unwrap_or(TokenKind::Ident);
+            // `type` is a name anyone may use, and the keyword only before another name: no program has
+            // two names in a row, so reading the first as the keyword there takes none away.
+            if kind == TokenKind::Ident
+                && let Some(last) = toks.last_mut()
+                && last.kind == TokenKind::Ident
+                && &src[last.span.start..last.span.end] == "type"
+            {
+                last.kind = TokenKind::Type;
+            }
             toks.push(Token { kind, span: Span::new(start, i) });
             continue;
         }
@@ -240,7 +253,7 @@ mod tests {
     #[test]
     fn slash_is_division_unless_doubled_into_a_comment() {
         use TokenKind::*;
-        assert_eq!(kinds("7 / 2 % 3 // c"), vec![Nat(7), Slash, Nat(2), Percent, Nat(3), Eof]);
+        assert_eq!(kinds("7 / 2 % 3 // c"), vec![Nat(Some(7)), Slash, Nat(Some(2)), Percent, Nat(Some(3)), Eof]);
     }
 
     #[test]
@@ -248,14 +261,39 @@ mod tests {
         use TokenKind::*;
         assert_eq!(
             kinds("(){}[],;|. 0 42"),
-            vec![LParen, RParen, LBrace, RBrace, LBracket, RBracket, Comma, Semi, Pipe, Dot, Nat(0), Nat(42), Eof,]
+            vec![
+                LParen,
+                RParen,
+                LBrace,
+                RBrace,
+                LBracket,
+                RBracket,
+                Comma,
+                Semi,
+                Pipe,
+                Dot,
+                Nat(Some(0)),
+                Nat(Some(42)),
+                Eof,
+            ]
         );
     }
 
     #[test]
     fn skips_whitespace_and_line_comments() {
         use TokenKind::*;
-        assert_eq!(kinds("1 // a comment\n  2"), vec![Nat(1), Nat(2), Eof]);
+        assert_eq!(kinds("1 // a comment\n  2"), vec![Nat(Some(1)), Nat(Some(2)), Eof]);
+    }
+
+    /// A number past every `Nat` has no value, so nothing after the lexer can read it as another number.
+    #[test]
+    fn a_number_past_every_nat_is_refused_and_has_no_value() {
+        let src = "18446744073709551616 0018446744073709551615";
+        let (toks, _, diags) = lex(src);
+        let kinds: Vec<_> = toks.iter().map(|t| t.kind).collect();
+        assert_eq!(kinds, [TokenKind::Nat(None), TokenKind::Nat(Some(u64::MAX)), TokenKind::Eof]);
+        let msg = "`18446744073709551616` is larger than the largest `Nat`, 18446744073709551615";
+        assert_eq!(diags, [Diagnostic::error(Span::new(0, 20), msg)]);
     }
 
     #[test]
@@ -286,7 +324,7 @@ mod tests {
         assert_eq!(&"1 $ 2"[diags[0].span.start..diags[0].span.end], "$");
         assert_eq!(
             toks.iter().map(|t| t.kind).collect::<Vec<_>>(),
-            vec![TokenKind::Nat(1), TokenKind::Nat(2), TokenKind::Eof,]
+            vec![TokenKind::Nat(Some(1)), TokenKind::Nat(Some(2)), TokenKind::Eof,]
         );
     }
 
@@ -297,7 +335,7 @@ mod tests {
         assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
         assert_eq!(
             toks.iter().map(|t| t.kind).collect::<Vec<_>>(),
-            vec![TokenKind::Nat(1), TokenKind::Nat(2), TokenKind::Eof,]
+            vec![TokenKind::Nat(Some(1)), TokenKind::Nat(Some(2)), TokenKind::Eof,]
         );
         assert_eq!(comments.len(), 1);
         assert_eq!(&src[comments[0].span.start..comments[0].span.end], "// a comment");
@@ -370,7 +408,7 @@ mod tests {
         use TokenKind::*;
         assert_eq!(
             kinds("for in .. . forx index 0..3"),
-            vec![For, In, DotDot, Dot, Ident, Ident, Nat(0), DotDot, Nat(3), Eof]
+            vec![For, In, DotDot, Dot, Ident, Ident, Nat(Some(0)), DotDot, Nat(Some(3)), Eof]
         );
     }
 

@@ -1351,6 +1351,70 @@ state q1: accept
         assert_eq!(kinds(&mut server), [type_parameter, struct_.clone(), struct_, function.clone(), function]);
     }
 
+    /// A type alias in the editor: its name hovers as the formatter writes its declaration where it is declared
+    /// and where it is used, a library type in its target hovers from the library, its uses above and below it
+    /// go to its declaration and are its references, a type parameter that hides it is another name, the outline
+    /// lists it, and formatting writes it out.
+    #[test]
+    fn type_aliases_hover_navigate_outline_and_format() {
+        let uri = "file:///t.rxt";
+        let src = "fn first(p: Pair) -> Int { p.0 }\n\
+                   type  Pair=(Int,Int);\n\
+                   type M = Option<Pair>;\n\
+                   fn id<Pair>(x: Pair) -> Pair { x }\n\
+                   let m: M = Option::Some((1, 2));\n\
+                   first(id((3, 4)))";
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        let out = did_open(&mut server, uri, "redextape", src);
+        assert!(
+            published(&out).diagnostics.iter().all(|d| d.severity != Some(gen_lsp_types::DiagnosticSeverity::Error))
+        );
+        let hover = |server: &mut Server, line, character| {
+            ask_at(server, "textDocument/hover", uri, line, character)["contents"]["value"].as_str().map(str::to_owned)
+        };
+        for (line, character) in [(0, 13), (1, 7), (2, 17)] {
+            assert_eq!(
+                hover(&mut server, line, character).as_deref(),
+                Some("type Pair = (Int, Int)"),
+                "{line}:{character}"
+            );
+        }
+        for (line, character) in [(2, 5), (4, 7)] {
+            assert_eq!(
+                hover(&mut server, line, character).as_deref(),
+                Some("type M = Option<Pair>"),
+                "{line}:{character}"
+            );
+        }
+        let library = hover(&mut server, 2, 10).expect("hover on the target's `Option`");
+        assert!(library.starts_with("enum Option<T>"), "{library}");
+
+        let at = |line: u64, start: u64, end: u64| json!({"start": {"line": line, "character": start}, "end": {"line": line, "character": end}});
+        for (line, character) in [(0, 13), (2, 17)] {
+            let definition = ask_at(&mut server, "textDocument/definition", uri, line, character);
+            assert_eq!(definition["range"], at(1, 6, 10), "{line}:{character}");
+        }
+        let hidden = ask_at(&mut server, "textDocument/definition", uri, 3, 16);
+        assert_eq!(hidden["range"], at(3, 6, 10), "the type parameter hides the alias");
+        let out = server.handle(request(
+            5,
+            "textDocument/references",
+            &json!({
+                "textDocument": {"uri": uri},
+                "position": {"line": 1, "character": 7},
+                "context": {"includeDeclaration": true}
+            }),
+        ));
+        assert_eq!(ranges(&success_value(&out)), [(0, 12, 16), (1, 6, 10), (2, 16, 20)]);
+        assert_eq!(outline_of(&mut server, uri), "first Pair M id m");
+        let out = server.handle(request(6, "textDocument/documentSymbol", &json!({"textDocument": {"uri": uri}})));
+        assert_eq!(success_value(&out)[1]["kind"], json!(26), "a `TypeParameter`, as an rxC typedef is");
+
+        let formatted = redextape_core::format(src).expect("formats");
+        assert!(formatted.contains("\ntype Pair = (Int, Int);\ntype M = Option<Pair>;\n"), "{formatted}");
+    }
+
     /// The outline of `uri` as names, each node's children in brackets after it.
     fn outline_of(server: &mut Server, uri: &str) -> String {
         fn shape(nodes: &[serde_json::Value]) -> String {
@@ -2095,8 +2159,7 @@ f(Point { x: 3, y: 4 }) + norm(Point { x: 0, y: 2 })
         assert_eq!(v["range"]["start"], json!({"line": 4, "character": 33}));
     }
 
-    /// A struct `let`'s names reach the outline under the `fn` that holds it, nested as a tuple `let`'s
-    /// are (see `variant_patterns_leave_the_outline_as_it_was`): `y` under `x`.
+    /// A struct `let`'s names reach the outline side by side, under the `fn` that holds the `let`.
     #[test]
     fn a_struct_let_patterns_names_reach_the_outline() {
         fn names(symbols: &serde_json::Value) -> String {
@@ -2116,7 +2179,7 @@ f(Point { x: 3, y: 4 }) + norm(Point { x: 0, y: 2 })
         let mut server = Server::new();
         let uri = open_struct_patterns(&mut server);
         let out = server.handle(request(6, "textDocument/documentSymbol", &json!({"textDocument": {"uri": uri}})));
-        assert_eq!(names(&success_value(&out)), "Point[x y] norm f[x[y]]");
+        assert_eq!(names(&success_value(&out)), "Point[x y] norm f[x y]");
     }
 
     /// The binder walks into `return`'s value: `x` there goes to its `let`.
@@ -2821,6 +2884,167 @@ f(Point { x: 3, y: 4 }) + norm(Point { x: 0, y: 2 })
         assert_eq!(v["range"]["start"], json!({"line": 0, "character": at}));
     }
 
+    /// `name @ pattern` in a `match`, and a range with an end of each kind.
+    const AT_AND_RANGE: &str = "match (7, 'q') { all @ (n @ -5..=9, 'a'..='z') => n + all.0, _ => 0 }";
+
+    fn open_at_and_range(server: &mut Server) -> &'static str {
+        let uri = "file:///m.rxt";
+        init_hierarchical(server);
+        let out = did_open(server, uri, "redextape", AT_AND_RANGE);
+        assert_eq!(published(&out).diagnostics, Vec::new());
+        uri
+    }
+
+    /// A name before an `@` is a binding of its arm: the body's mention goes to it, and its references are
+    /// itself and that mention.
+    #[test]
+    fn a_name_before_an_at_has_a_definition_and_references() {
+        let mut server = Server::new();
+        let uri = open_at_and_range(&mut server);
+        for (name, written, read) in [("all", "all @", "all.0"), ("n", "n @", "n + all")] {
+            let [def, usage] = [written, read].map(|s| AT_AND_RANGE.find(s).expect("fixture") as u64);
+            let end = |start: u64| start + name.len() as u64;
+            let v = ask_at(&mut server, "textDocument/definition", uri, 0, usage);
+            assert_eq!(ranges(&json!([v])), [(0, def, end(def))], "`{name}`");
+            let refs = references_with_declaration(&mut server, uri, 0, def);
+            assert_eq!(refs, [(0, def, end(def)), (0, usage, end(usage))], "`{name}`");
+        }
+    }
+
+    /// A name before an `@` hovers as any name a pattern binds does, with no answer, and never as the
+    /// builtin it is spelled like.
+    #[test]
+    fn a_name_before_an_at_does_not_hover_as_a_builtin() {
+        let mut server = Server::new();
+        let uri = "file:///h.rxt";
+        let src = "match [1] { head @ [_, ..] => head.len(), xs => head(xs) }";
+        did_open(&mut server, uri, "redextape", src);
+        let hover = |server: &mut Server, at: &str| {
+            ask_at(server, "textDocument/hover", uri, 0, src.find(at).expect("fixture") as u64)
+        };
+        assert_eq!(hover(&mut server, "head @"), json!(null));
+        assert_eq!(hover(&mut server, "head.len"), json!(null));
+        assert!(hover(&mut server, "head(xs)")["contents"].to_string().contains("first element"));
+    }
+
+    /// Each end of a range hovers as that literal alone, over its own text, the `-` of a negative one
+    /// included; the `..=` between them is no literal.
+    #[test]
+    fn a_ranges_end_hovers_as_its_literal() {
+        let mut server = Server::new();
+        let uri = open_at_and_range(&mut server);
+        for (end, ty) in [("-5", "Int"), ("9,", "Int"), ("'a'", "Char"), ("'z'", "Char")] {
+            let at = AT_AND_RANGE.find(end).expect("fixture");
+            let v = ask_at(&mut server, "textDocument/hover", uri, 0, at as u64);
+            assert!(v["contents"].to_string().contains(ty), "{end}: {v}");
+            let width = end.trim_end_matches(',').len();
+            assert_eq!(ranges(&json!([v])), [(0, at as u64, (at + width) as u64)], "{end}");
+        }
+        let dots = AT_AND_RANGE.find("..=").expect("fixture") as u64;
+        assert_eq!(ask_at(&mut server, "textDocument/hover", uri, 0, dots), json!(null));
+    }
+
+    /// A number past every `Nat` hovers as nothing, since any number shown for it would be another one. The
+    /// rest of its statement still answers.
+    #[test]
+    fn a_number_past_every_nat_does_not_hover() {
+        let mut server = Server::new();
+        let uri = "file:///n.rxt";
+        let src = "let t = (1, 2); (t.18446744073709551616, 18446744073709551617, \
+                   match 3 { 18446744073709551618 | 0..=18446744073709551619 => 4, _ => 5 })";
+        did_open(&mut server, uri, "redextape", src);
+        let hover = |server: &mut Server, at: &str| {
+            ask_at(server, "textDocument/hover", uri, 0, src.find(at).expect("fixture") as u64)
+        };
+        for n in 6..=9 {
+            assert_eq!(hover(&mut server, &format!("1844674407370955161{n}")), json!(null), "ends in {n}");
+        }
+        for n in ["3 {", "4,", "5 })"] {
+            assert!(hover(&mut server, n)["contents"].to_string().contains("Int"), "{n}");
+        }
+        let v = ask_at(&mut server, "textDocument/definition", uri, 0, src.find("t.1").expect("fixture") as u64);
+        assert_eq!(ranges(&json!([v])), [(0, 4, 5)]);
+    }
+
+    /// A `let`'s name before the `@` stands in the outline beside the names its pattern binds.
+    #[test]
+    fn a_lets_name_before_an_at_reaches_the_outline() {
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        did_open(&mut server, "file:///l.rxt", "redextape", "let p @ (a, b) = (1, 2);\np.0 + a + b");
+        assert_eq!(outline_of(&mut server, "file:///l.rxt"), "p a b");
+    }
+
+    /// Definition, references and hover reach what stands under an `@`: a declared `enum` and its variant, a
+    /// `struct` and its field, and a library path, whose hover is the pattern walk's and not a declaration's.
+    #[test]
+    fn a_path_under_an_at_navigates_and_hovers() {
+        let mut server = Server::new();
+        let uri = "file:///w.rxt";
+        let src = "enum E { V(Int) }\n\
+                   struct P { x: Int }\n\
+                   let a = match E::V(3) { _w @ E::V(n @ 1..=9) => n, _ => 0 };\n\
+                   let b = match Option::Some(a) { _w @ Option::Some(k) => k, Option::None => 0 };\n\
+                   match (P { x: b }) { _w @ P { x: n @ 0..18 } => n, _ => 1 }";
+        init_hierarchical(&mut server);
+        assert_eq!(published(&did_open(&mut server, uri, "redextape", src)).diagnostics, Vec::new());
+        // The column of `name` in `written`, which line `line` holds under an `@`.
+        let col = |line: usize, written: &str, name: &str| {
+            let at = src.lines().nth(line).expect("a line").find(written).expect("in the line");
+            (at + written.find(name).expect("in the text")) as u64
+        };
+        let cases = [
+            (2, col(2, "@ E::V", "E"), (0, 5, 6), "enum E\nV(Int)"),
+            (2, col(2, "@ E::V", "V"), (0, 9, 10), "E::V : (Int) -> E\nA variant of `E`."),
+            (4, col(4, "@ P {", "P"), (1, 7, 8), "struct P\nx: Int"),
+            (4, col(4, "@ P { x", "x"), (1, 11, 12), "x: Int"),
+        ];
+        for (line, at, def, hover) in cases {
+            let v = ask_at(&mut server, "textDocument/definition", uri, line, at);
+            assert_eq!(ranges(&json!([v])), [def], "{hover}");
+            let refs = references_with_declaration(&mut server, uri, def.0, def.1);
+            assert!(refs.contains(&(line, at, at + 1)), "{hover}: {refs:?}");
+            let v = ask_at(&mut server, "textDocument/hover", uri, line, at);
+            assert_eq!(v["contents"]["value"], json!(hover));
+        }
+        for (name, head) in [("Option", "enum Option<T>\n"), ("Some", "Option::Some : (T) -> Option<T>\n")] {
+            let v = ask_at(&mut server, "textDocument/hover", uri, 3, col(3, "@ Option::Some", name));
+            assert!(v["contents"]["value"].as_str().is_some_and(|text| text.starts_with(head)), "{name}: {v}");
+        }
+    }
+
+    /// An alias cannot build or match a value, and each place that tries still leads to the alias: its
+    /// definition, its references and its hover.
+    #[test]
+    fn a_refused_use_of_an_alias_goes_to_the_alias() {
+        let mut server = Server::new();
+        let uri = "file:///r.rxt";
+        let src = "struct Point { x: Int }\n\
+                   type P = Point;\n\
+                   type O = Option<Int>;\n\
+                   let p = P { x: 1 };\n\
+                   let n = match O::Some(1) { O::Some(n) => n, _ => 0 };\n\
+                   match p { P { x } => x + n, _ => n }";
+        init_hierarchical(&mut server);
+        let out = did_open(&mut server, uri, "redextape", src);
+        let refused =
+            |d: &&gen_lsp_types::Diagnostic| format!("{:?}", d.message).contains("is a type alias and cannot");
+        assert_eq!(published(&out).diagnostics.iter().filter(refused).count(), 4, "{out:?}");
+        for (def, uses, hover) in [
+            ((1, 5, 6), [(3, 8, 9), (5, 10, 11)], "type P = Point"),
+            ((2, 5, 6), [(4, 14, 15), (4, 27, 28)], "type O = Option<Int>"),
+        ] {
+            for (line, at, _) in uses {
+                let v = ask_at(&mut server, "textDocument/definition", uri, line, at);
+                assert_eq!(ranges(&json!([v])), [def], "{line}:{at}");
+                let v = ask_at(&mut server, "textDocument/hover", uri, line, at);
+                assert_eq!(v["contents"]["value"], json!(hover), "{line}:{at}");
+            }
+            let refs = references_with_declaration(&mut server, uri, def.0, def.1);
+            assert_eq!(refs, [def, uses[0], uses[1]], "{hover}");
+        }
+    }
+
     // --- The standard library: a library method is an unresolved mention, hover names it ---
 
     /// A program that calls two library methods and builds a range.
@@ -3275,8 +3499,8 @@ f(Point { x: 3, y: 4 }) + norm(Point { x: 0, y: 2 })
         }
     }
 
-    /// Patterns bind no name the outline lists, so it is the declarations, the `fn` and the tuple
-    /// `let`'s names; the outline nests a tuple `let`'s later names under its first, so `z` sits under `y`.
+    /// An arm's pattern binds no name the outline lists, so it is the declarations, the `fn` and the tuple
+    /// `let`'s names.
     #[test]
     fn variant_patterns_leave_the_outline_as_it_was() {
         fn names(symbols: &serde_json::Value) -> String {
@@ -3301,7 +3525,7 @@ f(Point { x: 3, y: 4 }) + norm(Point { x: 0, y: 2 })
             "textDocument/documentSymbol",
             &json!({"textDocument": {"uri": "file:///m.rxt"}}),
         ));
-        assert_eq!(names(&success_value(&out)), "Option[None Some] W[Wrap] f y[z]");
+        assert_eq!(names(&success_value(&out)), "Option[None Some] W[Wrap] f y z");
     }
 
     /// An `if let` binder shadows the outer `x` in its then-branch alone: the else-branch's `x` is still

@@ -709,6 +709,38 @@ mod tests {
         );
     }
 
+    /// A name before an `@` is a binding like any other its pattern makes, in an arm and in a `let`, and rxML's
+    /// `as` binds one the same way. A parameter's is a parameter, which is never reported.
+    #[test]
+    fn a_name_bound_with_at_is_linted_as_any_pattern_name() {
+        use crate::language::Language;
+        let unused = |language, src: &str| -> Vec<(String, usize)> {
+            let ds = crate::analyze_in(language, src).diagnostics;
+            assert!(ds.iter().all(|d| d.severity == Severity::Warning), "{src}: {ds:?}");
+            ds.into_iter().map(|d| (d.message, d.span.start)).collect()
+        };
+        let n_at = |at| vec![("unused variable: `n`".to_string(), at)];
+        for (src, want) in [
+            ("match 5 { n @ 5 => 1, _ => 2 }", n_at(10)),
+            ("match 5 { _n @ 5 => 1, _ => 2 }", vec![]),
+            ("match 5 { n @ 5 => n, _ => 2 }", vec![]),
+            ("match 5 { n @ 1..=9 if n > 3 => 1, _ => 2 }", vec![]),
+            ("match (5, 6) { (n @ 1..=9, m) => m, _ => 2 }", n_at(16)),
+            ("let n @ (a, _) = (1, 2); a", n_at(4)),
+            ("let _n @ (a, _) = (1, 2); a", vec![]),
+            ("fn f(n @ (a, _)) { a } f((1, 2))", vec![]),
+            ("let f = |n @ (a, _)| a; f((1, 2))", vec![]),
+        ] {
+            assert_eq!(unused(Language::Redextape, src), want, "{src}");
+        }
+        for (src, want) in [
+            ("let main = match 5 with 5 as n -> 1 | _ -> 2\n", n_at(29)),
+            ("let main = match 5 with 5 as n -> n | _ -> 2\n", vec![]),
+        ] {
+            assert_eq!(unused(Language::Ml, src), want, "{src}");
+        }
+    }
+
     // --- `match` ---
 
     #[test]

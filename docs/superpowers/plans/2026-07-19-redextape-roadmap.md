@@ -61265,3 +61265,125 @@ it a text form and the command line's flags. This one puts it in the web app. Th
   machine view, is another branch.
 - **The reductions, the universal machine and the counter machine** still take only machines whose cells are single
   characters.
+
+#### TYPE ALIASES IN REDEXTAPE (2026-12-22 to 2026-12-24 UTC, branch `rxt-aliases-and-patterns`, branched from `main` at `ecc0a461` (#348), rebased onto `99f56fc5` (#360), `03fe722b` (#361) and `653eca81` (#362))
+
+`type Pair = (Int, Int);` at the top level gives a type another name, usable wherever a type is written and in any
+order. It builds the `Stmt::TypeAlias` an rxC `typedef` builds and lowers to nothing: each demo's Core, node ids
+included, is the program's with the types written out.
+
+##### WHAT LANDED
+
+- **`type` is still a name.** The lexer makes it the keyword only where an identifier follows it. Two identifiers in a
+  row were a syntax error everywhere, so no program that ran changes.
+- **Aliases resolve in any order.** `resolve_aliases` reads each of redextape's after the ones its target names, over
+  the strongly connected sets of that graph and with no call per link, and refuses a set that reaches itself once, at
+  its first. It reads rxC's and rxML's in source order, as before, because a target there names only the aliases above
+  it, so their messages are unchanged. `typeck::declare` and `Sums::of` both count an alias's name as taken.
+- **Every copy is priced before it is made.** One target's copies share `MAX_INSTANTIATION_WORK` nodes, and every use
+  in the program draws on `MAX_FIELD_TYPE_WORK`: the targets' own first, then the bodies', then discarded code's.
+  Without that, 15,000 aliases of one 16,383-node type would each keep a copy of it. The price and the refusal of
+  `_` are redextape's alone.
+- **A refused alias is one error.** A variable inside an alias's type is a refused part, and each use takes a fresh
+  one. A literal, pattern or path through a refused alias adds nothing, a missing case in its `match` included. Of a
+  chain of doublings only `T13` is reported, however long the chain, and the budget every use shares is reported once,
+  as the program's and not as the limit of the alias that ran past it.
+- **Editor and formatter.** Hover shows the declaration as the formatter writes it; definition, references and the
+  outline needed no code for a use as a type. A path, struct literal or struct pattern through an alias is refused,
+  and the binder points its name at the alias, so hover, definition and references reach it from there too. The printer
+  writes the alias out where it echoed the source.
+- **The grammar** has a `type_alias` statement and takes `type` as a name in eleven rules. With any one of them left
+  out, a case in `test/corpus/type_aliases.txt` fails.
+
+##### GATE
+
+- `cargo nextest run -p redextape-core -p redextape-native -p redextape-lsp -p redextape-grammar-check`: 3,708 tests
+  pass and 34 slow ones are skipped. Clippy with `-D warnings` and `cargo fmt --check` pass. The LLVM tier and the
+  browser tests are not in this run.
+- The oracles in that run hold two new lists. `TYPE_ALIAS_DEMOS` reach their values on the reference, λ, rxm, the three
+  Turing machines and Cranelift. The one program of `TYPE_ALIAS_WIDE_DEMOS`, a `String`, does on all but unary, which
+  overflows.
+- `tree-sitter generate` leaves the committed grammar as it is, and its 76 corpus cases pass.
+- The guide's alias example gives its answer on the reference, λ and the binary Turing machine.
+- Ten deliberate breaks, one at a time, each failed the test written for it: a path, a struct literal and a struct
+  pattern whose alias the binder doesn't find; `type` left out of the highlights; the budget started afresh for the
+  bodies, for discarded code, and from one discarded region to the next; the size error repeated by an alias that names
+  a refused one; and the binder entering redextape's `type _` or skipping an rxC `typedef` named `_`.
+
+##### WHAT IT LEAVES OUT
+
+- Type parameters on an alias, and aliases inside blocks.
+- A struct literal, struct pattern or `Type::Variant` path through an alias, which Rust takes. They look a type up by
+  its written name in five places, and `type O = Option<Int>; O::Some(true)` would have to carry the alias's arguments.
+
+#### ADD `NAME @ PATTERN` AND RANGE PATTERNS TO REDEXTAPE (2026-12-22 to 2026-12-24 UTC, branch `rxt-aliases-and-patterns`, branched from `main` at `ecc0a461` (#348), rebased onto `99f56fc5` (#360), `03fe722b` (#361) and `653eca81` (#362))
+
+A redextape pattern can now be a range, `0..=9` or `'a'..'g'`, and `name @ pattern` binds the whole value beside what
+the pattern does. Both stand wherever a pattern may. Until now `@` named only the rest of a list, and a range in a
+pattern was a parse error.
+
+##### WHAT LANDED
+
+- **`name @ p` is `PatternKind::As`,** which rxML's `p as name` already was. The name's span says which was written, and
+  `Pattern::bindings`, `infer_pattern` and `Plan::binds` each take the name before or after its pattern to match, so
+  `n @ (n, 1)` is reported at the second `n` and rxML's order is as it was. The parser reads a `name @` as a prefix of
+  one atom and closes it before it looks for a `|`: `n @ 1 | 2` is `(n @ 1) | 2`, and `|q @ (c, d)|` ends at its bar.
+- **`PatternKind::Range` keeps each end's value and span.** Each end is typed as that literal's own pattern would be, so
+  a range is `{integer}` until something fixes it, an end out of range is reported at that end, and each end hovers. An
+  empty range and a wrong pair of ends are the parser's to refuse, since no arm that nothing can reach is type checked.
+- **A number past 18446744073709551615 is an error wherever it stands.** The lexer read it as 18446744073709551615, so
+  `0..=18446744073709551616` counted as every `Nat` and `fmt` rewrote the number. Its token now holds no value.
+- **A name bound twice in one parameter list is an error,** `fn f(a, a)` and `|n @ (a, b), n|` alike, as in Rust. The
+  last one won before.
+- **Coverage counts intervals.** `pattern.rs` cuts a column of literals and ranges where one starts and one past where
+  one ends, and asks about each piece with the rest of its row. A number column is complete when it holds every `Int` or
+  every `Nat`. A `Char` column never is, because `char(n)` makes a character of any number. The missing number named is
+  found by jumping past each interval, where it used to count up by one.
+- **A comparison the type already answers is left out.** `10..=18446744073709551615` on a `Nat` lowers to `10 <= n`
+  alone. λ refuses a literal that large and a unary field overflows on it, so without this no match that covers a number
+  type would run on either.
+- **Each `@` counts as a level of the parser's depth limit.** Every reader of a pattern recurses into one, and the
+  checker's node cap doesn't count it. A chain of 20,000 is refused on a 512 KiB stack.
+- **The grammar gets a `range_pattern` and an `at_pattern`,** whose tokens were captured already. One program with both,
+  an alias and `type` as a name is in `capture-golden.json`, so the browser test drives the `.wasm` over them. The
+  grammar's README lists the patterns it takes and the parser refuses.
+- **`fmt` keeps the comma after a braced arm when the next pattern opens with a `-`.** It dropped the one before `-1`,
+  and `{ 1 } -1 => 2` reads as a subtraction, so formatting such a match left a file that no longer parsed. A range such
+  as `-5..=-1` would have met the same fault.
+- **`fmt` keeps the `-` of a `-0` pattern.** It wrote `0`, which matches a `Nat` where `-0` is a type error.
+- **The names one `let` pattern binds are siblings in the outline.** Each nested under the one before it, which a name
+  before an `@` made one level deeper still.
+
+##### DECISIONS
+
+- Both ends of a range are written. `0..` and `..=9` say so.
+- `_ @ p` and `let mut n @ p` are refused, and so is a list's `_ @ ..`, which used to mean `..`. `P { x @ 5 }` stays a
+  parse error; `P { x: x @ 5 }` is the spelling.
+- A `let` and a parameter each take under an `@` what they take without one: a name, `_`, a tuple or a struct.
+- What Rust takes and redextape doesn't is refused by name: a `let` of a range, a literal, a list or a `Type::Variant`,
+  a type after a `let`'s pattern, `mut` in a pattern or before a parameter or a loop variable, and `()` as a type or a
+  pattern.
+- `0..=9223372036854775807` alone misses `_`, since nothing there tells an `Int` from a `Nat`.
+
+##### GATE
+
+- The run of 3,708 tests in the entry above covers this one too, as do its clippy, format and grammar checks.
+- The oracles in that run hold three new lists. `AT_AND_RANGE_PATTERN_DEMOS` reach their values on the reference, λ,
+  rxm, the three Turing machines and Cranelift, and `AT_AND_RANGE_PATTERN_WIDE_DEMOS`, ranges of letters, on all but
+  unary, which overflows. In `AT_AND_RANGE_PATTERN_FAULT_DEMOS` the reference, rxm and Cranelift divide by zero, and
+  λ and the machines reach their caps.
+- The guide's two examples give their answers on the reference, λ and the binary Turing machine. So does each of four
+  matches whose ranges run to the end of their type, and λ refuses four whose ends it can't leave out.
+- Seventy-one deliberate breaks, one at a time, each failed the test written for it. Seven are: an unused name before an
+  `@` that no lint reports, a path under an `@` that the binder or hover skips, `-0` printed as `0` alone and as a
+  range's end, no comma before a `-0` arm, and a `let` pattern's names nested in the outline. Thirty-two take out
+  one refusal or message, or give it in the wrong place: what a `let` takes under an `@`, `let mut` before an `@`, five
+  of `mut`, two of a refused number, eleven of a `..` beside a `|` or in a group and one of a `..` first in a `let`, a
+  `name @` before a list's `]`, eight of `()`, and two of a type after a `let`'s pattern. The other thirty-two are in
+  `or_refused`, which reads on past a refused pattern, or in what uses it.
+
+##### WHAT THIS LEAVES OUT
+
+- Half-open ranges, ranges of strings, named constants as ends, and `@` in rxML or rxC.
+- `0..9223372036854775808` alone, a `Nat` range that stops one short of what only a `Nat` can hold, misses `_` too: the
+  checker keeps a range's last value and not that its end was written one past it.

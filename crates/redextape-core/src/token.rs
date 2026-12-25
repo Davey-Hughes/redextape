@@ -6,7 +6,9 @@ use crate::span::Span;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenKind {
     // Literals & names.
-    Nat(u64),
+    /// A number's value, or `None` for one past every `Nat`, which the lexer has refused: no reader can take
+    /// another number for it.
+    Nat(Option<u64>),
     Ident,
     // Keywords.
     Fn,
@@ -82,6 +84,8 @@ pub enum TokenKind {
     ColonColon, // ::
     // Record types: `struct P { x: Nat }`.
     Struct,
+    // Type aliases: `type P = (Nat, Nat);`. The keyword only where a name follows it.
+    Type,
     // End of input.
     Eof,
 }

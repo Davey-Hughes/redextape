@@ -58,8 +58,8 @@ Three layers, none of which is the same evidence twice: `tree-sitter test`, whic
 
 | layer | what it does |
 |---|---|
-| `tree-sitter test` | sixty tree-shape cases under `test/corpus/`, for structure the differential cannot see |
-| `mini::CORPUS` in `src/mini.rs` | thirty-six hand-written programs, including type annotations, early exits, `loop` with `break` values, list loops, ranges, compound assignment, `match`, `panic`, `assert`, variant patterns, `if let`, `while let`, struct patterns, unary `-` and negative integer patterns — compared span for span |
+| `tree-sitter test` | seventy-six tree-shape cases under `test/corpus/`, for structure the differential cannot see |
+| `mini::CORPUS` in `src/mini.rs` | forty hand-written programs, including type annotations, early exits, `loop` with `break` values, list loops, ranges, compound assignment, `match`, `panic`, `assert`, variant patterns, `if let`, `while let`, struct patterns, unary `-`, negative integer patterns, type aliases, range patterns and `name @ pattern` — compared span for span |
 | `tests/generated.rs` | proptest over `arb_expr_over`, 256 generated programs per run, same comparison |
 
 A fourth runs in a browser, against the artefact `web/` loads. The crate above compiles `parser.c`
@@ -405,18 +405,18 @@ The grammar table key must be `snake_case`; `redextape` qualifies.
 
 ## What the grammar covers
 
-`grammar.js` is 540 lines. Statements: `let` (with `mut` and an optional `: T`, or a tuple or struct pattern), `fn` (with
-optional `<T, …>` type parameters, parameters that are names or tuple, parenthesized or struct patterns, parameter
+`grammar.js` is 565 lines. Statements: `let` (with `mut` and an optional `: T`, or a tuple, struct or `name @` pattern), `fn` (with
+optional `<T, …>` type parameters, parameters that are names or tuple, parenthesized, struct or `name @` patterns, parameter
 types and `-> R`),
 `struct` declarations (with optional type parameters and `name: T` fields), `while` and `while let`, `for` with a name or a pattern over a list or
 a range (`..` or `..=`), assignment (`=` or `+=`, `-=`, `*=`, `/=`, `%=`) to a name or a field path,
-expression statements, `assert` with a condition and optional string message, `enum` declarations (with optional type parameters and variants), `if`, `match` and `loop` statements
+expression statements, `assert` with a condition and optional string message, `enum` declarations (with optional type parameters and variants), `type` aliases, `if`, `match` and `loop` statements
 with no `;` after them (including grouped `match` statements), and blocks.
 Expressions: non-associative ranges (`..` and `..=` below `||`), binary operators (`||`, `&&`,
 comparisons, `+`, `-`, `*`) with the front end's precedence,
 prefix `!` and `-`, calls, method calls (UFCS chains), `if` and `if let` with or without `else` and `else if` chains,
-`loop` blocks, `break` and `return` with or without a value, `continue`, `match` with arms, guards and patterns (literals including negative integers, names,
-tuples, lists with a `..` or `name @ ..` rest, enum variants with their fields, struct patterns
+`loop` blocks, `break` and `return` with or without a value, `continue`, `match` with arms, guards and patterns (literals including negative integers, ranges
+of numbers or characters (`0..=9`, `'a'..'f'`), names, `name @ pattern`, tuples, lists with a `..` or `name @ ..` rest, enum variants with their fields, struct patterns
 (`P { x, y: p, .. }` and `E {}`), `|` alternatives and parentheses), closures (`|x| …` and
 `|| …`), list literals, tuples of
 two or more parts, `.0` projections on a number token, `.name` field reads, struct literals
@@ -434,6 +434,20 @@ lexer takes `>=` as one token and `closing_angle` splits it; this grammar lexes 
 The tree is right, but there are two captures where `classify_source` gives one span, so the corpora
 spell it `List<Nat> = []`.
 
+**The editor grammar takes patterns the parser refuses.**
+
+| The grammar takes | The parser wants |
+|---|---|
+| a range between a number and a character (`0..='a'`), or an empty one (`9..=0`) | two numbers or two characters, with something between them |
+| a `_` before an `@` (`_ @ 5`, and `_ @ ..` in a list) | a name before the `@` |
+| a name before a struct pattern's rest (`P { n @ .. }`) | `..` alone |
+| any pattern in a parameter's parentheses, or under the `@` of a parameter or a `let` (`\|(5)\| 1`, `\|n @ 5\| n`, `let n @ [a] = [1];`) | a name, `_`, a tuple or a struct |
+| any pattern as the variable of a range loop (`for n @ m in 0..3 {}`, `for (a, b) in 0..3 {}`) | one name |
+| a negative number below every `Int` (`-9223372036854775809`) | one an `Int` can hold |
+
+It also takes a number of any size, in a pattern or anywhere else, where the lexer refuses one above
+18446744073709551615.
+
 **The editor grammar also accepts two invalid uses of `_`.** It treats `_` as a `type_identifier`,
 so it highlights `fn f<_>() { 1 }` and `let x: _<Nat> = 1;`. The front-end parser rejects both:
 `_` is a placeholder type, not a declared parameter or a name that can take type arguments.
@@ -441,6 +455,15 @@ so it highlights `fn f<_>() { 1 }` and `let x: _<Nat> = 1;`. The front-end parse
 `word: $ => $.identifier` is set, which is what keeps a keyword-prefixed name from lexing as a keyword —
 `let iffy = 1; let letter = 2;` parses as two `let_statement`s with `identifier` names, checked with
 `tree-sitter parse` rather than assumed.
+
+**`type` is the one word that is a keyword and a name.** The lexer makes it the keyword only before an
+identifier, while `word` reads it as one wherever a `type_alias` can stand, `type + 1` included. So the
+rules that take a name there take `'type'` too, aliased to `identifier` or `type_identifier`: values,
+patterns, parameters, a field pattern, the name before an `@`, a list's rest, a path's type, a struct
+literal's and a struct pattern's name, a `let`'s name and an assignment's target.
+`test/corpus/type_aliases.txt` has a case for each. The grammar also takes `type _ = Int;` and
+`type L = List<_>;`, and an alias inside a block, as the front-end parser does; the type checker refuses all
+three.
 
 A **bare block is a legal callee, receiver and while-condition** — `{ f }(1)`, `{ f }.m(1)` and
 `while { a } { b }` all parse, because `parse_postfix` in the hand-written parser accepts them.
@@ -463,8 +486,9 @@ explicit for both parsers. The formatter emits this boundary as a semicolon.
 
 **A grouped braced match arm can have a different editor tree.** In `0 => ({ 1 }) (x) => 2`,
 the source parser treats `(x)` as a call on `({ 1 })` and reports the missing comma at `=>`.
-The editor grammar parses `(x) => 2` as a second arm without an error. The formatter keeps the comma before a
-parenthesized pattern.
+The editor grammar parses `(x) => 2` as a second arm without an error. The two differ in the same way over
+`0 => ({ 1 }) -1 => 2`, which the parser reads as a subtraction. The formatter keeps the comma before a
+pattern that opens with `(` or `-`.
 
 **`|x||y| x` is two closures in both.** The real lexer always takes `||` as one token, as Rust's does,
 and the parser splits it where a closure's parameter list closes, as rustc's does: the first `|` closes
@@ -483,5 +507,5 @@ files and rerunning the differential: `call_expression` `function:`, `method_cal
 `variable:`/`list:`/`body:`, `range_expression` `start:`/`end:`, `if_expression`
 `condition:`/`consequence:`/`alternative:`, `method_call` `receiver:`, `field_expression`
 `value:`/`field:`, `closure` `body:`, `assert_statement` `condition:`/`message:`, `panic_expression`
-`message:`, `enum_declaration` `name:`/`type_parameters:` — and no query reads them today. They exist for a consumer that
+`message:`, `enum_declaration` `name:`/`type_parameters:`, `type_alias` `name:`/`type:` — and no query reads them today. They exist for a consumer that
 walks the tree rather than colours it, which is not one this repository ships.

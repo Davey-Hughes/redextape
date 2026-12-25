@@ -14,7 +14,8 @@ unsafe extern "C" {
 /// an `if` without `else`, `break`, `continue`, `return`, `match` with its patterns, ranges as values,
 /// and enum declarations with the paths that name their variants, and structs with field access and assignment,
 /// variant patterns, `if let` and `while let`, struct patterns in a `match`, a `let`, a `for` and parameters,
-/// and `loop` with `break` values and exits where a value is wanted.
+/// range patterns, `name @ pattern` in each place a pattern stands, `loop` with `break` values and exits
+/// where a value is wanted, and type aliases, with `type` as a name.
 pub const CORPUS: &[(&str, &str)] = &[
     ("empty", ""),
     ("tail expression only", "1 + 2 * 3"),
@@ -103,6 +104,29 @@ pub const CORPUS: &[(&str, &str)] = &[
     (
         "unary minus and negative integer patterns",
         "let x: Int = -5;\nlet y = -x + -5.abs();\nmatch y { -1 | -2 => 0, _ => -9223372036854775808 }",
+    ),
+    (
+        "type aliases",
+        "let q: A = (1, true); // above its declaration\ntype A = (B, Bool);\ntype B = Int;\ntype Op = fn(A) -> List<B>;\n\
+         type type = Int;\nq.0",
+    ),
+    (
+        "`type` where a name stands",
+        "struct type { type: Int }\nenum E { type }\nfn f(type, b: type) -> type { type { type } }\nlet mut type = 1;\n\
+         type = 4;\ntype += type::A.type;\nlet type { type: a, .. } = b;\nlet P { type } = P { type: type };\n\
+         let type @ (c, _) = d;\nfor type in xs { type.x = 1; }\n\
+         match xs { [_, type @ ..] => type(1), type @ [1..=2] => type, type => |type| type + 1 }",
+    ),
+    (
+        "range patterns",
+        "fn d(x) { match x { 0..=9 | 50 => 1, 10..20 => 2, -5..=-1 => 3, _ => 4 } } // signed\n\
+         fn k(c) { match [c] { ['a'..='z', ..] => 1, ['\\0'..'\\u{21}'] => 2, _ => 3 } }\nd(9) + k('q')",
+    ),
+    (
+        "names bound beside their patterns",
+        "struct P { x: Int }\nlet p @ (a, b) = (1, 2);\nlet f = |q @ (c, _)| q.1 + c;\nfn g(r @ P { x }: P, s @ _) { r.x + x + s }\n\
+         for e @ (i, j) in [(1, 2)] { e; }\n\
+         match [7, 3] {\n    all @ [first @ 5..=9, rest @ ..] => first,\n    [m @ (1 | 2)] | [m @ n @ _, _] => m,\n    _ => 0,\n}",
     ),
 ];
 

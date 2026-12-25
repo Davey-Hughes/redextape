@@ -357,6 +357,37 @@ fn a_group_reads_in_any_order() {
     assert_eq!(spelled(src), ("({ v = [(1, 2)] }, U [(3, 4)])".to_string(), "t * u".to_string()));
 }
 
+/// The program's own `option` hides the library's, but an abbreviation stands only for the types above it, so one
+/// that names an `option` declared further down as an abbreviation names no type.
+#[test]
+fn an_abbreviation_names_no_abbreviation_below_it() {
+    let unknown = ("unknown type `option`", "option");
+    for (src, want) in [
+        ("type v = option type option = nat", &[unknown][..]),
+        ("type v = nat option type option = nat", &[unknown]),
+        ("type v = option list type option = nat", &[unknown]),
+        ("type v = option type w = v type option = nat", &[unknown]),
+        ("type v = option and w = v type option = nat", &[unknown]),
+        ("type v = option * option type option = nat", &[unknown, unknown]),
+        ("type a = option type option = a", &[unknown]),
+        ("type a = option type option = a list", &[unknown]),
+        // Every use shares the part that names no type, so two that disagree about it are an error too.
+        (
+            "type v = option list type option = nat let a : v = [1] let b : v = [true]",
+            &[unknown, ("type mismatch: expected `{integer}`, found `bool`", "[true]")],
+        ),
+        // Fields and annotations are read after every abbreviation, and a variant's or a record's name is known
+        // to all of them.
+        ("type r = { x : option } type option = nat", &[]),
+        ("type t = A of option type option = nat", &[]),
+        ("type v = option type option = Z", &[]),
+        ("type v = option type option = { x : nat }", &[]),
+        ("type v = nat option type option = Z", &[("`option` takes no type arguments", "option")]),
+    ] {
+        assert_errors(&format!("{src} let main = 0"), want);
+    }
+}
+
 /// A variant or a record may hold itself through an abbreviation: its constructor or its fields stand
 /// between the two.
 #[test]

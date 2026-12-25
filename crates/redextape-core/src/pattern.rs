@@ -5,9 +5,18 @@
 //! `Bool`, a tuple of `n` parts is the only constructor of its type, `[]` and a cons make up a list,
 //! and an `enum`'s variants, in declaration order, make up that `enum`; a `struct` is the only
 //! constructor of its type, with its fields in declaration order. Integer, Char and String literals
-//! have infinite signatures, so a column of them is complete only with a `_`. Typeck reports what
-//! `check` found only once a `match`'s arms typed cleanly, so a reported column holds constructors of
-//! one type; before then a column may mix types, and the result is dropped.
+//! have infinite signatures, so a column of them is complete only with a `_`, or, for numbers, with
+//! ranges that hold every `Int` or every `Nat` between them.
+//!
+//! A range pattern stands for each number or character from its first to its last. Asked about one, or
+//! about a complete column of them, the checker cuts the column where an interval starts and one past
+//! where it ends: the values of a piece all match the same rows, so each piece is asked about as one
+//! constructor. Without types, numbers are complete at `[i64::MIN, i64::MAX]` or `[0, u64::MAX]`: an
+//! `Int` column that types cleanly has no end above `i64::MAX`, and a `Nat` one no negative end. Ranges
+//! never complete `Char`, since `char(n)` makes one of any number.
+//!
+//! Typeck reports what `check` found only once a `match`'s arms typed cleanly, so a reported column
+//! holds constructors of one type; before then a column may mix types, and the result is dropped.
 //!
 //! What a variant or struct pattern names comes from `Sums`, the program's accepted declarations,
 //! which every caller builds the same way. An arm whose path names no declared variant, or gives it the
@@ -18,17 +27,20 @@
 //! Recursion here is per pattern node, so `check` and `check_pattern` refuse a pattern of more than
 //! `MAX_PATTERN_NODES` nodes, and usefulness stops past `MAX_USEFULNESS_DEPTH` levels, since arms nesting deep in
 //! different parts add up, and after `MAX_USEFULNESS_STEPS` steps: 64 parts of `true | false` would
-//! otherwise be 2^64 rows.
+//! otherwise be 2^64 rows. `lower` and `nodes` recurse into a `name @` too, which is no node: the parser
+//! counts each against its depth limit.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::ast::{MatchArm, Pattern, PatternKind, Program, Stmt};
+use crate::ast::{MatchArm, Pattern, PatternKind, Program, RangeEnd, RangeValue, Stmt};
+use crate::language::Language;
 
-/// The most checker nodes one arm may lower to. Each literal, binding, `_`, tuple, list item, list end,
-/// variant, struct and alternative group is a node; a list item and a variant's or struct's field are two
-/// each (the cell that holds it and itself), so each level of nesting costs at least two. A field a
-/// struct pattern's `..` leaves out lowers to a `_` in its cell, two more.
+/// The most checker nodes one arm may lower to. Each literal, range, binding, `_`, tuple, list item, list
+/// end, variant, struct and alternative group is a node; a list item and a variant's or struct's field are
+/// two each (the cell that holds it and itself), so each level of nesting costs at least two. A field a
+/// struct pattern's `..` leaves out lowers to a `_` in its cell, two more. A name for the whole of a
+/// pattern costs none.
 pub const MAX_PATTERN_NODES: usize = 256;
 
 /// A variant and its fields must fit even when every field is a single wildcard.
@@ -89,28 +101,33 @@ pub struct Sums {
 impl Sums {
     /// The program's top-level `enum`s and `struct`s, as `typeck::declare` accepts them: not a built-in
     /// or header type's name, not a name declared before, an `enum` with at least one variant, and each
-    /// variant or field at its first declaration. A refused declaration declares nothing here either.
+    /// variant or field at its first declaration. A refused declaration declares nothing here either, and a
+    /// type alias takes its name from a later one though it declares neither, unless it is redextape's `_`,
+    /// which is refused.
     /// The library's types the program does not declare at its top level come first, as in `declare`.
     #[must_use]
     pub fn of(program: &Program) -> Sums {
         let mut sums = HashMap::new();
         let mut records = HashMap::new();
-        let mut declared: Vec<&str> = Vec::new();
+        let mut declared: HashSet<&str> = HashSet::new();
         let library = crate::library::types_for(program).map(|t| &t.stmt);
         for stmt in library.chain(&program.block.stmts) {
             let (name, variants, fields) = match stmt {
                 Stmt::SumType { name, variants, .. } => (name, Some(variants), None),
                 Stmt::RecordType { name, fields, .. } => (name, None, Some(fields)),
+                Stmt::TypeAlias { name, .. } if program.language != Language::Redextape || name != "_" => {
+                    (name, None, None)
+                }
                 _ => continue,
             };
             let refused = crate::prelude::BUILTIN_TYPES.iter().any(|(b, _)| b == name)
                 || crate::ty::HEADER_TYPE_NAMES.contains(&name.as_str())
-                || declared.contains(&name.as_str())
+                || declared.contains(name.as_str())
                 || variants.is_some_and(Vec::is_empty);
             if refused {
                 continue;
             }
-            declared.push(name);
+            declared.insert(name);
             if let Some(fields) = fields {
                 let mut sig = RecordSig { name: name.clone(), fields: Vec::new() };
                 for f in fields {
@@ -159,6 +176,9 @@ pub enum Ctor {
     Bool(bool),
     Num(i128),
     Char(char),
+    /// Any one number or character of a range pattern, or of a piece of a column of them. Boxed, since
+    /// `lower` and usefulness hold several `Pat`s in each frame of a deep recursion.
+    Range(Box<Interval>),
     Str(String),
     /// A tuple of this many parts.
     Tuple(usize),
@@ -172,12 +192,60 @@ pub enum Ctor {
     Record(Arc<RecordSig>),
 }
 
+/// Every number from `lo` to `hi`, or every character with a code point there; `lo <= hi`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Interval {
+    pub chars: bool,
+    pub lo: i128,
+    pub hi: i128,
+}
+
+/// Every `Int`.
+static INTS: Interval = Interval { chars: false, lo: i64::MIN as i128, hi: i64::MAX as i128 };
+
+/// Every `Nat`.
+static NATS: Interval = Interval { chars: false, lo: 0, hi: u64::MAX as i128 };
+
+impl Interval {
+    fn holds(self, other: Interval) -> bool {
+        self.chars == other.chars && self.lo <= other.lo && other.hi <= self.hi
+    }
+
+    /// One value of the interval, as a witness spells it: a number, the nearest to 0, or `_` for a
+    /// character.
+    fn witness(self) -> Pat {
+        if self.chars { Pat::Wild } else { Pat::Ctor(Ctor::Num(0.clamp(self.lo, self.hi)), Vec::new()) }
+    }
+}
+
 impl Ctor {
+    /// The values of a number, a character or a range of either; `None` for any other constructor.
+    fn interval(&self) -> Option<Interval> {
+        match self {
+            Ctor::Num(n) => Some(Interval { chars: false, lo: *n, hi: *n }),
+            Ctor::Char(c) => {
+                let code = i128::from(u32::from(*c));
+                Some(Interval { chars: true, lo: code, hi: code })
+            }
+            Ctor::Range(i) => Some(**i),
+            _ => None,
+        }
+    }
+
+    /// Whether a pattern headed by this constructor can match a value `other` makes. `other` is one
+    /// constructor or one piece of a cut column, so an interval holds all of it or none.
+    fn matches(&self, other: &Ctor) -> bool {
+        match (self.interval(), other.interval()) {
+            (Some(own), Some(asked)) => own.holds(asked),
+            _ => self == other,
+        }
+    }
+
     /// How many fields the constructor has.
     #[must_use]
     pub fn arity(&self) -> usize {
         match self {
-            Ctor::Bool(_) | Ctor::Num(_) | Ctor::Char(_) | Ctor::Str(_) | Ctor::Nil => 0,
+            Ctor::Bool(_) | Ctor::Num(_) | Ctor::Char(_) | Ctor::Range(_) | Ctor::Str(_) | Ctor::Nil => 0,
             Ctor::Tuple(n) => *n,
             Ctor::Cons => 2,
             Ctor::Variant(sum, i) => sum.variants[*i].1,
@@ -195,7 +263,7 @@ impl Ctor {
             Ctor::Nil | Ctor::Cons => Some(vec![Ctor::Nil, Ctor::Cons]),
             Ctor::Variant(sum, _) => Some((0..sum.variants.len()).map(|i| Ctor::Variant(Arc::clone(sum), i)).collect()),
             Ctor::Record(rec) => Some(vec![Ctor::Record(Arc::clone(rec))]),
-            Ctor::Num(_) | Ctor::Char(_) | Ctor::Str(_) => None,
+            Ctor::Num(_) | Ctor::Char(_) | Ctor::Range(_) | Ctor::Str(_) => None,
         }
     }
 }
@@ -268,6 +336,7 @@ fn nodes(p: &Pattern, sums: &Sums) -> usize {
         | PatternKind::Bool(_)
         | PatternKind::Char(_)
         | PatternKind::Str(_)
+        | PatternKind::Range { .. }
         | PatternKind::Variant { fields: None, .. } => 1,
         PatternKind::Tuple(parts) => parts.iter().fold(1usize, |n, q| n.saturating_add(nodes(q, sums))),
         PatternKind::List { items, .. } | PatternKind::Variant { fields: Some(items), .. } => {
@@ -290,7 +359,7 @@ fn nodes(p: &Pattern, sums: &Sums) -> usize {
 /// A struct pattern takes its fields in declaration order, a `_` for each one a `..` leaves out.
 /// `None` when a variant path in it names nothing `sums` declares or gives the wrong number of fields,
 /// or a struct pattern names no declared struct, names a field it lacks or twice, or leaves one out
-/// without `..`.
+/// without `..`, or a range is empty.
 #[must_use]
 pub fn lower(p: &Pattern, sums: &Sums) -> Option<Pat> {
     // A loop, not `collect`: its adapters cost a debug build a dozen frames for each level a pattern
@@ -311,6 +380,7 @@ pub fn lower(p: &Pattern, sums: &Sums) -> Option<Pat> {
         PatternKind::Bool(b) => Pat::Ctor(Ctor::Bool(*b), Vec::new()),
         PatternKind::Char(c) => Pat::Ctor(Ctor::Char(*c), Vec::new()),
         PatternKind::Str(chars) => Pat::Ctor(Ctor::Str(chars.iter().map(|(c, _)| *c).collect()), Vec::new()),
+        PatternKind::Range { start, end, inclusive } => lower_range(*start, *end, *inclusive)?,
         PatternKind::Tuple(parts) => Pat::Ctor(Ctor::Tuple(parts.len()), all(parts)?),
         PatternKind::List { items, tail } => {
             let end = if tail.is_some() { Pat::Wild } else { Pat::Ctor(Ctor::Nil, Vec::new()) };
@@ -345,6 +415,15 @@ pub fn lower(p: &Pattern, sums: &Sums) -> Option<Pat> {
             Pat::Ctor(Ctor::Record(Arc::clone(rec)), ordered)
         }
     })
+}
+
+/// A range pattern as the checker's `Pat`, or `None` for an empty one, which the parser refuses. Out of
+/// `lower`'s frame, which nested patterns stack once per level.
+#[inline(never)]
+fn lower_range(start: RangeEnd, end: RangeEnd, inclusive: bool) -> Option<Pat> {
+    let chars = matches!(start.value, RangeValue::Char(_));
+    let (lo, hi) = (start.position(), end.position() - i128::from(!inclusive));
+    (lo <= hi).then(|| Pat::Ctor(Ctor::Range(Box::new(Interval { chars, lo, hi })), Vec::new()))
 }
 
 /// Check a `match`'s arms, each with whether it has a guard. A guarded arm covers nothing, but is
@@ -455,6 +534,7 @@ impl Checker {
         let rows = self.expand(rows)?;
         let found = match head {
             Pat::Or(alternatives) => self.useful_or(&rows, alternatives, rest),
+            Pat::Ctor(Ctor::Range(range), _) => self.useful_pieces(&rows, range, rest),
             Pat::Ctor(c, fields) => self.useful_ctor(&rows, c, fields, rest),
             Pat::Wild => self.useful_wild(&rows, rest),
         };
@@ -513,6 +593,23 @@ impl Checker {
         Ok(w.map(|w| rebuild(c, w)))
     }
 
+    /// Is there a value in `within`, followed by one `rest` matches, that no row matches? Each of its
+    /// `pieces` is asked about in turn.
+    fn useful_pieces(
+        &mut self,
+        rows: &[Vec<&Pat>],
+        within: &Interval,
+        rest: &[&Pat],
+    ) -> Result<Option<Vec<Pat>>, Limit> {
+        for piece in pieces(rows, *within) {
+            if let Some(mut w) = self.useful(&specialize(rows, &Ctor::Range(Box::new(piece))), rest)? {
+                w.insert(0, piece.witness());
+                return Ok(Some(w));
+            }
+        }
+        Ok(None)
+    }
+
     fn useful_wild(&mut self, rows: &[Vec<&Pat>], rest: &[&Pat]) -> Result<Option<Vec<Pat>>, Limit> {
         let first = rows.iter().find_map(|row| match row[0] {
             Pat::Ctor(ctor, _) => Some(ctor),
@@ -522,6 +619,9 @@ impl Checker {
             return self.useful_enum(rows, rest, sum);
         }
         let heads = heads(rows);
+        if let Some(numbers) = complete_numbers(&heads) {
+            return self.useful_pieces(rows, numbers, rest);
+        }
         if let Some(sig) = complete(&heads) {
             for c in &sig {
                 if let Some(w) = self.useful_wild_ctor(rows, rest, c)? {
@@ -583,6 +683,67 @@ impl Checker {
     }
 }
 
+/// `within` cut where an interval heading `rows` starts and one past where one ends, so that every row
+/// matches all of a piece or none of it. The pieces come in the order a witness tries them: from 0 up, then
+/// from -1 down.
+fn pieces(rows: &[Vec<&Pat>], within: Interval) -> Vec<Interval> {
+    let mut starts = vec![within.lo];
+    let mut cut = |at: i128| {
+        if within.lo < at && at <= within.hi {
+            starts.push(at);
+        }
+    };
+    cut(0);
+    for row in rows {
+        if let Pat::Ctor(c, _) = row[0]
+            && let Some(i) = c.interval()
+        {
+            cut(i.lo);
+            cut(i.hi + 1);
+        }
+    }
+    starts.sort_unstable();
+    starts.dedup();
+    let next = starts.iter().skip(1).copied().chain([within.hi + 1]);
+    let mut pieces: Vec<_> =
+        starts.iter().zip(next).map(|(&lo, next)| Interval { lo, hi: next - 1, ..within }).collect();
+    pieces.sort_unstable_by_key(|i| (i.lo < 0, i.lo.abs()));
+    pieces
+}
+
+/// The number type whose every value some constructor in `heads` makes, if there is one.
+fn complete_numbers(heads: &[&Ctor]) -> Option<&'static Interval> {
+    [&NATS, &INTS].into_iter().find(|all| next_uncovered(heads, all.lo) > all.hi)
+}
+
+/// The smallest number from `from` up that no constructor in `heads` makes.
+fn next_uncovered(heads: &[&Ctor], from: i128) -> i128 {
+    let mut covered: Vec<Interval> = heads.iter().filter_map(|c| c.interval()).filter(|i| !i.chars).collect();
+    covered.sort_unstable_by_key(|i| i.lo);
+    let mut n = from;
+    for i in covered {
+        if i.lo > n {
+            break;
+        }
+        n = n.max(i.hi + 1);
+    }
+    n
+}
+
+/// The largest number from `from` down that no constructor in `heads` makes.
+fn last_uncovered(heads: &[&Ctor], from: i128) -> i128 {
+    let mut covered: Vec<Interval> = heads.iter().filter_map(|c| c.interval()).filter(|i| !i.chars).collect();
+    covered.sort_unstable_by_key(|i| std::cmp::Reverse(i.hi));
+    let mut n = from;
+    for i in covered {
+        if i.hi < n {
+            break;
+        }
+        n = n.min(i.lo - 1);
+    }
+    n
+}
+
 /// The distinct constructors heading `rows`, in the order they first appear.
 fn heads<'p>(rows: &[Vec<&'p Pat>]) -> Vec<&'p Ctor> {
     let mut heads: Vec<&Ctor> = Vec::new();
@@ -604,7 +765,7 @@ fn complete(heads: &[&Ctor]) -> Option<Vec<Ctor>> {
 }
 
 /// A value of the column's type that no constructor in `heads` makes: the first missing one of a finite
-/// signature, the smallest missing Nat, or `_` for a column with no constructor or another infinite type.
+/// signature, `missed_number`'s, or `_` for a column with no constructor or another infinite type.
 fn missed(heads: &[&Ctor]) -> Pat {
     let Some(first) = heads.first() else { return Pat::Wild };
     match first.signature() {
@@ -615,17 +776,27 @@ fn missed(heads: &[&Ctor]) -> Pat {
             }
             None => Pat::Wild,
         },
-        None => match first {
-            Ctor::Num(_) => {
-                let mut n = 0i128;
-                while heads.contains(&&Ctor::Num(n)) {
-                    n += 1;
-                }
-                Pat::Ctor(Ctor::Num(n), Vec::new())
-            }
+        None => match first.interval() {
+            Some(i) if !i.chars => missed_number(heads).map_or(Pat::Wild, |n| Pat::Ctor(Ctor::Num(n), Vec::new())),
             _ => Pat::Wild,
         },
     }
+}
+
+/// The smallest number from 0 up that no constructor in `heads` makes. Once every number an `Int` and a
+/// `Nat` share is taken, the ends say which type the column has: a negative one an `Int`, whose missing
+/// value nearest 0 is then below it, one above `i64::MAX` a `Nat`. With neither, no one number is a value
+/// of either type, and there is no answer.
+fn missed_number(heads: &[&Ctor]) -> Option<i128> {
+    let up = next_uncovered(heads, 0);
+    if up <= INTS.hi {
+        return Some(up);
+    }
+    let some_end = |test: fn(Interval) -> bool| heads.iter().filter_map(|c| c.interval()).any(test);
+    if some_end(|i| i.lo < 0) {
+        return Some(last_uncovered(heads, -1)).filter(|n| *n >= INTS.lo);
+    }
+    (some_end(|i| i.hi > INTS.hi) && up <= NATS.hi).then_some(up)
 }
 
 /// A value `p` matches: `p` with each set of alternatives replaced by its first.
@@ -643,7 +814,7 @@ fn specialize<'p>(rows: &[Vec<&'p Pat>], c: &Ctor) -> Vec<Vec<&'p Pat>> {
     let mut out = Vec::new();
     for row in rows {
         match row[0] {
-            Pat::Ctor(d, fields) if d == c => {
+            Pat::Ctor(d, fields) if d.matches(c) => {
                 let mut r: Vec<&Pat> = fields.iter().collect();
                 r.extend_from_slice(&row[1..]);
                 out.push(r);
@@ -695,6 +866,8 @@ fn write(out: &mut String, p: &Pat) {
                 crate::escape::write_code(out, u64::from(*ch), '\'');
                 out.push('\'');
             }
+            // Never a witness: `Interval::witness` picks one value.
+            Ctor::Range(_) => out.push('_'),
             Ctor::Str(s) => {
                 out.push('"');
                 for ch in s.chars() {
@@ -857,6 +1030,103 @@ mod tests {
         let report = report(&src).expect("the first arm already covers every input");
         assert_eq!(report.missing, None);
         assert_eq!(report.unreachable, (1..=500).collect::<Vec<_>>());
+    }
+
+    /// The indices of `src`'s arms reported unreachable.
+    fn dead(src: &str) -> Vec<usize> {
+        report(src).expect("checks").unreachable
+    }
+
+    /// A range is asked about a piece at a time, with the rest of its row: one no single arm holds is
+    /// unreachable once the arms before it hold it between them, and is not while they leave some of the
+    /// row open.
+    #[test]
+    fn ranges_split_where_they_overlap() {
+        assert_eq!(dead("match 1 { 0..=4 => 1, 5..=9 => 2, 0..=9 => 3, _ => 4 }"), [2]);
+        let row = "match (1, true) { (0..=9, true) => 1, (5..=20, false) => 2, (0..=20, _) => 3, _ => 4 }";
+        assert_eq!(dead(row), Vec::<usize>::new());
+        let row = "match (1, true) { (0..=9, _) => 1, (5..=20, _) => 2, (0..=20, true) => 3, _ => 4 }";
+        assert_eq!(dead(row), [2]);
+        // A literal and a range that ends beside it, or takes one value, meet as any two ranges do.
+        assert_eq!(dead("match 1 { 0..5 => 1, 5 => 2, 5..=5 => 3, 0..=5 => 4, 4..7 => 5, _ => 6 }"), [2, 3]);
+        assert_eq!(dead("match 'a' { 'a'..='m' => 1, 'n'..='z' => 2, 'c'..='q' => 3, _ => 4 }"), [2]);
+        assert_eq!(dead("match 1 { 0..=9 | 20 => 1, 3 | 20..21 => 2, _ => 3 }"), [1]);
+        assert_eq!(dead("match 1 { x if x > 0 => 1, 0..=9 if true => 2, 0..=9 => 3, 1 => 4, _ => 5 }"), [3]);
+    }
+
+    /// Numbers are complete at every `Nat` or every `Int`, and one short of either is not. Every code point
+    /// leaves `Char` open, since `char(n)` makes a character of any number.
+    #[test]
+    fn ranges_cover_int_and_nat_and_never_char() {
+        const NAT: &str = "18446744073709551615";
+        const MAX: &str = "9223372036854775807";
+        const MIN: &str = "-9223372036854775808";
+        let miss = |arms: &[&str]| missing(&format!("match x {{ {} => 1 }}", arms.join(" => 1, ")));
+        assert_eq!(miss(&[&format!("0..={NAT}")]), None);
+        assert_eq!(miss(&[&format!("10..={NAT}"), "0..=9"]), None);
+        assert_eq!(miss(&[&format!("{MIN}..={MAX}")]), None);
+        assert_eq!(miss(&[&format!("1..={MAX}"), "0", &format!("{MIN}..0")]), None);
+        // A range inside another leaves the search where the outer one ends.
+        assert_eq!(miss(&["2..=3", &format!("0..={NAT}")]), None);
+        assert_eq!(miss(&[&format!("0..={MAX}"), "-4..=-3", "-9..=-1"]).as_deref(), Some("-10"));
+        // A miss next to each limit.
+        assert_eq!(miss(&[&format!("1..={NAT}")]).as_deref(), Some("0"));
+        assert_eq!(miss(&[&format!("0..{NAT}")]).as_deref(), Some(NAT));
+        assert_eq!(miss(&[&format!("{MIN}..{MAX}")]).as_deref(), Some(MAX));
+        assert_eq!(miss(&[&format!("-9223372036854775807..={MAX}")]).as_deref(), Some(MIN));
+        // Every number `Int` and `Nat` share, and nothing that tells them apart.
+        assert_eq!(miss(&[&format!("0..={MAX}")]).as_deref(), Some("_"));
+        assert_eq!(miss(&[&format!("0..={MAX}"), "-1"]).as_deref(), Some("-2"));
+        assert_eq!(miss(&[&format!("0..={MAX}"), "9223372036854775809"]).as_deref(), Some("9223372036854775808"));
+        assert_eq!(miss(&["'\\0'..='\\u{10FFFF}'"]).as_deref(), Some("_"));
+        // A `_` after every number is unreachable, as one after every `Bool` is.
+        assert_eq!(dead(&format!("match x {{ 0..={NAT} => 1, _ => 2 }}")), [1]);
+        assert_eq!(dead("match x { '\\0'..='\\u{10FFFF}' => 1, _ => 2 }"), Vec::<usize>::new());
+    }
+
+    /// A complete column is asked a piece at a time, from 0 up and then from -1 down, and a piece's witness
+    /// is its number nearest 0.
+    #[test]
+    fn a_complete_columns_witness_is_the_number_nearest_zero() {
+        let nats = "match x { (0..=9, true) => 1, (10..=18446744073709551615, _) => 2 }";
+        assert_eq!(missing(nats).as_deref(), Some("(0, false)"));
+        let ints = "match x { (-9..=9223372036854775807, _) => 1, (-9223372036854775808..0, true) => 2 }";
+        assert_eq!(missing(ints).as_deref(), Some("(-10, false)"));
+        let both = "match x { (0..=9, _) => 1, (10..=9223372036854775807, true) => 2, \
+                    (-9223372036854775808..0, true) => 3 }";
+        assert_eq!(missing(both).as_deref(), Some("(10, false)"));
+        // A piece ends where the first arm's range does, and at 0, though no other range starts there.
+        let gap = "match x { (0..=9, true) => 1, (20..=18446744073709551615, true) => 2, \
+                   (0..=18446744073709551615, false) => 3 }";
+        assert_eq!(missing(gap).as_deref(), Some("(10, true)"));
+        let across = "match x { (-9223372036854775808..=-11, _) => 1, (-10..=5, true) => 2, \
+                      (6..=9223372036854775807, true) => 3 }";
+        assert_eq!(missing(across).as_deref(), Some("(0, false)"));
+    }
+
+    #[test]
+    fn a_wide_range_names_its_witness_at_once() {
+        let missed = missing("match x { 0..=4000000000000000000 => 1 }");
+        assert_eq!(missed.as_deref(), Some("4000000000000000001"));
+        let missed = missing("match x { 0..=9223372036854775807 => 1, -4000000000000000000..0 => 2 }");
+        assert_eq!(missed.as_deref(), Some("-4000000000000000001"));
+    }
+
+    /// A range is one node, so an arm of them at the cap checks and compiles on a small stack.
+    #[test]
+    fn a_256_node_arm_of_ranges_compiles_on_a_small_stack() {
+        let nest = (0..126).fold("0..=9".to_string(), |s, _| format!("({s}, 1..5)"));
+        let items = format!("([{}], _, _)", vec!["0..=9"; 126].join(", "));
+        for pattern in [nest, items] {
+            let src = format!("fn f(t) {{ match t {{ {pattern} => 1, {pattern} => 2, _ => 0 }} }} 0");
+            let ds = std::thread::Builder::new()
+                .stack_size(512 * 1024)
+                .spawn(move || crate::analyze(&src).diagnostics)
+                .expect("spawn")
+                .join()
+                .expect("no stack overflow");
+            assert_eq!(ds.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), ["unreachable pattern"]);
+        }
     }
 
     /// A list pattern of `n` names: `[_x0, _x1, …]`, `2n + 1` nodes. The `_` keeps them from warning unused.

@@ -98,7 +98,13 @@ Desugaring leaves the backends little to know about:
   root `$cmp0`'s 0, 1 or 2 (less, equal, greater) with 1.
 - **`match`.** Arms are checked for missing and unreachable cases (`pattern.rs`), then lowered to `let`
   and `if`. A `let`, `for` or parameter pattern must cover its type and lowers the same way, with no
-  test.
+  test. The check reads no types. It cuts a column of literals and ranges into intervals whose values
+  all match the same rows and asks about each one, and it takes a number column as covered when its
+  intervals hold every `Int` or every `Nat`. A range lowers to at most two comparisons, without one its
+  type already answers, such as `0 <=` on a `Nat`: λ refuses the largest literals and unary overflows on
+  them, and a match that covers a number type has them at its outer ends. `name @ p` is the
+  `PatternKind::As` rxML's `p as name` is, told apart by which span comes first, so each binds its names
+  in its own source order.
 - **Exits in values.** A `return`, `break` or `continue` inside an operand, argument, branch, guard,
   loop head or `loop` value is lifted onto the statement spine: the children to its left run first, each
   kept in a temporary unless reading it again must give the same value (a called name is read in place
@@ -315,6 +321,30 @@ Variant patterns can use up to 127 fields within the 256-node pattern budget. Wi
 still be built and covered by a wildcard. The same node budget applies to the whole missing case,
 including surrounding patterns; if it exceeds the budget, the checker reports a coverage limit.
 
+### Type aliases in redextape
+
+`type Pair = (Int, Int);` is a `Stmt::TypeAlias`, the node an rxC `typedef` and an rxML abbreviation give.
+The lexer makes `type` a keyword only where an identifier follows it, so it stays a name everywhere else.
+`typeck::declare` notes every alias with the program's other type names, then resolves each after the
+aliases its target names, so they may stand in any order. A set of aliases that reach one another is
+refused once, at its first; a cycle through an `enum`'s or a `struct`'s fields is none, because those are
+not followed. An rxC or rxML target names only the aliases above it, so theirs are read as they come, and
+one declared further down is an unknown type.
+
+A path, struct literal or struct pattern through an alias is refused, and the binder still points its name
+at the alias, so the editor leads from the error to the declaration.
+
+An alias's type is copied where it is used, so each copy is priced first. The copies one target makes share
+`MAX_INSTANTIATION_WORK` nodes, every copy in the program, its discarded code included, draws on
+`MAX_FIELD_TYPE_WORK` more, and none may nest deeper than `MAX_PARSE_DEPTH`, which a written type may reach.
+The price is redextape's alone: an rxC or rxML target is copied as it is. An alias whose type was refused
+gives each use a fresh type, so it is one error. One that names an alias refused for its size is refused with
+it and has no error of its own, and the budget that every use shares is reported once, at the use that ran
+past it.
+
+The lexer refuses a number larger than any `Nat` and gives its token no value, so no later step can take
+another number for it: the parser reads `_` for it in a pattern and an error node in an expression.
+
 ### rxC
 
 **Its own tree.** The parser builds the nodes in `src/frontend/c/tree.rs`, which keep forms the surface
@@ -338,18 +368,18 @@ An `enum` tag names `int`, and its enumerators are compile-time constants, which
 allows `_` as a struct tag or member name, but a result that needs such a declaration can't be emitted
 to `.tm` or `.rxm`, whose type headers reserve `_`.
 
-**`typedef` and declarations of several names.** `typedef T name;` lowers to `Stmt::TypeAlias`, which
-the type checker resolves to `T` wherever `name` stands, before any struct's members are read; it binds
-`name` as a `DefKind::TypeAlias` in the type namespace and adds nothing to Core. An untagged `typedef struct
-{ … } name;` or `typedef enum { … } name;` declares the struct or enum under `name` itself, so `struct
-name` stays undeclared. A tagged one declares the tag and the alias side by side, or the tag alone when
-`name` repeats it. The parser reads every top-level declaration before any function and keeps the names
-in a table, so a typedef's name is a type wherever a type can start, also in a function above its
-declaration, and a compound literal or initializer reaches a struct through one. Hover keeps the name
-as written, and type errors name the type it stands for. `T a = e, b = f;` and `T x, y;` lower to one
-`Stmt::Let` or member per name in the enclosing block, in order, each later name with an unwritten copy
-of `T` so navigation finds `T` once; a `for` holds its declarations in `StepLoop.init`, scoped to the
-loop.
+**`typedef` and declarations of several names.** `typedef T name;` lowers to the `Stmt::TypeAlias`
+redextape's `type` builds, which the type checker resolves to `T` wherever `name` stands, before any
+struct's members are read; it binds `name` as a `DefKind::TypeAlias` in the type namespace and adds
+nothing to Core. An untagged `typedef struct { … } name;` or `typedef enum { … } name;` declares the struct
+or enum under `name` itself, so `struct name` stays undeclared. A tagged one declares the tag and the alias
+side by side, or the tag alone when `name` repeats it. The parser reads every top-level declaration before
+any function and keeps the names in a table, so a typedef's name is a type wherever a type can start, also
+in a function above its declaration, and a compound literal or initializer reaches a struct through one.
+Hover keeps the name as written, and type errors name the type it stands for. `T a = e, b = f;` and
+`T x, y;` lower to one `Stmt::Let` or member per name in the enclosing block, in order, each later name
+with an unwritten copy of `T` so navigation finds `T` once; a `for` holds its declarations in
+`StepLoop.init`, scoped to the loop.
 
 **`switch`.** A `switch` on an `int` or a `nat` lowers to a match, with stacked `case` labels sharing
 an arm and `default` tried last. A section that is followed by another must leave on all paths or end
@@ -425,8 +455,9 @@ parser always sets `rest`, which is how the checker knows that fields may be mis
 at no width, the place before `}`.
 
 **Abbreviations.** `type pair = int * int` parses to the `Stmt::TypeAlias` rxC's `typedef` lowers to,
-and the checker reads it through the same way. Because the checker resolves aliases in source order and
-copies a target at every use, the parser settles both first (`frontend/ml/abbreviations.rs`). A group's
+and the checker reads it through the same way. The checker takes rxML's abbreviations as they come and
+copies a target at every use without pricing it, so the order of a group, a cycle in it and the size of
+each target are the parser's to settle first (`frontend/ml/abbreviations.rs`). A group's
 abbreviations are emitted each after those it mentions, ahead of the group's variants and records. The
 components of that graph are its cycles, each one error at its first name; a variant or a record is no
 step of one, as a constructor or a field stands between the type and itself. Then every type the group

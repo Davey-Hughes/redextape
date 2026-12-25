@@ -761,3 +761,107 @@ match x {
     (match_arm
       (identifier)
       (number))))
+
+================================================================================
+range patterns of numbers and characters, either end signed
+================================================================================
+
+match x {
+    0..=9 | 20 => 1,
+    -5..-1 => 2,
+    (_, 'a'..='z') => 3,
+    [0..5, ..] => 4,
+    _ => 5,
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (match_expression
+    (identifier)
+    (match_arm
+      (or_pattern
+        (range_pattern
+          (number)
+          (number))
+        (number))
+      (number))
+    (match_arm
+      (range_pattern
+        (negative_number
+          (number))
+        (negative_number
+          (number)))
+      (number))
+    (match_arm
+      (tuple_pattern
+        (identifier)
+        (range_pattern
+          (char)
+          (char)))
+      (number))
+    (match_arm
+      (list_pattern
+        (range_pattern
+          (number)
+          (number))
+        (rest_pattern))
+      (number))
+    (match_arm
+      (identifier)
+      (number))))
+
+================================================================================
+a name before a pattern takes one alternative, and stands beside a list's rest
+================================================================================
+
+match xs {
+    n @ 1 | 2 => n,
+    m @ (1 | 2) => m,
+    all @ [first @ 5..=9, rest @ ..] => first,
+    a @ b @ Option::Some(_) => a,
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (match_expression
+    (identifier)
+    (match_arm
+      (or_pattern
+        (at_pattern
+          (identifier)
+          (number))
+        (number))
+      (identifier))
+    (match_arm
+      (at_pattern
+        (identifier)
+        (parenthesized_pattern
+          (or_pattern
+            (number)
+            (number))))
+      (identifier))
+    (match_arm
+      (at_pattern
+        (identifier)
+        (list_pattern
+          (at_pattern
+            (identifier)
+            (range_pattern
+              (number)
+              (number)))
+          (rest_pattern
+            (identifier))))
+      (identifier))
+    (match_arm
+      (at_pattern
+        (identifier)
+        (at_pattern
+          (identifier)
+          (variant_pattern
+            (scoped_identifier
+              (identifier)
+              (identifier))
+            (identifier))))
+      (identifier))))

@@ -1006,6 +1006,7 @@ impl<'a> Body<'a> {
                 | PatternKind::Bool(_)
                 | PatternKind::Char(_)
                 | PatternKind::Str(_)
+                | PatternKind::Range { .. }
                 | PatternKind::IntConst { .. } => {}
             }
         }

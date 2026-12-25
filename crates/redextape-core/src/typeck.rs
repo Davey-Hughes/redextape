@@ -2,12 +2,13 @@
 //! bindings are generalized; `let mut` bindings stay monomorphic (value restriction).
 
 use crate::ast::{
-    BinOp, Block, Expr, FieldInit, MatchArm, Param, Pattern, PatternKind, Program, Stmt, TypeExpr, TypeExprKind,
-    TypeParam, fn_run_at,
+    BinOp, Block, Expr, FieldInit, MatchArm, Param, Pattern, PatternKind, Program, RangeEnd, RangeValue, Stmt,
+    TypeExpr, TypeExprKind, TypeParam, fn_run_at,
 };
 use crate::diagnostic::Diagnostic;
 use crate::language::Language;
 use crate::library;
+use crate::parser::MAX_PARSE_DEPTH;
 use crate::pattern;
 use crate::prelude::{BUILTIN_TYPES, builtin_type, type_env};
 use crate::span::Span;
@@ -16,7 +17,7 @@ use crate::ty::{
     reserve_type, subst_params,
 };
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 #[must_use]
@@ -121,9 +122,13 @@ struct Decls {
     sums: pattern::Sums,
     /// Each rxC `enum` tag, a name for `Int` wherever a type is written.
     enums: HashSet<String>,
-    /// Each rxC `typedef`'s and rxML abbreviation's name, and the type it stands for wherever a type is
-    /// written.
+    /// Each type alias's name and the type it stands for wherever a type is written. A variable in one is a
+    /// part that was refused and reported, and each use of redextape's takes a fresh one there; `REFUSED_ALIAS`
+    /// is an alias refused whole.
     aliases: HashMap<String, Ty>,
+    /// What the declarations left of `Infer::alias_type_work`, which `infer_program`'s runs start from. A library
+    /// file, which `fn_schemes` reads, declares no alias.
+    alias_type_work: Option<usize>,
     /// Each library type the program declares at its top level with another shape. Library code lowers
     /// against the program's declaration of the name, so a method whose type mentions it would build or
     /// read the program's values by the library's shape; a call of one is refused.
@@ -132,6 +137,15 @@ struct Decls {
     /// takes only a type declared before it, as the parser names a literal's type.
     record_spans: HashMap<String, Span>,
 }
+
+/// What a type alias stands for once it is refused, and until its target is read.
+const REFUSED_ALIAS: Ty = Ty::Var(u32::MAX);
+
+/// How many names the message for an alias that stands for itself writes before it ends in `…`.
+const MAX_CYCLE_NAMES: usize = 8;
+
+/// A type alias as its declaration writes it: its name, the name's span and its target.
+type WrittenAlias<'s> = (&'s str, Span, &'s TypeExpr);
 
 /// One accepted declaration: its name, its definition and its constructors' schemes.
 type Declared = (String, TyDef, Vec<(String, Scheme)>);
@@ -143,7 +157,7 @@ fn taken_type_name(language: Language, decls: &Decls, name: &str) -> Option<Stri
         Some(format!("`{name}` is a built-in type and cannot be declared"))
     } else if HEADER_TYPE_NAMES.contains(&name) {
         Some(format!("`{name}` is reserved by compiled headers"))
-    } else if decls.defs.contains_key(name) || decls.enums.contains(name) {
+    } else if decls.defs.contains_key(name) || decls.enums.contains(name) || decls.aliases.contains_key(name) {
         Some(format!("the type `{name}` is declared twice"))
     } else {
         None
@@ -174,16 +188,87 @@ fn declare(program: &Program) -> (Decls, Vec<Diagnostic>) {
     (decls, diags)
 }
 
-/// Each alias's type, in order, into `decls` and `inf`'s own: it names only the declared types and the
-/// aliases before it, as its parser read or ordered them, so a field's type may name any of them.
-fn resolve_aliases(inf: &mut Infer<'_>, decls: &mut Decls, aliases: Vec<(&String, &TypeExpr)>) {
-    for (name, target) in aliases {
-        let ty = inf.resolve_type(&[], target);
-        decls.aliases.insert(name.clone(), ty.clone());
-        if let Some(shared) = Rc::get_mut(&mut inf.decls) {
-            shared.aliases.insert(name.clone(), ty);
+/// Read each alias's target into `inf`'s table. An rxC or rxML target names only the aliases above it, and
+/// rxML's parser orders a group that way, so theirs are read as they come. redextape's may stand in any order:
+/// the aliases a target names are read before it, and a set of them that reach one another is refused at its
+/// first. An alias refused here keeps `REFUSED_ALIAS`, which it was noted with. Iterative over a chain of
+/// aliases, which only `MAX_TOKENS` bounds.
+fn resolve_aliases(inf: &mut Infer<'_>, aliases: &[WrittenAlias<'_>]) {
+    if inf.language != Language::Redextape {
+        // A name whose alias is still to come is an unknown type, not a refused one.
+        if let Some(decls) = Rc::get_mut(&mut inf.decls) {
+            decls.aliases.clear();
+        }
+        for &alias in aliases {
+            inf.read_alias(alias, false);
+        }
+        return;
+    }
+    let at: HashMap<&str, usize> = aliases.iter().enumerate().map(|(i, (name, ..))| (*name, i)).collect();
+    let named: Vec<Vec<usize>> = aliases
+        .iter()
+        .map(|(_, _, target)| {
+            let mut out = Vec::new();
+            aliases_named(target, &at, &mut out);
+            out
+        })
+        .collect();
+    let mut oversized = vec![false; aliases.len()];
+    for group in crate::desugar::strongly_connected(&named) {
+        let alias @ (name, name_span, _) = aliases[group[0]];
+        if let Some(cycle) = alias_cycle(&named, &group) {
+            let mut shown: Vec<String> =
+                cycle.iter().take(MAX_CYCLE_NAMES).map(|&i| format!("`{}`", aliases[i].0)).collect();
+            shown.push(if cycle.len() > MAX_CYCLE_NAMES { "…".to_string() } else { format!("`{name}`") });
+            inf.error(name_span, format!("the type alias `{name}` stands for itself: {}", shown.join(" → ")));
+            continue;
+        }
+        let names_oversized = named[group[0]].iter().any(|&i| oversized[i]);
+        oversized[group[0]] = inf.read_alias(alias, names_oversized);
+    }
+    inf.diags.sort_by_key(|d| d.span.start);
+}
+
+/// Add to `out` the index `at` gives each alias `ty` names, in the order it names them. Recursive, bounded
+/// by the parser's `MAX_PARSE_DEPTH`.
+fn aliases_named(ty: &TypeExpr, at: &HashMap<&str, usize>, out: &mut Vec<usize>) {
+    let parts = match &ty.kind {
+        TypeExprKind::Infer | TypeExprKind::Refused { .. } => return,
+        TypeExprKind::Named { name, args, .. } => {
+            out.extend(at.get(name.as_str()));
+            args
+        }
+        TypeExprKind::Tuple(parts) => parts,
+        TypeExprKind::Fun { params, .. } => params,
+    };
+    for part in parts {
+        aliases_named(part, at, out);
+    }
+    if let TypeExprKind::Fun { ret, .. } = &ty.kind {
+        aliases_named(ret, at, out);
+    }
+}
+
+/// The shortest way from the first alias of `group`, a strongly connected set sorted ascending, back to
+/// itself, starting at it; `None` for a lone alias that does not name itself.
+fn alias_cycle(named: &[Vec<usize>], group: &[usize]) -> Option<Vec<usize>> {
+    let first = *group.first()?;
+    let mut reached_from: HashMap<usize, usize> = HashMap::new();
+    let mut queue = VecDeque::from([first]);
+    while let Some(i) = queue.pop_front() {
+        for &j in &named[i] {
+            if j == first {
+                let mut cycle: Vec<usize> = std::iter::successors(Some(i), |i| reached_from.get(i).copied()).collect();
+                cycle.reverse();
+                return Some(cycle);
+            }
+            if group.binary_search(&j).is_ok() && !reached_from.contains_key(&j) {
+                reached_from.insert(j, i);
+                queue.push_back(j);
+            }
         }
     }
+    None
 }
 
 /// Declare `stmts`, each beside whether it is the program's own top-level statement: first every name
@@ -203,16 +288,25 @@ fn declare_stmts<'s>(
     let mut decls = Decls::default();
     let mut diags = Vec::new();
     let mut accepted: Vec<&Stmt> = Vec::new();
-    let mut aliases: Vec<(&String, &TypeExpr)> = Vec::new();
+    let mut aliases: Vec<WrittenAlias<'_>> = Vec::new();
     for (stmt, own) in stmts {
-        if let Stmt::TypeAlias { name, name_span, target, .. } = stmt {
-            if let Some(msg) = taken_type_name(language, &decls, name) {
-                diags.push(Diagnostic::error(*name_span, msg));
-            } else {
-                // What it stands for is read once every name is declared. The parser has refused an alias
-                // whose name another declaration has.
-                aliases.push((name, target));
+        if let Stmt::TypeAlias { name, name_span, target, span } = stmt {
+            if own {
+                decls.top.insert(*span);
             }
+            // A written type reads `_` as a type to infer, so an alias of that name could never be used.
+            let refusal = if language == Language::Redextape && name == "_" {
+                Some("`_` cannot name a type alias".to_string())
+            } else {
+                taken_type_name(language, &decls, name)
+            };
+            if let Some(msg) = refusal {
+                diags.push(Diagnostic::error(*name_span, msg));
+                continue;
+            }
+            // What it stands for is read once every name is declared.
+            aliases.push((name, *name_span, target));
+            decls.aliases.insert(name.clone(), REFUSED_ALIAS);
             continue;
         }
         if let Stmt::IntConsts { name, span, .. } = stmt {
@@ -273,8 +367,13 @@ fn declare_stmts<'s>(
     // variables, and any a bad field leaves behind, are numbered far above anything a run makes.
     let mut inf = Infer::new(language, curried, HashSet::new());
     inf.next = u32::MAX / 2;
-    inf.decls = Rc::new(Decls { defs: decls.defs.clone(), enums: decls.enums.clone(), ..Decls::default() });
-    resolve_aliases(&mut inf, &mut decls, aliases);
+    inf.decls = Rc::new(Decls {
+        defs: decls.defs.clone(),
+        enums: decls.enums.clone(),
+        aliases: std::mem::take(&mut decls.aliases),
+        ..Decls::default()
+    });
+    resolve_aliases(&mut inf, &aliases);
     let mut built: Vec<Declared> = Vec::new();
     for stmt in accepted {
         if let Stmt::RecordType { name, fields, .. } = stmt {
@@ -307,6 +406,10 @@ fn declare_stmts<'s>(
         built.push((name.clone(), TyDef { params, kind: TyDefKind::Sum(sum) }, ctors));
     }
     diags.append(&mut inf.diags);
+    decls.alias_type_work = inf.alias_type_work;
+    if let Some(shared) = Rc::get_mut(&mut inf.decls) {
+        decls.aliases = std::mem::take(&mut shared.aliases);
+    }
     for (name, def, ctors) in built {
         if matches!(&def.kind, TyDefKind::Sum(_)) {
             decls.ctors.insert(name.clone(), ctors);
@@ -323,6 +426,7 @@ fn infer_program(program: &Program) -> Inferred {
     let (ty, mut inf) = infer_with_replay(|shared| {
         let mut inf = Infer::new(program.language, program.curried, shared);
         inf.decls = Rc::clone(&decls);
+        inf.alias_type_work = decls.alias_type_work;
         inf.kept = Rc::clone(&kept);
         inf.current_span = program.block.span;
         let mut env = TyEnv::new();
@@ -636,6 +740,13 @@ struct Infer<'a> {
     /// final; any other's enters as inferred, and `finish` resolves it once constraints are settled.
     node_types: NodeTypes,
     field_type_work: usize,
+    /// What the uses of type aliases may still copy: `MAX_FIELD_TYPE_WORK` nodes for the whole program, its
+    /// declarations, its bodies and its discarded code in turn, and `None` once one use was refused for want of
+    /// it, which stands for every use after it.
+    alias_type_work: Option<usize>,
+    /// The literals, patterns and paths met that name a refused alias, which was reported where it is
+    /// declared: `reported` counts each as the error it stands in for.
+    refused_uses: usize,
     current_span: Span,
     expansion_limit: Cell<Option<Span>>,
     /// An early-checked helper can need an input type its sibling has not yet supplied.
@@ -794,6 +905,8 @@ impl<'a> Infer<'a> {
             cast_pending: Vec::new(),
             node_types: HashMap::new(),
             field_type_work: MAX_FIELD_TYPE_WORK,
+            alias_type_work: Some(MAX_FIELD_TYPE_WORK),
+            refused_uses: 0,
             current_span: Span::new(0, 0),
             expansion_limit: Cell::new(None),
             projections: Vec::new(),
@@ -861,6 +974,7 @@ impl<'a> Infer<'a> {
             let (_, mut check) = infer_with_replay(|shared| {
                 let mut check = Self::new(self.language, self.curried, shared);
                 check.decls = Rc::clone(&self.decls);
+                check.alias_type_work = self.alias_type_work;
                 check.current_span = self.current_span;
                 check.next = next;
                 check.depth = code.depth;
@@ -889,6 +1003,7 @@ impl<'a> Infer<'a> {
             }
             check.resolve_node_types();
             check.report_expansion_limit();
+            self.alias_type_work = check.alias_type_work;
             self.diags.extend(check.diags);
             self.node_types.extend(check.node_types);
         }
@@ -1054,6 +1169,11 @@ impl<'a> Infer<'a> {
         if self.expansion_limit.get().is_none() {
             self.diags.push(Diagnostic::error(span, msg));
         }
+    }
+
+    /// How many problems this run has met: a check that would only repeat one is skipped when this has grown.
+    fn reported(&self) -> usize {
+        self.diags.len() + self.refused_uses
     }
 
     fn report_expansion_limit(&mut self) {
@@ -1635,11 +1755,13 @@ impl<'a> Infer<'a> {
     }
 
     /// The scheme of `ty::variant`, or whether the type (`true`) or the variant (`false`) is unknown. A
-    /// record or an alias is a known type with no variants. rxML reads a `Some` above a `type option = int`
-    /// as `option`'s, before it knows that the program has an `option` of its own.
+    /// record is a known type with no variants, and so is rxML's alias: rxML reads a `Some` above a
+    /// `type option = int` as `option`'s, before it knows that the program has an `option` of its own.
+    /// redextape's names no type a path can start with, which `no_such_type` says.
     fn constructor(&self, ty: &str, variant: &str) -> Result<Scheme, bool> {
         let Some(ctors) = self.decls.ctors.get(ty) else {
-            return Err(!self.decls.defs.contains_key(ty) && !self.decls.aliases.contains_key(ty));
+            let alias = self.language != Language::Redextape && self.decls.aliases.contains_key(ty);
+            return Err(!alias && !self.decls.defs.contains_key(ty));
         };
         ctors.iter().find(|(n, _)| n == variant).map(|(_, s)| s.clone()).ok_or(false)
     }
@@ -1706,7 +1828,10 @@ impl<'a> Infer<'a> {
                 i = run.end;
                 self.infer_fn_run(env, &stmts[run]);
             } else {
-                if let Stmt::SumType { name_span, span, .. } | Stmt::RecordType { name_span, span, .. } = stmt {
+                if let Stmt::SumType { name_span, span, .. }
+                | Stmt::RecordType { name_span, span, .. }
+                | Stmt::TypeAlias { name_span, span, .. } = stmt
+                {
                     self.declared_at_top(*name_span, *span);
                 }
                 self.infer_stmt(env, stmt);
@@ -1882,8 +2007,8 @@ impl<'a> Infer<'a> {
         let types_mark = env.types.len();
         env.types.extend(sig.declared.iter().map(|(_, name, v)| (name.clone(), Ty::Var(*v))));
         // Parameters are assignable within their own function, even without `let mut`; the names a
-        // patterned parameter binds are not, as a `let (a, b)`'s are not. A later parameter's names hide
-        // an earlier one's.
+        // patterned parameter binds are not, as a `let (a, b)`'s are not.
+        self.refuse_repeated_parameters(params);
         for (p, pt) in params.iter().zip(&sig.param_tys) {
             self.bind_param(env, p, pt);
         }
@@ -2013,20 +2138,28 @@ impl<'a> Infer<'a> {
     }
 
     /// The `Ty` a written type stands for. A name is a type parameter in `scope`, innermost first, then
-    /// rxC's `char`, which is `Int`, then a built-in from `prelude::BUILTIN_TYPES`, then a declared type; `_` is a fresh flexible variable. A part that names no
-    /// type, or gives a name the wrong number of arguments, is reported at the name and becomes a fresh
-    /// variable, so one bad name adds no mismatch of its own. Recursive, bounded by the parser's
-    /// `MAX_PARSE_DEPTH`, which every written type passed through.
+    /// rxC's `char`, which is `Int`, then a built-in from `prelude::BUILTIN_TYPES`, then a declared type or
+    /// alias; `_` is a fresh flexible variable. A part that names no type, or gives a name the wrong number
+    /// of arguments, is reported at the name and becomes a fresh variable, so one bad name adds no mismatch
+    /// of its own.
     fn resolve_type(&mut self, scope: &[(String, Ty)], ty: &TypeExpr) -> Ty {
+        self.resolve_type_at(scope, ty, 0)
+    }
+
+    /// `resolve_type` of a part `depth` levels inside a written type. Recursive, bounded by the parser's
+    /// `MAX_PARSE_DEPTH`, which every written type passed through.
+    fn resolve_type_at(&mut self, scope: &[(String, Ty)], ty: &TypeExpr, depth: usize) -> Ty {
         match &ty.kind {
             TypeExprKind::Infer | TypeExprKind::Refused { .. } => self.fresh(),
-            TypeExprKind::Tuple(parts) => Ty::Tuple(parts.iter().map(|p| self.resolve_type(scope, p)).collect()),
+            TypeExprKind::Tuple(parts) => {
+                Ty::Tuple(parts.iter().map(|p| self.resolve_type_at(scope, p, depth + 1)).collect())
+            }
             TypeExprKind::Fun { params, ret } => {
-                let params = params.iter().map(|p| self.resolve_type(scope, p)).collect();
-                Ty::Fun(params, Box::new(self.resolve_type(scope, ret)))
+                let params = params.iter().map(|p| self.resolve_type_at(scope, p, depth + 1)).collect();
+                Ty::Fun(params, Box::new(self.resolve_type_at(scope, ret, depth + 1)))
             }
             TypeExprKind::Named { name, name_span, args } => {
-                let arg_tys: Vec<Ty> = args.iter().map(|a| self.resolve_type(scope, a)).collect();
+                let arg_tys: Vec<Ty> = args.iter().map(|a| self.resolve_type_at(scope, a, depth + 1)).collect();
                 if let Some((_, param)) = scope.iter().rev().find(|(n, _)| n == name) {
                     if args.is_empty() {
                         return param.clone();
@@ -2054,9 +2187,9 @@ impl<'a> Infer<'a> {
                         return Ty::Int;
                     }
                     0
-                } else if let Some(target) = self.decls.aliases.get(name) {
+                } else if self.decls.aliases.contains_key(name) {
                     if found == 0 {
-                        return target.clone();
+                        return self.alias_type(name, *name_span, depth);
                     }
                     0
                 } else {
@@ -2074,6 +2207,112 @@ impl<'a> Infer<'a> {
                 self.fresh()
             }
         }
+    }
+
+    /// Enter what `alias` stands for in the table, unless it is refused. Answers whether that is for its size:
+    /// it is too large itself, or `names_oversized`, naming one that is and that has the error. The size and the
+    /// refusal of `_` are redextape's alone: what another front-end refuses in a target reads `_`.
+    fn read_alias(&mut self, (name, name_span, target): WrittenAlias<'_>, names_oversized: bool) -> bool {
+        if self.language == Language::Redextape {
+            if let Some(hole) = target.infer_span() {
+                self.error(hole, "a type alias must be written out in full: `_` is not allowed here");
+                return false;
+            }
+            let mut left = MAX_INSTANTIATION_WORK;
+            if !self.aliases_fit(target, 0, &mut left) {
+                if !names_oversized {
+                    self.error(name_span, alias_limit(name));
+                }
+                return true;
+            }
+        }
+        let ty = self.resolve_type(&[], target);
+        // Entered, it would start a chain that names it small again, to be refused once more further on.
+        if names_oversized {
+            return true;
+        }
+        if let Some(decls) = Rc::get_mut(&mut self.decls) {
+            decls.aliases.insert(name.to_string(), ty);
+        }
+        false
+    }
+
+    /// Whether copying every alias that `ty`, `depth` levels inside a target, names stays within `left` nodes
+    /// and leaves no type deeper than a written one may be.
+    fn aliases_fit(&self, ty: &TypeExpr, depth: usize, left: &mut usize) -> bool {
+        match &ty.kind {
+            TypeExprKind::Infer | TypeExprKind::Refused { .. } => true,
+            TypeExprKind::Named { name, args, .. } => {
+                self.decls.aliases.get(name).is_none_or(|target| reserve_alias(target, depth, left))
+                    && args.iter().all(|a| self.aliases_fit(a, depth + 1, left))
+            }
+            TypeExprKind::Tuple(parts) => parts.iter().all(|p| self.aliases_fit(p, depth + 1, left)),
+            TypeExprKind::Fun { params, ret } => {
+                params.iter().chain([&**ret]).all(|p| self.aliases_fit(p, depth + 1, left))
+            }
+        }
+    }
+
+    /// The alias `name`, used at `at`, `depth` levels inside a written type: a copy of what it stands for.
+    /// redextape's is priced before it is made; another front-end's is copied as it is.
+    fn alias_type(&mut self, name: &str, at: Span, depth: usize) -> Ty {
+        let decls = Rc::clone(&self.decls);
+        let target = decls.aliases.get(name).unwrap_or(&REFUSED_ALIAS);
+        if self.language != Language::Redextape {
+            return target.clone();
+        }
+        let Some(work) = self.alias_type_work else { return self.fresh() };
+        let cap = work.min(MAX_INSTANTIATION_WORK);
+        let mut left = cap;
+        let fits = reserve_alias(target, depth, &mut left);
+        self.alias_type_work = Some(work - (cap - left));
+        if fits {
+            return self.with_fresh_vars(target);
+        }
+        let mut whole = MAX_INSTANTIATION_WORK;
+        if reserve_alias(target, depth, &mut whole) {
+            // The use is within its own limit, so what ran out is what every use shares.
+            self.alias_type_work = None;
+            self.error(at, "the program's uses of type aliases exceed the type expansion limit");
+        } else {
+            self.error(at, alias_limit(name));
+        }
+        self.fresh()
+    }
+
+    /// `ty` with a fresh variable in place of each one it holds. One shared by every use of an alias would
+    /// join them, and a part that was already refused would then add a mismatch.
+    fn with_fresh_vars(&mut self, ty: &Ty) -> Ty {
+        match ty {
+            Ty::Var(_) => self.fresh(),
+            Ty::List(elem) => Ty::List(Box::new(self.with_fresh_vars(elem))),
+            Ty::Fun(params, ret) => {
+                let params = params.iter().map(|p| self.with_fresh_vars(p)).collect();
+                Ty::Fun(params, Box::new(self.with_fresh_vars(ret)))
+            }
+            Ty::Tuple(parts) => Ty::Tuple(parts.iter().map(|p| self.with_fresh_vars(p)).collect()),
+            Ty::Named(name, args) => Ty::Named(name.clone(), args.iter().map(|a| self.with_fresh_vars(a)).collect()),
+            Ty::Nat | Ty::Int | Ty::Bool | Ty::Unit | Ty::Char | Ty::String | Ty::WithDefs(..) => ty.clone(),
+        }
+    }
+
+    /// Refuse `name`, which a literal, a pattern or a path writes and no `enum` or `struct` declares. An alias
+    /// is not looked through: the literal would have to take its arguments, `O::Some(true)` through
+    /// `type O = Option<Int>;` among them. One that was refused has its error already.
+    #[inline(never)]
+    fn no_such_type(&mut self, name: &str, at: Span) {
+        let msg = match self.decls.aliases.get(name) {
+            None => format!("unknown type `{name}`"),
+            Some(Ty::Var(_)) => {
+                self.refused_uses += 1;
+                return;
+            }
+            Some(target) => {
+                let write = if let Ty::Named(n, _) = target { format!("; write `{n}`") } else { String::new() };
+                format!("`{name}` is a type alias and cannot build or match a value{write}")
+            }
+        };
+        self.error(at, msg);
     }
 
     /// A declaration met as a statement. `declare` read every top-level declaration before any statement, so one
@@ -2205,7 +2444,7 @@ impl<'a> Infer<'a> {
                 None
             }
             None => {
-                self.error(name_span, format!("unknown type `{name}`"));
+                self.no_such_type(name, name_span);
                 None
             }
         };
@@ -2496,11 +2735,11 @@ impl<'a> Infer<'a> {
                 match op {
                     None => self.unify(&target_ty, &vt, *span),
                     Some(op) => {
-                        let before = self.diags.len();
+                        let before = self.reported();
                         let result =
                             self.operator_type(*op, (&target_ty, target_span), (&vt, value.span()), *span, true);
                         // One error per mistake: an operand already refused says why the store would be.
-                        if self.diags.len() == before {
+                        if self.reported() == before {
                             self.unify(&target_ty, &result, *span);
                         }
                     }
@@ -2715,7 +2954,7 @@ impl<'a> Infer<'a> {
         }
         let open = |ty: &Ty| matches!(ty, Ty::Var(v) if !self.is_rigid(*v));
         if open(&l) && open(&r) {
-            let before = self.diags.len();
+            let before = self.reported();
             self.unify(&l, &r, rhs);
             let u = self.resolve(&l);
             // Arithmetic other than `.rxt`/`.rxc` `+` accepts only `Int` or `Nat`, so promote plain flexible vars.
@@ -2730,7 +2969,7 @@ impl<'a> Infer<'a> {
                 span: site,
                 op,
                 ty: u.clone(),
-                check: self.diags.len() == before,
+                check: self.reported() == before,
                 compound,
             });
             return result(u);
@@ -2844,12 +3083,12 @@ impl<'a> Infer<'a> {
                 Ty::Tuple(parts)
             }
             Expr::Project { recv, index, span, .. } => {
-                let before = self.diags.len();
+                let before = self.reported();
                 let rt = self.infer_expr(env, recv);
                 // The parse error already said what is wrong; `.k` on it adds nothing. Nor does
                 // "not known yet" on a receiver whose own error left its type unknown (`nope.0`).
                 if matches!(recv.as_ref(), Expr::Error { .. })
-                    || (self.diags.len() > before && matches!(self.resolve(&rt), Ty::Var(_)))
+                    || (self.reported() > before && matches!(self.resolve(&rt), Ty::Var(_)))
                 {
                     return self.fresh();
                 }
@@ -2878,10 +3117,10 @@ impl<'a> Infer<'a> {
             }
             // A field is read from a receiver whose type is known by here (`field_type`).
             Expr::Field { recv, name, name_span, span } => {
-                let before = self.diags.len();
+                let before = self.reported();
                 let rt = self.infer_expr(env, recv);
                 if matches!(recv.as_ref(), Expr::Error { .. })
-                    || (self.diags.len() > before && matches!(self.resolve(&rt), Ty::Var(_)))
+                    || (self.reported() > before && matches!(self.resolve(&rt), Ty::Var(_)))
                 {
                     return self.fresh();
                 }
@@ -2898,9 +3137,9 @@ impl<'a> Infer<'a> {
                 if matches!(op, BinOp::Eq | BinOp::Ne) {
                     // The operands agree with each other, at any comparable type. Whether that type is
                     // comparable is checked once it is ground (`settle_operand_site`).
-                    let before = self.diags.len();
+                    let before = self.reported();
                     self.unify(&lt, &rt, rhs.span());
-                    let check = self.diags.len() == before;
+                    let check = self.reported() == before;
                     self.push_operand_site(OperandSite { span: *span, op: *op, ty: lt, check, compound: false });
                     Ty::Bool
                 } else {
@@ -2946,6 +3185,7 @@ impl<'a> Infer<'a> {
                     self.constrain_closure_argument(pt, ep, *span);
                 }
                 let mut env2 = clone_env(env);
+                self.refuse_repeated_parameters(params);
                 for (p, pt) in params.iter().zip(&param_tys) {
                     if p.pattern.is_none() {
                         self.note_binding(&p.name, pt, p.span);
@@ -2968,7 +3208,7 @@ impl<'a> Infer<'a> {
             Expr::Qualified { ty, ty_span, variant, variant_span, .. } => match self.constructor(ty, variant) {
                 Ok(scheme) => self.instantiate_library(&scheme),
                 Err(true) => {
-                    self.error(*ty_span, format!("unknown type `{ty}`"));
+                    self.no_such_type(ty, *ty_span);
                     self.fresh()
                 }
                 Err(false) => {
@@ -3390,7 +3630,7 @@ impl<'a> Infer<'a> {
                 _ => self.expect(&st, &Ty::Int, scrutinee.span()),
             }
         }
-        let before = self.diags.len();
+        let before = self.reported();
         let coverage = pattern::check_arms(arms, &self.decls.sums);
         let report = coverage.as_ref().ok();
         let scrutinee_slot = report.filter(|report| !report.unreachable.is_empty()).map(|_| {
@@ -3439,7 +3679,7 @@ impl<'a> Infer<'a> {
                 result = Some(bt);
             }
         }
-        if self.diags.len() == before {
+        if self.reported() == before {
             match coverage {
                 Ok(pattern::Report { missing: Some(witness), .. }) => {
                     let witness = self.language.pattern_text(&witness);
@@ -3476,14 +3716,18 @@ impl<'a> Infer<'a> {
         match &p.kind {
             PatternKind::Wildcard => {}
             PatternKind::Binding(name) => {
-                self.note_binding(name, expected, p.span);
-                self.bind_pattern_name(name, expected.clone(), p.span, names);
+                self.bind_whole(name, expected, p.span, names);
             }
             // The pattern and the name both see the whole value.
             PatternKind::As { pattern, name, name_span } => {
+                let first = Pattern::name_comes_first(*name_span, pattern);
+                if first {
+                    self.bind_whole(name, expected, *name_span, names);
+                }
                 self.infer_pattern(pattern, expected, names);
-                self.note_binding(name, expected, *name_span);
-                self.bind_pattern_name(name, expected.clone(), *name_span, names);
+                if !first {
+                    self.bind_whole(name, expected, *name_span, names);
+                }
             }
             PatternKind::Variant { fields, .. } => {
                 let written = fields.as_deref().unwrap_or_default();
@@ -3500,6 +3744,7 @@ impl<'a> Infer<'a> {
             PatternKind::Bool(_) => self.unify(expected, &Ty::Bool, p.span),
             PatternKind::Char(_) => self.unify(expected, &Ty::Char, p.span),
             PatternKind::Str(_) => self.unify(expected, &Ty::String, p.span),
+            PatternKind::Range { start, end, .. } => self.infer_range_pattern(*start, *end, expected),
             PatternKind::Tuple(parts) => {
                 let tys: Vec<Ty> = parts.iter().map(|_| self.fresh()).collect();
                 self.unify(expected, &Ty::Tuple(tys.clone()), p.span);
@@ -3565,6 +3810,19 @@ impl<'a> Infer<'a> {
         self.unify(expected, &ty, span);
     }
 
+    /// Each end of a range pattern types as that literal's own pattern does, at its own span. Out of
+    /// `infer_pattern` as `infer_nat_pattern` is.
+    #[inline(never)]
+    fn infer_range_pattern(&mut self, start: RangeEnd, end: RangeEnd, expected: &Ty) {
+        for end in [start, end] {
+            match end.value {
+                RangeValue::Nat(value) => self.infer_nat_pattern(value, end.span, expected),
+                RangeValue::Int(_) => self.unify(expected, &Ty::Int, end.span),
+                RangeValue::Char(_) => self.unify(expected, &Ty::Char, end.span),
+            }
+        }
+    }
+
     /// The field types of the variant pattern `p` names, its value unified with `expected`; none when
     /// the path names nothing. Kept out of `infer_pattern`, whose frame nested patterns stack once per
     /// level, so that frame holds none of this one's locals.
@@ -3593,7 +3851,7 @@ impl<'a> Infer<'a> {
                 field_tys
             }
             Err(true) => {
-                self.error(*ty_span, format!("unknown type `{ty}`"));
+                self.no_such_type(ty, *ty_span);
                 Vec::new()
             }
             Err(false) => {
@@ -3652,7 +3910,7 @@ impl<'a> Infer<'a> {
                 return vec![None; fields.len()];
             }
             None => {
-                self.error(*name_span, format!("unknown type `{name}`"));
+                self.no_such_type(name, *name_span);
                 return vec![None; fields.len()];
             }
         };
@@ -3685,24 +3943,23 @@ impl<'a> Infer<'a> {
 
     /// Type `p`, a pattern that must match every value of `ty` (a `let`'s, a `for`'s or a parameter's),
     /// and answer the names it binds. Once it types cleanly its coverage is checked, a miss reported as
-    /// refutable in `what`. A tuple pattern takes its shape at `at`, the value's span, as a tuple a `let`
-    /// takes apart always has.
+    /// refutable in `what`. A tuple pattern, under any `name @`, takes its shape at `at`, the value's
+    /// span, as a tuple a `let` takes apart always has.
     fn infer_irrefutable(&mut self, p: &Pattern, ty: &Ty, at: Span, what: &str) -> Vec<(String, Ty, Span)> {
-        let before = self.diags.len();
+        let before = self.reported();
         let mut names = Vec::new();
-        match &p.kind {
-            PatternKind::Tuple(parts) => {
-                let part_tys: Vec<Ty> = parts.iter().map(|_| self.fresh()).collect();
-                self.unify(&Ty::Tuple(part_tys.clone()), ty, at);
-                for (part, ty) in parts.iter().zip(&part_tys) {
-                    self.infer_pattern(part, ty, &mut names);
-                }
-            }
-            _ => self.infer_pattern(p, ty, &mut names),
+        let inner = p.under_ats();
+        if let PatternKind::Tuple(parts) = &inner.kind {
+            let shape = Ty::Tuple(parts.iter().map(|_| self.fresh()).collect());
+            self.unify(&shape, ty, at);
+            // Against its own shape, which it cannot miss, so a value of another is reported once.
+            self.infer_pattern(p, &shape, &mut names);
+        } else {
+            self.infer_pattern(p, ty, &mut names);
         }
-        if self.diags.len() == before {
+        if self.reported() == before {
             // A tuple's miss is reported over its parts, inside the parentheses.
-            let at = match &p.kind {
+            let at = match &inner.kind {
                 PatternKind::Tuple(parts) => match (parts.first(), parts.last()) {
                     (Some(first), Some(last)) => first.span.merge(last.span),
                     _ => p.span,
@@ -3721,6 +3978,28 @@ impl<'a> Infer<'a> {
         names
     }
 
+    /// Refuse, in redextape alone, each name that a parameter binds after an earlier parameter of its list did.
+    /// One a single pattern binds twice is `bind_pattern_name`'s to refuse. rxML's `fun a a` is a function that
+    /// returns one, where the inner name hides the outer.
+    #[inline(never)]
+    fn refuse_repeated_parameters(&mut self, params: &[Param]) {
+        if self.language != Language::Redextape {
+            return;
+        }
+        let mut earlier: HashSet<&str> = HashSet::new();
+        for p in params {
+            let names =
+                p.pattern.as_ref().map_or_else(|| vec![(p.name.as_str(), p.span)], |pattern| pattern.bindings());
+            let mut own = HashSet::new();
+            for (name, span) in names {
+                if own.insert(name) && name != "_" && earlier.contains(name) {
+                    self.error(span, format!("the name `{name}` is bound more than once in this parameter list"));
+                }
+            }
+            earlier.extend(own);
+        }
+    }
+
     /// Bind one `fn` or closure parameter of type `ty` in `env`: a plain name assignable, as a parameter
     /// is, and each name a patterned parameter binds not, as a `let (a, b)`'s are not.
     fn bind_param(&mut self, env: &mut TyEnv, p: &Param, ty: &Ty) {
@@ -3731,6 +4010,12 @@ impl<'a> Infer<'a> {
         for (name, ty, _) in self.infer_irrefutable(pattern, ty, pattern.span, "parameter") {
             env.insert(name, Scheme::mono(ty), false);
         }
+    }
+
+    /// Bind `name`, written at `span`, to the whole value a pattern matches, of type `ty`.
+    fn bind_whole(&mut self, name: &str, ty: &Ty, span: Span, names: &mut Vec<(String, Ty, Span)>) {
+        self.note_binding(name, ty, span);
+        self.bind_pattern_name(name, ty.clone(), span, names);
     }
 
     /// Remember that `name` binds a value of type `ty` at `span`, for `report_variant_spellings`.
@@ -3907,6 +4192,17 @@ fn reserve_field_work(ty: &Ty, vars: TypeVars<'_, '_>, left: &mut usize) -> bool
     let fits = reserve_type(ty, vars, MAX_TY_DEPTH, &mut remaining).is_ok();
     *left -= cap - remaining;
     fits
+}
+
+/// Take the nodes of `target`, an alias's type, from `left` before a use `depth` levels inside a written type
+/// copies it. False when too few are left, or when the copy would nest deeper than the parser lets a type.
+fn reserve_alias(target: &Ty, depth: usize, left: &mut usize) -> bool {
+    let depth_left = (MAX_PARSE_DEPTH as usize).saturating_sub(depth);
+    reserve_type(target, TypeVars::Params(&[]), depth_left, left).is_ok()
+}
+
+fn alias_limit(name: &str) -> String {
+    format!("the type alias `{name}` exceeds the type expansion limit")
 }
 
 fn clone_env(env: &TyEnv) -> TyEnv {

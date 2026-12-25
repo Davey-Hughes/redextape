@@ -174,8 +174,8 @@ pub(crate) fn outline_kind(kind: DefKind) -> Option<SymbolKind> {
         // A `struct` lists its fields under it, by their extents.
         DefKind::RecordType => Some(SymbolKind::Struct),
         DefKind::Field => Some(SymbolKind::Field),
-        // A C `typedef` or an ML abbreviation is another name for a type, which the protocol's
-        // `TypeParameter` comes nearest to.
+        // A type alias, rxC's `typedef` and rxML's abbreviation included, is another name for a type, which
+        // the protocol's `TypeParameter` comes nearest to.
         DefKind::TypeAlias => Some(SymbolKind::TypeParameter),
         DefKind::Param | DefKind::TypeParam | DefKind::Pattern => None,
     }

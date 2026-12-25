@@ -1,0 +1,340 @@
+================================================================================
+a type alias names a type, above and below its use
+================================================================================
+
+type Pair = (Int, Int);
+let p: Pair = (1, 2);
+type Op = fn(Pair) -> List<Pair>; // a function's
+type type = Int;
+p
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (type_alias
+    (type_identifier)
+    (tuple_type
+      (type_identifier)
+      (type_identifier)))
+  (let_statement
+    (identifier)
+    (type_identifier)
+    (tuple
+      (number)
+      (number)))
+  (type_alias
+    (type_identifier)
+    (function_type
+      (type_identifier)
+      (generic_type
+        (type_identifier)
+        (type_identifier))))
+  (comment)
+  (type_alias
+    (type_identifier)
+    (type_identifier))
+  (identifier))
+
+================================================================================
+`type` is a name where no name follows it: a function, a field, a type, a method
+================================================================================
+
+fn type(x: type) -> type { x.type }
+struct type { type: Int }
+enum E { type }
+1.type()
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (identifier)
+    (parameters
+      (identifier)
+      (type_identifier))
+    (type_identifier)
+    (block
+      (field_expression
+        (identifier)
+        (identifier))))
+  (struct_declaration
+    (type_identifier)
+    (field_declaration
+      (identifier)
+      (type_identifier)))
+  (enum_declaration
+    (type_identifier)
+    (variant
+      (identifier)))
+  (method_call
+    (number)
+    (identifier)))
+
+================================================================================
+`type` as a value
+================================================================================
+
+type + 1;
+type(type);
+type.type;
+type
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (expression_statement
+    (binary_expression
+      (identifier)
+      (number)))
+  (expression_statement
+    (call_expression
+      (identifier)
+      (arguments
+        (identifier))))
+  (expression_statement
+    (field_expression
+      (identifier)
+      (identifier)))
+  (identifier))
+
+================================================================================
+`type` as a `let`'s name
+================================================================================
+
+let mut type: Int = 1;
+let type = 2;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_statement
+    (identifier)
+    (type_identifier)
+    (number))
+  (let_statement
+    (identifier)
+    (number)))
+
+================================================================================
+`type` as an assignment's target
+================================================================================
+
+type = 4;
+type += 1;
+type.x = 2;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (assignment
+    (identifier)
+    (number))
+  (assignment
+    (identifier)
+    (number))
+  (assignment
+    (field_expression
+      (identifier)
+      (identifier))
+    (number)))
+
+================================================================================
+`type` as a pattern
+================================================================================
+
+match x { type => 1, (type, 0) | [type] => 2 }
+for type in xs {}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (expression_statement
+    (match_expression
+      (identifier)
+      (match_arm
+        (identifier)
+        (number))
+      (match_arm
+        (or_pattern
+          (tuple_pattern
+            (identifier)
+            (number))
+          (list_pattern
+            (identifier)))
+        (number))))
+  (for_statement
+    (identifier)
+    (identifier)
+    (block)))
+
+================================================================================
+`type` as a parameter
+================================================================================
+
+fn f(type, b: Int) { b }
+|type| 1
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (identifier)
+    (parameters
+      (identifier)
+      (identifier)
+      (type_identifier))
+    (block
+      (identifier)))
+  (closure
+    (parameters
+      (identifier))
+    (number)))
+
+================================================================================
+`type` as a struct pattern's field
+================================================================================
+
+let P { type } = p;
+let P { type: a, .. } = p;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_statement
+    (struct_pattern
+      (type_identifier)
+      (field_pattern
+        (identifier)))
+    (identifier))
+  (let_statement
+    (struct_pattern
+      (type_identifier)
+      (field_pattern
+        (identifier)
+        (identifier))
+      (rest_pattern))
+    (identifier)))
+
+================================================================================
+`type` as a list pattern's rest
+================================================================================
+
+match xs { [a, type @ ..] => 1, [type @ ..] => 2 }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (match_expression
+    (identifier)
+    (match_arm
+      (list_pattern
+        (identifier)
+        (rest_pattern
+          (identifier)))
+      (number))
+    (match_arm
+      (list_pattern
+        (rest_pattern
+          (identifier)))
+      (number))))
+
+================================================================================
+`type` as the name before an `@`
+================================================================================
+
+let type @ (a, b) = t; match t { type @ (1 | 2) => 3 }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_statement
+    (at_pattern
+      (identifier)
+      (tuple_pattern
+        (identifier)
+        (identifier)))
+    (identifier))
+  (match_expression
+    (identifier)
+    (match_arm
+      (at_pattern
+        (identifier)
+        (parenthesized_pattern
+          (or_pattern
+            (number)
+            (number))))
+      (number))))
+
+================================================================================
+`type` as a path's type
+================================================================================
+
+match type::A { type::A => type::B(1) }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (match_expression
+    (scoped_identifier
+      (identifier)
+      (identifier))
+    (match_arm
+      (variant_pattern
+        (scoped_identifier
+          (identifier)
+          (identifier)))
+      (call_expression
+        (scoped_identifier
+          (identifier)
+          (identifier))
+        (arguments
+          (number))))))
+
+================================================================================
+`type` as a struct literal's name
+================================================================================
+
+type { x: 1 };
+let t = type { ..type };
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (expression_statement
+    (struct_expression
+      (type_identifier)
+      (field_initializer
+        (identifier)
+        (number))))
+  (let_statement
+    (identifier)
+    (struct_expression
+      (type_identifier)
+      (base_expression
+        (identifier)))))
+
+================================================================================
+`type` as a struct pattern's name
+================================================================================
+
+let type { x } = t;
+match t { type { x: 1 } => 1 }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_statement
+    (struct_pattern
+      (type_identifier)
+      (field_pattern
+        (identifier)))
+    (identifier))
+  (match_expression
+    (identifier)
+    (match_arm
+      (struct_pattern
+        (type_identifier)
+        (field_pattern
+          (identifier)
+          (number)))
+      (number))))

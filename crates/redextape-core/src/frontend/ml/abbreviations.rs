@@ -1,8 +1,8 @@
 //! `type pair = int * int`: which order a group's abbreviations resolve in, and how large each may grow.
 //!
-//! The checker reads a `Stmt::TypeAlias` before the ones after it and copies its type at every use, so
-//! both questions are settled here. **AN ABBREVIATION IS PRICED BEFORE ANYTHING COPIES IT**: `type t1 =
-//! t0 * t0 type t2 = t1 * t1 …` is short to write and doubles at each step.
+//! The checker reads rxML's `Stmt::TypeAlias`es as they come and copies each one's type at every use without
+//! pricing it, so both questions are settled here. **AN ABBREVIATION IS PRICED BEFORE ANYTHING COPIES IT**:
+//! `type t1 = t0 * t0 type t2 = t1 * t1 …` is short to write and doubles at each step.
 
 use std::collections::{HashMap, VecDeque};
 

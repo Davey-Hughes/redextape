@@ -49,9 +49,13 @@ Comments start with `//` and run to the end of the line.
 | `fn(A) -> B` | functions and closures |
 
 `Int` is a signed 64-bit integer, like Rust's `i64`: it holds whole numbers from -9223372036854775808
-to 9223372036854775807. `Nat` is an unsigned one, like `u64`, and is the type of lengths, indices and
-code points. A number like `42` can be either: it's a `Nat` where the code around it needs one, and an
-`Int` otherwise. While its type is still open, an error message calls it `{integer}`.
+to 9223372036854775807. `Nat` is an unsigned one, like `u64`, from 0 to 18446744073709551615, and is the
+type of lengths, indices and code points. A number like `42` can be either: it's a `Nat` where the code
+around it needs one, and an `Int` otherwise. While its type is still open, an error message calls it
+`{integer}`. A number too large for its type is an error.
+
+The type of `()` can't be written. Messages call it `Unit`, and no alias, `enum` or `struct` can take that
+name.
 
 The checker works types out for itself, and you can write them where you want them. A `fn` with no
 types written that does arithmetic or compares works on `Int`s, so `fn same(a, b) { a == b }` refuses
@@ -68,6 +72,32 @@ let first = |p: (Int, Int)| p.0;
 (twice(|x| x * 3, 2), id(true), first((7, 8)))
 // => (18, true, 7)
 ```
+
+`type` gives a type another name, which you can use wherever a type is written:
+
+```rust
+type Pair = (Int, Int);
+type Pairs = List<Pair>;
+
+fn total(xs: Pairs) -> Int {
+    let mut sum = 0;
+    for (a, b) in xs { sum += a * b; }
+    sum
+}
+total([(1, 2), (3, 4)])
+// => 14
+```
+
+- The two names mean the same type, so a `Pair` and an `(Int, Int)` mix freely. A type in an error message
+  or a result is shown written out, never as the alias.
+- An alias goes at the top level, above or below the code that uses it. It can name other aliases, and
+  an `enum` can mention itself through one: `type Kids = List<Tree>;`.
+- An alias takes no type parameters, its type is written out in full with no `_`, and it can't stand
+  for itself, as in `type A = List<A>;`. An alias whose written-out type is too large is refused, and so
+  is one with a built-in type's name or a name the program declares twice.
+- An alias can't build or match a value: after `type P = Point;`, write `Point { x: 1 }`, not
+  `P { x: 1 }`, and after `type O = Option<Int>;`, write `Option::None`.
+- `type` is still an ordinary name anywhere else: `let type = 1;` works.
 
 ### Operators
 
@@ -98,7 +128,14 @@ let n: Nat = 3;
 
 `let` names a value and `let mut` names one you can change. `+=`, `-=`, `*=`, `/=` and `%=` change a
 variable in place. A function's parameters can be changed without `mut`. A parameter can also be a
-tuple or struct pattern, like `|(a, b)| a + b`, and the names a pattern binds can't be changed.
+tuple or struct pattern, like `|(a, b)| a + b`, and the names a pattern binds can't be changed, so a
+pattern takes no `mut`. `let pair @ (a, b) = (3, 4);` names the whole value too, as a parameter
+`pair @ (a, b)` does.
+
+A `let` or a parameter can't be any other pattern, also after a `name @`, even one that every value fits,
+such as an enum's only variant or a range over every `Int`. `()` isn't a pattern: a parameter `_` takes one,
+and a call that gives `()` is written alone, as `f();`. A `let` with a pattern takes no type after it and no
+parentheses around it. A parameter list can't bind one name twice.
 
 ```rust
 let (a, b) = (3, 4);
@@ -117,8 +154,8 @@ above the code that uses it. A closure can't call itself.
 
 `if` is an expression when it has an `else`, and a statement when it doesn't. `while` loops on a
 condition, `for` goes over a list or a range, and `loop` repeats until a `break`. A list loop can take
-each item apart with a pattern, like `for (a, b) in pairs`, while a range loop binds one name. `break`
-and `continue` work in all three.
+each item apart with a pattern, like `for (a, b) in pairs`, while a range loop binds one name and
+takes no pattern. `break` and `continue` work in all three.
 
 ```rust
 let mut total = 0;
@@ -251,10 +288,57 @@ fn score(xs) {
 // => (1, 40, 24)
 ```
 
-A pattern can be a literal, such as `"hi"` or `-1`, a name, `_`, a tuple, a list, an enum variant, a
-struct, or several of these nested. `..` stands for the rest of a list or for the fields a struct
-pattern leaves out, and has to come last. The compiler rejects a `match` that misses a case and names
-a value it misses. It warns about an arm that can never be taken.
+A pattern can be a literal, such as `"hi"` or `-1`, a range, a name, `_`, a tuple, a list, an enum
+variant, a struct, or several of these nested. `..` stands for the rest of a list or for the fields a
+struct pattern leaves out, and has to come last. The compiler rejects a `match` that misses a case and
+names a value it misses. It warns about an arm that can never be taken.
+
+A range matches a number or a character between two literals: `0..=9` includes the `9` and `0..9` stops
+before it. Both ends are written, and a range with nothing in it is an error. `name @ pattern` binds the
+whole value to `name` when the pattern matches. `@` binds tighter than `|`, so alternatives under a name
+go in parentheses.
+
+```rust
+fn size(n: Nat) {
+    match n {
+        0 => 0,
+        small @ 1..=9 => small,
+        big @ (10 | 20) => big + 1,
+        _ => 60,
+    }
+}
+
+fn kind(c) {
+    match c {
+        'a'..='z' | 'A'..='Z' => "letter",
+        '0'..='9' => "digit",
+        _ => "other",
+    }
+}
+
+let whole @ (a, b) = (size(7), size(20));
+(whole, a + b, kind('q'), kind('7'))
+// => ((7, 21), 28, "letter", "digit")
+```
+
+Ranges can cover every `Int` or every `Nat` between them, so a `match` can do without a `_`:
+
+```rust
+fn sign(n: Int) {
+    match n {
+        -9223372036854775808..=-1 => -1,
+        0 => 0,
+        1..=9223372036854775807 => 1,
+    }
+}
+
+(sign(-7), sign(0), sign(9))
+// => (-1, 0, 1)
+```
+
+The check reads the patterns and not the type, so a `match` with `0..=9223372036854775807` alone, which
+leaves out part of either type, is told that `_` isn't covered and not which number. Ranges never cover
+`Char`, because `char(n)` makes a character of any number, also one past the last code point.
 
 `if let` and `while let` test one pattern. Put parentheses around a `&&` or `||` on the right of the
 `=`.
@@ -831,8 +915,10 @@ string literal is a level. The Turing machine allows
 
 - A `Nat` above 2,998 written in the program is refused, because its Church numeral is too deep for
   the reducer. So is a character with a code point above that, such as `'€'`. An `Int` carries its sign
-  as well, so its limit is 2,996 on either side of zero. A number that `parse_nat` or `parse_int` reads
-  has to be somewhat smaller, or the run stops.
+  as well, so its limit is 2,996 on either side of zero. A range pattern that starts at its type's smallest
+  number, or ends with `..=` at its largest, is not refused for that end, since every value passes it. A
+  number that `parse_nat` or `parse_int` reads has to be somewhat smaller than these limits, or the run
+  stops.
 - Some programs with `let mut` have no λ-term. The common case is a closure that uses a `let mut`
   variable from outside itself.
 - An rxC `for` loop is refused when its first or last clause calls a function, divides by something

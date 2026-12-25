@@ -244,7 +244,9 @@ fn write_pattern(out: &mut String, p: &Pat, tight: bool) {
             }
             out.push('"');
         }
-        other @ Pat::Ctor(Ctor::Num(_) | Ctor::Bool(_), _) => out.push_str(&crate::pattern::show(other)),
+        other @ Pat::Ctor(Ctor::Num(_) | Ctor::Range(_) | Ctor::Bool(_), _) => {
+            out.push_str(&crate::pattern::show(other));
+        }
         // Every field in declaration order, `{ x = 1; y = _ }`.
         Pat::Ctor(Ctor::Record(rec), fields) => {
             out.push('{');

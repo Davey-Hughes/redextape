@@ -19,7 +19,7 @@ use std::borrow::Borrow;
 
 use crate::ast::{
     BinOp, Block, CastTarget, Expr, FieldInit, IfLetElse, IntConstItem, MatchArm, MatchForm, Message, Param, Pattern,
-    PatternKind, Program, Stmt, TypeExpr, TypeExprKind, TypeParam, Variant,
+    PatternKind, Program, RangeEnd, RangeValue, Stmt, TypeExpr, TypeExprKind, TypeParam, Variant,
 };
 use crate::parser::Parsed;
 use crate::span::Span;
@@ -530,11 +530,12 @@ impl<'a> Printer<'a> {
             }
             self.out.push_str(" => ");
             self.expr_prec(&arm.body, 0);
-            // A braced body needs no comma, except before a pattern that opens with `(`: the parser
-            // would read `{ .. } (a, b)` as a call, so the comma keeps the output reparsing as written.
+            // A braced body needs no comma, except before a pattern that opens with `(` or `-`: the parser
+            // would read `{ .. } (a, b)` as a call and `{ .. } -1` as a subtraction, so the comma keeps the
+            // output reparsing as written.
             let braced =
                 matches!(arm.body, Expr::Block { .. } | Expr::If { .. } | Expr::Match { .. } | Expr::Loop { .. });
-            if !braced || arms.get(i + 1).is_some_and(|next| opens_with_paren(&next.pattern)) {
+            if !braced || arms.get(i + 1).is_some_and(|next| joins_a_braced_body(&next.pattern)) {
                 self.out.push(',');
             }
             self.last_end = arm.span.end;
@@ -1351,12 +1352,13 @@ impl Printer<'_> {
                     self.out.push(';');
                 }
             }
-            // Only the rxC front-end builds a `StepLoop`, only it and rxML's a `TypeAlias`, and only redextape
-            // formats; the source text is the answer that keeps this total.
-            Stmt::Error { span } | Stmt::StepLoop { span, .. } | Stmt::TypeAlias { span, .. } => {
+            // Only the rxC front-end builds a `StepLoop`, and only redextape formats; its source text is the
+            // answer that keeps this total.
+            Stmt::Error { span } | Stmt::StepLoop { span, .. } => {
                 let text = self.src.get(span.start..span.end).unwrap_or("");
                 self.out.push_str(text);
             }
+            Stmt::TypeAlias { name, target, .. } => self.type_alias(name, target),
             Stmt::For { var, start, end, inclusive, body, .. } => {
                 self.out.push_str("for ");
                 self.out.push_str(&var.name);
@@ -1388,6 +1390,11 @@ impl Printer<'_> {
             // Only the rxC front-end builds one, and C is not formatted: written as C declares it.
             Stmt::IntConsts { name, items, .. } => self.int_consts(name.as_ref().map(|(n, _)| n.as_str()), items),
         }
+    }
+
+    fn type_alias(&mut self, name: &str, target: &TypeExpr) {
+        type_alias(&mut self.out, name, target);
+        self.out.push(';');
     }
 
     /// An rxC `enum` as C declares it, each enumerator with its value.
@@ -1573,6 +1580,14 @@ fn type_params(out: &mut String, params: &[TypeParam]) {
     out.push('>');
 }
 
+/// A type alias without its `;`, as hover shows it too: `type Pair = (Int, Int)`.
+pub(crate) fn type_alias(out: &mut String, name: &str, target: &TypeExpr) {
+    out.push_str("type ");
+    out.push_str(name);
+    out.push_str(" = ");
+    type_expr(out, target);
+}
+
 /// A written type, on one line: `List<Nat>`, `(Nat, Bool)`, `fn(Nat) -> Nat`, `_`. A grouping `(T)`
 /// left no node, so it prints `T`. Recursive, bounded by the parser's `MAX_PARSE_DEPTH`.
 fn type_expr(out: &mut String, ty: &TypeExpr) {
@@ -1616,7 +1631,7 @@ fn pattern(out: &mut String, p: &Pattern) {
         PatternKind::Wildcard => out.push('_'),
         PatternKind::Binding(name) | PatternKind::IntConst { name, .. } => out.push_str(name),
         PatternKind::Nat(value) => out.push_str(&value.to_string()),
-        PatternKind::Int(value) => out.push_str(&value.to_string()),
+        PatternKind::Int(value) => negative(out, *value),
         PatternKind::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
         PatternKind::Char(value) => {
             out.push('\'');
@@ -1689,13 +1704,52 @@ fn pattern(out: &mut String, p: &Pattern) {
                 }
             }
         }
-        // Only rxML writes one; redextape's printer prints it as rxML spells it.
+        PatternKind::Range { start, end, inclusive } => range(out, *start, *end, *inclusive),
+        // rxML's `p as x` has no formatter, and prints as redextape writes the same pattern. `@` binds
+        // tighter than `|`, so alternatives under it keep their parens.
         PatternKind::As { pattern: inner, name, .. } => {
-            pattern(out, inner);
-            out.push_str(" as ");
             out.push_str(name);
+            out.push_str(" @ ");
+            if matches!(inner.kind, PatternKind::Or(_)) {
+                pattern_parts(out, '(', ')', std::slice::from_ref(inner));
+            } else {
+                pattern(out, inner);
+            }
         }
     }
+}
+
+/// A range pattern, unspaced.
+fn range(out: &mut String, start: RangeEnd, end: RangeEnd, inclusive: bool) {
+    range_end(out, start);
+    out.push_str(if inclusive { "..=" } else { ".." });
+    range_end(out, end);
+}
+
+/// A number a pattern writes after a `-`. `-0` keeps its sign, which makes the pattern an `Int`.
+fn negative(out: &mut String, value: i64) {
+    out.push_str(if value == 0 { "-" } else { "" });
+    out.push_str(&value.to_string());
+}
+
+/// An end of a range pattern.
+fn range_end(out: &mut String, end: RangeEnd) {
+    match end.value {
+        RangeValue::Nat(value) => out.push_str(&value.to_string()),
+        RangeValue::Int(value) => negative(out, value),
+        RangeValue::Char(value) => {
+            out.push('\'');
+            crate::escape::write_code(out, u64::from(value), '\'');
+            out.push('\'');
+        }
+    }
+}
+
+/// `p` as the printer writes it, for a message that names a pattern.
+pub(crate) fn pattern_text(p: &Pattern) -> String {
+    let mut out = String::new();
+    pattern(&mut out, p);
+    out
 }
 
 /// Patterns between `open` and `close`, `", "`-separated, inline.
@@ -1727,19 +1781,20 @@ fn param_list(out: &mut String, params: &[Param]) {
     }
 }
 
-/// Whether `p` prints starting with `(`: a tuple, or alternatives whose first one does or is itself
-/// alternatives, which print parenthesized.
-fn opens_with_paren(p: &Pattern) -> bool {
+/// Whether `p` prints starting with a `(` or a `-`, which right after a braced body read as a call of it
+/// or a subtraction from it: a tuple, a negative number or start of a range, or alternatives whose first
+/// one does or is itself alternatives, which print parenthesized. A `name @` opens with its name.
+fn joins_a_braced_body(p: &Pattern) -> bool {
     let mut p = p;
     loop {
         match &p.kind {
-            PatternKind::Tuple(_) => return true,
+            PatternKind::Tuple(_) | PatternKind::Int(_) => return true,
+            PatternKind::Range { start, .. } => return matches!(start.value, RangeValue::Int(_)),
             PatternKind::Or(alternatives) => match alternatives.first() {
                 Some(first) if matches!(first.kind, PatternKind::Or(_)) => return true,
                 Some(first) => p = first,
                 None => return false,
             },
-            PatternKind::As { pattern, .. } => p = pattern,
             _ => return false,
         }
     }
@@ -2055,7 +2110,7 @@ mod tests {
         "let mut s = 0; for (a, b) in [(1, 2)] { s += a * b; } s",
         "struct Point { x: Nat, y: Nat } fn norm(Point { x, y }: Point) -> Nat { x * x + y * y } norm(Point { x: 3, y: 4 })",
         "struct Point { x: Nat, y: Nat } let f = |Point { x, y }| x + y; f(Point { x: 1, y: 2 })",
-        "fn pick((a, b), a) { a + b } pick((1, 2), 5)",
+        "fn pick((a, b), c) { a + b + c } pick((1, 2), 5)",
         "struct Point { x: Nat, y: Nat } let mut s = 0; for Point { x: a, .. } in [Point { x: 1, y: 2 }] { s += a; } s",
     ];
 
@@ -2066,6 +2121,54 @@ mod tests {
             assert_eq!(f(&once), once, "{src}");
             assert_eq!(unspanned(&once), unspanned(src), "the printed tree is the written one: {src}");
         }
+    }
+
+    /// `name @ pattern` in every place a pattern stands, and ranges of each kind.
+    const AT_AND_RANGE_SOURCES: &[&str] = &[
+        "match x { n @ 5 => n, m @ (1 | 2) => m, a @ b @ _ => a }",
+        "match x { 0..=9 => 1, 10..20 => 2, -5..=-1 => 3, -9223372036854775808..0 => 4, _ => 5 }",
+        "match x { -0 => 1, n @ -0 => n, -0..=-0 | (-1 | -0) => 2, _ => 3 }",
+        "match c { 'a'..='z' | '_' => 1, '\\0'..'\\n' => 2, '\\''..='\\\\' => 3, _ => 4 }",
+        "match xs { all @ [f @ 5..=9, rest @ ..] => f, [_, x @ (1 | 2 | 7..9)] => x, _ => 0 }",
+        "struct P { x: Int } match p { P { x: x @ 5 } => x, q @ P { .. } => q.x }",
+        "let p @ (a, b) = (1, 2); let f = |q @ (c, d)| c; fn g(r @ (e, _): (Int, Int), h @ _) { e } p.0",
+        "for e @ (i, j) in [(1, 2)] { e; } while let [x @ 0..=9, r @ ..] = xs { xs = r; } if let n @ 1..3 = 1 { n } else { 0 }",
+    ];
+
+    #[test]
+    fn at_and_range_patterns_print_as_written_and_print_again_unchanged() {
+        for src in AT_AND_RANGE_SOURCES {
+            let once = f(src);
+            assert_eq!(f(&once), once, "{src}");
+            assert_eq!(unspanned(&once), unspanned(src), "the printed tree is the written one: {src}");
+        }
+        assert_eq!(
+            p("match x { n@5=>n, m  @  ( 1|2 ) => m, k @ ((3)) => k, 0 ..= 9 => 1, - 5 .. - 0 => 0 }"),
+            "match x {\n    n @ 5 => n,\n    m @ (1 | 2) => m,\n    k @ 3 => k,\n    0..=9 => 1,\n    -5..-0 => 0,\n}"
+        );
+    }
+
+    /// A `-` after a braced body would subtract from it, so the comma stays before a negative number and a
+    /// range that starts at one.
+    #[test]
+    fn a_braced_arm_keeps_its_comma_before_a_minus() {
+        for next in ["-1", "-0", "-5..=-1", "-0..3", "-1 | 2"] {
+            let src = format!("match t {{\n    0 => {{\n        1\n    }},\n    {next} => 2,\n    _ => 3,\n}}\n");
+            assert_eq!(f(&src), src);
+        }
+        for next in ["n @ -1", "0..=9", "1 | -1"] {
+            let src = format!("match t {{\n    0 => {{\n        1\n    }}\n    {next} => 2,\n    _ => 3,\n}}\n");
+            assert_eq!(f(&src), src);
+        }
+    }
+
+    /// `n @ (a, b)` opens with a name, so the braced arm before it needs no comma to end at.
+    #[test]
+    fn a_braced_arm_drops_its_comma_before_a_named_pattern() {
+        assert_eq!(
+            f("match t { (0, _) => { 1 }, n @ (a, b) => 2 }"),
+            "match t {\n    (0, _) => {\n        1\n    }\n    n @ (a, b) => 2,\n}\n"
+        );
     }
 
     /// Sabotage: printing every field as `name: pattern` spells `Point { x, y }` as `Point { x: x, y: y }`.

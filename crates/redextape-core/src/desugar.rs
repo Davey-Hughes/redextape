@@ -61,7 +61,8 @@
 //! around the whole program under their `$` names.
 
 use crate::ast::{
-    self, Block, Expr, FieldInit, FieldPat, MatchArm, MatchForm, Param, Pattern, PatternKind, Program, Stmt, fn_run_at,
+    self, Block, Expr, FieldInit, FieldPat, MatchArm, MatchForm, Param, Pattern, PatternKind, Program, RangeEnd,
+    RangeValue, Stmt, fn_run_at,
 };
 use crate::core::{BinOp, Core, NodeGen, NodeId, Shape};
 use crate::language::Language;
@@ -5025,8 +5026,16 @@ enum Check {
     NonEmpty,
     True,
     False,
-    Nat(u64),
-    Int(i64),
+    Nat(Side, u64),
+    Int(Side, i64),
+}
+
+/// Which values a test against a number passes: that number, or, for a range pattern's low or high end, it
+/// and every number above or below it.
+enum Side {
+    Is,
+    Low,
+    High,
 }
 
 enum Test<'a> {
@@ -5060,7 +5069,7 @@ impl Default for Plan<'_> {
 
 /// Does `p` test anything, or does every value of its type match it? A variant of a one-variant
 /// `enum` tests only its fields.
-fn refutable(p: &Pattern) -> bool {
+fn refutable(p: &Pattern, types: &NodeTypes) -> bool {
     match &p.kind {
         PatternKind::Wildcard | PatternKind::Binding(_) => false,
         PatternKind::Nat(_)
@@ -5069,15 +5078,47 @@ fn refutable(p: &Pattern) -> bool {
         | PatternKind::Bool(_)
         | PatternKind::Char(_)
         | PatternKind::Str(_) => true,
-        PatternKind::Tuple(parts) => parts.iter().any(refutable),
-        PatternKind::Record { fields, .. } => fields.iter().any(|f| refutable(&f.pattern)),
+        PatternKind::Range { start, end, inclusive } => range_refutable(*start, *end, *inclusive, types),
+        PatternKind::Tuple(parts) => parts.iter().any(|q| refutable(q, types)),
+        PatternKind::Record { fields, .. } => fields.iter().any(|f| refutable(&f.pattern, types)),
         PatternKind::List { items, tail } => tail.is_none() || !items.is_empty(),
-        PatternKind::Or(alternatives) => alternatives.iter().all(refutable),
+        PatternKind::Or(alternatives) => alternatives.iter().all(|q| refutable(q, types)),
         PatternKind::Variant { ty, fields, .. } => {
-            !single_variant(ty) || fields.as_deref().unwrap_or_default().iter().any(refutable)
+            !single_variant(ty) || fields.as_deref().unwrap_or_default().iter().any(|q| refutable(q, types))
         }
-        PatternKind::As { pattern, .. } => refutable(pattern),
+        PatternKind::As { pattern, .. } => refutable(pattern, types),
     }
+}
+
+/// Did inference type the unsigned literal a pattern writes at `span` a `Nat`? It is an `Int` otherwise.
+fn is_nat_literal(span: Span, types: &NodeTypes) -> bool {
+    types.get(&(span, TypedSite::Literal)) == Some(&Ty::Nat)
+}
+
+/// The checks a range pattern makes, `lo <= x` then `x <= hi`, each left out where every value of the
+/// range's type passes it. λ and the unary machine cannot hold the largest literals, so they run a match
+/// whose ranges cover `Int` or `Nat` only because its outer ends are not compared.
+fn range_checks(start: RangeEnd, end: RangeEnd, inclusive: bool, types: &NodeTypes) -> [Option<Check>; 2] {
+    let unsigned = [start, end].iter().all(|end| match end.value {
+        RangeValue::Nat(_) => is_nat_literal(end.span, types),
+        RangeValue::Int(_) => false,
+        RangeValue::Char(_) => true,
+    });
+    let (lo, hi) = (start.position(), end.position() - i128::from(!inclusive));
+    if unsigned {
+        let [lo, hi] = [lo, hi].map(|n| u64::try_from(n).unwrap_or(u64::MAX));
+        [(lo > 0).then_some(Check::Nat(Side::Low, lo)), (hi < u64::MAX).then_some(Check::Nat(Side::High, hi))]
+    } else {
+        // Only an ill-typed pattern has an end above `i64::MAX` here.
+        let [lo, hi] = [lo, hi].map(|n| i64::try_from(n).unwrap_or(i64::MAX));
+        [(lo > i64::MIN).then_some(Check::Int(Side::Low, lo)), (hi < i64::MAX).then_some(Check::Int(Side::High, hi))]
+    }
+}
+
+/// `refutable` for a range pattern, out of its frame, which nested patterns stack once per level.
+#[inline(never)]
+fn range_refutable(start: RangeEnd, end: RangeEnd, inclusive: bool, types: &NodeTypes) -> bool {
+    range_checks(start, end, inclusive, types).iter().any(Option::is_some)
 }
 
 /// A record pattern's written fields, each with its place in the declaration, in declaration order. A
@@ -5117,34 +5158,51 @@ impl<'a> Plan<'a> {
         out.push(Test::Check(check, at, span));
     }
 
+    /// `test` for a range pattern, out of its frame as `range_refutable` is out of `refutable`'s.
+    #[inline(never)]
+    fn test_range(
+        &mut self,
+        [start, end]: [RangeEnd; 2],
+        inclusive: bool,
+        at: usize,
+        span: Span,
+        types: &NodeTypes,
+        out: &mut Vec<Test<'a>>,
+    ) {
+        for check in range_checks(start, end, inclusive, types).into_iter().flatten() {
+            self.check(check, at, span, out);
+        }
+    }
+
     /// The tests `p` makes of the value read at `at`. Recursion is per nested pattern, which the
     /// parser bounds; a list's items are iterated.
     fn test(&mut self, p: &'a Pattern, at: usize, types: &NodeTypes, out: &mut Vec<Test<'a>>) {
         match &p.kind {
             PatternKind::Wildcard | PatternKind::Binding(_) => {}
-            PatternKind::Nat(n) => {
-                let check = if types.get(&(p.span, TypedSite::Literal)) == Some(&Ty::Nat) {
-                    Check::Nat(*n)
-                } else {
-                    Check::Int(n.cast_signed())
-                };
-                self.check(check, at, p.span, out);
+            PatternKind::Nat(n) if is_nat_literal(p.span, types) => {
+                self.check(Check::Nat(Side::Is, *n), at, p.span, out);
             }
-            PatternKind::Int(n) | PatternKind::IntConst { value: n, .. } => self.check(Check::Int(*n), at, p.span, out),
-            PatternKind::Char(c) => self.check(Check::Nat(u64::from(*c)), at, p.span, out),
+            PatternKind::Nat(n) => self.check(Check::Int(Side::Is, n.cast_signed()), at, p.span, out),
+            PatternKind::Int(n) | PatternKind::IntConst { value: n, .. } => {
+                self.check(Check::Int(Side::Is, *n), at, p.span, out);
+            }
+            PatternKind::Char(c) => self.check(Check::Nat(Side::Is, u64::from(*c)), at, p.span, out),
             PatternKind::Bool(b) => self.check(if *b { Check::True } else { Check::False }, at, p.span, out),
+            PatternKind::Range { start, end, inclusive } => {
+                self.test_range([*start, *end], *inclusive, at, p.span, types, out);
+            }
             PatternKind::Str(chars) => {
                 self.read(at);
                 out.push(Test::Str(at, chars, p.span));
             }
             PatternKind::Tuple(parts) => {
-                let Some(last) = parts.iter().rposition(refutable) else { return };
+                let Some(last) = parts.iter().rposition(|q| refutable(q, types)) else { return };
                 let mut cur = at;
                 for (i, part) in parts.iter().enumerate().take(last + 1) {
                     if i > 0 {
                         cur = self.child(cur, "$tail", part.span);
                     }
-                    if refutable(part) {
+                    if refutable(part, types) {
                         let head = self.child(cur, "$head", part.span);
                         self.test(part, head, types, out);
                     }
@@ -5152,7 +5210,7 @@ impl<'a> Plan<'a> {
             }
             PatternKind::Record { name, fields, .. } => {
                 let slots = record_slots(name, fields);
-                let Some(last) = slots.iter().rposition(|(_, field)| refutable(field)) else { return };
+                let Some(last) = slots.iter().rposition(|(_, field)| refutable(field, types)) else { return };
                 let mut cur = at;
                 let mut place = 0;
                 for &(k, field) in slots.iter().take(last + 1) {
@@ -5160,7 +5218,7 @@ impl<'a> Plan<'a> {
                         cur = self.child(cur, "$tail", field.span);
                         place += 1;
                     }
-                    if refutable(field) {
+                    if refutable(field, types) {
                         let head = self.child(cur, "$head", field.span);
                         self.test(field, head, types, out);
                     }
@@ -5173,7 +5231,7 @@ impl<'a> Plan<'a> {
                         cur = self.child(cur, "$tail", item.span);
                     }
                     self.check(Check::NonEmpty, cur, item.span, out);
-                    if refutable(item) {
+                    if refutable(item, types) {
                         let head = self.child(cur, "$head", item.span);
                         self.test(item, head, types, out);
                     }
@@ -5191,21 +5249,21 @@ impl<'a> Plan<'a> {
                 if !single_variant(ty) {
                     let tag = variant_of(ty, variant).map_or(u64::MAX, |(tag, _)| tag);
                     let head = self.child(at, "$head", path);
-                    self.check(Check::Nat(tag), head, path, out);
+                    self.check(Check::Nat(Side::Is, tag), head, path, out);
                 }
                 let fields = fields.as_deref().unwrap_or_default();
-                let Some(last) = fields.iter().rposition(refutable) else { return };
+                let Some(last) = fields.iter().rposition(|q| refutable(q, types)) else { return };
                 let mut cur = at;
                 for field in fields.iter().take(last + 1) {
                     cur = self.child(cur, "$tail", field.span);
-                    if refutable(field) {
+                    if refutable(field, types) {
                         let head = self.child(cur, "$head", field.span);
                         self.test(field, head, types, out);
                     }
                 }
             }
             PatternKind::Or(alternatives) => {
-                if !refutable(p) {
+                if !refutable(p, types) {
                     return;
                 }
                 let tests = alternatives
@@ -5236,6 +5294,7 @@ impl<'a> Plan<'a> {
             | PatternKind::IntConst { .. }
             | PatternKind::Bool(_)
             | PatternKind::Char(_)
+            | PatternKind::Range { .. }
             | PatternKind::Str(_) => {}
             PatternKind::Tuple(parts) => self.bind_parts(parts, at, types, out),
             PatternKind::Record { name, fields, .. } => {
@@ -5287,11 +5346,17 @@ impl<'a> Plan<'a> {
                 }
             }
             PatternKind::Or(alternatives) => self.bind_alternatives(alternatives, at, p.span, types, out),
-            // The pattern's names, then the name for the whole value, as the pattern writes them.
+            // The pattern's names and the name for the whole value, as the pattern writes them.
             PatternKind::As { pattern, name, name_span } => {
-                self.binds(pattern, at, types, out);
                 self.read(at);
-                out.push((name.as_str(), at, *name_span));
+                let first = Pattern::name_comes_first(*name_span, pattern);
+                if first {
+                    out.push((name.as_str(), at, *name_span));
+                }
+                self.binds(pattern, at, types, out);
+                if !first {
+                    out.push((name.as_str(), at, *name_span));
+                }
             }
         }
     }
@@ -5483,13 +5548,13 @@ impl<'g, 'p, 't> Emit<'g, 'p, 't> {
                         Check::NonEmpty => (self.call("$is_empty", value, *span), true),
                         Check::True => (value, false),
                         Check::False => (value, true),
-                        Check::Nat(n) => {
+                        Check::Nat(side, n) => {
                             let k = Core::Nat(self.at(*span), *n);
-                            (Core::BinOp(self.at(*span), BinOp::Eq, Box::new(value), Box::new(k)), false)
+                            (self.compare(side, [BinOp::Eq, BinOp::Le], value, k, *span), false)
                         }
-                        Check::Int(n) => {
+                        Check::Int(side, n) => {
                             let k = Core::Int(self.at(*span), *n);
-                            (Core::BinOp(self.at(*span), BinOp::IEq, Box::new(value), Box::new(k)), false)
+                            (self.compare(side, [BinOp::IEq, BinOp::ILe], value, k, *span), false)
                         }
                     };
                     steps.push(Step::Check(cond, negated, *span));
@@ -5542,6 +5607,16 @@ impl<'g, 'p, 't> Emit<'g, 'p, 't> {
                 }
             }
         }
+    }
+
+    /// Whether `value` is on `side` of the literal `k`, by one of its type's `==` and `<=`.
+    fn compare(&mut self, side: &Side, [eq, le]: [BinOp; 2], value: Core, k: Core, span: Span) -> Core {
+        let (op, l, r) = match side {
+            Side::Is => (eq, value, k),
+            Side::Low => (le, k, value),
+            Side::High => (le, value, k),
+        };
+        Core::BinOp(self.at(span), op, Box::new(l), Box::new(r))
     }
 
     /// A `let` per name, in the order the pattern writes them.
@@ -5672,6 +5747,56 @@ mod tests {
         };
         let (short, long) = (ctl_nodes_for(chain(700)), ctl_nodes_for(chain(1400)));
         assert!(long < 3 * short, "700 links: {short} expressions worked out, 1,400 links: {long}");
+    }
+
+    /// The `Le`s and `ILe`s in `src`'s lowering, each with the literal it compares with.
+    fn range_ends(src: &str) -> Vec<(BinOp, i128)> {
+        let core = core_of(src);
+        let mut ends = Vec::new();
+        let mut work = vec![&core];
+        while let Some(node) = work.pop() {
+            if let Core::BinOp(_, op @ (BinOp::Le | BinOp::ILe), l, r) = node {
+                for side in [l, r] {
+                    match **side {
+                        Core::Nat(_, n) => ends.push((*op, i128::from(n))),
+                        Core::Int(_, n) => ends.push((*op, i128::from(n))),
+                        _ => {}
+                    }
+                }
+            }
+            node.for_each_child(&mut |child| work.push(child));
+        }
+        ends.sort_unstable_by_key(|&(_, n)| n);
+        ends
+    }
+
+    /// An end that every value of the range's type is on the right side of makes no comparison: λ refuses
+    /// a literal that large, and the unary machine overflows on it. The `_` keeps the range from being an
+    /// exhaustive match's last arm, which is tested by nothing.
+    #[test]
+    fn an_end_the_type_guarantees_is_not_compared() {
+        let ends = |ty: &str, range: &str| {
+            range_ends(&format!("fn f(x: {ty}) {{ match x {{ {range} if x == x => 1, _ => 2 }} }} 0"))
+        };
+        assert_eq!(ends("Nat", "0..=9"), [(BinOp::Le, 9)]);
+        assert_eq!(ends("Nat", "10..=18446744073709551615"), [(BinOp::Le, 10)]);
+        assert_eq!(ends("Nat", "0..=18446744073709551615"), []);
+        assert_eq!(ends("Nat", "10..20"), [(BinOp::Le, 10), (BinOp::Le, 19)]);
+        assert_eq!(ends("Int", "0..=9"), [(BinOp::ILe, 0), (BinOp::ILe, 9)]);
+        assert_eq!(ends("Int", "-9223372036854775808..=-1"), [(BinOp::ILe, -1)]);
+        assert_eq!(ends("Int", "1..=9223372036854775807"), [(BinOp::ILe, 1)]);
+        assert_eq!(ends("Int", "-9223372036854775808..=9223372036854775807"), []);
+        assert_eq!(ends("Char", "'\\0'..='z'"), [(BinOp::Le, 122)]);
+        assert_eq!(ends("Char", "'a'..'z'"), [(BinOp::Le, 97), (BinOp::Le, 121)]);
+    }
+
+    /// A range that tests nothing is read by nothing: the part beside it decides, as after a `_`.
+    #[test]
+    fn a_range_of_every_value_lowers_as_a_blank_does() {
+        let lowered = |p: &str| {
+            core_of(&format!("fn f(t: (Nat, Bool)) {{ match t {{ ({p}, true) => 1, _ => 2 }} }} f((3, true))"))
+        };
+        assert_eq!(format!("{:?}", lowered("0..=18446744073709551615")), format!("{:?}", lowered("_")));
     }
 
     /// The same for a nest of blocks, each a `let` whose value is the next block, around a `return`.

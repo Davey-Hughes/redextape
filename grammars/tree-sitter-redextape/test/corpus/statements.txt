@@ -952,3 +952,63 @@ f([1])
     (arguments
       (list
         (number)))))
+
+================================================================================
+a name before the pattern of a let, a for and a parameter
+================================================================================
+
+let p @ (a, b) = t;
+let q @ Point { x, .. } = p;
+for e @ (i, j) in pairs { s += i; }
+fn f(n @ (c, _): T) { c }
+|r @ (d, e)| d
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_statement
+    (at_pattern
+      (identifier)
+      (tuple_pattern
+        (identifier)
+        (identifier)))
+    (identifier))
+  (let_statement
+    (at_pattern
+      (identifier)
+      (struct_pattern
+        (type_identifier)
+        (field_pattern
+          (identifier))
+        (rest_pattern)))
+    (identifier))
+  (for_statement
+    (at_pattern
+      (identifier)
+      (tuple_pattern
+        (identifier)
+        (identifier)))
+    (identifier)
+    (block
+      (assignment
+        (identifier)
+        (identifier))))
+  (function_definition
+    (identifier)
+    (parameters
+      (at_pattern
+        (identifier)
+        (tuple_pattern
+          (identifier)
+          (identifier)))
+      (type_identifier))
+    (block
+      (identifier)))
+  (closure
+    (parameters
+      (at_pattern
+        (identifier)
+        (tuple_pattern
+          (identifier)
+          (identifier))))
+    (identifier)))

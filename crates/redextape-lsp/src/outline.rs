@@ -109,7 +109,9 @@ pub(crate) fn outline(nav: &NameIndex, text: &str) -> Vec<OutlineNode> {
             // that ever pushes anything here) can even offer. On `.rxt` it never occurs anyway,
             // per `consecutive_lets_are_siblings`'s doc: a name always lies past its own `let `/
             // `fn ` keyword, so `end == o.span.start` is unreachable and `<` would read identically.
-            if end <= o.span.start {
+            //
+            // The names one `let` pattern binds share its statement as their extent, and none holds another.
+            if end <= o.span.start || o.extent() == Some(node.range) {
                 attach(&mut open, &mut roots, node);
             } else {
                 open.push((end, node));
@@ -248,6 +250,21 @@ mod tests {
         assert_eq!(shape(&outline(&nav, src)), "a b");
     }
 
+    /// Every name one `let` pattern binds has the statement as its extent, and they are siblings, in the block
+    /// that holds the `let`. A `let` inside the value still nests, under the last of them.
+    #[test]
+    fn the_names_of_one_let_pattern_are_siblings() {
+        for (src, want) in [
+            ("let (a, (b, c)) = (1, (2, 3)); let d = 4;", "a b c d"),
+            ("let whole @ (a, _) = (1, 2);", "whole a"),
+            ("fn f(t) { let (a, b) = t; a + b } let (g, h) = (1, 2);", "f[a b] g h"),
+            ("let (a, b) = { let c = 1; (c, c) }; let d = 4;", "a b[c] d"),
+        ] {
+            let nav = nav_rxt(src).expect("within the token cap");
+            assert_eq!(shape(&outline(&nav, src)), want, "{src}");
+        }
+    }
+
     /// A `fn` run is a scoping unit and not a nesting one: `a` and `b` see each other, and neither
     /// contains the other.
     #[test]
@@ -294,6 +311,7 @@ mod tests {
         for src in [
             "fn f(a) {\n  let x = 1;\n  x\n}\nlet y = 2;\ny",
             "let g = { let y = 1; y };",
+            "let p @ (a, b) = { let y = (1, 2); y };",
             "fn a(n) { b(n) } fn b(n) { a(n) } 0",
         ] {
             let nav = nav_rxt(src).expect("within the token cap");

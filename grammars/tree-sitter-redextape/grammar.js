@@ -44,6 +44,13 @@ function expressionRules(head) {
   return head ? Object.fromEntries(Object.entries(rules).map(([name, rule]) => [`_head_${name}`, rule])) : rules
 }
 
+// `type` is a keyword only before a name (`lexer.rs` decides it there), but `word` reads it as one wherever
+// a `type_alias` can also stand. Each rule a statement can start with, or that a parser state shares with
+// one, takes the keyword back as the name it is.
+const typeAs = rule => alias('type', rule)
+const name = $ => choice($.identifier, typeAs($.identifier))
+const typeName = $ => choice(alias($.identifier, $.type_identifier), typeAs($.type_identifier))
+
 module.exports = grammar({
   name: 'redextape',
 
@@ -86,15 +93,16 @@ module.exports = grammar({
       $.expression_statement,
       $.assert_statement,
       $.enum_declaration,
+      $.type_alias,
     ),
 
-    // A tuple or struct pattern takes no `mut`: `parse_let_tuple` refuses `let mut (a, b)` and
-    // `parse_let_struct` `let mut Point { x, y }`.
+    // A pattern takes no `mut`: `parse_let_tuple` refuses `let mut (a, b)`, `parse_let_struct`
+    // `let mut Point { x, y }` and `parse_let_named` `let mut n @ (a, b)`.
     let_statement: $ => seq(
       'let',
       choice(
-        seq(optional('mut'), field('name', $.identifier), optional(seq(':', field('type', $._type)))),
-        field('pattern', choice($.tuple_pattern, $.struct_pattern)),
+        seq(optional('mut'), field('name', name($)), optional(seq(':', field('type', $._type)))),
+        field('pattern', choice($.tuple_pattern, $.struct_pattern, $.at_pattern)),
       ),
       '=',
       field('value', $._expression),
@@ -119,7 +127,7 @@ module.exports = grammar({
 
     // `_` is an identifier here as in the lexer, so it needs no rule of its own.
     _pattern_atom: $ => choice(
-      $.identifier,
+      name($),
       $.number,
       $.negative_number,
       $.boolean,
@@ -130,15 +138,27 @@ module.exports = grammar({
       $.parenthesized_pattern,
       $.variant_pattern,
       $.struct_pattern,
+      $.range_pattern,
+      $.at_pattern,
     ),
 
     negative_number: $ => seq('-', $.number),
+
+    // `0..=9`, both ends written. `parse_range_rest`, not this grammar, refuses an empty range and a number
+    // with a character.
+    range_pattern: $ => seq(field('start', $._range_end), choice('..', '..='), field('end', $._range_end)),
+
+    _range_end: $ => choice($.number, $.negative_number, $.char),
+
+    // `name @ p` binds the whole value beside what `p` does, and takes one atom, since `@` binds tighter
+    // than `|`. `parse_pattern_name` refuses `_ @ p`.
+    at_pattern: $ => seq(field('name', name($)), '@', field('pattern', $._pattern_atom)),
 
     // `Name { field, field: pattern, .. }`, as `record_pattern_fields` reads it: a trailing comma may
     // follow a field, and `..` comes last. The name takes `struct_expression`'s capture. A name with
     // `@` before the `..` is a list's rest, which this grammar, wider, also takes here.
     struct_pattern: $ => seq(
-      field('name', alias($.identifier, $.type_identifier)),
+      field('name', typeName($)),
       '{',
       optional(choice(
         seq($.field_pattern, repeat(seq(',', $.field_pattern)), optional(seq(',', optional($.rest_pattern)))),
@@ -148,15 +168,16 @@ module.exports = grammar({
     ),
 
     // `name`, which binds the field's value to its own name, or `name: pattern`.
-    field_pattern: $ => seq(field('name', $.identifier), optional(seq(':', field('pattern', $._pattern)))),
+    field_pattern: $ => seq(field('name', name($)), optional(seq(':', field('pattern', $._pattern)))),
 
     // A parameter's pattern, as `parse_param` reads one: no top-level `|`, which in a closure's list is
-    // the `|` that closes it.
+    // the `|` that closes it. What stands under an `@` is `parse_param`'s to refuse.
     _param_pattern: $ => choice(
-      $.identifier,
+      name($),
       $.tuple_pattern,
       $.parenthesized_pattern,
       $.struct_pattern,
+      $.at_pattern,
     ),
 
     // `Type::Variant`, or `Type::Variant(p, …)` with at least one field and a trailing comma allowed, as
@@ -181,7 +202,7 @@ module.exports = grammar({
     ),
 
     // `..`, or `name @ ..` binding the rest of the list.
-    rest_pattern: $ => choice('..', seq(field('name', $.identifier), '@', '..')),
+    rest_pattern: $ => choice('..', seq(field('name', name($)), '@', '..')),
 
     function_definition: $ => seq(
       'fn',
@@ -224,6 +245,10 @@ module.exports = grammar({
 
     field_declaration: $ => seq(field('name', $.identifier), ':', field('type', $._type)),
 
+    // `type Name = T;`, as `parse_type_alias` reads it: no type parameters, and the `;` required. Whether it
+    // stands at the top level and names a type of its own is the type checker's question.
+    type_alias: $ => seq('type', field('name', $._type_identifier), '=', field('type', $._type), ';'),
+
     while_statement: $ => seq(
       'while',
       field('condition', choice($._head_expression, $.let_condition)),
@@ -248,7 +273,7 @@ module.exports = grammar({
     // A path target is `root.field…`, field names only: `parse_assign` refuses a tuple part, which this
     // grammar, wider, takes as a `field_expression` like any other.
     assignment: $ => seq(
-      field('target', choice($.identifier, $.field_expression)),
+      field('target', choice(name($), $.field_expression)),
       choice('=', '+=', '-=', '*=', '/=', '%='),
       field('value', $._expression),
       ';',
@@ -328,7 +353,7 @@ module.exports = grammar({
       $.tuple,
       $.block,
       $.scoped_identifier,
-      $.identifier,
+      name($),
       $.number,
       $.boolean,
       $.string,
@@ -453,11 +478,11 @@ module.exports = grammar({
 
     // `Type::Variant`, as `parse_path` reads it: exactly two segments, no type arguments. Called, it is a
     // `call_expression` whose function is this node.
-    scoped_identifier: $ => seq(field('type', $.identifier), '::', field('name', $.identifier)),
+    scoped_identifier: $ => seq(field('type', name($)), '::', field('name', $.identifier)),
 
     // A brace after a name starts a literal outside the restricted head grammar.
     struct_expression: $ => prec(1, seq(
-      field('name', alias($.identifier, $.type_identifier)),
+      field('name', typeName($)),
       '{',
       optional(choice(
         seq($.field_initializer, repeat(seq(',', $.field_initializer)), optional(seq(',', optional($.base_expression)))),

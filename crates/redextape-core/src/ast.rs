@@ -265,8 +265,9 @@ pub enum Stmt {
         items: Vec<IntConstItem>,
         span: Span,
     },
-    /// `name` stands for `target` wherever a type is written: rxC's `typedef target name;` and rxML's
-    /// `type name = target`. A compile-time declaration of the top level, which lowers to nothing.
+    /// A type alias: redextape's `type name = target;`, rxC's `typedef target name;` and rxML's
+    /// `type name = target`. `name` stands for `target` wherever a type is written. A compile-time
+    /// declaration of the top level, which lowers to nothing.
     TypeAlias {
         name: String,
         name_span: Span,
@@ -596,12 +597,47 @@ pub enum PatternKind {
         name: String,
         value: i64,
     },
-    /// rxML's `p as x`: the value matches `pattern`, and `name` binds the whole of it.
+    /// `a..=b`, or `a..b`, which stops short of `b`: the value is a number, or a character by its code
+    /// point, between the two. The parser refuses ends that are not two numbers or two characters.
+    Range {
+        start: RangeEnd,
+        end: RangeEnd,
+        inclusive: bool,
+    },
+    /// redextape's `x @ p` or rxML's `p as x`: the value matches `pattern`, and `name` binds the whole of
+    /// it. The spans tell which was written: see `Pattern::name_comes_first`.
     As {
         pattern: Box<Pattern>,
         name: String,
         name_span: Span,
     },
+}
+
+/// One end of a range pattern, as written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RangeEnd {
+    pub value: RangeValue,
+    pub span: Span,
+}
+
+/// The literal an end of a range pattern is. `Int` is one written with a `-`, as `PatternKind::Int` is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RangeValue {
+    Nat(u64),
+    Int(i64),
+    Char(char),
+}
+
+impl RangeEnd {
+    /// Where the end stands among all numbers, or a character's among all code points.
+    #[must_use]
+    pub fn position(self) -> i128 {
+        match self.value {
+            RangeValue::Nat(n) => i128::from(n),
+            RangeValue::Int(n) => i128::from(n),
+            RangeValue::Char(c) => i128::from(u32::from(c)),
+        }
+    }
 }
 
 /// One field of a struct pattern, `x: p`, or the shorthand `x`, which binds the field to the name `x`:
@@ -642,6 +678,23 @@ impl Pattern {
         out
     }
 
+    /// Whether a `PatternKind::As` over `pattern` was written `name @ pattern`, not `pattern as name`:
+    /// whatever lists or binds a pattern's names in source order asks this.
+    pub(crate) fn name_comes_first(name_span: Span, pattern: &Pattern) -> bool {
+        name_span.start < pattern.span.start
+    }
+
+    /// The pattern under every `name @` written before it.
+    pub(crate) fn under_ats(&self) -> &Pattern {
+        let mut p = self;
+        while let PatternKind::As { pattern, name_span, .. } = &p.kind
+            && Self::name_comes_first(*name_span, pattern)
+        {
+            p = pattern;
+        }
+        p
+    }
+
     fn collect_bindings<'a>(&'a self, out: &mut Vec<(&'a str, Span)>) {
         match &self.kind {
             PatternKind::Binding(name) => out.push((name.as_str(), self.span)),
@@ -664,8 +717,14 @@ impl Pattern {
                 }
             }
             PatternKind::As { pattern, name, name_span } => {
+                let first = Self::name_comes_first(*name_span, pattern);
+                if first {
+                    out.push((name.as_str(), *name_span));
+                }
                 pattern.collect_bindings(out);
-                out.push((name.as_str(), *name_span));
+                if !first {
+                    out.push((name.as_str(), *name_span));
+                }
             }
             PatternKind::Wildcard
             | PatternKind::Nat(_)
@@ -674,6 +733,7 @@ impl Pattern {
             | PatternKind::Bool(_)
             | PatternKind::Char(_)
             | PatternKind::Str(_)
+            | PatternKind::Range { .. }
             | PatternKind::Variant { fields: None, .. } => {}
         }
     }

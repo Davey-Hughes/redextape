@@ -267,7 +267,8 @@ fn class_of(k: TokenKind) -> TokenClass {
         | TokenKind::Panic
         | TokenKind::Assert
         | TokenKind::Enum
-        | TokenKind::Struct => TokenClass::Keyword,
+        | TokenKind::Struct
+        | TokenKind::Type => TokenClass::Keyword,
         TokenKind::Plus
         | TokenKind::Minus
         | TokenKind::Star

@@ -2961,6 +2961,58 @@ fn type_annotation_demos_stay_synced_with_every_copy() {
     ]);
 }
 
+/// Type aliases in annotations, parameters, results, struct fields, enum variants, type arguments and other
+/// aliases, above and below their use, one an `enum` reaches itself through, one that hides `Option` and one a
+/// type parameter hides; then `type` as an ordinary name. An alias lowers to nothing, so every backend runs the
+/// Core the types written out give (`tests/type_aliases.rs`, which pins the values). `native_oracle.rs` and
+/// `llvm_oracle.rs` copy this list and the one below (`type_alias_demos_stay_synced_with_every_copy`).
+const TYPE_ALIAS_DEMOS: &[&str] = &[
+    "type Pair = (Int, Int); fn swap(p: Pair) -> Pair { (p.1, p.0) } let p: Pair = (3, 4); swap(p)",
+    "type Pair = (Int, Int); type Pairs = List<Pair>; fn total(xs: Pairs) -> Int { let mut s = 0; for (a, b) in xs { s += a * b; } s } total([(1, 2), (3, 4)])",
+    "let q: A = (1, true); type A = (B, Bool); type B = Int; q",
+    "struct Road { len: Metres, lanes: Nat } type Metres = Int; type R = Road; fn longer(r: R) -> R { Road { len: r.len + 5, ..r } } longer(Road { len: 2, lanes: 3 })",
+    "enum Tree { Node(Int, Kids) } type Kids = List<Tree>; fn sum(t: Tree) -> Int { match t { Tree::Node(v, ks) => { let mut s = v; for k in ks { s += sum(k); } s } } } sum(Tree::Node(1, [Tree::Node(2, []), Tree::Node(4, [])]))",
+    "type Op = fn(Int) -> Int; fn twice(f: Op, x: Int) -> Int { f(f(x)) } twice(|y| y * 3, 2)",
+    "type Found = Option<Int>; fn or_nine(x: Found) -> Int { x.unwrap_or(9) } (or_nine(Option::Some(2)), or_nine(Option::None))",
+    "type Option = Int; let x: Option = 3; x + 1",
+    "type T = Bool; fn id<T>(x: T) -> T { x } let b: T = true; (id(4), b)",
+    "let mut type = 1; type = type + 2; struct Row { type: Int } let r = Row { type: type }; r.type + type",
+];
+
+/// An alias of `String`: its codes are too wide for the fitted unary field, so the unary leg refuses with
+/// `Overflow` while every other leg runs it. Copied with `TYPE_ALIAS_DEMOS`.
+const TYPE_ALIAS_WIDE_DEMOS: &[&str] = &["type Name = String; fn hi(n: Name) -> Name { \"a\" + n } hi(\"b\")"];
+
+#[test]
+fn three_way_oracle_on_type_aliases() {
+    for src in TYPE_ALIAS_DEMOS {
+        assert_three_way(src);
+    }
+}
+
+#[test]
+fn type_alias_wide_demos_overflow_only_the_unary_leg() {
+    for src in TYPE_ALIAS_WIDE_DEMOS {
+        assert_unary_stops(src, |t| matches!(t, TmRun::Overflow), "Overflow");
+    }
+}
+
+/// Each file's header names what an alias stands for, so no reader needs the alias.
+#[test]
+fn type_alias_demos_read_back_from_their_files() {
+    read_back_from_files(TYPE_ALIAS_DEMOS);
+}
+
+/// The native oracles copy both type-alias lists, for the reason `first_order_demos_stay_synced_across_every_copy`
+/// gives. `git grep -l 'const TYPE_ALIAS_DEMOS' -- crates` finds every copy.
+#[test]
+fn type_alias_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[
+        ("TYPE_ALIAS_DEMOS", TYPE_ALIAS_DEMOS.len()),
+        ("TYPE_ALIAS_WIDE_DEMOS", TYPE_ALIAS_WIDE_DEMOS.len()),
+    ]);
+}
+
 /// The native oracles copy the `LOOP_VALUE_EXIT_*` lists as they copy `MUTABLE_DEMOS`;
 /// `git grep -l 'const LOOP_VALUE_EXIT_DEMOS' -- crates` finds every copy.
 #[test]
@@ -3988,7 +4040,7 @@ const STRUCT_PATTERN_DEMOS: &[&str] = &[
     "struct Pair<A, B> { left: A, right: B } let mut p = Pair { left: 3, right: 0 }; while let Pair { left: n, right: acc } = p { if n == 0 { break; } p = Pair { left: n - 1, right: acc + n }; } p.right",
     "struct Point { x: Nat, y: Nat } let mut s = 0; for Point { x, y } in [Point { x: 1, y: 2 }, Point { x: 3, y: 4 }] { s += x * y; } s",
     "struct Point { x: Nat, y: Nat } fn norm2(Point { x, y }: Point) -> Nat { x * x + y * y } norm2(Point { x: 3, y: 4 })",
-    "fn pick((a, b), a) { a + b } pick((1, 2), 5)",
+    "fn pick((a, b), c) { a + b + c } pick((1, 2), 5)",
     "struct Point { x: Nat, y: Nat } [Point { x: 1, y: 2 }, Point { x: 3, y: 4 }].map(|Point { x, y }| x + y)",
     "[1, 2, 3].zip([4, 5, 6]).map(|(a, b)| a + b)",
     "struct Point { x: Nat, y: Nat } let p = Point { x: 0, y: 5 }; match p { Point { x: 0, y: v } | Point { x: v, y: 0 } => v, _ => 99 }",
@@ -4141,6 +4193,73 @@ fn struct_pattern_demos_stay_synced_with_every_copy() {
         ("STRUCT_PATTERN_WIDE_DEMOS", STRUCT_PATTERN_WIDE_DEMOS.len()),
         ("STRUCT_PATTERN_FAULT_DEMOS", STRUCT_PATTERN_FAULT_DEMOS.len()),
         ("STRUCT_PATTERN_FAULT_REWRITES", STRUCT_PATTERN_FAULT_REWRITES.len()),
+    ]);
+}
+
+/// `name @ pattern` in an arm, a list, a `let`, a parameter and a `for`, and range patterns: signed,
+/// stopping short of their end, beside a literal, grouped under a name, and covering `Nat` and `Int` with no `_`. The covering
+/// ones, whose outer ends no λ term or unary field can hold, run on every leg only because desugar leaves
+/// those comparisons out. `native_oracle.rs` and `llvm_oracle.rs` copy this list and the two below
+/// (`at_and_range_pattern_demos_stay_synced_with_every_copy`); `tests/at_and_range_patterns.rs` pins the
+/// values.
+const AT_AND_RANGE_PATTERN_DEMOS: &[&str] = &[
+    "match 5 { n @ 5 => n, _ => 2 }",
+    "fn d(x) { match x { 0..=9 => 1, 10..20 => 2, -5..=-1 => 3, _ => 4 } } [d(0), d(9), d(10), d(19), d(20), d(-5), d(-6)]",
+    "fn size(n: Nat) { match n { 0 => 0, small @ 1..=9 => small, big @ (10 | 20) => big + 1, _ => 60 } } (size(0), size(7), size(20), size(50))",
+    "fn f(n: Nat) { match n { 10..=18446744073709551615 => 2, 0..=9 => 1 } } (f(3), f(12))",
+    "fn sign(n) { match n { -9223372036854775808..=-1 => -1, 0 => 0, 1..=9223372036854775807 => 1 } } (sign(-7), sign(0), sign(9))",
+    "match [7, 3, 4] { whole @ [first @ 5..=9, rest @ ..] => (whole.len(), first, rest.sum()), _ => (0, 0, 0) }",
+    "let p @ (a, b) = (1, 2); let f = |q @ (c, d)| q.0 + c * d; let mut s = 0; for e @ (i, j) in [(1, 2), (3, 4)] { s += i * j + e.0; } (p.1, a, b, f((3, 4)), s)",
+    "let mut xs = [1, 2, 30, 4]; let mut s = 0; while let [x @ 0..=9, r @ ..] = xs { s += x; xs = r; } s",
+    "fn f(n: Nat) { match [n] { [a @ (0..5 | 8)] => a, [b] => b + 10, _ => 0 } } (f(4), f(5), f(8))",
+    "fn f(p: (Nat, Bool)) { let (n @ 0..=18446744073709551615, b) = p; if b { n } else { 0 } } f((3, true))",
+];
+
+/// Ranges of letters, whose code points pass the widest unary field, so the unary leg refuses with
+/// `Overflow` while every other leg runs it.
+const AT_AND_RANGE_PATTERN_WIDE_DEMOS: &[&str] = &[
+    "fn kind(c) { match c { 'a'..='z' => 1, 'A'..='Z' | '_' => 2, '0'..='9' => 3, _ => 0 } } (kind('q'), kind('_'), kind('7'), kind(' '))",
+];
+
+/// A scrutinee that faults before any end is compared: the reference reports it, and λ and every TM run
+/// to their step caps.
+const AT_AND_RANGE_PATTERN_FAULT_DEMOS: &[&str] = &["match 1 / 0 { 0..=9 => 1, _ => 2 }"];
+
+#[test]
+fn three_way_oracle_on_at_and_range_patterns() {
+    for src in AT_AND_RANGE_PATTERN_DEMOS {
+        assert_three_way(src);
+    }
+}
+
+#[test]
+fn at_and_range_pattern_demos_read_back_from_their_files() {
+    read_back_from_files(AT_AND_RANGE_PATTERN_DEMOS);
+}
+
+#[test]
+fn at_and_range_pattern_wide_demos_overflow_only_the_unary_leg() {
+    for src in AT_AND_RANGE_PATTERN_WIDE_DEMOS {
+        assert_unary_stops(src, |t| matches!(t, TmRun::Overflow), "Overflow");
+    }
+}
+
+#[test]
+fn at_and_range_pattern_faults_diverge() {
+    for src in AT_AND_RANGE_PATTERN_FAULT_DEMOS {
+        assert_three_way_diverges(src);
+    }
+}
+
+/// `redextape-native/tests/native_oracle.rs` and `redextape-native/tests/llvm_oracle.rs` copy the three
+/// lists, for the reason `first_order_demos_stay_synced_across_every_copy` gives.
+/// `git grep -l 'const AT_AND_RANGE_PATTERN_DEMOS' -- crates` finds every copy.
+#[test]
+fn at_and_range_pattern_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[
+        ("AT_AND_RANGE_PATTERN_DEMOS", AT_AND_RANGE_PATTERN_DEMOS.len()),
+        ("AT_AND_RANGE_PATTERN_WIDE_DEMOS", AT_AND_RANGE_PATTERN_WIDE_DEMOS.len()),
+        ("AT_AND_RANGE_PATTERN_FAULT_DEMOS", AT_AND_RANGE_PATTERN_FAULT_DEMOS.len()),
     ]);
 }
 
@@ -5715,6 +5834,8 @@ const SWEPT: &[(&str, &[&str], Read)] = &[
     ("LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS", LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS, Read::Rxt),
     ("TYPE_ANNOTATION_DEMOS", TYPE_ANNOTATION_DEMOS, Read::Rxt),
     ("TYPE_ANNOTATION_FAULT_DEMOS", TYPE_ANNOTATION_FAULT_DEMOS, Read::Rxt),
+    ("TYPE_ALIAS_DEMOS", TYPE_ALIAS_DEMOS, Read::Rxt),
+    ("TYPE_ALIAS_WIDE_DEMOS", TYPE_ALIAS_WIDE_DEMOS, Read::Rxt),
     ("LOOP_SUGAR_DEMOS", LOOP_SUGAR_DEMOS, Read::Rxt),
     ("LOOP_SUGAR_TM_ONLY_DEMOS", LOOP_SUGAR_TM_ONLY_DEMOS, Read::Rxt),
     ("LOOP_SUGAR_FAULT_DEMOS", LOOP_SUGAR_FAULT_DEMOS, Read::Rxt),
@@ -5745,6 +5866,9 @@ const SWEPT: &[(&str, &[&str], Read)] = &[
     ("STRUCT_PATTERN_WIDE_DEMOS", STRUCT_PATTERN_WIDE_DEMOS, Read::Rxt),
     ("STRUCT_PATTERN_FAULT_DEMOS", STRUCT_PATTERN_FAULT_DEMOS, Read::Rxt),
     ("STRUCT_PATTERN_FAULT_REWRITES", STRUCT_PATTERN_FAULT_REWRITES, Read::Rxt),
+    ("AT_AND_RANGE_PATTERN_DEMOS", AT_AND_RANGE_PATTERN_DEMOS, Read::Rxt),
+    ("AT_AND_RANGE_PATTERN_WIDE_DEMOS", AT_AND_RANGE_PATTERN_WIDE_DEMOS, Read::Rxt),
+    ("AT_AND_RANGE_PATTERN_FAULT_DEMOS", AT_AND_RANGE_PATTERN_FAULT_DEMOS, Read::Rxt),
     ("EXAMPLE_DEMOS", EXAMPLE_DEMOS, Read::RxtStem),
     ("C_DEMOS", C_DEMOS, Read::C),
     ("C_LAMBDA_CAPPED_DEMOS", C_LAMBDA_CAPPED_DEMOS, Read::C),

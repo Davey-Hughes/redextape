@@ -84,6 +84,9 @@ struct Binder<'a> {
     /// name: a field is found through its record's type, not through any scope.
     records: HashMap<&'a str, usize>,
     fields: HashMap<(&'a str, &'a str), usize>,
+    /// Each type alias's definition event, by name. The checker refuses a value built or matched through one,
+    /// and the name written there still leads to the alias.
+    aliases: HashMap<&'a str, usize>,
     /// The checker's record type at each field read and path segment (`TypedSite::Field`), inferred on the
     /// recovered tree, and only for a program that declares a `struct`: no other has a field to find.
     types: NodeTypes,
@@ -256,9 +259,9 @@ impl<'a> Binder<'a> {
     }
 
     /// Bind declared types before walking their uses, with the same first-declaration rule as typeck.
-    fn declare_types(&mut self, stmts: &'a [Stmt]) -> usize {
+    fn declare_types(&mut self, program: &'a Program) -> usize {
         let mut cur = ROOT;
-        for stmt in stmts {
+        for stmt in &program.block.stmts {
             if let Stmt::IntConsts { name, items, span } = stmt {
                 cur = self.declare_int_consts(cur, name.as_ref(), items, *span);
                 continue;
@@ -268,7 +271,12 @@ impl<'a> Binder<'a> {
                     (name, name_span, span, DefKind::SumType)
                 }
                 Stmt::RecordType { name, name_span, span, .. } => (name, name_span, span, DefKind::RecordType),
-                Stmt::TypeAlias { name, name_span, span, .. } => (name, name_span, span, DefKind::TypeAlias),
+                // redextape's `type _` is refused, and has not taken the name.
+                Stmt::TypeAlias { name, name_span, span, .. }
+                    if program.language != Language::Redextape || name != "_" =>
+                {
+                    (name, name_span, span, DefKind::TypeAlias)
+                }
                 _ => continue,
             };
             if HEADER_TYPE_NAMES.contains(&name.as_str()) || self.resolve(cur, name, Ns::Type).is_some() {
@@ -303,10 +311,18 @@ impl<'a> Binder<'a> {
                         }
                     }
                 }
+                Stmt::TypeAlias { .. } => {
+                    self.aliases.insert(name, ty);
+                }
                 _ => {}
             }
         }
         cur
+    }
+
+    /// The definition of the type a struct literal or struct pattern names.
+    fn record_or_alias(&self, name: &str) -> Option<usize> {
+        self.records.get(name).or_else(|| self.aliases.get(name)).copied()
     }
 
     /// An rxC `enum`: its tag, if it has one and the tag namespace has no such name yet, then each
@@ -348,7 +364,7 @@ impl<'a> Binder<'a> {
         let declared = self.enums.get(ty);
         // An ML constructor writes no type: its type's span is empty, and names nothing to navigate.
         if ty_span.start != ty_span.end {
-            let def = declared.map(|e| e.def);
+            let def = declared.map(|e| e.def).or_else(|| self.aliases.get(ty).copied());
             self.events.push(Ev::Ref { name: ty, span: ty_span, def });
         }
         let target = declared.and_then(|e| e.variants.iter().find(|(n, _)| *n == variant)).map(|&(_, ev)| ev);
@@ -371,7 +387,7 @@ impl<'a> Binder<'a> {
                 PatternKind::Record { name, name_span, fields, .. } => {
                     // An rxML pattern writes no type, only its fields: a zero-width name mentions none.
                     if name_span.start < name_span.end
-                        && let Some(&def) = self.records.get(name.as_str())
+                        && let Some(def) = self.record_or_alias(name)
                     {
                         self.events.push(Ev::Ref { name, span: *name_span, def: Some(def) });
                     }
@@ -394,7 +410,8 @@ impl<'a> Binder<'a> {
                 | PatternKind::IntConst { .. }
                 | PatternKind::Bool(_)
                 | PatternKind::Char(_)
-                | PatternKind::Str(_) => {}
+                | PatternKind::Str(_)
+                | PatternKind::Range { .. } => {}
             }
         }
     }
@@ -441,7 +458,7 @@ impl<'a> Binder<'a> {
 impl<'a> Binder<'a> {
     fn walk(&mut self, program: &'a Program) {
         self.library_types = crate::library::types_for(program).map(crate::library::Type::name).collect();
-        let root = self.declare_types(&program.block.stmts);
+        let root = self.declare_types(program);
         if !self.records.is_empty() {
             self.types = crate::typeck::node_types(program);
         }
@@ -472,7 +489,8 @@ impl<'a> Binder<'a> {
                 | PatternKind::Int(_)
                 | PatternKind::Bool(_)
                 | PatternKind::Char(_)
-                | PatternKind::Str(_) => {}
+                | PatternKind::Str(_)
+                | PatternKind::Range { .. } => {}
             }
         }
     }
@@ -527,7 +545,7 @@ impl<'a> Binder<'a> {
                 // A zero-width name is the type an rxC initializer takes from its declaration, which
                 // that declaration's own type already mentions.
                 if name_span.start < name_span.end
-                    && let Some(&def) = self.records.get(name.as_str())
+                    && let Some(def) = self.record_or_alias(name)
                 {
                     self.events.push(Ev::Ref { name, span: *name_span, def: Some(def) });
                 }
@@ -666,8 +684,8 @@ impl<'a> Binder<'a> {
                 Stmt::Error { .. } | Stmt::IntConsts { .. } => {
                     i += 1;
                 }
-                // An alias's name, rxC's `typedef` or rxML's abbreviation, was defined before the walk; the
-                // type it stands for mentions the declared types.
+                // An alias's name, in any of the three languages, was defined before the walk; the type it
+                // stands for mentions the declared types.
                 Stmt::TypeAlias { target, .. } => {
                     self.types(cur, Some(target));
                     i += 1;
@@ -1186,6 +1204,22 @@ mod tests {
         assert_eq!(resolves_to(&n, src.find("E::").unwrap()), Some(Span::new(declared, declared + 1)));
         let variant = src.find("Z }").unwrap();
         assert_eq!(resolves_to(&n, src.rfind('Z').unwrap()), Some(Span::new(variant, variant + 1)));
+    }
+
+    /// redextape's `type _` is refused and has not taken the name, so what comes after it does. `_` is a name
+    /// like any other to an rxC `typedef`.
+    #[test]
+    fn a_refused_blank_alias_leaves_its_name_to_a_later_type() {
+        let src = "type _ = Int; enum _ { A(Int) } _::A(1)";
+        let n = nav_rxt(src).expect("within the token cap");
+        assert_eq!(resolves(&n, src.rfind('_').unwrap()), Some((Some(DefKind::SumType), src.find("_ {").unwrap())));
+        assert_eq!(resolves(&n, src.rfind('A').unwrap()), Some((Some(DefKind::Variant), src.find("A(").unwrap())));
+        let src = "type _ = Int; struct _ { x: Int } _ { x: 1 }";
+        let n = nav_rxt(src).expect("within the token cap");
+        assert_eq!(resolves(&n, src.rfind('_').unwrap()), Some((Some(DefKind::RecordType), src.find("_ {").unwrap())));
+        let src = "typedef int _; int main() { _ x = 1; return x; }";
+        let n = nav(Language::C, src).expect("within the token cap");
+        assert_eq!(resolves(&n, src.rfind('_').unwrap()), Some((Some(DefKind::TypeAlias), src.find("_;").unwrap())));
     }
 
     // --- `match` ---
