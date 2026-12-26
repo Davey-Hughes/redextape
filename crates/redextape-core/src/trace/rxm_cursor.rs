@@ -189,7 +189,7 @@ impl Vm {
     /// appendix, measures its effect on `run_rxm`, which that plan calls `run_asm`.
     #[allow(clippy::too_many_lines)]
     #[inline]
-    fn exec(&mut self, prog: &Program, caps: &Caps) -> Result<bool, RxmStatus> {
+    fn exec(&mut self, prog: &Program, targets: &[Option<usize>], caps: &Caps) -> Result<bool, RxmStatus> {
         self.wrote = None;
         let Some(instr) = prog.code.get(self.pc) else {
             // Falling off the end without `halt`/`ret` is a lowering invariant violation; a fault rather
@@ -232,17 +232,17 @@ impl Vm {
             }
             Instr::Jz(r, l) => {
                 if self.read(*r) == 0 {
-                    self.pc = jump(prog, l)?;
+                    self.pc = jump(targets, self.pc, l)?;
                 } else {
                     self.pc += 1;
                 }
             }
-            Instr::Jmp(l) => self.pc = jump(prog, l)?,
+            Instr::Jmp(l) => self.pc = jump(targets, self.pc, l)?,
             Instr::Call(l) => {
                 if self.stack.len() as u64 >= caps.stack {
                     return Err(RxmStatus::Capped(RxmCap::Stack));
                 }
-                let target = jump(prog, l)?;
+                let target = jump(targets, self.pc, l)?;
                 // Bound the words held across saved frames BEFORE cloning `locals`: a wide register bank
                 // cloned on every self-recursive `call` can reach tens of GB well before the frame-count
                 // cap fires, and an allocation failure aborts the process. Checking first means the clone
@@ -488,14 +488,16 @@ pub fn checked_int_to_nat(i: i64) -> Result<u64, ArithFault> {
     u64::try_from(i).map_err(|_| ArithFault::NegativeNat)
 }
 
-/// The index a jump or call lands on, or the fault `run_rxm` reports for an undefined label.
-fn jump(prog: &Program, label: &str) -> Result<usize, RxmStatus> {
-    prog.label_index(label).ok_or_else(|| RxmStatus::Faulted(format!("undefined label `{label}`")))
+/// The index the jump or call at `pc` lands on, or the fault `run_rxm` reports for an undefined label.
+fn jump(targets: &[Option<usize>], pc: usize, label: &str) -> Result<usize, RxmStatus> {
+    targets.get(pc).copied().flatten().ok_or_else(|| RxmStatus::Faulted(format!("undefined label `{label}`")))
 }
 
 /// Lazy rxm stepping over a borrowed or owned `Program`, one instruction per `next`.
 pub struct RxmCursor<P> {
     prog: P,
+    /// `prog`'s `jump_targets`, found once so that a taken jump costs no search.
+    targets: Vec<Option<usize>>,
     vm: Vm,
     caps: Caps,
     status: Option<RxmStatus>,
@@ -514,7 +516,8 @@ impl<P: Borrow<Program>> RxmCursor<P> {
             .iter()
             .any(instr_reg_over_cap)
             .then(|| RxmStatus::Faulted("register index exceeds MAX_REGISTERS".to_string()));
-        RxmCursor { prog, vm: Vm::default(), caps, status }
+        let targets = prog.borrow().jump_targets();
+        RxmCursor { prog, targets, vm: Vm::default(), caps, status }
     }
 
     /// The instruction about to run — or, once the run has ended, the one that halted, faulted or was
@@ -636,7 +639,7 @@ impl<P: Borrow<Program>> Iterator for RxmCursor<P> {
             return None;
         }
         let pc = self.vm.pc;
-        match self.vm.exec(self.prog.borrow(), &self.caps) {
+        match self.vm.exec(self.prog.borrow(), &self.targets, &self.caps) {
             Ok(ended) => {
                 self.vm.steps += 1;
                 if ended {
@@ -1039,6 +1042,24 @@ mod tests {
             let got = (c.status(), c.steps_taken(), c.pc());
             assert_eq!(got, (Some(&RxmStatus::Faulted(text.to_string())), steps, pc), "{text}");
         }
+    }
+
+    /// A jump lands where `Program::label_index` says: on the first of two labels of one name, and on
+    /// a label past the end, where the fetch then faults.
+    #[test]
+    fn a_jump_lands_where_label_index_says() {
+        let code = vec![Instr::Jmp(label("l")), Instr::Li(Reg::Rr, 1), Instr::Halt, Instr::Li(Reg::Rr, 2), Instr::Halt];
+        let prog = Program { code, labels: vec![(label("l"), 3), (label("l"), 1)] };
+        assert_eq!(prog.label_index("l"), Some(3));
+        let mut c = RxmCursor::new(prog, DEFAULT_CAPS);
+        let pcs: Vec<usize> = c.by_ref().map(|s| s.pc).collect();
+        assert_eq!((pcs, c.rr()), (vec![0, 3, 4], 2));
+
+        let past = Program { code: vec![Instr::Jmp(label("end"))], labels: vec![(label("end"), 9)] };
+        let mut c = RxmCursor::new(past, DEFAULT_CAPS);
+        c.by_ref().for_each(drop);
+        let fault = RxmStatus::Faulted("ran past end of program".to_string());
+        assert_eq!((c.status(), c.steps_taken(), c.pc()), (Some(&fault), 1, 9));
     }
 
     /// `call` checks its stack cap, then its label, then the memory for saved frames. So a `call` to an

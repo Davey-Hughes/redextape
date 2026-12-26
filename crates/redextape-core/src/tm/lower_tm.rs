@@ -428,6 +428,7 @@ fn lower_tm_all(
     }
 
     let spares = sm.spare_slots();
+    let targets = prog.jump_targets();
 
     for (i, instr) in prog.code.iter().enumerate() {
         // States are appended as gadgets are emitted, so the states created while lowering
@@ -462,20 +463,20 @@ fn lower_tm_all(
                 enc.compare(&mut b, pc[i], fall, *op, sm.slot(*ra), sm.slot(*rb), dst_of(*rd));
             }
             Instr::Halt => b.add_rule(pc[i], RuleSpec::new(), halt),
-            Instr::Jmp(l) => {
-                let t = prog.label_index(l).map_or(halt, succ);
+            Instr::Jmp(_) => {
+                let t = targets[i].map_or(halt, succ);
                 b.add_rule(pc[i], RuleSpec::new(), t);
             }
-            Instr::Jz(r, l) => {
-                let t = prog.label_index(l).map_or(halt, succ);
+            Instr::Jz(r, _) => {
+                let t = targets[i].map_or(halt, succ);
                 // jz jumps to the label when the field is ZERO; otherwise falls through.
                 enc.jz(&mut b, pc[i], t, fall, sm.slot(*r));
             }
-            Instr::Call(l) => {
+            Instr::Call(_) => {
                 // Push a frame tagged with this call's ordinal (the whole `Loc` bank, or this site's live
                 // `Loc`s), then jump to the target's entry (an unknown label halts, as `Jmp`/`Jz` do).
                 let c = call_ordinal[i];
-                let target = prog.label_index(l).map_or(halt, succ);
+                let target = targets[i].map_or(halt, succ);
                 let after = b.state(format!("call{i}.j"));
                 match live.as_ref().and_then(|sites| sites.get(c)) {
                     Some(slots) => enc.push_frame_slots(&mut b, pc[i], after, slots, c as u64),

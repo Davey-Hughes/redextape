@@ -88,6 +88,14 @@ impl Program {
         self.labels.iter().find(|(n, _)| n == name).map(|(_, i)| *i)
     }
 
+    /// For each instruction, the index its label names, as `label_index` gives it: `None` for an
+    /// undefined label and for an instruction that names none. A reader of every jump takes its targets
+    /// from here: `label_index` searches the labels, so asking it at each jump costs jumps times labels.
+    #[must_use]
+    pub fn jump_targets(&self) -> Vec<Option<usize>> {
+        jump_targets(&self.code, &self.labels)
+    }
+
     /// The text of every `fail`, in pc order. A native backend passes a `fail`'s ordinal in this list,
     /// one word, rather than its text, and its runtime holds the list to say which text was meant.
     #[must_use]
@@ -143,7 +151,7 @@ impl Program {
                 _ => None,
             };
             if let Some(l) = target
-                && self.label_index(l).is_none()
+                && !seen.contains(l.as_str())
             {
                 errs.push(format!("instruction {i} jumps to undefined label `{l}`"));
             }
@@ -151,6 +159,19 @@ impl Program {
 
         errs
     }
+}
+
+/// `Program::jump_targets` over a program's parts, for a reader that holds them apart.
+pub(crate) fn jump_targets(code: &[Instr], labels: &[(String, usize)]) -> Vec<Option<usize>> {
+    let mut index: HashMap<&str, usize> = HashMap::with_capacity(labels.len());
+    for (name, at) in labels {
+        index.entry(name).or_insert(*at);
+    }
+    let target = |instr: &Instr| match instr {
+        Instr::Jz(_, l) | Instr::Jmp(l) | Instr::Call(l) => index.get(l.as_str()).copied(),
+        _ => None,
+    };
+    code.iter().map(target).collect()
 }
 
 /// Whether a label name survives a print-then-parse trip. The rejected set is derived from the
@@ -1929,6 +1950,30 @@ mod tests {
         let prog = Program { code: vec![Instr::Li(Reg::Rr, 7), Instr::Ret], labels: vec![("f".to_string(), 0)] };
         assert_eq!(prog.label_index("f"), Some(0));
         assert_eq!(prog.label_index("missing"), None);
+    }
+
+    /// `jump_targets` answers as `label_index` does for every instruction that names a label: the first
+    /// of two labels of one name, one past the end, and an undefined one included.
+    #[test]
+    fn jump_targets_are_what_label_index_says() {
+        let label = |name: &str| name.to_string();
+        let prog = Program {
+            code: vec![
+                Instr::Jmp(label("twice")),
+                Instr::Li(Reg::Rr, 1),
+                Instr::Jz(Reg::Rr, label("end")),
+                Instr::Call(label("twice")),
+                Instr::Jmp(label("nowhere")),
+                Instr::Halt,
+            ],
+            labels: vec![(label("twice"), 5), (label("end"), 9), (label("twice"), 1)],
+        };
+        assert_eq!(prog.jump_targets(), [Some(5), None, Some(9), Some(5), None, None]);
+        for (instr, target) in prog.code.iter().zip(prog.jump_targets()) {
+            if let Instr::Jz(_, l) | Instr::Jmp(l) | Instr::Call(l) = instr {
+                assert_eq!(target, prog.label_index(l), "{instr:?}");
+            }
+        }
     }
 
     #[test]

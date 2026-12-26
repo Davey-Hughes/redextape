@@ -102,9 +102,11 @@ pub(crate) trait LowerSink {
     fn finish(self) -> Result<(), Self::Error>;
 }
 
-/// The flat rxm program and fault indices shared by all its subroutine walks.
+/// The flat rxm program, its jumps' targets and its fault indices, shared by all its subroutine walks.
 pub(crate) struct LowerProgram<'p> {
     prog: &'p Program,
+    /// `prog`'s `jump_targets`.
+    targets: Vec<Option<usize>>,
     fail_ordinals: HashMap<usize, u64>,
 }
 
@@ -119,7 +121,7 @@ impl<'p> LowerProgram<'p> {
             .enumerate()
             .map(|(ordinal, pc)| (pc, ordinal as u64))
             .collect();
-        Self { prog, fail_ordinals }
+        Self { prog, targets: prog.jump_targets(), fail_ordinals }
     }
 }
 
@@ -136,7 +138,7 @@ pub(crate) fn lower_subroutine<S: LowerSink>(
 ) -> Result<(), S::Error> {
     let prog = lowering.prog;
     let walk = Walk {
-        prog,
+        targets: &lowering.targets,
         fail_ordinals: &lowering.fail_ordinals,
         at: sub.body.iter().enumerate().map(|(k, &idx)| (idx, k)).collect(),
         arity,
@@ -153,7 +155,7 @@ pub(crate) fn lower_subroutine<S: LowerSink>(
 }
 
 struct Walk<'p, A> {
-    prog: &'p Program,
+    targets: &'p [Option<usize>],
     fail_ordinals: &'p HashMap<usize, u64>,
     /// Code index to its position in `body`.
     at: HashMap<usize, usize>,
@@ -165,8 +167,9 @@ impl<A: Fn(usize) -> Option<u32>> Walk<'_, A> {
         self.at.get(&idx).map(|&k| BodyPos(k)).ok_or_else(|| LowerFault(format!("no block for index {idx}")))
     }
 
-    fn label(&self, l: &str) -> Result<usize, LowerFault> {
-        self.prog.label_index(l).ok_or_else(|| LowerFault(format!("undefined label `{l}`")))
+    /// The index the jump or call at code index `idx` lands on, its label being `l`.
+    fn target(&self, idx: usize, l: &str) -> Result<usize, LowerFault> {
+        self.targets.get(idx).copied().flatten().ok_or_else(|| LowerFault(format!("undefined label `{l}`")))
     }
 
     /// Lower the instruction at code index `idx`, ending its block.
@@ -192,7 +195,7 @@ impl<A: Fn(usize) -> Option<u32>> Walk<'_, A> {
             }
             Instr::Bin(op, rd, ra, rb) => self.bin(sink, idx, *op, *rd, *ra, *rb),
             Instr::Jz(r, l) => {
-                let target = self.label(l)?;
+                let target = self.target(idx, l)?;
                 if target <= idx {
                     sink.guard(RtFn::Tick)?;
                 }
@@ -200,7 +203,7 @@ impl<A: Fn(usize) -> Option<u32>> Walk<'_, A> {
                 sink.jump_if_zero(cond, self.block(target)?, next()?)
             }
             Instr::Jmp(l) => {
-                let target = self.label(l)?;
+                let target = self.target(idx, l)?;
                 if target <= idx {
                     sink.guard(RtFn::Tick)?;
                 }
@@ -297,7 +300,7 @@ impl<A: Fn(usize) -> Option<u32>> Walk<'_, A> {
     }
 
     fn call<S: LowerSink>(&self, sink: &mut S, idx: usize, l: &str) -> Result<(), S::Error> {
-        let target = self.label(l)?;
+        let target = self.target(idx, l)?;
         sink.guard(RtFn::Enter)?;
         let callee = sink.callee(target).ok_or_else(|| LowerFault("call to non-subroutine".into()))?;
         let n = (self.arity)(target).ok_or_else(|| LowerFault("unknown callee arity".into()))?;

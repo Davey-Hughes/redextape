@@ -24,7 +24,7 @@ use crate::tm::build::{MAX_FIELD_WIDTH, MIN_FIELD_WIDTH};
 use crate::tm::lower_tm::{
     FrameMode, div_count_unrepresentable, live_frames_fit, lower_tm_guarded, mul_count_unrepresentable,
 };
-use crate::tm::rxm::{Instr, Program, Reg, label_reg, reg_label};
+use crate::tm::rxm::{Instr, Program, Reg, jump_targets, label_reg, reg_label};
 use crate::tm::{EncodingKind, Lowered, OptConfig, OptLevel, OptPass};
 
 /// The most instructions a program may have for the pass to touch it.
@@ -89,10 +89,12 @@ fn cleaned(program: &Program, origins: &[NodeId], config: OptConfig) -> Option<(
     // Copies can take the program past `MAX_CLEANUP_LIVE`, which the checks after them would refuse, or
     // past what the char machines build with the frames `config` picks; the cleanup then finishes without
     // any copy rather than giving the whole program back or one they refuse and would build without copies.
-    let without = finished(work.clone(), config, false);
+    let (without, wants_copies) = finished(work.clone(), config, false);
+    // With no cycle left for want of copies, finishing with them would give `without` again.
     if on(OptPass::Tco)
         && on(OptPass::CycleCopies)
-        && let Some(with) = finished(work, config, true)
+        && wants_copies
+        && let (Some(with), _) = finished(work, config, true)
         && without.as_ref().is_none_or(|(w, _)| *w == with.0 || tms_still_build(&with.0, w, config.frame_mode()))
     {
         return Some(with);
@@ -144,17 +146,27 @@ fn states_still_fit(with: &Program, without: &Program, kind: EncodingKind, mode:
 }
 
 /// The rewrites after the rounds `config` turns on, on `work`: tail calls, with copies of cycles where
-/// `copies` says so, then register sharing and a last threading.
-fn finished(mut work: Work, config: OptConfig, copies: bool) -> Option<(Program, Vec<NodeId>)> {
-    let (dce, jump_thread) = (config.is_enabled(OptPass::Dce), config.is_enabled(OptPass::JumpThread));
-    // What a tail call's jump strands is unreachable, which every later step reads as owned by no
-    // function, so it is removed only under `dce`: a pass turned off stays off.
+/// `copies` says so, then register sharing and a last threading. The flag is `TailJumps::wants_copies`,
+/// and it holds even where there is no program: with copies there may be one.
+fn finished(mut work: Work, config: OptConfig, copies: bool) -> (Option<(Program, Vec<NodeId>)>, bool) {
+    let mut wants_copies = false;
     if config.is_enabled(OptPass::Tco) {
-        let shape = Shape::of(&work)?;
-        if jump_tail_calls(&mut work, &shape, copies, config.is_enabled(OptPass::RegShare))? && dce {
-            remove_dead(&mut work)?;
+        let rename = config.is_enabled(OptPass::RegShare);
+        let jumps = Shape::of(&work).and_then(|shape| jump_tail_calls(&mut work, &shape, copies, rename));
+        let Some(jumps) = jumps else { return (None, false) };
+        wants_copies = jumps.wants_copies;
+        // What a tail call's jump strands is unreachable, which every later step reads as owned by no
+        // function, so it is removed only under `dce`: a pass turned off stays off.
+        if jumps.changed && config.is_enabled(OptPass::Dce) && remove_dead(&mut work).is_none() {
+            return (None, wants_copies);
         }
     }
+    (shared_and_threaded(work, config), wants_copies)
+}
+
+/// The end of `finished`, after the tail calls.
+fn shared_and_threaded(mut work: Work, config: OptConfig) -> Option<(Program, Vec<NodeId>)> {
+    let (dce, jump_thread) = (config.is_enabled(OptPass::Dce), config.is_enabled(OptPass::JumpThread));
     if config.is_enabled(OptPass::RegShare) {
         share_registers(&mut work)?;
     }
@@ -242,23 +254,19 @@ impl Shape {
     /// `Shape::of` over a program's parts, for a reader that holds a `Program` rather than a `Work`.
     fn of_program(code: &[Instr], labels: &[(String, usize)]) -> Option<Shape> {
         let n = code.len();
-        let mut index: HashMap<&str, usize> = HashMap::new();
-        for (name, at) in labels {
-            index.entry(name.as_str()).or_insert(*at);
-        }
-        let target = |i: &Instr| -> Option<usize> { target_label(i).and_then(|l| index.get(l).copied()) };
+        let targets = jump_targets(code, labels);
         let mut entries: BTreeSet<usize> = BTreeSet::from([0]);
-        for i in code {
-            if let Instr::Call(_) = i {
-                entries.insert(target(i)?);
+        for (instr, target) in code.iter().zip(&targets) {
+            if let Instr::Call(_) = instr {
+                entries.insert((*target)?);
             }
         }
         let functions: Vec<usize> = entries.into_iter().collect();
         let mut succs = vec![Vec::new(); n];
         for (i, instr) in code.iter().enumerate() {
             succs[i] = match instr {
-                Instr::Jz(..) => vec![i + 1, target(instr)?],
-                Instr::Jmp(_) => vec![target(instr)?],
+                Instr::Jz(..) => vec![i + 1, targets[i]?],
+                Instr::Jmp(_) => vec![targets[i]?],
                 Instr::Ret | Instr::Halt | Instr::Fail(_) => Vec::new(),
                 _ => vec![i + 1],
             };
@@ -995,24 +1003,33 @@ fn tail_calls(work: &Work, shape: &Shape) -> Vec<TailCall> {
     out
 }
 
+/// What turning tail calls into jumps did.
+struct TailJumps {
+    /// Whether anything changed.
+    changed: bool,
+    /// Whether a cycle was left only for want of `copies`, which is when the other value of `copies`
+    /// gives another program.
+    wants_copies: bool,
+}
+
 /// Turn tail calls into jumps, so a chain of them runs in one frame. Only `Arg`s are live at an entry,
 /// so the frame a tail call would save holds nothing the jump can lose, and the callee's `ret` returns
 /// to the caller's caller just as the caller's would have. Both rewrites leave the functions' bodies
 /// disjoint, as the native backends need. `rename` first renames each function's `Loc`s apart, which only
-/// `share_registers` gains from: without it, apart they take more registers. `Some(true)` if anything
-/// changed; `None` if a rewrite left a program the pass cannot read.
-fn jump_tail_calls(work: &mut Work, shape: &Shape, copies: bool, rename: bool) -> Option<bool> {
+/// `share_registers` gains from: without it, apart they take more registers. `None` if a rewrite left a
+/// program the pass cannot read.
+fn jump_tail_calls(work: &mut Work, shape: &Shape, copies: bool, rename: bool) -> Option<TailJumps> {
     if rename {
         rename_locs_apart(work, shape);
     }
     let absorbed = absorb_single_entry_tail_calls(work, shape);
-    let turned = if absorbed {
+    let cycles = if absorbed {
         let shape = Shape::of(work)?;
         copy_tail_call_cycles(work, &shape, copies)
     } else {
         copy_tail_call_cycles(work, shape, copies)
     };
-    Some(absorbed || turned)
+    Some(TailJumps { changed: absorbed || cycles.changed, ..cycles })
 }
 
 /// Give each function's `Loc`s indices no other function uses, consecutive and in their old order. A
@@ -1124,8 +1141,8 @@ fn absorb_single_entry_tail_calls(work: &mut Work, shape: &Shape) -> bool {
 /// left as it is where `copies` is false, where its bodies hold another call, or where its copies would
 /// pass `MAX_CLEANUP_INSTRS`, shared out in `tail_call_cycles`' order. A copied call would be a new
 /// call site, and on the TMs a call costs more the later its site, and enough sites widen the binary
-/// field. `true` if any cycle changed.
-fn copy_tail_call_cycles(work: &mut Work, shape: &Shape, copies: bool) -> bool {
+/// field.
+fn copy_tail_call_cycles(work: &mut Work, shape: &Shape, copies: bool) -> TailJumps {
     let sites: Vec<TailCall> = tail_calls(work, shape).into_iter().filter(|s| s.from != s.to).collect();
     let n = shape.functions.len();
     let (cycles, cycle_of) = tail_call_cycles(&sites, n);
@@ -1145,6 +1162,7 @@ fn copy_tail_call_cycles(work: &mut Work, shape: &Shape, copies: bool) -> bool {
     let mut room = MAX_CLEANUP_INSTRS.saturating_sub(work.code.len());
     let mut turned = vec![false; cycles.len()];
     let mut ways_in: Vec<Vec<usize>> = Vec::new();
+    let mut wants_copies = false;
     for (c, members) in cycles.iter().enumerate() {
         let ins: Vec<usize> = members.iter().copied().filter(|&f| entered[f]).collect();
         let owned = |i: usize| shape.owner[i].is_some_and(|f| members.binary_search(&f).is_ok());
@@ -1153,6 +1171,8 @@ fn copy_tail_call_cycles(work: &mut Work, shape: &Shape, copies: bool) -> bool {
             (0..shape.owner.len()).any(|i| owned(i) && matches!(work.code[i], Instr::Call(_)) && !jumps.contains(&i));
         let cost = ins.len().saturating_sub(1).saturating_mul(body);
         if ins.len() > 1 && (!copies || calls_out) || cost > room {
+            // Without copies no turned cycle costs anything, so `room` is what a run with them starts from.
+            wants_copies |= ins.len() > 1 && !calls_out && cost <= room;
             ways_in.push(Vec::new());
             continue;
         }
@@ -1161,7 +1181,7 @@ fn copy_tail_call_cycles(work: &mut Work, shape: &Shape, copies: bool) -> bool {
         ways_in.push(ins);
     }
     if !turned.contains(&true) {
-        return false;
+        return TailJumps { changed: false, wants_copies };
     }
     for s in sites.iter().filter(|s| within(s)) {
         if cycle_of[s.from].is_some_and(|c| turned[c])
@@ -1217,7 +1237,7 @@ fn copy_tail_call_cycles(work: &mut Work, shape: &Shape, copies: bool) -> bool {
             *l = to;
         }
     }
-    true
+    TailJumps { changed: true, wants_copies }
 }
 
 /// The cycles of `sites`, tail calls between distinct functions, in the order Tarjan's algorithm completes
@@ -1305,11 +1325,19 @@ fn strongly_connected(out: &[Vec<usize>]) -> Vec<Vec<usize>> {
 /// is at most its smallest member's, so no register's index rises.
 fn share_registers(work: &mut Work) -> Option<()> {
     let shape = Shape::of(work)?;
-    let mut rename: Vec<HashMap<u32, u32>> = vec![HashMap::new(); shape.functions.len()];
-    for (f, map) in rename.iter_mut().enumerate() {
-        let body: Vec<usize> = (0..work.code.len()).filter(|&i| shape.owner[i] == Some(f)).collect();
-        *map = colour(&work.code, &shape, &body);
+    let mut bodies: Vec<Vec<usize>> = vec![Vec::new(); shape.functions.len()];
+    for (i, owner) in shape.owner.iter().enumerate() {
+        if let Some(body) = owner.and_then(|f| bodies.get_mut(f)) {
+            body.push(i);
+        }
     }
+    let locs = work.code.iter().flat_map(|i| reads(i).into_iter().chain(writes(i))).filter_map(|r| match r {
+        Reg::Loc(n) => Some(n as usize),
+        _ => None,
+    });
+    let mut dense = vec![0; locs.max().map_or(0, |top| top + 1)];
+    let rename: Vec<HashMap<u32, u32>> =
+        bodies.iter().map(|body| colour(&work.code, &shape, body, &mut dense)).collect();
     let mut keep = vec![true; work.code.len()];
     for (i, instr) in work.code.iter_mut().enumerate() {
         let Some(map) = shape.owner[i].and_then(|f| rename.get(f)) else { continue };
@@ -1330,81 +1358,164 @@ fn share_registers(work: &mut Work) -> Option<()> {
     Some(())
 }
 
-/// The new index of each `Loc` the instructions `body` of one function name.
-fn colour(code: &[Instr], shape: &Shape, body: &[usize]) -> HashMap<u32, u32> {
+/// Which registers of one function, numbered densely, hold values that meet, and the classes `join` makes
+/// of them, each named by its smallest member. Until the first `join`, a row's first `clean` entries are
+/// sorted and without repeats. A class's row is its members' rows together and may repeat; an entry stands
+/// for its class.
+struct Meets {
+    rows: Vec<Vec<usize>>,
+    clean: Vec<usize>,
+    parent: Vec<usize>,
+    /// Pairs of classes `meet` has found to meet, which they do for good, so that copies between the same
+    /// two registers read a row once.
+    met: HashSet<(usize, usize)>,
+}
+
+impl Meets {
+    fn new(n: usize) -> Meets {
+        Meets { rows: vec![Vec::new(); n], clean: vec![0; n], parent: (0..n).collect(), met: HashSet::new() }
+    }
+
+    fn add(&mut self, a: usize, b: usize) {
+        if a != b {
+            self.push(a, b);
+            self.push(b, a);
+        }
+    }
+
+    /// Put `y` in `x`'s row. Registers mostly arrive in rising order, which keeps a row clean; one out
+    /// of order is sorted in once the row has doubled, so repeats cannot outgrow the row.
+    fn push(&mut self, x: usize, y: usize) {
+        let row = &mut self.rows[x];
+        if self.clean[x] == row.len() {
+            match row.last() {
+                Some(&last) if last == y => return,
+                Some(&last) if last > y => {}
+                _ => self.clean[x] += 1,
+            }
+        }
+        row.push(y);
+        if row.len() >= 2 * self.clean[x] + 32 {
+            self.settle(x);
+        }
+    }
+
+    fn settle(&mut self, x: usize) {
+        let row = &mut self.rows[x];
+        if self.clean[x] != row.len() {
+            row.sort_unstable();
+            row.dedup();
+            self.clean[x] = row.len();
+        }
+    }
+
+    /// The class `x` is in.
+    fn class(&mut self, mut x: usize) -> usize {
+        while self.parent[x] != x {
+            self.parent[x] = self.parent[self.parent[x]];
+            x = self.parent[x];
+        }
+        x
+    }
+
+    /// Whether the classes `a` and `b` meet, read from the shorter of their rows.
+    fn meet(&mut self, a: usize, b: usize) -> bool {
+        let (a, b) = if self.rows[a].len() <= self.rows[b].len() { (a, b) } else { (b, a) };
+        if self.met.contains(&(a.min(b), a.max(b))) {
+            return true;
+        }
+        let row = std::mem::take(&mut self.rows[a]);
+        let found = row.iter().any(|&o| self.class(o) == b);
+        self.rows[a] = row;
+        if found {
+            self.met.insert((a.min(b), a.max(b)));
+        }
+        found
+    }
+
+    /// Make the classes `a` and `b` one. The shorter row moves, so an entry moves few times.
+    fn join(&mut self, a: usize, b: usize) {
+        let (keep, gone) = (a.min(b), a.max(b));
+        self.parent[gone] = keep;
+        let (mut row, mut moved) = (std::mem::take(&mut self.rows[keep]), std::mem::take(&mut self.rows[gone]));
+        if row.len() < moved.len() {
+            std::mem::swap(&mut row, &mut moved);
+        }
+        row.extend(moved);
+        self.rows[keep] = row;
+    }
+}
+
+/// The new index of each `Loc` the instructions `body` of one function name. `dense` is scratch with a
+/// slot for every `Loc` index in the program.
+fn colour(code: &[Instr], shape: &Shape, body: &[usize], dense: &mut [usize]) -> HashMap<u32, u32> {
     let locs: BTreeSet<u32> = body
         .iter()
         .flat_map(|&i| reads(&code[i]).into_iter().chain(writes(&code[i])))
         .filter_map(|r| if let Reg::Loc(n) = r { Some(n) } else { None })
         .collect();
     let locs: Vec<u32> = locs.into_iter().collect();
-    let dense: HashMap<u32, usize> = locs.iter().enumerate().map(|(k, &n)| (n, k)).collect();
-    let mut adj: Vec<HashSet<usize>> = vec![HashSet::new(); locs.len()];
-    let mut edge = |a: usize, b: usize| {
-        if a != b {
-            adj[a].insert(b);
-            adj[b].insert(a);
+    for (k, &n) in locs.iter().enumerate() {
+        if let Some(slot) = dense.get_mut(n as usize) {
+            *slot = k;
         }
-    };
-    let loc = |r: Reg| if let Reg::Loc(n) = r { dense.get(&n).copied() } else { None };
+    }
+    let dense = &*dense;
+    let mut adj = Meets::new(locs.len());
+    // Only a register `body` names is looked up, one live in `body` being read in it, so no slot another
+    // function left is read.
+    let loc = |r: Reg| if let Reg::Loc(n) = r { dense.get(n as usize).copied() } else { None };
     for &i in body {
         let instr = &code[i];
         let Some(d) = writes(instr).and_then(loc) else { continue };
         let copied = if let Instr::Mov(_, s) = instr { loc(*s) } else { None };
-        // A kept write lands even when nothing reads it, so it meets everything live after it.
-        for k in shape.live_out_of(i) {
-            if let Some(o) = loc(label_reg(k))
-                && Some(o) != copied
-            {
-                edge(d, o);
+        // A kept write lands even when nothing reads it, so it meets everything live after it: all
+        // that is live before a successor.
+        for &s in &shape.succs[i] {
+            for &k in shape.live_in.get(s).into_iter().flatten() {
+                if let Some(o) = loc(label_reg(k))
+                    && Some(o) != copied
+                {
+                    adj.add(d, o);
+                }
             }
         }
         if !matches!(instr, Instr::Mov(..)) {
             for r in reads(instr) {
                 if let Some(o) = loc(r) {
-                    edge(d, o);
+                    adj.add(d, o);
                 }
             }
         }
     }
-    let mut parent: Vec<usize> = (0..locs.len()).collect();
-    let find = |parent: &mut Vec<usize>, mut x: usize| {
-        while parent[x] != x {
-            parent[x] = parent[parent[x]];
-            x = parent[x];
-        }
-        x
-    };
     for &i in body {
         let Instr::Mov(d, s) = &code[i] else { continue };
         let (Some(d), Some(s)) = (loc(*d), loc(*s)) else { continue };
-        let (a, b) = (find(&mut parent, d), find(&mut parent, s));
-        if a == b || adj[a].contains(&b) {
-            continue;
-        }
-        // Dense ids follow `Loc` order, so the smaller root is the class's smallest register.
-        let (keep, gone) = (a.min(b), a.max(b));
-        parent[gone] = keep;
-        for o in std::mem::take(&mut adj[gone]) {
-            adj[o].remove(&gone);
-            adj[o].insert(keep);
-            adj[keep].insert(o);
+        // Dense ids follow `Loc` order, so a class is named by its smallest register.
+        let (a, b) = (adj.class(d), adj.class(s));
+        if a != b && !adj.meet(a, b) {
+            adj.join(a, b);
         }
     }
-    let mut colour_of: Vec<Option<u32>> = vec![None; locs.len()];
+    let mut colour_of: Vec<Option<usize>> = vec![None; locs.len()];
+    // `taken_by[c]`: the last class with a neighbour coloured `c`. A class has fewer coloured
+    // neighbours than there are registers, so its lowest free index has a slot.
+    let mut taken_by: Vec<usize> = vec![usize::MAX; locs.len()];
     for root in 0..locs.len() {
-        if find(&mut parent, root) != root {
+        if adj.class(root) != root {
             continue;
         }
-        let taken: HashSet<u32> = adj[root].iter().filter_map(|&o| colour_of[o]).collect();
-        // Of the first `taken.len() + 1` indices, at least one is free.
-        let last = u32::try_from(taken.len()).unwrap_or(u32::MAX);
-        colour_of[root] = (0..=last).find(|c| !taken.contains(c));
+        for o in std::mem::take(&mut adj.rows[root]) {
+            if let Some(slot) = colour_of[adj.class(o)].and_then(|c| taken_by.get_mut(c)) {
+                *slot = root;
+            }
+        }
+        colour_of[root] = taken_by.iter().position(|&by| by != root);
     }
     let mut out = HashMap::new();
     for (k, &n) in locs.iter().enumerate() {
-        let root = find(&mut parent, k);
-        if let Some(c) = colour_of[root] {
+        let root = adj.class(k);
+        if let Some(c) = colour_of[root].and_then(|c| u32::try_from(c).ok()) {
             out.insert(n, c);
         }
     }
@@ -1582,6 +1693,42 @@ mod tests {
                 if input.program.validate().is_empty() {
                     prop_assert!(out.program.validate().is_empty(), "{:?}", config);
                 }
+            }
+        }
+
+        /// Two classes meet when a member of one does a member of the other, however they were joined, and a
+        /// class's row names every class it meets and no other.
+        #[test]
+        fn classes_meet_when_their_members_do(
+            edges in prop::collection::vec((0usize..12, 0usize..12), 0..24),
+            copies in prop::collection::vec((0usize..12, 0usize..12), 0..40),
+        ) {
+            let mut adj = Meets::new(12);
+            for &(x, y) in &edges {
+                adj.add(x, y);
+            }
+            let neighbours = |adj: &mut Meets, class: usize| -> BTreeSet<usize> {
+                let both = edges.iter().flat_map(|&(x, y)| [(x, y), (y, x)]).filter(|(x, y)| x != y);
+                both.filter(|&(x, _)| adj.class(x) == class).map(|(_, y)| y).collect::<Vec<_>>()
+                    .into_iter().map(|y| adj.class(y)).collect()
+            };
+            for (x, y) in copies {
+                let (a, b) = (adj.class(x), adj.class(y));
+                if a == b {
+                    continue;
+                }
+                let meet = neighbours(&mut adj, a).contains(&b);
+                prop_assert_eq!(adj.meet(a, b), meet);
+                prop_assert_eq!(adj.meet(b, a), meet, "asked again");
+                if !meet {
+                    adj.join(a, b);
+                    prop_assert_eq!((adj.class(x), adj.class(y)), (a.min(b), a.min(b)));
+                }
+            }
+            for class in (0..12).filter(|&x| adj.class(x) == x).collect::<Vec<_>>() {
+                let row = adj.rows[class].clone();
+                let row: BTreeSet<usize> = row.into_iter().map(|o| adj.class(o)).collect();
+                prop_assert_eq!(row, neighbours(&mut adj, class));
             }
         }
     }
@@ -1992,6 +2139,23 @@ mod tests {
         (code, labels)
     }
 
+    /// Finishing without copies says whether finishing with them would differ: it does for a cycle two
+    /// calls enter, and not for one a single call enters.
+    #[test]
+    fn finishing_without_copies_says_whether_copies_would_differ() {
+        let o2 = OptConfig::for_level(OptLevel::O2);
+        let (two_ways_in, labels) = frames_against_copies(3, 1);
+        let mut one_way_in = two_ways_in.clone();
+        let calls_g = one_way_in.iter().position(|i| *i == Instr::Call("g".into())).unwrap();
+        one_way_in[calls_g] = Instr::Call("f".into());
+        for (code, differs) in [(two_ways_in, true), (one_way_in, false)] {
+            let (without, wants_copies) = finished(work(code.clone(), &labels), o2, false);
+            let (with, _) = finished(work(code, &labels), o2, true);
+            assert_eq!(wants_copies, differs);
+            assert_eq!(with.expect("finishes") != without.expect("finishes"), differs);
+        }
+    }
+
     /// Copies that would have the live-`Loc` machine refuse a program it builds without them are dropped,
     /// though the full-bank machine refuses both: with 300 locals held, full-bank frames take the machine
     /// past `MAX_MACHINE_STATES` without copies, and the copies take the live-`Loc` machine past it too.
@@ -2000,6 +2164,7 @@ mod tests {
         let (code, labels) = frames_against_copies(300, 6_000);
         let unary = EncodingKind::Unary.at(MIN_FIELD_WIDTH);
         let (copied, _) = finished(work(code.clone(), &labels), OptConfig::for_level(OptLevel::O2), true)
+            .0
             .expect("the copies are made");
         assert_eq!(count(&copied, |i| matches!(i, Instr::Call(_))), 3, "copied, both tail calls are jumps");
         let live = |p: &Program| lower_tm_guarded_with(p, &*unary, FrameMode::LiveLocs).is_some();
@@ -2018,10 +2183,9 @@ mod tests {
     fn copies_past_the_full_bank_state_ceiling_fail_the_bound_only_in_full_bank_frames() {
         let (code, labels) = frames_against_copies(200, 5_500);
         let unary = EncodingKind::Unary.at(MIN_FIELD_WIDTH);
-        let (with, _) = finished(work(code.clone(), &labels), OptConfig::for_level(OptLevel::O2), true)
-            .expect("the copies are made");
-        let (without, _) =
-            finished(work(code, &labels), OptConfig::for_level(OptLevel::O2), false).expect("the cleanup finishes");
+        let o2 = OptConfig::for_level(OptLevel::O2);
+        let (with, _) = finished(work(code.clone(), &labels), o2, true).0.expect("the copies are made");
+        let (without, _) = finished(work(code, &labels), o2, false).0.expect("the cleanup finishes");
         assert!(lower_tm_guarded(&without, &*unary).is_some(), "without copies, the full-bank machine is built");
         assert!(lower_tm_guarded(&with, &*unary).is_none(), "copied, the full-bank machine passes the ceiling");
         assert!(lower_tm_guarded_with(&with, &*unary, FrameMode::LiveLocs).is_some(), "copied, the live one fits");
@@ -2037,8 +2201,8 @@ mod tests {
     fn copies_are_held_to_the_frames_the_config_picks() {
         let (code, labels) = frames_against_copies(270, 800);
         let o2 = OptConfig::for_level(OptLevel::O2);
-        let (with, _) = finished(work(code.clone(), &labels), o2, true).expect("the copies are made");
-        let (without, _) = finished(work(code.clone(), &labels), o2, false).expect("the cleanup finishes");
+        let (with, _) = finished(work(code.clone(), &labels), o2, true).0.expect("the copies are made");
+        let (without, _) = finished(work(code.clone(), &labels), o2, false).0.expect("the cleanup finishes");
         assert!(!states_still_fit(&with, &without, EncodingKind::Binary, FrameMode::LiveLocs));
         assert!(states_still_fit(&with, &without, EncodingKind::Binary, FrameMode::FullBank));
         let calls = |config: OptConfig| {
@@ -2085,6 +2249,7 @@ mod tests {
         let labels = [("f", f), ("f_done", g - 2), ("g", g), ("g_done", code.len() - 2)];
         let wide = EncodingKind::Binary.at(MAX_FIELD_WIDTH);
         let (copied, _) = finished(work(code.clone(), &labels), OptConfig::for_level(OptLevel::O2), true)
+            .0
             .expect("the copies are made");
         assert_eq!(count(&copied, |i| matches!(i, Call(_))), 2, "copied, both tail calls are jumps");
         assert!(lower_tm_guarded(&copied, &*wide).is_none(), "copied, the machine passes the ceiling");

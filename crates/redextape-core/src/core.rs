@@ -305,6 +305,37 @@ impl Core {
             }
         }
     }
+
+    /// `for_each_child` with each child mutable, and non-recursive for the same reason.
+    pub(crate) fn for_each_child_mut<'a>(&'a mut self, f: &mut impl FnMut(&'a mut Core)) {
+        match self {
+            Core::Nat(..) | Core::Int(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) | Core::Fail(..) => {}
+            Core::BinOp(_, _, a, b) | Core::Seq(_, a, b) | Core::While(_, a, b) => {
+                f(a);
+                f(b);
+            }
+            Core::If(_, c, t, e) => {
+                f(c);
+                f(t);
+                f(e);
+            }
+            Core::Lambda(_, _, body) | Core::Assign(_, _, body) | Core::Demand(_, _, body) => f(body),
+            Core::Apply(_, callee, args) => {
+                f(callee);
+                args.iter_mut().for_each(f);
+            }
+            Core::Let { value, body, .. } | Core::LetRec { value, body, .. } => {
+                f(value);
+                f(body);
+            }
+            Core::LetRecGroup(_, bindings, body) => {
+                for (_, value) in bindings {
+                    f(value);
+                }
+                f(body);
+            }
+        }
+    }
 }
 
 /// Hand-written iterative destructor. `Core` is a recursively-owned tree (`Box<Core>` / `Vec<Core>`

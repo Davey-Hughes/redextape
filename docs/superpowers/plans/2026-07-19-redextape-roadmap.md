@@ -61792,3 +61792,84 @@ Figures from the final code, but for the runs named as earlier.
   run that call all the same, as in `({ let t: List<Int> = [f(1)]; t }).len()`, or another call that is in no gap. About
   1 program in 2,500 is of the second kind.
 - Few programs tell of some of these breakages, so a change to the generator should try them again.
+
+#### KNOWN-CLOSURES KEEPS TO THE STACK, AN RXM JUMP'S TARGET IS FOUND ONCE, AND THE CLEANUP FINISHES ONCE (2026-12-24 to 2026-12-25 UTC, branch `rxm-jumps-and-register-sharing`, branched from `main` at `03fe722b` (#361), rebased onto `00839ff7` (#366), `b098f45c` (#367) and `36e85e61` (#368))
+
+One stack overflow and three costs that grew with the square of a program's size, all between Core and the backends.
+
+##### WHAT LANDED
+
+- **The depth of `known-closures`.** `Kc::materialize` writes a known closure's body out where the closure reaches a
+  value position, and a body that does the same for another function recursed inside the first, so the native recursion
+  was as deep as a whole chain of bodies. `Kc::open` now adds up the heights of the bodies being walked. One that would
+  take the sum past `MAX_LOWER_DEPTH`, 580, is left as a `Late`, walked from an empty stack, and put into its lambda by
+  `Kc::fill`. On an 8 MiB stack, a 37 KB program of 120 functions under 120 unary minuses each aborted `emit` and `run`
+  with the pass on; it now compiles and prints 1.
+- **Why not a bound that gives up.** The branch first counted the source nodes the walk was inside and gave up past 580.
+  A `let` of a known closure, a `fn` and a closure handed to a closure are such nodes and leave none in the output. A
+  program that lowered only once rewritten was then refused under `--opt known-closures`: three functions of 300 such
+  `let`s, chained as values, compiled before and did not after. Walking a run of `let`s in a loop would not have been
+  enough, since they also nest in one another's values and in calls' arguments.
+- **The source's order.** The pass stops at the first name whose closure nests too deep, or at the output's size, makes
+  a name a run-time value and starts again, eight times at most. Walking a body late reached another name first, and a
+  program whose first name cures the rest could then run out of tries. A walk now records the copies it asks for and
+  the bodies it leaves as `Event`s, and `Kc::in_order` replays them in the source's order, walking each left body in
+  its place, so the names blamed, for nesting and for size, and the order the copies are built in are those of a walk
+  of everything in place. A body that stops still counts its own lambda and those of the bodies around it, which
+  decides the name where fewer nodes than that are left. A walk goes on past the bodies it leaves, so a try that stops
+  may walk up to its node budget again for each body the stop lies in.
+- **What it costs.** A copy is still named and placed by when the walk first asked for it, so past the bound the copies
+  can come in another order, under other labels. When bodies were left and the output is more than twice as deep as the
+  lowering takes, the pass drops it. `-O 2` then runs `inline` on the program as built; it used to drop both.
+  Programs built so that every try stops deep in a chain of left bodies compile more slowly. `emit -O 2` takes 4.92 s
+  of CPU against 0.69 s on the base for a 62 KB source, and 23.1 s against 1.66 s for 123 KB, with peak memory of
+  72 MiB against 86 and 214 MiB against 164. In 1,500 random deep programs the pass made at most 3.8 times the base's
+  nodes.
+- **Jump targets.** `Program::jump_targets` gives the index each instruction's label names, from one map in which the
+  first of a repeated name wins, as it does in `label_index`. `RxmCursor`, `lower_tm`, the symbolic lowering, the native
+  `partition` and walk, and the cleanup's `Shape` read it. All but the last searched the labels at each jump, so K
+  labels and K jumps cost K squared string comparisons, in a run as well as in a build. Undefined labels are treated
+  as each reader treated them: a fault when the jump is taken, `halt` on the machines, a refusal natively.
+  `Program::validate` had the same search and asks the set of names it already builds.
+- **The cleanup.** `finished` says whether a cycle of tail calls was left only for want of copies, and `cleaned`
+  finishes a second time, with copies, only then. `share_registers` groups instructions by function in one pass. In
+  `Meets`, a register's neighbours are a row where they were a `HashSet`. Joining two registers appends the shorter row
+  to the longer and leaves every other row as it is: an entry is looked up through its class when a row is read, and
+  whether two classes meet is read from the shorter row.
+
+##### FIGURES
+
+CPU time on this machine, which was loaded, base then branch, the best of three (of two for the 900 parameters).
+
+- A loop of 1,000,000 turns behind 10,000 labels: 5.199 s, 0.025 s. A file of 40,000 labels and jumps: 3.108 s, 0.039 s.
+- The other readers of 40,000 labels and jumps, the best of nine: `partition` 0.879 s, 0.006 s; LLVM text 1.830 s,
+  0.025 s; CLIF 1.793 s, 0.010 s; a unary machine 0.755 s, 0.005 s; a symbolic one 0.822 s, 0.005 s.
+- A function that hands on 900 parameters: 0.843 s, 0.337 s at `-O 2` and 0.830 s, 0.182 s with `reg-share` alone.
+- One function of 500 assignments of 20 operands to three variables: 0.083 s, 0.066 s at `-O 2` and 0.057 s, 0.040 s
+  with `reg-share` alone.
+- 1,400 registers live at once and each copied, the cleanup alone: with `reg-share` alone 1.113 s, 0.074 s where the
+  copies are in rising order and 0.975 s, 0.091 s where they are scattered; at `-O 2` 0.324 s, 0.103 s and 0.313 s,
+  0.108 s.
+
+##### COMPARED WITH THE BASE
+
+- 1,200 random programs, chains of 2 to 12 functions with runs of nested closures, each at 21 optimizer settings, the
+  base on a 1 GiB stack and the branch on 8 MiB. Nothing the base compiled is refused. The rxm differs in 263 with
+  `known-closures` alone and 95 at `-O 2`, with as many instructions in every one, and the same answers. Two refused at
+  `-O 2` now compile, to the answer a separate evaluator gives.
+- 442 programs written so that the order of the walk decides which name is blamed, how deep the output is or how many
+  copies it has: nothing the base compiled is refused, and the answers agree wherever the rxm differs. Three whose
+  output passes 1,160 levels have 6 fewer instructions at `-O 2`, since `inline` is kept.
+- The site's 36 examples: the same rxm at all 21 settings.
+- Turing machines in every encoding, CLIF, LLVM text and object code: the same as on `b098f45c` for the examples and
+  20,000 random rxm programs.
+
+##### GATE
+
+- On the branch rebased onto `36e85e61`, `scripts/check-scoped.sh origin/main..HEAD` and
+  `scripts/check-all.sh --llvm-only` exit 0. The rest is CI's.
+
+##### WHAT IS LEFT
+
+- The native `partition` still looks at every label once for each subroutine to find the labels inside it, which costs
+  subroutines times labels in index lookups.

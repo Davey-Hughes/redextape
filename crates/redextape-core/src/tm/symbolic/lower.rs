@@ -162,7 +162,7 @@ fn lower_on(prog: &Program, tape: Layout, live: Option<Vec<Vec<u32>>>) -> Option
     }
     let entry_cells = tape.entry_cells(prog);
     let mut b = Build {
-        prog,
+        targets: prog.jump_targets(),
         tape,
         entry_cells,
         calls,
@@ -535,8 +535,9 @@ fn moved(from: usize, m: Option<Move>) -> usize {
 }
 
 /// The machine as it is built.
-struct Build<'p> {
-    prog: &'p Program,
+struct Build {
+    /// `Program::jump_targets`' answer for the program being lowered.
+    targets: Vec<Option<usize>>,
     tape: Layout,
     /// The shared head's cell as each instruction begins.
     entry_cells: Vec<usize>,
@@ -561,7 +562,7 @@ struct Build<'p> {
     ret_cell: Option<usize>,
 }
 
-impl Build<'_> {
+impl Build {
     fn state(&mut self, name: String) -> StateId {
         match StateId::try_from(self.states.len()) {
             Ok(id) if self.states.len() < MAX_MACHINE_STATES => {
@@ -715,10 +716,10 @@ impl Build<'_> {
         self.entries.get(k).copied().unwrap_or(self.halt)
     }
 
-    /// Where a jump to `label` goes, and the shared head's cell there: home at a label target, and `None`
-    /// at `halt`.
-    fn target(&self, label: &str) -> (StateId, Option<usize>) {
-        match self.prog.label_index(label) {
+    /// Where instruction `i`'s jump goes, and the shared head's cell there: home at a label target, and
+    /// `None` at `halt`.
+    fn target(&self, i: usize) -> (StateId, Option<usize>) {
+        match self.targets.get(i).copied().flatten() {
             Some(k) if k < self.entries.len() => (self.succ(k), Some(HOME)),
             Some(_) | None => (self.halt, None),
         }
@@ -829,20 +830,20 @@ impl Build<'_> {
                 self.compute(site, *rd, [*ra, *rb], |[a, b]| bin(op, a, b), divisor, over);
             }
             Instr::IsEmpty(rd, rl) => self.compute(site, *rd, [*rl], |[e]| zero(e), None, None),
-            Instr::Jz(r, label) => {
+            Instr::Jz(r, _) => {
                 let (s, here) = self.reach(pc, cell, *r, "test");
-                let (taken, home) = self.target(label);
+                let (taken, home) = self.target(i);
                 let (m, to) = self.leave(here, home, taken);
                 self.rule(s, self.slide(step().when(zero(self.val(*r))), m), to);
                 let (m, to) = self.leave(here, site.exit, site.next);
                 self.rule(s, self.slide(step(), m), to);
             }
-            Instr::Jmp(label) => {
-                let (to, home) = self.target(label);
+            Instr::Jmp(_) => {
+                let (to, home) = self.target(i);
                 let (m, to) = self.leave(cell, home, to);
                 self.rule(pc, self.slide(step(), m), to);
             }
-            Instr::Call(label) => self.call(site, label),
+            Instr::Call(_) => self.call(site),
             Instr::Ret => {
                 let (m, to) = self.leave(cell, self.ret_cell, self.ret);
                 self.rule(pc, self.slide(step().go(self.tape.stack, Move::L), m), to);
@@ -917,9 +918,9 @@ impl Build<'_> {
     /// Pushes the frame, a cell a step, and jumps: the call's ordinal and then every `Loc`, or the `Loc`s
     /// live after the call and then its ordinal. The `Loc`s go in slot order, and the shared head walks up
     /// to each one there.
-    fn call(&mut self, site: Site, label: &str) {
+    fn call(&mut self, site: Site) {
         let stack = self.tape.stack;
-        let (target, home) = self.target(label);
+        let (target, home) = self.target(site.i);
         let ordinal = self.calls.partition_point(|&c| c < site.i);
         let live = self.live.as_ref().map(|sites| sites.get(ordinal).cloned().unwrap_or_default());
         let tag_on_top = live.is_some();

@@ -115,7 +115,7 @@ fn measure(core: &Core) -> Measure {
 }
 
 /// How many nodes deep `core` reaches, itself counting as one, walked with a worklist.
-fn height(core: &Core) -> u32 {
+pub(crate) fn height(core: &Core) -> u32 {
     let mut deepest = 0;
     let mut stack = vec![(core, 1)];
     while let Some((n, d)) = stack.pop() {

@@ -90,8 +90,9 @@ pub(crate) fn for_each_operand(i: &Instr, mut f: impl FnMut(Reg, bool)) {
 /// The set of instruction indices reachable from `entry` by following control flow, stopping at
 /// `Ret`/`Halt` and treating `Call` as a single fallthrough edge (the callee is a separate
 /// subroutine). Iterative worklist — no native recursion. Returns `Unsupported` for any successor
-/// past `code.len()` or any `Jz`/`Jmp` to an undefined label (defensive; never panics).
-fn reachable_from(prog: &Program, entry: usize) -> Result<BTreeSet<usize>, LowerError> {
+/// past `code.len()` or any `Jz`/`Jmp` to an undefined label (defensive; never panics). `targets` is
+/// `prog`'s `jump_targets`.
+fn reachable_from(prog: &Program, targets: &[Option<usize>], entry: usize) -> Result<BTreeSet<usize>, LowerError> {
     let mut visited: BTreeSet<usize> = BTreeSet::new();
     let mut work: Vec<usize> = vec![entry];
     while let Some(i) = work.pop() {
@@ -102,7 +103,9 @@ fn reachable_from(prog: &Program, entry: usize) -> Result<BTreeSet<usize>, Lower
             return Err(unsupported(format!("control flow reaches index {i}, past the end of code")));
         };
         // Resolve a label to its index, faulting (never panicking) on an undefined target.
-        let target = |l: &str| prog.label_index(l).ok_or_else(|| unsupported(format!("jump to undefined label `{l}`")));
+        let target = |l: &str| {
+            targets.get(i).copied().flatten().ok_or_else(|| unsupported(format!("jump to undefined label `{l}`")))
+        };
         // `Instr::Call` and the "everything else falls through" bucket both `work.push(i + 1)`
         // today, but they are NOT the same case: `Call`'s successor is "resume after the callee
         // returns" (the callee itself is a separate subroutine, deliberately excluded from this
@@ -168,9 +171,10 @@ pub fn partition(prog: &Program) -> Result<Vec<Subroutine>, LowerError> {
     // calls to one subroutine all resolve to the same index and name).
     let mut entries: BTreeMap<usize, String> = BTreeMap::new();
     entries.insert(0, "$main".to_string());
-    for instr in &prog.code {
+    let targets = prog.jump_targets();
+    for (instr, target) in prog.code.iter().zip(&targets) {
         if let Instr::Call(l) = instr {
-            let idx = prog.label_index(l).ok_or_else(|| unsupported(format!("call to undefined label `{l}`")))?;
+            let idx = target.ok_or_else(|| unsupported(format!("call to undefined label `{l}`")))?;
             entries.entry(idx).or_insert_with(|| l.clone());
         }
     }
@@ -185,7 +189,7 @@ pub fn partition(prog: &Program) -> Result<Vec<Subroutine>, LowerError> {
 
     let mut subs = Vec::with_capacity(entries.len());
     for (&entry, name) in &entries {
-        let visited = reachable_from(prog, entry)?;
+        let visited = reachable_from(prog, &targets, entry)?;
         if visited.iter().any(|i| claimed.contains(i)) {
             return Err(unsupported("subroutine bodies overlap (non-disjoint partition)"));
         }
