@@ -156,9 +156,9 @@ async function settledAtZero(src: string): Promise<void> {
 describe('the running focus', () => {
   // ITS OWN FILE, NOT CASES IN `app.test.ts`, AND THE ISOLATION IS THE POINT. Vitest gives each test
   // FILE its own page and worker; `app.test.ts` runs all its cases against one long-lived pair, and a
-  // program needing many steps degrades badly there against a fresh page — a worker's print stack
-  // ceiling settles lower after its first deep print, so which program settles depends on run order
-  // within the worker. These tests walk two programs to their frontier and back, several times each.
+  // program needing many steps degrades badly there against a fresh page, so which program settles
+  // depends on run order within the worker. These tests walk two programs to their frontier and back,
+  // several times each.
   beforeAll(async () => {
     window.addEventListener('error', (e) => pageErrors.push(`error: ${e.message}`))
     window.addEventListener('unhandledrejection', (e) => pageErrors.push(`rejection: ${String(e.reason)}`))

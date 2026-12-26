@@ -1,11 +1,13 @@
 //! Core AST -> de Bruijn lambda-term. This module has the functional path and the store-passing path
 //! for `let mut`/`while`. Lowering is syntax-directed and total (returns `LowerError`, never panics).
 
+use std::cell::OnceCell;
+
 use crate::core::{Core, NodeId};
 use crate::diagnostic::source_name;
 use crate::lambda::encode;
 use crate::lambda::force::forcer;
-use crate::lambda::reduce::MAX_TERM_DEPTH;
+use crate::lambda::reduce::{MAX_TERM_DEPTH, depth_exceeds};
 use crate::lambda::term::{Dir, LambdaTerm, Path, abs, app, app_owned, shift, var};
 
 /// Scope sentinel for a store binder introduced by store-passing. `$` is not a legal identifier
@@ -76,6 +78,10 @@ pub enum LowerError {
     Unsupported { node: NodeId, what: String },
     /// Core nested deeper than the lowering guard allows (bounds this module's native recursion).
     TooDeep { node: NodeId },
+    /// A value a store would hold whose term is too deep to `shift` (`refuse_unshiftable`). Apart from
+    /// `Unsupported` because it refuses the whole program wherever it turns up, where `lower_region_body`
+    /// has another way to lower a statement whose value is `Unsupported`.
+    DeepValue { node: NodeId },
 }
 
 /// The reason a reader is shown for each decline. The session's λ status and the command line's refusal both
@@ -89,6 +95,9 @@ impl std::fmt::Display for LowerError {
             LowerError::Unsupported { what, .. } => write!(f, "the λ backend does not support {what}"),
             LowerError::TooDeep { .. } => {
                 write!(f, "the program nests deeper than the λ lowering's {MAX_LAMBDA_LOWER_DEPTH} levels")
+            }
+            LowerError::DeepValue { .. } => {
+                write!(f, "the λ backend does not support a value nested past {MAX_TERM_DEPTH} levels")
             }
         }
     }
@@ -133,9 +142,26 @@ fn selector(i: usize, k: usize) -> LambdaTerm {
     body
 }
 
+/// A region's `k` selectors, each built when first asked for and shared from then on.
+///
+/// A selector is closed and `k` nodes, and `update` projects every slot it does not replace: a selector
+/// built per projection is `k * k` nodes for each statement of a region, where sharing costs them once.
+struct Selectors(Vec<OnceCell<LambdaTerm>>);
+
+impl Selectors {
+    fn new(k: usize) -> Selectors {
+        Selectors(vec![OnceCell::new(); k])
+    }
+
+    /// `selector(i, k)`, for `i` below `k`.
+    fn get(&self, i: usize) -> LambdaTerm {
+        self.0[i].get_or_init(|| selector(i, self.0.len())).clone()
+    }
+}
+
 /// Read slot `i`: `store (\v0...v(k-1). vi)`.
-fn project(store: LambdaTerm, i: usize, k: usize) -> LambdaTerm {
-    app(store, selector(i, k))
+fn project(store: LambdaTerm, i: usize, selectors: &Selectors) -> LambdaTerm {
+    app(store, selectors.get(i))
 }
 
 /// Rebuild the store with slot `i` replaced by `new` (other slots re-projected from `store`).
@@ -149,13 +175,14 @@ fn project(store: LambdaTerm, i: usize, k: usize) -> LambdaTerm {
 /// infallible fallback, and `unwrap`/`expect` are denied in library code, so the only honest fallback
 /// is one more clone — no smaller than the loop's own.
 #[allow(clippy::needless_pass_by_value)]
-fn update(store: &LambdaTerm, i: usize, new: LambdaTerm, k: usize) -> LambdaTerm {
+fn update(store: &LambdaTerm, i: usize, new: LambdaTerm, selectors: &Selectors) -> LambdaTerm {
+    let k = selectors.0.len();
     let mut slots: Vec<LambdaTerm> = Vec::with_capacity(k);
     for j in 0..k {
         if j == i {
             slots.push(new.clone());
         } else {
-            slots.push(project(store.clone(), j, k));
+            slots.push(project(store.clone(), j, selectors));
         }
     }
     store_of(&slots)
@@ -189,6 +216,17 @@ fn on_slots(new: Option<(usize, &LambdaTerm)>, next: Option<LambdaTerm>, k: usiz
     body
 }
 
+/// Refuses a value a store would have to `shift` through more levels than the reducer steps
+/// (`MAX_TERM_DEPTH`). `shift` recurses once per level and lowering bounds only Core's nesting, not the
+/// term's: each statement of a region that may fault nests the rest of it `k + 3` levels down. A closed
+/// value is handed back unwalked, so it is left for the reducer to decline.
+fn refuse_unshiftable(value: &LambdaTerm, node: NodeId) -> Result<(), LowerError> {
+    if value.maxfree() == 0 || !depth_exceeds(value, MAX_TERM_DEPTH) {
+        return Ok(());
+    }
+    Err(LowerError::DeepValue { node })
+}
+
 /// Directions from the root of a store built by `store_of`/`update` down to slot `i` of `k`. The
 /// store is `\sel. sel s0 … s(k-1)`, so slot `i` is the argument of the application `k - 1 - i`
 /// levels up the spine from the outermost one.
@@ -202,6 +240,7 @@ fn wrap_into_slot(origins: &mut Origins, from: usize, i: usize, k: usize) {
 /// by name (`STORE`) via `resolve`, so its de Bruijn index tracks the current binder depth for free.
 struct StoreCtx {
     vars: Vec<String>,
+    selectors: Selectors,
     /// Set while the rest of a region after a `fn` statement lowers as a plain expression.
     /// `loses_the_store` has judged that whole continuation, its blocks included, and let it
     /// through only where no read sees a stale slot, so `refuse_outer_mutables_in_a_nested_region`
@@ -225,7 +264,12 @@ impl StoreCtx {
     }
     /// The context a `fn` statement's continuation lowers under: the same slots, judged already.
     fn continuation(&self) -> StoreCtx {
-        StoreCtx { vars: self.vars.clone(), in_fn_continuation: true, may_fault: self.may_fault }
+        StoreCtx {
+            vars: self.vars.clone(),
+            selectors: Selectors(self.selectors.0.clone()),
+            in_fn_continuation: true,
+            may_fault: self.may_fault,
+        }
     }
 }
 
@@ -309,10 +353,11 @@ pub fn lower(core: &Core) -> Result<LambdaTerm, LowerError> {
 ///
 /// Returns `LowerError::TooDeep` if `core`'s nesting exceeds `MAX_LAMBDA_LOWER_DEPTH` (checked once,
 /// before any recursive pass runs — see the guard's own doc), `LowerError::StatefulClosure` if a
-/// closure assigns a variable captured from an outer scope (§5.3 — a v1 limitation), or
+/// closure assigns a variable captured from an outer scope (§5.3 — a v1 limitation), and
 /// `LowerError::Unsupported` for a `Core` construct the lambda backend does not yet lower, a mutable
 /// variable that a closure, nested block or local function would need its store for included (the
-/// `what` field names which). Lowering is total otherwise: every other `Core` within the depth bound
+/// `what` field names which). `LowerError::DeepValue` is for a value a store cannot hold
+/// (`refuse_unshiftable`). Lowering is total otherwise: every other `Core` within the depth bound
 /// produces a term.
 pub fn lower_mapped(core: &Core) -> Result<(LambdaTerm, Vec<(NodeId, Path)>), LowerError> {
     // The depth guard, before ANY recursive pass — including the renaming and the analyses, which run
@@ -408,7 +453,7 @@ fn lower_expr(
             if let Some(ctx) = ctx
                 && let Some(i) = ctx.index_of(name)
             {
-                return Ok(project(cur_store(scope)?, i, ctx.k()));
+                return Ok(project(cur_store(scope)?, i, &ctx.selectors));
             }
             let what = format!("unbound `{}`", source_name(name));
             resolve(name, scope).ok_or(LowerError::Unsupported { node: *id, what })
@@ -775,7 +820,7 @@ fn lower_region(node: &Core, scope: &mut Vec<String>, origins: &mut Origins) -> 
     }
     let initial_store = store_of(&slots);
 
-    let ctx = StoreCtx { vars, in_fn_continuation: false, may_fault: may_fault(node) };
+    let ctx = StoreCtx { vars, selectors: Selectors::new(k), in_fn_continuation: false, may_fault: may_fault(node) };
     scope.push(STORE.to_string());
     let mb = origins.mark();
     let body = lower_region_body(node, scope, &ctx, Pos::Value, origins);
@@ -822,6 +867,9 @@ fn lower_region_body(
                 node: *id,
                 what: format!("`let mut {}` outside its region", source_name(name)),
             })?;
+            if !forced {
+                refuse_unshiftable(&lv, *id)?;
+            }
             // `$store (\v0 … \v(k-1). (\$store. cont) (\sel. sel v0 … v … v(k-1)))`, `v` in slot `i`. A walked
             // value comes first, `F v (\x. …)`, and the slot takes `x`.
             if ctx.may_fault {
@@ -855,7 +903,7 @@ fn lower_region_body(
                 let rest = app(store, on_slots(Some((i, &var(0))), Some(cont), k));
                 return Ok(app_owned(lv, abs(DEMANDED, rest), *id));
             }
-            let new_store = update(&cur_store(scope)?, i, lv, ctx.k());
+            let new_store = update(&cur_store(scope)?, i, lv, &ctx.selectors);
             wrap_into_slot(origins, mv, i, ctx.k());
             origins.wrap(mv, Dir::AppR); // the rebuilt store is the argument
             scope.push(STORE.to_string());
@@ -951,19 +999,21 @@ fn lower_region_body(
                 scope.pop();
                 return Ok(app(lv, abs(DEMANDED, after?)));
             }
-            if ctx.may_fault && matches!(pos, Pos::Store) {
+            if matches!(pos, Pos::Value) {
+                // The store is discarded unbuilt, and with it everything lowered for `value`.
+                origins.forget(mv);
+                return Ok(encode::church(0));
+            }
+            refuse_unshiftable(&lv, *id)?;
+            if ctx.may_fault {
                 wrap_into_slot(origins, mv, i, k);
                 origins.wrap_n(mv, Dir::AbsBody, k);
                 origins.wrap(mv, Dir::AppR);
                 return Ok(app_owned(cur_store(scope)?, on_slots(Some((i, &lv)), None, k), *id));
             }
-            let new_store = update(&cur_store(scope)?, i, lv, ctx.k());
-            match pos {
-                Pos::Store => wrap_into_slot(origins, mv, i, ctx.k()),
-                // `in_position` discards the store, and with it everything lowered for `value`.
-                Pos::Value => origins.forget(mv),
-            }
-            Ok(in_position(new_store, pos))
+            let new_store = update(&cur_store(scope)?, i, lv, &ctx.selectors);
+            wrap_into_slot(origins, mv, i, ctx.k());
+            Ok(new_store)
         }
         // `while cond { body }` loops until `cond` is false, threading the store via `fix`.
         Core::While(id, cond, body) => {
@@ -1021,7 +1071,9 @@ fn lower_region_body(
             let mv = origins.mark();
             let lv = match lower_value(node, scope, Some(ctx), origins) {
                 Ok((lv, _)) => lv,
-                Err(e @ LowerError::TooDeep { .. }) => return Err(e),
+                // These refuse the program, not this way of lowering the statement. Lowered without its `Demand`, a
+                // call statement is dropped, and the fault it may end in with it.
+                Err(e @ (LowerError::TooDeep { .. } | LowerError::DeepValue { .. })) => return Err(e),
                 Err(_) => {
                     origins.forget(mv);
                     origins.at_root(node.id());
@@ -1891,16 +1943,49 @@ mod tests {
     #[test]
     fn store_project_reads_the_right_slot() {
         let store = store_of(&[encode::church(7), encode::church(9)]);
-        assert_eq!(nf(&project(store.clone(), 0, 2)), encode::church(7));
-        assert_eq!(nf(&project(store, 1, 2)), encode::church(9));
+        let two = Selectors::new(2);
+        assert_eq!(nf(&project(store.clone(), 0, &two)), encode::church(7));
+        assert_eq!(nf(&project(store, 1, &two)), encode::church(9));
     }
 
     #[test]
     fn store_update_replaces_one_slot() {
         let store = store_of(&[encode::church(7), encode::church(9)]);
-        let updated = update(&store, 1, encode::church(5), 2);
-        assert_eq!(nf(&project(updated.clone(), 0, 2)), encode::church(7)); // untouched
-        assert_eq!(nf(&project(updated, 1, 2)), encode::church(5)); // replaced
+        let two = Selectors::new(2);
+        let updated = update(&store, 1, encode::church(5), &two);
+        assert_eq!(nf(&project(updated.clone(), 0, &two)), encode::church(7)); // untouched
+        assert_eq!(nf(&project(updated, 1, &two)), encode::church(5)); // replaced
+    }
+
+    /// Allocations in `t`, each counted once however many places it is used from.
+    fn allocations(t: &LambdaTerm) -> usize {
+        let mut seen = std::collections::HashSet::new();
+        let mut stack = vec![t];
+        while let Some(n) = stack.pop() {
+            if !seen.insert(n.alloc_id()) {
+                continue;
+            }
+            match n.node() {
+                Node::Var(_) => {}
+                Node::Abs(_, b) => stack.push(b),
+                Node::App(f, a, _) => stack.extend([f, a]),
+            }
+        }
+        seen.len()
+    }
+
+    /// `n` variables is `n` statements, each projecting `n - 1` slots through an `n`-node selector: a selector
+    /// built per projection makes the allocations grow with `n` cubed, and shared ones with its square. The
+    /// term denoted is the same either way.
+    #[test]
+    fn a_regions_statements_share_its_selectors() {
+        let region = |n: usize| {
+            let lets: String = (0..n).map(|i| format!("let mut a{i}: Nat = {i}; ")).collect();
+            lower(&core_of(&format!("{lets}a0 + a{}", n - 1))).expect("lowers")
+        };
+        let (small, large) = (region(30), region(60));
+        assert!(allocations(&large) < 5 * allocations(&small), "twice the variables, four times the nodes");
+        assert_eq!(crate::lambda::term::logical_size(&large), 230_965, "the denoted term must not change");
     }
 
     // --- Store-passing lowering (simplest-first) ---
@@ -2406,6 +2491,71 @@ mod tests {
             assert!(lower(&core(refused - 1)).is_ok(), "{what} of {}", refused - 1);
             let Err(e) = lower(&core(refused)) else { panic!("{what} of {refused} lowered") };
             assert_eq!(e.to_string(), "the program nests deeper than the λ lowering's 700 levels", "{what}");
+        }
+    }
+
+    /// A function whose mutable `g` is given a block of `n` `let mut`s by `store`, a statement that ends just
+    /// before the value. The block ends in `tail`, a closure: where that reads `c`, the block is an open
+    /// value `n * (n + 3)` levels deep or so, which the outer store must `shift`.
+    fn deep_block_in_a_store(store: &str, n: usize, tail: &str) -> Core {
+        let lets: String = (0..n).map(|i| format!("let mut a{i} = {i}; ")).collect();
+        core_of(&format!("fn f(c: Int) -> Int {{ {store} {{ {lets}a0 = a0 + 1; {tail} }}; g(1) }}\nf(1)"))
+    }
+
+    /// Both statements that put a value in a store refuse one too deep to `shift`, which recurses once per
+    /// level. The suite's 32 MiB threads hold that walk, so without the refusal this fails and does not abort.
+    #[test]
+    fn a_deep_open_value_is_refused_before_a_store_shifts_it() {
+        for store in ["let mut g = |y: Int| y; g =", "let mut g ="] {
+            let core = deep_block_in_a_store(store, 240, "|y: Int| y + c");
+            let Err(e @ LowerError::DeepValue { .. }) = lower(&core) else {
+                panic!("`{store}`: the deep value must be refused")
+            };
+            let want = "the λ backend does not support a value nested past 3000 levels";
+            assert_eq!(e.to_string(), want, "`{store}`");
+            let mapped = lower_mapped(&core);
+            assert!(matches!(mapped, Err(LowerError::DeepValue { .. })), "`{store}`: the mapped path refuses too");
+            // A closed value that deep is no walk at all, and a shallow open one is a short one.
+            let lowers = |n: usize, tail: &str| lower(&deep_block_in_a_store(store, n, tail)).is_ok();
+            assert!(lowers(240, "|y: Int| y + 1"), "`{store}`: a closed value is the reducer's to decline");
+            assert!(lowers(8, "|y: Int| y + c"), "`{store}`: a shallow open value must lower");
+        }
+    }
+
+    /// The bound is the reducer's: an open value of `MAX_TERM_DEPTH` levels goes into a store, and one level
+    /// more does not.
+    #[test]
+    fn a_store_takes_a_value_exactly_as_deep_as_the_reducer_steps() {
+        // `levels` binders around a variable that none of them binds.
+        let open = |levels: u32| (0..levels).fold(var(levels), |t, _| abs("x", t));
+        let (at, past) = (open(MAX_TERM_DEPTH), open(MAX_TERM_DEPTH + 1));
+        assert!(!depth_exceeds(&at, MAX_TERM_DEPTH) && depth_exceeds(&past, MAX_TERM_DEPTH), "one on each side");
+        assert_eq!(refuse_unshiftable(&at, 7), Ok(()));
+        assert_eq!(refuse_unshiftable(&past, 7), Err(LowerError::DeepValue { node: 7 }));
+    }
+
+    /// A call statement in a region, whose argument is a block too deep to store, refuses the program.
+    /// Dropped instead, it would take `h`'s division by zero with it and leave λ an answer. The same statements
+    /// lower with a small block.
+    #[test]
+    fn a_deep_value_inside_a_statement_refuses_the_program() {
+        let program = |statements: &str, n: usize| {
+            let lets: String = (0..n).map(|i| format!("let mut a{i} = {i}; ")).collect();
+            let deep = format!("{{ {lets}a0 = a0 + 1; |y: Int| y + c }}");
+            let body = statements.replace("DEEP", &deep);
+            core_of(&format!("fn h(n: Int) -> Int {{ 1 / (n - n) }}\nfn f(c: Int) -> Int {{ {body} x }}\nf(1)"))
+        };
+        let shapes = [
+            "let mut x = 1; h({ let mut g = DEEP; g(1) });",
+            "let mut x = 1; h({ let mut g = |y: Int| y; g = DEEP; g(1) });",
+            "let mut x = 1; if c > 0 { h({ let mut g = DEEP; g(1) }); };",
+            "let mut x = 2; while x > 0 { x = x - 1; h({ let mut g = DEEP; g(1) }); }",
+        ];
+        let refused = |s: &str| matches!(lower(&program(s, 60)), Err(LowerError::DeepValue { .. }));
+        let not_refused: Vec<&str> = shapes.into_iter().filter(|s| !refused(s)).collect();
+        assert!(not_refused.is_empty(), "lowered or refused otherwise: {not_refused:#?}");
+        for statements in shapes {
+            lower(&program(statements, 8)).unwrap_or_else(|e| panic!("{statements} with a small block: {e}"));
         }
     }
 

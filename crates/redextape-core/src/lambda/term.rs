@@ -837,7 +837,7 @@ mod tests {
     }
 
     /// **THE MECHANISM BEHIND THE FUSED `beta`'S SHARING, PINNED AS A MECHANISM RATHER THAN AS A NUMBER.**
-    /// `tests/lambda_sharing.rs` pins the consequence — 17,920 and 4,305 distinct allocations — but a
+    /// `tests/lambda_sharing.rs` pins the consequence — 17,920 and 4,287 distinct allocations — but a
     /// pinned count says only that something moved, not what. This says what: N occurrences of the bound
     /// variable at ONE binder depth must come back as N handles on ONE allocation.
     ///

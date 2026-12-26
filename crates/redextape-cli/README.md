@@ -271,6 +271,12 @@ Some programs that use `let mut`, and any with a `Nat` literal above 2,998 or an
     $ redextape emit p.rxt --lang lambda    # p.rxt is `2999`
     error: this program has no lambda lowering: the λ backend does not support a signed integer literal with magnitude above 2,996 (this one is 2999)
 
+`emit --lang lambda` also exits `2`, and writes nothing, when the term it would print nests past 3,000
+levels, which is as deep as the λ text form goes:
+
+    $ redextape emit p.rxt --lang lambda    # p.rxt is `let a: Nat = 2998; a + 1`
+    error: this program's λ-term nests past 3000 levels (`MAX_TERM_DEPTH`), deeper than `--lang lambda` writes
+
 The λ backend also refuses an rxC `for` whose initializer or step may be reached and could stop the
 program: one that calls a function, divides by something that could be zero, casts between `int` and
 `nat`, or does arithmetic on an `int`, which can overflow. Reducing in normal order could skip the error.

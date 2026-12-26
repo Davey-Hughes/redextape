@@ -45,10 +45,9 @@ pub const MAX_REDUCTION_STEPS: u64 = 5_000_000;
 /// recurse once per term node, so a value whose Church/Scott encoding is very deep (a large `Nat` or
 /// a long list) would otherwise overflow the native stack instead of failing cleanly. Once a term
 /// exceeds this depth the reducer returns `HitCap` instead of calling `reduce_step` on it. Effective
-/// only when the running thread's stack is large enough. The WASM shadow stack is not the relevant
-/// stack, and `-zstack-size` cannot help: on that target the stack a deep term exhausts when
-/// printed is V8's own engine call stack, which no module can size. The printer's bound is
-/// `redextape_wasm::session::MAX_PRINT_DEPTH`; this constant is the reducer's.
+/// only when the running thread's stack is large enough. On wasm that stack is the engine's own call
+/// stack, which no module can size: `-zstack-size` sets the shadow stack and cannot help. How much of a
+/// deep term the app prints is `redextape_wasm::session::MAX_PRINT_DEPTH`; this constant is the reducer's.
 pub const MAX_TERM_DEPTH: u32 = 3_000;
 
 /// True if the tree `t` denotes is deeper than `limit`. **O(1)**: `LambdaTerm::depth`
@@ -65,6 +64,16 @@ pub const MAX_TERM_DEPTH: u32 = 3_000;
 /// which is where the ordinary corpus lives. A number the constructors already know is free at both ends.
 pub(crate) fn depth_exceeds(t: &LambdaTerm, limit: u32) -> bool {
     t.depth() > limit
+}
+
+/// Whether a β-redex is left anywhere in `t`: whether `reduce_step` would step it. A recursive walk, as
+/// that is, so the caller holds `t` to `MAX_TERM_DEPTH` first.
+pub(crate) fn has_redex(t: &LambdaTerm) -> bool {
+    match t.node() {
+        Node::App(f, a, _) => matches!(f.node(), Node::Abs(..)) || has_redex(f) || has_redex(a),
+        Node::Abs(_, b) => has_redex(b),
+        Node::Var(_) => false,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,11 +157,17 @@ impl Owner {
 /// `Option<NodeId>` copy per level. There is no second traversal and no allocation.
 #[must_use]
 pub fn reduce_step(t: &LambdaTerm) -> Option<(LambdaTerm, Path, Owner)> {
-    reduce_step_go(t, None)
+    let (next, mut path, owner) = reduce_step_go(t, None)?;
+    path.reverse();
+    Some((next, path, owner))
 }
 
 /// `enclosing` is the innermost tag on the path from the root to `t`, EXCLUDING `t` itself — so the
 /// root-redex arm can prefer the redex's own tag without the two being confused.
+///
+/// The path it answers runs from the redex UP to `t`, a `push` at each level on the way back, and
+/// `reduce_step` reverses it once: putting each direction in front instead moves the whole path at every
+/// level, the square of the redex's depth in moves for each step.
 fn reduce_step_go(t: &LambdaTerm, enclosing: Option<NodeId>) -> Option<(LambdaTerm, Path, Owner)> {
     // Redex at the root: (\. body) arg
     if let Node::App(f, a, owner) = t.node()
@@ -175,10 +190,10 @@ fn reduce_step_go(t: &LambdaTerm, enclosing: Option<NodeId>) -> Option<(LambdaTe
             // refcount bumps; under `Box` they would deep-copy the untouched sibling at every level of
             // the path, which is the cost this representation exists to remove.
             if let Some((f2, mut path, who)) = reduce_step_go(f, inner) {
-                path.insert(0, Dir::AppL);
+                path.push(Dir::AppL);
                 Some((app_tagged_for_rebuild(f2, a.clone(), *owner), path, who))
             } else if let Some((a2, mut path, who)) = reduce_step_go(a, inner) {
-                path.insert(0, Dir::AppR);
+                path.push(Dir::AppR);
                 Some((app_tagged_for_rebuild(f.clone(), a2, *owner), path, who))
             } else {
                 None
@@ -186,7 +201,7 @@ fn reduce_step_go(t: &LambdaTerm, enclosing: Option<NodeId>) -> Option<(LambdaTe
         }
         // An `Abs` carries no tag, so `enclosing` passes through untouched.
         Node::Abs(n, b) => reduce_step_go(b, enclosing).map(|(b2, mut path, who)| {
-            path.insert(0, Dir::AbsBody);
+            path.push(Dir::AbsBody);
             (abs(std::rc::Rc::clone(n), b2), path, who)
         }),
         Node::Var(_) => None,

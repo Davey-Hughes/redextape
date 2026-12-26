@@ -182,7 +182,8 @@ fn app(f: FTerm, a: FTerm) -> FTerm {
     App(Box::new(f), Box::new(a))
 }
 
-/// Mirrors the documented `syntax::MAX_PARSE_DEPTH`. The measured corpus maximum is well under it.
+/// Far less than `syntax::MAX_PARSE_DEPTH`, because this parser recurses and that one does not. The measured
+/// corpus maximum is well under it.
 const FOREIGN_MAX_PARSE_DEPTH: u32 = 256;
 
 /// Mirrors the documented `reduce::MAX_TERM_DEPTH` AS A CAP. As a MEASURE the two differ by exactly

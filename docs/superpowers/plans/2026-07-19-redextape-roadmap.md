@@ -62082,3 +62082,87 @@ on this branch alone in the second, and as often on `main` in the third.
   before the flags box ships. No history budget reaches it. `map-fold.rxml` held 321.62 MB with three such TMs beside a
   symbolic one, 204.34 of it outside. The heap with a symbolic and a binary TM side by side, which today's page cannot
   have, Davey accepted on 2026-12-25, as measured.
+
+#### λ TERMS ARE READ, PRINTED AND EMITTED TO ONE DEPTH, AND A DEEPER ONE IS REFUSED (2026-12-24 to 2026-12-26 UTC, branch `lambda-depth-limits-and-names`, branched from `main` at `03b3222d` (#365), rebased onto `233782be` (#370) and `eca9dcac` (#371))
+
+Fixes to the λ backend's lowering, printer, parser and cursors, from one external set of patches and its review.
+
+##### WHAT LANDED
+
+- **A value too deep to store is refused.** Each `let mut` or assignment of a block that may fault nests the rest of the
+  block, so 53 `let mut`s make a term past `MAX_TERM_DEPTH` (3,000), and one with a free variable has to be shifted
+  level by level when it goes into a store. `shift` recurses, and on `main` a longer block overflowed the stack: from
+  180 lines in a debug build, and by 600 in a release build, which still survives 300. `lower_region_body` now
+  refuses such a value in its `let mut` and assignment arms. A value that λ works out before storing it, because it
+  may fault, is not shifted, and is left to the reducer. The refusal is an error of its own, `LowerError::DeepValue`,
+  because a statement whose value λ cannot lower is lowered again as if it could not fault, and a call lowered that way
+  is dropped with any fault it ends in. The reducer declines a term that deep at its first step, so an answer is lost
+  only where `main` dropped the whole statement because a later part of it doesn't lower.
+- **`emit --lang lambda` refuses a term the printer would cut.** It wrote the cut text and exited 0, and that text can
+  read back as another term.
+- **`parse_lambda` reads as deep as the printer writes.** It recursed and stopped at 256 levels of text, so the
+  project could not read its own `emit` of the program `300`. It now keeps its open levels in a list and refuses a term
+  past `MAX_TERM_DEPTH`, which `print_lambda` would cut.
+- **The printer keeps its open nodes in a list too.** It recursed per level. With the parser reading to 3,000, the
+  language server built to wasm ran out of call stack when it formatted such a text in a worker with a 1 MB stack, and
+  answered nothing afterwards. On `main` 3,000 juxtaposed atoms did the same. `MAX_PRINT_DEPTH` in
+  `redextape-wasm` stays at 1,000, now only as how much of a deep term a pane shows.
+- **A binder's name is found without comparing with every binder around it.** The first 32 names of a scope are compared
+  one by one. Past them a set holds the names, and for each renamed hint an index says where the search for its next
+  number starts.
+- **A region's selectors are built once and shared,** so a block of `n` `let mut`s that cannot fault takes memory that
+  grows with the square of `n` and not the cube: 38 MB for 300 lines, where it took 2.5 GB.
+- **A run that ends on its last allowed step is `Normalized`** in both λ cursors, and in the views that read them, as it
+  already was for the Turing machine. A term past `MAX_TERM_DEPTH` is not searched for a redex there and stays
+  `HitCap`.
+- **`reduce_step` builds a redex path by pushing** and reverses it once, where it moved the whole path at every level.
+- **The guide says that λ answers some programs where an `Int` overflows,** since Church numerals have no 64-bit range.
+
+##### HOW LONG PRINTING TAKES
+
+Release builds on one machine, the reviewer's probe, best of its repeats:
+
+| Term | `main` | here |
+|---|---|---|
+| the repository's own programs, all printed | 2.1 ms | 1.7 ms |
+| 2,990 nested binders with one name | 4,712 ms | 0.7 ms |
+| 2,990 nested binders with different names | 4.8 ms | 0.4 ms |
+| 16,384 renamed binders side by side under 50 others | 62 ms | 4.2 ms |
+| 16,384 renamed binders side by side under 1,000 others | 13,571 ms | 3.0 ms |
+
+With the set and the index for every binder and none compared, the first row took 2.9 ms. Scanning the first 8, 16, 32,
+64 and 128 names gave 2.3, 1.8, 1.7, 1.7 and 1.7 ms there. From 64 up the renamed binders under 50 slow down again, to
+53 ms.
+
+##### GATE
+
+- On the branch rebased onto `eca9dcac`, `scripts/check-scoped.sh origin/main..HEAD`, `scripts/check-all.sh
+  --browser-only` and, with the wasm packages rebuilt, `pnpm run typecheck` and every Node and Chromium web test pass.
+  The rest is CI's.
+- At `3e2327c9`, `redextape-core`, `-cli`, `-lsp`, `-lsp-wasm`, `-wasm` and `-grammar-check` passed 3,931 tests with 36
+  skipped, and clippy passed on all their targets. The three tests of `depth-cap.test.ts` and
+  `depth-cap-repeat.test.ts` passed in Chromium at `31bf42ec`, with `pkg` built from the branch.
+- Against `main` at `03b3222d`, over 5,635 programs of which 3,435 lower, the emitted text, its spans, the answers and
+  the step counts are the same wherever both accept the program and neither runs out of time or memory.
+- Over 6,222 generated programs that put a block of `let mut`s in 49 statement and value positions, 5,732 of them with
+  45 to 70, λ gives no answer that is neither the interpreter's nor `main`'s. The same programs found 141 wrong answers
+  before `DeepValue` was an error of its own. Another 5,254, with more shapes and in all three languages, found none
+  either. Of those, 88 that `main` answers rightly are refused, and so are 74 that it answers wrongly.
+- Twenty deliberate breaks, one at a time, each failed a test: four in the refusal and its limit, two in the cursors'
+  depth guards, and fourteen in the printer and its names. Twelve more, in the lowering, the parser, the cursors, the
+  redex path and `emit`, each failed a test at `17cc2ba6`, before the review's fixes.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **λ can still drop a statement that has a part it cannot lower on its own,** with any fault in the rest of it: a call,
+  an operator, a tuple or a list. After `let mut x = 1;`, the statement `head([]) + { let mut a = x; a };` is skipped, and
+  so is `5000 / 0;`, since 5,000 is past the literal limit. λ then answers where the interpreter stops. `main` does the
+  same.
+- **The parser still finds a name by scanning the scope.** A scope holds at most 6,000 names, so the work for each name
+  is bounded: 65,536 references to the outermost of 2,900 binders, 287 KB of text, parse in 48 ms.
+- **The reducer still recurses,** so `MAX_TERM_DEPTH` stays where a native stack puts it. A browser worker has less
+  stack: once the engine has optimised the module, `N + 0` can overflow it from about 2,540, as on `main`.
+- **A pane still shows a term to 1,000 levels.** Nothing in the printer needs that limit now. A larger one has not been
+  tried in the app.
+- **A `let mut` block that cannot fault still lowers to a large term:** at 600 lines `emit` does not finish within
+  4 GB, here or on `main`.

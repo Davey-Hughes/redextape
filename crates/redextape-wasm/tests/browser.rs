@@ -1035,8 +1035,8 @@ fn link_index_survives_a_declined_lambda_leg() {
     assert!(len("rxmOwner") > 0.0, "the program lowers to rxm, so its instructions have owners too");
 }
 
-/// n=2,900 because THIS test runs on the page thread, whose ceiling is term depth 2,833: at 2,900
-/// the uncapped walk exhausts the page stack, so the assertion bites where the test actually runs.
+/// A program near the deepest the reducer steps, through the real export: the print is cut at the cap and
+/// says so, and the session goes on answering.
 /// The worker-thread cases live in `web/tests/browser/depth-cap.test.ts` — `wasm_bindgen_test` runs
 /// on the page, and `run_in_dedicated_worker` would re-home every test in this file to buy two.
 #[wasm_bindgen_test]

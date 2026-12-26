@@ -293,7 +293,21 @@ pub fn run(
             None => return Ok(Outcome::ToolFailed),
         },
         Lang::Lambda => match redextape_core::lambda::lower(&core) {
-            Ok(term) => format!("{}\n", redextape_core::lambda::print_lambda(&term)),
+            Ok(term) => {
+                // The printer stops at this depth, and what it had written by then can read back as a
+                // shorter term: no file is better than that one.
+                let depth = redextape_core::lambda::reduce::MAX_TERM_DEPTH;
+                let (text, _, cut) = redextape_core::lambda::print_lambda_capped(&term, usize::MAX, depth);
+                if cut.is_some() {
+                    writeln!(
+                        err,
+                        "error: this program's λ-term nests past {depth} levels (`MAX_TERM_DEPTH`), deeper than \
+                         `--lang lambda` writes"
+                    )?;
+                    return Ok(Outcome::ToolFailed);
+                }
+                format!("{text}\n")
+            }
             Err(e) => {
                 writeln!(err, "error: {}", no_lambda_lowering(&e))?;
                 return Ok(Outcome::ToolFailed);

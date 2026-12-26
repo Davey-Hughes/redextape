@@ -239,7 +239,7 @@ fn the_shipped_subst_agrees_with_both_references_on_every_enumerated_triple() {
 /// `subst`'s result, so what this test pins survives to be what a β-step actually produces. See the
 /// design's §2.3 and `term.rs`'s
 /// `a_beta_step_shares_one_allocation_across_every_occurrence_of_an_open_argument`, which pins the
-/// mechanism directly, and `tests/lambda_sharing.rs`, which pins the consequence at 17,920 and 4,305
+/// mechanism directly, and `tests/lambda_sharing.rs`, which pins the consequence at 17,920 and 4,287
 /// distinct allocations.
 #[test]
 fn the_shipped_subst_shares_the_argument_rather_than_rebuilding_it() {

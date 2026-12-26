@@ -15,10 +15,10 @@ use std::rc::Rc;
 /// DEPTH. `decode_cons` destructures `nf` before it consults `expected`, and descends only where BOTH
 /// `nf` is cons-shaped and `expected` is `Value::Cons`. So the depth is
 /// `min(expected's spine length, nf's own cons nesting)` — not either one alone. It is `nf` that makes
-/// that bound small: whichever producer built it capped its depth (`reduce.rs`'s `MAX_TERM_DEPTH` =
-/// 3,000, `syntax.rs`'s `MAX_PARSE_DEPTH` = 256), and a Scott cell is four term nodes, so a reduced or
-/// parsed normal form bottoms out around 750 frames. That is safe on a normal stack, which is why this
-/// recursion is left recursive.
+/// that bound small: whichever producer built it, the reducer or `parse_lambda`, held it to `reduce.rs`'s
+/// `MAX_TERM_DEPTH` = 3,000, and a Scott cell is four term nodes, so a reduced or parsed normal form
+/// bottoms out around 750 frames. That is safe on a normal stack, which is why this recursion is left
+/// recursive.
 ///
 /// Do NOT restate that as "bounded by the `Value` the caller already holds, so it needs no guard": a
 /// caller-held `Cons` spine is bounded only by the step budget — millions of cells — which is exactly

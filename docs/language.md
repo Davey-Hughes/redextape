@@ -936,6 +936,9 @@ string literal is a level. The Turing machine allows
   - the value at the end of a block statement that changes a variable from outside itself, as in
     `{ x = 1; head([]) };`, or that reads one and has a `let mut` of its own; a call statement whose
     argument is such a block; and everything after a `fn` in such a block or in a loop's body;
+  - an `Int` that overflows, where the answer only tests it: the λ-calculus's numbers have no 64-bit
+    range. With `fn sq(a: Int) -> Int { a * a }`, the program `sq(sq(sq(sq(sq(sq(2)))))) > 5` is `true`
+    here and `integer overflow` in the interpreter;
   - a statement that can `return`, `break` or `continue`, as in
     `if n > 5 { return 1; } else { head([]) };`.
 - A loop that never ends is no error. When nothing reads what such a loop changes, and nothing in it or

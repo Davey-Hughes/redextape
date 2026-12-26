@@ -8,12 +8,9 @@ type Reply = { outcome: string; cut?: string | null; second?: string }
 
 /**
  * ONE WORKER, MANY PRINTS — deliberately unlike `depth-cap.test.ts`'s `print()`, which spins up a
- * fresh worker per call. The cap in `session.rs` is sized against the worker's STEADY-STATE stack
- * ceiling, not its first-print ceiling: a fresh worker's first deep print has more headroom than
- * the SAME worker's second, third, or later one, and that gap only shows up by reusing one worker
- * across repeated prints. A fresh-worker-per-call test cannot see it — every sample would be a
- * first print, which is exactly the wrong ceiling to calibrate against (see `session.rs`'s doc
- * comment on `MAX_PRINT_DEPTH`).
+ * fresh worker per call. A fresh worker's first deep call has more stack headroom than the SAME
+ * worker's second, third, or later one, and the app reuses its worker for every print. A
+ * fresh-worker-per-call test cannot see a print that dies only on a later call.
  */
 function printOnce(w: Worker, n: number, timeoutMs = 60_000): Promise<Reply> {
   return new Promise<Reply>((resolve) => {

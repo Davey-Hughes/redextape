@@ -32,29 +32,17 @@ use crate::tm_leg::{CharLeg, FieldFrom, RunEnd, SymbolicLeg, TmLeg};
 /// The deepest term any print through the session may walk — the two big-budget prints
 /// (`lambda_state`, `link_index`) and the per-frame `lambdaState(FRAME_BYTES)` path alike.
 ///
-/// **1,000, BELOW A MEASURED STEADY-STATE CEILING THAT LIES SOMEWHERE IN [1400, 1497).** That
-/// ceiling is the term depth at which a Web Worker's V8 call stack dies mid-print ONCE THE WORKER
-/// HAS ALREADY PRINTED A DEEP TERM BEFORE. A worker's ceiling is not fixed: it drops after the first
-/// deep print. 1,497 and 1,400 are the endpoints actually sampled — nothing between them was tested,
-/// so no single number inside [1400, 1497) is itself a measured ceiling, only the bracket is. That
-/// bracket is what governs an app a user keeps typing into.
+/// **A BOUND ON WHAT A PANE SHOWS, NOT ON A STACK.** The printer keeps its open nodes in a list, so a term
+/// of any depth prints in a Web Worker without exhausting its call stack. What a larger number would cost
+/// is everything after the print, the spans that cross to the page and the text a pane lays out, and the
+/// app is tested up to this one.
 ///
-/// **THE DEGRADATION DOES NOT ERODE BELOW 1,400 WITHIN 60 PRINTS, AND THAT IS WHAT MAKES A CAP A REAL
-/// FIX RATHER THAN A SMALLER GUESS.** The data tops out at 60 repeated prints in one worker — not
-/// enough to tell "falls once then holds" apart from "asymptotes somewhere above 1,400", and not a
-/// worker's lifetime — a user typing for an hour issues far more than 60 prints. A cap set below 1,400
-/// is a margin good for at least the 60 prints measured, not one stated to be good for the life of
-/// the worker.
-///
-/// **IT IS NOT `MAX_TERM_DEPTH`.** That constant is 3,000 and bounds the REDUCER against a native
-/// 8 MiB stack, and 3,000 sits above every browser ceiling measured — a printer guard at 3,000 would
-/// fire at 3,000 frames, which is already past the cliff.
+/// **IT IS NOT `MAX_TERM_DEPTH`.** That constant is 3,000 and bounds the REDUCER, whose steps do recurse.
+/// A term nested between the two runs, and its text is cut with `Cut::Depth`.
 ///
 /// **IT DOES NOT LIVE BESIDE `LAMBDA_BYTE_BUDGET` in `web/src/protocol.ts`, deliberately.** A byte
-/// budget is renderer taste — how much text a pane will hold — and getting it wrong makes a pane
-/// ugly. This is a fact about an engine call stack no module can size, and getting it wrong poisons
-/// the wasm module. A number a UI author can adjust without a browser measurement is a number that
-/// drifts back over the cliff.
+/// budget is renderer taste, and the readout and a history frame each have their own. This is one number
+/// for every print, so both cut a term at the same place.
 ///
 /// **NO `cfg`.** This crate builds `rlib` as well as `cdylib` so `session.rs` compiles natively for
 /// tests, so this is the wasm boundary's policy on whichever target the test runs — and the native
@@ -1180,7 +1168,8 @@ impl Session {
             Err(e) => {
                 let (LowerError::StatefulClosure { node }
                 | LowerError::Unsupported { node, .. }
-                | LowerError::TooDeep { node }) = e;
+                | LowerError::TooDeep { node }
+                | LowerError::DeepValue { node }) = e;
                 LambdaStatus { available: false, reason: e.to_string(), node: Some(*node), run: None }
             }
         }
@@ -1836,9 +1825,8 @@ mod tests {
         );
     }
 
-    /// A literal past the print cap must yield a BOUNDED print rather than an unbounded walk. Natively
-    /// there is stack enough for either, so this pins the cap's arithmetic, not its safety — the
-    /// browser tests are what pin the safety.
+    /// A literal past the print cap must yield a BOUNDED print that names the limit, and one under it a
+    /// whole print.
     #[test]
     fn a_literal_past_the_print_cap_prints_bounded() {
         let src = format!("let x = {}; x + 1", MAX_PRINT_DEPTH + 200);

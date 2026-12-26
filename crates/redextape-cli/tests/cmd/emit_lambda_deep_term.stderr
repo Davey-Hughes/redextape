@@ -1,0 +1,1 @@
+error: this program's λ-term nests past 3000 levels (`MAX_TERM_DEPTH`), deeper than `--lang lambda` writes

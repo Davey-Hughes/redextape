@@ -146,7 +146,9 @@ Desugaring leaves the backends little to know about:
 `src/lambda/` lowers Core to de Bruijn terms: Church `Nat`, `Int` as a Scott pair of a sign (a `Bool`,
 true below zero) and a Church numeral, Scott `Bool` and `List`, the call-by-name Y for recursion, and
 store-passing for `mut` and `while`. The normal-order reducer reports the redex path at each step, and
-the answer is decoded by type. The λ text form round-trips.
+the answer is decoded by type. The λ text form round-trips: the parser and the printer keep what they have
+open in a list, not on the call stack, and the parser reads back any term the printer writes whole, which is
+one nested no deeper than `MAX_TERM_DEPTH`. It refuses a deeper term, so nothing it reads prints cut short.
 
 Normal order skips a fault that nothing reads, which every strict backend reaches. So `desugar` wraps each
 value that may fault and may go unread in `Core::Demand`, with the shape `typeck` gives its type: a
@@ -612,6 +614,9 @@ risk a silent miscompile:
 - a `fn` inside a mutation region
 - a closure or local function using a mutable variable of the body it stands in
 - a mutable variable used in a nested block, a parameter assigned in one included
+- a value nested past `MAX_TERM_DEPTH` that has a free variable and goes into a `let mut`: a block of a few
+  dozen `let mut`s that may fault is that deep, and putting it in a store means walking all of it. A value
+  under `Core::Demand` is worked out first and not walked, so there the reducer declines the term
 
 `LAMBDA_LIMITATION_DEMOS` and `MUTABLE_TM_ONLY_DEMOS` hold programs the Turing machine runs and λ
 declines. `MUTABLE_LAMBDA_REFUSALS` holds those the Turing machine refuses too.

@@ -32,6 +32,8 @@ use std::collections::BTreeSet;
 use proptest::prelude::*;
 use redextape_core::core::{Core, NodeId};
 use redextape_core::desugar::desugar;
+use redextape_core::lambda::encode::church;
+use redextape_core::lambda::reduce::MAX_TERM_DEPTH;
 use redextape_core::lambda::term::{abs, app, var};
 use redextape_core::lambda::{LambdaTerm, Owner, Status, lower};
 use redextape_core::parser::parse;
@@ -191,6 +193,43 @@ fn assert_cursors_agree_at(t: &LambdaTerm, label: &str, cap: u64) -> (Option<Sta
 /// uses, since none of them come close to it.
 fn assert_cursors_agree(t: &LambdaTerm, label: &str) -> OwnerCensus {
     assert_cursors_agree_at(t, label, EQUIV_CAP).1
+}
+
+/// **THE BOUNDARY WHERE NORMALIZING AND SPENDING THE BUDGET COINCIDE**, as `trace_equivalence.rs` holds it
+/// for the Turing machine: a cap of exactly the steps a term takes, or of none on a term in normal form,
+/// is a budget spent and not passed, so both cursors answer `Normalized`. One step fewer is `HitCap`.
+#[test]
+fn at_the_exact_step_budget_both_cursors_normalize_rather_than_cap() {
+    for src in ["1 + 2 * 3", "let x = 1; let y = x + x; y * 3", "let xs = [1, 2, 3]; head(xs)"] {
+        let t = term_of(src).unwrap_or_else(|| panic!("{src} must lower"));
+        let mut whole = LambdaCursor::new(&t, EQUIV_CAP);
+        let full = whole.by_ref().count() as u64;
+        assert!(full > 1, "need a multi-step program, got {full} for {src}");
+        let (status, _) = assert_cursors_agree_at(&t, src, full);
+        assert_eq!(status, Some(Status::Normalized), "{src}: spending the budget exactly must normalize");
+        let (status, _) = assert_cursors_agree_at(&t, src, full - 1);
+        assert_eq!(status, Some(Status::HitCap), "{src}: a redex is left one step short");
+        let (status, _) = assert_cursors_agree_at(whole.term(), src, 0);
+        assert_eq!(status, Some(Status::Normalized), "{src}: a normal form needs no budget");
+    }
+}
+
+/// At the step cap a term past `MAX_TERM_DEPTH` is not searched for a redex, since the search recurses as
+/// deep as the term, so both cursors answer `HitCap` though this one is in normal form. It is the step cap
+/// they report. With steps left they name the depth.
+#[test]
+fn at_the_step_cap_neither_cursor_searches_a_term_past_the_depth_bound() {
+    let t = church(u64::from(MAX_TERM_DEPTH) + 5_000);
+    let (status, _) = assert_cursors_agree_at(&t, "a deep numeral", 0);
+    assert_eq!(status, Some(Status::HitCap));
+
+    let mut lc = LambdaCursor::new(&t, 0);
+    let mut zc = ZipperCursor::new(&t, 0);
+    assert_eq!((lc.next(), zc.next()), (None, None));
+    assert_eq!((lc.depth_capped(), zc.depth_capped()), (false, false), "the step cap stopped them");
+    lc.raise_cap(1);
+    assert_eq!(lc.next(), None);
+    assert_eq!((lc.status(), lc.depth_capped()), (Some(Status::HitCap), true), "with a step left, the depth");
 }
 
 /// Shapes chosen for what they exercise, not for coverage: a redex that moves UP after a step (the

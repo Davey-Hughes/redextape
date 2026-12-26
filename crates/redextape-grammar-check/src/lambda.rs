@@ -85,10 +85,9 @@ pub static LAMBDA: Grammar = Grammar {
 /// can take memory without bound; `redextape-core`'s `examples/blowup_probe.rs` demonstrates it.
 ///
 /// **Lowering is allowed to fail, and that is not this function's failure to report** — `lower` returns
-/// `Result` because `LowerError::StatefulClosure`/`Unsupported`/`TooDeep` are real, expected outcomes
-/// for some mini-language programs, not defects. Callers filter on `None`; they must not treat it as an
-/// error. `None` also covers a source that fails to parse, since an unparseable program has nothing to
-/// desugar.
+/// `Result` because each `LowerError` is a real, expected outcome for some mini-language programs, not a
+/// defect. Callers filter on `None`; they must not treat it as an error. `None` also covers a source that
+/// fails to parse, since an unparseable program has nothing to desugar.
 ///
 /// Every step here is fallible and returns `None` rather than panicking: this is library code under
 /// `src/`, where `clippy.toml`'s `unwrap`/`expect`/`panic` exemption does not reach.

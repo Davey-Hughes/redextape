@@ -7,11 +7,9 @@ const MAX_PRINT_DEPTH = 1_000
 type Reply = { outcome: string; cut?: string | null; second?: string }
 
 /**
- * ON A WORKER THREAD, AND THAT IS THE WHOLE POINT. A worker's V8 call stack died mid-print, on its
- * FIRST deep print, at term depth 1,930 where the page thread reached 2,833 — 47% more generous —
- * and the app prints in a worker (`session-worker.ts` calls `lambdaState` and `linkIndex` on every
- * compile). A page-thread test passes at any cap below 2,833 and proves nothing about the stack the
- * app lives on.
+ * ON A WORKER THREAD, AND THAT IS THE WHOLE POINT. The app prints in one (`session-worker.ts` calls
+ * `lambdaState` and `linkIndex` on every compile), and a worker has less call stack than the page, so a
+ * print that recursed per level would pass on the page at depths that kill the worker.
  */
 function print(n: number, timeoutMs = 60_000): Promise<Reply> {
   const w = new Worker(new URL('./depth-cap-worker.ts', import.meta.url), { type: 'module' })
@@ -30,8 +28,8 @@ function print(n: number, timeoutMs = 60_000): Promise<Reply> {
 
 describe('the print-depth cap', () => {
   it('walks a term AT the cap without exhausting the worker stack', { timeout: 120_000 }, async () => {
-    // THE TRIPWIRE. It fails if a future engine's call stack drops to meet the cap, which is the one
-    // risk a cap calibrated on one browser cannot design away. Same role as browser.rs's
+    // THE TRIPWIRE. It fails if a print comes to need more call stack than a worker has at the cap.
+    // Same role as browser.rs's
     // `a_deep_but_legal_program_needs_the_raised_shadow_stack`, one stack up.
     const r = await print(MAX_PRINT_DEPTH - 3)
     expect(r.outcome).toBe('ok')
@@ -41,7 +39,7 @@ describe('the print-depth cap', () => {
   })
 
   it('reports a depth cut instead of destroying the session', { timeout: 120_000 }, async () => {
-    // A program past the cap: a print that walked it whole would destroy the session unrecoverably, and
+    // A program past the cap: a print that ran out of stack would destroy the session unrecoverably, and
     // every later call would throw "attempted to take ownership of Rust value while it was borrowed"
     // because the abort leaves wasm-bindgen's guard taken.
     const r = await print(2690)

@@ -21,6 +21,9 @@
 //!     and `nat_to_int` hardcodes `fls()`, so `(true, 0)` is unreachable and a decoder must reject `(true, 0)`.
 //!   * Range: for `sign == false`, `mag <= i64::MAX`; for `sign == true`, `1 <= mag <= 2^63` (`2^63`
 //!     decodes to `i64::MIN`).
+//!     The arithmetic below holds no result to that range, as Church numerals have none: a product past it
+//!     is a number a comparison still reads, where the other backends report an overflow
+//!     (`docs/language.md`, under λ).
 //!
 //! THE ENCODINGS COLLIDE, so a normal form CANNOT be decoded without a result type supplied from
 //! outside. This is a property of the encodings, not a shortcoming of any particular decoder, and it

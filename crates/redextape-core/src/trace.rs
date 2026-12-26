@@ -15,7 +15,7 @@
 //! the reducer already produces, and an inline-capacity alternative would need a dependency core is
 //! not allowed.
 
-use crate::lambda::reduce::{MAX_TERM_DEPTH, Owner, depth_exceeds, reduce_step};
+use crate::lambda::reduce::{MAX_TERM_DEPTH, Owner, depth_exceeds, has_redex, reduce_step};
 use crate::lambda::{LambdaTerm, Path, Status};
 use crate::tm::machine::{Machine, StateId, Symbol};
 use crate::tm::sim::{Caps as TmCaps, Status as TmStatus, Tape, apply, rule_matches};
@@ -164,7 +164,11 @@ impl Iterator for LambdaCursor {
             return None;
         }
         if self.steps >= self.cap {
-            self.status = Some(Status::HitCap);
+            // A budget spent exactly is not a budget passed: the run capped only if a redex is left, as
+            // `TmCursor` tests for its accepting state before its step cap. A term too deep to search
+            // stays capped, and the depth guard below names why once the cap is raised.
+            let done = !depth_exceeds(&self.current, MAX_TERM_DEPTH) && !has_redex(&self.current);
+            self.status = Some(if done { Status::Normalized } else { Status::HitCap });
             self.depth_capped = false;
             return None;
         }
@@ -182,7 +186,11 @@ impl Iterator for LambdaCursor {
         if let Some((next, redex, owner)) = reduce_step(&self.current) {
             self.current = next;
             self.steps += 1;
-            self.last_redex = Some(redex.clone());
+            // `clone_from` copies into the allocation the last step's path left behind.
+            match &mut self.last_redex {
+                Some(last) => last.clone_from(&redex),
+                None => self.last_redex = Some(redex.clone()),
+            }
             self.last_owner = owner;
             Some(StepEvent::Beta { redex, owner })
         } else {

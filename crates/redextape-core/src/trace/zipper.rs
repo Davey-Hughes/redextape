@@ -376,6 +376,15 @@ impl ZipperCursor {
         }
     }
 
+    /// Reposition at the leftmost-outermost redex; `false` when none is left.
+    ///
+    /// THE OPTIMIZATION, in one line. The first step has no context to resume from; every later one
+    /// does, and rebuilding the root to throw it away again is exactly the `Σ path` cost this cursor
+    /// exists to remove.
+    fn seek(&mut self) -> bool {
+        if self.steps == 0 { self.seek_from_root() } else { self.seek_resuming() }
+    }
+
     /// Reduce the redex the invariant points at, in place. **The `App` node is never built:** the
     /// focus is `Abs(_, body)` and the popped frame holds `arg`, which is everything `beta` needs.
     /// Returns the path to the redex `App` — the stack path *after* popping, since the `App` sits one
@@ -426,7 +435,10 @@ impl Iterator for ZipperCursor {
             return None;
         }
         if self.steps >= self.cap {
-            self.status = Some(Status::HitCap);
+            // As `LambdaCursor`: the run capped only if a redex is left, and seeking one moves the focus
+            // without changing the term.
+            let done = self.root_depth() <= MAX_TERM_DEPTH && !self.seek();
+            self.status = Some(if done { Status::Normalized } else { Status::HitCap });
             return None;
         }
         // Checked BEFORE the step and the term left unreduced when it fires — the contract
@@ -436,11 +448,7 @@ impl Iterator for ZipperCursor {
             self.depth_capped = true;
             return None;
         }
-        // THE OPTIMIZATION, in one line. The first step has no context to resume from; every later one
-        // does, and rebuilding the root to throw it away again is exactly the `Σ path` cost this cursor
-        // exists to remove.
-        let found = if self.steps == 0 { self.seek_from_root() } else { self.seek_resuming() };
-        if !found {
+        if !self.seek() {
             self.status = Some(Status::Normalized);
             return None;
         }

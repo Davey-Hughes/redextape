@@ -122,9 +122,9 @@ fn reduce_trace_shares_its_snapshots_for_a_loop_shaped_program() {
     // 1. Non-vacuity. A representation that shares nothing has distinct == nodes.
     assert!((seen.len() as u64) < nodes, "no sharing at all: {} distinct allocations for {nodes} nodes", seen.len());
 
-    // 1,379,187 nodes -> 4,305 distinct allocations (320.37x).
+    // 1,379,187 nodes -> 4,287 distinct allocations (321.71x).
     //
     // The same signature as the `sum(5)` gate above: the node total holds while the allocation count falls.
     assert_eq!(nodes, 1_379_187, "total nodes across the trace");
-    assert_eq!(seen.len(), 4_305, "distinct allocations across the trace");
+    assert_eq!(seen.len(), 4_287, "distinct allocations across the trace");
 }

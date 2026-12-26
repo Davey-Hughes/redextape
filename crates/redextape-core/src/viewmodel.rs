@@ -569,14 +569,14 @@ impl LambdaState {
     ///
     /// **NO SECOND WALK.** `print_lambda_capped` is ALREADY `print_lambda_linked` called with an empty
     /// `want` (see that function's one-line body); the recording a non-empty `want` triggers lives at
-    /// `Printer::node`, the single site every subterm passes through regardless of whether `want` has
-    /// anything in it. Calling `print_lambda_linked` here directly, with `c.last_redex()` as `want`,
+    /// `Printer::record`, the single site every subterm written whole passes through regardless of whether
+    /// `want` has anything in it. Calling `print_lambda_linked` here directly, with `c.last_redex()` as `want`,
     /// rides the walk this call was already paying for — it does not add one. That matters because the record
     /// loop calls this once per β-step; a design that printed twice here would pay for the second print that
     /// many times over.
     ///
     /// **NO SECOND WALK IS NOT THE SAME AS FREE.** Two costs remain: the `want` map is allocated and
-    /// dropped per call, and `Printer::node`'s `want.get(&self.path)` compares a `Vec<Dir>` where the
+    /// dropped per call, and `Printer::record`'s `want.get(&self.path)` compares a `Vec<Dir>` where the
     /// empty-`want` path is a null check, so it scales with path length. The record loop's budget is
     /// bytes rather than time.
     ///
@@ -1229,7 +1229,7 @@ impl LinkIndex {
     ///
     /// `byte_budget` AND `depth_cap` ARE PARAMETERS because this file picks no numbers — see the
     /// module header. The web app passes `LAMBDA_BYTE_BUDGET`; the wasm boundary passes
-    /// `MAX_PRINT_DEPTH`, which is a fact about an engine call stack rather than renderer policy.
+    /// `MAX_PRINT_DEPTH`, one number for every print it makes.
     #[must_use]
     pub fn build(
         term: Option<&LambdaTerm>,

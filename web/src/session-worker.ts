@@ -477,10 +477,10 @@ function dropLive(): void {
   // first thing on ANY thrown session call, specifically so a poisoned session cannot stay live; an
   // unguarded `free()` there would throw a second time, before the `worker-error` postMessage on the
   // next line ran, and the client would hear nothing — the exact silence that handler's own comment
-  // says must not happen. `MAX_PRINT_DEPTH` in `session.rs` keeps ordinary input from poisoning a
-  // session at all, which is what makes this path untested rather than merely defensive — there is
-  // no honest way to make `free()` throw through normal input, and this function must still not
-  // amplify the next mechanism that does.
+  // says must not happen. A term nested a few thousand levels can overflow the reducer's own recursion
+  // here, but at a depth that varies with the engine and with how far it has optimised the module, so no
+  // test makes `free()` throw that way dependably. This path is untested for that reason, and it must
+  // still not amplify whatever poisoned the session.
   try {
     held.session.free()
   } catch {

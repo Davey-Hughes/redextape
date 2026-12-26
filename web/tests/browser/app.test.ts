@@ -674,8 +674,8 @@ describe('the app, end to end', () => {
     })
 
     // THE `'too-large'` λ LINK STATE IS NOT COVERED END TO END HERE. The attempt at its predecessor, `'truncated'`,
-    // is in `docs/superpowers/notes/2026-10-17-code-history-web-tests.md`. The module crash it met is what
-    // `MAX_PRINT_DEPTH` guards against: `docs/superpowers/plans/2026-08-09-print-depth-cap.md`, Task 5.
+    // is in `docs/superpowers/notes/2026-10-17-code-history-web-tests.md`, and the module crash it met in
+    // `docs/superpowers/plans/2026-08-09-print-depth-cap.md`, Task 5.
 
     // An `'ended'` run has nothing more to record (`controls.ts`'s `canRecordFurther` answers false for it), so
     // a continue button here would offer something that cannot work. There must be no button, not a disabled one.
