@@ -62248,3 +62248,67 @@ include compiling it.
 - **A cycle through a box's own cell** is not cleared. Only `$box_set` closes one, only `defunc`'s output calls it, and
   only tests run that on the interpreter.
 - **Lookup by name.** Resolving names to slots before the run would make a read constant. It is a larger change.
+
+#### ONE INFERENCE RUN SERVES A PROGRAM'S DIAGNOSTICS, ITS TYPE AND ITS LOWERING (2026-12-26 UTC, branch `infer-once`, branched from `main` at `3b5cd500` (#373))
+
+Front-end changes from one external set of patches and its review. No answer, diagnostic, exit code, emitted text, Core,
+source map or type changes.
+
+##### WHAT LANDED
+
+- **`typeck::infer` returns the whole result of one inference run,** and `desugar_mapped_inferred` lowers by it.
+  `typecheck`, `result_type` and `desugar` each infer the whole program when called on their own, and a pass called two
+  or three of them.
+- **`front_end_with` is the one pass that ends in a Core.** It parses, infers and lowers, and returns the diagnostics
+  and, for a program with no error, the program, its `Prepared` and its type. `run` on every backend, `emit`,
+  `analyze_with` and the web session's `compile_core_with_caps` start from it.
+- **It leaves the lints out.** `run` and `emit` never print a warning. `analyze_with` and the session, which report
+  them, call `lints::check` on the program it returns.
+- **`diagnostics_with` answers without lowering.** `lint`, the language server and the web app's `analyze` use it.
+- **An inference run is private to the crate.** So are the functions that lower by one, and no other crate can pair a
+  program with another program's types.
+
+##### WHAT IT SAVES
+
+Release builds of `main` at `3b5cd500` and of the branch at `138a9ec3`. The files are one-line functions. Command-line
+times are the best of three, and the best of five for the 400-function rows. The language server's are medians of five
+publishes:
+
+| | before | after | instructions |
+|---|---|---|---|
+| `lint`, 4,000 independent functions | 2.44 s | 1.22 s | 69.4 G to 34.7 G |
+| `lint`, 4,000 functions, each calling the one before | 1.04 s | 0.52 s | 26.6 G to 13.4 G |
+| `run`, 400 independent functions | 0.037 s | 0.016 s | 0.82 G to 0.29 G |
+| `emit --lang rxm`, 400 independent functions | 0.028 s | 0.017 s | 0.57 G to 0.30 G |
+| language server, each publish for 2,000 functions | 0.68 s | 0.34 s | not counted |
+
+`run` on the default backend gains more than the rest because it inferred three times: twice in `analyze_with` and once
+more for the type it prints the value at.
+
+##### GATE
+
+- On the finished branch, `scripts/check-scoped.sh origin/main..HEAD`, `scripts/check-all.sh --browser-only` and, with
+  the wasm packages rebuilt, `pnpm run typecheck` and every Node and Chromium web test pass. The rest is CI's.
+- At `138a9ec3`, all 3,882 tests of `redextape-core`, `-cli`, `-lsp`, `-lsp-wasm` and `-wasm` passed, and clippy on all
+  their targets.
+- 26,128 programs in the three languages, rxML in both currying modes, gave the same diagnostics, Core, spans, result
+  type and node types as on `main`. On each, `front_end_with` answered what separate runs of the checker and the
+  lowering do.
+- `run` and `lint` on all of them, and 22,923 other runs of `run`, `emit` and `fmt`, gave the same exit code, output and
+  errors. `run --backend lambda` on the site's `fact-12` did not end in 200 s on `main`, passed the 8 s limit on both,
+  and was not compared to its end.
+- The language server's publishes, hovers and formatting were the same over 16,251 texts, and the web session, run
+  natively, over 11,493 compiles.
+- Twenty-one deliberate breaks of the shared pass and what its callers read from it each failed a test. Six that make a
+  caller work twice passed, as below.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **No test counts the work of a caller in another crate.** The counters are `cfg(test)` statics in `redextape-core`. A
+  command, the language server or the web session that lowered a program again would pass every test, only slower.
+- **The language server infers again for some requests.** A hover on a number, a method name several types share, and
+  navigation in a program with records each make a run apart from the diagnostics'.
+- **Two developer tools still infer more than once,** `measure_all` in `redextape-native` and `core_and_type` in
+  `redextape-grammar-check`.
+- **The wasm build was not timed,** nor its stack measured. Natively, eight deep programs need at most 4 KiB more stack
+  than on `main`.

@@ -70,7 +70,7 @@ use crate::library::{self, Library};
 use crate::pattern::Sums;
 use crate::span::Span;
 use crate::ty::{MAX_INSTANTIATION_WORK, MAX_TY_DEPTH, Ty, TyDefKind, TyDefs, TypeVars, reserve_type, subst_params};
-use crate::typeck::{NodeTypes, TypedSite, node_types_and_defs};
+use crate::typeck::{Inferred, NodeTypes, TypedSite, node_types_and_defs};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::Range;
@@ -103,7 +103,29 @@ pub const ASSERTION_FAILED: &str = "assertion failed";
 pub fn desugar_mapped(program: &Program) -> (Core, Vec<(NodeId, Span)>) {
     let _sums = SumsInScope::enter(Sums::of(program));
     let (types, defs) = node_types_and_defs(program);
-    let mut g = Lower::new(program, &types, &defs);
+    lower_program(program, &types, &defs)
+}
+
+/// `desugar_mapped`, lowering by an inference run the caller already made over this same `program`
+/// (`typeck::infer`) rather than inferring it again.
+#[must_use]
+pub(crate) fn desugar_mapped_inferred(program: &Program, inferred: &Inferred) -> (Core, Vec<(NodeId, Span)>) {
+    let _sums = SumsInScope::enter(Sums::of(program));
+    let (types, defs) = inferred.tables();
+    lower_program(program, types, defs)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many programs this thread has lowered to `Core`, so a test can check that a diagnostics path lowers none.
+    pub(crate) static LOWERINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// What both `desugar_mapped`s do once they hold the program's types, inside its `SumsInScope`.
+fn lower_program(program: &Program, types: &NodeTypes, defs: &TyDefs) -> (Core, Vec<(NodeId, Span)>) {
+    #[cfg(test)]
+    LOWERINGS.with(|n| n.set(n.get() + 1));
+    let mut g = Lower::new(program, types, defs);
     let mut spans = Vec::new();
     let core = lower_block_at(&mut g, &program.block, &mut spans);
     g.demands = false;

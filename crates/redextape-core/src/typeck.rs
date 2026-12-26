@@ -35,11 +35,50 @@ pub fn typecheck(program: &Program) -> Vec<Diagnostic> {
 /// `Severity::Error` diagnostic (the list may also carry non-error diagnostics alongside it) — the
 /// caller should report all of them, not just the first.
 pub fn result_type(program: &Program) -> Result<Ty, Vec<Diagnostic>> {
-    let inferred = infer_program(program);
-    if inferred.diags.iter().any(|d| d.severity == crate::diagnostic::Severity::Error) {
-        return Err(inferred.diags);
+    infer_program(program).result_type()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread has run `infer_program`, so a test can check that a front-end pass infers once.
+    pub(crate) static INFERENCES: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Infer `program` once, for a caller that reads more than one of `typecheck`, `result_type` and the
+/// tables `desugar` lowers by: each of those infers the whole program again when called on its own.
+#[must_use]
+pub(crate) fn infer(program: &Program) -> Inferred {
+    infer_program(program)
+}
+
+impl Inferred {
+    /// What `typecheck` returns.
+    #[must_use]
+    pub(crate) fn diagnostics(&self) -> &[Diagnostic] {
+        &self.diags
     }
-    Ok(crate::ty::with_defs(inferred.ty, &inferred.defs))
+
+    /// What `result_type` returns.
+    ///
+    /// # Errors
+    ///
+    /// As `result_type`'s.
+    pub(crate) fn result_type(&self) -> Result<Ty, Vec<Diagnostic>> {
+        if self.diags.iter().any(|d| d.severity == crate::diagnostic::Severity::Error) {
+            return Err(self.diags.clone());
+        }
+        Ok(self.ty())
+    }
+
+    /// The result type of a program this run found no error in.
+    pub(crate) fn ty(&self) -> Ty {
+        crate::ty::with_defs(self.ty.clone(), &self.defs)
+    }
+
+    /// What `node_types_and_defs` returns.
+    pub(crate) fn tables(&self) -> (&NodeTypes, &TyDefs) {
+        (&self.node_types, &self.defs)
+    }
 }
 
 /// What a `NodeTypes` entry records the type of, at the span of the node it keys.
@@ -98,7 +137,7 @@ pub(crate) fn node_types_and_defs(program: &Program) -> (NodeTypes, TyDefs) {
 
 /// What one inference run over a whole program found. `typecheck`, `result_type` and `node_types` each
 /// read one field of it, so the three cannot disagree about a program.
-struct Inferred {
+pub(crate) struct Inferred {
     diags: Vec<Diagnostic>,
     ty: Ty,
     node_types: NodeTypes,
@@ -420,6 +459,8 @@ fn declare_stmts<'s>(
 }
 
 fn infer_program(program: &Program) -> Inferred {
+    #[cfg(test)]
+    INFERENCES.with(|n| n.set(n.get() + 1));
     let (decls, mut decl_diags) = declare(program);
     let decls = Rc::new(decls);
     let kept = Rc::new(crate::desugar::kept_parts(program));

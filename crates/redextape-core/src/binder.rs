@@ -6,8 +6,8 @@
 //! is a pass and not a lookup.
 //!
 //! **Iterative, and the guarantee it cannot borrow is the reason.** `lints.rs`'s `check` walks the
-//! same surface tree recursively, and its module doc records that this is safe only because both
-//! of its callers run it AFTER typechecking has added no error-severity diagnostic — so
+//! same surface tree recursively, and its module doc records that this is safe only because it
+//! runs AFTER typechecking has added no error-severity diagnostic — so
 //! `MAX_TYPE_DEPTH` has already rejected anything nested deeper than a recursive walk survives.
 //! Navigation runs BEFORE typechecking, on a tree that may not typecheck and may not have parsed
 //! completely either (parse recovery). It cannot borrow that gate, and what it would buy is not a

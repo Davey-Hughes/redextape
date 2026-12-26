@@ -6,9 +6,9 @@
 //! `check` is fully recursive over the surface tree (`block` → `stmt` → `expr` → `block`, mutually).
 //! `desugar.rs`'s `free_member_refs` walks the same shape of scoping rule ITERATIVELY instead, and
 //! says why: "a recursive walk here would abort the process with an uncatchable stack overflow." This
-//! module relies on a guard it never names itself to be safe from the same failure: both of its
-//! current callers (`analyze` here, and `redextape-wasm`'s `Session::compile_with_caps`) run `check`
-//! only after typechecking has added no error-severity diagnostic, and `typeck.rs`'s `MAX_TYPE_DEPTH`
+//! module relies on a guard it never names itself to be safe from the same failure: `check` is given only
+//! a program the crate root's `front_end_with` or `diagnostics_with` has parsed and typechecked with no
+//! error-severity diagnostic, and `typeck.rs`'s `MAX_TYPE_DEPTH`
 //! bounds every program that clears that gate to a nesting typeck itself can recurse over — a program
 //! deep enough to matter here has already failed typechecking with "expression nested too deeply"
 //! first, and `check` never sees it. `check` is `pub`: a caller that skips that gate and hands it an

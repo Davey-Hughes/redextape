@@ -12,7 +12,7 @@ use std::rc::Rc;
 use redextape_core::core::NodeId;
 use redextape_core::flags::{self, FieldWidth, FlagError, View, ViewFlags};
 use redextape_core::lambda::{self, LambdaTerm, LowerError};
-use redextape_core::language::{Language, Options, ParseFor};
+use redextape_core::language::{Language, Options};
 use redextape_core::sourcemap::{Prepared, SourceMap, TmMap, build_symbolic_tm_map, build_tm_map, rxm_owners};
 use redextape_core::tm::rxm::{Program, RxmOutcome};
 use redextape_core::tm::symbolic::{self, RegTapes};
@@ -22,7 +22,7 @@ use redextape_core::viewmodel::{
     LambdaState, LambdaTree, LinkIndex, RxmProgram, RxmState, RxmWindow, TmProgram, TmState, TreeAnswer, cells_light,
     encode_rxm_owners, encode_tm_owners,
 };
-use redextape_core::{Diagnostic, Severity, Span, lints, typeck};
+use redextape_core::{Diagnostic, FrontEnd, Span, lints};
 use redextape_wire::{
     Decoded, LambdaStatus, RunStatus, RxmStatus, TmStatus, decoded_of, decoded_or_undecodable, rxm_fault,
 };
@@ -118,9 +118,9 @@ pub struct Compiled {
 /// the TM to a halt (`run_tm_described_program`), which is 344,999 δ-steps on the `map` demo, and runs the
 /// rxm program to its end, which for a program that never halts is the whole five-million-step cap. An editor
 /// linting on every keystroke cannot go through that path, and this is the one it goes through
-/// instead. `Analysis.core` is dropped: a `Core` has no boundary representation and no consumer here.
+/// instead. No `Core` is built: a `Core` has no boundary representation and no consumer here.
 pub fn analyze(language: Language, options: Options, src: &str) -> Vec<Diagnostic> {
-    redextape_core::analyze_with(language, options, src).diagnostics
+    redextape_core::diagnostics_with(language, options, src)
 }
 
 /// Serializable outcome of `parse_view_flags`. Uses an untagged enum over two structs with `ok`
@@ -821,8 +821,8 @@ thread_local! {
 }
 
 impl Session {
-    /// Parse, typecheck, lint, desugar via `Prepared::from_program`, build the base `SourceMap`, and
-    /// lower λ once, leaving both keyed leg tables empty so legs are built only when requested.
+    /// Take the program `front_end_with` hands back, lint it, build the base `SourceMap` over its `Prepared`,
+    /// and lower λ once, leaving both keyed leg tables empty so legs are built only when requested.
     pub fn compile_core_with_caps(
         language: Language,
         options: Options,
@@ -832,32 +832,15 @@ impl Session {
     ) -> Compiled {
         #[cfg(test)]
         FRONT_ENDS.with(|n| n.set(n.get() + 1));
-        let (program, mut diagnostics) = language.parse_with(src, ParseFor::Run, options);
-        let Some(program) = program else {
+        let (mut diagnostics, front) = redextape_core::front_end_with(language, options, src);
+        let Some(FrontEnd { program, prepared, result_type: ty }) = front else {
             return Compiled { diagnostics, session: None };
         };
-        diagnostics.extend(typeck::typecheck(&program));
-        if diagnostics.iter().any(|d| d.severity == Severity::Error) {
-            return Compiled { diagnostics, session: None };
-        }
-        // MIRRORS `analyze`'s OWN GATE, so the two paths cannot disagree about which programs get
-        // linted: a program with no error-severity diagnostic — parse succeeded and `typecheck` above
-        // added none — runs lints exactly once, here, before any of the fallible steps below get a
-        // chance to add more diagnostics of their own. A warning is not a blocker: `session` is still
-        // built past this point, unlike the early return above.
+        // `front_end_with` hands back a program only when it has no error, which is the gate `analyze` lints
+        // behind, so the two paths cannot disagree about which programs get linted. A warning is not a
+        // blocker: `session` is still built past this point, unlike the early return above.
         diagnostics.extend(lints::check(&program));
-        // A program that typechecked cannot fail this, but the error is mapped into diagnostics rather
-        // than unwrapped: `typecheck` and `result_type` run inference twice over the same AST, and a
-        // divergence between them must surface as a diagnostic, not as an abort inside a wasm module.
-        let ty = match typeck::result_type(&program) {
-            Ok(ty) => ty,
-            Err(ds) => {
-                diagnostics.extend(ds);
-                return Compiled { diagnostics, session: None };
-            }
-        };
 
-        let prepared = Prepared::from_program(&program);
         let map = SourceMap::build_base(prepared.core(), prepared.spans());
         let (lambda, initial_lambda) = match lambda::lower(prepared.core()) {
             Ok(t) => (Ok(LambdaLeg::new(&t, lambda::MAX_REDUCTION_STEPS)), Some(t)),
@@ -1711,6 +1694,7 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    use redextape_core::Severity;
     use redextape_core::trace::RxmCap;
     use redextape_core::viewmodel::TapeRun;
 

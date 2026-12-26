@@ -63,6 +63,15 @@ pub struct Analysis {
     pub core: Option<core::Core>,
 }
 
+/// What one pass of the front end makes of a program with no error-severity diagnostic.
+pub struct FrontEnd {
+    pub program: ast::Program,
+    /// `program` desugared, with no backend's lowering made yet.
+    pub prepared: sourcemap::Prepared,
+    /// The type of the program's value (`typeck::result_type`).
+    pub result_type: ty::Ty,
+}
+
 /// Parse, typecheck, and desugar `src`, collecting every static diagnostic. `core` is `Some` only
 /// when there are no error-severity diagnostics. `analyze_in` for redextape's own syntax.
 #[must_use]
@@ -79,21 +88,63 @@ pub fn analyze_in(language: language::Language, src: &str) -> Analysis {
 /// `analyze_in`, parsing with `options`.
 #[must_use]
 pub fn analyze_with(language: language::Language, options: language::Options, src: &str) -> Analysis {
+    let (mut diagnostics, front) = front_end_with(language, options, src);
+    if let Some(front) = &front {
+        diagnostics.extend(lints::check(&front.program));
+    }
+    Analysis { diagnostics, core: front.map(|front| front.prepared.into_core()) }
+}
+
+/// Parse `src`, infer it and desugar it, each once, for a caller that goes on to run or lower the program.
+/// `None` exactly when an error is among the diagnostics, which are the parser's and inference's. The lints
+/// are left to a caller that shows warnings (`lints::check` on `FrontEnd::program`), since one that prints
+/// only errors would throw them away.
+#[must_use]
+pub fn front_end_with(
+    language: language::Language,
+    options: language::Options,
+    src: &str,
+) -> (Vec<Diagnostic>, Option<FrontEnd>) {
+    let (diagnostics, clean) = check(language, options, src);
+    let front = clean.map(|(program, inferred)| {
+        let prepared = sourcemap::Prepared::from_inferred(&program, &inferred);
+        FrontEnd { program, prepared, result_type: inferred.ty() }
+    });
+    (diagnostics, front)
+}
+
+/// `analyze_with`'s diagnostics and nothing else: the same list in the same order, without the
+/// lowering to Core that a caller who only reports them would throw away.
+#[must_use]
+pub fn diagnostics_with(language: language::Language, options: language::Options, src: &str) -> Vec<Diagnostic> {
+    let (mut diagnostics, clean) = check(language, options, src);
+    // Lints run only on a program that is otherwise clean, here and in `analyze_with`. A file with a type
+    // error does not also need to be told one of its bindings is unused — and it keeps the blast radius of
+    // these rules to programs that report no other diagnostic, which is the set the tree's `is_empty()`
+    // assertions are about.
+    if let Some((program, _)) = &clean {
+        diagnostics.extend(lints::check(program));
+    }
+    diagnostics
+}
+
+/// Parse `src` and infer it once: every diagnostic but the lints', and the program with that one inference
+/// run when none of them is an error.
+fn check(
+    language: language::Language,
+    options: language::Options,
+    src: &str,
+) -> (Vec<Diagnostic>, Option<(ast::Program, typeck::Inferred)>) {
     let (program, mut diagnostics) = language.parse_with(src, language::ParseFor::Run, options);
     let Some(program) = program else {
-        return Analysis { diagnostics, core: None };
+        return (diagnostics, None);
     };
-    diagnostics.extend(typeck::typecheck(&program));
-    let has_error = diagnostics.iter().any(|d| d.severity == Severity::Error);
-    // Lints run only on a program that is otherwise clean. A file with a type error does not also
-    // need to be told one of its bindings is unused — and it keeps the blast radius of these rules to
-    // programs that report no other diagnostic, which is the set the tree's `is_empty()` assertions
-    // are about.
-    if !has_error {
-        diagnostics.extend(lints::check(&program));
+    let inferred = typeck::infer(&program);
+    diagnostics.extend_from_slice(inferred.diagnostics());
+    if diagnostics.iter().any(|d| d.severity == Severity::Error) {
+        return (diagnostics, None);
     }
-    let core = if has_error { None } else { Some(desugar::desugar(&program)) };
-    Analysis { diagnostics, core }
+    (diagnostics, Some((program, inferred)))
 }
 
 /// Why a `run` did not produce a value.
@@ -105,7 +156,7 @@ pub enum RunError {
     Runtime(RuntimeError),
 }
 
-/// End-to-end: analyze then evaluate. The convenience entry point for the CLI and tests.
+/// End-to-end: analyze then evaluate. The convenience entry point for tests and examples.
 ///
 /// # Errors
 ///
@@ -290,6 +341,110 @@ mod api_tests {
         let a = analyze("let x = 1; x + 2");
         assert!(a.diagnostics.is_empty());
         assert!(a.core.is_some());
+    }
+
+    /// Inference is most of the front end's work, so a pass reads its diagnostics, its types and what it
+    /// lowers by from one run, and a caller that wants only the diagnostics pays for no lowering.
+    #[test]
+    fn a_front_end_pass_infers_once_and_lowers_only_for_a_caller_that_reads_the_core() {
+        let counts = || (typeck::INFERENCES.with(std::cell::Cell::get), desugar::LOWERINGS.with(std::cell::Cell::get));
+        let spent = |(inferred, lowered): (usize, usize)| (counts().0 - inferred, counts().1 - lowered);
+        let (language, options) = (language::Language::Redextape, language::Options::default());
+        let src = "enum E { A, B(Nat) } fn f(e) { match e { E::A => 0, E::B(n) => n } } let x = 40; f(E::B(x)) + 2";
+        let before = counts();
+        let (diagnostics, front) = front_end_with(language, options, src);
+        assert_eq!(spent(before), (1, 1), "front_end_with");
+        assert!(diagnostics.is_empty(), "diags: {diagnostics:?}");
+        assert_eq!(front.expect("a clean program").result_type, ty::Ty::Nat);
+        let before = counts();
+        assert!(analyze(src).core.is_some());
+        assert_eq!(spent(before), (1, 1), "analyze");
+        let before = counts();
+        assert!(diagnostics_with(language, options, src).is_empty());
+        assert_eq!(spent(before), (1, 0), "diagnostics_with");
+    }
+
+    /// What the callers of one shared inference run read is what the paths that infer for themselves answer:
+    /// the diagnostics, with a Core or without one, the result type, the Core and its spans. Each source is
+    /// here for the errors and warnings counted beside it, and rxML is read in both currying modes.
+    #[test]
+    fn the_shared_inference_run_changes_no_diagnostic_and_no_core() {
+        use language::{Currying, Language, Options};
+        let rxt = [
+            (0, 0, "let x = 1; x + 2"),
+            (0, 1, "let mut x = 1; x + 1"),
+            (0, 0, "struct P { x: Nat, y: Bool } let p = P { x: 1, y: true }; p == p"),
+            (0, 0, "enum E { A, B(Nat) } fn f(e) { match e { E::A => 0, E::B(n) => n } } f(E::B(2))"),
+            (0, 0, "fn f(xs) { for x in xs { if x == \"a\" { return true; } } false } f([\"a\", \"b\"])"),
+            (1, 0, "1 + true"),
+            (2, 0, "(1 + true, nope)"),
+            (1, 0, "let x = ;"),
+        ];
+        let rxc = [
+            (0, 0, "nat twice(nat n) { return n * 2; } nat main() { return twice(3); }"),
+            (0, 0, "struct P { nat x; bool y; }; nat main() { struct P p = {.x = 1, .y = true}; return p.x; }"),
+            (0, 1, "nat main() { nat unused = 1; return 2; }"),
+            (2, 0, "nat main() { nat x = true; return nope; }"),
+            (1, 0, "nat main() { return 1 }"),
+        ];
+        let rxml = [
+            (0, 0, "let add a b = a + b let inc = add 1 let main = inc 2"),
+            (0, 0, "type t = A | B of int let f e = match e with A -> 0 | B n -> n let main = f (B 2) = 2"),
+            (0, 1, "let main = let unused = 1 in 2"),
+            (2, 0, "let main = (1 + true, nope)"),
+            (1, 0, "let main = "),
+        ];
+        let all_at_once = Options { currying: Currying::AllAtOnce };
+        for (language, options, sources) in [
+            (Language::Redextape, Options::default(), &rxt[..]),
+            (Language::C, Options::default(), &rxc),
+            (Language::Ml, Options::default(), &rxml),
+            (Language::Ml, all_at_once, &rxml),
+        ] {
+            for &(errors, warnings, src) in sources {
+                let (program, mut reported) = language.parse_with(src, language::ParseFor::Run, options);
+                if let Some(program) = &program {
+                    reported.extend(typeck::typecheck(program));
+                    assert_eq!(typeck::result_type(program).err().unwrap_or_default(), reported, "{src}");
+                }
+                let clean = program.filter(|_| reported.is_empty());
+                let lints = clean.as_ref().map(lints::check).unwrap_or_default();
+                assert_eq!((reported.len(), lints.len()), (errors, warnings), "{src}: {reported:?} {lints:?}");
+
+                let (diagnostics, front) = front_end_with(language, options, src);
+                assert_eq!(diagnostics, reported, "{src}");
+                let shared = front.map(|front| {
+                    let lowered = format!("{:?} {:?}", front.prepared.core(), front.prepared.spans());
+                    (lowered, front.result_type, front.program.curried)
+                });
+                let own = clean.as_ref().map(|program| {
+                    let (core, spans) = desugar::desugar_mapped(program);
+                    (format!("{core:?} {spans:?}"), typeck::result_type(program).unwrap(), program.curried)
+                });
+                assert_eq!(shared, own, "{src}");
+
+                let analysis = analyze_with(language, options, src);
+                let own = clean.as_ref().map(|program| format!("{:?}", desugar::desugar(program)));
+                assert_eq!(analysis.core.map(|core| format!("{core:?}")), own, "{src}");
+                let all = [reported, lints].concat();
+                assert_eq!(analysis.diagnostics, all, "{src}");
+                assert_eq!(diagnostics_with(language, options, src), all, "{src}");
+            }
+        }
+    }
+
+    /// `Prepared::from_inferred` holds what `from_program` holds, and infers nothing to build it.
+    #[test]
+    fn a_prepared_program_built_from_an_inference_run_infers_no_more() {
+        let runs = || typeck::INFERENCES.with(std::cell::Cell::get);
+        let program = parser::parse("fn f(n) { n + 1 } f(2) == 3").0.expect("parses");
+        let inferred = typeck::infer(&program);
+        let before = runs();
+        let shared = sourcemap::Prepared::from_inferred(&program, &inferred);
+        assert_eq!(runs(), before);
+        let own = sourcemap::Prepared::from_program(&program);
+        assert_eq!(format!("{:?}", shared.core()), format!("{:?}", own.core()));
+        assert_eq!(shared.spans(), own.spans());
     }
 
     #[test]

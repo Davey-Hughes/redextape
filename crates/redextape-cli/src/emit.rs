@@ -274,21 +274,14 @@ pub fn run(
     };
     let label = input.label();
     let language = crate::form::source_language(input);
-    let (program, diagnostics) = language.parse_with(&src, redextape_core::language::ParseFor::Run, opts.source);
-    let Some(program) = program else {
+    let (diagnostics, front) = redextape_core::front_end_with(language, opts.source, &src);
+    let Some(front) = front else {
         report::render(err, &label, &src, &diagnostics, color)?;
         return Ok(Outcome::ProgramFailed);
     };
-    let ty = match redextape_core::typeck::result_type(&program) {
-        Ok(t) => t,
-        Err(ds) => {
-            report::render(err, &label, &src, &ds, color)?;
-            return Ok(Outcome::ProgramFailed);
-        }
-    };
-    let core = redextape_core::desugar::desugar(&program);
+    let (core, ty, curried) = (front.prepared.into_core(), front.result_type, front.program.curried);
     let text = match lang {
-        Lang::Tm => match emit_tm(language, &core, opt, ty, target, program.curried, err)? {
+        Lang::Tm => match emit_tm(language, &core, opt, ty, target, curried, err)? {
             Some(t) => t,
             None => return Ok(Outcome::ToolFailed),
         },

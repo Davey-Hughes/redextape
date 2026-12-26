@@ -68,7 +68,7 @@ impl Language {
     #[must_use]
     pub fn diagnostics_with(self, src: &str, options: redextape_core::language::Options) -> Vec<Diagnostic> {
         match self {
-            Language::Source(l) => redextape_core::analyze_with(l, options, src).diagnostics,
+            Language::Source(l) => redextape_core::diagnostics_with(l, options, src),
             Language::Lambda => redextape_core::lambda::parse_lambda(src).1,
             Language::Tm => redextape_core::tm::parse_tm_file(src).diagnostics().to_vec(),
             Language::Rxm => {

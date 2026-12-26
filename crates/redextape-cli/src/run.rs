@@ -15,8 +15,7 @@ use crate::machine::{
 };
 use crate::opt::OptRequest;
 use crate::report;
-use redextape_core::RunError;
-use redextape_core::language::{Language, Options, ParseFor};
+use redextape_core::language::{Language, Options};
 use redextape_core::tm::symbolic::{RegTapes, SIGNED_OVERFLOW, SymbolicDocument};
 use redextape_core::tm::{EncodingKind, MachineKind, OptConfig, TmDocument, TmFile};
 
@@ -525,30 +524,18 @@ fn run_reference(
     err: &mut impl std::io::Write,
     color: bool,
 ) -> std::io::Result<Outcome> {
-    match redextape_core::run_with(language, options, src) {
-        Ok(v) => print_reference_value(language, &v, &reference_result_ty(language, options, src), label, out, err),
-        Err(RunError::Static(ds)) => {
-            report::render(err, label, src, &ds, color)?;
-            Ok(Outcome::ProgramFailed)
-        }
+    let Some((core, ty, _)) = analyzed(language, options, src, label, err, color)? else {
+        return Ok(Outcome::ProgramFailed);
+    };
+    match redextape_core::interp::eval(&core) {
+        Ok(v) => print_reference_value(language, &v, &ty, label, out, err),
         // `RuntimeError` is a struct with a public `message: String` and NO `Display` impl, so
         // `{e}` does not compile and `{e:?}` would print the struct wrapper. Read the field.
-        Err(RunError::Runtime(e)) => {
+        Err(e) => {
             writeln!(err, "error: {}", e.message)?;
             Ok(Outcome::ProgramFailed)
         }
     }
-}
-
-/// The result type `run_reference` prints its value at, read as `analyzed` reads it. Only called once
-/// `redextape_core::run_with` has succeeded, so the program parses and typechecks; should that ever not hold,
-/// a type variable prints the value untyped rather than panicking. Parsed with the run's own `options`.
-fn reference_result_ty(language: Language, options: Options, src: &str) -> redextape_core::ty::Ty {
-    language
-        .parse_with(src, ParseFor::Run, options)
-        .0
-        .and_then(|program| redextape_core::typeck::result_type(&program).ok())
-        .unwrap_or(redextape_core::ty::Ty::Var(0))
 }
 
 /// `run_reference`'s "value in hand, print or refuse" step — extracted, like `report_tm_decode` and
@@ -584,9 +571,8 @@ fn print_reference_value(
     }
 }
 
-/// Parse, typecheck and desugar, returning the `Core`, the result type both non-reference backends
-/// need, and `Program.curried` for the TM leg's cap hint. `analyze` cannot serve here: it hands back a
-/// `Core` and no `Program`, and `result_type` takes a `&Program`.
+/// Parse, typecheck and desugar, returning the `Core`, the result type every backend prints its answer at,
+/// and `Program.curried` for the TM leg's cap hint; or render the errors and return `None`.
 fn analyzed(
     language: Language,
     options: Options,
@@ -595,19 +581,12 @@ fn analyzed(
     err: &mut impl std::io::Write,
     color: bool,
 ) -> std::io::Result<Option<(redextape_core::core::Core, redextape_core::ty::Ty, bool)>> {
-    let (program, diagnostics) = language.parse_with(src, ParseFor::Run, options);
-    let Some(program) = program else {
+    let (diagnostics, front) = redextape_core::front_end_with(language, options, src);
+    let Some(front) = front else {
         report::render(err, label, src, &diagnostics, color)?;
         return Ok(None);
     };
-    let ty = match redextape_core::typeck::result_type(&program) {
-        Ok(t) => t,
-        Err(ds) => {
-            report::render(err, label, src, &ds, color)?;
-            return Ok(None);
-        }
-    };
-    Ok(Some((redextape_core::desugar::desugar(&program), ty, program.curried)))
+    Ok(Some((front.prepared.into_core(), front.result_type, front.program.curried)))
 }
 
 fn run_lambda_backend(
@@ -1138,18 +1117,18 @@ mod tests {
         assert!(matches!(outcome, Outcome::Ran));
     }
 
-    /// `run_reference` prints its value at the type `reference_result_ty` reads, so it must read the program
-    /// in its own language: redextape cannot read an rxC program, and answers the type variable, which
-    /// prints untyped.
+    /// Every backend prints its answer at the type `analyzed` returns, so that must read the program in its
+    /// own language: redextape cannot read an rxC program.
     #[test]
-    fn the_reference_result_type_is_read_in_the_programs_language() {
+    fn the_result_type_is_read_in_the_programs_language() {
         let c = "list<nat> main() { return {1}; }";
-        assert_eq!(reference_result_ty(Language::C, Options::default(), c), Ty::List(Box::new(Ty::Nat)));
-        assert_eq!(reference_result_ty(Language::Redextape, Options::default(), c), Ty::Var(0));
-        assert_eq!(
-            reference_result_ty(Language::Redextape, Options::default(), "(1, true)"),
-            Ty::Tuple(vec![Ty::Int, Ty::Bool])
-        );
+        let ty = |language, src| {
+            let analyzed = analyzed(language, Options::default(), src, "p", &mut Vec::new(), false);
+            analyzed.unwrap().map(|(_, ty, _)| ty)
+        };
+        assert_eq!(ty(Language::C, c), Some(Ty::List(Box::new(Ty::Nat))));
+        assert_eq!(ty(Language::Redextape, c), None);
+        assert_eq!(ty(Language::Redextape, "(1, true)"), Some(Ty::Tuple(vec![Ty::Int, Ty::Bool])));
     }
 
     /// `Language::value_text` renders a closure as `<fn>` here, which is a RESULT rather than a failure:

@@ -193,7 +193,7 @@ pub struct Prepared {
     core: Core,
     spans: Vec<(NodeId, Span)>,
     lowered: BTreeMap<OptConfig, Result<Rc<Lowered>, LowerError>>,
-    // Populated only if `lowered(&self)` runs on a `from_program` or after `drop_lowering(O0)`, keeping
+    // Populated only if `lowered(&self)` runs before `lower(O0)` or after `drop_lowering(O0)`, keeping
     // `lowered(&self)` panic-free without duplicating the `O0` entry `new` stores in `lowered`.
     default_slot: OnceCell<Result<Rc<Lowered>, LowerError>>,
 }
@@ -206,6 +206,13 @@ impl Prepared {
         Prepared { core, spans, lowered: BTreeMap::new(), default_slot: OnceCell::new() }
     }
 
+    /// `from_program`, lowering by an inference run the caller already made over `program` (`typeck::infer`).
+    #[must_use]
+    pub(crate) fn from_inferred(program: &Program, inferred: &crate::typeck::Inferred) -> Prepared {
+        let (core, spans) = crate::desugar::desugar_mapped_inferred(program, inferred);
+        Prepared { core, spans, lowered: BTreeMap::new(), default_slot: OnceCell::new() }
+    }
+
     /// `desugar_mapped`, then eagerly lowers `OptConfig::default()` (`tm::lower_program_mapped`) over the
     /// `Core` it made.
     #[must_use]
@@ -213,6 +220,12 @@ impl Prepared {
         let mut prepared = Self::from_program(program);
         let _ = prepared.lower(OptConfig::default());
         prepared
+    }
+
+    /// The `Core` alone, for a caller that needs neither its spans nor a cached lowering.
+    #[must_use]
+    pub fn into_core(self) -> Core {
+        self.core
     }
 
     #[must_use]

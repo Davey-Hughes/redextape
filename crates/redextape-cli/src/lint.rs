@@ -1,6 +1,6 @@
 //! `redextape lint` — every static diagnostic `analyze` produces, rendered.
 //!
-//! A STATIC CHECKER, NOT A RUNNER: `Analysis::core` is ignored entirely. A warning is reported and,
+//! A STATIC CHECKER, NOT A RUNNER: no `Core` is built (`redextape_core::diagnostics_with`). A warning is reported and,
 //! by default, does not fail the run; `--deny-warnings` (or `lint.deny-warnings` in
 //! `redextape.toml`) makes it exit 1 instead.
 //!
@@ -78,7 +78,7 @@ pub fn run(
                 continue;
             }
         };
-        let ds = redextape_core::analyze_with(crate::form::source_language(input), options, &src).diagnostics;
+        let ds = redextape_core::diagnostics_with(crate::form::source_language(input), options, &src);
         render(err, &label, &src, &ds, color)?;
         worst = worst.max(outcome_for(&ds));
     }
