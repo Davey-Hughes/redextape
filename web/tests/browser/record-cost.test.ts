@@ -1,11 +1,22 @@
 import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
-import type { AsmState } from '../../src/asm-view'
+import init, { parseFlags } from '../../../pkg/redextape_wasm.js'
+import { type AsmState, DEFAULT_ASM_CONFIG } from '../../src/asm-view'
 import { EXAMPLE_GROUPS, EXAMPLES, type Example } from '../../src/examples'
-import { defaultTmKey, flagsLineForTm, type LegKey, legOfKey } from '../../src/flag-keys'
+import {
+  defaultTmKey,
+  flagsLineForAsm,
+  flagsLineForClif,
+  flagsLineForTm,
+  LAMBDA_KEY,
+  type LegKey,
+  legOfKey,
+  SYMBOLIC,
+} from '../../src/flag-keys'
 import { LambdaTrees } from '../../src/lambda-trees'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
 import { EAGER_LEGS } from '../../src/legs'
+import type { LinkIndex } from '../../src/link'
 import type { LinkWiring } from '../../src/link-wiring'
 import { PaneCollection } from '../../src/panes'
 import {
@@ -13,17 +24,21 @@ import {
   HISTORY_BYTES,
   type Leg,
   type LegWant,
+  legBudget,
   type RecordEnd,
   type RunReply,
   type RunRequest,
 } from '../../src/protocol'
 import type { ProgramResult } from '../../src/readout'
 import { createReplies } from '../../src/replies'
-import { createSession, defaultLegKey, type Session } from '../../src/sessions'
+import { SessionClient } from '../../src/session-client'
+import { createSession, defaultLegKey, freshLeg, type Session } from '../../src/sessions'
 import type { ClifState, LambdaState, RxmState, TmState } from '../../src/types'
+import { createViewLegs, type ViewWant } from '../../src/view-legs'
 import { legState } from '../node/leg-fixture'
 import { fakeClient } from '../node/session-fixtures'
 import { hearSessionWorkers, type Heard as Message } from './clif-fixture'
+import type { CoreCompiled } from './counted-session-worker'
 import {
   chooseEncoding,
   clickWorkspaceItem,
@@ -42,15 +57,17 @@ import {
   stepOfLine,
   until,
 } from './harness'
+import { heapNow, requireHeapHarness } from './probe-fixture'
 
 /**
  * **A PROBE, NOT A GATE** (`vite.config.ts`'s `PROBE_FILES`): what recording through the real `session-worker.ts`
- * costs, what the app's reply handling costs, and what a step costs in the mounted app, so that a change to the record
- * loops, the replies or the per-step draw is timed against its base. Run by `pnpm run test:probe:record`.
+ * costs, what the app's reply handling costs, what a step costs in the mounted app, and how much heap the page's runs
+ * hold together, so that a change to the record loops, the replies, the per-step draw or the history budget is measured
+ * against its base. Run by `pnpm run test:probe:record`.
  *
- * **EACH LINE'S TAG IS ITS CLASS**: a timing prints as `RUN`, the median and spread of `RUNS` samples; a value that
- * must not vary prints as `FIXED`, pinned here and asserted equal to its pin in every sample, so that a broken or
- * drifted run fails rather than prints. A `RUN` under 100 ms at the median is followed by a `SHORT` line.
+ * **EACH LINE'S TAG IS ITS CLASS**: a timing or a heap figure prints as `RUN`, the median and spread of its samples; a
+ * value that must not vary prints as `FIXED`, pinned here and asserted equal to its pin in every sample, so that a
+ * broken or drifted run fails rather than prints. A timing under 100 ms at the median is followed by a `SHORT` line.
  */
 
 const RUNS = 5
@@ -284,6 +301,7 @@ const LARGEST = EXAMPLE_GROUPS.flatMap((g): readonly Example[] => g.examples).re
  * four, in one warm worker. **THE SHAPES TAKE TURNS**, so that a slow spell of the machine falls on each alike, and
  * each timed edit follows an untimed one of its own shape, since an edit also frees the session it replaces. An edit is
  * timed from its posting to its `compiled`, when the views redraw, and to its `result`, when every leg has filled.
+ * **THE PROGRAM'S CORE IS COMPILED ONCE AN EDIT**, however many flag sets are open.
  */
 describe('an edit with several flag sets open', () => {
   const rxm = (flags: string): LegWant => ({ view: 'rxm', flags })
@@ -302,23 +320,27 @@ describe('an edit with several flag sets open', () => {
   it(
     `(i) ${LARGEST.id}`,
     async () => {
-      const worker = new Worker(new URL('../../src/session-worker.ts', import.meta.url), { type: 'module' })
+      const worker = new Worker(new URL('./counted-session-worker.ts', import.meta.url), { type: 'module' })
       let gen = 0
       const edited = (legs: readonly LegWant[]): Promise<{ compiledMs: number; resultMs: number }> =>
         new Promise((resolve, reject) => {
           gen += 1
           let compiledMs = Number.NaN
+          let cores = 0
           worker.onerror = () => reject(new Error('(i): the worker did not load'))
-          worker.onmessage = (e: MessageEvent<RunReply>) => {
+          worker.onmessage = (e: MessageEvent<RunReply | CoreCompiled>) => {
             const now = performance.now()
             const r = e.data
-            if (r.kind === 'no-session' || r.kind === 'worker-error') reject(new Error(`(i): ${JSON.stringify(r)}`))
+            if (r.kind === 'core-compiled') cores += 1
+            else if (r.kind === 'no-session' || r.kind === 'worker-error')
+              reject(new Error(`(i): ${JSON.stringify(r)}`))
             else if (r.kind === 'compiled') compiledMs = now - t0
             else if (r.kind === 'result') {
               // A THROW FROM HERE REACHES THE WORKER'S EVENT, not the case, which would wait out its bound.
               try {
                 const machines = Object.entries(r.legs).filter(([key]) => legOfKey(key) !== 'lambda')
                 expect(machines.length, '(i): the machine legs').toBe(legs.length)
+                expect(cores, "(i): the compiles of the program's Core").toBe(1)
                 for (const [key, leg] of machines) {
                   expect(leg.value, `(i): ${key}`).toEqual({ Value: { text: LARGEST.value } })
                 }
@@ -330,7 +352,8 @@ describe('an edit with several flag sets open', () => {
           }
           const { text: src, language } = LARGEST
           const t0 = performance.now()
-          worker.postMessage({ kind: 'compile', gen, src, language, legs } satisfies RunRequest)
+          const budget = legBudget(1 + legs.length)
+          worker.postMessage({ kind: 'compile', gen, src, language, legs, budget } satisfies RunRequest)
         })
       try {
         const names = Object.keys(SHAPES)
@@ -348,6 +371,7 @@ describe('an edit with several flag sets open', () => {
         const rows = [...samples].flatMap(([name, { compiled, result }]) => [
           timed(`(i) ${name}: compiled ms`, compiled),
           timed(`(i) ${name}: result ms`, result),
+          fixed(`(i) ${name}: Core compiles an edit`, 1),
         ])
         console.error(`\n${rows.join('\n')}\n`)
       } finally {
@@ -358,25 +382,15 @@ describe('an edit with several flag sets open', () => {
   )
 })
 
-/** How many replays of the capture make one (h) sample: enough that each sample is a timed loop of at least 100 ms. */
-const REPLAYS = 200
+/** What the app's reply handling stores beside the legs, over a session with no view on the page. */
+type Said = { program: ProgramResult | null; index: LinkIndex | null; dispatched: number }
 
 /**
- * One replay of `capture` through a fresh `onReply`, timed, then checked: each leg's ring holds the frames the capture
- * carried, and the `compiled` and `result` arms ran. A session with a ring per leg and no view on the page;
- * the stand-ins are `replies.test.ts`' driver's, so `draw` does nothing and a frame runs at once.
+ * The app's reply handling over `session`, with no view on the page: the stand-ins are `replies.test.ts`' driver's, so
+ * `draw` does nothing and a frame runs at once.
  */
-function replay(capture: readonly RunReply[]): number {
-  const session: Session = createSession(fakeClient(), {
-    legs: [
-      [defaultLegKey('lambda'), legState<LambdaState>(false, HISTORY_BYTES)],
-      [defaultLegKey('rxm'), legState<RxmState>(false, HISTORY_BYTES)],
-      [keyOf('tm'), legState<TmState>(false, HISTORY_BYTES)],
-      [defaultLegKey('clif'), legState<ClifState>(false, HISTORY_BYTES)],
-      [defaultLegKey('asm'), legState<AsmState>(false, HISTORY_BYTES)],
-    ],
-  })
-  const said: { program: ProgramResult | null; dispatched: number } = { program: null, dispatched: 0 }
+function repliesOver(session: Session): { said: Said; shown: HTMLElement; onReply: (r: RunReply) => void } {
+  const said: Said = { program: null, index: null, dispatched: 0 }
   const view = {
     dispatch: () => {
       said.dispatched += 1
@@ -388,14 +402,257 @@ function replay(capture: readonly RunReply[]): number {
     results: shown,
     view: () => view,
     panes: new PaneCollection(),
-    links: { setIndex: () => undefined } as unknown as LinkWiring,
+    links: {
+      setIndex: (index: LinkIndex | null) => {
+        said.index = index
+      },
+    } as unknown as LinkWiring,
     trees: new LambdaTrees({ gen: 0, awaitingRun: false, tree: () => undefined }),
     draw: () => undefined,
     frame: (cb) => cb(),
     setProgram: (r) => {
       said.program = r
     },
+    program: () => said.program,
   })
+  return { said, shown, onReply }
+}
+
+/** A program each of whose runs records past a whole history, at `-O2` too, and whose λ term stays shallow. */
+const LONG = {
+  id: 'rounds(2000)',
+  language: 'redextape',
+  text: `fn sum_to(n: Nat) -> Nat {
+    let mut acc = 0;
+    while n > 0 {
+        acc = acc + n;
+        n = n - 1;
+    }
+    acc
+}
+
+fn rounds(m: Nat) -> Nat {
+    let mut last = 0;
+    while m > 0 {
+        last = sum_to(50);
+        m = m - 1;
+    }
+    last
+}
+
+rounds(2000)
+`,
+} as const
+
+/** Today's page with a view of each kind open, its TM of `encoding`, and the runs three more flags lines add to it. */
+const heldWith = (encoding: string): Readonly<Record<string, readonly LegWant[]>> => {
+  const tm = flagsLineForTm(encoding, null)
+  const other = encoding === SYMBOLIC ? ENCODING : SYMBOLIC
+  const today: readonly LegWant[] = [
+    { view: 'rxm', flags: '' },
+    { view: 'tm', flags: tm },
+    { view: 'clif', flags: flagsLineForClif('as-built') },
+    { view: 'asm', flags: flagsLineForAsm(DEFAULT_ASM_CONFIG) },
+  ]
+  const withTm = (flags: string): readonly LegWant[] => [
+    ...today,
+    { view: 'rxm', flags: '-O2' },
+    { view: 'tm', flags },
+    { view: 'clif', flags: '-O2' },
+  ]
+  return {
+    five: today,
+    'eight, one more rxm, TM and clif': withTm(`-O2 ${tm}`),
+    'eight, three more rxm': [...today, ...FLAG_SETS.slice(1).map((flags): LegWant => ({ view: 'rxm', flags }))],
+    [`eight, one more rxm and clif, and a ${other} TM`]: withTm(flagsLineForTm(other, null)),
+  }
+}
+
+/** A leg's recording as (j) finds it: its frames, what its ring was charged for them, and what they hold. */
+type RingRead = {
+  readonly key: LegKey
+  readonly frames: number
+  readonly charge: number
+  readonly full: boolean
+  readonly heap: number
+}
+
+/**
+ * **(j) WHAT THE PAGE'S RUNS HOLD, FIVE AGAINST EIGHT**: the heap that `HISTORY_TOTAL_BYTES` is to bound, for the largest
+ * example and for a program that fills every ring. Today's page wants five runs at most, so `view-legs.ts` is given the
+ * wants here, each of a key of its own, with no view on the page: it splits the budget, names it to a real worker and
+ * sets each ring's, as for a page that wants them. **ONCE FOR EACH ENCODING OF THE PAGE'S TM**: the site opens on the
+ * symbolic one, whose frames hold another share of their charge than a character machine's.
+ */
+describe('the heap the runs hold together', () => {
+  /**
+   * `program` compiled in `worker` for λ and `legs`, and recorded until each ring is full or its run is over. A program
+   * or a worker that fails ends the wait with its reason.
+   */
+  async function recorded(
+    worker: Worker,
+    program: Pick<Example, 'id' | 'text' | 'language'>,
+    legs: readonly LegWant[],
+  ) {
+    const wants = legs.map(({ view, flags }): ViewWant => {
+      const { key } = parseFlags(view, flags) as { key: LegKey }
+      return { id: key, kind: view, key, flags }
+    })
+    let failed: string | null = null
+    worker.onerror = () => {
+      failed = 'the worker did not load'
+    }
+    const client: SessionClient = new SessionClient(
+      worker,
+      (r) => {
+        if (r.kind === 'no-session' || r.kind === 'worker-error') failed = JSON.stringify(r)
+        replies.onReply(r)
+        viewLegs.heard(r)
+      },
+      () => undefined,
+    )
+    const session = createSession(client, {
+      legs: [[LAMBDA_KEY, freshLeg('lambda', HISTORY_BYTES, { available: false, reason: '' })]],
+    })
+    const replies = repliesOver(session)
+    const viewLegs = createViewLegs({
+      session,
+      wants: () => wants,
+      shown: () => [],
+      llvm: { shown: () => null, answer: () => null, want: () => undefined, unask: () => undefined },
+      links: () => replies.said.index,
+      linkSteps: () => ({ keep: () => undefined, take: () => undefined }),
+      play: () => undefined,
+      heads: () => undefined,
+      moved: () => undefined,
+    })
+    const gen = client.supersede()
+    const compile = viewLegs.compileWants()
+    const charged = new Map<LegKey, number>()
+    for (const [key, { hist }] of session.legs) {
+      const push = hist.push.bind(hist)
+      hist.push = (frame, bytes) => {
+        charged.set(key, (charged.get(key) ?? 0) + bytes)
+        push(frame, bytes)
+      }
+    }
+    client.request(gen, program.text, compile.legs, program.language, 'curried', compile.budget)
+    const full = (key: LegKey): boolean => (charged.get(key) ?? 0) >= session.leg(key).budget
+    await until(
+      () => {
+        if (failed !== null) throw new Error(`(j) ${program.id}: ${failed}`)
+        return [...session.legs].every(([key, leg]) => full(key) || leg.done !== null)
+      },
+      `(j) ${program.id}: ${legs.length + 1} runs`,
+      RUN_MS,
+    )
+    return { session, charged, full }
+  }
+
+  it.each([ENCODING, SYMBOLIC])(
+    '(j) five runs and eight, the TM %s',
+    async (encoding) => {
+      const held = Object.entries(heldWith(encoding))
+      await init()
+      const collect = requireHeapHarness()
+      // TWICE, since a typed array is counted for one collection after it is let go.
+      const collected = async (): Promise<number> => {
+        await new Promise((r) => setTimeout(r, 200))
+        collect()
+        collect()
+        return heapNow()
+      }
+      const read = async (program: Pick<Example, 'id' | 'text' | 'language'>, legs: readonly LegWant[]) => {
+        const base = await collected()
+        const worker = new Worker(new URL('../../src/session-worker.ts', import.meta.url), { type: 'module' })
+        try {
+          const { session, charged, full } = await recorded(worker, program, legs)
+          expect(session.legs.size, '(j): the runs').toBe(legs.length + 1)
+          for (const leg of session.legs.values())
+            expect(leg.budget, '(j): a run’s share').toBe(legBudget(legs.length + 1))
+          const total = (await collected()) - base
+          const rings: RingRead[] = []
+          let left = total
+          for (const [key, leg] of session.legs) {
+            const frames = leg.hist.length
+            leg.hist.clear()
+            const after = (await collected()) - base
+            rings.push({ key, frames, charge: charged.get(key) ?? 0, full: full(key), heap: left - after })
+            left = after
+          }
+          return { total, rest: left, rings }
+        } finally {
+          worker.terminate()
+        }
+      }
+
+      const mb = (x: number): string => (x / 1e6).toFixed(2).padStart(7)
+      for (const program of [LARGEST, LONG]) {
+        const reads = new Map<string, Awaited<ReturnType<typeof read>>[]>(held.map(([name]) => [name, []]))
+        for (let round = 0; round <= RUNS; round++) {
+          for (const [name, legs] of held) {
+            const r = await read(program, legs)
+            if (program === LONG)
+              expect(
+                r.rings.every((ring) => ring.full),
+                `(j) ${encoding}, ${name}: every ring full`,
+              ).toBe(true)
+            if (round > 0) reads.get(name)?.push(r)
+          }
+        }
+        const five = reads.get('five') ?? []
+        const rows = [...reads].flatMap(([name, of]) => {
+          const tag = `(j) ${encoding}, ${program.id}, ${name}:`
+          return [
+            figure(
+              `${tag} heap MB`,
+              mb,
+              of.map((r) => r.total),
+            ),
+            figure(
+              `${tag} times five's`,
+              (x) => x.toFixed(3),
+              of.map((r, i) => r.total / (five[i]?.total ?? Number.NaN)),
+            ),
+            figure(
+              `${tag} beside the rings MB`,
+              mb,
+              of.map((r) => r.rest),
+            ),
+            ...(of[0]?.rings ?? []).map(({ key, frames, charge, full }, i) =>
+              figure(
+                `${tag} ${key}, ${frames} frames charged ${mb(charge).trim()}${full ? ' (full)' : ''}, MB`,
+                mb,
+                of.map((r) => r.rings[i]?.heap ?? Number.NaN),
+              ),
+            ),
+          ]
+        })
+        console.error(`\n${rows.join('\n')}\n`)
+      }
+    },
+    CASE_MS,
+  )
+})
+
+/** How many replays of the capture make one (h) sample: enough that each sample is a timed loop of at least 100 ms. */
+const REPLAYS = 200
+
+/**
+ * One replay of `capture` through a fresh `onReply`, timed, then checked: each leg's ring holds the frames the capture
+ * carried, and the `compiled` and `result` arms ran. A session with a ring per leg and no view on the page.
+ */
+function replay(capture: readonly RunReply[]): number {
+  const session: Session = createSession(fakeClient(), {
+    legs: [
+      [defaultLegKey('lambda'), legState<LambdaState>(false, HISTORY_BYTES)],
+      [defaultLegKey('rxm'), legState<RxmState>(false, HISTORY_BYTES)],
+      [keyOf('tm'), legState<TmState>(false, HISTORY_BYTES)],
+      [defaultLegKey('clif'), legState<ClifState>(false, HISTORY_BYTES)],
+      [defaultLegKey('asm'), legState<AsmState>(false, HISTORY_BYTES)],
+    ],
+  })
+  const { said, shown, onReply } = repliesOver(session)
   const t0 = performance.now()
   for (const r of capture) onReply(r)
   const t = performance.now() - t0

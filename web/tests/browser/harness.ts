@@ -15,6 +15,7 @@ import {
   LEG_FRAME_BYTES,
   type Leg,
   type LegFrame,
+  lookahead,
   type RecordEnd,
   type RunReply,
   type RunRequest,
@@ -696,6 +697,9 @@ export const fillEndIn = (chunks: readonly Charged[], before = 0): number => {
 /** Whether `replies`, one fill's in order, hold its end (`fillEndIn`), with `before` charged ahead of them. */
 export const filled = <L extends Leg>(replies: readonly FramesReply<L>[], before = 0): boolean =>
   fillEndIn(replies.map(chargedOf), before) >= 0
+
+/** How far past its head a leg whose budget is a whole history records. */
+export const HIGH_MARK = lookahead(HISTORY_BYTES).high
 
 /**
  * A session worker a test made, answered as the page answers a run (hidden-recording spec §5.7): a `head` on the
@@ -1947,6 +1951,47 @@ export const viewMenu = (pane: HTMLElement): HTMLElement => {
 }
 
 export { until }
+
+/**
+ * Keep each timer of `delay` ms set from now on from firing until the returned function is called, which fires those the
+ * page has not cleared since, and says how many were held and how many it fired. **THE WINDOW IS HELD OPEN, NOT RACED**:
+ * what a case does before the timer can outlast the timer on a machine short of CPU. A timer is kept by its delay, all a
+ * timer says of itself, so any other of that delay set meanwhile waits with it, and **A HOLD THAT KEPT NONE HELD
+ * NOTHING**: the caller asserts the counts, since the case would otherwise race unseen. Where another timer has that
+ * delay, as CodeMirror's hover has `DEBOUNCE_MS`, it asserts what its own does as the returned function fires it.
+ */
+export function holdTimers(delay: number): () => { readonly held: number; readonly fired: number } {
+  const { setTimeout: set, clearTimeout: clear } = window
+  /**
+   * Each by the id the page was given. **A REAL ONE, OF A TIMER THAT NEVER COMES DUE**: a made-up id can be what the
+   * page has for no timer, as -1 is in CodeMirror, which clears it whenever the pointer leaves the editor.
+   */
+  const kept = new Map<number, () => void>()
+  let held = 0
+  window.setTimeout = ((handler: () => void, ms?: number) => {
+    if (ms !== delay) return set(handler, ms)
+    held += 1
+    const id = set(() => {}, 2 ** 31 - 1)
+    kept.set(id, handler)
+    return id
+  }) as typeof window.setTimeout
+  window.clearTimeout = ((id?: number) => {
+    if (id !== undefined) kept.delete(id)
+    clear(id)
+  }) as typeof window.clearTimeout
+  return () => {
+    window.setTimeout = set
+    let fired = 0
+    // Held till here, so that one that fires can clear another.
+    for (const [id, fire] of kept) {
+      window.clearTimeout(id)
+      fired += 1
+      fire()
+    }
+    window.clearTimeout = clear
+    return { held, fired }
+  }
+}
 
 /**
  * Read `read()` in every frame until `stop`. **IN A `ResizeObserver`'S CALLBACK**, which runs after every

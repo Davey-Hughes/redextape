@@ -1,5 +1,5 @@
 import type { AsmConfig } from './asm-view'
-import type { Leg, Listing } from './protocol'
+import type { Leg, Listing, McTarget } from './protocol'
 
 /**
  * Canonical cache key identifying one lowered program or view leg, matching `redextape-core`'s `flags.rs`
@@ -49,6 +49,21 @@ export const SYMBOLIC = 'symbolic'
 
 /** The width `encoding`'s flags take: none under `SYMBOLIC`, which refuses one, though the program keeps its own. */
 const widthUnder = (encoding: string, width: number | null): number | null => (encoding === SYMBOLIC ? null : width)
+
+/**
+ * Whether `key` is a TM run's at a field width chosen for it: a symbolic one has none, and ends in its tape count or
+ * `auto`.
+ */
+export function isWidthPinned(key: LegKey): boolean {
+  const encoding = tmEncodingOfKey(key)
+  return (encoding === 'unary' || encoding === 'binary') && !key.endsWith(':auto')
+}
+
+/** The target segment of an `asm:<optHex>:<cranelift>:<target>` key, or `null` for any other key. */
+export function asmTargetOfKey(key: LegKey): McTarget | null {
+  const parts = key.split(':')
+  return parts[0] === 'asm' && parts.length === 4 && parts.every((p) => p !== '') ? (parts[3] as McTarget) : null
+}
 
 /** Canonical TM leg key at `-O0` for `encoding` and optional pinned `width` (`null` means `auto`). */
 export function defaultTmKey(encoding: string, width: number | null): LegKey {

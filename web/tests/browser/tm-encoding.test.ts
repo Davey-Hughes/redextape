@@ -13,6 +13,8 @@ import {
   encodingChoices,
   encodingGroups,
   encodingShown,
+  enterWidth,
+  everyFrame,
   frames,
   framesOfCompile,
   moreOf,
@@ -22,6 +24,7 @@ import {
   SHELL,
   segments,
   settled,
+  settledFocus,
   splitSame,
   stateIdle,
   stepTextOf,
@@ -197,6 +200,44 @@ describe('the TM view’s encoding group', () => {
       play: 'play',
       step: expect.stringMatching(/^step 0 of /),
     })
+  })
+
+  /** The run replaced stays, saying that it is recompiling, until the one chosen has a step to show. */
+  it.each([
+    ['encoding', () => chooseEncoding('binary'), () => chooseEncoding('unary')],
+    ['width', () => enterWidth('64'), () => enterWidth('auto')],
+  ] as const)('goes from one %s to the other and back with nothing between the two runs', async (_, there, back) => {
+    await settled(view, SUM)
+    for (const choose of [there, back]) {
+      const [was, counted] = [stepTextOf('tm-0'), tmSegment()]
+      const watch = everyFrame(() => stepTextOf('tm-0'))
+      await frames()
+      await choose()
+      await until(() => stateIdle() && tmSegment() !== counted, 'the run chosen')
+      await frames()
+      watch.stop()
+      const texts = watch.seen.filter((s, i) => s !== watch.seen[i - 1])
+      expect(texts).toEqual([was, `${was} — recompiling`, stepTextOf('tm-0')])
+    }
+  })
+
+  /**
+   * The answer to the choice empties the run replaced before the view goes to the one chosen. **NOTHING IS DRAWN BETWEEN
+   * THE TWO**: with no step to come, `▶` would hand the focus on.
+   */
+  it('leaves the focus on ▶ as the run chosen takes the view', async () => {
+    await settled(view, SUM)
+    const forward = paneOrThrow('tm-0').querySelector(
+      '.controls button[aria-label="one step forward"]',
+    ) as HTMLButtonElement
+    ear.hold()
+    await chooseEncoding('binary')
+    await until(() => ear.kept().some((r) => r.kind === 'compiled'), 'the worker to answer the choice')
+    forward.focus()
+    expect(await settledFocus(), 'precondition: ▶ on in the run replaced').toBe('one step forward')
+    await ear.release()
+    await until(() => stateIdle() && / of [\d,]+$/.test(stepTextOf('tm-0')), 'the run under binary')
+    expect(await settledFocus()).toBe('one step forward')
   })
 
   it('does nothing at the encoding already in force', async () => {

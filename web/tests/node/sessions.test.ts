@@ -13,11 +13,8 @@ import {
   createSession,
   defaultLegKey,
   freshLeg,
-  holdAsmLeg,
-  holdClifLeg,
   legControlState,
   PaneSlot,
-  rekeyLeg,
   resetLegs,
   rewindLeg,
   startRun,
@@ -168,6 +165,15 @@ describe('resetLegs', () => {
     expect(tmLeg.status).toEqual({ available: false, reason: 'not compiled' })
   })
 
+  /** `LinkPositions` drops the step pending on the run chosen alone, and a view can still show another. */
+  it('drops the step a link was taking each leg to, on a leg it holds too', () => {
+    const s = session({ tm: [0, 1] })
+    const legs = [s.leg(TM_KEY), s.leg('tm:0:binary:auto'), s.leg(CLIF_KEY)]
+    for (const leg of legs) leg.pending = 5
+    resetLegs(s.legs, new Map(), '', new Set([CLIF_KEY]))
+    expect(legs.map((leg) => leg.pending)).toEqual([undefined, undefined, undefined])
+  })
+
   /**
    * THE THIRD LEG TOO. A recompile that left the rxm leg's frames would step through a program the editor no longer
    * holds; the loop reads `LEGS`, and this holds it to the rxm leg as well.
@@ -195,11 +201,11 @@ describe('resetLegs', () => {
     clif.done = 'ended'
     clif.playing = true
     clif.running = true
-    clif.runAfterHold = true
+    clif.runAfterMove = new PaneSlot('clif')
     clif.epoch = 2
     clif.total = 40
     clif.totalCapped = true
-    clif.clifHold = { rewinding: true, linkStep: 5 }
+    clif.clifHold = { rewinding: true }
 
     const asm = legState<never>(false, 1_000_000)
     asm.done = null
@@ -221,7 +227,7 @@ describe('resetLegs', () => {
     expect(clif.epoch).toBe(0)
     expect(clif.playing).toBe(false)
     expect(clif.running).toBe(false)
-    expect(clif.runAfterHold).toBeUndefined()
+    expect(clif.runAfterMove).toBeUndefined()
     expect(clif.total).toBeNull()
     expect(clif.totalCapped).toBe(false)
     expect(clif.clifHold).toEqual({ rewinding: false })
@@ -233,14 +239,16 @@ describe('resetLegs', () => {
 })
 
 /** A transport over `s` for its step handlers alone: everything else it is given is inert. */
-const stepTransport = (s: Session) =>
+const stepTransport = (s: Session, leaving?: () => boolean) =>
   createTransport({
+    ...(leaving === undefined ? {} : { leaving }),
     session: s,
     draw: () => undefined,
     speed: () => 8,
     setSpeed: () => undefined,
     linkWiring: () => ({}) as LinkWiring,
     heads: () => undefined,
+    pressed: () => undefined,
   })
 
 /**
@@ -383,6 +391,52 @@ describe('▶, ⏭, ⏵, ◀ and ↺ on a leg', () => {
     },
   )
 
+  describe('⏭ on a view that waits to leave its run', () => {
+    const waiting = (done: RecordEnd | null) => {
+      const { port, client, tm, state } = setup(done)
+      const slot = new PaneSlot('tm', 'tm', TM_KEY)
+      let leaving = true
+      const on = stepTransport(session({}, { client, legs: { [TM_KEY]: tm } }), () => leaving).events(slot)
+      const stay = (): void => {
+        leaving = false
+      }
+      return { port, tm, slot, on, stay, state }
+    }
+
+    it.each([null, 'ended', 'capped'] as const)('waits, asking for nothing, on a run that is at %s', (done) => {
+      const { port, tm, slot, on, state } = waiting(done)
+      const { head } = tm.hist
+      on.toNewest()
+      expect(tm.runAfterMove, 'for the view it was pressed in').toBe(slot)
+      expect({ sent: port.sent, shown: state().running, head: tm.hist.head }).toEqual({ sent: [], shown: true, head })
+    })
+
+    it('is dropped by the next step gesture, and by a second press', () => {
+      const { tm, slot, on, state } = waiting(null)
+      for (const gesture of ['back', 'forward', 'play', 'restart', 'toNewest'] as const) {
+        on.toNewest()
+        expect(tm.runAfterMove, `before ${gesture}`).toBe(slot)
+        on[gesture]()
+        expect([tm.runAfterMove, state().running], `after ${gesture}`).toEqual([undefined, false])
+      }
+    })
+
+    it('leaves ▶ and [continue] at a stop asking for nothing', () => {
+      const { port, tm, on } = waiting('capped')
+      tm.hist.seek(tm.hist.length - 1)
+      on.forward()
+      on.extend()
+      expect(port.sent).toEqual([])
+    })
+
+    it('is not remembered on a view that stays where it is', () => {
+      const { tm, on, stay } = waiting(null)
+      stay()
+      on.toNewest()
+      expect(tm.runAfterMove).toBeUndefined()
+    })
+  })
+
   /**
    * **↺ ENDS A RUN ON ITS SEEK TOO** (spec §6), where step 0 is still kept and no rewind would end it in the worker.
    */
@@ -439,9 +493,8 @@ describe('▶, ⏭, ⏵, ◀ and ↺ on a leg', () => {
 })
 
 /**
- * **A HELD CLIF RING IS POSTED NOTHING** (hidden-recording spec §6): `⏭` pressed on it waits, reading as running, to
- * run when the hold ends (`replies.test.ts` has that end), and a second press drops the wait; `▶` at its newest step,
- * where `done` is `null`, owes the step and waits as `⏭` does.
+ * **A HELD CLIF RING IS POSTED NOTHING** (hidden-recording spec §6): `⏭` pressed on it goes to its newest step, and `▶`
+ * there, where `done` is `null`, owes the step and waits.
  */
 describe('⏭ and ▶ on a held CLIF leg', () => {
   const setup = () => {
@@ -452,34 +505,17 @@ describe('⏭ and ▶ on a held CLIF leg', () => {
     port.deliver({ kind: 'frames', key: 'clif:0:none', leg: 'clif', gen, epoch: 0, frames: [], done: null })
     clif.gen = gen
     for (let i = 0; i < 3; i += 1) clif.hist.push(FACT_95, 1)
-    holdClifLeg(clif, undefined)
+    clif.clifHold = { rewinding: false }
     const on = stepTransport(session({}, { client, legs: { [CLIF_KEY]: clif } })).events(new PaneSlot('clif'))
     const state = () => legControlState(client, clif)
     return { port, client, clif, on, state }
   }
 
-  it('⏭ posts nothing and waits, and a second press drops the wait', () => {
-    const { port, clif, on, state } = setup()
-    on.toNewest()
-    expect({ sent: port.sent, after: clif.runAfterHold, running: state().running }).toEqual({
-      sent: [],
-      after: true,
-      running: true,
-    })
-    on.toNewest()
-    expect({ sent: port.sent, after: clif.runAfterHold, running: state().running }).toEqual({
-      sent: [],
-      after: undefined,
-      running: false,
-    })
-  })
-
   it.each(['awaiting', 'after-compiled'] as const)(
-    '⏭ during a cross-generation hold (%s) seeks locally without setting runAfterHold',
+    '⏭ during a cross-generation hold (%s) seeks locally without setting runAfterMove',
     (phase) => {
       const { port, client, clif, on, state } = setup()
       clif.hist.seek(0)
-      if (phase === 'awaiting') clif.runAfterHold = true
       const nextGen = client.supersede()
       if (phase === 'after-compiled') {
         port.deliver({
@@ -501,7 +537,7 @@ describe('⏭ and ▶ on a held CLIF leg', () => {
       expect({
         sent: port.sent,
         head: clif.hist.head,
-        after: clif.runAfterHold,
+        after: clif.runAfterMove,
         running: state().running,
         canToNewest: state().canToNewest,
       }).toEqual({
@@ -528,8 +564,8 @@ describe('⏭ and ▶ on a held CLIF leg', () => {
 })
 
 /**
- * **ONE START FOR EVERY RUN** (`startRun`): `⏭`'s, one that waited on a hold, and a link's, each posted only while the
- * worker holds the leg's recording, and never on a held CLIF ring.
+ * **ONE START FOR EVERY RUN** (`startRun`): `⏭`'s, one that waited for its view to move, and a link's, each posted only
+ * while the worker holds the leg's recording, and never on a held CLIF ring.
  */
 describe('startRun', () => {
   const setup = () => {
@@ -563,7 +599,7 @@ describe('startRun', () => {
 
   it('posts nothing on a held CLIF ring', () => {
     const { client, clif, runs, reports, report } = setup()
-    holdClifLeg(clif, undefined)
+    clif.clifHold = { rewinding: false }
     expect(startRun(clif, 'clif', client, 7, report)).toBe(false)
     expect({ runs: runs(), running: clif.running, reports }).toEqual({ runs: [], running: false, reports: [] })
   })
@@ -593,12 +629,24 @@ describe('freshLeg', () => {
     const status = { available: false, reason: 'building…' }
     for (const leg of LEGS) {
       const fresh = freshLeg(leg, 10, status)
-      const { done, playing, shown, epoch, gen, total, totalCapped } = fresh
+      const { budget, done, playing, shown, epoch, gen, total, totalCapped } = fresh
       expect(
-        { length: fresh.hist.length, done, playing, shown, epoch, gen, total, totalCapped, status: fresh.status },
+        {
+          length: fresh.hist.length,
+          budget,
+          done,
+          playing,
+          shown,
+          epoch,
+          gen,
+          total,
+          totalCapped,
+          status: fresh.status,
+        },
         leg,
       ).toEqual({
         length: 0,
+        budget: 10,
         done: null,
         playing: false,
         shown: false,
@@ -617,6 +665,39 @@ describe('freshLeg', () => {
   })
 })
 
+/** What the worker records to is what the ring keeps, so the two change together: as the ring is emptied. */
+describe("a leg's budget", () => {
+  /** How many of five more frames of a byte each `hist` keeps, following. */
+  const kept = ({ hist }: LegState<TmState>): number => {
+    hist.follow(true)
+    for (let step = 0; step < 5; step += 1) hist.push(tmFrame(0, step, '_'), 1)
+    return hist.length
+  }
+
+  it.each([
+    ['a reset', (s: Session) => resetLegs(s.legs, new Map())],
+    ['a rewind', (s: Session) => rewindLeg(s.leg(TM_KEY))],
+  ])('goes to the ring as %s empties it, and not before', (_, empty) => {
+    const s = session({ tm: [0, 1, 2] })
+    const tm = s.leg<'tm'>(TM_KEY)
+    tm.budget = 2
+    expect(kept(tm), 'before').toBe(8)
+    empty(s)
+    expect(kept(tm), 'two frames, and the newest').toBe(3)
+  })
+
+  it('does not go to a ring held across a reset, which still has its rows', () => {
+    const s = session()
+    const clif = s.leg<'clif'>(CLIF_KEY)
+    for (let step = 0; step < 5; step += 1) clif.hist.push({ ...FACT_95, step }, 1)
+    clif.budget = 2
+    resetLegs(s.legs, new Map(), '', new Set([CLIF_KEY]))
+    clif.hist.follow(true)
+    clif.hist.push({ ...FACT_95, step: 5 }, 1)
+    expect(clif.hist.length).toBe(6)
+  })
+})
+
 describe('rewindLeg', () => {
   it('raises the epoch by one and empties the ring and its end', () => {
     const tm = session({ tm: [0, 1, 2] }).leg<'tm'>(TM_KEY)
@@ -629,21 +710,21 @@ describe('rewindLeg', () => {
   })
 
   /**
-   * **A REWIND ENDS `⏭`'S RUN, AND ON A HELD CLIF LEG THE HOLD AND A `⏭` WAITING ON IT**: the worker records the leg
-   * from step 0 under the new epoch, and the recording the hold was replacing is gone with the old one.
+   * **A REWIND ENDS `⏭`'S RUN, ONE THAT WAITS IN ANOTHER VIEW, AND A HELD CLIF LEG'S HOLD**: the worker records the leg
+   * from step 0 under the new epoch, and the recording the hold waited for is gone with the old one.
    */
-  it('ends a run, a hold and a ⏭ waiting on the hold', () => {
+  it('ends a run, a waiting ⏭ and a hold', () => {
     const tm = legState<TmState>(true, 1_000_000)
     tm.running = true
+    tm.runAfterMove = new PaneSlot('tm')
     rewindLeg(tm)
-    expect(tm.running, 'a run').toBe(false)
+    expect([tm.running, tm.runAfterMove]).toEqual([false, undefined])
 
     const clif = legState<ClifState>(true, 1_000_000)
     clif.hist.push(FACT_95, 1)
-    holdClifLeg(clif, undefined)
-    clif.runAfterHold = true
+    clif.clifHold = { rewinding: false }
     rewindLeg(clif)
-    expect({ hold: clif.clifHold, after: clif.runAfterHold }).toEqual({ hold: undefined, after: undefined })
+    expect(clif.clifHold).toBeUndefined()
   })
 
   /**
@@ -671,8 +752,8 @@ describe('rewindLeg', () => {
 })
 
 /**
- * **A LEG'S RUN LENGTH IS ITS COMPILE'S**: a rewind, which records the same run again, and a clif hold keep it, and
- * only a compile's reset clears it, before the `compiled` arm sets the new one.
+ * **A LEG'S RUN LENGTH IS ITS COMPILE'S**: a rewind, which records the same run again, keeps it, and only a compile's
+ * reset clears it, before the `compiled` arm sets the new one.
  */
 describe("a leg's `total` and `totalCapped`", () => {
   const known = <T>(): LegState<T> => {
@@ -683,17 +764,12 @@ describe("a leg's `total` and `totalCapped`", () => {
   }
   const of = (leg: LegState<unknown>) => ({ total: leg.total, totalCapped: leg.totalCapped })
 
-  it('`rewindLeg` and `holdClifLeg` keep `total` and `totalCapped`', () => {
+  it('`rewindLeg` keeps them', () => {
     const tm = known<TmState>()
-    const clif = known<ClifState>()
 
     rewindLeg(tm)
-    holdClifLeg(clif, undefined)
 
-    expect({ tm: of(tm), clif: of(clif) }).toEqual({
-      tm: { total: 5_000_000, totalCapped: true },
-      clif: { total: 5_000_000, totalCapped: true },
-    })
+    expect(of(tm)).toEqual({ total: 5_000_000, totalCapped: true })
   })
 
   it('`resetLegs` clears them', () => {
@@ -706,96 +782,6 @@ describe("a leg's `total` and `totalCapped`", () => {
 })
 
 /**
- * **A HELD EMPTY RING READS AS IT READ WHEN THE FIRST HOLD BEGAN**, through a hold begun during it, until the listing
- * chosen replaces the line with its first frames: a ring a rewind emptied records from step 0, a recompile claimed
- * meanwhile included, when the leg's frames are no longer the client's generation; a ring a compile emptied is not
- * run, though each hold raises its epoch.
- */
-describe('holdClifLeg', () => {
-  const setup = () => {
-    const port = fakePort()
-    const client = new SessionClient(port, () => undefined, noRepaint)
-    const clif = legState<ClifState>(true, 1_000_000)
-    const line = () => legControlState(client, clif).stepText
-    /** Claim a run and answer it, as its first reply does, which ends the client's wait. */
-    const answered = () => {
-      const gen = client.supersede()
-      port.deliver({ kind: 'frames', key: 'clif:0:none', leg: 'clif', gen, epoch: 0, frames: [], done: null })
-      return gen
-    }
-    return { client, clif, line, answered }
-  }
-
-  /**
-   * As the `ensure-leg` does in the worker, the hold ends `⏭`'s run, and the run of the new recording waits on it.
-   */
-  it('ends a run and its following, and keeps a ⏭ waiting on the hold it replaces', () => {
-    const { client, clif, answered } = setup()
-    clif.gen = answered()
-    for (let i = 0; i < 3; i += 1) clif.hist.push(FACT_95, 1)
-    expect(
-      startRun(clif, 'clif', client, null, () => undefined),
-      'precondition: ⏭ runs',
-    ).toBe(true)
-
-    holdClifLeg(clif, undefined)
-    clif.hist.push(FACT_95, 1)
-    expect({ running: clif.running, head: clif.hist.head }).toEqual({ running: false, head: 2 })
-    clif.runAfterHold = true
-    holdClifLeg(clif, undefined)
-    expect(clif.runAfterHold, 'held again').toBe(true)
-  })
-
-  it('keeps a ring a rewind emptied recording from step 0', () => {
-    const { client, clif, line, answered } = setup()
-    clif.gen = answered()
-    rewindLeg(clif)
-    expect(line(), 'precondition: the rewound ring reads as recording from step 0').toBe('step 0 …')
-
-    holdClifLeg(clif, undefined)
-    expect(line(), 'held').toBe('step 0 …')
-    holdClifLeg(clif, undefined)
-    expect(line(), 'held again').toBe('step 0 …')
-    client.supersede()
-    expect(line(), 'a recompile claimed during the hold').toBe('step 0 — recompiling')
-  })
-
-  it('keeps a ring a compile emptied not run', () => {
-    const { clif, line, answered } = setup()
-    // THE RING HELD THE RUN BEFORE'S FRAMES, and the compile's run has answered with none of its own yet.
-    clif.gen = answered()
-    answered()
-    resetLegs(session({}, { legs: { [CLIF_KEY]: clif } }).legs, new Map([[CLIF_KEY, { available: true, reason: '' }]]))
-    expect(line(), 'precondition: the emptied ring reads not run').toBe('not run')
-
-    holdClifLeg(clif, undefined)
-    expect(line(), 'held').toBe('not run')
-    holdClifLeg(clif, undefined)
-    expect(line(), 'held again').toBe('not run')
-  })
-
-  it('keeps — recompiling across generations when held with gen !== client.gen, and suppresses pending', () => {
-    const { client, clif, line, answered } = setup()
-    clif.gen = answered()
-    clif.hist.push(FACT_95, 1)
-    clif.hist.push(FACT_95, 1)
-    clif.pending = 19
-
-    // Same-generation hold shows link pending rather than recompiling.
-    holdClifLeg(clif, undefined)
-    expect(line()).toContain('going to step 19 from the link')
-    expect(line()).not.toContain('— recompiling')
-
-    // Advancing client generation (after compiled cleared awaitingRun) shows recompiling instead.
-    answered()
-    expect(client.awaitingRun).toBe(false)
-    expect(line()).toContain('— recompiling')
-    expect(line()).not.toContain('from the link')
-    expect(line()).not.toContain('not run')
-  })
-})
-
-/**
  * **↺ REWINDS ONLY WHERE STEP 0 WAS DROPPED AND THE WORKER STILL HOLDS THE LEG'S RECORDING**, and seeks everywhere
  * else, where the worker would answer a rewind with nothing the page keeps. Through the production handler, over a
  * client whose posts are kept. Each branch's leg holds six frames of the generation a frames reply answered: `kept` in
@@ -804,7 +790,7 @@ describe('holdClifLeg', () => {
  * the generation before.
  */
 describe('↺ on a leg', () => {
-  const setup = (branch: 'evicted' | 'kept' | 'awaiting' | 'unparsed') => {
+  const setup = (branch: 'evicted' | 'kept' | 'awaiting' | 'unparsed', leaving = false) => {
     const port = fakePort()
     const client = new SessionClient(port, () => undefined, noRepaint)
     const tm = legState<TmState>(true, branch === 'kept' ? 1_000_000 : 2)
@@ -817,10 +803,8 @@ describe('↺ on a leg', () => {
     tm.gen = gen
     if (branch === 'awaiting') client.supersede()
     if (branch === 'unparsed') port.deliver(noSessionReply(client.supersede()))
-    const restart = stepTransport(session({}, { client, legs: { [TM_KEY]: tm } })).events(
-      new PaneSlot('tm', 'tm', TM_KEY),
-    ).restart
-    return { port, client, tm, restart }
+    const transport = stepTransport(session({}, { client, legs: { [TM_KEY]: tm } }), () => leaving)
+    return { port, client, tm, restart: transport.events(new PaneSlot('tm', 'tm', TM_KEY)).restart }
   }
 
   it('rewinds the leg when step 0 was dropped and its frames are the generation the worker holds', () => {
@@ -831,6 +815,15 @@ describe('↺ on a leg', () => {
 
     expect(port.sent).toEqual([{ kind: 'rewind', gen: 1, key: TM_KEY, epoch: 1 }])
     expect({ epoch: tm.epoch, length: tm.hist.length, done: tm.done }).toEqual({ epoch: 1, length: 0, done: null })
+  })
+
+  it('goes to the oldest step kept and posts nothing on a run the view is leaving', () => {
+    const { port, tm, restart } = setup('evicted', true)
+    expect(tm.hist.head, 'precondition: past it').toBeGreaterThan(0)
+
+    restart()
+
+    expect({ sent: port.sent, head: tm.hist.head }).toEqual({ sent: [], head: 0 })
   })
 
   it('seeks to step 0 and posts nothing while step 0 is kept', () => {
@@ -868,7 +861,7 @@ describe('↺ on a leg', () => {
   })
 })
 
-describe('linkedRowClick during switch holds', () => {
+describe('linkedRowClick during a hold', () => {
   it.each(['clif', 'asm'] as const)(
     'ignores linkInstr from a held cross-generation %s pane, while same-generation holds and unheld panes still call linkWiring.linkInstr',
     (legKey) => {
@@ -903,19 +896,20 @@ describe('linkedRowClick during switch holds', () => {
         setSpeed: () => undefined,
         linkWiring: () => linkWiring,
         heads: () => undefined,
+        pressed: () => undefined,
       })
 
       const events = transport.events(new PaneSlot(legKey))
       const holdLeg = () => {
-        if (legKey === 'clif') holdClifLeg(leg as LegState<ClifState>, undefined)
-        else holdAsmLeg(leg as LegState<AsmState>, undefined)
+        if (legKey === 'clif') leg.clifHold = { rewinding: false }
+        else leg.asmHold = { rewinding: false }
       }
 
       // Unheld pane calls linkWiring.linkInstr.
       events.linkInstr?.(3)
       expect(linkInstrCalls).toEqual([[3, legKey, 'rxm:0']])
 
-      // Same-generation switch hold still calls linkWiring.linkInstr.
+      // A leg held at the client's generation still calls linkWiring.linkInstr.
       holdLeg()
       events.linkInstr?.(4)
       expect(linkInstrCalls).toEqual([
@@ -982,58 +976,5 @@ describe('Session.dropLeg', () => {
       pending: 0,
     })
     expect(s.legs.has(TM_KEY)).toBe(false)
-  })
-})
-
-describe('rekeyLeg', () => {
-  it('moves the one leg named, its program and its views, and no other leg of its kind', () => {
-    const optKey = defaultClifKey('optimized')
-    const otherKey = 'clif:1f:none'
-    const from = legState<ClifState>(true, 1_000_000)
-    const other = legState<ClifState>(true, 1_000_000)
-    const fromProg = { listing: { functions: [], rows: [] }, level: 'as-built' as const }
-    const otherProg = { listing: { functions: [], rows: [] }, level: 'as-built' as const }
-    const s = session()
-    // THE OTHER LEG COMES FIRST, so a move of the kind's first leg would take it.
-    s.legs.delete(CLIF_KEY)
-    s.legs.set(otherKey, other)
-    s.legs.set(CLIF_KEY, from)
-    s.programs.set(otherKey, otherProg)
-    s.programs.set(CLIF_KEY, fromProg)
-    const slots = [otherKey, CLIF_KEY, CLIF_KEY].map((key) => new PaneSlot('clif', 'clif', key))
-    const others = [...s.legs.keys()].filter((key) => key !== CLIF_KEY)
-
-    rekeyLeg(s, { of: () => slots.map((slot) => ({ slot }) as never) }, 'clif', CLIF_KEY, optKey)
-
-    expect(s.legs.get(optKey)).toBe(from)
-    expect(s.legs.get(otherKey)).toBe(other)
-    expect([...s.legs.keys()]).toEqual([...others, optKey])
-    expect([...s.programs]).toEqual([
-      [otherKey, otherProg],
-      [optKey, fromProg],
-    ])
-    expect(slots.map((slot) => slot.key)).toEqual([otherKey, optKey, optKey])
-  })
-
-  it('leaves an existing entry at toKey and matching pane slots untouched', () => {
-    const optKey = defaultClifKey('optimized')
-    const fromLeg = legState<ClifState>(true, 1_000_000)
-    const toLeg = legState<ClifState>(true, 1_000_000)
-    const fromProg = { listing: { functions: [], rows: [] }, level: 'as-built' as const }
-    const toProg = { listing: { functions: [], rows: [] }, level: 'optimized' as const }
-    const s = session()
-    s.legs.set(CLIF_KEY, fromLeg)
-    s.legs.set(optKey, toLeg)
-    s.programs.set(CLIF_KEY, fromProg)
-    s.programs.set(optKey, toProg)
-
-    const slot = new PaneSlot('clif', 'clif', CLIF_KEY)
-    rekeyLeg(s, { of: () => [{ slot } as never] }, 'clif', CLIF_KEY, optKey)
-
-    expect(s.legs.get(CLIF_KEY)).toBe(fromLeg)
-    expect(s.legs.get(optKey)).toBe(toLeg)
-    expect(s.programs.get(CLIF_KEY)).toBe(fromProg)
-    expect(s.programs.get(optKey)).toBe(toProg)
-    expect(slot.key).toBe(CLIF_KEY)
   })
 })

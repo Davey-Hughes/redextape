@@ -31,9 +31,8 @@ const resultOf = (value: Decoded | null, gen = GEN): ProgramResult => ({
     [CLIF_KEY]: CLIF_ABSENT,
     [ASM_KEY]: ASM_ABSENT,
   } as never,
-  pinned: false,
   curried: false,
-  rxmCompiled: null,
+  rxmCompiled: {},
 })
 
 const FIFTEEN = resultOf({ Value: { text: '15' } })
@@ -131,9 +130,8 @@ describe('the result mark', () => {
         [CLIF_KEY]: CLIF_ABSENT,
         [ASM_KEY]: ASM_ABSENT,
       } as never,
-      pinned: false,
       curried: false,
-      rxmCompiled: null,
+      rxmCompiled: {},
     }
     expect(
       resultMarked(overflowed, DEFAULT_RXM_KEY, AT_END, true),
@@ -161,8 +159,8 @@ describe('the result mark', () => {
     const marked = (key: string) => resultMarked(several, key, AT_END, true)
     expect([TM_BINARY, CLIF_OPT, 'rxm:1f'].map(marked)).toEqual([true, true, true])
     expect([TM_KEY, CLIF_KEY, DEFAULT_RXM_KEY].map(marked)).toEqual([false, false, false])
-    expect(marked('tm:1f:unary:auto'), 'a TM key the result does not name: another may have overflowed').toBe(false)
-    expect(marked('rxm:3'), 'an rxm key it does not name').toBe(false)
+    for (const key of ['tm:1f:unary:auto', 'rxm:3', 'clif:3:speed', 'asm:0:none:x86-64'])
+      expect(marked(key), `${key}, which the result does not name`).toBe(false)
   })
 
   it("reads the run's end off the frame", () => {

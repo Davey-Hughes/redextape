@@ -1,5 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { LambdaLeg, LambdaTreeWire, LegWant, RunReply, RunRequest, TmLeg } from '../../src/protocol'
+import {
+  HISTORY_BYTES,
+  type LambdaLeg,
+  type LambdaTreeWire,
+  type LegWant,
+  type RunReply,
+  type RunRequest,
+  type TmLeg,
+} from '../../src/protocol'
 import type { ClientPort } from '../../src/session-client'
 import { SessionClient } from '../../src/session-client'
 import type { LambdaStatus, TmStatus } from '../../src/types'
@@ -74,21 +82,21 @@ describe('SessionClient', () => {
     const want: LegWant = { view: 'asm', flags: '--cranelift-opt speed --target arm64' }
     c.asmLoad('arm64')
     c.ensureLeg(want, 1)
-    c.dropLeg('rxm:1f')
-    c.llvmIr('rxm:1f', '-O2')
+    c.dropLeg('rxm:7ff')
+    c.llvmIr('rxm:7ff', '-O2')
     expect(sent).toEqual([{ kind: 'asm-load', target: 'arm64' }])
 
     const gen = c.supersede()
     c.ensureLeg(want, 2)
     c.ensureLeg({ view: 'rxm', flags: '-O2' })
-    c.dropLeg('rxm:1f')
-    c.llvmIr('rxm:1f', '-O2')
+    c.dropLeg('rxm:7ff')
+    c.llvmIr('rxm:7ff', '-O2')
     expect(sent).toStrictEqual([
       { kind: 'asm-load', target: 'arm64' },
       { kind: 'ensure-leg', gen, want, epoch: 2 },
       { kind: 'ensure-leg', gen, want: { view: 'rxm', flags: '-O2' } },
-      { kind: 'drop-leg', gen, key: 'rxm:1f' },
-      { kind: 'llvm', gen, key: 'rxm:1f', flags: '-O2' },
+      { kind: 'drop-leg', gen, key: 'rxm:7ff' },
+      { kind: 'llvm', gen, key: 'rxm:7ff', flags: '-O2' },
     ])
   })
 
@@ -216,6 +224,25 @@ describe('SessionClient', () => {
       { ...ml, gen: 1, src: 'a', currying: 'all-at-once' },
       { ...ml, gen: 2, src: 'b' },
       { ...ml, gen: 3, src: 'c' },
+    ])
+  })
+
+  /** For the language's reason: the worker reads an absent budget as a whole history. */
+  it('posts the budget of a run with less than a whole history, and no budget key for a whole one', () => {
+    const { port, sent } = fakePort()
+    const c = new SessionClient(port, () => {}, noRepaint)
+    const want: LegWant = { view: 'rxm', flags: '-O2' }
+    const less = HISTORY_BYTES / 2
+    const gen = c.supersede()
+    c.request(gen, 'a', UNARY, 'redextape', 'curried', less)
+    c.request(gen, 'a', UNARY, 'redextape', 'curried', HISTORY_BYTES)
+    c.ensureLeg(want, 1, less)
+    c.ensureLeg(want, 1, HISTORY_BYTES)
+    expect(sent).toStrictEqual([
+      { kind: 'compile', gen, src: 'a', legs: UNARY, budget: less },
+      { kind: 'compile', gen, src: 'a', legs: UNARY },
+      { kind: 'ensure-leg', gen, want, epoch: 1, budget: less },
+      { kind: 'ensure-leg', gen, want, epoch: 1 },
     ])
   })
 
@@ -359,7 +386,6 @@ describe('SessionClient streaming', () => {
         },
         'tm:0:unary:auto': TM_LEG_OK,
       },
-      pinned: false,
       curried: false,
     })
     expect(seen).toEqual(['compiled', 'frames', 'frames', 'result'])

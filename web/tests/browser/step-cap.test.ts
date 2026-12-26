@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { DEFAULT_RXM_KEY, defaultTmKey, LAMBDA_KEY, legOfKey } from '../../src/flag-keys'
 import { n } from '../../src/format'
-import { EXTEND_STEPS, LEG_FRAME_BYTES, LOOKAHEAD_HIGH } from '../../src/protocol'
+import { EXTEND_STEPS, LEG_FRAME_BYTES } from '../../src/protocol'
 import { encodeLink } from '../../src/share-link'
 import { serializeWorkspace } from '../../src/workspace'
 import { STEP_CAP as CAP, capStopLine, EXAMPLE } from './capped-steps'
@@ -24,6 +24,7 @@ import {
   fourViewWorkspace,
   frame,
   framesOfCompile,
+  HIGH_MARK,
   host,
   newestIn,
   noticeText,
@@ -331,7 +332,7 @@ describe('the step cap, on the capped worker', () => {
    * **ENTER ON `continue` HANDS THE FOCUS TO ▶, LIVE, WHILE THE LEG RECORDS AND AT ITS HIGH MARK** (spec §5.3, §7): the
    * raised leg follows its head, which stays on the stop, and records to its high mark ahead of it, where the worker
    * pauses it. The high mark is read from the frames: their charge past the stop, by the worker's own measure, reaches
-   * `LOOKAHEAD_HIGH` and stays under it and one reply, the worker's measure being to within one reply. A worker that
+   * `HIGH_MARK` and stays under it and one reply, the worker's measure being to within one reply. A worker that
    * paused late, or recorded on to the next cap, fails that bound.
    */
   it('Enter on continue at the TM cap stop hands the focus to ▶, live while the leg records and once it has recorded to its high mark ahead of the head', async () => {
@@ -356,14 +357,14 @@ describe('the step cap, on the capped worker', () => {
         (sum, r) => r.frames.reduce((s, f) => (f.step > CAP ? s + LEG_FRAME_BYTES.tm(f) : s), sum),
         0,
       )
-    await until(() => ahead() >= LOOKAHEAD_HIGH, 'the leg to record to its high mark ahead of the head')
+    await until(() => ahead() >= HIGH_MARK, 'the leg to record to its high mark ahead of the head')
     for (let i = 0; i < 3; i += 1) await frame()
     const reply = Math.max(
       ...framesOfCompile(hearing.heard, 'tm').map((r) =>
         r.frames.reduce((s, f) => (f.step > CAP ? s + LEG_FRAME_BYTES.tm(f) : s), 0),
       ),
     )
-    expect(ahead() - reply, 'the charge past the stop, less its largest reply').toBeLessThan(LOOKAHEAD_HIGH)
+    expect(ahead() - reply, 'the charge past the stop, less its largest reply').toBeLessThan(HIGH_MARK)
     expect(focus(), 'what held the focus while the leg recorded on').toEqual([FORWARD])
     expect({ ...lineOf(), live: pressable(button(FORWARD)) }, 'once the leg reached its high mark').toEqual({
       line: `step ${n(CAP)} of ${n(CAP)}+`,

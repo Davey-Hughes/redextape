@@ -1,4 +1,4 @@
-import { legOfKey } from './flag-keys'
+import { type LegKey, legOfKey } from './flag-keys'
 import { n } from './format'
 import { LEG_NAME, LEGS } from './legs'
 import { type PaneKind, VIEW_LEG } from './panes'
@@ -13,7 +13,7 @@ import type { Positions } from './share-link'
  *
  * **A POSITION IS PENDING ON ITS LEG, AS `LegState.pending`**, where the leg's step line reads it and a gesture on the
  * leg's step controls takes it away (`transport.ts`). This holds the rest: which compile the link's positions belong
- * to, those not yet given to a leg, and whether the run has come far enough to run a leg to one.
+ * to, those no leg on the page has, and whether the run has come far enough to run a leg to one.
  *
  * **EVERY WAY A LINK'S POSITIONS END BUT A GESTURE IS A RECOMPILE, AND ONE REPLY ANSWERS THEM ALL.** A keystroke, an
  * encoding chosen, an example picked, another link and an open's undo each replace the program, so each supersedes the
@@ -85,8 +85,10 @@ export function shortNotice(shorts: readonly Short[]): string {
 }
 
 export type PositionsDeps = {
-  /** The session's leg. */
-  readonly legOf: (leg: Leg) => LegState<unknown>
+  /** The key of the program's run of `leg`, whose step the link has: a view may still show the run it waits to leave. */
+  readonly keyOf: (leg: Leg) => LegKey
+  /** The leg under that key, or `undefined` while the page holds none, its views hidden. */
+  readonly legOf: (leg: Leg) => LegState<unknown> | undefined
   /** Run the leg to step `to` as ⏭'s press runs it to its end (`sessions.ts`'s `startRun`). */
   readonly run: (leg: Leg, to: number) => void
   /** Whether the program session is awaiting a run: nothing can be recorded further while it is. */
@@ -103,6 +105,11 @@ export class LinkPositions {
   #gen: number | null = null
   /** The positions not yet given to a leg: all of them, until the link's compile says which legs exist. */
   #held: Positions = {}
+  /**
+   * Those of legs dropped on the way there, their views hidden, each for the leg made once a view of it is back. **APART
+   * FROM `#held`**, whose positions are given at the link's `compiled` alone, and only to a leg that compile built.
+   */
+  readonly #kept = new Map<LegKey, number>()
   /** The legs stopped short of their link's steps in this open, which its one notice names together. */
   #shorts: Short[] = []
   /** Whether the link's compile has posted its first `result`, which ends the λ, rxm and TM legs' first fills. */
@@ -134,30 +141,47 @@ export class LinkPositions {
     const held = { ...this.#held }
     delete held[leg]
     this.#held = held
-    delete this.#deps.legOf(leg).pending
+    for (const key of this.#kept.keys()) if (legOfKey(key) === leg) this.#kept.delete(key)
+    delete this.#deps.legOf(leg)?.pending
   }
 
-  /** Drop every position, held or pending: a recompile's, or a compile that answered with no run. */
+  /** `key`'s leg goes with `step` pending on it: keep the step until the leg is made again (`take`). */
+  keep(key: LegKey, step: number): void {
+    this.#kept.set(key, step)
+  }
+
+  /** The step kept for `key`'s leg, now made again, if there is one: it is pending on that leg from here on. */
+  take(key: LegKey): number | undefined {
+    const step = this.#kept.get(key)
+    this.#kept.delete(key)
+    return step
+  }
+
+  /**
+   * Drop every position, held or pending: a recompile's, or a compile that answered with no run. One pending on a leg
+   * that is not the one chosen goes as the legs are reset (`resetLegs`).
+   */
   #drop(): void {
     this.#gen = null
     this.#held = {}
+    this.#kept.clear()
     this.#shorts = []
     this.#resulted = false
     this.#postEpoch = {}
-    for (const leg of LEGS) delete this.#deps.legOf(leg).pending
+    for (const leg of LEGS) delete this.#deps.legOf(leg)?.pending
   }
 
   /**
    * The link's steps not yet reached, for the session's generation `gen` — spec §5.1's note of 2026-10-01: held
-   * while the link's compile runs, and pending on their legs after, until the frames reach them. **NONE FOR ANY OTHER
-   * GENERATION**: an edit claims the next one at once, so a step still pending then is the earlier program's, until the
-   * new compile's first reply drops it (`onReply`).
+   * while the link's compile runs, and after it pending on their legs, or kept while a leg's views are hidden, until the
+   * frames reach them. **NONE FOR ANY OTHER GENERATION**: an edit claims the next one at once, so a step still pending
+   * then is the earlier program's, until the new compile's first reply drops it (`onReply`).
    */
   pendingFor(gen: number): Positions {
     if (gen !== this.#gen) return {}
     const steps: { [L in Leg]?: number } = { ...this.#held }
     for (const leg of LEGS) {
-      const step = this.#deps.legOf(leg).pending
+      const step = this.#deps.legOf(leg)?.pending ?? this.#kept.get(this.#deps.keyOf(leg))
       if (step !== undefined) steps[leg] = step
     }
     return steps
@@ -194,10 +218,12 @@ export class LinkPositions {
         // leg is going to the step it shows until its first chunk came.
         for (const leg of LEGS) {
           const step = this.#held[leg]
-          const available = Object.entries(reply.statuses).some(
-            ([key, status]) => legOfKey(key) === leg && status.available,
-          )
-          if (step !== undefined && step > 0 && available) this.#deps.legOf(leg).pending = step
+          const key = this.#deps.keyOf(leg)
+          if (step === undefined || step === 0 || !reply.statuses[key]?.available) continue
+          const state = this.#deps.legOf(leg)
+          // The leg's views were hidden while the link compiled.
+          if (state === undefined) this.keep(key, step)
+          else state.pending = step
         }
         this.#held = {}
         return
@@ -209,7 +235,7 @@ export class LinkPositions {
         // Post-result legs run only once their stepper exists (frames in ring) and not while held.
         for (const leg of ['clif', 'asm'] as const) {
           const state = this.#deps.legOf(leg)
-          if (state.hist.length > 0 && !isLegHeld(state)) this.#postEpoch[leg] = state.epoch
+          if (state !== undefined && state.hist.length > 0 && !isLegHeld(state)) this.#postEpoch[leg] = state.epoch
         }
         break
       }
@@ -217,12 +243,13 @@ export class LinkPositions {
         // **A LEG TOLD WHY IT HAS NO LISTING HAS NO STEPPER TO RUN TO ITS POSITION**, so the position goes with no
         // notice, as a declined leg's does: the leg's view says why. Of the leg's epoch only, as `replies.ts` takes it.
         const clif = this.#deps.legOf('clif')
-        if (reply.listing === null && reply.epoch === clif.epoch) delete clif.pending
+        if (reply.listing === null && reply.key === this.#deps.keyOf('clif') && reply.epoch === clif?.epoch)
+          delete clif.pending
         break
       }
       case 'asm-listing': {
         const asm = this.#deps.legOf('asm')
-        if (!reply.executable && reply.epoch === asm.epoch) delete asm.pending
+        if (!reply.executable && reply.key === this.#deps.keyOf('asm') && reply.epoch === asm?.epoch) delete asm.pending
         break
       }
       case 'no-session':
@@ -249,8 +276,8 @@ export class LinkPositions {
    */
   #frames(leg: Leg): void {
     const state = this.#deps.legOf(leg)
-    const wanted = state.pending
-    if (wanted === undefined || state.hist.length === 0) return
+    const wanted = state?.pending
+    if (state === undefined || wanted === undefined || state.hist.length === 0) return
     const newest = state.hist.newestStep
     if (newest >= wanted) {
       state.hist.seek(wanted - state.hist.oldestStep)
@@ -259,7 +286,7 @@ export class LinkPositions {
       this.#deps.draw()
       return
     }
-    if (state.done !== null) this.#stop(leg, wanted, state.done)
+    if (state.done !== null) this.#stop(leg, state, wanted, state.done)
   }
 
   /**
@@ -269,10 +296,10 @@ export class LinkPositions {
    * interleave, and a leg a gesture or ↺ took from its run, which posts no `done`, does not hold up the rest.
    */
   #runNext(): void {
-    if (this.#deps.awaitingRun() || LEGS.some((leg) => this.#deps.legOf(leg).running)) return
+    if (this.#deps.awaitingRun() || LEGS.some((leg) => this.#deps.legOf(leg)?.running)) return
     for (const leg of LEGS) {
       const state = this.#deps.legOf(leg)
-      if (state.pending === undefined || state.done !== null) continue
+      if (state?.pending === undefined || state.done !== null) continue
       if ((leg === 'clif' || leg === 'asm') && state.epoch !== this.#postEpoch[leg]) continue
       this.#deps.run(leg, state.pending)
       return
@@ -288,8 +315,7 @@ export class LinkPositions {
    * stayed there, on the oldest step kept, or on the newest the link's run followed, since what else could move it —
    * this position, reached, or a gesture on the leg's step controls — would have spent it or taken it away.
    */
-  #stop(leg: Leg, wanted: number, why: RecordEnd): void {
-    const state = this.#deps.legOf(leg)
+  #stop(leg: Leg, state: LegState<unknown>, wanted: number, why: RecordEnd): void {
     state.hist.seek(state.hist.length - 1)
     delete state.pending
     this.#deps.draw()

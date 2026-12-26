@@ -6,19 +6,7 @@ import { DEFAULT_RXM_KEY } from '../../src/flag-keys'
 import { LLVM_COPY } from '../../src/llvm-view'
 import type { RunReply } from '../../src/protocol'
 import { hearSessionWorkers, requestsOf } from './clif-fixture'
-import {
-  compile,
-  encodingGroups,
-  frames,
-  linkAt,
-  linkStatus,
-  mountAt,
-  mounted,
-  sourceLinked,
-  toggle,
-  until,
-  watch,
-} from './harness'
+import { compile, frames, linkAt, linkStatus, mountAt, mounted, sourceLinked, toggle, until, watch } from './harness'
 import { SOURCE_AND_LLVM, storeWorkspace } from './llvm-fixture'
 
 /**
@@ -271,25 +259,13 @@ describe('an llvm view across a recompile', () => {
     'lists no module once the worker throws on the compile',
     async () => {
       await listed(FACT)
-      // AN ENCODING NO TM VIEW OFFERS, chosen as `app.test.ts` chooses one: the worker's `ensureTm` throws for it and
-      // answers `worker-error`. The encoding is chosen in a TM view's `⋯` menu, so the case shows one.
-      await userEvent.click(toggle('tm'))
-      await until(() => encodingGroups().length > 0, 'precondition: a TM view’s encoding group')
-      const choice = encodingGroups()[0]?.querySelector<HTMLButtonElement>('[role="radio"][aria-checked="false"]')
-      expect(choice, 'precondition: a choice that is not the encoding in force').toBeInstanceOf(HTMLButtonElement)
-      if (!choice) return
-      const was = choice.dataset.value
-      choice.dataset.value = 'not-a-real-encoding'
-      try {
-        choice.click()
-        await until(
-          () => (document.querySelector('#results')?.textContent ?? '').includes('recovered'),
-          'precondition: the worker-error said in the results',
-        )
-        await until(() => !lists(), 'the llvm view to drop the module')
-      } finally {
-        if (was !== undefined) choice.dataset.value = was
-      }
+      hearing.failNextCompile()
+      await compile(view, MAP_FOLD)
+      await until(
+        () => (document.querySelector('#results')?.textContent ?? '').includes('recovered'),
+        'precondition: the worker-error said in the results',
+      )
+      await until(() => !lists(), 'the llvm view to drop the module')
     },
     CASE_MS,
   )

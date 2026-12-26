@@ -1,7 +1,11 @@
 import { setFlagsFromString } from 'node:v8'
 import { runInNewContext } from 'node:vm'
 import { beforeEach, describe, expect, it } from 'vitest'
+import { defaultTmKey } from '../../src/flag-keys'
 import { History } from '../../src/history'
+import { HISTORY_BYTES } from '../../src/protocol'
+import { type RecordLeg, Streams } from '../../src/streams'
+import type { TmState } from '../../src/types'
 
 /**
  * A full collection, on demand: `--expose-gc` set at run time, and the `gc` it exposes read out of a new context, since
@@ -266,6 +270,56 @@ describe('History', () => {
     expect(h.length).toBe(4)
     expect(h.evicted).toBe(false)
     expect(h.current).toBe('f0')
+  })
+
+  /**
+   * The same through the stream engine, for a leg given half a history: its first fill and its ring have one budget, so
+   * step 0 is there to go back to. **THE RING FOLLOWS**, since a head left on step 0 would keep that frame whatever the
+   * budget.
+   */
+  it('a run recorded to its budget still opens on step 0', async () => {
+    const budget = HISTORY_BYTES / 2
+    // The 1,001st frame passes the budget, by half of itself.
+    const size = budget / 1_000.5
+    const ring = new History<TmState>(HISTORY_BYTES)
+    ring.clear(budget)
+    ring.follow(true)
+    let at = 0
+    const frame = (): TmState => ({ step: at }) as unknown as TmState
+    const leg: RecordLeg<'tm', object> = {
+      key: defaultTmKey('unary', null),
+      leg: 'tm',
+      budget,
+      handle: () => ({}),
+      available: () => true,
+      frame,
+      bytes: () => size,
+      step: () => {
+        at += 1
+        return true
+      },
+      end: () => 'ended',
+      raise: () => undefined,
+      rewind: () => undefined,
+    }
+    const streams = new Streams({
+      epoch: () => 0,
+      owns: () => true,
+      post: ({ frames }) => {
+        for (const f of frames as readonly TmState[]) ring.push(f, size)
+      },
+      yieldToEventLoop: () => Promise.resolve(),
+      memory: () => 0,
+      result: () => undefined,
+      failed: () => undefined,
+    })
+    await streams.build(1, [leg], () => ring.push(frame(), size))
+
+    ring.toStart()
+    expect({ step: ring.currentStep, newest: ring.newestStep }).toEqual({ step: 0, newest: 1_000 })
+    ring.follow(true)
+    ring.push(frame(), size)
+    expect(ring.oldestStep, 'one frame more than the fill').toBe(1)
   })
 
   it('keeps at least one frame however large it is', () => {
@@ -544,6 +598,42 @@ describe('History', () => {
     h.push('y', 200)
     expect(h.length).toBe(2)
     expect(h.oldestStep).toBe(0)
+  })
+
+  /**
+   * **THE SLACK A FORWARD MOVE KEEPS IS THE NEW BUDGET'S TOO**: a quarter of 1,000 and a frame of 100 past it, so once
+   * a head sought back moves on, three frames that came meanwhile cost step 0 nothing, and four drop it.
+   */
+  it('clear takes a new budget', () => {
+    const ring = new History<string>(2_000, 500)
+    const push = (count: number): void => {
+      for (let i = 0; i < count; i++) ring.push('f', 100)
+    }
+    /** The oldest step kept once the head, sought back from a full ring, moves on after `late` frames more. */
+    const raced = (late: number): number => {
+      ring.follow(true)
+      push(11)
+      ring.toStart()
+      push(late)
+      ring.forward()
+      return ring.oldestStep
+    }
+    ring.clear(1_000)
+    ring.follow(true)
+    push(12)
+    expect({ oldest: ring.oldestStep, length: ring.length }, 'followed').toEqual({ oldest: 1, length: 11 })
+    ring.clear()
+    expect(raced(3), 'emptied again, to the same budget').toBe(0)
+    ring.clear()
+    expect(raced(4)).toBe(1)
+
+    ring.clear(50)
+    ring.follow(true)
+    push(2)
+    expect({ step: ring.currentStep, length: ring.length }, 'frames larger than the budget').toEqual({
+      step: 1,
+      length: 1,
+    })
   })
 
   it('clear forgets an eviction the ring has not yet cut off', () => {

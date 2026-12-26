@@ -180,15 +180,22 @@ describe('LinkIndex.linkFor', () => {
       instrs: [1],
     })
 
-    // Replacing owners must invalidate the cached inverted lists for that key alone.
+    // Replacing or deleting owners must invalidate the cached inverted lists for that key alone.
     ix.setRxmOwner(rxmOpt, new Int32Array([100, 100, 101]))
     expect(ix.instrsFor(rxmOpt, 100)).toEqual([0, 1])
     expect(ix.instrsFor(rxmOpt, 101)).toEqual([2])
+    expect(ix.instrsFor(DEFAULT_RXM_KEY, 100)).toEqual([0, 3])
+    ix.deleteRxmOwner(rxmOpt)
+    expect(ix.nodeForInstr(rxmOpt, 0)).toBeNull()
+    expect(ix.instrsFor(rxmOpt, 100)).toEqual([])
     expect(ix.instrsFor(DEFAULT_RXM_KEY, 100)).toEqual([0, 3])
 
     ix.setTmOwner(tmOpt, new Int32Array([100, -1, 100]))
     expect(ix.statesFor(tmOpt, 100)).toEqual([0, 2])
     expect(ix.statesFor(tmOpt, 101)).toEqual([])
+    ix.deleteTmOwner(tmOpt)
+    expect(ix.nodeForState(tmOpt, 0)).toBeNull()
+    expect(ix.statesFor(tmOpt, 100)).toEqual([])
     expect(ix.statesFor(TM_KEY, 100)).toEqual([1, 3])
   })
 })

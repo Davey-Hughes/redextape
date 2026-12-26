@@ -1,16 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_ASM_CONFIG } from '../../src/asm-view'
-import { DEFAULT_RXM_KEY, defaultAsmKey, defaultClifKey, defaultTmKey, LAMBDA_KEY } from '../../src/flag-keys'
+import { DEFAULT_RXM_KEY, defaultAsmKey, defaultClifKey, defaultTmKey, LAMBDA_KEY, legOfKey } from '../../src/flag-keys'
+import { LEG_NAME } from '../../src/legs'
 import { ASM_ABSENT, CLIF_ABSENT, type LambdaLeg, type ResultLegs, type RxmLeg, type TmLeg } from '../../src/protocol'
-import {
-  asmResultRows,
-  clifResultRows,
-  noSessionRows,
-  orderedResultKeys,
-  partOf,
-  resultRows,
-  withoutPart,
-} from '../../src/results'
+import type { ProgramResult } from '../../src/readout'
+import { isCounted, legRows, noSessionRows, partOf, type Row, withoutPart } from '../../src/results'
 import type { Diagnostic } from '../../src/types'
 import { rxmSnapshot } from './rxm-fixtures'
 import { lambdaFrame } from './session-fixtures'
@@ -25,6 +19,13 @@ const makeLegs = (l: LambdaLeg, r: RxmLeg, t: TmLeg, c: RxmLeg = CLIF_ABSENT, a:
   [CLIF_KEY]: c,
   [ASM_KEY]: a,
 })
+
+type LegRow = Row & { readonly leg: string }
+/** Every run's rows, each with the name of its leg, in the order `legs` names the runs. */
+const resultRows = (legs: ResultLegs, rxmCompiled?: Readonly<Record<string, number | null>>): LegRow[] =>
+  Object.keys(legs).flatMap((key) =>
+    legRows(legs, key, rxmCompiled).map((row) => ({ leg: LEG_NAME[legOfKey(key)], ...row })),
+  )
 
 const okState = lambdaFrame('λf. λx. f (f x)', 7)
 
@@ -42,7 +43,7 @@ const tmOk: TmLeg = {
   value: { Value: { text: '42' } },
 }
 
-const find = (rows: ReturnType<typeof resultRows>, leg: string, label: string) =>
+const find = (rows: readonly LegRow[], leg: string, label: string) =>
   rows.find((r) => r.leg === leg && r.label === label)
 
 describe('resultRows — the happy path', () => {
@@ -200,7 +201,7 @@ describe('noSessionRows', () => {
   const warn = (message: string): Diagnostic => ({ span: { start: 0, end: 1 }, severity: 'Warning', message })
 
   it('says the program did not compile and how many errors there were', () => {
-    expect(noSessionRows([err('a'), err('b')])).toEqual([{ leg: '', label: '', value: 'not compiled — 2 errors' }])
+    expect(noSessionRows([err('a'), err('b')])).toEqual([{ label: '', value: 'not compiled — 2 errors' }])
   })
 
   it('does not pluralize a single error', () => {
@@ -276,13 +277,19 @@ describe('resultRows — the rxm leg', () => {
    */
   it('says a run compile stopped at a cap stopped there while the recording is short of it, and counts past it so far', () => {
     const rows = (total: number, compiled: number) =>
-      find(resultRows(makeLegs(lambdaOk, rxm({ total_steps: total }, 'Unfinished'), tmOk), compiled), 'rxm', 'steps')
-        ?.value
+      find(
+        resultRows(makeLegs(lambdaOk, rxm({ total_steps: total }, 'Unfinished'), tmOk), {
+          [DEFAULT_RXM_KEY]: compiled,
+        }),
+        'rxm',
+        'steps',
+      )?.value
     expect(rows(5_000_000, 5_000_000), 'at the step cap').toBe('stopped after 5,000,000 instructions at a cap')
     expect(rows(1_100_009, 1_100_009), 'at a stack cap').toBe('stopped after 1,100,009 instructions at a cap')
     expect(rows(5_100_000, 5_000_000), 'past a raised step cap').toBe('5,100,000 instructions so far')
     expect(
-      clifResultRows(rxm({ total_steps: 5_000_000 }, 'Unfinished'))[0]?.value,
+      legRows({ [CLIF_KEY]: rxm({ total_steps: 5_000_000 }, 'Unfinished') }, CLIF_KEY, { [CLIF_KEY]: 5_000_000 })[0]
+        ?.value,
       'the CLIF count is the stepper’s so far',
     ).toBe('5,000,000 instructions so far')
   })
@@ -294,116 +301,85 @@ describe('resultRows — the rxm leg', () => {
       'fault: head of empty list at pc5',
     )
   })
-
-  it('lists the legs in order, λ then rxm then TM', () => {
-    const legs = resultRows(makeLegs(lambdaOk, rxmOk, tmOk)).map((r) => r.leg)
-    expect([...new Set(legs)]).toEqual(['λ', 'rxm', 'TM'])
-  })
 })
 
-describe('clifResultRows', () => {
-  it('has no rows while no CLIF stepper is built, not even a declined one', () => {
-    expect(clifResultRows(CLIF_ABSENT)).toEqual([])
+describe.each([
+  ['clif', CLIF_KEY, CLIF_ABSENT],
+  ['asm', ASM_KEY, ASM_ABSENT],
+])('the rows of a run with a stepper: %s', (_, key, absent) => {
+  it('are none while it has no stepper, not even a declined one', () => {
+    expect(legRows({ [key]: absent }, key)).toEqual([])
   })
 
-  it('gives the rows the rxm leg would give, under the CLIF leg’s name', () => {
+  it('are those the rxm leg would give', () => {
     const part: RxmLeg = {
       status: { available: true, reason: '', run: 'Ended', cap: null, total_steps: 189 },
       value: { Value: { text: '24' } },
     }
-    const asRxm = resultRows(makeLegs(lambdaOk, part, tmOk)).filter((r) => r.leg === 'rxm')
-    expect(clifResultRows(part)).toEqual(asRxm.map((r) => ({ ...r, leg: 'clif' })))
-    expect(clifResultRows(part)).toEqual([
-      { leg: 'clif', label: 'steps', value: '189 instructions' },
-      { leg: 'clif', label: 'value', value: '24' },
+    expect(legRows({ [key]: part }, key)).toEqual([
+      { label: 'steps', value: '189 instructions' },
+      { label: 'value', value: '24' },
     ])
+    expect(legRows({ [key]: part }, key)).toEqual(legRows({ [DEFAULT_RXM_KEY]: part }, DEFAULT_RXM_KEY))
     const going: RxmLeg = { status: { ...part.status, run: 'Running', total_steps: 1_500 }, value: 'Unfinished' }
-    expect(clifResultRows(going)[0]?.value).toBe('1,500 instructions so far')
-  })
-})
-
-describe('asmResultRows', () => {
-  it('has no rows when asm is absent', () => {
-    expect(asmResultRows(ASM_ABSENT)).toEqual([])
-  })
-
-  it('gives the rows under asm’s name and includes asm last in resultRows when available', () => {
-    const part: RxmLeg = {
-      status: { available: true, reason: '', run: 'Ended', cap: null, total_steps: 189 },
-      value: { Value: { text: '24' } },
-    }
-    expect(asmResultRows(part)).toEqual([
-      { leg: 'asm', label: 'steps', value: '189 instructions' },
-      { leg: 'asm', label: 'value', value: '24' },
-    ])
-    const legs = resultRows(makeLegs(lambdaOk, rxmOk, tmOk, CLIF_ABSENT, part)).map((r) => r.leg)
-    expect([...new Set(legs)]).toEqual(['λ', 'rxm', 'TM', 'asm'])
+    expect(legRows({ [key]: going }, key)[0]?.value).toBe('1,500 instructions so far')
   })
 })
 
 describe('the rows of a result with several keys', () => {
-  it('lists the kinds in `LEGS` order and each kind’s keys as they came, whatever order the result names them in', () => {
+  it('are those of the key asked for alone, and none for a key the result does not name', () => {
     const TM_BINARY = defaultTmKey('binary', null)
-    const CLIF_OPT = defaultClifKey('optimized')
-    const run = rxmSnapshot('Ended')
     const legs: ResultLegs = {
-      [ASM_KEY]: run,
-      [CLIF_OPT]: run,
       [TM_BINARY]: { ...tmOk, status: { ...tmOk.status, width: 4 } },
-      'rxm:1f': rxmOk,
-      [CLIF_KEY]: run,
       [TM_KEY]: tmOk,
-      [LAMBDA_KEY]: lambdaOk,
-      [DEFAULT_RXM_KEY]: rxmOk,
     }
-    expect(orderedResultKeys(legs)).toEqual([
-      LAMBDA_KEY,
-      'rxm:1f',
-      DEFAULT_RXM_KEY,
-      TM_BINARY,
-      TM_KEY,
-      CLIF_OPT,
-      CLIF_KEY,
-      ASM_KEY,
-    ])
-    const rows = resultRows(legs)
-    expect(rows.filter((r) => r.label === 'value').map((r) => r.leg)).toEqual([
-      'λ',
-      'rxm',
-      'rxm',
-      'TM',
-      'TM',
-      'clif',
-      'clif',
-      'asm',
-    ])
-    expect(rows.filter((r) => r.label === 'width').map((r) => r.value)).toEqual(['4 cells', '8 cells'])
+    const width = (key: string) => legRows(legs, key).find((r) => r.label === 'width')?.value
+    expect([width(TM_KEY), width(TM_BINARY)]).toEqual(['8 cells', '4 cells'])
+    expect(legRows(legs, 'tm:1f:unary:auto')).toEqual([])
+  })
+
+  it('counts each rxm run so far only past where its own compile stopped it', () => {
+    const at84: RxmLeg = { status: { ...rxmOk.status, total_steps: 84 }, value: 'Unfinished' }
+    const legs: ResultLegs = { [DEFAULT_RXM_KEY]: at84, 'rxm:3ff': at84 }
+    const steps = resultRows(legs, { [DEFAULT_RXM_KEY]: 84, 'rxm:3ff': 57 }).filter((r) => r.label === 'steps')
+    expect(steps.map((r) => r.value)).toEqual(['stopped after 84 instructions at a cap', '84 instructions so far'])
   })
 })
 
-/** The key a stored result names is the listing's before, until the `result` of the one chosen comes. */
-describe('a stepper leg’s part of a stored result, by its kind', () => {
+describe('a run’s part of a stored result', () => {
+  const CLIF_OPT = defaultClifKey('optimized')
   const clif = rxmSnapshot('Running')
-  const asm = rxmSnapshot('Ended')
-  const legs = makeLegs(lambdaOk, rxmOk, tmOk, clif, asm)
+  const stored = (legs: ResultLegs): ProgramResult => ({
+    kind: 'result',
+    gen: 1,
+    legs,
+    curried: false,
+    rxmCompiled: {},
+  })
+  const r = stored(makeLegs(lambdaOk, rxmOk, tmOk, clif))
 
-  it('is found under whichever key the result names, and is the absent one where it names none', () => {
-    const optimized = { [defaultClifKey('optimized')]: clif, 'asm:7ff:speed:x86-64': asm }
-    for (const named of [legs, optimized]) {
-      expect(partOf(named, 'clif')).toBe(clif)
-      expect(partOf(named, 'asm')).toBe(asm)
-    }
-    expect(partOf({ [DEFAULT_RXM_KEY]: rxmOk }, 'clif')).toBe(CLIF_ABSENT)
-    expect(partOf({ [DEFAULT_RXM_KEY]: rxmOk }, 'asm')).toBe(ASM_ABSENT)
+  /** A view shows its old run until the one chosen is ready, so for a while a result names one of the two or both. */
+  it('is that of the exact key alone', () => {
+    expect(partOf(r, CLIF_KEY)).toBe(clif)
+    expect(partOf(r, CLIF_OPT), 'another run of its kind').toBeUndefined()
+    expect(partOf(r, 'rxm:1f')).toBeUndefined()
+    expect(partOf(null, CLIF_KEY)).toBeUndefined()
+    expect(partOf({ kind: 'no-session', diagnostics: [] }, CLIF_KEY)).toBeUndefined()
   })
 
-  it('leaves the readout with its kind’s rows alone, whichever key it was under', () => {
-    const rowsOf = (l: ResultLegs) => [...new Set(resultRows(l).map((r) => r.leg))]
-    expect(rowsOf(legs), 'precondition: every leg has rows').toEqual(['λ', 'rxm', 'TM', 'clif', 'asm'])
-    expect(rowsOf(withoutPart(legs, 'clif'))).toEqual(['λ', 'rxm', 'TM', 'asm'])
-    expect(rowsOf(withoutPart(legs, 'asm'))).toEqual(['λ', 'rxm', 'TM', 'clif'])
-    const optimized = { [defaultClifKey('optimized')]: clif, [ASM_KEY]: asm }
-    expect(rowsOf(withoutPart(optimized, 'clif'))).toEqual(['asm'])
-    expect(optimized[ASM_KEY], 'the result it was given stands').toBe(asm)
+  it('counts a clif or asm run once it is available, and an rxm or TM run that was declined too', () => {
+    expect([LAMBDA_KEY, DEFAULT_RXM_KEY, TM_KEY, CLIF_KEY].every((key) => isCounted(r, key))).toBe(true)
+    expect(isCounted(r, ASM_KEY), 'absent').toBe(false)
+    expect(isCounted(r, CLIF_OPT), 'not named').toBe(false)
+    const declined: RxmLeg = { ...CLIF_ABSENT, status: { ...CLIF_ABSENT.status, reason: 'too many registers' } }
+    expect(isCounted(stored({ [DEFAULT_RXM_KEY]: declined }), DEFAULT_RXM_KEY)).toBe(true)
+  })
+
+  it('is taken out by its key, and no other with it', () => {
+    const both = stored({ [CLIF_KEY]: clif, [CLIF_OPT]: clif, [TM_KEY]: tmOk })
+    expect(withoutPart(both, CLIF_KEY)).toEqual(stored({ [CLIF_OPT]: clif, [TM_KEY]: tmOk }))
+    expect(withoutPart(both, TM_KEY)).toEqual(stored({ [CLIF_KEY]: clif, [CLIF_OPT]: clif }))
+    expect(partOf(both, CLIF_KEY), 'the result it was given stands').toBe(clif)
+    expect(withoutPart(both, ASM_KEY), 'with nothing to take out').toBe(both)
   })
 })

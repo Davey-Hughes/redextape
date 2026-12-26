@@ -275,7 +275,10 @@ describe('AsmPane header pickers and menu', () => {
     expect(onAsmDisplay).toHaveBeenLastCalledWith({ syntax: 'intel', bytes: true, focus: true, ripChange: true })
     expect(onAsmConfig).not.toHaveBeenCalled()
 
-    pane.setConfig({ emitter: 'clif', target: 'arm64', listing: 'as-built' })
+    const config: AsmConfig = { emitter: 'clif', target: 'arm64', listing: 'as-built' }
+    pane.setConfig(config)
+    expect([att.disabled, intel.disabled], 'while the listing on screen is the x86-64 one').toEqual([false, false])
+    pane.setProgram({ kind: 'listing', listing: listings.arm64, config, executable: false })
     expect(att.disabled).toBe(true)
     expect(intel.disabled).toBe(true)
     expect(att.title).toBe('arm64 has one syntax')
@@ -500,6 +503,20 @@ describe('AsmPane non-executable arm64 mode and notices', () => {
     expect(follow.disabled).toBe(false)
     expect(follow.getAttribute('aria-pressed')).toBe('true')
     expect(follow.title).toBe('follow current instruction')
+  })
+
+  it('has its step buttons off from the choice of arm64, and those of another view on the same listing on', () => {
+    const [left, stays] = [mount(), mount()]
+    left.pane.setConfig({ ...DEFAULT_ASM_CONFIG, target: 'arm64' })
+    const on = ({ host, pane }: ReturnType<typeof mount>) => {
+      pane.render(null, CONTROLS)
+      return [...host.querySelectorAll<HTMLButtonElement>('.controls button')].filter((b) => !b.disabled && !b.hidden)
+    }
+    expect(on(left)).toEqual([])
+    expect(on(stays).length).toBeGreaterThan(0)
+    expect(left.host.querySelector('.step')?.textContent, 'the step the listing is at').toBe('step 2 of 10')
+    left.pane.setConfig(DEFAULT_ASM_CONFIG)
+    expect(on(left), 'and back').toHaveLength(on(stays).length)
   })
 
   it('keeps 0 .panel-boundary elements when resizing arm64 across MachineRow breakpoints and restores x86-64 boundaries', async () => {

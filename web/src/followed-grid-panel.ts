@@ -26,7 +26,7 @@ export function followedGridPanel(o: {
   onToggle(open: boolean): void
   /** The panel was drawn open or closed without a disclosure gesture (`Panel.drawOver`). */
   onDrawn?(): void
-}): { readonly panel: Panel; readonly grid: VirtualGrid } {
+}): { readonly panel: Panel; readonly grid: VirtualGrid; readonly follow: HTMLButtonElement } {
   // Permanent toggle in the header: clicking while active detaches immediately; clicking while inactive attaches
   // and redraws rather than waiting for the next step.
   const follow = createFollowToggle({
@@ -82,5 +82,5 @@ export function followedGridPanel(o: {
   })
   panel.actions.append(follow.el)
   syncFollow()
-  return { panel, grid }
+  return { panel, grid, follow: follow.el }
 }

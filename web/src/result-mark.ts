@@ -1,4 +1,4 @@
-import { type LegKey, legOfKey } from './flag-keys'
+import type { LegKey } from './flag-keys'
 import type { TreeFor } from './lambda-trees'
 import type { LinkedLeg } from './linked-legs'
 import type { LegOf } from './panes'
@@ -20,7 +20,7 @@ export type MarkedLeg = {
 }
 
 /**
- * Whether a view of `leg` standing on `state`'s current frame marks the program's result `r`. `ended` is what the
+ * Whether a view of `key`'s run standing on `state`'s current frame marks the program's result `r`. `ended` is what the
  * frame on screen says: `RUN_ENDED`'s test, or for λ `lambdaEnded`'s.
  *
  * - **`r.gen` IS THE GENERATION OF THE FRAMES**, or the value is an earlier compile's, drawn over a new program's run.
@@ -35,11 +35,8 @@ export function resultMarked(r: ProgramResult | null, key: LegKey, state: Marked
   if (state.done !== 'ended') return false
   if (state.hist.length === 0 || state.hist.head !== state.hist.length - 1) return false
   if (!ended) return false
-  // A clif or asm listing chosen gives the leg its key with its first frames, before the `result` that names it, and
-  // runs the same program to the same value. A TM under a key of its own may have overflowed where another did not.
-  const kind = legOfKey(key)
-  const part = r.legs[key] ?? (kind === 'clif' || kind === 'asm' ? partOf(r.legs, kind) : undefined)
-  const value = part?.value ?? null
+  // Of this run alone: another of its kind can end otherwise, as a TM overflows its width where a wider one does not.
+  const value = partOf(r, key)?.value ?? null
   return value !== null && typeof value === 'object' && 'Value' in value && value.Value.text !== '()'
 }
 

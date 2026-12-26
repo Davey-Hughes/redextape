@@ -18,6 +18,7 @@ import {
   CLIF_WINDOW,
   clifFrameBytes,
   type FramesReply,
+  HISTORY_BYTES,
   type Leg,
   type LegFrame,
   type RecordEnd,
@@ -91,6 +92,7 @@ function rxmLeg(s: Session): RecordLeg<'rxm', Session> {
   return {
     key: DEFAULT_RXM_KEY,
     leg: 'rxm',
+    budget: HISTORY_BYTES,
     handle: (gen) => (gen === GEN ? s : null),
     available: (x) => (x.rxmStatus() as RxmStatus).available,
     frame: (x) => x.rxmState(RXM_WINDOW) as RxmState,
@@ -107,6 +109,7 @@ function clifLeg(c: ClifSession): RecordLeg<'clif', ClifSession> {
   return {
     key: defaultClifKey('as-built'),
     leg: 'clif',
+    budget: HISTORY_BYTES,
     handle: (gen) => (gen === GEN ? c : null),
     available: () => true,
     frame: (x) => x.state(CLIF_WINDOW) as ClifState,
@@ -124,6 +127,7 @@ function asmLeg(a: AsmSession): RecordLeg<'asm', AsmSession> {
   return {
     key: defaultAsmKey(DEFAULT_ASM_CONFIG),
     leg: 'asm',
+    budget: HISTORY_BYTES,
     handle: (gen) => (gen === GEN ? a : null),
     available: () => true,
     frame: (x) => x.state(),
@@ -177,6 +181,7 @@ function freshSession(): PageSession {
 function page(entry: PageSession) {
   return createReplies({
     setProgram: () => undefined,
+    program: () => null,
     trees: new LambdaTrees({ gen: 0, awaitingRun: false, tree: () => undefined }),
     session: entry,
     results: undefined as unknown as HTMLElement,

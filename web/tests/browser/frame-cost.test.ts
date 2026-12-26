@@ -198,7 +198,7 @@ describe('frame cost', () => {
 
     // THE ONE DIRECTION WITH A CONSEQUENCE, AND IT IS GATED RATHER THAN LEFT TO THE CONSOLE. `SPAN_BYTES` is what
     // `lambdaFrameBytes` charges the ring per span, so a real cost ABOVE it means the sizer UNDER-reports and the ring
-    // retains more than `HISTORY_BYTES` claims. Over-reporting merely evicts early, which is why there is no matching
+    // retains more than its budget claims. Over-reporting merely evicts early, which is why there is no matching
     // floor at `SPAN_BYTES`.
     expect(bytesPerSpan).toBeLessThanOrEqual(SPAN_BYTES)
   })
@@ -300,7 +300,7 @@ describe('rxm frame cost', () => {
     expect(bytesPerWord).toBeGreaterThan(8)
     expect(bytesPerWord).toBeLessThan(2000)
     // THE ONE DIRECTION WITH A CONSEQUENCE: a word costing more than `rxmFrameBytes` charges it means the ring keeps
-    // more than `HISTORY_BYTES` says, `SPAN_BYTES`' failure one leg over.
+    // more than its budget says, `SPAN_BYTES`' failure one leg over.
     expect(bytesPerWord).toBeLessThanOrEqual(RXM_WORD_BYTES)
   })
 })
@@ -439,7 +439,7 @@ describe('clif frame cost', () => {
       // Sanity bounds, for the λ case's reason: they catch a broken measurement, not a machine.
       expect(bytesPerFrame).toBeGreaterThan(0)
       // THE ONE DIRECTION WITH A CONSEQUENCE: a frame keeping more than it is charged means the ring keeps more than
-      // `HISTORY_BYTES` says, `SPAN_BYTES`' failure on the CLIF leg.
+      // its budget says, `SPAN_BYTES`' failure on the CLIF leg.
       expect(bytesPerFrame).toBeLessThanOrEqual(meanCharge)
     },
   )

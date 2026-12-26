@@ -241,36 +241,36 @@ describe('the page’s LLVM IR', () => {
       1,
       new Map([
         ['rxm:0', true],
-        ['rxm:1f', true],
+        ['rxm:7ff', true],
       ]),
     )
 
     ir.want('rxm:0', '')
     ir.want('rxm:0', '')
-    ir.want('rxm:1f', '-O2')
-    ir.want('rxm:1f', '-O2')
+    ir.want('rxm:7ff', '-O2')
+    ir.want('rxm:7ff', '-O2')
     expect(asks).toEqual([
       ['rxm:0', ''],
-      ['rxm:1f', '-O2'],
+      ['rxm:7ff', '-O2'],
     ])
 
     ir.answered({ kind: 'llvm', key: 'rxm:0', gen: 1, ir: IR, error: null, trapped: false })
-    ir.answered({ kind: 'llvm', key: 'rxm:1f', gen: 1, ir: OTHER, error: null, trapped: false })
+    ir.answered({ kind: 'llvm', key: 'rxm:7ff', gen: 1, ir: OTHER, error: null, trapped: false })
     expect(ir.answer('rxm:0')).toEqual({ ir: IR })
-    expect(ir.answer('rxm:1f')).toEqual({ ir: OTHER })
+    expect(ir.answer('rxm:7ff')).toEqual({ ir: OTHER })
 
     gen.now = 2
     ir.compiled(
       2,
       new Map([
         ['rxm:0', true],
-        ['rxm:1f', false],
+        ['rxm:7ff', false],
       ]),
     )
     expect(ir.answer('rxm:0')).toBeNull()
     expect(ir.shown('rxm:0')).toEqual({ held: IR })
-    expect(ir.answer('rxm:1f')).toBeNull()
-    expect(ir.shown('rxm:1f')).toBeNull()
+    expect(ir.answer('rxm:7ff')).toBeNull()
+    expect(ir.shown('rxm:7ff')).toBeNull()
 
     ir.drop('rxm:0')
     expect(ir.shown('rxm:0')).toBeNull()

@@ -10,7 +10,7 @@ import {
   type LegKey,
 } from '../../src/flag-keys'
 import { EAGER_LEGS, LEGS } from '../../src/legs'
-import type { Leg, LegFrame } from '../../src/protocol'
+import { HISTORY_BYTES, type Leg, type LegFrame } from '../../src/protocol'
 import { type RecordLeg, Streams } from '../../src/streams'
 
 const KEY_OF: Record<Leg, LegKey> = {
@@ -31,6 +31,7 @@ const KEY_OF: Record<Leg, LegKey> = {
 const endless = <K extends Leg>(leg: K): RecordLeg<K, object> => ({
   key: KEY_OF[leg],
   leg,
+  budget: HISTORY_BYTES,
   handle: () => ({}),
   available: () => true,
   frame: () => ({ step: 0 }) as unknown as LegFrame[K],

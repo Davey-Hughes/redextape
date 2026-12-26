@@ -11,6 +11,8 @@ import type { GridOptions, GridRows, VirtualGrid } from './virtual-grid'
  */
 export class ListingPanel {
   readonly panel: Panel
+  /** The `follow` toggle, in the panel's header. */
+  readonly follow: HTMLButtonElement
   #grid: VirtualGrid
   #cellClass: string
   #fillInstr: (pc: number, cell: HTMLElement, row: HTMLElement) => void
@@ -52,7 +54,7 @@ export class ListingPanel {
     this.#cellClass = o.cellClass
     this.#fillInstr = (pc, cell, row) => o.fillInstr(pc, cell, row)
     this.#fillLabel = o.fillLabel?.bind(o)
-    const { panel, grid } = followedGridPanel({
+    const { panel, grid, follow } = followedGridPanel({
       name: o.name,
       label: o.label,
       open: o.open,
@@ -70,6 +72,7 @@ export class ListingPanel {
       onDrawn: () => o.onDrawn?.(),
     })
     this.panel = panel
+    this.follow = follow
     this.#grid = grid
   }
 

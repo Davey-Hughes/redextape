@@ -22,7 +22,7 @@ import { isLegHeld, type SessionLegs } from './sessions'
 
 /**
  * One leg's head as `headsOf` reads it: the leg key and kind, its epoch, its `hist.currentStep`, whether ⏵ plays it,
- * whether a view on the page binds it (`LegState.shown`), whether it is held for a switch, and its `hist.oldestStep`.
+ * whether a view on the page binds it (`LegState.shown`), whether it is held (`isLegHeld`), and its `hist.oldestStep`.
  */
 export type HeadOf = {
   readonly key: LegKey
@@ -60,8 +60,8 @@ export function headsOf(legs: SessionLegs): HeadOf[] {
  * every leg key the first time; `now` reads and posts by that rule at once. **A CHANGE OF `oldest` ALONE POSTS NOTHING**:
  * one that lags keeps more checkpoints, never fewer (spec §5.5), and the next post carries it.
  *
- * **A HELD LEG POSTS NOTHING** (spec §11, call 21): its ring is the replaced recording's, so its head would name a step
- * of the other listing. After a hold it is compared with its last post, if its key is the same: a new key has none.
+ * **A HELD LEG POSTS NOTHING** (spec §11, call 21): its ring is empty or the last program's, so its head would name no
+ * step of the recording to come. After a hold it is compared with its last post.
  *
  * `frame` IS INJECTABLE SO A NODE TEST CAN DRIVE THE CLOCK BY HAND, as `player.ts`'s is; the app passes nothing and
  * gets `requestAnimationFrame`, which a tab in the background does not fire.

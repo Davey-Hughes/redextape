@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { DEBOUNCE_MS } from '../../src/compile'
 import { EXAMPLES } from '../../src/examples'
+import { defaultClifKey } from '../../src/flag-keys'
 import type { Listing } from '../../src/protocol'
 import {
   clifChunks,
@@ -99,10 +100,6 @@ describe('the listing switch', () => {
   it('switches the listing without a recompile', async () => {
     expect(checked(clif(), 'as-built'), 'precondition: the view opens as built').toBe('true')
     expect(textOf(rowAt(clif(), 9)).endsWith('v1 = iconst.i64 0'), 'precondition: row 9 as built').toBe(true)
-    const before =
-      viewRequestsOf(ear.heard, 'clif')
-        .filter((r) => r.kind === 'ensure-leg')
-        .at(-1)?.epoch ?? 0
     const mark = ear.heard.length
     await userEvent.click(choice(clif(), 'optimized') as HTMLButtonElement)
     await until(
@@ -114,8 +111,10 @@ describe('the listing switch', () => {
     expect(requestsOf(ear.heard.slice(mark), 'compile'), 'the runs posted since the press').toEqual([])
     const asked = clifAsked(mark)
     expect(asked.map((r) => r.listing)).toEqual(['optimized'])
-    expect(asked[0]?.epoch, 'its epoch, above the one the view was showing').toBeGreaterThan(before)
-    await until(() => clifFilled(ear.heard.slice(mark), asked[0]?.epoch ?? -1), "the CLIF leg's new recording")
+    await until(
+      () => clifFilled(ear.heard.slice(mark), asked[0]?.epoch ?? -1, asked[0]?.key),
+      "the optimized listing's recording",
+    )
     expect(stepOf(clif())).toMatch(/^step 0 of \d/)
     expect(textOf(rowAt(clif(), 9)).endsWith('jump block1')).toBe(true)
     expect(checked(clif(), 'optimized')).toBe('true')
@@ -155,16 +154,15 @@ describe('the listing switch', () => {
     await userEvent.click(choice(clif(), 'optimized') as HTMLButtonElement)
     const asked = await nextClif(pressed, 'the clif request the press posts')
     expect(asked.listing).toBe('optimized')
-    await until(() => clifChunks(ear.heard.slice(pressed), asked.epoch).length > 0, 'the optimized frames')
+    await until(() => rowCount(clif()) === '98', 'the optimized listing to take the view')
     expect(
-      clifChunks(ear.heard.slice(pressed), 0).length,
+      clifChunks(ear.heard.slice(pressed), 0, defaultClifKey('as-built')).length,
       'precondition: a chunk of the listing as built came after the press',
     ).toBeGreaterThan(0)
     await frames()
     // THE STEP LINE COUNTS THE FRAMES THE RING HOLDS, SO IT READS `step 0` WHATEVER FRAME CAME FIRST: the row about to
     // run tells the optimized listing's step 0, its `jump block1` at `aria-rowindex` 8, from a frame of the run as
     // built, which stands in the loop's body.
-    expect(rowCount(clif())).toBe('98')
     const next = clif().querySelector<HTMLElement>('.clif-row.is-next')
     expect(next?.getAttribute('aria-rowindex'), 'the row about to run').toBe('8')
     expect(textOf(next).endsWith('jump block1')).toBe(true)

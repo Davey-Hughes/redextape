@@ -1,9 +1,19 @@
 import { commands } from 'vitest/browser'
 import type { AsmConfig } from '../../src/asm-view'
 import type { ClifHandle } from '../../src/clif-loader'
-import { legOfKey } from '../../src/flag-keys'
+import { defaultAsmKey, defaultClifKey, type LegKey, legOfKey } from '../../src/flag-keys'
 import type { LanguageId } from '../../src/lsp-protocol'
-import type { FramesReply, LegWant, Listing, RunReply, RunRequest } from '../../src/protocol'
+import {
+  ASM_ABSENT,
+  CLIF_ABSENT,
+  type FramesReply,
+  type LegWant,
+  type Listing,
+  type ResultLegs,
+  type RunReply,
+  type RunRequest,
+  type RxmLeg,
+} from '../../src/protocol'
 import CAPPED_WORKER from './capped-session-worker.ts?worker&url'
 import { chargedOf, fillEndIn, host } from './harness'
 
@@ -101,6 +111,7 @@ export function hearSessionWorkers(): {
   kept(): readonly RunReply[]
   release(through?: (reply: RunReply) => boolean): Promise<void>
   inject(reply: RunReply): void
+  failNextCompile(): void
 } {
   const PageWorker = globalThis.Worker
   const heard: Heard[] = []
@@ -110,6 +121,7 @@ export function hearSessionWorkers(): {
   /** Set while `release` hands a kept reply on, which the ear hears then and lets through. */
   let passing = false
   let program: { readonly worker: Worker; readonly post: (request: RunRequest) => void } | null = null
+  let failing = false
   // The newest request's, as `protocol.ts` asks of a `clif-load`.
   let gen = 0
   let answered: (() => void) | null = null
@@ -122,7 +134,10 @@ export function hearSessionWorkers(): {
         worker.postMessage = (request: RunRequest) => {
           heard.push({ request })
           if ('gen' in request) gen = request.gen
-          post(request)
+          if (failing && request.kind === 'compile') {
+            failing = false
+            post({ ...request, language: 'nonsense' as never })
+          } else post(request)
         }
         worker.addEventListener('message', (e) => {
           const reply = (e as MessageEvent<RunReply>).data
@@ -201,6 +216,13 @@ export function hearSessionWorkers(): {
       }
     },
     /**
+     * Post the next compile in a language the worker does not know, for which its core compile throws, so the page gets
+     * a `worker-error` of the worker's own: **NO CONTROL ON THE PAGE HAS A VALUE THAT MAKES A COMPILE THROW**.
+     */
+    failNextCompile: () => {
+      failing = true
+    },
+    /**
      * Hand `reply` to the page as a reply of the program's worker, heard as one: **A REPLY THE WORKER SENDS IN A WINDOW
      * NO GESTURE CAN TIME**, made from one it sent.
      */
@@ -242,7 +264,7 @@ export const asmConfigOf = (want: LegWant | undefined): AsmConfig | null =>
   want === undefined
     ? null
     : {
-        emitter: want.emitter ?? 'clif',
+        emitter: 'clif',
         target: want.flags.includes('arm64') ? 'arm64' : 'x86-64',
         listing: want.flags.includes('speed') ? 'optimized' : 'as-built',
       }
@@ -260,6 +282,7 @@ export const compileTmEncoding = (req: Extract<RunRequest, { kind: 'compile' }> 
 
 type ViewRequestEntry = {
   readonly kind: 'ensure-leg' | 'drop-leg'
+  readonly key: LegKey
   readonly gen: number
   readonly epoch: number
   readonly listing: Listing | null
@@ -271,18 +294,13 @@ export const viewRequestsOf = (heard: readonly Heard[], view: 'clif' | 'asm'): V
     if (!('request' in h)) return []
     const r = h.request
     if (r.kind === 'ensure-leg' && r.want.view === view) {
-      return [
-        {
-          kind: 'ensure-leg',
-          gen: r.gen,
-          epoch: r.epoch ?? 0,
-          listing: view === 'clif' ? clifListingOf(r.want) : null,
-          config: view === 'asm' ? asmConfigOf(r.want) : null,
-        },
-      ]
+      const listing = view === 'clif' ? clifListingOf(r.want) : null
+      const config = view === 'asm' ? asmConfigOf(r.want) : null
+      const key = listing !== null ? defaultClifKey(listing) : defaultAsmKey(config as AsmConfig)
+      return [{ kind: 'ensure-leg', key, gen: r.gen, epoch: r.epoch ?? 0, listing, config }]
     }
     if (r.kind === 'drop-leg' && legOfKey(r.key) === view) {
-      return [{ kind: 'drop-leg', gen: r.gen, epoch: -1, listing: null, config: null }]
+      return [{ kind: 'drop-leg', key: r.key, gen: r.gen, epoch: -1, listing: null, config: null }]
     }
     return []
   })
@@ -307,6 +325,12 @@ export const repliesOf = <K extends RunReply['kind']>(
 ): Extract<RunReply, { kind: K }>[] =>
   heard.flatMap((h) => ('reply' in h && h.reply.kind === kind ? [h.reply as Extract<RunReply, { kind: K }>] : []))
 
+/** The first part `legs`, a `result`'s, has for a run of `kind`, or the absent one: which run it is is not asked. */
+export function partOf(legs: ResultLegs, kind: 'clif' | 'asm'): RxmLeg {
+  const key = Object.keys(legs).find((k) => legOfKey(k) === kind)
+  return key === undefined ? { clif: CLIF_ABSENT, asm: ASM_ABSENT }[kind] : (legs[key] as RxmLeg)
+}
+
 /**
  * Every `clif-load` in `heard`, asked for by the page or answered by the worker, so empty until something has asked for
  * `pkg-clif` or the worker has started loading it, whatever started it. **A FILE WHOSE ARMED FAILURE OR STUB MUST MEET
@@ -316,9 +340,14 @@ export const repliesOf = <K extends RunReply['kind']>(
 export const clifLoads = (heard: readonly Heard[]): Heard[] =>
   heard.filter((h) => ('request' in h ? h.request.kind : h.reply.kind) === 'clif-load')
 
-/** The CLIF leg's chunks in `heard` recorded under `epoch`, in order. */
-export const clifChunks = (heard: readonly Heard[], epoch: number): FramesReply<'clif'>[] =>
-  repliesOf(heard, 'frames').filter((c): c is FramesReply<'clif'> => c.leg === 'clif' && c.epoch === epoch)
+/**
+ * The CLIF chunks in `heard` recorded under `epoch`, in order: those of `key`'s run alone where it is given, as it must
+ * be over a listing switch, whose two runs count their epochs apart.
+ */
+export const clifChunks = (heard: readonly Heard[], epoch: number, key?: LegKey): FramesReply<'clif'>[] =>
+  repliesOf(heard, 'frames').filter(
+    (c): c is FramesReply<'clif'> => c.leg === 'clif' && c.epoch === epoch && (key === undefined || c.key === key),
+  )
 
 /** The steps of the CLIF frames in `heard` recorded under `epoch`, in the order they came. */
 export const clifSteps = (heard: readonly Heard[], epoch: number): number[] =>
@@ -327,9 +356,10 @@ export const clifSteps = (heard: readonly Heard[], epoch: number): number[] =>
 /**
  * Whether the CLIF pass under `epoch` has posted its `result`, which follows the leg's first fill: a `result` after
  * that fill's end (`fillEndIn`). **NOT ANY `result` AFTER THE FILL BEGAN**: another leg's end can post one mid-fill.
+ * `key` is `clifChunks`'s.
  */
-export const clifFilled = (heard: readonly Heard[], epoch: number): boolean => {
-  const fill = clifChunks(heard, epoch)
+export const clifFilled = (heard: readonly Heard[], epoch: number, key?: LegKey): boolean => {
+  const fill = clifChunks(heard, epoch, key)
   const end = fill[fillEndIn(fill.map(chargedOf))]
   const at = heard.findIndex((h) => 'reply' in h && h.reply === end)
   return at >= 0 && repliesOf(heard.slice(at), 'result').length > 0

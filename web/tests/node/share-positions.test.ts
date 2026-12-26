@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 import { DEFAULT_RXM_KEY, defaultAsmKey, defaultClifKey, LAMBDA_KEY } from '../../src/flag-keys'
 import { History } from '../../src/history'
-import type { Leg, LegFrame, RecordEnd, RunReply } from '../../src/protocol'
-import { defaultLegKey, holdClifLeg, type LegState, rewindLeg } from '../../src/sessions'
+import type { Leg, RecordEnd, RunReply } from '../../src/protocol'
+import { defaultLegKey, type LegState, rewindLeg } from '../../src/sessions'
 import { LinkPositions, type PositionsDeps, type Short, shortNotice, viewedShorts } from '../../src/share-positions'
 
 /**
@@ -27,6 +27,7 @@ let positions: LinkPositions
 beforeEach(() => {
   const leg = (): LegState<number> => ({
     hist: new History<number>(RING - 1),
+    budget: RING - 1,
     status: { available: true, reason: '' },
     done: null,
     playing: false,
@@ -45,7 +46,14 @@ beforeEach(() => {
   })
   short = vi.fn()
   draw = vi.fn()
-  positions = new LinkPositions({ legOf: (l) => legs[l], run, awaitingRun: () => awaiting, short, draw })
+  positions = new LinkPositions({
+    keyOf: defaultLegKey,
+    legOf: (l) => legs[l],
+    run,
+    awaitingRun: () => awaiting,
+    short,
+    draw,
+  })
 })
 
 /** The link's compile, with `declined` legs unavailable. */
@@ -277,6 +285,7 @@ describe('LinkPositions', () => {
     expect(legs.asm.pending).toBe(12)
     positions.onReply({
       kind: 'asm-listing',
+      key: defaultLegKey('asm'),
       gen: GEN,
       epoch: 1,
       listing: null,
@@ -285,6 +294,7 @@ describe('LinkPositions', () => {
     expect(legs.asm.pending, 'another epoch').toBe(12)
     positions.onReply({
       kind: 'asm-listing',
+      key: defaultLegKey('asm'),
       gen: GEN,
       epoch: 0,
       listing: null,
@@ -312,15 +322,17 @@ describe('LinkPositions', () => {
   })
 
   /**
-   * **A HIDDEN CLIF VIEW'S LEG IS EMPTIED UNDER A NEW EPOCH AND ITS STEPPER DROPPED**, its position kept, and a view
-   * shown again holds the leg until the new stepper's frames: it runs again only at a `result` after those.
+   * **A CLIF LEG THAT STARTS OVER WITH ITS POSITION PENDING HAS NO STEPPER TO RUN**, whatever `result` came for the one
+   * before: it runs at a `result` after its new frames. **THIS PINS `LinkPositions`' CLIF EPOCH CHECK ALONE**, on a leg
+   * emptied here by hand; that a view hidden and shown again brings one with the step pending is `view-legs.test.ts`'s.
    */
-  it('runs a CLIF position again only at a result after a hidden view, shown again, records', () => {
+  it('runs a CLIF position again, on a leg started over, only at a result after its new frames', () => {
     runClifToLink()
     rewindLeg(legs.clif)
     result()
-    expect(run.mock.calls, 'while hidden').toEqual([['clif', 1000]])
-    holdClifLeg(legs.clif as unknown as LegState<LegFrame['clif']>, undefined)
+    expect(run.mock.calls, 'while the ring is empty').toEqual([['clif', 1000]])
+    legs.clif.epoch += 1
+    legs.clif.clifHold = { rewinding: false }
     positions.onReply({ kind: 'clif-listing', gen: GEN } as unknown as RunReply)
     expect(run.mock.calls, 'while held').toEqual([['clif', 1000]])
     delete legs.clif.clifHold
@@ -334,14 +346,17 @@ describe('LinkPositions', () => {
   })
 
   /**
-   * **A HELD CLIF RING KEEPS THE FRAMES OF THE RECORDING ITS REQUEST REPLACES** under the new epoch (`holdClifLeg`), so a
+   * **A HELD CLIF RING KEEPS THE FRAMES IT HAD** under the epoch of the recording it waits for (`ClifHold`), so a
    * `result` during the hold says nothing of a stepper for that epoch: the leg runs at a `result` after the new frames.
    * **THIS PINS `LinkPositions`' CLIF EPOCH CHECK ALONE**, the epoch a `result` marks only while the ring has frames and
-   * the leg is not held, **NOT A PATH OF THE APP'S**, whose listing switch forgets the leg's link position.
+   * the leg is not held.
    */
   it('runs a CLIF position after a hold only at a result after the new frames', () => {
     runClifToLink()
-    holdClifLeg(legs.clif as unknown as LegState<LegFrame['clif']>, undefined)
+    legs.clif.running = false
+    legs.clif.hist.follow(false)
+    legs.clif.epoch += 1
+    legs.clif.clifHold = { rewinding: false }
     result()
     expect(run.mock.calls, 'while held').toEqual([['clif', 1000]])
     // AS `replies.ts`'S `takeHeld` TAKES THE HOLD'S FIRST FRAMES.
@@ -382,6 +397,25 @@ describe('LinkPositions', () => {
     expect(run).toHaveBeenCalledTimes(1)
     expect(legs.clif.running).toBe(false)
     expect(short).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['clif', 'clif:0:speed'],
+    ['asm', 'asm:0:speed:x86-64'],
+  ] as const)('hears only of its own %s run, not of another the page holds', (leg, other) => {
+    positions.hold(GEN, { [leg]: 1000 })
+    const reply = compiled([leg]) as Extract<RunReply, { kind: 'compiled' }>
+    const statuses = { ...reply.statuses, [other]: { available: true, reason: '' } }
+    positions.onReply({ ...reply, statuses } as unknown as RunReply)
+    expect(legs[leg].pending, 'the other one can run, and this one cannot').toBeUndefined()
+
+    positions.hold(GEN, { [leg]: 1000 })
+    positions.onReply(compiled())
+    const none = { gen: GEN, epoch: 0, listing: null, executable: false, error: 'threw' }
+    positions.onReply({ kind: `${leg}-listing`, key: other, ...none } as unknown as RunReply)
+    expect(legs[leg].pending, 'the other one has no listing').toBe(1000)
+    positions.onReply({ kind: `${leg}-listing`, key: defaultLegKey(leg), ...none } as unknown as RunReply)
+    expect(legs[leg].pending).toBeUndefined()
   })
 
   it('stops a position past the step cap at the cap, says so, and runs the next leg', () => {

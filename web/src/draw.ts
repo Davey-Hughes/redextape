@@ -1,5 +1,5 @@
 import type { EditorView } from '@codemirror/view'
-import { DEFAULT_RXM_KEY, type LegKey, tmEncodingOfKey } from './flag-keys'
+import { type LegKey, tmEncodingOfKey } from './flag-keys'
 import { type HeadOf, headsOf } from './head-report'
 import { setFocus } from './highlight'
 import type { LambdaPane } from './lambda-pane'
@@ -11,7 +11,7 @@ import { isLinkedLeg, LINKED, type LinkedLeg, perLinkedLeg } from './linked-legs
 import type { PaneHost } from './pane-host'
 import { type LeafId, type LegOf, onPage, type PaneCollection, type PaneEntry } from './panes'
 import type { LegFrame } from './protocol'
-import { type Lines, type ProgramResult, programRows, programSegments } from './readout'
+import { type Lines, type ProgramResult, programRows, programSegments, type ResultEntry } from './readout'
 import type { UnseenViews } from './replies'
 import { BINARY, lambdaEnded, RUN_ENDED, resultMarked } from './result-mark'
 import { isLegHeld, type Session } from './sessions'
@@ -61,14 +61,17 @@ export function createDraw(deps: {
    * remembers (the view layouts spec §5). A hidden Stage tab is in the tree, so it answers true.
    */
   arranged: (id: LeafId) => boolean
-  readout: { show(program: ProgramResult | null, lines: Lines): void }
+  readout: { show(program: ProgramResult | null, lines: Lines, entries: readonly ResultEntry[]): void }
   /** The program's last result, as `replies.ts` stored it. */
   program: () => ProgramResult | null
+  /** The runs the readout has an entry for beside λ's (`view-legs.ts`). */
+  entries: () => readonly ResultEntry[]
   /**
-   * The key the program's TM leg was compiled under, which the link line reads machine states by while the tree on
-   * screen holds no TM view. A thunk, for `leaves`' reason: a compile under another encoding or width changes it.
+   * The run of `leg` the results line has of its own, which the link line reads a construct's instructions or states by
+   * while the tree on screen holds no view of one. **AS THE LAST COMPILE ANSWERED NAMED IT**: until the next is
+   * answered, the link index knows no other, and the line would say that the construct emits nothing.
    */
-  compiledTmKey: () => LegKey
+  resultsKey: (leg: 'rxm' | 'tm') => LegKey
   /**
    * Whether a view draws its own step controls — spec §8's `steps` switch. A thunk, for `leaves`' reason:
    * the switch moves under a `draw()` that did not cause it.
@@ -94,7 +97,8 @@ export function createDraw(deps: {
     arranged,
     readout,
     program,
-    compiledTmKey,
+    entries,
+    resultsKey,
     stepsInView,
     stage,
     stepBar,
@@ -266,8 +270,8 @@ export function createDraw(deps: {
       panes.active('asm', watched) ??
       panes.active('llvm', watched)
     const activeTm = panes.active('tm', watched)
-    const statusRxmKey = activeRxm?.slot.rxmKey ?? DEFAULT_RXM_KEY
-    const statusTmKey = activeTm?.slot.key ?? compiledTmKey()
+    const statusRxmKey = activeRxm?.slot.rxmKey ?? resultsKey('rxm')
+    const statusTmKey = activeTm?.slot.key ?? resultsKey('tm')
     const l: Link | null =
       linkWiring.linkable && linkWiring.link !== null && linkWiring.index !== null
         ? linkWiring.index.linkFor(linkWiring.link.node, { rxmKey: statusRxmKey, tmKey: statusTmKey })
@@ -356,10 +360,7 @@ export function createDraw(deps: {
     )
 
     // THE READOUT (spec §9): the program's, whichever view is focused, since every view shows the program.
-    readout.show(program(), {
-      segments: () => programSegments(program()),
-      rows: () => programRows(program()),
-    })
+    readout.show(program(), { segments: programSegments, rows: programRows }, entries())
 
     // THE BAR (spec §8), AFTER THE READOUT AND AFTER EVERY PANE. It resolves its own target through the
     // thunks `main.ts` gave it, so this call is only "a frame has been painted, say what is true now" —

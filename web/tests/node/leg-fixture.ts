@@ -8,6 +8,7 @@ import type { LegState } from '../../src/sessions'
 export function legState<T>(available: boolean, budgetBytes: number): LegState<T> {
   return {
     hist: new History<T>(budgetBytes),
+    budget: budgetBytes,
     status: { available, reason: '' },
     done: null,
     playing: false,

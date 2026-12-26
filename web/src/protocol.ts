@@ -1,4 +1,4 @@
-import type { AsmCompiled, AsmConfig, AsmEmitter, AsmState } from './asm-view'
+import type { AsmCompiled, AsmConfig, AsmState } from './asm-view'
 import type { LegKey } from './flag-keys'
 import type { LinkIndexWire } from './link'
 import type { Currying, LanguageId } from './lsp-protocol'
@@ -74,23 +74,23 @@ export const RXM_WINDOW: RxmWindow = { locals: 64, args: 16, frames: 8, cells: 1
 export const CLIF_WINDOW: ClifWindow = { values: 64, frames: 8, cells: 16, boxes: 16, result: 64 }
 
 /**
- * The ring's cap, PER LEG. ~3,200 λ frames at ~10 KB, or ~58,000 TM frames at ~550 B.
+ * A whole history, the most a leg's budget is (`legBudget`). ~3,200 λ frames at ~10 KB, or ~58,000 frames of a
+ * character machine's TM at ~550 B.
  *
- * It is also what bounds a FIRST FILL, because a step count cannot: a program can take far more steps
+ * A budget is also what bounds a FIRST FILL, because a step count cannot: a program can take far more steps
  * on its TM leg than on its λ leg, so one step figure would mean two different things. The worker's
- * stream engine ends a leg's first fill when it has produced this many bytes (`streams.ts`).
+ * stream engine ends a leg's first fill when it has produced its budget (`streams.ts`).
  *
  * **THIS IS THE KNOB 5d-i design §4.4 NAMES — "one knob (bytes per leg)".**
  *
  * IT BOUNDS TWO DIFFERENT THINGS AT TWO DIFFERENT SITES, AND ONLY ONE OF THEM IS MEMORY.
  * A first fill's window bounds bytes PRODUCED — the worker posts each chunk and keeps none of
- * them. The session `main.ts` builds constructs the `History` rings, one per leg, that bound
- * bytes RETAINED. They happen to be the same constant, which is why each leg holds one `HISTORY_BYTES` at
- * the budget — but it is `main.ts`'s rings and not the worker's window that make it true. The two come apart past
- * the first fill: the engine records on ahead of the play head, and to an end on ⏭, so production is unbounded —
- * while the ring's budget never moves, so retention stays within one `HISTORY_BYTES` per leg, two races' slack and the
- * newest frame however far the leg records, but for the frames from the head on, which no eviction drops (`History`'s
- * `#evict`, hidden-recording spec §5.3).
+ * them. The page's `History` rings, one per leg, bound bytes RETAINED. **THE TWO ARE ONE NUMBER FOR A LEG**
+ * (`LegState.budget`): in a ring smaller than the fill, step 0 would go once the head left it, or while the ring
+ * followed. They come apart past the first fill: the engine records on ahead of the play head, and to an end on ⏭, so
+ * production is unbounded — while a ring's budget moves only as the ring is emptied, so retention stays within one
+ * budget per leg, two races' slack and the newest frame however far the leg records, but for the frames from the head
+ * on, which no eviction drops (`History`'s `#evict`, hidden-recording spec §5.3).
  *
  * **THE UNITS ARE THE RING'S ACCOUNTING AND NOT RETAINED HEAP, AND THE λ AND TM LEGS TRADE AT DIFFERENT
  * RATES.** `tests/browser/session-memory.test.ts` reads the retained heap of a λ or TM leg's frames against
@@ -103,24 +103,39 @@ export const CLIF_WINDOW: ClifWindow = { values: 64, frames: 8, cells: 16, boxes
  *     charged for 253 frames. The ring is charged 5.14 bytes for each byte it holds, because `SPAN_BYTES`
  *     is (its doc).
  *
- * So a character machine's full ring retains 29.3 MB; a symbolic machine's can retain a little more than its charge.
+ * So a character machine's ring full to a whole history retains 29.3 MB; a symbolic machine's can retain a little more
+ * than its charge.
  *
  * `tmFrameBytes` charges nothing for the ring's own two parallel arrays — `History`'s `#frames` and
  * `#sizes` are 8 bytes an entry each, about 16 B/frame here, and more on a ring that evicts, whose arrays
  * hold up to as many evicted places again as frames kept before each cut (`History`'s `#evict`): about
- * 1.5 MB at most, against the 29.3 MB a character machine's full ring retains. **Left as is, and
- * deliberately.** Re-scaling the constant to make its units retained bytes would change every recording
- * length in the app on the strength of one fixture's cell geometry.
+ * 1.5 MB at most, against those 29.3 MB. **Left as is, and deliberately.** Re-scaling the constant to make its units
+ * retained bytes would change every recording length in the app on the strength of one fixture's cell geometry.
  */
 export const HISTORY_BYTES = 32 * 1024 * 1024
 
+/** The history that the page's runs share: five whole ones, so that λ and one run of each other kind have one each. */
+export const HISTORY_TOTAL_BYTES = 5 * HISTORY_BYTES
+
 /**
- * How far a leg records ahead of its play head, in charge: it pauses at the high mark and resumes once a head brings it
- * under the low mark (hidden-recording spec §5.3). Fractions of the window, the same for every leg, so that the head's
- * frame stays in the window as the leg refills, and the gap between them sets how often the worker wakes.
+ * The budget of each leg asked for while the page wants `legs` of them, λ's counted: an even share, up to a whole
+ * history, and rounded down so that the shares never pass the total. **THE PAGE CAN HOLD MORE FOR A WHILE**: a leg
+ * keeps its budget until it is asked for again, so one more run asked for comes on top until the next compile splits
+ * the total evenly, and a run that its views have still to leave comes on top until they do.
  */
-export const LOOKAHEAD_HIGH = HISTORY_BYTES / 4
-export const LOOKAHEAD_LOW = HISTORY_BYTES / 8
+export function legBudget(legs: number): number {
+  return Math.min(HISTORY_BYTES, Math.floor(HISTORY_TOTAL_BYTES / legs))
+}
+
+/**
+ * How far a leg of `budget` records ahead of its play head, in charge: it pauses at the high mark and resumes once a
+ * head brings it under the low mark (hidden-recording spec §5.3). Fractions of the leg's window, the same for every
+ * leg, so that the head's frame stays in the window as the leg refills, and the gap between them sets how often the
+ * worker wakes.
+ */
+export function lookahead(budget: number): { readonly high: number; readonly low: number } {
+  return { high: budget / 4, low: budget / 8 }
+}
 
 /**
  * The λ leg's limit on its session's wasm memory, a backstop for a term whose own size keeps growing (hidden-recording
@@ -144,12 +159,12 @@ export const RECORD_CHUNK = 256
  * `frame-cost.test.ts` measures a span's cost in a real Chromium with a heap differential, after forced
  * collection, so that it measures retained heap rather than a GC schedule. 80 is 74.08, an entry's cost
  * when a frame's spans crossed as `(Span, TokenClass)` entries, rounded up: a sizer that under-reports
- * lets the ring hold more than `HISTORY_BYTES` says it does.
+ * lets the ring hold more than its budget says it does.
  *
  * **A SPAN CROSSES AS `SPAN_WIRE_BYTES` BYTES, AND HOLDS 12.56** (`frame-cost.test.ts`): the spans of a
  * frame are one `Uint8Array`. **80 IS KEPT, AND CHARGES A SPAN 6.37 TIMES WHAT IT HOLDS**: it is what
  * decides how many λ frames a history holds, and keeping it keeps that number where it was. A smaller
- * charge would hold more frames in the same `HISTORY_BYTES`; that is a change to how far back a λ view
+ * charge would hold more frames in the same budget; that is a change to how far back a λ view
  * can scrub, not to what a frame costs.
  */
 export const SPAN_BYTES = 80
@@ -386,7 +401,7 @@ export function rxmRecordEnd(status: Pick<RxmStatus, 'run' | 'cap'>): RecordEnd 
  * retained heap after a full collection: 48.23 bytes a word, the same to four places across runs. The difference
  * charges the arrays that hold the words to the words too, which errs high. 52 leaves the margin `SPAN_BYTES`
  * leaves over its own figure, and that case fails if a word ever costs more than this charges, which is the direction
- * that would let the ring keep more than `HISTORY_BYTES`.
+ * that would let the ring keep more than its budget.
  */
 export const RXM_WORD_BYTES = 52
 
@@ -394,7 +409,7 @@ export const RXM_WORD_BYTES = 52
  * What one word of a CLIF frame is charged. **A CLIF WORD COSTS MORE THAN AN RXM WORD**: each value is an object
  * holding a word object and an array of register names, and every frame carries its own call stack.
  * `frame-cost.test.ts`'s `clif frame cost` cases hold it with `CLIF_FRAME_BYTES`: they fail if a frame ever keeps more
- * than its charge, the direction that lets the ring keep more than `HISTORY_BYTES`.
+ * than its charge, the direction that lets the ring keep more than its budget.
  */
 export const CLIF_WORD_BYTES = 60
 
@@ -421,7 +436,7 @@ export function rxmFrameBytes(f: RxmState): number {
  * A CLIF frame's size in bytes: `CLIF_WORD_BYTES` a word, for each value's word, each of its register names, each
  * call-stack entry, both halves of each cell, each box's content and each cell number in a `Ran` end's `result`.
  * **EACH REGISTER NAME AND EACH CALL-STACK ENTRY IS CHARGED AS A WORD**: left out, a frame of many named values or a
- * deep run would be undercharged, which lets the ring keep more than `HISTORY_BYTES`.
+ * deep run would be undercharged, which lets the ring keep more than its budget.
  */
 export function clifFrameBytes(f: ClifState): number {
   let words = f.values.length + f.frames.length + 2 * f.cells.length + f.boxes.length + (f.result?.shown.length ?? 0)
@@ -483,8 +498,6 @@ export type LambdaTreeWire = {
 export type LegWant = {
   readonly view: Exclude<Leg, 'lambda'>
   readonly flags: string
-  /** Optional asm emitter (`'clif'` when omitted); `'llvm'` emits the refusal on `asm-listing`. */
-  readonly emitter?: AsmEmitter
 }
 
 export type RunRequest =
@@ -504,14 +517,17 @@ export type RunRequest =
       language?: LanguageId
       /** How an rxML `src`'s functions take their arguments: absent for curried. */
       currying?: Currying
+      /** The budget of each leg (`legBudget`): absent for `HISTORY_BYTES`. */
+      budget?: number
     }
   /**
    * Build one leg over generation `gen`'s Core, or build it again, and record it from step 0 under `epoch`: a view
    * shown after the run or its listing switched, neither of which recompiles. **`epoch` IS THE LEG'S, AS `rewind`'s
    * IS**, raised by the page as it posts this, so the frames of an older request are told apart, and a request of an
-   * epoch no newer than the leg's is ignored.
+   * epoch no newer than the leg's is ignored. **`budget` IS THIS LEG'S ALONE**, absent as a compile's is, and a
+   * `rewind` records to it again.
    */
-  | { kind: 'ensure-leg'; gen: number; want: LegWant; epoch?: number }
+  | { kind: 'ensure-leg'; gen: number; want: LegWant; epoch?: number; budget?: number }
   /** Drop one leg from the live generation, freeing its backing lowering when the last consumer leaves. */
   | { kind: 'drop-leg'; gen: number; key: LegKey }
   /**
@@ -595,7 +611,7 @@ export type TmLeg = { status: TmStatus; value: Decoded | null }
 export type RxmLeg = { status: RxmStatus; value: Decoded | null }
 /**
  * The CLIF part of a `result` while no stepper is built: unavailable, no reason, nothing run. **NO REASON**, since a
- * leg not built has not been refused, and the readout gives such a leg no rows (`results.ts`'s `clifResultRows`).
+ * leg not built has not been refused, and the readout gives such a leg no rows (`results.ts`'s `stepperRows`).
  */
 export const CLIF_ABSENT: RxmLeg = {
   status: { available: false, reason: '', run: null, cap: null, total_steps: null },
@@ -625,6 +641,14 @@ export function asmCompileStatus(rxm: RxmStatus, config: AsmConfig | null): RxmS
     cap: null,
     total_steps: null,
   }
+}
+
+/**
+ * Whether an asm leg of this `asmCompileStatus` gets a listing and no stepper, as an arm64 one does: it cannot step,
+ * and there is no reason, since its rxm program compiled.
+ */
+export function asmListingOnly(status: { readonly available: boolean; readonly reason: string }): boolean {
+  return !status.available && status.reason === ''
 }
 
 /** A built stepper's part of a `result`: its status with `available: true`, and its value. */
@@ -855,23 +879,20 @@ export type RunReply =
   /** One chunk of a leg's recording, under the leg's epoch when it was recorded (`rewind`'s doc). */
   | FramesReply
   /**
-   * Every leg interrogated once a request's recording stopped — what `results.ts` renders. A leg still recording keeps
-   * the part last posted for it, or before the generation's first `result` the one the worker held, where there is one
-   * (`keepInFlight`); one whose decided value a rewind took away keeps its last `result`'s (`keepDecided`).
-   *
-   * `pinned` is whether a TM leg the worker holds has a width its flags pinned, so with one TM leg whether its
-   * `status.width` is the user's choice or auto's fit: the strip marks a pinned width, since with no TM view open there
-   * is no width box to show it (the TM width design, decision 23). It is carried with the result, not read from the
-   * page's width, because a result on screen can be the previous compile's while a newly chosen width compiles.
+   * Every leg interrogated once a request's recording stopped, or the leg it asked for was declined: what `results.ts`
+   * renders. A leg still recording keeps the part last posted for it, or before the generation's first `result` the one
+   * the worker held, where there is one (`keepInFlight`); one whose decided value a rewind took away keeps its last
+   * `result`'s (`keepDecided`).
    */
   | {
       kind: 'result'
       gen: number
       legs: ResultLegs
-      pinned: boolean
       /**
        * Whether lowering split a function of several parameters, or a call of several arguments, into one for each
-       * (`loweredCurried`), without which another mode changes nothing about its TM. Carried for `pinned`'s reason.
+       * (`loweredCurried`), without which another mode changes nothing about its TM. It is carried with the result, not
+       * read from the page's mode, because a result on screen can be the previous compile's while a newly chosen mode
+       * compiles.
        */
       curried: boolean
     }

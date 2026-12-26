@@ -1,20 +1,12 @@
 import { type LegKey, legOfKey } from './flag-keys'
 import { counted, n } from './format'
-import { LEG_NAME, LEGS } from './legs'
-import {
-  ASM_ABSENT,
-  CLIF_ABSENT,
-  type LambdaLeg,
-  type Leg,
-  type LegResult,
-  type ResultLegs,
-  type RxmLeg,
-  type TmLeg,
-} from './protocol'
+import type { LambdaLeg, Leg, LegResult, ResultLegs, RxmLeg, TmLeg } from './protocol'
+import type { ProgramResult } from './readout'
 import type { Diagnostic, RunStatus, RxmCap } from './types'
 import { decodedText } from './types'
 
-export type Row = { leg: string; label: string; value: string; note?: string }
+/** One fact of a run, whose own name the readout puts before `label` (`readout.ts`). */
+export type Row = { label: string; value: string; note?: string }
 
 /**
  * How a λ run's end reads.
@@ -41,7 +33,7 @@ function runNote(run: RunStatus | null): string | null {
 }
 
 function lambdaRows(l: LambdaLeg): Row[] {
-  if (!l.status.available) return [{ leg: 'λ', label: 'declined', value: l.status.reason }]
+  if (!l.status.available) return [{ label: 'declined', value: l.status.reason }]
 
   const rows: Row[] = []
   if (l.state) {
@@ -49,7 +41,7 @@ function lambdaRows(l: LambdaLeg): Row[] {
     // reducing — labelling it a normal form next to "value: not finished" would say two contradictory things with
     // nothing explaining the gap between them.
     const label = l.status.run === 'Ended' ? 'normal form' : 'term so far'
-    const row: Row = { leg: 'λ', label, value: l.state.text }
+    const row: Row = { label, value: l.state.text }
     // The text is SHOWN as well as marked. A BYTE cut is a prefix of the real term, so showing it is
     // honest. A DEPTH cut is not — `parens` closes every open paren as the stack unwinds, so the text
     // can be well-formed λ that reparses into a DIFFERENT, shorter term — which is why the two say
@@ -57,19 +49,19 @@ function lambdaRows(l: LambdaLeg): Row[] {
     if (l.state.cut === 'Bytes') row.note = '… truncated at 64 KiB'
     if (l.state.cut === 'Depth') row.note = '… too deep to show in full'
     rows.push(row)
-    rows.push({ leg: 'λ', label: 'steps', value: counted(l.state.step, 'reduction') })
+    rows.push({ label: 'steps', value: counted(l.state.step, 'reduction') })
   }
   const note = runNote(l.status.run)
-  if (note) rows.push({ leg: 'λ', label: 'run', value: note })
-  if (l.value) rows.push({ leg: 'λ', label: 'value', value: decodedText(l.value) })
+  if (note) rows.push({ label: 'run', value: note })
+  if (l.value) rows.push({ label: 'value', value: decodedText(l.value) })
   return rows
 }
 
 function tmRows(t: TmLeg): Row[] {
-  if (!t.status.available) return [{ leg: 'TM', label: 'declined', value: t.status.reason }]
+  if (!t.status.available) return [{ label: 'declined', value: t.status.reason }]
 
   const rows: Row[] = []
-  if (t.status.width !== null) rows.push({ leg: 'TM', label: 'width', value: `${n(t.status.width)} cells` })
+  if (t.status.width !== null) rows.push({ label: 'width', value: `${n(t.status.width)} cells` })
 
   if (t.status.total_steps !== null) {
     // `total_steps` IS A LENGTH ONLY WHEN A FINAL CONFIGURATION EXISTS, AND `run` DOES NOT SAY WHETHER
@@ -82,7 +74,6 @@ function tmRows(t: TmLeg): Row[] {
     // cap this count lands well below the step budget. "The 2,870-step cap" would be a guess.
     const finished = t.value !== null && t.value !== 'Unfinished'
     rows.push({
-      leg: 'TM',
       label: 'steps',
       value: finished
         ? counted(t.status.total_steps, 'transition')
@@ -90,7 +81,7 @@ function tmRows(t: TmLeg): Row[] {
     })
   }
 
-  if (t.value) rows.push({ leg: 'TM', label: 'value', value: decodedText(t.value) })
+  if (t.value) rows.push({ label: 'value', value: decodedText(t.value) })
   return rows
 }
 
@@ -102,26 +93,25 @@ const FULL: Readonly<Record<Exclude<RxmCap, 'Steps'>, string>> = {
 }
 
 /**
- * A machine leg's rows (Plan 7 part 5 spec §5.5), under `leg`, the name the readout groups each leg's rows by: its
- * steps as instructions, and its value. The rxm leg's and the CLIF leg's, which count the same instructions to the same
- * ends, but for the rxm leg's fault, which it counts as one step more (`session.rs`'s `RxmLeg::step`).
+ * A machine leg's rows (Plan 7 part 5 spec §5.5): its steps as instructions, and its value. The rxm leg's and the CLIF
+ * leg's, which count the same instructions to the same ends, but for the rxm leg's fault, which it counts as one step
+ * more (`session.rs`'s `RxmLeg::step`).
  *
  * **`total_steps` IS THE RUN'S END WHEN ONE EXISTS**, `ensureRxmFor`'s, the CLIF stepper's or a continued cursor's, so
  * it is a length once a run finished and how far the run has gone otherwise — `tmRows`' distinction, read the same way,
  * off whether the value is `Unfinished`. A fault is an end: it has a length, and its value says what faulted where.
  *
- * **A RUN STILL GOING COUNTS SO FAR ONLY PAST `compiled`**, where compile's own run stopped: up to it the count is
- * that run's end at a cap, read as the TM row's, and the cap is named once the recording has reached it.
+ * **A RUN STILL GOING COUNTS SO FAR ONLY PAST `compiled`**, where compile's own run stopped (`LegState.total`): up to
+ * it the count is that run's end at a cap, as in the TM's row, and the cap is named once the recording has reached it.
  */
-function machineRows(leg: string, a: RxmLeg, compiled: number | null): Row[] {
-  if (!a.status.available) return [{ leg, label: 'declined', value: a.status.reason }]
+function machineRows(a: RxmLeg, compiled: number | null): Row[] {
+  if (!a.status.available) return [{ label: 'declined', value: a.status.reason }]
   const rows: Row[] = []
   if (a.status.total_steps !== null) {
     const steps = counted(a.status.total_steps, 'instruction')
     const finished = a.value !== null && a.value !== 'Unfinished'
     const cap = a.status.run === 'Capped' ? a.status.cap : null
     rows.push({
-      leg,
       label: 'steps',
       value: finished
         ? steps
@@ -132,73 +122,60 @@ function machineRows(leg: string, a: RxmLeg, compiled: number | null): Row[] {
             : `stopped after ${steps} — ${FULL[cap]}`,
     })
   }
-  if (a.value) rows.push({ leg, label: 'value', value: decodedText(a.value) })
+  if (a.value) rows.push({ label: 'value', value: decodedText(a.value) })
   return rows
 }
 
-/** The rxm leg's rows, `compiled` the total compile's run of it stopped at (`LegState.total`). */
-function rxmRows(a: RxmLeg, compiled: number | null): Row[] {
-  return machineRows(LEG_NAME.rxm, a, compiled)
-}
-
-function optionalMachineRows(leg: string, a: RxmLeg): Row[] {
-  return a.status.available ? machineRows(leg, a, null) : []
-}
-
 /**
- * The CLIF leg's rows: the rxm leg's, under CLIF's name. **NONE WHILE NO CLIF STEPPER IS BUILT** (`CLIF_ABSENT`), not a
- * *declined* row: a leg not built has not been refused, and a CLIF build that fails says why in the CLIF view, which is
- * the one place a reader asked for it.
+ * A clif or asm leg's rows, as the rxm leg's. **NONE WHILE IT HAS NO STEPPER** (`CLIF_ABSENT`, `ASM_ABSENT`), not a
+ * *declined* row: a leg not built, or built for arm64, has not been refused, and one whose build fails says why in its
+ * view, which is the one place a reader asked for it.
  */
-export function clifResultRows(a: RxmLeg): Row[] {
-  return optionalMachineRows(LEG_NAME.clif, a)
-}
-
-/** The asm leg's rows when an executable run exists (`ASM_ABSENT` omits rows on arm64/declined/error). */
-export function asmResultRows(a: RxmLeg): Row[] {
-  return optionalMachineRows(LEG_NAME.asm, a)
+function stepperRows(a: RxmLeg): Row[] {
+  return a.status.available ? machineRows(a, null) : []
 }
 
 const ROWS: { readonly [K in Leg]: (part: LegResult[K], rxmCompiled: number | null) => Row[] } = {
   lambda: lambdaRows,
-  rxm: rxmRows,
+  rxm: machineRows,
   tm: tmRows,
-  clif: clifResultRows,
-  asm: asmResultRows,
+  clif: stepperRows,
+  asm: stepperRows,
 }
-
-const ABSENT: { readonly [K in 'clif' | 'asm']: RxmLeg } = { clif: CLIF_ABSENT, asm: ASM_ABSENT }
 
 /**
- * `kind`'s part of a stored result, or the absent one. **BY KIND, NOT BY THE LEG'S KEY**: a listing chosen gives the leg
- * its key with its first frames, and until its `result` comes the stored one names the key before.
+ * What the stored result `r` says of `key`'s run. **OF THAT RUN ALONE**: a run chosen is asked for beside the one its
+ * view shows, which has the view until the new one is ready, so `r` can name both, or only the one before.
  */
-export function partOf(legs: ResultLegs, kind: 'clif' | 'asm'): RxmLeg {
-  const key = Object.keys(legs).find((k) => legOfKey(k) === kind)
-  return key === undefined ? ABSENT[kind] : (legs[key] as RxmLeg)
+export function partOf(r: ProgramResult | null, key: LegKey): LegResult[Leg] | undefined {
+  return r?.kind === 'result' ? r.legs[key] : undefined
 }
 
-/** `legs` with `kind`'s part absent, found as `partOf` finds it. */
-export function withoutPart(legs: ResultLegs, kind: 'clif' | 'asm'): ResultLegs {
-  const absent = Object.keys(legs).filter((key) => legOfKey(key) === kind)
-  return { ...legs, ...Object.fromEntries(absent.map((key) => [key, ABSENT[kind]])) }
+/** Whether `r` says something of `key`'s run, by what is `held` of it or its own part: clif's and asm's once counted. */
+export function isCounted(r: ProgramResult | null, key: LegKey): boolean {
+  const part = (r?.kind === 'result' ? r.held?.[key] : undefined) ?? partOf(r, key)
+  if (part === undefined) return false
+  const kind = legOfKey(key)
+  return (kind !== 'clif' && kind !== 'asm') || part.status.available
 }
 
-/** Keys of `legs`, ordered by `LEGS` with insertion order preserved within each leg kind. */
-export function orderedResultKeys(legs: ResultLegs): LegKey[] {
-  return Object.keys(legs)
-    .map((key, index) => ({ key, index, rank: LEGS.indexOf(legOfKey(key)) }))
-    .sort((a, b) => a.rank - b.rank || a.index - b.index)
-    .map((entry) => entry.key)
+/** `r` with no part for `key`'s run: its stepper is gone, and the readout has rows for a run only while it has one. */
+export function withoutPart(r: ProgramResult, key: LegKey): ProgramResult {
+  if (partOf(r, key) === undefined || r.kind !== 'result') return r
+  const { [key]: _, ...legs } = r.legs
+  return { ...r, legs }
 }
 
-/** Every leg key's rows, in `LEGS`' order (insertion order within a leg), `rxmCompiled` the total compile's rxm run stopped at. */
-export function resultRows(legs: ResultLegs, rxmCompiled: number | null = null): Row[] {
-  return orderedResultKeys(legs).flatMap((key) => {
-    const part = legs[key]
-    if (part === undefined) return []
-    return (ROWS[legOfKey(key)] as (part: LegResult[Leg], rxmCompiled: number | null) => Row[])(part, rxmCompiled)
-  })
+/** The rows of `key`'s run; `rxmCompiled` is where compile's run of each rxm leg stopped. */
+export function legRows(
+  legs: ResultLegs,
+  key: LegKey,
+  rxmCompiled: Readonly<Record<LegKey, number | null>> = {},
+): Row[] {
+  const part = legs[key]
+  if (part === undefined) return []
+  const rows = ROWS[legOfKey(key)] as (part: LegResult[Leg], rxmCompiled: number | null) => Row[]
+  return rows(part, rxmCompiled[key] ?? null)
 }
 
 /**
@@ -208,5 +185,5 @@ export function resultRows(legs: ResultLegs, rxmCompiled: number | null = null):
  */
 export function noSessionRows(diagnostics: Diagnostic[]): Row[] {
   const errors = diagnostics.filter((d) => d.severity === 'Error').length
-  return [{ leg: '', label: '', value: `not compiled — ${n(errors)} ${errors === 1 ? 'error' : 'errors'}` }]
+  return [{ label: '', value: `not compiled — ${n(errors)} ${errors === 1 ? 'error' : 'errors'}` }]
 }

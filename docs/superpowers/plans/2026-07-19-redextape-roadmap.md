@@ -61935,3 +61935,150 @@ Release builds of `main` at `03fe722b` and of the branch, one run each:
 - **A subroutine that takes 65,536 words or more does not compile to native code,** as on `main`; the rxm interpreter
   has no such limit.
 - **The listing still compiles before it lists,** and for the largest program above that is nearly all of the time.
+
+#### THE PAGE HOLDS SEVERAL RUNS OF A KIND, EACH FOUND BY ITS EXACT KEY (2026-12-23 to 2026-12-26 UTC, branch `view-flags-legs`, branched from `main` at `d1e3cf61` (#356), rebased onto `653eca81` (#362), `03b3222d` (#365) and the commit of the entry above)
+
+The third PR of the per-view compile flags, after #342 and #354. The page used to hold one run of each kind and to find
+it as the first key of that kind. It now finds each run by its exact key and holds any number of a kind, which two views
+of one program with different flags need. Today's pickers still choose the runs, so the page wants at most five, as
+before. The box to type flags in is the next PR. The plan is `2026-12-23-view-flags-pr3-pr4-box.md`.
+
+##### HOW IT IS BUILT
+
+- **A reply finds its run by its key alone.** A reply for a run the page has let go is ignored, and none renames a run
+  or falls back to another of its kind.
+- **`view-legs.ts` takes the place of `leg-sync.ts`.** From what each view wants it asks the worker for the runs that are
+  missing, moves a view to its new run when that is ready, and drops a run that no view wants or shows.
+- **When a view moves** is `ready` in that file, and it depends on what the view is doing:
+  - A view at rest waits until the new run is recorded whole, or until 250 ms (`SETTLE_MS`) after its first frames. Moved
+    earlier, a short run would draw its step buttons off and then on. A press of a step control ends the wait.
+  - A view that plays, that has a `⏭` waiting, or that has no step to stand on goes at the new run's first frames.
+  - A view goes to a run that cannot step, an arm64 listing or a refusal, as soon as the answer comes.
+  - An llvm view that shows IR also waits for the new IR.
+- **The results line has an entry for each run.** Where a kind has several, each is named with its flags, as
+  `rxm (-O2)`. A view whose new run is not counted yet keeps its last entry.
+- **The runs share one history budget.** `legBudget` splits five whole histories of 32 MiB evenly among λ and the runs the
+  page wants, and gives no run more than one of them. The page's ring and the worker use the same budget for a run.
+- **The symbolic machine is one more TM key.** `tm:0:symbolic:auto` moves, shares the budget and has its entry as the
+  others do, and its frames are charged as #362 set.
+
+##### WHAT EIGHT RUNS HOLD
+
+`docs/superpowers/notes/2026-12-24-shared-history-budget.md` has the figures. Measured on 2026-12-24 with a binary TM,
+before `main` had the symbolic one: on the largest example, `shapes.rxc`, the page's heap is
+49.83 MB with five runs and 52.66 with eight, 1.06 times as much; the plan had set 1.1 as the most. A loop that fills
+every history holds 1.20 or 1.35 times as much, depending on which runs are added, and 13 of the 36 examples pass 1.1.
+Davey accepted these figures on 2026-12-24, so the budget and the even split stay.
+
+Measured again on 2026-12-25 with the symbolic TM the site opens on. While every TM is symbolic they hold: 1.22 or 1.35
+times with every history full, and 4 of the 36 examples pass 1.1. With a symbolic and a binary TM side by side they do
+not: `shapes.rxc` holds 10.50 MB with five runs and 38.67 with eight, and three examples hold more than 51 MB more, the
+most `map-fold.rxml`, 70.02 MB and 184.58. On every example eight runs with both hold at most 0.6 MB more than five
+with a binary TM.
+
+##### WHAT A PERSON CAN SEE
+
+The page is meant to look as it did, but for fourteen differences that Davey accepted, the first six on 2026-12-24,
+the next four on 2026-12-25 and the last four on 2026-12-26 (UTC):
+
+1. From x86-64 to arm64, the x86-64 listing stays until the arm64 one is ready, on the first pick for as long as the
+   package downloads. Only the picker says arm64, where the page used to say "Loading machine code…". The step buttons go
+   off and play stops at the pick, as before.
+2. The clif or asm entry stays on the results line during a switch. It used to go and come back.
+3. The syntax switch works on the x86-64 listing while arm64 is awaited.
+4. Two views show one listing, `⏭` is pressed in one just after a switch, before the new run's first frames, and that
+   view is closed. The other stays at step 0, where it used to run on.
+5. When arm64 takes away the control that has the focus, such as a panel's toggle, the focus goes to the listing's
+   toggle. It used to be lost to the page.
+6. After a listing switch run to its end by `⏭`, the result mark comes about one frame after the last step. This was
+   traced in the code, not measured.
+7. A view switched to another listing and back before the switch is done keeps its step.
+8. A long listing comes about 0.3 s after the pick in a view at rest, which waits out the 250 ms.
+9. The old listing stays through an edit made right after a switch, and an arm64 one stays after a pick of x86-64 until
+   the new run's first frames.
+10. A refusal does not blink at a switch.
+11. `⏭` during a compile, just after a pick of arm64, does nothing, as the step buttons are off from the pick. The old
+    listing used to run to its end, and the focus went to another control. It now stays on the pick.
+12. In Stage, "one step back" is still taken about 0.1 s after a pick of another listing of a long program, and the
+    focus ends on "one step forward". The button used to be off by then, and the focus stayed on the picker.
+13. A pause about 60 ms after a pick of another listing during play stops about one step earlier than it did.
+14. After an edit, a clif or asm view that is closed or changed to another kind while the program compiles leaves its
+    entry on the results line until the new results. The entry used to go before them, by 0.8 to 3.5 s where the kind
+    was changed.
+
+##### WHAT COMPARING THE TWO PAGES FOUND
+
+A script drove the page of `d1e3cf61` and this branch's through the same 209 scenarios in headless Chrome, with the
+worker's replies as they came and, for all but one, held back 120 ms. A recorder in the page noted each painted frame
+that changed. The branch's tests were green, and this found faults they had not:
+
+- **A press just after a switch was lost.** `⏵` and then pause, or `⏭` and then stop, acted on the run being left. From
+  arm64 back to x86-64 there was no step button to press.
+- **The results line gave the old listing's end as the new one's.** An entry also left the line early when a view changed
+  its kind during a compile.
+- **After a pick of arm64, `⏵` and `⏭` were still taken,** and the focus then went to another control.
+- **The Stage's step bar stayed on another view** after a pick of x86-64 from arm64.
+
+A second comparison, of `653eca81` and this branch at `521c74fd` over 300 scenarios, found one more: a switch waited
+until the run being left was recorded, on a long program up to 3.3 s in the quietest runs and 9.9 s on a loaded machine.
+The new run now goes first.
+
+Each is fixed, and has a test that failed before the fix. A third comparison, of `03b3222d` and `1c435345` over 327
+scenarios, found that a switch no longer waits for the run being left: on a long program, there and back within a
+second, the new listing comes about 0.28 s after the pick. It found nothing new. What else the three found is among the
+fourteen differences or in the markup alone, but for one: in Stage, `⏵` just after going from arm64 to x86-64 was taken
+on this branch alone in the second, and as often on `main` in the third.
+
+##### CHECKS
+
+- **At `1c435345`:** the typecheck, the node project, 109 files and 2,840 tests, and
+  all of `browser`, `browser-scrollbars` and `browser-timing` in Chromium, 285 files and 2,884 tests, two of them cases
+  that are meant to fail.
+- **After the last rebase,** with the six packages built again: the typecheck, the node project, 109 files and 2,840
+  tests, and in Chromium 39 files and 424 tests. Those are every `clif-*` file, `asm-link.test.ts`, `cut-text.test.ts`
+  and the other browser tests this branch changes, but for the probe `record-cost.test.ts`. A clif listing is shorter
+  there, so `clif-switch.test.ts` and `clif-switch-hold.test.ts` have new row counts, and two cases check that the
+  listing was scrolled. In `tm-pointer.test.ts` each of the three hooks that step into `cmpeq` has a limit of 60 s, as
+  a third of the clicks can outlast a hook's default 30 s on the slower CI runner.
+- **Broken on purpose,** each alone and then restored: 19 changes to `view-legs.ts` as it was first committed each
+  failed a test, and eight of nine to the budget's code. The ninth, the budget a `leg-ready` sets, failed none and got a
+  test.
+- **One test of the plan was left out,** Task 2's `a result that comes during the hold keeps each held leg's own part`.
+  `withKeptParts` takes no part from another program, and an edit's first result comes before the clif and asm runs
+  start, so their entries go and come back at an edit. `main` did the same.
+
+##### WHAT IS LEFT
+
+- **The flags box** is the next PR, with a flags line for each view.
+- **What the box must settle first.** With today's pickers all views of a kind leave a run together and for the same one.
+  With a line each they need not, and then:
+  - a `⏵` or `⏭` that ends a wait pauses or stops the new run, if that already goes on in another view;
+  - `pressed` ends the wait of every view that waits for the run, and views that leave one run for different ones share
+    a single waiting `⏭`;
+  - a pick of arm64 in one view takes back the `⏵` or `⏭` of another that waits to leave the same run;
+  - `shownKey` and `keyFor` in `main.ts` take a leg, not a view, so a new view would start on whichever run of its leg
+    is found first. `sharePayload` asks `shownKey` whether a step is the chosen run's, and could leave that step out;
+  - the `asm-load` arm of `replies.ts` compares every asm run and view with the one key `asm.wanted()` gives. With an
+    arm64 and an x86-64 view, both would hear of a load of one target, or neither;
+  - while a view plays a run that is still in its first fill, a run of the same kind asked for since gets all of its
+    first fill before it (`sooner` in `streams.ts`). The play stops at the newest step it has, for seconds on a long
+    program. Proposed: where both have had a turn, `sooner` asks which of them plays before it asks which came last;
+  - a clif or asm run of a compile that has no chunk yet, when another of its kind is asked for, waits for all of that
+    one's fill, since `unserved` is never true of it. Until then its view keeps the rows of the program before the edit.
+    Open is whether its first chunk should go before the rest of that fill;
+  - an rxm or tm run asked for with no compile, while a compile's runs still fill, does not wait for their `result`, as
+    a clif or asm run does (`onEnsureLeg`). The first `result` is then its own and gives as unfinished each of the
+    compile's runs that still fills, which the compile's `result` puts right. Proposed: a fill of `fresh` that ends
+    while `build`'s is open owes no `result`, as `countDeclined` posts none then;
+  - `onCompile` and `onEnsureLeg` in `session-worker.ts` skip a flags line that does not parse and post nothing. The
+    page's own check of a line is the only guard: a view that asked for such a run would stay on its old one for good.
+- **`compiledKeys` in `main.ts` changes only when a compile is answered.** A PR that changes the results line's own rxm or
+  TM run with no compile must update it.
+- **A run whose budget holds about one chunk of its frames** can record past its first fill, by up to a quarter of that
+  budget and a frame. That takes many runs, or large frames. It still opens on step 0.
+- **rxm and clif histories can hold more heap than they are charged,** 1.66 and 1.25 times at `-O2` on a loop of 2,000
+  calls. The cause is not known. It is older than this branch.
+- **What the memory outside the histories is that comes with a binary or unary TM** is to be found in the next PR,
+  before the flags box ships. No history budget reaches it. `map-fold.rxml` held 321.62 MB with three such TMs beside a
+  symbolic one, 204.34 of it outside. The heap with a symbolic and a binary TM side by side, which today's page cannot
+  have, Davey accepted on 2026-12-25, as measured.

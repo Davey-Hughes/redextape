@@ -58,6 +58,7 @@ import { KEYMAP_LABEL, KEYMAP_MODES, parseKeymapMode, readFormatOnBlur, writeFor
 import { editorTab } from './editor-tab'
 import { DEFAULT_ENCODING, EXAMPLE_GROUPS, type Example, FIRST_LOAD, pickedProgram } from './examples'
 import {
+  asmTargetOfKey,
   DEFAULT_RXM_KEY,
   defaultAsmKey,
   defaultClifKey,
@@ -85,7 +86,6 @@ import {
   MAX_TREE_LEAVES,
   SOURCE_LEAF,
 } from './layout'
-import { LegSync } from './leg-sync'
 import { LEGS } from './legs'
 import { wireLinkClear } from './link-clear'
 import { createLinkWiring, LINK_KEY, type LinkWiring } from './link-wiring'
@@ -112,28 +112,15 @@ import type { PaneChoice } from './pane-chrome'
 import { type AddRefused, createPaneHost, type LayoutEvent } from './pane-host'
 import { createPanel } from './panel'
 import { PanelStack, type Shares } from './panel-stack'
-import { type LeafId, PaneCollection, type PaneKind, VIEW_NAME } from './panes'
+import { type LeafId, PaneCollection, type PaneEntry, type PaneKind, VIEW_NAME, type ViewKind } from './panes'
 import { forgetCopies, PROGRAM_STORAGE_KEY, parseProgram, type StoredProgram, serializeProgram } from './program-store'
-import type { ClifLoad, Leg, LegFrame, LegProgram, LegWant, Listing, McTarget, RunReply } from './protocol'
+import type { ClifLoad, Leg, LegProgram, Listing, McTarget, RunReply } from './protocol'
 import { HISTORY_BYTES } from './protocol'
-import { createReadout, type ProgramResult } from './readout'
-import { compiledTmKeyOf, createReplies, type UnseenViews } from './replies'
-import { partOf, withoutPart } from './results'
+import { createReadout, type ProgramResult, type ResultEntry, withoutGone } from './readout'
+import { createReplies, type UnseenViews } from './replies'
+import { isCounted } from './results'
 import { SessionClient } from './session-client'
-import {
-  createSession,
-  defaultLegKey,
-  freshLeg,
-  holdAsmLeg,
-  holdClifLeg,
-  isLegHeld,
-  type LegState,
-  legControlState,
-  rekeyLeg,
-  rewindLeg,
-  type Session,
-  startRun,
-} from './sessions'
+import { createSession, freshLeg, isLegHeld, legControlState, type Session, startRun } from './sessions'
 import { decodeLink, isLink, type OpenedLink, openedAlone, type SharePayload } from './share-link'
 import { createShare } from './share-popover'
 import { LinkPositions, shortNotice, viewedShorts } from './share-positions'
@@ -159,6 +146,7 @@ import { assertTokenClasses } from './types'
 import { createUnsaved, refusalOf } from './unsaved'
 import { sourceViewHeader, viewMenu } from './view-header'
 import { HINT_ROWS, HINT_SENTENCE, type ViewKeyAction, wireViewKeys } from './view-keys'
+import { createViewLegs, isBlank, type ViewWant } from './view-legs'
 import {
   type DisplayLeg,
   defaultFocus,
@@ -769,22 +757,46 @@ async function main(): Promise<EditorView> {
    * an undo replaces it with the program they put in, and a compile reads it when it posts, as it reads the encoding.
    */
   let fieldWidth: number | null = loaded.width
-  /** The key the program's TM leg was last compiled under, declined or not: each `compiled` reply's own. */
-  let compiledTmKey: LegKey = defaultTmKey(programEncoding, fieldWidth)
   /**
    * The listing every CLIF view shows: the program's, as its field width is. A CLIF view's switch sets it, and a pick,
    * a link or an undo replaces it with the program they put in.
    */
   let clifListing: Listing = loaded.listing
   let asmConfig: AsmConfig = { emitter: 'clif', target: loaded.asmTarget, listing: loaded.asmListing }
+  /** The run a view of `kind` is to show: the program has one of each kind. */
+  const chosen = (kind: ViewKind): { readonly key: LegKey; readonly flags: string } => {
+    switch (kind) {
+      case 'lambda':
+        return { key: LAMBDA_KEY, flags: '' }
+      case 'rxm':
+      case 'llvm':
+        return { key: DEFAULT_RXM_KEY, flags: '' }
+      case 'tm':
+        return {
+          key: defaultTmKey(programEncoding, fieldWidth),
+          flags: flagsLineForTm(programEncoding, fieldWidth),
+        }
+      case 'clif':
+        return { key: defaultClifKey(clifListing), flags: flagsLineForClif(clifListing) }
+      case 'asm':
+        return { key: defaultAsmKey(asmConfig), flags: flagsLineForAsm(asmConfig) }
+    }
+  }
+  /** The results line's own runs, as the last compile posted names them, which the next `compiled` answers. */
+  let postedKeys = { rxm: chosen('rxm').key, tm: chosen('tm').key }
+  /** Those of the last compile answered, whether or not the program can run them. */
+  let compiledKeys = postedKeys
+  /** What the views and the results line are to show, as `view-legs.ts` takes it. */
+  const viewWants = (): readonly ViewWant[] => [
+    { id: 'rxm', kind: 'rxm', ...chosen('rxm') },
+    { id: 'tm', kind: 'tm', ...chosen('tm') },
+    ...leaves(tree).flatMap(({ id, pane }) => (pane === 'source' ? [] : [{ id, kind: pane, ...chosen(pane) }])),
+  ]
   /**
-   * The listing the session worker records the CLIF leg for: `clifListing` while the tree in force shows a CLIF view,
-   * `null` while it shows none. **THE TREE IN FORCE**, so a CLIF view on a Stage tab not selected counts and one parked
-   * by another arrangement does not: the leg records only for a view the page holds.
+   * The views of the tree in force: one on a Stage tab not selected counts and one parked by another arrangement does
+   * not, since a leg records only for a view the page holds.
    */
-  const clifWanted = (): Listing | null => (combinationOf(tree).includes('clif') ? clifListing : null)
-  /** Current leg-wide asm config while an asm view is in the active tree, else `null`. */
-  const asmWanted = (): AsmConfig | null => (combinationOf(tree).includes('asm') ? asmConfig : null)
+  const arrangedViews = (): PaneEntry<ViewKind>[] => panes.all().filter((p) => arranged(p.id))
   /** Where the `pkg-clif` load stands, which a CLIF view says while it has no listing. */
   let clifLoadState: ClifLoad = 'idle'
   /** Per-target package load state (`x86-64` includes Blink; `arm64` never loads Blink). */
@@ -792,31 +804,6 @@ async function main(): Promise<EditorView> {
     'x86-64': { state: 'idle', error: null },
     arm64: { state: 'idle', error: null },
   }
-  const clifWantMap = (listing: Listing | null): ReadonlyMap<LegKey, LegWant> =>
-    listing === null
-      ? new Map()
-      : new Map([[defaultClifKey(listing), { view: 'clif', flags: flagsLineForClif(listing) }]])
-  const asmWantMap = (config: AsmConfig | null): ReadonlyMap<LegKey, LegWant> =>
-    config === null
-      ? new Map()
-      : new Map([
-          [
-            defaultAsmKey(config),
-            {
-              view: 'asm',
-              flags: flagsLineForAsm(config),
-              ...(config.emitter === 'clif' ? {} : { emitter: config.emitter }),
-            },
-          ],
-        ])
-  /** The legs a compile posted now builds, each under its key. */
-  const legWantsNow = (): ReadonlyMap<LegKey, LegWant> =>
-    new Map<LegKey, LegWant>([
-      [DEFAULT_RXM_KEY, { view: 'rxm', flags: '' }],
-      [defaultTmKey(programEncoding, fieldWidth), { view: 'tm', flags: flagsLineForTm(programEncoding, fieldWidth) }],
-      ...clifWantMap(clifWanted()),
-      ...asmWantMap(asmWanted()),
-    ])
   const askedLlvmKeys = new Set<LegKey>()
   const cachedLlvmKeys = new Set<LegKey>()
   const dropUnusedLlvm = (): void => {
@@ -826,6 +813,12 @@ async function main(): Promise<EditorView> {
       const key = p.slot.rxmKey ?? DEFAULT_RXM_KEY
       allPaneKeys.add(key)
       if (arranged(p.id)) arrangedKeys.add(key)
+    }
+    // A view that waits to go to another run has asked for its IR already.
+    for (const { kind, key } of viewWants()) {
+      if (kind !== 'llvm') continue
+      allPaneKeys.add(key)
+      arrangedKeys.add(key)
     }
     for (const key of [...askedLlvmKeys]) {
       if (arrangedKeys.has(key)) continue
@@ -869,7 +862,7 @@ async function main(): Promise<EditorView> {
     const failed = clifLoadState === 'failed'
     clifLoadState = 'loading'
     session.client.clifLoad()
-    if (failed) clifSync.retry()
+    if (failed) viewLegs.retry('clif')
     draw()
   }
 
@@ -881,7 +874,7 @@ async function main(): Promise<EditorView> {
     asmLoadState[target] = { state: 'loading', error: null }
     if (target === asmConfig.target) syncOpenAsmPanes()
     session.client.asmLoad(target)
-    if (failed && target === asmConfig.target) asmSync.retry()
+    if (failed && target === asmConfig.target) viewLegs.retry('asm')
     draw()
   }
 
@@ -899,6 +892,13 @@ async function main(): Promise<EditorView> {
    */
   let draw: () => void
   let linkWiring: LinkWiring
+  /**
+   * Whether the page is taking a reply, and whether a draw was asked for meanwhile. **ONE DRAW, ONCE `viewLegs` HAS
+   * HEARD IT TOO**: `replies` empties a run the views are about to leave, and drawn then, a step button would be
+   * disabled for that draw and lose the focus.
+   */
+  let taking = false
+  let drawOwed = false
 
   /**
    * THE PROGRAM'S LAST RESULT (Plan 7 part 2 spec §9) — stored by `replies.ts`'s `setProgram`, rendered by
@@ -927,18 +927,21 @@ async function main(): Promise<EditorView> {
     new SessionClient(
       worker,
       (reply: RunReply) => {
-        if (reply.kind === 'compiled') {
-          const nextTmKey = compiledTmKeyOf(reply)
-          if (nextTmKey !== undefined && nextTmKey !== compiledTmKey) {
-            session.dropLeg(compiledTmKey)
-            compiledTmKey = nextTmKey
-            session.ensureLeg(compiledTmKey)
-            for (const p of panes.of('tm')) p.slot.setKey(compiledTmKey)
-          }
+        if (reply.kind === 'compiled') compiledKeys = postedKeys
+        if (reply.kind === 'compiled' || reply.kind === 'no-session' || reply.kind === 'worker-error') {
+          // A view parked by another arrangement has no leg to be told by, so it is seeded anew when it comes back.
+          for (const p of panes.all()) if (!arranged(p.id)) unseen.add(p.pane)
         }
+        taking = true
+        try {
+          replies.onReply(reply)
+          viewLegs.heard(reply)
+        } finally {
+          taking = false
+        }
+        if (drawOwed) draw()
         // A LINK'S POSITIONS HEAR EACH REPLY AFTER THE APP HAS TAKEN IT IN, so a frames reply's frames are in their
         // ring.
-        replies.onReply(reply)
         positions.onReply(reply)
       },
       () => draw(),
@@ -948,19 +951,25 @@ async function main(): Promise<EditorView> {
       bytes: HISTORY_BYTES,
       legs: [
         [LAMBDA_KEY, freshLeg('lambda', HISTORY_BYTES, { available: false, reason: '' })],
-        [DEFAULT_RXM_KEY, freshLeg('rxm', HISTORY_BYTES, { available: false, reason: '' })],
-        [compiledTmKey, freshLeg('tm', HISTORY_BYTES, { available: false, reason: '' })],
-        [defaultClifKey(clifListing), freshLeg('clif', HISTORY_BYTES, { available: false, reason: '' })],
-        [defaultAsmKey(asmConfig), freshLeg('asm', HISTORY_BYTES, { available: false, reason: '' })],
+        [compiledKeys.rxm, freshLeg('rxm', HISTORY_BYTES, { available: false, reason: '' })],
+        [compiledKeys.tm, freshLeg('tm', HISTORY_BYTES, { available: false, reason: '' })],
       ],
     },
   )
-  const currentLegKey = (leg: Leg): LegKey => {
-    if (leg === 'tm') return compiledTmKey
-    for (const key of session.legs.keys()) {
-      if (legOfKey(key) === leg) return key
-    }
-    return defaultLegKey(leg)
+  /** The key the arranged views of `leg` show, or `null` where none does. **THEY SHOW ONE RUN**, as they want one. */
+  const shownKey = (leg: Leg): LegKey | null => {
+    const keys = arrangedViews().flatMap(({ slot }) => (slot.leg === leg ? [slot.key] : []))
+    return keys.find((key) => !isBlank(session, key)) ?? keys[0] ?? null
+  }
+  /**
+   * The key a view of `leg` put on the page now starts on: what a view of it beside it shows, else a run the page still
+   * holds, which the views an opened link replaces were on, so that the new ones do not start empty.
+   */
+  const keyFor = (leg: Leg): LegKey => {
+    const has = (key: LegKey): boolean => legOfKey(key) === leg && !isBlank(session, key)
+    const beside = shownKey(leg)
+    if (beside !== null && has(beside)) return beside
+    return [...session.legs.keys()].find(has) ?? chosen(leg).key
   }
   /** Where the program's play heads are, which `draw()` reports and its worker hears through its client. */
   const heads = createHeadReporter({ post: (head) => session.client.head(head) })
@@ -970,12 +979,16 @@ async function main(): Promise<EditorView> {
   const trees = new LambdaTrees(session.client)
   /** `replies.ts`'s `UnseenViews`: views it adds, and `draw()` seeds and removes. */
   const unseen: UnseenViews = new WeakSet()
+  /** The runs the results line has an entry for, as of the last `forgetParts`. */
+  let resultEntries: readonly ResultEntry[] = []
   /**
-   * Take `kind`'s part out of the stored result: the stepper it was read off is gone, and the readout gives the leg rows
-   * only while one is built (`results.ts`'s `clifResultRows`).
+   * Take each run let go of out of the stored result, and hold what it says of each being left (`withoutGone`). **THE
+   * ENTRIES IT GOES BY ARE THE READOUT'S TOO**: all that counts no longer after it is a run whose hold ended with no
+   * counted part of its own, and the readout has no rows for one of those.
    */
-  const forgetPart = (kind: 'clif' | 'asm'): void => {
-    if (program?.kind === 'result') program = { ...program, legs: withoutPart(program.legs, kind) }
+  const forgetParts = (): void => {
+    resultEntries = viewLegs.entries((key) => isCounted(program, key))
+    program = withoutGone(program, session.legs, resultEntries)
   }
   const syncOpenAsmPanes = (): void => {
     const load = asmLoadState[asmConfig.target]
@@ -985,86 +998,6 @@ async function main(): Promise<EditorView> {
       pane.setLoad(load.state, load.error)
     }
   }
-  /**
-   * Ask the session worker for `kind`'s leg under `key`, as that kind's `LegSync` (`leg-sync.ts`) says. **EACH REQUEST
-   * RAISES THE LEG'S EPOCH**, the one a rewind raises, so rewinds and requests count in one sequence, as the worker
-   * counts them, and frames of the recording a request replaces are dropped by their epoch.
-   */
-  const syncLeg = (kind: 'clif' | 'asm', key: LegKey, want: LegWant): void => {
-    const existingKey = currentLegKey(kind)
-    const leg = session.leg(existingKey)
-    if (kind === 'clif') {
-      // **ONE THAT ASKS FOR A LISTING KEEPS ALL THREE ON THE PAGE**: the leg and its listing until the new listing's
-      // first frames replace them in one draw (`ClifHold`), the CLIF part until the new stepper's `result` or a
-      // reason (`absent`), and through the hold against a result of another request (`ClifHold.part`). Emptied at
-      // the press, a CLIF view would draw the old rows bare, then the new rows before their step 0, and the readout
-      // would lose its CLIF rows and get them back, moving the views.
-      holdClifLeg(
-        leg as LegState<LegFrame['clif']>,
-        program?.kind === 'result' ? { gen: program.gen, clif: partOf(program.legs, 'clif') } : undefined,
-      )
-      if (leg.hist.length === 0) rekeyLeg(session, panes, 'clif', existingKey, key)
-    } else {
-      const keepHold = asmConfig.target === 'x86-64' && asmConfig.emitter === 'clif' && leg.hist.length > 0
-      if (keepHold) {
-        holdAsmLeg(
-          leg as LegState<LegFrame['asm']>,
-          program?.kind === 'result' ? { gen: program.gen, asm: partOf(program.legs, 'asm') } : undefined,
-        )
-      } else {
-        // Clear stale target listings, execution frames, and readout cleanly on an arm64 switch or a fresh load.
-        rewindLeg(leg)
-        leg.playing = false
-        session.programs.set(existingKey, null)
-        forgetPart('asm')
-        rekeyLeg(session, panes, 'asm', existingKey, key)
-        for (const e of panes.of('asm')) (e.pane as AsmPane).setProgram(null)
-      }
-    }
-    session.client.ensureLeg(want, leg.epoch)
-    draw()
-  }
-
-  /**
-   * Tell the session worker to drop `kind`'s leg under `key`, as that kind's `LegSync` says. **WITH NO LISTING TO
-   * HOLD FOR, IT EMPTIES THE LEG**, its listing and the stored result's part, as the worker's own `posted` does: a
-   * hidden view keeps no history. **AND IT STOPS PLAY**, which a rewind leaves on, so that the view comes back paused
-   * at step 0 (hidden-recording spec §11, call 18).
-   */
-  const dropSyncedLeg = (kind: 'clif' | 'asm', key: LegKey): void => {
-    const legKey = session.legs.has(key) ? key : currentLegKey(kind)
-    const leg = session.leg(legKey)
-    // **A LISTING CHOSEN KEEPS WHAT THE PAGE SHOWS, FOR `syncLeg` TO HOLD**: the listing, the readout's part and play. On
-    // the CLIF leg that is so with the ring empty too, as a rewind leaves it until its first frames.
-    const keepHold =
-      kind === 'clif'
-        ? clifWanted() !== null
-        : asmWanted() !== null && asmConfig.target === 'x86-64' && asmConfig.emitter === 'clif' && leg.hist.length > 0
-    if (!keepHold) {
-      rewindLeg(leg)
-      leg.playing = false
-      session.programs.set(legKey, null)
-      forgetPart(kind)
-      if (kind === 'asm') for (const e of panes.of('asm')) (e.pane as AsmPane).setProgram(null)
-    }
-    session.client.dropLeg(key)
-    draw()
-  }
-
-  const wantEqual = (a: LegWant, b: LegWant): boolean =>
-    a.view === b.view && a.flags === b.flags && a.emitter === b.emitter
-
-  const clifSync = new LegSync<LegWant>({
-    ensure: (key, want) => syncLeg('clif', key, want),
-    drop: (key) => dropSyncedLeg('clif', key),
-    equal: wantEqual,
-  })
-
-  const asmSync = new LegSync<LegWant>({
-    ensure: (key, want) => syncLeg('asm', key, want),
-    drop: (key) => dropSyncedLeg('asm', key),
-    equal: wantEqual,
-  })
 
   /**
    * TRANSPORT, BEFORE ANY PANE — its `events(...)` is what each pane is constructed with, so it has
@@ -1096,9 +1029,15 @@ async function main(): Promise<EditorView> {
     },
     clifLoad: {
       state: () => clifLoadState,
-      retry: () => clifSync.retry(),
+      retry: () => {
+        viewLegs.retry('clif')
+        draw()
+      },
     },
     llvm: llvmIr,
+    flagsOf: (key) => viewLegs.flagsOf(key),
+    leaving: (slot) => viewLegs.nextOf(slot) !== slot.key,
+    pressed: (slot) => viewLegs.pressed(slot),
     // `choose` IS A THUNK over `chooseClifListing`, for `fieldWidth`'s reason.
     clifListing: {
       current: () => clifListing,
@@ -1117,6 +1056,23 @@ async function main(): Promise<EditorView> {
    * read it live, which is what makes them tolerant of it being empty at construction time.
    */
   const panes = new PaneCollection()
+
+  /** The program's legs as the views want them: every leg but λ's is asked for, moved to and dropped here. */
+  const viewLegs = createViewLegs({
+    session,
+    wants: viewWants,
+    shown: arrangedViews,
+    llvm: llvmIr,
+    links: () => linkWiring.index,
+    linkSteps: () => positions,
+    play: transport.toggle,
+    heads: headsNow,
+    moved: (views) => {
+      for (const { pane } of views) unseen.add(pane)
+      dropUnusedLlvm()
+      draw()
+    },
+  })
 
   /**
    * THE SOURCE PANE'S HOST, PRE-SEEDED RATHER THAN LEFT TO `hostFor`'s GENERIC BRANCH. `#editor` is the
@@ -1487,9 +1443,15 @@ async function main(): Promise<EditorView> {
     liveLeaves: () => liveLeaves(tree, ws.arrangements),
     applied: () => {
       viewsToggles.sync(combinationOf(tree), viewsOfKind)
-      // **THE CLIF, ASM, AND LLVM LEGS FOLLOW THE TREE**, so views shown or hidden by any route notify the worker here.
-      clifSync.want(clifWantMap(clifWanted()))
-      asmSync.want(asmWantMap(asmWanted()))
+      // A view back from another arrangement can be on a run dropped since: it starts where one built now would. A CLIF
+      // view keeps the rows it has until a listing comes, and any other is seeded anew.
+      for (const { slot, pane } of arrangedViews()) {
+        if (!isBlank(session, slot.key)) continue
+        slot.setKey(keyFor(slot.leg))
+        if (slot.leg !== 'clif' || !isBlank(session, slot.key)) unseen.add(pane)
+      }
+      // **THE LEGS FOLLOW THE TREE**, so views shown or hidden by any route are heard here.
+      viewLegs.reconcile()
       dropUnusedLlvm()
     },
     // NO EDITOR FORMATS AT THE BLUR THIS REBUILD SENDS IT (`focusKept`'s doc).
@@ -1530,7 +1492,7 @@ async function main(): Promise<EditorView> {
     draw: () => draw(),
     // THE SESSION QUESTIONS `pane-host.ts` ASKS, ANSWERED HERE BECAUSE THIS FILE IS WHERE THE SESSION IS.
     programOf: <K extends keyof LegProgram>(key: LegKey) => session.programOf<K>(key),
-    keyFor: currentLegKey,
+    keyFor,
     asmConfig: () => asmConfig,
     asmLoad: (target) => asmLoadState[target],
     llvmAnswerOf: (rxmKey: LegKey) => llvmIr.shown(rxmKey),
@@ -1825,6 +1787,10 @@ async function main(): Promise<EditorView> {
    */
   let lastSteppable: LeafId | null = null
   const barTargetNow = (): BarTarget | null => {
+    // By the target of the run an asm view is to show, not by the listing it still shows: passed over while an arm64
+    // listing goes, it would no longer be the last that could step, and the bar would stay with another view.
+    const steps = ({ kind, slot }: PaneEntry<ViewKind>): boolean =>
+      kind !== 'asm' || asmTargetOfKey(viewLegs.nextOf(slot)) === 'x86-64'
     // EVERY PANE IS STEPPABLE: the source LEAF has no `PaneEntry` at all (`draw.ts`'s readout block says
     // so from the other side), so this list is already "every λ, rxm or TM view in the layout" — in Stage,
     // views off the page too. That is Plan 7 part 2 spec §8's rule, not an oversight: with the focused view
@@ -1836,7 +1802,7 @@ async function main(): Promise<EditorView> {
       focusedLeaf(),
       panes
         .all()
-        .filter((p) => arranged(p.id) && !(p.kind === 'asm' && asmConfig.target !== 'x86-64'))
+        .filter((p) => arranged(p.id) && steps(p))
         .map((p) => p.id),
       lastSteppable,
     )
@@ -2016,9 +1982,10 @@ async function main(): Promise<EditorView> {
    * would repeat the legs already named.
    */
   const positions = new LinkPositions({
-    legOf: (leg) => session.leg(currentLegKey(leg)),
+    keyOf: (leg) => chosen(leg).key,
+    legOf: (leg) => session.legs.get(chosen(leg).key),
     run: (leg, to) => {
-      const key = currentLegKey(leg)
+      const { key } = chosen(leg)
       startRun(session.leg(key), key, session.client, to, headsNow)
     },
     awaitingRun: () => session.client.awaitingRun,
@@ -2065,9 +2032,9 @@ async function main(): Promise<EditorView> {
 
   /**
    * A LISTING CHOSEN IN A CLIF VIEW IS THE PROGRAM'S, as a width is, so it is stored with the program, and the draw
-   * shows it in every CLIF view. **IT RECOMPILES NOTHING**: no other leg's run depends on it, so `clifSync` asks the
-   * session worker for the CLIF leg alone, recorded again from step 0 under a new epoch (CLIF view design §6, *The
-   * switch*). It ends a pick's and a link's notice as a width chosen does: their undo puts back the listing they
+   * shows it in every CLIF view. **IT RECOMPILES NOTHING**: no other leg's run depends on it, so `viewLegs` asks the
+   * session worker for that listing's leg alone, and the views go to it once it has something to show (CLIF view design
+   * §6, *The switch*). It ends a pick's and a link's notice as a width chosen does: their undo puts back the listing they
    * replaced.
    */
   const chooseClifListing = (listing: Listing): void => {
@@ -2085,26 +2052,16 @@ async function main(): Promise<EditorView> {
       asmTarget: asmConfig.target,
       asmListing: asmConfig.listing,
     })
-    // **A LINK'S CLIF POSITION GOES**, held for the link's compile or pending on the leg: it is a step of the run of
-    // the listing it was made in, and the share link's reader drops one whose listing it cannot run for the same
-    // reason. **AFTER THE REQUEST, WHICH DRAWS**: the leg still has the position in that draw and the hold says it from
-    // the next, so no draw writes the step line without it. One that did would re-wrap the line and write the
-    // listing's scroll for a box the next draw takes back, and a scroll written away and back does not return to the
-    // same fraction of a pixel in every browser.
-    const leg = session.leg<'clif'>(currentLegKey('clif'))
-    const going = leg.pending
-    clifSync.want(clifWantMap(clifWanted()))
+    // **A LINK'S CLIF POSITION GOES**, held for the link's compile: it is a step of the run of the listing it was made
+    // in, and the share link's reader drops one whose listing it cannot run for the same reason.
     positions.forget('clif')
-    // **THE STEP LINE GOES ON SAYING WHERE THE LINK WAS TAKING THE LEG WHILE THE CHOICE HOLDS IT**
-    // (`ClifHold.linkStep`), until the new listing's frames replace the line: said no longer at the press, the line
-    // would change, and could re-wrap and move the rows, a frame or more before the view does.
-    if (going !== undefined && leg.clifHold !== undefined) leg.clifHold.linkStep = going
+    viewLegs.reconcile()
     draw()
   }
 
   /**
-   * Switch the leg-wide asm config (`target` / `listing` / `emitter`) without recompiling other legs, persisting it
-   * independently of `clifListing` and holding existing x86-64 frames across x86-64 listing changes.
+   * Switch the leg-wide asm config (`target` / `listing`) without recompiling other legs, persisting it independently of
+   * `clifListing`. The pickers name it at once, over the run the views show until the new one is ready.
    */
   const chooseAsmConfig = (next: AsmConfig): void => {
     if (asmConfigEqual(next, asmConfig)) return
@@ -2121,12 +2078,9 @@ async function main(): Promise<EditorView> {
       asmTarget: next.target,
       asmListing: next.listing,
     })
-    const leg = session.leg<'asm'>(currentLegKey('asm'))
-    const going = leg.pending
     syncOpenAsmPanes()
-    asmSync.want(asmWantMap(asmWanted()))
     positions.forget('asm')
-    if (going !== undefined && leg.asmHold !== undefined) leg.asmHold.linkStep = going
+    viewLegs.reconcile()
     draw()
   }
 
@@ -2206,10 +2160,12 @@ async function main(): Promise<EditorView> {
     const steps: { [L in Leg]?: number } = { ...positions.pendingFor(client.gen) }
     if (!client.awaitingRun) {
       for (const leg of LEGS) {
-        // NOT A HELD RING'S (`ClifHold` / `AsmHold`): its frames are of the listing the program has just left.
-        const legState = session.leg(currentLegKey(leg))
-        if (steps[leg] === undefined && legState.hist.length > 0 && !isLegHeld(legState))
-          steps[leg] = legState.hist.currentStep
+        // OF THE RUN CHOSEN, AND ONLY ONCE ITS VIEWS SHOW IT: until then what they show is a step of another run, and
+        // the one chosen is still at step 0. A held ring's frames (`ClifHold` / `AsmHold`) are the last program's.
+        const { key } = chosen(leg)
+        const state = session.legs.get(key)
+        if (steps[leg] !== undefined || state === undefined || state.hist.length === 0 || isLegHeld(state)) continue
+        if ((shownKey(leg) ?? key) === key) steps[leg] = state.hist.currentStep
       }
     }
     return {
@@ -2432,7 +2388,7 @@ async function main(): Promise<EditorView> {
   // (`kind === 'source' && hasSource(root)`), asked here so the split menu never offers what that call
   // would throw on; `layout.ts` keeps its own copy private because a tree operation must enforce its
   // invariant whatever the UI believes.
-  draw = createDraw({
+  const drawPage = createDraw({
     view: () => view,
     session,
     panes,
@@ -2443,15 +2399,25 @@ async function main(): Promise<EditorView> {
     leaves: () => leaves(tree).length,
     sourceAvailable: () => !leaves(tree).some((l) => l.pane === 'source'),
     arranged,
-    // THE READOUT'S INPUTS (spec §9) — the program's stored result.
+    // THE READOUT'S INPUTS (spec §9) — the program's stored result, and the runs it is to describe.
     readout,
     program: () => program,
-    compiledTmKey: () => compiledTmKey,
+    entries: () => resultEntries,
+    resultsKey: (leg) => compiledKeys[leg],
     stepsInView: () => ws.switches.steps === 'view',
     stage: () => ws.switches.views === 'stage',
     stepBar,
     heads,
   })
+  draw = () => {
+    drawOwed = taking
+    if (taking) return
+    // HERE, SINCE A DRAW FOLLOWS EVERY WAY THE PAGE LETS A RUN GO: a reply, a choice, a view closed, or the timer that
+    // moves a view (`SETTLE_MS`), after which no reply need come. **AND EACH CHOICE BEFORE THE NEXT `result`**, which
+    // would else change what the line says of the run being left.
+    forgetParts()
+    drawPage()
+  }
 
   /**
    * THE DEBOUNCE PIPELINE — `compile.ts`'s own doc has the case for `schedule`'s dependencies and for
@@ -2465,20 +2431,10 @@ async function main(): Promise<EditorView> {
     results,
     language: () => programLanguage,
     currying: curryingNow,
-    legs: legWantsNow,
-    syncs: [
-      {
-        scheduled: () => {
-          clifSync.scheduled()
-          asmSync.scheduled()
-        },
-        ran: (legs) => {
-          const ofKind = (kind: Leg) => new Map([...legs].filter(([key]) => legOfKey(key) === kind))
-          clifSync.ran(ofKind('clif'))
-          asmSync.ran(ofKind('asm'))
-        },
-      },
-    ],
+    legs: () => {
+      postedKeys = { rxm: chosen('rxm').key, tm: chosen('tm').key }
+      return viewLegs.compileWants()
+    },
     persist: (text) =>
       writeProgramStorage({
         text,
@@ -2517,21 +2473,18 @@ async function main(): Promise<EditorView> {
     setProgram: (r: ProgramResult) => {
       program = r
     },
+    program: () => program,
+    entries: (has) => viewLegs.entries(has),
     clif: {
       loaded: (state) => {
         clifLoadState = state
       },
-      settled: () => clifSync.settled(),
-      absent: () => forgetPart('clif'),
     },
     asm: {
       loaded: (target, state, error) => {
         asmLoadState[target] = { state, error }
       },
-      settled: () => asmSync.settled(),
-      absent: () => forgetPart('asm'),
-      target: () => asmConfig.target,
-      wanted: () => asmWanted() !== null,
+      wanted: () => (combinationOf(tree).includes('asm') ? chosen('asm').key : null),
     },
     llvm: llvmIr,
     heads,

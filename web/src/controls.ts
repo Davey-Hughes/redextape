@@ -30,7 +30,7 @@ export type LegView = {
   rewinding: boolean
   /** Whether `▶` pressed at the frontier owes the leg a step the next frame pays — `History.stepOwed`. */
   stepOwed: boolean
-  /** Whether `⏭`'s run goes on, or waits for a held CLIF ring's hold to end — `LegState.running` or `runAfterHold`. */
+  /** Whether `⏭`'s run goes on, or waits to start — `LegState.running` or `runAfterMove`. */
   running: boolean
   /**
    * The run's length as compile found it (`LegState.total`), or `null`; for a run compile's cap stopped, the step it
@@ -150,6 +150,22 @@ function doneText(done: RecordEnd): string {
  */
 export function canRecordFurther(done: RecordEnd | null, awaitingRun: boolean): boolean {
   return !awaitingRun && done === 'capped'
+}
+
+/** `c` with every step control off, and what its run is at as it was: the rows on screen are still that run's. */
+export function stepsOff(c: ControlState): ControlState {
+  return {
+    ...c,
+    canBack: false,
+    canForward: false,
+    canToNewest: false,
+    canPlay: false,
+    canRestart: false,
+    waiting: false,
+    running: false,
+    rewinding: false,
+    continueLabel: null,
+  }
 }
 
 export function controlState(v: LegView): ControlState {

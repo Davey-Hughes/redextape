@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { canRecordFurther, controlState } from '../../src/controls'
+import { canRecordFurther, controlState, stepsOff } from '../../src/controls'
 import type { RecordEnd } from '../../src/protocol'
 import { legView as view } from '../browser/harness'
 import { REMOVED_STEP_WORDS } from '../removed-wording'
@@ -362,6 +362,19 @@ describe('controlState', () => {
       rewinding: false,
       stepText: 'step 0 — recompiling',
     })
+  })
+})
+
+describe('stepsOff', () => {
+  it('turns every control off, and leaves what the run is at', () => {
+    for (const over of [{ done: 'capped' }, { playing: true }, { running: true }, { rewinding: true }] as const) {
+      const c = controlState(view({ length: 3, head: 1, ...over }))
+      const off = stepsOff(c)
+      const { canRestart, canBack, canForward, canToNewest, canPlay, waiting, running, rewinding, continueLabel } = off
+      expect([canRestart, canBack, canForward, canToNewest, canPlay, waiting, running, rewinding]).not.toContain(true)
+      expect(continueLabel).toBeNull()
+      expect([off.stepText, off.playing, off.recompiling]).toEqual([c.stepText, c.playing, c.recompiling])
+    }
   })
 })
 

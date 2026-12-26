@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { HEADER_ORDER, KIND_WORD } from '../../src/layout'
 import { inlineViewToggles } from '../../src/view-toggle-markup'
-import { SHELL, until, type Walk, walkInParts } from '../browser/harness'
+import { holdTimers, SHELL, until, type Walk, walkInParts } from '../browser/harness'
 
 describe('SHELL', () => {
   it('carries the elements the app mounts into', () => {
@@ -150,6 +150,29 @@ describe('until', () => {
       'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
         .length < 0
     await expect(until(predicate, undefined, 30, 5)).rejects.toThrow(/…`$/)
+  })
+})
+
+describe('holdTimers', () => {
+  it('fires each timer held but those the page cleared, whatever else it clears', () => {
+    vi.stubGlobal('window', globalThis)
+    onTestFinished(() => {
+      vi.unstubAllGlobals()
+    })
+    const [kept, cleared] = [vi.fn(), vi.fn()]
+    const fire = holdTimers(40)
+    let timers = { held: 0, fired: 0 }
+    try {
+      window.setTimeout(kept, 40)
+      window.clearTimeout(window.setTimeout(cleared, 40))
+      // What CodeMirror's hover clears when it has no timer.
+      window.clearTimeout(-1)
+      window.clearTimeout(undefined)
+    } finally {
+      timers = fire()
+    }
+    expect(timers).toEqual({ held: 2, fired: 1 })
+    expect([kept.mock.calls.length, cleared.mock.calls.length]).toEqual([1, 0])
   })
 })
 

@@ -16,7 +16,8 @@ import {
   formatRtTitle,
 } from './asm-view'
 import { watchIntent } from './clif-intent'
-import type { ControlState } from './controls'
+import { type ControlState, stepsOff } from './controls'
+import { handOff } from './focus-handoff'
 import type { LinkedPane } from './linked-legs'
 import { ListingPanel } from './listing-panel'
 import { appendTokens, rowName, tokenClass } from './listing-tokens'
@@ -209,7 +210,8 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
         ],
         current: () => asmDisplay(this.#display).syntax,
         pick: (v) => this.#setDisplay({ syntax: v === 'intel' ? 'intel' : 'att' }),
-        disabled: () => (this.#config.target !== 'x86-64' ? 'arm64 has one syntax' : null),
+        // Of the listing on screen, which is not the one the pickers name while that is on its way.
+        disabled: () => (this.#listed().target !== 'x86-64' ? 'arm64 has one syntax' : null),
       },
       'clif-listing-choice',
     )
@@ -292,6 +294,14 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
   setProgram(program: AsmCompiled | null, rxmReason = ''): void {
     this.#program = program
     this.#rxmReason = rxmReason
+    // A person can be standing on `follow` or the syntax switch, on over an x86-64 listing and off over an arm64 one, or
+    // below the listing, where the machine row and the boundaries go. **THE TWO ARE NAMED, NOT THEIR HEADER**: its
+    // maximise button works over either.
+    if (this.#listed().target !== 'x86-64') {
+      const row = this.#nonExecutable() ? [...this.#body.children].filter((el) => el !== this.#listing.panel.el) : []
+      handOff([this.#syntaxGroup.el, this.#listing.follow, ...row], [this.#listing.panel.toggle])
+    }
+    this.#syntaxGroup.sync()
     this.#shown =
       program !== null && program.kind === 'listing'
         ? (() => {
@@ -327,8 +337,14 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
   render(frame: AsmState | null, controls: ControlState, before: AsmState | null = null): void {
     this.#frame = frame
     this.#before = before
-    this.steps.update(controls)
+    // By the target chosen, not the listing on screen: with an arm64 one on its way, a press could lead nowhere.
+    this.steps.update(this.#config.target === 'x86-64' ? controls : stepsOff(controls))
     this.#draw()
+  }
+
+  /** What the listing on screen is of, or with none on screen, the one chosen. */
+  #listed(): AsmConfig {
+    return this.#program?.kind === 'listing' ? this.#program.config : this.#config
   }
 
   #nonExecutable(): boolean {

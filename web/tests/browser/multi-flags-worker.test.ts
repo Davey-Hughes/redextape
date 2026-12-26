@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import init, { parseFlags } from '../../../pkg/redextape_wasm.js'
 import { EXAMPLE_GROUPS, type Example } from '../../src/examples'
-import { LAMBDA_KEY, type LegKey } from '../../src/flag-keys'
+import { DEFAULT_RXM_KEY, LAMBDA_KEY, type LegKey, SYMBOLIC } from '../../src/flag-keys'
 import type { FramesReply, LambdaLeg, LegWant, RunReply, RunRequest, TmCompiled } from '../../src/protocol'
 import type { RxmProgram, TmProgram } from '../../src/types'
 import { LOOP, LOOP_SHORT } from './clif-fixture'
@@ -467,6 +467,198 @@ describe('multi-flag-set session worker', () => {
   )
 
   /**
+   * **A DECLINED LEG RECORDS NOTHING**, so no end of a recording brings the `result` that names it, which the page's
+   * results line waits for.
+   */
+  it.each([
+    ['rxm', `[${Array.from({ length: 2048 }, (_, i) => i).join(', ')}]`, { view: 'rxm', flags: '' }],
+    ['tm', 'let x = 200; x + 1', { view: 'tm', flags: '--encoding unary' }],
+  ] as const)(
+    'a_%s_leg_declined_when_asked_for_is_named_by_a_result_right_after',
+    async (_, src, want) => {
+      const { key } = await keyFor(want.view, want.flags)
+
+      const s = listenWorker()
+      try {
+        s.worker.postMessage({ kind: 'compile', gen: 1, src, legs: [] } satisfies RunRequest)
+        await s.wait('the build’s result', (rs) => ofKind(rs, 'result').length > 0)
+        const mark = s.replies.length
+        for (const epoch of [0, 1])
+          s.worker.postMessage({ kind: 'ensure-leg', gen: 1, want, epoch } satisfies RunRequest)
+        // Answered whatever the legs are: the λ leg declines the list, and says nothing to `flush`.
+        s.worker.postMessage({ kind: 'llvm', gen: 1, key: DEFAULT_RXM_KEY, flags: '--nope' } satisfies RunRequest)
+        await s.wait('the answer to the last request', (rs) => ofKind(rs, 'llvm').length > 0)
+        const heard = s.replies.slice(mark)
+        const ready = ofKind(heard, 'leg-ready')
+        expect(
+          ready.map((r) => [r.key, r.status.available]),
+          'precondition: declined',
+        ).toEqual([
+          [key, false],
+          [key, false],
+        ])
+        expect(heard.flatMap(({ kind }) => (kind === 'leg-ready' || kind === 'result' ? [kind] : []))).toEqual([
+          'leg-ready',
+          'result',
+          'leg-ready',
+          'result',
+        ])
+        expect(ofKind(heard, 'result').map((r) => r.legs[key])).toEqual(
+          ready.map(({ status }) => ({ status, value: null })),
+        )
+      } finally {
+        s.worker.terminate()
+      }
+    },
+    CASE_MS,
+  )
+
+  it(
+    'a_tm_leg_declined_before_the_first_result_is_named_by_that_one',
+    async () => {
+      const filling = { view: 'tm', flags: '--encoding binary' } as const
+      const declined = { view: 'tm', flags: '--encoding unary' } as const
+      const [fillingKey, key] = [(await keyFor('tm', filling.flags)).key, (await keyFor('tm', declined.flags)).key]
+
+      const s = listenWorker({ [fillingKey]: [{ kind: 'ensure-leg', gen: 1, want: declined, epoch: 0 }] })
+      try {
+        s.worker.postMessage({ kind: 'compile', gen: 1, src: LOOP, legs: [filling] } satisfies RunRequest)
+        await s.wait('the build’s result', (rs) => ofKind(rs, 'result').length > 0)
+        const [ready] = ofKind(s.replies, 'leg-ready')
+        expect([ready?.key, ready?.status.available], 'precondition: declined').toEqual([key, false])
+        const between = s.replies.slice(
+          s.replies.indexOf(ready as RunReply),
+          s.replies.findIndex((r) => r.kind === 'result'),
+        )
+        expect(framesFor(between, fillingKey).length, 'the build went on filling').toBeGreaterThan(0)
+        expect(ofKind(s.replies, 'result')[0]?.legs[key]?.status).toEqual(ready?.status)
+      } finally {
+        s.worker.terminate()
+      }
+    },
+    CASE_MS,
+  )
+
+  /**
+   * **A LINE THAT DOES NOT PARSE NAMES NO LEG**, so the worker says nothing of one, and every other leg goes on. An llvm
+   * view asks with a request of its own, which always gets an answer, since its view holds the last module until then.
+   */
+  it.each(['rxm', 'tm', 'clif', 'asm', 'llvm'] as const)(
+    'an ensure-leg whose flags do not parse leaves the session running: %s',
+    async (view) => {
+      const flags = '--nope'
+      const rxmO1 = (await keyFor('rxm', '-O1')).key
+
+      const s = listenWorker()
+      try {
+        s.worker.postMessage({ kind: 'compile', gen: 1, src: FACT_4, legs: [{ view: 'rxm', flags: '' }] } as RunRequest)
+        await s.wait('the compile', (rs) => ofKind(rs, 'result').length > 0)
+        const mark = s.replies.length
+        s.worker.postMessage(
+          view === 'llvm'
+            ? { kind: 'llvm', gen: 1, key: DEFAULT_RXM_KEY, flags }
+            : ({ kind: 'ensure-leg', gen: 1, want: { view, flags } } satisfies RunRequest),
+        )
+        s.worker.postMessage({ kind: 'ensure-leg', gen: 1, want: { view: 'rxm', flags: '-O1' } } satisfies RunRequest)
+        await s.wait('the leg asked for next', (rs) => framesFor(rs, rxmO1).some((c) => c.done === 'ended'))
+        if (view === 'llvm') await s.wait('the refusal', (rs) => ofKind(rs, 'llvm').length > 0)
+        await s.flush()
+
+        const heard = s.replies.slice(mark)
+        expect(ofKind(heard, 'leg-ready').map((r) => [r.key, r.status.available])).toEqual([[rxmO1, true]])
+        expect([...ofKind(heard, 'clif-listing'), ...ofKind(heard, 'asm-listing')]).toEqual([])
+        expect(ofKind(heard, 'llvm').map((r) => [r.ir, r.error?.includes(flags)])).toEqual(
+          view === 'llvm' ? [[null, true]] : [],
+        )
+        expect(ofKind(s.replies, 'worker-error')).toEqual([])
+      } finally {
+        s.worker.terminate()
+      }
+    },
+    CASE_MS,
+  )
+
+  it(
+    'a compile builds every leg but those whose flags do not parse',
+    async () => {
+      const rxm0 = (await keyFor('rxm', '')).key
+      const s = listenWorker()
+      try {
+        const bad = (['rxm', 'tm', 'clif', 'asm'] as const).map((view) => ({ view, flags: '--nope' }))
+        s.worker.postMessage({
+          kind: 'compile',
+          gen: 1,
+          src: FACT_4,
+          legs: [...bad, { view: 'rxm', flags: '' }],
+        } satisfies RunRequest)
+        await s.wait('the result', (rs) => ofKind(rs, 'result').length > 0)
+        await s.flush()
+        expect(Object.keys(ofKind(s.replies, 'compiled')[0]?.statuses ?? {})).toEqual([LAMBDA_KEY, rxm0])
+        expect(ofKind(s.replies, 'result').at(-1)?.legs[rxm0]?.value).toEqual({ Value: { text: '24' } })
+        expect([...ofKind(s.replies, 'clif-listing'), ...ofKind(s.replies, 'asm-listing')]).toEqual([])
+        expect(ofKind(s.replies, 'worker-error')).toEqual([])
+      } finally {
+        s.worker.terminate()
+      }
+    },
+    CASE_MS,
+  )
+
+  /**
+   * **AN OPTIMIZED LOWERING RUNS PASSES THE DEFAULT ONE DOES NOT**, on the same wasm stack, so a program as deep as the
+   * page prints whole, `depth-cap.test.ts`'s at its limit, has to come through them too. A unary TM may decline it, so
+   * the binary and symbolic ones are what run it.
+   */
+  it(
+    'the deepest program the default flags run also answers at -O1 and -O2',
+    async () => {
+      const levels = ['-O1', '-O2']
+      const wants = [
+        ...levels.map((flags) => ({ view: 'rxm', flags }) as const),
+        ...['unary', 'binary', SYMBOLIC].flatMap((encoding) =>
+          levels.map((level) => ({ view: 'tm', flags: `${level} --encoding ${encoding}` }) as const),
+        ),
+      ]
+      const keys = await Promise.all(wants.map(async ({ view, flags }) => (await keyFor(view, flags)).key))
+      const runKeys = keys.slice(-2 * levels.length)
+      const s = listenWorker()
+      try {
+        s.worker.postMessage({
+          kind: 'compile',
+          gen: 1,
+          src: 'let x: Nat = 997; x + 1',
+          legs: [
+            { view: 'rxm', flags: '' },
+            { view: 'tm', flags: '' },
+          ],
+        } satisfies RunRequest)
+        await s.wait('the run at the default flags', (rs) => ofKind(rs, 'result').length > 0)
+        const rxm = ofKind(s.replies, 'result').at(-1)?.legs[DEFAULT_RXM_KEY]
+        expect(rxm?.value, 'precondition: the default flags run it').toEqual({ Value: { text: '998' } })
+
+        for (const want of wants) s.worker.postMessage({ kind: 'ensure-leg', gen: 1, want } satisfies RunRequest)
+        await s.wait('each optimized leg', (rs) => ofKind(rs, 'leg-ready').length >= keys.length)
+        await s.wait('a result once each TM that runs it has ended', (rs) => {
+          const ends = runKeys.map((key) =>
+            rs.findIndex((r) => r.kind === 'frames' && r.key === key && r.done === 'ended'),
+          )
+          return !ends.includes(-1) && rs.slice(Math.max(...ends)).some((r) => r.kind === 'result')
+        })
+        await s.flush()
+        const ready = ofKind(s.replies, 'leg-ready')
+        expect(ready.map((r) => r.key)).toEqual(keys)
+        expect(ready.filter((r) => r.leg === 'rxm').map((r) => r.status.available)).toEqual([true, true])
+        const legs = ofKind(s.replies, 'result').at(-1)?.legs
+        expect(runKeys.map((key) => legs?.[key]?.value)).toEqual(runKeys.map(() => ({ Value: { text: '998' } })))
+        expect(ofKind(s.replies, 'worker-error')).toEqual([])
+      } finally {
+        s.worker.terminate()
+      }
+    },
+    CASE_MS,
+  )
+
+  /**
    * **THE BUILD OWES ONE `result`, POSTED WHEN ITS LAST LEG HAS FILLED OR GONE**: the TM leg is the last to fill, so
    * dropping it then is what posts that `result`.
    */
@@ -585,6 +777,27 @@ describe('multi-flag-set session worker', () => {
         expect(newest(1), 'precondition: past where the first rewind found it').toBeGreaterThan(newest(0))
         const part = ofKind(s.replies, 'result')[0]?.legs[LAMBDA_KEY] as LambdaLeg | undefined
         expect(part?.state?.step).toBe(newest(1))
+      } finally {
+        s.worker.terminate()
+      }
+    },
+    CASE_MS,
+  )
+
+  /** The page has the run its view is to go to first, before the one that view still shows (`compileWants`). */
+  it.each(['clif', 'asm'] as const)(
+    'a_compile_records_its_two_%s_runs_one_whole_after_the_other_in_its_order',
+    async (view) => {
+      const lines = ['--cranelift-opt speed', '--cranelift-opt none']
+      const keys = await Promise.all(lines.map(async (flags) => (await keyFor(view, flags)).key))
+      const s = listenWorker()
+      try {
+        const legs = lines.map((flags) => ({ view, flags }))
+        s.worker.postMessage({ kind: 'compile', gen: 1, src: LOOP, legs } satisfies RunRequest)
+        await s.wait('both first fills', (rs) => keys.every((key) => filled(framesFor(rs, key))))
+        const recorded = ofKind(s.replies, 'frames').flatMap(({ key }) => (keys.includes(key) ? [key] : []))
+        expect(recorded.length, 'precondition: more than a chunk each').toBeGreaterThan(4)
+        expect(recorded.filter((key, i) => key !== recorded[i - 1])).toEqual(keys)
       } finally {
         s.worker.terminate()
       }

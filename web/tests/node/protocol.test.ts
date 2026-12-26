@@ -6,18 +6,23 @@ import {
   ASM_ABSENT,
   asmCompileStatus,
   asmFrameBytes,
+  asmListingOnly,
   CLIF_ABSENT,
   clifCompileStatus,
   clifFrameBytes,
   endOf,
   FRAME_OVERHEAD_BYTES,
   type HeldLegs,
+  HISTORY_BYTES,
+  HISTORY_TOTAL_BYTES,
   keepDecided,
   keepInFlight,
   type LambdaLeg,
   LEG_FRAME_BYTES,
   type Leg,
   lambdaFrameBytes,
+  legBudget,
+  lookahead,
   OWNER_BYTES,
   REDEX_SPAN_BYTES,
   type ResultLegs,
@@ -51,6 +56,27 @@ const tm = (tapes: number, cells: number): TmState => ({
   source_node: null,
   rule: null,
   result: null,
+})
+
+describe('the budgets of the legs', () => {
+  it('give each of up to five legs a whole history, and each of more an even share', () => {
+    expect([1, 2, 3, 4, 5].map((legs) => legBudget(legs))).toEqual(Array.from({ length: 5 }, () => HISTORY_BYTES))
+    expect(legBudget(10)).toBe(HISTORY_BYTES / 2)
+  })
+
+  it('never come to more than the total, and leave less than a byte a leg of it from five on', () => {
+    for (let legs = 1; legs <= 200; legs += 1) {
+      const budget = legBudget(legs)
+      expect(Number.isInteger(budget), `${legs} legs, a whole number of bytes`).toBe(true)
+      expect(legs * budget, `${legs} legs`).toBeLessThanOrEqual(HISTORY_TOTAL_BYTES)
+      if (legs >= 5) expect(legs * (budget + 1), `${legs} legs, a byte more each`).toBeGreaterThan(HISTORY_TOTAL_BYTES)
+    }
+  })
+
+  it('have each leg record a quarter of its own ahead, and resume under an eighth', () => {
+    expect(lookahead(HISTORY_BYTES)).toEqual({ high: HISTORY_BYTES / 4, low: HISTORY_BYTES / 8 })
+    expect(lookahead(1_000)).toEqual({ high: 250, low: 125 })
+  })
 })
 
 describe('frame sizers', () => {
@@ -347,6 +373,20 @@ describe('asmFrameBytes and asmCompileStatus', () => {
       status: { available: false, reason: '', run: null, cap: null, total_steps: null },
       value: null,
     })
+  })
+
+  it('reads a listing with no stepper off an arm64 status alone, and only when rxm is available', () => {
+    const ok: RxmStatus = { available: true, reason: '', run: 'Ended', cap: null, total_steps: 4 }
+    const dec: RxmStatus = { available: false, reason: 'too deep', run: null, cap: null, total_steps: null }
+    const said = [ok, dec].map((rxm) =>
+      (['arm64', 'x86-64'] as const).map((target) =>
+        asmListingOnly(asmCompileStatus(rxm, { ...DEFAULT_ASM_CONFIG, target })),
+      ),
+    )
+    expect(said).toEqual([
+      [true, false],
+      [false, false],
+    ])
   })
 })
 

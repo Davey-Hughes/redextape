@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  asmTargetOfKey,
   DEFAULT_RXM_KEY,
   defaultAsmKey,
   defaultClifKey,
@@ -7,6 +8,7 @@ import {
   flagsLineForAsm,
   flagsLineForClif,
   flagsLineForTm,
+  isWidthPinned,
   LAMBDA_KEY,
   legOfKey,
   rxmKeyOf,
@@ -58,10 +60,10 @@ describe('flag-keys', () => {
     expect(rxmKeyOf('rxm:')).toBeNull()
     expect(rxmKeyOf('clif::speed')).toBeNull()
     expect(rxmKeyOf('rxm:0:extra')).toBeNull()
-    expect(rxmKeyOf('clif:invalid')).toBeNull()
+    expect(rxmKeyOf('clif:0')).toBeNull()
     expect(rxmKeyOf('clif:0:')).toBeNull()
     expect(rxmKeyOf('clif:0:none:extra')).toBeNull()
-    expect(rxmKeyOf('asm:invalid')).toBeNull()
+    expect(rxmKeyOf('asm:0')).toBeNull()
     expect(rxmKeyOf('asm:0:none')).toBeNull()
     expect(rxmKeyOf('asm:0:none:')).toBeNull()
     expect(rxmKeyOf('asm:0:none:x86-64:extra')).toBeNull()
@@ -80,6 +82,24 @@ describe('flag-keys', () => {
     expect(tmEncodingOfKey('tm::unary:auto')).toBeNull()
     expect(tmEncodingOfKey('tm:0:unary:')).toBeNull()
     expect(tmEncodingOfKey('tm:0:unary:auto:extra')).toBeNull()
+  })
+
+  it('reads a chosen width only from the keys that can have one', () => {
+    for (const key of ['tm:0:unary:8', 'tm:3ff:binary:4']) expect(isWidthPinned(key), key).toBe(true)
+    // A symbolic key ends in its tape count or `auto`.
+    const unpinned = ['tm:0:unary:auto', 'tm:0:binary:auto', 'tm:0:symbolic:3', 'tm:0:symbolic:auto']
+    for (const key of [...unpinned, 'rxm:8', 'asm:0:none:arm64', 'lambda']) expect(isWidthPinned(key), key).toBe(false)
+  })
+
+  it('reads an asm target only from asm keys', () => {
+    expect(asmTargetOfKey('asm:0:none:x86-64')).toBe('x86-64')
+    expect(asmTargetOfKey('asm:1f:speed:arm64')).toBe('arm64')
+    expect(asmTargetOfKey('lambda')).toBeNull()
+    expect(asmTargetOfKey('tm:0:unary:auto')).toBeNull()
+    expect(asmTargetOfKey('clif:0:none')).toBeNull()
+    expect(asmTargetOfKey('asm:0:none')).toBeNull()
+    expect(asmTargetOfKey('asm:0:none:')).toBeNull()
+    expect(asmTargetOfKey('asm:0:none:arm64:extra')).toBeNull()
   })
 
   it('formats CLI-compatible default flags lines for TM, CLIF, and asm', () => {

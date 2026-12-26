@@ -5,18 +5,18 @@ import {
   type EagerLeg,
   EXTEND_STEPS,
   HISTORY_BYTES,
+  LEG_FRAME_BYTES,
   type Leg,
   type LegFrame,
   type LegResult,
-  LOOKAHEAD_HIGH,
   RECORD_CHUNK,
   type ResultLegs,
   type RunReply,
   type RunRequest,
 } from '../../src/protocol'
-import type { LambdaState, RxmStatus, TmStatus } from '../../src/types'
+import type { LambdaState, RxmStatus, TmState, TmStatus } from '../../src/types'
 import { STEP_CAP } from './capped-steps'
-import { LONG_SRC } from './harness'
+import { HIGH_MARK, LONG_SRC } from './harness'
 import { builtFirst, compile, fill, firstCharge, genOf, STAGE, stopped, watch } from './worker-watch'
 
 const TM_UNARY = defaultTmKey('unary', null)
@@ -236,21 +236,19 @@ describe('session-worker', () => {
     expect(replies.every((r) => genOf(r) === 7)).toBe(true)
   })
 
-  // `parseFlags` rejects an unknown encoding name, which surfaces as `worker-error`.
+  // `compileCore` throws for a language it does not know, which surfaces as `worker-error`.
   it('reports a thrown session call instead of going silent', async () => {
     const { replies, worker } = await askAll({
       kind: 'compile',
       gen: 1,
       src: 'let x: Nat = 40; x + 2',
-      legs: [
-        { view: 'rxm', flags: '' },
-        { view: 'tm', flags: '--encoding nonsense' },
-      ],
+      language: 'nonsense' as never,
+      legs: [{ view: 'rxm', flags: '' }],
     })
     worker.terminate()
     const err = replies.find((r) => r.kind === 'worker-error')
     expect(err).toBeDefined()
-    expect(err?.kind === 'worker-error' && err.message).toContain('encoding')
+    expect(err?.kind === 'worker-error' && err.message).toContain('unknown language')
   })
 })
 
@@ -482,8 +480,72 @@ describe('session-worker streams', () => {
   }, 90_000)
 
   /**
+   * **A LEG'S WINDOW IS THE BUDGET ITS REQUEST NAMES**, a compile's or an `ensure-leg`'s, and a rewind, which names
+   * none, records to the leg's own again: in a ring smaller than the fill, step 0 would go once the head left it.
+   */
+  it('each leg’s first fill stops at the budget its request names, and a rewind’s at the same one', async () => {
+    const w = watch({ light: true })
+    const budget = HISTORY_BYTES / 256
+    /**
+     * Check that the chunk that takes `leg`'s charge under `epoch` to `bytes` does it with its last frame. `first` is
+     * the charge of a step-0 frame that came before the chunks.
+     */
+    const fillsTo = async (leg: Leg, epoch: number, bytes: number, first = (): number => 0): Promise<void> => {
+      const reached = () => {
+        let charge = first()
+        return w
+          .chunks(leg, epoch)
+          .map((c) => {
+            charge += c.bytes
+            return { charge, before: charge - c.tail }
+          })
+          .find((c) => c.charge >= bytes)
+      }
+      const what = `${leg} at epoch ${epoch}`
+      await w.settle(() => reached() !== undefined, `${what} to fill its budget`)
+      expect(reached()?.before, `the charge of ${what} before the last step of its fill`).toBeLessThan(bytes)
+    }
+    try {
+      w.post({
+        kind: 'compile',
+        gen: 1,
+        src: LONG_SRC,
+        legs: [
+          { view: 'rxm', flags: '' },
+          { view: 'tm', flags: '--encoding binary' },
+          { view: 'clif', flags: '' },
+          { view: 'asm', flags: '--target x86-64' },
+        ],
+        budget,
+      })
+      for (const leg of EAGER_LEGS) await fillsTo(leg, 0, budget, () => firstCharge(w.replies, leg))
+      for (const leg of ['clif', 'asm'] as const) await fillsTo(leg, 0, budget)
+      w.post({ kind: 'rewind', gen: 1, key: TM_BINARY, epoch: 1 })
+      await fillsTo('tm', 1, budget)
+
+      const other = 2 * budget
+      const asked = [
+        { view: 'tm', flags: '--encoding unary' },
+        { view: 'clif', flags: '--cranelift-opt speed' },
+        { view: 'asm', flags: '--target x86-64 --cranelift-opt speed' },
+      ] as const
+      for (const want of asked) w.post({ kind: 'ensure-leg', gen: 1, want, epoch: 2, budget: other })
+      const ready = () => w.replies.find((r) => r.kind === 'leg-ready')
+      await fillsTo('tm', 2, other, () => {
+        const reply = ready()
+        return reply?.kind === 'leg-ready' && reply.first !== null ? LEG_FRAME_BYTES.tm(reply.first as TmState) : 0
+      })
+      for (const leg of ['clif', 'asm'] as const) await fillsTo(leg, 2, other)
+      w.post({ kind: 'rewind', gen: 1, key: TM_UNARY, epoch: 3 })
+      await fillsTo('tm', 3, other)
+    } finally {
+      w.worker.terminate()
+    }
+  }, 90_000)
+
+  /**
    * **A HEAD AT A LEG'S FRONTIER BRINGS MORE FRAMES, TO THE HIGH MARK** (spec §5.3): with no lookahead past the head
-   * the leg records on until the charge past the head's chunk reaches `LOOKAHEAD_HIGH`, and pauses there. The control
+   * the leg records on until the charge past the head's chunk reaches `HIGH_MARK`, and pauses there. The control
    * is a round trip before the head, which brings no frame.
    */
   it('a head at a leg’s frontier brings more frames', async () => {
@@ -502,11 +564,11 @@ describe('session-worker streams', () => {
       w.post({ kind: 'head', gen: 1, key: TM_UNARY, epoch: 0, step: head, playing: false, shown: true, oldest: 0 })
       const past = () => w.chunks('tm').slice(from)
       const charge = () => past().reduce((sum, c) => sum + c.bytes, 0)
-      await w.settle(() => charge() >= LOOKAHEAD_HIGH, 'the TM leg to record its high mark past the head')
+      await w.settle(() => charge() >= HIGH_MARK, 'the TM leg to record its high mark past the head')
       await w.tree('a round trip after the high mark')
       const steps = past().flatMap((c) => c.steps)
       expect(steps.findIndex((step, i) => step !== head + 1 + i)).toBe(-1)
-      expect(charge() - (past().at(-1)?.tail ?? 0), 'paused at the high mark').toBeLessThan(LOOKAHEAD_HIGH)
+      expect(charge() - (past().at(-1)?.tail ?? 0), 'paused at the high mark').toBeLessThan(HIGH_MARK)
       expect(past().every((c) => c.done === null)).toBe(true)
     } finally {
       w.worker.terminate()
@@ -736,7 +798,7 @@ describe('session-worker rewind', () => {
       expect(total, 'precondition: compile ran the TM leg to its end').toBeGreaterThan(0)
       const filled = w.chunks('tm')
       const perFrame = filled.reduce((sum, c) => sum + c.bytes, 0) / filled.reduce((sum, c) => sum + c.steps.length, 0)
-      const to = total - Math.floor((3 * LOOKAHEAD_HIGH) / 2 / perFrame)
+      const to = total - Math.floor((3 * HIGH_MARK) / 2 / perFrame)
       w.post({ kind: 'run', gen: 1, key: TM_BINARY, epoch: 0, to })
       await w.settle(() => w.newest('tm') >= to, 'the TM run to its step')
       for (let seen = Number.NaN; seen !== w.newest('tm'); ) {
@@ -864,8 +926,8 @@ describe('session-worker run and stop', () => {
       await quiet('a round trip after the head')
       const after = w.chunks('tm').slice(at)
       const charge = after.reduce((sum, c) => sum + c.bytes, 0)
-      expect(charge, 'to the high mark past the head').toBeGreaterThanOrEqual(LOOKAHEAD_HIGH)
-      expect(charge - (after.at(-1)?.tail ?? 0), 'and no further').toBeLessThan(LOOKAHEAD_HIGH)
+      expect(charge, 'to the high mark past the head').toBeGreaterThanOrEqual(HIGH_MARK)
+      expect(charge - (after.at(-1)?.tail ?? 0), 'and no further').toBeLessThan(HIGH_MARK)
       expect(ended()).toBeUndefined()
       expect(w.results()).toHaveLength(1)
     } finally {

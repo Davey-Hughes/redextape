@@ -15,7 +15,7 @@
   "crates/redextape-test-support": 0.2982,
   "crates/redextape-wasm": 0.2952,
   "crates/redextape-wire": 0.6604,
-  "web/src": 0.3463,
+  "web/src": 0.3478,
   "web/tests": 0.1619,
   "web/scripts": 0.2139,
   "scripts": 0.2861,

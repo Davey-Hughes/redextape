@@ -21,6 +21,7 @@ import {
 import {
   compile,
   framesOfCompile,
+  holdTimers,
   host,
   newestIn,
   noticeText,
@@ -33,6 +34,7 @@ import {
   stateIdle,
   stepOfLine,
   stepTextOf,
+  toggle,
   until,
 } from './harness'
 
@@ -49,8 +51,8 @@ import {
 
 const FACT = EXAMPLES.find((e) => e.id === 'fact')?.text ?? ''
 
-/** The source beside an rxm view over a CLIF view. */
-const TREE: LayoutNode = {
+/** The source beside an rxm view over a CLIF view, or over an asm view. */
+const treeWith = (kind: 'clif' | 'asm'): LayoutNode => ({
   kind: 'split',
   dir: 'row',
   sizes: [0.5, 0.5],
@@ -62,18 +64,23 @@ const TREE: LayoutNode = {
       sizes: [0.5, 0.5],
       children: [
         { kind: 'leaf', id: 'rxm-0', pane: 'rxm' },
-        { kind: 'leaf', id: 'clif-0', pane: 'clif' },
+        { kind: 'leaf', id: `${kind}-0`, pane: kind },
       ],
     },
   ],
-}
+})
 
-/** A link to `program` in `TREE`, with `positions`, run in `listing`. */
-const linkTo = (program: string, positions: Positions, listing: Listing = 'as-built'): SharePayload => ({
+/** A link to `program` in `treeWith(kind)`, with `positions`, run in `listing`. */
+const linkTo = (
+  program: string,
+  positions: Positions,
+  listing: Listing = 'as-built',
+  kind: 'clif' | 'asm' = 'clif',
+): SharePayload => ({
   program,
   language: 'redextape',
   encoding: 'binary',
-  workspace: serializeWorkspace({ ...defaultWorkspace('wide'), tree: TREE, focused: 'source' }),
+  workspace: serializeWorkspace({ ...defaultWorkspace('wide'), tree: treeWith(kind), focused: 'source' }),
   positions,
   ...(listing === 'optimized' ? { listing } : {}),
 })
@@ -99,28 +106,6 @@ async function mount(): Promise<EditorView> {
 async function open(link: SharePayload): Promise<void> {
   location.hash = await encodeLink(link)
   await until(() => location.hash === '' && noticeText() === 'opened a shared link', 'the open')
-}
-
-/**
- * Keep the compile's debounce from firing until the returned function is called, which fires what was kept and says
- * how many timers that was. **THE WINDOW IS HELD OPEN, NOT RACED**: a click's round trip can outlast `DEBOUNCE_MS` on a
- * machine short of CPU, and a choice made after the run was posted would pass whatever became of the link's step. A
- * timer is kept by its delay, all a timer says of itself, so any other of that delay set meanwhile waits with it, and
- * **A HOLD THAT KEPT NONE HELD NOTHING**: the caller asserts the count, since the case would otherwise race unseen.
- */
-function holdDebounce(): () => number {
-  const set = window.setTimeout
-  const kept: (() => void)[] = []
-  window.setTimeout = ((handler: () => void, ms?: number) => {
-    if (ms !== DEBOUNCE_MS) return set(handler, ms)
-    kept.push(handler)
-    return 0
-  }) as typeof window.setTimeout
-  return () => {
-    window.setTimeout = set
-    for (const fire of kept) fire()
-    return kept.length
-  }
 }
 
 beforeAll(async () => {
@@ -192,14 +177,13 @@ describe('a CLIF view in a link or a stored workspace', () => {
    * step of the run of the listing the link names, so it goes with the choice: the view opens on step 0, where a
    * choice of a listing opens it, and the rxm view still takes its step. The rxm step is read off the run the case
    * before left, and the as-built run's length off this case's own. **THE DEBOUNCE IS HELD UNTIL THE LISTING IS
-   * CHOSEN** (`holdDebounce`).
+   * CHOSEN** (`holdTimers`).
    */
   it("a listing chosen before a link's run is posted drops the link's CLIF step and no other", async () => {
     const rxmStep = Math.floor(newestOf('rxm-0') / 2)
     expect(rxmStep, 'precondition: an rxm step past 0').toBeGreaterThan(0)
     const mark = ear.heard.length
-    const fire = holdDebounce()
-    let held = 0
+    const fire = holdTimers(DEBOUNCE_MS)
     try {
       await open(linkTo(FACT, { rxm: rxmStep, clif: 95 }, 'optimized'))
       await userEvent.click(choice(clif(), 'as-built') as HTMLButtonElement)
@@ -207,11 +191,11 @@ describe('a CLIF view in a link or a stored workspace', () => {
         [],
       )
     } finally {
-      held = fire()
+      fire()
     }
-    expect(held, 'precondition: the debounce was held').toBeGreaterThan(0)
-    await until(() => requestsOf(ear.heard.slice(mark), 'compile').length > 0, "the link's compile")
+    // Not by a count of timers: CodeMirror's hover has one of the same delay.
     const request = requestsOf(ear.heard.slice(mark), 'compile')[0]
+    expect(request, 'precondition: the debounce was held till here').toBeDefined()
     expect(compileClif(request), 'precondition: the listing was chosen before the compile was posted').toBe('as-built')
     const chunks = () => clifChunks(ear.heard.slice(mark), 0).filter((c) => c.gen === request?.gen)
     await until(() => chunks().some((c) => c.done !== null), "the CLIF leg's recording to stop")
@@ -226,6 +210,34 @@ describe('a CLIF view in a link or a stored workspace', () => {
     expect(stepTextOf('clif-0')).not.toContain('from the link')
     expect(checked(clif(), 'as-built')).toBe('true')
   }, 30_000)
+
+  /** **HELD FROM THE LINK'S `compiled` ON**, so that the view goes before a frame of its run is in. */
+  it.each([
+    ['CLIF', 'clif', 'optimized'],
+    ['asm', 'asm', 'as-built'],
+  ] as const)(
+    "the %s view hidden on the way to a link's step goes there once it is back, and a link made meanwhile has the step",
+    async (_, kind, listing) => {
+      const line = () => document.querySelector(`#views [data-kind="${kind}"] .step`)?.textContent ?? ''
+      ear.hold()
+      await open(linkTo(FACT, { [kind]: 95 }, listing, kind))
+      await until(() => ear.kept().some((r) => r.kind === 'compiled'), "the link's compiled")
+      await ear.release((r) => r.kind === 'compiled')
+      expect(host(`${kind}-0`), 'precondition: the view').not.toBeNull()
+      await userEvent.click(toggle(kind))
+      expect(host(`${kind}-0`), 'precondition: no view').toBeNull()
+      await userEvent.click(shareButton())
+      await until(() => shareLinkField().value !== '', 'the link')
+      const { value } = shareLinkField()
+      shareMenu().hidePopover()
+      await userEvent.click(toggle(kind))
+      await ear.release()
+      await until(() => stepOfLine(line()) === 95, 'the view to land on step 95')
+      const made = await decodeLink(value.slice(value.indexOf('#')), encodings() as string[], fieldWidths() as number[])
+      expect(made.kind === 'whole' && made.positions).toMatchObject({ [kind]: 95 })
+    },
+    30_000,
+  )
 
   /**
    * **ONE RUN AT A TIME**: none is posted while another records, from its `run` to the frames that reach its `to` or
@@ -312,6 +324,8 @@ describe('a CLIF view in a link or a stored workspace', () => {
     const box = clif().getBoundingClientRect()
     expect(row.height).toBeGreaterThan(0)
     expect(row.top >= box.top && row.bottom <= box.bottom, 'the row about to run inside the view').toBe(true)
+    // It would be inside a listing left at its top too, so its place alone does not tell that the listing went to it.
+    expect(clif().querySelector('.clif-listing')?.scrollTop, 'the listing scrolled to it').toBeGreaterThan(0)
     await until(() => /^step 0 of [1-9]/.test(stepTextOf('clif-0')), 'the CLIF view to record')
   }, 30_000)
 })

@@ -101,6 +101,7 @@ describe('an rxm run that faults', () => {
     const rxm: RecordLeg<'rxm', Session> = {
       key: DEFAULT_RXM_KEY,
       leg: 'rxm',
+      budget: HISTORY_BYTES,
       handle: (gen) => (gen === GEN ? s : null),
       available: (x) => (x.rxmStatus() as RxmStatus).available,
       frame: (x) => x.rxmState(RXM_WINDOW) as RxmState,

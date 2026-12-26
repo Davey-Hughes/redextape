@@ -114,9 +114,21 @@ export class LinkIndex {
     this.#instrs.delete(rxmKey)
   }
 
+  /** Remove the rxm instruction owner column for `rxmKey` and drop its cached inverted map. */
+  deleteRxmOwner(rxmKey: LegKey): void {
+    this.#rxmOwners.delete(rxmKey)
+    this.#instrs.delete(rxmKey)
+  }
+
   /** Replace or add the TM state owner column for `tmKey` and drop its cached inverted map. */
   setTmOwner(tmKey: LegKey, owner: Int32Array): void {
     this.#tmOwners.set(tmKey, owner)
+    this.#states.delete(tmKey)
+  }
+
+  /** Remove the TM state owner column for `tmKey` and drop its cached inverted map. */
+  deleteTmOwner(tmKey: LegKey): void {
+    this.#tmOwners.delete(tmKey)
     this.#states.delete(tmKey)
   }
 

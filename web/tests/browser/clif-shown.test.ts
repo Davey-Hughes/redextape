@@ -2,17 +2,30 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { legOfKey } from '../../src/flag-keys'
 import type { RunReply } from '../../src/protocol'
-import { partOf } from '../../src/results'
 import {
   clifFilled,
   clifSteps,
   compileClif,
   hearSessionWorkers,
+  partOf,
   repliesOf,
   requestsOf,
   viewRequestsOf,
 } from './clif-fixture'
-import { focusProgram, frames, host, mountAt, PREFIX, resultsText, stateIdle, toggle, until } from './harness'
+import {
+  compile,
+  focusProgram,
+  frames,
+  host,
+  mountAt,
+  PREFIX,
+  resultsText,
+  stateIdle,
+  stepTextOf,
+  toggle,
+  until,
+  watch,
+} from './harness'
 import { userSplit } from './user-event-fixture'
 
 /**
@@ -100,7 +113,6 @@ describe('a CLIF view shown and hidden', () => {
     expect(clifShown(), 'precondition: 5 showed a CLIF view').toBe(true)
     const shown = await nextClif(mark, 'the clif request 5 posts')
     expect(shown.listing).toBe('as-built')
-    expect(shown.epoch, "its epoch, above the one the program's compile left").toBeGreaterThan(0)
     await until(() => clifFilled(ear.heard.slice(mark), shown.epoch), "the CLIF leg's recording under its epoch")
     fromStepZero(shown.epoch, mark)
     controlsLive()
@@ -209,6 +221,65 @@ describe('a CLIF view shown and hidden', () => {
     await frames()
     if (again) await until(() => resultsText().includes('clif'), "the new stepper's rows")
     else expect(resultsText(), 'the readout once every reply is in').not.toContain('clif')
+  })
+
+  it('a CLIF view shown again while an edit compiles says that its run is recorded anew', async () => {
+    await start()
+    await pressFive()
+    await until(() => clifShown() && stateIdle() && /^step 0 of/.test(stepTextOf('clif-0')), 'the CLIF view at rest')
+    await userEvent.click(host('clif-0')?.querySelector('.view-close') as HTMLElement)
+    expect(clifShown(), 'precondition: ✕ hid the CLIF view').toBe(false)
+    focusProgram()
+    ear.hold()
+    await userEvent.keyboard(' ')
+    await until(() => !stateIdle(), 'the edit to compile')
+    await pressFive()
+    await frames()
+    expect(stepTextOf('clif-0')).toBe('step 0 — recompiling')
+    await ear.release()
+    await until(() => stateIdle() && /^step 0 of/.test(stepTextOf('clif-0')), 'the new run')
+  })
+
+  /** The leg goes once the compile is answered, and its rows with it: taken away at the press, they would move the views. */
+  it('a CLIF view hidden and shown again while an edit compiles leaves its rows in the readout until the answer', async () => {
+    await start()
+    await pressFive()
+    await until(() => resultsText().includes('clif') && stateIdle(), "the CLIF pass's result in the readout")
+    focusProgram()
+    ear.hold()
+    await userEvent.keyboard(' ')
+    await until(() => !stateIdle(), 'the edit to compile')
+    const seen = watch(resultsText)
+    await userEvent.click(host('clif-0')?.querySelector('.view-close') as HTMLElement)
+    await frames()
+    await pressFive()
+    await frames()
+    expect(seen(), 'what the frames showed, a run of the same once').toHaveLength(1)
+    await ear.release()
+    await until(() => stateIdle() && resultsText().includes('clif'), "the new run's rows")
+  })
+
+  it('a CLIF view shown again says at once why its program has no CLIF', async () => {
+    await start()
+    const view = await (await import('../../src/main')).ready
+    const fact = view.state.doc.toString()
+    const notice = () => host('clif-0')?.querySelector('.clif-notice')?.textContent ?? ''
+    // The rxm leg declines a nested function used as a value where a later `let` rebinds what it reads.
+    await compile(view, 'fn ap(f, v) { f(v) } fn p(n) { fn g(x) { x + n } let n = 100; ap(g, 1) } p(5)')
+    await pressFive()
+    await until(() => notice().startsWith('No clif for this program'), 'the CLIF view to say why')
+    const why = stepTextOf('clif-0')
+    await userEvent.click(host('clif-0')?.querySelector('.view-close') as HTMLElement)
+    ear.hold()
+    await pressFive()
+    await frames()
+    const back = [stepTextOf('clif-0'), notice()]
+    await ear.release()
+    await until(() => notice().startsWith('No clif for this program'), 'the answer')
+    await compile(view, fact)
+
+    expect(why, 'precondition: a reason, not a step').not.toMatch(/^step |^$/)
+    expect(back).toEqual([why, ''])
   })
 
   it("a split's clif item shows and records it", async () => {

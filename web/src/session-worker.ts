@@ -40,7 +40,7 @@ import {
   type NativeRuntimeLike,
 } from './asm-exec'
 import { type AsmHandle, AsmSession } from './asm-session'
-import { ASM_COPY, type AsmConfig } from './asm-view'
+import type { AsmConfig } from './asm-view'
 import { type Claim, claimLive, liveHandle } from './claim'
 import {
   type ClifHandle,
@@ -61,7 +61,6 @@ import type {
   LegFrame,
   LegProgram,
   LegStatus,
-  LegWant,
   Listing,
   McTarget,
   ResultLegs,
@@ -82,6 +81,7 @@ import {
   EXTEND_STEPS,
   endOf,
   FRAME_BYTES,
+  HISTORY_BYTES,
   keepDecided,
   keepInFlight,
   LAMBDA_BYTE_BUDGET,
@@ -126,17 +126,7 @@ type ParsedFlagsOk = {
   readonly cranelift: 'none' | 'speed'
   readonly target: McTarget
 }
-type ParsedFlagsErr = {
-  readonly ok: false
-  readonly kind: string
-  readonly token?: string
-  readonly flag?: string
-  readonly value?: string
-  readonly first?: string
-  readonly second?: string
-  readonly view?: string
-  readonly encoding?: string | null
-}
+type ParsedFlagsErr = { readonly ok: false }
 type ParsedViewFlags = ParsedFlagsOk | ParsedFlagsErr
 
 /**
@@ -334,8 +324,6 @@ type RxConsumerKey = string
 type Live = {
   gen: number
   session: Session
-  /** TM keys compiled or ensured with a pinned field width. */
-  pinnedTmKeys: Set<LegKey>
   /** Active `rxm` view leg keys. */
   rxmKeys: Set<LegKey>
   /** Active `tm` view leg keys. */
@@ -437,34 +425,9 @@ function releaseRxmRef(held: Live, consumer: RxConsumerKey): void {
   }
 }
 
-function formatParsedError(parsed: ParsedFlagsErr): string {
-  switch (parsed.kind) {
-    case 'TooLong':
-      return 'flags line is too long'
-    case 'Unknown':
-      return `unknown flag ${JSON.stringify(parsed.token ?? '')}`
-    case 'MissingValue':
-      return `missing value for ${parsed.flag ?? ''}`
-    case 'BadValue':
-      return `bad value ${JSON.stringify(parsed.value ?? '')} for ${parsed.flag ?? ''}`
-    case 'Repeated':
-      return `flag ${parsed.flag ?? ''} repeated`
-    case 'Conflict':
-      return `flags ${parsed.first ?? ''} and ${parsed.second ?? ''} conflict`
-    case 'NotTaken':
-      return `flag ${parsed.flag ?? ''} is not accepted by view ${JSON.stringify(parsed.view ?? '')}`
-    case 'NotWithEncoding':
-      return (parsed.encoding ?? null) === null
-        ? `flag ${parsed.flag ?? ''} is not accepted without an encoding that takes it`
-        : `flag ${parsed.flag ?? ''} is not accepted with encoding ${JSON.stringify(parsed.encoding)}`
-    default:
-      return `unknown view ${JSON.stringify(parsed.view ?? '')}`
-  }
-}
-
-function asmConfigOf(parsed: ParsedFlagsOk, want: LegWant): AsmConfig {
+function asmConfigOf(parsed: ParsedFlagsOk): AsmConfig {
   return {
-    emitter: want.emitter ?? 'clif',
+    emitter: 'clif',
     target: parsed.target,
     listing: parsed.cranelift === 'speed' ? 'optimized' : 'as-built',
   }
@@ -602,28 +565,32 @@ const claim: Claim = {
 }
 
 /**
- * The λ leg's pieces for the stream engine; the functions below make each other leg's under its key. The λ leg's
- * recording is what decides its value, where TM's and rxm's replay a run the session finished as it built the leg,
- * whose recording costs history alone.
+ * The λ leg's pieces for the stream engine; the functions below make each other leg's under its key, each to the budget
+ * of the page's request. The λ leg's recording is what decides its value, where TM's and rxm's replay a run the session
+ * finished as it built the leg, whose recording costs history alone.
  */
-const LAMBDA_RECORD: RecordLeg<'lambda', Session> = {
-  key: LAMBDA_KEY,
-  leg: 'lambda',
-  handle: (gen) => liveHandle(live, gen),
-  available: (s) => s.lambdaStatus().available,
-  frame: (s) => s.lambdaState(FRAME_BYTES),
-  bytes: LEG_FRAME_BYTES.lambda,
-  step: (s) => s.stepLambda(),
-  end: (s) => endOf(s.lambdaStatus().run),
-  raise: (s) => s.raiseLambdaCap(EXTEND_STEPS),
-  rewind: (s) => s.rewindLambda(),
-  forget: (s, step) => s.forgetLambdaBefore(step),
+function lambdaRecord(budget: number): RecordLeg<'lambda', Session> {
+  return {
+    key: LAMBDA_KEY,
+    leg: 'lambda',
+    budget,
+    handle: (gen) => liveHandle(live, gen),
+    available: (s) => s.lambdaStatus().available,
+    frame: (s) => s.lambdaState(FRAME_BYTES),
+    bytes: LEG_FRAME_BYTES.lambda,
+    step: (s) => s.stepLambda(),
+    end: (s) => endOf(s.lambdaStatus().run),
+    raise: (s) => s.raiseLambdaCap(EXTEND_STEPS),
+    rewind: (s) => s.rewindLambda(),
+    forget: (s, step) => s.forgetLambdaBefore(step),
+  }
 }
 
-function rxmRecord(key: LegKey): RecordLeg<'rxm', Session> {
+function rxmRecord(key: LegKey, budget: number): RecordLeg<'rxm', Session> {
   return {
     key,
     leg: 'rxm',
+    budget,
     handle: (gen) => liveHandle(live, gen),
     available: (s) => s.rxmStatusFor(key).available,
     frame: (s) => s.rxmStateFor(key, RXM_WINDOW),
@@ -635,10 +602,11 @@ function rxmRecord(key: LegKey): RecordLeg<'rxm', Session> {
   }
 }
 
-function tmRecord(key: LegKey): RecordLeg<'tm', Session> {
+function tmRecord(key: LegKey, budget: number): RecordLeg<'tm', Session> {
   return {
     key,
     leg: 'tm',
+    budget,
     handle: (gen) => liveHandle(live, gen),
     available: (s) => s.tmStatusFor(key).available,
     frame: (s) => s.tmStateFor(key, TM_RADIUS),
@@ -654,10 +622,11 @@ function tmRecord(key: LegKey): RecordLeg<'tm', Session> {
  * A STEPPER IS BUILT ONLY FROM A PROGRAM THE CLIF LEG CAN RUN, so a built one is available. Its cap counts
  * `EXTEND_STEPS` loop ticks rather than instructions, as the compiled program's own step cap does.
  */
-function clifRecord(key: LegKey): RecordLeg<'clif', ClifHandle> {
+function clifRecord(key: LegKey, budget: number): RecordLeg<'clif', ClifHandle> {
   return {
     key,
     leg: 'clif',
+    budget,
     handle: (gen) => (live?.gen === gen ? (live.clif.get(key)?.session ?? null) : null),
     available: () => true,
     frame: (s) => s.state(CLIF_WINDOW),
@@ -670,10 +639,11 @@ function clifRecord(key: LegKey): RecordLeg<'clif', ClifHandle> {
   }
 }
 
-function asmRecord(key: LegKey): RecordLeg<'asm', AsmHandle> {
+function asmRecord(key: LegKey, budget: number): RecordLeg<'asm', AsmHandle> {
   return {
     key,
     leg: 'asm',
+    budget,
     handle: (gen) => (live?.gen === gen ? (live.asm.get(key)?.session ?? null) : null),
     available: () => true,
     frame: (s) => s.state(),
@@ -758,8 +728,8 @@ function holdPart(key: LegKey, held: Live): void {
  * Post the live session's `result`, through `keepInFlight` so that a leg being recorded again is not read mid-fill,
  * and `keepDecided` so that a value decided before a rewind is not taken away by the rewound cursor's
  * `Unfinished`, and keep what it posted as `posted`. The stream engine posts here (`StreamHost.result`), after a
- * build's, an ensured leg's or a CLIF pass's first fills and at a leg's end, `pinned` while a TM leg held has a width
- * its flags pinned, and `curried` as the session was lowered.
+ * build's, an ensured leg's or a CLIF pass's first fills and at a leg's end, `curried` as the session was lowered.
+ * `countDeclined` posts here for a leg that records nothing.
  */
 function postResult(gen: number, held: Live): void {
   const read: Record<LegKey, LambdaLeg | RxmLeg | TmLeg> = {
@@ -789,7 +759,6 @@ function postResult(gen: number, held: Live): void {
     kind: 'result',
     gen,
     legs: posted,
-    pinned: held.pinnedTmKeys.size > 0,
     curried: held.session.loweredCurried(),
   })
 }
@@ -818,7 +787,6 @@ async function onCompile(req: Extract<RunRequest, { kind: 'compile' }>): Promise
   const held: Live = {
     gen: req.gen,
     session,
-    pinnedTmKeys: new Set(),
     rxmKeys: new Set(),
     tmKeys: new Set(),
     clif: new Map(),
@@ -837,7 +805,8 @@ async function onCompile(req: Extract<RunRequest, { kind: 'compile' }>): Promise
   const statuses: Record<LegKey, LegStatus[Leg]> = { [LAMBDA_KEY]: lambda }
   const programs: Record<LegKey, LegProgram[keyof LegProgram] | null> = {}
   const capped: Record<LegKey, boolean> = { [LAMBDA_KEY]: false }
-  const recordLegs: RecordLeg[] = [LAMBDA_RECORD]
+  const budget = req.budget ?? HISTORY_BYTES
+  const recordLegs: RecordLeg[] = [lambdaRecord(budget)]
   const clifJobs: { key: LegKey; rxmKey: LegKey; listing: Listing; token: number }[] = []
   const asmJobs: { key: LegKey; rxmKey: LegKey; config: AsmConfig; token: number }[] = []
   const seenKeys = new Set<LegKey>([LAMBDA_KEY])
@@ -849,13 +818,8 @@ async function onCompile(req: Extract<RunRequest, { kind: 'compile' }>): Promise
   // thread that can only delay the next result; it can never block input, highlighting or linting.
   for (const want of req.legs) {
     const parsed = parseFlags(want.view, want.flags) as ParsedViewFlags
-    if (!parsed.ok) {
-      // Delegate to Rust so invalid flags throw the canonical formatted wording into `worker-error`.
-      if (want.view === 'tm') session.ensureTm(want.flags)
-      else session.ensureRxmFor(want.view, want.flags)
-      throw new Error(formatParsedError(parsed))
-    }
-    if (seenKeys.has(parsed.key)) continue
+    // SKIPPED, NOT ENSURED: wasm throws for a line it cannot parse, which would drop the other legs with the session.
+    if (!parsed.ok || seenKeys.has(parsed.key)) continue
     seenKeys.add(parsed.key)
 
     const token = ++nextLegToken
@@ -872,20 +836,19 @@ async function onCompile(req: Extract<RunRequest, { kind: 'compile' }>): Promise
         // GUARDED FOR THE TM LEG'S REASON BELOW: both throw `RxmAbsent` for a program that does not lower.
         programs[rxmKey] = st.available ? { program: session.rxmProgramFor(rxmKey) } : null
         capped[rxmKey] = st.available && session.rxmCompileCappedFor(rxmKey)
-        recordLegs.push(rxmRecord(rxmKey))
+        recordLegs.push(rxmRecord(rxmKey, budget))
         break
       }
       case 'tm': {
         const tmKey = session.ensureTm(want.flags)
         held.tmKeys.add(tmKey)
-        if (parsed.field_width !== null) held.pinnedTmKeys.add(tmKey)
         const st = session.tmStatusFor(tmKey)
         statuses[tmKey] = st
         // GUARDED: `tmProgramFor` and `tmCompileCappedFor` throw `TmAbsent` for a declined leg, and a throw lands in
         // the listener's `catch`, which drops the whole session.
         programs[tmKey] = st.available ? tmCompiled(session, tmKey) : null
         capped[tmKey] = st.available && session.tmCompileCappedFor(tmKey)
-        recordLegs.push(tmRecord(tmKey))
+        recordLegs.push(tmRecord(tmKey, budget))
         break
       }
       case 'clif': {
@@ -903,7 +866,7 @@ async function onCompile(req: Extract<RunRequest, { kind: 'compile' }>): Promise
       case 'asm': {
         const rxmKey = session.ensureRxmFor('asm', want.flags)
         acquireRxmRef(held, rxmKey, parsed.key)
-        const config = asmConfigOf(parsed, want)
+        const config = asmConfigOf(parsed)
         held.asmConfigs.set(parsed.key, config)
         held.asmAbsent.add(parsed.key)
         statuses[parsed.key] = asmCompileStatus(session.rxmStatusFor(rxmKey), config)
@@ -943,7 +906,7 @@ async function onCompile(req: Extract<RunRequest, { kind: 'compile' }>): Promise
   const lambdaTree = lambda.available ? session.lambdaTree(0, LAMBDA_TREE_NODES) : null
 
   // Record eager legs in `EAGER_LEGS` order (λ decides its value first; rxm is cheaper than TM, which can fill the
-  // whole `HISTORY_BYTES` window); `compiled` goes out with every leg's step 0 before any chunk records.
+  // whole window); `compiled` goes out with every leg's step 0 before any chunk records.
   await streams.build(req.gen, recordLegs, (first) => {
     const firstOut: Record<LegKey, LegFrame[Leg] | null> = { ...first }
     for (const job of clifJobs) firstOut[job.key] = null
@@ -986,8 +949,8 @@ async function onCompile(req: Extract<RunRequest, { kind: 'compile' }>): Promise
   result.settle()
   // AFTER THE RESULT, NOT BESIDE THE OTHER LEGS: nothing the other legs or the result do waits on CLIF/asm.
   await Promise.all([
-    ...clifJobs.map((job) => recordClif(req.gen, job.key, job.rxmKey, 0, job.listing, job.token)),
-    ...asmJobs.map((job) => recordAsm(req.gen, job.key, job.rxmKey, 0, job.config, job.token)),
+    ...clifJobs.map((job) => recordClif(req.gen, job.key, job.rxmKey, 0, job.listing, job.token, budget, true)),
+    ...asmJobs.map((job) => recordAsm(req.gen, job.key, job.rxmKey, 0, job.config, job.token, budget, true)),
   ])
 }
 
@@ -1003,7 +966,7 @@ function clifOwner(gen: number, key: LegKey, at: number, token: number): Live | 
 /**
  * The CLIF pass: load `pkg-clif`, build a stepper of `listing` from `rxmKey`'s `clifInputFor`, post the
  * listing, and record the leg from step 0 under epoch `at`: the engine posts the `result` that carries its part as the
- * fill ends, while the leg is still this request's.
+ * fill ends, while the leg is still this request's. `compiled` is `Streams.fresh`'s.
  *
  * **EVERY AWAIT IS FOLLOWED BY `clifOwner`**, since a newer run or CLIF request can be dispatched at any of them: a
  * pass that went on would build from, and record into, a generation it does not own. **A LOAD OR A BUILD THAT FAILS
@@ -1016,6 +979,8 @@ async function recordClif(
   at: number,
   listing: Listing,
   token: number,
+  budget: number,
+  compiled: boolean,
 ): Promise<void> {
   if (clifOwner(gen, key, at, token) === null) return
   const clif = await loadClifAndSay()
@@ -1059,7 +1024,7 @@ async function recordClif(
   ctx.postMessage({ kind: 'clif-listing', key, gen, epoch: at, listing: rows, level: listing, error: null, rxmOwner }, [
     rxmOwner.buffer,
   ])
-  await clifRecorded(gen, key, () => streams.fresh(gen, clifRecord(key), at))
+  await clifRecorded(gen, key, () => streams.fresh(gen, clifRecord(key, budget), at, undefined, { compiled }))
 }
 
 /**
@@ -1156,14 +1121,12 @@ async function recordAsm(
   at: number,
   config: AsmConfig,
   token: number,
+  budget: number,
+  compiled: boolean,
 ): Promise<void> {
   const initialHeld = asmOwner(gen, key, at, token)
   if (initialHeld === null) return
   initialHeld.asmConfigs.set(key, config)
-  if (config.emitter !== 'clif') {
-    failAsmListing(gen, key, at, config, initialHeld, ASM_COPY.llvmTooltip)
-    return
-  }
   const loaded = await loadAsmAndSay(config.target)
   if (loaded === null) return
   const held = asmOwner(gen, key, at, token)
@@ -1253,7 +1216,7 @@ async function recordAsm(
     },
     [rxmOwner.buffer],
   )
-  await asmRecorded(gen, key, () => streams.fresh(gen, asmRecord(key), at))
+  await asmRecorded(gen, key, () => streams.fresh(gen, asmRecord(key, budget), at, undefined, { compiled }))
 }
 
 /** `clifRecorded` for the asm leg under `key`. */
@@ -1302,6 +1265,15 @@ function asmThrew(gen: number, key: LegKey, thrown: unknown): void {
 }
 
 /**
+ * Post the `result` that names a run whose `leg-ready` has just said that it is declined. **IT RECORDS NOTHING**, so no
+ * end of a recording need bring one, and the results line would go on with the run its view left. Before the build's
+ * `result` none is owed: that one names every run held.
+ */
+function countDeclined(gen: number, held: Live): void {
+  if (posted !== null) postResult(gen, held)
+}
+
+/**
  * Put a leg the session kept back at step 0, the frame `leg-ready` announces, its part held and then its stream
  * dropped: `ensureRxmFor` and `ensureTm` hand an existing key back with its cursor where that stream left it.
  */
@@ -1325,37 +1297,10 @@ async function onEnsureLeg(req: Extract<RunRequest, { kind: 'ensure-leg' }>): Pr
   if (held === null || held.gen !== req.gen) return
   const { want } = req
   const reqEpoch = req.epoch ?? 0
+  const budget = req.budget ?? HISTORY_BYTES
   const parsed = parseFlags(want.view, want.flags) as ParsedViewFlags
-  if (!parsed.ok) {
-    if (want.view === 'clif') {
-      ctx.postMessage({
-        kind: 'clif-listing',
-        key: `${want.view}:invalid`,
-        gen: req.gen,
-        epoch: reqEpoch,
-        listing: null,
-        error: formatParsedError(parsed),
-      })
-      return
-    }
-    if (want.view === 'asm') {
-      const config: AsmConfig = { emitter: want.emitter ?? 'clif', target: 'x86-64', listing: 'as-built' }
-      ctx.postMessage({
-        kind: 'asm-listing',
-        key: `${want.view}:invalid`,
-        gen: req.gen,
-        epoch: reqEpoch,
-        listing: null,
-        config,
-        executable: false,
-        error: formatParsedError(parsed),
-      })
-      return
-    }
-    if (want.view === 'tm') held.session.ensureTm(want.flags)
-    else held.session.ensureRxmFor(want.view, want.flags)
-    throw new Error(formatParsedError(parsed))
-  }
+  // Skipped for `onCompile`'s reason.
+  if (!parsed.ok) return
 
   const { key } = parsed
   if (epoch.has(key) && reqEpoch <= (epoch.get(key) as number)) return
@@ -1369,7 +1314,7 @@ async function onEnsureLeg(req: Extract<RunRequest, { kind: 'ensure-leg' }>): Pr
       const rxmKey = held.session.ensureRxmFor('rxm', want.flags)
       held.rxmKeys.add(rxmKey)
       acquireRxmRef(held, rxmKey, rxmKey)
-      const record = rxmRecord(rxmKey)
+      const record = rxmRecord(rxmKey, budget)
       if (kept) toStart(held, record)
       const st = held.session.rxmStatusFor(rxmKey)
       if (!st.available) {
@@ -1389,6 +1334,7 @@ async function onEnsureLeg(req: Extract<RunRequest, { kind: 'ensure-leg' }>): Pr
           },
           [owner.buffer],
         )
+        countDeclined(req.gen, held)
         return
       }
       const program = { program: held.session.rxmProgramFor(rxmKey) }
@@ -1417,8 +1363,7 @@ async function onEnsureLeg(req: Extract<RunRequest, { kind: 'ensure-leg' }>): Pr
       const kept = held.tmKeys.has(key)
       const tmKey = held.session.ensureTm(want.flags)
       held.tmKeys.add(tmKey)
-      if (parsed.field_width !== null) held.pinnedTmKeys.add(tmKey)
-      const record = tmRecord(tmKey)
+      const record = tmRecord(tmKey, budget)
       if (kept) toStart(held, record)
       const st = held.session.tmStatusFor(tmKey)
       if (!st.available) {
@@ -1438,6 +1383,7 @@ async function onEnsureLeg(req: Extract<RunRequest, { kind: 'ensure-leg' }>): Pr
           },
           [owner.buffer],
         )
+        countDeclined(req.gen, held)
         return
       }
       const program = tmCompiled(held.session, tmKey)
@@ -1473,7 +1419,7 @@ async function onEnsureLeg(req: Extract<RunRequest, { kind: 'ensure-leg' }>): Pr
       if (posted !== null) posted = { ...posted, [key]: CLIF_ABSENT }
       const listing: Listing = parsed.cranelift === 'speed' ? 'optimized' : 'as-built'
       await runResult.posted
-      await recordClif(req.gen, key, rxmKey, reqEpoch, listing, token)
+      await recordClif(req.gen, key, rxmKey, reqEpoch, listing, token, budget, false)
       return
     }
     case 'asm': {
@@ -1483,10 +1429,10 @@ async function onEnsureLeg(req: Extract<RunRequest, { kind: 'ensure-leg' }>): Pr
       streams.drop(key)
       held.asmAbsent.add(key)
       if (posted !== null) posted = { ...posted, [key]: ASM_ABSENT }
-      const config = asmConfigOf(parsed, want)
+      const config = asmConfigOf(parsed)
       held.asmConfigs.set(key, config)
       await runResult.posted
-      await recordAsm(req.gen, key, rxmKey, reqEpoch, config, token)
+      await recordAsm(req.gen, key, rxmKey, reqEpoch, config, token, budget, false)
       return
     }
   }
@@ -1521,7 +1467,6 @@ function onDropLeg(req: Extract<RunRequest, { kind: 'drop-leg' }>): void {
       break
     case 'tm':
       held.tmKeys.delete(key)
-      held.pinnedTmKeys.delete(key)
       try {
         held.session.dropTm(key)
       } catch {

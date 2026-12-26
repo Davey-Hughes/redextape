@@ -1,7 +1,8 @@
 import type { EditorView } from '@codemirror/view'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { PROGRAM_STORAGE_KEY, serializeProgram } from '../../src/program-store'
+import { hearSessionWorkers } from './clif-fixture'
 import {
   encodingShown,
   enterWidth,
@@ -30,13 +31,17 @@ const pinnedAt = () => / width (\d+) \(pinned\)$/.exec(segments()[2] ?? '')?.[1]
 const linkedRows = () => document.querySelectorAll('[data-kind="tm"] .state-row.is-linked').length
 
 let view: EditorView
+let ear: ReturnType<typeof hearSessionWorkers>
 
 beforeAll(async () => {
+  ear = hearSessionWorkers()
   localStorage.setItem(PROGRAM_STORAGE_KEY, serializeProgram({ text: SRC, encoding: 'binary' }))
   await mountAt(1280, 896)
   view = await (await import('../../src/main')).ready
   await until(() => stateIdle() && segments().length > 0, 'the first compile')
 }, 30_000)
+
+afterAll(() => ear.restore())
 
 describe('the link line with the TM view closed', () => {
   it.each(['auto', '16'])(
@@ -68,4 +73,24 @@ describe('the link line with the TM view closed', () => {
       }
     },
   )
+
+  /** Until the compile is answered, the link index knows the states of the run before alone. */
+  it('says nothing of it either while a compile at another width is awaited', async () => {
+    linkAt(view, SRC.indexOf('x + 2') + 'x '.length)
+    await until(() => linkedRows() > 0, 'precondition: the construct owns rows of the rule table')
+    ear.hold()
+    try {
+      await enterWidth(widthShown() === 'auto' ? '16' : 'auto')
+      await until(() => ear.kept().some((r) => r.kind === 'compiled'), 'the worker to answer the width')
+      await userEvent.click(toggle('tm'))
+      await until(() => !mounted().includes('tm-0'), 'the TM view off the page')
+      await frames()
+      expect(sourceLinked(), 'precondition: the pin stays till the answer').toBe('x + 2')
+      expect(linkStatus()).toBe('')
+    } finally {
+      await ear.release()
+      await userEvent.click(toggle('tm'))
+      await until(() => document.querySelector('#views [data-kind="tm"]') !== null, 'the TM view back')
+    }
+  })
 })

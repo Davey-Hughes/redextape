@@ -2,7 +2,7 @@ import type { EditorView } from '@codemirror/view'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import type { AsmConfig } from '../../src/asm-view'
-import { legOfKey } from '../../src/flag-keys'
+import { defaultAsmKey, defaultClifKey } from '../../src/flag-keys'
 import type { LayoutNode } from '../../src/layout'
 import type { Listing } from '../../src/protocol'
 import {
@@ -67,7 +67,8 @@ let session: ReturnType<typeof hearSessionWorkers>
 const compiles = (from = 0) => requestsOf(session.heard.slice(from), 'compile')
 /**
  * What the session worker was last told to record for the clif and asm views, by a compile or by a request for the one
- * leg: what their listings are of, whatever their headers say.
+ * leg: what their listings are of, whatever their headers say. A leg dropped counts only where it is the one last told,
+ * since the leg a view leaves is dropped after the one it goes to is asked for.
  */
 function told(): { clif: Listing | null; asm: AsmConfig | null } {
   const last: ReturnType<typeof told> = { clif: null, asm: null }
@@ -77,8 +78,10 @@ function told(): { clif: Listing | null; asm: AsmConfig | null } {
     if (request.kind === 'compile') Object.assign(last, { clif: compileClif(request), asm: compileAsm(request) })
     else if (request.kind === 'ensure-leg' && request.want.view === 'clif') last.clif = clifListingOf(request.want)
     else if (request.kind === 'ensure-leg' && request.want.view === 'asm') last.asm = asmConfigOf(request.want)
-    else if (request.kind === 'drop-leg' && legOfKey(request.key) === 'clif') last.clif = null
-    else if (request.kind === 'drop-leg' && legOfKey(request.key) === 'asm') last.asm = null
+    else if (request.kind === 'drop-leg' && last.clif !== null && request.key === defaultClifKey(last.clif))
+      last.clif = null
+    else if (request.kind === 'drop-leg' && last.asm !== null && request.key === defaultAsmKey(last.asm))
+      last.asm = null
   }
   return last
 }

@@ -278,8 +278,13 @@ view's flags line means when it names no encoding.
 | llvm | the module the LLVM backend builds, before any pass | follows rxm |
 | asm | machine code for x86-64 or arm64 | x86-64 one instruction, in Blink; arm64 is a listing only |
 
+The page can hold several runs of a kind, each under its own key. `view-legs.ts` asks for the runs
+the views want, moves a view once its new run is ready, and drops a run that nothing wants or shows.
+
 Each run is recorded into a history with a byte budget, which drops its oldest steps as the run goes
-on. A run that reaches its step cap stops, and `[continue]` raises the cap and records on.
+on. The runs, λ's among them, share five whole histories: up to five runs have a whole one each, and
+more than five have an even share, set as each is asked for. A run that reaches its step cap stops,
+and `[continue]` raises the cap and records on.
 
 The clif, llvm and asm packages are fetched only when their view is to be shown. The x86-64 stepper
 also loads ISC Blink, built for WASM and committed under `web/vendor/blink/`.

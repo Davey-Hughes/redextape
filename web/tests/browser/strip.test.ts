@@ -400,7 +400,7 @@ describe('createReadout', () => {
     const { createReadout } = await import('../../src/readout')
     const host = document.createElement('div')
     // THE APP'S OWN FIRST CALL: no program yet, nothing to say.
-    createReadout(host).show(null, strip([]))
+    createReadout(host).show(null, strip([]), [])
     expect(host.dataset.describes, 'the first call wrote no data-describes').toBe('none')
   })
 
@@ -408,11 +408,11 @@ describe('createReadout', () => {
     const { createReadout } = await import('../../src/readout')
     const host = document.createElement('div')
     const readout = createReadout(host)
-    readout.show(null, strip([]))
+    readout.show(null, strip([]), [])
     expect(host.dataset.describes).toBe('none')
     // An error arm that returned before writing the attribute would let `'none'` survive into a program error, and a
     // recompile under that error would not dim it.
-    readout.show({ kind: 'error', error: 'the worker stopped' } as never, strip([]))
+    readout.show({ kind: 'error', error: 'the worker stopped' } as never, strip([]), [])
     expect(host.dataset.describes, 'a program error still read as describing nothing').toBe('program')
   })
 
@@ -430,10 +430,10 @@ describe('createReadout', () => {
     document.body.append(host)
     try {
       const readout = createReadout(host)
-      readout.show(null, strip([]))
+      readout.show(null, strip([]), [])
       expect(host.dataset.describes).toBe('none')
       expect(getComputedStyle(host).opacity, 'a line with no program, dimmed for the compile').toBe('1')
-      readout.show({ kind: 'error', error: 'the worker stopped' } as never, strip([]))
+      readout.show({ kind: 'error', error: 'the worker stopped' } as never, strip([]), [])
       expect(getComputedStyle(host).opacity, 'a program line under a running compile, not dimmed').toBe('0.55')
     } finally {
       host.remove()
@@ -456,17 +456,17 @@ describe('createReadout', () => {
         host.getAttribute('aria-expanded'),
         host.getAttribute('tabindex'),
       ]
-      readout.show(null, strip([]))
+      readout.show(null, strip([]), [])
       expect(button(), 'with nothing to say').toEqual([null, null, null])
-      readout.show(null, strip(['λ 42 · 7 reductions']))
+      readout.show(null, strip(['λ 42 · 7 reductions']), [])
       expect(button()).toEqual(['button', 'false', '0'])
-      readout.show({ kind: 'error', error: 'the worker stopped' } as never, strip([]))
+      readout.show({ kind: 'error', error: 'the worker stopped' } as never, strip([]), [])
       expect(button(), 'under a worker error').toEqual([null, null, null])
       const banner = host.querySelector('.banner') as HTMLElement
       expect(banner.scrollWidth, 'the error, read whole').toBeLessThanOrEqual(banner.clientWidth)
       expect(host.scrollWidth, 'the error, read whole').toBeLessThanOrEqual(host.clientWidth)
       readout.setMode('inspector')
-      readout.show(null, { segments: () => [], rows: () => [{ label: 'λ value', value: '42' }] })
+      readout.show(null, { segments: () => [], rows: () => [{ label: 'λ value', value: '42' }] }, [])
       expect(button(), 'in the inspector').toEqual([null, null, null])
       bar.click()
       expect(button(), 'nor does a click make it one').toEqual([null, null, null])
@@ -484,7 +484,7 @@ describe('createReadout', () => {
     const { createReadout } = await import('../../src/readout')
     const host = document.createElement('div')
     const long = `λ ${'9'.repeat(200)} · 1 reduction`
-    createReadout(host).show(null, strip([long, 'TM 42 · 3 transitions · width 8']))
+    createReadout(host).show(null, strip([long, 'TM 42 · 3 transitions · width 8']), [])
     const segs = [...host.querySelectorAll<HTMLElement>('.segment')]
     expect(segs.map((s) => s.title)).toEqual([long, 'TM 42 · 3 transitions · width 8'])
     expect(segs.map((s) => s.textContent)).toEqual([long, 'TM 42 · 3 transitions · width 8'])

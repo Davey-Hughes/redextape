@@ -1,7 +1,7 @@
 import type { LegKey } from './flag-keys'
 import type { HeadOf } from './head-report'
 import type { Currying, LanguageId } from './lsp-protocol'
-import type { LegWant, McTarget, RunReply, RunRequest } from './protocol'
+import { HISTORY_BYTES, type LegWant, type McTarget, type RunReply, type RunRequest } from './protocol'
 
 /**
  * What the client needs from a `Worker`, and nothing more.
@@ -109,9 +109,10 @@ export class SessionClient {
     legs: readonly LegWant[],
     language: LanguageId = 'redextape',
     currying: Currying = 'curried',
+    budget: number = HISTORY_BYTES,
   ): void {
     if (gen !== this.#gen) return
-    // Omit default `language` and `currying` keys so default requests carry the minimal wire shape.
+    // Omit default `language`, `currying` and `budget` keys so default requests carry the minimal wire shape.
     this.#port.postMessage({
       kind: 'compile',
       gen,
@@ -119,20 +120,22 @@ export class SessionClient {
       legs,
       ...(language === 'redextape' ? {} : { language }),
       ...(currying === 'curried' ? {} : { currying }),
+      ...(budget === HISTORY_BYTES ? {} : { budget }),
     })
   }
 
   /**
    * Ask the worker to build `want`'s leg over the live generation's Core and record it from step 0 under `epoch`, the
-   * leg's raised one. Not a supersede, for `rewind`'s reason, and never before the first build.
+   * leg's raised one, to `budget`. Not a supersede, for `rewind`'s reason, and never before the first build.
    */
-  ensureLeg(want: LegWant, epoch?: number): void {
+  ensureLeg(want: LegWant, epoch?: number, budget: number = HISTORY_BYTES): void {
     if (this.#gen === 0) return
     this.#port.postMessage({
       kind: 'ensure-leg',
       gen: this.#gen,
       want,
       ...(epoch === undefined ? {} : { epoch }),
+      ...(budget === HISTORY_BYTES ? {} : { budget }),
     })
   }
 

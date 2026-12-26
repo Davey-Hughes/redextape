@@ -99,9 +99,9 @@ describe('a pointer on the rows a draw rebuilds', () => {
 
   describe('inside cmpeq', () => {
     // Inside `cmpeq`, where the current instruction opens onto its sub-steps and so has a show states. REACHED IN
-    // THREE HOOKS: 1,732 clicks, a full redraw each, whose time is the machine's: on the slower CI runner they come
-    // close to one test body's 15 s cap and run past one hook's 30 s. See `walkInParts` in `harness.ts`.
-    for (const part of intoCmpeq(tmPane)) beforeAll(part)
+    // THREE HOOKS, EACH WITH ITS OWN LIMIT: 1,732 clicks, a full redraw each, whose time is the machine's, and on the
+    // slower CI runner a third of them can outlast a hook's default 30 s. See `walkInParts` in `harness.ts`.
+    for (const part of intoCmpeq(tmPane)) beforeAll(part, 60_000)
 
     it('shows the local level on a click on show states, and hands the focus to it', async () => {
       // THE GRID TAKES THE FOCUS FROM ELSEWHERE, so the click below comes with the grid already focused. The button

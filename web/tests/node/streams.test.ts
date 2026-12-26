@@ -7,8 +7,7 @@ import {
   LAMBDA_MEMORY_LIMIT,
   type Leg,
   type LegFrame,
-  LOOKAHEAD_HIGH,
-  LOOKAHEAD_LOW,
+  lookahead,
   RECORD_CHUNK,
   type RecordEnd,
 } from '../../src/protocol'
@@ -23,14 +22,15 @@ import { type HeadAt, type RecordLeg, type StreamHost, Streams } from '../../src
 /** A window of 4,096 frames, sixteen chunks, so the high mark is four chunks and the low mark two. */
 const FRAME = HISTORY_BYTES / 4096
 const WINDOW = HISTORY_BYTES / FRAME
-const HIGH = LOOKAHEAD_HIGH / FRAME
-const LOW = LOOKAHEAD_LOW / FRAME
+const MARKS = lookahead(HISTORY_BYTES)
+const HIGH = MARKS.high / FRAME
+const LOW = MARKS.low / FRAME
 const GEN = 1
 const MIB = 1024 * 1024
 
 /**
- * A cursor: where it stands, its length, the cap a step stops at and how far a raise moves it, a step that throws, and
- * what each of its frames is charged.
+ * A cursor: where it stands, its length, the cap a step stops at and how far a raise moves it, a step that throws,
+ * what each of its frames is charged, and its leg's budget.
  */
 type Cursor = {
   at: number
@@ -41,6 +41,7 @@ type Cursor = {
   raises: number
   readonly throwAt: number | null
   readonly size: number
+  readonly budget: number
   /**
    * Whether the run ends as a clif trap does: the step that fails at its end counts none and moves nothing, but the
    * cursor's frame says from then on that nothing runs next, and the leg reads that frame at its end (`endFrame`).
@@ -59,6 +60,7 @@ const cursor = (length: number, over: Partial<Cursor> = {}): Cursor => ({
   raises: 0,
   throwAt: null,
   size: FRAME,
+  budget: HISTORY_BYTES,
   faults: false,
   over: false,
   ...over,
@@ -75,6 +77,7 @@ const TM_BIN = defaultTmKey('binary', null)
 const RXM = DEFAULT_RXM_KEY
 const RXM_OPT = 'rxm:1f'
 const CLIF = defaultClifKey('as-built')
+const CLIF_OPT = defaultClifKey('optimized')
 
 function harness(cursors: Partial<Record<LegKey, Cursor>>, order?: readonly LegKey[]) {
   const keys: readonly LegKey[] = order ?? Object.keys(cursors)
@@ -127,6 +130,7 @@ function harness(cursors: Partial<Record<LegKey, Cursor>>, order?: readonly LegK
     return {
       key,
       leg,
+      budget: c.budget,
       handle: (gen) => (gen === live.gen ? c : null),
       available: () => cursors[key] !== undefined,
       frame: (x) => ({ step: x.at, next: x.over ? null : x.at }) as unknown as LegFrame[K],
@@ -303,6 +307,21 @@ describe('Streams, the first fills', () => {
     expect(h.results).toEqual([GEN])
   })
 
+  it("a leg's first fill stops at its own budget", async () => {
+    const budget = HISTORY_BYTES / 2
+    const h = await filled({ [RXM]: cursor(10 * WINDOW), [TM]: cursor(10 * WINDOW, { budget }) })
+    expect(h.steps(RXM), 'the leg with a whole one').toEqual(range(1, WINDOW - 1))
+    expect(h.steps(TM)).toEqual(range(1, WINDOW / 2 - 1))
+    void h.rewind(TM, 1)
+    await h.drain()
+    expect(h.steps(TM, 1), 'after a rewind').toEqual(range(0, WINDOW / 2 - 1))
+
+    const asked = harness({ [CLIF]: cursor(10 * WINDOW, { budget }) }, [])
+    void asked.streams.fresh(GEN, asked.legOf(CLIF), 0)
+    await asked.drain()
+    expect(asked.steps(CLIF), 'asked for by itself').toEqual(range(0, WINDOW / 2 - 1))
+  })
+
   it('no head, no refill', async () => {
     const h = await filled({ [TM]: cursor(10 * WINDOW) })
     expect(h.steps(TM).at(-1)).toBe(WINDOW - 1)
@@ -438,6 +457,21 @@ describe('Streams, follow', () => {
     expect(h.streams.mode(TM)).toBe('follow')
   })
 
+  it('a leg pauses a quarter of its own budget ahead', async () => {
+    const h = await filled({ [TM]: cursor(10 * WINDOW, { budget: HISTORY_BYTES / 2 }) })
+    const last = WINDOW / 2 - 1
+    h.head(TM, last)
+    await h.drain()
+    expect(h.steps(TM).at(-1)).toBe(last + WINDOW / 8)
+    // The reply before the newest one leaves an eighth of the budget past it, which is not under the low mark.
+    h.head(TM, last + 1)
+    await h.drain()
+    expect(h.steps(TM).at(-1), 'an eighth ahead').toBe(last + WINDOW / 8)
+    h.head(TM, last + WINDOW / 8)
+    await h.drain()
+    expect(h.steps(TM).at(-1), 'under an eighth').toBe(last + WINDOW / 4)
+  })
+
   /**
    * **THE PAGE'S RING, FED WHAT THE ENGINE RECORDS PAST A PAUSED HEAD**: the high mark past it costs only the oldest
    * frames, so the head keeps its frame with `◀` live, where an engine that recorded a window on would leave the head
@@ -445,7 +479,7 @@ describe('Streams, follow', () => {
    */
   it("a paused, shown leg whose engine fills to its high mark keeps its head's frame in the page's ring", async () => {
     const h = await filled({ [TM]: cursor(10 * WINDOW) })
-    const ring = new History<number>(HISTORY_BYTES, LOOKAHEAD_HIGH)
+    const ring = new History<number>(HISTORY_BYTES, MARKS.high)
     ring.push(0, FRAME)
     for (const step of h.steps(TM)) ring.push(step, FRAME)
     ring.seek(WINDOW - 1)
@@ -480,7 +514,7 @@ describe('Streams, follow', () => {
     await h.drain()
     for (const step of h.steps(LAMBDA_KEY).slice(fill)) ring.push(step, size)
     expect(h.steps(LAMBDA_KEY).at(-1), 'precondition: the high mark recorded past the reply that holds step 1').toBe(
-      RECORD_CHUNK + Math.ceil(LOOKAHEAD_HIGH / size),
+      RECORD_CHUNK + Math.ceil(MARKS.high / size),
     )
     expect({ step: ring.currentStep, current: ring.current, oldest: ring.oldestStep }).toEqual({
       step: 1,
@@ -488,7 +522,7 @@ describe('Streams, follow', () => {
       oldest: 1,
     })
     expect(ring.length * size, 'the ring: the reply from step 1, the high mark and a frame').toBeLessThanOrEqual(
-      RECORD_CHUNK * size + LOOKAHEAD_HIGH + size,
+      RECORD_CHUNK * size + MARKS.high + size,
     )
   })
 
@@ -500,7 +534,7 @@ describe('Streams, follow', () => {
    */
   it("seeks back in a row, each racing a refill, keep the page's ring within the window and two slacks", async () => {
     const h = await filled({ [TM]: cursor(10 * WINDOW) })
-    const ring = new History<number>(HISTORY_BYTES, LOOKAHEAD_HIGH)
+    const ring = new History<number>(HISTORY_BYTES, MARKS.high)
     ring.push(0, FRAME)
     for (const step of h.steps(TM)) ring.push(step, FRAME)
     const walked: number[] = []
@@ -525,7 +559,7 @@ describe('Streams, follow', () => {
       HIGH - 2,
       2 * HIGH - 2,
     ])
-    expect(most * FRAME).toBeLessThanOrEqual(HISTORY_BYTES + 2 * (LOOKAHEAD_HIGH + FRAME))
+    expect(most * FRAME).toBeLessThanOrEqual(HISTORY_BYTES + 2 * (MARKS.high + FRAME))
   })
 
   it('a refilling leg behind its frontier is served before a leg waiting at its frontier', async () => {
@@ -1208,5 +1242,200 @@ describe('Streams, keyed multi-leg', () => {
     expect(await settled(rewound)).toBe(true)
     expect(h.posts).toHaveLength(posted)
     expect(h.streams.mode(TM)).toBe('ended')
+  })
+})
+
+/**
+ * **A VIEW KEEPS ITS OLD RUN UNTIL THE NEW ONE HAS FRAMES** (`view-legs.ts`), so a switch gives a kind two runs at
+ * once, and the one asked for last is the one a person waits for. `CLIF` is the old run here, `CLIF_OPT` the new one.
+ */
+describe('Streams, the order within a kind', () => {
+  type Harness = ReturnType<typeof harness>
+  const FILL = WINDOW / RECORD_CHUNK
+  const long = (over: Partial<Cursor> = {}) => cursor(10 * WINDOW, over)
+  /** Record `key` as a request of its own does. */
+  const ask = (h: Harness, key: LegKey) => void h.streams.fresh(GEN, h.legOf(key), 0)
+  /** The chunks from post `from` on: each key in turn, with how many it had in a row. */
+  const turns = (h: Harness, from: number): [LegKey, number][] => {
+    const out: [LegKey, number][] = []
+    for (const { key } of h.posts.slice(from)) {
+      const last = out.at(-1)
+      if (last?.[0] === key) last[1] += 1
+      else out.push([key, 1])
+    }
+    return out
+  }
+  /** A TM run that is over, and the old run asked for. */
+  const switching = async (over: Partial<Cursor> = {}): Promise<Harness> => {
+    const h = await filled({ [TM]: cursor(10), [CLIF]: long(over), [CLIF_OPT]: long() }, [TM])
+    ask(h, CLIF)
+    return h
+  }
+
+  it.each<[what: string, over: Partial<Cursor>, put: (h: Harness) => Promise<void>, more: boolean]>([
+    ['fills', {}, (h) => h.release(2), true],
+    [
+      'fills, ⏭ pressed in it',
+      {},
+      async (h) => {
+        await h.release(2)
+        h.streams.run(GEN, CLIF, 0, null)
+      },
+      true,
+    ],
+    [
+      'refills as it plays',
+      {},
+      async (h) => {
+        await h.drain()
+        h.head(CLIF, 3_500, { playing: true })
+      },
+      true,
+    ],
+    [
+      'refills at rest',
+      {},
+      async (h) => {
+        await h.drain()
+        h.head(CLIF, 3_500)
+      },
+      true,
+    ],
+    [
+      'is run on by ⏭',
+      {},
+      async (h) => {
+        await h.drain()
+        h.head(CLIF, WINDOW - 1)
+        h.streams.run(GEN, CLIF, 0, null)
+      },
+      true,
+    ],
+    [
+      'plays past its cap',
+      { cap: 4_000 },
+      async (h) => {
+        await h.drain()
+        h.head(CLIF, 3_500, { playing: true })
+      },
+      true,
+    ],
+    ['stands at its cap', { cap: 4_000 }, (h) => h.drain(), false],
+  ])('a run asked for has the next chunk while the old one %s', async (_, over, put, more) => {
+    const h = await switching(over)
+    await put(h)
+    const from = h.posts.length
+    ask(h, CLIF_OPT)
+    await h.drain()
+    const after = turns(h, from).map(([key]) => key)
+    expect(after.includes(CLIF), 'precondition: whether the old run had a chunk to come').toBe(more)
+    expect(after[0]).toBe(CLIF_OPT)
+    expect(h.steps(CLIF_OPT)).toEqual(range(0, WINDOW - 1))
+  })
+
+  it('a refill goes on after that one chunk, before the rest of the first fill', async () => {
+    const h = await switching()
+    await h.drain()
+    h.head(CLIF, 3_500, { playing: true })
+    const from = h.posts.length
+    ask(h, CLIF_OPT)
+    await h.drain()
+    expect(turns(h, from)).toEqual([
+      [CLIF_OPT, 1],
+      [CLIF, 2],
+      [CLIF_OPT, FILL - 1],
+    ])
+  })
+
+  it('the first fill asked for last is recorded whole before the rest of an older one', async () => {
+    const h = await switching()
+    await h.release(2)
+    const [from, heard] = [h.posts.length, h.events.length]
+    ask(h, CLIF_OPT)
+    await h.drain()
+    expect(turns(h, from)).toEqual([
+      [CLIF_OPT, FILL],
+      [CLIF, FILL - 3],
+    ])
+    const chunks = (key: LegKey, count: number) => Array.from({ length: count }, () => key)
+    expect(
+      h.events.slice(heard).map((e) => e.split(/[@ ]/)[0]),
+      "each run's `result` as its own fill ends",
+    ).toEqual([...chunks(CLIF_OPT, FILL), 'result', ...chunks(CLIF, FILL - 3), 'result'])
+  })
+
+  /** Its books keep their place in the engine's table, so the order cannot be read off that. */
+  it('a rewind counts as asking for the run again', async () => {
+    const h = await switching()
+    ask(h, CLIF_OPT)
+    const from = h.posts.length
+    void h.rewind(CLIF, 1)
+    await h.drain()
+    expect(turns(h, from)).toEqual([
+      [CLIF, 1],
+      [CLIF_OPT, 1],
+      [CLIF, FILL - 1],
+      [CLIF_OPT, FILL - 1],
+    ])
+  })
+
+  it('a run asked for takes a turn of its own kind, and none of another that refills', async () => {
+    const h = await filled({ [TM]: long(), [CLIF]: long(), [CLIF_OPT]: long() }, [TM])
+    ask(h, CLIF)
+    await h.drain()
+    h.head(CLIF, 3_500, { playing: true })
+    h.head(TM, 3_500, { playing: true })
+    const from = h.posts.length
+    ask(h, CLIF_OPT)
+    await h.drain()
+    expect(turns(h, from)).toEqual([
+      [TM, 1],
+      [CLIF_OPT, 1],
+      [CLIF, 1],
+      [TM, 1],
+      [CLIF, 1],
+      [TM, 1],
+      [CLIF_OPT, FILL - 1],
+    ])
+  })
+
+  it('with one run of each kind the order is that of the groups and the kinds', async () => {
+    const h = await filled({ [LAMBDA_KEY]: long(), [RXM]: long(), [TM]: long(), [CLIF]: long() }, [LAMBDA_KEY, RXM, TM])
+    h.head(TM, 3_500, { playing: true })
+    h.head(LAMBDA_KEY, WINDOW - 1)
+    const from = h.posts.length
+    void h.rewind(RXM, 1)
+    ask(h, CLIF)
+    await h.drain()
+    expect(turns(h, from)).toEqual([
+      [TM, 2],
+      [RXM, FILL],
+      [CLIF, FILL],
+      [LAMBDA_KEY, HIGH / RECORD_CHUNK],
+    ])
+  })
+
+  /** The clif and asm runs of a compile come after its `build`, each as its stepper is ready. */
+  it("a compile's runs are each recorded whole in the order it asked for them, and one asked for since goes first", async () => {
+    const SINCE = 'clif:7ff:speed'
+    const cursors = { [RXM]: long(), [RXM_OPT]: long(), [CLIF]: long(), [CLIF_OPT]: long(), [SINCE]: long() }
+    const compiled = async (): Promise<Harness> => {
+      const h = await filled(cursors, [RXM, RXM_OPT])
+      for (const key of [CLIF, CLIF_OPT]) void h.streams.fresh(GEN, h.legOf(key), 0, undefined, { compiled: true })
+      return h
+    }
+    const h = await compiled()
+    await h.drain()
+    expect(turns(h, 0)).toEqual([RXM, RXM_OPT, CLIF, CLIF_OPT].map((key) => [key, FILL]))
+
+    const later = await compiled()
+    const from = later.posts.length
+    ask(later, SINCE)
+    await later.drain()
+    expect(turns(later, from)).toEqual([
+      [SINCE, FILL],
+      [CLIF, FILL - 1],
+      [CLIF_OPT, FILL],
+    ])
   })
 })

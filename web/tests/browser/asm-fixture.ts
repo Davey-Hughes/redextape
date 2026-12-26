@@ -1,7 +1,7 @@
 import { commands } from 'vitest/browser'
 import type { AsmConfig } from '../../src/asm-view'
 import { DEFAULT_ENCODING, EXAMPLES } from '../../src/examples'
-import { defaultAsmKey, flagsLineForAsm, flagsLineForClif, flagsLineForTm } from '../../src/flag-keys'
+import { defaultAsmKey, flagsLineForAsm, flagsLineForClif, flagsLineForTm, type LegKey } from '../../src/flag-keys'
 import type { FramesReply, Leg, LegWant, Listing, RecordEnd, RunReply, RunRequest } from '../../src/protocol'
 import { chargedOf, cuedWorker, fillEndIn, paceRuns } from './harness'
 import type { Cues } from './heard-drops-session-worker'
@@ -32,11 +32,12 @@ export const ofKind = <K extends RunReply['kind']>(replies: readonly RunReply[],
 export const chunksOf = <L extends Leg>(replies: readonly RunReply[], leg: L, gen = 1): FramesReply<L>[] =>
   replies.filter((r) => r.kind === 'frames' && r.leg === leg && r.gen === gen) as FramesReply<L>[]
 
-export const asmChunks = (replies: readonly RunReply[], epoch: number, gen = 1): FramesReply<'asm'>[] =>
-  chunksOf(replies, 'asm', gen).filter((c) => c.epoch === epoch)
+/** The asm chunks recorded under `epoch`: of `key`'s run alone where given, since two runs count their epochs apart. */
+export const asmChunks = (replies: readonly RunReply[], epoch: number, gen = 1, key?: LegKey): FramesReply<'asm'>[] =>
+  chunksOf(replies, 'asm', gen).filter((c) => c.epoch === epoch && (key === undefined || c.key === key))
 
-export const asmFillEnd = (replies: readonly RunReply[], epoch: number, gen = 1): number => {
-  const fill = asmChunks(replies, epoch, gen)
+export const asmFillEnd = (replies: readonly RunReply[], epoch: number, gen = 1, key?: LegKey): number => {
+  const fill = asmChunks(replies, epoch, gen, key)
   const end = fill[fillEndIn(fill.map(chargedOf))]
   return end === undefined ? -1 : replies.indexOf(end)
 }
@@ -54,11 +55,7 @@ export const compileReq = (src: string, asm: AsmConfig | null, gen = 1, clif: Li
   ]
   if (clif !== null) legs.push({ view: 'clif', flags: flagsLineForClif(clif) })
   if (asm !== null) {
-    legs.push({
-      view: 'asm',
-      flags: flagsLineForAsm(asm),
-      ...(asm.emitter === 'clif' ? {} : { emitter: asm.emitter }),
-    })
+    legs.push({ view: 'asm', flags: flagsLineForAsm(asm) })
   }
   return { kind: 'compile', gen, src, legs }
 }
@@ -67,16 +64,7 @@ export const asmReq = (epoch: number, config: AsmConfig | null, gen = 1, prevKey
   const out: RunRequest[] = []
   if (prevKey !== undefined) out.push({ kind: 'drop-leg', gen, key: prevKey })
   if (config !== null) {
-    out.push({
-      kind: 'ensure-leg',
-      gen,
-      epoch,
-      want: {
-        view: 'asm',
-        flags: flagsLineForAsm(config),
-        ...(config.emitter === 'clif' ? {} : { emitter: config.emitter }),
-      },
-    })
+    out.push({ kind: 'ensure-leg', gen, epoch, want: { view: 'asm', flags: flagsLineForAsm(config) } })
   }
   return out
 }

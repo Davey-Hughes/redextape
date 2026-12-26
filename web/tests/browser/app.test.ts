@@ -283,19 +283,13 @@ describe('the app, end to end', () => {
 
   // A `worker-error` must not kill the app.
   //
-  // TRIGGERED VIA A TM VIEW'S ENCODING CHOICE, the one reachable path to the worker's compile throwing without
-  // a second bug to manufacture: `ensureTm` throws for a flags line whose encoding `EncodingKind::parse` does not
-  // recognise, which is any name outside the registry. The group itself only ever offers registered names — this test
-  // renames one of its choices to a name it does not, and presses it as a user's own click would, so the choice reaches
-  // `main.ts` by the group's real handler, not a synthesized substitute for it.
+  // THE THROW IS THE WORKER'S OWN, from a compile the ear posts in a language the worker does not know
+  // (`failNextCompile`), so its reply reaches `main.ts` as any other does, not as a synthesized substitute for it.
   it('recovers from a worker-error without killing the editor', async () => {
     await settled(view, 'let x: Nat = 40; x + 2')
 
-    const choice = encodingGroups()[0]?.querySelector<HTMLButtonElement>('[role="radio"][data-value="binary"]')
-    expect(choice).toBeDefined()
-    if (!choice) return
-    choice.dataset.value = 'not-a-real-encoding'
-    choice.click()
+    hearing.failNextCompile()
+    retype(view, 'let x: Nat = 41; x + 2')
 
     await until(() => resultsText().includes('recovered'))
     // THE PAGE MUST STILL BE THE PAGE. A `showBanner(root, ...)` call here would have torn `#editor`
@@ -305,9 +299,7 @@ describe('the app, end to end', () => {
     expect(document.querySelector('[data-leaf="tm-0"]')).not.toBeNull()
 
     // And the editor must still be LIVE, not merely present: typing after the crash must still reach
-    // a compile. Restore a real encoding first — the choice itself is not what this branch is about.
-    choice.dataset.value = 'binary'
-    encodingGroups()[0]?.querySelector<HTMLButtonElement>('[role="radio"][data-value="unary"]')?.click()
+    // a compile.
     retype(view, 'let x: Nat = 40; x + 2')
     await until(() => resultsText().includes('reductions'))
     expect(resultsText()).toContain('7 reductions')

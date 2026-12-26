@@ -5,7 +5,7 @@ import type { LinkWiring } from './link-wiring'
 import { isLinkedLeg, LINKED } from './linked-legs'
 import type { LlvmIr } from './llvm-ir'
 import type { PaneEvents, ProgramEncoding } from './pane-chrome'
-import { createPlayer } from './player'
+import { createPlayer, type Player } from './player'
 import type { Leg, LegFrame } from './protocol'
 import type { SessionClient } from './session-client'
 import { isLegHeld, type LegState, type PaneSlot, rewindLeg, type Session, startRun } from './sessions'
@@ -47,11 +47,19 @@ export function createTransport(deps: {
   asmRetry?: NonNullable<PaneEvents['asmRetry']>
   /** The program's LLVM IR, handed to every view as `clifLoad` is, for an llvm view to say and ask for. */
   llvm?: Pick<LlvmIr, 'load' | 'want' | 'retry'>
+  /** The flags line of the rxm run under a key, which an llvm view asks for the IR of. */
+  flagsOf?: (key: LegKey) => string
+  /** Whether `slot`'s view waits to go to another run than the one it shows (`view-legs.ts`). */
+  leaving?: (slot: PaneSlot<Leg>) => boolean
+  /** Told of each press of a step control in `slot`'s view, before it acts: it may point the slot at another run. */
+  pressed: (slot: PaneSlot<Leg>) => void
   linkWiring: () => LinkWiring
   /** Post the program's heads at once (`head-report.ts`'s `now`), which a run's start does (`startRun`). */
   heads: () => void
 }): {
   play<T>(leg: LegState<T>): void
+  /** `play` without its draw, for a caller that starts a leg before the page is ready to be drawn. */
+  toggle: Player['toggle']
   events<K extends Leg>(slot: PaneSlot<K>): Omit<PaneEvents, 'pick'>
 } {
   const { session, draw, linkWiring } = deps
@@ -76,16 +84,23 @@ export function createTransport(deps: {
   }
 
   /**
-   * End `⏭`'s run on `leg`, or its wait on a held ring, before a step gesture moves the head (hidden-recording spec §6):
-   * the ring stops following, and a `stop` goes to the worker while it holds the leg's recording, as `restart` says
-   * when; after a recompile the new generation's build ended the run.
+   * End `⏭`'s run on `leg`, or its wait, before a step gesture moves the head (hidden-recording spec §6): the ring
+   * stops following, and a `stop` goes to the worker while it holds the leg's recording, as `restart` says when; after
+   * a recompile the new generation's build ended the run.
    */
-  const endRun = (leg: LegState<unknown>, key: LegKey, client: SessionClient): void => {
-    if (leg.running && leg.gen === client.gen) client.stop(key, leg.epoch)
-    if (leg.running || leg.runAfterHold) leg.hist.follow(false)
+  const endRun = (slot: PaneSlot<Leg>, leg: LegState<unknown>, client: SessionClient): void => {
+    if (leg.running && leg.gen === client.gen) client.stop(slot.key, leg.epoch)
+    if (leg.running || leg.runAfterMove) leg.hist.follow(false)
     leg.running = false
-    delete leg.runAfterHold
+    delete leg.runAfterMove
   }
+
+  /**
+   * Whether `slot`'s leg is to be asked for nothing: its ring is held (`ClifHold` / `AsmHold`), whose frames are of the
+   * last program's run, or its view is about to leave it, and what it was asked for would come on screen just before.
+   */
+  const still = (slot: PaneSlot<Leg>, leg: LegState<unknown>): boolean =>
+    isLegHeld(leg) || deps.leaving?.(slot) === true
 
   /** `◀`, `▶` and `⏭` stop `⏵` on the leg they move (spec §6); `↺` leaves it playing on from step 0. */
   const pause = (leg: LegState<unknown>): void => {
@@ -95,9 +110,11 @@ export function createTransport(deps: {
   /**
    * The leg a step-control gesture acts on, taken from any shared link's position it was pending towards — Plan 7 part
    * 6a spec §5.4: a user stepping, playing, restarting or continuing a leg has taken it from the link, and the link
-   * neither moves it nor runs it towards that step.
+   * neither moves it nor runs it towards that step. **EVERY SUCH GESTURE BEGINS HERE, THE STEP BAR'S TOO**, and reads
+   * the slot's key only after it, since `pressed` can change that.
    */
   const taken = <K extends Leg>(slot: PaneSlot<K>): LegState<LegFrame[K]> => {
+    deps.pressed(slot)
     const leg = slot.resolve(session)
     delete leg.pending
     return leg
@@ -136,7 +153,10 @@ export function createTransport(deps: {
    */
   const llvmOf = (llvm: NonNullable<typeof deps.llvm>, slot: PaneSlot<Leg>): NonNullable<PaneEvents['llvm']> => ({
     load: () => llvm.load(),
-    want: () => llvm.want(slot.rxmKey ?? DEFAULT_RXM_KEY, ''),
+    want: () => {
+      const key = slot.rxmKey ?? DEFAULT_RXM_KEY
+      llvm.want(key, deps.flagsOf?.(key) ?? '')
+    },
     retry: () => llvm.retry(),
   })
 
@@ -165,7 +185,7 @@ export function createTransport(deps: {
     legReason: () => slot.resolve(session).status.reason,
     back: () => {
       const leg = taken(slot)
-      endRun(leg, slot.key, session.client)
+      endRun(slot, leg, session.client)
       pause(leg)
       leg.hist.back()
       draw()
@@ -177,12 +197,12 @@ export function createTransport(deps: {
       // comment. Following stops first, so that the frames after that step leave the head on it.
       const leg = taken(slot)
       const { client } = session
-      endRun(leg, slot.key, client)
+      endRun(slot, leg, client)
       pause(leg)
       // **ON A HELD RING IT ASKS FOR NOTHING**, as `restart` says, but owes the step where `done` is `null`, so that
-      // `▶` waits through the hold as `⏭` does; the hold's first frames empty the ring and drop it.
+      // `▶` waits through the hold; the hold's first frames empty the ring and drop it.
       if (!leg.hist.forward()) {
-        const asks = !isLegHeld(leg) && canRecordFurther(leg.done, client.awaitingRun)
+        const asks = !still(slot, leg) && canRecordFurther(leg.done, client.awaitingRun)
         if (asks) client.extend(slot.key, leg.epoch)
         if (leg.done === null || asks) {
           leg.hist.follow(false)
@@ -192,18 +212,18 @@ export function createTransport(deps: {
       draw()
     },
     // **`⏭`, IN ORDER** (hidden-recording spec §4.1): pressed again, it stops its run where it got to, or drops its
-    // wait on a held ring; on a same-generation held ring, which is posted nothing, it waits to run when the hold ends
-    // (`runAfterHold`); on a recording not ended, which the worker still holds, it runs it to its end or its step cap,
-    // the ring following; anywhere else it goes to the newest kept frame: an end, a refusal, or the cap, where `⏭` stops.
+    // wait; in a view about to leave its run, which is posted nothing, it waits (`runAfterMove`) to run the leg this
+    // view goes to; on a recording not ended, which the worker still holds, it runs it to its end or its step cap, the
+    // ring following; anywhere else it goes to the newest kept frame: an end, a refusal, or the cap, where `⏭` stops.
     toNewest: () => {
       const leg = taken(slot)
       const { client } = session
       pause(leg)
       const sameGen = !client.awaitingRun && leg.gen === client.gen
-      if (sameGen && (leg.running || leg.runAfterHold)) endRun(leg, slot.key, client)
-      else if (sameGen && isLegHeld(leg)) leg.runAfterHold = true
+      if (sameGen && (leg.running || leg.runAfterMove)) endRun(slot, leg, client)
+      else if (sameGen && deps.leaving?.(slot) === true) leg.runAfterMove = slot
       else {
-        endRun(leg, slot.key, client)
+        endRun(slot, leg, client)
         if (!(leg.done === null && startRun(leg, slot.key, client, null, deps.heads)))
           leg.hist.seek(leg.hist.length - 1)
       }
@@ -219,7 +239,7 @@ export function createTransport(deps: {
     // under its cap, at which the player stops it.
     play: () => {
       const leg = taken(slot)
-      endRun(leg, slot.key, session.client)
+      endRun(slot, leg, session.client)
       play(leg)
     },
     // **A REWIND ONLY WHERE A SEEK CANNOT REACH STEP 0 AND THE WORKER CAN ANSWER ONE** (hidden-recording spec §6). The
@@ -231,13 +251,12 @@ export function createTransport(deps: {
     restart: () => {
       const leg = taken(slot)
       const { client } = session
-      // **NOT ON A HELD RING** (`ClifHold` / `AsmHold`), nor `extend` or a frontier `▶` there: its frames are of a
-      // recording a switch replaced.
-      if (leg.hist.evicted && leg.gen === client.gen && !isLegHeld(leg)) {
+      // **NOT ON A HELD RING OR ONE ABOUT TO BE LEFT** (`still`), nor `extend` or a frontier `▶` there.
+      if (leg.hist.evicted && leg.gen === client.gen && !still(slot, leg)) {
         rewindLeg(leg)
         client.rewind(slot.key, leg.epoch)
       } else {
-        endRun(leg, slot.key, client)
+        endRun(slot, leg, client)
         leg.hist.toStart()
       }
       draw()
@@ -245,7 +264,7 @@ export function createTransport(deps: {
     extend: () => {
       const leg = taken(slot)
       // NOT ON A HELD RING, as `restart` says.
-      if (!isLegHeld(leg)) session.client.extend(slot.key, leg.epoch)
+      if (!still(slot, leg)) session.client.extend(slot.key, leg.epoch)
     },
     ...linkedRowClick(slot),
     // OMITTED ENTIRELY ON THE TM LEG, mirroring `linkedRowClick` above — `PaneEvents.linkLambda` is
@@ -261,5 +280,5 @@ export function createTransport(deps: {
       : {}),
   })
 
-  return { play, events }
+  return { play, toggle: player.toggle, events }
 }

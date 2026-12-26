@@ -2,6 +2,7 @@ import type { EditorView } from '@codemirror/view'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { EXAMPLES } from '../../src/examples'
+import { defaultClifKey } from '../../src/flag-keys'
 import { n } from '../../src/format'
 import type { LayoutNode } from '../../src/layout'
 import type { Listing } from '../../src/protocol'
@@ -185,7 +186,11 @@ async function switchTo(
     for (let i = 0; i < 3; i++) await frames()
     await ear.release()
   }
-  await until(() => clifFilled(ear.heard.slice(pressed), epoch), "the new listing's recording")
+  await until(() => clifFilled(ear.heard.slice(pressed), epoch, asked?.key), "the new listing's recording")
+  // One recorded whole has the view by now; one that goes on recording takes it `view-legs.ts`'s SETTLE_MS after its
+  // first frames.
+  if (!clifChunks(ear.heard.slice(pressed), epoch, asked?.key).some((c) => c.done !== null))
+    await until(() => seen(pane, placed, line).rows !== before.rows, 'the new listing to take the view')
   await frames()
   await frames()
   watch.stop()
@@ -267,7 +272,6 @@ async function chooseInCompile(to: Listing, link: SharePayload, press: 'in fligh
     expect(isLoadingFrame(before), 'precondition: the old listing stays held after compiled').toBe(false)
     expect(before.line, 'precondition: the held step line says recompiling').toContain('— recompiling')
   }
-  const pressed = ear.heard.length
   await userEvent.click(choice(to) as HTMLButtonElement)
   for (let i = 0; i < 3; i++) await frames()
   const heard = ear.heard.slice(mark)
@@ -277,13 +281,15 @@ async function chooseInCompile(to: Listing, link: SharePayload, press: 'in fligh
     expect(repliesOf(heard, 'clif-listing'), 'precondition: its CLIF listing has not').toEqual([])
   }
   await ear.release()
-  await until(
-    () => viewRequestsOf(ear.heard.slice(pressed), 'clif').some((r) => r.kind === 'ensure-leg'),
-    'the clif request the choice posts',
-  )
-  const asked = viewRequestsOf(ear.heard.slice(pressed), 'clif').find((r) => r.kind === 'ensure-leg')
-  expect(asked?.listing, 'precondition: the choice asked for the listing chosen').toBe(to)
-  await until(() => clifFilled(ear.heard.slice(pressed), asked?.epoch ?? -1), "the chosen listing's recording")
+  // Of the link's program, whether its compile carried the listing chosen, which the page still showed, or the choice
+  // asked for it.
+  const recorded = () => {
+    const since = ear.heard.slice(mark)
+    const at = since.findIndex((h) => 'reply' in h && h.reply.kind === 'compiled')
+    const run = repliesOf(since.slice(at), 'frames').find((r) => r.key === defaultClifKey(to))
+    return at >= 0 && run !== undefined && clifFilled(since.slice(at), run.epoch, run.key)
+  }
+  await until(recorded, "the chosen listing's recording")
   await frames()
   await frames()
   watch.stop()
@@ -323,7 +329,7 @@ describe('a listing switch', () => {
     await until(() => clifChunks(ear.heard.slice(typed), 0).length > 0, "the first CLIF chunk of the loop's run")
     const { pressed } = await switchTo('optimized', false, { byListing: true })
     expect(
-      clifChunks(ear.heard.slice(pressed), 0).length,
+      clifChunks(ear.heard.slice(pressed), 0, defaultClifKey('as-built')).length,
       'precondition: a chunk of the listing as built came after the press',
     ).toBeGreaterThan(0)
   }, 30_000)
@@ -342,9 +348,9 @@ describe('a listing switch', () => {
 
 describe('a listing switch from a link', () => {
   /**
-   * **THE STEP LINE GOES ON SAYING WHERE THE LINK WAS TAKING THE CLIF VIEW UNTIL THE SWAP** (`ClifHold.linkStep`): the
-   * choice drops the link's CLIF position, so it never lands on the other listing's run, but the line it is in stays as
-   * it was, so in a narrow view it re-wraps and moves nothing before the view changes. The position is past the loop's
+   * **THE STEP LINE GOES ON SAYING WHERE THE LINK WAS TAKING THE CLIF VIEW UNTIL THE SWAP**: the choice ends the run to
+   * the link's CLIF step, which never lands on the other listing's run, but the line it is in stays as it was, so in a
+   * narrow view it re-wraps and moves nothing before the view changes. The position is past the loop's
    * first fill, so the link runs the leg to it, and the press is made with the worker's replies kept, while it is still
    * pending. **NO DRAW WRITES THE LINE WITHOUT THE LINK STEP BEFORE THE SWAP, NOT EVEN ONE THE NEXT DRAW REPLACES
    * UNPAINTED**: the shorter line re-wraps, the listing's scroll is written for the box that leaves, and a scroll
@@ -366,6 +372,7 @@ describe('a listing switch from a link', () => {
     expect(before.line, 'precondition: the line said the link step at the press').toContain(
       `going to step ${n(step)} from the link`,
     )
+    expect(Number(before.scroll), 'precondition: the listing was scrolled at the press').toBeGreaterThan(0)
     expect(
       written.map((s) => s.includes('from the link')).filter((s, i, all) => s !== all[i - 1]),
       'whether each line written said the link step, in order, a run of the same once',
@@ -373,9 +380,9 @@ describe('a listing switch from a link', () => {
   }, 60_000)
 
   /**
-   * **A LISTING CHOSEN WHILE A LINK'S RUN IS IN FLIGHT** is asked for once the run's `compiled` comes (`LegSync.settled`),
-   * while the compile holds the old listing across `compiled` until the chosen listing's first frames land, with no
-   * loading or `not run` frame between them.
+   * **A LISTING CHOSEN WHILE A LINK'S RUN IS IN FLIGHT**, here the one the page showed before the link: the views the link
+   * opens keep the old listing across its `compiled` until the first frames of the chosen one, with no loading or
+   * `not run` frame between them.
    */
   it("goes straight from the held listing to the listing chosen while a link's run is in flight", async () => {
     const runs = await chooseInCompile('optimized', linkTo(FACT, { clif: 95 }), 'in flight')

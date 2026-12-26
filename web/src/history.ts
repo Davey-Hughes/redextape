@@ -1,3 +1,5 @@
+import { lookahead } from './protocol'
+
 /**
  * A byte-budgeted ring of recorded frames, and the play head that walks it.
  *
@@ -40,7 +42,7 @@ export class History<T> {
   /** Whether the next `push` owes the head one step (`awaitStep`). */
   #stepOwed = false
   /** How far the worker records past a head it was told of before it pauses: its high mark (`#movedOn`). */
-  readonly #ahead: number
+  #ahead: number
   /** The largest frame pushed, or put in the newest frame's place, since the ring was last emptied. */
   #largest = 0
 
@@ -140,8 +142,8 @@ export class History<T> {
    *
    * **THE NEWEST FRAME MAY PASS THE BUDGET BECAUSE THE WORKER'S FIRST FILL DOES.** `streams.ts` checks a fill's charge
    * before each step, so a fill posts up to one frame past its window, and the window is this budget
-   * (`HISTORY_BYTES`). A ring that held only the budget would drop the first frames of the very recording that filled
-   * it, and a run would open past step 0.
+   * (`LegState.budget`). A ring that held only the budget would drop step 0 of the very recording that filled it,
+   * where the head had left that step or the ring followed.
    *
    * **THE EMPTIED PLACES ARE CUT OFF ONCE THEY ARE AS MANY AS THE FRAMES KEPT**, by one copy of the frames kept and
    * their sizes. A cut follows at least as many evictions as the frames it copies, so the copying averages at most one
@@ -221,7 +223,16 @@ export class History<T> {
     this.#stepOwed = true
   }
 
-  clear(): void {
+  /**
+   * Empty the ring, whose next frame is step 0. With `budgetBytes`, that is its budget from now on, and its high mark
+   * the one of a leg recorded to that budget: **THE ONE PLACE A BUDGET CHANGES**, since the frames a ring holds are of
+   * a recording made to the budget it has.
+   */
+  clear(budgetBytes?: number): void {
+    if (budgetBytes !== undefined) {
+      this.#budget = budgetBytes
+      this.#ahead = lookahead(budgetBytes).high
+    }
     this.#frames = []
     this.#sizes = []
     this.#start = 0

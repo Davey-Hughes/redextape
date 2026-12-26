@@ -4,7 +4,7 @@ import { page, userEvent } from 'vitest/browser'
 import { EXAMPLES } from '../../src/examples'
 import { legOfKey } from '../../src/flag-keys'
 import { n } from '../../src/format'
-import { type FramesReply, LEG_FRAME_BYTES, type Leg, LOOKAHEAD_HIGH } from '../../src/protocol'
+import { type FramesReply, LEG_FRAME_BYTES, type Leg } from '../../src/protocol'
 import { REMOVED_STEP_WORDS } from '../removed-wording'
 import { clifFilled, clifLoads, hearSessionWorkers, LOOP, repliesOf, requestsOf, viewRequestsOf } from './clif-fixture'
 import {
@@ -16,6 +16,7 @@ import {
   firstFills,
   frames,
   framesOfCompile,
+  HIGH_MARK,
   LONG_SRC,
   newestIn,
   pressable,
@@ -261,13 +262,13 @@ describe('the hidden recording, in the app', () => {
         .filter((r): r is FramesReply<'tm'> => r.kind === 'frames' && r.leg === 'tm')
         .flatMap((r) => r.frames)
     const charge = () => held().reduce((sum, f) => sum + LEG_FRAME_BYTES.tm(f), 0)
-    await until(() => charge() >= LOOKAHEAD_HIGH, 'the run to record its high mark past the head held')
+    await until(() => charge() >= HIGH_MARK, 'the run to record its high mark past the head held')
     await hearing.caughtUp()
     const count = held().length
     await hearing.caughtUp()
     const largest = Math.max(...held().map((f) => LEG_FRAME_BYTES.tm(f)))
     expect(
-      { more: held().length - count, past: charge() - LOOKAHEAD_HIGH < largest, run: controlName(b) },
+      { more: held().length - count, past: charge() - HIGH_MARK < largest, run: controlName(b) },
       'the held frames past the head after two round trips, and ⏭',
     ).toEqual({ more: 0, past: true, run: STOP_HERE })
 
@@ -305,7 +306,7 @@ describe('the hidden recording, in the app', () => {
     await frames()
     const end = newestIn(framesNow('tm'))
     expect(
-      { done: framesNow('tm').at(-1)?.done, pastFill: end - first > LOOKAHEAD_HIGH / LEG_FRAME_BYTES.tm(firstTm()) },
+      { done: framesNow('tm').at(-1)?.done, pastFill: end - first > HIGH_MARK / LEG_FRAME_BYTES.tm(firstTm()) },
       'precondition: the run ended more than a high mark past its first fill',
     ).toEqual({ done: 'ended', pastFill: true })
     expect({ line: stepTextOf('tm-0'), run: controlName(b) }, 'the TM view once its frames come back').toEqual({
