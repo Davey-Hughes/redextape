@@ -62312,3 +62312,88 @@ more for the type it prints the value at.
   `redextape-grammar-check`.
 - **The wasm build was not timed,** nor its stack measured. Natively, eight deep programs need at most 4 KiB more stack
   than on `main`.
+
+#### THE LANGUAGE SERVER ANALYSES A RUN OF EDITS ONCE, ANSWERS A BAD FRAME, AND LEAVES FORMATTED TEXT ALONE (2026-12-24 to 2026-12-26 UTC, branch `language-server-bursts-and-format`, branched from `main` at `7da53b07` (#372), rebased onto `59fb63c3` (#374))
+
+Fixes to the language server, and to what the web app does with a format that changes nothing, from one external set
+of patches and its review.
+
+##### WHAT LANDED
+
+- **A run of queued edits is published once.** `serve` in `main.rs` takes a `didChange`'s text at once and owes its
+  diagnostics until the next message that is not a `didChange`, or until nothing is waiting. `Server::change` and
+  `Server::diagnostics` are the two halves. `Server::handle` still publishes at every change, which is what
+  `redextape-lsp-wasm` uses.
+- **A `$/` notification or a response does not end a run.** An editor may send a `$/cancelRequest` after every edit.
+  Every other message is handled after what is owed is published, a `$/` request included.
+- **The reader holds up to 64 messages ahead of the loop.** With a rendezvous it holds one, and the loop sees the edit
+  behind the one it is taking only when it loses a race with the reader.
+- **A frame that holds no message is answered with a JSON-RPC error,** and the session goes on. `lsp-server`'s own
+  reader ends it, and reads a request whose id it cannot hold as a notification, which nobody answers. `main.rs` now
+  reads the frames itself. A malformed response is dropped, since nothing answers a response. A body is read as it
+  comes, so a length that no input backs is not allocated.
+- **A null id on a notification the server handles is read as no id,** as JSON-RPC 1.0 writes one. On any other
+  message it is refused.
+- **A document keeps its parse between hovers.** `hover::Parsed` holds one text's parse and, from the first question
+  that needs them, its inferred types. An edit drops it.
+- **A formatted document gets an empty list of edits,** where it got one that replaced it by itself. `null` still
+  means a document the server cannot format.
+- **`Language::format` keeps a λ text's own final newline,** since the λ printer writes none. Every other form answers
+  what its printer wrote, which is what `redextape fmt` writes. The CLI's `editor_agreement` test runs `fmt` over its own
+  test programs and holds the server to the result. The printers and the CLI are unchanged.
+- **The web app compiles nothing for a format that leaves the text as it was.** `applyEdits` marks its transaction
+  with `formatEdit`, and `retexted` in `highlight.ts` says whether a transaction changed the text. The link, the
+  running focus and the refusal mark stay through one that did not. The server no longer sends such an edit, and the
+  app does not rely on that.
+- **The protocol tests kill a server after two minutes,** so one that leaves an answer out fails its test, where it
+  used to block it until the job's own limit.
+
+##### WHAT IT SAVES
+
+Release builds of `main` at `7da53b07` and of the branch at `48f9c97f`, one run each on a shared machine, over a file
+of 3,000 `let`s:
+
+| | before | after |
+|---|---|---|
+| ten edits and a request in one write | 6.8 s, 10 publishes | 0.54 s, 1 publish |
+| a hundred | 71.1 s, 100 | 0.69 s, 1 |
+| ten, each with a cancel behind it | 7.4 s, 10 | 0.52 s, 1 |
+| an edit every 33 ms for 5 s | 10 edits taken, 10 publishes | 149 taken, 10 publishes |
+| hover on a number, the first of a version | 326 ms | 228 ms |
+| the same again, median | 325 ms | 0.06 ms |
+| resident memory, twenty such files each hovered once | 32 MB | 61 MB |
+
+Measured again on `main` at `59fb63c3`, which infers once per pass (#374), and on the branch rebased onto it, medians of
+three runs: ten edits take 2.3 s and 0.23 s, a hundred 22 s and 0.31 s, a repeat hover 0.22 s and under 0.1 ms, and the
+twenty files 34 MB and 61 MB.
+
+##### GATE
+
+- On the branch rebased onto `59fb63c3`, `scripts/check-scoped.sh origin/main..HEAD`, `scripts/check-all.sh
+  --browser-only` and, with the wasm packages rebuilt, `pnpm run typecheck` and every Node and Chromium web test pass.
+  The rest is CI's.
+- At `48f9c97f`, `redextape-lsp` and `redextape-lsp-wasm` passed 194 tests and core's hover 39, clippy passed on all
+  targets of the three crates, and the protocol tests passed 60 times in a row and three times each at 25% and 50% of
+  a CPU. With the server's wasm package rebuilt, 78 Node tests and 69 Chromium tests around the change passed.
+- 117 message inputs were sent to both binaries. Every well-formed message is handled the same. The differences are
+  the frames that ended `main` or were never answered, and the publishes for text already replaced.
+- 16,158 texts in all six forms, 1,175,773 hovers: every hover and every publish is the same as on `main`. The
+  formatting differs for 216 texts, all of them formatted already, which now get no edits.
+- At `98987424`, which limits the newline rule to λ, the tests of those two crates and of `redextape-cli` passed, with
+  clippy on all three.
+- Deliberate breaks, one at a time, each failed a test: 30 in the server and one in the web app after the review's
+  fixes. A `$/` notification other than a cancel, and a λ text with a line break only inside it, had no test that failed
+  for them until `138e63dd`.
+- 1,700 random sequences of messages held to a model of the order the answers and publishes go in: none was lost, doubled
+  or out of place. 86,853 texts come out of `redextape fmt` and of the server the same.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **A stream of edits that arrive faster than the server takes them is not published until it pauses.** At one every
+  33 ms the longest gap between publishes was 0.24 s at `59fb63c3`. No test holds that.
+- **The bound of 64 counts messages and not bytes.** Two hundred queued edits of a 1 MB text peaked at 98 MB, against
+  40 MB on `main` at `59fb63c3`.
+- **The first hover on a number in each version still infers the whole file.**
+- **The server formats `.rxt` at the default width only.** `redextape fmt` also takes one from `--width` or
+  `redextape.toml`, so under a `fmt.width` of its own a project's files are laid out one way by an editor and another by
+  `fmt`.

@@ -85,8 +85,8 @@ impl Language {
     /// **`None` IS NOT AN ERROR PATH, IT IS THE ANSWER.** The formatter is `print ∘ parse` for every
     /// form that has a printer, so a file that does not parse has nothing to print from. Returning the input
     /// unchanged would be indistinguishable to the editor from a file already formatted, and
-    /// returning a partial print would hand the editor a truncated buffer. The caller turns this
-    /// into an empty edit list, which is what LSP says "no changes" is.
+    /// returning a partial print would hand the editor a truncated buffer. `Server::formatting` answers
+    /// `null` for it, which is what LSP says "no edits" is.
     ///
     /// For `.tm` and `.rxm` the comments survive formatting, which is the reason formatting
     /// these two forms is offered at all.
@@ -95,7 +95,15 @@ impl Language {
         match self {
             Language::Source(l) => redextape_core::format_in(l, src, redextape_core::printer::MAX_WIDTH)?.ok(),
             Language::Lambda => {
-                redextape_core::lambda::parse_lambda(src).0.as_ref().map(redextape_core::lambda::print_lambda)
+                let mut text =
+                    redextape_core::lambda::print_lambda(redextape_core::lambda::parse_lambda(src).0.as_ref()?);
+                // This printer writes a term and not a file, while a file usually ends with a newline, which each
+                // format would take off. The other forms answer what their printer wrote, since `redextape fmt`
+                // writes exactly that; it formats no λ term.
+                if src.ends_with('\n') {
+                    text.push_str(if src.ends_with("\r\n") { "\r\n" } else { "\n" });
+                }
+                Some(text)
             }
             Language::Tm => redextape_core::tm::parse_tm_file(src).print(),
             Language::Rxm => redextape_core::tm::print_rxm_doc(&redextape_core::tm::parse_rxm_full(src)),
@@ -111,7 +119,7 @@ impl Language {
     ///
     /// **`nav` IS `doc.nav`, PASSED THROUGH RATHER THAN REBUILT.** Building it inside core's three
     /// functions would be a full re-parse on every hover request, on top of the one `Document::nav`
-    /// already pays and caches per version. `lib.rs`'s `hover` passes `doc.nav.as_ref()` straight
+    /// already pays and caches per version. `Document::hover` passes its own `nav` straight
     /// through; core uses it instead of building its own.
     #[must_use]
     pub fn hover(

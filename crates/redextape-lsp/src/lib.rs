@@ -213,21 +213,34 @@ impl Server {
     }
 
     fn did_change(&mut self, params: serde_json::Value) -> Vec<Outgoing> {
-        let Ok(params) = serde_json::from_value::<DidChangeTextDocumentParams>(params) else {
-            return Vec::new();
-        };
+        self.change(params).map(|uri| self.publish(&uri)).into_iter().collect()
+    }
+
+    /// The first half of a `textDocument/didChange`: take its text, and answer the URI whose
+    /// diagnostics are now owed, or `None` for a notification that changed nothing.
+    ///
+    /// For a caller that can see another change queued behind this one. `handle` publishes at every
+    /// change; such a caller takes each change in order with this and pays with [`Server::diagnostics`]
+    /// once, when the queue holds something else or nothing, so a run of queued changes costs one analysis
+    /// of each document.
+    pub fn change(&mut self, params: serde_json::Value) -> Option<String> {
+        let params = serde_json::from_value::<DidChangeTextDocumentParams>(params).ok()?;
         let uri = params.text_document.text_document_identifier.uri.to_string();
         // `FULL` sync, so the LAST whole-document change is the document. A partial change is not
         // something a client should send us — we advertised `Full` — and taking its text as the
         // whole file would corrupt the buffer, so it is skipped rather than misread.
-        let Some(text) = params.content_changes.into_iter().rev().find_map(|c| match c {
+        let text = params.content_changes.into_iter().rev().find_map(|c| match c {
             TextDocumentContentChangeEvent::TextDocumentContentChangeWholeDocument(w) => Some(w.text),
             TextDocumentContentChangeEvent::TextDocumentContentChangePartial(_) => None,
-        }) else {
-            return Vec::new();
-        };
+        })?;
         self.documents.replace(&uri, params.text_document.version, text);
-        vec![self.publish(&uri)]
+        Some(uri)
+    }
+
+    /// The `publishDiagnostics` notification for `uri` as it stands now: what [`Server::change`] left owed.
+    #[must_use]
+    pub fn diagnostics(&self, uri: &str) -> Outgoing {
+        self.publish(uri)
     }
 
     /// A new `ml.currying` republishes every open document, since an rxML one's diagnostics may
@@ -265,6 +278,9 @@ impl Server {
     /// rxML), a file that does not parse. `null` is what LSP
     /// says "no edits" is, and an error would surface in the editor as a failed command for the
     /// ordinary case of formatting a file that currently has a syntax error in it.
+    ///
+    /// A document that is already what the printer writes answers an empty list: an edit that
+    /// replaced the text with itself would still be a change to the client that applied it.
     fn formatting(&self, id: Id, params: serde_json::Value) -> Outgoing {
         let params = match serde_json::from_value::<DocumentFormattingParams>(params) {
             Ok(p) => p,
@@ -274,6 +290,9 @@ impl Server {
             let uri = p.text_document.uri.to_string();
             let doc = self.documents.get(&uri)?;
             let formatted = doc.language?.format(&doc.text)?;
+            if formatted == doc.text {
+                return Some(Vec::new());
+            }
             // ONE EDIT OVER THE WHOLE BUFFER. `textDocumentSync` is `FULL` and the formatter is
             // `print ∘ parse`, so there is no diff to express: the new text IS the file. A
             // range that stopped short would append the formatted file to the remains of the
@@ -317,9 +336,9 @@ impl Server {
     /// at all — a TM rule, an rxm instruction and a `.rxt` literal are resolved from the text itself,
     /// not from an occurrence `NameIndex` records — so `locate`'s question is the wrong one for
     /// those three, and hover does not ask it. But the *index* `locate` reaches into `doc.nav` for is
-    /// exactly what the other four rows want, so `doc.nav.as_ref()` is passed straight through to
-    /// `Language::hover` rather than re-parsed per request, and the four name-based rows read the
-    /// same cache `definition` does.
+    /// exactly what the other four rows want, so `Document::hover` passes `doc.nav` straight through
+    /// to `Language::hover` rather than re-parsing per request, and the four name-based rows read the
+    /// same cache `definition` does. A source form's own parse is kept per version beside it.
     ///
     /// `null` for every case with no answer, which is what LSP says "nothing to show" is.
     fn hover(&self, id: Id, params: serde_json::Value) -> Outgoing {
@@ -331,7 +350,7 @@ impl Server {
             let pos = p.text_document_position_params;
             let doc = self.documents.get(pos.text_document.uri.as_ref())?;
             let offset = doc.index.offset(&doc.text, pos.position, self.encoding);
-            let answer = doc.language?.hover(&doc.text, offset, doc.nav.as_ref())?;
+            let answer = doc.hover(offset)?;
             Some(Hover {
                 contents: Contents::MarkupContent(self.markup(&answer)),
                 range: Some(doc.index.range(&doc.text, answer.span, self.encoding)),
@@ -832,6 +851,55 @@ state q1: accept
             "the edit must carry the PRINTER's output, not the buffer's own text — these assertions \
              would otherwise pass against a handler that returned doc.text unchanged"
         );
+    }
+
+    /// A document the printer would write back byte for byte answers no edits, in every form with a
+    /// printer, where one edit replacing the text with itself would be a change to whoever applied it.
+    /// One space out of place and the whole-document edit is back.
+    #[test]
+    fn formatting_a_document_that_is_already_formatted_answers_no_edits() {
+        let mut server = Server::new();
+        server.handle(request(1, "initialize", &json!(InitializeParams::default())));
+        for (language_id, src) in [
+            ("redextape", "let x = 1;\nx + 1\n"),
+            ("redextape_lambda", "λx. x"),
+            ("redextape_tm", TM_COMMENTS),
+            ("redextape_rxm", "result Nat\nf: ; the entry\n    li\tr0, #1\n    ret\n"),
+        ] {
+            let language = Language::from_language_id(language_id).expect("a served form");
+            let canonical = language.format(src).expect("the fixture parses");
+            did_open(&mut server, "file:///canonical", language_id, &canonical);
+            assert_eq!(format_edits(&mut server, "file:///canonical"), Some(Vec::new()), "{language_id}");
+
+            let spaced = format!("{canonical} ");
+            did_open(&mut server, "file:///spaced", language_id, &spaced);
+            let edits = format_edits(&mut server, "file:///spaced").expect("a formattable file");
+            assert_eq!(edits.len(), 1, "{language_id}");
+            assert_eq!(edits[0].new_text, canonical, "{language_id}");
+        }
+    }
+
+    /// The λ printer writes no final newline, so formatting leaves a λ text the one it has, or none. An `.rxm` file
+    /// of blank lines is a program of nothing, and formats to the empty text that `redextape fmt` writes for it.
+    #[test]
+    fn only_a_lambda_document_keeps_its_own_final_newline() {
+        let mut server = Server::new();
+        server.handle(request(1, "initialize", &json!(InitializeParams::default())));
+        for (language_id, src, formatted) in [
+            ("redextape_lambda", "λx.  x", "λx. x"),
+            ("redextape_lambda", "λx.\n  x", "λx. x"),
+            ("redextape_lambda", "λx.  x\n", "λx. x\n"),
+            ("redextape_lambda", "λx.  x\r\n", "λx. x\r\n"),
+            ("redextape_lambda", "λx. x\n\n", "λx. x\n"),
+            ("redextape_rxm", "\n\n", ""),
+        ] {
+            did_open(&mut server, "file:///a", language_id, src);
+            let edits = format_edits(&mut server, "file:///a").expect("a formattable file");
+            let texts: Vec<_> = edits.iter().map(|e| e.new_text.as_str()).collect();
+            assert_eq!(texts, [formatted], "{language_id} {src:?}");
+            did_open(&mut server, "file:///a", language_id, formatted);
+            assert_eq!(format_edits(&mut server, "file:///a"), Some(Vec::new()), "{language_id} {formatted:?}");
+        }
     }
 
     #[test]
@@ -2599,10 +2667,10 @@ f(Point { x: 3, y: 4 }) + norm(Point { x: 0, y: 2 })
             .collect();
         assert_eq!(children, vec!["z"]);
 
-        // The fixture is already canonical, annotations included, so formatting writes it back unchanged.
-        let edits = format_edits(&mut server, "file:///t.rxt").expect("a formattable file");
-        assert_eq!(edits.len(), 1);
-        assert_eq!(edits[0].new_text, NAV_RXT_TYPE_PARAM);
+        // The fixture is already canonical, annotations included, so formatting has nothing to change.
+        let rxt = Language::from_language_id("redextape").expect("a served form");
+        assert_eq!(rxt.format(NAV_RXT_TYPE_PARAM).as_deref(), Some(NAV_RXT_TYPE_PARAM));
+        assert_eq!(format_edits(&mut server, "file:///t.rxt"), Some(Vec::new()));
     }
 
     /// A list loop: the body's `x` is the loop variable, the list's `x` the `let` the loop shadows, and a

@@ -1,4 +1,4 @@
-import { StateEffect, StateField } from '@codemirror/state'
+import { Annotation, StateEffect, StateField, type Transaction } from '@codemirror/state'
 import type { DecorationSet } from '@codemirror/view'
 import { Decoration, EditorView } from '@codemirror/view'
 import { byteIndexAt, byteToIndex } from './spans'
@@ -13,6 +13,13 @@ import type { Span } from './types'
  * and none of them is derivable from a parse tree. They keep the BYTE-offset contract because they
  * read spans a Rust backend produced, not offsets a parser read back.
  */
+
+/** On the transaction that applies a format's edits (`lsp-text.ts`'s `applyEdits`). */
+export const formatEdit = Annotation.define<true>()
+
+/** Whether `tr` changed the text: a format's edit may replace the document with itself, and then every mark stands. */
+export const retexted = (tr: Transaction): boolean =>
+  tr.docChanged && !(tr.annotation(formatEdit) === true && tr.startState.doc.eq(tr.newDoc))
 
 /** The source range a backend's refusal names, or `null` to clear it. */
 export const setDecline = StateEffect.define<Span | null>()
@@ -40,7 +47,7 @@ export const declineMark = StateField.define<DecorationSet>({
       if (from >= to) return Decoration.none
       return Decoration.set([Decoration.mark({ class: 'decline' }).range(from, to)])
     }
-    return tr.docChanged ? deco.map(tr.changes) : deco
+    return retexted(tr) ? deco.map(tr.changes) : deco
   },
   provide: (f) => EditorView.decorations.from(f),
 })
@@ -80,7 +87,7 @@ export const linkMark = StateField.define<DecorationSet>({
     // is still true about the text it named until the next compile contradicts it. A link is a claim
     // about the OTHER views, and those are showing the previous compile's term, listing and table — so a
     // mapped link would keep pointing at a highlight that no longer corresponds to anything.
-    return tr.docChanged ? Decoration.none : deco
+    return retexted(tr) ? Decoration.none : deco
   },
   provide: (f) => EditorView.decorations.from(f),
 })
@@ -131,7 +138,7 @@ export const focusMark = StateField.define<DecorationSet>({
     // SAME RULE AS `linkMark`, same reason: this span is a claim tied to the CURRENT λ frame, which a
     // document edit invalidates immediately (well before the next compile lands) — mapping it through
     // the edit would keep it pointing at text that no longer corresponds to the frame it named.
-    return tr.docChanged ? Decoration.none : deco
+    return retexted(tr) ? Decoration.none : deco
   },
   provide: (f) => EditorView.decorations.from(f),
 })

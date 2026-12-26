@@ -5,10 +5,12 @@
 //! `replace` rebuilding the `LineIndex` and, for a form that has one, the name index from scratch is
 //! the honest cost of that choice.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 
 use crate::language::Language;
 use crate::position::LineIndex;
+use redextape_core::hover::{HoverAnswer, Parsed};
 use redextape_core::nav::NameIndex;
 
 /// One open document, at one version.
@@ -30,6 +32,10 @@ pub struct Document {
     /// `publishDiagnostics` queued behind it — and advertising `documentSymbolProvider` invites
     /// outline plugins to re-request on every change.
     pub nav: Option<NameIndex>,
+    /// What hover reads of a source form, for this version: its parse, and the types inferred from it
+    /// once a hover needs them. Made at the first hover rather than with `nav`, since most versions
+    /// of a document being typed into are never hovered over.
+    parsed: OnceCell<Parsed>,
 }
 
 impl Document {
@@ -38,16 +44,29 @@ impl Document {
         let language = Language::from_language_id(language_id);
         let index = LineIndex::new(&text);
         let nav = language.and_then(|l| l.nav(&text));
-        Document { language, version, text, index, nav }
+        Document { language, version, text, index, nav, parsed: OnceCell::new() }
+    }
+
+    /// What hover says at `offset`: `Language::hover`, with a source form parsed once per version
+    /// rather than once per request.
+    #[must_use]
+    pub fn hover(&self, offset: usize) -> Option<HoverAnswer> {
+        match self.language? {
+            Language::Source(l) => {
+                self.parsed.get_or_init(|| Parsed::new(l, &self.text)).hover(&self.text, offset, self.nav.as_ref())
+            }
+            language => language.hover(&self.text, offset, self.nav.as_ref()),
+        }
     }
 
     /// Replace the whole text. Under `FULL` sync this is the only update there is.
     ///
     /// Both derived values are rebuilt here and nowhere else, which is what makes "cached per
-    /// version" true rather than aspirational.
+    /// version" true rather than aspirational. What hover keeps is dropped with them.
     pub fn replace(&mut self, version: i32, text: String) {
         self.index = LineIndex::new(&text);
         self.nav = self.language.and_then(|l| l.nav(&text));
+        self.parsed = OnceCell::new();
         self.text = text;
         self.version = version;
     }
@@ -96,7 +115,9 @@ impl Documents {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Server;
     use crate::position::Encoding;
+    use serde_json::json;
 
     #[test]
     fn a_document_is_opened_replaced_and_closed_under_its_uri() {
@@ -118,6 +139,45 @@ mod tests {
 
         docs.close("file:///a.tm");
         assert!(docs.get("file:///a.tm").is_none());
+    }
+
+    /// Hover parses a source form at the first request of a version and not again, answers from that
+    /// parse what a fresh one answers, and a `replace` drops it with the text it was made from.
+    #[test]
+    fn hover_keeps_one_parse_for_each_version() {
+        let language = Language::from_language_id("redextape").expect("a served form");
+        let fresh = |text: &str, offset: usize| language.hover(text, offset, language.nav(text).as_ref());
+        let (first, second) = ("let x = 41;\nx + 1\n", "let y = true;\n\"s\"\n");
+        let mut docs = Documents::default();
+        docs.open("file:///a.rxt".to_string(), "redextape", 1, first.to_string());
+        assert!(docs.get("file:///a.rxt").expect("open").parsed.get().is_none(), "no hover has asked yet");
+
+        for (version, text) in [(1, first), (2, second)] {
+            docs.replace("file:///a.rxt", version, text.to_string());
+            let d = docs.get("file:///a.rxt").expect("open");
+            assert!(d.parsed.get().is_none(), "version {version} starts with no parse kept");
+            let mut answered = 0;
+            for offset in 0..=text.len() {
+                assert_eq!(d.hover(offset), fresh(text, offset), "version {version} at {offset}");
+                answered += usize::from(d.hover(offset).is_some());
+            }
+            assert!(answered > 0, "the fixture has something to hover on");
+            assert!(d.parsed.get().is_some(), "and the parse that answered is kept");
+        }
+    }
+
+    /// A hover asked of the server is answered from the parse the document keeps, and so leaves one there.
+    #[test]
+    fn a_hover_request_reads_the_parse_the_document_keeps() {
+        let mut server = Server::new();
+        let mut handle = |message| server.handle(serde_json::from_value(message).expect("a well-formed message"));
+        let document = json!({ "uri": "file:///a.rxt", "languageId": "redextape", "version": 1, "text": "41 + 1\n" });
+        handle(json!({ "jsonrpc": "2.0", "method": "textDocument/didOpen", "params": { "textDocument": document } }));
+        let at = json!({ "textDocument": { "uri": "file:///a.rxt" }, "position": { "line": 0, "character": 0 } });
+        let answer = handle(json!({ "jsonrpc": "2.0", "id": 1, "method": "textDocument/hover", "params": at }));
+        let [crate::Outgoing::Response(answer)] = &answer[..] else { panic!("one answer: {answer:?}") };
+        assert!(answer.result().is_some_and(serde_json::Value::is_object), "the number answers: {answer:?}");
+        assert!(server.documents.get("file:///a.rxt").expect("open").parsed.get().is_some());
     }
 
     #[test]

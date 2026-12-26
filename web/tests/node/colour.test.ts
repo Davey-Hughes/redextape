@@ -725,9 +725,9 @@ describe('the colourer on a document whose parse outlasts one slice', () => {
   })
 
   /**
-   * **A REPLACEMENT BY THE SAME TEXT IS NOT A CHANGE TO REPARSE.** *Format* answers with one edit over the whole
-   * buffer and the editor dispatches it whether or not it changed a character (`lsp-text.ts`'s `applyEdits`), so
-   * without this rule every format of a text that parses, changed by it or not, would reparse the whole of it.
+   * **A REPLACEMENT BY THE SAME TEXT IS NOT A CHANGE TO REPARSE.** A *format* may answer with one edit over
+   * the whole buffer that changes no character, and the editor dispatches it all the same (`lsp-text.ts`'s
+   * `applyEdits`), so without this rule such a format would reparse the whole text.
    */
   it('does not reparse a replacement by the same text', async () => {
     const m = await mount(BIG, FAR)

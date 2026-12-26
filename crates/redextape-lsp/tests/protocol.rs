@@ -12,9 +12,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::pedantic)]
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::Duration;
 
 /// Write one LSP message: the `Content-Length` header, a blank line, then the JSON.
+#[track_caller]
 fn send(stdin: &mut ChildStdin, msg: &serde_json::Value) {
     let body = serde_json::to_string(msg).expect("serializable");
     write!(stdin, "Content-Length: {}\r\n\r\n{body}", body.len()).expect("write");
@@ -22,12 +26,13 @@ fn send(stdin: &mut ChildStdin, msg: &serde_json::Value) {
 }
 
 /// Read one LSP message back, framing and all.
+#[track_caller]
 fn recv(out: &mut BufReader<ChildStdout>) -> serde_json::Value {
     let mut len = None;
     loop {
         let mut line = String::new();
         let n = out.read_line(&mut line).expect("read header");
-        assert_ne!(n, 0, "the server closed its stdout mid-header");
+        assert_ne!(n, 0, "the server closed its stdout, or was killed after {LIMIT:?}, with a message still due");
         let line = line.trim_end();
         if line.is_empty() {
             break;
@@ -42,22 +47,64 @@ fn recv(out: &mut BufReader<ChildStdout>) -> serde_json::Value {
     serde_json::from_slice(&body).expect("a JSON body")
 }
 
+/// How long a server may run before it is killed. A server that leaves an answer out, or stops reading, blocks its
+/// test in a read or a write that nothing else ends. A bound on a hang and not on speed, so it is far above what
+/// any test here needs on a slow machine.
+const LIMIT: Duration = Duration::from_secs(120);
+
+/// A running server, killed at `LIMIT`.
+struct Running {
+    child: Arc<Mutex<Child>>,
+    /// Dropped with this, which ends the watchdog.
+    _watched: mpsc::Sender<()>,
+}
+
+impl Running {
+    /// Waits for the server to end by itself, or to be killed. It asks again and again rather than block in
+    /// `Child::wait`, which would hold the child the watchdog has to kill.
+    fn wait(&self) -> ExitStatus {
+        loop {
+            if let Some(status) = self.child.lock().unwrap().try_wait().expect("the server is this process's child") {
+                return status;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Everything the server writes to stderr until it ends.
+    fn stderr(&self) -> String {
+        // Taken in a statement of its own, so that the lock is free for the watchdog during the read.
+        let stderr = self.child.lock().unwrap().stderr.take();
+        let mut text = String::new();
+        stderr.expect("piped").read_to_string(&mut text).expect("UTF-8");
+        text
+    }
+}
+
 /// The server, running, and the two ends this process holds.
-fn spawn() -> (Child, ChildStdin, BufReader<ChildStdout>) {
+fn spawn() -> (Running, ChildStdin, BufReader<ChildStdout>) {
     let mut child: Child = Command::new(env!("CARGO_BIN_EXE_redextape-lsp"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .expect("the binary is built by the test harness");
     let stdin = child.stdin.take().expect("piped");
     let stdout = BufReader::new(child.stdout.take().expect("piped"));
-    (child, stdin, stdout)
+    let child = Arc::new(Mutex::new(child));
+    let (watched, ended) = mpsc::channel::<()>();
+    let late = Arc::clone(&child);
+    thread::spawn(move || {
+        if ended.recv_timeout(LIMIT) == Err(mpsc::RecvTimeoutError::Timeout) {
+            late.lock().unwrap().kill().expect("the server is this process's child");
+        }
+    });
+    (Running { child, _watched: watched }, stdin, stdout)
 }
 
 #[test]
 fn server_binary_speaks_the_protocol() {
-    let (mut child, mut stdin, mut stdout) = spawn();
+    let (child, mut stdin, mut stdout) = spawn();
 
     send(
         &mut stdin,
@@ -192,7 +239,7 @@ fn server_binary_speaks_the_protocol() {
     send(&mut stdin, &serde_json::json!({ "jsonrpc": "2.0", "method": "exit" }));
     drop(stdin);
 
-    let status = child.wait().expect("the server exits after `exit`");
+    let status = child.wait();
     assert!(status.success(), "the server exited with {status}");
 }
 
@@ -221,6 +268,7 @@ state overflow:
 
 /// Sends one request and returns its result, for a request nothing is wrong with. Each is answered before the
 /// next is sent, so they can share an id.
+#[track_caller]
 fn ask(
     stdin: &mut ChildStdin,
     stdout: &mut BufReader<ChildStdout>,
@@ -235,6 +283,7 @@ fn ask(
 }
 
 /// Sends one notification that opens or changes a file, and returns the diagnostics published for it.
+#[track_caller]
 fn diagnostics_after(
     stdin: &mut ChildStdin,
     stdout: &mut BufReader<ChildStdout>,
@@ -256,7 +305,7 @@ fn on_line(line: usize, from: usize, to: usize) -> serde_json::Value {
 /// everything but formatting is asked of a file that holds no machine.
 #[test]
 fn a_symbolic_tm_file_is_served_as_a_char_one_is() {
-    let (mut child, mut stdin, mut stdout) = spawn();
+    let (child, mut stdin, mut stdout) = spawn();
     let (to, from) = (&mut stdin, &mut stdout);
     let capabilities = serde_json::json!({ "capabilities": {
         "general": { "positionEncodings": ["utf-8"] },
@@ -309,5 +358,292 @@ fn a_symbolic_tm_file_is_served_as_a_char_one_is() {
     ask(to, from, "shutdown", &serde_json::Value::Null);
     send(to, &serde_json::json!({ "jsonrpc": "2.0", "method": "exit" }));
     drop(stdin);
-    assert!(child.wait().expect("the server exits after `exit`").success());
+    assert!(child.wait().success());
+}
+
+/// Writes one frame around `body`, whatever it holds.
+#[track_caller]
+fn send_raw(stdin: &mut ChildStdin, body: &str) {
+    write!(stdin, "Content-Length: {}\r\n\r\n{body}", body.len()).expect("write");
+    stdin.flush().expect("flush");
+}
+
+/// The version the next publish names, and how many diagnostics it has.
+#[track_caller]
+fn published(from: &mut BufReader<ChildStdout>) -> (Option<u64>, usize) {
+    let note = recv(from);
+    assert_eq!(note["method"], "textDocument/publishDiagnostics", "{note:?}");
+    (note["params"]["version"].as_u64(), note["params"]["diagnostics"].as_array().expect("an array").len())
+}
+
+/// A machine whose `goto scan`, on line 3, names the `scan` that line 2 declares.
+const NAV_TM: &str = "tapes 1\nstart scan\nstate scan:\n  [1] -> write [*], move [R], goto scan\n  [*] -> write [1], move [S], goto halt\nstate halt: accept\n";
+
+/// Asks where the `scan` of `goto scan` is defined, which only a server still holding `NAV_TM` can say.
+#[track_caller]
+fn the_document_is_still_served(stdin: &mut ChildStdin, stdout: &mut BufReader<ChildStdout>, after: &str) {
+    let at =
+        serde_json::json!({ "textDocument": { "uri": "file:///nav.tm" }, "position": { "line": 3, "character": 35 } });
+    send(stdin, &serde_json::json!({ "jsonrpc": "2.0", "id": 77, "method": "textDocument/definition", "params": at }));
+    let reply = recv(stdout);
+    assert_eq!(reply["id"], 77, "after {after:?}: {reply:?}");
+    assert_eq!(reply["result"]["range"], on_line(2, 6, 10), "after {after:?}: {reply:?}");
+}
+
+/// A frame that holds no message is answered with a JSON-RPC error, and the session and its documents go on. So
+/// is a request whose id is none the protocol allows, which was read as a notification and never answered.
+#[test]
+fn a_frame_that_is_no_message_is_answered_with_an_error_and_the_session_goes_on() {
+    let (child, mut stdin, mut stdout) = spawn();
+    let (to, from) = (&mut stdin, &mut stdout);
+
+    // Before the handshake too: the frame is refused and `initialize` is still answered.
+    send_raw(to, "{not json");
+    let reply = recv(from);
+    assert_eq!((&reply["error"]["code"], &reply["id"]), (&serde_json::json!(-32700), &serde_json::Value::Null));
+
+    ask(
+        to,
+        from,
+        "initialize",
+        &serde_json::json!({ "capabilities": { "general": { "positionEncodings": ["utf-8"] } } }),
+    );
+    send(to, &serde_json::json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
+    let opened = serde_json::json!({ "textDocument": {
+        "uri": "file:///nav.tm", "languageId": "redextape_tm", "version": 1, "text": NAV_TM
+    } });
+    assert_eq!(diagnostics_after(to, from, "textDocument/didOpen", &opened), serde_json::json!([]));
+    the_document_is_still_served(to, from, "didOpen");
+
+    let null = serde_json::Value::Null;
+    let hover = |id: &str| format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"textDocument/hover","params":{{}}}}"#);
+    let refused: [(String, i64, serde_json::Value); 15] = [
+        ("{not json".to_string(), -32700, null.clone()),
+        (String::new(), -32700, null.clone()),
+        ("\u{0}\u{1}".to_string(), -32700, null.clone()),
+        ("5".to_string(), -32600, null.clone()),
+        ("null".to_string(), -32600, null.clone()),
+        (format!("[{}]", hover("5")), -32600, null.clone()),
+        (r#"{"jsonrpc":"2.0","id":5}"#.to_string(), -32600, serde_json::json!(5)),
+        (r#"{"jsonrpc":"2.0","id":"five","method":7,"params":{}}"#.to_string(), -32600, serde_json::json!("five")),
+        (r#"{"jsonrpc":"2.0","method":7}"#.to_string(), -32600, null.clone()),
+        (hover("5.5"), -32600, null.clone()),
+        (hover("null"), -32600, null.clone()),
+        // A notification, but none this server acts on, so nothing says it was meant as one.
+        (r#"{"jsonrpc":"2.0","id":null,"method":"$/cancelRequest","params":{"id":1}}"#.to_string(), -32600, null.clone()),
+        // Only a null id is read as none. This close has one no answer can carry, so it is refused and closes nothing.
+        (
+            r#"{"jsonrpc":"2.0","id":5.5,"method":"textDocument/didClose","params":{"textDocument":{"uri":"file:///nav.tm"}}}"#.to_string(),
+            -32600,
+            null.clone(),
+        ),
+        (hover(r#"{"a":1}"#), -32600, null.clone()),
+        // Past 32 bits, so not an id the protocol allows, but one the answer can still carry.
+        (hover("4294967296"), -32600, serde_json::json!(4_294_967_296_i64)),
+    ];
+    for (body, code, id) in &refused {
+        send_raw(to, body);
+        let reply = recv(from);
+        assert_eq!(reply["jsonrpc"], "2.0", "{body:?}: {reply:?}");
+        assert_eq!(reply["error"]["code"], *code, "{body:?}: {reply:?}");
+        assert!(reply["error"]["message"].is_string() && reply.get("result").is_none(), "{body:?}: {reply:?}");
+        assert_eq!(reply["id"], *id, "{body:?}: {reply:?}");
+        the_document_is_still_served(to, from, body);
+    }
+
+    // A header's name is read in either case, and a header that is not the length is passed over.
+    let body = hover("\"lower\"");
+    write!(to, "content-type: application/vscode-jsonrpc\r\ncontent-length: {}\r\n\r\n{body}", body.len()).unwrap();
+    to.flush().unwrap();
+    let reply = recv(from);
+    assert_eq!((&reply["id"], &reply["error"]["code"]), (&serde_json::json!("lower"), &serde_json::json!(-32602)));
+
+    // A response answers nothing this server asked, and is not answered: the next reply is the request's.
+    for body in
+        [r#"{"jsonrpc":"2.0","id":9,"result":null}"#, r#"{"jsonrpc":"2.0","id":null,"error":{"code":1,"message":"x"}}"#]
+    {
+        send_raw(to, body);
+        the_document_is_still_served(to, from, body);
+    }
+
+    ask(to, from, "shutdown", &serde_json::Value::Null);
+    send(to, &serde_json::json!({ "jsonrpc": "2.0", "method": "exit" }));
+    drop(stdin);
+    assert!(child.wait().success());
+}
+
+/// Edits that arrive while the loop is busy are read all the same, and published once.
+///
+/// Nothing here is a race. The loop stops at the second answer: the first is more than a pipe holds, and the test
+/// reads neither until everything is sent. The last message is more than a pipe holds too, so once it is written
+/// the reader has begun on it, which it does only when every edit before it is with the loop.
+#[test]
+fn edits_that_arrive_while_an_answer_is_written_are_published_once() {
+    const MORE_THAN_A_PIPE_HOLDS: usize = 1 << 20;
+    let (child, mut stdin, mut stdout) = spawn();
+    let (to, from) = (&mut stdin, &mut stdout);
+    ask(to, from, "initialize", &serde_json::json!({ "capabilities": {} }));
+    send(to, &serde_json::json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
+    let long = format!("; {}\n{NAV_TM}", "x".repeat(MORE_THAN_A_PIPE_HOLDS));
+    let opened = serde_json::json!({ "textDocument": {
+        "uri": "file:///nav.tm", "languageId": "redextape_tm", "version": 1, "text": long
+    } });
+    assert_eq!(diagnostics_after(to, from, "textDocument/didOpen", &opened), serde_json::json!([]));
+
+    let format = serde_json::json!({
+        "textDocument": { "uri": "file:///nav.tm" }, "options": { "tabSize": 2, "insertSpaces": true }
+    });
+    for id in [2, 3] {
+        send(
+            to,
+            &serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "textDocument/formatting", "params": format }),
+        );
+    }
+    for version in 2..=21 {
+        let params = serde_json::json!({
+            "textDocument": { "uri": "file:///nav.tm", "version": version }, "contentChanges": [{ "text": NAV_TM }]
+        });
+        send(to, &serde_json::json!({ "jsonrpc": "2.0", "method": "textDocument/didChange", "params": params }));
+    }
+    let last = serde_json::json!({ "pad": "x".repeat(MORE_THAN_A_PIPE_HOLDS) });
+    send(to, &serde_json::json!({ "jsonrpc": "2.0", "method": "$/pad", "params": last }));
+
+    for id in [2, 3] {
+        let answer = recv(from);
+        assert_eq!(answer["id"], id);
+        let text = answer["result"][0]["newText"].as_str().expect("an edit");
+        assert!(text.len() > MORE_THAN_A_PIPE_HOLDS, "the answer fills the pipe");
+    }
+    let note = recv(from);
+    assert_eq!((&note["method"], &note["params"]["version"]), (&"textDocument/publishDiagnostics".into(), &21.into()));
+    // The next message is the answer to the next request, so there was one publish and no more.
+    ask(to, from, "shutdown", &serde_json::Value::Null);
+    send(to, &serde_json::json!({ "jsonrpc": "2.0", "method": "exit" }));
+    drop(stdin);
+    assert!(child.wait().success());
+}
+
+/// JSON-RPC 1.0 writes a notification with a null id, and each one this server acts on is obeyed when it is
+/// written so.
+#[test]
+fn a_notification_the_server_handles_is_obeyed_with_a_null_id() {
+    let (child, mut stdin, mut stdout) = spawn();
+    let (to, from) = (&mut stdin, &mut stdout);
+    let notify = |to: &mut ChildStdin, method: &str, params: serde_json::Value| {
+        send(to, &serde_json::json!({ "jsonrpc": "2.0", "id": null, "method": method, "params": params }));
+    };
+
+    ask(to, from, "initialize", &serde_json::json!({ "capabilities": {} }));
+    notify(to, "initialized", serde_json::json!({}));
+    let opened = serde_json::json!({ "textDocument": {
+        "uri": "file:///nav.tm", "languageId": "redextape_tm", "version": 1, "text": NAV_TM
+    } });
+    notify(to, "textDocument/didOpen", opened);
+    assert_eq!(published(from), (Some(1), 0));
+    let broken = NAV_TM.replacen("tapes 1\n", "tapes 1\ntapes 2\n", 1);
+    let changed = serde_json::json!({
+        "textDocument": { "uri": "file:///nav.tm", "version": 2 }, "contentChanges": [{ "text": broken }]
+    });
+    notify(to, "textDocument/didChange", changed);
+    assert_eq!(published(from), (Some(2), 1));
+    // A new mode publishes every open document again.
+    let settings = serde_json::json!({ "settings": { "ml": { "currying": "all-at-once" } } });
+    notify(to, "workspace/didChangeConfiguration", settings);
+    assert_eq!(published(from), (Some(2), 1));
+    notify(to, "textDocument/didClose", serde_json::json!({ "textDocument": { "uri": "file:///nav.tm" } }));
+    assert_eq!(published(from), (None, 0));
+
+    ask(to, from, "shutdown", &serde_json::Value::Null);
+    notify(to, "exit", serde_json::Value::Null);
+    // Before stdin closes, whose end would end the server too.
+    assert!(child.wait().success());
+}
+
+/// The end of the input ends the server without an error between two frames, and after a whole header line too,
+/// where no body is due yet. Inside a body it is an error, and so is a header that does not say where its frame ends.
+///
+/// Each error is told by its text, since a server that panicked instead would exit with the same status.
+#[test]
+fn the_end_of_the_input_or_a_header_it_cannot_read_ends_the_server() {
+    for (tail, error) in [
+        ("", None),
+        ("Content-Length: 50\r\n", None),
+        ("Content-Length: 50\r\n\r\n{", Some("the input ended inside a frame")),
+        // A length nothing could allocate: the body is read as it comes, whatever the header promises.
+        ("Content-Length: 18446744073709551615\r\n\r\n{", Some("the input ended inside a frame")),
+        ("Content-Length: many\r\n\r\n{}", Some("InvalidDigit")),
+        ("Content-Type: text/plain\r\n\r\n{}", Some("no Content-Length")),
+        ("Content-Length 2\r\n\r\n{}", Some("malformed header")),
+        ("Content-Length: 2\n\n{}", Some("malformed header")),
+    ] {
+        let (child, mut stdin, mut stdout) = spawn();
+        ask(&mut stdin, &mut stdout, "initialize", &serde_json::json!({ "capabilities": {} }));
+        send(&mut stdin, &serde_json::json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
+        stdin.write_all(tail.as_bytes()).expect("write");
+        drop(stdin);
+        let stderr = child.stderr();
+        assert_eq!(child.wait().success(), error.is_none(), "after {tail:?}: {stderr}");
+        assert!(stderr.contains(error.unwrap_or_default()), "after {tail:?}: {stderr}");
+    }
+}
+
+/// Edits written faster than they are analysed are all taken, in order, and whatever is published on the way is
+/// for the text its version names, however many of the edits one publish covers.
+#[test]
+fn queued_edits_are_all_taken_and_each_publish_is_for_the_text_it_names() {
+    let (child, mut stdin, mut stdout) = spawn();
+    let (to, from) = (&mut stdin, &mut stdout);
+    ask(
+        to,
+        from,
+        "initialize",
+        &serde_json::json!({ "capabilities": { "general": { "positionEncodings": ["utf-8"] } } }),
+    );
+    send(to, &serde_json::json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
+    let opened = serde_json::json!({ "textDocument": {
+        "uri": "file:///nav.tm", "languageId": "redextape_tm", "version": 1, "text": NAV_TM
+    } });
+    assert_eq!(diagnostics_after(to, from, "textDocument/didOpen", &opened), serde_json::json!([]));
+
+    // Twenty edits in one write: an even version has a second `tapes` line, which is one error, and an odd one none.
+    let broken = NAV_TM.replacen("tapes 1\n", "tapes 1\ntapes 2\n", 1);
+    let mut frames = Vec::new();
+    for version in 2..=21 {
+        let text = if version % 2 == 0 { broken.as_str() } else { NAV_TM };
+        let body = serde_json::json!({ "jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+            "textDocument": { "uri": "file:///nav.tm", "version": version }, "contentChanges": [{ "text": text }]
+        } })
+        .to_string();
+        write!(frames, "Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    }
+    to.write_all(&frames).unwrap();
+    let at =
+        serde_json::json!({ "textDocument": { "uri": "file:///nav.tm" }, "position": { "line": 3, "character": 35 } });
+    send(to, &serde_json::json!({ "jsonrpc": "2.0", "id": 77, "method": "textDocument/definition", "params": at }));
+
+    let mut versions = Vec::new();
+    let reply = loop {
+        let message = recv(from);
+        if message.get("id").is_some() {
+            break message;
+        }
+        assert_eq!(message["method"], "textDocument/publishDiagnostics", "{message:?}");
+        let version = message["params"]["version"].as_u64().expect("a version");
+        let found = message["params"]["diagnostics"].as_array().expect("an array").len();
+        assert_eq!(
+            found,
+            usize::from(version.is_multiple_of(2)),
+            "version {version} was published with another text's marks"
+        );
+        versions.push(version);
+    };
+    assert!(versions.is_sorted() && versions.len() <= 20, "{versions:?}");
+    assert_eq!(versions.last(), Some(&21), "the newest text is published before the request is answered: {versions:?}");
+    // And the request reads the last edit's text, where `scan` is declared on line 2.
+    assert_eq!((&reply["id"], &reply["result"]["range"]), (&serde_json::json!(77), &on_line(2, 6, 10)));
+
+    ask(to, from, "shutdown", &serde_json::Value::Null);
+    send(to, &serde_json::json!({ "jsonrpc": "2.0", "method": "exit" }));
+    drop(stdin);
+    assert!(child.wait().success());
 }

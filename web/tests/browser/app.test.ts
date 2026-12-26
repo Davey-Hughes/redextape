@@ -853,7 +853,7 @@ describe('the app, end to end', () => {
       await settled(view, 'let x: Nat = 40; x + 2')
     })
 
-    // AN EDIT CLEARS ALL THREE PANES. `linkMark` clears its own decoration on `docChanged`, and `main.ts`'s
+    // AN EDIT CLEARS ALL THREE PANES. `linkMark` clears its own decoration at the edit, and `main.ts`'s
     // update listener calls `linkWiring.clearLink()`, which sets `linkable = false` / `link = null`, in the
     // SAME synchronous dispatch, well before any debounced worker round trip could confirm the edit even
     // compiles. All the assertions below are checked with no `await` after the edit: a version that needed

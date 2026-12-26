@@ -252,7 +252,7 @@ mod tests {
                 "jsonrpc": "2.0",
                 "method": "textDocument/didOpen",
                 "params": { "textDocument": {
-                    "uri": "redextape:///view/v2.rxt", "languageId": "redextape", "version": 1, "text": "let x = 1;\n",
+                    "uri": "redextape:///view/v2.rxt", "languageId": "redextape", "version": 1, "text": "let  x = 1;\n",
                 } },
             }),
         );
@@ -264,6 +264,32 @@ mod tests {
             }),
         );
         assert_eq!(ok[0]["result"].as_array().map(Vec::len), Some(1));
+        assert_eq!(ok[0]["result"][0]["newText"], serde_json::json!("let x = 1;\n"));
+    }
+
+    /// A document that is already formatted answers `[]`, which crosses this boundary as the empty
+    /// array it is: the client applies no edit, where one replacing the text with itself was a change.
+    #[test]
+    fn formatting_a_formatted_document_answers_an_empty_list() {
+        let mut s = initialized();
+        let _ = call(
+            &mut s,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didOpen",
+                "params": { "textDocument": {
+                    "uri": "redextape:///view/v1.rxt", "languageId": "redextape", "version": 1, "text": "let x = 1;\n",
+                } },
+            }),
+        );
+        let out = call(
+            &mut s,
+            &serde_json::json!({
+                "jsonrpc": "2.0", "id": 2, "method": "textDocument/formatting",
+                "params": { "textDocument": { "uri": "redextape:///view/v1.rxt" }, "options": { "tabSize": 4, "insertSpaces": true } },
+            }),
+        );
+        assert_eq!(out[0]["result"], serde_json::json!([]));
     }
 
     #[test]

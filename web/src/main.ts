@@ -72,7 +72,7 @@ import {
 } from './flag-keys'
 import { focusHolder, handOff } from './focus-handoff'
 import { createHeadReporter, headsOf } from './head-report'
-import { declineMark, focusMark, linkMark } from './highlight'
+import { declineMark, focusMark, linkMark, retexted } from './highlight'
 import { icon } from './icons'
 import { LambdaTrees } from './lambda-trees'
 import {
@@ -371,8 +371,8 @@ async function main(): Promise<EditorView> {
    * that, as `layout-view.ts`'s divider does. **A VIEW KEY THAT HIDES THE EDITOR'S OWN VIEW FORMATS NOTHING EITHER**:
    * its text is as it was typed until the editor is next left.
    *
-   * **A DIVIDER'S DRAG IS THE OTHER** (`pane-host.ts`'s `resized`): letting it go would format the text, and an editor
-   * would lose the caret even with text the formatter leaves as it is, since its answer replaces the whole document.
+   * **A DIVIDER'S DRAG IS THE OTHER** (`pane-host.ts`'s `resized`): letting it go would format text the user had not
+   * left, and the edit, which replaces the whole document, would take the caret to its start.
    * So it is set where the focus is kept, for every rebuild that keeps it, and no gesture sets it for itself.
    */
   let focusKept = false
@@ -2576,9 +2576,9 @@ async function main(): Promise<EditorView> {
           const reading = readingSetBy(u)
           if (!u.docChanged && reading === null) return
           // A PICK'S UNDO WOULD THROW THIS EDIT AWAY, so it goes now — `openExample`'s own doc, and `offer`'s. **UNLESS THE
-          // EDIT LEFT THE DOCUMENT AND HOW IT IS READ AS THEY WERE**: the language server answers a format of text already
-          // formatted with one edit replacing the whole document by the same text, so with *format on blur* on, leaving
-          // the editor for the undo would otherwise end it on the way there, and nothing that edit did could be lost.
+          // EDIT LEFT THE DOCUMENT AND HOW IT IS READ AS THEY WERE**: a format's answer may replace the document by the
+          // same text (the language server sends no edit for text already formatted, but nothing here relies on that),
+          // and with *format on blur* on it would end the undo on the way to it, for an edit that nothing is lost by.
           if (reading !== null || !u.startState.doc.eq(u.state.doc)) {
             pick?.dismiss()
             // A LINK'S UNDO PUTS BACK THE WHOLE DOCUMENT TOO (spec §5.5), so it goes on the same terms.
@@ -2595,8 +2595,12 @@ async function main(): Promise<EditorView> {
           // of this size, and it is on another thread.
           if (reading !== null && reading.language !== programLanguage) takeLanguage(reading.language)
           else if (u.docChanged) lspClient.changeDocument(sourceUri(), src)
-          // STALE FROM THIS KEYSTROKE UNTIL THE NEXT COMPILE. `linkMark` clears its own decoration on
-          // `docChanged`; this clears the state behind it and, with the `draw()` it causes, the status line
+          // **THE SAME TEXT UNDER THE SAME READING IS THE PROGRAM ON SCREEN**: such a format edit clears no link and
+          // compiles nothing, where a compile would put every run back at step 0. The server above is still told,
+          // since its diagnostics put back the lint marks a whole-document edit drops.
+          if (reading === null && !u.transactions.some(retexted)) return
+          // STALE FROM THIS KEYSTROKE UNTIL THE NEXT COMPILE. `linkMark` clears its own decoration when an edit
+          // is `retexted`; this clears the state behind it and, with the `draw()` it causes, the status line
           // AND EVERY VIEW'S PIN — design §6 case 4 requires every pane cleared, not only the source
           // echo. Without it, the λ window and the δ-table's `.is-linked` rows would stay painted from the
           // PREVIOUS index until the next `compiled` reply landed, while the status line already said "linking
@@ -2608,8 +2612,8 @@ async function main(): Promise<EditorView> {
           // reply. `clearLink` has made `linkable` false by then, so that `draw()` writes "linking resumes
           // when this compiles" to the status line, hands each λ view no pin, and gives each TM view on the
           // page an empty running focus before it renders it; a TM view off the page gets its focus from the
-          // `draw()` that shows it. `focusMark` (the CodeMirror decoration) clears itself on `docChanged`,
-          // as `linkMark` does.
+          // `draw()` that shows it. `focusMark` (the CodeMirror decoration) clears itself on the same terms
+          // as `linkMark`.
           if (u.docChanged) linkWiring.clearLink()
           compile.schedule(src)
         }),

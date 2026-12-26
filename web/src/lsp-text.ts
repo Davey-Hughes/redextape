@@ -1,5 +1,6 @@
 import type { Text } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
+import { formatEdit } from './highlight'
 import type { LspPosition, LspRange, LspTextEdit } from './lsp-protocol'
 
 /**
@@ -30,7 +31,7 @@ export function rangeOf(doc: Text, range: LspRange): { from: number; to: number 
  * Apply the server's edits to `view`, as one transaction.
  *
  * **ONE TRANSACTION, SO ONE UNDO STEP.** Dispatched separately, formatting a document would take as
- * many `Mod-z` presses to undo as the server sent edits — and for these it always sends one, so the
+ * many `Mod-z` presses to undo as the server sent edits — and for these it never sends more than one, so the
  * property matters most for the day it sends more.
  *
  * **EVERY EDIT'S RANGE IS RESOLVED AGAINST THE DOCUMENT AS IT IS NOW, WHICH IS WHY THEY GO IN ONE
@@ -39,8 +40,8 @@ export function rangeOf(doc: Text, range: LspRange): { from: number; to: number 
  * first had already shifted. LSP specifies edit ranges against the original document, so the loop is
  * the wrong shape even where it happens to agree.
  *
- * `textDocumentSync` is Full and the formatter is `print ∘ parse`, so today the server sends exactly
- * one edit spanning the whole buffer — `Server::formatting`'s own comment says a range that stopped
+ * `textDocumentSync` is Full and the formatter is `print ∘ parse`, so today the server sends at most
+ * one edit, spanning the whole buffer — `Server::formatting`'s own comment says a range that stopped
  * short would append the formatted file to the remains of the old one.
  *
  * **NOTHING IS APPLIED IF THE DOCUMENT IS NO LONGER `asked`, the text the server held when it was
@@ -53,6 +54,7 @@ export function applyEdits(view: EditorView, edits: LspTextEdit[], asked: Text):
   const doc = view.state.doc
   view.dispatch({
     changes: edits.map((e) => ({ ...rangeOf(doc, e.range), insert: e.newText })),
+    annotations: formatEdit.of(true),
   })
 }
 

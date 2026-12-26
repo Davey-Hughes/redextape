@@ -17,6 +17,9 @@ redextape-core = { path = "../redextape-core" }
 # live in `main.rs` alone — see this crate's `lib.rs` module doc for why that boundary is
 # load-bearing rather than tidy.
 lsp-server = "0.10.0"
+# `lsp-server`'s own channel crate. A `Connection` is a pair of its channels, and `main.rs` builds them
+# itself to put a reader of its own behind one.
+crossbeam-channel = "0.5.17"
 # The message types AND the JSON-RPC envelope types, both generated from Microsoft's official LSP
 # MetaModel. `gen_lsp_types::json_rpc` is why the pure half of this crate can speak the protocol
 # without naming `lsp-server`: without it, the alternative would be a hand-written second copy of

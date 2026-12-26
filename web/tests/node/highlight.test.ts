@@ -1,6 +1,6 @@
 import { EditorState } from '@codemirror/state'
 import { describe, expect, it } from 'vitest'
-import { declineMark, linkMark, setDecline, setLink } from '../../src/highlight'
+import { declineMark, focusMark, formatEdit, linkMark, setDecline, setFocus, setLink } from '../../src/highlight'
 
 /**
  * `declineMark` converts a byte offset to UTF-16 with `spans.ts`'s `byteIndexAt`, as `decorationRanges`
@@ -60,5 +60,43 @@ describe('linkMark', () => {
 
     state = state.update({ changes: { from: 0, to: 0, insert: ' ' } }).state
     expect(state.field(linkMark).size).toBe(0)
+  })
+})
+
+/**
+ * A format's answer may replace the whole document by the same text (`lsp-text.ts`'s `applyEdits`). The program is
+ * then the one on screen, which `main.ts`'s update listener does not compile again, so nothing would put a dropped
+ * mark back.
+ */
+describe('an edit that replaces the document with the same text', () => {
+  const text = 'let x = 1;\nx + 2\n'
+  const span = { start: 4, end: 5 }
+  const marked = (state: EditorState) => ({
+    decline: state.field(declineMark).size,
+    link: state.field(linkMark).size,
+    focus: state.field(focusMark).size,
+  })
+  const start = () =>
+    EditorState.create({ doc: text, extensions: [declineMark, linkMark, focusMark] }).update({
+      effects: [setDecline.of(span), setLink.of(span), setFocus.of({ span, claim: 'exact' })],
+    }).state
+
+  const format = formatEdit.of(true)
+
+  it('keeps all three marks when it is a format’s', () => {
+    const state = start().update({ changes: { from: 0, to: text.length, insert: text }, annotations: format })
+    expect(state.docChanged, 'precondition: the edit is one CodeMirror reports as a change').toBe(true)
+    expect(marked(state.state)).toEqual({ decline: 1, link: 1, focus: 1 })
+  })
+
+  it('still drops them when the text a format puts in differs', () => {
+    const changes = { from: 0, to: text.length, insert: `${text} ` }
+    expect(marked(start().update({ changes, annotations: format }).state)).toEqual({ decline: 0, link: 0, focus: 0 })
+  })
+
+  // ANY OTHER EDIT OF THE SAME TEXT IS AN EDIT: `main.ts` compiles after it, and the marks go as they always did.
+  it('still drops them when the edit is not a format’s', () => {
+    const state = start().update({ changes: { from: 0, to: text.length, insert: text } }).state
+    expect(marked(state)).toEqual({ decline: 0, link: 0, focus: 0 })
   })
 })

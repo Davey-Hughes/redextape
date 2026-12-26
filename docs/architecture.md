@@ -308,9 +308,30 @@ programs.
 | formatting | yes | no | yes | yes |
 | hover, definition, references, symbols | yes | yes | yes | no |
 
+Formatting answers one edit that replaces the whole document, an empty list for a document that is
+already formatted, and `null` for one that does not parse or whose form has no printer. The λ printer
+writes no final newline, so a `.rxlambda` document keeps the one it has, or has none.
+
 `lsp-server`, the transport, is used only in `main.rs`. Every other file is a pure function from one
 client message to the messages that go back, which is what lets `redextape-lsp-wasm` run the same
 server in the browser. It sends no semantic tokens, because the grammars do the highlighting.
+
+Each open document keeps what requests read of it for as long as its text stands: its line index and
+name index from the moment it changes, and a source form's parse and inferred types from the first
+hover that needs them.
+
+`main.rs` reads the frames itself. A frame whose body is no JSON-RPC message is answered with a
+JSON-RPC error, `-32700` for a body that is not JSON and `-32600` for the rest, and so is a request
+whose id is not a string or a 32-bit integer; the session and its open documents go on. A malformed
+response is dropped, since nothing answers a response. A notification the server acts on is obeyed with
+`"id": null` too, as JSON-RPC 1.0 writes one. A header it cannot read ends the server, since nothing then
+says where the next frame starts.
+
+A `didChange` with another message already waiting behind it is taken without being published. Its
+diagnostics go out before the next message that is not a `didChange` is handled, or when nothing is
+waiting, so a run of queued edits is analysed once, as its newest text. A `$/` notification, such as a
+cancel, and a response read no document and don't end a run. `redextape-lsp-wasm` is handed one message
+at a time and publishes at every change.
 
 [Grammars](../grammars/README.md) covers editor setup.
 

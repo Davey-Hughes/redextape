@@ -15,8 +15,8 @@ import { drawn, frames, SHELL, stateIdle, until } from './harness'
  * **WHAT IS COUNTED IS THE REQUEST TO FORMAT**, as `view-keys-format-on-blur.test.ts` counts it and for its reason:
  * the request is posted inside the `blur` handler and its edits arrive a turn later, so none posted by the time the
  * drag returns is none coming. **WHAT A FORMAT WOULD COST IS HELD BESIDE IT**: the text as it was typed, the caret
- * where the click put it, and a key typed next landing at the caret. The server answers with one edit over the whole
- * document, which takes a caret inside it to the start, so text that was already formatted loses its caret too.
+ * where the click put it, and a key typed next landing at the caret. The server answers unformatted text with one edit
+ * over the whole document, which takes a caret inside it to the start.
  *
  * **EACH CASE FIRST LEAVES ITS EDITOR FOR REAL**, with a pointer press elsewhere, and asserts a request was posted and
  * the text formatted: the setting is on, the server answers, and the count reads what a blur does.

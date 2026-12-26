@@ -1071,6 +1071,7 @@ dependencies = [
  "assert_cmd",
  "clap",
  "redextape-core",
+ "redextape-lsp",
  "redextape-test-support",
  "serde",
  "similar",
@@ -1164,6 +1165,7 @@ dependencies = [
 name = "redextape-lsp"
 version = "0.0.0"
 dependencies = [
+ "crossbeam-channel",
  "gen-lsp-types",
  "lsp-server",
  "redextape-core",

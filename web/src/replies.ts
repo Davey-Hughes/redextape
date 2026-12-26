@@ -489,8 +489,8 @@ export function createReplies(deps: {
         llvm?.compiled(reply.gen, rxmRuns)
         tellLlvm()
         linkWiring.setIndex(reply.linkIndex === null ? null : new LinkIndex(reply.linkIndex))
-        // `setLink.of(null)` HERE TOO, NOT ONLY `setDecline`. `linkMark` clears its own decoration on
-        // `docChanged`, which covers the ordinary typing path — but an encoding chosen in a TM view (`main.ts`'s
+        // `setLink.of(null)` HERE TOO, NOT ONLY `setDecline`. `linkMark` clears its own decoration when
+        // the text is edited, which covers the ordinary typing path — but an encoding chosen in a TM view (`main.ts`'s
         // `chooseEncoding`) calls `schedule` with NO document edit at all, so a `compiled` reply from
         // switching encodings can land with the `.linked` mark still painted from the PREVIOUS compile's
         // index. `link` is already cleared above; this is what makes the source pane agree. Combined

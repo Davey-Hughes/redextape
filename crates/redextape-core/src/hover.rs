@@ -22,6 +22,8 @@ use crate::tm::file::Form;
 use crate::tm::symbolic::SymbolicRuleFacts;
 use crate::tm::{Move, RuleFacts};
 use crate::ty::Ty;
+use crate::typeck::NodeTypes;
+use std::cell::OnceCell;
 
 /// One hover answer, carrying no markup.
 ///
@@ -593,9 +595,10 @@ fn builtin(language: Language, name: &str) -> Option<(String, &'static str)> {
 /// The library methods a call of `name` at `call` may reach: the one so spelled, the one of the
 /// receiver type typeck recorded at `call` when several types share the name, or all of them when it
 /// recorded none (the receiver's type is not known there, or the program does not check).
-fn library_methods(
+fn library_methods<'t>(
     language: Language,
     program: &crate::ast::Program,
+    types: impl FnOnce() -> &'t NodeTypes,
     name: &str,
     call: Span,
 ) -> Vec<&'static crate::library::Function> {
@@ -603,7 +606,7 @@ fn library_methods(
     if all.len() < 2 {
         return all;
     }
-    let types = crate::typeck::node_types(program);
+    let types = types();
     let Some(receiver) = types.get(&(call, crate::typeck::TypedSite::Receiver)) else { return all };
     let picked: Vec<_> = all.iter().copied().filter(|f| f.receiver().is_some_and(|r| r.holds(receiver))).collect();
     if picked.is_empty() { all } else { picked }
@@ -644,9 +647,9 @@ fn pair_part(language: Language, name: &str, span: Span) -> Option<HoverAnswer> 
     Some(HoverAnswer { title: format!("{name} : {}", language.type_text(&ty)), lines: vec![line.to_string()], span })
 }
 
-fn literal_answer(
+fn literal_answer<'t>(
     language: Language,
-    program: &Program,
+    types: impl FnOnce() -> &'t NodeTypes,
     diags: &[crate::diagnostic::Diagnostic],
     span: Span,
     lit: Lit,
@@ -658,8 +661,7 @@ fn literal_answer(
     }
     Some(match lit {
         Lit::Nat(n) => {
-            let types = crate::typeck::node_types(program);
-            let ty = types.get(&(span, crate::typeck::TypedSite::Literal)).unwrap_or(&Ty::Int);
+            let ty = types().get(&(span, crate::typeck::TypedSite::Literal)).unwrap_or(&Ty::Int);
             HoverAnswer {
                 title: language.type_text(ty),
                 // Decimal, hex and binary. The source grammar has no radix prefix — `lexer.rs` takes
@@ -696,17 +698,55 @@ fn literal_answer(
 }
 
 /// `rxt` for `src` written in `language`; `nav` is `binder::nav(language, src)`.
+///
+/// This parses `src` each time. A caller that asks about one text more than once keeps a [`Parsed`].
 #[must_use]
 pub fn source(language: Language, src: &str, offset: usize, nav: Option<&NameIndex>) -> Option<HoverAnswer> {
-    // `ParseFor::Nav`, not `Run`: the file hover is worth most on is the one being typed into, which
-    // is exactly the file a whole parse answers `None` for. This is the same choice `binder::nav`
-    // states for itself.
-    let (program, diags) = language.parse(src, ParseFor::Nav);
-    let program = program?;
+    Parsed::new(language, src).hover(src, offset, nav)
+}
 
-    let walked = walk(&program, offset);
+/// One source text parsed for hover, to be asked about more than once.
+///
+/// The parse is made here, once. The inference a number literal's type and a shared method name's
+/// receiver are read from is made at the first question that needs it, and kept.
+pub struct Parsed {
+    language: Language,
+    program: Option<Program>,
+    diags: Vec<crate::diagnostic::Diagnostic>,
+    types: OnceCell<NodeTypes>,
+}
+
+impl Parsed {
+    #[must_use]
+    pub fn new(language: Language, src: &str) -> Self {
+        // `ParseFor::Nav`, not `Run`: the file hover is worth most on is the one being typed into, which
+        // is exactly the file a whole parse answers `None` for. This is the same choice `binder::nav`
+        // states for itself.
+        let (program, diags) = language.parse(src, ParseFor::Nav);
+        Parsed { language, program, diags, types: OnceCell::new() }
+    }
+
+    /// What [`source`] answers at `offset`. `src` is the text this was parsed from, and `nav` its index.
+    #[must_use]
+    pub fn hover(&self, src: &str, offset: usize, nav: Option<&NameIndex>) -> Option<HoverAnswer> {
+        let program = self.program.as_ref()?;
+        let types = || self.types.get_or_init(|| crate::typeck::node_types(program));
+        answer(self.language, program, &self.diags, types, src, offset, nav)
+    }
+}
+
+fn answer<'t>(
+    language: Language,
+    program: &Program,
+    diags: &[crate::diagnostic::Diagnostic],
+    types: impl FnOnce() -> &'t NodeTypes,
+    src: &str,
+    offset: usize,
+    nav: Option<&NameIndex>,
+) -> Option<HoverAnswer> {
+    let walked = walk(program, offset);
     if let Some((span, lit)) = walked.literal {
-        return literal_answer(language, &program, &diags, span, lit);
+        return literal_answer(language, types, diags, span, lit);
     }
 
     // A name, resolved through the index `definition` and `references` already share — the one
@@ -737,7 +777,7 @@ pub fn source(language: Language, src: &str, offset: usize, nav: Option<&NameInd
     if nav.definition_of(i).is_none()
         && let Some(&(_, call)) = walked.methods.iter().find(|(name_span, _)| *name_span == span)
     {
-        let methods = library_methods(language, &program, &name, call);
+        let methods = library_methods(language, program, types, &name, call);
         if let [method] = methods.as_slice()
             && let Some(receiver) = method.receiver()
         {
@@ -763,7 +803,7 @@ pub fn source(language: Language, src: &str, offset: usize, nav: Option<&NameInd
     // A library type, at a written type or a path's type, and a variant at a path through one: the
     // program declares neither, so neither has a definition to read.
     if nav.definition_of(i).is_none()
-        && let Some(answer) = library_type(&program, &walked, &name, span)
+        && let Some(answer) = library_type(program, &walked, &name, span)
     {
         return Some(answer);
     }
@@ -772,7 +812,7 @@ pub fn source(language: Language, src: &str, offset: usize, nav: Option<&NameInd
     // rxC name nothing in the document binds, as `typeck` decides: a program's own `length`, or a local
     // `sum`, is a definition and answers below instead.
     if nav.definition_of(i).is_none()
-        && let Some(answer) = library_function(language, &program, &name, span)
+        && let Some(answer) = library_function(language, program, &name, span)
     {
         return Some(answer);
     }
@@ -988,6 +1028,30 @@ mod tests {
     fn rxm_with_nav(src: &str, offset: usize) -> Option<HoverAnswer> {
         let nav = crate::tm::parse_rxm_nav(src).1;
         rxm(src, offset, Some(&nav))
+    }
+
+    /// A kept parse infers nothing for a name, which the tree and the index answer, and infers once for
+    /// the first number asked about, however many are asked about after it.
+    #[test]
+    fn a_kept_parse_infers_at_the_first_number_and_never_for_a_name() {
+        let src = "fn f(n) { n }\nf(41) + 7";
+        let nav = crate::binder::nav_rxt(src);
+        let at = |needle: &str| src.rfind(needle).expect("fixture holds it");
+        let parsed = Parsed::new(Language::Redextape, src);
+
+        let name = parsed.hover(src, at("f"), nav.as_ref()).expect("a call answers");
+        assert_eq!(text(&name), "fn f(n)\n1 parameter");
+        assert!(parsed.types.get().is_none(), "a name needs no types");
+
+        let number = parsed.hover(src, at("41"), nav.as_ref()).expect("a literal answers");
+        let kept: *const NodeTypes = parsed.types.get().expect("a number's type is inferred");
+        assert_eq!(Some(number), source(Language::Redextape, src, at("41"), nav.as_ref()));
+        assert!(parsed.hover(src, at("7"), nav.as_ref()).is_some());
+        assert!(std::ptr::eq(kept, parsed.types.get().expect("still there")), "and inferred once");
+
+        // A text that gave no tree answers nothing, as `source` does.
+        let over = "1 ".repeat(crate::parser::MAX_TOKENS + 1);
+        assert_eq!(Parsed::new(Language::Redextape, &over).hover(&over, 0, None), None);
     }
 
     #[test]

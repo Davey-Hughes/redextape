@@ -33,3 +33,5 @@ snapbox = { version = "1.2.2", default-features = false, features = ["cmd", "dir
 # depends on this one, so `proptest` may still get built in that mode; built alone — `cargo build -p
 # redextape-cli` or `cargo test -p redextape-cli` — it does not.)
 redextape-test-support = { path = "../redextape-test-support", default-features = false }
+# For `tests/editor_agreement.rs`, which holds `fmt` to the text the language server formats a file to.
+redextape-lsp = { path = "../redextape-lsp" }

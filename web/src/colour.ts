@@ -364,7 +364,7 @@ export type ColourOptions<K extends string = LanguageId> = {
  * and reparses against it. A change that replaces most of a large document costs about what a parse of that much
  * text does, and so does a transaction of several changes, which cannot edit the tree (`editFor`) and parses the
  * whole text. In slices the tree would be gone while those two ran, and a screen past the first would go plain. A
- * replacement by the same text, which is what a *format* that changes nothing dispatches, is not reparsed at all.
+ * replacement by the same text, as a *format* that changes nothing may dispatch, is not reparsed at all.
  */
 export function colourPluginClass<K extends string = LanguageId>(
   opts: ColourOptions<K>,
@@ -497,8 +497,8 @@ export function colourPluginClass<K extends string = LanguageId>(
 
     #reparse(u: ViewUpdate) {
       // **A REPLACEMENT BY THE SAME TEXT LEAVES EVERYTHING AS IT IS**: the tree, or the parse that is pending, is
-      // this text's already. *Format* is one edit over the whole buffer, dispatched whether or not it changed a
-      // character (`lsp-text.ts`'s `applyEdits`); without this return, every one would reparse the whole text.
+      // this text's already. A *format*'s edit is over the whole buffer, and dispatched whether or not it changes a
+      // character (`lsp-text.ts`'s `applyEdits`); without this return, one that does not would reparse the whole text.
       if (u.startState.doc.eq(u.state.doc)) return
       // WHATEVER FOLLOWS, the text a pending parse was reading is no longer the document.
       this.#abandon()
