@@ -61873,3 +61873,65 @@ CPU time on this machine, which was loaded, base then branch, the best of three 
 
 - The native `partition` still looks at every label once for each subroutine to find the labels inside it, which costs
   subroutines times labels in index lookups.
+
+#### NATIVE CODE KEEPS EVERY RXM LABEL APART FROM THE RUNTIME'S NAMES, AND CLIF LISTS ONLY THE IMPORTS A FUNCTION USES (2026-12-24 to 2026-12-25 UTC, branch `native-imports-and-listings`, branched from `main` at `03fe722b` (#361), rebased onto `36e85e61` (#368) and `89ed8373` (#369))
+
+Fixes to the Cranelift backend and to the machine code listing, from one external set of patches and its review.
+
+##### WHAT LANDED
+
+- **A subroutine labelled like a runtime function no longer replaces it.** Cranelift hands back the function a name
+  already has when the signatures agree, so an rxm subroutine labelled `rt_tick` with no parameters became the step
+  counter. A loop the rxm interpreter stops at its step cap then never returned, from the JIT or from a linked binary.
+  With `rt_faulted`, `head([7])` gave 0. With another number of parameters, or a label such as `main`, `rt_run` or
+  `redextape_config` in an object, the program failed to compile. Such a subroutine is now declared without a name, and
+  the object shows it as `.LfnN`. Compiled source has no such label, and LLVM already kept the two apart.
+- **A CLIF function imports only what it calls.** Each one imported all 15 runtime functions and every subroutine of
+  the program, so a listing grew with the square of the number of subroutines. A callee is now imported at its first
+  call, and `fnN` and `sigN` are numbered in that order. All 81 snapshots changed, and with each `fnN` replaced by the
+  callee, colocation and signature it stands for, none of their 1,134 sections differs. Every size and hash of machine
+  code is the same.
+- **A JIT run frees its code.** Dropping a `JITModule` leaves its code mapped on purpose, and every run left its own.
+  `build_and_run` now frees the module once `$main` has returned, and `build_module` frees one whose definition fails.
+  `tests/jit_memory.rs` holds the first on Linux: the process's executable memory is the same after a run that ends in
+  a value, in a fault or at a cap. It is the only test in its file, so nothing else maps code in its process.
+- **The machine code listing finds a row's relocations and source range by binary search.** It read both lists whole
+  for every row. `Relocs` checks once for each function that the list is in offset order, and the listing and both
+  targets' readers search through it. A list in another order is read whole, so the rows are the same for any input.
+
+##### WHAT IT SAVES
+
+Release builds of `main` at `03fe722b` and of the branch, one run each:
+
+| | before | after |
+|---|---|---|
+| list 1,600 subroutines as CLIF | 356 ms, 188 MB of text | 9 ms, 1.7 MB |
+| compile and run them under the JIT | 499 ms | 48 ms |
+| list a function of 4,000 calls, x86-64 | 205 ms | 65 ms |
+| the same, arm64 | 517 ms | 68 ms |
+| list a function of 100,000 instructions, two fifths of them on the heap, x86-64 | 60.0 s | 15.0 s, nearly all of it compiling |
+| the same, arm64 | 177.4 s | 15.8 s, of which compiling is 15.0 s |
+| resident memory after 200 and 800 JIT runs of 200 subroutines | 10.1 MB, 19.7 MB | 6.9 MB, 6.9 MB |
+
+##### GATE
+
+- On the branch rebased onto `89ed8373`, `scripts/check-scoped.sh origin/main..HEAD`, `scripts/check-all.sh --llvm-only`
+  and, with the wasm packages rebuilt, `pnpm run typecheck` and the seven Vitest files the branch changes all pass. The
+  rest is CI's.
+- Of 76 machine code listings, over three large programs and the site's examples on both targets, as built and
+  optimized, 75 are byte for byte those of `main` at `03fe722b`. The other, the largest program on arm64 optimized, was
+  not made on `main`.
+- Deliberate breaks, one at a time, each failed a test: 10 of them. Taking out the free after a run fails
+  `jit_memory.rs`. An x86-64 reader that looks past a call's bytes or short of them, or that wrongly takes its list as
+  ordered, fails that reader's new unit test.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **No test holds the free after a definition that fails.** A subroutine that takes 65,536 words reaches it in a release
+  build, where Cranelift's count of a block's parameters wraps and its verifier refuses the function. With 100 other
+  subroutines in the program, each such run left 1.7 MB mapped without the free and nothing with it. A debug build
+  panics inside Cranelift first, so a test there never gets that far. After such a panic the module's memory stays
+  mapped. No source program reaches that path: the parsers and the lowering refuse a function that wide.
+- **A subroutine that takes 65,536 words or more does not compile to native code,** as on `main`; the rxm interpreter
+  has no such limit.
+- **The listing still compiles before it lists,** and for the largest program above that is nearly all of the time.

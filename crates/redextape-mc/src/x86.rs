@@ -14,20 +14,22 @@
 //! reads as data; or a rip-relative operand that reads back into the code. A forward read is taken as where data
 //! starts, so one that reads code after it is not refused: in a jump table's code, the indirect jump is.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use iced_x86::{
     Decoder, DecoderOptions, Formatter, GasFormatter, Instruction, IntelFormatter, Mnemonic, OpKind, SymbolResolver,
     SymbolResult,
 };
-use redextape_native::CodeReloc;
 
-use crate::{Decoded, Unplaced, data_text};
+use crate::{Decoded, Relocs, Unplaced, data_text};
 
-/// Resolves direct-call relocation sites to their callee symbols, and formats internal branch and
-/// rip-relative targets as 4-digit hex function offsets matching the listing's offset column.
+/// Names a direct call's target by its callee's symbol, and formats internal branch and rip-relative
+/// targets as 4-digit hex function offsets matching the listing's offset column.
 struct McSymbols {
-    calls: Rc<[(u32, String)]>,
+    /// The symbol of the call being formatted, or `None` where no relocation names one. A formatter owns its
+    /// resolver, so the resolver can't borrow the relocations: `decode` sets this before each instruction.
+    callee: Rc<RefCell<Option<String>>>,
 }
 
 impl SymbolResolver for McSymbols {
@@ -41,14 +43,8 @@ impl SymbolResolver for McSymbols {
     ) -> Option<SymbolResult<'_>> {
         let op_kind = instruction_operand.map(|idx| instruction.op_kind(idx));
         if matches!(op_kind, Some(OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64)) {
-            if instruction.mnemonic() == Mnemonic::Call
-                && let Ok(start) = u32::try_from(instruction.ip())
-                && let Ok(end) = u32::try_from(instruction.next_ip())
-                && let Some((_, sym)) = self.calls.iter().find(|(at, _)| *at >= start && *at < end)
-            {
-                return Some(SymbolResult::with_str(address, sym));
-            }
-            return Some(SymbolResult::with_string(address, format!("0x{address:04x}")));
+            let callee = self.callee.borrow().clone();
+            return Some(SymbolResult::with_string(address, callee.unwrap_or_else(|| format!("0x{address:04x}"))));
         }
         if matches!(op_kind, Some(OpKind::Memory)) && instruction.is_ip_rel_memory_operand() {
             return Some(SymbolResult::with_string(address, format!("0x{address:04x}")));
@@ -59,21 +55,17 @@ impl SymbolResolver for McSymbols {
 
 pub(crate) fn decode<'a>(
     bytes: &[u8],
-    relocs: &[CodeReloc],
+    relocs: &Relocs<'_>,
     symbol_name: impl Fn(u32) -> Option<&'a str>,
 ) -> Result<Vec<(u32, Decoded)>, Unplaced> {
     let data_from = data_start(bytes);
     if let Some(unplaced) = unplaced(bytes, data_from) {
         return Err(unplaced);
     }
-    let calls: Rc<[(u32, String)]> = relocs
-        .iter()
-        .filter(|r| !r.absolute)
-        .filter_map(|r| symbol_name(r.callee).map(|name| (r.offset, name.to_owned())))
-        .collect();
-    let mut gas = GasFormatter::with_options(Some(Box::new(McSymbols { calls: Rc::clone(&calls) })), None);
+    let callee = Rc::new(RefCell::new(None));
+    let mut gas = GasFormatter::with_options(Some(Box::new(McSymbols { callee: Rc::clone(&callee) })), None);
     gas.options_mut().set_gas_show_mnemonic_size_suffix(true);
-    let mut intel = IntelFormatter::with_options(Some(Box::new(McSymbols { calls })), None);
+    let mut intel = IntelFormatter::with_options(Some(Box::new(McSymbols { callee: Rc::clone(&callee) })), None);
     for options in [gas.options_mut(), intel.options_mut()] {
         options.set_space_after_operand_separator(true);
         options.set_hex_prefix("0x");
@@ -108,6 +100,12 @@ pub(crate) fn decode<'a>(
             decoder.set_position(end).ok();
             continue;
         }
+        *callee.borrow_mut() = if inst.mnemonic() == Mnemonic::Call {
+            let mut calls = relocs.within(inst.ip(), inst.next_ip()).filter(|r| !r.absolute);
+            calls.find_map(|r| symbol_name(r.callee)).map(str::to_owned)
+        } else {
+            None
+        };
         let mut at_t = String::new();
         gas.format(&inst, &mut at_t);
         let mut i = String::new();
@@ -198,11 +196,11 @@ mod tests {
     use redextape_native::CodeReloc;
 
     use super::decode;
-    use crate::{Target, compiled};
+    use crate::{Relocs, Target, compiled};
 
     /// `bytes` decoded, as each row's offset and AT&T text, or the offset and reason of its refusal.
     fn read(bytes: &[u8]) -> Result<Vec<(u32, String)>, (u32, &'static str)> {
-        decode(bytes, &[], |_| None)
+        decode(bytes, &Relocs::new(&[]), |_| None)
             .map(|rows| rows.into_iter().map(|(at, d)| (at, d.text)).collect())
             .map_err(|u| (u.offset, u.why))
     }
@@ -281,7 +279,7 @@ mod tests {
             CodeReloc { offset: 2, callee: 8, absolute: true },
             CodeReloc { offset: 0x0d, callee: 12, absolute: false },
         ];
-        let rows = decode(&bytes, &relocs, |id| match id {
+        let rows = decode(&bytes, &Relocs::new(&relocs), |id| match id {
             8 => Some("rt_enter"),
             12 => Some("sum_to.0"),
             _ => None,
@@ -328,10 +326,26 @@ mod tests {
             (&[CodeReloc { offset: 1, callee: 99, absolute: false }], None, "unknown callee id"),
         ];
         for &(relocs, resolved, label) in cases {
-            let rows = decode(&bytes, relocs, |_| resolved).unwrap();
+            let rows = decode(&bytes, &Relocs::new(relocs), |_| resolved).unwrap();
             assert_eq!(rows.len(), 1, "{label}");
             assert_eq!(rows[0].1.text, "callq 0x0005", "{label} AT&T");
             assert_eq!(rows[0].1.intel.as_deref(), Some("call 0x0005"), "{label} Intel");
+        }
+    }
+
+    /// Four direct calls of five bytes each, whose relocations are in offset order and in the reverse: one at a
+    /// call's first or last byte names that call, and the call with none shows its target.
+    #[test]
+    fn a_direct_call_is_named_by_the_relocation_inside_it_alone() {
+        let bytes = [0xe8, 0x00, 0x00, 0x00, 0x00].repeat(4);
+        let mut relocs =
+            [(0, 0), (14, 1), (15, 2)].map(|(offset, callee)| CodeReloc { offset, callee, absolute: false });
+        for order in ["in offset order", "in reverse"] {
+            let rows =
+                decode(&bytes, &Relocs::new(&relocs), |id| ["f.0", "g.0", "h.0"].get(id as usize).copied()).unwrap();
+            let texts: Vec<&str> = rows.iter().map(|(_, d)| d.text.as_str()).collect();
+            assert_eq!(texts, ["callq f.0", "callq 0x000a", "callq g.0", "callq h.0"], "relocations {order}");
+            relocs.reverse();
         }
     }
 

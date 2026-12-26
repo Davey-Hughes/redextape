@@ -107,7 +107,7 @@ fn sum_to_reads_as_its_snapshot() {
     let (_, listing) = built(&prog, Listing::AsBuilt);
     let functions: Vec<(&str, &str, usize)> =
         listing.functions.iter().map(|f| (f.name.as_str(), f.label.as_str(), f.first_row)).collect();
-    assert_eq!(functions, [("u0:15", "$main", 0), ("u0:16", "sum_to.0", 71)]);
+    assert_eq!(functions, [("u0:15", "$main", 0), ("u0:16", "sum_to.0", 43)]);
     let shown = |row: &ClifRow| (row.kind, row.indent, row.pc, row.text.clone());
     assert_eq!(shown(&listing.rows[0]), (Function, 0, None, "function u0:15(i64) -> i64 system_v {".to_string()));
     let at_20: Vec<usize> = (0..listing.rows.len()).filter(|&i| listing.rows[i].pc == Some(20)).collect();
@@ -123,14 +123,18 @@ fn sum_to_reads_as_its_snapshot() {
             (Inst, 36, Some(20), "jump block3".to_string()),
         ]
     );
-    assert_eq!(shown(&listing.rows[70]), (Close, 0, None, "}".to_string()));
+    assert_eq!(shown(&listing.rows[42]), (Close, 0, None, "}".to_string()));
     // The rows the lines above do not reach: the declarations, the blank lines, and a block parameter's
     // alias, which `decorate_function` writes itself.
     let tally: Vec<usize> = [Function, Decl, Blank, Block, Inst, Alias, Close]
         .into_iter()
-        .map(|kind| listing.rows[..71].iter().filter(|row| row.kind == kind).count())
+        .map(|kind| listing.rows[..43].iter().filter(|row| row.kind == kind).count())
         .collect();
-    assert_eq!(tally, [1, 34, 8, 8, 16, 3, 1]);
-    let block0 = 71 + listing.rows[71..].iter().position(|row| row.text == "block0(v0: i64, v1: i64):").unwrap();
+    assert_eq!(
+        tally,
+        [1, 6, 8, 8, 16, 3, 1],
+        "the 6 `Decl` rows: `$main` imports `rt_enter`, `sum_to.0` and `rt_leave`, a signature and a function row each"
+    );
+    let block0 = 43 + listing.rows[43..].iter().position(|row| row.text == "block0(v0: i64, v1: i64):").unwrap();
     assert_eq!(shown(&listing.rows[block0 + 1]), (Alias, 36, None, "v16 -> v1".to_string()));
 }

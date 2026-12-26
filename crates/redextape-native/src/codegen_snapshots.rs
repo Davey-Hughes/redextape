@@ -430,12 +430,15 @@ fn corpus_holds_every_web_example() {
     assert_eq!(on_disk, listed, "web/src/examples differs from the corpus: list the new example in WEB_EXAMPLES");
 }
 
-/// A snapshot needs the text to be the same on every build. The callee imports are the part that
-/// could vary, so each function must import them in declaration order (ascending `u0:` index).
+/// A snapshot needs the text to be the same on every build. The imports are the part that could vary:
+/// a function imports each runtime function and subroutine at its first call, which numbers its
+/// `fnN`, so every build must make those calls in one order. Each function must also import what it
+/// calls and nothing else, each once, or a program's CLIF grows with the square of its subroutines.
 #[cfg(feature = "cranelift")]
 #[test]
 fn every_build_prints_the_same_clif() {
     let mut programs = 0;
+    let mut a_function_imports_fewer_subroutines_than_there_are = false;
     for (key, src) in corpus() {
         let prog = program_of(&key, &src);
         let n_subs = partition(&prog).unwrap().len();
@@ -457,20 +460,28 @@ fn every_build_prints_the_same_clif() {
                 );
             }
             for function in &first.built {
-                let callees: Vec<u32> = function
+                // A declaration, `fn3 = colocated u0:16 sig3`, as (`fn3`, `u0:16`).
+                let imports: Vec<(&str, &str)> = function
                     .lines()
-                    .filter_map(|line| line.split_once("colocated u0:"))
-                    .map(|(_, rest)| rest.split_whitespace().next().unwrap().parse().unwrap())
+                    .filter_map(|line| line.trim_start().split_once(" = "))
+                    .filter(|(name, _)| name.starts_with("fn"))
+                    .map(|(name, import)| (name, import.split_whitespace().rev().nth(1).unwrap()))
                     .collect();
-                assert_eq!(callees.len(), n_subs, "{key} on {target}: a function does not import every subroutine");
-                assert!(
-                    callees.windows(2).all(|w| w[0] < w[1]),
-                    "{key} on {target}: callees imported out of declaration order: {callees:?}"
-                );
+                let callees: HashSet<&str> = imports.iter().map(|(_, callee)| *callee).collect();
+                assert_eq!(callees.len(), imports.len(), "{key} on {target}: a callee is imported twice: {imports:?}");
+                for (name, callee) in &imports {
+                    assert!(
+                        function.contains(&format!("call {name}(")),
+                        "{key} on {target}: {name}, {callee}, is imported and never called"
+                    );
+                }
+                let subroutines = function.matches("colocated u0:").count();
+                a_function_imports_fewer_subroutines_than_there_are |= subroutines < n_subs;
             }
         }
     }
     assert!(programs > 0, "no corpus program has 3 subroutines");
+    assert!(a_function_imports_fewer_subroutines_than_there_are, "every function imports every subroutine");
 }
 
 /// `build_clif` is the CLIF a reader is shown, so it must be the CLIF the JIT compiles: each function

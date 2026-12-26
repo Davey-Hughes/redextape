@@ -94,7 +94,7 @@ describe('the listing', () => {
   it('lists each Inst row and makes every other row a label', () => {
     const { source } = clifRows(listingOf(FACT, 'as-built'))
     expect(source.listing).toHaveLength(64)
-    expect(source.labels).toHaveLength(152)
+    expect(source.labels).toHaveLength(98)
   })
 
   it('puts a label before the Inst row after it, and the rows after the last one at the count', () => {
@@ -360,9 +360,9 @@ const HEX = 'let a = 100000; a'
 const FORMS: readonly (readonly [ClifRowKind, string])[] = [
   ['Function', 'function u0:15(i64) -> i64 system_v {'],
   ['Decl', 'sig0 = (i64, i64, i64) -> i64 system_v'],
-  ['Decl', 'sig6 = (i64, i64, i64) system_v'],
+  ['Decl', 'sig4 = (i64) system_v'],
   ['Decl', 'fn0 = u0:0 sig0'],
-  ['Decl', 'fn15 = colocated u0:15 sig15'],
+  ['Decl', 'fn1 = colocated u0:16 sig1'],
   ['Blank', ''],
   ['Block', 'block0(v0: i64):'],
   ['Block', 'block1:'],
@@ -379,8 +379,8 @@ const FORMS: readonly (readonly [ClifRowKind, string])[] = [
   ['Inst', 'brif v6, block6, block7'],
   ['Inst', 'brif.i64 v17, block6, block8'],
   ['Inst', 'jump block3(v16, v17)  ; v17 = 0'],
-  ['Inst', 'v8 = call fn16(v0, v7)  ; v7 = 4'],
-  ['Inst', 'call fn9(v0)'],
+  ['Inst', 'v8 = call fn1(v0, v7)  ; v7 = 4'],
+  ['Inst', 'call fn4(v0)'],
   ['Inst', 'return v10  ; v10 = 0'],
 ]
 
@@ -418,21 +418,14 @@ describe('the tokens of a row', () => {
       'punct )',
       'punct ->',
     ])
-    expect(coloured('sig6 = (i64, i64, i64) system_v', 'Decl')).toEqual([
-      'sym sig6',
-      'punct =',
-      'punct (',
-      'punct ,',
-      'punct ,',
-      'punct )',
-    ])
+    expect(coloured('sig4 = (i64) system_v', 'Decl')).toEqual(['sym sig4', 'punct =', 'punct (', 'punct )'])
     expect(coloured('fn0 = u0:0 sig0', 'Decl'), 'a declaration has no opcode').toEqual([
       'sym fn0',
       'punct =',
       'sym u0:0',
       'sym sig0',
     ])
-    expect(coloured('fn15 = colocated u0:15 sig15', 'Decl')).toEqual(['sym fn15', 'punct =', 'sym u0:15', 'sym sig15'])
+    expect(coloured('fn1 = colocated u0:16 sig1', 'Decl')).toEqual(['sym fn1', 'punct =', 'sym u0:16', 'sym sig1'])
     expect(coloured('}', 'Close')).toEqual(['punct }'])
     expect(coloured('', 'Blank')).toEqual([])
   })
@@ -566,11 +559,11 @@ describe('the tokens of a row', () => {
       'punct )',
       'comment ; v17 = 0',
     ])
-    expect(coloured('v8 = call fn16(v0, v7)  ; v7 = 4', 'Inst')).toEqual([
+    expect(coloured('v8 = call fn1(v0, v7)  ; v7 = 4', 'Inst')).toEqual([
       'reg v8',
       'punct =',
       'mnemonic call',
-      'sym fn16',
+      'sym fn1',
       'punct (',
       'reg v0',
       'punct ,',
@@ -578,7 +571,7 @@ describe('the tokens of a row', () => {
       'punct )',
       'comment ; v7 = 4',
     ])
-    expect(coloured('call fn9(v0)', 'Inst')).toEqual(['mnemonic call', 'sym fn9', 'punct (', 'reg v0', 'punct )'])
+    expect(coloured('call fn4(v0)', 'Inst')).toEqual(['mnemonic call', 'sym fn4', 'punct (', 'reg v0', 'punct )'])
     expect(coloured('return v10  ; v10 = 0', 'Inst')).toEqual(['mnemonic return', 'reg v10', 'comment ; v10 = 0'])
   })
 })

@@ -107,30 +107,55 @@ fn build_module(prog: &Program, subs: &[Subroutine], opt: OptLevel) -> Result<(J
     register_symbols(&mut jb);
     let mut module = JITModule::new(jb);
     let mut code_bytes: u64 = 0;
-    let decls = define_all(&mut module, prog, subs, &mut FunctionBuilderContext::new(), |stage, _, ctx| {
+    let defined = define_all(&mut module, prog, subs, &mut FunctionBuilderContext::new(), |stage, _, ctx| {
         // `None` cannot occur after a successful `define_function` (it is what populates
         // `compiled_code`); counting it as 0 rather than unwrapping keeps this path total.
         if let Stage::Defined = stage {
             code_bytes =
                 code_bytes.saturating_add(ctx.compiled_code().map_or(0, |cc| u64::from(cc.code_info().total_size)));
         }
-    })
-    .map_err(|e| match e {
-        DefineError::Codegen(m) => internal_error(m),
-        DefineError::Module(e) => internal_error(e),
-    })?;
-    Ok((module, decls, code_bytes))
+    });
+    match defined {
+        Ok(decls) => Ok((module, decls, code_bytes)),
+        Err(e) => {
+            // SAFETY: no pointer into `module`'s memory was ever taken, so none of its code can run.
+            unsafe { module.free_memory() };
+            Err(match e {
+                DefineError::Codegen(m) => internal_error(m),
+                DefineError::Module(e) => internal_error(e),
+            })
+        }
+    }
 }
 
-/// Build the module, define every subroutine, finalize, and run `$main`. Runs entirely on the
-/// spawning (big-stack) thread so the non-`Send` `JITModule` never crosses a thread boundary and
-/// stays alive for the duration of the call into JIT-compiled code.
+/// Build the module, define every subroutine, finalize, run `$main`, and free the module's memory.
+/// Runs entirely on the spawning (big-stack) thread so the non-`Send` `JITModule` never crosses a
+/// thread boundary and stays alive for the duration of the call into JIT-compiled code.
+///
+/// Dropping a `JITModule` leaks its code and data on purpose, in case a function pointer outlives it,
+/// so each run would leave its machine code mapped for the life of the process.
 fn build_and_run(prog: &Program, subs: &[Subroutine], caps: Caps, opt: OptLevel) -> NativeRun {
     let (mut module, decls, _code_bytes) = match build_module(prog, subs, opt) {
         Ok(built) => built,
         Err(run) => return run,
     };
+    let run = finalize_and_run(&mut module, &decls, prog, subs, caps);
+    // SAFETY: `finalize_and_run` has returned, so no function of `module` is executing: its code runs
+    // only inside that call, on this thread. The one pointer into the module, `$main`'s, was a local
+    // of that call, and the `NativeRun` it returned owns all it holds, so nothing calls or reads the
+    // freed memory afterwards.
+    unsafe { module.free_memory() };
+    run
+}
 
+/// Finalize `module`'s definitions and run `$main` against a fresh `Runtime`.
+fn finalize_and_run(
+    module: &mut JITModule,
+    decls: &Decls,
+    prog: &Program,
+    subs: &[Subroutine],
+    caps: Caps,
+) -> NativeRun {
     if let Err(e) = module.finalize_definitions() {
         return internal_error(e);
     }
@@ -170,6 +195,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
+    use cranelift_module::{Linkage, Module};
     use redextape_core::core::BinOp;
     use redextape_core::tm::{DEFAULT_CAPS, Instr, Program, Reg, RxmRun, lower_program, run_rxm};
 
@@ -717,6 +743,124 @@ mod tests {
     fn undefined_call_target_is_lower_error() {
         let prog = Program { code: vec![Instr::Call("missing".into()), Instr::Halt], labels: vec![] };
         assert!(matches!(compile_and_run(&prog, DEFAULT_CAPS, OptLevel::default()), NativeRun::LowerError(_)));
+    }
+
+    /// `compile_and_run` on its own thread, or `None` if it has not returned in a minute. A hijacked
+    /// guard trips no cap, so a run that should stop can spin for ever: that must fail one test, not
+    /// hang the suite.
+    fn run_within_a_minute(prog: &Program, caps: Caps, opt: OptLevel) -> Option<NativeRun> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let prog = prog.clone();
+        std::thread::spawn(move || tx.send(compile_and_run(&prog, caps, opt)));
+        rx.recv_timeout(std::time::Duration::from_secs(60)).ok()
+    }
+
+    /// `prog`'s native run at `opt`, held to the rxm interpreter's under `caps`.
+    fn agree_within_a_minute(prog: &Program, caps: Caps, opt: OptLevel, what: &str) {
+        let native = run_within_a_minute(prog, caps, opt).unwrap_or_else(|| panic!("{what} at {opt:?}: hung"));
+        match (run_rxm(prog, caps), native) {
+            (RxmRun::Ran(a), NativeRun::Ran(n)) => assert_eq!(a, n, "{what} at {opt:?}"),
+            (RxmRun::Fault(a), NativeRun::Fault(n)) => assert_eq!(a, n, "{what} at {opt:?}"),
+            (RxmRun::HitCap, NativeRun::HitCap) => {}
+            (a, n) => panic!("{what} at {opt:?}:\n rxm={a:?}\n native={n:?}"),
+        }
+    }
+
+    /// A program whose subroutine `name` takes `arity` words and returns `2`, which no import here
+    /// answers, and whose `$main` calls it and then goes through every runtime import a run without
+    /// a fault reaches: rr = 2 + 7 + 3 + 1 + 3 = 16.
+    fn every_import_beside_a_subroutine_named(name: &str, arity: u32) -> Program {
+        let r = Reg::Loc;
+        let mut code = vec![
+            Instr::Call(name.to_string()),
+            Instr::Mov(r(9), Reg::Rr),
+            Instr::Nil(r(0)),
+            Instr::Li(r(1), 7),
+            Instr::Cons(r(2), r(1), r(0)),
+            Instr::Head(r(3), r(2)),
+            Instr::Tail(r(4), r(2)),
+            Instr::IsEmpty(r(5), r(4)),
+            Instr::Box(r(6), r(0)),
+            Instr::BoxSet(r(6), r(3)),
+            Instr::BoxGet(r(7), r(6)),
+            Instr::Li(r(8), 2),
+            Instr::Bin(BinOp::Div, r(10), r(7), r(8)),
+            Instr::Bin(BinOp::Mod, r(11), r(7), r(8)),
+            Instr::Bin(BinOp::Add, r(9), r(9), r(7)),
+            Instr::Bin(BinOp::Add, r(9), r(9), r(10)),
+            Instr::Bin(BinOp::Add, r(9), r(9), r(11)),
+            // Three turns of a loop closed by a backward jump, each adding `is_empty`'s 1.
+            Instr::Li(r(12), 3),
+            Instr::Jz(r(12), "done".to_string()),
+            Instr::Bin(BinOp::Sub, r(12), r(12), r(5)),
+            Instr::Bin(BinOp::Add, r(9), r(9), r(5)),
+            Instr::Jmp("loop".to_string()),
+            Instr::Mov(Reg::Rr, r(9)),
+            Instr::Halt,
+        ];
+        let (turn, done, entry) = (18, 22, code.len());
+        code.extend((0..arity).map(|i| Instr::Mov(r(0), Reg::Arg(i))));
+        code.extend([Instr::Li(Reg::Rr, 2), Instr::Ret]);
+        Program {
+            code,
+            labels: vec![("loop".to_string(), turn), ("done".to_string(), done), (name.to_string(), entry)],
+        }
+    }
+
+    /// The Cranelift twin of `llvm.rs`'s test of the same name. `Module::declare_function` hands back
+    /// the `FuncId` a name already has when the signatures agree, so a subroutine declared under an
+    /// import's name would become that import's body, and every call of the import would run it.
+    #[test]
+    fn a_subroutine_named_like_an_import_does_not_hijack_it() {
+        let named = RtFn::ALL.map(|f| (f.symbol(), f.word_params()));
+        let others = ["$main", "main", "rt_run", "redextape_config", "memcpy", "malloc", "free", ".Lfn0", "helper"];
+        for (name, arity) in named.into_iter().chain(others.map(|name| (name, 0))) {
+            let prog = every_import_beside_a_subroutine_named(name, u32::try_from(arity).unwrap());
+            for opt in OPT_LEVELS {
+                agree_within_a_minute(&prog, DEFAULT_CAPS, opt, name);
+                match compile_and_run(&prog, DEFAULT_CAPS, opt) {
+                    NativeRun::Ran(o) => assert_eq!(o.result, 16, "subroutine `{name}` at {opt:?}"),
+                    other => panic!("subroutine `{name}` at {opt:?} must Ran(16), got {other:?}"),
+                }
+            }
+        }
+    }
+
+    /// A loop that never ends beside a subroutine named `rt_tick`, which returns `0`: as the import's
+    /// body it would let every backward jump pass, and the step cap would never stop the run.
+    #[test]
+    fn a_subroutine_named_rt_tick_leaves_the_step_cap_working() {
+        let prog = Program {
+            code: vec![
+                Instr::Jmp("loop".to_string()),
+                Instr::Call("rt_tick".to_string()),
+                Instr::Halt,
+                Instr::Li(Reg::Rr, 0),
+                Instr::Ret,
+            ],
+            labels: vec![("loop".to_string(), 0), ("rt_tick".to_string(), 3)],
+        };
+        let caps = Caps { steps: 1000, ..DEFAULT_CAPS };
+        assert!(matches!(run_rxm(&prog, caps), RxmRun::HitCap));
+        for opt in OPT_LEVELS {
+            let run = run_within_a_minute(&prog, caps, opt);
+            assert!(matches!(run, Some(NativeRun::HitCap)), "at {opt:?}: {run:?}, where `None` is a hang");
+        }
+    }
+
+    /// The structural half, on the module: a subroutine labelled `rt_cons`, with `rt_cons`'s own
+    /// signature, is a function of its own, and `rt_cons` is still an import.
+    #[test]
+    fn an_import_keeps_its_bare_name_when_a_subroutine_collides() {
+        let prog = every_import_beside_a_subroutine_named("rt_cons", 2);
+        let subs = partition(&prog).unwrap();
+        let sub = subs.iter().find(|sub| sub.name == "rt_cons").unwrap();
+        let Ok((module, decls, _)) = build_module(&prog, &subs, OptLevel::O0) else { panic!("the module builds") };
+        let (sub_id, import_id) = (decls.func_ids[&sub.entry], decls.rt[RtFn::Cons]);
+        assert_ne!(sub_id, import_id, "the subroutine must not be the import");
+        let import = module.declarations().get_function_decl(import_id);
+        assert_eq!((import.name.as_deref(), import.linkage), (Some("rt_cons"), Linkage::Import));
+        assert_eq!(module.declarations().get_function_decl(sub_id).name, None);
     }
 
     #[test]

@@ -23,10 +23,8 @@ use redextape_core::core::NodeId;
 use redextape_core::language::Language;
 use redextape_core::tm::{Caps, LowerError, Program};
 use redextape_core::ty::Ty;
-#[cfg(feature = "arm64")]
-use redextape_native::CodeReloc;
 use redextape_native::analysis::partition;
-use redextape_native::{Listing, MachineFunction, RtFn, machine_code};
+use redextape_native::{CodeRange, CodeReloc, Listing, MachineFunction, RtFn, machine_code};
 
 pub use exec::{
     BLINK_STACK_BUDGET, McCodeRange, McCodeReloc, McExecFunction, McExecutable, McRtImport, machine_executable,
@@ -217,7 +215,9 @@ pub(crate) fn list(funcs: &[MachineFunction], names: &[String], target: Target) 
         });
         out.rows.push(label_row(McRowKind::Function, function));
         let mut loads = CalleeLoads::default();
-        let pieces = decode(target, func, names).map_err(|unplaced| decline(k, target, &unplaced))?;
+        let relocs = Relocs::new(&func.relocs);
+        let pieces = decode(target, func, &relocs, names).map_err(|unplaced| decline(k, target, &unplaced))?;
+        let ranges = Ranges::new(&func.ranges);
         for (offset, piece) in pieces {
             let start = offset as usize;
             let end = (start + piece.len as usize).min(func.bytes.len());
@@ -225,7 +225,7 @@ pub(crate) fn list(funcs: &[MachineFunction], names: &[String], target: Target) 
                 let _ = write!(hex, "{b:02x}");
                 hex
             });
-            let relocated = func.relocs.iter().find(|r| r.offset >= offset && r.offset < offset + piece.len);
+            let relocated = relocs.within(u64::from(offset), u64::from(offset) + u64::from(piece.len)).next();
             let loaded = relocated.map(|r| callee(r.callee));
             let through = loads.row(offset, &piece.text, loaded.as_deref());
             out.rows.push(McRow {
@@ -233,7 +233,7 @@ pub(crate) fn list(funcs: &[MachineFunction], names: &[String], target: Target) 
                 function,
                 offset,
                 bytes,
-                pc: pc_at(func, offset),
+                pc: ranges.pc_at(offset),
                 text: piece.text,
                 intel: piece.intel,
                 callee: loaded.or(through),
@@ -296,9 +296,54 @@ fn label_row(kind: McRowKind, function: u32) -> McRow {
     McRow { kind, function, offset: 0, bytes: String::new(), pc: None, text: String::new(), intel: None, callee: None }
 }
 
-/// The pc of the source range `offset` is in.
-fn pc_at(func: &MachineFunction, offset: u32) -> Option<u32> {
-    func.ranges.iter().find(|r| r.start <= offset && offset < r.end).map(|r| r.pc)
+/// A function's relocations, read by offset. Cranelift lists them in offset order, so those in a range
+/// of bytes are found by binary search, where a search of the whole list for each row would take time
+/// quadratic in a function's size. A list in any other order is searched whole, which finds the same
+/// ones.
+pub(crate) struct Relocs<'a> {
+    all: &'a [CodeReloc],
+    sorted: bool,
+}
+
+impl<'a> Relocs<'a> {
+    pub(crate) fn new(all: &'a [CodeReloc]) -> Self {
+        Self { all, sorted: all.is_sorted_by_key(|r| r.offset) }
+    }
+
+    /// The relocations at an offset in `start..end`, in the list's order.
+    pub(crate) fn within(&self, start: u64, end: u64) -> impl Iterator<Item = &'a CodeReloc> + use<'a> {
+        let sorted = self.sorted;
+        let from = if sorted { self.all.partition_point(|r| u64::from(r.offset) < start) } else { 0 };
+        self.all[from..]
+            .iter()
+            .take_while(move |r| !sorted || u64::from(r.offset) < end)
+            .filter(move |r| (start..end).contains(&u64::from(r.offset)))
+    }
+}
+
+/// A function's source ranges, read by offset: as `Relocs`, for ranges in order and apart, as
+/// Cranelift's are, of which at most one holds an offset.
+struct Ranges<'a> {
+    all: &'a [CodeRange],
+    apart: bool,
+}
+
+impl<'a> Ranges<'a> {
+    fn new(all: &'a [CodeRange]) -> Self {
+        let apart = all.iter().all(|r| r.start <= r.end) && all.windows(2).all(|w| w[0].end <= w[1].start);
+        Self { all, apart }
+    }
+
+    /// The pc of the first range `offset` is in.
+    fn pc_at(&self, offset: u32) -> Option<u32> {
+        let holds = |r: &&CodeRange| r.start <= offset && offset < r.end;
+        if !self.apart {
+            return self.all.iter().find(holds).map(|r| r.pc);
+        }
+        // Of ranges in order and apart, only the last that starts at or before `offset` can hold it.
+        let after = self.all.partition_point(|r| r.start <= offset);
+        self.all[..after].last().filter(holds).map(|r| r.pc)
+    }
 }
 
 /// The short symbol name of module function `index`, or `None` when out of bounds or empty.
@@ -311,15 +356,20 @@ fn symbol_name(names: &[String], index: u32) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
-/// `func`'s code decoded from its first byte to its last, each piece with its offset, or where the target's reader
-/// cannot place its data.
+/// `func`'s code decoded from its first byte to its last by `relocs`, its relocations, each piece with its offset,
+/// or where the target's reader cannot place its data.
 #[cfg_attr(not(any(feature = "x86", feature = "arm64")), allow(unused_variables))]
-fn decode(target: Target, func: &MachineFunction, names: &[String]) -> Result<Vec<(u32, Decoded)>, Unplaced> {
+fn decode(
+    target: Target,
+    func: &MachineFunction,
+    relocs: &Relocs<'_>,
+    names: &[String],
+) -> Result<Vec<(u32, Decoded)>, Unplaced> {
     match target {
         #[cfg(feature = "x86")]
-        Target::X86_64 => x86::decode(&func.bytes, &func.relocs, |index| symbol_name(names, index)),
+        Target::X86_64 => x86::decode(&func.bytes, relocs, |index| symbol_name(names, index)),
         #[cfg(feature = "arm64")]
-        Target::Arm64 => arm64::decode(&func.bytes, &func.relocs, |index| symbol_name(names, index)),
+        Target::Arm64 => arm64::decode(&func.bytes, relocs, |index| symbol_name(names, index)),
     }
 }
 
@@ -341,6 +391,44 @@ pub(crate) fn is_data(reloc: &CodeReloc) -> bool {
 mod tests {
     #[cfg(any(feature = "x86", feature = "arm64"))]
     use super::{LowerError, McListing, Target, compiled, list};
+
+    /// `Relocs` and `Ranges` answer as a search of the whole list does, for a list in offset order,
+    /// which they search by halves, and for the same list in another order.
+    #[test]
+    fn a_search_by_halves_finds_what_a_search_of_the_whole_list_finds() {
+        use super::{Ranges, Relocs};
+        use redextape_native::{CodeRange, CodeReloc};
+
+        let reloc = |offset| CodeReloc { offset, callee: offset, absolute: offset % 8 == 0 };
+        let in_order: Vec<CodeReloc> = [0, 3, 3, 4, 8, 13, 16, 16, 21, 40].map(reloc).to_vec();
+        let mut shuffled = in_order.clone();
+        shuffled.swap(1, 8);
+        shuffled.swap(4, 6);
+        for list in [&in_order, &shuffled, &Vec::new()] {
+            let relocs = Relocs::new(list);
+            for start in 0..44u64 {
+                for len in 0..10 {
+                    let end = start + len;
+                    let whole: Vec<&CodeReloc> =
+                        list.iter().filter(|r| u64::from(r.offset) >= start && u64::from(r.offset) < end).collect();
+                    assert_eq!(relocs.within(start, end).collect::<Vec<_>>(), whole, "{start}..{end} of {list:?}");
+                }
+            }
+        }
+
+        let range = |(start, end)| CodeRange { start, end, pc: start * 100 + end };
+        let apart: Vec<CodeRange> = [(2, 5), (5, 5), (5, 9), (12, 13), (13, 20)].map(range).to_vec();
+        let mut out_of_order = apart.clone();
+        out_of_order.swap(0, 3);
+        let overlapping: Vec<CodeRange> = [(2, 9), (4, 6), (6, 12)].map(range).to_vec();
+        for list in [&apart, &out_of_order, &overlapping, &Vec::new()] {
+            let ranges = Ranges::new(list);
+            for offset in 0..24 {
+                let whole = list.iter().find(|r| r.start <= offset && offset < r.end).map(|r| r.pc);
+                assert_eq!(ranges.pc_at(offset), whole, "{offset} of {list:?}");
+            }
+        }
+    }
 
     #[cfg(any(feature = "x86", feature = "arm64"))]
     fn names() -> Vec<String> {

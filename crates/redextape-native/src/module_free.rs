@@ -19,7 +19,7 @@ use redextape_core::core::NodeId;
 use redextape_core::tm::{LowerError, Program};
 
 use crate::analysis::{Subroutine, partition};
-use crate::codegen::{Callee, FuncImports, jit_flags, rt_signature, translate_subroutine, word_signature};
+use crate::codegen::{Callee, Callees, FuncImports, jit_flags, rt_signature, translate_subroutine, word_signature};
 use crate::lower::LowerProgram;
 use crate::rt_imports::RtFn;
 use crate::shared::{MAX_REGISTERS, param_count, reg_over_cap};
@@ -82,6 +82,7 @@ pub fn build_clif(prog: &Program, config: TargetFrontendConfig) -> Result<Vec<Fu
     let subs = partition(prog)?;
     let lowering = LowerProgram::new(prog);
     let mut imports = Imports { config, subs: &subs };
+    let callees = Callees::new(&subs);
     let mut fbctx = FunctionBuilderContext::new();
     let mut funcs = Vec::with_capacity(subs.len());
     for (k, sub) in subs.iter().enumerate() {
@@ -90,7 +91,7 @@ pub fn build_clif(prog: &Program, config: TargetFrontendConfig) -> Result<Vec<Fu
         // Only here: `define_all`, which the JIT and AOT backends compile through, builds with no
         // labels, so the code it generates stays the code the snapshots hold.
         func.collect_debug_info();
-        translate_subroutine(&mut imports, &mut func, &mut fbctx, &lowering, sub, &subs)
+        translate_subroutine(&mut imports, &mut func, &mut fbctx, &lowering, sub, &callees)
             .map_err(|e| codegen_error(e.0))?;
         funcs.push(func);
     }
@@ -314,7 +315,7 @@ mod tests {
     use cranelift_codegen::binemit::Reloc;
     use cranelift_codegen::entity::{EntityRef, PrimaryMap};
     use cranelift_codegen::ir::{
-        AbiParam, ExternalName, Function, InstBuilder, KnownSymbol, LibCall, Signature, UserExternalName,
+        AbiParam, ExtFuncData, ExternalName, Function, InstBuilder, KnownSymbol, LibCall, Signature, UserExternalName,
         UserExternalNameRef, UserFuncName, ValueLabelAssignments, types,
     };
     use cranelift_codegen::isa;
@@ -328,6 +329,7 @@ mod tests {
         CodeReloc, Listing, MAX_REGISTERS, build_clif, build_listing, code_relocs, isa_free_config, machine_function,
         machine_isa,
     };
+    use crate::rt_imports::RtFn;
 
     /// How many of `func`'s defined values (each block's parameters, then its instructions' results, in
     /// layout order) carry labels, and the registers those labels name.
@@ -419,15 +421,39 @@ mod tests {
         let funcs = build_clif(&prog, isa_free_config()).unwrap();
         let names: Vec<String> = funcs.iter().map(|f| f.name.to_string()).collect();
         assert_eq!(names, ["u0:15", "u0:16"]);
-        let main = &funcs[0];
-        let colocated: Vec<String> = main
-            .dfg
-            .ext_funcs
-            .values()
-            .filter(|ext| ext.colocated)
-            .map(|ext| ext.name.display(Some(&main.params)).to_string())
-            .collect();
-        assert_eq!(colocated, ["u0:15", "u0:16"]);
+        // What a function imports, in order: only what its body calls, each at its first call.
+        let imports = |func: &Function| -> Vec<(String, bool)> {
+            let named = |ext: &ExtFuncData| (ext.name.display(Some(&func.params)).to_string(), ext.colocated);
+            func.dfg.ext_funcs.values().map(named).collect()
+        };
+        let (enter, leave, trap) = (RtFn::Enter as u32, RtFn::Leave as u32, RtFn::Trap as u32);
+        assert_eq!(
+            imports(&funcs[0]),
+            [(format!("u0:{enter}"), false), ("u0:16".to_string(), true), (format!("u0:{leave}"), false)],
+            "`$main` calls `rt_enter`, `f` and `rt_leave`"
+        );
+        assert_eq!(imports(&funcs[1]), [(format!("u0:{trap}"), false)], "`f` calls `rt_trap`, should its `+` overflow");
+    }
+
+    /// The imports are per function, so the CLIF of `n` subroutines that call nothing is linear in
+    /// `n`: `$main` imports each once, and none of them imports any.
+    #[test]
+    fn a_function_imports_only_what_it_calls() {
+        let n = 40;
+        let mut code: Vec<Instr> = (0..n).map(|i| Instr::Call(format!("f{i}"))).collect();
+        code.push(Instr::Halt);
+        let mut labels = Vec::new();
+        for i in 0..n {
+            labels.push((format!("f{i}"), code.len()));
+            code.extend([Instr::Li(Reg::Rr, 1), Instr::Ret]);
+        }
+        let funcs = build_clif(&Program { code, labels }, isa_free_config()).unwrap();
+        let imports: Vec<usize> = funcs.iter().map(|func| func.dfg.ext_funcs.len()).collect();
+        let mut want = vec![0; n + 1];
+        want[0] = n + 2; // each subroutine, `rt_enter` and `rt_leave`
+        assert_eq!(imports, want);
+        let signatures: Vec<usize> = funcs.iter().map(|func| func.dfg.signatures.len()).collect();
+        assert_eq!(signatures, want);
     }
 
     #[test]

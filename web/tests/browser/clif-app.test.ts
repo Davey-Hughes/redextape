@@ -81,13 +81,13 @@ beforeAll(async () => {
 
 describe('the CLIF view in the app', () => {
   it("lists the program as built, its pcs in the rxm view's form", async () => {
-    await until(() => rowAt(37) !== null, 'the CLIF listing to draw')
-    expect(textOf(rowAt(37)).endsWith('v1 = iconst.i64 0')).toBe(true)
-    expect(pcOf(rowAt(37))).toBe('')
+    await until(() => rowAt(9) !== null, 'the CLIF listing to draw')
+    expect(textOf(rowAt(9)).endsWith('v1 = iconst.i64 0')).toBe(true)
+    expect(pcOf(rowAt(9))).toBe('')
 
     // THE FIVE ROWS WHOSE SRCLOC IS 13, read from the listing as built, and no other row of it.
     const pc13 = await rowsShowing('pc13')
-    expect([...pc13.keys()]).toEqual([184, 185, 188, 191, 192])
+    expect([...pc13.keys()]).toEqual([130, 131, 134, 137, 138])
     const rxmRow = rxm().querySelector<HTMLElement>('.rxm-row:has(.rxm-pc)') as HTMLElement
     for (const [row, offset] of pc13) {
       expect(Math.abs(offset - pcOffset(rxmRow)), `row ${row}'s pc column`).toBeLessThanOrEqual(1)
@@ -134,7 +134,7 @@ describe('the CLIF view in the app', () => {
 
         // THE FRAME'S `next` is the overflow-guard branch of the subtraction lowered from pc 11.
         const next = clif().querySelector<HTMLElement>('.clif-row.is-next')
-        expect(next?.getAttribute('aria-rowindex')).toBe('171')
+        expect(next?.getAttribute('aria-rowindex')).toBe('117')
         expect(pcOf(next)).toBe('pc11')
         expect(textOf(next).endsWith('brif v27, block18, block19')).toBe(true)
 

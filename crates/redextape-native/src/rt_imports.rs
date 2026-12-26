@@ -2,7 +2,7 @@
 //! backends declare every import from this table and bind it to the same address, so a name, an
 //! arity or a return kind cannot differ between the Cranelift and the LLVM code.
 
-#[cfg(any(feature = "clif", feature = "llvm"))]
+#[cfg(any(feature = "cranelift", feature = "llvm"))]
 use std::ops::Index;
 
 /// Declares `RtFn`, `RtFn::ALL`, `RtFn::symbol` and `RtFn::address` from one list of
@@ -13,7 +13,7 @@ macro_rules! rt_imports {
     ($($variant:ident => $func:ident,)*) => {
         /// One runtime import. The order is the order both backends declare them in, which numbers
         /// Cranelift's imports `u0:0`-`u0:14` (15 imports) and orders LLVM's declarations: the snapshots record it.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub enum RtFn {
             $($variant,)*
         }
@@ -110,10 +110,10 @@ const _: () = {
 };
 
 /// One value per runtime import, indexed by `RtFn`.
-#[cfg(any(feature = "clif", feature = "llvm"))]
+#[cfg(any(feature = "cranelift", feature = "llvm"))]
 pub(crate) struct PerRtFn<T>([T; RtFn::ALL.len()]);
 
-#[cfg(any(feature = "clif", feature = "llvm"))]
+#[cfg(any(feature = "cranelift", feature = "llvm"))]
 impl<T> PerRtFn<T> {
     /// Calls `f` once per import, in `RtFn::ALL`'s order, which is the declaration order.
     pub(crate) fn from_fn(f: impl FnMut(RtFn) -> T) -> Self {
@@ -121,7 +121,7 @@ impl<T> PerRtFn<T> {
     }
 }
 
-#[cfg(any(feature = "clif", feature = "llvm"))]
+#[cfg(any(feature = "cranelift", feature = "llvm"))]
 impl<T> Index<RtFn> for PerRtFn<T> {
     type Output = T;
 

@@ -205,7 +205,7 @@ describe('the CLIF listing’s colours', () => {
     expect(drawn(fn.querySelector('.clif-line') as HTMLElement).color, 'its line dim too').toBe(colour('--fg-dim'))
     expect(Number(drawn(fn).fontWeight), 'a function row bold').toBeGreaterThanOrEqual(600)
 
-    const decl = await cellOf('fn0 = u0:0 sig0')
+    const decl = await cellOf('fn0 = u0:8 sig0')
     expect(drawn(token(decl, 'sym', 'fn0')).color).toBe(colour('--tok-ident'))
     expect(drawn(token(decl, 'sym', 'sig0')).fontWeight).toBe('600')
     expect(drawn(token(decl, 'punct', '=')).color).toBe(colour('--tok-punct'))
@@ -224,9 +224,9 @@ describe('the CLIF listing’s colours', () => {
     expect(drawn(token(iconst, 'imm', '4')).color).toBe(colour('--tok-nat'))
     expect(drawn(token(iconst, 'reg', 'v4')).color).toBe(colour('--tok-operator'))
 
-    const call = await cellOf('v8 = call fn16(v0, v7)  ; v7 = 4')
-    expect(drawn(token(call, 'sym', 'fn16')).color).toBe(colour('--tok-ident'))
-    expect(drawn(token(call, 'sym', 'fn16')).fontWeight).toBe('600')
+    const call = await cellOf('v8 = call fn1(v0, v7)  ; v7 = 4')
+    expect(drawn(token(call, 'sym', 'fn1')).color).toBe(colour('--tok-ident'))
+    expect(drawn(token(call, 'sym', 'fn1')).fontWeight).toBe('600')
     expect(drawn(token(call, 'punct', '(')).color).toBe(colour('--tok-punct'))
     expect(drawn(token(call, 'comment', '; v7 = 4')).color).toBe(colour('--fg-dim'))
     const tokens = [...call.querySelectorAll('[class^="listing-tok-"]')].map((t) => t.textContent)
@@ -234,7 +234,7 @@ describe('the CLIF listing’s colours', () => {
       'v8',
       '=',
       'call',
-      'fn16',
+      'fn1',
       '(',
       'v0',
       ',',

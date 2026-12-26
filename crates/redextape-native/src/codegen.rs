@@ -59,7 +59,9 @@ use crate::analysis::Subroutine;
 use crate::lower::{
     Banks, BodyPos, LowerFault, LowerProgram, LowerSink, div_mod_fault, lower_subroutine, signed_checked_bin_fault,
 };
-use crate::rt_imports::{PerRtFn, RtFn};
+#[cfg(feature = "cranelift")]
+use crate::rt_imports::PerRtFn;
+use crate::rt_imports::RtFn;
 use crate::shared::param_count;
 
 /// A backend-agnostic codegen error: a human-readable message the driver wraps into its own outcome
@@ -159,8 +161,23 @@ pub(crate) fn declare_rt(module: &mut dyn Module) -> Result<PerRtFn<FuncId>, Cod
     Ok(PerRtFn::from_fn(|f| ids[f as usize])) // `ids` is in `RtFn::ALL`'s order, which `f as usize` indexes
 }
 
+/// The names `aot::emit_object` declares after `define_all`: the object's `main`, the runtime entry it
+/// calls and its config blob.
+#[cfg(feature = "cranelift")]
+pub(crate) const AOT_MAIN: &str = "main";
+#[cfg(feature = "cranelift")]
+pub(crate) const AOT_RT_RUN: &str = "rt_run";
+#[cfg(feature = "cranelift")]
+pub(crate) const AOT_CONFIG: &str = "redextape_config";
+
 /// Declare every subroutine up front so `Call` can reference callees defined later, returning each
 /// one's `FuncId` by entry index.
+///
+/// A subroutine is declared under its label unless the module holds that name already (a runtime
+/// import, or an earlier subroutine) or the AOT object declares it later; then it gets no name.
+/// `declare_function` hands back the `FuncId` a name already has when the signatures agree, so a
+/// subroutine declared as `rt_tick` would be defined as the import's body and every guard would call
+/// it. Compiled source has no such label (`$main`, `fact.0`); rxm text can.
 #[cfg(feature = "cranelift")]
 pub(crate) fn declare_subroutines(
     module: &mut dyn Module,
@@ -169,8 +186,13 @@ pub(crate) fn declare_subroutines(
     let mut func_ids: HashMap<usize, FuncId> = HashMap::new();
     for sub in subs {
         let sig = word_signature(module.target_config(), param_count(sub));
-        let id = module.declare_function(&sub.name, Linkage::Local, &sig).map_err(codegen_error)?;
-        func_ids.insert(sub.entry, id);
+        let taken = module.get_name(&sub.name).is_some() || [AOT_MAIN, AOT_RT_RUN, AOT_CONFIG].contains(&&*sub.name);
+        let id = if taken {
+            module.declare_anonymous_function(&sig)
+        } else {
+            module.declare_function(&sub.name, Linkage::Local, &sig)
+        };
+        func_ids.insert(sub.entry, id.map_err(codegen_error)?);
     }
     Ok(func_ids)
 }
@@ -217,13 +239,14 @@ pub(crate) fn define_all(
     let func_ids = declare_subroutines(module, subs)?;
     let decls = Decls { rt, func_ids };
     let lowering = LowerProgram::new(prog);
+    let callees = Callees::new(subs);
     for sub in subs {
         let mut ctx = module.make_context();
         ctx.func.signature = word_signature(module.target_config(), param_count(sub));
         let fid = decls.func_ids[&sub.entry];
         ctx.func.name = UserFuncName::user(0, fid.as_u32());
         let mut imports = ModuleImports { module: &mut *module, decls: &decls, subs };
-        translate_subroutine(&mut imports, &mut ctx.func, fbctx, &lowering, sub, subs)?;
+        translate_subroutine(&mut imports, &mut ctx.func, fbctx, &lowering, sub, &callees)?;
         observe(Stage::Built, fid, &mut ctx);
         module.define_function(fid, &mut ctx).map_err(|e| DefineError::Module(Box::new(e)))?;
         observe(Stage::Defined, fid, &mut ctx);
@@ -329,16 +352,6 @@ fn emit_bin(b: &mut FunctionBuilder, op: BinOp, x: Value, y: Value) -> Result<Va
     })
 }
 
-/// Call a `(rt) -> u64` guard (`rt_tick`/`rt_enter`/`rt_faulted`); `brif` to `exit` on a nonzero
-/// signal and continue in a fresh block otherwise. The caller keeps translating in that new block.
-fn emit_guard(b: &mut FunctionBuilder, guard: FuncRef, rt_ptr: Value, exit: Block) {
-    let call = b.ins().call(guard, &[rt_ptr]);
-    let signal = b.inst_results(call)[0];
-    let cont = b.create_block();
-    b.ins().brif(signal, exit, &[], cont, &[]);
-    b.switch_to_block(cont);
-}
-
 /// The source location that links a CLIF instruction to the rxm instruction at code index `pc`. A
 /// `SourceLoc` holds 31 bits and its all-ones value is the default, which links to none, so a `pc`
 /// it cannot hold gets the default.
@@ -356,12 +369,12 @@ impl From<LowerFault> for CodegenError {
 /// The Cranelift spelling of the lowering walk's operations. Registers are `Variable`s. Blocks are
 /// created entry first, then one per `body` entry, then the shared exit block, whose `return` is
 /// emitted last, in `finish`.
-struct ClifSink<'a> {
+struct ClifSink<'a, I> {
     b: FunctionBuilder<'a>,
-    config: TargetFrontendConfig,
-    rt: PerRtFn<FuncRef>,
-    /// entry index → that subroutine's `FuncRef` in this function.
-    subs: HashMap<usize, FuncRef>,
+    imports: &'a mut I,
+    callees: &'a Callees,
+    /// The functions imported so far, each at its first call.
+    imported: HashMap<Callee, FuncRef>,
     rt_ptr: Value,
     args: Vec<Variable>,
     locs: Vec<Variable>,
@@ -373,14 +386,13 @@ struct ClifSink<'a> {
     exit: Block,
 }
 
-impl<'a> ClifSink<'a> {
+impl<'a, I: FuncImports> ClifSink<'a, I> {
     /// The function's entry block: the register banks, initialised from the parameters, and the
     /// jump to the block at `entry`.
     fn prologue(
         mut b: FunctionBuilder<'a>,
-        config: TargetFrontendConfig,
-        rt: PerRtFn<FuncRef>,
-        subs: HashMap<usize, FuncRef>,
+        imports: &'a mut I,
+        callees: &'a Callees,
         banks: Banks,
         body: &[usize],
         entry: BodyPos,
@@ -414,11 +426,15 @@ impl<'a> ClifSink<'a> {
         let srclocs = body.iter().copied().map(srcloc).collect();
         let exit = b.create_block();
         b.ins().jump(blocks[entry.get()], &[]);
-        ClifSink { b, config, rt, subs, rt_ptr, args, locs, rr, blocks, srclocs, exit }
+        ClifSink { b, imports, callees, imported: HashMap::new(), rt_ptr, args, locs, rr, blocks, srclocs, exit }
     }
 
-    /// Call `callee` on the runtime pointer followed by `words`.
-    fn call(&mut self, callee: FuncRef, words: &[Value]) -> Inst {
+    /// Call `callee` on the runtime pointer followed by `words`, importing it if this is its first
+    /// call here. The first calls number the function's `fnN` and `sigN`, and the walk makes them in
+    /// one order on every build.
+    fn call(&mut self, callee: Callee, words: &[Value]) -> Inst {
+        let (imports, func) = (&mut *self.imports, &mut *self.b.func);
+        let callee = *self.imported.entry(callee).or_insert_with(|| imports.import(func, callee));
         let mut args = Vec::with_capacity(1 + words.len());
         args.push(self.rt_ptr);
         args.extend_from_slice(words);
@@ -432,7 +448,7 @@ impl<'a> ClifSink<'a> {
         self.b.ins().brif(cond, trap_blk, &[], cont_blk, &[]);
         self.b.switch_to_block(trap_blk);
         let code = self.b.ins().iconst(types::I64, fault.trap_code().cast_signed());
-        self.call(self.rt[RtFn::Trap], &[code]);
+        self.call(Callee::Rt(RtFn::Trap), &[code]);
         self.b.ins().jump(self.exit, &[]);
         self.b.switch_to_block(cont_blk);
     }
@@ -445,9 +461,9 @@ impl<'a> ClifSink<'a> {
     }
 }
 
-impl LowerSink for ClifSink<'_> {
+impl<I: FuncImports> LowerSink for ClifSink<'_, I> {
     type Value = Value;
-    type Callee = FuncRef;
+    type Callee = Callee;
     type Error = CodegenError;
 
     fn missing_entry(entry: usize) -> LowerFault {
@@ -518,25 +534,30 @@ impl LowerSink for ClifSink<'_> {
     }
 
     fn call_rt(&mut self, f: RtFn, words: &[Value]) -> Result<Value, CodegenError> {
-        let call = self.call(self.rt[f], words);
+        let call = self.call(Callee::Rt(f), words);
         Ok(self.b.inst_results(call)[0])
     }
 
     fn call_rt_void(&mut self, f: RtFn, words: &[Value]) -> Result<(), CodegenError> {
-        self.call(self.rt[f], words);
+        self.call(Callee::Rt(f), words);
         Ok(())
     }
 
+    // `brif` to `exit` on a nonzero signal and continue in a fresh block otherwise.
     fn guard(&mut self, f: RtFn) -> Result<(), CodegenError> {
-        emit_guard(&mut self.b, self.rt[f], self.rt_ptr, self.exit);
+        let call = self.call(Callee::Rt(f), &[]);
+        let signal = self.b.inst_results(call)[0];
+        let cont = self.b.create_block();
+        self.b.ins().brif(signal, self.exit, &[], cont, &[]);
+        self.b.switch_to_block(cont);
         Ok(())
     }
 
-    fn callee(&self, entry: usize) -> Option<FuncRef> {
-        self.subs.get(&entry).copied()
+    fn callee(&self, entry: usize) -> Option<Callee> {
+        self.callees.0.get(&entry).map(|&(k, _)| Callee::Sub(k))
     }
 
-    fn call_sub(&mut self, callee: FuncRef, args: &[Value]) -> Result<Value, CodegenError> {
+    fn call_sub(&mut self, callee: Callee, args: &[Value]) -> Result<Value, CodegenError> {
         let call = self.call(callee, args);
         Ok(self.b.inst_results(call)[0])
     }
@@ -566,14 +587,14 @@ impl LowerSink for ClifSink<'_> {
         let sentinel = self.b.ins().iconst(types::I64, 0);
         self.b.ins().return_(&[sentinel]);
         self.b.seal_all_blocks();
-        self.b.finalize(self.config);
+        self.b.finalize(self.imports.frontend_config());
         Ok(())
     }
 }
 
 /// A function a subroutine's code can call: a runtime import, or the subroutine at this position in
 /// `partition`'s order.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Callee {
     Rt(RtFn),
     Sub(usize),
@@ -609,31 +630,33 @@ impl FuncImports for ModuleImports<'_> {
     }
 }
 
-/// Translate `sub` into `func`: import the runtime functions and every subroutine of `subs`, so a
-/// `Call` can reach any of them, then lower the body through a `ClifSink`.
+/// Each subroutine's position in `partition`'s order and its parameter count, by entry index: what a
+/// `Call` needs of its callee. Built once for a program, since building it for each function would
+/// take time quadratic in the number of subroutines.
+pub(crate) struct Callees(HashMap<usize, (usize, u32)>);
+
+impl Callees {
+    pub(crate) fn new(subs: &[Subroutine]) -> Self {
+        Self(subs.iter().enumerate().map(|(k, sub)| (sub.entry, (k, param_count(sub)))).collect())
+    }
+}
+
+/// Translate `sub` into `func`, lowering the body through a `ClifSink`. A function imports the runtime
+/// functions and subroutines its own body calls and no others: importing all of them into every
+/// function would make a program's CLIF quadratic in its number of subroutines.
 pub(crate) fn translate_subroutine(
     imports: &mut impl FuncImports,
     func: &mut Function,
     fbctx: &mut FunctionBuilderContext,
     lowering: &LowerProgram<'_>,
     sub: &Subroutine,
-    subs: &[Subroutine],
+    callees: &Callees,
 ) -> Result<(), CodegenError> {
     let builder = FunctionBuilder::new(func, fbctx);
-    let rt = PerRtFn::from_fn(|f| imports.import(builder.func, Callee::Rt(f)));
-    // In `subs`' order, the order they are declared in: the import order numbers the `fnN` refs, and
-    // the CLIF and vcode text must be the same on every build for the snapshot gate to compare them.
-    let callees: HashMap<usize, FuncRef> = subs
-        .iter()
-        .enumerate()
-        .map(|(k, callee)| (callee.entry, imports.import(builder.func, Callee::Sub(k))))
-        .collect();
-    let arity: HashMap<usize, u32> = subs.iter().map(|callee| (callee.entry, param_count(callee))).collect();
-    let config = imports.frontend_config();
     lower_subroutine(
         lowering,
         sub,
-        |entry| arity.get(&entry).copied(),
-        |banks, body, entry| Ok(ClifSink::prologue(builder, config, rt, callees, banks, body, entry)),
+        |entry| callees.0.get(&entry).map(|&(_, arity)| arity),
+        |banks, body, entry| Ok(ClifSink::prologue(builder, imports, callees, banks, body, entry)),
     )
 }

@@ -284,7 +284,12 @@ describe.each(VIEWS)('in the $kind view', (view) => {
     await hover(c, 4)
     expect(bare(c.title), 'the row under the pointer').toBe(bare(was))
     const wasTitle = c.title
-    listing.scrollTop += 3 * ROW_HEIGHT
+    // A CLIF listing has short and blank rows among the cut ones, so the scroll goes to the next cut row.
+    const cut = [...listing.querySelectorAll<HTMLElement>(`.${view.kind}-cell`)].find(
+      (e) => !whole(e) && e.getBoundingClientRect().top >= cBox.top + ROW_HEIGHT,
+    ) as HTMLElement
+    expect(cut, 'precondition: a cut row is drawn below').toBeDefined()
+    listing.scrollTop += cut.getBoundingClientRect().top - cBox.top
     const scrolled = listing.scrollTop
     // DRAWN AT ONCE AND READ BEFORE THE NEXT FRAME, for the reason the step case gives.
     draw({ depth: 1, cells: 1, boxes: 0 })
@@ -481,9 +486,9 @@ describe('in the llvm listing', () => {
  */
 const CLIF_LINES: readonly string[] = [
   'function u0:15(i64) -> i64 system_v {',
-  'sig0 = (i64, i64, i64) -> i64 system_v',
+  'sig0 = (i64, i64) -> i64 system_v',
   'block0(v0: i64):',
-  'v8 = call fn16(v0, v7)  ; v7 = 4',
+  'v8 = call fn1(v0, v7)  ; v7 = 4',
 ]
 
 describe('in the clif listing', () => {

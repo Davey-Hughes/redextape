@@ -17,7 +17,7 @@
 
 use redextape_core::core::BinOp;
 use redextape_core::language::{Language, ParseFor};
-use redextape_core::tm::{DEFAULT_CAPS, Instr, Program, Reg, lower_program};
+use redextape_core::tm::{Caps, DEFAULT_CAPS, Instr, Program, Reg, lower_program};
 use redextape_core::ty::{Ty, TyDef, TyDefKind, TyDefs};
 use redextape_core::typeck::result_type;
 use redextape_core::value::{MAX_PRINT_NODES, format_value_capped};
@@ -409,6 +409,91 @@ fn aot_binary_decodes_signed_int_values_and_reports_traps() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(stderr, format!("fault: {expected_msg}\n"), "{name}: stderr");
         assert!(output.stdout.is_empty(), "{name}: a fault prints no value");
+    }
+}
+
+/// `run_rxm_binary_output` for a `Nat` result under `caps`, or `None` once the binary has run for a
+/// minute, when it is killed: a guard that a subroutine has taken over trips no cap, and that must
+/// fail one test, not hang the suite.
+fn run_rxm_binary_within_a_minute(prog: &Program, caps: Caps, name: &str) -> Option<std::process::Output> {
+    let obj = emit_object(prog, caps, &Ty::Nat, OptLevel::default()).unwrap();
+    let dir = redextape_test_support::ScratchDir::new(&format!("aot-{name}")).unwrap();
+    let out = dir.join(name);
+    link_executable(&obj, &out, &LinkOptions::default()).expect("link");
+    let mut child = std::process::Command::new(&out)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("run binary");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while child.try_wait().expect("wait for binary").is_none() {
+        if std::time::Instant::now() >= deadline {
+            child.kill().expect("kill binary");
+            child.wait().expect("reap binary");
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    Some(child.wait_with_output().expect("read binary's output"))
+}
+
+/// The AOT twin of the JIT's `a_subroutine_named_like_an_import_does_not_hijack_it`: a subroutine
+/// labelled as a runtime import, or as one of the object's own symbols, is a function of its own in
+/// the linked binary, and the import is still the runtime's.
+#[test]
+fn aot_subroutine_named_like_an_import_does_not_hijack_it() {
+    if !cc_available() {
+        eprintln!("SKIP aot_subroutine_named_like_an_import_does_not_hijack_it: no `cc` on PATH");
+        return;
+    }
+    // A loop that never ends, beside a subroutine `rt_tick` that returns 0: the step cap stops it.
+    let spin = Program {
+        code: vec![
+            Instr::Jmp("loop".into()),
+            Instr::Call("rt_tick".into()),
+            Instr::Halt,
+            Instr::Li(Reg::Rr, 0),
+            Instr::Ret,
+        ],
+        labels: vec![("loop".into(), 0), ("rt_tick".into(), 3)],
+    };
+    let output = run_rxm_binary_within_a_minute(&spin, Caps { steps: 1000, ..DEFAULT_CAPS }, "named_rt_tick")
+        .expect("the step cap stops the loop");
+    assert_eq!(output.status.code(), Some(3), "a cap hit exits 3");
+
+    // `head([7])` beside a subroutine `rt_faulted` that returns 1, which as the guard would leave.
+    let (r0, r1, r2) = (Reg::Loc(0), Reg::Loc(1), Reg::Loc(2));
+    let head = Program {
+        code: vec![
+            Instr::Nil(r0),
+            Instr::Li(r1, 7),
+            Instr::Cons(r2, r1, r0),
+            Instr::Head(Reg::Rr, r2),
+            Instr::Halt,
+            Instr::Call("rt_faulted".into()),
+            Instr::Li(Reg::Rr, 1),
+            Instr::Ret,
+        ],
+        labels: vec![("rt_faulted".into(), 6)],
+    };
+    let output = run_rxm_binary_within_a_minute(&head, DEFAULT_CAPS, "named_rt_faulted").expect("it ends");
+    assert_eq!((String::from_utf8_lossy(&output.stdout).trim(), output.status.code()), ("7", Some(0)));
+
+    // `arg0 = 6; call <name>; halt` / `<name>: rr = arg0 + arg0; ret`.
+    for name in ["main", "rt_run", "redextape_config", "rt_head", "$main"] {
+        let prog = Program {
+            code: vec![
+                Instr::Li(Reg::Arg(0), 6),
+                Instr::Call(name.into()),
+                Instr::Halt,
+                Instr::Bin(BinOp::Add, Reg::Rr, Reg::Arg(0), Reg::Arg(0)),
+                Instr::Ret,
+            ],
+            labels: vec![(name.into(), 3)],
+        };
+        let file = format!("named_{}", name.trim_start_matches('$'));
+        let output = run_rxm_binary_within_a_minute(&prog, DEFAULT_CAPS, &file).expect("it ends");
+        assert_eq!((String::from_utf8_lossy(&output.stdout).trim(), output.status.code()), ("12", Some(0)), "{name}");
     }
 }
 

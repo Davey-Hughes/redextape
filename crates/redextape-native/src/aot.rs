@@ -13,7 +13,9 @@
 //! # Debuggability
 //! Subroutines are declared `Linkage::Local` (module-private) but their *names* (`$main`, each `fn`)
 //! are retained in the object's symbol table — we do not strip — so a debugger/`nm` shows meaningful
-//! frames. The smoke test asserts a `$main`-containing symbol survives.
+//! frames. The smoke test asserts a `$main`-containing symbol survives. A subroutine whose label the
+//! object needs for itself (`rt_tick`, `main`; see `codegen::declare_subroutines`) has the name Cranelift
+//! gives a function without one, `.LfnN`.
 
 use cranelift_codegen::ir::{AbiParam, InstBuilder, Signature, UserFuncName, types};
 use cranelift_codegen::settings::{self, Configurable};
@@ -189,10 +191,11 @@ fn serialize_config(caps: Caps, depth_cap: u64, ty: &Ty, messages: &[String]) ->
 /// `ty` in the CONFIG blob so the standalone binary can print its result. Returns the object bytes;
 /// never panics.
 ///
-/// The object exports `main` (a shim calling `rt_run`), keeps every subroutine symbol (for
-/// debuggability), defines a local `redextape_config` data object, and imports `rt_run` plus the
-/// `rt_*` runtime helpers — all resolved at link time. A `ty` with a type variable, an over-cap register
-/// index, or a partition failure is returned as the corresponding `AotError`, not a panic.
+/// The object exports `main` (a shim calling `rt_run`), keeps each subroutine's label as its symbol (for
+/// debuggability) unless it needs that name for itself, defines a local `redextape_config` data object,
+/// and imports `rt_run` plus the `rt_*` runtime helpers — all resolved at link time. A `ty` with a type
+/// variable, an over-cap register index, or a partition failure is returned as the corresponding
+/// `AotError`, not a panic.
 ///
 /// # Errors
 /// - `AotError::Unsupported` — `ty` cannot be written as a runtime result type, or `prog` has a
@@ -252,7 +255,7 @@ pub fn emit_object(prog: &Program, caps: Caps, ty: &Ty, opt: OptLevel) -> Result
     #[allow(clippy::cast_possible_wrap)]
     let config_len = config.len() as i64;
     let config_id = module
-        .declare_data("redextape_config", Linkage::Local, false, false)
+        .declare_data(codegen::AOT_CONFIG, Linkage::Local, false, false)
         .map_err(|e| AotError::Object(e.to_string()))?;
     let mut dd = DataDescription::new();
     dd.define(config.into_boxed_slice());
@@ -264,8 +267,9 @@ pub fn emit_object(prog: &Program, caps: Caps, ty: &Ty, opt: OptLevel) -> Result
     main_sig.params.push(AbiParam::new(types::I32)); // argc (ignored)
     main_sig.params.push(AbiParam::new(ptr)); // argv (ignored)
     main_sig.returns.push(AbiParam::new(types::I32));
-    let main_id =
-        module.declare_function("main", Linkage::Export, &main_sig).map_err(|e| AotError::Object(e.to_string()))?;
+    let main_id = module
+        .declare_function(codegen::AOT_MAIN, Linkage::Export, &main_sig)
+        .map_err(|e| AotError::Object(e.to_string()))?;
 
     // `rt_run(main_fn_ptr, config_ptr, config_len) -> i32`, an undefined import
     // (resolved by `link_executable`).
@@ -274,8 +278,9 @@ pub fn emit_object(prog: &Program, caps: Caps, ty: &Ty, opt: OptLevel) -> Result
     run_sig.params.push(AbiParam::new(ptr)); // config address
     run_sig.params.push(AbiParam::new(types::I64)); // config length
     run_sig.returns.push(AbiParam::new(types::I32));
-    let rt_run_id =
-        module.declare_function("rt_run", Linkage::Import, &run_sig).map_err(|e| AotError::Object(e.to_string()))?;
+    let rt_run_id = module
+        .declare_function(codegen::AOT_RT_RUN, Linkage::Import, &run_sig)
+        .map_err(|e| AotError::Object(e.to_string()))?;
 
     let mut ctx = module.make_context();
     ctx.func.signature = main_sig;
@@ -633,6 +638,36 @@ mod tests {
         let emit = |depth| emit_object(&program, DEFAULT_CAPS, &with_field_at(depth), OptLevel::default());
         assert!(emit(64).is_ok());
         assert!(matches!(emit(65), Err(AotError::Unsupported(_))));
+    }
+
+    /// The object's half of the JIT's test of the same name. Beside a subroutine labelled `rt_cons` that
+    /// takes `rt_cons`'s two words, the symbol `rt_cons` is still undefined, the link's to resolve; and
+    /// a subroutine labelled as one of the object's own symbols emits.
+    #[test]
+    fn an_import_keeps_its_bare_name_when_a_subroutine_collides() {
+        use redextape_core::core::BinOp;
+        use redextape_core::tm::{Instr, Program, Reg};
+        let labelled = |name: &str| Program {
+            code: vec![
+                Instr::Call(name.to_string()),
+                Instr::Halt,
+                Instr::Bin(BinOp::Add, Reg::Rr, Reg::Arg(0), Reg::Arg(1)),
+                Instr::Ret,
+            ],
+            labels: vec![(name.to_string(), 2)],
+        };
+        let bytes = emit_object(&labelled("rt_cons"), DEFAULT_CAPS, &Ty::Nat, OptLevel::default()).unwrap();
+        let obj = cranelift_object::object::File::parse(&*bytes).expect("valid object");
+        let cons: Vec<bool> = obj
+            .symbols()
+            .filter(|s| matches!(s.name(), Ok("rt_cons" | "_rt_cons")))
+            .map(|s| s.is_undefined())
+            .collect();
+        assert_eq!(cons, [true], "one `rt_cons`, and it is the import");
+        for name in [codegen::AOT_MAIN, codegen::AOT_RT_RUN, codegen::AOT_CONFIG] {
+            let emitted = emit_object(&labelled(name), DEFAULT_CAPS, &Ty::Nat, OptLevel::default());
+            assert!(emitted.is_ok(), "a subroutine labelled `{name}`: {:?}", emitted.err());
+        }
     }
 
     #[test]

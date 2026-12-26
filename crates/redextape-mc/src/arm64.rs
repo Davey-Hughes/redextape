@@ -13,13 +13,11 @@ use std::fmt::Write;
 use yaxpeax_arch::{Decoder, U8Reader};
 use yaxpeax_arm::armv8::a64::{InstDecoder, Instruction, Opcode, Operand};
 
-use redextape_native::CodeReloc;
-
-use crate::{Decoded, Unplaced, data_text, is_data};
+use crate::{Decoded, Relocs, Unplaced, data_text, is_data};
 
 pub(crate) fn decode<'a>(
     bytes: &[u8],
-    relocs: &[CodeReloc],
+    relocs: &Relocs<'_>,
     symbol_name: impl Fn(u32) -> Option<&'a str>,
 ) -> Result<Vec<(u32, Decoded)>, Unplaced> {
     let decoder = InstDecoder::default();
@@ -27,7 +25,7 @@ pub(crate) fn decode<'a>(
     let mut at = 0usize;
     while at < bytes.len() {
         let offset = u32::try_from(at).unwrap_or(u32::MAX);
-        if relocs.iter().any(|r| is_data(r) && r.offset == offset) {
+        if relocs.within(u64::from(offset), u64::from(offset) + 1).any(is_data) {
             let end = (at + 8).min(bytes.len());
             let word = bytes[at..end].iter().rev().fold(0u64, |acc, &b| (acc << 8) | u64::from(b));
             let len = u32::try_from(end - at).unwrap_or(8);
@@ -45,8 +43,7 @@ pub(crate) fn decode<'a>(
                     return Err(Unplaced { offset, why });
                 }
                 if inst.opcode == Opcode::BL
-                    && let Some(reloc) =
-                        relocs.iter().find(|r| !is_data(r) && r.offset >= offset && r.offset < offset + 4)
+                    && let Some(reloc) = relocs.within(u64::from(offset), u64::from(offset) + 4).find(|r| !is_data(r))
                     && let Some(sym) = symbol_name(reloc.callee)
                 {
                     format!("bl {sym}")
@@ -64,7 +61,7 @@ pub(crate) fn decode<'a>(
 }
 
 /// Why `inst`, at `offset`, shows data the finder cannot place, or `None` when it shows none.
-fn unplaced(inst: &Instruction, offset: u32, relocs: &[CodeReloc]) -> Option<&'static str> {
+fn unplaced(inst: &Instruction, offset: u32, relocs: &Relocs<'_>) -> Option<&'static str> {
     let target = inst.operands.iter().find_map(|op| match op {
         Operand::PCOffset(delta) => Some(i64::from(offset) + delta),
         _ => None,
@@ -72,11 +69,11 @@ fn unplaced(inst: &Instruction, offset: u32, relocs: &[CodeReloc]) -> Option<&'s
     match inst.opcode {
         Opcode::BR => Some("an indirect jump, as through a jump table placed in the code"),
         Opcode::LDR | Opcode::LDRSW
-            if target.is_some_and(|at| !relocs.iter().any(|r| is_data(r) && i64::from(r.offset) == at)) =>
+            if target.is_some_and(|at| !u64::try_from(at).is_ok_and(|at| relocs.within(at, at + 1).any(is_data))) =>
         {
             Some("a literal load from data no relocation marks, as from a constant pool")
         }
-        Opcode::ADR if !relocs.iter().any(|r| r.offset >= offset && r.offset < offset + 4) => {
+        Opcode::ADR if relocs.within(u64::from(offset), u64::from(offset) + 4).next().is_none() => {
             Some("an `adr` no relocation fills in, as of a jump table")
         }
         _ => None,
@@ -114,13 +111,13 @@ mod tests {
     use redextape_native::{CodeReloc, MachineFunction};
 
     use super::decode;
-    use crate::{Target, compiled};
+    use crate::{Relocs, Target, compiled};
 
     /// `words` in order as little-endian code, with `relocs`, decoded as each row's offset and text, or the offset
     /// and reason of its refusal.
     fn read(words: &[u32], relocs: &[CodeReloc]) -> Result<Vec<(u32, String)>, (u32, &'static str)> {
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-        decode(&bytes, relocs, |_| None)
+        decode(&bytes, &Relocs::new(relocs), |_| None)
             .map(|rows| rows.into_iter().map(|(at, d)| (at, d.text)).collect())
             .map_err(|u| (u.offset, u.why))
     }
@@ -155,7 +152,7 @@ mod tests {
             CodeReloc { offset: 0x0d, callee: 12, absolute: true },
             CodeReloc { offset: 0x10, callee: 99, absolute: false },
         ];
-        let rows = decode(&bytes, &relocs, |id| (id == 12).then_some("sum_to.0")).unwrap();
+        let rows = decode(&bytes, &Relocs::new(&relocs), |id| (id == 12).then_some("sum_to.0")).unwrap();
         let texts: Vec<&str> = rows.iter().map(|(_, d)| d.text.as_str()).collect();
         assert_eq!(texts, ["bl sum_to.0", "bl 0x0004", "b.ne 0x0010", "bl 0x000c", "bl 0x0010", "ret"]);
     }
@@ -199,7 +196,7 @@ mod tests {
     /// The refused word's four bytes differ, so a word read in the wrong byte order reads as another word.
     #[test]
     fn a_word_no_decoder_reads_is_one_inst_and_a_short_tail_is_bytes() {
-        let texts: Vec<String> = decode(&[0xef, 0xbe, 0xad, 0xde, 0x1f, 0x20], &[], |_| None)
+        let texts: Vec<String> = decode(&[0xef, 0xbe, 0xad, 0xde, 0x1f, 0x20], &Relocs::new(&[]), |_| None)
             .unwrap()
             .into_iter()
             .map(|(_, d)| d.text)
@@ -209,7 +206,7 @@ mod tests {
 
     /// A compiled function's code read with its own relocations, as `read` gives it.
     fn read_compiled(func: &MachineFunction) -> Result<Vec<(u32, String)>, (u32, &'static str)> {
-        decode(&func.bytes, &func.relocs, |_| None)
+        decode(&func.bytes, &Relocs::new(&func.relocs), |_| None)
             .map(|rows| rows.into_iter().map(|(at, d)| (at, d.text)).collect())
             .map_err(|u| (u.offset, u.why))
     }
