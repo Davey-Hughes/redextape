@@ -32,6 +32,7 @@
 //! `MAX_INLINE_DEPTH`. A call past any bound stays a call.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::core::{BinOp, Core, MAX_NODE_ID, NodeGen, NodeId};
 use crate::tm::defunc::{max_id, too_deep_node};
@@ -314,7 +315,7 @@ impl Inliner<'_> {
             Core::Seq(id, a, b) => Core::Seq(self.keep(*id), Box::new(self.walk(a, d)), Box::new(self.walk(b, d))),
             Core::While(id, a, b) => Core::While(self.keep(*id), Box::new(self.walk(a, d)), Box::new(self.walk(b, d))),
             Core::Lambda(id, params, body) => {
-                Core::Lambda(self.keep(*id), params.clone(), Box::new(self.walk(body, d)))
+                Core::Lambda(self.keep(*id), params.clone(), Arc::new(self.walk(body, d)))
             }
             Core::Apply(id, f, args) => {
                 let args: Vec<Core> = args.iter().map(|a| self.walk(a, d)).collect();
@@ -372,7 +373,7 @@ impl Inliner<'_> {
                 let mut reads = BTreeMap::new();
                 var_counts(lam_body, &mut reads, Sign::Add);
                 Some(Callee {
-                    params: params.clone(),
+                    params: params.to_vec(),
                     body: (**lam_body).clone(),
                     measure: measure(lam_body),
                     height: height(lam_body),
@@ -554,7 +555,7 @@ impl Inliner<'_> {
                 let params = params.iter().map(|p| self.local(p, locals)).collect();
                 let body = self.copy(body, map, locals);
                 locals.truncate(mark);
-                Core::Lambda(id, params, Box::new(body))
+                Core::Lambda(id, params, Arc::new(body))
             }
             Core::LetRec { id, name, value, body } => {
                 let id = self.fresh(*id);
@@ -897,8 +898,8 @@ mod tests {
             mutable: false,
             value: Box::new(Core::Lambda(
                 1,
-                vec!["x".to_string()],
-                Box::new(Core::BinOp(
+                vec!["x".to_string()].into(),
+                Arc::new(Core::BinOp(
                     2,
                     BinOp::IAdd,
                     Box::new(Core::Var(3, "x".to_string())),

@@ -105,7 +105,8 @@ total([(1, 2), (3, 4)])
   [`to_int` and `to_nat`](#lists-strings-and-numbers) convert.
 - `Int` division rounds toward zero, and a remainder has the sign of the number divided: `-7 / 2` is
   `-3` and `-7 % 2` is `-1`. A result too large or too small for an `Int` stops the program with
-  `integer overflow`.
+  `integer overflow`. So does `(-9223372036854775808) % -1`, whose remainder would be `0`, because the
+  division it comes from overflows.
 - A `Nat` can't go below 0, so `3 - 5` is `0` on `Nat`s. A result too large for a `Nat` becomes the
   largest `Nat`.
 - Dividing by zero stops the program for both types, and so does taking a remainder by zero.

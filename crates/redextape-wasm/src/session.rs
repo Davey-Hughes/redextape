@@ -4163,7 +4163,7 @@ mod tests {
     }
 
     /// A list renders through `format_value_capped`, which is what the product shows. `Value` itself cannot
-    /// cross: `Value::Closure` holds an `Env` and an `Rc<Core>`.
+    /// cross: `Value::Closure` holds an `Env` and an `Arc<Core>`.
     #[test]
     fn evaluate_renders_a_list_through_format_value_capped() {
         let c = Session::compile("[1, 2, 3]", EncodingKind::Unary);

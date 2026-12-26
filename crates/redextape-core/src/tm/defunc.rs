@@ -77,6 +77,7 @@
 //! `map` (`$list_map -> $apply1 -> $list_map`) is the same: one group.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::core::{BinOp, Core, NodeGen, NodeId};
 use crate::diagnostic::source_name;
@@ -674,7 +675,7 @@ pub fn defunc_mapped(core: &Core) -> Result<(Core, BTreeSet<NodeId>), LowerError
                 Some((Origin::Group(_), lam_id)) => lam_id,
                 None => g.fresh(),
             };
-            bindings.push((name.clone(), Core::Lambda(lambda_id, params, Box::new(body))));
+            bindings.push((name.clone(), Core::Lambda(lambda_id, params.into(), Arc::new(body))));
         }
         let binder_id = match binder_id {
             Some(id) => id,
@@ -857,11 +858,11 @@ impl RootNames {
             }
             Core::Lambda(id, params, body) => {
                 let mut inner = scope.clone();
-                for p in params {
+                for p in params.iter() {
                     self.locals.insert(p.clone());
                     inner.insert(p.clone(), Meaning::Local);
                 }
-                Core::Lambda(*id, params.clone(), Box::new(self.walk(body, &inner, false, in_fn)))
+                Core::Lambda(*id, params.clone(), Arc::new(self.walk(body, &inner, false, in_fn)))
             }
             // The value is evaluated before the name is bound, so it sees the enclosing scope only.
             Core::Let { id, name, mutable, value, body } => {
@@ -997,7 +998,7 @@ fn push_funcs<'a>(node: &'a Core, funcs: &mut Vec<Func<'a>>) -> Result<(), Lower
                 origin: Origin::Solo(*id),
                 lambda_id: *lam_id,
                 name: name.clone(),
-                params: params.clone(),
+                params: params.to_vec(),
                 extras: Vec::new(),
                 body: lam_body,
             });
@@ -1014,7 +1015,7 @@ fn push_funcs<'a>(node: &'a Core, funcs: &mut Vec<Func<'a>>) -> Result<(), Lower
                     origin: Origin::Group(*id),
                     lambda_id: *lam_id,
                     name: name.clone(),
-                    params: params.clone(),
+                    params: params.to_vec(),
                     extras: Vec::new(),
                     body: lam_body,
                 });
@@ -2022,7 +2023,7 @@ fn emit_cycle(
             Some((_, lam_id)) => lam_id,
             None => g.fresh(),
         };
-        bindings.push((name, Core::Lambda(lambda_id, params, Box::new(body))));
+        bindings.push((name, Core::Lambda(lambda_id, params.into(), Arc::new(body))));
     }
     Ok(Core::LetRecGroup(binder_id, bindings, Box::new(acc)))
 }
@@ -2061,7 +2062,8 @@ fn collect_calls(
             collect_calls(b, targets, out, depth + 1)?;
             collect_calls(c, targets, out, depth + 1)?;
         }
-        Core::Lambda(_, _, b) | Core::Assign(_, _, b) | Core::Demand(_, _, b) => {
+        Core::Lambda(_, _, b) => collect_calls(b, targets, out, depth + 1)?,
+        Core::Assign(_, _, b) | Core::Demand(_, _, b) => {
             collect_calls(b, targets, out, depth + 1)?;
         }
         Core::Let { value, body, .. } | Core::LetRec { value, body, .. } => {
@@ -2113,7 +2115,7 @@ fn fv_into(node: &Core, out: &mut BTreeSet<String>) {
         Core::Lambda(_, params, body) => {
             let mut inner = BTreeSet::new();
             fv_into(body, &mut inner);
-            for p in params {
+            for p in params.iter() {
                 inner.remove(p);
             }
             out.extend(inner);
@@ -2186,7 +2188,7 @@ fn lambda_captured_names(core: &Core) -> BTreeSet<String> {
     while let Some(n) = stack.pop() {
         if let Core::Lambda(_, params, body) = n {
             let mut fv = free_vars(body);
-            for p in params {
+            for p in params.iter() {
                 fv.remove(p);
             }
             out.extend(fv);
@@ -2358,7 +2360,8 @@ fn push_children<'a>(node: &'a Core, stack: &mut Vec<&'a Core>) {
             stack.push(b);
             stack.push(c);
         }
-        Core::Lambda(_, _, b) | Core::Assign(_, _, b) | Core::Demand(_, _, b) => stack.push(b),
+        Core::Lambda(_, _, b) => stack.push(b),
+        Core::Assign(_, _, b) | Core::Demand(_, _, b) => stack.push(b),
         Core::Apply(_, f, args) => {
             stack.push(f);
             stack.extend(args.iter());
@@ -2963,7 +2966,7 @@ mod tests {
             _ => panic!("no emitted function `{name}`"),
         };
         let Core::Lambda(_, params, _) = lambda else { panic!("`{name}` is not a function") };
-        params.clone()
+        params.to_vec()
     }
 
     /// A lifted function's extras follow its own parameters, and a boxed one is its handle, not the
@@ -3647,7 +3650,7 @@ mod tests {
         let mut g = NodeGen::default();
         let f_body =
             Core::Apply(g.fresh(), Box::new(Core::Var(g.fresh(), "f".to_string())), vec![Core::Nat(g.fresh(), 1)]);
-        let ap_value = Core::Lambda(g.fresh(), vec!["f".to_string()], Box::new(f_body));
+        let ap_value = Core::Lambda(g.fresh(), vec!["f".to_string()].into(), Arc::new(f_body));
         let main = Core::Apply(
             g.fresh(),
             Box::new(Core::Var(g.fresh(), "ap".to_string())),
@@ -3826,7 +3829,7 @@ mod tests {
         let mut g = NodeGen::default();
         let x = |g: &mut NodeGen| Core::Var(g.fresh(), "x".to_string());
         let body = Core::BinOp(g.fresh(), BinOp::Add, Box::new(x(&mut g)), Box::new(Core::Nat(g.fresh(), 1)));
-        let lam = Core::Lambda(g.fresh(), vec!["x".to_string()], Box::new(body));
+        let lam = Core::Lambda(g.fresh(), vec!["x".to_string()].into(), Arc::new(body));
         let call =
             Core::Apply(g.fresh(), Box::new(Core::Var(g.fresh(), "f".to_string())), vec![Core::Nat(g.fresh(), 2)]);
         let letrec = Core::LetRec { id: g.fresh(), name: "f".to_string(), value: Box::new(lam), body: Box::new(call) };

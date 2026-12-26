@@ -1785,7 +1785,7 @@ mod tests {
         let core = Core::LetRec {
             id: 0,
             name: "f".into(),
-            value: Box::new(Core::Lambda(0, vec!["n".into()], Box::new(body))),
+            value: Box::new(Core::Lambda(0, vec!["n".into()].into(), std::sync::Arc::new(body))),
             body: Box::new(call("f", vec![int(3)])),
         };
 

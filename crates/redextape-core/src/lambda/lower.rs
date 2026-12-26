@@ -9,6 +9,7 @@ use crate::lambda::encode;
 use crate::lambda::force::forcer;
 use crate::lambda::reduce::{MAX_TERM_DEPTH, depth_exceeds};
 use crate::lambda::term::{Dir, LambdaTerm, Path, abs, app, app_owned, shift, var};
+use std::sync::Arc;
 
 /// Scope sentinel for a store binder introduced by store-passing. `$` is not a legal identifier
 /// character, so this can never collide with a user variable (reads resolve to the innermost one).
@@ -1375,7 +1376,7 @@ fn assigns_captured(body: &Core, params: &[String]) -> bool {
             }
             Core::Lambda(_, ps, b) => {
                 let n = local.len();
-                for p in ps {
+                for p in ps.iter() {
                     local.push(p.clone());
                 }
                 let r = walk(b, local, params);
@@ -1471,7 +1472,7 @@ fn rename_shadowing_let_muts(core: &Core) -> Option<Core> {
                 scope.extend(params.iter().map(|p| (p.as_str(), p.clone())));
                 let body = walk(body, scope);
                 scope.truncate(n);
-                Core::Lambda(*id, params.clone(), Box::new(body))
+                Core::Lambda(*id, params.clone(), Arc::new(body))
             }
             Core::Apply(id, f, args) => {
                 let f = walk(f, scope);
@@ -2091,7 +2092,7 @@ mod tests {
         );
         let write = "let mut s = 0; { fn g(y) { y } let k = |y| { s = y; 0 }; k(5); }; s";
         let core = core_of(write);
-        let closure = ids_where(&core, &|c| matches!(c, Core::Lambda(_, ps, _) if ps == &["y"]));
+        let closure = ids_where(&core, &|c| matches!(c, Core::Lambda(_, ps, _) if **ps == ["y"]));
         assert_eq!(lower(&core), Err(LowerError::StatefulClosure { node: closure[1] }));
     }
 
@@ -2424,7 +2425,7 @@ mod tests {
     fn forget_discards_a_store_discarding_assigns_subtree_without_dangling_paths() {
         let value = Core::BinOp(2, BinOp::Add, Box::new(Core::Var(3, "x".to_string())), Box::new(Core::Nat(4, 1)));
         let assign = Core::Assign(1, "x".to_string(), Box::new(value));
-        let core = Core::Lambda(0, vec!["x".to_string()], Box::new(assign));
+        let core = Core::Lambda(0, vec!["x".to_string()].into(), Arc::new(assign));
 
         let (mapped, pairs) = lower_mapped(&core).expect("lowers");
         assert!(!pairs.is_empty(), "at least the lambda and the assign must be mapped");
@@ -2745,7 +2746,7 @@ mod tests {
     #[test]
     fn a_closure_assigning_a_captured_variable_in_a_discarded_statement_is_stateful() {
         let core = core_of(&format!("{AP}let mut n = 0; ap(|y| {{ n = n + y; n }}, 5); n"));
-        let lambda = ids_where(&core, &|c| matches!(c, Core::Lambda(_, ps, _) if ps == &["y"]));
+        let lambda = ids_where(&core, &|c| matches!(c, Core::Lambda(_, ps, _) if **ps == ["y"]));
         assert_eq!(lower(&core), Err(LowerError::StatefulClosure { node: lambda[0] }));
     }
 

@@ -2,6 +2,7 @@
 //! backends read this tree; every node carries a stable `NodeId` used as the source-map key.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 /// Stable identifier for a Core node (the source-map / sync anchor key).
 pub type NodeId = u32;
@@ -66,8 +67,9 @@ pub enum Core {
     Var(NodeId, String),
     BinOp(NodeId, BinOp, Box<Core>, Box<Core>),
     If(NodeId, Box<Core>, Box<Core>, Box<Core>),
-    /// n-ary abstraction `|p0, p1, ...| body`.
-    Lambda(NodeId, Vec<String>, Box<Core>),
+    /// n-ary abstraction `|p0, p1, ...| body`. A closure the reference interpreter makes shares both
+    /// parts, so making one copies nothing. `Arc`, as a `Core` may be built on one thread and run on another.
+    Lambda(NodeId, Arc<[String]>, Arc<Core>),
     /// n-ary application `callee(a0, a1, ...)`.
     Apply(NodeId, Box<Core>, Vec<Core>),
     /// Non-recursive binding: `let name = value in body`. `mutable` drives backend lowering
@@ -247,7 +249,7 @@ impl Core {
             Core::Seq(id, ..) => Core::Seq(*id, Box::new(next()), Box::new(next())),
             Core::While(id, ..) => Core::While(*id, Box::new(next()), Box::new(next())),
             Core::If(id, ..) => Core::If(*id, Box::new(next()), Box::new(next()), Box::new(next())),
-            Core::Lambda(id, params, _) => Core::Lambda(*id, params.clone(), Box::new(next())),
+            Core::Lambda(id, params, _) => Core::Lambda(*id, params.clone(), Arc::new(next())),
             Core::Assign(id, name, _) => Core::Assign(*id, name.clone(), Box::new(next())),
             Core::Demand(id, shape, _) => Core::Demand(*id, shape.clone(), Box::new(next())),
             Core::Apply(id, _, args) => {
@@ -286,7 +288,8 @@ impl Core {
                 f(t);
                 f(e);
             }
-            Core::Lambda(_, _, body) | Core::Assign(_, _, body) | Core::Demand(_, _, body) => f(body),
+            Core::Lambda(_, _, body) => f(body),
+            Core::Assign(_, _, body) | Core::Demand(_, _, body) => f(body),
             Core::Apply(_, callee, args) => {
                 f(callee);
                 for a in args {
@@ -319,7 +322,8 @@ impl Core {
                 f(t);
                 f(e);
             }
-            Core::Lambda(_, _, body) | Core::Assign(_, _, body) | Core::Demand(_, _, body) => f(body),
+            Core::Lambda(_, _, body) => f(Arc::make_mut(body)),
+            Core::Assign(_, _, body) | Core::Demand(_, _, body) => f(body),
             Core::Apply(_, callee, args) => {
                 f(callee);
                 args.iter_mut().for_each(f);
@@ -371,7 +375,13 @@ fn take_core_children(n: &mut Core, stack: &mut Vec<Core>) {
             stack.push(*std::mem::replace(b, Box::new(Core::Nat(0, 0))));
             stack.push(*std::mem::replace(c, Box::new(Core::Nat(0, 0))));
         }
-        Core::Lambda(_, _, b) | Core::Assign(_, _, b) | Core::Demand(_, _, b) => {
+        // A body a closure or another copy of the tree still shares is theirs to take apart.
+        Core::Lambda(_, _, b) => {
+            if let Some(b) = Arc::get_mut(b) {
+                stack.push(std::mem::replace(b, Core::Nat(0, 0)));
+            }
+        }
+        Core::Assign(_, _, b) | Core::Demand(_, _, b) => {
             stack.push(*std::mem::replace(b, Box::new(Core::Nat(0, 0))));
         }
         Core::Apply(_, f, args) => {
@@ -498,6 +508,23 @@ mod tests {
         assert!(!plain.holds_demand());
         assert_eq!(ids(&plain), ids(&core));
         assert!(matches!(plain.without_demands(), Cow::Borrowed(_)), "a tree with none is lent back");
+    }
+
+    /// Lambdas nested to any depth are dropped on a small stack. No source program nests them so deep, but a
+    /// `Core` built by hand can.
+    #[test]
+    fn nested_lambdas_drop_on_a_small_stack() {
+        std::thread::Builder::new()
+            .stack_size(128 * 1024)
+            .spawn(|| {
+                let mut core = Core::Unit(0);
+                for id in 1..100_000 {
+                    core = Core::Lambda(id, Arc::new([]), Arc::new(core));
+                }
+            })
+            .expect("spawns")
+            .join()
+            .expect("drops without overflowing");
     }
 
     /// A statement spine of any length is copied on a small stack.

@@ -8537,7 +8537,7 @@ mod signed_core {
         }
 
         pub fn lam(&self, params: &[&str], body: Core) -> Core {
-            Core::Lambda(self.fresh(), params.iter().map(|s| (*s).to_string()).collect(), Box::new(body))
+            Core::Lambda(self.fresh(), params.iter().map(|s| (*s).to_string()).collect(), std::sync::Arc::new(body))
         }
 
         pub fn list_of(&self, elems: Vec<Core>) -> Core {

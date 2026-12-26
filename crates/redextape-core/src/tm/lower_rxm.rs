@@ -294,7 +294,8 @@ fn reject_fn_value(body: &Core, fname: &str) -> Result<(), LowerError> {
                 walk(a, fname).or_else(|| walk(b, fname))
             }
             Core::If(_, a, b, d) => walk(a, fname).or_else(|| walk(b, fname)).or_else(|| walk(d, fname)),
-            Core::Lambda(_, _, b) | Core::Assign(_, _, b) | Core::Demand(_, _, b) => walk(b, fname),
+            Core::Lambda(_, _, b) => walk(b, fname),
+            Core::Assign(_, _, b) | Core::Demand(_, _, b) => walk(b, fname),
             Core::Let { value, body, .. } | Core::LetRec { value, body, .. } => {
                 walk(value, fname).or_else(|| walk(body, fname))
             }
@@ -523,7 +524,7 @@ fn lower_inner(ctx: &mut Ctx, core: &Core, dst: Reg) -> Result<(), LowerError> {
                         what: format!("group binding `{name}` is not a function"),
                     });
                 };
-                group.push((name.as_str(), params.as_slice(), fn_body));
+                group.push((name.as_str(), &**params, fn_body));
             }
             // EVERY member's name must be call-only in the body, not just the first: a member reached
             // as a bare value is a function-as-a-value use this first-order backend cannot represent.
@@ -639,9 +640,8 @@ mod tests {
                 stack.push(b);
                 stack.push(c);
             }
-            Core::Lambda(_, _, b) | Core::Assign(_, _, b) | Core::Demand(_, _, b) => {
-                stack.push(b);
-            }
+            Core::Lambda(_, _, b) => stack.push(b),
+            Core::Assign(_, _, b) | Core::Demand(_, _, b) => stack.push(b),
             Core::Apply(_, f, args) => {
                 stack.push(f);
                 stack.extend(args.iter());
@@ -930,7 +930,8 @@ mod tests {
     fn a_group_binding_that_is_not_a_function_names_itself() {
         use crate::core::NodeGen;
         let mut g = NodeGen::default();
-        let lam = Core::Lambda(g.fresh(), vec!["x".into()], Box::new(Core::Var(g.fresh(), "x".into())));
+        let lam =
+            Core::Lambda(g.fresh(), vec!["x".into()].into(), std::sync::Arc::new(Core::Var(g.fresh(), "x".into())));
         let group = Core::LetRecGroup(
             g.fresh(),
             vec![("f".to_string(), lam), ("g".to_string(), Core::Nat(g.fresh(), 1))],

@@ -6,6 +6,7 @@ use crate::escape::write_code_with;
 use crate::ty::{NamedLayout, Ty, UnfoldError, Unfolder};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// The environment is a cons-list of `name -> mutable slot` frames; closures capture it by `Rc`.
 pub type Env = Option<Rc<Frame>>;
@@ -39,8 +40,10 @@ pub enum Value {
     Nil,
     Cons(Rc<Value>, Rc<Value>),
     Closure {
-        params: Vec<String>,
-        body: Rc<Core>,
+        /// The `Core::Lambda`'s own, as `body` is: neither making a closure nor reading one out of a
+        /// variable copies a name or a node.
+        params: Arc<[String]>,
+        body: Arc<Core>,
         env: Env,
     },
     Builtin(Builtin),
@@ -173,10 +176,15 @@ impl Drop for Value {
     fn drop(&mut self) {
         let mut stack: Vec<Value> = Vec::new();
         take_owned_value_children(self, &mut stack);
-        while let Some(mut v) = stack.pop() {
-            take_owned_value_children(&mut v, &mut stack);
-            // `v` is now a childless cell (or a leaf), so its re-entrant drop here is shallow.
-        }
+        drain_values(stack);
+    }
+}
+
+/// Take apart every value on `stack`, and whatever each one alone holds, without recursing.
+fn drain_values(mut stack: Vec<Value>) {
+    while let Some(mut v) = stack.pop() {
+        take_owned_value_children(&mut v, &mut stack);
+        // `v` is now a childless cell (or a leaf), so its re-entrant drop here is shallow.
     }
 }
 
@@ -184,9 +192,10 @@ impl Drop for Value {
 /// holds into `stack`. Shared cells (`Rc` strong count > 1) stay alive via their other owners, so we
 /// must not descend into them — `Rc::try_unwrap` only yields the inner `Value` when we were the last
 /// owner. This is what keeps a `Box` holding a deep list from stack-overflowing on drop: the list
-/// gets unlinked into the same iterative worklist a bare `Cons` spine would use. `Closure`'s `body`
-/// (`Rc<Core>`, torn down by `Core`'s own iterative Drop) and `env` (a depth-bounded `Frame` chain)
-/// need no special handling and drop normally after this returns.
+/// gets unlinked into the same iterative worklist a bare `Cons` spine would use. A `Closure`'s `env`
+/// goes the same way, by `take_owned_frame_values`: a loop can chain closures through their
+/// environments as long as it can build a list. Its `body` (`Arc<Core>`, torn down by `Core`'s own
+/// iterative Drop) needs no special handling and drops normally after this returns.
 fn take_owned_value_children(v: &mut Value, stack: &mut Vec<Value>) {
     match v {
         Value::Cons(h, t) => {
@@ -203,7 +212,50 @@ fn take_owned_value_children(v: &mut Value, stack: &mut Vec<Value>) {
                 stack.push(inner.into_inner());
             }
         }
+        Value::Closure { env, .. } => {
+            if let Some(mut frame) = env.take()
+                && let Some(frame) = Rc::get_mut(&mut frame)
+            {
+                take_owned_frame_values(frame, stack);
+            }
+        }
         _ => {}
+    }
+}
+
+/// Iterative, as `Value`'s is: a frame's slot can hold a closure whose environment is another frame,
+/// and a loop makes that chain as long as its step budget allows.
+impl Drop for Frame {
+    fn drop(&mut self) {
+        let mut stack: Vec<Value> = Vec::new();
+        take_owned_frame_values(self, &mut stack);
+        drain_values(stack);
+    }
+}
+
+/// Move onto `stack` the slot value of `frame`, and of each frame up its parent chain that nothing
+/// else holds, unlinking those parents. A shared frame is left to its other owners, as
+/// `take_owned_value_children` leaves a shared cell. What stays behind is a frame whose own drop is
+/// shallow.
+fn take_owned_frame_values(frame: &mut Frame, stack: &mut Vec<Value>) {
+    take_slot_value(&frame.slot, stack);
+    let mut next = frame.parent.take();
+    while let Some(mut parent) = next {
+        let Some(parent) = Rc::get_mut(&mut parent) else { break };
+        take_slot_value(&parent.slot, stack);
+        next = parent.parent.take();
+    }
+}
+
+/// Take the value out of the slot of a frame that is going away, though the slot may have another
+/// owner: a slot is read only through its one frame, and the evaluator's records of slots, which only
+/// ever clear them, would otherwise keep the value until the run ends. `try_borrow_mut` because a
+/// drop must not panic.
+fn take_slot_value(slot: &RefCell<Value>, stack: &mut Vec<Value>) {
+    if let Ok(mut value) = slot.try_borrow_mut()
+        && matches!(*value, Value::Cons(..) | Value::Box(_) | Value::Closure { .. })
+    {
+        stack.push(std::mem::replace(&mut *value, Value::Unit));
     }
 }
 
@@ -888,6 +940,56 @@ mod tests {
             .expect("spawn a small-stack thread")
             .join()
             .expect("`observable` on a long list must not overflow its stack");
+    }
+
+    /// A closure holding `inner` in its environment, under `parent`: one link of the chain a loop
+    /// builds with `f = wrap(f)`.
+    fn closure_over(inner: Value, parent: Env) -> Value {
+        let frame = Frame { name: "g".into(), slot: Rc::new(RefCell::new(inner)), parent };
+        Value::Closure {
+            params: vec!["x".to_string()].into(),
+            body: Arc::new(Core::Unit(0)),
+            env: Some(Rc::new(frame)),
+        }
+    }
+
+    /// A program can chain closures through their environments as far as it can grow a list, so the
+    /// chain is dropped link by link, whether the next closure sits in the slot itself, in a list or a
+    /// box there, or in a frame further up. A long chain of frames goes the same way.
+    #[test]
+    fn a_long_chain_of_closures_drops_on_a_small_stack() {
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(|| {
+                let (mut direct, mut listed, mut boxed) = (Value::Unit, Value::Nil, Value::Unit);
+                let (mut outer, mut above) = (Value::Unit, None);
+                for _ in 0..100_000 {
+                    direct = closure_over(direct, None);
+                    listed = closure_over(Value::Cons(Rc::new(listed), Rc::new(Value::Nil)), None);
+                    boxed = closure_over(Value::Box(Rc::new(RefCell::new(boxed))), None);
+                    let slot = Rc::new(RefCell::new(outer));
+                    outer = closure_over(Value::Nat(1), Some(Rc::new(Frame { name: "g".into(), slot, parent: None })));
+                    let slot = Rc::new(RefCell::new(Value::Nat(1)));
+                    above = Some(Rc::new(Frame { name: "f".into(), slot, parent: above }));
+                }
+            })
+            .expect("spawn a small-stack thread")
+            .join()
+            .expect("dropping a long chain of closures must not overflow its stack");
+    }
+
+    /// Only what a dropped closure alone holds is taken apart: an environment another closure shares
+    /// keeps its values.
+    #[test]
+    fn dropping_a_closure_leaves_a_shared_environment_whole() {
+        let outer = closure_over(Value::list_of_nats(&[1, 2]), None);
+        let Value::Closure { env, .. } = &outer else { panic!("a closure") };
+        let (kept, dropped) = (closure_over(Value::list_of_nats(&[3]), env.clone()), outer.clone());
+        drop((outer, dropped));
+        let Value::Closure { env: Some(frame), .. } = &kept else { panic!("a closure") };
+        assert_eq!(*frame.slot.borrow(), Value::list_of_nats(&[3]));
+        let parent = frame.parent.as_ref().expect("the shared frame");
+        assert_eq!(*parent.slot.borrow(), Value::list_of_nats(&[1, 2]));
     }
 
     fn typed(v: &Value, ty: &Ty) -> String {

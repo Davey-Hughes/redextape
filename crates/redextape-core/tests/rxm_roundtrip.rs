@@ -563,7 +563,7 @@ mod signed_parity {
     }
 
     fn lam(g: &mut NodeGen, params: &[&str], body: Core) -> Core {
-        Core::Lambda(g.fresh(), params.iter().map(|s| (*s).to_string()).collect(), Box::new(body))
+        Core::Lambda(g.fresh(), params.iter().map(|s| (*s).to_string()).collect(), std::sync::Arc::new(body))
     }
 
     fn assert_value_parity(core: &Core, ty: &Ty, want_tag: WordTag, label: &str) {

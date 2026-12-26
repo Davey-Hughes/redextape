@@ -76,7 +76,7 @@ pub enum RunStatus {
 /// this state from a small-in-memory, logically enormous fixture, the one `redextape-cli`'s `run.rs` tests use.
 ///
 /// `text` IS `format_value_capped` OUTPUT, AND `Value` ITSELF CANNOT CROSS. `Value::Closure { params,
-/// body: Rc<Core>, env: Env }` carries an environment and a Core subtree; it has no serde derive and
+/// body: Arc<Core>, env: Env }` carries an environment and a Core subtree; it has no serde derive and
 /// should not acquire one. That is a property of the type, not a convenience.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

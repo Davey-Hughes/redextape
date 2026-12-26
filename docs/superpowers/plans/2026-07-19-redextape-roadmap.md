@@ -62166,3 +62166,85 @@ With the set and the index for every binder and none compared, the first row too
   tried in the app.
 - **A `let mut` block that cannot fault still lowers to a large term:** at 600 lines `emit` does not finish within
   4 GB, here or on `main`.
+
+#### THE INTERPRETER SHARES A CLOSURE'S BODY, AND A LONG CHAIN OR A CYCLE OF CLOSURES IS FREED (2026-12-24 to 2026-12-26 UTC, branch `reference-closures-and-lookup`, branched from `main` at `233782be`, rebased onto `7da53b07`)
+
+Two native stack overflows, a leak and three costs in the reference interpreter, from one external set of patches and its
+review. No answer, fault, message or step count changes for a program that ran before.
+
+##### WHAT LANDED
+
+- **Dropping a chain of closures.** A closure's environment is a frame, the frame's slot holds a value, and that can be
+  another closure, so `f = wrap(f)` in a loop built a chain that recursive drop glue took apart: 150,000 turns aborted
+  `run --backend reference` when the run ended. `Value`'s and `Frame`'s `Drop` now use one worklist, which takes the
+  value and the parent out of each frame nothing else holds.
+- **A lambda's body is shared.** The evaluator deep-cloned the body for each closure, with a recursive `clone`. A string
+  is one level a character, so `let f = || "aaa…";` with 40,000 characters aborted as soon as `f` was made.
+  `Core::Lambda` now holds its names and its body in an `Arc` each, and a closure takes a reference to both.
+- **Why in `Core`.** The branch first kept one copy of each body in the evaluator, keyed by the node's address. A lambda
+  inside another was copied again out of the outer one's copy: a string of 10,000 characters inside 100 closures peaked
+  at 146,402 KB, where main took 4,771. A short program also paid for a copy of each lambda it ran once. It is an `Arc`
+  and not an `Rc` because tests build a `Core` on one thread and run it on another. The passes that rewrite a tree in
+  place reach the body through `Arc::make_mut`, and all run on a tree just built, so nothing is copied.
+- **Cycles.** Assigning a closure to a variable it can see links the variable's slot to its own frame, which `Rc` never
+  frees. The evaluator records each slot given a closure, a list or a box, and clears them when the run ends, as it did
+  those of `fn` bindings. The record drops the slots whose frame is gone each time it doubles.
+- **An assigned local is freed on return.** That record holds the slot, so a list built in a local at first outlived its
+  call: 60 calls that each build 4,000 items peaked at 26,259 KB. A frame that is dropped now empties its slot whoever
+  else holds it, which is sound because a slot is read only through its one frame.
+- **Lookup.** `find_slot` borrows its way up the frames, where it cloned an `Rc` for each. Reading a function out of a
+  variable no longer copies its parameter names, which every call did. The search is still linear in the bindings in
+  scope.
+- **The guide** names `(-9223372036854775808) % -1`, whose remainder would be 0, as an overflow. The interpreter, rxm, the
+  symbolic machine and native code say `integer overflow`. The binary and unary machines say that a number the machine
+  stores is too large, and λ refuses the program before the run.
+
+##### FIGURES
+
+At `462fd122`, base then branch. Instructions are `perf stat`'s, user mode, on a release build, and a named program's
+include compiling it.
+
+| Program | Base | Branch |
+|---|---|---|
+| 300 random programs, a pass | 114.9 M | 55.2 M |
+| the site's 36 examples, a pass | 6.26 M | 3.23 M |
+| `fib(24)` | 462.5 M | 329.1 M |
+| a loop reading a variable declared before 650 others | 4,466 M | 2,273 M |
+| 200,000 closures of 200 statements, one `run` | 18.6 s | 0.06 s |
+| 150,000 nested closures, peak | 45,121 KB | 17,728 KB |
+| 60 calls that each build a list of 4,000, peak | 442 KB | 445 KB |
+| a 10,000-character string inside 100 closures, peak | 4,771 KB | 15 KB |
+| native stack at the depth limit, release, two programs | 403 and 423 KiB | 711 and 727 KiB |
+| the same, debug | 4,046 and 4,457 KiB | 4,014 and 4,437 KiB |
+
+##### COMPARED WITH THE BASE
+
+- `run --backend reference` gives the same exit code, output and errors on 27,277 inputs: the examples, 10,041 programs
+  and program-like strings from the repo, 14,200 generated ones and 3,000 of `redextape-test-support`'s. So do 1,952 rxML
+  inputs with `--ml-currying all-at-once`. The step count is the same in all 16,952 programs it was compared in.
+- 5,293 of the 17,178 programs that ran on both left memory behind on the base, and none on the branch.
+- What the other backends emit is the same, refusals included, on the examples and 3,081 generated programs: λ, rxm, CLIF,
+  x86-64, arm64 and LLVM, as built and optimized, the symbolic machine for programs under 4,000 rxm instructions, and the
+  unary and binary machines under 400. So is what the `emit` command writes, on 449 programs for λ, rxm and the
+  symbolic machine and on 174 of them for the unary and binary machines. Native code was compared as text and not run.
+
+##### GATE
+
+- On the branch rebased onto `7da53b07`, `scripts/check-scoped.sh origin/main..HEAD`, `scripts/check-all.sh --llvm-only`,
+  `scripts/check-all.sh --browser-only` and, with the wasm packages rebuilt, `pnpm run typecheck` and every Node and
+  Chromium web test pass. The rest is CI's.
+- Twenty deliberate breaks of the interpreter and of the shared bodies, one at a time, each failed a test.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **Assigning several lists in turn.** The record of assigned slots makes a loop that assigns three list variables in
+  turn cost 5 to 6% more instructions than on the base. Looking for the slot among the last four recorded brings
+  that to about 2%, not to nothing, so it was left.
+- **The stack at the depth limit.** In a release build `Evaluator::eval_inner`'s frame is 920 bytes where it was 472.
+  Holding the names as `Arc<Vec<String>>`, one pointer and not two, would bring it to 776, for one more step to reach a
+  name. Keeping each helper out of line saved little or moved the bytes to another frame. The rest is not explained. No
+  host is near the limit: the command line has 8 MiB, and the wasm package gives the depth error at the same least Node
+  stack as before, 122 KB. No test measures it.
+- **A cycle through a box's own cell** is not cleared. Only `$box_set` closes one, only `defunc`'s output calls it, and
+  only tests run that on the interpreter.
+- **Lookup by name.** Resolving names to slots before the run would make a read constant. It is a larger change.

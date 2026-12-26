@@ -37,6 +37,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::core::{Core, MAX_NODE_ID, NodeId};
 use crate::prelude::BUILTIN_NAMES;
@@ -234,7 +235,7 @@ impl Renamer {
                 Core::Apply(*id, Box::new(f), args)
             }
             Core::Lambda(id, params, body) => {
-                let params: Vec<String> = params
+                let params = params
                     .iter()
                     .map(|p| {
                         let s = self.spell(p);
@@ -242,7 +243,7 @@ impl Renamer {
                         s
                     })
                     .collect();
-                Core::Lambda(*id, params, Box::new(self.walk(body, scope)))
+                Core::Lambda(*id, params, Arc::new(self.walk(body, scope)))
             }
             Core::Let { id, name, mutable, value, body } => {
                 let value = self.walk(value, scope);
@@ -531,7 +532,7 @@ impl<'a> Scan<'a> {
                     },
                 );
                 self.stack.push(*id);
-                for p in params {
+                for p in params.iter() {
                     self.an.binders.insert(p, Binder::Param { depth: depth + 1 });
                     self.an.names.insert(p);
                 }
@@ -1162,7 +1163,7 @@ impl<'a, 'b> Kc<'a, 'b> {
         // the name to blame, so `in_order` has to count the same for a body walked late.
         let id = self.id(k.lam)?;
         let body = body.unwrap_or(Ok(Core::Unit(id)))?;
-        Ok((pre, Core::Lambda(id, l.params.to_vec(), Box::new(body))))
+        Ok((pre, Core::Lambda(id, l.params.into(), Arc::new(body))))
     }
 
     /// Leave the body of the output lambda `lambda` for `in_order` to walk.
@@ -1193,7 +1194,7 @@ impl<'a, 'b> Kc<'a, 'b> {
             if let Core::Lambda(id, _, body) = node
                 && let Some(late) = self.late_bodies.remove(id)
             {
-                **body = late;
+                *Arc::make_mut(body) = late;
             }
             node.for_each_child_mut(&mut |c| stack.push(c));
         }
@@ -1339,7 +1340,7 @@ impl<'a, 'b> Kc<'a, 'b> {
             inner = inner.with(p, Abs::Rt(Atom::Var(p.clone())));
         }
         let body = self.val(body, &inner)?;
-        Ok(Core::Lambda(self.id(lam)?, params.to_vec(), Box::new(body)))
+        Ok(Core::Lambda(self.id(lam)?, params.into(), Arc::new(body)))
     }
 
     #[inline(never)]
@@ -1773,7 +1774,7 @@ impl<'a, 'b> Kc<'a, 'b> {
                 let (params, body) = self.defs[ix].out.take().ok_or(Stop::GiveUp)?;
                 let lam_id = self.id(lam)?;
                 binder.get_or_insert(src_binder);
-                bindings.push((self.defs[ix].name.clone(), Core::Lambda(lam_id, params, Box::new(body))));
+                bindings.push((self.defs[ix].name.clone(), Core::Lambda(lam_id, params.into(), Arc::new(body))));
             }
             let id = self.id(binder.unwrap_or(0))?;
             acc = if bindings.len() == 1 {
@@ -1907,7 +1908,7 @@ mod tests {
             };
             for (name, value) in bound {
                 if let Core::Lambda(_, params, _) = value {
-                    out.push((name.clone(), params.clone()));
+                    out.push((name.clone(), params.to_vec()));
                 }
             }
         });

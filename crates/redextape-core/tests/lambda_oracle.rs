@@ -15,6 +15,7 @@ use redextape_core::ty::Ty;
 use redextape_core::value::Value;
 use redextape_core::{RunError, run};
 use std::cell::RefCell;
+use std::sync::Arc;
 
 /// Every program the reference runs to a value, the lambda backend must run to a normal form that
 /// decodes (guided by that value's type) to the SAME value.
@@ -88,7 +89,7 @@ impl CoreBuilder {
     }
 
     fn lam(&self, params: &[&str], body: Core) -> Core {
-        Core::Lambda(self.fresh(), params.iter().map(|s| (*s).to_string()).collect(), Box::new(body))
+        Core::Lambda(self.fresh(), params.iter().map(|s| (*s).to_string()).collect(), Arc::new(body))
     }
 
     fn list_of(&self, elems: Vec<Core>) -> Core {

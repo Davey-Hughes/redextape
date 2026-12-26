@@ -74,6 +74,7 @@ use crate::typeck::{NodeTypes, TypedSite, node_types_and_defs};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::Range;
+use std::sync::Arc;
 
 /// The text a bare `assert(c)` faults with. It does not quote `c`: the backends carry a message, not
 /// the source, and a front-end's printing of `c` would put one spelling into every backend's output.
@@ -486,7 +487,7 @@ fn path_at(g: &mut Lower<'_>, tag: u64, fields: usize, path: Span, spans: &mut V
         list = Core::Apply(cell, Box::new(cons), vec![field, list]);
     }
     let body = variant_at(g, tag, path, list, spans);
-    Core::Lambda(id, params, Box::new(body))
+    Core::Lambda(id, params.into(), Arc::new(body))
 }
 
 /// `callee(args)` at `span`. A variant called with its fields builds its value in place: no function is made only to
@@ -2815,7 +2816,7 @@ fn lower_fn_run_at(g: &mut Lower<'_>, run: &[Stmt], acc: Core, spans: &mut Vec<(
                     let lam_id = g.fresh();
                     let (names, body) =
                         params_at(g, params, |g, spans| lower_fn_body_at(g, lam_id, body, *span, spans), spans);
-                    let lam = Core::Lambda(lam_id, names, Box::new(body));
+                    let lam = Core::Lambda(lam_id, names.into(), Arc::new(body));
                     spans.push((lam_id, *span));
                     let id = g.fresh();
                     spans.push((id, *span));
@@ -2850,7 +2851,7 @@ fn lower_fn_run_at(g: &mut Lower<'_>, run: &[Stmt], acc: Core, spans: &mut Vec<(
                         let lam_id = g.fresh();
                         let (names, body) =
                             params_at(g, params, |g, spans| lower_fn_body_at(g, lam_id, body, *span, spans), spans);
-                        let lam = Core::Lambda(lam_id, names, Box::new(body));
+                        let lam = Core::Lambda(lam_id, names.into(), Arc::new(body));
                         spans.push((lam_id, *span));
                         bindings.push((name.clone(), lam));
                     }
@@ -3391,7 +3392,7 @@ fn pair_part_at(g: &mut Lower<'_>, name: &str, at: Span, spans: &mut Vec<(NodeId
     let id = mint(g, at, spans);
     let pair = var_at(g, "$pair", at, spans);
     let index = u64::from(crate::typeck::pair_part(name) == Some(false));
-    Core::Lambda(id, vec!["$pair".to_string()], Box::new(project_at(g, pair, index, at, spans)))
+    Core::Lambda(id, vec!["$pair".to_string()].into(), Arc::new(project_at(g, pair, index, at, spans)))
 }
 
 /// `f(arg)` for a `$` function `f`, both nodes at `at`.
@@ -3774,7 +3775,7 @@ fn lower_expr_at(g: &mut Lower<'_>, expr: &Expr, spans: &mut Vec<(NodeId, Span)>
                 },
                 spans,
             );
-            Core::Lambda(id, names, Box::new(inner))
+            Core::Lambda(id, names.into(), Arc::new(inner))
         }
         Expr::Qualified { ty, variant, span, .. } => match variant_of(ty, variant) {
             Some((tag, fields)) => path_at(g, tag, fields, *span, spans),
@@ -4066,7 +4067,7 @@ fn name_library_calls(core: &mut Core, spans: &[(NodeId, Span)], types: &NodeTyp
             }
             Core::Lambda(_, params, body) => {
                 let inner = bind(&mut chain, scope, params.iter(), library);
-                work.push((body, inner));
+                work.push((Arc::make_mut(body), inner));
             }
             Core::Assign(_, _, value) | Core::Demand(_, _, value) => work.push((value, scope)),
             Core::Apply(_, callee, args) => {
@@ -4207,7 +4208,8 @@ fn push_children_mut<'a>(node: &'a mut Core, work: &mut Vec<&'a mut Core>) {
             work.push(t);
             work.push(e);
         }
-        Core::Lambda(_, _, body) | Core::Assign(_, _, body) | Core::Demand(_, _, body) => work.push(body),
+        Core::Lambda(_, _, body) => work.push(Arc::make_mut(body)),
+        Core::Assign(_, _, body) | Core::Demand(_, _, body) => work.push(body),
         Core::Apply(_, callee, args) => {
             work.push(callee);
             work.extend(args.iter_mut());
@@ -4477,7 +4479,7 @@ impl EqLowering<'_> {
 
     /// Put the helper at `index`'s body in place, its nodes those minted since `first`.
     fn fill_helper(&mut self, index: usize, first: usize, lam_id: NodeId, body: Core) {
-        let lambda = Core::Lambda(lam_id, vec!["$xs".to_string(), "$ys".to_string()], Box::new(body));
+        let lambda = Core::Lambda(lam_id, vec!["$xs".to_string(), "$ys".to_string()].into(), Arc::new(body));
         let end = self.spans.len();
         let helper = &mut self.helpers[index];
         helper.lambda = lambda;
@@ -4605,7 +4607,7 @@ impl EqLowering<'_> {
         let on_heads = Core::If(self.fresh(), Box::new(heads), Box::new(rest), Box::new(differ));
         let x_longer = Core::If(self.fresh(), Box::new(y_empty_too), Box::new(y_longer), Box::new(on_heads));
         let body = Core::If(self.fresh(), Box::new(x_empty), Box::new(y_empty), Box::new(x_longer));
-        let lambda = Core::Lambda(lam_id, vec!["$xs".to_string(), "$ys".to_string()], Box::new(body));
+        let lambda = Core::Lambda(lam_id, vec!["$xs".to_string(), "$ys".to_string()].into(), Arc::new(body));
         self.helpers.push(Helper { name, lambda, site: self.span, spans: first..self.spans.len() });
         index
     }
@@ -4631,7 +4633,7 @@ impl EqLowering<'_> {
             Some(body) => body,
             None => Core::Bool(self.fresh(), true),
         };
-        let lambda = Core::Lambda(lam_id, vec!["$xs".to_string(), "$ys".to_string()], Box::new(body));
+        let lambda = Core::Lambda(lam_id, vec!["$xs".to_string(), "$ys".to_string()].into(), Arc::new(body));
         self.helpers.push(Helper { name, lambda, site: self.span, spans: first..self.spans.len() });
         index
     }
@@ -4776,7 +4778,7 @@ impl EqLowering<'_> {
         let with_rev = self.let_mut("$rev", nil, rest);
         let xs = self.var("$xs");
         let body = self.let_mut("$rest", xs, with_rev);
-        let lambda = Core::Lambda(lam_id, vec!["$xs".to_string(), "$ys".to_string()], Box::new(body));
+        let lambda = Core::Lambda(lam_id, vec!["$xs".to_string(), "$ys".to_string()].into(), Arc::new(body));
         self.helpers.push(Helper { name, lambda, site: self.span, spans: first..self.spans.len() });
         index
     }
@@ -4846,7 +4848,7 @@ impl EqLowering<'_> {
         let with_y = self.let_mut("$y", ys, rest);
         let xs = self.var("$xs");
         let body = self.let_mut("$x", xs, with_y);
-        let lambda = Core::Lambda(lam_id, vec!["$xs".to_string(), "$ys".to_string()], Box::new(body));
+        let lambda = Core::Lambda(lam_id, vec!["$xs".to_string(), "$ys".to_string()].into(), Arc::new(body));
         self.helpers.push(Helper { name, lambda, site: self.span, spans: first..self.spans.len() });
         index
     }
@@ -6434,7 +6436,7 @@ mod tests {
         let Core::LetRec { name, value, body, .. } = &c else { panic!("expected a LetRec at the root, got {c:?}") };
         assert_eq!(name, "$eq0");
         let Core::Lambda(_, params, helper) = value.as_ref() else { panic!("expected a Lambda, got {value:?}") };
-        assert_eq!(params, &["$xs".to_string(), "$ys".to_string()]);
+        assert_eq!(**params, ["$xs", "$ys"]);
         let bare =
             count(helper, &|n| matches!(n, Core::Var(_, v) if matches!(v.as_str(), "head" | "tail" | "is_empty")));
         assert_eq!(bare, 0, "the helper must call only `$` names: {helper:?}");
@@ -6850,7 +6852,7 @@ mod tests {
         };
         assert_eq!(name, "$cat0");
         let Core::Lambda(_, params, _) = value.as_ref() else { panic!("expected a Lambda, got {value:?}") };
-        assert_eq!(params, &["$xs".to_string(), "$ys".to_string()]);
+        assert_eq!(**params, ["$xs", "$ys"]);
         let Core::Apply(id, callee, args) = body.as_ref() else { panic!("expected the call, got {body:?}") };
         assert!(matches!(callee.as_ref(), Core::Var(_, f) if f == "$cat0"), "{callee:?}");
         assert_eq!(args.len(), 2);

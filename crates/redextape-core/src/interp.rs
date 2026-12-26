@@ -7,6 +7,7 @@ use crate::prelude::runtime_env;
 use crate::value::{Builtin, Env, Frame, Value};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Default step budget for `eval` — high enough for the demo suite, low enough to fail fast in
 /// tests instead of hanging. (§6.4 makes caps first-class; this is the interpreter's own guard.)
@@ -59,20 +60,28 @@ pub fn eval(core: &Core) -> EResult {
 /// `DEFAULT_BUDGET`) as the step cap — raising `budget` avoids that particular failure but not the
 /// fixed `MAX_EVAL_DEPTH` recursion guard, which every call shares regardless of budget.
 pub fn eval_with_budget(core: &Core, budget: u64) -> EResult {
+    let env = root_env();
+    let mut ev = Evaluator::new(budget);
+    let result = ev.eval(core, &env);
+    // Break the `Frame -> slot -> Closure -> env -> Frame` reference cycles that recursive
+    // bindings create, and those an assignment closed, so the environment frames this run
+    // allocated are reclaimed when `env` and `ev` drop (Rc has no cycle collector). A cycle closed
+    // through a box's own cell stays: only `$box_set` closes one, and only `defunc`'s output, which
+    // tests alone run here, calls it. Evaluation has finished, so no slot is borrowed, and the
+    // result value (never re-applied) is unaffected.
+    for slot in ev.letrec_slots.iter().chain(&ev.assigned_slots) {
+        drop(slot.replace(Value::Unit));
+    }
+    result
+}
+
+/// The environment a program starts in: the built-in functions.
+fn root_env() -> Env {
     let mut env: Env = None;
     for (name, value) in runtime_env() {
         env = Some(Rc::new(Frame { name, slot: Rc::new(RefCell::new(value)), parent: env }));
     }
-    let mut ev = Evaluator { steps: 0, budget, depth: 0, letrec_slots: Vec::new() };
-    let result = ev.eval(core, &env);
-    // Break the `Frame -> slot -> Closure -> env -> Frame` reference cycles that recursive
-    // bindings create, so every environment frame this run allocated is reclaimed when `env` and
-    // `ev` drop (Rc has no cycle collector). Evaluation has finished, so no slot is borrowed, and
-    // the result value (never re-applied) is unaffected.
-    for slot in &ev.letrec_slots {
-        *slot.borrow_mut() = Value::Unit;
-    }
-    result
+    env
 }
 
 struct Evaluator {
@@ -80,9 +89,45 @@ struct Evaluator {
     budget: u64,
     depth: u32,
     letrec_slots: Vec<Rc<RefCell<Value>>>,
+    /// Slots an assignment stored a closure, a list or a box in. Such a value can hold a closure whose
+    /// environment reaches the slot's own frame, as after `f = |x| f(x)`, which is a cycle only clearing
+    /// the slot breaks. A slot can be here more than once until `note_assigned` next prunes.
+    assigned_slots: Vec<Rc<RefCell<Value>>>,
+    /// The length of `assigned_slots` at which `note_assigned` prunes it.
+    prune_at: usize,
 }
 
+/// The fewest slots `Evaluator::note_assigned` lets gather before it prunes them.
+const MIN_PRUNE_AT: usize = 64;
+
 impl Evaluator {
+    fn new(budget: u64) -> Self {
+        Evaluator {
+            steps: 0,
+            budget,
+            depth: 0,
+            letrec_slots: Vec::new(),
+            assigned_slots: Vec::new(),
+            prune_at: MIN_PRUNE_AT,
+        }
+    }
+
+    /// Record `slot` for clearing when the run ends. The record is pruned each time it doubles, so a
+    /// long run does not keep every slot it ever assigned: a slot only the record holds has lost its
+    /// frame, which took the value with it, so nothing is left there to clear.
+    fn note_assigned(&mut self, slot: &Rc<RefCell<Value>>) {
+        if self.assigned_slots.last().is_some_and(|last| Rc::ptr_eq(last, slot)) {
+            return;
+        }
+        self.assigned_slots.push(Rc::clone(slot));
+        if self.assigned_slots.len() >= self.prune_at {
+            self.assigned_slots.sort_unstable_by_key(Rc::as_ptr);
+            self.assigned_slots.dedup_by(|a, b| Rc::ptr_eq(a, b));
+            self.assigned_slots.retain(|slot| Rc::strong_count(slot) > 1);
+            self.prune_at = (self.assigned_slots.len() * 2).max(MIN_PRUNE_AT);
+        }
+    }
+
     fn tick(&mut self) -> Result<(), RuntimeError> {
         self.steps += 1;
         if self.steps > self.budget {
@@ -127,7 +172,7 @@ impl Evaluator {
                 other => Err(RuntimeError::new(format!("`if` condition was not a Bool: {other:?}"))),
             },
             Core::Lambda(_, params, body) => {
-                Ok(Value::Closure { params: params.clone(), body: Rc::new((**body).clone()), env: env.clone() })
+                Ok(Value::Closure { params: Arc::clone(params), body: Arc::clone(body), env: env.clone() })
             }
             Core::Apply(_, callee, args) => {
                 let f = self.eval(callee, env)?;
@@ -178,6 +223,9 @@ impl Evaluator {
                 let v = self.eval(value, env)?;
                 let slot =
                     find_slot(env, name).ok_or_else(|| RuntimeError::new(format!("unbound variable `{name}`")))?;
+                if matches!(v, Value::Closure { .. } | Value::Cons(..) | Value::Box(_)) {
+                    self.note_assigned(slot);
+                }
                 *slot.borrow_mut() = v;
                 Ok(Value::Unit)
             }
@@ -313,21 +361,15 @@ fn push(env: &Env, name: &str, value: Value) -> Rc<Frame> {
     Rc::new(Frame { name: name.to_string(), slot: Rc::new(RefCell::new(value)), parent: env.clone() })
 }
 
-fn find_slot(env: &Env, name: &str) -> Option<Rc<RefCell<Value>>> {
-    let mut cur = env.clone();
+/// The slot of the nearest binding of `name`. The walk borrows each frame: it runs on every read of a
+/// variable, past every binding in scope before the one it wants.
+fn find_slot<'a>(env: &'a Env, name: &str) -> Option<&'a Rc<RefCell<Value>>> {
+    let mut cur = env.as_ref();
     while let Some(frame) = cur {
         if frame.name == name {
-            return Some(frame.slot.clone());
+            return Some(&frame.slot);
         }
-        // `clone_from` does not apply here: the `while let` above moves `cur` into `frame` each
-        // iteration, so `cur` is not a valid (initialized) place to call a `&mut self` method on —
-        // only a plain reassignment is legal on a moved-from binding. There is also no efficiency to
-        // gain: `Rc::clone` is a refcount bump, not a heap copy, so `clone_from`'s usual "reuse the
-        // existing allocation" benefit does not exist for this type either.
-        #[allow(clippy::assigning_clones)]
-        {
-            cur = frame.parent.clone();
-        }
+        cur = frame.parent.as_ref();
     }
     None
 }
@@ -493,6 +535,203 @@ mod tests {
         assert!(err.message.contains("maximum depth"), "message: {}", err.message);
     }
 
+    /// A loop that wraps a closure in a closure each time round leaves a chain as long as the loop ran,
+    /// through the slot itself, through a list in it, or through the slot of a parent frame, where a
+    /// parameter declared after `g` puts it. Dropping it when the run ends must not recurse once per link.
+    #[test]
+    fn a_closure_chain_a_loop_built_is_dropped_without_overflowing() {
+        let wrapped = "fn wrap(g) { |x| g(x) } let mut f = |x| x + 1; let mut i = 0; \
+                       while i < 40000 { f = wrap(f); i += 1; } i";
+        let listed = "fn step(prev) { [|x| if is_empty(prev) { x } else { x + 1 }] } let mut fs = []; \
+                      let mut i = 0; while i < 40000 { fs = step(fs); i += 1; } i";
+        let above = "fn wrap(g, n) { |x| g(x) + n } let mut f = |x| x + 1; let mut i = 0; \
+                     while i < 40000 { f = wrap(f, i); i += 1; } i";
+        for src in [wrapped, listed, above] {
+            let answer = std::thread::Builder::new()
+                .stack_size(1024 * 1024)
+                .spawn(move || format!("{:?}", run(src)))
+                .expect("spawn a small-stack thread")
+                .join()
+                .expect("dropping the chain must not overflow the stack");
+            assert_eq!(answer, "Int(40000)", "{src}");
+        }
+    }
+
+    /// A closure's parameter names and body are the program's own, however its lambda came to be evaluated:
+    /// at the top, once for each call, or inside a closure already made. So making a closure costs the same
+    /// however long its body is, and a body nested in others is never copied with each of them.
+    #[test]
+    fn a_closure_shares_its_parameters_and_body_with_the_program() {
+        fn closures(v: &Value, found: &mut Vec<(Arc<[String]>, Arc<Core>)>) {
+            match v {
+                Value::Cons(head, tail) => {
+                    closures(head, found);
+                    closures(tail, found);
+                }
+                Value::Closure { params, body, .. } => found.push((Arc::clone(params), Arc::clone(body))),
+                _ => {}
+            }
+        }
+        for src in [
+            "let f = |x, y| x + y; [f, f]",
+            "fn mk() { |x| x + 1 } [mk(), mk()]",
+            "fn mk() { || |x| x + 1 } [mk()(), mk()()]",
+        ] {
+            let (prog, ds) = parse(src);
+            assert!(ds.is_empty(), "parse errors: {ds:?}");
+            let core = desugar(&prog.unwrap());
+            let mut found = Vec::new();
+            closures(&eval(&core).unwrap(), &mut found);
+            assert_eq!(found.len(), 2, "{src}");
+            for (params, body) in found {
+                let (mut shared, mut todo) = (false, vec![&core]);
+                while let Some(node) = todo.pop() {
+                    shared |= matches!(node, Core::Lambda(_, p, b) if Arc::ptr_eq(p, &params) && Arc::ptr_eq(b, &body));
+                    node.for_each_child(&mut |child| todo.push(child));
+                }
+                assert!(shared, "{src}: {params:?}");
+            }
+        }
+        assert_eq!(run("fn mk(n) { |x| x + n } let (f, g) = (mk(1), mk(10)); f(1) + g(1)"), Value::Int(13));
+    }
+
+    /// A string literal is a level of nesting for each character, so a lambda's body can nest deeper than
+    /// the stack allows. Making the closure copies nothing, and dropping the program must not recurse once
+    /// per level; evaluating the literal is refused by the depth guard as any other.
+    #[test]
+    fn a_lambda_holding_a_long_literal_is_made_on_a_small_stack() {
+        let core = |src: String| {
+            let (prog, ds) = parse(&src);
+            assert!(ds.is_empty(), "parse errors: {ds:?}");
+            desugar(&prog.expect("parses"))
+        };
+        let text = "a".repeat(40_000);
+        for unused in [format!("let f = || \"{text}\"; 1"), format!("fn f() {{ \"{text}\" }} 1")] {
+            let unused = core(unused);
+            let answer = std::thread::Builder::new()
+                .stack_size(256 * 1024)
+                .spawn(move || format!("{:?}", eval(&unused)))
+                .expect("spawn a small-stack thread")
+                .join()
+                .expect("making the closure must not overflow the stack");
+            assert_eq!(answer, "Ok(Int(1))");
+        }
+        let err = eval(&core(format!("let f = || \"{text}\"; f()"))).unwrap_err();
+        assert!(err.message.contains("maximum depth"), "message: {}", err.message);
+    }
+
+    /// `src` lowered, with `new_box` in it naming the built-in no source program can spell.
+    fn with_boxes(src: &str) -> Core {
+        let (prog, ds) = parse(src);
+        assert!(ds.is_empty(), "parse errors: {ds:?}");
+        let mut core = desugar(&prog.unwrap());
+        let mut todo = vec![&mut core];
+        while let Some(node) = todo.pop() {
+            if let Core::Var(_, name) = node
+                && name == "new_box"
+            {
+                *name = "$box".to_string();
+            }
+            node.for_each_child_mut(&mut |child| todo.push(child));
+        }
+        core
+    }
+
+    /// A closure assigned to a variable it can see closes a cycle through that variable's slot, alone or
+    /// inside a list or a box, at the top level or in a call. The run clears such slots when it ends, so
+    /// nothing but the answer still holds the list that the leaked environment would. The two loops close
+    /// more cycles than the record holds before it is pruned, and pruning must forget none of them.
+    ///
+    /// A run that ends in an error clears them too. It has no answer to look at, but a closure it left
+    /// behind would still share its body with the program.
+    #[test]
+    fn an_environment_an_assignment_made_cyclic_is_freed_when_the_run_ends() {
+        let go = "fn go(n) { let mut f = |x| x; f = |x| f(x) + n; f }";
+        let turns = 3 * MIN_PRUNE_AT;
+        for rest in [
+            "xs",
+            "let mut f = |x| x; f = |x| f(x); xs",
+            "let mut fs = []; fs = [|x| x]; xs",
+            "let mut b = 0; b = new_box(|x| b); xs",
+            &format!("{go} let g = go(1); xs"),
+            &format!("{go} let mut i = 0; while i < {turns} {{ go(i); i += 1; }} xs"),
+            &format!("{go} let mut gs = []; let mut i = 0; while i < {turns} {{ gs = cons(go(i), gs); i += 1; }} xs"),
+        ] {
+            let answer = eval(&with_boxes(&format!("let xs = [1, 2]; {rest}"))).unwrap();
+            let Value::Cons(_, tail) = &answer else { panic!("not a list: {answer:?}") };
+            assert_eq!(Rc::strong_count(tail), 1, "{rest}");
+        }
+        for src in ["let mut f = |x| x; f = |x| f(x); 1 / 0", "fn f(x) { f(x) } 1 / 0", "fn f(x) { f(x) } f(1)"] {
+            let core = with_boxes(src);
+            assert!(eval(&core).is_err(), "{src}");
+            let (mut lambdas, mut todo) = (0, vec![&core]);
+            while let Some(node) = todo.pop() {
+                if let Core::Lambda(_, _, body) = node {
+                    lambdas += 1;
+                    assert_eq!(Arc::strong_count(body), 1, "{src}");
+                }
+                node.for_each_child(&mut |child| todo.push(child));
+            }
+            assert!(lambdas > 0, "{src}");
+        }
+    }
+
+    /// The record of assigned slots stays short however long the run: it lets go of the slots of calls
+    /// that have returned, and holds once a slot that is assigned again and again in turn with another.
+    #[test]
+    fn the_record_of_assigned_slots_stays_short() {
+        for src in [
+            "let h = |x| x; fn call(n) { let mut f = h; f = h; n } \
+             let mut i = 0; while i < 1000 { call(i); i += 1; } i",
+            "let h = |x| x; let mut f = h; let mut g = h; \
+             let mut i = 0; while i < 1000 { f = h; g = h; i += 1; } i",
+        ] {
+            let (prog, ds) = parse(src);
+            assert!(ds.is_empty(), "parse errors: {ds:?}");
+            let mut ev = Evaluator::new(DEFAULT_BUDGET);
+            assert_eq!(ev.eval(&desugar(&prog.unwrap()), &None), Ok(Value::Int(1000)));
+            assert!(ev.assigned_slots.len() <= 2 * MIN_PRUNE_AT, "{src}: {} slots kept", ev.assigned_slots.len());
+        }
+    }
+
+    /// A prune that finds slots still in use puts the next one off until there are twice as many. At a
+    /// fixed length, a run that keeps many slots would sort the whole record at every assignment. Each call
+    /// here waits for the one it makes, so none of the slots can go.
+    #[test]
+    fn the_record_of_assigned_slots_is_pruned_less_often_as_it_grows() {
+        let calls = 2 * MIN_PRUNE_AT + 10;
+        let (prog, ds) = parse(&format!(
+            "let h = |x| x; fn call(n) {{ let mut f = h; f = h; if n == 0 {{ 0 }} else {{ call(n - 1) }} }} call({calls})"
+        ));
+        assert!(ds.is_empty(), "parse errors: {ds:?}");
+        let mut ev = Evaluator::new(DEFAULT_BUDGET);
+        assert_eq!(ev.eval(&desugar(&prog.unwrap()), &root_env()), Ok(Value::Int(0)));
+        assert!(ev.assigned_slots.len() > MIN_PRUNE_AT, "{} slots kept", ev.assigned_slots.len());
+        assert_eq!(ev.prune_at, 4 * MIN_PRUNE_AT);
+    }
+
+    /// What an assignment stored in a local goes when the local does, though the record of assigned slots
+    /// still holds the slot. Else a list each call builds would stay until the run ends.
+    #[test]
+    fn an_assigned_value_is_freed_with_its_frame() {
+        for src in [
+            "fn f(n) { let mut xs = []; xs = cons(n, xs); n } f(1) + f(2)",
+            "fn f(xs) { xs = [1, 2]; 3 } f([]) + f([])",
+            "let mut i = 0; while i < 3 { let mut xs = []; xs = [i]; i += 1; } i",
+            "fn f(n) { let mut xs = []; xs = [n]; || xs } f(1); f(2)().len()",
+        ] {
+            let (prog, ds) = parse(src);
+            assert!(ds.is_empty(), "parse errors: {ds:?}");
+            let mut ev = Evaluator::new(DEFAULT_BUDGET);
+            ev.eval(&desugar(&prog.unwrap()), &root_env()).unwrap();
+            let gone: Vec<_> = ev.assigned_slots.iter().filter(|slot| Rc::strong_count(slot) == 1).collect();
+            assert!(gone.len() >= 2, "{src}: {} slots have lost their frame", gone.len());
+            for slot in gone {
+                assert_eq!(*slot.borrow(), Value::Unit, "{src}");
+            }
+        }
+    }
+
     #[test]
     fn tail_less_block_is_unit_not_zero() {
         // A program that is only statements (no tail expression) evaluates to the internal Unit value,
@@ -591,7 +830,7 @@ mod tests {
         let n_minus_1 = Core::BinOp(g.fresh(), BinOp::Sub, Box::new(var_node(g, "n")), Box::new(nat_node(g, 1)));
         let else_branch = Core::Apply(g.fresh(), Box::new(var_node(g, "is_odd")), vec![n_minus_1]);
         let body = Core::If(g.fresh(), Box::new(cond), Box::new(then_branch), Box::new(else_branch));
-        Core::Lambda(g.fresh(), vec!["n".to_string()], Box::new(body))
+        Core::Lambda(g.fresh(), vec!["n".to_string()].into(), Arc::new(body))
     }
 
     /// `\n. if n == 0 { false } else { is_even(n - 1) }`
@@ -601,7 +840,7 @@ mod tests {
         let n_minus_1 = Core::BinOp(g.fresh(), BinOp::Sub, Box::new(var_node(g, "n")), Box::new(nat_node(g, 1)));
         let else_branch = Core::Apply(g.fresh(), Box::new(var_node(g, "is_even")), vec![n_minus_1]);
         let body = Core::If(g.fresh(), Box::new(cond), Box::new(then_branch), Box::new(else_branch));
-        Core::Lambda(g.fresh(), vec!["n".to_string()], Box::new(body))
+        Core::Lambda(g.fresh(), vec!["n".to_string()].into(), Arc::new(body))
     }
 
     #[test]
