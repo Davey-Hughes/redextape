@@ -153,3 +153,59 @@ fn concat(xss) {
     }
     reverse(out)
 }
+
+// The items of each list `f` returns, in turn.
+fn flat_map(xs, f) {
+    // The items of `ys`, last first, then those of `acc`.
+    fn push(ys, acc) {
+        let mut rest = ys;
+        let mut out = acc;
+        while !is_empty(rest) {
+            out = cons(head(rest), out);
+            rest = tail(rest);
+        }
+        out
+    }
+    let mut rest = xs;
+    let mut out = nil;
+    while !is_empty(rest) {
+        out = push(f(head(rest)), out);
+        rest = tail(rest);
+    }
+    reverse(out)
+}
+
+// Each item with its index, as `(index, item)` pairs counting from 0.
+fn enumerate<T>(xs: List<T>) -> List<(Nat, T)> {
+    let mut rest = xs;
+    let mut so_far = 0;
+    let mut out = nil;
+    while !is_empty(rest) {
+        out = cons((so_far, head(rest)), out);
+        rest = tail(rest);
+        so_far = so_far + 1;
+    }
+    reverse(out)
+}
+
+// The items with `a` ahead of `b` where `f(a, b)` is true. Items `f` doesn't separate keep their order.
+fn sort_by(xs, f) {
+    // `ys`, already in order, with `x` before the first item it goes ahead of. It is given `f`: capturing it would
+    // have `defunc`, which goes by name, box a program's own `let mut f` and refuse it a machine.
+    fn insert(x, ys, f) {
+        if is_empty(ys) {
+            cons(x, nil)
+        } else if f(x, head(ys)) {
+            cons(x, ys)
+        } else {
+            cons(head(ys), insert(x, tail(ys), f))
+        }
+    }
+    let mut rest = xs;
+    let mut out = nil;
+    while !is_empty(rest) {
+        out = insert(head(rest), out, f);
+        rest = tail(rest);
+    }
+    out
+}

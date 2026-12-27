@@ -214,30 +214,24 @@ fn the_library_option_lowers_as_a_declared_one() {
     assert_eq!(fn_bindings(&shipped), Vec::<String>::new(), "{shipped:?}");
 }
 
-/// No `Option::map`: a second `map` would need the receiver's type known at the call.
 #[test]
 fn map_on_an_unknown_receiver_is_the_lists() {
     assert_eq!(printed("let f = |xs| xs.map(|x| x + 1); f([1])").as_deref(), Ok("[2]"));
 }
 
 #[test]
-fn map_on_an_option_is_a_type_mismatch() {
-    assert_eq!(
-        printed("[4].first().map(|x| x + 1)"),
-        Err("type mismatch: expected `List<{integer}>`, found `Option<{integer}>`".to_string())
-    );
-}
-
-/// A function in a struct's field named like a library method meets the method's type, as one named
-/// `map` already did, rather than the hint to call the field.
-#[test]
-fn a_field_named_get_meets_the_library_method() {
-    let found = printed("struct B { get: fn(Nat) -> Nat } let b = B { get: |x| x }; b.get(1)");
-    assert!(found.as_ref().is_err_and(|e| e.starts_with("type mismatch")), "{found:?}");
+fn map_on_an_option_is_the_options() {
+    assert_eq!(printed("[4].first().map(|x| x + 1)").as_deref(), Ok("Some(5)"));
 }
 
 #[test]
-fn sort_takes_numbers_alone() {
+fn map_calls_its_function_once() {
+    let src = "let mut n = 0; let o = Option::Some(4).map(|x| { n = n + 1; x }); (o, n)";
+    assert_eq!(printed(src).as_deref(), Ok("(Some(4), 1)"));
+}
+
+#[test]
+fn sort_takes_numbers_and_strings_alone() {
     assert_eq!(printed("['b', 'a'].sort()"), Err("no method `sort` on `List<Char>`".to_string()));
     assert_eq!(printed("['b', 'a'].map(|c| code(c)).sort().map(|n| char(n))").as_deref(), Ok("['a', 'b']"));
 }
@@ -315,7 +309,7 @@ fn the_shipped_declaration_is_read_apart_from_the_functions() {
             _ => "not a fn",
         })
         .collect();
-    assert_eq!(names, ["unwrap_or", "is_some", "is_none", "and_then"]);
+    assert_eq!(names, ["unwrap_or", "is_some", "is_none", "and_then", "map"]);
     assert_eq!(file.docs.len(), names.len());
     assert_eq!(file.docs[0].as_deref(), Some("The value, or `d` when there is none."));
 }

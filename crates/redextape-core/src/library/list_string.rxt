@@ -1,0 +1,76 @@
+// Whether some item is `x`, asked of each in turn until one is.
+fn contains(xs: List<String>, x: String) -> Bool {
+    // Whether `xs` and `ys` hold the same characters.
+    fn same(xs: List<Char>, ys: List<Char>) -> Bool {
+        let mut rest = xs;
+        let mut left = ys;
+        while !is_empty(rest) && !is_empty(left) && !(head(rest) < head(left) || head(rest) > head(left)) {
+            rest = tail(rest);
+            left = tail(left);
+        }
+        is_empty(rest) && is_empty(left)
+    }
+    let mut rest = xs;
+    while !is_empty(rest) && !same(chars(head(rest)), chars(x)) {
+        rest = tail(rest);
+    }
+    !is_empty(rest)
+}
+
+// The strings one after another, with `sep` between each two.
+fn join(parts: List<String>, sep: String) -> String {
+    // The characters of `cs`, backwards, in front of `onto`.
+    fn push(cs: List<Char>, onto: List<Char>) -> List<Char> {
+        let mut rest = cs;
+        let mut out = onto;
+        while !is_empty(rest) {
+            out = cons(head(rest), out);
+            rest = tail(rest);
+        }
+        out
+    }
+    if is_empty(parts) {
+        ""
+    } else {
+        let mut rest = tail(parts);
+        let mut out = push(chars(head(parts)), nil);
+        while !is_empty(rest) {
+            out = push(chars(head(rest)), push(chars(sep), out));
+            rest = tail(rest);
+        }
+        string(push(out, nil))
+    }
+}
+
+// The strings in the order `<` gives.
+fn sort(xs: List<String>) -> List<String> {
+    // Whether `a` comes after `b`. With a loop here λ would stop at fewer words.
+    fn after(a: List<Char>, b: List<Char>) -> Bool {
+        if is_empty(a) {
+            false
+        } else if is_empty(b) {
+            true
+        } else if head(a) < head(b) || head(a) > head(b) {
+            head(a) > head(b)
+        } else {
+            after(tail(a), tail(b))
+        }
+    }
+    // `ys`, already ascending, with `x` before the first item not below it.
+    fn insert(x: String, ys: List<String>) -> List<String> {
+        if is_empty(ys) {
+            cons(x, nil)
+        } else if after(chars(x), chars(head(ys))) {
+            cons(head(ys), insert(x, tail(ys)))
+        } else {
+            cons(x, ys)
+        }
+    }
+    let mut rest = xs;
+    let mut out = nil;
+    while !is_empty(rest) {
+        out = insert(head(rest), out);
+        rest = tail(rest);
+    }
+    out
+}

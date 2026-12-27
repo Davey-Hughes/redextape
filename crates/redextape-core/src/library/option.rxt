@@ -32,3 +32,11 @@ fn and_then(o, f) {
         Option::None => Option::None,
     }
 }
+
+// `Some` of `f` applied to the value, or `None` when there is none.
+fn map(o, f) {
+    match o {
+        Option::Some(x) => Option::Some(f(x)),
+        Option::None => Option::None,
+    }
+}

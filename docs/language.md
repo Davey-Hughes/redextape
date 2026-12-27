@@ -236,14 +236,24 @@ start with a digit, where Rust takes letters outside ASCII too. A keyword, `_` a
 | `xs.get(i)` | the item at index `i` (from `0`) as `Option`, or `Option::None` past the end |
 | `xs.first()`, `xs.last()` | the first or last item as `Option`, or `Option::None` when empty |
 | `xss.concat()` | the items of each list in turn |
-| `xs.sort()` | a list of `Int`s or of `Nat`s in ascending order |
+| `xs.flat_map(f)` | the items of each list `f` returns, in turn |
+| `xs.enumerate()` | `(index, item)` pairs, with the index a `Nat` from `0` |
+| `xs.contains(x)` | whether some item is `x`, for a list of `Int`s, `Nat`s, `Char`s or `String`s |
+| `xs.sort()` | a list of `Int`s, of `Nat`s or of `String`s in ascending order, strings as `<` orders them |
+| `xs.sort_by(f)` | the items with `a` ahead of `b` where `f(a, b)` is true; items `f` doesn't separate keep their order |
+| `parts.join(sep)` | the strings of a list one after another, with the string `sep` between each two |
 | `o.unwrap_or(d)` | the value inside `Option::Some`, or `d` for `Option::None` |
 | `o.is_some()`, `o.is_none()` | whether an `Option` holds a value or not |
 | `o.and_then(f)` | `f` applied to the value inside `Option::Some`, or `Option::None` |
+| `o.map(f)` | `Option::Some` of `f` applied to the value inside, or `Option::None` |
 | `s.len()` | the number of characters in a string |
+| `s.split(c)` | the pieces of a string between each character `c`, empty ones kept |
+| `s.starts_with(t)` | whether a string begins with the string `t`; `""` begins every string |
+| `s.trim_ascii()` | a string without the ASCII white space at its two ends |
 | `s.parse_nat()` | the `Nat` a string of decimal digits spells; anything else stops the program |
 | `s.parse_int()` | the `Int` a string spells in decimal digits, with a `-` in front if it's negative; anything else, or a number too large or small, stops the program |
 | `n.to_string()` | an `Int` or a `Nat` in decimal |
+| `a.min(b)`, `a.max(b)` | the smaller or the larger of two `Int`s or two `Nat`s |
 | `n.to_int()` | a `Nat` as an `Int`; one too large for an `Int` stops the program |
 | `i.to_nat()` | an `Int` as a `Nat`; a negative one stops the program |
 | `i.try_to_nat()` | an `Int` as a `Nat` in `Option::Some`, or `Option::None` for a negative one |
@@ -272,12 +282,35 @@ let n = xs.sum();
 // => ([-9, 2, 4], -2, -3, 3, None)
 ```
 
+`sort_by` asks whether `a` goes first, so its function should be strict, like `<`. With `<=`, items that
+are equal come out in reverse order. Lists have no `min` or `max` of their own:
+`xs.fold(start, |a, b| a.max(b))` finds the largest item, or `start` if that's larger. For a list that
+`contains` doesn't take, write `xs.any(|y| y == x)`.
+
+```rust
+let scores = [("ann", 7), ("bob", 9), ("cy", 7)];
+let sorted = scores.sort_by(|a, b| a.1 > b.1).map(|p| p.0);
+let best = scores.map(|p| p.1).fold(0, |a, b| a.max(b));
+(sorted, best, ["x", "y"].enumerate(), [1, 2].flat_map(|n| [n, n * 10]).contains(20))
+// => (["bob", "ann", "cy"], 9, [(0, "x"), (1, "y")], true)
+```
+
 `parse_nat` and `parse_int` read a number from a string. Both work on every backend for small numbers,
 within the limits [what each backend can run](#what-each-backend-can-run) gives.
 
 ```rust
 ("40".parse_nat(), "-12".parse_int())
 // => (40, -12)
+```
+
+`split` takes a character and `join` a string, so `s.split(c).join(string([c]))` is `s` again.
+`trim_ascii` cuts spaces, tabs, line feeds, carriage returns and form feeds, as Rust's does. There is no
+`trim`: Rust's also cuts the vertical tab, the no-break space and the rest of Unicode's white space.
+
+```rust
+let words = " pear,fig,,figs ".trim_ascii().split(',');
+(words, words.sort().join("-"), words.filter(|w| w.starts_with("fig")))
+// => (["pear", "fig", "", "figs"], "-fig-figs-pear", ["fig", "figs"])
 ```
 
 You can call your own functions as methods too: `x.f(y)` is `f(x, y)`.
@@ -290,11 +323,21 @@ let words = ["one", "three"];
 // => (8, "cba", 8)
 ```
 
+`x.name(…)` calls whatever `name` is in scope before it looks for a method, and that includes variables. With a
+variable called `max`, `max.max(x)` is an error, so give the variable another name.
+
 Some methods have more than one version: lists and strings both have `len`, and `Int` and `Nat` both
 have `to_string`. The type has to be known where you call one, and where you read a struct field or a
 tuple part. So `fn show(n) { n.to_string() }` needs `n: Int` or `n: Nat`. Bound with `let`,
 `|xs| xs.len()` needs an annotation on `xs`, and `|p| p.0` needs one on `p`. Passed to `xs.map`, they
 don't, because the list gives the type.
+
+A few go ahead without the type. `x.map(f)` is then the list's, so `fn next(o) { o.map(|x| x + 1) }` needs
+`o: Option<Int>` to take an `Option`. `a.min(b)`, `a.max(b)`, `xs.sum()` and `xs.sort()` are on numbers,
+which are `Int`s if nothing makes them `Nat`s, as with `a + b`, so `fn f(xs) { xs.sort() }` needs
+`xs: List<String>` to sort strings. `xs.contains(x)` goes by the type of `x`, or is on a list of numbers if
+that isn't known either. What a function further down the program returns isn't known yet either, unless
+you write it: `names().sort()` sorts strings if `names` is above it or starts `fn names() -> List<String>`.
 
 ### Pattern matching
 
@@ -431,13 +474,14 @@ total(Tree::Node(Tree::Leaf, 3, Tree::Node(Tree::Leaf, 4, Tree::Leaf)))
 The standard library declares `enum Option<T> { None, Some(T) }`, so you can write
 `Option::Some(3)` or `Option::None` without declaring it; it prints as `Some(3)` or `None`. Your
 own top-level `Option` shadows the library's, and if it has a different shape, calling a library
-method whose type mentions `Option` is an error.
+method whose type mentions `Option` is an error. `map` changes the value inside, and `and_then` is for a
+function that gives back an `Option` itself.
 
 ```rust
 let found = [4, 5, 6].find(|x| x > 4);
-let next = found.and_then(|x| Option::Some(x + 1));
-(next, [1, 2].get(5).unwrap_or(0))
-// => (Some(6), 0)
+let next = found.map(|x| x + 1);
+(next, found.and_then(|x| [1, 2].get(x.to_nat())), [1, 2].get(5).unwrap_or(0))
+// => (Some(6), None, 0)
 ```
 
 `o?` is the value inside an `Option::Some`. When `o` is `Option::None`, it leaves the nearest function or

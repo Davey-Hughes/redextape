@@ -75,3 +75,65 @@ fn parse_int(s: String) -> Int {
     }
     total
 }
+
+// The pieces of the string between each `c`, empty ones kept.
+fn split(s: String, c: Char) -> List<String> {
+    let mut left = chars(s);
+    let mut rest = nil;
+    while !is_empty(left) {
+        rest = cons(head(left), rest);
+        left = tail(left);
+    }
+    // `rest` is backwards, so each piece is built from its last character. An assignment inside an `if`
+    // statement would make λ run the earlier turns again at each read.
+    let mut so_far = nil;
+    let mut out = nil;
+    while !is_empty(rest) {
+        let x = head(rest);
+        let ends = !(x < c || x > c);
+        out = if ends {
+            cons(string(so_far), out)
+        } else {
+            out
+        };
+        so_far = if ends {
+            nil
+        } else {
+            cons(x, so_far)
+        };
+        rest = tail(rest);
+    }
+    cons(string(so_far), out)
+}
+
+// Whether the string begins with `t`.
+fn starts_with(s: String, t: String) -> Bool {
+    let mut rest = chars(s);
+    let mut left = chars(t);
+    while !is_empty(left) && !is_empty(rest) && !(head(left) < head(rest) || head(left) > head(rest)) {
+        rest = tail(rest);
+        left = tail(left);
+    }
+    is_empty(left)
+}
+
+// The string without the ASCII white space at its two ends: tab, line feed, form feed, carriage return, space.
+fn trim_ascii(s: String) -> String {
+    // `cs` backwards, without the blanks it starts with.
+    fn cut(cs: List<Char>) -> List<Char> {
+        let mut rest = cs;
+        let mut out = nil;
+        while !is_empty(rest) {
+            let n = code(head(rest));
+            let blank = n < 33 && (n > 31 || n > 8 && n < 14 && (n < 11 || n > 11));
+            out = if blank && is_empty(out) {
+                out
+            } else {
+                cons(head(rest), out)
+            };
+            rest = tail(rest);
+        }
+        out
+    }
+    string(cut(cut(chars(s))))
+}

@@ -2253,6 +2253,13 @@ const OPTIMIZED: &[(&str, &[&str], Read)] = &[
     ("OPTION_LAMBDA_CAPPED_DEMOS", OPTION_LAMBDA_CAPPED_DEMOS, Read::Rxt),
     ("OPTION_NESTED_CLOSURE_DEMOS", OPTION_NESTED_CLOSURE_DEMOS, Read::Rxt),
     ("OPTION_FAULT_DEMOS", OPTION_FAULT_DEMOS, Read::Rxt),
+    ("LIST_METHOD_DEMOS", LIST_METHOD_DEMOS, Read::Rxt),
+    ("LIST_METHOD_CAPPED_DEMOS", LIST_METHOD_CAPPED_DEMOS, Read::Rxt),
+    ("LIST_METHOD_LETTER_DEMOS", LIST_METHOD_LETTER_DEMOS, Read::Rxt),
+    ("STRING_METHOD_DEMOS", STRING_METHOD_DEMOS, Read::Rxt),
+    ("STRING_METHOD_LETTER_DEMOS", STRING_METHOD_LETTER_DEMOS, Read::Rxt),
+    ("STRING_METHOD_LAMBDA_CAPPED_DEMOS", STRING_METHOD_LAMBDA_CAPPED_DEMOS, Read::Rxt),
+    ("STRING_METHOD_UNARY_CAPPED_DEMOS", STRING_METHOD_UNARY_CAPPED_DEMOS, Read::Rxt),
     ("ML_EVERYDAY_DEMOS", ML_EVERYDAY_DEMOS, Read::Ml),
     ("ML_EVERYDAY_UNARY_STOPS", ML_EVERYDAY_UNARY_STOPS, Read::Ml),
     ("ML_EVERYDAY_FAULT_DEMOS", ML_EVERYDAY_FAULT_DEMOS, Read::Ml),
@@ -2681,6 +2688,86 @@ fn cranelift_and_llvm_fault_on_an_option_fault_demo() {
             let llvm = run_native_with(&core, DEFAULT_CAPS, Codegen::Llvm { opt });
             assert!(matches!(&llvm, NativeRun::Fault(m) if *m == fault.message), "llvm {opt:?} `{src}`: {llvm:?}");
         }
+    }
+}
+
+/// The list, number and `Option` methods. Copies of `redextape-core`'s `three_way_oracle.rs`
+/// `LIST_METHOD_DEMOS`, `LIST_METHOD_CAPPED_DEMOS` and `LIST_METHOD_LETTER_DEMOS`, kept equal to them by that
+/// file's `list_method_demos_stay_synced_with_every_copy`. Both codegens run all three.
+const LIST_METHOD_DEMOS: &[&str] = &[
+    "[1, 2, 3].flat_map(|x| [x, x * 10])",
+    "([[1, 2], [], [3]].flat_map(|xs| xs), [].flat_map(|x| [x]))",
+    "[[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16]].flat_map(|xs| xs)",
+    "[7, 8, 9].enumerate()",
+    "(3.min(4), 3.max(4), (-3).min(2), (-3).max(2), 5.max(5))",
+    "let n: Nat = 5; (3.max(n) - 9, 3.max(n), n.max(3), n.min(2), 3.min(n))",
+    "fn clamp(n, lo, hi) { n.max(lo).min(hi) } [clamp(-5, 0, 9), clamp(12, 0, 9)]",
+    "[(2, 1), (1, 2), (2, 3), (1, 4)].sort_by(|a, b| a.0 < b.0)",
+    "([3, -1, 2].contains(-1), [3, -1, 2].contains(1), [].contains(0))",
+    "let n: Nat = 2; ([1, 2].contains(n), [1, 3].contains(n), ['1', '2'].contains('3'))",
+    "([\"1\", \"23\"].contains(\"23\"), [\"1\", \"23\"].contains(\"2\"), [\"1\"].contains(\"\"))",
+    "([4, 5].first().map(|x| x + 1), [].first().map(|x| x + 1))",
+    "[Option::Some(1), Option::None].map(|o| o.map(|x| x + 1))",
+    "fn max(a, b) { 7 } fn g(a) { a.max(1) } (g(2), 3.max(4))",
+    "fn g(xs) { xs.contains(3) } fn contains(xs, x) { 5 } (g([3]), [1].contains(2))",
+    "let i = 3; ([1].map(|x| x + i), [1].enumerate(), [4].get(0))",
+    "fn f(xs, count) { xs.enumerate().map(|p| p.0 + count) } f([5, 6], 2)",
+    "let mut f = 1; f = f + 1; [f, 1].sort_by(|a, b| a < b)",
+    "type Nums = List<Int>; fn best(xs: Nums) -> Option<Int> { let x = xs.first().map(|x| x + 1)?; Option::Some(x.max(3)) } (best([1]), best([5]), best([]))",
+    "let mut s = 0; 'rows: for (i, row) in [[1, 2], [3, 4], [5]].enumerate() { for x in row { if x == 4 { continue 'rows; } if i > 1 { break 'rows; } s += x; } } s",
+    "fn f(xs) { let n @ 2..=9 = xs.fold(0, |a, b| a.max(b)) else { return -1; }; n.min(5) } (f([1]), f([7, 3]), f([4]))",
+];
+const LIST_METHOD_CAPPED_DEMOS: &[&str] = &["[1, 2, 3, 4, 5, 6, 7, 8].sort_by(|a, b| a < b)"];
+const LIST_METHOD_LETTER_DEMOS: &[&str] = &[
+    "[\"pear\", \"fig\", \"apple\"].sort_by(|a, b| a.len() < b.len())",
+    "(['a', 'z'].contains('z'), ['a', 'z'].contains('b'))",
+];
+
+#[test]
+fn reference_cranelift_llvm_agree_on_the_list_and_option_methods() {
+    for src in LIST_METHOD_DEMOS.iter().chain(LIST_METHOD_CAPPED_DEMOS).chain(LIST_METHOD_LETTER_DEMOS) {
+        assert_cross_backend_agree(src);
+    }
+}
+
+/// The string methods. Copies of `redextape-core`'s `three_way_oracle.rs` lists of these names, kept equal to
+/// them by that file's `string_method_demos_stay_synced_with_every_copy`, which says what each does on each leg.
+const STRING_METHOD_DEMOS: &[&str] = &[
+    "\"1,,2,\".split(',')",
+    "\"\".split(',')",
+    "\",\".split(',')",
+    "(\"123\".starts_with(\"12\"), \"12\".starts_with(\"123\"), \"12\".starts_with(\"\"), \"12\".starts_with(\"2\"))",
+    "\"  1 2 \".trim_ascii()",
+    "\" 1\\t2 \".trim_ascii()",
+    "(\"\\t\\n\".trim_ascii(), \"\".trim_ascii(), \"12\".trim_ascii())",
+    "\"\\u{b}1\\u{b}\".trim_ascii()",
+    "[\"1\", \"\", \"23\"].join(\", \")",
+    "([].join(\",\"), [\"1\"].join(\",\"))",
+    "\"1,2,3\".split(',').join(\"-\")",
+    "[\"3\", \"12\", \"1\", \"\", \"2\"].sort()",
+    "\"1,2\".split(',').map(|piece| [\"2\"].any(|w| w == piece))",
+    "fn f(xs) { (xs.contains(\"2\"), xs.sort()) } f(\"2,1\".split(','))",
+    "type Parts = List<String>; fn second(s: String) -> Option<String> { let parts: Parts = s.split(','); Option::Some(parts.get(1)?) } (second(\"1,2\"), second(\"1\"))",
+    "let mut n = 0; 'parts: for p in \"1,,2\".split(',') { for c in chars(p) { if c == '2' { break 'parts; } n += 1; } if p.starts_with(\"1\") { continue 'parts; } n += 5; } n",
+];
+const STRING_METHOD_LETTER_DEMOS: &[&str] = &[
+    "\"a,,b,\".split(',')",
+    "\"one two three\".split(' ')",
+    "(\"redextape\".starts_with(\"red\"), \"redextape\".starts_with(\"tape\"))",
+    "\"  hello, world  \".trim_ascii()",
+    "[\"one\", \"two\", \"three\"].join(\", \")",
+    "[\"one\", \"two\", \"three\", \"four\", \"five\"].join(\", \")",
+    "[\"pear\", \"fig\", \"apple\", \"figs\"].sort()",
+    "([\"zz\", \"z\", \"a\", \"Z\"].sort(), \"Z\" < \"a\")",
+];
+const STRING_METHOD_LAMBDA_CAPPED_DEMOS: &[&str] = &["[\"7\", \"6\", \"5\", \"4\", \"3\", \"2\", \"1\", \"0\"].sort()"];
+const STRING_METHOD_UNARY_CAPPED_DEMOS: &[&str] = &["\"1,20,3\".split(',').map(|p| p.parse_nat()).sum()"];
+
+#[test]
+fn reference_cranelift_llvm_agree_on_string_methods() {
+    let lists = STRING_METHOD_DEMOS.iter().chain(STRING_METHOD_LETTER_DEMOS);
+    for src in lists.chain(STRING_METHOD_LAMBDA_CAPPED_DEMOS).chain(STRING_METHOD_UNARY_CAPPED_DEMOS) {
+        assert_cross_backend_agree(src);
     }
 }
 

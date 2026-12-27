@@ -44,3 +44,21 @@ fn unsigned_abs(n: Int) -> Nat {
         nat(n)
     }
 }
+
+// The smaller of the two.
+fn min(a: Int, b: Int) -> Int {
+    if a < b {
+        a
+    } else {
+        b
+    }
+}
+
+// The larger of the two.
+fn max(a: Int, b: Int) -> Int {
+    if a > b {
+        a
+    } else {
+        b
+    }
+}

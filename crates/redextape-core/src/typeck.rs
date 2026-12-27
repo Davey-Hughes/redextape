@@ -810,8 +810,8 @@ struct Infer<'a> {
     /// Flexible type variables constrained to be either `Ty::Int` or `Ty::Nat`.
     /// Never rigid, never quantified in `Scheme::vars`.
     int_vars: HashSet<u32>,
-    /// Type variables that are open only because a `?` was refused, with what was made of them: a lookup that needs
-    /// a known type adds no error on one. Empty in a program with no such `?`.
+    /// Type variables that are open only because a `?` or a method call was refused, with what was made of them: a
+    /// lookup that needs a known type adds no error on one. Empty in a program with no such refusal.
     quiet: HashSet<u32>,
     /// Typed-operator sites whose operand type is still open. A site leaves once its type is ground.
     operand_pending: Vec<OperandSite>,
@@ -1333,6 +1333,8 @@ impl<'a> Infer<'a> {
         if self.quiet.contains(&v) {
             let mut vars = Vec::new();
             self.free_vars(&ty, &mut vars);
+            // A written `T` is known, so a mistake on it is still told.
+            vars.retain(|w| !self.is_rigid(*w));
             self.quiet.extend(vars);
         }
         if let Some(mut tails) = self.unit_tails.remove(&v) {
@@ -2728,32 +2730,102 @@ impl<'a> Infer<'a> {
         false
     }
 
-    /// The hint an unresolved method `name` gets when its receiver is a record with a field of that name:
-    /// `.name(` is always a method call, so the field is called with parentheses around it.
-    fn field_call_hint(&self, recv_ty: &Ty, recv: &Expr, name: &str) -> Option<String> {
-        let Ty::Named(n, _) = self.resolve(recv_ty) else { return None };
-        let TyDefKind::Record(fields) = &self.decls.defs.get(&n)?.kind else { return None };
-        if !fields.iter().any(|(f, _)| f == name) {
+    /// Refuse, with one error, a call `recv.name(…)` that can reach no function: `name` is a variable, `bound`,
+    /// that holds none, or no `name` is in scope and it is a field of the record `recv` is.
+    #[inline(never)]
+    fn refuse_uncallable(&mut self, bound: Option<&Ty>, recv: &Expr, recv_ty: &Ty, name: &str, span: Span) -> bool {
+        let holds_no_function = |ty| match Self::trial_head(ty, TypeVars::Inferred(&self.subst)) {
+            Ty::Var(v) => self.is_rigid(*v) || self.int_vars.contains(v),
+            Ty::Fun(..) | Ty::WithDefs(..) => false,
+            _ => true,
+        };
+        if !bound.is_none_or(holds_no_function) {
+            return false;
+        }
+        let field = self.field_called(recv, recv_ty, name);
+        let Some(message) = field.or_else(|| bound.map(|_| self.variable_called(name))) else { return false };
+        self.error(span, message);
+        true
+    }
+
+    /// What a method call on a record with a field `name` is told: `.name(` never calls the field. `None` where
+    /// some version of the method takes the record, so that call is left alone.
+    fn field_called(&self, recv: &Expr, recv_ty: &Ty, name: &str) -> Option<String> {
+        let inferred = TypeVars::Inferred(&self.subst);
+        let record = Self::trial_head(recv_ty, inferred);
+        let Ty::Named(n, args) = record else { return None };
+        let TyDefKind::Record(fields) = &self.decls.defs.get(n)?.kind else { return None };
+        let (_, field) = fields.iter().find(|(f, _)| f == name)?;
+        let mut methods = library::of(self.language, self.curried).methods(name);
+        // `holds` goes by name, and a type of the library's name with another shape is another type.
+        if !self.decls.mismatched.contains(n) && methods.any(|f| f.receiver().is_some_and(|r| r.holds(record))) {
             return None;
         }
         let shown = match recv {
             Expr::Var { name, .. } => name.as_str(),
             _ => "…",
         };
-        Some(format!("; to call the function in field `{name}`, write `({shown}.{name})(…)`"))
+        // A field typed by one of the struct's parameters has that argument's type.
+        let field = match field {
+            Ty::Var(i) => args.get(*i as usize).unwrap_or(field),
+            _ => field,
+        };
+        let call = format!("to call the function in field `{name}`, write `({shown}.{name})(…)`");
+        let how = match Self::trial_head(field, inferred) {
+            // One of a type still open may hold a function, and a call is what was written.
+            Ty::Var(v) if !self.is_rigid(*v) && !self.int_vars.contains(v) => call,
+            Ty::Fun(..) => call,
+            _ => format!("`{name}` is a field, so write `{shown}.{name}`"),
+        };
+        Some(format!("no method `{name}` on `{}`; {how}", self.type_text(&self.resolve(recv_ty))))
+    }
+
+    /// What `x.name(…)` is told when `name` is a variable that holds no function, or `nil`.
+    fn variable_called(&self, name: &str) -> String {
+        if library::of(self.language, self.curried).methods(name).next().is_some() {
+            format!("`{name}` is a variable here, and hides the method `{name}`")
+        } else {
+            format!("`{name}` is a value here, not a function")
+        }
+    }
+
+    /// Refuse a call `recv.name(args)` of a function that takes `takes` arguments, the receiver among them. Only
+    /// the arguments' own errors are added to it: no closure among them learns what it is given.
+    #[inline(never)]
+    fn refuse_count(&mut self, env: &TyEnv, takes: usize, args: &'a [Expr], span: Span) -> Ty {
+        self.error(span, format!("this function takes {takes} argument(s) but {} were supplied", args.len() + 1));
+        self.infer_quiet_method(env, args)
+    }
+
+    /// Whether `recv_ty` is known, and is not the list, string or `Option` that `method`, of type `fun_ty`, is for,
+    /// which is reported. Its arguments are then held to nothing, a closure's parameters included. A number is left
+    /// to the call: one not settled yet may still become the `Int` or `Nat` it takes.
+    fn refuse_receiver(&mut self, method: &library::Function, fun_ty: &Ty, recv_ty: &Ty, span: Span) -> bool {
+        use library::Receiver;
+        let head = Self::trial_head(recv_ty, TypeVars::Inferred(&self.subst));
+        let fits = |r| match r {
+            Receiver::Int | Receiver::Nat => true,
+            Receiver::String | Receiver::Option => r.holds(head),
+            Receiver::List | Receiver::ListInt | Receiver::ListNat | Receiver::ListChar | Receiver::ListString => {
+                matches!(head, Ty::List(_))
+            }
+        };
+        if matches!(head, Ty::Var(v) if !self.is_rigid(*v)) || method.receiver().is_none_or(fits) {
+            return false;
+        }
+        let Ty::Fun(params, _) = fun_ty else { return false };
+        let Some(takes) = params.first() else { return false };
+        let before = self.reported();
+        self.unify(takes, recv_ty, span);
+        self.reported() > before
     }
 
     /// The library method `recv.name(…)` reaches when no `name` is in scope, or `None` with the error
     /// reported. A name one type's methods hold fixes the receiver through that method's signature; a
-    /// name several types share (`len`) picks by the receiver's type, which must be known by the call.
-    fn library_method(
-        &mut self,
-        recv: &Expr,
-        recv_ty: &Ty,
-        name: &str,
-        span: Span,
-    ) -> Option<&'static library::Function> {
-        let found = self.pick_library_method(recv, recv_ty, name, span)?;
+    /// name several types share (`len`) picks by the receiver's type, which must be known by the call,
+    /// except that `map` on a receiver whose type is still open is the list one.
+    fn library_method(&mut self, recv_ty: &Ty, name: &str, span: Span) -> Option<&'static library::Function> {
+        let found = self.pick_library_method(recv_ty, name, span)?;
         if let Some(ty) = self.decls.mismatched.iter().find(|ty| mentions(&found.scheme.ty, ty)) {
             self.error(
                 span,
@@ -2765,13 +2837,7 @@ impl<'a> Infer<'a> {
     }
 
     /// The library method `library_method` reaches, before the check of the types its scheme names.
-    fn pick_library_method(
-        &mut self,
-        recv: &Expr,
-        recv_ty: &Ty,
-        name: &str,
-        span: Span,
-    ) -> Option<&'static library::Function> {
+    fn pick_library_method(&mut self, recv_ty: &Ty, name: &str, span: Span) -> Option<&'static library::Function> {
         let library = library::of(self.language, self.curried);
         let mut methods = library.methods(name);
         let first = methods.next();
@@ -2779,14 +2845,16 @@ impl<'a> Infer<'a> {
             return first;
         }
         if first.is_none() {
-            let mut msg = format!("unbound variable `{name}`");
-            msg.push_str(&self.field_call_hint(recv_ty, recv, name).unwrap_or_default());
-            self.error(span, msg);
+            self.error(span, format!("unbound variable `{name}`"));
             return None;
         }
         let recv_ty = self.resolve(recv_ty);
         if let Some(f) = library.methods(name).find(|f| f.receiver().is_some_and(|r| r.holds(&recv_ty))) {
             return Some(f);
+        }
+        // Picked at once, not deferred: a waiting call would hold its open types back from `generalize`.
+        if name == "map" && matches!(recv_ty, Ty::Var(v) if !self.is_rigid(v) && !self.int_vars.contains(&v)) {
+            return library.method_of(library::Receiver::List, name);
         }
         let msg = match recv_ty {
             Ty::Var(v) if !self.is_rigid(v) && self.int_vars.contains(&v) => {
@@ -3205,7 +3273,7 @@ impl<'a> Infer<'a> {
                 if matches!(recv.as_ref(), Expr::Error { .. })
                     || (self.reported() > before && matches!(self.resolve(&rt), Ty::Var(_)))
                 {
-                    return self.fresh();
+                    return if self.is_quiet(&rt) { self.fresh_quiet() } else { self.fresh() };
                 }
                 self.settle_projections();
                 let rt = self.resolve(&rt);
@@ -3240,7 +3308,7 @@ impl<'a> Infer<'a> {
                 if matches!(recv.as_ref(), Expr::Error { .. })
                     || (self.reported() > before && matches!(self.resolve(&rt), Ty::Var(_)))
                 {
-                    return self.fresh();
+                    return if self.is_quiet(&rt) { self.fresh_quiet() } else { self.fresh() };
                 }
                 self.field_type(&rt, name, *name_span, *span).unwrap_or_else(|| self.fresh())
             }
@@ -3355,28 +3423,8 @@ impl<'a> Infer<'a> {
                 ret
             }
             Expr::Method { recv, name, args, span, .. } => {
-                // UFCS: `recv.m(args)` types as `m(recv, args)`.
                 let recv_ty = self.infer_expr(env, recv);
-                // A user or builtin `m` in scope wins; only on a miss is the library asked, so a
-                // `fn len` the user wrote is the `len` a method call reaches.
-                let fun_ty = if let Some(b) = env.lookup(name) {
-                    self.instantiate(&b.scheme)
-                } else if let Some(ret) = self.defer_numeric_method(&recv_ty, name, args, env, *span) {
-                    return ret;
-                } else if self.is_quiet(&recv_ty)
-                    && library::of(self.language, self.curried).methods(name).nth(1).is_some()
-                {
-                    return self.infer_quiet_method(env, args);
-                } else if let Some(f) = self.library_method(recv, &recv_ty, name, *span) {
-                    self.node_types.insert((*span, TypedSite::Receiver), recv_ty.clone());
-                    self.instantiate_library(&f.scheme)
-                } else {
-                    return self.fresh();
-                };
-                let arg_tys = self.infer_args(env, &fun_ty, vec![recv_ty], args, *span);
-                let ret = self.fresh();
-                self.unify(&fun_ty, &Ty::Fun(arg_tys, Box::new(ret.clone())), *span);
-                ret
+                self.infer_method(env, recv, recv_ty, name, args, *span)
             }
             // A fresh variable unifies with anything, so an unparsed expression adds no type error
             // of its own on top of the parse error already reported. This is the same answer this
@@ -3508,14 +3556,102 @@ impl<'a> Infer<'a> {
         }
     }
 
-    /// The result of a method on a receiver no more is known of than that a `?` was refused: which of the types with
-    /// that method it is cannot be said, so only the arguments are checked.
+    /// The type of `recv.name(args)`, which is `name(recv, args)` (UFCS). A user or builtin `name` in scope wins; only
+    /// on a miss is the library asked, so a `fn len` the user wrote is the `len` a method call reaches.
+    #[inline(never)]
+    fn infer_method(&mut self, env: &TyEnv, recv: &Expr, recv_ty: Ty, name: &str, args: &'a [Expr], span: Span) -> Ty {
+        let bound = env.lookup(name).map(|b| &b.scheme);
+        if self.refuse_uncallable(bound.map(|scheme| &scheme.ty), recv, &recv_ty, name, span) {
+            return self.infer_quiet_method(env, args);
+        }
+        let fun_ty = if let Some(scheme) = bound {
+            self.instantiate(scheme)
+        } else {
+            if let Some(ret) = self.defer_numeric_method(&recv_ty, name, args, env, span) {
+                return ret;
+            }
+            if self.is_quiet(&recv_ty) && library::of(self.language, self.curried).methods(name).nth(1).is_some() {
+                let given = self.infer_quiet_args(env, args);
+                // `a.max(b)` is right only for two of one type, so `b` is as unknown as `a`, or `a` is the `Int` or
+                // `Nat` that `b` is. A `b` that is a number still open, as a literal is, is not tied to an `a` not yet
+                // known to be a number: `a` would be an `Int` once its `fn` is checked, and a caller's `Nat` a second
+                // mistake. The result has the type of `a` all the same, so a `Nat` wanted of it settles `a`.
+                if let ("min" | "max", [b]) = (name, given.as_slice()) {
+                    let (recv, b) = (self.resolve(&recv_ty), self.resolve(b));
+                    let number = |ty: &Ty| matches!(ty, Ty::Var(v) if self.int_vars.contains(v));
+                    if number(&b) && !number(&recv) {
+                        return recv;
+                    }
+                    if matches!(b, Ty::Int | Ty::Nat) || matches!(b, Ty::Var(v) if !self.is_rigid(v)) {
+                        self.unify(&recv, &b, span);
+                        return b;
+                    }
+                }
+                return self.fresh_quiet();
+            }
+            if let Some(ret) = self.defer_comparing_method(&recv_ty, name, args, env, span) {
+                return ret;
+            }
+            let Some(f) = self.library_method(&recv_ty, name, span) else {
+                return self.infer_quiet_method(env, args);
+            };
+            self.node_types.insert((span, TypedSite::Receiver), recv_ty.clone());
+            let ty = self.instantiate_library(&f.scheme);
+            if self.call_params(&ty, args.len() + 1).is_some() && self.refuse_receiver(f, &ty, &recv_ty, span) {
+                return self.infer_quiet_method(env, args);
+            }
+            ty
+        };
+        if let Ty::Fun(params, _) = Self::trial_head(&fun_ty, TypeVars::Inferred(&self.subst))
+            && params.len() != args.len() + 1
+        {
+            return self.refuse_count(env, params.len(), args, span);
+        }
+        let arg_tys = self.infer_args(env, &fun_ty, vec![recv_ty], args, span);
+        let ret = self.fresh();
+        let call = Ty::Fun(arg_tys, Box::new(ret.clone()));
+        // A parameter that would have to take itself, as `max` does in `x.max(min).min(max)`.
+        if matches!(Self::trial_head(&fun_ty, TypeVars::Inferred(&self.subst)), Ty::Var(_))
+            && self.unifiable(&fun_ty, &call) == Some(false)
+            && library::of(self.language, self.curried).methods(name).next().is_some()
+        {
+            self.error(span, self.variable_called(name));
+            return self.fresh_quiet();
+        }
+        self.unify(&fun_ty, &call, span);
+        ret
+    }
+
+    /// The result of a refused method call, or of a call on a receiver that is open only for a refusal: no signature
+    /// can be held to it, so only the arguments are checked. As little is known of what a closure among them is given.
     #[inline(never)]
     fn infer_quiet_method(&mut self, env: &TyEnv, args: &'a [Expr]) -> Ty {
-        for arg in args {
-            self.infer_expr(env, arg);
-        }
+        self.infer_quiet_args(env, args);
         self.fresh_quiet()
+    }
+
+    /// The types of the arguments of such a call.
+    #[inline(never)]
+    fn infer_quiet_args(&mut self, env: &TyEnv, args: &'a [Expr]) -> Vec<Ty> {
+        let mut types = Vec::with_capacity(args.len());
+        for arg in args {
+            if let Expr::Lambda { params, .. } = arg {
+                self.expected_params = Some(params.iter().map(|_| self.fresh_quiet()).collect());
+            }
+            types.push(self.infer_expr(env, arg));
+        }
+        types
+    }
+
+    /// Mark `ty`, if still open after a refused call that would have settled it, as open only for that refusal, so that
+    /// a later lookup adds no error on it. A number stays one: a method no number has is a mistake of its own.
+    fn leave_quiet(&mut self, ty: &Ty) {
+        if let Ty::Var(v) = self.resolve(ty)
+            && !self.is_rigid(v)
+            && !self.int_vars.contains(&v)
+        {
+            self.quiet.insert(v);
+        }
     }
 
     /// Defer `to_string` on an `{integer}` receiver and `sum`/`sort` on an open list receiver so
@@ -3537,7 +3673,6 @@ impl<'a> Infer<'a> {
             ("to_string", Ty::Var(v)) if !self.is_rigid(*v) && self.int_vars.contains(v) => (*v, Ty::String),
             ("sum" | "sort", Ty::Var(r)) if !self.is_rigid(*r) && !self.int_vars.contains(r) => {
                 let ev = self.fresh_id();
-                self.int_vars.insert(ev);
                 let elem = Ty::Var(ev);
                 self.unify(recv_ty, &Ty::List(Box::new(elem.clone())), span);
                 let ret = if name == "sum" { elem } else { Ty::List(Box::new(elem)) };
@@ -3549,21 +3684,99 @@ impl<'a> Infer<'a> {
                 if self.is_rigid(ev) {
                     return None;
                 }
-                self.int_vars.insert(ev);
                 let ret = if name == "sum" { elem } else { Ty::List(Box::new(elem)) };
                 (ev, ret)
             }
             _ => return None,
         };
-        if !args.is_empty() {
-            for arg in args {
-                self.infer_expr(env, arg);
-            }
-            self.error(span, format!("this function takes 1 argument(s) but {} were supplied", args.len() + 1));
-        }
-        self.method_pending.push(MethodSite { span, recv: recv_ty.clone(), elem_var });
         self.node_types.insert((span, TypedSite::Receiver), recv_ty.clone());
+        // A refused call does not make the items numbers: a caller's list of others is no second mistake.
+        if !args.is_empty() {
+            self.leave_quiet(&Ty::Var(elem_var));
+            return Some(self.refuse_count(env, 1, args, span));
+        }
+        // `sort` takes strings too, so items open only for a refusal are not held to be numbers.
+        if name != "sort" || !self.quiet.contains(&elem_var) {
+            self.int_vars.insert(elem_var);
+            self.method_pending.push(MethodSite { span, recv: recv_ty.clone(), elem_var });
+        }
         Some(ret)
+    }
+
+    /// Leave the type of `min` and `max` on a number still open, and of `contains` on a list whose items are,
+    /// to what follows. Each takes one argument of the open type, which is read first: `xs.contains('a')`
+    /// settles `xs`, and only a type still open after it becomes `{integer}`. Items open only for a refusal
+    /// stay open, since `contains` takes more than numbers. `None` for a receiver already known, which the
+    /// call's own signature checks.
+    fn defer_comparing_method(
+        &mut self,
+        recv_ty: &Ty,
+        name: &str,
+        args: &'a [Expr],
+        env: &TyEnv,
+        span: Span,
+    ) -> Option<Ty> {
+        let library = library::of(self.language, self.curried);
+        if !matches!(name, "min" | "max" | "contains") || library.methods(name).count() < 2 {
+            return None;
+        }
+        let open = |infer: &Self, ty: &Ty| matches!(ty, Ty::Var(v) if !infer.is_rigid(*v));
+        let known = self.resolve(recv_ty);
+        let operand = match (name, known) {
+            ("min" | "max", ty) if open(self, &ty) => ty,
+            ("contains", Ty::List(item)) if open(self, &item) => *item,
+            ("contains", Ty::Var(r)) if !self.is_rigid(r) && !self.int_vars.contains(&r) => {
+                let item = self.fresh();
+                self.unify(recv_ty, &Ty::List(Box::new(item.clone())), span);
+                item
+            }
+            _ => return None,
+        };
+        self.node_types.insert((span, TypedSite::Receiver), recv_ty.clone());
+        // A refused call does not make the operand a number: a caller's value of another type is no second mistake.
+        let [arg] = args else {
+            self.leave_quiet(&operand);
+            return Some(self.refuse_count(env, 2, args, span));
+        };
+        let before = self.reported();
+        let arg_ty = self.infer_expr(env, arg);
+        // An operand still open is not held to a type no version takes, as a caller's right value would then be a
+        // second mistake. One that reading the argument settled, as in `a.max(a > 3)`, is known, and the argument
+        // disagrees.
+        let given = self.resolve(&arg_ty);
+        if !open(self, &given)
+            && matches!(self.resolve(&operand), Ty::Var(v) if !self.is_rigid(v) && !self.int_vars.contains(&v))
+        {
+            let takes = if name == "contains" { Ty::List(Box::new(given)) } else { given };
+            // An argument with a mistake inside is not told of its type as well.
+            let fits = if self.reported() > before {
+                library.methods(name).any(|f| f.receiver().is_some_and(|r| r.holds(&takes)))
+            } else {
+                self.library_method(&takes, name, span).is_some()
+            };
+            if !fits {
+                self.leave_quiet(&operand);
+                return Some(self.fresh_quiet());
+            }
+        }
+        self.unify(&operand, &arg_ty, span);
+        if self.reported() > before {
+            self.leave_quiet(&operand);
+            return Some(self.fresh_quiet());
+        }
+        let operand = self.resolve(&operand);
+        if let Ty::Var(v) = operand
+            && !self.is_rigid(v)
+        {
+            if name == "contains" && self.quiet.contains(&v) {
+                return Some(Ty::Bool);
+            }
+            self.int_vars.insert(v);
+        } else if self.library_method(recv_ty, name, span).is_none() {
+            // Reading the argument settled the receiver.
+            return Some(self.fresh_quiet());
+        }
+        Some(if name == "contains" { Ty::Bool } else { operand })
     }
 
     fn infer_range_bound(&mut self, st: &Ty, s_span: Span, et: &Ty, e_span: Span, site: Span) -> Ty {
@@ -3625,7 +3838,7 @@ impl<'a> Infer<'a> {
         let found = self.resolve(&ty);
         // As for a field read, an operand's own error leaves nothing to add.
         if matches!(operand, Expr::Error { .. }) || (self.reported() > before && matches!(found, Ty::Var(_))) {
-            return self.fresh();
+            return if self.is_quiet(&found) { self.fresh_quiet() } else { self.fresh() };
         }
         if self.decls.mismatched.contains(OPTION) {
             let message =

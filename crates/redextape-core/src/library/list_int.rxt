@@ -27,3 +27,12 @@ fn sort(xs: List<Int>) -> List<Int> {
     }
     out
 }
+
+// Whether some item is `x`, asked of each in turn until one is.
+fn contains(xs: List<Int>, x: Int) -> Bool {
+    let mut rest = xs;
+    while !is_empty(rest) && (head(rest) < x || head(rest) > x) {
+        rest = tail(rest);
+    }
+    !is_empty(rest)
+}

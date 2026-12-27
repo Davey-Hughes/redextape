@@ -14,3 +14,21 @@ fn to_string(n: Nat) -> String {
 fn to_int(n: Nat) -> Int {
     int(n)
 }
+
+// The smaller of the two.
+fn min(a: Nat, b: Nat) -> Nat {
+    if a < b {
+        a
+    } else {
+        b
+    }
+}
+
+// The larger of the two.
+fn max(a: Nat, b: Nat) -> Nat {
+    if a > b {
+        a
+    } else {
+        b
+    }
+}

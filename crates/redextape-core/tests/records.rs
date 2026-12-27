@@ -446,7 +446,7 @@ const ERROR_DEMOS: &[(&str, &str, &str)] = &[
     ("struct P { x: Nat } let p = P { x: 1 }; p.x = 2; p", "cannot assign to immutable variable `p`", "p.x = 2;"),
     (
         "struct P { f: fn(Nat) -> Nat } let p = P { f: |x| x }; p.f(1)",
-        "unbound variable `f`; to call the function in field `f`, write `(p.f)(…)`",
+        "no method `f` on `P`; to call the function in field `f`, write `(p.f)(…)`",
         "p.f(1)",
     ),
     (

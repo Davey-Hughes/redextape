@@ -6105,6 +6105,13 @@ const SWEPT: &[(&str, &[&str], Read)] = &[
     ("OPTION_LAMBDA_CAPPED_DEMOS", OPTION_LAMBDA_CAPPED_DEMOS, Read::Rxt),
     ("OPTION_NESTED_CLOSURE_DEMOS", OPTION_NESTED_CLOSURE_DEMOS, Read::Rxt),
     ("OPTION_FAULT_DEMOS", OPTION_FAULT_DEMOS, Read::Rxt),
+    ("LIST_METHOD_DEMOS", LIST_METHOD_DEMOS, Read::Rxt),
+    ("LIST_METHOD_CAPPED_DEMOS", LIST_METHOD_CAPPED_DEMOS, Read::Rxt),
+    ("LIST_METHOD_LETTER_DEMOS", LIST_METHOD_LETTER_DEMOS, Read::Rxt),
+    ("STRING_METHOD_DEMOS", STRING_METHOD_DEMOS, Read::Rxt),
+    ("STRING_METHOD_LETTER_DEMOS", STRING_METHOD_LETTER_DEMOS, Read::Rxt),
+    ("STRING_METHOD_LAMBDA_CAPPED_DEMOS", STRING_METHOD_LAMBDA_CAPPED_DEMOS, Read::Rxt),
+    ("STRING_METHOD_UNARY_CAPPED_DEMOS", STRING_METHOD_UNARY_CAPPED_DEMOS, Read::Rxt),
     ("ML_EVERYDAY_DEMOS", ML_EVERYDAY_DEMOS, Read::Ml),
     ("ML_EVERYDAY_UNARY_STOPS", ML_EVERYDAY_UNARY_STOPS, Read::Ml),
     ("ML_EVERYDAY_FAULT_DEMOS", ML_EVERYDAY_FAULT_DEMOS, Read::Ml),
@@ -6571,6 +6578,7 @@ fn optimized_agrees_on_every_demo_list() {
         assert_eq!(got, want, "{list} on {leg}");
     };
     only("MATCH_ENUM_UNARY_CAPPED_DEMOS", "unary", &[(Came::Value, MATCH_ENUM_UNARY_CAPPED_DEMOS.len())]);
+    only("STRING_METHOD_UNARY_CAPPED_DEMOS", "unary", &[(Came::Value, STRING_METHOD_UNARY_CAPPED_DEMOS.len())]);
     only("ML_TM_CAPPED", "unary", &[(Came::Value, 2 * ML_TM_CAPPED.len())]);
     only("ML_TM_CAPPED", "binary", &[(Came::Value, 2 * ML_TM_CAPPED.len())]);
     only("STRING_OP_WIDE_DEMOS", "binary", &[(Came::Value, 1), (Came::Overflow, 1)]);
@@ -8239,6 +8247,185 @@ fn option_demos_stay_synced_with_every_copy() {
         ("OPTION_LAMBDA_CAPPED_DEMOS", OPTION_LAMBDA_CAPPED_DEMOS.len()),
         ("OPTION_NESTED_CLOSURE_DEMOS", OPTION_NESTED_CLOSURE_DEMOS.len()),
         ("OPTION_FAULT_DEMOS", OPTION_FAULT_DEMOS.len()),
+    ]);
+}
+
+/// `flat_map`, `enumerate`, `sort_by` and `contains`, `min` and `max`, and `Option`'s `map`: sixteen items
+/// from four lists, both numeric types, ties left in order, code points and strings a unary field holds, a
+/// program whose own `max` or `contains` is the one its calls reach, a captured `i` or `count` and a
+/// `let mut f`, which the library leaves alone, and the methods beside an alias, a `?`, labels and a
+/// `let … else`.
+/// `tests/list_methods.rs` pins each value. `redextape-native/tests/native_oracle.rs` and `llvm_oracle.rs`
+/// copy this list and the two below; see `list_method_demos_stay_synced_with_every_copy`.
+const LIST_METHOD_DEMOS: &[&str] = &[
+    "[1, 2, 3].flat_map(|x| [x, x * 10])",
+    "([[1, 2], [], [3]].flat_map(|xs| xs), [].flat_map(|x| [x]))",
+    "[[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16]].flat_map(|xs| xs)",
+    "[7, 8, 9].enumerate()",
+    "(3.min(4), 3.max(4), (-3).min(2), (-3).max(2), 5.max(5))",
+    "let n: Nat = 5; (3.max(n) - 9, 3.max(n), n.max(3), n.min(2), 3.min(n))",
+    "fn clamp(n, lo, hi) { n.max(lo).min(hi) } [clamp(-5, 0, 9), clamp(12, 0, 9)]",
+    "[(2, 1), (1, 2), (2, 3), (1, 4)].sort_by(|a, b| a.0 < b.0)",
+    "([3, -1, 2].contains(-1), [3, -1, 2].contains(1), [].contains(0))",
+    "let n: Nat = 2; ([1, 2].contains(n), [1, 3].contains(n), ['1', '2'].contains('3'))",
+    "([\"1\", \"23\"].contains(\"23\"), [\"1\", \"23\"].contains(\"2\"), [\"1\"].contains(\"\"))",
+    "([4, 5].first().map(|x| x + 1), [].first().map(|x| x + 1))",
+    "[Option::Some(1), Option::None].map(|o| o.map(|x| x + 1))",
+    "fn max(a, b) { 7 } fn g(a) { a.max(1) } (g(2), 3.max(4))",
+    "fn g(xs) { xs.contains(3) } fn contains(xs, x) { 5 } (g([3]), [1].contains(2))",
+    "let i = 3; ([1].map(|x| x + i), [1].enumerate(), [4].get(0))",
+    "fn f(xs, count) { xs.enumerate().map(|p| p.0 + count) } f([5, 6], 2)",
+    "let mut f = 1; f = f + 1; [f, 1].sort_by(|a, b| a < b)",
+    "type Nums = List<Int>; fn best(xs: Nums) -> Option<Int> { let x = xs.first().map(|x| x + 1)?; Option::Some(x.max(3)) } (best([1]), best([5]), best([]))",
+    "let mut s = 0; 'rows: for (i, row) in [[1, 2], [3, 4], [5]].enumerate() { for x in row { if x == 4 { continue 'rows; } if i > 1 { break 'rows; } s += x; } } s",
+    "fn f(xs) { let n @ 2..=9 = xs.fold(0, |a, b| a.max(b)) else { return -1; }; n.min(5) } (f([1]), f([7, 3]), f([4]))",
+];
+
+/// λ stops at `MAX_REDUCTION_STEPS` on eight items of `sort_by`, and the unary machine as built at
+/// `TM_DEFAULT_CAPS`; the reference and the binary and symbolic machines sort them.
+const LIST_METHOD_CAPPED_DEMOS: &[&str] = &["[1, 2, 3, 4, 5, 6, 7, 8].sort_by(|a, b| a < b)"];
+
+/// Letters, whose code points no unary field holds: every other leg runs them.
+const LIST_METHOD_LETTER_DEMOS: &[&str] = &[
+    "[\"pear\", \"fig\", \"apple\"].sort_by(|a, b| a.len() < b.len())",
+    "(['a', 'z'].contains('z'), ['a', 'z'].contains('b'))",
+];
+
+#[test]
+fn three_way_oracle_on_the_list_and_option_methods() {
+    for src in LIST_METHOD_DEMOS {
+        assert_three_way(src);
+    }
+}
+
+#[test]
+fn list_method_demos_read_back_from_their_files() {
+    read_back_from_files(LIST_METHOD_DEMOS);
+}
+
+#[test]
+fn list_method_capped_demos_cap_only_lambda_and_unary() {
+    for src in LIST_METHOD_CAPPED_DEMOS {
+        let reference = run(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        let core = desugar(&parsed(Language::Redextape, src, &run(src)));
+        assert_mints_no_bindable_name(Language::Redextape, src, &core);
+        assert!(matches!(run_lambda(&core, MAX_REDUCTION_STEPS), LambdaRun::HitCap), "λ finished {src}");
+        let unary = run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0;
+        assert!(matches!(unary, TmRun::HitCap), "the unary leg must stop at its cap on {src}, not {unary:?}");
+        assert_eq!(tm_val_with(src, &Binary::default()).as_ref(), Some(&reference), "binary-TM for: {src}");
+        assert_eq!(symbolic_val(src).as_ref(), Some(&reference), "symbolic-TM for: {src}");
+    }
+}
+
+#[test]
+fn list_method_letters_overflow_only_the_unary_leg() {
+    for src in LIST_METHOD_LETTER_DEMOS {
+        assert_unary_stops(src, |t| matches!(t, TmRun::Overflow), "Overflow");
+    }
+}
+
+/// The native oracles copy the three lists, as they copy `ENUM_DEMOS`.
+#[test]
+fn list_method_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[
+        ("LIST_METHOD_DEMOS", LIST_METHOD_DEMOS.len()),
+        ("LIST_METHOD_CAPPED_DEMOS", LIST_METHOD_CAPPED_DEMOS.len()),
+        ("LIST_METHOD_LETTER_DEMOS", LIST_METHOD_LETTER_DEMOS.len()),
+    ]);
+}
+
+/// The string methods, in digits so unary's field holds every code point: `split` with empty pieces, on the
+/// empty string and on a lone separator; `starts_with` a prefix, a longer string, the empty one and a later
+/// match; `trim_ascii` keeping what lies between the ends, on tabs and line breaks, and leaving a vertical
+/// tab; `join` with an empty part, of no parts and of one; `sort` with a string before a longer one it begins;
+/// a closure that captures a `piece`, which `defunc` would take for a `let mut` of that name in `split`; and the
+/// methods beside `contains`, which settles the list `sort` is on, an alias, a `?` and labels.
+/// `tests/string_methods.rs` pins each value. `redextape-native/tests/native_oracle.rs` and `llvm_oracle.rs`
+/// copy this list and the three below; see `string_method_demos_stay_synced_with_every_copy`.
+const STRING_METHOD_DEMOS: &[&str] = &[
+    "\"1,,2,\".split(',')",
+    "\"\".split(',')",
+    "\",\".split(',')",
+    "(\"123\".starts_with(\"12\"), \"12\".starts_with(\"123\"), \"12\".starts_with(\"\"), \"12\".starts_with(\"2\"))",
+    "\"  1 2 \".trim_ascii()",
+    "\" 1\\t2 \".trim_ascii()",
+    "(\"\\t\\n\".trim_ascii(), \"\".trim_ascii(), \"12\".trim_ascii())",
+    "\"\\u{b}1\\u{b}\".trim_ascii()",
+    "[\"1\", \"\", \"23\"].join(\", \")",
+    "([].join(\",\"), [\"1\"].join(\",\"))",
+    "\"1,2,3\".split(',').join(\"-\")",
+    "[\"3\", \"12\", \"1\", \"\", \"2\"].sort()",
+    "\"1,2\".split(',').map(|piece| [\"2\"].any(|w| w == piece))",
+    "fn f(xs) { (xs.contains(\"2\"), xs.sort()) } f(\"2,1\".split(','))",
+    "type Parts = List<String>; fn second(s: String) -> Option<String> { let parts: Parts = s.split(','); Option::Some(parts.get(1)?) } (second(\"1,2\"), second(\"1\"))",
+    "let mut n = 0; 'parts: for p in \"1,,2\".split(',') { for c in chars(p) { if c == '2' { break 'parts; } n += 1; } if p.starts_with(\"1\") { continue 'parts; } n += 5; } n",
+];
+
+/// The string methods on letters, which overflow unary's field: every other leg runs them. λ finishes each
+/// only as the library writes its loops, so a slip there stops here at λ's cap.
+const STRING_METHOD_LETTER_DEMOS: &[&str] = &[
+    "\"a,,b,\".split(',')",
+    "\"one two three\".split(' ')",
+    "(\"redextape\".starts_with(\"red\"), \"redextape\".starts_with(\"tape\"))",
+    "\"  hello, world  \".trim_ascii()",
+    "[\"one\", \"two\", \"three\"].join(\", \")",
+    "[\"one\", \"two\", \"three\", \"four\", \"five\"].join(\", \")",
+    "[\"pear\", \"fig\", \"apple\", \"figs\"].sort()",
+    "([\"zz\", \"z\", \"a\", \"Z\"].sort(), \"Z\" < \"a\")",
+];
+
+/// λ stops at `MAX_REDUCTION_STEPS` on eight strings in descending order; the reference, every TM leg and the
+/// rxm interpreter sort them.
+const STRING_METHOD_LAMBDA_CAPPED_DEMOS: &[&str] = &["[\"7\", \"6\", \"5\", \"4\", \"3\", \"2\", \"1\", \"0\"].sort()"];
+
+/// Unary as built stops at its step cap on this one, and finishes it at `-O 2`; every other leg runs it.
+const STRING_METHOD_UNARY_CAPPED_DEMOS: &[&str] = &["\"1,20,3\".split(',').map(|p| p.parse_nat()).sum()"];
+
+#[test]
+fn three_way_oracle_on_string_methods() {
+    for src in STRING_METHOD_DEMOS {
+        assert_three_way(src);
+    }
+}
+
+#[test]
+fn string_method_demos_read_back_from_their_files() {
+    read_back_from_files(STRING_METHOD_DEMOS);
+}
+
+#[test]
+fn string_methods_on_letters_overflow_only_the_unary_leg() {
+    for src in STRING_METHOD_LETTER_DEMOS {
+        assert_unary_stops(src, |t| matches!(t, TmRun::Overflow), "Overflow");
+    }
+}
+
+#[test]
+fn the_tm_legs_sort_the_strings_lambda_cannot_finish() {
+    for src in STRING_METHOD_LAMBDA_CAPPED_DEMOS {
+        let reference = run(src);
+        let core = desugar(&parsed(Language::Redextape, src, &reference));
+        assert_mints_no_bindable_name(Language::Redextape, src, &core);
+        assert!(matches!(run_lambda(&core, MAX_REDUCTION_STEPS), LambdaRun::HitCap), "λ finished {src}");
+        assert_tm_legs_match(src, reference, &core);
+    }
+}
+
+#[test]
+fn a_split_parsed_and_summed_caps_only_the_unary_leg() {
+    for src in STRING_METHOD_UNARY_CAPPED_DEMOS {
+        assert_unary_stops(src, |t| matches!(t, TmRun::HitCap), "HitCap");
+    }
+}
+
+/// The native oracles copy `STRING_METHOD_DEMOS` and the three lists after it, as they copy `ENUM_DEMOS`.
+#[test]
+fn string_method_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[
+        ("STRING_METHOD_DEMOS", STRING_METHOD_DEMOS.len()),
+        ("STRING_METHOD_LETTER_DEMOS", STRING_METHOD_LETTER_DEMOS.len()),
+        ("STRING_METHOD_LAMBDA_CAPPED_DEMOS", STRING_METHOD_LAMBDA_CAPPED_DEMOS.len()),
+        ("STRING_METHOD_UNARY_CAPPED_DEMOS", STRING_METHOD_UNARY_CAPPED_DEMOS.len()),
     ]);
 }
 

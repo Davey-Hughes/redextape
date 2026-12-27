@@ -62720,3 +62720,129 @@ Seven external patches to the formatter, the lexers and the rxML parser. Main ha
   refused value counts on from there.
 - **The `.rxt` tree-sitter grammar joins two statements** where an `if` with no `else` is followed by a line that starts
   with `-`: it reads a subtraction, and the parser a new statement. The colours are the same.
+
+#### LIST METHODS, `min`, `max` AND `Option`'S `map` IN REDEXTAPE (2026-12-22 to 2026-12-27 UTC, branch `rxt-methods`, branched from `main` at `ecc0a461` (#348), rebased onto `a32f9302` (#378))
+
+redextape gains `xs.flat_map(f)`, `xs.enumerate()`, `xs.sort_by(f)`, `xs.contains(x)`, `a.min(b)`, `a.max(b)` and
+`o.map(f)`. All are library functions; the parser, printer and grammar did not change.
+
+##### WHAT LANDED
+
+- **`map` has two versions, and an open receiver means the list one.** `pick_library_method` returns it at once. Holding
+  the call back in `method_pending`, as `sum` is held, would have made `generalize` turn its open types into `Int`, and
+  `fn g(xs) { xs.map(|x| x) } (g([1]), g([true]))` would no longer compile. An `Option` parameter needs its annotation.
+- **A value whose type is open only because a `?` was refused gets no second error from `map`.** With two versions,
+  `map` on such a value is no longer taken for the list's, so `infer_quiet_method` checks its closure, whose parameters
+  it leaves as unknown as the value. `contains` does not take such items for numbers.
+- **A refused method call is usually one error.** Its result is as unknown as that of a refused `?`, so
+  `"a".max("b").len()` says only that `String` has no `max`. A call of `min` or `max` that has a wrong count, or an
+  argument of a type no version takes, holds a receiver still open to nothing, and one of `contains` holds it only to a
+  list, of items still open. So `fn f(xs) { xs.contains('a', 1) } f(['b'])` and `fn f(a) { a.min(true) } f(1)` are one
+  error each. What is left open is as unknown as the result, so `a.to_string()` after `a.max(1, 2)` adds none, and a
+  wrong use of `a` there may be told only once the first is put right. A wrong count to `sort` or `sum` leaves the items
+  so. An argument that settles the receiver, as in `a.max(a > 3)`, is what disagrees. A closure in a call with a wrong
+  count, or on no list as in `"ab".flat_map(|c| c.len())`, is not asked for its parameter's type.
+- **Some are two errors.** The arguments are still read, and a mistake in one is its own error. `a + oops` makes `a` a
+  number, and so does `a.max({ oops; 1 })`, so a caller's `Char` is a second. After `a.max(oops)`, `a + 1` makes `a` an
+  `Int`, so a caller's `Nat` is one too. `3.max(|x| x.len())` is two, as any call that takes a number and gets that
+  closure is, and so is `xs.enumerate(1); xs.len()` with `xs` open, where only the first call would have said that `xs`
+  is a list.
+- **`min`, `max` and `contains` go on with an open type, after reading their argument.** `defer_comparing_method` unifies
+  the argument with the receiver, or with the list's item, and marks the type `{integer}` only if it is still open. So
+  `fn has(xs) { xs.contains('a') }` takes a list of `Char`s.
+- **`contains` has a version for each type `<` compares:** `Int`, `Nat`, `Char` and `String`, the last two in the new
+  files `list_char.rxt` and `list_string.rxt`. Any other list is refused by type, with `xs.any(|y| y == x)` as the way
+  to write it. Lists got no `min` or `max`, since an open `a.max(b)` could then be a list's or a number's.
+- **`sort_by` asks whether `a` goes first,** as a `Bool`, and is stable for a strict test. With `<=`, equal items come
+  out reversed, which the guide says.
+- **A method call on a struct with a field of that name is answered in one place,** `field_called`, before a version is
+  picked: `` no method `split` on `R`; to call the function in field `split`, write `(r.split)(…)` ``, or, where the
+  field is known to hold no function, `` `max` is a field, so write `p.max` ``. It covers `get` and the other names one
+  type has, which met the method's own type, and a name no type has, which was an `unbound variable`. No version of a
+  method takes a struct, so no call that has one is refused.
+- **A variable in a method's way is named:** `` `max` is a variable here, and hides the method `max` `` in place of a
+  mismatch, for `max = max.max(x)` as for `len`. In `fn clamp(x, min, max) { x.max(min).min(max) }`, where nothing says
+  what the parameters are, it takes the place of `recursive type`; a call of `clamp` with numbers is still a second error.
+
+##### WHAT THE BACKENDS ASKED OF THE LIBRARY TEXT
+
+- **λ sorts a few items and joins sixteen from four lists.** Library code holds no `Demand`, so a loop's store is
+  worked out again at each read. `insert` is therefore recursive and `flat_map`'s inner loop a function of its own.
+  Written inside the outer loop, either reaches λ's step cap sooner.
+- **No likely `let mut` name, and no captured parameter.** `defunc` boxes by name: with a counter `i` or `count` in
+  `enumerate`, a program with a parameter of that name that a closure captures had no Turing machine, rxm or native code,
+  so the counter is `so_far`. `sort_by` passes `f` to its `insert`: captured, it took them from any program with a
+  `let mut f`.
+- **`enumerate` has written types.** A file's functions are typed as one run, and without them its call of `reverse`
+  fixed `reverse` to lists of pairs.
+
+##### WHAT IT LEAVES OUT
+
+- `Ordering`, `sort_by_key` and `contains` on a string.
+- On the reference, `sort_by` stops at the depth guard once an item goes after some 170 others, as `sort` does.
+- **A program's variable can still share a name with one of the library's,** and then has no Turing machine, rxm or
+  native code as built; `-O 2` runs some of them. That takes a closure of the program's that captures a `let mut` named
+  as below, or a parameter named `rest`, `out` or `left`, or `so_far` beside `enumerate` and `split`. The limit is
+  `main`'s: `x` and `xs` beside `sort`, or `s` beside `len`, have it there. Making `defunc` go by binding, not by name,
+  is the recorded follow-up.
+
+| Beside | A captured `let mut` of these names |
+| --- | --- |
+| `min`, `max` | `a`, `b` |
+| `contains` | `x`, `xs`; on strings `ys` too |
+| `flat_map` | `f`, `xs`, `ys`, `acc` |
+| `enumerate` | `xs` |
+| `sort_by` | `x`, `xs`, `ys`, `f` |
+| `Option`'s `map` | `f`, `o` |
+| `split` | `c`, `s` |
+| `starts_with` | `s`, `t` |
+| `trim_ascii` | `s`, `cs` |
+| `join` | `sep`, `parts`, `cs`, `onto` |
+| `sort` on strings | `a`, `b`, `x`, `xs`, `ys` |
+
+- A name bound to a value still hides the method of its name, as the guide says.
+
+#### STRINGS GET `split`, `starts_with`, `trim_ascii` AND `join`, AND `sort` TAKES A LIST OF THEM (2026-12-22 to 2026-12-27 UTC, branch `rxt-methods`, branched from `main` at `ecc0a461` (#348), rebased onto `a32f9302` (#378))
+
+A program had to walk `chars(s)` itself to take a string apart or put one together, and `sort` took numbers alone.
+
+##### WHAT LANDED
+
+- **Five methods, with Rust's results.** `s.split(c)` keeps empty pieces, `s.starts_with(t)` takes a string,
+  `s.trim_ascii()` cuts Rust's five ASCII blanks, `parts.join(sep)` takes a string, and `xs.sort()` orders a
+  `List<String>` as `<` does. The tests compare each with Rust's own over every short string of a small alphabet.
+- **`join` and `sort` are in `library/list_string.rxt`,** beside `contains`, under `Receiver::ListString`. `split`,
+  `starts_with` and `trim_ascii` are at the end of `library/string.rxt`. Four of the names have one version each, and
+  a list known to hold strings already picks its `sort` by its receiver. In `typeck.rs`, `sort` no longer takes items for
+  numbers when their type is open only because a `?` or a call was refused; what else changed there is in the entry above.
+- **`sort` on a list of unknown type still takes it to hold numbers.** `fn f(xs) { xs.sort() }` needs
+  `xs: List<String>` to sort strings.
+- **The method is `trim_ascii`, and there is no `trim`.** Rust's `trim` also cuts the vertical tab, the no-break space,
+  U+3000 and more. With that set written as number bounds, λ and unary could not run the method at all.
+
+##### HOW THE LOOPS ARE WRITTEN
+
+λ works a loop's variables out each turn only where the region holds a `Demand` or a fault, and library code holds
+neither. So `split` sets each variable with `x = if … { … } else { … };`, and `trim_ascii` and `join` keep their inner
+loops in nested functions. With an `if` statement in `split`, or `join`'s inner loops written in its outer one, λ stops
+at its 5,000,000 steps on fewer words.
+
+`defunc` tells variables apart by name, so each `let mut` is called what the library's others are, or `so_far`. A
+`let mut piece` in `split` would leave `s.split(',').map(|piece| …)` no machine once an inner closure captures `piece`.
+The names that still clash are in the entry above.
+
+##### LIMITS
+
+- λ sorts a handful of short strings before its step limit, fewer of them in ascending order than in descending, which
+  is `sort`'s best case. It joins eight words, but stops on `"one two three".split(' ').join("-")`. `trim_ascii` stops on
+  11 spaces in front of a short word, or 7 behind one of one or two letters.
+- `sort` compares and inserts by recursion, so on the reference two strings that share some 170 characters at the start,
+  or a string that goes after some 170 others, pass its depth guard of 700. `sort` on numbers has the second limit too.
+  The other four walk with loops and take 2,000 characters.
+- Unary overflows its field on letters. `"1,20,3".split(',').map(|p| p.parse_nat()).sum()` passes its step limit as
+  built and finishes at `-O 2`.
+
+##### WHAT WAS NOT DONE
+
+Splitting by a string, `ends_with`, `trim_start`, `trim_end`, `replace`, slicing, `contains` on strings, sorting
+`Char`s, and the same methods for rxC and rxML.

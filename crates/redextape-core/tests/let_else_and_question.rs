@@ -874,6 +874,11 @@ fn a_refused_question_mark_is_the_only_error_at_its_callers_too() {
             "v == 2",
             "v + 1",
             "v.to_string()",
+            "v.map(|x| x + 1).unwrap_or(3)",
+            "v.map(|x| x.to_string().len())",
+            "v.max(2) + 1",
+            "2.max(v) + 1",
+            "[v].contains(2)",
             "if let Option::Some(y) = v { y + 1 } else { 0 }",
             "let Option::Some(y) = v else { panic(\"no\") }; y + 1",
             "let y: Option<Int> = v; y.is_some()",
@@ -898,6 +903,12 @@ fn a_lookup_on_the_result_of_a_refused_question_mark_adds_nothing() {
         ("(Int, List<Int>)", "(1, [2])", &["v.0 + 1", "let t = v; t.1.len()", "v.1.map(|x| x.0)"][..]),
         ("P", "P { x: 1, y: (2, 3) }", &["v.x", "v.y.0", "let mut p = v; p.x = 2; p.x", "v.x.to_string()"]),
         ("String", "\"ab\"", &["v.len()", "v.chars().len()", "let s = v; s.len() + s.len()"]),
+        (
+            "String",
+            "\"ab\"",
+            &["[v].sort().join(\"-\")", "[v].contains(\"ab\")", "[v].map(|s| ([s].contains(s), s.starts_with(\"a\")))"],
+        ),
+        ("List<String>", "[\"b\", \"a\"]", &["v.sort().join(\"-\")", "v.contains(\"a\")", "v.map(|s| s.len()).sum()"]),
         ("List<Int>", "[1]", &["v.len()", "v.map(|x| x.y).len()", "v.sort()", "v.sum()", "v.get(0).unwrap_or(1)"]),
     ] {
         for caller in uses {
@@ -919,6 +930,23 @@ fn a_lookup_on_the_result_of_a_refused_question_mark_adds_nothing() {
     assert_eq!(told, [gives("Int"), gives("(Option<Int>) -> _")], "a type left open has no name");
     let list = "fn f(o: Option<Int>, x) { o?; [x] } 0";
     refused(list, first(list, "?"), &gives("List<_>"));
+    // A `?` on a call that was refused itself is told of no more, and what it gives is as unknown.
+    for used in ["y.len()", "y.0.len()", "y.x.len()"] {
+        let src = format!("fn h() -> Option<Int> {{ let y = \"a\".nope()?; Option::Some({used}) }} 0");
+        refused(&src, first(&src, "\"a\".nope()"), "unbound variable `nope`");
+    }
+}
+
+/// A `?` on a value that no refusal left open gives one that is not either. The second row is the reason: its `o` still
+/// needs a type once `oops` is mended.
+#[test]
+fn a_lookup_on_the_result_of_a_question_mark_on_an_unknown_value_is_told() {
+    for operand in ["oops", "{ oops; o }"] {
+        let src = format!("fn h(o) -> Option<Int> {{ let y = {operand}?; Option::Some(y.len()) }} 0");
+        let told: Vec<_> = diagnostics(&src).into_iter().map(|d| d.1).collect();
+        let needs = "the type of this value must be known here to call `len`; add a type annotation";
+        assert_eq!(told, ["unbound variable `oops`", needs], "{src}");
+    }
 }
 
 /// An error that does not rest on what the function gives is still told, and so is what disagrees within the body.

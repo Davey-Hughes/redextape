@@ -47,16 +47,22 @@ use std::sync::OnceLock;
 const LIST_SRC: &str = include_str!("library/list.rxt");
 /// The two functions a range lowers to: `range` for `a..b`, `range_inclusive` for `a..=b`.
 const RANGE_SRC: &str = include_str!("library/range.rxt");
-/// The `String` methods: `s.len()`, `s.parse_nat()`, `s.parse_int()`.
+/// The `String` methods: `s.len()`, `s.parse_nat()`, `s.parse_int()`, `s.split(c)`, `s.starts_with(t)`,
+/// `s.trim_ascii()`.
 const STRING_SRC: &str = include_str!("library/string.rxt");
-/// The `Nat` methods: `n.to_string()`, `n.to_int()`.
+/// The `Nat` methods: `n.to_string()`, `n.to_int()`, `n.min(m)`, `n.max(m)`.
 const NAT_SRC: &str = include_str!("library/nat.rxt");
-/// The `Int` methods: `n.to_string()`, `n.to_nat()`, `n.try_to_nat()`, `n.abs()`, `n.unsigned_abs()`.
+/// The `Int` methods: `n.to_string()`, `n.to_nat()`, `n.try_to_nat()`, `n.abs()`, `n.unsigned_abs()`,
+/// `n.min(m)`, `n.max(m)`.
 const INT_SRC: &str = include_str!("library/int.rxt");
-/// The `List<Int>` methods: `xs.sum()`, `xs.sort()`.
+/// The `List<Int>` methods: `xs.sum()`, `xs.sort()`, `xs.contains(x)`.
 const LIST_INT_SRC: &str = include_str!("library/list_int.rxt");
-/// The `List<Nat>` methods: `xs.sum()`, `xs.sort()`.
+/// The `List<Nat>` methods: `xs.sum()`, `xs.sort()`, `xs.contains(x)`.
 const LIST_NAT_SRC: &str = include_str!("library/list_nat.rxt");
+/// The `List<Char>` method: `xs.contains(x)`.
+const LIST_CHAR_SRC: &str = include_str!("library/list_char.rxt");
+/// The `List<String>` methods: `xs.contains(x)`, `parts.join(sep)`, `xs.sort()`.
+const LIST_STRING_SRC: &str = include_str!("library/list_string.rxt");
 /// `enum Option` and its methods: `o.unwrap_or(d)` and the rest.
 const OPTION_SRC: &str = include_str!("library/option.rxt");
 /// The `enum` `OPTION_SRC` declares, which `?` takes a value of and gives.
@@ -78,8 +84,19 @@ const C_LIST_SRC: &str = include_str!("library/list.rxc");
 
 /// The texts of the shipped library files, in the order `std_library` loads them.
 #[must_use]
-pub fn sources() -> [&'static str; 8] {
-    [LIST_SRC, RANGE_SRC, STRING_SRC, NAT_SRC, OPTION_SRC, INT_SRC, LIST_INT_SRC, LIST_NAT_SRC]
+pub fn sources() -> [&'static str; 10] {
+    [
+        LIST_SRC,
+        RANGE_SRC,
+        STRING_SRC,
+        NAT_SRC,
+        OPTION_SRC,
+        INT_SRC,
+        LIST_INT_SRC,
+        LIST_NAT_SRC,
+        LIST_CHAR_SRC,
+        LIST_STRING_SRC,
+    ]
 }
 
 /// A type the library declares.
@@ -202,6 +219,8 @@ pub enum Receiver {
     Int,
     /// The library's own `Option`, or a program's declaration of the same shape, which is the same type.
     Option,
+    ListChar,
+    ListString,
 }
 
 impl Receiver {
@@ -216,6 +235,8 @@ impl Receiver {
             Receiver::Nat => "Nat",
             Receiver::Int => "Int",
             Receiver::Option => "Option",
+            Receiver::ListChar => "List<Char>",
+            Receiver::ListString => "List<String>",
         }
     }
 
@@ -229,6 +250,8 @@ impl Receiver {
             Receiver::Nat => "nat",
             Receiver::Int => "int",
             Receiver::Option => "option",
+            Receiver::ListChar => "list_char",
+            Receiver::ListString => "list_string",
         }
     }
 
@@ -243,6 +266,8 @@ impl Receiver {
             Receiver::Nat => matches!(ty, Ty::Nat),
             Receiver::Int => matches!(ty, Ty::Int),
             Receiver::Option => matches!(ty, Ty::Named(name, _) if name == "Option"),
+            Receiver::ListChar => matches!(ty, Ty::List(e) if **e == Ty::Char),
+            Receiver::ListString => matches!(ty, Ty::List(e) if **e == Ty::String),
         }
     }
 }
@@ -816,6 +841,8 @@ pub fn std_library() -> &'static Library {
             (INT_SRC, Kind::Methods(Receiver::Int)),
             (LIST_INT_SRC, Kind::Methods(Receiver::ListInt)),
             (LIST_NAT_SRC, Kind::Methods(Receiver::ListNat)),
+            (LIST_CHAR_SRC, Kind::Methods(Receiver::ListChar)),
+            (LIST_STRING_SRC, Kind::Methods(Receiver::ListString)),
         ]
         .into_iter()
         .map(|(src, kind)| File::read(src, kind))
@@ -1241,6 +1268,8 @@ mod tests {
             (INT_SRC, Kind::Methods(Receiver::Int)),
             (LIST_INT_SRC, Kind::Methods(Receiver::ListInt)),
             (LIST_NAT_SRC, Kind::Methods(Receiver::ListNat)),
+            (LIST_CHAR_SRC, Kind::Methods(Receiver::ListChar)),
+            (LIST_STRING_SRC, Kind::Methods(Receiver::ListString)),
         ]
         .into_iter()
         .map(|(src, kind)| File::read(src, kind).unwrap_or_else(|e| panic!("rxt read failed: {e}")))
