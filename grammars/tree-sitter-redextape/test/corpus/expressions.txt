@@ -865,3 +865,70 @@ match xs {
               (identifier))
             (identifier))))
       (identifier))))
+
+================================================================================
+a question mark is a postfix, tighter than a prefix operator
+================================================================================
+
+-o?;
+a?.f?.first()? + b??;
+f(x?)?
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (expression_statement
+    (unary_expression
+      (try_expression
+        (identifier))))
+  (expression_statement
+    (binary_expression
+      (try_expression
+        (method_call
+          (try_expression
+            (field_expression
+              (try_expression
+                (identifier))
+              (identifier)))
+          (identifier)))
+      (try_expression
+        (try_expression
+          (identifier)))))
+  (try_expression
+    (call_expression
+      (identifier)
+      (arguments
+        (try_expression
+          (identifier))))))
+
+================================================================================
+a question mark in a head, before its body
+================================================================================
+
+if o? { 1 } else { 2 };
+match p.x? { a => b?, _ => { 1 } }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (expression_statement
+    (if_expression
+      (try_expression
+        (identifier))
+      (block
+        (number))
+      (block
+        (number))))
+  (match_expression
+    (try_expression
+      (field_expression
+        (identifier)
+        (identifier)))
+    (match_arm
+      (identifier)
+      (try_expression
+        (identifier)))
+    (match_arm
+      (identifier)
+      (block
+        (number)))))

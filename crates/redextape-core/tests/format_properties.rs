@@ -75,6 +75,27 @@ const CORPUS: &[&str] = &[
     "let mut s = 0;\nfor i in 0..3 {\n    for j in 0..i {\n        // inner\n        s = s + j;\n    }\n}\ns",
     // A list loop around an inclusive range, and a compound assignment, with a comment in the inner body.
     "let mut s = 0;\nfor x in [1, 2] {\n    for i in 1..=x {\n        // inner\n        s += i;\n    }\n}\ns",
+    // A `let … else` with a comment after each brace, and one whose `else` rests on the `;` after an `if`.
+    "fn f(o) {\n    let Option::Some(x) = o else { // none\n        // leave\n        return 0; // gone\n    }; // some\n    x\n}\nf(Option::Some(3))",
+    "fn f(n) {\n    let 1 = n else {\n        return 0; // leaves\n        if n > 2 { n; }; // rests on it\n    };\n    n\n}\n(f(1), f(3))",
+    // The `else` on a line of its own: after a chain that breaks at its comment, and after a value that would take it past the width.
+    "let xs = [1, 2];\nlet Option::Some(1) = xs // the list\n    .first() else { panic(\"no\"); };\nxs",
+    "fn f(n) {\n    let 104 = n + 1000001 + 1000001 + 1000001 + 1000001 + 1000001 + 1000001 + 1000001 + 1000001 + 1000001 + 10000001 else { \
+     // over\n        return 0;\n    };\n    n\n}\nf(1)",
+    // `?` alone, inside a chain and after a comment.
+    "fn ends(xs: List<Int>) -> Option<Int> {\n    // both\n    Option::Some(xs.first()? + xs.skip(1).first()?.abs()) // sum\n}\n(ends([3, 4]), ends([3]))",
+    "fn f(o) {\n    Option::Some(o // step\n        ? + 1)\n}\nf(Option::Some(1))",
+    // A label on each kind of loop, with an exit that names it.
+    "let r = 'a: loop {\n    // inner\n    loop { break 'a 7; } // leaves both\n};\nr",
+    "let mut n = 0;\n'a: while n < 9 { // outer\n    n += 1;\n    loop { continue 'a; }\n}\nn",
+    "let mut n = 0;\n'a: while let 0 = n {\n    n += 1;\n    for i in 0..3 { break 'a; } // leaves\n}\nn",
+    "let mut n = 0;\n// rows\n'a: for i in 0..3 {\n    'b: for x in [1, 2] {\n        // cells\n        if x == i { continue 'a; } // next row\n        n += x;\n    }\n}\nn",
+    // Exits and closures in heads, bare and in the parentheses that some of them need.
+    "loop {\n    if (break) { // never\n    }\n}\n'a: loop { while break 'a { } } // done\n1",
+    "let mut n = 0;\nfor i in 0..3 {\n    n += i;\n    if (continue) { } // next\n}\nn",
+    "fn f(x) {\n    // the value\n    if (return x) { 1 } else { 2 } // never\n}\nf(3)",
+    "let x = 1;\nlet r = loop { match (break { x } + 1) { // kept\n    _ => 1,\n} };\nr",
+    "let x = 1;\nmatch (|| x) {\n    // any\n    _ => match (|| 2) { _ => 3 }, // bare\n}",
 ];
 
 /// Programs whose comments sit in a STATEMENT-INTERIOR position — after `=`, `|params|` or `else`, in a
@@ -102,6 +123,24 @@ const RELOCATING_TRIVIA: &[&str] = &[
     "let a = [(\n    1 + 2\n    // c\n)];\na",
     // Between the last element's operands.
     "let a = [1, 2\n// c\n- 1];\na",
+    // Inside a `let … else`, before its value and before its `else`'s brace.
+    "let 1 = // c\n1 else { panic(\"no\"); };\n2",
+    "let 1 = 1 else // c\n{ panic(\"no\"); };\n2",
+    // After the parentheses that a value ending in `}` keeps before an `else`.
+    "let 1 = (match 1 { _ => 1 }) // c\nelse { panic(\"no\"); };\n2",
+    // Between a `?` and the operator after it.
+    "fn f(o) { Option::Some(o? // c\n+ 1) }\nf(Option::Some(1))",
+    // After a label, before each kind of loop, and between an exit and the label it names.
+    "'a: // c\nloop { break 'a; }\n1",
+    "'a: // c\nwhile true { break 'a; }\n1",
+    "'a: // c\nwhile let 1 = 1 { break 'a; }\n1",
+    "'a: // c\nfor i in 0..3 { break 'a; }\n1",
+    "'a: loop { break // c\n'a; }\n1",
+    // In a head: before an exit, inside its parentheses and before its value.
+    "loop { if // c\nbreak { } }\n1",
+    "loop { if (break // c\n) { } }\n1",
+    "let x = 1;\nlet r = loop { while (break // c\nx) { } };\nr",
+    "match (|| // c\n1) { _ => 2 }",
 ];
 
 /// Every `//` occurrence, in order, with trailing whitespace trimmed — the comparison design §10.2
@@ -199,9 +238,9 @@ fn no_line_exceeds_the_budget_except_the_three_documented_constructs() {
     );
 }
 
-/// The budget holds at widths other than the default, and each of the three `self.width`
+/// The budget holds at widths other than the default, and each of the four `self.width`
 /// comparisons in `printer.rs` is individually load-bearing: reverting any ONE of them to
-/// `MAX_WIDTH` fails one of the three fixtures below.
+/// `MAX_WIDTH` fails one of the four fixtures below.
 ///
 /// Each fixture is sized against the specific comparison it exercises.
 #[test]
@@ -245,6 +284,12 @@ fn reverting_any_single_width_site_fails_one_of_these_fixtures() {
     let many_short_elements = format!("[{items}]");
     for line in format_with_width(&many_short_elements, 60).unwrap().lines() {
         assert!(line.len() <= 60, "fill_rows packed a row past the configured width: {line:?}");
+    }
+
+    // `let_else_keyword`: the value ends in column 54, so ` else {` after it would end in 61.
+    let no_room_for_else = format!("let 1 = {} else {{ return; }};", "a".repeat(46));
+    for line in format_with_width(&no_room_for_else, 60).unwrap().lines() {
+        assert!(line.len() <= 60, "the `else` of a `let … else` passed the configured width: {line:?}");
     }
 }
 

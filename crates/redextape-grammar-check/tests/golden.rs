@@ -110,6 +110,16 @@ f([3, 4])\n";
 const LOOP_VALUE_EXIT_PROGRAM: &str = "let mut i = 0;\nlet r = loop {\n    i += 1;\n    if i == 2 { break i * 10; }\n};\n\
     fn f(x: Nat) -> Nat { x + if x == 0 { return 1 } else { 2 } }\nr + f(loop { break 3 })\n";
 
+/// A labelled loop and the exits that name it, beside a character literal of the same letter: the one fixture with
+/// a `@label`.
+const LABEL_PROGRAM: &str = "'a: for c in ['a', 'b'] {\n    'b: loop { if c == 'a' { continue 'a; } break 'b; }\n}\n\
+    'r: loop { while true { break 'r 1; } }\n";
+
+/// A `let … else` whose value has a `?` in it, one whose value is an exit, and a `?` on a call and before a method.
+const LET_ELSE_PROGRAM: &str = "fn add_ends(xs: List<Int>) -> Option<Int> {\n    let a @ (1 | 2..=9) = xs.first()? else { return Option::None; };\n    \
+    let 0 = (if a == 1 { return Option::Some(0) } else { 0 }) else { panic(\"no\") };\n    \
+    Option::Some(a + xs.last()?.abs())\n}\nadd_ends([3, -4])\n";
+
 const STDLIB_PROGRAM: &str = "\
 fn copy<T>(xs: List<T>) -> List<T> { xs.map(|x| x) }\n\
 let xs: List<Nat> = copy(1..=3);\n\
@@ -286,6 +296,18 @@ fn fixtures() -> Vec<Fixture> {
             name: "loop with break values and an exit in an operand",
             grammar: &MINI,
             src: LOOP_VALUE_EXIT_PROGRAM.to_string(),
+        },
+        Fixture {
+            language_id: "redextape",
+            name: "labelled loops and the exits that name them",
+            grammar: &MINI,
+            src: LABEL_PROGRAM.to_string(),
+        },
+        Fixture {
+            language_id: "redextape",
+            name: "let else and the question mark",
+            grammar: &MINI,
+            src: LET_ELSE_PROGRAM.to_string(),
         },
         Fixture {
             language_id: "redextape",
@@ -725,6 +747,12 @@ fn every_fixture_agrees_with_its_own_authority() {
     }
     if let Err(why) = mini::compare(LOOP_VALUE_EXIT_PROGRAM) {
         panic!("the loop value exit fixture diverges from classify_source:\n{why}");
+    }
+    if let Err(why) = mini::compare(LABEL_PROGRAM) {
+        panic!("the loop label fixture diverges from classify_source:\n{why}");
+    }
+    if let Err(why) = mini::compare(LET_ELSE_PROGRAM) {
+        panic!("the let else fixture diverges from classify_source:\n{why}");
     }
     if let Err(why) = mini::compare(STDLIB_PROGRAM) {
         panic!("the standard library fixture diverges from classify_source:\n{why}");

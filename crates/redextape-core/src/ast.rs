@@ -104,6 +104,45 @@ impl TypeExpr {
     }
 }
 
+/// A loop's label, or the one an exit names: `'a`, the quote included in both the name and the span.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Label {
+    pub name: String,
+    pub span: Span,
+}
+
+/// The label a `break` or `continue` names, and where the parser found that it goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExitLabel {
+    pub label: Label,
+    pub target: ExitTarget,
+}
+
+/// What a labelled exit leaves or steps, worked out once by the parser so that no later walk looks a label up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExitTarget {
+    /// The nearest enclosing loop of the name. `crossed` counts the loop bodies the exit leaves on the way:
+    /// 0 for the loop a bare exit would take. `takes_value` is true for a `loop`, whose `break` may carry one.
+    Loop { crossed: u32, takes_value: bool },
+    /// No loop around the exit has the name.
+    Unknown,
+    /// The loop of the name is outside the closure or `fn` the exit stands in.
+    OutsideBody,
+    /// The exit stands in the condition of the `while` of the name.
+    OwnCondition,
+}
+
+/// How many loop bodies an exit with this label leaves before the one it is for: 0 for a bare exit, and
+/// `None` for a label that names no loop the exit can reach, which `exits::check` refuses.
+#[must_use]
+pub fn crossed(label: Option<&ExitLabel>) -> Option<u32> {
+    match label.map(|l| l.target) {
+        None => Some(0),
+        Some(ExitTarget::Loop { crossed, .. }) => Some(crossed),
+        Some(ExitTarget::Unknown | ExitTarget::OutsideBody | ExitTarget::OwnCondition) => None,
+    }
+}
+
 /// One declared type parameter, `T` in `fn f<T>`: a rigid type variable inside its declaration.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypeParam {
@@ -172,6 +211,8 @@ pub enum Stmt {
         span: Span,
     },
     While {
+        /// The label written before it, `'a:`, where `span` then starts.
+        label: Option<Label>,
         cond: Expr,
         body: Block,
         span: Span,
@@ -183,6 +224,24 @@ pub enum Stmt {
     LetPat {
         pattern: Pattern,
         value: Expr,
+        span: Span,
+    },
+    /// `let pattern = value else { … };`: on a match, the pattern's names bind for the rest of the block;
+    /// on a miss, `else_blk` runs, which must leave on every path. A statement of its own rather than a
+    /// field on `LetPat`, so that a pass which overlooks the `else` does not compile. `else_blk` is read in
+    /// the scope before the names.
+    LetElse {
+        /// Boxed so that the largest `Stmt`, which each nested block holds on the stack as it is read, stays
+        /// the size the other kinds need.
+        pattern: Box<Pattern>,
+        value: Expr,
+        else_blk: Block,
+        /// The `else` block with both its braces, which `else_blk.span` leaves the first of out.
+        else_span: Span,
+        /// The `if`s with no `else` that end a block of `else_blk` and whose `;` matters to it: with one after it,
+        /// such an `if` gives the block no value, and the `else` block may have none. No other `;` after such an `if`
+        /// is in the tree, since nothing else depends on one. `never::deciding_ifs` picks them.
+        ended_ifs: Vec<Span>,
         span: Span,
     },
     /// A statement the parser could not read, spanning the source it skipped past.
@@ -197,6 +256,8 @@ pub enum Stmt {
     /// An exclusive or inclusive range head counts directly, even in parentheses. The loop does
     /// not build the list that a range expression would.
     For {
+        /// The label written before it, `'a:`, where `span` then starts.
+        label: Option<Label>,
         var: Param,
         start: Box<Expr>,
         end: Box<Expr>,
@@ -208,6 +269,8 @@ pub enum Stmt {
     /// order. The pattern is irrefutable: a name, `_`, or a tuple or struct pattern. `desugar` lowers
     /// it to a `while` over a hidden rest-of-list.
     ForEach {
+        /// The label written before it, `'a:`, where `span` then starts.
+        label: Option<Label>,
         pattern: Pattern,
         list: Box<Expr>,
         body: Block,
@@ -424,19 +487,25 @@ pub enum Expr {
         span: Span,
     },
     /// `break`, or `break value` inside a `loop`: leaves the innermost loop of the same fn or closure
-    /// body. A `loop` evaluates to the value its `break` carries, `Unit` for a bare one.
+    /// body, or the one `label` names. A `loop` evaluates to the value its `break` carries, `Unit` for a
+    /// bare one.
     Break {
+        label: Option<ExitLabel>,
         value: Option<Box<Expr>>,
         span: Span,
     },
     /// `loop { body }`: repeats `body` until a `break` or `return` leaves it. Its value is the value
     /// of the `break` that leaves it; with no `break` it never ends normally and fits any type.
     Loop {
+        /// The label written before it, `'a:`, where `span` then starts.
+        label: Option<Label>,
         body: Box<Block>,
         span: Span,
     },
-    /// `continue`: ends this turn of the innermost `while` or `for`; a `for` still steps its counter.
+    /// `continue`: ends this turn of the innermost loop, or of the one `label` names; a `for` still steps
+    /// its counter.
     Continue {
+        label: Option<ExitLabel>,
         span: Span,
     },
     /// `return value`, or a bare `return` that gives `Unit`: leaves the innermost fn or closure.
@@ -516,6 +585,11 @@ pub enum MatchForm {
     /// The match a `while let p = e { b }` loops on: `while true { match e { p => { b }, _ => break } }`,
     /// the `true` and the `break` at `while`.
     WhileLet,
+    /// `e?`, with the span of its `?`: `match e { Option::Some($v) => $v, Option::None => return
+    /// Option::None }`. `$v` and its read take the whole `e?`'s span, whose type they share, and the
+    /// `None` arm the `?`'s. No source writes the arms, so a pass that names, prints or reports what is
+    /// written reads the operand alone.
+    Question(Span),
 }
 
 /// What follows an `if let`'s block.
@@ -903,6 +977,10 @@ fn take_stmt_children(s: &mut Stmt, work: &mut Vec<DropItem>) {
         Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::LetPat { value, .. } => {
             work.push(DropItem::E(std::mem::replace(value, leaf_expr())));
         }
+        Stmt::LetElse { value, else_blk, .. } => {
+            work.push(DropItem::E(std::mem::replace(value, leaf_expr())));
+            work.push(DropItem::B(std::mem::replace(else_blk, leaf_block())));
+        }
         Stmt::Fn { body, .. } => {
             work.push(DropItem::B(std::mem::replace(body, leaf_block())));
         }
@@ -978,6 +1056,13 @@ impl Expr {
         e
     }
 
+    /// True for `e?`: a `Match` in the tree, but a postfix in the source, so it ends at its `?` and not at a
+    /// `}` that could end a statement or a `match` arm.
+    #[must_use]
+    pub fn is_question(&self) -> bool {
+        matches!(self, Expr::Match { form: MatchForm::Question(_), .. })
+    }
+
     #[must_use]
     pub fn span(&self) -> Span {
         match self {
@@ -1003,7 +1088,7 @@ impl Expr {
             | Expr::Str { span, .. }
             | Expr::Break { span, .. }
             | Expr::Loop { span, .. }
-            | Expr::Continue { span }
+            | Expr::Continue { span, .. }
             | Expr::Return { span, .. }
             | Expr::Match { span, .. }
             | Expr::Range { span, .. }
@@ -1025,6 +1110,7 @@ impl Stmt {
         match self {
             Stmt::Let { span, .. }
             | Stmt::LetPat { span, .. }
+            | Stmt::LetElse { span, .. }
             | Stmt::Fn { span, .. }
             | Stmt::Assign { span, .. }
             | Stmt::While { span, .. }
@@ -1189,5 +1275,37 @@ mod tests {
             })
             .expect("spawn");
         worker.join().expect("iterative drop handles deep Neg");
+    }
+
+    /// Each block the parser is inside holds a few `Stmt`s on the stack, so one large kind of statement costs every
+    /// nested program.
+    #[test]
+    fn a_statement_is_no_larger_than_two_expressions() {
+        let (stmt, expr) = (std::mem::size_of::<super::Stmt>(), std::mem::size_of::<super::Expr>());
+        assert!(stmt <= 2 * expr, "{stmt} {expr}");
+    }
+
+    #[test]
+    fn drop_deep_else_blocks_does_not_overflow() {
+        let s = crate::span::Span::new(0, 1);
+        let worker = std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(move || {
+                let mut b = super::Block { stmts: Vec::new(), tail: None, span: s };
+                for _ in 0..50_000 {
+                    let miss = super::Stmt::LetElse {
+                        pattern: Box::new(super::Pattern { kind: super::PatternKind::Nat(1), span: s }),
+                        value: super::Expr::Nat { value: 1, span: s },
+                        else_blk: b,
+                        else_span: s,
+                        ended_ifs: Vec::new(),
+                        span: s,
+                    };
+                    b = super::Block { stmts: vec![miss], tail: None, span: s };
+                }
+                drop(super::Expr::Block { block: Box::new(b), span: s });
+            })
+            .expect("spawn");
+        worker.join().expect("iterative drop handles deep `else` blocks");
     }
 }

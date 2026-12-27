@@ -58,8 +58,8 @@ Three layers, none of which is the same evidence twice: `tree-sitter test`, whic
 
 | layer | what it does |
 |---|---|
-| `tree-sitter test` | seventy-six tree-shape cases under `test/corpus/`, for structure the differential cannot see |
-| `mini::CORPUS` in `src/mini.rs` | forty hand-written programs, including type annotations, early exits, `loop` with `break` values, list loops, ranges, compound assignment, `match`, `panic`, `assert`, variant patterns, `if let`, `while let`, struct patterns, unary `-`, negative integer patterns, type aliases, range patterns and `name @ pattern` — compared span for span |
+| `tree-sitter test` | eighty-one tree-shape cases under `test/corpus/`, for structure the differential cannot see |
+| `mini::CORPUS` in `src/mini.rs` | forty-six hand-written programs, including type annotations, early exits, `loop` with `break` values, list loops, ranges, compound assignment, `match`, `panic`, `assert`, variant patterns, `if let`, `while let`, struct patterns, unary `-`, negative integer patterns, type aliases, range patterns, `name @ pattern`, `let … else`, `?`, loop labels and exits in a head — compared span for span |
 | `tests/generated.rs` | proptest over `arb_expr_over`, 256 generated programs per run, same comparison |
 
 A fourth runs in a browser, against the artefact `web/` loads. The crate above compiles `parser.c`
@@ -405,21 +405,22 @@ The grammar table key must be `snake_case`; `redextape` qualifies.
 
 ## What the grammar covers
 
-`grammar.js` is 565 lines. Statements: `let` (with `mut` and an optional `: T`, or a tuple, struct or `name @` pattern), `fn` (with
+`grammar.js` is 604 lines. Statements: `let` (with `mut` and an optional `: T`, or any pattern but a bare name, and an optional `else` block), `fn` (with
 optional `<T, …>` type parameters, parameters that are names or tuple, parenthesized, struct or `name @` patterns, parameter
 types and `-> R`),
 `struct` declarations (with optional type parameters and `name: T` fields), `while` and `while let`, `for` with a name or a pattern over a list or
-a range (`..` or `..=`), assignment (`=` or `+=`, `-=`, `*=`, `/=`, `%=`) to a name or a field path,
+a range (`..` or `..=`), each with an optional `'name:` label, assignment (`=` or `+=`, `-=`, `*=`, `/=`, `%=`) to a name or a field path,
 expression statements, `assert` with a condition and optional string message, `enum` declarations (with optional type parameters and variants), `type` aliases, `if`, `match` and `loop` statements
 with no `;` after them (including grouped `match` statements), and blocks.
 Expressions: non-associative ranges (`..` and `..=` below `||`), binary operators (`||`, `&&`,
 comparisons, `+`, `-`, `*`) with the front end's precedence,
 prefix `!` and `-`, calls, method calls (UFCS chains), `if` and `if let` with or without `else` and `else if` chains,
-`loop` blocks, `break` and `return` with or without a value, `continue`, `match` with arms, guards and patterns (literals including negative integers, ranges
+`loop` blocks with an optional label, `break` and `return` with or without a value, `continue`, a label after `break` or
+`continue`, `match` with arms, guards and patterns (literals including negative integers, ranges
 of numbers or characters (`0..=9`, `'a'..'f'`), names, `name @ pattern`, tuples, lists with a `..` or `name @ ..` rest, enum variants with their fields, struct patterns
 (`P { x, y: p, .. }` and `E {}`), `|` alternatives and parentheses), closures (`|x| …` and
 `|| …`), list literals, tuples of
-two or more parts, `.0` projections on a number token, `.name` field reads, struct literals
+two or more parts, `.0` projections on a number token, `.name` field reads, `?` (`try_expression`), struct literals
 (`P { x: e, y, ..base }`, which a name in an `if`, `while`, `for` or `match` head does not start, so a
 literal there is grouped unless inside a closure body or another nested expression that resets the head),
 parenthesized expressions, `panic` with a string message, `Type::Variant` paths (`scoped_identifier`, called or bare), identifiers, numbers,
@@ -441,7 +442,7 @@ spell it `List<Nat> = []`.
 | a range between a number and a character (`0..='a'`), or an empty one (`9..=0`) | two numbers or two characters, with something between them |
 | a `_` before an `@` (`_ @ 5`, and `_ @ ..` in a list) | a name before the `@` |
 | a name before a struct pattern's rest (`P { n @ .. }`) | `..` alone |
-| any pattern in a parameter's parentheses, or under the `@` of a parameter or a `let` (`\|(5)\| 1`, `\|n @ 5\| n`, `let n @ [a] = [1];`) | a name, `_`, a tuple or a struct |
+| any pattern in a parameter's parentheses, or under its `@` (`\|(5)\| 1`, `\|n @ 5\| n`) | a name, `_`, a tuple or a struct |
 | any pattern as the variable of a range loop (`for n @ m in 0..3 {}`, `for (a, b) in 0..3 {}`) | one name |
 | a negative number below every `Int` (`-9223372036854775809`) | one an `Int` can hold |
 
@@ -451,6 +452,19 @@ It also takes a number of any size, in a pattern or anywhere else, where the lex
 **The editor grammar also accepts two invalid uses of `_`.** It treats `_` as a `type_identifier`,
 so it highlights `fn f<_>() { 1 }` and `let x: _<Nat> = 1;`. The front-end parser rejects both:
 `_` is a placeholder type, not a declared parameter or a name that can take type arguments.
+
+**The editor grammar takes these forms of `let … else` and the parser refuses them.** A name with `mut` or
+a type before `else`, as in `let mut x = 1 else { return; };`; a value that ends in `}` with no parentheses
+around it, as in `let 1 = { 1 } else { return; };`; one joined by a bare `&&` or `||`, as in
+`let true = a && b else { return; };`; and, with or without an `else`, a single pattern in parentheses that is
+not a `|` one, as in `let (x) = 1;`. Whether the `else` block leaves is the type checker's question, as
+whether a `?` stands in a function is.
+
+**It accepts some labels the parser refuses.** `break 'a: loop { }`, where the parser wants the loop in
+parentheses, a keyword, `type`, `_` or `static` as a label (`'loop: loop { }`, `'type: loop { }`, `'_: loop { }`,
+`'static: loop { }`), and a value after a labelled `continue`, as in `continue 'a (3)`, which reads as a
+call. Whether a loop of the name is in reach is no question of syntax, so the grammar takes any label after
+`break` or `continue`. A `label` token is a quote and a name with no closing quote: the longer match keeps `'a'` a `char`.
 
 `word: $ => $.identifier` is set, which is what keeps a keyword-prefixed name from lexing as a keyword —
 `let iffy = 1; let letter = 2;` parses as two `let_statement`s with `identifier` names, checked with
@@ -475,13 +489,25 @@ would not see it, because no program in `mini::CORPUS` puts a block in those pos
 such an `if` at its brace, so `if c { x = 1; } (1, 2)` is two items; the grammar takes the parentheses
 as a call on the `if`. Likewise, `if c {} || 1` is followed by a closure in the parser and is one
 binary expression in the grammar. The two readings use the same token classes; the capture golden
-checks the tuple case. Tree-sitter also accepts invalid exit expressions such as `continue (1)` and
-`return + 1`; the hand-written parser supplies the diagnostics.
+checks the tuple case. Tree-sitter also accepts invalid exit expressions such as `continue (1)`,
+`return + 1`, `return ?` and `break ?`; the hand-written parser supplies the diagnostics.
 
-**Parentheses can hide an `if` statement from Tree-sitter.** The hand-written parser discards
-grouping around an `if`, so `(if true { 1 } else { 2 }) 3` runs as an `if` statement followed by `3`.
-The editor grammar recognizes an unterminated `if` statement only when it starts with `if`, and
-marks that trailing `3` as an error. Add `;` after the parentheses to make the statement boundary
+**An exit in the head of an `if`, `while`, `for` or `match` ends at the `{` of the body in both.** `if break { }`,
+`while return { }`, `while return x { }`, `'a: loop { if break 'a { } }` and `while continue { }` need no parentheses.
+A `break` whose value ends in a name or in a bare exit does here: `while break x { }` is an error, since the grammar
+reads `x { }` as a struct literal, and `redextape fmt` writes `while (break x) { }`. Where such a value starts with `-`
+or `(` it is no error but another tree: `if break -x { }` is read as `break - x`, and `while break (a) >= c { }` as a
+call of `break`. The grammar can tell the body from a block that is the exit's value only by what follows. Where two
+blocks follow, as in `if break { f(); } { g(); }`, it takes the first as the value, and the parser takes it as the
+body. The two readings use the same token classes. The grammar also takes `if break { 1 } + 1 { }`, which the parser
+refuses, and `redextape fmt` keeps the parentheses in `if (break { 1 } + 1) { }`. Both want them around a closure whose
+body ends in a name, as in `match (|| x) { _ => 1 }`.
+
+**Parentheses can hide an `if` or `loop` statement from Tree-sitter.** The hand-written parser discards
+grouping around either, so `(if true { 1 } else { 2 }) 3` runs as an `if` statement followed by `3`, and
+`(loop { break; }) 3` and `('a: loop { break 'a; }) 3` as a `loop` followed by it. The editor grammar
+recognizes such a statement with no `;` only when it starts with its keyword or its label, and marks that
+trailing `3` as an error. Add `;` after the parentheses to make the statement boundary
 explicit for both parsers. The formatter emits this boundary as a semicolon.
 
 **A grouped braced match arm can have a different editor tree.** In `0 => ({ 1 }) (x) => 2`,
@@ -500,11 +526,12 @@ it. `mini::CORPUS` and `test/corpus/expressions.txt` pin it.
 files and rerunning the differential: `call_expression` `function:`, `method_call` `method:`,
 `function_definition` `name:`, `parameters` `parameter:`, `scoped_identifier` `type:`/`name:` and `variant`
 `name:`. The grammar defines more fields than that —
-`let_statement` `name:`/`type:`/`pattern:`/`value:`, `tuple_pattern` `name:`, `function_definition`
+`let_statement` `name:`/`type:`/`pattern:`/`value:`/`alternative:`, `try_expression` `value:`, `tuple_pattern` `name:`, `function_definition`
 `type_parameters:`/`return_type:`/`body:`, `parameters` `type:`, `type_parameters` `parameter:`,
 `generic_type` `name:`, `function_type` `return_type:`,
-`assignment` `target:`/`value:`, `while_statement` `condition:`/`body:`, `for_statement`
-`variable:`/`list:`/`body:`, `range_expression` `start:`/`end:`, `if_expression`
+`assignment` `target:`/`value:`, `while_statement` `label:`/`condition:`/`body:`, `for_statement`
+`label:`/`variable:`/`list:`/`body:`, `loop_expression` `label:`/`body:`, `break_expression` `label:`/`value:`,
+`continue_expression` `label:`, `range_expression` `start:`/`end:`, `if_expression`
 `condition:`/`consequence:`/`alternative:`, `method_call` `receiver:`, `field_expression`
 `value:`/`field:`, `closure` `body:`, `assert_statement` `condition:`/`message:`, `panic_expression`
 `message:`, `enum_declaration` `name:`/`type_parameters:`, `type_alias` `name:`/`type:` — and no query reads them today. They exist for a consumer that

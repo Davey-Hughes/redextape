@@ -59,6 +59,8 @@ const LIST_INT_SRC: &str = include_str!("library/list_int.rxt");
 const LIST_NAT_SRC: &str = include_str!("library/list_nat.rxt");
 /// `enum Option` and its methods: `o.unwrap_or(d)` and the rest.
 const OPTION_SRC: &str = include_str!("library/option.rxt");
+/// The `enum` `OPTION_SRC` declares, which `?` takes a value of and gives.
+pub(crate) const OPTION: &str = "Option";
 /// rxML's `List` module: `List.map f xs` and the rest.
 const ML_LIST_SRC: &str = include_str!("library/list.rxml");
 /// rxML's `type 'a option` and its `Option` module: `Option.map f o` and the rest.
@@ -1177,6 +1179,11 @@ fn check_body<'a>(
                         }
                         Stmt::LetPat { pattern, value, .. } => {
                             work.push(Work::E(value, cur));
+                            cur = b.bind_pattern(cur, pattern);
+                        }
+                        Stmt::LetElse { pattern, value, else_blk, .. } => {
+                            work.push(Work::E(value, cur));
+                            work.push(Work::B(else_blk, cur));
                             cur = b.bind_pattern(cur, pattern);
                         }
                         Stmt::Assign { target, value, .. } => {

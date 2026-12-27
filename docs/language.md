@@ -133,10 +133,11 @@ tuple or struct pattern, like `|(a, b)| a + b`, and the names a pattern binds ca
 pattern takes no `mut`. `let pair @ (a, b) = (3, 4);` names the whole value too, as a parameter
 `pair @ (a, b)` does.
 
-A `let` or a parameter can't be any other pattern, also after a `name @`, even one that every value fits,
-such as an enum's only variant or a range over every `Int`. `()` isn't a pattern: a parameter `_` takes one,
-and a call that gives `()` is written alone, as `f();`. A `let` with a pattern takes no type after it and no
-parentheses around it. A parameter list can't bind one name twice.
+A `let` takes any pattern that every value of its type fits, such as an enum's only variant or a range over
+every `Int`. A parameter can't be any other pattern than those above, even one like that, also after a
+`name @`. `()` isn't a pattern: a parameter `_` takes one, and a call that gives `()` is written alone, as
+`f();`. A `let` with a pattern takes no type after it, and no parentheses around it but those a `|` needs. A
+parameter list can't bind one name twice.
 
 ```rust
 let (a, b) = (3, 4);
@@ -187,6 +188,30 @@ fn first_even(xs: List<Int>) -> Int {
 first_even([3, 4, 6]) + first_even([1])
 // => 40
 ```
+
+A label, `'name:`, in front of a `loop`, `while` or `for` lets an exit inside it name it.
+`break 'name` leaves the loop of that name, `break 'name value` leaves a `loop` with that value, and
+`continue 'name` starts its next turn. Every loop in between ends, and nothing after the exit runs.
+
+```rust
+'find: loop {
+    for row in [[1, 2], [3, 8], [9]] {
+        for x in row {
+            if x > 5 { break 'find x * 10; }
+        }
+    }
+    break 0;
+}
+// => 80
+```
+
+If two loops around an exit have the same label, the nearer one is meant. A closure or `fn` body can't
+name a loop around it. Nor can an exit in a `while`'s condition name that `while`, since the condition is
+outside the loop. The value in `while let p = value` is inside it, so an exit there can. After a `break`
+with no label of its own, a labelled `loop` goes in parentheses: `break ('a: loop { ... })`. A label can't
+stand in front of a plain block, as it can in Rust. Its name is made of ASCII letters, digits and `_` and can't
+start with a digit, where Rust takes letters outside ASCII too. A keyword, `_` and `static` can't be one, so
+`'loop:`, `'type:`, `'_:` and `'static:` are errors.
 
 `0..n` leaves `n` out and `1..=n` includes it. Used as a value, a range is a list: `0..3` is
 `[0, 1, 2]`.
@@ -295,9 +320,9 @@ struct pattern leaves out, and has to come last. The compiler rejects a `match` 
 names a value it misses. It warns about an arm that can never be taken.
 
 A range matches a number or a character between two literals: `0..=9` includes the `9` and `0..9` stops
-before it. Both ends are written, and a range with nothing in it is an error. `name @ pattern` binds the
-whole value to `name` when the pattern matches. `@` binds tighter than `|`, so alternatives under a name
-go in parentheses.
+before it. Both ends are written, so there is no `5..` as in Rust, and a range with nothing in it is an
+error. `name @ pattern` binds the whole value to `name` when the pattern matches. `@` binds tighter than
+`|`, so alternatives under a name go in parentheses.
 
 ```rust
 fn size(n: Nat) {
@@ -355,6 +380,35 @@ total
 // => 6
 ```
 
+`let pattern = value else { … };` takes the value apart when the pattern fits, and its names last for the
+rest of the block. When it doesn't fit, the `else` block runs. It can't see those names, and it has to leave
+on every path, with `return`, `break`, `continue`, `panic` or a `loop` that never ends. It can't end in a
+value, so `else { return 0; 5 }` and `else { 1 + return 0 }` are errors. Nor, after an exit, can it end in a
+`while`, a `for` or an `if` with no `else`, though a `;` after that `if` makes it fine. Where it leaves by a
+`match`, every arm has to leave, one that is never reached too.
+
+```rust
+fn first_pair_sum(pairs) {
+    let mut total = 0;
+    for pair in pairs {
+        let (1 | 2, n) = pair else { continue; };
+        total += n;
+    }
+    let true = total > 0 else { return -1; };
+    total
+}
+
+(first_pair_sum([(1, 5), (3, 9), (2, 6)]), first_pair_sum([(3, 9)]))
+// => (11, -1)
+```
+
+The pattern can be any that a `match` takes. Alternatives go in parentheses, as `(1 | 2)`, and no other
+pattern can have them around the whole of it. It takes no `mut` or type. A value that ends in `}`, such as an
+`if` or a `match`, also needs parentheses before the `else`, and so does one joined by `&&` or `||`. A
+pattern that always fits gets a warning, since its `else` never runs. Without an `else`, a `let` takes the
+same patterns but has to match every value of its type, so `let Option::Some(x) = o;` is an error that names
+`Option::None`.
+
 ### Enums
 
 An enum's variants can hold values. Enums can take type parameters and refer to themselves. They're
@@ -384,6 +438,20 @@ let found = [4, 5, 6].find(|x| x > 4);
 let next = found.and_then(|x| Option::Some(x + 1));
 (next, [1, 2].get(5).unwrap_or(0))
 // => (Some(6), 0)
+```
+
+`o?` is the value inside an `Option::Some`. When `o` is `Option::None`, it leaves the nearest function or
+closure with `Option::None` instead, so that function or closure has to give an `Option`. Anything to its
+left has already run. `?` goes after a value as a field or a method call does: `xs.first()?.abs()` calls
+`abs` on the number inside, and `-o?` is `-(o?)`. Your own `Option` works with `?` when it has the
+library's shape.
+
+```rust
+fn add_ends(xs: List<Int>) -> Option<Int> {
+    Option::Some(xs.first()? + xs.last()?)
+}
+(add_ends([3, 4, 5]), add_ends([]))
+// => (Some(8), None)
 ```
 
 ### Structs

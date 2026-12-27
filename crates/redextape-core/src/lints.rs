@@ -14,10 +14,13 @@
 //! first, and `check` never sees it. `check` is `pub`: a caller that skips that gate and hands it an
 //! unchecked tree loses this guarantee and can recurse without bound.
 
-use crate::ast::{Block, Expr, IfLetElse, MatchForm, Param, Pattern, Program, Stmt, fn_run_at};
+use crate::ast::{Block, ExitLabel, Expr, IfLetElse, Label, MatchForm, Param, Pattern, Program, Stmt, fn_run_at};
 use crate::diagnostic::Diagnostic;
 use crate::pattern::Sums;
 use crate::span::Span;
+
+/// The warning at an `if let` or `let … else` pattern that leaves its `else` nothing.
+const ALWAYS_MATCHES_BEFORE_ELSE: &str = "this pattern always matches, so the `else` branch never runs";
 
 /// One binding, live while the walk is inside the block that introduced it.
 ///
@@ -35,9 +38,17 @@ struct Local {
     mutable: Option<bool>,
 }
 
+/// A loop's label, live while the walk is inside the loop's body.
+struct LoopLabel {
+    label: Label,
+    used: bool,
+}
+
 #[derive(Default)]
 struct Lints {
     scope: Vec<Local>,
+    /// The labels of the loops around the walk in the same fn or closure body, innermost last.
+    labels: Vec<LoopLabel>,
     out: Vec<Diagnostic>,
     /// Inside code already reported unreachable, which reports nothing unreachable again.
     dead: bool,
@@ -46,7 +57,7 @@ struct Lints {
 }
 
 /// Every binding this program declares `mut` and never assigns, plus every binding (`mut` or not)
-/// that nothing ever reads.
+/// that nothing ever reads, plus every loop label that no exit names or that hides an outer loop's.
 ///
 /// Diagnostics come back ordered by span so the CLI and the editor both render them in source order.
 #[must_use]
@@ -112,7 +123,7 @@ impl Lints {
             if let Stmt::Fn { params, body, .. } = f {
                 let mark = self.scope.len();
                 self.push_params(params);
-                self.block(body);
+                self.own_body(|l| l.block(body));
                 self.close(mark);
             }
         }
@@ -135,6 +146,37 @@ impl Lints {
                 self.out
                     .push(Diagnostic::warning(l.span, format!("variable `{}` does not need to be mutable", l.name)));
             }
+        }
+    }
+
+    /// A fn or closure body, which sees no label from around it.
+    fn own_body(&mut self, walk: impl FnOnce(&mut Self)) {
+        let around = std::mem::take(&mut self.labels);
+        walk(self);
+        self.labels = around;
+    }
+
+    /// The body of a loop with `label`. As in Rust, a name that starts with `_` may go unused.
+    fn loop_body(&mut self, label: Option<&Label>, body: &Block) {
+        let Some(label) = label else { return self.block(body) };
+        if self.labels.iter().any(|l| l.label.name == label.name) {
+            let message = format!("label `{}` hides the label of an outer loop", label.name);
+            self.out.push(Diagnostic::warning(label.span, message));
+        }
+        self.labels.push(LoopLabel { label: label.clone(), used: false });
+        self.block(body);
+        if let Some(LoopLabel { label, used: false }) = self.labels.pop()
+            && !label.name.starts_with("'_")
+        {
+            self.out.push(Diagnostic::warning(label.span, format!("unused label: `{}`", label.name)));
+        }
+    }
+
+    /// Mark the label an exit names: the innermost loop's of that name, as the parser resolved it.
+    fn mark_label(&mut self, label: Option<&ExitLabel>) {
+        let Some(ExitLabel { label, .. }) = label else { return };
+        if let Some(l) = self.labels.iter_mut().rev().find(|l| l.label.name == label.name) {
+            l.used = true;
         }
     }
 
@@ -171,6 +213,16 @@ impl Lints {
                 self.expr(value);
                 self.push_pattern(pattern);
             }
+            // The `else` block runs before the names bind. A pattern that covers its type says so as an
+            // `if let`'s does.
+            Stmt::LetElse { pattern, value, else_blk, .. } => {
+                self.expr(value);
+                self.block(else_blk);
+                if matches!(crate::pattern::check_pattern(pattern, &self.sums), Ok(None)) {
+                    self.out.push(Diagnostic::warning(pattern.span, ALWAYS_MATCHES_BEFORE_ELSE));
+                }
+                self.push_pattern(pattern);
+            }
             // An assignment is not a READ. `let mut x = 1; x = 2;` never reads `x`, and both rules
             // should say so independently — this is the behaviour rustc has for the same shapes. A
             // store into a field, `x.f = 2;`, is both: the rest of `x` is read to rebuild it.
@@ -187,9 +239,9 @@ impl Lints {
             // copy — if `stmt` is ever called on a `Stmt::Fn` directly. Mirrors typeck's
             // `infer_stmt`.
             Stmt::Fn { .. } => self.fn_run(std::slice::from_ref(s)),
-            Stmt::While { cond, body, .. } => {
+            Stmt::While { label, cond, body, .. } => {
                 self.expr(cond);
-                self.block(body);
+                self.loop_body(label.as_ref(), body);
             }
             Stmt::Expr(e) => self.expr(e),
             // No binding to push and no children to walk. A declaration's variants are reached by path,
@@ -201,7 +253,7 @@ impl Lints {
             | Stmt::TypeAlias { .. } => {}
             // The bounds are read before the variable exists. The variable is an immutable local,
             // reported when unused as a `let` is (rustc does the same), and closed with the body.
-            Stmt::For { var, start, end, body, .. } => {
+            Stmt::For { label, var, start, end, body, .. } => {
                 self.expr(start);
                 self.expr(end);
                 let mark = self.scope.len();
@@ -212,15 +264,15 @@ impl Lints {
                     assigned: false,
                     mutable: Some(false),
                 });
-                self.block(body);
+                self.loop_body(label.as_ref(), body);
                 self.close(mark);
             }
             // As `For`, the list standing for the bounds.
-            Stmt::ForEach { pattern, list, body, .. } => {
+            Stmt::ForEach { label, pattern, list, body, .. } => {
                 self.expr(list);
                 let mark = self.scope.len();
                 self.push_pattern(pattern);
-                self.block(body);
+                self.loop_body(label.as_ref(), body);
                 self.close(mark);
             }
             // The condition reads; nothing binds.
@@ -288,8 +340,8 @@ impl Lints {
             | Expr::Str { .. }
             | Expr::Qualified { .. }
             | Expr::IntConst { .. }
-            | Expr::Continue { .. }
             | Expr::Fail { .. } => {}
+            Expr::Continue { label, .. } => self.mark_label(label.as_ref()),
             Expr::Var { name, .. } => self.mark_use(name),
             Expr::List { items, .. } | Expr::Tuple { items, .. } => {
                 for i in items {
@@ -316,11 +368,12 @@ impl Lints {
                     self.block(else_blk);
                 }
             }
-            Expr::Block { block, .. } | Expr::Loop { body: block, .. } => self.block(block),
+            Expr::Block { block, .. } => self.block(block),
+            Expr::Loop { label, body, .. } => self.loop_body(label.as_ref(), body),
             Expr::Lambda { params, body, .. } => {
                 let mark = self.scope.len();
                 self.push_params(params);
-                self.expr(body);
+                self.own_body(|l| l.expr(body));
                 self.close(mark);
             }
             Expr::Call { callee, args, .. } => {
@@ -350,10 +403,14 @@ impl Lints {
             | Expr::Cast { operand, .. }
             | Expr::Annotated { operand, .. } => self.expr(operand),
             Expr::Return { value, .. } | Expr::Break { value, .. } => {
+                if let Expr::Break { label, .. } = e {
+                    self.mark_label(label.as_ref());
+                }
                 if let Some(value) = value {
                     self.expr(value);
                 }
             }
+            Expr::Match { scrutinee, form: MatchForm::Question(_), .. } => self.expr(scrutinee),
             // Each arm's names live over its guard and body. An arm no earlier unguarded arm leaves
             // anything for warns at its pattern; typeck has already refused a match too large or too
             // complex to check, so a limit here only means there is nothing to add. An `if let` or
@@ -373,11 +430,9 @@ impl Lints {
                 if let Ok(report) = crate::pattern::check_arms(arms, &self.sums) {
                     for i in report.unreachable {
                         let message = match form {
-                            MatchForm::Match | MatchForm::Switch => "unreachable pattern",
+                            MatchForm::Match | MatchForm::Switch | MatchForm::Question(_) => "unreachable pattern",
                             MatchForm::IfLet(IfLetElse::None) => "this pattern always matches",
-                            MatchForm::IfLet(IfLetElse::Block | IfLetElse::If) => {
-                                "this pattern always matches, so the `else` branch never runs"
-                            }
+                            MatchForm::IfLet(IfLetElse::Block | IfLetElse::If) => ALWAYS_MATCHES_BEFORE_ELSE,
                             MatchForm::WhileLet => "this pattern always matches; the loop has no pattern-based exit",
                         };
                         // A conditional form has one written pattern, and only its fallback can be unreachable.

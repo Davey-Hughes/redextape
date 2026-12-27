@@ -39,7 +39,24 @@ function expressionRules(head) {
     )),
     // A numeric field is a tuple projection; the same postfix precedence applies to named fields.
     field_expression: $ => prec(10, seq(field('value', bound($)), '.', field('field', choice($.number, $.identifier)))),
+    // `e?`, one more postfix. The Rust grammar's name for it.
+    try_expression: $ => prec(10, seq(field('value', bound($)), '?')),
     return_expression: $ => prec.right(seq('return', optional(field('value', expr($))))),
+  }
+  // In a head the `{` after an exit can open the body, as `parse_exit_rest` reads it, or start the exit's value, and only
+  // what follows tells which. Where both fit, the value wins: `break -1` is no subtraction. See the README for two blocks.
+  // The exit with no value is marked down, not the other up: `return || break 1 { }` read as an `||` holds as many exits
+  // with a value as the right reading does.
+  if (head) {
+    rules.return_expression = $ => choice(
+      prec.dynamic(-1, 'return'),
+      prec.right(seq('return', field('value', expr($)))),
+    )
+    // As outside a head, the value can be a struct literal, so `if break x { }` needs parentheses here.
+    rules.break_expression = $ => choice(
+      prec.dynamic(-1, seq('break', optional(field('label', $.label)))),
+      prec.right(seq('break', optional(field('label', $.label)), field('value', $._expression))),
+    )
   }
   return head ? Object.fromEntries(Object.entries(rules).map(([name, rule]) => [`_head_${name}`, rule])) : rules
 }
@@ -60,6 +77,8 @@ module.exports = grammar({
   conflicts: $ => [
     [$._atoms, $._braced_match_body],
     [$._atoms, $._grouped_statement_match],
+    [$._head_break_expression],
+    [$._head_return_expression],
   ],
 
   // The class lists EXACTLY the code points `is_ascii_whitespace()` accepts — the WhatWG Infra set:
@@ -96,16 +115,17 @@ module.exports = grammar({
       $.type_alias,
     ),
 
-    // A pattern takes no `mut`: `parse_let_tuple` refuses `let mut (a, b)`, `parse_let_struct`
-    // `let mut Point { x, y }` and `parse_let_named` `let mut n @ (a, b)`.
+    // Only a name takes `mut` or a type. The `else` block of a `let … else` follows the value; what the
+    // parser refuses before it, and in it, is in the README.
     let_statement: $ => seq(
       'let',
       choice(
         seq(optional('mut'), field('name', name($)), optional(seq(':', field('type', $._type)))),
-        field('pattern', choice($.tuple_pattern, $.struct_pattern, $.at_pattern)),
+        field('pattern', $._compound_pattern),
       ),
       '=',
       field('value', $._expression),
+      optional(seq('else', field('alternative', $.block))),
       ';',
     ),
 
@@ -126,8 +146,10 @@ module.exports = grammar({
     or_pattern: $ => seq($._pattern_atom, repeat1(seq('|', $._pattern_atom))),
 
     // `_` is an identifier here as in the lexer, so it needs no rule of its own.
-    _pattern_atom: $ => choice(
-      name($),
+    _pattern_atom: $ => choice(name($), $._compound_pattern),
+
+    // Every pattern atom but a bare name, which a `let` reads as its `name`.
+    _compound_pattern: $ => choice(
       $.number,
       $.negative_number,
       $.boolean,
@@ -249,7 +271,11 @@ module.exports = grammar({
     // stands at the top level and names a type of its own is the type checker's question.
     type_alias: $ => seq('type', field('name', $._type_identifier), '=', field('type', $._type), ';'),
 
+    // `'name:` before a loop, as `parse_labels` reads it.
+    _loop_label: $ => seq(field('label', $.label), ':'),
+
     while_statement: $ => seq(
+      optional($._loop_label),
       'while',
       field('condition', choice($._head_expression, $.let_condition)),
       field('body', $.block),
@@ -263,6 +289,7 @@ module.exports = grammar({
     // A range head counts directly and binds one name; other expressions supply a list to walk, each
     // item bound by a pattern with no top-level `|`, as `parse_for` reads it.
     for_statement: $ => seq(
+      optional($._loop_label),
       'for',
       field('variable', $._pattern_atom),
       'in',
@@ -329,7 +356,9 @@ module.exports = grammar({
       alias($._head_call_expression, $.call_expression),
       alias($._head_method_call, $.method_call),
       alias($._head_field_expression, $.field_expression),
+      alias($._head_try_expression, $.try_expression),
       alias($._head_return_expression, $.return_expression),
+      alias($._head_break_expression, $.break_expression),
       $._atoms,
     ),
 
@@ -339,7 +368,9 @@ module.exports = grammar({
       $.call_expression,
       $.method_call,
       $.field_expression,
+      $.try_expression,
       $.return_expression,
+      $.break_expression,
       $.struct_expression,
       $._atoms,
     ),
@@ -359,7 +390,6 @@ module.exports = grammar({
       $.string,
       $.char,
       $.loop_expression,
-      $.break_expression,
       $.continue_expression,
       $.panic_expression,
     ),
@@ -378,13 +408,18 @@ module.exports = grammar({
     )),
 
     // `loop { … }` is an atom, as `parse_atom` reads it, so it can stand as an operand or a value.
-    loop_expression: $ => seq('loop', field('body', $.block)),
+    loop_expression: $ => seq(optional($._loop_label), 'loop', field('body', $.block)),
 
-    // A value runs as far as it can, as a `return`'s does; `parse_exit_rest` reads none before `;`, `}`,
-    // `)`, `]`, `,` or `=>`.
-    break_expression: $ => prec.right(0, seq('break', optional(field('value', $._expression)))),
+    // The label comes first, then a value, which runs as far as it can, as a `return`'s does;
+    // `parse_exit_rest` reads none before `;`, `}`, `)`, `]`, `,`, `=>` or `else`. In `break 'a: loop { }` the label is
+    // the loop's: `parse_exit_rest` asks for parentheses there, and this grammar, wider, takes it.
+    break_expression: $ => prec.right(0, seq(
+      'break',
+      optional(field('label', $.label)),
+      optional(field('value', $._expression)),
+    )),
 
-    continue_expression: _ => 'continue',
+    continue_expression: $ => seq('continue', optional(field('label', $.label))),
 
     // At least one arm. An arm whose body is a block, an `if` or a `match` may leave out its comma,
     // as `parse_match_arms` lets it; any other arm takes one unless it is the last.
@@ -559,6 +594,10 @@ module.exports = grammar({
     // one escape, so it spells `\u{…}` out. The lexer, not this grammar, judges whether an escape is
     // known. Neither literal holds a raw line break: the lexer reports the literal unterminated there.
     string: $ => token(seq('"', repeat(choice(/[^"\\\r\n]/, /\\[^\r\n]/)), '"')),
+
+    // The longer match keeps `'a'` a `char`, as the lexer's look for a closing quote does. Which names cannot be a
+    // label (a keyword, `type`, `_`, `static`) is the parser's question.
+    label: $ => /'[_A-Za-z][_A-Za-z0-9]*/,
 
     char: $ => token(seq("'", choice(/[^'\\\r\n]/, /\\u\{[0-9A-Fa-f]*\}/, /\\[^\r\n]/), "'")),
   },

@@ -266,6 +266,11 @@ fn walk(program: &Program, offset: usize) -> Walked {
                     exprs.push(value);
                     pattern_literal(pattern, offset, &mut out);
                 }
+                Stmt::LetElse { pattern, value, else_blk, .. } => {
+                    exprs.push(value);
+                    pattern_literal(pattern, offset, &mut out);
+                    blocks.push(else_blk);
+                }
                 Stmt::Fn { name_span, body, params, ret, .. } => {
                     for p in params {
                         record_type_names(&mut out, p.ty.as_ref());
@@ -1149,6 +1154,9 @@ c\n";
             ("let mut s = 0;\nfor x in [1, 7] { s += x; }\ns\n", "a list loop's list"),
             ("let mut s = 0;\nfor i in 0..=7 { s += i; }\ns\n", "an inclusive range's end"),
             ("let mut s = 0;\ns += 7;\ns\n", "a compound assignment's value"),
+            ("let 7 = 1 else { panic(\"no\"); };\n0\n", "a let … else's pattern"),
+            ("let 1 = 7 else { panic(\"no\"); };\n0\n", "a let … else's value"),
+            ("fn f(x) { let 1 = x else { return 7; }; 0 }\nf(1)\n", "a let … else's else"),
         ];
         for (src, what) in cases {
             let at = src.find('7').unwrap_or_else(|| panic!("fixture for {what} must hold a 7"));

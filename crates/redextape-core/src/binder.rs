@@ -30,7 +30,8 @@
 
 use crate::Span;
 use crate::ast::{
-    Block, Expr, Param, Pattern, PatternKind, Program, Stmt, TypeExpr, TypeExprKind, TypeParam, Variant, fn_run_at,
+    Block, ExitLabel, Expr, Label, MatchForm, Param, Pattern, PatternKind, Program, Stmt, TypeExpr, TypeExprKind,
+    TypeParam, Variant, crossed, fn_run_at,
 };
 use crate::language::{Language, ParseFor};
 use crate::nav::{DefKind, NameIndex};
@@ -52,13 +53,14 @@ use std::collections::{HashMap, HashSet};
 type Scope<'a> = (usize, &'a str, usize, Ns);
 const ROOT: usize = usize::MAX;
 
-/// Which kind of name a binding introduces: a value (`let`, `fn`, a parameter) or a type (a declared
-/// type parameter or a declared type). Variants and fields are reached through their type, and a
+/// Which kind of name a binding introduces: a value (`let`, `fn`, a parameter), a type (a declared
+/// type parameter or a declared type) or a loop's label. Variants and fields are reached through their type, and a
 /// built-in type name binds nothing here.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ns {
     Value,
     Type,
+    Label,
 }
 
 /// One name occurrence, before it has an index. `Ref`'s `def` is an EVENT id, not an occurrence
@@ -162,6 +164,8 @@ impl<'a> Binder<'a> {
             DefKind::TypeParam | DefKind::SumType | DefKind::RecordType | DefKind::IntConsts | DefKind::TypeAlias
         ) {
             Ns::Type
+        } else if kind == DefKind::LoopLabel {
+            Ns::Label
         } else {
             Ns::Value
         };
@@ -204,6 +208,20 @@ impl<'a> Binder<'a> {
     fn note(&mut self, scope: usize, name: &'a str, span: Span) {
         let def = self.resolve(scope, name, Ns::Value);
         self.events.push(Ev::Ref { name, span, def });
+    }
+
+    /// The scope of a loop's body: `scope` with the loop's label, which nothing outside the body sees. A `while
+    /// let`'s value stands in the body of the `while` the parser made, so it sees the label too.
+    fn loop_label(&mut self, scope: usize, label: Option<&'a Label>) -> usize {
+        label.map_or(scope, |l| self.bind(scope, &l.name, l.span, DefKind::LoopLabel, None))
+    }
+
+    /// The label an exit names. One the parser found no loop for has no definition, even where a loop of its
+    /// name is around the exit's closure or `fn`.
+    fn exit_label(&mut self, scope: usize, label: Option<&'a ExitLabel>) {
+        let Some(ExitLabel { label: Label { name, span }, .. }) = label else { return };
+        let def = crossed(label).and_then(|_| self.resolve(scope, name, Ns::Label));
+        self.events.push(Ev::Ref { name, span: *span, def });
     }
 
     /// Each parameter's written type against `scope`, then the parameters themselves.
@@ -508,13 +526,12 @@ impl<'a> Binder<'a> {
     fn expr(&mut self, e: &'a Expr, scope: usize, work: &mut Vec<Work<'a>>) {
         match e {
             // A string's synthetic `$cons`/`$nil` are no references, as a list literal's are not, a
-            // fault's message is text, naming nothing, and `continue` binds and names nothing.
+            // fault's message is text, naming nothing.
             Expr::Nat { .. }
             | Expr::Bool { .. }
             | Expr::Error { .. }
             | Expr::Char { .. }
             | Expr::Str { .. }
-            | Expr::Continue { .. }
             | Expr::Fail { .. } => {}
             // A zero-width name is the call a front-end appends, `main()`, which no source spells.
             Expr::Var { span, .. } if span.start == span.end => {}
@@ -593,10 +610,15 @@ impl<'a> Binder<'a> {
                 self.types(scope, Some(ty));
                 work.push(Work::E(operand, scope));
             }
-            Expr::Return { value, .. } | Expr::Break { value, .. } => {
+            Expr::Continue { label, .. } => self.exit_label(scope, label.as_ref()),
+            Expr::Break { label, value, .. } => {
+                self.exit_label(scope, label.as_ref());
                 work.extend(value.as_deref().map(|v| Work::E(v, scope)));
             }
-            Expr::Loop { body, .. } => work.push(Work::B(body, scope)),
+            Expr::Return { value, .. } => work.extend(value.as_deref().map(|v| Work::E(v, scope))),
+            Expr::Loop { label, body, .. } => work.push(Work::B(body, self.loop_label(scope, label.as_ref()))),
+            // The `Option` paths of a `?`'s arms are the parser's, and mention nothing.
+            Expr::Match { scrutinee, form: MatchForm::Question(_), .. } => work.push(Work::E(scrutinee, scope)),
             // `infer_expr_inner`'s `Match` arm: the scrutinee in the scope in hand, each arm's names on
             // a scope branched for its guard and body alone. A name's first occurrence in the pattern
             // defines it; a later one, in another alternative, mentions that first one, as typeck
@@ -674,9 +696,17 @@ impl<'a> Binder<'a> {
                     cur = self.bind_pattern(cur, pattern, DefKind::Let, Some(*span));
                     i += 1;
                 }
-                Stmt::While { cond, body, .. } => {
+                // The `else` block sees the names the value did, not the pattern's.
+                Stmt::LetElse { pattern, value, else_blk, span, .. } => {
+                    work.push(Work::E(value, cur));
+                    work.push(Work::B(else_blk, cur));
+                    cur = self.bind_pattern(cur, pattern, DefKind::Let, Some(*span));
+                    i += 1;
+                }
+                Stmt::While { label, cond, body, .. } => {
                     work.push(Work::E(cond, cur));
-                    work.push(Work::B(body, cur));
+                    let inner = self.loop_label(cur, label.as_ref());
+                    work.push(Work::B(body, inner));
                     i += 1;
                 }
                 // An error statement binds nothing and mentions nothing: the source it covers is
@@ -702,17 +732,19 @@ impl<'a> Binder<'a> {
                 // `infer_stmt`'s `For` arm: the bounds in the statement's own scope, the variable
                 // on a scope branched for the body alone, so it reaches neither the bounds nor the
                 // statements after the loop.
-                Stmt::For { var, start, end, body, .. } => {
+                Stmt::For { label, var, start, end, body, .. } => {
                     work.push(Work::E(start, cur));
                     work.push(Work::E(end, cur));
-                    let inner = self.params(cur, std::slice::from_ref(var));
+                    let inner = self.loop_label(cur, label.as_ref());
+                    let inner = self.params(inner, std::slice::from_ref(var));
                     work.push(Work::B(body, inner));
                     i += 1;
                 }
                 // As `For`, the list standing for the bounds.
-                Stmt::ForEach { pattern, list, body, .. } => {
+                Stmt::ForEach { label, pattern, list, body, .. } => {
                     work.push(Work::E(list, cur));
-                    let inner = self.bind_pattern(cur, pattern, DefKind::Param, None);
+                    let inner = self.loop_label(cur, label.as_ref());
+                    let inner = self.bind_pattern(inner, pattern, DefKind::Param, None);
                     work.push(Work::B(body, inner));
                     i += 1;
                 }

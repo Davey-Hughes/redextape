@@ -808,9 +808,8 @@ select option {
   border-radius: 2px;
 }
 
-/* Seven of the EIGHT the mini-language's own grammar reaches; `@comment` is the eighth, and the block
-   below is what paints it. Named by that grammar; `theme.ts`'s `tokenClassName` has where the classes
-   come from. */
+/* Seven of the NINE the mini-language's own grammar reaches; the block below paints the other two, `@comment`
+   and `@label`. Named by that grammar; `theme.ts`'s `tokenClassName` has where the classes come from. */
 .tok-keyword {
   color: var(--tok-keyword);
   font-weight: 600;
@@ -836,8 +835,8 @@ select option {
   color: var(--tok-punct);
 }
 
-/* Seven classes. `.tok-comment` paints comments in the source. Only the TM and rxm grammars reach the
- * other SIX, and the app loads neither; they keep a rule because every variant gets one (`theme.ts`). */
+/* Seven classes. `.tok-comment` paints comments in the source and `.tok-label` a loop's label. Only the TM and
+ * rxm grammars reach the other FIVE; they keep a rule because every variant gets one (`theme.ts`). */
 .tok-comment,
 .tok-mnemonic,
 .tok-register,

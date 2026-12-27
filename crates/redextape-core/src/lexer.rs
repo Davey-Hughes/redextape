@@ -1,14 +1,26 @@
-//! Hand-written lexer. Skips whitespace and COLLECTS `//` line comments; recognizes keywords, `Nat`,
-//! character and string literals, identifiers, the v1 operator set, and delimiters. Unknown characters become a
-//! `Diagnostic` and are skipped (no token emitted).
+//! Hand-written lexer. Skips whitespace and COLLECTS `//` line comments; recognizes keywords, `Nat`, character
+//! and string literals, loop labels, identifiers, the v1 operator set, and delimiters. Unknown characters
+//! become a `Diagnostic` and are skipped (no token emitted).
 
 use crate::diagnostic::Diagnostic;
 use crate::span::Span;
 use crate::token::{Comment, Token, TokenKind};
+use std::collections::{BTreeSet, HashSet};
 
+type Lexed = (Vec<Token>, Vec<Comment>, Vec<Diagnostic>);
+
+/// Read `src` by Rust's rule for a label, a `'` and a name with no `'` right after it, wherever that can be a
+/// program. A line where it cannot be, by an error or a label out of place, is read again with `QuotedText`: what
+/// that guesses may only word the errors of a program that has one, never refuse one that has none.
 #[must_use]
-pub fn lex(src: &str) -> (Vec<Token>, Vec<Comment>, Vec<Diagnostic>) {
-    let mut toks = Vec::new();
+pub fn lex(src: &str) -> Lexed {
+    let plain = read(src, None);
+    let quoted = QuotedText::after(src, &plain);
+    if quoted.doubts.is_empty() { plain } else { read(src, Some(quoted)) }
+}
+
+fn read<'a>(src: &'a str, mut quoted: Option<QuotedText<'a>>) -> Lexed {
+    let mut toks: Vec<Token> = Vec::new();
     let mut comments = Vec::new();
     let mut diags = Vec::new();
     let bytes = src.as_bytes();
@@ -83,6 +95,14 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<Comment>, Vec<Diagnostic>) {
             toks.push(Token { kind, span: Span::new(start, i) });
             continue;
         }
+        // A label. Decided before the literal's reader, which would take `'outer: loop { break '` as one.
+        if c == b'\''
+            && let Some(end) = label_end(src, i, toks.last(), quoted.as_mut())
+        {
+            toks.push(Token { kind: TokenKind::Label, span: Span::new(i, end) });
+            i = end;
+            continue;
+        }
         // Character and string literals. A malformed one is reported and its token still emitted, so the
         // parser reads on without a second error of its own.
         if c == b'\'' || c == b'"' {
@@ -109,19 +129,22 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<Comment>, Vec<Diagnostic>) {
         }
         // Anything else: one diagnostic per unknown character, then skip it.
         let ch_len = utf8_len(c);
-        let text = &src[i..i + ch_len];
-        let message = match text.chars().next() {
-            Some(ch) if crate::escape::hides_or_reorders(ch) => {
-                format!("unexpected character {}", crate::escape::code_point(ch))
-            }
-            _ => format!("unexpected character `{text}`"),
-        };
-        diags.push(Diagnostic::error(Span::new(i, i + ch_len), message));
+        diags.push(Diagnostic::error(Span::new(i, i + ch_len), unexpected(&src[i..i + ch_len])));
         i += ch_len;
     }
 
     toks.push(Token { kind: TokenKind::Eof, span: Span::new(src.len(), src.len()) });
     (toks, comments, diags)
+}
+
+/// The message for `text`, one character that starts no token.
+fn unexpected(text: &str) -> String {
+    match text.chars().next() {
+        Some(ch) if crate::escape::hides_or_reorders(ch) => {
+            format!("unexpected character {}", crate::escape::code_point(ch))
+        }
+        _ => format!("unexpected character `{text}`"),
+    }
 }
 
 /// True when only whitespace separates `start` from the previous newline, or from the start of input.
@@ -138,6 +161,226 @@ fn own_line_at(bytes: &[u8], start: usize) -> bool {
         }
     }
     true
+}
+
+/// The end of the label the `'` at `start` begins, or `None` when it begins none. As in Rust, a `'` and a
+/// letter or `_` start a run of identifier characters, which is a label unless a `'` right after closes it as
+/// a character literal. Where `quoted` takes it for text in the wrong quotes, it is no label either. A letter
+/// outside ASCII is read as part of the name, for the parser to refuse as one.
+fn label_end<'a>(
+    src: &'a str,
+    start: usize,
+    last: Option<&Token>,
+    quoted: Option<&mut QuotedText<'a>>,
+) -> Option<usize> {
+    let end = start + label_len(&src[start..])?;
+    if src[end..].starts_with('\'') {
+        return None;
+    }
+    let Some(quoted) = quoted else { return Some(end) };
+    if start >= quoted.end {
+        quoted.read(src, start, last.is_some_and(|t| exits(t.kind)));
+    }
+    (!quoted.starts.contains(&start)).then_some(end)
+}
+
+/// The length of the `'` that starts `text` and the name right after it, if one is there.
+fn label_len(text: &str) -> Option<usize> {
+    let name = &text[1..];
+    if !name.starts_with(|c: char| c == '_' || c.is_alphabetic()) {
+        return None;
+    }
+    Some(1 + name.find(|c| !in_name(c)).unwrap_or(name.len()))
+}
+
+fn in_name(c: char) -> bool {
+    c == '_' || c.is_alphanumeric()
+}
+
+fn exits(kind: TokenKind) -> bool {
+    matches!(kind, TokenKind::Break | TokenKind::Continue)
+}
+
+/// The quotes that open text in single quotes, such as `'hello world'`, in a stretch of one line that ends at
+/// `end`. Read once for the stretch, so that a line of many labels takes time in its length alone.
+#[derive(Default)]
+struct QuotedText<'a> {
+    /// Where the plain reading has an error, or a label that no program has there.
+    doubts: BTreeSet<usize>,
+    /// Each name that may be a loop's label, with its `'`.
+    labels: HashSet<&'a str>,
+    /// Where the line read last ends.
+    line_end: usize,
+    end: usize,
+    starts: HashSet<usize>,
+}
+
+/// A `'` and a name that nothing has closed yet.
+struct OpenName {
+    at: usize,
+    /// Where it stands as a loop's label does, how many braces were open there.
+    of_loop: Option<isize>,
+    /// It can be no label, so a `//` or a `\` after it is text too, as in `'see https://…'`.
+    text: bool,
+}
+
+impl<'a> QuotedText<'a> {
+    /// What the plain reading of `src` leaves in doubt. In a program a label comes before the `:` of a loop, or
+    /// right after a `break` or `continue`, with a loop's label of that name earlier in the file. Tokens tell, so no
+    /// comment or line break can.
+    fn after(src: &'a str, (toks, _, diags): &Lexed) -> Self {
+        let mut quoted = Self { doubts: diags.iter().map(|d| d.span.start).collect(), ..Self::default() };
+        for (i, t) in toks.iter().enumerate().filter(|(_, t)| t.kind == TokenKind::Label) {
+            let name = &src[t.span.start..t.span.end];
+            let placed = if i > 0 && exits(toks[i - 1].kind) {
+                quoted.labels.contains(name)
+            } else {
+                toks[i + 1].kind == TokenKind::Colon
+                    && matches!(toks[i + 2].kind, TokenKind::Loop | TokenKind::While | TokenKind::For)
+            };
+            if placed {
+                quoted.labels.insert(name);
+            } else {
+                quoted.doubts.insert(t.span.start);
+            }
+        }
+        quoted
+    }
+
+    /// Read the line on from `start`, a `'` outside every literal, `after_exit` where a `break` or `continue` is
+    /// the token before it. In a program with no mistake in it each `'` is a label's or a character's, so one that can
+    /// be neither closes the nearest name left open. Where that name is sure to be a loop's label, it opens text
+    /// instead. A `break` or `continue` names a loop only if one may have the name, and has text after it otherwise.
+    fn read(&mut self, src: &'a str, start: usize, after_exit: bool) {
+        if start >= self.line_end {
+            self.line_end = start + src[start..].find(['\n', '\r']).unwrap_or(src.len() - start);
+            if self.doubts.range(start..self.line_end).next().is_none() {
+                (self.end, self.starts) = (self.line_end, HashSet::new());
+                return;
+            }
+        }
+        let line = &src[start..self.line_end];
+        let (mut open, mut starts) = (Vec::<OpenName>::new(), HashSet::new());
+        let mut braces = 0_isize;
+        let (mut strings_close, mut quotes_close) = (true, true);
+        let mut at = 0;
+        while let Some(c) = line[at..].chars().next() {
+            let rest = &line[at..];
+            let comment = rest.starts_with("//");
+            if comment || c == '\\' {
+                let text =
+                    open.pop_if(|name| name.text && quotes_close).map(|name| (name.at, literal_len(&line[name.at..])));
+                match text {
+                    // In a comment, a `'` before a letter is an apostrophe, as in `it's`.
+                    Some((name, Some(len)))
+                        if name + len > at && !(comment && line[name + len..].starts_with(in_name)) =>
+                    {
+                        starts.insert(start + name);
+                        at = name + len;
+                    }
+                    _ if comment => break,
+                    _ => {
+                        quotes_close &= !matches!(text, Some((_, None)));
+                        at += 1;
+                    }
+                }
+                continue;
+            }
+            at += match c {
+                '"' if strings_close => literal_len(rest).unwrap_or_else(|| {
+                    strings_close = false;
+                    1
+                }),
+                '\'' => match label_len(rest) {
+                    Some(len) if rest[len..].starts_with('\'') => len + 1,
+                    Some(len) => {
+                        let (name, next) = (&rest[..len], rest[len..].trim_start());
+                        let exits =
+                            (at == 0 && after_exit) || matches!(last_word(line[..at].trim_end()), "break" | "continue");
+                        if !(exits && self.labels.contains(name)) {
+                            let of_loop = labels_loop(next).then_some(braces);
+                            let label = !exits && of_loop.is_some();
+                            if label {
+                                self.labels.insert(name);
+                            }
+                            let ended = exits && next.starts_with([';', ',', ')', ']', '}']);
+                            open.push(OpenName { at, of_loop, text: !label && !ended });
+                        }
+                        len
+                    }
+                    None => character_len(&line[..at], rest).unwrap_or_else(|| match open.last() {
+                        Some(OpenName { of_loop: Some(outside), .. })
+                            if braces > *outside || operand_stands(&line[..at]) =>
+                        {
+                            rest[1..].find('\'').map_or(1, |close| close + 2)
+                        }
+                        _ => {
+                            starts.extend(open.pop().map(|name| start + name.at));
+                            1
+                        }
+                    }),
+                },
+                '{' | '}' => {
+                    braces += if c == '{' { 1 } else { -1 };
+                    1
+                }
+                _ => c.len_utf8(),
+            };
+        }
+        (self.end, self.starts) = (start + at, starts);
+    }
+}
+
+/// Whether `next`, what follows a name on its line, makes it a loop's label.
+fn labels_loop(next: &str) -> bool {
+    next.strip_prefix(':').is_some_and(|next| {
+        let next = next.trim_start();
+        matches!(&next[..next.find(|c| !in_name(c)).unwrap_or(next.len())], "loop" | "while" | "for")
+    })
+}
+
+/// Whether `before` ends in an operator or keyword whose operand comes next.
+fn operand_stands(before: &str) -> bool {
+    let before = before.trim_end();
+    before.ends_with(|c| "+-*/%<>=|&!".contains(c)) || matches!(last_word(before), "return" | "match" | "if")
+}
+
+fn last_word(text: &str) -> &str {
+    &text[text.trim_end_matches(in_name).len()..]
+}
+
+/// The length of the literal whose quote starts `text`, or `None` where nothing closes it.
+fn literal_len(text: &str) -> Option<usize> {
+    let quote = *text.as_bytes().first()?;
+    let mut escaped = false;
+    let close = text.bytes().skip(1).position(|b| {
+        let closes = b == quote && !escaped;
+        escaped = b == b'\\' && !escaped;
+        closes
+    })?;
+    Some(close + 2)
+}
+
+/// The length of the character literal that starts `rest`, one of too many characters included, or `None`
+/// where the `'` closes text instead: after a word that is no keyword it can do nothing else, so `['a b','c d']`
+/// holds no `','`. Where only a value can stand, after a `(` or an `=`, it always opens one. Elsewhere one of too many
+/// characters starts with nothing that follows a value, since `'x '; break '` closes text at its first `'`.
+fn character_len(before: &str, rest: &str) -> Option<usize> {
+    let word = last_word(before);
+    if !word.is_empty() && keyword_kind(word).is_none() {
+        return None;
+    }
+    let value_stands = before.trim_end().ends_with(|b| "([{,=".contains(b));
+    let mut chars = rest[1..].chars();
+    let c = chars.next()?;
+    if c == '\'' {
+        return value_stands.then_some(2);
+    }
+    // Past the character, or past an escape's own `\'`.
+    let from = 1 + c.len_utf8() + if c == '\\' { chars.next()?.len_utf8() } else { 0 };
+    let close = from + rest[from..].find('\'')? + 1;
+    let opens = value_stands || (before.ends_with(char::is_whitespace) && !c.is_whitespace() && !";)]},".contains(c));
+    (c == '\\' || close == from + 1 || opens).then_some(close)
 }
 
 fn two_char_kind(c: u8, next: Option<u8>) -> Option<TokenKind> {
@@ -186,11 +429,12 @@ fn one_char_kind(c: u8) -> Option<TokenKind> {
         b'%' => TokenKind::Percent,
         b':' => TokenKind::Colon,
         b'@' => TokenKind::At,
+        b'?' => TokenKind::Question,
         _ => return None,
     })
 }
 
-fn keyword_kind(text: &str) -> Option<TokenKind> {
+pub(crate) fn keyword_kind(text: &str) -> Option<TokenKind> {
     Some(match text {
         "fn" => TokenKind::Fn,
         "let" => TokenKind::Let,
@@ -242,6 +486,32 @@ mod tests {
             kinds("fn let mut if else while true false foo"),
             vec![Fn, Let, Mut, If, Else, While, True, False, Ident, Eof,]
         );
+    }
+
+    /// A quote right after the run makes it a character literal, whatever its length; without one it is a label,
+    /// and nothing after the run is taken with it.
+    #[test]
+    fn a_label_is_a_quote_and_a_name_with_no_closing_quote() {
+        use TokenKind::*;
+        assert_eq!(kinds("'a'"), vec![Char('a'), Eof]);
+        assert_eq!(kinds("'_'"), vec![Char('_'), Eof]);
+        assert_eq!(kinds("['a','b']"), vec![LBracket, Char('a'), Comma, Char('b'), RBracket, Eof]);
+        assert_eq!(kinds("'é'"), vec![Char('é'), Eof]);
+        assert_eq!(kinds("'a"), vec![Label, Eof]);
+        assert_eq!(kinds("'a\n1"), vec![Label, Nat(Some(1)), Eof]);
+        assert_eq!(kinds("'outer: loop { break 'outer_2 'a'; }")[..6], [Label, Colon, Loop, LBrace, Break, Label]);
+        let src = "'outer: loop { break 'outer_2 'a'; }";
+        let labels: Vec<&str> =
+            lex(src).0.iter().filter(|t| t.kind == Label).map(|t| &src[t.span.start..t.span.end]).collect();
+        assert_eq!(labels, ["'outer", "'outer_2"]);
+    }
+
+    #[test]
+    fn more_than_one_character_in_quotes_is_still_a_malformed_literal() {
+        let (tokens, _, diags) = lex("'ab'");
+        assert_eq!(tokens[0], Token { kind: TokenKind::Char('a'), span: Span::new(0, 4) });
+        let message = "a character literal holds one character; use `\"…\"` for a string";
+        assert_eq!(diags, [Diagnostic::error(Span::new(0, 4), message)]);
     }
 
     #[test]

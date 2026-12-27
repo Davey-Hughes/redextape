@@ -64,6 +64,8 @@ pub enum TokenKind {
     Return,
     // `loop { ... }`, which repeats its body until a `break` or `return` leaves it.
     Loop,
+    // `'name`, a loop's label, where it is written and where an exit names it.
+    Label,
     // An inclusive range.
     DotDotEq, // ..=
     // Compound assignment: `x op= e` stores `x op e`.
@@ -82,6 +84,7 @@ pub enum TokenKind {
     // Sum types: `enum Name<T> { V, W(T) }`, and the path `Name::V` that names one of its variants.
     Enum,
     ColonColon, // ::
+    Question,   // ? (gives an `Option`'s value, or leaves the function with `None`)
     // Record types: `struct P { x: Nat }`.
     Struct,
     // Type aliases: `type P = (Nat, Nat);`. The keyword only where a name follows it.

@@ -2210,6 +2210,134 @@ f(Point { x: 3, y: 4 }) + norm(Point { x: 0, y: 2 })
         assert_eq!(v["range"]["start"], json!({"line": 4, "character": 57}), "`a` goes to the `a` its arm binds");
     }
 
+    /// Labels beside a variable of their name. Lines 2 and 5 each label a loop `'a`, one inside the other.
+    const LABEL_RXT: &str = "\
+let a = 3;
+let mut n = a;
+'a: loop {
+    n += a;
+    if n > 9 { continue 'a; }
+    'a: loop { break 'a; }
+    let f = || { break 'a; };
+    break 'a;
+}
+n
+";
+
+    /// An exit and its loop's label are one name, quote included, apart from the variable `a`. The label is seen
+    /// from inside its own loop alone, so the last `break` goes to the outer one.
+    #[test]
+    fn a_loop_label_and_its_exits_name_each_other() {
+        let mut server = Server::new();
+        let uri = "file:///l.rxt";
+        init_hierarchical(&mut server);
+        did_open(&mut server, uri, "redextape", LABEL_RXT);
+        let outer = [(2, 0, 2), (4, 24, 26), (7, 10, 12)];
+        let inner = [(5, 4, 6), (5, 21, 23)];
+        for (line, character, name) in [
+            (2, 0, &outer[..]),
+            (4, 24, &outer),
+            (4, 25, &outer),
+            (7, 11, &outer),
+            (5, 5, &inner),
+            (5, 21, &inner),
+            (0, 4, &[(0, 4, 5), (1, 12, 13), (3, 9, 10)]),
+        ] {
+            assert_eq!(references_with_declaration(&mut server, uri, line, character), name, "from {line}:{character}");
+            let v = ask_at(&mut server, "textDocument/definition", uri, line, character);
+            assert_eq!(
+                v["range"]["start"],
+                json!({"line": name[0].0, "character": name[0].1}),
+                "from {line}:{character}"
+            );
+        }
+        // The exit in the closure cannot leave the loop, so its label is defined nowhere it can reach.
+        assert_eq!(ask_at(&mut server, "textDocument/definition", uri, 6, 23), serde_json::Value::Null);
+    }
+
+    #[test]
+    fn a_loop_label_after_a_loop_of_its_name_goes_to_the_outer_one() {
+        let mut server = Server::new();
+        let uri = "file:///l.rxt";
+        did_open(&mut server, uri, "redextape", "'a: loop { 'a: loop { break 'a; } break 'a; }");
+        for (from, to) in [(28, 11), (40, 0)] {
+            let v = ask_at(&mut server, "textDocument/definition", uri, 0, from);
+            assert_eq!(v["range"]["start"], json!({"line": 0, "character": to}), "`'a` at {from}");
+        }
+        assert_eq!(references_with_declaration(&mut server, uri, 0, 0), [(0, 0, 2), (0, 40, 42)]);
+        assert_eq!(references_with_declaration(&mut server, uri, 0, 28), [(0, 11, 13), (0, 28, 30)]);
+    }
+
+    /// Every loop that takes a label, named from a loop inside it.
+    #[test]
+    fn a_label_on_each_kind_of_loop_is_where_its_exits_go() {
+        let mut server = Server::new();
+        let uri = "file:///l.rxt";
+        let src = "\
+'a: loop { loop { break 'a; } }
+'a: while true { loop { break 'a; } }
+'a: while let 1 = 1 { loop { break 'a; } }
+'a: for i in 0..3 { loop { continue 'a; } }
+'a: for i in [1, 2] { loop { continue 'a; } }
+";
+        did_open(&mut server, uri, "redextape", src);
+        for (line, text) in (0..).zip(src.lines()) {
+            let exit = text.rfind("'a").unwrap() as u64;
+            let v = ask_at(&mut server, "textDocument/definition", uri, line, exit);
+            assert_eq!(v["range"]["start"], json!({"line": line, "character": 0}), "{text}");
+            let both = [(line, 0, 2), (line, exit, exit + 2)];
+            assert_eq!(references_with_declaration(&mut server, uri, line, 0), both, "{text}");
+        }
+    }
+
+    /// A literal hovers in the pattern of a `let … else`, in its value and in its `else` block, and a function
+    /// declared in the block hovers with its head.
+    #[test]
+    fn a_let_else_hovers_in_its_pattern_its_value_and_its_else() {
+        let mut server = Server::new();
+        let uri = "file:///l.rxt";
+        let line = "let (12, x) = (34, 5) else { fn g(n) { n } g(67); panic(\"no\") };";
+        did_open(&mut server, uri, "redextape", &format!("{line}\nx\n"));
+        let rows = [
+            ("12", "Int\n12  ·  0xc  ·  0b1100"),
+            ("34", "Int\n34  ·  0x22  ·  0b100010"),
+            ("67", "Int\n67  ·  0x43  ·  0b1000011"),
+            ("g(67", "fn g(n)\n1 parameter"),
+        ];
+        for (text, title) in rows {
+            let character = line.find(text).unwrap() as u64;
+            let v = ask_at(&mut server, "textDocument/hover", uri, 0, character);
+            assert_eq!(v["contents"]["value"], json!(title), "at `{text}`");
+            assert_eq!(v["range"]["start"], json!({"line": 0, "character": character}), "at `{text}`");
+        }
+    }
+
+    /// The `Option` paths of a `?`'s arms are the parser's, and no one wrote them.
+    #[test]
+    fn a_question_mark_has_no_hover() {
+        let mut server = Server::new();
+        let uri = "file:///q.rxt";
+        did_open(&mut server, uri, "redextape", "fn f(o) { Option::Some(o? + 1) } f(Option::Some(1))");
+        assert_eq!(ask_at(&mut server, "textDocument/hover", uri, 0, 24), serde_json::Value::Null);
+        let v = ask_at(&mut server, "textDocument/hover", uri, 0, 10);
+        assert_ne!(v, serde_json::Value::Null, "`Option` where it is written");
+    }
+
+    #[test]
+    fn a_loop_label_has_no_hover_and_no_place_in_the_outline() {
+        let mut server = Server::new();
+        let uri = "file:///l.rxt";
+        init_hierarchical(&mut server);
+        did_open(&mut server, uri, "redextape", LABEL_RXT);
+        for (line, character) in [(2, 0), (2, 1), (4, 25), (5, 21)] {
+            let v = ask_at(&mut server, "textDocument/hover", uri, line, character);
+            assert_eq!(v, serde_json::Value::Null, "at {line}:{character}");
+        }
+        let out = server.handle(request(6, "textDocument/documentSymbol", &json!({"textDocument": {"uri": uri}})));
+        let outline = success_value(&out).to_string();
+        assert!(outline.contains("\"n\"") && !outline.contains("'a"), "{outline}");
+    }
+
     #[test]
     fn a_fn_with_a_pattern_parameter_hovers_with_its_head_as_written() {
         let mut server = Server::new();
@@ -2264,6 +2392,28 @@ f(Point { x: 3, y: 4 }) + norm(Point { x: 0, y: 2 })
         let v = success_value(&out);
         assert_eq!(v["range"]["start"], json!({"line": 1, "character": 8}), "the `let x`");
         assert_eq!(v["range"]["end"], json!({"line": 1, "character": 9}));
+    }
+
+    /// `x` is bound before a `let … else` and again by its pattern: the `else` sees the first, the rest of
+    /// the block the second. The `?` after it names nothing, so `Option` has the source's two mentions.
+    #[test]
+    fn a_let_else_binds_its_names_for_the_rest_of_the_block_alone() {
+        let mut server = Server::new();
+        let src = "fn f(o) {\n    let x = 9;\n    let Option::Some(x) = o? else {\n        return Option::Some(x);\n    };\n    x\n}\n";
+        did_open(&mut server, "file:///l.rxt", "redextape", src);
+        for (line, character, start) in [(3, 28, (1, 8)), (5, 4, (2, 21))] {
+            let at =
+                json!({"textDocument": {"uri": "file:///l.rxt"}, "position": {"line": line, "character": character}});
+            let v = success_value(&server.handle(request(2, "textDocument/definition", &at)));
+            assert_eq!(v["range"]["start"], json!({"line": start.0, "character": start.1}), "from line {line}");
+        }
+        let at = json!({
+            "textDocument": {"uri": "file:///l.rxt"}, "position": {"line": 2, "character": 8},
+            "context": {"includeDeclaration": true}
+        });
+        let v = success_value(&server.handle(request(3, "textDocument/references", &at)));
+        let lines: Vec<_> = v.as_array().unwrap().iter().map(|l| l["range"]["start"]["line"].clone()).collect();
+        assert_eq!(lines, [json!(2), json!(3)], "{v}");
     }
 
     /// Shadowing, so a wrong answer is available: `x` is bound twice. `let x = x + 1;`'s

@@ -263,8 +263,8 @@ impl Lower<'_> {
                 let value = value.as_ref().map(|e| Box::new(self.expr(e)));
                 ast::Stmt::Expr(ast::Expr::Return { value, span })
             }
-            StmtKind::Break => ast::Stmt::Expr(ast::Expr::Break { value: None, span }),
-            StmtKind::Continue => ast::Stmt::Expr(ast::Expr::Continue { span }),
+            StmtKind::Break => ast::Stmt::Expr(ast::Expr::Break { label: None, value: None, span }),
+            StmtKind::Continue => ast::Stmt::Expr(ast::Expr::Continue { label: None, span }),
             StmtKind::Simple(simple) => self.simple(simple, Some(span.end)),
             StmtKind::Error => ast::Stmt::Error { span },
         };
@@ -293,7 +293,7 @@ impl Lower<'_> {
 
     fn while_loop(&self, start: usize, cond: &Expr, body: &Body) -> ast::Stmt {
         let body = self.body(body);
-        ast::Stmt::While { cond: self.expr(cond), span: Span::new(start, body.span.end), body }
+        ast::Stmt::While { label: None, cond: self.expr(cond), span: Span::new(start, body.span.end), body }
     }
 
     fn for_loop(
@@ -554,7 +554,8 @@ fn block_stmt(block: ast::Block) -> ast::Stmt {
 fn stand_in(exits: Exits, span: Span) -> ast::Stmt {
     let mut stmts = Vec::new();
     if exits.to_loop {
-        let then_blk = ast::Block { stmts: vec![ast::Stmt::Expr(ast::Expr::Continue { span })], tail: None, span };
+        let then_blk =
+            ast::Block { stmts: vec![ast::Stmt::Expr(ast::Expr::Continue { label: None, span })], tail: None, span };
         let cond = Box::new(ast::Expr::Error { span });
         stmts.push(ast::Stmt::Expr(ast::Expr::If { cond, then_blk, else_blk: None, else_if: false, span }));
     }

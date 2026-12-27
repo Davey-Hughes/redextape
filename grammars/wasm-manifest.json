@@ -1,8 +1,8 @@
 {
   "grammars": {
     "tree-sitter-redextape": {
-      "parser_c_sha256": "02d23ef97494206e78c0c8b3572384a05e34deaf694da7ef09a58f9f859be61c",
-      "wasm_sha256": "49b08c4bbf343003690739650deb1863e79b7afb0d874f0f6de1aa6f9d8f330e"
+      "parser_c_sha256": "48b9027a75439a2d255697c4c2a5fd2be2ce0c8ac0c3e59703cac88825ab37d0",
+      "wasm_sha256": "27fa26bbc22599ffb14f3ec01852cf947cb10743f541b42c2cc75ae6192f6bcd"
     },
     "tree-sitter-redextape-c": {
       "parser_c_sha256": "97d16b55f33751d2315297e84e7b1f6dc0b36e4833b0440c173e98b8376949e2",

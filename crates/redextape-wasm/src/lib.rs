@@ -1054,7 +1054,7 @@ mod tests {
         assert_eq!(
             want,
             vec![
-                ("redextape", 15),
+                ("redextape", 16),
                 ("redextape_c", 15),
                 ("redextape_ml", 17),
                 ("redextape_lambda", 5),

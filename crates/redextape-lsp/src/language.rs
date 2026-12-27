@@ -185,7 +185,8 @@ pub(crate) fn outline_kind(kind: DefKind) -> Option<SymbolKind> {
         // A type alias, rxC's `typedef` and rxML's abbreviation included, is another name for a type, which
         // the protocol's `TypeParameter` comes nearest to.
         DefKind::TypeAlias => Some(SymbolKind::TypeParameter),
-        DefKind::Param | DefKind::TypeParam | DefKind::Pattern => None,
+        // A loop's label, like a parameter, is found from its uses; it names no part of a program to list.
+        DefKind::Param | DefKind::TypeParam | DefKind::Pattern | DefKind::LoopLabel => None,
     }
 }
 
@@ -503,6 +504,7 @@ f: ; the entry
         assert_eq!(outline_kind(DefKind::State), Some(SymbolKind::Class));
         assert_eq!(outline_kind(DefKind::Label), Some(SymbolKind::Function));
         assert_eq!(outline_kind(DefKind::Pattern), None);
+        assert_eq!(outline_kind(DefKind::LoopLabel), None);
         assert_eq!(outline_kind(DefKind::SumType), Some(SymbolKind::Enum));
         assert_eq!(outline_kind(DefKind::Variant), Some(SymbolKind::EnumMember));
         assert_eq!(outline_kind(DefKind::RecordType), Some(SymbolKind::Struct));

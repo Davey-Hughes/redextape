@@ -856,6 +856,7 @@ fn faults_diverge_on_native() {
         .chain(STRUCT_PATTERN_FAULT_DEMOS)
         .chain(STRUCT_PATTERN_FAULT_REWRITES)
         .chain(AT_AND_RANGE_PATTERN_FAULT_DEMOS)
+        .chain(LET_ELSE_FAULT_DEMOS)
         .chain(LOOP_VALUE_EXIT_FAULT_DEMOS)
         .chain(LOOP_VALUE_EXIT_FREE_FAULT_DEMOS)
     {
@@ -1580,6 +1581,46 @@ fn native_matches_rxm_interp_on_loops_and_value_exits() {
     }
 }
 
+/// Labelled loops. A copy of `redextape-core`'s `three_way_oracle.rs` `LABEL_DEMOS`, kept equal to it by that
+/// file's `label_demos_stay_synced_with_every_copy`.
+const LABEL_DEMOS: &[&str] = &[
+    "let mut n = 0; 'outer: loop { let mut i = 0; while i < 5 { n += 1; if n == 7 { break 'outer; } i += 1; } } n",
+    "let r = 'find: loop { for row in [[1, 2], [3, 8], [9]] { for x in row { if x > 5 { break 'find x; } } } break 0; }; r",
+    "let mut c = 0; 'next: for n in 2..12 { for d in 2..n { if n % d == 0 { continue 'next; } } c += 1; } c",
+    "let mut n = 0; for a in 0..3 { 'mid: for b in 0..3 { for c in 0..3 { n += 1; if c == 1 { break 'mid; } } n += 3; } n += 5; } n",
+    "fn f(x) { 'a: loop { let v = loop { if x == 0 { break 'a 4; } break x; }; break v + 10; } } (f(0), f(2))",
+    "fn f(k) { let mut n = 0; 'a: loop { loop { n += 1; if n == k { return n; } if n == 5 { break 'a; } if n % 2 == 0 { continue 'a; } } } n + 10 } (f(3), f(9))",
+    "fn f(c) { let mut n = 0; 'a: loop { if c { return 7; } else { while true { break 'a; } } n = 9; break; } n } (f(true), f(false))",
+    "let mut n = 0; 'a: loop { let v = { while true { break 'a; } 2 }; n = v; break; } n",
+    "let mut xs = [1, 2, 3, 4]; let mut s = 0; 'w: while let [h, t @ ..] = xs { xs = t; for k in 0..3 { if k == h { continue 'w; } } s += h; } s",
+    "let mut s = 0; 'o: for i in 1..=3 { for j in 1..=3 { if j == i { continue 'o; } s += j; } } s",
+    "let mut n = 0; 'a: loop { loop { while (if n == 3 { break 'a } else { n < 10 }) { n += 1; } } } n",
+    "fn f(xs) { 'a: loop { for i in 0..2 { break 'a; } head(xs); } 1 } f([])",
+    "let mut n = 0; 'a: loop { while let [h, t @ ..] = (if n == 2 { break 'a } else { [1] }) { n += 1; } n += 10; } n",
+    "let mut s = 0; 'a: for xs in [[1, 2], [3, 0, 4], [7], [5]] { for x in xs { let n @ 1..=9 = x else { continue 'a; }; s += n; if n == 7 { break 'a } } s += 10; } s",
+    "let xs = [3, 4]; let mut i = 0; let mut s = 0; 'a: loop { loop { let Option::Some(x) = xs.get(i) else { break 'a; }; s += x; i += 1; } } s",
+    "fn f(xs) { let mut s = 0; 'a: for x in xs { loop { s += x?; continue 'a; } } Option::Some(s) } (f([Option::Some(1), Option::Some(2)]), f([Option::Some(1), Option::None]))",
+    "fn f(o) { 'a: loop { if true { while true { let Option::Some(x) = o else { break 'a; }; return x; } } } 0 } (f(Option::Some(4)), f(Option::None))",
+    "let mut n = 0; 'a: loop { n += 1; let v = { let 1..=2 = n else { break 'a; }; 5 }; n += v; } n",
+];
+
+/// Every leg runs each, unary included: no program here holds an `Int` past 31.
+#[test]
+fn four_way_oracle_on_labelled_loops() {
+    for (_, kind) in machine_kinds() {
+        for src in LABEL_DEMOS {
+            assert_four_way(src, kind);
+        }
+    }
+}
+
+#[test]
+fn native_matches_rxm_interp_on_labelled_loops() {
+    for src in LABEL_DEMOS {
+        assert_native_matches_rxm(src);
+    }
+}
+
 /// Loop sugar. Copies of `redextape-core`'s `three_way_oracle.rs` `LOOP_SUGAR_DEMOS`, `LOOP_SUGAR_TM_ONLY_DEMOS` and
 /// `LOOP_SUGAR_FAULT_DEMOS`, kept equal to them by that file's `loop_sugar_demos_stay_synced_with_every_copy`;
 /// here and not in `common/corpus.rs` for the reason `FUNCTION_RESULT_DEMOS` gives.
@@ -2177,6 +2218,52 @@ fn four_way_oracle_on_at_and_range_patterns() {
 #[test]
 fn native_matches_rxm_interp_on_at_and_range_patterns() {
     for src in AT_AND_RANGE_PATTERN_DEMOS.iter().chain(AT_AND_RANGE_PATTERN_WIDE_DEMOS) {
+        assert_native_matches_rxm(src);
+    }
+}
+
+/// `let … else` and `?`. A copy of `redextape-core`'s `three_way_oracle.rs` `LET_ELSE_DEMOS`, kept equal to
+/// it by that file's `let_else_demos_stay_synced_with_every_copy`; here and not in `common/corpus.rs` for the
+/// reason `FUNCTION_RESULT_DEMOS` gives.
+const LET_ELSE_DEMOS: &[&str] = &[
+    "fn first(xs) { let Option::Some(x) = xs.get(0) else { return 0; }; x + 1 } (first([4]), first([]))",
+    "fn f(o) { let x = 9; let Option::Some(x) = o else { return x; }; x.sum() } (f(Option::Some([3, 4])), f(Option::None))",
+    "let mut s = 0; let mut i = 0; let xs = [3, 4]; loop { let Option::Some(x) = xs.get(i) else { break; }; s += x; i += 1; } s",
+    "let mut s = 0; for t in [(1, 2), (0, 5), (1, 7)] { let (1, n) = t else { s += 10; continue; }; s += n; } s",
+    "fn f(o) { let Option::Some(x) = o else { return 0; }; { let Option::Some(y) = x else { return 1; }; if y > 2 { return y; } }; 2 } [f(Option::Some(Option::Some(5))), f(Option::Some(Option::Some(1))), f(Option::Some(Option::None)), f(Option::None)]",
+    "let mut n = 1; let [a, r @ ..] = [5, 6, 7] else { panic(\"empty\") }; n += a; n + r.len()",
+    "fn add(a, b) { Option::Some(a? + b?) } (add(Option::Some(2), Option::Some(3)), add(Option::Some(2), Option::None))",
+    "let f = |o: Option<Int>| { let x = o?; Option::Some(x + 1) }; (f(Option::Some(1)), f(Option::None))",
+    "fn sum(xs) { let mut s = 0; for o in xs { s += o?; } Option::Some(s) } (sum([Option::Some(1), Option::Some(2)]), sum([Option::Some(1), Option::None]))",
+    "fn f(xs) { xs.get(1)?.first() } (f([[1], [2, 3]]), f([[1]]))",
+    "fn f(o) { Option::Some(o??) } (f(Option::Some(Option::Some(4))), f(Option::Some(Option::None)))",
+    "type Found = Option<Int>; fn f(o: Found) -> Found { let n @ (1 | 5..=9) = o? else { return Option::Some(0); }; Option::Some(n + 1) } (f(Option::Some(7)), f(Option::Some(3)), f(Option::None))",
+];
+
+/// A copy of `three_way_oracle.rs`'s `LET_ELSE_LETTER_DEMOS`: the unary TM refuses its letters with
+/// `Overflow`, so it runs four-way on every other machine.
+const LET_ELSE_LETTER_DEMOS: &[&str] = &["fn f(s) { let \"go\" = s else { return 0; }; 1 } (f(\"go\"), f(\"no\"))"];
+
+/// A copy of `three_way_oracle.rs`'s `LET_ELSE_FAULT_DEMOS`; `faults_diverge_on_native` compares its text.
+const LET_ELSE_FAULT_DEMOS: &[&str] = &["let Option::Some(x) = [].first() else { panic(\"nothing\") }; x + 1"];
+
+#[test]
+fn four_way_oracle_on_let_else_and_question() {
+    for (_, kind) in machine_kinds() {
+        for src in LET_ELSE_DEMOS {
+            assert_four_way(src, kind);
+        }
+    }
+    for (_, kind) in machine_kinds().into_iter().filter(|&(_, k)| k != MachineKind::Unary) {
+        for src in LET_ELSE_LETTER_DEMOS {
+            assert_four_way(src, kind);
+        }
+    }
+}
+
+#[test]
+fn native_matches_rxm_interp_on_let_else_and_question() {
+    for src in LET_ELSE_DEMOS.iter().chain(LET_ELSE_LETTER_DEMOS) {
         assert_native_matches_rxm(src);
     }
 }
@@ -3183,6 +3270,7 @@ const OPTIMIZED: &[(&str, &[&str], Read)] = &[
     ("TYPE_ALIAS_WIDE_DEMOS", TYPE_ALIAS_WIDE_DEMOS, Read::Rxt),
     ("EXIT_DEMOS", EXIT_DEMOS, Read::Rxt),
     ("EXIT_FAULT_DEMOS", EXIT_FAULT_DEMOS, Read::Rxt),
+    ("LABEL_DEMOS", LABEL_DEMOS, Read::Rxt),
     ("LOOP_VALUE_EXIT_DEMOS", LOOP_VALUE_EXIT_DEMOS, Read::Rxt),
     ("LOOP_VALUE_EXIT_WIDE_DEMOS", LOOP_VALUE_EXIT_WIDE_DEMOS, Read::Rxt),
     ("LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS", LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS, Read::Rxt),
@@ -3222,6 +3310,9 @@ const OPTIMIZED: &[(&str, &[&str], Read)] = &[
     ("AT_AND_RANGE_PATTERN_DEMOS", AT_AND_RANGE_PATTERN_DEMOS, Read::Rxt),
     ("AT_AND_RANGE_PATTERN_WIDE_DEMOS", AT_AND_RANGE_PATTERN_WIDE_DEMOS, Read::Rxt),
     ("AT_AND_RANGE_PATTERN_FAULT_DEMOS", AT_AND_RANGE_PATTERN_FAULT_DEMOS, Read::Rxt),
+    ("LET_ELSE_DEMOS", LET_ELSE_DEMOS, Read::Rxt),
+    ("LET_ELSE_LETTER_DEMOS", LET_ELSE_LETTER_DEMOS, Read::Rxt),
+    ("LET_ELSE_FAULT_DEMOS", LET_ELSE_FAULT_DEMOS, Read::Rxt),
     ("RECORD_DEMOS", RECORD_DEMOS, Read::Rxt),
     ("RECORD_FAULT_DEMOS", RECORD_FAULT_DEMOS, Read::Rxt),
     ("C_DEMOS", C_DEMOS, Read::C),

@@ -2,12 +2,13 @@
 //! bindings are generalized; `let mut` bindings stay monomorphic (value restriction).
 
 use crate::ast::{
-    BinOp, Block, Expr, FieldInit, MatchArm, Param, Pattern, PatternKind, Program, RangeEnd, RangeValue, Stmt,
-    TypeExpr, TypeExprKind, TypeParam, fn_run_at,
+    BinOp, Block, Expr, FieldInit, MatchArm, MatchForm, Param, Pattern, PatternKind, Program, RangeEnd, RangeValue,
+    Stmt, TypeExpr, TypeExprKind, TypeParam, crossed, fn_run_at,
 };
 use crate::diagnostic::Diagnostic;
 use crate::language::Language;
-use crate::library;
+use crate::library::{self, OPTION};
+use crate::never::{self, Fault};
 use crate::parser::MAX_PARSE_DEPTH;
 use crate::pattern;
 use crate::prelude::{BUILTIN_TYPES, builtin_type, type_env};
@@ -665,6 +666,8 @@ struct Binding {
 struct Sig {
     param_tys: Vec<Ty>,
     ret: Ty,
+    /// The written result was refused, so `ret` says nothing of what the function gives.
+    ret_refused: bool,
     fun: Ty,
     declared: Vec<(Span, String, u32)>,
     id: u32,
@@ -722,6 +725,22 @@ impl TyEnv {
 const MAX_TYPE_DEPTH: u32 = 1500;
 const MAX_FIELD_TYPE_WORK: usize = 16 * MAX_INSTANTIATION_WORK;
 
+/// What is wrong with the `else` block of a `let … else` that has this fault, and where. The block with its braces is
+/// at `whole`.
+fn else_refusal(fault: Fault, whole: Span) -> (Span, &'static str) {
+    match fault {
+        Fault::Stays => (whole, "the `else` block must leave: end it with `return`, `break`, `continue` or `panic`"),
+        Fault::Follows(at) => (at, "nothing may follow the exit here: remove this, or end the statement with `;`"),
+        Fault::LoopFollows(at) => (at, "nothing may follow the exit here: remove this"),
+        Fault::Holds(at) => (at, "the `else` block cannot end in a value: end the statement with `;`"),
+        Fault::DeadArm(at) => (
+            at,
+            "every arm must leave here, one that is never reached too: remove this one, or end it with `return`, \
+             `break`, `continue` or `panic`",
+        ),
+    }
+}
+
 /// A loop a `break` may leave: a `while`, `for` or step loop, which has no value, or a `loop`,
 /// with the type its `break`s give it.
 enum LoopTarget {
@@ -734,6 +753,29 @@ enum ReturnSite {
     None,
     Single(Span),
     Ambiguous,
+}
+
+/// The result of a function or closure body being checked.
+struct Returns {
+    ty: Ty,
+    /// The types of the body's own parameters.
+    params: Vec<Ty>,
+    site: ReturnSite,
+    /// The first `?` that made an open result an `Option`: where a result that turns out to be something
+    /// else is reported.
+    question: Option<Span>,
+    /// The open result that `?` made an `Option`, until the `?` is refused, and the open type inside that `Option`.
+    opened: Option<(u32, u32)>,
+    /// A `?` in this body has been refused for the body's result, which is reported once.
+    refused: bool,
+    /// The result is written, with an error of its own, so whether it is an `Option` is not known.
+    unknown: bool,
+}
+
+impl Returns {
+    fn new(ty: Ty, params: Vec<Ty>) -> Self {
+        Returns { ty, params, site: ReturnSite::None, question: None, opened: None, refused: false, unknown: false }
+    }
 }
 
 enum DeadSite<'a, Scrutinee> {
@@ -756,6 +798,7 @@ struct SettledDeadCode<'a> {
     code: DeadCode<'a, Rc<SettledScrutinee>>,
     rigid: HashMap<u32, String>,
     int_vars: HashSet<u32>,
+    quiet: HashSet<u32>,
     next: u32,
 }
 
@@ -767,6 +810,9 @@ struct Infer<'a> {
     /// Flexible type variables constrained to be either `Ty::Int` or `Ty::Nat`.
     /// Never rigid, never quantified in `Scheme::vars`.
     int_vars: HashSet<u32>,
+    /// Type variables that are open only because a `?` was refused, with what was made of them: a lookup that needs
+    /// a known type adds no error on one. Empty in a program with no such `?`.
+    quiet: HashSet<u32>,
     /// Typed-operator sites whose operand type is still open. A site leaves once its type is ground.
     operand_pending: Vec<OperandSite>,
     /// Pending unsuffixed integer literal sites (expressions and patterns).
@@ -825,7 +871,7 @@ struct Infer<'a> {
     /// `TypedSite::Value` though no statement names their value.
     kept: Rc<HashSet<*const Expr>>,
     /// Results of active function bodies, innermost last, with enough provenance to place a mismatch.
-    returns: Vec<(Ty, ReturnSite)>,
+    returns: Vec<Returns>,
     /// The loops a `break` in the current fn or closure body may leave, innermost last.
     loops: Vec<LoopTarget>,
     /// Open `if` tails waiting for the type at this substitution root to become known.
@@ -939,6 +985,7 @@ impl<'a> Infer<'a> {
             diags: Vec::new(),
             depth: 0,
             int_vars: HashSet::new(),
+            quiet: HashSet::new(),
             operand_pending: Vec::new(),
             literal_pending: Vec::new(),
             method_pending: Vec::new(),
@@ -1009,7 +1056,7 @@ impl<'a> Infer<'a> {
         if self.expansion_limit.get().is_none() {
             self.prepare_dead_code(&mut pending);
         }
-        while let Some(SettledDeadCode { code, rigid, int_vars, next }) = pending.pop() {
+        while let Some(SettledDeadCode { code, rigid, int_vars, quiet, next }) = pending.pop() {
             // Check against the completed live environment, but keep each discarded region's
             // substitutions and deferred constraints local to it.
             let (_, mut check) = infer_with_replay(|shared| {
@@ -1022,6 +1069,7 @@ impl<'a> Infer<'a> {
                 check.dead = true;
                 check.rigid.clone_from(&rigid);
                 check.int_vars.clone_from(&int_vars);
+                check.quiet.clone_from(&quiet);
                 if let DeadSite::Arm(_, scrutinee) = &code.site {
                     check.rigid.extend(scrutinee.rigid.clone());
                 }
@@ -1138,6 +1186,7 @@ impl<'a> Infer<'a> {
                 code,
                 rigid: self.captured_rigids(vars),
                 int_vars: self.int_vars.clone(),
+                quiet: self.quiet.clone(),
                 next: self.next,
             });
         }
@@ -1159,20 +1208,20 @@ impl<'a> Infer<'a> {
     }
 
     fn named_vars(&self, tys: &[&Ty]) -> std::borrow::Cow<'_, HashMap<u32, String>> {
-        if self.int_vars.is_empty() {
+        if self.int_vars.is_empty() && self.quiet.is_empty() {
             return std::borrow::Cow::Borrowed(&self.rigid);
         }
         let mut vars = Vec::new();
         for ty in tys {
             self.free_vars(ty, &mut vars);
         }
-        let ints: Vec<u32> = vars.into_iter().filter(|v| self.int_vars.contains(v) && !self.is_rigid(*v)).collect();
-        if ints.is_empty() {
+        vars.retain(|v| !self.is_rigid(*v) && (self.int_vars.contains(v) || self.quiet.contains(v)));
+        if vars.is_empty() {
             return std::borrow::Cow::Borrowed(&self.rigid);
         }
         let mut map = self.rigid.clone();
-        for v in ints {
-            map.insert(v, "{integer}".to_string());
+        for v in vars {
+            map.insert(v, if self.int_vars.contains(&v) { "{integer}" } else { "_" }.to_string());
         }
         std::borrow::Cow::Owned(map)
     }
@@ -1280,6 +1329,11 @@ impl<'a> Infer<'a> {
             && !self.is_rigid(*w)
         {
             self.int_vars.insert(*w);
+        }
+        if self.quiet.contains(&v) {
+            let mut vars = Vec::new();
+            self.free_vars(&ty, &mut vars);
+            self.quiet.extend(vars);
         }
         if let Some(mut tails) = self.unit_tails.remove(&v) {
             match &ty {
@@ -1437,29 +1491,7 @@ impl<'a> Infer<'a> {
     /// Type variables free in `ty` after resolution. Resolved once, whole: resolving again at each level
     /// would cost a nested type its size at every level of it.
     fn free_vars(&self, ty: &Ty, out: &mut Vec<u32>) {
-        fn walk(ty: &Ty, out: &mut Vec<u32>) {
-            match ty {
-                Ty::Var(v) => {
-                    if !out.contains(v) {
-                        out.push(*v);
-                    }
-                }
-                Ty::List(t) => walk(t, out),
-                Ty::Fun(ps, r) => {
-                    for p in ps {
-                        walk(p, out);
-                    }
-                    walk(r, out);
-                }
-                Ty::Tuple(ps) | Ty::Named(_, ps) => {
-                    for p in ps {
-                        walk(p, out);
-                    }
-                }
-                Ty::Nat | Ty::Int | Ty::Bool | Ty::Unit | Ty::Char | Ty::String | Ty::WithDefs(..) => {}
-            }
-        }
-        walk(&self.resolve(ty), out);
+        vars_in(&self.resolve(ty), out);
     }
 
     fn env_free_vars(&self, bindings: &[Binding]) -> Vec<u32> {
@@ -1775,6 +1807,9 @@ impl<'a> Infer<'a> {
             .iter()
             .map(|&v| {
                 let fresh = self.fresh_id();
+                if self.quiet.contains(&v) {
+                    self.quiet.insert(fresh);
+                }
                 if let Some(instances) = self.ordinary_instances.get_mut(&v) {
                     instances.vars.push(fresh);
                 }
@@ -1917,7 +1952,10 @@ impl<'a> Infer<'a> {
             let types_mark = env.types.len();
             env.types.extend(declared.iter().map(|(_, name, v)| (name.clone(), Ty::Var(*v))));
             let param_tys: Vec<Ty> = params.iter().map(|p| self.annotated(&env.types, p.ty.as_ref())).collect();
+            // A written result that is still open has an error of its own, here or where its alias is declared.
+            let ret_written = ret.as_ref().is_some_and(|ty| !matches!(ty.kind, TypeExprKind::Infer));
             let ret = self.annotated(&env.types, ret.as_ref());
+            let ret_refused = ret_written && matches!(ret, Ty::Var(v) if !self.is_rigid(v));
             env.types.truncate(types_mark);
             let fun = Ty::Fun(param_tys.clone(), Box::new(ret.clone()));
             let id = self.fresh_id();
@@ -1927,7 +1965,7 @@ impl<'a> Infer<'a> {
                 mutable: false,
                 fn_id: Some(id),
             });
-            sigs.push(Sig { param_tys, ret, fun, declared, id });
+            sigs.push(Sig { param_tys, ret, ret_refused, fun, declared, id });
         }
         // Keep source order for runs without generic parameters and for duplicate-name recovery.
         if defined.len() == fns.len() && sigs.iter().any(|sig| !sig.declared.is_empty()) {
@@ -1971,7 +2009,11 @@ impl<'a> Infer<'a> {
         }
         if let Some(scope) = self.projections.pop() {
             for site in scope.pending {
-                if let Ty::Var(recv) = self.resolve(&site.recv) {
+                let recv = self.resolve(&site.recv);
+                if self.is_quiet(&recv) {
+                    continue;
+                }
+                if let Ty::Var(recv) = recv {
                     self.projection_sources.extend(scope.ordinary_origins.get(&recv).into_iter().flatten());
                     self.note_active_projection_sources(recv);
                 }
@@ -2055,7 +2097,8 @@ impl<'a> Infer<'a> {
         }
         let was_dead = std::mem::take(&mut self.dead);
         let loops = std::mem::take(&mut self.loops);
-        self.returns.push((sig.ret.clone(), ReturnSite::None));
+        let returns = Returns::new(sig.ret.clone(), sig.param_tys.clone());
+        self.returns.push(Returns { unknown: sig.ret_refused, ..returns });
         let outer_body = self.enter_body();
         let body_ty = self.infer_block(env, body);
         self.body = outer_body;
@@ -2409,6 +2452,7 @@ impl<'a> Infer<'a> {
         }
         let recv = self.resolve(recv);
         match &recv {
+            recv if self.is_quiet(recv) => return Some(self.fresh_quiet()),
             Ty::Var(v) if !self.is_rigid(*v) && self.language == Language::Ml => {
                 return self.field_owner_type(&recv, name, at, site);
             }
@@ -2848,6 +2892,28 @@ impl<'a> Infer<'a> {
                     env.insert(name, scheme, false);
                 }
             }
+            // As `LetPat`, for a pattern that may miss. The `else` block is checked before the names bind, and
+            // its type meets nothing, since it must leave on every path.
+            Stmt::LetElse { pattern, value, else_blk, else_span, ended_ifs, .. } => {
+                let vt = self.infer_expr(env, value);
+                self.record_value(value.span(), &vt);
+                self.require_value(&vt, value.span());
+                let names = self.infer_whole_pattern(pattern, &vt, value.span(), None);
+                let before = self.reported();
+                self.infer_block(env, else_blk);
+                // A block with an error of its own may be missing its way out for that alone.
+                if self.reported() == before
+                    && let Some(fault) = never::fault(else_blk, ended_ifs, &self.decls.sums)
+                {
+                    let (at, message) = else_refusal(fault, *else_span);
+                    self.error(at, message);
+                }
+                for (name, ty, _) in names {
+                    let scheme = self.generalize(&env.stack, &ty, EqDefault::Defer);
+                    self.own_vars.extend(scheme.vars.iter().map(|&v| (v, self.body)));
+                    env.insert(name, scheme, false);
+                }
+            }
             // A lone `fn` is the degenerate case of a run of one; `infer_block_inner` is the
             // normal call site (it groups consecutive `Stmt::Fn`s before reaching here), but
             // routing a singleton through the same function keeps this arm correct — rather than
@@ -2856,7 +2922,7 @@ impl<'a> Infer<'a> {
             // A compound `x op= e` is checked as `x = e` is, then as `x op e`, whose type is stored back. A
             // path `x.f.g = e` stores into the last field's type, and needs `x` itself to be mutable.
             Stmt::Assign { .. } => self.infer_assign(env, stmt),
-            Stmt::While { cond, body, span } => {
+            Stmt::While { cond, body, span, .. } => {
                 let ct = self.infer_expr(env, cond);
                 self.expect(&ct, &Ty::Bool, *span);
                 self.infer_loop_body(env, body);
@@ -3143,6 +3209,9 @@ impl<'a> Infer<'a> {
                 }
                 self.settle_projections();
                 let rt = self.resolve(&rt);
+                if self.is_quiet(&rt) {
+                    return self.fresh_quiet();
+                }
                 if let Ty::Var(v) = rt
                     && !self.is_rigid(v)
                     && !self.int_vars.contains(&v)
@@ -3217,6 +3286,7 @@ impl<'a> Infer<'a> {
                 tt
             }
             Expr::Block { block, .. } => self.infer_block(env, block),
+            Expr::Match { scrutinee, form: MatchForm::Question(at), .. } => self.infer_question(env, scrutinee, *at),
             // An `if let` chain that ends without `else` is `Unit`, as an open `if` is.
             Expr::Match { scrutinee, arms, .. } if expr.is_open_if() => {
                 self.infer_match(env, scrutinee, arms, true);
@@ -3245,7 +3315,7 @@ impl<'a> Infer<'a> {
                 let result = self.fresh();
                 let was_dead = std::mem::take(&mut self.dead);
                 let loops = std::mem::take(&mut self.loops);
-                self.returns.push((result.clone(), ReturnSite::None));
+                self.returns.push(Returns::new(result.clone(), param_tys.clone()));
                 let outer_body = self.enter_body();
                 let body_ty = self.infer_expr(&env2, body);
                 self.body = outer_body;
@@ -3293,6 +3363,10 @@ impl<'a> Infer<'a> {
                     self.instantiate(&b.scheme)
                 } else if let Some(ret) = self.defer_numeric_method(&recv_ty, name, args, env, *span) {
                     return ret;
+                } else if self.is_quiet(&recv_ty)
+                    && library::of(self.language, self.curried).methods(name).nth(1).is_some()
+                {
+                    return self.infer_quiet_method(env, args);
                 } else if let Some(f) = self.library_method(recv, &recv_ty, name, *span) {
                     self.node_types.insert((*span, TypedSite::Receiver), recv_ty.clone());
                     self.instantiate_library(&f.scheme)
@@ -3377,7 +3451,8 @@ impl<'a> Infer<'a> {
                     None => (Ty::Unit, *span),
                 };
                 if !self.dead
-                    && let Some((ret, site)) = self.returns.last().cloned()
+                    && !self.refuse_question_giving(&vt, at)
+                    && let Some((ret, site)) = self.returns.last().map(|r| (r.ty.clone(), r.site))
                 {
                     let site = match site {
                         ReturnSite::None if matches!(self.resolve(&ret), Ty::Var(v) if !self.is_rigid(v)) => {
@@ -3385,17 +3460,18 @@ impl<'a> Infer<'a> {
                         }
                         _ => ReturnSite::Ambiguous,
                     };
-                    if let Some((_, last_site)) = self.returns.last_mut() {
-                        *last_site = site;
+                    if let Some(last) = self.returns.last_mut() {
+                        last.site = site;
                     }
                     self.unify(&ret, &vt, at);
                 }
                 self.fresh()
             }
-            // A `break` gives its value, or `Unit` for a bare one, to the `loop` it leaves; `exits::check`
-            // has reported one with a value that would leave a `while` or `for`. Like every exit, it
+            // A `break` gives its value, or `Unit` for a bare one, to the `loop` it leaves, which its label may
+            // name; `exits::check` has reported one with a value that would leave a `while` or `for`, and a
+            // label that names no loop, which gives its value to none. Like every exit, it
             // produces no value where it stands, so it fits any context.
-            Expr::Break { value, span } => {
+            Expr::Break { label, value, span } => {
                 let (vt, at) = match value {
                     Some(v) => {
                         let vt = self.infer_expr(env, v);
@@ -3405,7 +3481,8 @@ impl<'a> Infer<'a> {
                     None => (Ty::Unit, *span),
                 };
                 if !self.dead
-                    && let Some(LoopTarget::Value(result)) = self.loops.last()
+                    && let Some(crossed) = crossed(label.as_ref())
+                    && let Some(LoopTarget::Value(result)) = self.loops.iter().rev().nth(crossed as usize)
                 {
                     let result = result.clone();
                     self.unify(&result, &vt, at);
@@ -3429,6 +3506,16 @@ impl<'a> Infer<'a> {
                 Ty::List(Box::new(bound))
             }
         }
+    }
+
+    /// The result of a method on a receiver no more is known of than that a `?` was refused: which of the types with
+    /// that method it is cannot be said, so only the arguments are checked.
+    #[inline(never)]
+    fn infer_quiet_method(&mut self, env: &TyEnv, args: &'a [Expr]) -> Ty {
+        for arg in args {
+            self.infer_expr(env, arg);
+        }
+        self.fresh_quiet()
     }
 
     /// Defer `to_string` on an `{integer}` receiver and `sum`/`sort` on an open list receiver so
@@ -3514,7 +3601,9 @@ impl<'a> Infer<'a> {
     }
 
     fn finish_return(&mut self, body: &Ty, at: Span, written: bool) {
-        if let Some((result, site)) = self.returns.pop() {
+        if self.refuse_question_giving(body, at) {
+            self.returns.pop();
+        } else if let Some(Returns { ty: result, site, .. }) = self.returns.pop() {
             // Written result types remain the authority. Otherwise a lone return that fixed the
             // result can be shown against the fall-through type.
             if let (false, ReturnSite::Single(value)) = (written, site) {
@@ -3523,6 +3612,167 @@ impl<'a> Infer<'a> {
                 self.unify(&result, body, at);
             }
         }
+    }
+
+    /// The type of `operand?`, its `?` at `at`: the value inside the `Option` that `operand` is. The arms the
+    /// parser made for it are not checked: they would report their own patterns and `return`, which nobody
+    /// wrote, where this names the `?`.
+    #[inline(never)]
+    fn infer_question(&mut self, env: &TyEnv, operand: &'a Expr, at: Span) -> Ty {
+        let before = self.reported();
+        let ty = self.infer_expr(env, operand);
+        self.record_value(operand.span(), &ty);
+        let found = self.resolve(&ty);
+        // As for a field read, an operand's own error leaves nothing to add.
+        if matches!(operand, Expr::Error { .. }) || (self.reported() > before && matches!(found, Ty::Var(_))) {
+            return self.fresh();
+        }
+        if self.decls.mismatched.contains(OPTION) {
+            let message =
+                format!("`?` uses the library's `{OPTION}`, and this program declares a different `{OPTION}`");
+            self.error(at, message);
+            return self.fresh();
+        }
+        if !self.may_be_option(&found) {
+            let found = self.known_type_text(&found);
+            self.error(operand.span(), format!("`?` takes an `{OPTION}`, found `{found}`"));
+            return self.fresh();
+        }
+        let value = self.fresh();
+        self.unify(&Ty::Named(OPTION.to_string(), vec![value.clone()]), &ty, operand.span());
+        self.leave_with_none(at);
+        value
+    }
+
+    /// The `None` a `?` at `at` leaves its body with: the body's result, when still open, becomes an
+    /// `Option`, and one known to be something else is refused. Outside a body, `exits::check` has reported
+    /// the `?`.
+    fn leave_with_none(&mut self, at: Span) {
+        if self.dead {
+            return;
+        }
+        let Some(body) = self.returns.last().filter(|r| !r.unknown) else { return };
+        let result = self.resolve(&body.ty);
+        if !self.may_be_option(&result) {
+            self.refuse_question(at, &result);
+        } else if let Ty::Var(open) = result {
+            let some = self.fresh_id();
+            self.unify(&result, &Ty::Named(OPTION.to_string(), vec![Ty::Var(some)]), at);
+            if let Some(body) = self.returns.last_mut() {
+                body.question = Some(at);
+                body.opened = Some((open, some));
+            }
+        }
+    }
+
+    /// Whether `given`, a value the current body gives at `at`, disagrees with the result over a `?`, so is not to be
+    /// unified with it: a `?` made the result an `Option` that `given` is not, and is refused here, or one is
+    /// refused already for a result that is no `Option`, which says why an `Option` is no result either.
+    fn refuse_question_giving(&mut self, given: &Ty, at: Span) -> bool {
+        let Some((question, refused)) = self.returns.last().map(|r| (r.question, r.refused)) else { return false };
+        if question.is_none() && !refused {
+            return false;
+        }
+        let given = self.resolve(given);
+        if refused && matches!(&given, Ty::Named(name, _) if name == OPTION) {
+            return true;
+        }
+        let Some(question) = question.filter(|_| !self.may_be_option(&given)) else { return false };
+        self.refuse_question(question, &given);
+        if let Some(body) = self.returns.last_mut() {
+            body.site = ReturnSite::Single(at);
+        }
+        true
+    }
+
+    /// Report a `?` in a body that gives `result`, once per body.
+    ///
+    /// Whether the `?` or the result is the mistake is not known, so a caller may use the call as either: where no
+    /// result is written, callers get an open type. The rest of the body is held to `result`, and so is a parameter that
+    /// the body also returns: a caller's argument would otherwise be held to nothing.
+    fn refuse_question(&mut self, at: Span, result: &Ty) {
+        let own = self.fresh_quiet();
+        let Some(body) = self.returns.last_mut().filter(|r| !r.refused) else { return };
+        body.refused = true;
+        body.question = None;
+        let opened = body.opened.take();
+        let inferred = match body.ty {
+            Ty::Var(v) if !self.rigid.contains_key(&v) => Some(v),
+            _ => None,
+        };
+        let gives = self.known_type_text(result);
+        let message = format!("`?` needs a function or closure that gives an `{OPTION}`, and this one gives `{gives}`");
+        self.error(at, message);
+        let Some(inferred) = inferred else { return };
+        let mut result = result.clone();
+        // The number the body gives stays one for the body.
+        if self.int_vars.remove(&inferred) && matches!(result, Ty::Var(v) if v == inferred) {
+            let number = self.fresh_id();
+            self.int_vars.insert(number);
+            result = Ty::Var(number);
+        }
+        if let Some(body) = self.returns.last_mut() {
+            body.ty = result.clone();
+        }
+        let held = self.hold_params(inferred, opened.map(|(_, some)| some), &result);
+        if let Some((v, _)) = opened {
+            self.subst.insert(v, if held.contains(&v) { result } else { own.clone() });
+        }
+        self.subst.insert(inferred, own);
+    }
+
+    /// Put `result` where the parameters of the current body, or of one around it, hold its result: as `inferred`, the
+    /// variable that stood for it, or as the `Option` of `some` that a `?` made of it, unless something has said what is
+    /// inside. Gives every variable the parameters reach.
+    fn hold_params(&mut self, inferred: u32, some: Option<u32>, result: &Ty) -> HashSet<u32> {
+        let some = some.filter(|v| !self.subst.contains_key(v));
+        let made = some.map(|v| Ty::Named(OPTION.to_string(), vec![Ty::Var(v)]));
+        let mapping = HashMap::from([(inferred, result.clone())]);
+        let (mut held, mut next) = (HashSet::new(), Vec::new());
+        self.returns.iter().flat_map(|body| &body.params).for_each(|ty| vars_in(ty, &mut next));
+        while let Some(v) = next.pop() {
+            if held.insert(v)
+                && let Some(ty) = self.subst.get_mut(&v)
+            {
+                *ty = if made.as_ref() == Some(ty) { result.clone() } else { subst_vars(ty, &mapping) };
+                vars_in(ty, &mut next);
+            }
+        }
+        held
+    }
+
+    fn fresh_quiet(&mut self) -> Ty {
+        let v = self.fresh_id();
+        self.quiet.insert(v);
+        Ty::Var(v)
+    }
+
+    fn is_quiet(&self, ty: &Ty) -> bool {
+        !self.quiet.is_empty() && matches!(self.resolve(ty), Ty::Var(v) if self.quiet.contains(&v))
+    }
+
+    /// Whether `ty`, resolved, is an `Option` or still open to being one.
+    fn may_be_option(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Var(v) => !self.is_rigid(*v) && !self.int_vars.contains(v),
+            Ty::Named(name, _) => name == OPTION,
+            _ => false,
+        }
+    }
+
+    /// `ty`, resolved, for a message that says what a value is and not what it must agree with: an
+    /// `{integer}` is the `Int` it becomes when nothing else decides it, and any other open type is `_`.
+    fn known_type_text(&self, ty: &Ty) -> String {
+        let mut vars = Vec::new();
+        self.free_vars(ty, &mut vars);
+        let named = |v| {
+            if self.int_vars.contains(&v) {
+                Some((v, Ty::Int))
+            } else {
+                (!self.is_rigid(v)).then(|| (v, Ty::Named("_".to_string(), Vec::new())))
+            }
+        };
+        self.type_text(&subst_vars(ty, &vars.into_iter().filter_map(named).collect()))
     }
 
     /// Only variables visible to another body can receive a delayed shape. The environment on
@@ -3995,6 +4245,12 @@ impl<'a> Infer<'a> {
     /// refutable in `what`. A tuple pattern, under any `name @`, takes its shape at `at`, the value's
     /// span, as a tuple a `let` takes apart always has.
     fn infer_irrefutable(&mut self, p: &Pattern, ty: &Ty, at: Span, what: &str) -> Vec<(String, Ty, Span)> {
+        self.infer_whole_pattern(p, ty, at, Some(what))
+    }
+
+    /// `infer_irrefutable`, or with no `what`, for a `let … else`, the same but for the miss, which the
+    /// `else` block takes. A pattern too large to check is refused either way.
+    fn infer_whole_pattern(&mut self, p: &Pattern, ty: &Ty, at: Span, what: Option<&str>) -> Vec<(String, Ty, Span)> {
         let before = self.reported();
         let mut names = Vec::new();
         let inner = p.under_ats();
@@ -4018,8 +4274,10 @@ impl<'a> Infer<'a> {
             match pattern::check_pattern(p, &self.decls.sums) {
                 Ok(None) => {}
                 Ok(Some(witness)) => {
-                    let witness = self.language.pattern_text(&witness);
-                    self.error(at, format!("refutable pattern in {what}: `{witness}` is not covered"));
+                    if let Some(what) = what {
+                        let witness = self.language.pattern_text(&witness);
+                        self.error(at, format!("refutable pattern in {what}: `{witness}` is not covered"));
+                    }
                 }
                 Err(limit) => self.error(at, limit.message()),
             }
@@ -4271,6 +4529,30 @@ fn visible_captures<T: Clone>(bindings: &[T], mut refs: BTreeSet<&str>, name: im
     }
     captures.reverse();
     captures
+}
+
+/// The variables written in `ty`, each once.
+fn vars_in(ty: &Ty, out: &mut Vec<u32>) {
+    match ty {
+        Ty::Var(v) => {
+            if !out.contains(v) {
+                out.push(*v);
+            }
+        }
+        Ty::List(t) => vars_in(t, out),
+        Ty::Fun(ps, r) => {
+            for p in ps {
+                vars_in(p, out);
+            }
+            vars_in(r, out);
+        }
+        Ty::Tuple(ps) | Ty::Named(_, ps) => {
+            for p in ps {
+                vars_in(p, out);
+            }
+        }
+        Ty::Nat | Ty::Int | Ty::Bool | Ty::Unit | Ty::Char | Ty::String | Ty::WithDefs(..) => {}
+    }
 }
 
 fn subst_vars(ty: &Ty, mapping: &HashMap<u32, Ty>) -> Ty {

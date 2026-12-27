@@ -1,16 +1,17 @@
 //! Where `break`, `continue` and `return` may stand, and which code always leaves or faults.
 //!
-//! An exit may stand in any position, a statement's or a value's, inside something it can leave:
-//! a `break` or `continue` inside a loop of the same fn or closure body, a `return` inside a fn or
-//! closure. `break value` leaves only a `loop`, which takes that value; a `while` or `for` has no
-//! value to give. `check` reports the exits that break these rules; `typeck::infer_program` adds its
-//! diagnostics to the type errors.
+//! An exit may stand in any position, a statement's or a value's, inside something it can leave: a
+//! `break` or `continue` inside a loop of the same fn or closure body, a `return` inside a fn or
+//! closure. `break value` leaves only a `loop`, which takes that value; a `while` or `for` has no value
+//! to give. An exit with a label is for the loop of that name; the parser counted the loop bodies it
+//! crosses on the way (`ast::ExitTarget`), and each walk here reads that count. `check` reports the
+//! exits that break these rules; `typeck::infer_program` adds its diagnostics to the type errors.
 //!
 //! A `panic` faults in any position. `desugar` and the type checker rely on `always_exits`:
 //! code after an item that always exits never runs, so a tail-less block ending in one
 //! has whatever type its context asks for.
 
-use crate::ast::{BinOp, Block, Expr, MatchForm, PatternKind, Stmt};
+use crate::ast::{BinOp, Block, ExitLabel, ExitTarget, Expr, MatchForm, PatternKind, Stmt, crossed};
 use crate::diagnostic::Diagnostic;
 use crate::pattern::Sums;
 
@@ -90,27 +91,43 @@ pub fn always_exits(e: &Expr, sums: &Sums) -> bool {
     false
 }
 
-/// True when some `break` in `body` leaves the `loop` whose body it is: one outside every loop,
-/// fn and closure nested in `body`. A worklist, like `check`.
-fn breaks_loop(body: &Block) -> bool {
-    let mut work: Vec<&Expr> = Vec::new();
-    let mut blocks = vec![body];
+/// True when some `break` in `body` leaves the `loop` whose body it is: one that crosses exactly the loops
+/// between, and so a bare one outside every loop nested in `body`. A fn or closure owns the exits inside it.
+/// A worklist, like `check`.
+pub(crate) fn breaks_loop(body: &Block) -> bool {
+    // The count is of the loops of `body` around the node.
+    let mut work: Vec<(&Expr, u32)> = Vec::new();
+    let mut blocks = vec![(body, 0)];
     loop {
-        if let Some(b) = blocks.pop() {
+        if let Some((b, depth)) = blocks.pop() {
             for s in &b.stmts {
                 match s {
                     Stmt::Let { value, .. } | Stmt::LetPat { value, .. } | Stmt::Assign { value, .. } => {
-                        work.push(value);
+                        work.push((value, depth));
                     }
-                    // A nested loop's body owns its `break`s; its head is still this loop's.
-                    Stmt::While { cond, .. } => work.push(cond),
-                    Stmt::For { start, end, .. } => work.extend([start.as_ref(), end.as_ref()]),
-                    Stmt::ForEach { list, .. } => work.push(list),
-                    Stmt::StepLoop { init, cond, step, .. } => {
-                        work.extend(clause_values(init.iter().chain(step.as_deref())));
-                        work.extend(cond.iter());
+                    // An `else` block is no loop: it stands as deep as its `let`.
+                    Stmt::LetElse { value, else_blk, .. } => {
+                        work.push((value, depth));
+                        blocks.push((else_blk, depth));
                     }
-                    Stmt::Expr(e) | Stmt::Assert { cond: e, .. } => work.push(e),
+                    Stmt::While { cond, body, .. } => {
+                        work.push((cond, depth));
+                        blocks.push((body, depth + 1));
+                    }
+                    Stmt::For { start, end, body, .. } => {
+                        work.extend([(start.as_ref(), depth), (end.as_ref(), depth)]);
+                        blocks.push((body, depth + 1));
+                    }
+                    Stmt::ForEach { list, body, .. } => {
+                        work.push((list, depth));
+                        blocks.push((body, depth + 1));
+                    }
+                    Stmt::StepLoop { init, cond, step, body, .. } => {
+                        work.extend(clause_values(init.iter().chain(step.as_deref())).map(|v| (v, depth)));
+                        work.extend(cond.iter().map(|c| (c, depth)));
+                        blocks.push((body, depth + 1));
+                    }
+                    Stmt::Expr(e) | Stmt::Assert { cond: e, .. } => work.push((e, depth)),
                     Stmt::Fn { .. }
                     | Stmt::Error { .. }
                     | Stmt::SumType { .. }
@@ -119,45 +136,48 @@ fn breaks_loop(body: &Block) -> bool {
                     | Stmt::TypeAlias { .. } => {}
                 }
             }
-            work.extend(b.tail.as_deref());
-        } else if let Some(e) = work.pop() {
+            work.extend(b.tail.as_deref().map(|t| (t, depth)));
+        } else if let Some((e, depth)) = work.pop() {
             match e {
-                Expr::Break { .. } => return true,
-                Expr::Return { value: Some(v), .. } => work.push(v),
+                Expr::Break { label, .. } if crossed(label.as_ref()) == Some(depth) => return true,
+                Expr::Break { value: Some(v), .. } | Expr::Return { value: Some(v), .. } => work.push((v, depth)),
+                Expr::Loop { body, .. } => blocks.push((body, depth + 1)),
                 Expr::If { cond, then_blk, else_blk, .. } => {
-                    work.push(cond);
-                    blocks.push(then_blk);
-                    blocks.extend(else_blk.iter());
+                    work.push((cond, depth));
+                    blocks.push((then_blk, depth));
+                    blocks.extend(else_blk.iter().map(|b| (b, depth)));
                 }
                 Expr::Match { scrutinee, arms, .. } => {
-                    work.push(scrutinee);
+                    work.push((scrutinee, depth));
                     for arm in arms {
-                        work.extend(arm.guard.iter());
-                        work.push(&arm.body);
+                        work.extend(arm.guard.iter().map(|guard| (guard, depth)));
+                        work.push((&arm.body, depth));
                     }
                 }
-                Expr::Block { block, .. } => blocks.push(block),
-                Expr::List { items, .. } | Expr::Tuple { items, .. } => work.extend(items),
+                Expr::Block { block, .. } => blocks.push((block, depth)),
+                Expr::List { items, .. } | Expr::Tuple { items, .. } => work.extend(items.iter().map(|i| (i, depth))),
                 Expr::Project { recv, .. }
                 | Expr::Field { recv, .. }
                 | Expr::Not { operand: recv, .. }
                 | Expr::Neg { operand: recv, .. }
                 | Expr::Cast { operand: recv, .. }
                 | Expr::Annotated { operand: recv, .. } => {
-                    work.push(recv);
+                    work.push((recv, depth));
                 }
                 Expr::RecordLit { fields, base, .. } => {
-                    work.extend(fields.iter().map(|f| &f.value));
-                    work.extend(base.as_deref());
+                    work.extend(fields.iter().map(|f| (&f.value, depth)));
+                    work.extend(base.as_deref().map(|b| (b, depth)));
                 }
                 Expr::Binary { lhs, rhs, .. }
                 | Expr::Range { start: lhs, end: rhs, .. }
-                | Expr::Cons { head: lhs, tail: rhs, .. } => work.extend([lhs.as_ref(), rhs.as_ref()]),
-                Expr::Call { callee: recv, args, .. } | Expr::Method { recv, args, .. } => {
-                    work.push(recv);
-                    work.extend(args);
+                | Expr::Cons { head: lhs, tail: rhs, .. } => {
+                    work.extend([(lhs.as_ref(), depth), (rhs.as_ref(), depth)]);
                 }
-                // A nested `loop` and a closure own the `break`s inside them; the rest hold no expression.
+                Expr::Call { callee: recv, args, .. } | Expr::Method { recv, args, .. } => {
+                    work.push((recv, depth));
+                    work.extend(args.iter().map(|a| (a, depth)));
+                }
+                // A closure owns the exits inside it; the rest hold no expression.
                 _ => {}
             }
         } else {
@@ -180,6 +200,8 @@ pub fn first_always_exiting(stmts: &[Stmt], sums: &Sums) -> Option<usize> {
         | Stmt::Assert { cond: e, .. }
         | Stmt::Let { value: e, .. }
         | Stmt::LetPat { value: e, .. }
+        // Its `else` block always leaves, but runs only on a miss.
+        | Stmt::LetElse { value: e, .. }
         | Stmt::Assign { value: e, .. } => always_exits(e, sums),
         Stmt::StepLoop { cond, body, body_first, .. } => {
             step_loop_exits_on_first_turn(cond.as_ref(), body, *body_first)
@@ -296,39 +318,43 @@ impl Turn {
     }
 }
 
-/// True when some exit in `b` would leave `b`: a `break` or `continue` outside every loop of `b`,
-/// or a `return` outside every fn and closure of `b`. A worklist, like `check`.
+/// True when some exit in `b` would leave `b`: a `break` or `continue` for a loop around `b`, so one that
+/// crosses every loop of `b` around it, or a `return` outside every fn and closure of `b`. A worklist, like `check`.
 #[must_use]
 pub fn has_exit(b: &Block) -> bool {
-    // The flag is whether a loop of `b` encloses the node.
-    let mut work: Vec<(&Expr, bool)> = Vec::new();
-    let mut blocks: Vec<(&Block, bool)> = vec![(b, false)];
+    // The count is of the loops of `b` around the node.
+    let mut work: Vec<(&Expr, u32)> = Vec::new();
+    let mut blocks: Vec<(&Block, u32)> = vec![(b, 0)];
     loop {
-        if let Some((b, looped)) = blocks.pop() {
+        if let Some((b, depth)) = blocks.pop() {
             for s in &b.stmts {
                 match s {
                     Stmt::Let { value, .. } | Stmt::LetPat { value, .. } | Stmt::Assign { value, .. } => {
-                        work.push((value, looped));
+                        work.push((value, depth));
+                    }
+                    Stmt::LetElse { value, else_blk, .. } => {
+                        work.push((value, depth));
+                        blocks.push((else_blk, depth));
                     }
                     Stmt::While { cond, body, .. } => {
-                        work.push((cond, looped));
-                        blocks.push((body, true));
+                        work.push((cond, depth));
+                        blocks.push((body, depth + 1));
                     }
                     Stmt::For { start, end, body, .. } => {
-                        work.push((start, looped));
-                        work.push((end, looped));
-                        blocks.push((body, true));
+                        work.push((start, depth));
+                        work.push((end, depth));
+                        blocks.push((body, depth + 1));
                     }
                     Stmt::ForEach { list, body, .. } => {
-                        work.push((list, looped));
-                        blocks.push((body, true));
+                        work.push((list, depth));
+                        blocks.push((body, depth + 1));
                     }
                     Stmt::StepLoop { init, cond, step, body, .. } => {
-                        work.extend(clause_values(init.iter().chain(step.as_deref())).map(|v| (v, looped)));
-                        work.extend(cond.iter().map(|c| (c, looped)));
-                        blocks.push((body, true));
+                        work.extend(clause_values(init.iter().chain(step.as_deref())).map(|v| (v, depth)));
+                        work.extend(cond.iter().map(|c| (c, depth)));
+                        blocks.push((body, depth + 1));
                     }
-                    Stmt::Expr(e) | Stmt::Assert { cond: e, .. } => work.push((e, looped)),
+                    Stmt::Expr(e) | Stmt::Assert { cond: e, .. } => work.push((e, depth)),
                     Stmt::Fn { .. }
                     | Stmt::Error { .. }
                     | Stmt::SumType { .. }
@@ -337,48 +363,52 @@ pub fn has_exit(b: &Block) -> bool {
                     | Stmt::TypeAlias { .. } => {}
                 }
             }
-            work.extend(b.tail.as_deref().map(|t| (t, looped)));
-        } else if let Some((e, looped)) = work.pop() {
+            work.extend(b.tail.as_deref().map(|t| (t, depth)));
+        } else if let Some((e, depth)) = work.pop() {
             match e {
-                Expr::Break { .. } | Expr::Continue { .. } if !looped => return true,
+                Expr::Break { label, .. } | Expr::Continue { label, .. }
+                    if crossed(label.as_ref()).is_some_and(|n| n >= depth) =>
+                {
+                    return true;
+                }
                 Expr::Return { .. } => return true,
-                Expr::Break { value: Some(v), .. } => work.push((v, looped)),
-                Expr::Loop { body, .. } => blocks.push((body, true)),
+                Expr::Break { value: Some(v), .. } => work.push((v, depth)),
+                Expr::Loop { body, .. } => blocks.push((body, depth + 1)),
                 Expr::If { cond, then_blk, else_blk, .. } => {
-                    work.push((cond, looped));
-                    blocks.push((then_blk, looped));
-                    blocks.extend(else_blk.iter().map(|b| (b, looped)));
+                    work.push((cond, depth));
+                    blocks.push((then_blk, depth));
+                    blocks.extend(else_blk.iter().map(|b| (b, depth)));
                 }
                 Expr::Match { scrutinee, arms, .. } => {
-                    work.push((scrutinee, looped));
+                    work.push((scrutinee, depth));
                     for arm in arms {
-                        work.extend(arm.guard.as_ref().map(|guard| (guard, looped)));
-                        work.push((&arm.body, looped));
+                        work.extend(arm.guard.as_ref().map(|guard| (guard, depth)));
+                        work.push((&arm.body, depth));
                     }
                 }
-                Expr::Block { block, .. } => blocks.push((block, looped)),
-                Expr::List { items, .. } | Expr::Tuple { items, .. } => work.extend(items.iter().map(|i| (i, looped))),
+                Expr::Block { block, .. } => blocks.push((block, depth)),
+                Expr::List { items, .. } | Expr::Tuple { items, .. } => work.extend(items.iter().map(|i| (i, depth))),
                 Expr::Project { recv, .. }
                 | Expr::Field { recv, .. }
                 | Expr::Not { operand: recv, .. }
                 | Expr::Neg { operand: recv, .. }
                 | Expr::Cast { operand: recv, .. }
                 | Expr::Annotated { operand: recv, .. } => {
-                    work.push((recv, looped));
+                    work.push((recv, depth));
                 }
                 Expr::RecordLit { fields, base, .. } => {
-                    work.extend(fields.iter().map(|f| (&f.value, looped)));
-                    work.extend(base.as_deref().map(|b| (b, looped)));
+                    work.extend(fields.iter().map(|f| (&f.value, depth)));
+                    work.extend(base.as_deref().map(|b| (b, depth)));
                 }
                 Expr::Binary { lhs, rhs, .. }
                 | Expr::Range { start: lhs, end: rhs, .. }
                 | Expr::Cons { head: lhs, tail: rhs, .. } => {
-                    work.push((lhs, looped));
-                    work.push((rhs, looped));
+                    work.push((lhs, depth));
+                    work.push((rhs, depth));
                 }
                 Expr::Call { callee: recv, args, .. } | Expr::Method { recv, args, .. } => {
-                    work.push((recv, looped));
-                    work.extend(args.iter().map(|a| (a, looped)));
+                    work.push((recv, depth));
+                    work.extend(args.iter().map(|a| (a, depth)));
                 }
                 _ => {}
             }
@@ -388,7 +418,7 @@ pub fn has_exit(b: &Block) -> bool {
     }
 }
 
-/// The loop a `break` or `continue` would leave, as seen from where it stands.
+/// The loop a bare `break` or `continue` would leave, as seen from where it stands.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LoopKind {
     /// No loop encloses it.
@@ -471,6 +501,10 @@ fn stmt<'a>(s: &'a Stmt, cx: Ctx, work: &mut Vec<Work<'a>>) {
         Stmt::Let { value, .. } | Stmt::LetPat { value, .. } | Stmt::Assign { value, .. } => {
             work.push(Work::E(value, cx));
         }
+        Stmt::LetElse { value, else_blk, .. } => {
+            work.push(Work::E(value, cx));
+            work.push(Work::B(else_blk, cx));
+        }
         Stmt::Fn { body, .. } => work.push(Work::B(body, cx.body())),
         Stmt::While { cond, body, .. } => {
             work.push(Work::E(cond, cx));
@@ -500,28 +534,43 @@ fn stmt<'a>(s: &'a Stmt, cx: Ctx, work: &mut Vec<Work<'a>>) {
     }
 }
 
+/// The loop an exit standing at `cx` is for, or the error at a label that names none it can be for.
+fn exit_loop(label: Option<&ExitLabel>, cx: Ctx) -> Result<LoopKind, Diagnostic> {
+    let Some(ExitLabel { label, target }) = label else { return Ok(cx.looped) };
+    match target {
+        ExitTarget::Loop { takes_value: true, .. } => Ok(LoopKind::Value),
+        ExitTarget::Loop { takes_value: false, .. } => Ok(LoopKind::Statement),
+        ExitTarget::OutsideBody => Ok(LoopKind::Outside),
+        ExitTarget::Unknown => Err(Diagnostic::error(label.span, format!("unknown label `{}`", label.name))),
+        ExitTarget::OwnCondition => {
+            Err(Diagnostic::error(label.span, "an exit in a `while` condition cannot name its own loop"))
+        }
+    }
+}
+
 fn expr<'a>(e: &'a Expr, cx: Ctx, work: &mut Vec<Work<'a>>, out: &mut Vec<Diagnostic>) {
     match e {
-        Expr::Break { value, span } => {
-            if cx.looped == LoopKind::None {
-                out.push(Diagnostic::error(*span, "`break` outside a loop"));
-            } else if cx.looped == LoopKind::Outside {
-                out.push(Diagnostic::error(*span, "`break` cannot leave a closure or `fn`"));
-            } else if cx.looped == LoopKind::Statement && value.is_some() {
-                out.push(Diagnostic::error(*span, "`break` with a value is only allowed in a `loop`"));
+        Expr::Break { label, value, span } => {
+            match exit_loop(label.as_ref(), cx) {
+                Err(refused) => out.push(refused),
+                Ok(LoopKind::None) => out.push(Diagnostic::error(*span, "`break` outside a loop")),
+                Ok(LoopKind::Outside) => out.push(Diagnostic::error(*span, "`break` cannot leave a closure or `fn`")),
+                Ok(LoopKind::Statement) if value.is_some() => {
+                    out.push(Diagnostic::error(*span, "`break` with a value is only allowed in a `loop`"));
+                }
+                Ok(LoopKind::Statement | LoopKind::Value) => {}
             }
             // The value is computed where the `break` stands, so its own exits leave what this one does.
             if let Some(value) = value {
                 work.push(Work::E(value, cx));
             }
         }
-        Expr::Continue { span } => {
-            if cx.looped == LoopKind::None {
-                out.push(Diagnostic::error(*span, "`continue` outside a loop"));
-            } else if cx.looped == LoopKind::Outside {
-                out.push(Diagnostic::error(*span, "`continue` cannot leave a closure or `fn`"));
-            }
-        }
+        Expr::Continue { label, span } => match exit_loop(label.as_ref(), cx) {
+            Err(refused) => out.push(refused),
+            Ok(LoopKind::None) => out.push(Diagnostic::error(*span, "`continue` outside a loop")),
+            Ok(LoopKind::Outside) => out.push(Diagnostic::error(*span, "`continue` cannot leave a closure or `fn`")),
+            Ok(LoopKind::Statement | LoopKind::Value) => {}
+        },
         Expr::Return { value, span } => {
             if !cx.in_fn {
                 out.push(Diagnostic::error(*span, "`return` outside a function"));
@@ -537,6 +586,13 @@ fn expr<'a>(e: &'a Expr, cx: Ctx, work: &mut Vec<Work<'a>>, out: &mut Vec<Diagno
             if let Some(else_blk) = else_blk {
                 work.push(Work::B(else_blk, cx));
             }
+        }
+        // Reported as what is written: the `return` in its made arm is the parser's.
+        Expr::Match { scrutinee, form: MatchForm::Question(at), .. } => {
+            if !cx.in_fn {
+                out.push(Diagnostic::error(*at, "`?` outside a function"));
+            }
+            work.push(Work::E(scrutinee, cx));
         }
         Expr::Match { scrutinee, arms, .. } => {
             work.push(Work::E(scrutinee, cx));
@@ -717,7 +773,7 @@ mod tests {
         let Some(Stmt::StepLoop { init, .. }) = body.stmts.first_mut() else { panic!("a `for`") };
         let Some(Stmt::Let { value, .. }) = init.last_mut() else { panic!("a declaration") };
         let at = value.span();
-        *value = Expr::Break { value: None, span: at };
+        *value = Expr::Break { label: None, value: None, span: at };
         assert_eq!((has_exit(body), breaks_loop(body)), (true, true));
         let refused: Vec<_> = check(&program.block).into_iter().map(|d| d.span).collect();
         assert_eq!(refused, [at]);
@@ -726,7 +782,7 @@ mod tests {
     #[test]
     fn exit_inside_neg_and_cast_is_detected() {
         let s = crate::span::Span::new(0, 1);
-        let neg_break = Expr::Neg { operand: Box::new(Expr::Break { value: None, span: s }), span: s };
+        let neg_break = Expr::Neg { operand: Box::new(Expr::Break { label: None, value: None, span: s }), span: s };
         let cast_return = Expr::Cast {
             target: crate::ast::CastTarget::Int,
             operand: Box::new(Expr::Return { value: None, span: s }),

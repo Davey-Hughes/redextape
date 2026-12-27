@@ -16,10 +16,11 @@
 //!     parser's own `MAX_PARSE_DEPTH`.
 
 use std::borrow::Borrow;
+use std::collections::HashSet;
 
 use crate::ast::{
-    BinOp, Block, CastTarget, Expr, FieldInit, IfLetElse, IntConstItem, MatchArm, MatchForm, Message, Param, Pattern,
-    PatternKind, Program, RangeEnd, RangeValue, Stmt, TypeExpr, TypeExprKind, TypeParam, Variant,
+    BinOp, Block, CastTarget, ExitLabel, Expr, FieldInit, IfLetElse, IntConstItem, Label, MatchArm, MatchForm, Message,
+    Param, Pattern, PatternKind, Program, RangeEnd, RangeValue, Stmt, TypeExpr, TypeExprKind, TypeParam, Variant,
 };
 use crate::parser::Parsed;
 use crate::span::Span;
@@ -122,8 +123,15 @@ struct Printer<'a> {
     /// the counter one lower, until the outermost print runs at zero and prints for real.
     speculating: usize,
     /// Whether a struct literal printed here must take parentheses, as the parser's flag of the same
-    /// name says: in the head of an `if`, `while`, `for` or `match`, outside any bracket.
+    /// name says: in the head of an `if`, `while`, `for` or `match`, outside any bracket. So must whatever
+    /// else `takes_a_heads_brace`.
     no_struct: bool,
+    /// Where in `out` the value of the `break` being printed starts, or `usize::MAX` outside one. A labelled
+    /// `loop` that starts there takes parentheses: a label after `break` is the one it leaves. Not on `Mark`:
+    /// the `break` that sets it restores it.
+    break_value: usize,
+    /// `Stmt::LetElse::ended_ifs` of each `let … else` begun, whose `;`s its `else` block cannot be read back without.
+    ended_ifs: HashSet<Span>,
     /// Test-only count of `expr_prec` entries: the unit of work a discarded inline attempt repeats.
     /// DELIBERATELY NOT ON `Mark` — a rewind discards the OUTPUT of a speculative print, and what this
     /// counts is that the print happened at all. It is the only way to assert `speculating`'s
@@ -154,6 +162,8 @@ impl<'a> Printer<'a> {
             last_end: 0,
             speculating: 0,
             no_struct: false,
+            break_value: usize::MAX,
+            ended_ifs: HashSet::new(),
             width,
             #[cfg(test)]
             prints: 0,
@@ -273,15 +283,15 @@ impl<'a> Printer<'a> {
         self.expr_prec(e, 0);
     }
 
-    /// Print `e`, wrapping it in parens when its binding power is below `min_bp`.
+    /// Print `e`, wrapping it in parens when its binding power is below `min_bp` or a head cannot hold it bare.
     fn expr_prec(&mut self, e: &Expr, min_bp: u8) {
         #[cfg(test)]
         {
             self.prints += 1;
         }
-        if bp_of(e) < min_bp {
+        if bp_of(e) < min_bp || (self.no_struct && takes_a_heads_brace(e)) {
             self.out.push('(');
-            self.expr_prec(e, 0);
+            self.allowing_struct(|p| p.expr_prec(e, 0));
             self.out.push(')');
             return;
         }
@@ -333,23 +343,24 @@ impl<'a> Printer<'a> {
                 self.out.push_str(name);
             }
             Expr::RecordLit { name, name_span, fields, base, span, .. } => {
-                if self.no_struct {
-                    self.out.push('(');
-                    self.allowing_struct(|p| p.expr_prec(e, 0));
-                    self.out.push(')');
-                    return;
-                }
                 self.record_lit(name, *name_span, fields, base.as_deref(), *span);
             }
             Expr::Lambda { params, body, .. } => {
                 self.out.push('|');
                 param_list(&mut self.out, params);
                 self.out.push_str("| ");
-                self.allowing_struct(|p| p.expr_prec(body, 0));
+                // Here and in Rust the value of a `return` in a closure is read as if in no head.
+                if matches!(body.as_ref(), Expr::Return { value: Some(_), .. }) {
+                    self.allowing_struct(|p| p.expr_prec(body, 0));
+                } else {
+                    self.expr_prec(body, 0);
+                }
             }
-            Expr::Call { .. } | Expr::Method { .. } => self.postfix_chain(e),
+            Expr::Call { .. } | Expr::Method { .. } | Expr::Match { form: MatchForm::Question(_), .. } => {
+                self.postfix_chain(e);
+            }
             Expr::Block { block, .. } => self.braced(block),
-            Expr::Loop { body, .. } => self.loop_block(body),
+            Expr::Loop { label, body, .. } => self.loop_block(label.as_ref(), body),
             Expr::If { cond, then_blk, else_blk, else_if, .. } => {
                 self.if_chain(cond, then_blk, else_blk.as_ref(), *else_if);
             }
@@ -367,14 +378,9 @@ impl<'a> Printer<'a> {
                 let msg = message_expr(message);
                 self.fault_args("panic", &[&msg], *span, span.end);
             }
-            Expr::Continue { .. } => self.out.push_str("continue"),
-            Expr::Return { value, .. } | Expr::Break { value, .. } => {
-                self.out.push_str(if matches!(e, Expr::Break { .. }) { "break" } else { "return" });
-                if let Some(value) = value {
-                    self.out.push(' ');
-                    self.expr_prec(value, 0);
-                }
-            }
+            Expr::Continue { label, .. } => self.exit("continue", label.as_ref(), None),
+            Expr::Break { label, value, .. } => self.exit("break", label.as_ref(), value.as_deref()),
+            Expr::Return { value, .. } => self.exit("return", None, value.as_deref()),
             Expr::Match { scrutinee, arms, form: MatchForm::IfLet(fallback), .. } => {
                 self.if_let_chain(scrutinee, arms, *fallback);
             }
@@ -410,10 +416,42 @@ impl<'a> Printer<'a> {
         }
     }
 
-    /// `loop { … }`.
-    fn loop_block(&mut self, body: &Block) {
+    /// `break`, `continue` or `return`, the label it names and its value.
+    fn exit(&mut self, keyword: &str, label: Option<&ExitLabel>, value: Option<&Expr>) {
+        self.out.push_str(keyword);
+        if let Some(ExitLabel { label, .. }) = label {
+            self.out.push(' ');
+            self.out.push_str(&label.name);
+        }
+        if let Some(value) = value {
+            self.out.push(' ');
+            let start = if keyword == "break" { self.out.len() } else { usize::MAX };
+            let outer = std::mem::replace(&mut self.break_value, start);
+            self.expr_prec(value, 0);
+            self.break_value = outer;
+        }
+    }
+
+    /// `'name: ` before a loop that has a label.
+    fn loop_label(&mut self, label: Option<&Label>) {
+        if let Some(label) = label {
+            self.out.push_str(&label.name);
+            self.out.push_str(": ");
+        }
+    }
+
+    /// `loop { … }` and its label, in parentheses where the label would read as the one a `break` names.
+    fn loop_block(&mut self, label: Option<&Label>, body: &Block) {
+        let grouped = label.is_some() && self.out.len() == self.break_value;
+        if grouped {
+            self.out.push('(');
+        }
+        self.loop_label(label);
         self.out.push_str("loop ");
         self.braced(body);
+        if grouped {
+            self.out.push(')');
+        }
     }
 
     /// Run `f` with `no_struct` set to `head`, then restore it.
@@ -423,7 +461,7 @@ impl<'a> Printer<'a> {
         self.no_struct = outer;
     }
 
-    /// Print the head of an `if`, `while`, `for` or `match`, where a struct literal takes parentheses.
+    /// Print the head of an `if`, `while`, `for` or `match`: see `no_struct`.
     fn head(&mut self, e: &Expr) {
         self.with_no_struct(true, |p| p.expr_prec(e, 0));
     }
@@ -524,17 +562,21 @@ impl<'a> Printer<'a> {
         for (i, arm) in arms.iter().enumerate() {
             self.open_line(arm.span.start, i == 0);
             self.pattern(&arm.pattern);
-            if let Some(guard) = &arm.guard {
-                self.out.push_str(" if ");
-                self.expr_prec(guard, 0);
-            }
-            self.out.push_str(" => ");
-            self.expr_prec(&arm.body, 0);
+            // Inside the braces, whatever head the `match` stands in.
+            self.allowing_struct(|p| {
+                if let Some(guard) = &arm.guard {
+                    p.out.push_str(" if ");
+                    p.expr_prec(guard, 0);
+                }
+                p.out.push_str(" => ");
+                p.expr_prec(&arm.body, 0);
+            });
             // A braced body needs no comma, except before a pattern that opens with `(` or `-`: the parser
             // would read `{ .. } (a, b)` as a call and `{ .. } -1` as a subtraction, so the comma keeps the
             // output reparsing as written.
             let braced =
-                matches!(arm.body, Expr::Block { .. } | Expr::If { .. } | Expr::Match { .. } | Expr::Loop { .. });
+                matches!(arm.body, Expr::Block { .. } | Expr::If { .. } | Expr::Match { .. } | Expr::Loop { .. })
+                    && !arm.body.is_question();
             if !braced || arms.get(i + 1).is_some_and(|next| joins_a_braced_body(&next.pattern)) {
                 self.out.push(',');
             }
@@ -611,30 +653,8 @@ impl<'a> Printer<'a> {
         }
     }
 
-    /// A left-nested run of calls and method calls, printed without recursing down the spine.
-    fn postfix_chain(&mut self, e: &Expr) {
-        #[derive(Clone, Copy)]
-        enum Link<'a> {
-            // The `Span` is the argument region passed to `bracketed` — see its doc comment for how
-            // each variant derives one. The `bool` is whether a comment sits in the CONNECTOR zone
-            // ahead of this link — between the previous link's true end and this link's own `(` — which
-            // `region` deliberately excludes (see `bracketed`'s doc) but which still has to be noticed
-            // by SOMETHING, or it is silently dropped rather than merely misattributed.
-            Call(&'a [Expr], Span, bool),
-            Method(&'a str, &'a [Expr], Span, bool),
-        }
-        impl Link<'_> {
-            fn region(self) -> Span {
-                match self {
-                    Link::Call(_, r, _) | Link::Method(_, _, r, _) => r,
-                }
-            }
-            fn has_connector_comment(self) -> bool {
-                match self {
-                    Link::Call(_, _, c) | Link::Method(_, _, _, c) => c,
-                }
-            }
-        }
+    /// The links of the chain that ends at `e`, first link first, and the expression they start from.
+    fn postfix_links<'e>(&self, e: &'e Expr) -> (&'e Expr, Vec<Link<'e>>) {
         let mut links: Vec<Link<'_>> = Vec::new();
         let mut cur = e;
         loop {
@@ -653,10 +673,21 @@ impl<'a> Printer<'a> {
                     links.push(Link::Method(name, args, Span::new(start, span.end), connector));
                     cur = recv.as_ref();
                 }
+                Expr::Match { scrutinee, form: MatchForm::Question(mark), .. } => {
+                    let connector = self.contains_comment(Span::new(scrutinee.span().end, mark.start));
+                    links.push(Link::Question(*mark, connector));
+                    cur = scrutinee.as_ref();
+                }
                 _ => break,
             }
         }
         links.reverse();
+        (cur, links)
+    }
+
+    /// A left-nested run of calls, method calls and `?`s, printed without recursing down the spine.
+    fn postfix_chain(&mut self, e: &Expr) {
+        let (cur, links) = self.postfix_links(e);
         // A field called directly keeps its parentheses: `p.f(1)` reads as the method `f` on `p`.
         let base_bp = if matches!(cur, Expr::Field { .. }) && matches!(links.first(), Some(Link::Call(..))) {
             ATOM_BP + 1
@@ -704,6 +735,7 @@ impl<'a> Printer<'a> {
                         self.out.push_str(name);
                         self.args(args, region);
                     }
+                    Link::Question(..) => self.out.push('?'),
                 }
                 fits_inline = self.fits_inline_since(mark);
             }
@@ -742,6 +774,12 @@ impl<'a> Printer<'a> {
                     self.out.push('.');
                     self.out.push_str(name);
                     self.args(args, region);
+                }
+                Link::Question(..) => {
+                    if self.col() == 0 {
+                        self.indent();
+                    }
+                    self.out.push('?');
                 }
             }
             self.last_end = link.region().end;
@@ -979,8 +1017,8 @@ impl<'a> Printer<'a> {
         self.out.push_str("let ");
         self.pattern(pattern);
         self.out.push_str(" = ");
-        let lazy = |e: &Expr| matches!(e, Expr::Binary { op: BinOp::And | BinOp::Or, .. });
-        let bare = lazy(scrutinee) || matches!(scrutinee, Expr::Range { start, end, .. } if lazy(start) || lazy(end));
+        let bare =
+            is_lazy(scrutinee) || matches!(scrutinee, Expr::Range { start, end, .. } if is_lazy(start) || is_lazy(end));
         if bare {
             self.out.push('(');
             self.allowing_struct(|p| p.expr_prec(scrutinee, 0));
@@ -1027,6 +1065,129 @@ fn width_of(item: &Expr) -> usize {
 /// Every character takes the literal's span: only the printer reads this, and it reads the characters.
 fn message_expr(m: &Message) -> Expr {
     Expr::Str { chars: m.text.chars().map(|c| (c, m.span)).collect(), span: m.span }
+}
+
+/// One link of a `postfix_chain`.
+#[derive(Clone, Copy)]
+enum Link<'a> {
+    // The `Span` is the argument region passed to `bracketed` — see its doc comment for how
+    // each variant derives one. The `bool` is whether a comment sits in the CONNECTOR zone
+    // ahead of this link — between the previous link's true end and this link's own `(` — which
+    // `region` deliberately excludes (see `bracketed`'s doc) but which still has to be noticed
+    // by SOMETHING, or it is silently dropped rather than merely misattributed.
+    Call(&'a [Expr], Span, bool),
+    Method(&'a str, &'a [Expr], Span, bool),
+    // Its region is the `?` itself.
+    Question(Span, bool),
+}
+impl Link<'_> {
+    fn region(self) -> Span {
+        match self {
+            Link::Call(_, r, _) | Link::Method(_, _, r, _) | Link::Question(r, _) => r,
+        }
+    }
+    fn has_connector_comment(self) -> bool {
+        match self {
+            Link::Call(_, _, c) | Link::Method(_, _, _, c) | Link::Question(_, c) => c,
+        }
+    }
+}
+
+/// Whether `e`, bare in a head, would be read otherwise, here or in Rust: a struct literal, a `return` with no value,
+/// an exit whose value starts with the `{` that would open the body, or an exit or a closure that ends in an operand
+/// which takes that `{`.
+fn takes_a_heads_brace(e: &Expr) -> bool {
+    match e {
+        Expr::RecordLit { .. } | Expr::Return { value: None, .. } => true,
+        Expr::Return { value: Some(value), .. } | Expr::Break { value: Some(value), .. } => {
+            starts_with_brace(value) || end_takes_brace(e)
+        }
+        Expr::Lambda { .. } => end_takes_brace(e),
+        _ => false,
+    }
+}
+
+/// Whether the operand that the exit or closure `e` ends in would take a `{` after it. This parser reads a closure's
+/// body, and Rust's an exit's value, as if it stood in no head, so what counts is which of the two the operand is in.
+fn end_takes_brace(e: &Expr) -> bool {
+    let (mut in_exit, mut in_closure, mut returned) = (false, false, false);
+    let mut e = e;
+    while let Some(last) = last_operand(e) {
+        in_exit |= matches!(e, Expr::Return { .. } | Expr::Break { .. });
+        returned |= in_closure && matches!(e, Expr::Return { .. });
+        in_closure |= matches!(e, Expr::Lambda { .. });
+        e = last;
+    }
+    match e {
+        Expr::Var { .. } | Expr::Return { value: None, .. } | Expr::Break { value: None, .. } => true,
+        // Both read what a closure's `return` gives as if in no head.
+        Expr::RecordLit { .. } => !returned,
+        // Only Rust has a literal that a path can start.
+        Expr::Qualified { .. } => in_exit,
+        // It takes no value, so in a closure's body the `{` is an error.
+        Expr::Continue { .. } => in_closure,
+        _ => false,
+    }
+}
+
+/// Whether `e` prints with a `{` first: a block's, or that of the operand it starts with.
+fn starts_with_brace(e: &Expr) -> bool {
+    let mut e = e;
+    loop {
+        let (first, min_bp) = match e {
+            Expr::Block { .. } => return true,
+            // `postfix_chain` prints `(p.f)(1)`.
+            Expr::Call { callee, .. } if matches!(callee.as_ref(), Expr::Field { .. }) => return false,
+            Expr::Binary { op, lhs, .. } => (lhs, bp_of_op(*op)),
+            Expr::Range { start, .. } => (start, bp_of_op(BinOp::Or)),
+            Expr::Call { callee: first, .. }
+            | Expr::Method { recv: first, .. }
+            | Expr::Project { recv: first, .. }
+            | Expr::Field { recv: first, .. }
+            | Expr::Match { scrutinee: first, form: MatchForm::Question(_), .. } => (first, ATOM_BP),
+            _ => return false,
+        };
+        if bp_of(first) < min_bp {
+            return false;
+        }
+        e = first;
+    }
+}
+
+/// The operand `e` ends in, unless that one prints in parentheses.
+fn last_operand(e: &Expr) -> Option<&Expr> {
+    let (last, min_bp) = match e {
+        Expr::Lambda { body, .. } => (body, 0),
+        Expr::Return { value: Some(value), .. } | Expr::Break { value: Some(value), .. } => (value, 0),
+        Expr::Binary { op, rhs, .. } => (rhs, bp_of_op(*op) + 1),
+        Expr::Range { end, .. } => (end, bp_of_op(BinOp::Or)),
+        Expr::Neg { operand, .. } if matches!(operand.as_ref(), Expr::Neg { .. }) => return None,
+        Expr::Not { operand, .. } | Expr::Neg { operand, .. } => (operand, NOT_BP),
+        _ => return None,
+    };
+    (bp_of(last) >= min_bp).then_some(last.as_ref())
+}
+
+/// Whether `e` is a `&&` or `||`, which a scrutinee and a `let … else`'s value take only in parentheses.
+fn is_lazy(e: &Expr) -> bool {
+    matches!(e, Expr::Binary { op: BinOp::And | BinOp::Or, .. })
+}
+
+/// Whether `e`, printed outside every bracket and head, ends in a `}`: its own, or that of the operand it
+/// ends in, unless that one prints in parentheses. Iterative, as a chain ends in as many operands as it nests.
+fn ends_in_brace(e: &Expr) -> bool {
+    let mut e = e;
+    while let Some(last) = last_operand(e) {
+        e = last;
+    }
+    matches!(
+        e,
+        Expr::Block { .. }
+            | Expr::If { .. }
+            | Expr::Loop { .. }
+            | Expr::RecordLit { .. }
+            | Expr::Match { form: MatchForm::Match | MatchForm::IfLet(_), .. }
+    )
 }
 
 fn bp_of(e: &Expr) -> u8 {
@@ -1266,7 +1427,8 @@ impl Printer<'_> {
 
     /// A `while`, or a `while let` as the parser builds one: a loop whose body is only the match of
     /// the head against the pattern, whose first arm holds the written body.
-    fn while_stmt(&mut self, cond: &Expr, body: &Block) {
+    fn while_stmt(&mut self, label: Option<&Label>, cond: &Expr, body: &Block) {
+        self.loop_label(label);
         self.out.push_str("while ");
         if let (true, Some(Expr::Match { scrutinee, arms, form: MatchForm::WhileLet, .. })) =
             (body.stmts.is_empty(), body.tail.as_deref())
@@ -1278,6 +1440,63 @@ impl Printer<'_> {
             self.head(cond);
             self.out.push(' ');
             self.braced(body);
+        }
+    }
+
+    /// `let pattern = `, for the `let` statement at `span`.
+    fn let_pattern(&mut self, pattern: &Pattern, span: Span) {
+        self.out.push_str("let ");
+        // A tuple of names and `_`s alone breaks as a tuple's parts do, so they go through
+        // `bracketed` as the variables they spell. The region runs from the first `(` after `let`
+        // to past the first `)` after the last name. Any other pattern prints inline, as an
+        // arm's does.
+        let parts = match &pattern.kind {
+            PatternKind::Tuple(parts) => parts.as_slice(),
+            _ => &[],
+        };
+        let names: Option<Vec<Expr>> = parts
+            .iter()
+            .map(|p| match &p.kind {
+                PatternKind::Binding(name) => Some(Expr::Var { name: name.clone(), span: p.span }),
+                PatternKind::Wildcard => Some(Expr::Var { name: "_".to_string(), span: p.span }),
+                _ => None,
+            })
+            .collect();
+        if let Some(names) = names.filter(|_| !parts.is_empty()) {
+            let open = self.open_paren_after(span.start);
+            let close = names.last().map_or(open, |p| self.close_paren_after(p.span().end));
+            self.bracketed('(', ')', &names, Span::new(open, close));
+        } else {
+            self.binder(pattern);
+        }
+        self.out.push_str(" = ");
+    }
+
+    /// The pattern of a `let` or a `for`, which take alternatives only in parentheses.
+    fn binder(&mut self, pattern: &Pattern) {
+        if matches!(pattern.kind, PatternKind::Or(_)) {
+            pattern_parts(&mut self.out, '(', ')', std::slice::from_ref(pattern));
+        } else {
+            self.pattern(pattern);
+        }
+    }
+
+    /// `else ` after a `let`'s value that starts at `value` in `out`. As rustfmt has it, a value over several
+    /// lines gives it a line of its own, unless the last of them is closing brackets alone at the `let`'s indent, and
+    /// so does a value on one line where `else {` after it would reach the full width.
+    fn let_else_keyword(&mut self, value: usize) {
+        let last = self.out.get(self.line_start + self.level * INDENT..).unwrap_or("");
+        let own_line = if self.line_start > value {
+            !last.bytes().all(|b| b")]}".contains(&b))
+        } else {
+            self.col() + " else {".len() >= self.width
+        };
+        if own_line {
+            self.newline();
+            self.indent();
+            self.out.push_str("else ");
+        } else {
+            self.out.push_str(" else ");
         }
     }
 
@@ -1296,32 +1515,25 @@ impl Printer<'_> {
                 self.out.push(';');
             }
             Stmt::LetPat { pattern, value, span } => {
-                self.out.push_str("let ");
-                // A tuple of names and `_`s alone breaks as a tuple's parts do, so they go through
-                // `bracketed` as the variables they spell. The region runs from the first `(` after `let`
-                // to past the first `)` after the last name. Any other pattern prints inline, as an
-                // arm's does.
-                let parts = match &pattern.kind {
-                    PatternKind::Tuple(parts) => parts.as_slice(),
-                    _ => &[],
-                };
-                let names: Option<Vec<Expr>> = parts
-                    .iter()
-                    .map(|p| match &p.kind {
-                        PatternKind::Binding(name) => Some(Expr::Var { name: name.clone(), span: p.span }),
-                        PatternKind::Wildcard => Some(Expr::Var { name: "_".to_string(), span: p.span }),
-                        _ => None,
-                    })
-                    .collect();
-                if let Some(names) = names.filter(|_| !parts.is_empty()) {
-                    let open = self.open_paren_after(span.start);
-                    let close = names.last().map_or(open, |p| self.close_paren_after(p.span().end));
-                    self.bracketed('(', ')', &names, Span::new(open, close));
-                } else {
-                    self.pattern(pattern);
-                }
-                self.out.push_str(" = ");
+                self.let_pattern(pattern, *span);
                 self.expr_prec(value, 0);
+                self.out.push(';');
+            }
+            Stmt::LetElse { pattern, value, else_blk, ended_ifs, span, .. } => {
+                self.ended_ifs.extend(ended_ifs);
+                self.let_pattern(pattern, *span);
+                // The parser refuses a `}` before `else` and a bare `&&` or `||`, and the tree does not record the
+                // parentheses.
+                let start = self.out.len();
+                if ends_in_brace(value) || is_lazy(value) {
+                    self.out.push('(');
+                    self.expr_prec(value, 0);
+                    self.out.push(')');
+                } else {
+                    self.expr_prec(value, 0);
+                }
+                self.let_else_keyword(start);
+                self.braced(else_blk);
                 self.out.push(';');
             }
             Stmt::Assign { target, path, value, op, .. } => {
@@ -1343,12 +1555,13 @@ impl Printer<'_> {
                 self.out.push(' ');
                 self.braced(body);
             }
-            Stmt::While { cond, body, .. } => self.while_stmt(cond, body),
+            Stmt::While { label, cond, body, .. } => self.while_stmt(label.as_ref(), cond, body),
             Stmt::Expr(e) => {
                 self.expr_prec(e, 0);
-                // An open `if` ends at its `}`. An `if` with `else` keeps its `;`: a next statement
-                // starting `(` or `||` would otherwise continue it as a call or an operator.
-                if !e.is_open_if() {
+                // An open `if` ends at its `}`, but where an `else` block's type rests on the `;` after it. An `if`
+                // with `else` keeps its `;`: a next statement starting `(` or `||` would otherwise continue it as
+                // a call or an operator.
+                if !e.is_open_if() || self.ended_ifs.contains(&e.span()) {
                     self.out.push(';');
                 }
             }
@@ -1359,7 +1572,8 @@ impl Printer<'_> {
                 self.out.push_str(text);
             }
             Stmt::TypeAlias { name, target, .. } => self.type_alias(name, target),
-            Stmt::For { var, start, end, inclusive, body, .. } => {
+            Stmt::For { label, var, start, end, inclusive, body, .. } => {
+                self.loop_label(label.as_ref());
                 self.out.push_str("for ");
                 self.out.push_str(&var.name);
                 self.out.push_str(" in ");
@@ -1367,9 +1581,10 @@ impl Printer<'_> {
                 self.out.push(' ');
                 self.braced(body);
             }
-            Stmt::ForEach { pattern, list, body, .. } => {
+            Stmt::ForEach { label, pattern, list, body, .. } => {
+                self.loop_label(label.as_ref());
                 self.out.push_str("for ");
-                self.pattern(pattern);
+                self.binder(pattern);
                 self.out.push_str(" in ");
                 self.head(list);
                 self.out.push(' ');
@@ -2535,6 +2750,66 @@ mod tests {
     }
 
     #[test]
+    fn a_question_mark_breaks_a_chain_no_differently() {
+        assert_eq!(f("fn g() { xs.first()?.abs()? + o?? }"), "fn g() {\n    xs.first()?.abs()? + o??\n}\n");
+        assert_eq!(f("fn g() { p.f?(1)? }"), "fn g() {\n    p.f?(1)?\n}\n");
+        let link = ".filter(|a_long_parameter| a_long_parameter > 2)";
+        for marks in [["", "", "", ""], ["?", "", "", ""], ["", "?", "??", ""], ["", "", "", "?"], ["?", "?", "?", "?"]]
+        {
+            let src: String = marks.iter().map(|mark| format!("{link}{mark}")).collect();
+            let rows: String = marks.iter().map(|mark| format!("\n    {link}{mark}")).collect();
+            assert_eq!(f(&format!("xs{src}")), format!("xs{rows}\n"));
+        }
+        // The comment stays before the mark it was written before.
+        assert_formats_and_reparses("xs.a(1) // note\n?.b(2)", "xs\n    .a(1) // note\n    ?\n    .b(2)\n");
+        assert_formats_and_reparses("xs // note\n?", "xs // note\n    ?\n");
+    }
+
+    /// As rustfmt places it.
+    #[test]
+    fn a_let_else_after_a_broken_value_starts_a_line_unless_brackets_alone_close_it() {
+        let long = "a_parameter_that_is_long, another_parameter_that_is_long, and_one_more_that_is_as_long_as_those";
+        let args = format!("\n        {},\n        1,\n    ", long.replace(", ", ",\n        "));
+        for (value, want) in [
+            ("xs.get(0)".to_string(), "xs.get(0) else {".to_string()),
+            (format!("xs.first({long}).last()"), format!("xs\n        .first({long})\n        .last()\n    else {{")),
+            (format!("xs.first({long}).last()?"), format!("xs\n        .first({long})\n        .last()?\n    else {{")),
+            (format!("the_function({long}, 1)"), format!("the_function({args}) else {{")),
+            (format!("the_function({long}, 1)?"), format!("the_function({args})?\n    else {{")),
+            ("(match o { _ => 1 })".to_string(), "(match o {\n        _ => 1,\n    }) else {".to_string()),
+            ("(match o { _ => 1 }) + 1".to_string(), "match o {\n        _ => 1,\n    } + 1\n    else {".to_string()),
+        ] {
+            let src = format!("fn g() {{ let 1 = {value} else {{ return; }}; }}");
+            let want = format!("fn g() {{\n    let 1 = {want}\n        return;\n    }};\n}}\n");
+            assert_formats_and_reparses(&src, &want);
+        }
+    }
+
+    /// As rustfmt places it, which never ends such a line at the full width.
+    #[test]
+    fn a_let_else_whose_else_would_reach_the_full_width_starts_a_line() {
+        for width in [40, 120] {
+            for line in [width - 1, width, width + 1] {
+                let over = line >= width;
+                // `let 1 = ` and ` else {` take 15 columns, 4 more inside a block.
+                let name = "a".repeat(line - 15);
+                let nested = &name[4..];
+                let at = if over { "\n" } else { " " };
+                let indent = |n: usize| if over { " ".repeat(n) } else { String::new() };
+                let src = format!("let 1 = {name} else {{ return; }}; {{ let 1 = {nested} else {{ return; }}; }}");
+                let want = format!(
+                    "let 1 = {name}{at}else {{\n    return;\n}};\n{{\n    let 1 = {nested}{at}{}else {{\n        return;\n    }};\n}}\n",
+                    indent(4)
+                );
+                let out = crate::format_with_width(&src, width).unwrap();
+                assert_eq!(out, want);
+                assert_eq!(crate::format_with_width(&out, width).unwrap(), out);
+                assert_eq!(out.lines().next().map(str::len), Some(if over { line - 7 } else { line }));
+            }
+        }
+    }
+
+    #[test]
     fn a_chain_of_plain_calls_does_not_break() {
         // Only `.method(…)` links are breakable — there is nowhere to put a newline in `f(1)(2)`.
         assert_eq!(f("f(1)(2)(3)"), "f(1)(2)(3)\n");
@@ -3166,6 +3441,222 @@ mod tests {
         assert_eq!(f(src), "let v = match o {\n    Option::Some(x) => x,\n    Option::None => return 0,\n};\n");
         for src in ["let r = loop { if i == 5 { break s; } i += 1; };", "loop {\n    loop {}\n}\n"] {
             assert_eq!(f(&f(src)), f(src), "{src}");
+        }
+    }
+
+    /// Each head on the left of its form prints as the right one, and the right one as itself.
+    #[test]
+    fn a_head_keeps_only_the_parentheses_it_needs() {
+        let bare = [
+            "break",
+            "break 'a",
+            "continue",
+            "continue 'a",
+            "break 1",
+            "break 'a 1",
+            "return 1",
+            "break x.f",
+            "return f(x)",
+            "break o?",
+            "break -(-x)",
+            "break x + 1",
+            "return x == [x]",
+            "break (|| x) + 1",
+            "break (P { x: 1 }) == 1",
+            "break ({ 1 }.f)(1)",
+            "break ({ 1 } + 1) * 2",
+            "return 2 * (1 + x)",
+            "break 1 + (1 + x)",
+            "break continue",
+            "return continue 'a",
+            "break 1..2",
+            "break || 1",
+            "|| 1",
+            "|| { 1 }",
+            "|| x.f",
+            "|| O::N",
+            "|| return 1",
+            "|| return { 1 }",
+            "|| return { 1 }.f + 1",
+            "|| return P { x: 1 }",
+            "|| return 1 + P { x: 1 }",
+            "|| x + 1",
+            "|| (P { x: 1 }).f",
+            "!continue",
+            "1 + continue",
+        ];
+        let grouped = [
+            "return",
+            "break { }",
+            "break 'a { 1 }",
+            "return { 1 } + 1",
+            "break { 1 }.f",
+            "break { (1, 2) }.0",
+            "return { o }?",
+            "break { 1 }..2",
+            "break x",
+            "break 'a x",
+            "return x",
+            "break 1 + x",
+            "break !x",
+            "break 0..x",
+            "break O::N",
+            "return 1 == O::N",
+            "break break",
+            "break return",
+            "return break 'a",
+            "break P { x: 1 }",
+            "return x == P { x: 1 }",
+            "break |y| y",
+            "break || O::N",
+            "break || P { x: 1 }",
+            "break || continue",
+            "|x| x",
+            "|| 1 + x",
+            "|| return",
+            "|| break",
+            "|| continue",
+            "|| return O::N",
+            "|| break P { x: 1 }",
+            "|| P { x: 1 }",
+            "P { x: 1 }",
+        ];
+        // Each of these prints as it stands: what is inside other brackets, and the parentheses an operand needs.
+        let as_written = [
+            "1 + (return)",
+            "x == (P { x: 1 })",
+            "f(return, |x| x, P { x: 1 })",
+            "[continue]",
+            "(1 + P { x: 1 }) * 2",
+            "break (return { 1 })",
+        ];
+        let laid_out = |head: &str| {
+            head.replace("{ }", "{\n    }")
+                .replace("{ 1 }", "{\n        1\n    }")
+                .replace("{ o }", "{\n        o\n    }")
+                .replace("{ (1, 2) }", "{\n        (1, 2)\n    }")
+        };
+        let cases = bare
+            .iter()
+            .map(|head| (format!("({head})"), (*head).to_string()))
+            .chain(grouped.iter().map(|head| (format!("({head})"), format!("({head})"))))
+            .chain(as_written.iter().map(|head| ((*head).to_string(), (*head).to_string())));
+        for (head, printed) in cases {
+            for (src, want) in [
+                ("'a: while true { while HEAD { } }", "    while HEAD {\n    }\n"),
+                ("'a: while true { if HEAD { } }", "    if HEAD {\n    }\n"),
+                ("'a: while true { for x in HEAD { } }", "    for x in HEAD {\n    }\n"),
+                ("'a: while true { match HEAD { _ => 1 } }", "    match HEAD {\n        _ => 1,\n    }\n"),
+                ("'a: while true { if let 1 = HEAD { } }", "    if let 1 = HEAD {\n    }\n"),
+                ("'a: while true { while let 1 = HEAD { } }", "    while let 1 = HEAD {\n    }\n"),
+            ] {
+                let want = format!("'a: while true {{\n{}}}\n", want.replace("HEAD", &laid_out(&printed)));
+                assert_eq!(f(&src.replace("HEAD", &head)), want);
+                assert_eq!(f(&want), want);
+            }
+        }
+        // A value that ends in a `}` leaves the next `{` to the body.
+        assert_eq!(
+            f("loop { if (break match x { _ => 1 }) { } }"),
+            "loop {\n    if break match x {\n        _ => 1,\n    } {\n    }\n}\n"
+        );
+        // Inside the braces of a `match` that is a head, nothing needs them.
+        assert_eq!(
+            f("while (match x { y if (P { x: 1 }) == y => (return), _ => (|x| x) }) { }"),
+            "while match x {\n    y if P { x: 1 } == y => return,\n    _ => |x| x,\n} {\n}\n"
+        );
+    }
+
+    /// Every exit, with every kind of value, in every head and before an `else`: the text parses to the tree it was
+    /// printed from. The parentheses written here are what the tree does not hold.
+    #[test]
+    fn an_exit_in_any_head_or_before_else_reads_back() {
+        let values = [
+            "1",
+            "x",
+            "{ }",
+            "{ 1 }",
+            "{ 1 } + 1",
+            "{ f }(1)",
+            "{ f }.m()",
+            "if c { 1 } else { 2 }",
+            "if c { }",
+            "if let 1 = x { }",
+            "loop { }",
+            "('b: loop { })",
+            "match x { _ => 1 }",
+            "P { x: 1 }",
+            "x == (P { x: 1 })",
+            "(P { x: 1 }) == 1",
+            "O::N",
+            "|| O::N",
+            "|y| y",
+            "|y| { y }",
+            "|| continue",
+            "|| P { x: 1 }",
+            "a && b",
+            "a || b",
+            "1..2",
+            "return",
+            "break { 1 }",
+            "break 'a",
+            "continue",
+            "-x",
+            "!{ true }",
+            "(1, 2)",
+            "[1]",
+            "x.f()",
+            "o?",
+            "{ o }?",
+        ];
+        let mut exits: Vec<String> =
+            ["continue", "continue 'a", "return", "break", "break 'a"].map(String::from).into();
+        for value in values {
+            exits.extend(["return", "break", "break 'a"].map(|exit| format!("{exit} ({value})")));
+            // The value alone too, which a head can hold as well.
+            exits.push(value.to_string());
+        }
+        let operands = [
+            "(E)",
+            "(1 + (E))",
+            "((E) + 1)",
+            "(x || (E))",
+            "(!(E))",
+            "(-(E))",
+            "((E).m())",
+            "((E)?)",
+            "f((E))",
+            "[(E)]",
+            "(|x| (E))",
+            "((E)..3)",
+            "(0..(E))",
+            "(return (E))",
+            "{ E }",
+        ];
+        let around = [
+            "if H { }",
+            "if H { 1 } else { 2 }",
+            "if x { 1 } else if H { 2 } else { 3 }",
+            "while H { }",
+            "for x in H { }",
+            "for (1 | _) in [H] { }",
+            "match H { _ => 1 }",
+            "match x { _ if H => (H), 2 => 1, (1, 2) => (H) }",
+            "if (match x { _ if H => (H) }) { }",
+            "if let 1 = H { }",
+            "while let 1 = H { }",
+            "let 1 = (H) else { (H); };",
+        ];
+        for exit in &exits {
+            for operand in operands {
+                let head = operand.replace('E', exit);
+                for around in around {
+                    let src = format!("'a: while true {{ {} }}", around.replace('H', &head));
+                    let out = f(&src);
+                    assert_eq!(unspanned(&out), unspanned(&src), "{src}\nprinted\n{out}");
+                    assert_eq!(f(&out), out, "formatting twice: {src}");
+                }
+            }
         }
     }
 

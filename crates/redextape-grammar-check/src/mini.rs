@@ -8,14 +8,14 @@ unsafe extern "C" {
     fn tree_sitter_redextape() -> *const ();
 }
 
-/// Hand-written corpus. Covers what `arb_expr_over` cannot reach: `fn`, `while`, `for` over `..`, `..=`
-/// and a list, compound assignment, closures, UFCS chains, list literals, comments, `mut`, `else if`,
-/// `&&`, `||`, `!`, the `||` closure, closure bars run together into one `||`, type annotations,
-/// an `if` without `else`, `break`, `continue`, `return`, `match` with its patterns, ranges as values,
-/// and enum declarations with the paths that name their variants, and structs with field access and assignment,
-/// variant patterns, `if let` and `while let`, struct patterns in a `match`, a `let`, a `for` and parameters,
-/// range patterns, `name @ pattern` in each place a pattern stands, `loop` with `break` values and exits
-/// where a value is wanted, and type aliases, with `type` as a name.
+/// Hand-written corpus. Covers what `arb_expr_over` cannot reach: `fn`, `while`, `for` over `..`, `..=` and a list,
+/// compound assignment, closures, UFCS chains, list literals, comments, `mut`, `else if`, `&&`, `||`, `!`, the `||`
+/// closure, closure bars run together into one `||`, type annotations, an `if` without `else`, `break`, `continue`,
+/// `return`, `match` with its patterns, ranges as values, and enum declarations with the paths that name their
+/// variants, and structs with field access and assignment, variant patterns, `if let` and `while let`, struct
+/// patterns in a `match`, a `let`, a `for` and parameters, range patterns, `name @ pattern` in each place a pattern
+/// stands, `loop` with `break` values and exits where a value is wanted, loop labels, `let … else` and `?`, exits and
+/// closures in heads, and type aliases, with `type` as a name.
 pub const CORPUS: &[(&str, &str)] = &[
     ("empty", ""),
     ("tail expression only", "1 + 2 * 3"),
@@ -102,6 +102,18 @@ pub const CORPUS: &[(&str, &str)] = &[
          r + k + first_big([1, 7])",
     ),
     (
+        "labelled loops and the exits that name them",
+        "let mut n = 0;\n'outer: for x in [1, 2] {\n    'mid: while n < 9 {\n        n += x;\n        if n == 3 { continue 'outer; }\n        \
+         if 'a' == 'b' { break 'mid; }\n    }\n    'w: while let [h, ..] = [n] { n = h; break 'w }\n}\n\
+         let r = 'find: loop {\n    loop { break 'find n + 1; }\n    break ('b: loop { break 'b 1 });\n};\n\
+         'l: // on its own line\nloop { break 'l }\nr + 'v: loop { break 'v 2 }",
+    ),
+    (
+        "labels beside a let else, a range and a question mark",
+        "fn f(xs: List<Option<Char>>) -> Option<Char> {\n    'a: for type in xs {\n        let c @ 'a'..='z' = type? else { continue 'a; };\n        \
+         'b: while let n @ ('q' | 'x'..='z') = c { break 'b; }\n        loop { break 'a }\n    }\n    Option::None\n}\nf",
+    ),
+    (
         "unary minus and negative integer patterns",
         "let x: Int = -5;\nlet y = -x + -5.abs();\nmatch y { -1 | -2 => 0, _ => -9223372036854775808 }",
     ),
@@ -127,6 +139,36 @@ pub const CORPUS: &[(&str, &str)] = &[
         "struct P { x: Int }\nlet p @ (a, b) = (1, 2);\nlet f = |q @ (c, _)| q.1 + c;\nfn g(r @ P { x }: P, s @ _) { r.x + x + s }\n\
          for e @ (i, j) in [(1, 2)] { e; }\n\
          match [7, 3] {\n    all @ [first @ 5..=9, rest @ ..] => first,\n    [m @ (1 | 2)] | [m @ n @ _, _] => m,\n    _ => 0,\n}",
+    ),
+    (
+        "let else, and a let of any pattern",
+        "fn first(xs: List<Int>) -> Int {\n    let Option::Some(x) = xs.get(0) else { return 0; }; // none\n    x\n}\n\
+         let (1 | -2) = first([1]) else { panic(\"no\") };\nlet [r @ ..] = [3];\n\
+         let \"ab\" = (if true { \"ab\" } else { \"c\" }) else { panic(\"no\") };\nlet a = 1 else { loop {} };\nr",
+    ),
+    (
+        "the question mark",
+        "struct P { o: Option<Int> }\nfn f(p: P, q) {\n    if q? { return Option::None; }\n    \
+         match p.o? { 0 => q??, _ => { Option::Some(-p.o? + [1].get(0)?.abs()) } }\n}\nf(P { o: Option::None }, q)",
+    ),
+    (
+        "exits and a closure in a head, and exits before an else",
+        "fn f(a, o) {\n    'a: while true {\n        if (return) { }\n        while (continue 'a) { }\n        for x in (break { 1 }) { x; }\n        \
+         match (break 'a) { _ => 1 }\n        if let 1 = (return 1) { }\n        match (|| a) { g => g() }\n    }\n    \
+         let 1 = return else { return; };\n    'b: loop {\n        let 1 = break else { break; };\n        \
+         let 1 = break 'b else { break; };\n        let 1 = continue 'b else { continue; };\n    }\n}\nf",
+    ),
+    (
+        "exits in a head up to the body's brace",
+        "fn f(a, o) {\n    'a: loop {\n        if break { } else if return a { }\n        while continue 'a { }\n        \
+         for x in return { x; }\n        match break 'a -a { _ => 1 }\n        while let 1 = break a || o.x { }\n        \
+         if o || break 'a { a }\n        for i in 0..continue { }\n        \
+         while return || break 'a true { }\n    }\n}\nf",
+    ),
+    (
+        "let else and the question mark beside the other patterns and aliases",
+        "type Found = Option<Int>;\nfn f(o: Found, type) -> Found {\n    let n @ (1 | 5..=9) = o? else { return o; };\n    \
+         let type @ Option::Some(_) = type else { return Option::Some(n); };\n    let -3..0 = type? else { return type; };\n    o\n}\nf",
     ),
 ];
 

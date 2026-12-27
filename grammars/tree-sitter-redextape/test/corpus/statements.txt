@@ -1012,3 +1012,354 @@ fn f(n @ (c, _): T) { c }
           (identifier)
           (identifier))))
     (identifier)))
+
+================================================================================
+a let takes any pattern, and an else block for one that can miss
+================================================================================
+
+let Option::Some(x) = xs.get(0) else { return 0; };
+let (1 | 2) = n else { panic("no") };
+let [a, r @ ..] = xs;
+let -1 = n else { loop {} };
+let P { x: 0, y } = p else { continue };
+let y = if a { 1 } else { 2 };
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_statement
+    (variant_pattern
+      (scoped_identifier
+        (identifier)
+        (identifier))
+      (identifier))
+    (method_call
+      (identifier)
+      (identifier)
+      (arguments
+        (number)))
+    (block
+      (expression_statement
+        (return_expression
+          (number)))))
+  (let_statement
+    (parenthesized_pattern
+      (or_pattern
+        (number)
+        (number)))
+    (identifier)
+    (block
+      (panic_expression
+        (string))))
+  (let_statement
+    (list_pattern
+      (identifier)
+      (rest_pattern
+        (identifier)))
+    (identifier))
+  (let_statement
+    (negative_number
+      (number))
+    (identifier)
+    (block
+      (loop_expression
+        (block))))
+  (let_statement
+    (struct_pattern
+      (type_identifier)
+      (field_pattern
+        (identifier)
+        (number))
+      (field_pattern
+        (identifier)))
+    (identifier)
+    (block
+      (continue_expression)))
+  (let_statement
+    (identifier)
+    (if_expression
+      (identifier)
+      (block
+        (number))
+      (block
+        (number)))))
+
+================================================================================
+a label before while, while let and for, and the exits that name one
+================================================================================
+
+'outer: for x in xs {
+    'mid: while x > 0 { continue 'outer; }
+    'w: while let [h, ..] = xs { break 'w }
+    if x == 'a' { break 'outer; }
+}
+'_x1: while c { continue '_x1; }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (for_statement
+    label: (label)
+    variable: (identifier)
+    list: (identifier)
+    body: (block
+      (while_statement
+        label: (label)
+        condition: (binary_expression
+          (identifier)
+          (number))
+        body: (block
+          (expression_statement
+            (continue_expression
+              label: (label)))))
+      (while_statement
+        label: (label)
+        condition: (let_condition
+          pattern: (list_pattern
+            (identifier)
+            (rest_pattern))
+          value: (identifier))
+        body: (block
+          (break_expression
+            label: (label))))
+      (if_expression
+        condition: (binary_expression
+          (identifier)
+          (char))
+        consequence: (block
+          (expression_statement
+            (break_expression
+              label: (label)))))))
+  (while_statement
+    label: (label)
+    condition: (identifier)
+    body: (block
+      (expression_statement
+        (continue_expression
+          label: (label))))))
+
+================================================================================
+a labelled loop as a value and as a statement, beside a character literal
+================================================================================
+
+let r = 'find: loop {
+    loop { break 'find 'a'; }
+    break ('b: loop { break 'b 1 }) + 1;
+};
+'l:
+loop { continue 'l }
+1 + 'c: loop { break 'c 2 }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_statement
+    name: (identifier)
+    value: (loop_expression
+      label: (label)
+      body: (block
+        (expression_statement
+          (loop_expression
+            body: (block
+              (expression_statement
+                (break_expression
+                  label: (label)
+                  value: (char))))))
+        (expression_statement
+          (break_expression
+            value: (binary_expression
+              (parenthesized_expression
+                (loop_expression
+                  label: (label)
+                  body: (block
+                    (break_expression
+                      label: (label)
+                      value: (number)))))
+              (number)))))))
+  (expression_statement
+    (loop_expression
+      label: (label)
+      body: (block
+        (continue_expression
+          label: (label)))))
+  (binary_expression
+    (number)
+    (loop_expression
+      label: (label)
+      body: (block
+        (break_expression
+          label: (label)
+          value: (number))))))
+
+================================================================================
+an exit in a head, bare up to the body's brace and in parentheses
+================================================================================
+
+'a: loop {
+    if break { 1 } else { 2 }
+    while break 'a { }
+    while continue { }
+    for x in return x { }
+    if break -1 { }
+    if let 1 = break x.f { }
+    match return { _ => 1 }
+    match break 'a x + 1 { _ => 1 }
+    if c || break { }
+    for x in 0..return { }
+    if return || break true { }
+    if || return P { x: 1 } { }
+    if (break { 1 }) { }
+    while (return) { }
+    match (|| x) { _ => 1 }
+    for x in return (2)? { }
+    for x in break { } { } (1)
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (loop_expression
+    (label)
+    (block
+      (expression_statement
+        (if_expression
+          (break_expression)
+          (block
+            (number))
+          (block
+            (number))))
+      (while_statement
+        (break_expression
+          (label))
+        (block))
+      (while_statement
+        (continue_expression)
+        (block))
+      (for_statement
+        (identifier)
+        (return_expression
+          (identifier))
+        (block))
+      (expression_statement
+        (if_expression
+          (break_expression
+            (unary_expression
+              (number)))
+          (block)))
+      (expression_statement
+        (if_expression
+          (let_condition
+            (number)
+            (break_expression
+              (field_expression
+                (identifier)
+                (identifier))))
+          (block)))
+      (expression_statement
+        (match_expression
+          (return_expression)
+          (match_arm
+            (identifier)
+            (number))))
+      (expression_statement
+        (match_expression
+          (break_expression
+            (label)
+            (binary_expression
+              (identifier)
+              (number)))
+          (match_arm
+            (identifier)
+            (number))))
+      (expression_statement
+        (if_expression
+          (binary_expression
+            (identifier)
+            (break_expression))
+          (block)))
+      (for_statement
+        (identifier)
+        (range_expression
+          (number)
+          (return_expression))
+        (block))
+      (expression_statement
+        (if_expression
+          (return_expression
+            (closure
+              (break_expression
+                (boolean))))
+          (block)))
+      (expression_statement
+        (if_expression
+          (closure
+            (return_expression
+              (struct_expression
+                (type_identifier)
+                (field_initializer
+                  (identifier)
+                  (number)))))
+          (block)))
+      (expression_statement
+        (if_expression
+          (parenthesized_expression
+            (break_expression
+              (block
+                (number))))
+          (block)))
+      (while_statement
+        (parenthesized_expression
+          (return_expression))
+        (block))
+      (expression_statement
+        (match_expression
+          (parenthesized_expression
+            (closure
+              (identifier)))
+          (match_arm
+            (identifier)
+            (number))))
+      (for_statement
+        (identifier)
+        (return_expression
+          (try_expression
+            (parenthesized_expression
+              (number))))
+        (block))
+      (for_statement
+        (identifier)
+        (break_expression
+          (block))
+        (block))
+      (parenthesized_expression
+        (number)))))
+
+================================================================================
+a break in a head whose value ends in a name
+:error
+================================================================================
+
+while break x { }
+
+--------------------------------------------------------------------------------
+
+================================================================================
+the else of a let whose if with no else ends in a semicolon
+================================================================================
+
+let 1 = n else { return 0; if c { }; };
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_statement
+    (number)
+    (identifier)
+    (block
+      (expression_statement
+        (return_expression
+          (number)))
+      (expression_statement
+        (if_expression
+          (identifier)
+          (block))))))

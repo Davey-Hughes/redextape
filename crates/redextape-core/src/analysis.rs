@@ -42,8 +42,9 @@ pub enum TokenClass {
     /// An rxm register (`r0`, `a1`, `rr`).
     Register,
     /// An rxm label in EITHER position — a definition or a `jz`/`jmp`/`call` target — or a TM state
-    /// name in DEFINING position. Rxm's printer collapses both label positions into this one class;
-    /// TM keeps them apart, which is what `StateName` below is for.
+    /// name in DEFINING position, or a redextape loop's `'name` in either position. Rxm's printer
+    /// collapses both label positions into this one class; TM keeps them apart, which is what
+    /// `StateName` below is for.
     Label,
     /// A TM state name in REFERENCE position (a `start`/`goto` target). TM-only: rxm has no
     /// equivalent row, because rxm folds a label reference into `Label` above instead.
@@ -290,7 +291,8 @@ fn class_of(k: TokenKind) -> TokenClass {
         | TokenKind::MinusAssign
         | TokenKind::StarAssign
         | TokenKind::SlashAssign
-        | TokenKind::PercentAssign => TokenClass::Operator,
+        | TokenKind::PercentAssign
+        | TokenKind::Question => TokenClass::Operator,
         TokenKind::LParen
         | TokenKind::RParen
         | TokenKind::LBrace
@@ -307,6 +309,7 @@ fn class_of(k: TokenKind) -> TokenClass {
         | TokenKind::At
         | TokenKind::ColonColon => TokenClass::Punct,
         TokenKind::Char(_) | TokenKind::Str => TokenClass::Str,
+        TokenKind::Label => TokenClass::Label,
         // Kept apart from the real-punctuation arm above rather than merged into it, even though both
         // produce `Punct` today: `Eof` is a synthetic end-of-scan marker with no source character
         // behind it (and `classify_source` already filters it out before classifying), not a
@@ -320,6 +323,21 @@ fn class_of(k: TokenKind) -> TokenClass {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_loop_label_is_a_label_and_a_character_is_not() {
+        let src = "'a: loop { break 'a 'a' }";
+        let got: Vec<_> = classify_source(src).into_iter().map(|(s, c)| (&src[s.start..s.end], c)).collect();
+        assert_eq!(
+            [got[0], got[4], got[5], got[6]],
+            [
+                ("'a", TokenClass::Label),
+                ("break", TokenClass::Keyword),
+                ("'a", TokenClass::Label),
+                ("'a'", TokenClass::Str)
+            ]
+        );
+    }
 
     #[test]
     fn classify_reads_ml_with_its_own_lexer_and_keeps_its_comments() {

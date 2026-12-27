@@ -69,7 +69,9 @@ fn stmt<'a>(
             stmts.extend(step.as_deref_mut());
             blocks.push(body);
         }
-        Stmt::Error { .. }
+        // rxC writes no `let … else`.
+        Stmt::LetElse { .. }
+        | Stmt::Error { .. }
         | Stmt::SumType { .. }
         | Stmt::RecordType { .. }
         | Stmt::IntConsts { .. }

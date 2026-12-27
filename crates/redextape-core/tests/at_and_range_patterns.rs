@@ -20,7 +20,8 @@ const NEEDS_BOTH_ENDS: &str = "a range pattern needs both ends";
 const NOT_ENDS: &str = "a range pattern's ends are two numbers or two characters";
 const NOT_A_PARAMETER: &str = "a parameter is a name, `_`, a tuple pattern or a struct pattern";
 const REST_ELSEWHERE: &str = "`..` stands for the rest of a list, in a list pattern only";
-const NOT_A_LET: &str = "a `let` takes a name, a tuple pattern or a struct pattern";
+const NO_UNIT: &str = "a `let` cannot take `()` apart: write the call alone, as `f();`";
+const NO_TYPE: &str = "a `let` takes a type only after a single name";
 const NO_MUT: &str = "a name a pattern binds cannot be `mut`";
 const NOT_A_PATTERN: &str = "`()` is not a pattern";
 
@@ -244,20 +245,28 @@ fn a_refutable_pattern_under_an_at_is_refused_in_a_let() {
     assert_eq!(error("let n @ (0, b) = (0, 1); n.0 + b"), refused(message, "0, b"));
 }
 
-/// A `let` takes after a `name @` what it takes without one, so a pattern every value fits is refused too.
+/// A `let` takes after a `name @` what it takes without one: a pattern every value fits, and no type.
 #[test]
 fn a_let_takes_no_more_under_an_at_than_without_one() {
-    for (pattern, value) in [
-        ("n @ W::V(x)", "W::V(1)"),
-        ("n @ [..]", "[1]"),
-        ("n @ -9223372036854775808..=9223372036854775807", "5"),
-        ("n @ 0..=9", "3"),
-        ("m @ n @ (1 | 2)", "1"),
-        ("n @ true", "true"),
+    for (pattern, value, miss) in [
+        ("W::V(_x)", "W::V(1)", None),
+        ("[..]", "[1]", None),
+        ("-9223372036854775808..=9223372036854775807", "5", None),
+        ("0..=9", "3", Some("10")),
+        ("(1 | 2)", "1", Some("0")),
+        ("true", "true", Some("false")),
     ] {
-        for ty in ["", ": Int"] {
-            let src = format!("enum W {{ V(Int) }} let {pattern}{ty} = {value}; n");
-            assert_eq!(error(&src), refused(NOT_A_LET, pattern), "{src}");
+        for name in ["", "_n @ ", "_m @ _n @ "] {
+            let src = |ty: &str| format!("enum W {{ V(Int) }} let {name}{pattern}{ty} = {value}; 3");
+            assert_eq!(error(&src(": Int")), refused(NO_TYPE, "Int"), "{}", src(": Int"));
+            let Some(miss) = miss else {
+                assert_eq!(diagnostics(&src("")), [], "{}", src(""));
+                continue;
+            };
+            let at =
+                if name.is_empty() { pattern.trim_matches(['(', ')']).to_string() } else { format!("{name}{pattern}") };
+            let message = format!("refutable pattern in `let`: `{miss}` is not covered");
+            assert_eq!(error(&src("")), refused(&message, &at), "{}", src(""));
         }
     }
     let src = "struct P { x: Int } let a @ b = 1; let c @ _ = 2; let d @ (e, _) = (3, 4); let g @ P { x } = P { x: 5 }; \
@@ -429,18 +438,15 @@ fn a_number_past_every_nat_is_one_error_wherever_it_stands() {
 /// What rustc takes and redextape does not says so, over what is not taken.
 #[test]
 fn what_a_let_does_not_take_is_named() {
-    const NO_TYPE: &str = "a `let` takes a type only after a single name";
     for (src, message, at) in [
-        ("let 0..=18446744073709551615 = 5; 1", NOT_A_LET, "0..=18446744073709551615"),
-        ("let -5 = 5; 1", NOT_A_LET, "-5"),
-        ("let [a] = [1]; a", NOT_A_LET, "[a]"),
-        ("enum W { V(Int) } let W::V(x) = W::V(1); x", NOT_A_LET, "W::V(x)"),
+        ("let [a @ ..]: List<Int> = [1]; a", NO_TYPE, "List<Int>"),
+        ("enum W { V(Int) } let W::V(x): W = W::V(1); x", NO_TYPE, "W"),
+        ("let (true | false): Bool = true; 1", NO_TYPE, "Bool"),
         ("let (a, b): (Int, Int) = (1, 2); a + b", NO_TYPE, "(Int, Int)"),
         ("let n @ (a, b): (Int, Int) = (1, 2); n.0 + a + b", NO_TYPE, "(Int, Int)"),
         ("struct P { x: Int } let P { x }: P = P { x: 1 }; x", NO_TYPE, "P"),
         ("let n @ _: Int = 1; n", NO_TYPE, "Int"),
-        ("let Option::Some(x) = Option::Some(1) else { return 0 }; x", NOT_A_LET, "Option::Some(x)"),
-        ("let [a] = [1] else return 0; a", NOT_A_LET, "[a]"),
+        ("let Option::Some(x): Option<Int> = Option::Some(1) else { panic(\"no\") }; x", NO_TYPE, "Option<Int>"),
         ("match 5 { mut n @ 5 => n, _ => 1 }", NO_MUT, "mut"),
         ("let (mut a, b) = (1, 2); a + b", NO_MUT, "mut"),
     ] {
@@ -451,12 +457,11 @@ fn what_a_let_does_not_take_is_named() {
 /// A `let` reads on past what it refuses, so the braces of its value end no statement and add no error.
 #[test]
 fn a_refused_let_is_one_error_whatever_its_value() {
-    const NO_UNIT: &str = "a `let` cannot take `()` apart: write the call alone, as `f();`";
     for (pattern, message, at) in [
-        ("[a]", NOT_A_LET, "[a]"),
-        ("[a]: Option<Int>", NOT_A_LET, "[a]"),
-        ("n @ [a]", NOT_A_LET, "n @ [a]"),
-        ("n @ W::V(x)", NOT_A_LET, "n @ W::V(x)"),
+        ("[mut a]", NO_MUT, "mut"),
+        ("[a]: Option<Int>", NO_TYPE, "Option<Int>"),
+        ("mut [a]", "a pattern takes no `mut`: `let mut` binds a name alone", "["),
+        ("n @ W::V(mut x)", NO_MUT, "mut"),
         ("()", NO_UNIT, "()"),
         ("n @ ()", NO_UNIT, "()"),
         ("((), a)", NOT_A_PATTERN, "()"),
@@ -467,10 +472,10 @@ fn a_refused_let_is_one_error_whatever_its_value() {
         ("n @ 0..", NEEDS_BOTH_ENDS, "0.."),
         ("n @ ..=9", NEEDS_BOTH_ENDS, "..="),
         ("n @ 0..='a'", NOT_ENDS, "0..='a'"),
-        ("1 | 2", NOT_A_LET, "1"),
+        ("1 | 2", "a `let` takes alternatives only in parentheses, as `let (A | B) = …`", "|"),
         ("(mut, a)", NO_MUT, "mut"),
         ("(..)", REST_ELSEWHERE, ".."),
-        ("mut (a)", "`let mut` cannot destructure a tuple", "("),
+        ("mut (a)", "a pattern takes no `mut`: `let mut` binds a name alone", "("),
         ("..", REST_ELSEWHERE, ".."),
         ("..5", NEEDS_BOTH_ENDS, ".."),
         ("..=5", NEEDS_BOTH_ENDS, "..="),
@@ -486,20 +491,32 @@ fn a_refused_let_is_one_error_whatever_its_value() {
 #[test]
 fn a_refused_let_reads_no_further_than_its_statement() {
     let messages = |src| diagnostics(src).into_iter().map(|d| d.1).collect::<Vec<_>>();
-    let src = "let (mut a = 1; let [b] = [2]; (b)) = 3; 0";
-    assert_eq!(messages(src), [NO_MUT, NOT_A_LET, "expected end of input"]);
-    let src = "let (mut a, b) fn f() { 1 } let [c] = [2]; 0";
-    assert_eq!(messages(src), [NO_MUT, NOT_A_LET]);
+    let src = "let (mut a = 1; let 0.. = 2; (b)) = 3; 0";
+    assert_eq!(messages(src), [NO_MUT, NEEDS_BOTH_ENDS, "expected end of input"]);
+    let src = "let (mut a, b) fn f() { 1 } let 0.. = 2; 0";
+    assert_eq!(messages(src), [NO_MUT, NEEDS_BOTH_ENDS]);
     // A struct pattern's `}` once read past is not looked for again where a later pattern is missing.
-    let src = "let P { mut x } = 1; if let = 5 { 1 } else { 2 } let [c] = [2]; 0";
-    assert_eq!(messages(src), [NO_MUT, "expected a pattern", NOT_A_LET]);
+    let src = "let P { mut x } = 1; if let = 5 { 1 } else { 2 } let 0.. = 2; 0";
+    assert_eq!(messages(src), [NO_MUT, "expected a pattern", NEEDS_BOTH_ENDS]);
 }
 
-/// An `else` is passed over only after a `let` that was refused.
+/// The `else` of a refused `let` is read as any other: it adds no error, and one inside it is told.
 #[test]
-fn a_let_that_is_taken_has_no_else() {
-    let ds = diagnostics("let (a, b) = (1, 2) else { return 0 }; a + b");
-    assert_eq!((ds[0].1.as_str(), ds[0].2.as_str()), ("expected `;`", "else"), "{ds:?}");
+fn a_refused_let_reads_its_else() {
+    for (pattern, message, at) in [
+        ("(mut a, b)", NO_MUT, "mut"),
+        ("Option::Some(mut a)", NO_MUT, "mut"),
+        ("()", NO_UNIT, "()"),
+        ("n @ 0..", NEEDS_BOTH_ENDS, "0.."),
+        ("n @ [..]: Int", NO_TYPE, "Int"),
+        ("9..=0", "the range `9..=0` is empty", "9..=0"),
+    ] {
+        let src = format!("let {pattern} = 1 else {{ panic(\"no\") }}; 3");
+        assert_eq!(error(&src), refused(message, at), "{src}");
+    }
+    let src = "let (mut a, b) = 1 else { let 0.. = 2; panic(\"no\") }; 3";
+    let messages: Vec<_> = diagnostics(src).into_iter().map(|d| d.1).collect();
+    assert_eq!(messages, [NO_MUT, NEEDS_BOTH_ENDS]);
 }
 
 /// A parameter, a loop and the head of an `if let` or `while let` read on past a refused pattern too, whatever
@@ -641,9 +658,8 @@ fn a_unit_pattern_says_what_to_write_where_that_is_taken() {
 /// A `let` takes no `()` as its value, so `let _ = f();` is not what to write there.
 #[test]
 fn a_let_of_a_unit_says_to_write_the_call_alone() {
-    let message = "a `let` cannot take `()` apart: write the call alone, as `f();`";
     for pattern in ["()", "n @ ()", "(())", "m @ (n @ ())", "mut ()", "(): Int"] {
-        assert_eq!(error(&format!("fn f() {{ }} let {pattern} = f(); 1")), refused(message, "()"), "{pattern}");
+        assert_eq!(error(&format!("fn f() {{ }} let {pattern} = f(); 1")), refused(NO_UNIT, "()"), "{pattern}");
     }
     assert_eq!(error("fn f() { } let _ = f(); 1").1, "f()");
     assert_eq!(value("fn f() { } f(); 1"), "1");

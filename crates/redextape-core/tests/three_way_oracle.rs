@@ -2884,6 +2884,114 @@ fn three_way_oracle_on_an_early_exit_that_faults() {
     }
 }
 
+/// Labelled loops, whose exits leave or step a loop further out: a `break`, a `break` with a value and a
+/// `continue` from inside a `while`, a `for` and a `loop`, each loop between ending; the same beside a `return`,
+/// in a guard clause and in a block that stands as a value; and from a `while`'s condition and a `while let`'s
+/// value. No leg sees a label: each becomes the flags and guards that `EXIT_DEMOS`' exits do. Copied like
+/// `EXIT_DEMOS`.
+const LABEL_DEMOS: &[&str] = &[
+    "let mut n = 0; 'outer: loop { let mut i = 0; while i < 5 { n += 1; if n == 7 { break 'outer; } i += 1; } } n",
+    "let r = 'find: loop { for row in [[1, 2], [3, 8], [9]] { for x in row { if x > 5 { break 'find x; } } } break 0; }; r",
+    "let mut c = 0; 'next: for n in 2..12 { for d in 2..n { if n % d == 0 { continue 'next; } } c += 1; } c",
+    "let mut n = 0; for a in 0..3 { 'mid: for b in 0..3 { for c in 0..3 { n += 1; if c == 1 { break 'mid; } } n += 3; } n += 5; } n",
+    "fn f(x) { 'a: loop { let v = loop { if x == 0 { break 'a 4; } break x; }; break v + 10; } } (f(0), f(2))",
+    "fn f(k) { let mut n = 0; 'a: loop { loop { n += 1; if n == k { return n; } if n == 5 { break 'a; } if n % 2 == 0 { continue 'a; } } } n + 10 } (f(3), f(9))",
+    "fn f(c) { let mut n = 0; 'a: loop { if c { return 7; } else { while true { break 'a; } } n = 9; break; } n } (f(true), f(false))",
+    "let mut n = 0; 'a: loop { let v = { while true { break 'a; } 2 }; n = v; break; } n",
+    "let mut xs = [1, 2, 3, 4]; let mut s = 0; 'w: while let [h, t @ ..] = xs { xs = t; for k in 0..3 { if k == h { continue 'w; } } s += h; } s",
+    "let mut s = 0; 'o: for i in 1..=3 { for j in 1..=3 { if j == i { continue 'o; } s += j; } } s",
+    "let mut n = 0; 'a: loop { loop { while (if n == 3 { break 'a } else { n < 10 }) { n += 1; } } } n",
+    "fn f(xs) { 'a: loop { for i in 0..2 { break 'a; } head(xs); } 1 } f([])",
+    "let mut n = 0; 'a: loop { while let [h, t @ ..] = (if n == 2 { break 'a } else { [1] }) { n += 1; } n += 10; } n",
+    "let mut s = 0; 'a: for xs in [[1, 2], [3, 0, 4], [7], [5]] { for x in xs { let n @ 1..=9 = x else { continue 'a; }; s += n; if n == 7 { break 'a } } s += 10; } s",
+    "let xs = [3, 4]; let mut i = 0; let mut s = 0; 'a: loop { loop { let Option::Some(x) = xs.get(i) else { break 'a; }; s += x; i += 1; } } s",
+    "fn f(xs) { let mut s = 0; 'a: for x in xs { loop { s += x?; continue 'a; } } Option::Some(s) } (f([Option::Some(1), Option::Some(2)]), f([Option::Some(1), Option::None]))",
+    "fn f(o) { 'a: loop { if true { while true { let Option::Some(x) = o else { break 'a; }; return x; } } } 0 } (f(Option::Some(4)), f(Option::None))",
+    "let mut n = 0; 'a: loop { n += 1; let v = { let 1..=2 = n else { break 'a; }; 5 }; n += v; } n",
+];
+
+/// What each of `LABEL_DEMOS` runs to, on every leg.
+#[test]
+fn three_way_oracle_on_labelled_loops() {
+    let want = [
+        "7",
+        "8",
+        "5",
+        "21",
+        "(4, 12)",
+        "(3, 15)",
+        "(7, 0)",
+        "0",
+        "7",
+        "4",
+        "3",
+        "1",
+        "2",
+        "23",
+        "7",
+        "(Some(3), None)",
+        "(4, 0)",
+        "7",
+    ];
+    assert_eq!(LABEL_DEMOS.len(), want.len());
+    for (src, want) in LABEL_DEMOS.iter().zip(want) {
+        let reference = run(src);
+        let ty = result_type(&parsed(Language::Redextape, src, &reference)).expect("typechecks");
+        let shown = Language::Redextape.value_text(&reference.expect("runs"), &ty, 100);
+        assert_eq!(shown.as_deref(), Some(want), "{src}");
+        assert_three_way(src);
+    }
+}
+
+/// `LOOP_VALUE_EXIT_DEMOS`' programs with a `break` or `continue`, each loop labelled and each exit naming the
+/// nearest: a label there changes nothing, so they lower to the list's own Core, ids included.
+#[test]
+fn a_label_on_the_nearest_loop_changes_no_core() {
+    let labelled = [
+        "let mut i = 0; let mut s = 0; let r = 'l0: loop { if i == 5 { break 'l0 s; } s += i; i += 1; }; r",
+        "let mut n = 0; 'l0: loop { n += 1; if n == 3 { break 'l0; } } n",
+        "1 + 'l0: loop { break 'l0 41 }",
+        "let mut sum = 0; 'l0: for i in 0..4 { let v = if i % 2 == 0 { continue 'l0 } else { i }; sum += v; } sum",
+        "let mut x = 0; let r = 'l0: loop { x += 1; let v = if x == 4 { break 'l0 x * 10 } else { x }; if v == 2 { continue 'l0 } }; r",
+        "fn f(xs: List<Nat>) { let mut i = 0; 'l0: loop { if i == xs.len() { return 0; } let v = match xs.get(i) { Option::Some(n) => n, Option::None => return 0 }; if v > 5 { break 'l0 v } i += 1; } } (f([1, 8]), f([1]))",
+        "let x = 'l0: loop { break 'l0 1 } + 'l1: loop { break 'l1 2 }; x",
+        "let v = 'l0: loop { break 'l0 'l1: loop { break 'l1 3 } }; v",
+        "fn f() { 'l0: loop { break 'l0 return 5 } } f()",
+        "fn f() { return 'l0: loop { break 'l0 4 } } f()",
+        "let mut n = 0; 'l0: for i in 0..2 { 'l1: while if i == 0 { continue 'l0 } else { false } { } n += 1; } n",
+        "fn f() -> Nat { 'l0: for i in 0..'l1: loop { break 'l1 3 } { if i == 1 { return 10; } } 99 } f()",
+        "struct Point { x: Nat, y: Nat } let mut s = 0; 'l0: for Point { x, y } in [Point { x: 0, y: 9 }, Point { x: 2, y: 5 }] { let v = if x == 0 { continue 'l0 } else { y }; s += v; } s",
+    ];
+    // A program's tokens as written, and without its labels: each one's `Label`, and the `:` after a loop's own.
+    let texts = |src: &str| {
+        let (tokens, _, _) = lex(src);
+        let mut out: Vec<String> = Vec::new();
+        let mut after_label = false;
+        for t in &tokens {
+            let colon = after_label && t.kind == TokenKind::Colon;
+            after_label = t.kind == TokenKind::Label;
+            if !after_label && !colon {
+                out.push(src[t.span.start..t.span.end].to_string());
+            }
+        }
+        out
+    };
+    let bare = |src: &str| src.contains("break") || src.contains("continue");
+    let demos: Vec<&str> = LOOP_VALUE_EXIT_DEMOS.iter().copied().filter(|src| bare(src)).collect();
+    assert_eq!(labelled.len(), demos.len());
+    for (src, demo) in labelled.iter().zip(demos) {
+        assert_eq!(texts(src), texts(demo), "the labelled program is the list's");
+        let core = |src: &str| format!("{:?}", desugar(&parsed(Language::Redextape, src, &run(src))));
+        assert_eq!(core(src), core(demo), "{src}");
+    }
+}
+
+/// The native oracles copy `LABEL_DEMOS` as they copy `MUTABLE_DEMOS`.
+#[test]
+fn label_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[("LABEL_DEMOS", LABEL_DEMOS.len())]);
+}
+
 /// The native oracles copy `MUTABLE_TM_ONLY_DEMOS` and `MUTABLE_DEMOS`, read as text for the reason
 /// `function_result_demos_stay_synced_with_every_copy` gives; `git grep -l 'const MUTABLE_DEMOS' --
 /// crates` finds every copy.
@@ -4260,6 +4368,89 @@ fn at_and_range_pattern_demos_stay_synced_with_every_copy() {
         ("AT_AND_RANGE_PATTERN_DEMOS", AT_AND_RANGE_PATTERN_DEMOS.len()),
         ("AT_AND_RANGE_PATTERN_WIDE_DEMOS", AT_AND_RANGE_PATTERN_WIDE_DEMOS.len()),
         ("AT_AND_RANGE_PATTERN_FAULT_DEMOS", AT_AND_RANGE_PATTERN_FAULT_DEMOS.len()),
+    ]);
+}
+
+/// `let … else` in a function, a loop of each kind and at the top level, one nested in a block whose
+/// function goes on after it, and `?` on operands, in a closure, a loop's body, a method chain and doubled.
+/// Both lower to a `match`'s tests and an exit's flags, so no backend gains a node. `native_oracle.rs` and
+/// `llvm_oracle.rs` copy this list and the two below (`let_else_demos_stay_synced_with_every_copy`);
+/// `tests/let_else_and_question.rs` pins the values.
+const LET_ELSE_DEMOS: &[&str] = &[
+    "fn first(xs) { let Option::Some(x) = xs.get(0) else { return 0; }; x + 1 } (first([4]), first([]))",
+    "fn f(o) { let x = 9; let Option::Some(x) = o else { return x; }; x.sum() } (f(Option::Some([3, 4])), f(Option::None))",
+    "let mut s = 0; let mut i = 0; let xs = [3, 4]; loop { let Option::Some(x) = xs.get(i) else { break; }; s += x; i += 1; } s",
+    "let mut s = 0; for t in [(1, 2), (0, 5), (1, 7)] { let (1, n) = t else { s += 10; continue; }; s += n; } s",
+    "fn f(o) { let Option::Some(x) = o else { return 0; }; { let Option::Some(y) = x else { return 1; }; if y > 2 { return y; } }; 2 } [f(Option::Some(Option::Some(5))), f(Option::Some(Option::Some(1))), f(Option::Some(Option::None)), f(Option::None)]",
+    "let mut n = 1; let [a, r @ ..] = [5, 6, 7] else { panic(\"empty\") }; n += a; n + r.len()",
+    "fn add(a, b) { Option::Some(a? + b?) } (add(Option::Some(2), Option::Some(3)), add(Option::Some(2), Option::None))",
+    "let f = |o: Option<Int>| { let x = o?; Option::Some(x + 1) }; (f(Option::Some(1)), f(Option::None))",
+    "fn sum(xs) { let mut s = 0; for o in xs { s += o?; } Option::Some(s) } (sum([Option::Some(1), Option::Some(2)]), sum([Option::Some(1), Option::None]))",
+    "fn f(xs) { xs.get(1)?.first() } (f([[1], [2, 3]]), f([[1]]))",
+    "fn f(o) { Option::Some(o??) } (f(Option::Some(Option::Some(4))), f(Option::Some(Option::None)))",
+    "type Found = Option<Int>; fn f(o: Found) -> Found { let n @ (1 | 5..=9) = o? else { return Option::Some(0); }; Option::Some(n + 1) } (f(Option::Some(7)), f(Option::Some(3)), f(Option::None))",
+];
+
+/// A string literal's pattern: its letters are too wide for the fitted unary field, so the unary leg refuses
+/// with `Overflow` while every other leg runs it. Copied with `LET_ELSE_DEMOS`.
+const LET_ELSE_LETTER_DEMOS: &[&str] = &["fn f(s) { let \"go\" = s else { return 0; }; 1 } (f(\"go\"), f(\"no\"))"];
+
+/// An `else` at the top level that panics, taken: each strict leg faults with `nothing`, and λ and every TM
+/// leg run to their caps, as `FAULT_DEMOS` do. Copied with `LET_ELSE_DEMOS`.
+const LET_ELSE_FAULT_DEMOS: &[&str] = &["let Option::Some(x) = [].first() else { panic(\"nothing\") }; x + 1"];
+
+#[test]
+fn three_way_oracle_on_let_else_and_question() {
+    for src in LET_ELSE_DEMOS {
+        assert_three_way(src);
+    }
+}
+
+#[test]
+fn let_else_demos_read_back_from_their_files() {
+    read_back_from_files(LET_ELSE_DEMOS);
+}
+
+#[test]
+fn let_else_letter_demos_overflow_only_the_unary_leg() {
+    for src in LET_ELSE_LETTER_DEMOS {
+        assert_unary_stops(src, |t| matches!(t, TmRun::Overflow), "Overflow");
+    }
+}
+
+#[test]
+fn three_way_let_else_faults_diverge_on_all_backends() {
+    for src in LET_ELSE_FAULT_DEMOS {
+        assert_three_way_diverges(src);
+        assert!(matches!(run(src), Err(RunError::Runtime(e)) if e.message == "nothing"), "{src}");
+    }
+}
+
+/// λ works out the whole value before the test, so a fault in a part the pattern ignores happens there too.
+#[test]
+fn a_fault_in_a_part_a_let_else_ignores_diverges_on_all_backends() {
+    assert_three_way_diverges("let (1, _) = (1, 1 / 0) else { panic(\"no\") }; 5");
+    let twin = "let (1, _) = (1, 1 / 1) else { panic(\"no\") }; 5";
+    assert_harmless_twin(Language::Redextape, Options::default(), twin);
+}
+
+/// As in a `let … else`, for a part of a `?`'s operand that nothing reads.
+#[test]
+fn a_fault_in_an_unread_part_of_a_question_marks_operand_diverges_on_all_backends() {
+    assert_three_way_diverges("fn f() { Option::Some(Option::Some((1, 1 / 0))?.0) } f()");
+    let twin = "fn f() { Option::Some(Option::Some((1, 1 / 1))?.0) } f()";
+    assert_harmless_twin(Language::Redextape, Options::default(), twin);
+}
+
+/// `redextape-native/tests/native_oracle.rs` and `redextape-native/tests/llvm_oracle.rs` copy the three
+/// `let … else` lists, for the reason `first_order_demos_stay_synced_across_every_copy` gives.
+/// `git grep -l 'const LET_ELSE_DEMOS' -- crates` finds every copy.
+#[test]
+fn let_else_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[
+        ("LET_ELSE_DEMOS", LET_ELSE_DEMOS.len()),
+        ("LET_ELSE_LETTER_DEMOS", LET_ELSE_LETTER_DEMOS.len()),
+        ("LET_ELSE_FAULT_DEMOS", LET_ELSE_FAULT_DEMOS.len()),
     ]);
 }
 
@@ -5826,6 +6017,7 @@ const SWEPT: &[(&str, &[&str], Read)] = &[
     ("MUTABLE_DEMOS", MUTABLE_DEMOS, Read::Rxt),
     ("EXIT_DEMOS", EXIT_DEMOS, Read::Rxt),
     ("EXIT_FAULT_DEMOS", EXIT_FAULT_DEMOS, Read::Rxt),
+    ("LABEL_DEMOS", LABEL_DEMOS, Read::Rxt),
     ("LOOP_VALUE_EXIT_DEMOS", LOOP_VALUE_EXIT_DEMOS, Read::Rxt),
     ("LOOP_VALUE_EXIT_WIDE_DEMOS", LOOP_VALUE_EXIT_WIDE_DEMOS, Read::Rxt),
     ("LOOP_VALUE_EXIT_FAULT_DEMOS", LOOP_VALUE_EXIT_FAULT_DEMOS, Read::Rxt),
@@ -5869,6 +6061,9 @@ const SWEPT: &[(&str, &[&str], Read)] = &[
     ("AT_AND_RANGE_PATTERN_DEMOS", AT_AND_RANGE_PATTERN_DEMOS, Read::Rxt),
     ("AT_AND_RANGE_PATTERN_WIDE_DEMOS", AT_AND_RANGE_PATTERN_WIDE_DEMOS, Read::Rxt),
     ("AT_AND_RANGE_PATTERN_FAULT_DEMOS", AT_AND_RANGE_PATTERN_FAULT_DEMOS, Read::Rxt),
+    ("LET_ELSE_DEMOS", LET_ELSE_DEMOS, Read::Rxt),
+    ("LET_ELSE_LETTER_DEMOS", LET_ELSE_LETTER_DEMOS, Read::Rxt),
+    ("LET_ELSE_FAULT_DEMOS", LET_ELSE_FAULT_DEMOS, Read::Rxt),
     ("EXAMPLE_DEMOS", EXAMPLE_DEMOS, Read::RxtStem),
     ("C_DEMOS", C_DEMOS, Read::C),
     ("C_LAMBDA_CAPPED_DEMOS", C_LAMBDA_CAPPED_DEMOS, Read::C),

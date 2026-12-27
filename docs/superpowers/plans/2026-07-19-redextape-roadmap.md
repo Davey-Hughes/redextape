@@ -62397,3 +62397,197 @@ twenty files 34 MB and 61 MB.
 - **The server formats `.rxt` at the default width only.** `redextape fmt` also takes one from `--width` or
   `redextape.toml`, so under a `fmt.width` of its own a project's files are laid out one way by an editor and another by
   `fmt`.
+
+#### redextape GETS `let … else` AND `?` ON `Option` (2026-12-22 to 2026-12-26 UTC, branch `rxt-let-else-and-labels`, branched from `main` at `ecc0a461` (#348), rebased onto `89ed8373` (#369) and `6ac11de2` (#375))
+
+`let pattern = value else { … };` binds the pattern's names for the rest of the block, or runs an `else` block that must
+leave. `e?` is the value inside `Option::Some`, or leaves the nearest function or closure with `Option::None`. Both are
+new spellings of what a `match` and an exit already lower to, so Core, rxm and the backends gain no node.
+
+##### WHAT A PERSON SEES
+
+- A `let` takes every pattern a `match` does, with parentheses around a top-level `|`. With no `else`, one that can miss
+  is ``refutable pattern in `let`: `Option::None` is not covered`` where #363 said that a `let` takes a name, a tuple
+  pattern or a struct pattern. `let Some(x) = o` says a variant pattern names its type, as in a `match`.
+- An `else` that can run past its end is ``the `else` block must leave: end it with `return`, `break`, `continue` or
+  `panic` ``, at the block. One that leaves and still has a value, `{ return 0; 5 }` or `{ g(return 0) }`, is refused
+  at the value, as rustc refuses it; a statement such as `g(return 0);` is fine. An `else` that leaves and then ends in
+  a `while`, a `for` or an `if` with no `else`, as `{ return 0; if c { } }` does, is refused too, but not
+  `{ return 0; if c { }; }`, and so is one with a `match` arm that has a value, reached or not.
+- A pattern that always matches is a warning, a plain name included. `mut` or a type before `else`, and a value that
+  ends in `}` with no parentheses, are errors.
+- `?` outside a function, on a value that is no `Option`, and in a body that gives something else each have a message of
+  their own; the last comes once a body, at its first `?`. Where the body's result has no written type, a caller may use
+  it as an `Option` or as anything else without another error. A program's own `Option` works when it has the library's
+  shape.
+- The formatter prints both. After a value that breaks over several lines `else {` starts a line of its own, unless
+  the value ends in closing brackets alone at the `let`'s indent. So it does after a value on one line where it would
+  reach the full width. A `?` stays on its link of a method chain. All of these are as in rustfmt.
+- In the head of an `if`, `while`, `for` or `match` the formatter keeps the parentheses without which an exit or a closure
+  would be read otherwise, here or in Rust: around a `return` with no value, an exit whose value starts with a `{`, and an
+  exit or a closure that ends in a name, a struct literal or a bare exit, as in `if (break x) { }`. A struct literal that
+  a closure's `return` gives needs none. Any others go, so `if (break) { }` prints as `if break { }`. A `for`'s
+  alternatives keep theirs. On `main` all were dropped: `while (|| x) { }` and `for (1 | _) in [1] { }` became files that
+  do not parse, and `while (break { }) { }` another program.
+- `continue` ends at the `{` of the body in a head, as `break` and `return` do. `while continue { }` was an error.
+- The language server's definition and references tell the `else` from the rest of the block, and the grammar reads both.
+  `highlights.scm` colours `?` with the operators, so no capture row was added.
+
+##### DECISIONS
+
+- **`Stmt::LetElse` is a statement of its own.** `LetPat { value, .. }` matches in every walk, so an `else` field on it
+  would have been skipped without a word from the compiler. `exits.rs`'s `first_always_exiting` ends in `_ => false` and
+  is the one walk the compiler could not list.
+- **A `let … else` lowers as a guard clause wherever it stands**, `if test { names; rest } else { E }`. An `if` guard
+  clause is one only inside a function or a loop, but an `else` that panics is legal at the top level. `E`'s flags go to
+  the enclosing block alone: the rest of the same block is on the other branch.
+- **`e?` is an `Expr::Match` with its own `MatchForm`, whose arms the checker, the binder, the lints and the printer do
+  not read.** Typeck types the operand and the body's result directly. Checking the made arms would have reported their
+  patterns and `return`.
+- **An integer still open is called `Int` in the two messages about `?`,** where a mismatch says `{integer}`: these say
+  what a value is, not what it must agree with. Any other open type is `_` there.
+- **A `?` costs five parse levels, and one under a let condition.** On a 1 MiB debug stack 85 chained `?` checked and
+  the 86th overflowed, about 12 KB each, so the longest chain is now 59. The 24 levels a let condition allows each
+  reserve more than that, and at five each three `?` in an `if let` body would have passed them.
+- **An `else` block must have Rust's type `!`, which `never.rs` works out.** It is not the question `exits.rs` answers,
+  whether a statement always leaves, which decides what code is dropped and warned about. A value after an exit, or in an
+  arm no value reaches, takes the type away; a name bound to an exit has it, where one read is all the block has of that
+  name. redextape is stricter than rustc in rare forms, such as these: a `loop` left only by a `break` whose value leaves,
+  and a `for` whose head leaves, are no way out, and a name bound to an exit is a plain value when it is `mut`, when the
+  block reads it or a namesake twice, when an `@` or another arm's pattern may name the same value, and in an inner `else`
+  or a closure's body. rustc asks there whether anything gives the name another type.
+- **The tree keeps the `;` after an `if` with no `else` only where an `else` block rests on it,**
+  `Stmt::LetElse::ended_ifs`, and the formatter prints no other.
+- **A refused `?` leaves its body's result open to the callers,** where no type is written for it: the mistake may be the
+  `?` or the result, and each reading would make errors at callers written for the other. A field, tuple part or method
+  looked up on such a result adds none. A parameter that the body returns, whole or in part, keeps the type the body gives,
+  so a wrong argument for it is still told. That holds for a closure that returns a parameter of a body around it too.
+- **A bare `&&` or `||` value before `else` needs parentheses,** as in Rust and as in redextape's own `if let`, whose
+  message it shares. The printer writes them.
+- **`parse_block_item` holds what a statement's parser answers in one slot,** where each arm unwrapped and wrapped its
+  own, for a debug build's sake. For a release build's, those parsers whose locals would otherwise count are
+  `inline(never)`, and `LetElse` boxes its pattern so that `Stmt` stays as large as it was. On `main` 95 nested `while`
+  loops took 1,951 KiB of stack in debug and 283 KiB in release; here they take 799 and 232. Of the thirteen nested
+  shapes in `tests/nesting_stack.rs`, `while let` grew the most, from 595 KiB to 621 at 20 levels in debug, and no other
+  took over 3% more than on `main` in either build. The test holds each to a budget, its release half in the slow tier.
+- **Recovery takes a `;` right after the `}` it stops at,** so a `let … else` whose pattern doesn't parse is one error.
+
+##### WHAT WAS NOT DONE
+
+- `Result`, `let` chains, a type on a pattern `let`, and `?` in rxC or rxML.
+- A `let` still refuses a single pattern in parentheses that is no `|` one, `let (x) = 1;`, with or without an `else`,
+  where a `match` arm takes it.
+- An operator on an exit as a statement, `1 + return 1;` or `-(return 1);`, is taken, where rustc finds no such operator
+  for the type `!`.
+- A function that calls itself after a refused `?` and gives no value before it, `fn len(o) { o?; len(o) + 1 }`, is still
+  two errors: deciding only at the body's end would make such a call need its type written. So is a call after the `?` and
+  before the value that refuses it, `fn f(o, x, c) { o?; if c { return x; } if c { return f(o, 1, c); } 1 }`.
+- Where two blocks follow a bare exit in a head, `if break { f(); } { g(); }`, the editor grammar takes the first as the
+  exit's value, and a bare `if break x { }` is an error to it; its README says so.
+- λ still skips a `panic` after a nested `fn` in a branch whose value nothing reads, as
+  [the guide](../../language.md#λ) says. An `else` block can now be that branch.
+
+#### redextape GETS LABELLED LOOPS, AND `break` AND `continue` THAT NAME ONE (2026-12-22 to 2026-12-26 UTC, branch `rxt-let-else-and-labels`, branched from `main` at `ecc0a461` (#348), rebased onto `89ed8373` (#369) and `6ac11de2` (#375))
+
+`'a:` goes before a `loop`, `while`, `while let` or `for`, and `break 'a`, `break 'a value` and `continue 'a` leave or
+step the loop of that name from inside another. The rules are Rust's, except that an exit in a `while`'s condition
+cannot name that `while`. No backend sees a label: an exit that crosses a loop sets the flag of the loop it names, as a
+bare exit does, and each loop between tests that flag before another turn.
+
+##### WHAT LANDED
+
+- **One count, worked out by the parser.** It keeps a stack of what an exit stands in (loops, a `while`'s condition,
+  closure and `fn` bodies) and stores on each labelled exit how many loop bodies it crosses, or why it can reach no loop
+  (`ast::ExitTarget`). `exits.rs`, `typeck` and `desugar` read the count and never look a label up.
+- **`breaks_loop` and `has_exit` count loops** where they stopped at the first one or kept a flag, and `ctl_table`
+  holds the most loops an exit inside an expression still crosses.
+- **`loop_at` tests every flag its body hands up,** where it tested its own `break` and a `return`. A flag the
+  `while`'s own condition sets is already tested in `lower_exiting_while_at`, so it does not reach `loop_at`: a second
+  test would change the Core of programs with no label.
+- **A lexer token, `Label`.** A quote and a letter or `_` start a run of identifier characters, which is a label unless
+  a quote closes it: `'a'` is a character, and `'ab'` and `'a b'` keep their error. The class is
+  `TokenClass::Label`, and the grammar's `(label) @label` is a new row of redextape's capture table.
+- **A label is a name in the editor.** Definition and references link a loop's label and its exits, in a namespace of
+  their own; hover answers null and the outline leaves it out.
+- **Two warnings,** `` unused label: `'a` `` (not for a name that starts with `_`) and `` label `'a` hides the label of
+  an outer loop ``.
+- **`LABEL_DEMOS`,** eighteen programs, five of them with a `let … else` or a `?` in the loops, run to one value on the
+  reference, λ, the three Turing machines, rxm, Cranelift and LLVM.
+
+##### DECISIONS
+
+- **An exit in a `while`'s condition cannot name that `while`.** Rust allows it. Here a bare `break` there belongs to
+  the loop around the `while`, and a label must not reach past the loop it seems to name to an outer one of the same
+  name. In a `while let` the value stands inside the loop, as before, so it may.
+- **`break 'a: loop { }` asks for parentheses,** as in Rust, and is read as if it had them, so it is one error. The
+  tree does not keep such parentheses: the printer puts them around any labelled `loop` that starts a `break`'s value.
+- **A label with no `:` where a value or pattern starts is an unterminated character,** and it alone is consumed,
+  where the lexer used to take the rest of the line.
+- **Text in single quotes keeps its one error,** `'hello world'` and `'x: loop'` included, and wording it never decides
+  whether a program is right. The lexer first reads by Rust's rule alone. A line where that gives no error and leaves
+  each label where one can be, before the `:` of a loop or after a `break` or `continue` with a loop's label of that name
+  earlier in the file, stays as read; the tokens tell, so no comment can change it. Only another line is read again for
+  text in quotes. In a program with no mistake each `'` is a label's or a character's, so one on the line that can be
+  neither closes the nearest open name before it, and that name starts text and not a label. Where the name stands as a
+  loop's label, with that loop's `{` still open or an operator right before the `'`, the `'` opens text:
+  `'a: loop { x + ';x'; break 'a; }` is one error. After `break` or `continue` a name is a label only where a loop above
+  has it, so `loop { break 'hello world'; }` is one error too. Where a name can be no label, a `//` after it starts no
+  comment, `'see https://…'` being one error, unless a letter follows the `'` that would close it, as in a comment's
+  `it's`.
+- **A label is ASCII,** as every name in redextape is, where Rust takes other letters. `'é: loop { }` is one error that
+  says so.
+- **A keyword cannot be a label, `type` included, nor can `_` or `static`,** as in Rust, where `'static` is a reserved
+  lifetime. A loop with such a label is one error, at the label, and an exit that names it adds none. An exit that names
+  one with no such loop around it gets the same error, and not that the label is unknown.
+
+##### NO CHANGE WITHOUT A LABEL
+
+The Core, ids and spans of 2,069 programs were dumped before and after: every list in `three_way_oracle.rs`, in both
+currying modes for rxML, every string literal in that file that type-checks as redextape, and the `.rxt` web examples.
+The two dumps were identical.
+
+##### THE RULES AGAINST rustc
+
+500 generated programs, each with at least one exit that crosses a loop, among them exits in values and in a `while`'s
+condition and labels that hide others, gave rustc 1.100.1's answer on the reference, on rxm at `-O 0` and `-O 2`, and
+again on the reference after `redextape fmt`; 12 of them overflow an `i64` in both. Of the first 200, λ answered 182,
+all the same, and refused or stopped at a cap on 18. The generator is not committed.
+
+##### THE SABOTAGES
+
+Each was run with the broken file put back and checked with `cmp`. The Core runs are `loop_labels.rs` unless named.
+
+| Broken | Failed | First failure |
+| --- | --- | --- |
+| `loop_at` testing only a `return`'s flag from inside | `a_labelled_exit_ends_the_loops_it_crosses` | `24` for `21` |
+| the same | `three_way_oracle_on_labelled_loops` | `11` for `7` |
+| `has_exit` ignoring the count | `a_branch_that_leaves_an_outer_loop_skips_the_rest` | `(7, 9)` for `(7, 0)` |
+| `ctl_table` ignoring the count | the same test | `()` for `0` |
+| `breaks_loop` ignoring the count | `a_loop_left_only_from_an_inner_loop_ends` | `unreachable code` at the final `n` |
+| typeck giving a `break`'s value to the nearest loop | `a_labelled_break_gives_its_loop_the_value` | type mismatch, `String` and `{integer}` |
+| a labelled `continue` always setting its flag | `a_label_on_the_nearest_loop_changes_no_core` | the `if v == 2 { continue }` program |
+| `loop_at` testing the condition's flags too | `a_flag_the_condition_sets_is_tested_once` | 7 mentions of `$continue` for 6 |
+| the lexer taking a label before looking for the closing quote | `a_label_is_a_quote_and_a_name_with_no_closing_quote` and five more | `'a'` unterminated |
+| a labelled loop's span starting at its keyword | `a_loop_with_its_label_on_the_line_above_gains_no_blank_line` | a blank line above `'a: loop` |
+| the binder putting a label in the scope around its loop | the two navigation tests in `redextape-lsp` | the last exit missing from the outer label |
+
+##### GATE
+
+For this entry and the one above, which share the branch. Unless a line says otherwise, on the branch at `4ce5f3dd`,
+whose tree is that of `bca3366d`, the branch rebased onto `6ac11de2`.
+
+- `scripts/check-scoped.sh` over the whole branch, which runs the base gate, the pre-commit hooks over the same range,
+  `scripts/check-all.sh --llvm-only` and `nesting_stack` in release pass.
+- With the wasm packages rebuilt, `pnpm typecheck` and every Node web test pass, 2,843 of them, and so do 232 Chromium
+  tests: those for colouring, the language server, formatting, the examples, the palettes and the app. The rest is CI's.
+- Three programs that mix `let … else`, `?` and labels gave the reference's answer on λ, on the three machines and from
+  emitted files, at `-O 0` and `-O 2`, and again after `redextape fmt`. The unary machine gave none in three of those
+  runs: two met the step cap, and one a number past its 64-cell field.
+- At `a2b17f81`, on `59fb63c3` (#374), seven programs that a rule refuses and six that it accepts gave the same
+  diagnostics from the command line, the web session and the language server. Core's counters read one inference run for
+  each pass.
+
+##### WHAT WAS NOT DONE
+
+- Labelled blocks, `while` or `for` as a value, and labels in rxC or rxML.
+- The dumps, the comparison with rustc and the sabotages above ran before the first rebase and were not repeated.

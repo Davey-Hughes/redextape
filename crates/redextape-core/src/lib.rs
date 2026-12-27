@@ -35,6 +35,7 @@ pub mod library;
 pub mod lints;
 mod mutability;
 pub mod nav;
+mod never;
 pub mod parser;
 pub mod pattern;
 pub mod prelude;

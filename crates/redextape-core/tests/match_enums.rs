@@ -606,12 +606,12 @@ fn a_mixed_chain_formats_to_itself_and_takes_each_branch() {
 #[test]
 fn an_unparenthesized_lazy_operator_is_not_a_scrutinee() {
     let src = format!("{OPTION}{}", CHAIN.replace("(a && b)", "a && b"));
-    assert_eq!(error(&src), ("put a `&&` or `||` scrutinee in parentheses".into(), "&&".into()));
+    assert_eq!(error(&src), ("put a value with `&&` or `||` in parentheses here".into(), "&&".into()));
 }
 
 #[test]
 fn let_conditions_report_a_chain_at_its_unparenthesized_operator() {
-    let message = "put a `&&` or `||` scrutinee in parentheses";
+    let message = "put a value with `&&` or `||` in parentheses here";
     for (head, op) in [("if let", "&&"), ("while let", "||")] {
         let src = format!("{head} x = 1 {op} let y = 2 {{}}");
         assert_eq!(error(&src), (message.into(), op.into()));

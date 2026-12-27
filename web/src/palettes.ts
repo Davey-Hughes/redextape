@@ -16,9 +16,9 @@
  * `tok-neutral`, AND THE λ VIEW IS WHY. Its binders sit among names, `tok-ident`, and punctuation,
  * `tok-punct`. `tok-ident` is `fg` in every built-in variant and `tok-punct` is `tok-neutral` or all but
  * indistinguishable from it, so a λ view whose binder also drew `tok-neutral` would draw `λf` and `(` in the
- * same pixels. The classes only the TM and rxm grammars reach share `tok-neutral`: the app loads neither
- * grammar, so it draws none of them. `palettes.test.ts`'s *keeps `tok-binder` apart from every other token*
- * is the gate, not this paragraph.
+ * same pixels. A loop's label shares `tok-neutral` with comments, and so do the classes only the TM and rxm grammars
+ * reach: the app loads neither grammar, so it draws none of those. `palettes.test.ts`'s *keeps `tok-binder` apart
+ * from every other token* is the gate, not this paragraph.
  */
 export const COLOUR_TOKENS = [
   'bg',

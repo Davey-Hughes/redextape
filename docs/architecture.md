@@ -98,7 +98,12 @@ Desugaring leaves the backends little to know about:
   root `$cmp0`'s 0, 1 or 2 (less, equal, greater) with 1.
 - **`match`.** Arms are checked for missing and unreachable cases (`pattern.rs`), then lowered to `let`
   and `if`. A `let`, `for` or parameter pattern must cover its type and lowers the same way, with no
-  test. The check reads no types. It cuts a column of literals and ranges into intervals whose values
+  test. A `let … else` (`Stmt::LetElse`) is one arm's test with the rest of the block under its names, and
+  its `else` block, which must have Rust's type `!` (`never::fault`), as the other branch, so the rest needs
+  no flag. `e?` is parsed as the `match` it means, `MatchForm::Question`, which
+  lowers as any other; the checker, the printer, the binder and the lints read its operand and not the arms
+  the parser made.
+  The coverage check reads no types. It cuts a column of literals and ranges into intervals whose values
   all match the same rows and asks about each one, and it takes a number column as covered when its
   intervals hold every `Int` or every `Nat`. A range lowers to at most two comparisons, without one its
   type already answers, such as `0 <=` on a `Nat`: λ refuses the largest literals and unary overflows on
@@ -109,10 +114,13 @@ Desugaring leaves the backends little to know about:
   loop head or `loop` value is lifted onto the statement spine: the children to its left run first, each
   kept in a temporary unless reading it again must give the same value (a called name is read in place
   only when no assignment in the program stores into it), and the rest is guarded by the exit's flag.
-  A `loop`'s `break value` sets a per-loop result slot. A `while` condition that can exit runs at the
-  top of each turn of a `while true`. λ keeps its store only along the spine, so this hoisting is what
-  lets it run these programs at all, but each turn of such a loop costs λ more than the last. A
-  statement whose value always exits or faults ends its block, and nothing after it is lowered.
+  A `?` holds the `return Option::None` of its second arm, so it is one of these exits. A `loop`'s
+  `break value` sets a per-loop result slot. A labelled exit carries the number of loop
+  bodies it crosses, which the parser counts, and each loop it crosses tests its flag before another
+  turn. A `while` condition that can exit runs at the top of each turn of a `while true`. λ keeps its
+  store only along the spine, so this hoisting is what lets it run these programs at all, but each turn
+  of such a loop costs λ more than the last. A statement whose value always exits or faults ends its
+  block, and nothing after it is lowered.
 - **Enums and structs.** A constructor lowers to a pair of a zero-based tag and a list of fields, and a
   struct to a list of fields in declaration order, so a struct pattern reads each field it names with
   `$tail`s and a `$head` and tests no tag. Result types carry the reachable declarations, so
@@ -344,7 +352,9 @@ may fault before the test, even when the pattern reads nothing of it, as it does
 `if let _ = panic("head") { 1 } else { 2 }` faults on every backend: the reference, rxm and native report
 `head`, and λ and every Turing machine run to their caps.
 
-Let conditions use a lower parser depth limit because they introduce extra match and block nodes.
+Let conditions use a lower parser depth limit because they introduce extra match and block nodes. A `?`
+costs five of the ordinary limit's levels, since checking one takes more of the stack than a level of nesting
+allows for, and one of the lower limit's.
 Variant patterns can use up to 127 fields within the 256-node pattern budget. Wider constructors can
 still be built and covered by a wildcard. The same node budget applies to the whole missing case,
 including surrounding patterns; if it exceeds the budget, the checker reports a coverage limit.

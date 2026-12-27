@@ -55,6 +55,9 @@ pub enum DefKind {
     State,
     /// A `.rxm` `<name>:` label.
     Label,
+    /// The label of a `.rxt` loop, `'a`, quote included, seen by the exits in the loop. Extentless, as a
+    /// parameter is.
+    LoopLabel,
     /// A `.rxt` `let` binding.
     Let,
     /// A `.rxt` `fn` declaration.

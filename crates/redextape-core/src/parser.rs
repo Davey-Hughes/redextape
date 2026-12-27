@@ -2,13 +2,18 @@
 //! diagnostics; `parse_full`/`parse` return `Some` only when complete, the test-only `parse_recovering`
 //! always returns a tree (since a partial tree would be deleted by `format` = `print ∘ parse`).
 
+use std::collections::HashSet;
+
 use crate::ast::{
-    BinOp, Block, Expr, FieldInit, FieldPat, IfLetElse, ListRest, MatchArm, MatchForm, Message, Param, Pattern,
-    PatternKind, Program, RangeEnd, RangeValue, RestBinding, Stmt, TypeExpr, TypeExprKind, TypeParam, Variant,
+    BinOp, Block, ExitLabel, ExitTarget, Expr, FieldInit, FieldPat, IfLetElse, Label, ListRest, MatchArm, MatchForm,
+    Message, Param, Pattern, PatternKind, Program, RangeEnd, RangeValue, RestBinding, Stmt, TypeExpr, TypeExprKind,
+    TypeParam, Variant,
 };
 use crate::diagnostic::Diagnostic;
 use crate::language::Language;
-use crate::lexer::lex;
+use crate::lexer::{keyword_kind, lex};
+use crate::library::OPTION;
+use crate::never;
 use crate::span::Span;
 use crate::token::{Comment, Token, TokenKind};
 
@@ -134,6 +139,9 @@ fn parse_inner(src: &str) -> (Parsed<'_>, Vec<Diagnostic>, Completeness) {
         hidden: 0,
         record_braces: 0,
         closers: Vec::new(),
+        variants: None,
+        ended_ifs: Vec::new(),
+        around: Vec::new(),
     };
     let program = p.parse_program();
     p.finish_diagnostics();
@@ -165,6 +173,10 @@ pub const MAX_PARSE_DEPTH: u32 = 300;
 /// Reserve stack space for their parser and AST consumers on a 1 MiB debug stack.
 const MAX_LET_CONDITION_DEPTH: u32 = 24;
 
+/// The levels of `MAX_PARSE_DEPTH` one `?` costs, so that the longest chain checks on a 1 MiB debug stack.
+/// Under `MAX_LET_CONDITION_DEPTH`, whose levels each reserve more than a `?` takes, it costs one.
+const QUESTION_LEVELS: u32 = 5;
+
 /// The most parts a tuple literal, and the most names a tuple pattern, may have. A tuple is the cons list
 /// of its parts, so `t.k` desugars to `k` `$tail` calls and a `$head`: without a cap, a wide tuple projected
 /// at its far end over and over costs (uses × width) `Core` nodes, which grows with the square of the file's
@@ -183,11 +195,14 @@ const MAX_RECOVERED_DIAGNOSTICS: usize = 100;
 /// The message for a `fn` or closure parameter written as a pattern no parameter can be.
 const NOT_A_PARAMETER: &str = "a parameter is a name, `_`, a tuple pattern or a struct pattern";
 
-/// The message for a `let` of a pattern no `let` can take apart.
-const NOT_A_LET: &str = "a `let` takes a name, a tuple pattern or a struct pattern";
-
 /// The message for a `mut` in a pattern, whose names cannot be changed.
 const NO_MUT_IN_A_PATTERN: &str = "a name a pattern binds cannot be `mut`";
+
+/// The message for a `let mut` before a pattern no other message names.
+const NO_MUT_BEFORE_A_PATTERN: &str = "a pattern takes no `mut`: `let mut` binds a name alone";
+
+/// The message for a `&&` or `||` an `if let`, `while let` or `let … else` takes only in parentheses.
+const BARE_LAZY_VALUE: &str = "put a value with `&&` or `||` in parentheses here";
 
 /// The message for a `mut` before a parameter that is a name alone.
 const NO_MUT_ON_A_PARAMETER: &str = "a parameter takes no `mut`: a name there can be changed without it";
@@ -243,6 +258,24 @@ struct Parser<'a> {
     /// For each position, that of the bracket which closes the one opened there, any kind closing any other, or
     /// `None` where a token no pattern holds comes first. Empty until `past_part` meets an opening bracket.
     closers: Vec<Option<usize>>,
+    /// The name of every variant the file declares, once `function_after_let` has asked for one.
+    variants: Option<HashSet<&'a str>>,
+    /// Each `if` with no `else` read so far that a `;` follows at the end of its block, for the `let … else` around
+    /// it to pick from.
+    ended_ifs: Vec<Span>,
+    /// What the exit read next stands in, innermost last: how a label finds its loop.
+    around: Vec<Around>,
+}
+
+/// One thing around an exit that decides where a label sends it.
+enum Around {
+    /// A loop's body, with the loop's label. A `while let`'s value is in it too, as it is in the body of the
+    /// `while` the parser makes.
+    Loop { label: Option<String>, takes_value: bool },
+    /// The condition of the `while` with this label, which is not inside that loop.
+    Condition(String),
+    /// A closure's or `fn`'s body, which sees no label from around it.
+    Body,
 }
 
 type PResult<T> = Result<T, Diagnostic>;
@@ -371,35 +404,151 @@ impl Parser<'_> {
 
     /// What one turn of the statement loop produced. `close` is the token that ends the block.
     fn parse_block_item(&mut self, close: TokenKind) -> PResult<BlockItem> {
-        match self.peek().kind {
-            TokenKind::Let => return Ok(BlockItem::Stmt(self.parse_let()?)),
-            TokenKind::Fn => return Ok(BlockItem::Stmt(self.parse_fn()?)),
-            TokenKind::While => return Ok(BlockItem::Stmt(self.parse_while()?)),
-            TokenKind::For => return Ok(BlockItem::Stmt(self.parse_for()?)),
-            TokenKind::Assert => return Ok(BlockItem::Stmt(self.parse_assert()?)),
-            TokenKind::Enum => return Ok(BlockItem::Stmt(self.parse_enum()?)),
-            TokenKind::Struct => return Ok(BlockItem::Stmt(self.parse_struct()?)),
-            TokenKind::Type => return Ok(BlockItem::Stmt(self.parse_type_alias()?)),
-            _ => {}
+        // A labelled `loop` is an expression, so `parse_atom` reads its label.
+        let before = self.pos;
+        let looped = self.tokens[self.labels_end()].kind == TokenKind::Loop;
+        let label = if looped { None } else { self.parse_labels() };
+        let mislabelled = self.pos > before && label.is_none();
+        // Nothing is labelled: a stray closing bracket is the next turn's to report.
+        if mislabelled && (self.peek().kind == close || ends_group(self.peek().kind)) {
+            let span = self.tokens[before].span.merge(self.tokens[self.pos - 1].span);
+            return Ok(BlockItem::Stmt(Stmt::Error { span }));
         }
-        // An identifier, any run of `.field` or `.k` after it, then `=` or a compound `op=`, is an
-        // assignment statement.
-        if self.peek().kind == TokenKind::Ident && starts_assignment(self.tokens[self.assign_path_end()].kind) {
-            return Ok(BlockItem::Stmt(self.parse_assign()?));
-        }
+        // One slot holds what any of these parsers answers. Unwrapping and wrapping it in each arm would put a few
+        // copies of a `Stmt` for each into a debug frame that every nested block has on the stack. `inline(never)`, on
+        // most of them and a few more below, is for a release build's sake: inlined, their locals are in that frame.
+        let stmt = match self.peek().kind {
+            TokenKind::Let => self.parse_let(),
+            TokenKind::Fn => self.parse_fn(),
+            TokenKind::While => self.parse_while(label),
+            TokenKind::For => self.parse_for(label),
+            TokenKind::Assert => self.parse_assert(),
+            TokenKind::Enum => self.parse_enum(),
+            TokenKind::Struct => self.parse_struct(),
+            TokenKind::Type => self.parse_type_alias(),
+            // An identifier, any run of `.field` or `.k` after it, then `=` or a compound `op=`, is an
+            // assignment statement.
+            TokenKind::Ident if starts_assignment(self.tokens[self.assign_path_end()].kind) => self.parse_assign(),
+            _ => return self.parse_expr_item(close, mislabelled),
+        };
+        stmt.map(BlockItem::Stmt)
+    }
+
+    /// The turn of the statement loop that starts with an expression, `mislabelled` if a label it cannot take
+    /// has been refused before it.
+    fn parse_expr_item(&mut self, close: TokenKind, mislabelled: bool) -> PResult<BlockItem> {
         let e = self.parse_expr()?;
         if self.peek().kind == TokenKind::Semi {
             self.bump();
+            if self.peek().kind == close && e.is_open_if() {
+                self.ended_ifs.push(e.span());
+            }
             Ok(BlockItem::Stmt(Stmt::Expr(e)))
         } else if e.is_open_if()
-            || (matches!(e, Expr::If { .. } | Expr::Match { .. } | Expr::Loop { .. } | Expr::Error { .. })
+            || ((matches!(e, Expr::If { .. } | Expr::Match { .. } | Expr::Loop { .. } | Expr::Error { .. })
+                // Labelled, a block is written as Rust's labelled block, which ends a statement there.
+                || (mislabelled && matches!(e, Expr::Block { .. })))
+                && !e.is_question()
                 && ![close, TokenKind::Eof].contains(&self.peek().kind))
         {
             // A closed `if`, a `match` (including a recovered match) or a `loop` can terminate a statement
             // before another item. Only a final one is the block's value.
             Ok(BlockItem::Stmt(Stmt::Expr(e)))
+        } else if starts_assignment(self.peek().kind) {
+            Ok(BlockItem::Stmt(self.refuse_assignment(&e)))
         } else {
             Ok(BlockItem::Tail(e))
+        }
+    }
+
+    /// Read on past an assignment to `target`, which names nothing that can be assigned, or not as an assignment does.
+    fn refuse_assignment(&mut self, target: &Expr) -> Stmt {
+        self.record(Diagnostic::error(target.span(), why_not_assigned(target)));
+        let target = target.span();
+        // One error for the statement: a value that is missing, or is an assignment too, adds none.
+        while starts_assignment(self.peek().kind) {
+            self.bump();
+            if self.peek().kind != TokenKind::Semi && !ends_group(self.peek().kind) {
+                self.parse_expr_recovering();
+            }
+        }
+        // A missing `;` is no second error.
+        if self.peek().kind == TokenKind::Semi {
+            self.bump();
+        }
+        Stmt::Error { span: target.merge(self.tokens[self.pos - 1].span) }
+    }
+
+    /// Run `f` inside `around`.
+    fn inside<T>(&mut self, around: Around, f: impl FnOnce(&mut Self) -> T) -> T {
+        self.around.push(around);
+        let r = f(self);
+        self.around.pop();
+        r
+    }
+
+    /// A loop's body, or a `while let`'s value and body: where `label` names the loop.
+    fn inside_loop<T>(&mut self, label: Option<&Label>, takes_value: bool, f: impl FnOnce(&mut Self) -> T) -> T {
+        self.inside(Around::Loop { label: label.map(|l| l.name.clone()), takes_value }, f)
+    }
+
+    /// Where an exit naming `name` goes from here: the innermost loop of the name wins.
+    fn exit_target(&self, name: &str) -> ExitTarget {
+        let mut crossed = 0;
+        let mut outside = false;
+        for around in self.around.iter().rev() {
+            match around {
+                Around::Body => outside = true,
+                Around::Loop { label, .. } if label.as_deref() != Some(name) => crossed += 1,
+                Around::Condition(label) if label != name => {}
+                Around::Loop { .. } | Around::Condition(_) if outside => return ExitTarget::OutsideBody,
+                Around::Loop { takes_value, .. } => return ExitTarget::Loop { crossed, takes_value: *takes_value },
+                Around::Condition(_) => return ExitTarget::OwnCondition,
+            }
+        }
+        ExitTarget::Unknown
+    }
+
+    /// The position just past the run of `'name:` that starts here.
+    fn labels_end(&self) -> usize {
+        let mut i = self.pos;
+        while self.tokens[i].kind == TokenKind::Label && self.tokens[i + 1].kind == TokenKind::Colon {
+            i += 2;
+        }
+        i
+    }
+
+    /// Take the run of `'name:` that starts here and answer the label of the loop after it. A label before
+    /// anything else, another label included, is recorded as an error, and what follows is read without it. A
+    /// name no label can have is recorded too, and kept, so the exits that name it still find their loop.
+    fn parse_labels(&mut self) -> Option<Label> {
+        let end = self.labels_end();
+        while self.pos < end {
+            let span = self.bump().span;
+            self.bump(); // `:` (checked by `labels_end`)
+            let label = Label { name: self.text(span), span };
+            let before_loop =
+                self.pos == end && matches!(self.peek().kind, TokenKind::Loop | TokenKind::While | TokenKind::For);
+            if !before_loop {
+                self.record(Diagnostic::error(span, "a label names a `loop`, `while` or `for`"));
+                continue;
+            }
+            self.refuse_reserved_label(&label);
+            return Some(label);
+        }
+        None
+    }
+
+    /// Refuse a name no label can have, as Rust does: `'_`, a keyword, and `'static`, a lifetime there. `type` is
+    /// a keyword only by where it stands, so `keyword_kind` leaves it out. A letter outside ASCII is refused here
+    /// too, as no name in the language has one.
+    fn refuse_reserved_label(&mut self, label: &Label) {
+        let word = label.name.trim_start_matches('\'');
+        if !word.is_ascii() {
+            self.record(Diagnostic::error(label.span, "a label is made of ASCII letters, digits and `_`"));
+        } else if matches!(word, "_" | "static" | "type") || keyword_kind(word).is_some() {
+            let message = format!("`{}` cannot be a label: use another name", label.name);
+            self.record(Diagnostic::error(label.span, message));
         }
     }
 
@@ -439,6 +588,11 @@ impl Parser<'_> {
                     // stopping there would make every later `else if` link a statement of its own,
                     // each costing another diagnostic.
                     if depth == 0 && self.peek().kind != TokenKind::Else {
+                        // Ends the same statement, as after a `let`'s `else` block; left behind, it would
+                        // cost a diagnostic of its own.
+                        if self.peek().kind == TokenKind::Semi {
+                            self.bump();
+                        }
                         return;
                     }
                 }
@@ -557,6 +711,7 @@ impl Parser<'_> {
         Block { stmts, tail, span: start.merge(end) }
     }
 
+    #[inline(never)]
     fn parse_let(&mut self) -> PResult<Stmt> {
         let kw = self.expect(TokenKind::Let, "`let`")?;
         let mutable = if self.peek().kind == TokenKind::Mut {
@@ -567,6 +722,15 @@ impl Parser<'_> {
         };
         let start = self.pos;
         if let Some(read) = self.parse_let_pattern(mutable) {
+            let next = self.peek();
+            let read = match next.kind {
+                TokenKind::Assign | TokenKind::Colon => read,
+                TokenKind::Pipe => {
+                    let msg = "a `let` takes alternatives only in parentheses, as `let (A | B) = …`";
+                    read.and(Err(Diagnostic::error(next.span, msg)))
+                }
+                _ => read.and(Err(Diagnostic::error(next.span, "expected `=`"))),
+            };
             let pattern = self.or_refused(start, read, &[TokenKind::Assign, TokenKind::Colon])?;
             return self.finish_let_pattern(kw, pattern);
         }
@@ -577,13 +741,22 @@ impl Parser<'_> {
         let name = self.text(name_tok.span);
         let ty = self.parse_annotation()?;
         self.expect(TokenKind::Assign, "`=`")?;
+        let at = self.pos;
         let value = self.parse_expr_recovering();
+        if self.peek().kind == TokenKind::Else {
+            if mutable || ty.is_some() {
+                let msg = "`let … else` takes a pattern, with no `mut` or type";
+                self.record(Diagnostic::error(self.peek().span, msg));
+            }
+            let kind = if name == "_" { PatternKind::Wildcard } else { PatternKind::Binding(name) };
+            return self.parse_let_else(kw, Pattern { kind, span: name_tok.span }, value, at);
+        }
         let semi = self.expect_or_record(TokenKind::Semi, "`;`");
         Ok(Stmt::Let { name, name_span: name_tok.span, mutable, value, span: kw.span.merge(semi), ty })
     }
 
-    /// The pattern of a `let`, entered with `let` (and any `mut`) consumed. One no `let` can take apart is refused.
-    /// `None`, with nothing read, at a name alone or at what starts no pattern.
+    /// The pattern of a `let`, entered with `let` (and any `mut`) consumed. `None`, with nothing read, at a name
+    /// alone, at what starts no pattern, and at what a `mut` cannot stand before, where the caller asks for a name.
     fn parse_let_pattern(&mut self, mutable: bool) -> Option<PResult<Pattern>> {
         if let Some(unit) = self.lone_unit() {
             return Some(Err(Diagnostic::error(unit, UNIT_IS_NO_LET)));
@@ -593,33 +766,122 @@ impl Parser<'_> {
             return Some(self.parse_let_tuple(mutable));
         }
         let after = self.tokens.get(self.pos + 1).map(|t| t.kind);
+        if (kind, after) == (TokenKind::Ident, Some(TokenKind::LParen))
+            && let Some(refusal) = self.function_after_let()
+        {
+            return Some(Err(refusal));
+        }
         let no_mut = match (kind, after) {
             (TokenKind::Ident, Some(TokenKind::LBrace)) => Some("`let mut` cannot destructure a struct"),
             (TokenKind::Ident, Some(TokenKind::At)) => Some("`let mut` cannot bind with `@`"),
-            (TokenKind::Ident, Some(TokenKind::ColonColon)) | (TokenKind::DotDot | TokenKind::DotDotEq, _) => None,
+            (TokenKind::Ident, Some(TokenKind::ColonColon)) => Some(NO_MUT_BEFORE_A_PATTERN),
+            // `f(` is no name: reading it as a pattern says what is wrong with it. So does a `|` after one.
+            // A label is a character with no closing quote, an error of its own.
+            (TokenKind::Ident, Some(TokenKind::LParen | TokenKind::Pipe))
+            | (TokenKind::DotDot | TokenKind::DotDotEq | TokenKind::Label, _) => None,
             (TokenKind::Ident, _) => return None,
-            _ if starts_pattern(kind) => None,
+            _ if starts_pattern(kind) => Some(NO_MUT_BEFORE_A_PATTERN),
             _ => return None,
         };
         if let Some(message) = no_mut.filter(|_| mutable) {
             self.record(Diagnostic::error(self.peek().span, message));
         }
-        Some(self.parse_pattern_no_top_or().and_then(|pattern| match pattern.under_ats().kind {
-            PatternKind::Wildcard | PatternKind::Binding(_) | PatternKind::Tuple(_) | PatternKind::Record { .. } => {
-                Ok(pattern)
+        Some(self.parse_pattern_no_top_or())
+    }
+
+    /// The refusal of `let f(x) = …`, entered at an `f` before a `(`, or `None` where `f(x)` is meant as a pattern: `f`
+    /// starts as a variant does or is one the program declares, or the `let` has an `else`.
+    #[inline(never)]
+    fn function_after_let(&mut self) -> Option<Diagnostic> {
+        let at = self.peek().span;
+        let name = self.text(at);
+        if name == "_" {
+            return Some(Diagnostic::error(at, "`_` takes nothing in parentheses: write `let _ = …`"));
+        }
+        let past = self.past_part(self.pos + 1);
+        if name.trim_start_matches('_').starts_with(|c: char| c.is_ascii_uppercase())
+            || past.is_some_and(|past| self.else_follows(past))
+            || self.names_a_variant(&name)
+        {
+            return None;
+        }
+        // Quoted where they read as one short line.
+        let params = past
+            .map(|past| &self.src[self.tokens[self.pos + 1].span.start..self.tokens[past - 1].span.end])
+            .filter(|params| params.len() <= 40 && !params.contains('\n') && self.reads_as_parameters())
+            .unwrap_or("(…)");
+        Some(Diagnostic::error(at, format!("to declare a function, write `fn {name}{params} {{ … }}`")))
+    }
+
+    /// Whether the `(` after the name here opens a function's parameters. Reads them and goes back.
+    fn reads_as_parameters(&mut self) -> bool {
+        let before = (self.pos, self.recovered, self.hidden, self.record_braces);
+        let diags = self.diags.len();
+        self.pos += 2;
+        let read = self.parse_param_list(TokenKind::RParen).is_ok();
+        let reads = read && self.peek().kind == TokenKind::RParen && self.recovered == before.1;
+        self.diags.truncate(diags);
+        (self.pos, self.recovered, self.hidden, self.record_braces) = before;
+        reads
+    }
+
+    /// Whether the `let` whose pattern ends before `at` has an `else`, one after a `}` being an `if`'s. No further
+    /// than the next `let`, so that a file of them is read once.
+    fn else_follows(&self, at: usize) -> bool {
+        let mut depth = 0usize;
+        for t in self.tokens[at..].windows(2) {
+            match t[1].kind {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace if depth > 0 => depth -= 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace | TokenKind::Let => return false,
+                TokenKind::Semi if depth == 0 => return false,
+                TokenKind::Else if depth == 0 && t[0].kind != TokenKind::RBrace => return true,
+                _ => {}
             }
-            _ => Err(Diagnostic::error(pattern.span, NOT_A_LET)),
-        }))
+        }
+        false
+    }
+
+    fn names_a_variant(&mut self, name: &str) -> bool {
+        let (src, tokens) = (self.src, &self.tokens);
+        let declared = self.variants.get_or_insert_with(|| {
+            let mut names = HashSet::new();
+            // The brackets open inside an `enum`'s braces and those braces, or 0 before them.
+            let mut depth = None;
+            let mut last = TokenKind::Semi;
+            for t in tokens {
+                match (depth, t.kind) {
+                    (_, TokenKind::Enum) => depth = Some(0),
+                    (Some(0), kind) => depth = Some(usize::from(kind == TokenKind::LBrace)),
+                    (Some(d), TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace | TokenKind::Lt) => {
+                        depth = Some(d + 1);
+                    }
+                    (Some(d), TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace | TokenKind::Gt) => {
+                        depth = (d > 1).then_some(d - 1);
+                    }
+                    (Some(1), TokenKind::Ident) if matches!(last, TokenKind::LBrace | TokenKind::Comma) => {
+                        names.insert(&src[t.span.start..t.span.end]);
+                    }
+                    _ => {}
+                }
+                last = t.kind;
+            }
+            names
+        });
+        declared.contains(name)
     }
 
     /// `(p, q, ...)` in a `let`, entered at the `(`.
     ///
     /// Two or more patterns, with a trailing comma accepted after the second as a tuple literal takes
-    /// one. `mut` is refused here rather than at the `let`: `let mut x` stays a binding.
+    /// one, or alternatives, which a `let` takes only in parentheses. `mut` is refused here rather than at
+    /// the `let`: `let mut x` stays a binding.
     fn parse_let_tuple(&mut self, mutable: bool) -> PResult<Pattern> {
         let open = self.bump(); // `(` (checked by caller)
         if mutable {
-            return Err(Diagnostic::error(open.span, "`let mut` cannot destructure a tuple"));
+            let message =
+                if self.at_tuple() { "`let mut` cannot destructure a tuple" } else { NO_MUT_BEFORE_A_PATTERN };
+            return Err(Diagnostic::error(open.span, message));
         }
         let mut parts = Vec::new();
         loop {
@@ -642,9 +904,26 @@ impl Parser<'_> {
         }
         let close = self.expect(TokenKind::RParen, "`)`")?;
         if parts.len() < 2 {
-            return Err(Diagnostic::error(open.span.merge(close.span), "a tuple pattern needs two or more names"));
+            let Some(alternatives) = parts.pop().filter(|p| matches!(p.kind, PatternKind::Or(_))) else {
+                return Err(Diagnostic::error(open.span.merge(close.span), "a tuple pattern needs two or more names"));
+            };
+            return Ok(alternatives);
         }
         Ok(Pattern { kind: PatternKind::Tuple(parts), span: open.span.merge(close.span) })
+    }
+
+    /// Whether the parentheses just opened hold a tuple, so a comma of their own.
+    fn at_tuple(&mut self) -> bool {
+        let mut at = self.pos;
+        while self.tokens[at].kind != TokenKind::RParen
+            && let Some(next) = self.past_part(at)
+        {
+            if self.tokens[at].kind == TokenKind::Comma {
+                return true;
+            }
+            at = next;
+        }
+        false
     }
 
     /// The span of the `()` where a whole pattern is one, under any `name @` and in any parentheses. A `_ @` has an
@@ -731,7 +1010,7 @@ impl Parser<'_> {
         pattern.kind == PatternKind::Wildcard && self.text(pattern.span) != "_"
     }
 
-    /// The `= value;` of a `let` whose pattern has been read.
+    /// The `= value;` of a `let` whose pattern has been read, or its `= value else { … };`.
     fn finish_let_pattern(&mut self, kw: Token, pattern: Pattern) -> PResult<Stmt> {
         let refused = self.is_refused(&pattern);
         // With no `name @` before it, a name or `_` got here past a refused `_ @`, and takes a type without it.
@@ -744,18 +1023,57 @@ impl Parser<'_> {
             self.record(Diagnostic::error(ty.span, "a `let` takes a type only after a single name"));
         }
         self.expect(TokenKind::Assign, "`=`")?;
+        let at = self.pos;
         let value = self.parse_expr_recovering();
-        let mut semi = None;
-        // Rust's `let … else …;` is there for the patterns a `let` refuses here, so its `else` is no second error, unless
-        // an outermost `{ … }` in it comes before anything but an `else` or the `;`: `resync` stops past that.
-        if refused && self.peek().kind == TokenKind::Else {
-            self.resync();
-            semi = Some(self.tokens[self.pos - 1]).filter(|t| t.kind == TokenKind::Semi).map(|t| t.span);
+        if self.peek().kind == TokenKind::Else {
+            return self.parse_let_else(kw, pattern, value, at);
         }
-        let semi = semi.unwrap_or_else(|| self.expect_or_record(TokenKind::Semi, "`;`"));
+        let semi = self.expect_or_record(TokenKind::Semi, "`;`");
         Ok(Stmt::LetPat { pattern, value, span: kw.span.merge(semi) })
     }
 
+    /// The `else { … };` of a `let` whose pattern and value have been read, the value from the token at `at`. A
+    /// value that ends in `}` needs parentheses, as Rust asks, so that the `}` and the `else` cannot read as an
+    /// `if`'s. So does a `&&` or `||`, as in an `if let`.
+    fn parse_let_else(&mut self, kw: Token, pattern: Pattern, value: Expr, at: usize) -> PResult<Stmt> {
+        if let Some(op) = self.bare_lazy_op(&value, at) {
+            self.record(Diagnostic::error(op, BARE_LAZY_VALUE));
+        } else if self.tokens[self.pos - 1].kind == TokenKind::RBrace && !matches!(value, Expr::Error { .. }) {
+            let msg = "put a value that ends in `}` in parentheses before `else`";
+            self.record(Diagnostic::error(value.span(), msg));
+        }
+        self.bump(); // `else` (checked by caller)
+        let open = self.peek().span;
+        let outer = std::mem::take(&mut self.ended_ifs);
+        let read = self.parse_braced_block();
+        let ended = std::mem::replace(&mut self.ended_ifs, outer);
+        let else_blk = read?;
+        let ended_ifs = never::deciding_ifs(&else_blk, ended);
+        let else_span = open.merge(else_blk.span);
+        let semi = self.expect_or_record(TokenKind::Semi, "`;`");
+        let span = kw.span.merge(semi);
+        Ok(Stmt::LetElse { pattern: Box::new(pattern), value, else_blk, else_span, ended_ifs, span })
+    }
+
+    /// The `&&` or `||` that `value`, just read from the token at `at`, is at its top, unless parentheses hold
+    /// it: the tree does not record those.
+    fn bare_lazy_op(&self, value: &Expr, at: usize) -> Option<Span> {
+        if !matches!(value, Expr::Binary { op: BinOp::And | BinOp::Or, .. }) {
+            return None;
+        }
+        let mut depth = 0usize;
+        for t in &self.tokens[at..self.pos] {
+            match t.kind {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => depth = depth.saturating_sub(1),
+                TokenKind::AndAnd | TokenKind::OrOr if depth == 0 => return Some(t.span),
+                _ => {}
+            }
+        }
+        None
+    }
+
+    #[inline(never)]
     fn parse_fn(&mut self) -> PResult<Stmt> {
         let kw = self.expect(TokenKind::Fn, "`fn`")?;
         let name_tok = self.expect(TokenKind::Ident, "a function name")?;
@@ -770,13 +1088,14 @@ impl Parser<'_> {
         } else {
             None
         };
-        let body = self.parse_braced_block()?;
+        let body = self.inside(Around::Body, Self::parse_braced_block)?;
         let span = kw.span.merge(body.span);
         Ok(Stmt::Fn { name, name_span: name_tok.span, params, body, span, type_params, ret, starts_run: false })
     }
 
     /// `struct Name<T> { field: Type, ... }`, a trailing comma allowed. Read wherever a statement may
     /// stand; typeck refuses one below the top level.
+    #[inline(never)]
     fn parse_struct(&mut self) -> PResult<Stmt> {
         let kw = self.expect(TokenKind::Struct, "`struct`")?;
         let name_tok = self.expect(TokenKind::Ident, "a type name")?;
@@ -803,6 +1122,7 @@ impl Parser<'_> {
     }
 
     /// `type Name = T;`. Read wherever a statement may stand; typeck refuses one below the top level.
+    #[inline(never)]
     fn parse_type_alias(&mut self) -> PResult<Stmt> {
         let kw = self.expect(TokenKind::Type, "`type`")?;
         let name_tok = self.expect(TokenKind::Ident, "a type name")?;
@@ -837,19 +1157,32 @@ impl Parser<'_> {
         r
     }
 
-    fn parse_while(&mut self) -> PResult<Stmt> {
+    fn parse_while(&mut self, label: Option<Label>) -> PResult<Stmt> {
         let kw = self.expect(TokenKind::While, "`while`")?;
         if self.peek().kind == TokenKind::Let {
-            return self.with_let_condition_depth(kw, Self::parse_while_let);
+            return self.with_let_condition_depth(kw, |p, kw| p.parse_while_let(kw, label));
         }
-        let cond = self.parse_head()?;
-        let body = self.parse_braced_block()?;
-        let span = kw.span.merge(body.span);
-        Ok(Stmt::While { cond, body, span })
+        self.parse_plain_while(kw, label)
+    }
+
+    /// A `while` with a condition, its keyword `kw` taken.
+    #[inline(never)]
+    fn parse_plain_while(&mut self, kw: Token, label: Option<Label>) -> PResult<Stmt> {
+        let cond = match &label {
+            Some(l) => self.inside(Around::Condition(l.name.clone()), Self::parse_head)?,
+            None => self.parse_head()?,
+        };
+        let body = self.inside_loop(label.as_ref(), false, Self::parse_braced_block)?;
+        let span = loop_span(label.as_ref(), kw, body.span);
+        Ok(Stmt::While { label, cond, body, span })
     }
 
     /// Bound the entire subtree, including ordinary blocks and else-if links inside it.
-    fn with_let_condition_depth<T>(&mut self, kw: Token, parse: fn(&mut Self, Token) -> PResult<T>) -> PResult<T> {
+    fn with_let_condition_depth<T>(
+        &mut self,
+        kw: Token,
+        parse: impl FnOnce(&mut Self, Token) -> PResult<T>,
+    ) -> PResult<T> {
         if self.depth >= MAX_LET_CONDITION_DEPTH {
             return Err(Diagnostic::error(kw.span, "let condition nested too deeply"));
         }
@@ -861,29 +1194,18 @@ impl Parser<'_> {
 
     /// `while let p = e { b }`, at `let`, as `while true { match e { p => { b }, _ => break } }`: the
     /// scrutinee is read again each turn, a miss leaves the loop, and `break` and `continue` in `b`
-    /// belong to this loop. The `true`, the `_` and the `break` take the `while` keyword's span.
-    fn parse_while_let(&mut self, kw: Token) -> PResult<Stmt> {
-        let (pattern, scrutinee) = self.parse_let_head()?;
-        let open = self.peek().span;
-        let body = self.parse_braced_block()?;
-        let body_span = open.merge(body.span);
-        let span = kw.span.merge(body.span);
-        let found = MatchArm {
-            span: pattern.span.merge(body_span),
-            pattern,
-            guard: None,
-            body: Expr::Block { block: Box::new(body), span: body_span },
-        };
-        let miss = MatchArm {
-            pattern: Pattern { kind: PatternKind::Wildcard, span: kw.span },
-            guard: None,
-            body: Expr::Break { value: None, span: kw.span },
-            span: kw.span,
-        };
-        let turn =
-            Expr::Match { scrutinee: Box::new(scrutinee), arms: vec![found, miss], form: MatchForm::WhileLet, span };
-        let body = Block { stmts: Vec::new(), tail: Some(Box::new(turn)), span };
-        Ok(Stmt::While { cond: Expr::Bool { value: true, span: kw.span }, body, span })
+    /// belong to this loop, as they do in `e`. The `true`, the `_` and the `break` take the `while`
+    /// keyword's span.
+    #[inline(never)]
+    fn parse_while_let(&mut self, kw: Token, label: Option<Label>) -> PResult<Stmt> {
+        let (pattern, scrutinee, open, body) = self.inside_loop(label.as_ref(), false, |p| {
+            let (pattern, scrutinee) = p.parse_let_head()?;
+            let open = p.peek().span;
+            Ok((pattern, scrutinee, open, p.parse_braced_block()?))
+        })?;
+        let body = while_let_turn(kw, pattern, scrutinee, open, body);
+        let span = loop_span(label.as_ref(), kw, body.span);
+        Ok(Stmt::While { label, cond: Expr::Bool { value: true, span: kw.span }, body, span })
     }
 
     /// `let p = e` in the head of an `if let` or `while let`, at `let`. A `&&` or `||` scrutinee needs
@@ -901,7 +1223,8 @@ impl Parser<'_> {
     /// A range head counts without allocating a list, even if it was parenthesized, and binds one
     /// name or `_`. Every other head is a list expression, whose elements match a pattern with no
     /// top-level `|`. Propagate header errors for the statement loop to recover.
-    fn parse_for(&mut self) -> PResult<Stmt> {
+    #[inline(never)]
+    fn parse_for(&mut self, label: Option<Label>) -> PResult<Stmt> {
         let kw = self.expect(TokenKind::For, "`for`")?;
         // A `mut` is the pattern's to refuse.
         if !starts_pattern(self.peek().kind) && self.peek().kind != TokenKind::Mut {
@@ -914,23 +1237,23 @@ impl Parser<'_> {
         }
         self.expect(TokenKind::In, "`in`")?;
         let mut head = self.parse_head()?;
-        let body = self.parse_braced_block()?;
-        let span = kw.span.merge(body.span);
+        let body = self.inside_loop(label.as_ref(), false, Self::parse_braced_block)?;
+        let span = loop_span(label.as_ref(), kw, body.span);
         let Expr::Range { start, end, inclusive, span: range_span } = &mut head else {
-            return Ok(Stmt::ForEach { pattern, list: Box::new(head), body, span });
+            return Ok(Stmt::ForEach { label, pattern, list: Box::new(head), body, span });
         };
         // A range loop counts in one variable, so its head is a name, `_` among them.
         let PatternKind::Binding(name) = pattern.kind else {
             if !self.is_refused(&pattern) {
                 self.record(Diagnostic::error(pattern.span, "a range loop binds one name"));
             }
-            return Ok(Stmt::ForEach { pattern, list: Box::new(head), body, span });
+            return Ok(Stmt::ForEach { label, pattern, list: Box::new(head), body, span });
         };
         let var = Param { name, span: pattern.span, ty: None, pattern: None };
         // `Expr` has a `Drop`, so its fields are swapped out rather than moved.
         let hole = || Box::new(Expr::Error { span: *range_span });
         let (start, end) = (std::mem::replace(start, hole()), std::mem::replace(end, hole()));
-        Ok(Stmt::For { var, start, end, inclusive: *inclusive, body, span })
+        Ok(Stmt::For { label, var, start, end, inclusive: *inclusive, body, span })
     }
 
     /// `enum Name<P, ...> { V, W(T, ...), ... }`. Accepted in any block: whether it stands at the top level is
@@ -992,6 +1315,7 @@ impl Parser<'_> {
     /// `assert(COND);` or `assert(COND, "MESSAGE");`. The parentheses read as a call's arguments and
     /// their shape is checked after, so a wrong count and a computed message each get their own error
     /// rather than a bare "expected `)`". A shape error propagates, so the statement loop resyncs.
+    #[inline(never)]
     fn parse_assert(&mut self) -> PResult<Stmt> {
         let kw = self.expect(TokenKind::Assert, "`assert`")?;
         let (mut args, call) = self.parse_fault_args(kw, "assert")?;
@@ -1028,6 +1352,7 @@ impl Parser<'_> {
         i
     }
 
+    #[inline(never)]
     fn parse_assign(&mut self) -> PResult<Stmt> {
         let name_tok = self.bump(); // Ident (checked by caller)
         let target = self.text(name_tok.span);
@@ -1204,7 +1529,7 @@ impl Parser<'_> {
             }
             let token = self.bump();
             if !allow_lazy_ops && matches!(op, BinOp::And | BinOp::Or) {
-                return Err(Diagnostic::error(token.span, "put a `&&` or `||` scrutinee in parentheses"));
+                return Err(Diagnostic::error(token.span, BARE_LAZY_VALUE));
             }
             let rhs = self.parse_binary(bp + 1, allow_lazy_ops)?; // left-associative: rhs binds tighter
             let span = lhs.span().merge(rhs.span());
@@ -1328,6 +1653,16 @@ impl Parser<'_> {
                     let span = e.span().merge(close.span);
                     e = Expr::Method { recv: Box::new(e), name, name_span: name_tok.span, args, span };
                 }
+                TokenKind::Question => {
+                    let mark = self.bump().span;
+                    // Checking and lowering recurse into the operand, as for a field read.
+                    self.depth += if self.depth_limit == MAX_LET_CONDITION_DEPTH { 1 } else { QUESTION_LEVELS };
+                    self.reach(self.depth);
+                    if self.depth > self.depth_limit {
+                        return Err(Diagnostic::error(mark, "`?` chain nested too deeply"));
+                    }
+                    e = question(e, mark);
+                }
                 _ => break,
             }
         }
@@ -1359,15 +1694,42 @@ impl Parser<'_> {
         Ok(items)
     }
 
-    /// The rest of `break`, `continue` or `return` once its keyword `t` is taken. `continue` takes no
-    /// value; `break` and `return` take one unless the statement or enclosing list ends, or, in the
-    /// head of an `if`, `while`, `for` or `match`, a `{` opens that construct's body.
+    /// The label a `break` or `continue` names, if one follows it, with where it goes from here.
+    fn parse_exit_label(&mut self) -> Option<ExitLabel> {
+        let t = self.peek();
+        if t.kind != TokenKind::Label {
+            return None;
+        }
+        self.bump();
+        let label = Label { name: self.text(t.span), span: t.span };
+        let target = self.exit_target(&label.name);
+        // Where a loop has the name, the error is at the loop's label.
+        if target == ExitTarget::Unknown {
+            self.refuse_reserved_label(&label);
+        }
+        Some(ExitLabel { label, target })
+    }
+
+    /// The rest of `break`, `continue` or `return` once its keyword `t` is taken. A `break` or `continue` may
+    /// name a loop's label first; a label with a `:` after it is a loop's own. `continue` takes no
+    /// value; `break` and `return` take one unless the statement or enclosing list ends or a `let`'s `else`
+    /// follows. In the head of an `if`, `while`, `for` or `match`, a `{` after any of them opens that construct's body.
+    #[inline(never)]
     fn parse_exit_rest(&mut self, t: Token) -> PResult<Expr> {
+        let own = self.labels_end() > self.pos;
+        let label = if t.kind == TokenKind::Return || own { None } else { self.parse_exit_label() };
+        let head = label.as_ref().map_or(t.span, |l| t.span.merge(l.label.span));
+        let next = self.peek().kind;
+        let body = self.no_struct && next == TokenKind::LBrace;
         if t.kind == TokenKind::Continue {
-            if starts_value(self.peek().kind) {
+            if starts_value(next) && !body {
                 return Err(Diagnostic::error(self.peek().span, "`continue` takes no value"));
             }
-            return Ok(Expr::Continue { span: t.span });
+            return Ok(Expr::Continue { label, span: head });
+        }
+        // Read as the value it plainly is, so the one mistake is one error.
+        if own && t.kind == TokenKind::Break && self.tokens[self.pos + 2].kind == TokenKind::Loop {
+            self.record(Diagnostic::error(self.peek().span, "put a labelled `loop` after `break` in parentheses"));
         }
         let ends = [
             TokenKind::Semi,
@@ -1376,16 +1738,44 @@ impl Parser<'_> {
             TokenKind::Comma,
             TokenKind::RBracket,
             TokenKind::FatArrow,
+            TokenKind::Else,
             TokenKind::Eof,
         ];
-        let next = self.peek().kind;
-        let value = if ends.contains(&next) || (self.no_struct && next == TokenKind::LBrace) {
-            None
-        } else {
-            Some(Box::new(self.parse_expr()?))
-        };
-        let span = if value.is_some() { t.span.merge(self.tokens[self.pos - 1].span) } else { t.span };
-        Ok(if t.kind == TokenKind::Return { Expr::Return { value, span } } else { Expr::Break { value, span } })
+        let value = if ends.contains(&next) || body { None } else { Some(Box::new(self.parse_expr()?)) };
+        let span = if value.is_some() { t.span.merge(self.tokens[self.pos - 1].span) } else { head };
+        Ok(if t.kind == TokenKind::Return { Expr::Return { value, span } } else { Expr::Break { label, value, span } })
+    }
+
+    /// Read a label that stands where a value or a pattern does: a character whose closing quote is missing.
+    fn refuse_label_as_character(&mut self) {
+        let label = self.bump();
+        self.record(Diagnostic::error(label.span, "unterminated character literal"));
+    }
+
+    /// An atom that starts with a label: a labelled `loop`. Without a `:` it is a character literal whose closing
+    /// quote is missing, and it alone is consumed. A label before anything but a loop is refused, and that is
+    /// read as an operand if it starts one; a `while` or `for`, which has no value, is refused for itself.
+    fn parse_labelled(&mut self) -> PResult<Expr> {
+        let t = self.peek();
+        if self.labels_end() == self.pos {
+            self.refuse_label_as_character();
+            return Ok(Expr::Error { span: t.span });
+        }
+        let label = self.parse_labels();
+        match self.peek().kind {
+            TokenKind::Loop => self.parse_loop(label),
+            next if label.is_some() || starts_value(next) || matches!(next, TokenKind::Minus | TokenKind::OrOr) => {
+                self.parse_prefix()
+            }
+            _ => Ok(Expr::Error { span: t.span.merge(self.tokens[self.pos - 1].span) }),
+        }
+    }
+
+    fn parse_loop(&mut self, label: Option<Label>) -> PResult<Expr> {
+        let kw = self.expect(TokenKind::Loop, "`loop`")?;
+        let body = self.inside_loop(label.as_ref(), true, Self::parse_braced_block)?;
+        let span = loop_span(label.as_ref(), kw, body.span);
+        Ok(Expr::Loop { label, body: Box::new(body), span })
     }
 
     #[allow(clippy::too_many_lines, reason = "one arm per token that starts an atom")]
@@ -1466,12 +1856,8 @@ impl Parser<'_> {
                 self.bump();
                 self.parse_if_rest(t)
             }
-            TokenKind::Loop => {
-                self.bump();
-                let body = self.parse_braced_block()?;
-                let span = t.span.merge(body.span);
-                Ok(Expr::Loop { body: Box::new(body), span })
-            }
+            TokenKind::Loop => self.parse_loop(None),
+            TokenKind::Label => self.parse_labelled(),
             TokenKind::Break | TokenKind::Continue | TokenKind::Return => {
                 self.bump();
                 self.parse_exit_rest(t)
@@ -1480,7 +1866,7 @@ impl Parser<'_> {
                 self.bump();
                 let params = self.parse_param_list(TokenKind::Pipe)?;
                 self.closing_pipe()?;
-                let body = self.allowing_struct(Self::parse_expr)?;
+                let body = self.inside(Around::Body, |p| p.allowing_struct(Self::parse_expr))?;
                 let span = t.span.merge(body.span());
                 Ok(Expr::Lambda { params, body: Box::new(body), span })
             }
@@ -1489,7 +1875,7 @@ impl Parser<'_> {
             // before an atom is looked for.
             TokenKind::OrOr => {
                 self.bump();
-                let body = self.allowing_struct(Self::parse_expr)?;
+                let body = self.inside(Around::Body, |p| p.allowing_struct(Self::parse_expr))?;
                 let span = t.span.merge(body.span());
                 Ok(Expr::Lambda { params: Vec::new(), body: Box::new(body), span })
             }
@@ -1872,10 +2258,11 @@ impl Parser<'_> {
             self.expect(TokenKind::FatArrow, "`=>`")?;
             let body = self.parse_expr()?;
             let span = pattern.span.merge(body.span());
-            let braced = matches!(
-                body,
-                Expr::Block { .. } | Expr::If { .. } | Expr::Match { .. } | Expr::Loop { .. } | Expr::Error { .. }
-            );
+            let braced = !body.is_question()
+                && matches!(
+                    body,
+                    Expr::Block { .. } | Expr::If { .. } | Expr::Match { .. } | Expr::Loop { .. } | Expr::Error { .. }
+                );
             arms.push(MatchArm { pattern, guard, body, span });
             if self.peek().kind == TokenKind::Comma {
                 self.bump();
@@ -2109,6 +2496,10 @@ impl Parser<'_> {
     fn parse_range_rest(&mut self, (low, low_span): ReadEnd) -> PResult<Pattern> {
         let op = self.bump();
         let next = self.peek();
+        if next.kind == TokenKind::Label {
+            self.refuse_label_as_character();
+            return Ok(Pattern { kind: PatternKind::Wildcard, span: low_span.merge(next.span) });
+        }
         let Some((high, high_span)) = self.parse_range_end()? else {
             return Err(if starts_pattern(next.kind) {
                 Diagnostic::error(low_span.merge(next.span), NOT_RANGE_ENDS)
@@ -2197,6 +2588,19 @@ impl Parser<'_> {
                 self.bump();
                 PatternKind::Bool(t.kind == TokenKind::True)
             }
+            // The pattern stands as a `_`, so the rest is still read, a range's other end with it.
+            TokenKind::Label => {
+                self.refuse_label_as_character();
+                if matches!(self.peek().kind, TokenKind::DotDot | TokenKind::DotDotEq) {
+                    self.bump();
+                    if self.peek().kind == TokenKind::Label {
+                        self.refuse_label_as_character();
+                    } else {
+                        self.parse_range_end()?;
+                    }
+                }
+                PatternKind::Wildcard
+            }
             TokenKind::Str => {
                 self.bump();
                 PatternKind::Str(crate::escape::scan(self.src, t.span.start).chars)
@@ -2212,7 +2616,7 @@ impl Parser<'_> {
             TokenKind::Mut => return Err(Diagnostic::error(t.span, NO_MUT_IN_A_PATTERN)),
             _ => return Err(Diagnostic::error(t.span, "expected a pattern")),
         };
-        Ok(Pattern { kind, span: t.span })
+        Ok(Pattern { kind, span: t.span.merge(self.tokens[self.pos - 1].span) })
     }
 
     /// Finish one part of a tuple, group, list, variant or struct pattern; `None` means another part
@@ -2392,6 +2796,11 @@ impl Parser<'_> {
     }
 }
 
+/// A loop's span: from its label when it has one, else from its keyword, to `end`.
+fn loop_span(label: Option<&Label>, kw: Token, end: Span) -> Span {
+    label.map_or(kw.span, |l| l.span).merge(end)
+}
+
 /// True for a token that can start a pattern. A parameter or a `for` head that starts any other way
 /// is refused as a missing name, before any pattern is read.
 fn starts_pattern(kind: TokenKind) -> bool {
@@ -2419,7 +2828,13 @@ fn stands_in_pattern(kind: TokenKind) -> bool {
 fn starts_literal(kind: TokenKind) -> bool {
     matches!(
         kind,
-        TokenKind::Nat(_) | TokenKind::Minus | TokenKind::True | TokenKind::False | TokenKind::Char(_) | TokenKind::Str
+        TokenKind::Nat(_)
+            | TokenKind::Minus
+            | TokenKind::True
+            | TokenKind::False
+            | TokenKind::Char(_)
+            | TokenKind::Label
+            | TokenKind::Str
     )
 }
 
@@ -2433,6 +2848,7 @@ fn starts_value(kind: TokenKind) -> bool {
             | TokenKind::True
             | TokenKind::False
             | TokenKind::Char(_)
+            | TokenKind::Label
             | TokenKind::Str
             | TokenKind::LParen
             | TokenKind::LBracket
@@ -2447,6 +2863,60 @@ fn starts_value(kind: TokenKind) -> bool {
             | TokenKind::Continue
             | TokenKind::Return
     )
+}
+
+/// One turn of the `while let` at `kw`, whose body's `{` is at `open`: see `parse_while_let`.
+fn while_let_turn(kw: Token, pattern: Pattern, scrutinee: Expr, open: Span, body: Block) -> Block {
+    let body_span = open.merge(body.span);
+    let span = kw.span.merge(body.span);
+    let found = MatchArm {
+        span: pattern.span.merge(body_span),
+        pattern,
+        guard: None,
+        body: Expr::Block { block: Box::new(body), span: body_span },
+    };
+    let miss = MatchArm {
+        pattern: Pattern { kind: PatternKind::Wildcard, span: kw.span },
+        guard: None,
+        body: Expr::Break { label: None, value: None, span: kw.span },
+        span: kw.span,
+    };
+    let turn = Expr::Match { scrutinee: Box::new(scrutinee), arms: vec![found, miss], form: MatchForm::WhileLet, span };
+    Block { stmts: Vec::new(), tail: Some(Box::new(turn)), span }
+}
+
+/// `operand?`, its `?` at `mark`, as the match it means: see `MatchForm::Question`. No source can
+/// write a `$`, so `$v` hides no name of the program's.
+#[inline(never)]
+fn question(operand: Expr, mark: Span) -> Expr {
+    let span = operand.span().merge(mark);
+    let arm = |variant: &str, at: Span, field: Option<Pattern>, body: Expr| MatchArm {
+        pattern: Pattern {
+            kind: PatternKind::Variant {
+                ty: OPTION.to_string(),
+                ty_span: at,
+                variant: variant.to_string(),
+                variant_span: at,
+                fields: field.map(|f| vec![f]),
+            },
+            span: at,
+        },
+        guard: None,
+        body,
+        span: at,
+    };
+    let value = "$v".to_string();
+    let bound = Pattern { kind: PatternKind::Binding(value.clone()), span };
+    let none = Expr::Qualified {
+        ty: OPTION.to_string(),
+        ty_span: mark,
+        variant: "None".to_string(),
+        variant_span: mark,
+        span: mark,
+    };
+    let leave = Expr::Return { value: Some(Box::new(none)), span: mark };
+    let arms = vec![arm("Some", span, Some(bound), Expr::Var { name: value, span }), arm("None", mark, None, leave)];
+    Expr::Match { scrutinee: Box::new(operand), arms, form: MatchForm::Question(mark), span }
 }
 
 /// A fault's message: a string literal, and nothing computed, so that saying what went wrong costs
@@ -2478,6 +2948,32 @@ fn infix_op(kind: TokenKind) -> Option<(BinOp, u8)> {
         TokenKind::AndAnd => (BinOp::And, 2),
         _ => return None,
     })
+}
+
+/// True for a token that closes a group, or the file: no statement starts there.
+fn ends_group(kind: TokenKind) -> bool {
+    matches!(kind, TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace | TokenKind::Eof)
+}
+
+/// Why `target = …` is refused, `target` being no bare variable or field path.
+fn why_not_assigned(target: &Expr) -> &'static str {
+    let braces = "put an assignment here in braces, as `{ x = 1; }`";
+    let (mut root, mut inside, mut part) = (target, None, false);
+    loop {
+        match root {
+            Expr::Return { value: Some(value), .. } => (root, inside) = (value, Some(braces)),
+            // A `break` may have no value to take, and in braces the assignment would be one.
+            Expr::Break { value: Some(value), .. } => {
+                (root, inside) = (value, Some("put an assignment here before the `break`, as `{ x = 1; break; }`"));
+            }
+            Expr::Lambda { body, .. } => (root, inside) = (body, Some(braces)),
+            Expr::Field { recv, .. } => root = recv,
+            Expr::Project { recv, .. } => (root, part) = (recv, true),
+            Expr::Var { .. } if part => return "a tuple part cannot be assigned",
+            Expr::Var { .. } => return inside.unwrap_or("an assignment takes no parentheses around its target"),
+            _ => return "only a variable or a field of one can be assigned",
+        }
+    }
 }
 
 /// Whether the token after a name makes the statement an assignment: `=` or a compound `op=`.
@@ -3613,9 +4109,17 @@ mod tests {
         // A `break` ends at whatever cannot start its value.
         let Expr::Tuple { items, .. } = &expr("(break, 2)") else { panic!() };
         assert!(matches!(items[0], Expr::Break { value: None, .. }));
-        // Where a `{` would open a body, a bare `break` takes no block as its value.
-        let (p, ds) = parse("loop { if break { } }");
-        assert!(p.is_some() && ds.is_empty(), "{ds:?}");
+        // Where a `{` would open a body, a bare exit takes no block as its value.
+        for exit in ["break", "break 'a", "continue", "continue 'a", "return"] {
+            for head in ["if", "while", "for x in", "match"] {
+                let src = format!("'a: loop {{ {head} {exit} {{ {} }} }}", if head == "match" { "_ => 1" } else { "" });
+                let (p, ds) = parse(&src);
+                assert!(p.is_some() && ds.is_empty(), "{src}: {ds:?}");
+            }
+        }
+        // A closure's body stands in no head.
+        let (_, ds) = parse("loop { if || continue { } }");
+        assert_eq!(ds.first().map(|d| d.message.as_str()), Some("`continue` takes no value"), "{ds:?}");
         // A guard's bare exit ends at the arm's `=>`.
         for src in ["match o { n if n > 3 || break => n, _ => 0 }", "match o { n if return => n }"] {
             let (p, ds) = parse(src);
