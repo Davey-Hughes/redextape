@@ -62846,3 +62846,90 @@ The names that still clash are in the entry above.
 
 Splitting by a string, `ends_with`, `trim_start`, `trim_end`, `replace`, slicing, `contains` on strings, sorting
 `Char`s, and the same methods for rxC and rxML.
+
+#### A `let` OF A CALL HAS ONE TYPE, CHECKING READS EACH TYPE IN SCOPE ONCE, AND A LONG MATCH CHECKS (2026-12-24 to 2026-12-27 UTC, branch `generalize-only-values`, branched from `main` at `57c7fdd7` (#376), rebased onto `a32f9302` (#378) and then `360e6121` (#379))
+
+Four external patches to the type checker, then the fixes of six reviews.
+
+##### WHAT A PERSON SEES
+
+- **In redextape, `let h = compose(id, id); (h(1), h(true))` is a type error at `h(true)`.** A `let` works at several
+  types only if its value is written out: a closure, a literal other than a number, a name, an enum variant, a list,
+  tuple or struct of those, a part of one, or a block of them. On `main` any `let` did, and a call could give back a
+  closure over a `let mut` that then held values of two types. Such a program passed the checker, stopped on a type
+  error in the interpreter and gave a wrong number on the machines and in native code.
+- **The error says why, and the way round it:** "the `let` of `h` gives it one type: to use it at several types, write
+  `let h = || …;` and `h()` at each use, which works it out again each time".
+- **The rule changes nothing in rxML or rxC.** rxML has no assignment, and every rxC variable has a written type.
+- **A flat `match` or `switch` of about 450 literals or more checks.** It was "too complex to check". Each backend's
+  limit on nesting still stands: the interpreter stops when it has to try about 700 arms, the machines and native code
+  refuse a `match` past about 580, or sooner for a machine as built (200 arms on the binary one, 500 on the symbolic
+  one), and λ one past about 700. As before, λ doesn't finish one that has to try a few hundred arms: 200 end within its
+  5,000,000 steps and 250 don't.
+- **λ runs past some faults in values that nothing reads,** where a `let` of a call leaves the type open. It also stops
+  at a few that it used to run past.
+- **Large programs check in less time.** 4,000 one-line functions take 4.6 billion instructions where they took 34.6,
+  and 8,000 `let`s 2.5 where they took 106.5.
+
+##### DECISIONS
+
+- **The rule goes by how the value is written, as Standard ML's does,** not by what the call does. `is_syntactic_value`
+  in `typeck.rs` decides it.
+- **A method call is never a value,** a library method's included: `fold`, `unwrap_or` and `Option`'s `map` can give
+  back a closure over a `let mut` that a closure of the program's made.
+- **The error names a closure and not a `fn`.** `fn`s written one after another have one type inside each other's
+  bodies, so `fn id(x) { x } fn h() { id(id) }` is an error where `let h = || id(id);` is not. The guide names both.
+- **The error says it only where a closure mends that use.** The use is tried again with types of its own for what the
+  `let` left open. Nothing is said if that fails too, or if the value or a `let … else` block can leave with
+  `return`, `break`, `continue` or `?`, which would leave only the closure.
+- **The budget for a `match` is still 100,000 steps.** An arm headed by a literal or a variant is compared only with
+  the arms it can meet (`Heads` in `pattern.rs`), and an arm's alternatives are split once, as it joins the others.
+- **The types in scope are read in place.** `Free` keeps the open variables last found in each binding and each waiting
+  site until one of them is bound or a refused `?` retypes one.
+- **λ works out no unread value whose type a `let` of a call left open and a function gives back or takes.** Two
+  narrower rules, that no parameter of the bodies around the value has the type and that no parameter anywhere has it,
+  skip fewer faults. Both take a value that a caller gives through another function's closure over a `let mut` for one
+  that can only fault, and λ gives a wrong answer for such a mistake. Only its refusal of those closures hid it.
+
+##### GATE
+
+- Rebased onto `360e6121`: `scripts/check-scoped.sh origin/main..HEAD`, `scripts/check-all.sh --browser-only`, and the
+  whole Node and Chromium web suite with the wasm packages rebuilt, all pass.
+- At `eb9cbd03`, the scoped check runs 4,729 tests, 4,001 of them in `redextape-core`, the CLI and the language server.
+- Of 78,686 programs, the only ones `main` accepts and the branch refuses are 1,286 of 6,000 generated around this rule
+  and 16 written to break it. No example, demo, test or library function is among them. All 11,937 rxC and rxML
+  programs among them give the same output.
+- On the interpreter, the rxm machine, both Turing machine encodings and Cranelift, none of the 91 `.rxt` programs of a
+  sample of 400 that still check gives a wrong answer. 22 of the 179 that check on `main` do.
+- Before the rebase, of 4,202 errors that name a closure for a plain `let`, all are gone from their place once the
+  closure is written; 27 give way to another error there.
+- 180,000 random matches, before the rebase: none that `main` accepts is refused, none costs more steps, and no answer
+  differs.
+- Of 97,000 generated programs, the interpreter answers 34,047. λ gives the same answer to 31,914 and has
+  no term for the other 2,133, as on `main`, because a closure in them uses a `let mut` from outside itself. λ
+  skips 2,265 faults that `main` finds and finds 44 that `main` skips, all of them faults in the interpreter too.
+- 34,000 more call the methods of #379 in `let`s, closures and parameters. The interpreter answers 6,026 of
+  those that λ has a term for, and λ gives the same answers; one takes more than its 5,000,000 steps, as on `main`. λ
+  skips 253 faults that `main` finds.
+- Each new test fails with the part it covers taken out.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **A long match of ranges, or of literals inside another pattern, still runs out of the budget.**
+- **λ skips the fault in `let y = head(e);` after `let e = [].reverse();` where the function gives `e` back,** as
+  wherever a function leaves a type open.
+- **The error says nothing of the `let`** where the name is not itself the thing called, an argument or the value under
+  a written type: `(p.0)(true)`, the branches of an `if`, the items of a list, the end of a function, a second name
+  bound to it, inside a closure in the same call, a part of a pattern that also names the whole, for a call that
+  takes the name twice and needs a closure at both, for a closure called as a method, as in `true.g()`, for `min`,
+  `max` and `contains` on numbers whose type is still open, as in `e.contains('a')` and `1.max(x)`, and for a method
+  of another type, as in `(x.parse_nat(), x.first())`.
+- **A `let` of a refused `?` or of a refused call of a function can get a second error:**
+  `fn f() { let v = 5?; (v == 1, v == true) } f()` and `let r = nope(1); (r == 1, r == true)` have two, and one on
+  `main`. A `let` of a refused method call has one, but for a variable called on itself, as in `let r = g.g();`.
+- **`is_syntactic_value` takes a call of a path, `Option::Some(x)`, for a variant.** If `Type::method(args)` becomes a
+  form of its own, the rule has to ask whether the path names a variant, or a `let` of such a call works at every type
+  again.
+- **A `match` over an enum of thousands of variants with fields is slow to check.** 2,000 variants take about
+  2 s, on `main` too, which then refuses the `match`. The time is a linear search in `Sums::variant`, which is older
+  than this branch.

@@ -949,6 +949,18 @@ fn a_lookup_on_the_result_of_a_question_mark_on_an_unknown_value_is_told() {
     }
 }
 
+/// `f` and `g` are checked together, and a `let` in `f` has read the type of `f` before the `?` is refused. That gives
+/// `f` another type, whose variable the `let` of `h` must find in scope and leave open.
+#[test]
+fn a_function_with_a_refused_question_mark_has_one_type_for_the_functions_beside_it() {
+    let src = "fn f(o: Option<Int>) { o?; let a = 1; g(o); a } \
+               fn g(o: Option<Int>) { let h = || f(o); let n: Int = h(); let s: String = h(); n + s.len().to_int() } \
+               f(Option::None)";
+    let told: Vec<_> = diagnostics(src).into_iter().map(|d| (d.1, d.2)).collect();
+    let mismatch = "type mismatch: expected `String`, found `Int`".to_string();
+    assert_eq!(told, [(gives("Int"), "?".to_string()), (mismatch, "h()".to_string())]);
+}
+
 /// An error that does not rest on what the function gives is still told, and so is what disagrees within the body.
 #[test]
 fn a_refused_question_mark_hides_no_other_error() {

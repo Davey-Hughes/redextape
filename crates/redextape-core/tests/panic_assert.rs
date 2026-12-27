@@ -182,9 +182,109 @@ fn the_unread_parts_and_the_shapeless_values_are_pinned() {
         ("let z: Nat = 0; z * head([])", "head of empty list", Value::Nat(0)),
         ("fn f<T>(xs: List<T>) -> Nat { let y = head(xs); 3 } f([])", "head of empty list", Value::Nat(3)),
         (r#"fn g(n) { if n == 0 { panic("no") } else { |x| x + n } } let h = g(0); 5"#, "no", Value::Int(5)),
+        ("fn f() { let e = [].reverse(); let y = head(e); e } let w = f(); 5", "head of empty list", Value::Int(5)),
+        (
+            "fn f() { let e = [].reverse(); let g = || { let y = head(e); 7 }; let z = g(); e } let w = f(); 5",
+            "head of empty list",
+            Value::Int(5),
+        ),
     ] {
         assert_lambda_skips(src, message, want);
     }
+}
+
+/// A `let` of a call leaves its type open. Where no function around it gives a value of that type back or takes one,
+/// an unread value of it can only fault: λ finds the fault as the others do.
+#[test]
+fn an_unread_fault_of_a_type_a_let_of_a_call_left_open_is_found_on_lambda() {
+    for src in [
+        "fn mk() { [] } let e = mk(); let y = head(e); 5",
+        "fn mk() { [] } let e = mk(); let g = || { let y = head(e); 7 }; let z = g(); 5",
+        "fn f() { let e = [].reverse(); let y = head(e); 5 } f()",
+        "fn f() { let Option::Some(e) = Option::Some([].reverse()) else { panic(\"no\") }; let y = head(e); 5 } f()",
+    ] {
+        match run(src) {
+            Err(RunError::Runtime(e)) => assert_eq!(e.message, "head of empty list", "{src}"),
+            other => panic!("the reference must fault on {src}, got {other:?}"),
+        }
+        let core = desugar(&parse(src).0.unwrap());
+        assert!(matches!(run_lambda(&core, MAX_REDUCTION_STEPS), LambdaRun::HitCap), "λ must fault on {src}");
+    }
+}
+
+/// A caller gives each of these functions, or a closure it gives back, a value of the type a `let` of a call left
+/// open. λ has no shape to walk it by: as a `Nat` it would run the closures here and read each list as empty.
+#[test]
+fn a_callers_value_of_a_type_a_let_left_open_is_not_walked_on_lambda() {
+    let fns = "fn id(x) { x } fn empty() { [] } fn none() { Option::None } let apart = 0;";
+    let never = "|x| { panic(\"walked\"); 0 }";
+    for (src, want) in [
+        (format!("fn f(xs) {{ let o = none(); let y = o.unwrap_or(head(xs)); 7 }} f([{never}])"), Value::Int(7)),
+        (format!("fn f(xs) {{ let e = empty(); let y = head(e.append(xs)); 7 }} f([{never}])"), Value::Int(7)),
+        (
+            format!(
+                "fn f() {{ let h = id(id); let g = |p| {{ let y = h(p); 7 }}; \
+                 let k = |xs| {{ let i = id(id); let y = i(head(xs)); 7 }}; (g, k, h) }} \
+                 let (g, k, h) = f(); g({never}); k([{never}])"
+            ),
+            Value::Int(7),
+        ),
+        (
+            format!(
+                "fn f() {{ let h = id(id); let g = |p| {{ let q = || {{ let y = h(p); 7 }}; q() }}; \
+                 let k = |xs| {{ let q = || {{ let i = id(id); let y = i(head(xs)); 7 }}; q() }}; (g, k, h) }} \
+                 let (g, k, h) = f(); g({never}); k([{never}])"
+            ),
+            Value::Int(7),
+        ),
+        ("fn f(xs) { let e = [].reverse(); let y = e.append(xs); y.len() } f([[1], [2]])".into(), Value::Nat(2)),
+        ("fn f(xs) { let e = empty(); let y = xs.fold(e, |a, x| cons(x, a)); y.len() } f([\"a\", \"b\"])".into(), Value::Nat(2)),
+        (
+            "fn join(a, b) { let start = empty(); let one = start.append(a); let two = one.append(b); two.len() } \
+             join([(1, true)], [(2, false)])"
+                .into(),
+            Value::Nat(2),
+        ),
+        (
+            "fn f(mk) { let e = empty(); let g = || { let y = e.append(mk()); y }; let r = g(); r.len() } f(|| [[1], [2]])"
+                .into(),
+            Value::Nat(2),
+        ),
+        ("let g = |xs| { let e = empty(); let y = e.append(xs); y.len() }; g([[1], [2]])".into(), Value::Nat(2)),
+        ("fn f(xs) { let e = [].flat_map(|x| [x]); let y = e.append(xs); y.len() } f([[1], [2]])".into(), Value::Nat(2)),
+        (
+            format!("fn f(xs) {{ let o = Option::None.map(|x| x); let y = o.unwrap_or(head(xs)); 7 }} f([{never}])"),
+            Value::Int(7),
+        ),
+        (
+            "fn f(xs) { let e = [].sort_by(|a, b| true); let y = xs.fold(e, |a, x| cons(x, a)); y.len() } f([\"a\", \"b\"])"
+                .into(),
+            Value::Nat(2),
+        ),
+        (
+            "fn f(xs) { let e = [].enumerate(); let y = e.append(xs.enumerate()); y.len() } f([[1], [2]])".into(),
+            Value::Nat(2),
+        ),
+    ] {
+        let src = format!("{fns} {src}");
+        assert_eq!(run(&src).map_err(|e| format!("{e:?}")), Ok(want.clone()), "{src}");
+        let core = desugar(&parse(&src).0.unwrap());
+        let LambdaRun::Reduced(nf) = run_lambda(&core, MAX_REDUCTION_STEPS) else { panic!("{src}: λ reduces") };
+        assert_eq!(redextape_core::lambda::decode(&nf, &want), Some(want), "{src}");
+    }
+}
+
+/// The caller's value comes to `get` through `cell`'s `let mut`, and no parameter in `f` has its type. λ refuses such
+/// a closure, so only the shapes show that `y` would not be walked as a `Nat`.
+#[test]
+fn a_callers_value_kept_in_a_let_mut_has_no_shape() {
+    let src = "fn cell() { let mut c = []; (|x| { c = cons(x, c); 0 }, || c) } let apart = 0; \
+               fn f() { let (put, get) = cell(); let read = || { let y = head(get()); 7 }; (put, read) } \
+               let (put, read) = f(); put(true); read()";
+    assert_eq!(run(src).map_err(|e| format!("{e:?}")), Ok(Value::Int(7)));
+    let core = format!("{:?}", desugar(&parse(src).0.unwrap()));
+    let shapes: Vec<&str> = core.split("Demand(").skip(1).filter_map(|d| d.split_once(", ")).map(|(_, s)| s).collect();
+    assert!(!shapes.is_empty() && shapes.iter().all(|s| !s.starts_with("Nat")), "{core}");
 }
 
 /// λ walks the first 64 nodes of a type and hands the rest of the value on. The record is one node and each

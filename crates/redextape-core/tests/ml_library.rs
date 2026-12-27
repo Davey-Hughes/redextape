@@ -302,6 +302,15 @@ fn a_partial_library_application_owes_the_rest_all_at_once() {
     assert_eq!(value(ALL_AT_ONCE, src), Value::Int(6));
 }
 
+/// rxML assigns nothing, so no call can give back a variable to share, and a `let` of one works at every type.
+#[test]
+fn a_let_of_a_call_works_at_every_type_in_both_modes() {
+    let src = "let main = let rev = List.map List.rev in (rev [[1; 2]], rev [[true]])";
+    for options in both_modes() {
+        assert_eq!(errors(options, src), Vec::<String>::new(), "{options:?}");
+    }
+}
+
 #[test]
 fn a_program_naming_a_library_function_records_its_mode() {
     for (currying, curried) in [(Currying::Curried, true), (Currying::AllAtOnce, false)] {

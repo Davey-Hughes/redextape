@@ -152,6 +152,37 @@ A function or closure gives back its last expression, or leaves early with `retu
 call itself, and `fn`s written one after another can call each other. Otherwise, declare a function
 above the code that uses it. A closure can't call itself.
 
+A `fn` works at every type its body allows. So does a name that a `let` with no `mut` gives a value
+written out in full: a closure, a literal, another name, an enum variant, a list, tuple or struct of
+those, a part of one, or a block that only names such values and ends in one. A `let` of anything else,
+such as a call, an `if` or a `match`, has one type, which its uses settle. So does a number: `let n = 5;` is
+an `Int` or a `Nat`, whichever its uses need, and not both. A call can give back a closure that keeps a
+`let mut` of its own, and that variable holds values of one type only.
+
+```rust
+fn counter() {
+    let mut seen = [];
+    |x| { seen = cons(x, seen); seen.len() }
+}
+
+let id = |x| x;
+let empty = [];
+let count = counter();
+(id(1), id(true), cons(1, empty), cons("a", empty), count('a'), count('b'))
+// => (1, true, [1], ["a"], 1, 2)
+```
+
+Here `count(1)` would be a type error, because `count('a')` made `seen` a list of characters. Only how the
+value is written counts, not what the call does: after `fn compose(f, g) { |x| g(f(x)) }`, the program
+`let h = compose(id, id); (h(1), h(true))` is a type error at `h(true)` too. With the call inside a closure,
+`let h = |x| compose(id, id)(x);`, or inside a `fn`, `fn h(x) { compose(id, id)(x) }`, `h` works at both types,
+and each use makes the call again. For a list or any other value, `let e = || [].reverse();` does the same, with
+`e()` at each use. For a name in a pattern, put the whole `let` in the closure:
+`let e = || { let (e, _) = pair(); e };`. The closure is the safer choice: `fn`s written one after another have
+one type inside each other's bodies, unless they declare type parameters.
+
+rxML has no assignment, so a `let` there works at every type its value allows, a call's included.
+
 ### Control flow
 
 `if` is an expression when it has an `else`, and a statement when it doesn't. `while` loops on a
@@ -250,7 +281,7 @@ start with a digit, where Rust takes letters outside ASCII too. A keyword, `_` a
 | `s.split(c)` | the pieces of a string between each character `c`, empty ones kept |
 | `s.starts_with(t)` | whether a string begins with the string `t`; `""` begins every string |
 | `s.trim_ascii()` | a string without the ASCII white space at its two ends |
-| `s.parse_nat()` | the `Nat` a string of decimal digits spells; anything else stops the program |
+| `s.parse_nat()` | the `Nat` a string of decimal digits spells, or the largest `Nat` when they spell a larger number; anything else stops the program |
 | `s.parse_int()` | the `Int` a string spells in decimal digits, with a `-` in front if it's negative; anything else, or a number too large or small, stops the program |
 | `n.to_string()` | an `Int` or a `Nat` in decimal |
 | `a.min(b)`, `a.max(b)` | the smaller or the larger of two `Int`s or two `Nat`s |
@@ -1019,8 +1050,8 @@ interpreter. Two limits stop a run, and no setting raises them:
   often it goes round.
 
 Code that looks flat can nest too. Each element of a list literal, each statement or `fn` in a block or at
-the top level, each number in a chain of `+`, each call in a chain of method calls and each character of a
-string literal is a level. The Turing machine allows
+the top level, each number in a chain of `+`, each call in a chain of method calls, each character of a
+string literal and each arm a `match` tries is a level. The Turing machine allows
 [even fewer of these](../crates/redextape-cli/README.md#a-program-that-nests-too-deep-has-no-lowering), so
 `--backend tm` doesn't help here.
 

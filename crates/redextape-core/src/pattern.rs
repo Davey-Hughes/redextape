@@ -72,6 +72,12 @@ impl PartialEq for SumSig {
 
 impl Eq for SumSig {}
 
+impl std::hash::Hash for SumSig {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.name.hash(state);
+    }
+}
+
 /// A declared `struct` as the checker sees it: its name and its fields' names, in declaration order,
 /// which is the order a witness writes them and each field's slot in Core.
 #[derive(Debug)]
@@ -88,6 +94,12 @@ impl PartialEq for RecordSig {
 }
 
 impl Eq for RecordSig {}
+
+impl std::hash::Hash for RecordSig {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.name.hash(state);
+    }
+}
 
 /// The `enum`s and `struct`s a program declares, by name: what a variant pattern's path and a struct
 /// pattern's name refer to, for every coverage question and for desugar's tags and slots, so they all
@@ -171,7 +183,7 @@ impl Sums {
 }
 
 /// A constructor of a checked type.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Ctor {
     Bool(bool),
     Num(i128),
@@ -193,7 +205,7 @@ pub enum Ctor {
 }
 
 /// Every number from `lo` to `hi`, or every character with a code point there; `lo <= hi`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Interval {
     pub chars: bool,
     pub lo: i128,
@@ -445,12 +457,22 @@ pub fn check(arms: &[(&Pattern, bool)], sums: &Sums) -> Result<Report, Limit> {
     let mut checker = Checker { steps: 0, depth: 0, witness: false };
     let mut report = Report::default();
     let mut rows: Vec<Vec<&Pat>> = Vec::new();
+    let mut heads = Heads::default();
     for (i, (p, guarded)) in lowered.iter().enumerate() {
         let Some(p) = p else { continue };
-        if checker.useful(&rows, &[p])?.is_none() {
+        if !checker.reachable(&rows, &heads, p)? {
             report.unreachable.push(i);
         } else if !guarded {
-            rows.push(vec![p]);
+            // Split here, once: `useful` would split a row again for each alternative of a later arm.
+            let mut pending = vec![p];
+            while let Some(p) = pending.pop() {
+                if let Pat::Or(alternatives) = p {
+                    pending.extend(alternatives.iter().rev());
+                } else {
+                    rows.push(vec![p]);
+                    heads.push(p);
+                }
+            }
         }
     }
     report.missing = checker.missing_pattern(&rows)?;
@@ -493,6 +515,49 @@ fn check_witness_size(witness: &Pat) -> Result<(), Limit> {
 
 static WILD: Pat = Pat::Wild;
 
+/// The rows of a one-column matrix, their alternatives split, by what heads each and numbered in that
+/// order: the rows a constructor heading a new arm can share a value with, found without reading the
+/// others.
+#[derive(Default)]
+struct Heads<'p> {
+    len: usize,
+    /// All but the ranges, each of which can match more than the one constructor it is.
+    ctors: HashMap<&'p Ctor, Vec<(usize, &'p [Pat])>>,
+    ranges: Vec<Interval>,
+    wild: Vec<usize>,
+}
+
+impl<'p> Heads<'p> {
+    fn push(&mut self, p: &'p Pat) {
+        match p {
+            Pat::Ctor(Ctor::Range(range), _) => self.ranges.push(**range),
+            Pat::Ctor(c, fields) => self.ctors.entry(c).or_default().push((self.len, fields)),
+            Pat::Wild => self.wild.push(self.len),
+            Pat::Or(_) => {}
+        }
+        self.len += 1;
+    }
+
+    /// What `specialize` makes of the rows for `c`, which is no range: in their order, but for the ranges that hold
+    /// a number or a character, whose rows have no column left to tell them apart.
+    fn specialize(&self, c: &Ctor) -> Vec<Vec<&'p Pat>> {
+        let same = self.ctors.get(c).map_or(&[][..], Vec::as_slice);
+        let mut wild = self.wild.iter().peekable();
+        let mut out: Vec<Vec<&Pat>> = Vec::with_capacity(same.len() + self.wild.len());
+        for (at, fields) in same {
+            while wild.next_if(|w| *w < at).is_some() {
+                out.push(vec![&WILD; c.arity()]);
+            }
+            out.push(fields.iter().collect());
+        }
+        out.extend(wild.map(|_| vec![&WILD; c.arity()]));
+        if let Some(own) = c.interval() {
+            out.extend(self.ranges.iter().filter(|range| range.holds(own)).map(|_| Vec::new()));
+        }
+        out
+    }
+}
+
 struct Checker {
     steps: usize,
     depth: usize,
@@ -513,6 +578,49 @@ impl Checker {
     fn step(&mut self, n: usize) -> Result<(), Limit> {
         self.steps = self.steps.saturating_add(n);
         if self.steps > MAX_USEFULNESS_STEPS { Err(Limit::TooComplex) } else { Ok(()) }
+    }
+
+    /// Whether `p`, a new arm, matches a value that no row of `rows` does: `useful` of the one column,
+    /// with a constructor asking `heads`, which are `rows`', for the rows it specializes to. It then
+    /// costs a step, those rows and, for a number or a character, one for each range, not every row, so a
+    /// long `match` of literals stays within the budget.
+    fn reachable(&mut self, rows: &[Vec<&Pat>], heads: &Heads<'_>, p: &Pat) -> Result<bool, Limit> {
+        match p {
+            Pat::Wild | Pat::Ctor(Ctor::Range(_), _) => Ok(self.useful(rows, &[p])?.is_some()),
+            _ if rows.is_empty() => Ok(self.useful(rows, &[p])?.is_some()),
+            Pat::Ctor(c, fields) => {
+                self.enter()?;
+                if c.interval().is_some() {
+                    self.step(heads.ranges.len())?;
+                }
+                let q: Vec<&Pat> = fields.iter().collect();
+                let found = self.useful(&heads.specialize(c), &q);
+                self.depth -= 1;
+                Ok(found?.is_some())
+            }
+            Pat::Or(alternatives) => {
+                self.enter()?;
+                let mut found = Ok(false);
+                for alt in alternatives {
+                    found = self.reachable(rows, heads, alt);
+                    if !matches!(found, Ok(false)) {
+                        break;
+                    }
+                }
+                self.depth -= 1;
+                found
+            }
+        }
+    }
+
+    /// One step and one level, as a call of `useful` takes before it reads its rows.
+    fn enter(&mut self) -> Result<(), Limit> {
+        self.step(1)?;
+        if self.depth == MAX_USEFULNESS_DEPTH {
+            return Err(Limit::TooComplex);
+        }
+        self.depth += 1;
+        Ok(())
     }
 
     /// Is there a value `q` matches that no row does? Returns one such value, a pattern per column.
@@ -746,10 +854,11 @@ fn last_uncovered(heads: &[&Ctor], from: i128) -> i128 {
 
 /// The distinct constructors heading `rows`, in the order they first appear.
 fn heads<'p>(rows: &[Vec<&'p Pat>]) -> Vec<&'p Ctor> {
+    let mut seen: HashSet<&Ctor> = HashSet::new();
     let mut heads: Vec<&Ctor> = Vec::new();
     for row in rows {
         if let Pat::Ctor(c, _) = row[0]
-            && !heads.contains(&c)
+            && seen.insert(c)
         {
             heads.push(c);
         }
@@ -1018,6 +1127,51 @@ mod tests {
         let program = crate::parser::parse("let (a, (b, c)) = t; a").0.expect("parses");
         let Stmt::LetPat { pattern, .. } = &program.block.stmts[0] else { panic!() };
         assert_eq!(check_pattern(pattern, &Sums::default()), Ok(None));
+    }
+
+    /// An arm headed by a literal meets only the rows that literal or a `_` heads, so a long flat `match`
+    /// costs steps in proportion to its arms, and its verdicts are a short one's.
+    #[test]
+    fn a_long_match_of_literals_stays_within_the_budget() {
+        let arms: String = (0..5000).map(|n| format!("{n} => 0, ")).collect();
+        assert_eq!(report(&format!("match 0 {{ {arms}_ => 1 }}")), Ok(Report::default()));
+        let repeats = report(&format!("match 0 {{ {arms}7 => 2, 5000 | 8 => 3, 9 | 10 => 4, _ => 1, 11 => 5 }}"));
+        assert_eq!(repeats.expect("checks").unreachable, vec![5000, 5002, 5004]);
+        assert_eq!(missing(&format!("match 0 {{ {arms} }}")).as_deref(), Some("5000"));
+        let chars: String =
+            (0..600u32).filter_map(|n| char::from_u32(0x4e00 + n)).map(|c| format!("'{c}' => 0, ")).collect();
+        assert_eq!(report(&format!("match 'a' {{ {chars}_ => 1 }}")), Ok(Report::default()));
+    }
+
+    /// A range or a `_` asks every earlier arm. Their alternatives are split once and not again for each one a later
+    /// arm has, so this match, which reads each of them many times, stays within the budget.
+    #[test]
+    fn alternatives_before_an_arm_of_many_ranges_are_split_once() {
+        let range = |n: usize| format!("{}..={}", 3 * n, 3 * n + 1);
+        let pairs: String = (0..60).map(|i| format!("{} | {} => 0, ", range(2 * i), range(2 * i + 1))).collect();
+        let many = |i: usize| (0..39).map(|j| range((7 * j + i) % 120)).collect::<Vec<_>>().join(" | ");
+        let later: String = (0..8).map(|i| format!("{} | {} => 1, ", many(i), range(120 + i))).collect();
+        assert_eq!(report(&format!("match 0 {{ {pairs}{later}_ => 2 }}")), Ok(Report::default()));
+    }
+
+    /// A literal after a range is unreachable when the range holds it, though no earlier arm is that literal.
+    #[test]
+    fn a_literal_meets_the_ranges_before_it() {
+        let arms: String = (0..600).map(|n| format!("{n} => 0, ")).collect();
+        let ranges = "600..=699 => 1, 650 => 2, 699 | 700 => 3, 700 => 4, 5..=9 => 5, _ => 6";
+        assert_eq!(report(&format!("match 0 {{ {arms}{ranges} }}")).expect("checks").unreachable, vec![601, 603, 604]);
+        let chars = "match 'a' { 'b'..='d' => 0, 'c' => 1, 'a' | 'b' => 2, 'e' => 3, 'a' => 4, _ => 5 }";
+        assert_eq!(report(chars).expect("checks").unreachable, vec![1, 4]);
+        assert_eq!(report("match 0 { 3 if true => 0, 1..=5 if true => 1, 3 => 2, _ => 3 }"), Ok(Report::default()));
+    }
+
+    /// Each literal is compared with every range before it, so many of both is past the budget.
+    #[test]
+    fn a_literal_is_charged_for_each_range_before_it() {
+        let ranges: String = (0..300).map(|n| format!("{}..={} => 0, ", 1000 + 3 * n, 1001 + 3 * n)).collect();
+        let literals = |n: usize| (0..n).map(|n| format!("{n} => 1, ")).collect::<String>();
+        assert_eq!(report(&format!("match 0 {{ {ranges}{}_ => 2 }}", literals(10))), Ok(Report::default()));
+        assert_eq!(report(&format!("match 0 {{ {ranges}{}_ => 2 }}", literals(400))), Err(Limit::TooComplex));
     }
 
     #[test]

@@ -322,9 +322,16 @@ impl Turn {
 /// crosses every loop of `b` around it, or a `return` outside every fn and closure of `b`. A worklist, like `check`.
 #[must_use]
 pub fn has_exit(b: &Block) -> bool {
-    // The count is of the loops of `b` around the node.
-    let mut work: Vec<(&Expr, u32)> = Vec::new();
-    let mut blocks: Vec<(&Block, u32)> = vec![(b, 0)];
+    any_exit(Vec::new(), vec![(b, 0)])
+}
+
+/// `has_exit` of an expression.
+pub(crate) fn expr_has_exit(e: &Expr) -> bool {
+    any_exit(vec![(e, 0)], Vec::new())
+}
+
+/// `has_exit` of any of `work` and `blocks`, each with how many loops of what is asked about are around it.
+fn any_exit<'a>(mut work: Vec<(&'a Expr, u32)>, mut blocks: Vec<(&'a Block, u32)>) -> bool {
     loop {
         if let Some((b, depth)) = blocks.pop() {
             for s in &b.stmts {

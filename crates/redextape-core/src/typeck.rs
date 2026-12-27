@@ -1,5 +1,6 @@
-//! Hindley–Milner type inference (Algorithm W) over the surface AST. Immutable `let`/`fn`
-//! bindings are generalized; `let mut` bindings stay monomorphic (value restriction).
+//! Hindley–Milner type inference (Algorithm W) over the surface AST. A `fn` and an immutable `let`
+//! of a syntactic value are generalized (the value restriction); a `let mut`, and a `let` of
+//! anything else outside rxML, stay monomorphic.
 
 use crate::ast::{
     BinOp, Block, Expr, FieldInit, MatchArm, MatchForm, Param, Pattern, PatternKind, Program, RangeEnd, RangeValue,
@@ -17,7 +18,7 @@ use crate::ty::{
     HEADER_TYPE_NAMES, MAX_INSTANTIATION_WORK, MAX_TY_DEPTH, Scheme, Ty, TyDef, TyDefKind, TyDefs, TypeVars,
     reserve_type, subst_params,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
@@ -547,7 +548,7 @@ pub(crate) fn fn_schemes(program: &Program) -> (Vec<(String, Scheme)>, Vec<Diagn
     });
     let schemes = env.stack[mark..]
         .iter()
-        .map(|b| (b.name.clone(), Scheme { vars: b.scheme.vars.clone(), ty: inf.resolve(&b.scheme.ty) }))
+        .map(|b| (b.name.to_string(), Scheme { vars: b.scheme.vars.clone(), ty: inf.resolve(&b.scheme.ty) }))
         .collect();
     let mut diags = crate::exits::check(&program.block);
     diags.append(&mut decl_diags);
@@ -570,6 +571,7 @@ struct OperandSite {
     check: bool,
     /// A compound assignment's `+=`, which its message spells so.
     compound: bool,
+    free: Free,
 }
 
 /// An unsuffixed integer literal expression or pattern awaiting final `Int`/`Nat` resolution and
@@ -586,12 +588,14 @@ struct MethodSite {
     span: Span,
     recv: Ty,
     elem_var: u32,
+    free: Free,
 }
 
 /// A range expression or `for` loop whose bound type is still open.
 struct RangeSite {
     span: Span,
     ty: Ty,
+    free: Free,
 }
 
 /// An rxC cast `(int)e` or `(nat)e` whose operand was an open flexible variable.
@@ -600,6 +604,7 @@ struct CastSite {
     operand_span: Span,
     ty: Ty,
     dst: Ty,
+    free: Free,
 }
 
 struct ProjectionSite {
@@ -650,15 +655,51 @@ fn mentions(ty: &Ty, name: &str) -> bool {
     false
 }
 
+/// The variables free in a type a generalization reads again and again, a binding's or a pending site's,
+/// as `Infer::refresh` last found them. The type is priced and read again only once one of them is
+/// bound, or `Infer::rebound` moves: until then it resolves to what it did, so a long program does not
+/// walk every type in scope at every `let`.
+#[derive(Default)]
+struct Free {
+    /// Each variable once, or `None` before the first reading.
+    vars: RefCell<Option<Vec<u32>>>,
+    /// How many variables `Infer::bind` had bound at that reading.
+    at: Cell<usize>,
+}
+
+impl Free {
+    fn is_ground(&self) -> bool {
+        self.vars.borrow().as_ref().is_some_and(Vec::is_empty)
+    }
+}
+
 /// One `let`-scope entry.
 #[derive(Clone)]
 struct Binding {
-    name: String,
+    /// Shared, as the scheme is: every block copies the scope it opens in.
+    name: Rc<str>,
     /// Scopes share immutable schemes so a closure body need not copy the enclosing signatures.
     scheme: Rc<Scheme>,
     mutable: bool,
     /// A diagnostic-only suffix can capture this binding before its siblings finish inference.
     fn_id: Option<u32>,
+    /// Of `scheme.ty`, shared by the copies of this binding in the scopes of one inference run.
+    free: Rc<Free>,
+    /// The variables that a `let` of no syntactic value left open in `scheme.ty`, if a closure around the
+    /// value would have them at any type: for `one_type_name`.
+    left_open: Option<Rc<[u32]>>,
+}
+
+impl Binding {
+    fn new(name: Rc<str>, scheme: Scheme, mutable: bool, fn_id: Option<u32>) -> Self {
+        Binding { name, scheme: Rc::new(scheme), mutable, fn_id, free: Rc::default(), left_open: None }
+    }
+
+    /// Give this copy of the binding another type, which nothing has read yet.
+    fn set_scheme(&mut self, scheme: Scheme) {
+        self.scheme = Rc::new(scheme);
+        self.free = Rc::default();
+    }
 }
 
 /// What `infer_fn_run`'s first pass builds for one `fn` of a run: its parameter, result and whole
@@ -700,11 +741,11 @@ impl TyEnv {
     }
 
     fn insert(&mut self, name: String, scheme: Scheme, mutable: bool) {
-        self.stack.push(Binding { name, scheme: Rc::new(scheme), mutable, fn_id: None });
+        self.stack.push(Binding::new(name.into(), scheme, mutable, None));
     }
 
     fn lookup(&self, name: &str) -> Option<&Binding> {
-        self.stack.iter().rev().find(|b| b.name == name)
+        self.stack.iter().rev().find(|b| &*b.name == name)
     }
 
     /// A cheap scope marker: bindings pushed after this length are dropped by `truncate`.
@@ -804,6 +845,12 @@ struct SettledDeadCode<'a> {
 
 struct Infer<'a> {
     subst: HashMap<u32, Ty>,
+    /// Every variable `subst` binds, in the order `bind` bound them: what has changed since a count of
+    /// them was taken.
+    bound: Vec<u32>,
+    /// The count of `bound` before which no reading of a `Free` holds: `refuse_question` gives variables that are
+    /// bound already another type.
+    rebound: usize,
     next: u32,
     diags: Vec<Diagnostic>,
     depth: u32,
@@ -853,7 +900,7 @@ struct Infer<'a> {
     /// The rigid variables of the `fn` runs being checked, outermost first. `generalize` quantifies
     /// none of them: inside its `fn`, `T` is one type, not any type.
     live_rigid: Vec<u32>,
-    /// Every variable a `generalize` quantified, for `resolve_node_types` to tell an open variable of a
+    /// Every variable a `fn` or a `let` quantified, for `resolve_node_types` to tell an open variable of a
     /// polymorphic binding from one nothing constrains.
     quantified: HashSet<u32>,
     /// The function or closure body being checked, numbered from 1; 0 is the program's top level.
@@ -862,8 +909,10 @@ struct Infer<'a> {
     bodies: u32,
     /// The variables a `let` quantified, each with the `body` the `let` is in. Where a value of that same
     /// body has one in its type, nothing the value was built from has that type, so the value can only
-    /// fault: `let x = head([]);` is `x: forall a. a`. In a closure inside the `let`'s value the variable may
-    /// be a parameter's type, which is open.
+    /// fault: rxML's `let x = List.hd []` is `x: forall a. a`. In a closure inside the `let`'s value the variable
+    /// may be a parameter's type, which is open. One that a `let` left open is not here: a later use can make it
+    /// the type of a value that a caller gives, by a parameter or through a closure over a `let mut`. Nor is one
+    /// quantified only for a refusal, since such a program is never lowered.
     own_vars: HashSet<(u32, u32)>,
     /// The `body` each `TypedSite::Value` was recorded in.
     value_bodies: HashMap<Span, u32>,
@@ -874,6 +923,8 @@ struct Infer<'a> {
     returns: Vec<Returns>,
     /// The loops a `break` in the current fn or closure body may leave, innermost last.
     loops: Vec<LoopTarget>,
+    /// Whether any `Binding::left_open` is set, which few programs have.
+    one_type_lets: bool,
     /// Open `if` tails waiting for the type at this substitution root to become known.
     unit_tails: HashMap<u32, Vec<Span>>,
     /// Tails resolved to a value since the last diagnostic check.
@@ -981,6 +1032,8 @@ impl<'a> Infer<'a> {
         // Prelude schemes quantify over var 0, so start fresh ids above it.
         Infer {
             subst: HashMap::new(),
+            bound: Vec::new(),
+            rebound: 0,
             next: 1,
             diags: Vec::new(),
             depth: 0,
@@ -1015,6 +1068,7 @@ impl<'a> Infer<'a> {
             kept: Rc::default(),
             returns: Vec::new(),
             loops: Vec::new(),
+            one_type_lets: false,
             unit_tails: HashMap::new(),
             value_tails: Vec::new(),
             dead: false,
@@ -1077,6 +1131,10 @@ impl<'a> Infer<'a> {
                 check.quantified.clone_from(&self.quantified);
                 check.kept = Rc::clone(&self.kept);
                 let mut env = clone_env(&code.env);
+                // Each replay is a run of its own, with its own substitution.
+                for binding in &mut env.stack {
+                    binding.free = Rc::default();
+                }
                 let ty = match &code.site {
                     DeadSite::Items(stmts, tail) => check.infer_items(&mut env, stmts, *tail),
                     DeadSite::Arm(arm, scrutinee) => {
@@ -1171,7 +1229,8 @@ impl<'a> Infer<'a> {
                 };
                 let ty = self.resolve(&scheme.ty);
                 self.free_vars(&ty, &mut vars);
-                binding.scheme = Rc::new(Scheme { vars: scheme.vars.clone(), ty });
+                let scheme = Scheme { vars: scheme.vars.clone(), ty };
+                binding.set_scheme(scheme);
             }
             for (_, ty) in &mut env.types {
                 *ty = self.resolve(ty);
@@ -1198,7 +1257,7 @@ impl<'a> Infer<'a> {
 
     fn queue_dead_code(&mut self, env: &TyEnv, refs: crate::desugar::ScopeRefs<'_>, site: DeadSite<'a, usize>) {
         let env = TyEnv {
-            stack: visible_captures(&env.stack, refs.values, |binding| &binding.name),
+            stack: visible_captures(&env.stack, refs.values, |binding| &*binding.name),
             types: visible_captures(&env.types, refs.types, |(name, _)| name),
         };
         for id in env.stack.iter().filter_map(|binding| binding.fn_id) {
@@ -1369,6 +1428,7 @@ impl<'a> Infer<'a> {
             }
         }
         self.subst.insert(v, ty);
+        self.bound.push(v);
     }
 
     fn align_recursive_params(&mut self, a: u32, b: u32) -> bool {
@@ -1490,21 +1550,97 @@ impl<'a> Infer<'a> {
         }
     }
 
-    /// Type variables free in `ty` after resolution. Resolved once, whole: resolving again at each level
-    /// would cost a nested type its size at every level of it.
+    /// Type variables free in `ty` after resolution, each once, in the order the resolved type has them.
     fn free_vars(&self, ty: &Ty, out: &mut Vec<u32>) {
-        vars_in(&self.resolve(ty), out);
+        self.each_free_var(ty, &mut |v| {
+            if !out.contains(&v) {
+                out.push(v);
+            }
+        });
     }
 
-    fn env_free_vars(&self, bindings: &[Binding]) -> Vec<u32> {
+    /// Hand `found` each variable free in `ty` after resolution, in order, as often as it occurs. The type
+    /// is priced once, whole, as `resolve` prices it, and then read in place, not copied.
+    fn each_free_var(&self, ty: &Ty, found: &mut impl FnMut(u32)) {
+        if self.expansion_limit.get().is_some() {
+            return;
+        }
+        let mut left = MAX_INSTANTIATION_WORK;
+        if reserve_type(ty, TypeVars::Inferred(&self.subst), MAX_TYPE_DEPTH as usize, &mut left).is_err() {
+            self.expansion_limit.set(Some(self.current_span));
+            return;
+        }
+        self.walk_free_vars(ty, found);
+    }
+
+    fn walk_free_vars<'t>(&'t self, mut ty: &'t Ty, found: &mut impl FnMut(u32)) {
+        #[cfg(test)]
+        enum_tests::RESOLVED_NODES.with(|n| n.set(n.get() + 1));
+        while let Ty::Var(v) = ty
+            && let Some(next) = self.subst.get(v)
+        {
+            ty = next;
+        }
+        match ty {
+            Ty::Var(v) => found(*v),
+            Ty::List(t) => self.walk_free_vars(t, found),
+            Ty::Fun(ps, r) => {
+                for p in ps {
+                    self.walk_free_vars(p, found);
+                }
+                self.walk_free_vars(r, found);
+            }
+            Ty::Tuple(ps) | Ty::Named(_, ps) => {
+                for p in ps {
+                    self.walk_free_vars(p, found);
+                }
+            }
+            Ty::Nat | Ty::Int | Ty::Bool | Ty::Unit | Ty::Char | Ty::String | Ty::WithDefs(..) => {}
+        }
+    }
+
+    /// Whether none of `vars` is bound, when none was after the first `at` binds.
+    fn unbound_since(&self, vars: &[u32], at: usize) -> bool {
+        vars.is_empty()
+            || match self.bound.get(at..) {
+                Some(new) if new.len() <= 16 => !new.iter().any(|v| vars.contains(v)),
+                _ => !vars.iter().any(|v| self.subst.contains_key(v)),
+            }
+    }
+
+    /// Bring `free` up to date with `ty`, the type it is of: `free_vars` of it, asked again only if this
+    /// is the first reading or a variable the last one found has been bound since.
+    fn refresh(&self, ty: &Ty, free: &Free) {
+        let current = self.expansion_limit.get().is_none()
+            && free.at.get() >= self.rebound
+            && free.vars.borrow().as_ref().is_some_and(|vars| self.unbound_since(vars, free.at.get()));
+        if !current {
+            let mut vars = Vec::new();
+            self.free_vars(ty, &mut vars);
+            *free.vars.borrow_mut() = Some(vars);
+        }
+        free.at.set(self.bound.len());
+    }
+
+    /// `refresh`, then add to `out` each of `wanted` that is free in `ty`.
+    fn wanted_in(&self, ty: &Ty, free: &Free, wanted: &[u32], out: &mut Vec<u32>) {
+        self.refresh(ty, free);
+        if !wanted.is_empty() {
+            out.extend(free.vars.borrow().iter().flatten().filter(|v| wanted.contains(v)));
+        }
+    }
+
+    /// Those of `wanted` that are free in a type of `bindings` and not quantified there.
+    fn env_free_among(&self, bindings: &[Binding], wanted: &[u32]) -> Vec<u32> {
         let mut out = Vec::new();
         for b in bindings {
-            let mut vs = Vec::new();
-            self.free_vars(&b.scheme.ty, &mut vs);
-            for v in vs {
-                if !b.scheme.vars.contains(&v) && !out.contains(&v) {
-                    out.push(v);
-                }
+            if self.expansion_limit.get().is_some() {
+                break;
+            }
+            self.refresh(&b.scheme.ty, &b.free);
+            if !wanted.is_empty() {
+                let free = b.free.vars.borrow();
+                out.extend(free.iter().flatten().filter(|v| wanted.contains(v) && !b.scheme.vars.contains(v)));
             }
         }
         out
@@ -1516,40 +1652,158 @@ impl<'a> Infer<'a> {
     /// quantified: desugar needs one lowering. At a local `let` or provisional function boundary it
     /// stays open; at final `fn` generalization it defaults to `Int` unless an outer binding holds it.
     fn generalize(&mut self, bindings: &[Binding], ty: &Ty, eq_default: EqDefault) -> Scheme {
+        let scheme = self.generalizable(bindings, ty, eq_default);
+        self.quantified.extend(scheme.vars.iter().copied());
+        scheme
+    }
+
+    /// The binding of a name an immutable `let` gives `value` or a part of it, whose type is `ty`. Only a syntactic
+    /// value (`is_syntactic_value`) is generalized. Anything else may have made a mutable variable that a closure in
+    /// its result shares, so its variables stay open and the first use fixes each. One that is open only for a refusal
+    /// (`quiet`) is quantified all the same. rxML assigns nothing, so every `let` of it is generalized. `otherwise` is
+    /// a `let … else`'s `else` block.
+    fn let_binding(
+        &mut self,
+        bindings: &[Binding],
+        name: String,
+        ty: &Ty,
+        value: &Expr,
+        otherwise: Option<&Block>,
+    ) -> Binding {
+        let mut scheme = self.generalizable(bindings, ty, EqDefault::Defer);
+        let mut left_open = None;
+        if self.language == Language::Ml || is_syntactic_value(value) {
+            self.own_vars.extend(scheme.vars.iter().map(|&v| (v, self.body)));
+            self.quantified.extend(scheme.vars.iter().copied());
+        } else {
+            // What only a refusal left open is as unknown at one use as at the next: uses that differ are no error.
+            let (unknown, open): (Vec<_>, Vec<_>) =
+                std::mem::take(&mut scheme.vars).into_iter().partition(|v| self.quiet.contains(v));
+            self.quantified.extend(&unknown);
+            scheme.vars = unknown;
+            // An exit inside a closure would leave only the closure.
+            if !open.is_empty() && !crate::exits::expr_has_exit(value) && !otherwise.is_some_and(crate::exits::has_exit)
+            {
+                left_open = Some(open.into());
+                self.one_type_lets = true;
+            }
+        }
+        Binding { left_open, ..Binding::new(name.into(), scheme, false, None) }
+    }
+
+    /// The name that keeps `callee` and `call`, the type its use asks for, from unifying only because its `let` gave
+    /// it one type: with types of its own for what the `let` left open they would unify. `callee_expr` is what has
+    /// the type `callee`, and `args` are the call's. Asked before `unify`, which can bind some of a call it refuses.
+    fn one_type_name<'e>(
+        &mut self,
+        env: &TyEnv,
+        (callee, call): (&Ty, &Ty),
+        callee_expr: Option<&'e Expr>,
+        args: impl IntoIterator<Item = &'e Expr>,
+    ) -> Option<&'e str> {
+        if !self.one_type_lets {
+            return None;
+        }
+        let args = args.into_iter().enumerate().map(|(i, arg)| (Some(i), arg));
+        let held: Vec<_> = callee_expr
+            .into_iter()
+            .map(|e| (None, e))
+            .chain(args)
+            .filter_map(|(at, e)| {
+                let Expr::Var { name, .. } = e else { return None };
+                let binding = env.lookup(name)?;
+                Some((at, name.as_str(), &binding.scheme.ty, binding.left_open.as_ref()?))
+            })
+            .collect();
+        if held.is_empty() || self.unifiable(callee, call) != Some(false) {
+            return None;
+        }
+        held.into_iter().find_map(|(at, name, ty, left_open)| {
+            let own = left_open.iter().map(|&v| (v, self.fresh())).collect();
+            let ty = subst_vars(ty, &own);
+            let fits = match (at, call) {
+                (None, _) => self.unifiable(&ty, call),
+                (Some(i), Ty::Fun(tys, ret)) => {
+                    let mut tys = tys.clone();
+                    *tys.get_mut(i)? = ty;
+                    self.unifiable(callee, &Ty::Fun(tys, ret.clone()))
+                }
+                _ => None,
+            };
+            (fits == Some(true)).then_some(name)
+        })
+    }
+
+    /// Add to the first error since there were `reported` of them that `name`'s `let` is why, and the way round it. A
+    /// `fn` is not named: it joins the `fn`s next to it, in whose bodies each of them has one type.
+    fn say_one_type(&mut self, reported: usize, name: Option<&str>) {
+        if let (Some(name), Some(first)) = (name, self.diags.get_mut(reported)) {
+            let why = format!(
+                "; the `let` of `{name}` gives it one type: to use it at several types, write `let {name} = || …;` and \
+                 `{name}()` at each use, which works it out again each time"
+            );
+            first.message.push_str(&why);
+        }
+    }
+
+    /// `unify` a function's type with the type its call asks for, and say so where a `let` is why they differ.
+    /// `callee_expr` and `args` are as in `one_type_name`.
+    fn unify_call<'e>(
+        &mut self,
+        env: &TyEnv,
+        (callee, call): (&Ty, &Ty),
+        callee_expr: Option<&'e Expr>,
+        args: impl IntoIterator<Item = &'e Expr>,
+        span: Span,
+    ) {
+        let one_type = self.one_type_name(env, (callee, call), callee_expr, args);
+        let reported = self.diags.len();
+        self.unify(callee, call, span);
+        self.say_one_type(reported, one_type);
+    }
+
+    /// `generalize`, before its variables are recorded as quantified.
+    fn generalizable(&mut self, bindings: &[Binding], ty: &Ty, eq_default: EqDefault) -> Scheme {
         self.settle_projections();
         self.report_value_tails();
-        let mut env_free = self.env_free_vars(bindings);
-        for signature in self.projections.iter().flat_map(|scope| &scope.shared_signatures) {
-            self.free_vars(signature, &mut env_free);
-        }
         let mut ty_free = Vec::new();
         self.free_vars(ty, &mut ty_free);
+        // Only these are asked about below. An `{integer}` variable a `let` leaves open stays as it is
+        // wherever else it occurs, so a `let` of a number asks about none.
+        let deferred = matches!(eq_default, EqDefault::Defer);
+        let mut wanted = ty_free.clone();
+        wanted.retain(|v| !(deferred && self.int_vars.contains(v) && !self.is_rigid(*v)));
+        let mut held = self.env_free_among(bindings, &wanted);
+        for signature in self.projections.iter().flat_map(|scope| &scope.shared_signatures) {
+            self.each_free_var(signature, &mut |v| held.push(v));
+        }
+        if self.expansion_limit.get().is_some() {
+            // A type in scope past the limit ends inference before this one's variables are read.
+            ty_free.clear();
+        }
         // Sibling uses must share these variables until the receiver's shape is known.
-        let mut projection_vars = Vec::new();
         for site in self.projections.iter().flat_map(|scope| &scope.pending) {
-            self.free_vars(&site.recv, &mut projection_vars);
-            self.free_vars(&site.result, &mut projection_vars);
+            self.each_free_var(&site.recv, &mut |v| held.push(v));
+            self.each_free_var(&site.result, &mut |v| held.push(v));
         }
         let mut site_vars = Vec::new();
         for site in &self.operand_pending {
-            self.free_vars(&site.ty, &mut site_vars);
+            self.wanted_in(&site.ty, &site.free, &wanted, &mut site_vars);
         }
         for site in &self.method_pending {
-            self.free_vars(&site.recv, &mut site_vars);
-            if !site_vars.contains(&site.elem_var) {
-                site_vars.push(site.elem_var);
-            }
+            self.wanted_in(&site.recv, &site.free, &wanted, &mut site_vars);
+            site_vars.push(site.elem_var);
         }
         for site in &self.range_pending {
-            self.free_vars(&site.ty, &mut site_vars);
+            self.wanted_in(&site.ty, &site.free, &wanted, &mut site_vars);
         }
         for site in &self.cast_pending {
-            self.free_vars(&site.ty, &mut site_vars);
+            self.wanted_in(&site.ty, &site.free, &wanted, &mut site_vars);
         }
         let mut vars = Vec::new();
         // A parameter of a `fn` still being checked is not quantified though no binding in `env` holds it:
         // `|x: T| x` inside `fn f<T>` is `(T) -> T` for that `T` alone. A rigid one is never bound to `Int`.
-        ty_free.retain(|v| !env_free.contains(v) && !self.live_rigid.contains(v) && !projection_vars.contains(v));
+        ty_free.retain(|v| !held.contains(v) && !self.live_rigid.contains(v));
         for v in ty_free {
             let constrained = site_vars.contains(&v) || self.int_vars.contains(&v);
             if constrained && !self.is_rigid(v) {
@@ -1564,7 +1818,6 @@ impl<'a> Infer<'a> {
         self.settle_ground_method_sites();
         self.settle_ground_range_sites();
         self.settle_ground_cast_sites();
-        self.quantified.extend(vars.iter().copied());
         Scheme { vars, ty: self.resolve(ty) }
     }
 
@@ -1572,9 +1825,8 @@ impl<'a> Infer<'a> {
     fn settle_ground_operand_sites(&mut self) {
         let pending = std::mem::take(&mut self.operand_pending);
         for site in pending {
-            let mut vs = Vec::new();
-            self.free_vars(&site.ty, &mut vs);
-            if vs.is_empty() {
+            self.refresh(&site.ty, &site.free);
+            if site.free.is_ground() {
                 self.settle_operand_site(&site);
             } else {
                 self.operand_pending.push(site);
@@ -1602,10 +1854,9 @@ impl<'a> Infer<'a> {
     fn settle_ground_method_sites(&mut self) {
         let pending = std::mem::take(&mut self.method_pending);
         for site in pending {
-            let recv = self.resolve(&site.recv);
-            let mut vs = Vec::new();
-            self.free_vars(&recv, &mut vs);
-            if vs.is_empty() {
+            self.refresh(&site.recv, &site.free);
+            if site.free.is_ground() {
+                let recv = self.resolve(&site.recv);
                 self.node_types.insert((site.span, TypedSite::Receiver), recv);
             } else {
                 self.method_pending.push(site);
@@ -1634,9 +1885,8 @@ impl<'a> Infer<'a> {
     }
 
     fn push_range_site(&mut self, site: RangeSite) {
-        let mut vs = Vec::new();
-        self.free_vars(&site.ty, &mut vs);
-        if vs.is_empty() {
+        self.refresh(&site.ty, &site.free);
+        if site.free.is_ground() {
             self.node_types.insert((site.span, TypedSite::Range), self.resolve(&site.ty));
         } else {
             self.range_pending.push(site);
@@ -1646,10 +1896,9 @@ impl<'a> Infer<'a> {
     fn settle_ground_range_sites(&mut self) {
         let pending = std::mem::take(&mut self.range_pending);
         for site in pending {
-            let ty = self.resolve(&site.ty);
-            let mut vs = Vec::new();
-            self.free_vars(&ty, &mut vs);
-            if vs.is_empty() {
+            self.refresh(&site.ty, &site.free);
+            if site.free.is_ground() {
+                let ty = self.resolve(&site.ty);
                 self.node_types.insert((site.span, TypedSite::Range), ty);
             } else {
                 self.range_pending.push(site);
@@ -1677,10 +1926,9 @@ impl<'a> Infer<'a> {
     fn settle_ground_cast_sites(&mut self) {
         let pending = std::mem::take(&mut self.cast_pending);
         for site in pending {
-            let ty = self.resolve(&site.ty);
-            let mut vs = Vec::new();
-            self.free_vars(&ty, &mut vs);
-            if vs.is_empty() {
+            self.refresh(&site.ty, &site.free);
+            if site.free.is_ground() {
+                let ty = self.resolve(&site.ty);
                 self.settle_cast_site(&site, ty);
             } else {
                 self.cast_pending.push(site);
@@ -1793,9 +2041,8 @@ impl<'a> Infer<'a> {
 
     /// Wait for, or settle, an operator site whose operands have just been unified.
     fn push_operand_site(&mut self, site: OperandSite) {
-        let mut vs = Vec::new();
-        self.free_vars(&site.ty, &mut vs);
-        if vs.is_empty() {
+        self.refresh(&site.ty, &site.free);
+        if site.free.is_ground() {
             self.settle_operand_site(&site);
         } else {
             self.operand_pending.push(site);
@@ -1961,12 +2208,7 @@ impl<'a> Infer<'a> {
             env.types.truncate(types_mark);
             let fun = Ty::Fun(param_tys.clone(), Box::new(ret.clone()));
             let id = self.fresh_id();
-            env.stack.push(Binding {
-                name: name.clone(),
-                scheme: Rc::new(Scheme::mono(fun.clone())),
-                mutable: false,
-                fn_id: Some(id),
-            });
+            env.stack.push(Binding::new(name.as_str().into(), Scheme::mono(fun.clone()), false, Some(id)));
             sigs.push(Sig { param_tys, ret, ret_refused, fun, declared, id });
         }
         // Keep source order for runs without generic parameters and for duplicate-name recovery.
@@ -2080,7 +2322,7 @@ impl<'a> Infer<'a> {
                     self.ordinary_instances.entry(v).or_insert(OrdinaryInstances { group: origin, vars: Vec::new() });
                 }
             }
-            env.stack[mark + i].scheme = Rc::new(scheme);
+            env.stack[mark + i].set_scheme(scheme);
         }
     }
 
@@ -2116,8 +2358,17 @@ impl<'a> Infer<'a> {
     }
 
     fn finish_fn_run(&mut self, env: &mut TyEnv, fns: &[Stmt], sigs: &[Sig]) {
-        let outer_free =
-            if sigs.iter().any(|sig| !sig.declared.is_empty()) { self.env_free_vars(&env.stack) } else { vec![] };
+        let mut outer_free = Vec::new();
+        if sigs.iter().any(|sig| !sig.declared.is_empty()) {
+            let declared = sigs.iter().flat_map(|sig| &sig.declared);
+            let wanted: Vec<u32> = declared
+                .filter_map(|(_, _, v)| match self.resolve(&Ty::Var(*v)) {
+                    Ty::Var(w) => Some(w),
+                    _ => None,
+                })
+                .collect();
+            outer_free = self.env_free_among(&env.stack, &wanted);
+        }
         let mut escaped = HashSet::new();
         for (stmt, sig) in fns.iter().zip(sigs) {
             let Stmt::Fn { name, .. } = stmt else {
@@ -2909,12 +3160,21 @@ impl<'a> Infer<'a> {
         }
     }
 
-    /// The type `ty` writes, once the value at `at`, of type `vt`, has met it. A `Unit`, which the caller
+    /// The type `ty` writes, once `value`, of type `vt`, has met it. A `Unit`, which the caller
     /// has already reported there as a statement used as a value, is not compared.
-    fn meet_annotation(&mut self, env: &TyEnv, vt: &Ty, ty: &TypeExpr, at: Span) -> Ty {
+    fn meet_annotation(&mut self, env: &TyEnv, vt: &Ty, ty: &TypeExpr, value: &Expr) -> Ty {
         let declared = self.resolve_type(&env.types, ty);
         if self.resolve(vt) != Ty::Unit {
-            self.unify(&declared, vt, at);
+            // Asked as a call that takes the declared type is.
+            let one_type = if self.one_type_lets && matches!(value, Expr::Var { .. }) {
+                let call = |ty: &Ty| Ty::Fun(vec![ty.clone()], Box::new(Ty::Unit));
+                self.one_type_name(env, (&call(&declared), &call(vt)), None, [value])
+            } else {
+                None
+            };
+            let reported = self.diags.len();
+            self.unify(&declared, vt, value.span());
+            self.say_one_type(reported, one_type);
         }
         declared
     }
@@ -2932,18 +3192,17 @@ impl<'a> Infer<'a> {
                 // A statement used as a value is reported once, above, and the annotation then stands
                 // for the value.
                 let vt = match ty {
-                    Some(ty) => self.meet_annotation(env, &vt, ty, value.span()),
+                    Some(ty) => self.meet_annotation(env, &vt, ty, value),
                     None => vt,
                 };
                 self.record_value(value.span(), &vt);
                 self.note_binding(name, &vt, *name_span);
-                let scheme = if *mutable {
-                    Scheme::mono(self.resolve(&vt))
+                if *mutable {
+                    env.insert(name.clone(), Scheme::mono(self.resolve(&vt)), true);
                 } else {
-                    self.generalize(&env.stack, &vt, EqDefault::Defer)
-                };
-                self.own_vars.extend(scheme.vars.iter().map(|&v| (v, self.body)));
-                env.insert(name.clone(), scheme, *mutable);
+                    let binding = self.let_binding(&env.stack, name.clone(), &vt, value, None);
+                    env.stack.push(binding);
+                }
             }
             // `let (a, b) = e` binds each name as `let a = e.0; let b = e.1;` would, generalised the
             // same way, and refuses a name twice in one pattern; `let P { x, y } = e` as `let x = e.x;
@@ -2955,9 +3214,8 @@ impl<'a> Infer<'a> {
                 self.require_value(&vt, value.span());
                 let names = self.infer_irrefutable(pattern, &vt, value.span(), "`let`");
                 for (name, ty, _) in names {
-                    let scheme = self.generalize(&env.stack, &ty, EqDefault::Defer);
-                    self.own_vars.extend(scheme.vars.iter().map(|&v| (v, self.body)));
-                    env.insert(name, scheme, false);
+                    let binding = self.let_binding(&env.stack, name, &ty, value, None);
+                    env.stack.push(binding);
                 }
             }
             // As `LetPat`, for a pattern that may miss. The `else` block is checked before the names bind, and
@@ -2977,9 +3235,8 @@ impl<'a> Infer<'a> {
                     self.error(at, message);
                 }
                 for (name, ty, _) in names {
-                    let scheme = self.generalize(&env.stack, &ty, EqDefault::Defer);
-                    self.own_vars.extend(scheme.vars.iter().map(|&v| (v, self.body)));
-                    env.insert(name, scheme, false);
+                    let binding = self.let_binding(&env.stack, name, &ty, value, Some(else_blk));
+                    env.stack.push(binding);
                 }
             }
             // A lone `fn` is the degenerate case of a run of one; `infer_block_inner` is the
@@ -3154,6 +3411,7 @@ impl<'a> Infer<'a> {
                 ty: u.clone(),
                 check: self.reported() == before,
                 compound,
+                free: Free::default(),
             });
             return result(u);
         }
@@ -3326,7 +3584,14 @@ impl<'a> Infer<'a> {
                     let before = self.reported();
                     self.unify(&lt, &rt, rhs.span());
                     let check = self.reported() == before;
-                    self.push_operand_site(OperandSite { span: *span, op: *op, ty: lt, check, compound: false });
+                    self.push_operand_site(OperandSite {
+                        span: *span,
+                        op: *op,
+                        ty: lt,
+                        check,
+                        compound: false,
+                        free: Free::default(),
+                    });
                     Ty::Bool
                 } else {
                     self.operator_type(*op, (&lt, lhs.span()), (&rt, rhs.span()), *span, false)
@@ -3419,7 +3684,8 @@ impl<'a> Infer<'a> {
                 let ft = self.infer_expr(env, callee);
                 let arg_tys = self.infer_args(env, &ft, Vec::new(), args, *span);
                 let ret = self.fresh();
-                self.unify(&ft, &Ty::Fun(arg_tys, Box::new(ret.clone())), *span);
+                let call = Ty::Fun(arg_tys, Box::new(ret.clone()));
+                self.unify_call(env, (&ft, &call), Some(callee), args, *span);
                 ret
             }
             Expr::Method { recv, name, args, span, .. } => {
@@ -3453,7 +3719,7 @@ impl<'a> Infer<'a> {
             Expr::Annotated { operand, ty, .. } => {
                 let vt = self.infer_expr(env, operand);
                 self.require_value(&vt, operand.span());
-                self.meet_annotation(env, &vt, ty, operand.span())
+                self.meet_annotation(env, &vt, ty, operand)
             }
             Expr::Cast { target, operand, span } => {
                 let t = self.infer_expr(env, operand);
@@ -3477,6 +3743,7 @@ impl<'a> Infer<'a> {
                             operand_span: operand.span(),
                             ty: resolved,
                             dst: dst.clone(),
+                            free: Free::default(),
                         });
                     }
                     other => {
@@ -3618,7 +3885,7 @@ impl<'a> Infer<'a> {
             self.error(span, self.variable_called(name));
             return self.fresh_quiet();
         }
-        self.unify(&fun_ty, &call, span);
+        self.unify_call(env, (&fun_ty, &call), None, std::iter::once(recv).chain(args), span);
         ret
     }
 
@@ -3698,7 +3965,7 @@ impl<'a> Infer<'a> {
         // `sort` takes strings too, so items open only for a refusal are not held to be numbers.
         if name != "sort" || !self.quiet.contains(&elem_var) {
             self.int_vars.insert(elem_var);
-            self.method_pending.push(MethodSite { span, recv: recv_ty.clone(), elem_var });
+            self.method_pending.push(MethodSite { span, recv: recv_ty.clone(), elem_var, free: Free::default() });
         }
         Some(ret)
     }
@@ -3809,7 +4076,7 @@ impl<'a> Infer<'a> {
                 Ty::Int
             }
         };
-        self.push_range_site(RangeSite { span: site, ty: bound.clone() });
+        self.push_range_site(RangeSite { span: site, ty: bound.clone(), free: Free::default() });
         bound
     }
 
@@ -3932,6 +4199,8 @@ impl<'a> Infer<'a> {
             self.subst.insert(v, if held.contains(&v) { result } else { own.clone() });
         }
         self.subst.insert(inferred, own);
+        self.bound.push(inferred);
+        self.rebound = self.bound.len();
     }
 
     /// Put `result` where the parameters of the current body, or of one around it, hold its result: as `inferred`, the
@@ -3994,7 +4263,7 @@ impl<'a> Infer<'a> {
     fn can_defer_projection(&self, env: &TyEnv, recv: u32) -> bool {
         let Some(scope) = self.projections.last() else { return false };
         if let Some(mark) = scope.early_env_mark
-            && self.env_free_vars(&env.stack[..mark]).contains(&recv)
+            && self.env_free_among(&env.stack[..mark], &[recv]).contains(&recv)
         {
             return true;
         }
@@ -4725,6 +4994,47 @@ fn alias_limit(name: &str) -> String {
     format!("the type alias `{name}` exceeds the type expansion limit")
 }
 
+/// Whether `expr` is a syntactic value: a literal, a name, a closure, a variant, or a list, tuple, record,
+/// field or part built from values, or a block of immutable bindings of values that ends in one. Working one
+/// out calls nothing and declares no `let mut`, so it makes no mutable variable.
+fn is_syntactic_value(expr: &Expr) -> bool {
+    let mut work = vec![expr];
+    while let Some(expr) = work.pop() {
+        match expr {
+            Expr::Nat { .. }
+            | Expr::IntConst { .. }
+            | Expr::Bool { .. }
+            | Expr::Char { .. }
+            | Expr::Str { .. }
+            | Expr::Var { .. }
+            | Expr::Lambda { .. }
+            | Expr::Qualified { .. } => {}
+            Expr::Neg { operand, .. } if matches!(operand.as_ref(), Expr::Nat { .. }) => {}
+            Expr::List { items, .. } | Expr::Tuple { items, .. } => work.extend(items),
+            Expr::Cons { head, tail, .. } => work.extend([head.as_ref(), tail.as_ref()]),
+            Expr::Call { callee, args, .. } if matches!(callee.as_ref(), Expr::Qualified { .. }) => work.extend(args),
+            Expr::Project { recv, .. } | Expr::Field { recv, .. } => work.push(recv),
+            Expr::RecordLit { fields, base, .. } => {
+                work.extend(fields.iter().map(|f| &f.value));
+                work.extend(base.as_deref());
+            }
+            Expr::Block { block, .. } => {
+                let Some(tail) = block.tail.as_deref() else { return false };
+                for stmt in &block.stmts {
+                    match stmt {
+                        Stmt::Let { mutable: false, value, .. } | Stmt::LetPat { value, .. } => work.push(value),
+                        Stmt::Fn { .. } => {}
+                        _ => return false,
+                    }
+                }
+                work.push(tail);
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
 fn clone_env(env: &TyEnv) -> TyEnv {
     TyEnv { stack: env.stack.clone(), types: env.types.clone() }
 }
@@ -4908,6 +5218,251 @@ mod tests {
     fn fn_bindings_are_let_polymorphic() {
         // `id` is used at both Bool and Int — only sound if generalized at the `fn` binding.
         assert_ok("fn id(x) { x } if id(true) { id(1) } else { id(2) }");
+    }
+
+    /// A call or a block can declare a `let mut` that the closure it gives back keeps, so its `let` is not
+    /// generalized: each open type is fixed by the first use, and a second use at another type is refused.
+    #[test]
+    fn only_a_let_of_a_syntactic_value_is_generalized() {
+        let mk = "fn mk() { let mut cell = []; |x| { let old = cell; cell = cons(x, cell); old } }";
+        let mismatch = "type mismatch: expected `List<{integer}>`, found `{integer}`";
+        assert_err(&format!("{mk} let f = mk(); let a = f([1, 2, 3]); let xs: List<Int> = f(0); xs"), mismatch);
+        let block = "let f = { let mut cell = []; |x| { let old = cell; cell = cons(x, cell); old } };";
+        assert_err(&format!("{block} let a = f([1]); let xs: List<Int> = f(0); xs"), mismatch);
+        let param = "fn mk(cell) { |x| { let old = cell; cell = cons(x, cell); old } } let f = mk([]);";
+        assert_err(&format!("{param} let a = f(true); f(1)"), "type mismatch: expected `Bool`, found `{integer}`");
+        let pair = "fn mk() { let mut cell = []; (|x| { cell = cons(x, cell); 0 }, || cell) } let (put, get) = mk();";
+        assert_err(&format!("{pair} put(true); let xs: List<Int> = get(); xs"), "type mismatch");
+        assert_eq!(shown(&format!("{mk} let f = mk(); f(true)")).as_deref(), Ok("List<Bool>"));
+        // A closure, an empty list and a tuple or block of them are values, used at any type.
+        assert_ok("let id = |x| x; let e = []; (id(1), id(true), cons(1, e), cons(true, e))");
+        assert_ok(
+            "let (id, e) = (|x| x, []); let p = (id, e); ((p.0)(1), (p.0)(true), cons(id(1), e), cons(true, p.1))",
+        );
+        assert_ok("let id = { let same = |x| x; same }; (id(1), id(true))");
+        assert_ok("let (id, n) = (|x| x, -1); (id(n), id(true))");
+        // A `fn` is a function and not what a call gave back, so its body can be anything.
+        assert_ok("fn g(xs) { xs.map(|x| x) } (g([1]), g([true]))");
+    }
+
+    /// The names of one pattern can be closures over one mutable variable, so they share their open types, in a
+    /// `let … else` as in a `let`.
+    #[test]
+    fn the_names_a_let_binds_to_a_call_share_its_open_types() {
+        let mk = "fn mk() { let mut cell = []; Option::Some((|x| { cell = cons(x, cell); 0 }, || cell)) }";
+        let bind = "let Option::Some((put, get)) = mk() else { panic(\"no\") };";
+        assert_err(&format!("{mk} {bind} put(true); let xs: List<Int> = get(); xs"), "type mismatch");
+        assert_eq!(shown(&format!("{mk} {bind} put(true); get()")).as_deref(), Ok("List<Bool>"));
+        let twice = "let Option::Some(f) = Option::Some(mk()) else { panic(\"no\") }; f(1); f(true)";
+        assert_err(&format!("fn mk() {{ |x| x }} {twice}"), "type mismatch: expected `{integer}`, found `Bool`");
+    }
+
+    /// Each form that gives the program one of two values, or works one out, is typed as a call is.
+    #[test]
+    fn a_let_of_a_form_that_picks_or_works_out_its_value_has_one_type() {
+        for value in [
+            "if true { |x| x } else { |x| x }",
+            "match 1 { 1 => |x| x, _ => |x| x }",
+            "loop { break |x| x; }",
+            "{ let mut n = 0; |x| { n += 1; x } }",
+            "{ let mk = || |x| x; let f = mk(); f }",
+            "(mk(), 1).0",
+            "Option::Some(|x| x).unwrap_or(|x| x)",
+        ] {
+            let src = format!("fn mk() {{ |x| x }} let f = {value}; (f(1), f(true))");
+            assert_err(&src, "type mismatch: expected `{integer}`, found `Bool`");
+        }
+    }
+
+    /// A method call runs a `fn` or a library function, so it can give back a closure over a `let mut` however its
+    /// receiver and arguments are written. At several types, the first use would store a `Bool` that the second reads
+    /// as an `Int`.
+    #[test]
+    fn a_let_of_a_method_call_has_one_type() {
+        let cell = "{ let mut seen = []; |x| { let old = seen; seen = [x]; old } }";
+        let none = "else { panic(\"none\") }";
+        for bind in [
+            format!("fn cell(n) {cell} let zero = 0; let put = zero.cell();"),
+            format!("let put = [0].fold(|x| [], |_, _| {cell});"),
+            format!("let put = Option::None.unwrap_or({cell});"),
+            format!("let puts = [0].map(|_| {cell}); let [put, ..] = puts {none};"),
+            format!("let Option::Some(put) = Option::Some(0).map(|_| {cell}) {none};"),
+            format!("let [put, ..] = [0].flat_map(|_| [{cell}]) {none};"),
+            format!("let [put, ..] = [{cell}].sort_by(|a, b| true) {none};"),
+            format!("let [(_, put), ..] = [{cell}].enumerate() {none};"),
+            // Inside a value.
+            format!("let Option::Some(put) = Option::Some([0].fold(|x| [], |_, _| {cell})) {none};"),
+            format!("let (put, n) = ([0].fold(|x| [], |_, _| {cell}), 0);"),
+        ] {
+            let src = format!("{bind} let first = put(true); match put(5) {{ [n, ..] => n + 1, [] => 0 }}");
+            assert_err(&src, "type mismatch: expected `Bool`, found `{integer}`");
+        }
+        // A closure that makes the call is a value.
+        assert_ok("let map = |xs, f| xs.map(f); (map([1], |x| x + 1), map([true], |x| !x))");
+    }
+
+    /// Nothing is known of what a refused method call gives, so no use of it is held to another.
+    #[test]
+    fn a_let_of_a_refused_method_call_has_no_type_for_its_uses_to_share() {
+        for (src, message, at) in [
+            ("let r = 5.nosuch(); (r.append([1]), r.append([true]))", "unbound variable `nosuch`", "5.nosuch()"),
+            ("fn f(x) { x.nosuch() } let r = f(1); (r == 1, r == true)", "unbound variable `nosuch`", "x.nosuch()"),
+            (
+                "let (r, n) = (\"a\".len(1), 0); let a: Int = r; let b: Bool = r; n",
+                "this function takes 1 argument(s) but 2 were supplied",
+                "\"a\".len(1)",
+            ),
+        ] {
+            assert_eq!(only_error(src), (message.to_string(), at), "{src}");
+        }
+    }
+
+    /// The second use is where the mismatch is, and nothing there says that the `let` is why.
+    #[test]
+    fn a_second_type_for_a_let_of_a_call_says_why_and_the_way_round() {
+        let fns = "fn id(x) { x } fn compose(f, g) { |x| g(f(x)) } fn empty() { [] } fn two(f, g) { (f(1), g(true)) }";
+        let why = |name| {
+            format!(
+                "; the `let` of `{name}` gives it one type: to use it at several types, write `let {name} = || …;` and \
+                 `{name}()` at each use, which works it out again each time"
+            )
+        };
+        let bool_for_int = "type mismatch: expected `{integer}`, found `Bool`";
+        // What the `let` gives, two uses of it, the same uses of a closure that gives it, and the error.
+        for (name, value, uses, given, message) in [
+            ("h", "compose(id, id)", "(h(1), h(true))", "(h()(1), h()(true))", bool_for_int),
+            (
+                "h",
+                "id(id)",
+                "([1].map(h), [true].map(h))",
+                "([1].map(h()), [true].map(h()))",
+                "type mismatch: expected `Bool`, found `{integer}`",
+            ),
+            ("h", "id(id)", "two(h, h)", "two(h(), h())", "type mismatch: expected `Bool`, found `Int`"),
+            ("h", "id(id)", "h(h)(1)", "h()(h())(1)", "recursive type (occurs check failed)"),
+            (
+                "e",
+                "empty()",
+                "(cons(\"a\", e), cons(3, e))",
+                "(cons(\"a\", e()), cons(3, e()))",
+                "type mismatch: expected `{integer}`, found `String`",
+            ),
+            (
+                "e",
+                "empty()",
+                "{ let a: List<Int> = e; let b: List<Bool> = e; b }",
+                "{ let a: List<Int> = e(); let b: List<Bool> = e(); b }",
+                "type mismatch: expected `Bool`, found `Int`",
+            ),
+            (
+                "e",
+                "empty()",
+                "(e.append([1]), e.append([true]))",
+                "(e().append([1]), e().append([true]))",
+                bool_for_int,
+            ),
+            // A method call as the value, and as the use.
+            (
+                "e",
+                "[].flat_map(|x| [x])",
+                "(cons(\"a\", e), cons(3, e))",
+                "(cons(\"a\", e()), cons(3, e()))",
+                "type mismatch: expected `{integer}`, found `String`",
+            ),
+            (
+                "o",
+                "Option::None.map(|x| x)",
+                "(o.unwrap_or(1), o.unwrap_or(true))",
+                "(o().unwrap_or(1), o().unwrap_or(true))",
+                bool_for_int,
+            ),
+            (
+                "h",
+                "id(|x| [x])",
+                "([1].flat_map(h), [true].flat_map(h))",
+                "([1].flat_map(h()), [true].flat_map(h()))",
+                "type mismatch: expected `Bool`, found `{integer}`",
+            ),
+            // The value uses an outer variable of the same name, which the closure does too.
+            ("id", "id(id)", "(id(1), id(true))", "(id()(1), id()(true))", bool_for_int),
+        ] {
+            assert_err(&format!("{fns} let {name} = {value}; {uses}"), &format!("{message}{}", why(name)));
+            assert_ok(&format!("{fns} let {name} = || {value}; {given}"));
+        }
+        assert_ok(&format!("{fns} let h = |x| compose(id, id)(x); (h(1), h(true))"));
+        let choice = "fn mk() { Option::Some(|x| x) } let Option::Some(f) = mk() else { panic(\"no\") }; f(1); f(true)";
+        assert_err(choice, &format!("{bool_for_int}{}", why("f")));
+        assert_ok(
+            "fn mk() { Option::Some(|x| x) } let f = || { let Option::Some(f) = mk() else { panic(\"no\") }; f }; f()(1); f()(true)",
+        );
+        // Of two mismatches in one call, the first says it.
+        let told = typecheck(&parse("fn pair() { |a, b| (a, b) } let h = pair(); h(1, 2); h(true, true)").0.unwrap());
+        let says: Vec<bool> = told.iter().map(|d| d.message.contains("gives it one type")).collect();
+        assert_eq!(says, [true, false], "{told:?}");
+    }
+
+    /// Advice that would not help is not given.
+    #[test]
+    fn a_mismatch_that_a_closure_would_not_mend_does_not_say_to_write_one() {
+        // The `let` keeps these out of the run of the `fn`s below, inside whose bodies each would have one type.
+        let fns = "fn id(x) { x } fn compose(f, g) { |x| g(f(x)) } fn inc(x) { x + 1 } fn some() { Option::Some(|x| x) } \
+                   let apart = 0;";
+        for src in [
+            // The value settled the type itself.
+            "let h = compose(inc, inc); h(1); h(true)",
+            // The other part of the type is at fault.
+            "fn at(n) { |x, k| if k == n { x } else { x } } let h = at(1); h(1, 2); h(true, true)",
+            // One call that disagrees with itself.
+            "fn pick(f) { |a, b| if true { a } else { b } } let h = pick(1); h(1, true)",
+            "let h = id(id); h(1); h(2, 3)",
+            // Not a `let` of a call.
+            "let mut h = |x| x; h(1); h(true)",
+            "fn f(h) { h(1); h(true) } f(id)",
+            // The type is of a name around the `let`, which a closure would share.
+            "fn f(x) { let h = id(x); h(1); h(true) } f(id)",
+            "let mut cell = []; let e = id(cell); cons(1, e); cons(true, e)",
+            // A `return` or a `?` in a closure would leave only the closure.
+            "fn f(c) { let h = { if c { return 0; } id(id) }; h(1); h(true); 1 } f(true)",
+            "fn f() { let h = compose(some()?, id); h(1); h(true); Option::Some(1) } f()",
+            "fn f() { let Option::Some(h) = some() else { return 0; }; h(1); h(true); 1 } f()",
+        ] {
+            let told = typecheck(&parse(&format!("{fns} {src}")).0.unwrap());
+            let expected = ["type mismatch", "this function takes 1 argument(s) but 2"];
+            assert!(told.iter().any(|d| expected.iter().any(|e| d.message.starts_with(e))), "{src}: {told:?}");
+            assert!(told.iter().all(|d| !d.message.contains("gives it one type")), "{src}: {told:?}");
+        }
+    }
+
+    /// A call anywhere inside a value can have made the variable, so the whole value is not one.
+    #[test]
+    fn a_let_of_a_value_built_from_a_call_has_one_type() {
+        let decls = "struct P<T> { f: T, n: Nat } fn mk() { |x| x }";
+        for (value, f) in [
+            ("[mk()]", "head(v)"),
+            ("(1, mk())", "(v.1)"),
+            ("(1, mk()).1", "v"),
+            ("Option::Some(mk())", "v.unwrap_or(|x| x)"),
+            ("P { f: mk(), n: 1 }", "(v.f)"),
+            ("P { f: mk(), n: 1 }.f", "v"),
+            ("P { n: 2, ..P { f: mk(), n: 1 } }", "(v.f)"),
+            ("{ let (f, n) = (mk(), 1); f }", "v"),
+        ] {
+            let src = |value: &str| format!("{decls} let v = {value}; ({f}(1), {f}(true))");
+            assert_err(&src(value), "type mismatch: expected `{integer}`, found `Bool`");
+            assert_ok(&src(&value.replace("mk()", "|x| x")));
+        }
+    }
+
+    /// Working out one value can bind a type in scope and many others after it. A closure over that name is
+    /// still tied to it, so it is not generalized.
+    #[test]
+    fn a_type_bound_among_many_in_one_statement_is_still_in_scope() {
+        let tail = "let g = || x; (head(g()) + 1, if head(g()) { 1 } else { 2 })";
+        for others in [1, 40] {
+            let lists = "[], ".repeat(others);
+            let src = format!("fn f(x) {{ let a = 1; let y = [x, {lists}]; {tail} }} 0");
+            assert_err(&src, "type mismatch: expected `Bool`, found `{integer}`");
+        }
     }
 
     #[test]
@@ -5101,7 +5656,7 @@ mod tests {
         let ty = inf.infer_block(&TyEnv::new(), &prog.block);
         assert_eq!(inf.dead_code.len(), 1);
         let captures = &inf.dead_code[0].env;
-        assert_eq!(captures.stack.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["value"]);
+        assert_eq!(captures.stack.iter().map(|b| &*b.name).collect::<Vec<_>>(), ["value"]);
         assert_eq!(captures.types.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["U", "V", "W", "T"]);
         assert_eq!(captures.stack[0].scheme.ty, captures.types.last().unwrap().1);
         inf.settle_constraints();
@@ -6099,7 +6654,7 @@ mod enum_tests {
     }
 
     thread_local! {
-        /// How many type nodes `Infer::clone_resolved` has copied on this thread.
+        /// How many type nodes `Infer::clone_resolved` has copied and `Infer::walk_free_vars` read on this thread.
         pub(super) static RESOLVED_NODES: Cell<usize> = const { Cell::new(0) };
     }
 
@@ -6118,6 +6673,27 @@ mod enum_tests {
         };
         let (small, large) = (work(40), work(80));
         assert!(large <= 5 * small, "{small} type nodes resolved at 40 levels, {large} at 80");
+    }
+
+    /// Generalizing a `let` reads the types in scope where they stand, and only those a binding has
+    /// reached since they were last read. Copying each to find its variables would cost a program of `n`
+    /// bindings `n` copies at every one of them, of types as deep as they have grown.
+    #[test]
+    fn a_let_reads_no_type_in_scope_but_its_own_again() {
+        let work = |src: &str| {
+            let program = parse(src).0.unwrap();
+            RESOLVED_NODES.with(|n| n.set(0));
+            assert_eq!(typecheck(&program), Vec::new());
+            RESOLVED_NODES.with(Cell::get)
+        };
+        let flat = |n: usize| work(&(0..n).map(|i| format!("let _x{i} = {i}; ")).collect::<String>());
+        let (small, large) = (flat(200), flat(400));
+        assert!(large <= 2 * small + 16, "{small} type nodes read for 200 bindings, {large} for 400");
+        let nested = |n: usize| {
+            work(&(1..n).fold("let _a0 = 1; ".to_string(), |src, i| format!("{src}let _a{i} = [_a{}]; ", i - 1)))
+        };
+        let (small, large) = (nested(40), nested(80));
+        assert!(large <= 4 * small + 64, "{small} type nodes resolved at 40 levels, {large} at 80");
     }
 
     #[test]
