@@ -2,7 +2,7 @@
 //! kept for classification. What OCaml spells and this subset lacks is lexed far enough to be named in
 //! a diagnostic rather than reported as stray characters.
 
-use crate::diagnostic::Diagnostic;
+use crate::diagnostic::{Diagnostic, LEX_ERRORS, Reported};
 use crate::span::Span;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,7 +162,7 @@ fn keyword(word: &str) -> Option<Keyword> {
 #[must_use]
 pub fn lex(src: &str) -> (Vec<Token>, Vec<Span>, Vec<Diagnostic>) {
     let bytes = src.as_bytes();
-    let (mut toks, mut comments, mut diags) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut toks, mut comments, mut diags) = (Vec::new(), Vec::new(), Reported::default());
     let mut i = 0;
     while i < bytes.len() {
         let c = bytes[i];
@@ -235,12 +235,12 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<Span>, Vec<Diagnostic>) {
         i += len;
     }
     toks.push(Token { kind: TokenKind::Eof, span: Span::new(src.len(), src.len()) });
-    (toks, comments, diags)
+    (toks, comments, diags.finish(src, LEX_ERRORS))
 }
 
 /// The name, constructor or keyword starting at `start`, and where it ends. A capitalized word is a
 /// constructor. A prime is refused, but the word still lexes, so the parser reads on past it.
-fn word(src: &str, start: usize, diags: &mut Vec<Diagnostic>) -> (TokenKind, usize) {
+fn word(src: &str, start: usize, diags: &mut Reported) -> (TokenKind, usize) {
     let bytes = src.as_bytes();
     let mut i = start;
     while i < bytes.len() && (bytes[i] == b'_' || bytes[i].is_ascii_alphanumeric()) {
@@ -283,7 +283,7 @@ fn opens_char(src: &str, start: usize) -> bool {
 
 /// The character or string literal opening at `start`, read with rxML's escapes, and where it ends. A
 /// malformed one is reported and its token still emitted, so the parser reads on without a second error.
-fn literal(src: &str, start: usize, diags: &mut Vec<Diagnostic>) -> (TokenKind, usize) {
+fn literal(src: &str, start: usize, diags: &mut Reported) -> (TokenKind, usize) {
     let scanned = crate::escape::scan_in(src, start, crate::language::Language::Ml);
     let clean = scanned.diags.is_empty();
     diags.extend(scanned.diags);
@@ -301,7 +301,7 @@ fn literal(src: &str, start: usize, diags: &mut Vec<Diagnostic>) -> (TokenKind, 
 /// no token, past a lone quote. A name closed by a second quote, `'ab'`, is a character literal of
 /// several characters, refused as one; a capitalized variable is refused but still lexes as a type
 /// variable, so the parser reads on.
-fn type_variable(src: &str, start: usize, diags: &mut Vec<Diagnostic>) -> (Option<TokenKind>, usize) {
+fn type_variable(src: &str, start: usize, diags: &mut Reported) -> (Option<TokenKind>, usize) {
     let bytes = src.as_bytes();
     let mut i = start + 1;
     while i < bytes.len() && (bytes[i] == b'_' || bytes[i].is_ascii_alphanumeric()) {

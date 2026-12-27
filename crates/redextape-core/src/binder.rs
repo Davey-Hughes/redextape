@@ -791,6 +791,10 @@ impl<'a> Binder<'a> {
             Stmt::Let { name, name_span, span, value, ty, .. } => {
                 self.types(scope, ty.as_ref());
                 work.push(Work::E(value, scope));
+                // A minted `$` name, as in `params`: rxML's `a |> f` binds one over all of `a`.
+                if name.starts_with('$') {
+                    return scope;
+                }
                 self.bind(scope, name.as_str(), *name_span, DefKind::Let, Some(*span))
             }
             Stmt::Assign { target, target_span, path, value, .. } => {
@@ -1290,6 +1294,20 @@ mod tests {
         for &at in &xs[1..] {
             assert_eq!(n.definition_of(n.at(at).expect("an `x`").0), Some(first), "the `x` at {at}");
         }
+    }
+
+    /// rxML's `a |> f` binds `a` to a minted `$arg` name spanning all of `a`, which no source spells:
+    /// it is no definition, and the names inside `a` are still the ones under the cursor.
+    #[test]
+    fn a_pipes_hidden_binding_is_no_definition_and_hides_no_name() {
+        let src = "let double x = x * 2\nlet y = 5\nlet main = (1 + y) |> double\n";
+        let n = nav(Language::Ml, src).expect("within the token cap");
+        let names: Vec<&str> = n.definitions().map(|o| o.name.as_str()).collect();
+        assert_eq!(names, ["double", "x", "y"]);
+        let y = occurrence_at(src, "y", 0);
+        assert_eq!(resolves(&n, occurrence_at(src, "y", 1)), Some((Some(DefKind::Let), y)));
+        let (def, _) = n.at(y).expect("the definition of y");
+        assert_eq!(n.references_to(def).count(), 1);
     }
 
     /// The occurrence whose span starts at the `nth` (from 0) appearance of `needle` in `src`.

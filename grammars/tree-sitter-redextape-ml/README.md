@@ -390,6 +390,8 @@ the payload of a constructor of several fields, `Rect (2, 5 : int * int)`.
 The grammar also takes a unary `-` right before `let`, `fun`, `function`, `if` or `match`. The front end
 refuses one there: parentheses make an operand of an `if`, `-(if b then 1 else 2)`.
 
+It also takes a number of any size, where the lexer refuses one above 18446744073709551615.
+
 **`int`, `nat`, `bool`, `char`, `string` and `list` are names, not keywords**, because the lexer reads them
 that way. They are `@type.builtin` in a type and names everywhere else, so `let list = 1` is a binding.
 `nat list` is a type; `natlist` is a single name.

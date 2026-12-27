@@ -34,7 +34,7 @@ use crate::ast::{
     BinOp, Block, Expr, FieldInit, FieldPat, MatchArm, MatchForm, Param, Pattern, PatternKind, Program, Stmt, TypeExpr,
     TypeExprKind, TypeParam, Variant,
 };
-use crate::diagnostic::Diagnostic;
+use crate::diagnostic::{Diagnostic, PARSE_ERRORS, Reported};
 use crate::language::{Currying, Language, ParseFor};
 use crate::parser::{MAX_PARSE_DEPTH, MAX_TOKENS, MAX_TUPLE_PARTS};
 use crate::span::Span;
@@ -77,7 +77,7 @@ fn parse_items(
         height: 0,
         missing_in: None,
         src,
-        diags: Vec::new(),
+        diags: Reported::default(),
         lowering,
         types: HashSet::new(),
         ctors: HashMap::new(),
@@ -93,7 +93,7 @@ fn parse_items(
     };
     let mut program = p.program();
     program.curried = currying == Currying::Curried && p.lowering.split;
-    diags.extend(p.diags);
+    diags.extend(p.diags.finish(src, PARSE_ERRORS));
     // Only navigation can use a recovered tree, so skip the arity pass before discarding a run parse.
     if currying == Currying::AllAtOnce
         && (purpose == ParseFor::Nav || (clean_lex && diags.is_empty()))
@@ -117,7 +117,7 @@ struct Parser<'a> {
     height: u32,
     missing_in: Option<usize>,
     src: &'a str,
-    diags: Vec<Diagnostic>,
+    diags: Reported,
     lowering: Lowering,
     /// The type names declared so far: a type sees the earlier declarations and its own group only.
     types: HashSet<String>,
@@ -1929,8 +1929,9 @@ impl Parser<'_> {
                 };
                 self.bump();
                 let span = t.span.merge(num.span);
-                if v > i64::MIN.unsigned_abs() {
-                    let digits = self.text(num.span);
+                let digits = self.text(num.span);
+                // Digits past every `nat` are the lexer's error already.
+                if v > i64::MIN.unsigned_abs() && digits.parse::<u64>().is_ok() {
                     return Err(Diagnostic::error(
                         span,
                         format!("integer literal `-{digits}` is out of range for `int`"),

@@ -62654,3 +62654,69 @@ Fixes to the web app from one external set of patches and its review.
   known.
 - **Zooming was not tried in Firefox,** nor a window moved between two screens in any browser.
 - **None of the savings was timed.**
+
+#### `fmt` WRITES `--x`, rxC REFUSES A NUMBER PAST EVERY `nat`, AND A LIST OF CHARACTER OR PARSE ERRORS ENDS (2026-12-24 to 2026-12-27 UTC, branch `formatter-lexers-and-rxml-parser`, branched from `main` at `57c7fdd7` (#376), rebased onto `a1ec0d25` (#377))
+
+Seven external patches to the formatter, the lexers and the rxML parser. Main had fixed one of them in #363 and two in
+#376, and those were left out. The rest was kept, reworked where a rule of #363, #366 or #376 stood in the way.
+
+##### WHAT A PERSON SEES
+
+- **`fmt` writes a negated negation as `--x`**, whether `-(-x)`, `- -x` or `--x` was written. On `main` it wrote
+  `-(-x)`, so a run of 151 `-` or more became text that is nested too deeply to parse.
+- A head, or a `let … else` value, that ends in a negated negation keeps the parentheses that any other `-` there keeps:
+  `if (break --x) {`, `let 1 = (--{ a }) else {`.
+- **rxC refuses a number past 18446744073709551615**, which it read as that number. The message and its place are #363's
+  for `.rxt`. An enumerator or a `case` label with such a number has this message too, where an enumerator or a
+  negative label named a limit of `int`.
+- An enumerator or a `case` label that isn't in decimal digits alone, `case 12u:` or `A = 0x1F`, is one error where it
+  was two. So is an rxML pattern below every number, `-18446744073709551616`.
+- **Each lexer and the rxML parser list 100 errors**, then one line at the end of the file that counts the rest, as the
+  `.rxt`, rxC and `.tm` parsers do. 20,000 lines of one bad character were at least 20,000 errors.
+- In rxML, a `|>` no longer defines `$arg0` over its whole left side, so definition and references work on the names
+  there, hover on a function's name does too, and the outline lists no `$` name.
+
+##### DECISIONS
+
+- **`--x` rather than `- -x`.** It is what rustfmt writes for `- -x`, and `.rxt` has no `--` token. rustfmt leaves
+  `-(-x)` as written, and rustc warns on `--x`. The tree keeps no parentheses, so the printer can't tell the three
+  apart, and only the bare form costs each level the one parse level it cost as written.
+- **The cap on the `.rxt` lexer is applied to its answer, not inside a reading.** Since #376 it may read twice, and
+  takes the first reading's errors as the places where text in single quotes may be meant. Capping those would change
+  tokens.
+- **`Reported` moved from `tm/syntax.rs` to `diagnostic.rs`** and serves the three lexers, the rxML parser and both
+  `.tm` parsers. A lexer counts "character and literal errors", since one file can end in both count lines.
+- **The lexer refuses the number and still gives a token**, so the parser reads on. The rxC and rxML parsers' own checks
+  of a value's bounds leave a number the lexer refused alone.
+- **Three patches of the set landed nothing but one test case.** Main's rules for a braced arm's comma, for exits and
+  closures in a head, and for a `for`'s alternatives held on every program those patches name.
+
+##### GATE
+
+- Rebased onto `a1ec0d25`: `scripts/check-scoped.sh origin/main..HEAD`, `scripts/check-all.sh --browser-only`, and the
+  whole Node and Chromium web suite with the wasm packages rebuilt, all pass.
+- At `22067fa6`, the tests of `redextape-core`, the CLI, the language server and the grammar check pass, 4,008 of them,
+  and so does clippy on all their targets.
+- The 153 `.rxt`, `.rxc` and `.rxml` files format and parse as at `57c7fdd7`. Of 9,500 generated `.rxt` programs, 4,356
+  format otherwise, only where `main` wrote `-(-`. All 9,500 format to text that parses to the same tree and formats
+  again unchanged.
+- An independent review formatted about 175,000 programs at two widths, compared 235,000 with the base, and held 116,965
+  texts with a `--` to the tree-sitter grammar. The one shape that failed to read back is the nesting fault below.
+- Each change of behaviour has a test that failed with it taken out. The first test of the `.rxt` cap did not: its
+  quoted text was in doubt by its label, with no error needed. It now uses `'a: loop { }'`.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **`fmt` can still write text that is nested too deeply.** It puts parentheses around a `return`, a `break` or a
+  closure that is an operand, as in `!return x`, `-|| x` or `1 + return x`. As written each pair costs two of the 300
+  levels, and with the parentheses three. So in a function's body 99 pairs, one inside the other, read back, and 100 to
+  149 do not; inside an `if` there 98 is the last. Signs in front lower that: after 100 `-` it fails from 67 `-return`, after 200 from 33, after 240
+  from 20. `main` fails at the same counts or lower ones. The fix is to print those operands bare, where that reads
+  back.
+- **Three lists still have no limit**: the errors found after parsing, such as type errors and unknown names, warnings
+  such as the one for an unused variable, and the errors of a `.rxm` file. 20,000 bad lines of the first or the last give 20,000 errors. `Reported` would serve `.rxm` as it is.
+- **The `.rxt` and rxC parsers count with fields of their own** where `Reported` would do.
+- **`enum { A = 99999999999999999999999, B }` is two errors**, the second that `B` is past the largest `int`, since a
+  refused value counts on from there.
+- **The `.rxt` tree-sitter grammar joins two statements** where an `if` with no `else` is followed by a line that starts
+  with `-`: it reads a subtraction, and the parser a new statement. The colours are the same.

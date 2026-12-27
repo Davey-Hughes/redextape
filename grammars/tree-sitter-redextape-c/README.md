@@ -338,7 +338,8 @@ binary operator needs parentheses, as `1 + (a ? 2 : 3)`, which the C parser read
 
 **A literal takes the escapes the front end takes and no others**: `\n \t \r \a \b \f \v \\ \' \" \?`.
 An octal, hex or unicode escape, `\0`, or a byte past ASCII is not a `string` or `char` token, so the
-editor shows the error where the front end refuses it.
+editor shows the error where the front end refuses it. A number is a token at any size, where the front end
+refuses one above 18446744073709551615.
 
 **`{` means two things and the grammar keeps them apart where the parser does.** At the start of a
 statement it opens a block; inside an expression it opens a list. An expression statement cannot start

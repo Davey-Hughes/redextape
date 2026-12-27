@@ -5,7 +5,7 @@
 //! escapes, and what is wrong with one is reported here; its token is still emitted, so the parser
 //! reads on.
 
-use crate::diagnostic::Diagnostic;
+use crate::diagnostic::{Diagnostic, LEX_ERRORS, Reported};
 use crate::span::Span;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,7 +143,7 @@ pub(crate) fn lex(src: &str) -> (Vec<Token>, Vec<Span>, Vec<Diagnostic>) {
     let bytes = src.as_bytes();
     let mut toks = Vec::new();
     let mut comments = Vec::new();
-    let mut diags = Vec::new();
+    let mut diags = Reported::default();
     let mut i = 0;
     while let Some(&c) = bytes.get(i) {
         let start = i;
@@ -173,6 +173,7 @@ pub(crate) fn lex(src: &str) -> (Vec<Token>, Vec<Span>, Vec<Diagnostic>) {
             while bytes.get(i).is_some_and(u8::is_ascii_digit) {
                 i += 1;
             }
+            let value = src[start..i].parse::<u64>();
             // A suffix, a hex prefix or a fraction is part of the literal C would read, so it is
             // refused as one rather than lexed as a number followed by a name.
             if bytes.get(i).is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'.') {
@@ -186,9 +187,11 @@ pub(crate) fn lex(src: &str) -> (Vec<Token>, Vec<Span>, Vec<Diagnostic>) {
                     Span::new(start, i),
                     "a number with a leading `0` is octal in C: drop the `0`",
                 ));
+            } else if value.is_err() {
+                let message = format!("`{}` is larger than the largest `nat`, {}", &src[start..i], u64::MAX);
+                diags.push(Diagnostic::error(Span::new(start, i), message));
             }
-            let digits = src[start..i].bytes().take_while(u8::is_ascii_digit).count();
-            Tok::Nat(src[start..start + digits].parse().unwrap_or(u64::MAX))
+            Tok::Nat(value.unwrap_or(u64::MAX))
         } else if c == b'_' || c.is_ascii_alphabetic() {
             while bytes.get(i).is_some_and(|b| *b == b'_' || b.is_ascii_alphanumeric()) {
                 i += 1;
@@ -226,7 +229,7 @@ pub(crate) fn lex(src: &str) -> (Vec<Token>, Vec<Span>, Vec<Diagnostic>) {
         toks.push(Token { kind, span: Span::new(start, i) });
     }
     toks.push(Token { kind: Tok::Eof, span: Span::new(src.len(), src.len()) });
-    (toks, comments, diags)
+    (toks, comments, diags.finish(src, LEX_ERRORS))
 }
 
 /// The operator or delimiter `rest` starts with, and its length: longest first.
@@ -286,6 +289,29 @@ mod tests {
 
     fn kinds(src: &str) -> Vec<Tok> {
         lex(src).0.into_iter().map(|t| t.kind).collect()
+    }
+
+    #[test]
+    fn a_number_past_the_largest_nat_is_reported_once() {
+        let messages = |src: &str| lex(src).2.into_iter().map(|d| d.message).collect::<Vec<_>>();
+        assert!(messages("18446744073709551615").is_empty());
+        assert_eq!(
+            messages("18446744073709551616"),
+            ["`18446744073709551616` is larger than the largest `nat`, 18446744073709551615"]
+        );
+        assert_eq!(messages("99999999999999999999999u"), ["a number is written in decimal digits only"]);
+    }
+
+    #[test]
+    fn the_diagnostic_cap_bounds_the_report_without_bounding_the_lex() {
+        let src = "$ 1\n".repeat(300);
+        let (toks, _, diags) = lex(&src);
+        assert_eq!(toks.len(), 301);
+        assert_eq!(diags.len(), 101);
+        assert_eq!(diags[99], Diagnostic::error(Span::new(396, 397), "unexpected character `$`"));
+        let end = Span::new(src.len(), src.len());
+        assert_eq!(diags[100], Diagnostic::error(end, "200 further character and literal errors not reported"));
+        assert_eq!(lex(&"$ ".repeat(100)).2.len(), 100);
     }
 
     #[test]

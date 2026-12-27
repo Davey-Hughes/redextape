@@ -1256,7 +1256,7 @@ fn a_value_that_ends_in_a_brace_keeps_its_parentheses() {
         ("(-{ a })", true),
         ("(a..{ b })", true),
         ("(return { a })", true),
-        ("-(-{ a })", false),
+        ("-(-{ a })", true),
         ("a * (b + { c })", false),
         ("[{ a }]", false),
         ("f({ a })", false),

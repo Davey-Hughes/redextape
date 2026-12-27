@@ -8,7 +8,7 @@ use std::collections::{HashMap, VecDeque};
 
 use super::parser::type_too_deep;
 use crate::ast::{Stmt, TypeExpr, TypeExprKind};
-use crate::diagnostic::Diagnostic;
+use crate::diagnostic::{Diagnostic, Reported};
 use crate::parser::MAX_PARSE_DEPTH;
 use crate::span::Span;
 use crate::ty::MAX_INSTANTIATION_WORK;
@@ -67,7 +67,7 @@ impl Abbreviations {
     /// `group` as `Stmt::TypeAlias`es, each after those it mentions. A variant or a record in the same
     /// group is no step of a cycle, as its constructors stand between the type and itself, so `mentions` of
     /// one are not followed. A refused abbreviation keeps its name, so that its uses still name a type.
-    pub(super) fn declare(&mut self, mut group: Vec<Abbreviation>, diags: &mut Vec<Diagnostic>) -> Vec<Stmt> {
+    pub(super) fn declare(&mut self, mut group: Vec<Abbreviation>, diags: &mut Reported) -> Vec<Stmt> {
         let at: HashMap<&str, usize> = group.iter().enumerate().map(|(i, a)| (a.name.as_str(), i)).collect();
         let edges: Vec<Vec<usize>> = group
             .iter()
@@ -103,7 +103,7 @@ impl Abbreviations {
     }
 
     /// `price`, and past the parser's depth limit the whole of `ty` is reported and refused.
-    pub(super) fn price_whole(&mut self, ty: &mut TypeExpr, diags: &mut Vec<Diagnostic>) -> Size {
+    pub(super) fn price_whole(&mut self, ty: &mut TypeExpr, diags: &mut Reported) -> Size {
         let size = self.price(ty, diags);
         if size.depth <= MAX_PARSE_DEPTH as usize {
             return size;
@@ -116,7 +116,7 @@ impl Abbreviations {
     /// The size of `ty` with each abbreviation in it written out, whose nodes it takes from what uses may
     /// copy. Past that the use is refused, and reported the first time. Recursive over the written type,
     /// which the parser's `MAX_PARSE_DEPTH` bounds.
-    pub(super) fn price(&mut self, ty: &mut TypeExpr, diags: &mut Vec<Diagnostic>) -> Size {
+    pub(super) fn price(&mut self, ty: &mut TypeExpr, diags: &mut Reported) -> Size {
         match &mut ty.kind {
             TypeExprKind::Infer | TypeExprKind::Refused { .. } => Size::ONE,
             TypeExprKind::Named { name, name_span, args } if args.is_empty() => {

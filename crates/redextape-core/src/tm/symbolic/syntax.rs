@@ -352,8 +352,8 @@ pub fn every_form() -> Machine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::diagnostic::MAX_REPORTED_DIAGNOSTICS;
     use crate::tm::symbolic::machine::one_spelling;
-    use crate::tm::syntax::MAX_REPORTED_DIAGNOSTICS;
     use crate::tm::test_fixtures::every_op;
 
     /// A tape of every role. A new role breaks the match, which is where it joins the list.

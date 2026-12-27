@@ -711,6 +711,9 @@ fn ml_unary_minus_ocaml_precedence_and_patterns() {
     let (bad, diags) = Language::Ml.parse("let main = match x with -9223372036854775809 -> 0 | _ -> 1", ParseFor::Run);
     assert!(bad.is_none());
     assert_eq!(diags[0].message, "integer literal `-9223372036854775809` is out of range for `int`");
+    // The lexer refuses the digits themselves, so the sign adds no second error.
+    let (_, diags) = Language::Ml.parse("let main = match x with -18446744073709551616 -> 0 | _ -> 1", ParseFor::Run);
+    assert_eq!(diags.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), ["this number is too large"]);
 
     let p = program("let f (x : int) : int = -x\nlet main = f 1");
     let Stmt::Let { ty: Some(ret), value: Expr::Lambda { params, .. }, .. } = &p.block.stmts[0] else {
@@ -725,4 +728,28 @@ fn ml_unary_minus_ocaml_precedence_and_patterns() {
         pattern: None,
     };
     assert_eq!(super::display::field_text(&field, &[]), "x : int");
+}
+
+/// The lexer and the parser each keep their first hundred diagnostics and count the rest in one line
+/// at the end, as the redextape and rxC parsers do.
+#[test]
+fn the_diagnostic_cap_bounds_the_lexers_and_the_parsers_reports() {
+    let messages = |src: &str, purpose| {
+        let (program, diags) = Language::Ml.parse(src, purpose);
+        (program, diags.into_iter().map(|d| (d.span.start, d.message)).collect::<Vec<_>>())
+    };
+    let src = format!("{}let main = 1\n", "$\n".repeat(300));
+    let (program, found) = messages(&src, ParseFor::Run);
+    assert!(program.is_none());
+    assert_eq!(found.len(), 101);
+    assert_eq!(found[99], (198, "unexpected `$`: `$` cannot appear in a name".to_string()));
+    assert_eq!(found[100], (src.len(), "200 further character and literal errors not reported".to_string()));
+
+    let src = format!("{}let main = 1\n", "let \n".repeat(300));
+    let (program, found) = messages(&src, ParseFor::Nav);
+    assert_eq!(found.len(), 101);
+    assert_eq!(found[99], (5 * 100, "expected a name, found `let`".to_string()));
+    assert_eq!(found[100], (src.len(), "200 further parse errors not reported".to_string()));
+    // Recovery itself does not stop at the cap: every broken item is still in the tree.
+    assert_eq!(program.expect("a recovered tree").block.stmts.len(), 300);
 }

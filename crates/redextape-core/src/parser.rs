@@ -4533,7 +4533,7 @@ mod enum_tests {
         let (parsed, diags) = parse_full("-(-x)");
         assert!(diags.is_empty(), "{diags:?}");
         let printed = crate::printer::print(&parsed.expect("clean parse"));
-        assert!(!printed.contains("--"), "printed `{printed}` must not form `--`");
+        assert_eq!(printed, "--x\n");
         match &expr(&printed) {
             Expr::Neg { operand, .. } => {
                 assert!(

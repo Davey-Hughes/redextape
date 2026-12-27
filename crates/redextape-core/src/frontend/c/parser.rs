@@ -540,10 +540,7 @@ impl Parser<'_> {
                     // A refused character was reported by the lexer; its enumerator still counts on.
                     self.literal(n).and_then(|chars| chars.first().map(|(c, _)| i64::from(u32::from(*c)))).unwrap_or(0)
                 } else {
-                    self.checked_signed_decimal(minus, n).unwrap_or_else(|d| {
-                        self.record(d);
-                        if minus.is_some() { i64::MIN } else { i64::MAX }
-                    })
+                    self.checked_signed_decimal(minus, n).unwrap_or(if minus.is_some() { i64::MIN } else { i64::MAX })
                 };
                 (value, id.span.merge(n.span))
             } else {
@@ -579,29 +576,30 @@ impl Parser<'_> {
         Ok(EnumBody { tag: tag.map(|t| t.span), items, span: kw.span.merge(close.span) })
     }
 
-    /// The lexer saturates numeric tokens; declaration and label values must fit exactly.
-    fn checked_decimal(&self, token: Token) -> PResult<u64> {
-        let digits = self.text(token.span);
-        digits.parse().map_err(|_| {
-            Diagnostic::error(token.span, format!("`{digits}` is larger than the largest `nat`, {}", u64::MAX))
-        })
+    /// A numeric token's exact value, or `None` for one the lexer refused: its token saturates.
+    fn checked_decimal(&self, token: Token) -> Option<u64> {
+        self.text(token.span).parse().ok()
     }
 
-    /// Signed `i64` bounds check for enumerators and negative `case` labels.
-    fn checked_signed_decimal(&self, minus: Option<Token>, token: Token) -> PResult<i64> {
+    /// Signed `i64` bounds check for enumerators and negative `case` labels. `None` is a value out of
+    /// bounds, reported here, or a number the lexer refused.
+    fn checked_signed_decimal(&mut self, minus: Option<Token>, token: Token) -> Option<i64> {
+        let magnitude = self.checked_decimal(token)?;
         let digits = self.text(token.span);
         let Some(minus) = minus else {
-            return digits.parse().map_err(|_| {
-                Diagnostic::error(token.span, format!("`{digits}` is larger than the largest `int`, {}", i64::MAX))
-            });
+            let value = i64::try_from(magnitude);
+            if value.is_err() {
+                let message = format!("`{digits}` is larger than the largest `int`, {}", i64::MAX);
+                self.record(Diagnostic::error(token.span, message));
+            }
+            return value.ok();
         };
-        match digits.parse::<u64>() {
-            Ok(v) if v <= i64::MIN.unsigned_abs() => Ok(v.cast_signed().wrapping_neg()),
-            _ => Err(Diagnostic::error(
-                minus.span.merge(token.span),
-                format!("`-{digits}` is smaller than the smallest `int`, {}", i64::MIN),
-            )),
+        if magnitude > i64::MIN.unsigned_abs() {
+            let message = format!("`-{digits}` is smaller than the smallest `int`, {}", i64::MIN);
+            self.record(Diagnostic::error(minus.span.merge(token.span), message));
+            return None;
         }
+        Some(magnitude.cast_signed().wrapping_neg())
     }
 
     /// `struct tag { T a; U b, c; };`: one type to each member declaration.
@@ -1593,13 +1591,14 @@ impl Parser<'_> {
                 Ok((i128::from(u32::from(c)), ConstantKind::Char(c), span))
             }
             Ok(Expr::Number { span, .. }) if taken == 1 => {
-                self.checked_decimal(first).map(|n| (i128::from(n), ConstantKind::Number(n), span))
+                let Some(n) = self.checked_decimal(first) else { return LabelKind::Refused };
+                Ok((i128::from(n), ConstantKind::Number(n), span))
             }
             Ok(Expr::Unary { op: UnaryOp::Neg, operand, span })
                 if taken == 2 && matches!(*operand, Expr::Number { .. }) =>
             {
-                let value = self.checked_signed_decimal(Some(first), second);
-                value.map(|n| (i128::from(n), ConstantKind::Negative(n), span))
+                let Some(n) = self.checked_signed_decimal(Some(first), second) else { return LabelKind::Refused };
+                Ok((i128::from(n), ConstantKind::Negative(n), span))
             }
             Ok(Expr::Name { span }) if taken == 1 && self.facts.consts.contains_key(self.text(span)) => {
                 Ok((i128::from(self.facts.consts[self.text(span)].value), ConstantKind::Name, span))

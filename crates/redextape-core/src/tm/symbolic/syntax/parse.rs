@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::diagnostic::{PARSE_ERRORS, Reported};
 use crate::nav::{DefKind, NameIndex};
 use crate::tm::comments::{self, AnchoredComment, TmAnchor, TmDirective, attach};
 use crate::tm::file::Form;
@@ -11,7 +12,7 @@ use crate::tm::symbolic::machine::{Expr, MAX_EXPR_DEPTH, Machine, Part, Pat, Rul
 use crate::tm::symbolic::syntax::{
     ARITHMETIC, FIXED_TAPES, REQUIRED, SYMBOLIC_HEADER_VERSION, SymbolicDocument, operator,
 };
-use crate::tm::syntax::{Reported, StateLine, err, header_position, line_containing, state_line};
+use crate::tm::syntax::{StateLine, err, header_position, line_containing, state_line};
 use crate::tm::{Move, Reg, StateId, reg_str};
 use crate::ty::Ty;
 use crate::{Diagnostic, Span};
@@ -570,7 +571,7 @@ impl<'s> Parser<'s> {
         }
 
         // A type is lacking only where its line is missing or wrong, which is in `wrong` already.
-        let Some(result) = result.filter(|_| wrong.is_empty()) else { return Err(wrong.finish(src)) };
+        let Some(result) = result.filter(|_| wrong.is_empty()) else { return Err(wrong.finish(src, PARSE_ERRORS)) };
         for (part, what) in machine.problems() {
             let line = match part {
                 Part::Whole => None,
@@ -581,7 +582,7 @@ impl<'s> Parser<'s> {
             };
             wrong.push(err(line.unwrap_or(nowhere), what));
         }
-        if wrong.is_empty() { Ok((machine, result)) } else { Err(wrong.finish(src)) }
+        if wrong.is_empty() { Ok((machine, result)) } else { Err(wrong.finish(src, PARSE_ERRORS)) }
     }
 }
 

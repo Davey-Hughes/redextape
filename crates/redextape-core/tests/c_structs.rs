@@ -399,6 +399,31 @@ fn each_refusal_is_worded_and_placed() {
             "18446744073709551616",
         ),
         (
+            "int main() { switch (0) { case 12u: return 1; default: return 0; } }",
+            "a number is written in decimal digits only",
+            "12u",
+            "12u",
+        ),
+        // Past the largest `nat` the lexer reports the number, once, wherever it stands.
+        (
+            "nat main() { return 99999999999999999999999; }",
+            "`99999999999999999999999` is larger than the largest `nat`, 18446744073709551615",
+            "99999999999999999999999",
+            "99999999999999999999999",
+        ),
+        (
+            "enum { A = -99999999999999999999999 }; nat main() { return 0; }",
+            "`99999999999999999999999` is larger than the largest `nat`, 18446744073709551615",
+            "99999999999999999999999",
+            "99999999999999999999999",
+        ),
+        (
+            "int main() { switch (0) { case -99999999999999999999999: return 1; default: return 0; } }",
+            "`99999999999999999999999` is larger than the largest `nat`, 18446744073709551615",
+            "99999999999999999999999",
+            "99999999999999999999999",
+        ),
+        (
             "enum { A = 9223372036854775807, B }; nat main() { return 0; }",
             "`B` would be one past the largest `int`, 9223372036854775807",
             "B }",

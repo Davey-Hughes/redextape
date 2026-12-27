@@ -34,6 +34,49 @@ impl Diagnostic {
     }
 }
 
+/// Diagnostics past which the lexer of each language, the rxML parser and the parser of either form of `.tm` file
+/// only count them, as the redextape and rxC parsers do. In a `.tm` file one wrong `tapes` line is an error on every
+/// rule.
+pub(crate) const MAX_REPORTED_DIAGNOSTICS: usize = 100;
+
+/// What `Reported::finish` calls the errors of a lexer, and those of a parser.
+pub(crate) const LEX_ERRORS: &str = "character and literal errors";
+pub(crate) const PARSE_ERRORS: &str = "parse errors";
+
+/// The diagnostics of one lex or parse. Every one is counted and the first `MAX_REPORTED_DIAGNOSTICS` are kept, so
+/// whether there was any never depends on the cap.
+#[derive(Default)]
+pub(crate) struct Reported {
+    pub(crate) kept: Vec<Diagnostic>,
+    count: usize,
+}
+
+impl Reported {
+    pub(crate) fn push(&mut self, d: Diagnostic) {
+        self.count += 1;
+        if self.count <= MAX_REPORTED_DIAGNOSTICS {
+            self.kept.push(d);
+        }
+    }
+
+    pub(crate) fn extend(&mut self, ds: impl IntoIterator<Item = Diagnostic>) {
+        ds.into_iter().for_each(|d| self.push(d));
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// The diagnostics kept, then one at the end of `src` that counts the rest as `what`.
+    pub(crate) fn finish(mut self, src: &str, what: &str) -> Vec<Diagnostic> {
+        if let Some(n) = self.count.checked_sub(MAX_REPORTED_DIAGNOSTICS).filter(|n| *n > 0) {
+            let end = Span::new(src.len(), src.len());
+            self.kept.push(Diagnostic::error(end, format!("{n} further {what} not reported")));
+        }
+        self.kept
+    }
+}
+
 /// Recover the source spelling of a binder renamed to `name$N` by lowering. Generated names that
 /// start with `$` have no source spelling and are left intact.
 pub(crate) fn source_name(name: &str) -> &str {

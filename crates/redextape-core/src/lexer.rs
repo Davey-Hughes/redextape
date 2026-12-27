@@ -2,7 +2,7 @@
 //! and string literals, loop labels, identifiers, the v1 operator set, and delimiters. Unknown characters
 //! become a `Diagnostic` and are skipped (no token emitted).
 
-use crate::diagnostic::Diagnostic;
+use crate::diagnostic::{Diagnostic, LEX_ERRORS, Reported};
 use crate::span::Span;
 use crate::token::{Comment, Token, TokenKind};
 use std::collections::{BTreeSet, HashSet};
@@ -16,7 +16,12 @@ type Lexed = (Vec<Token>, Vec<Comment>, Vec<Diagnostic>);
 pub fn lex(src: &str) -> Lexed {
     let plain = read(src, None);
     let quoted = QuotedText::after(src, &plain);
-    if quoted.doubts.is_empty() { plain } else { read(src, Some(quoted)) }
+    let (toks, comments, found) = if quoted.doubts.is_empty() { plain } else { read(src, Some(quoted)) };
+    // Capped here and not in `read`: each error of the plain reading is a place that `quoted` doubts, so losing one
+    // would read other tokens there.
+    let mut diags = Reported::default();
+    diags.extend(found);
+    (toks, comments, diags.finish(src, LEX_ERRORS))
 }
 
 fn read<'a>(src: &'a str, mut quoted: Option<QuotedText<'a>>) -> Lexed {
@@ -564,6 +569,32 @@ mod tests {
         assert_eq!(kinds, [TokenKind::Nat(None), TokenKind::Nat(Some(u64::MAX)), TokenKind::Eof]);
         let msg = "`18446744073709551616` is larger than the largest `Nat`, 18446744073709551615";
         assert_eq!(diags, [Diagnostic::error(Span::new(0, 20), msg)]);
+    }
+
+    /// The first hundred are the ones an uncapped lex reports, and every token is still read.
+    #[test]
+    fn the_diagnostic_cap_bounds_the_report_without_bounding_the_lex() {
+        let src = "$ 1\n".repeat(300);
+        let (toks, _, diags) = lex(&src);
+        assert_eq!(toks.len(), 301);
+        assert_eq!(diags.len(), 101);
+        for (i, d) in diags[..100].iter().enumerate() {
+            assert_eq!(*d, Diagnostic::error(Span::new(4 * i, 4 * i + 1), "unexpected character `$`"));
+        }
+        let end = Span::new(src.len(), src.len());
+        assert_eq!(diags[100], Diagnostic::error(end, "200 further character and literal errors not reported"));
+        assert_eq!(lex(&"$ ".repeat(100)).2.len(), 100);
+    }
+
+    /// Text in single quotes is told from a label by the errors around it, which the cap must not hide. Here only
+    /// the lone closing `'` is one: `'a` stands where a loop's label does.
+    #[test]
+    fn text_in_single_quotes_reads_the_same_past_the_diagnostic_cap() {
+        let quoted = "'a: loop { }'";
+        let after = lex(&format!("{}{quoted}", "$\n".repeat(300)));
+        let kinds = |toks: &[Token]| toks.iter().map(|t| t.kind).collect::<Vec<_>>();
+        assert_eq!(kinds(&after.0), kinds(&lex(quoted).0));
+        assert_eq!(after.2.last().unwrap().message, "201 further character and literal errors not reported");
     }
 
     #[test]

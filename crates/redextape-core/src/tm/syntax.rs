@@ -41,7 +41,7 @@
 //!   care about acceptance rather than output.
 
 use crate::analysis::{Classified, TokenClass as C, push_span};
-use crate::diagnostic::Severity;
+use crate::diagnostic::{PARSE_ERRORS, Reported, Severity};
 use crate::nav::{DefKind, NameIndex};
 use crate::tm::build::MAX_TAPES;
 use crate::tm::comments::{self, AnchoredComment, CommentWriter, TmAnchor, TmDirective, attach};
@@ -209,39 +209,6 @@ fn print_tm_inner(
 
 pub(super) fn err(span: Span, message: impl Into<String>) -> Diagnostic {
     Diagnostic { span, severity: Severity::Error, message: message.into() }
-}
-
-/// Diagnostics past which the parser of either form of `.tm` file only counts them, as the `.rxt` parser does: one
-/// wrong `tapes` line is an error on every rule of the file.
-pub(super) const MAX_REPORTED_DIAGNOSTICS: usize = 100;
-
-/// The diagnostics of one parse. Every one is counted and the first `MAX_REPORTED_DIAGNOSTICS` are kept.
-#[derive(Default)]
-pub(super) struct Reported {
-    kept: Vec<Diagnostic>,
-    count: usize,
-}
-
-impl Reported {
-    pub(super) fn push(&mut self, d: Diagnostic) {
-        self.count += 1;
-        if self.count <= MAX_REPORTED_DIAGNOSTICS {
-            self.kept.push(d);
-        }
-    }
-
-    pub(super) fn is_empty(&self) -> bool {
-        self.count == 0
-    }
-
-    /// The diagnostics kept, then one at the end of `src` that counts the rest.
-    pub(super) fn finish(mut self, src: &str) -> Vec<Diagnostic> {
-        if let Some(n) = self.count.checked_sub(MAX_REPORTED_DIAGNOSTICS).filter(|n| *n > 0) {
-            let end = src.len();
-            self.kept.push(err(Span { start: end, end }, format!("{n} further parse errors not reported")));
-        }
-        self.kept
-    }
 }
 
 /// A rule whose `goto` is still a name (resolved after all states are seen), as a slice of the source.
@@ -761,7 +728,12 @@ fn parse_tm_into(src: &str, mut nav: Option<&mut NameIndex>) -> TmDocument {
 
     let Some(tapes) = tapes else {
         diags.push(err(Span { start: 0, end: 0 }, "missing `tapes <n>`"));
-        return TmDocument { machine: None, header: None, comments: Vec::new(), diagnostics: diags.finish(src) };
+        return TmDocument {
+            machine: None,
+            header: None,
+            comments: Vec::new(),
+            diagnostics: diags.finish(src, PARSE_ERRORS),
+        };
     };
 
     let (parsed_header, header_errs) = header.finish(tapes);
@@ -809,7 +781,12 @@ fn parse_tm_into(src: &str, mut nav: Option<&mut NameIndex>) -> TmDocument {
     };
 
     if diags.kept.iter().any(|d| d.severity == Severity::Error) {
-        return TmDocument { machine: None, header: None, comments: Vec::new(), diagnostics: diags.finish(src) };
+        return TmDocument {
+            machine: None,
+            header: None,
+            comments: Vec::new(),
+            diagnostics: diags.finish(src, PARSE_ERRORS),
+        };
     }
 
     let machine = Machine {
@@ -836,12 +813,13 @@ fn parse_tm_into(src: &str, mut nav: Option<&mut NameIndex>) -> TmDocument {
     // Comments ride with a machine or not at all. A document with `machine: None` is never printed,
     // so a partial recovery from a half-parsed file would be a value nothing can be right or wrong
     // about — and it is the shape in which an anchor could name a line the printer never emits.
-    TmDocument { machine: Some(machine), header: parsed_header, comments, diagnostics: diags.finish(src) }
+    TmDocument { machine: Some(machine), header: parsed_header, comments, diagnostics: diags.finish(src, PARSE_ERRORS) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::diagnostic::MAX_REPORTED_DIAGNOSTICS;
     use crate::tm::encoding::Unary;
     use crate::tm::lower_rxm::lower_rxm;
     use crate::tm::lower_tm::lower_tm;

@@ -395,15 +395,11 @@ impl<'a> Printer<'a> {
                 self.out.push('!');
                 self.expr_prec(operand, NOT_BP);
             }
+            // `--x`, which rustfmt makes of `- -x` too: redextape has no `--`, and parentheses would cost
+            // each level of a run two levels of `MAX_PARSE_DEPTH` where the source paid one.
             Expr::Neg { operand, .. } => {
                 self.out.push('-');
-                if matches!(operand.as_ref(), Expr::Neg { .. }) {
-                    self.out.push('(');
-                    self.expr_prec(operand, 0);
-                    self.out.push(')');
-                } else {
-                    self.expr_prec(operand, NOT_BP);
-                }
+                self.expr_prec(operand, NOT_BP);
             }
             Expr::Cast { target, operand, .. } => {
                 self.out.push_str(match target {
@@ -1161,7 +1157,6 @@ fn last_operand(e: &Expr) -> Option<&Expr> {
         Expr::Return { value: Some(value), .. } | Expr::Break { value: Some(value), .. } => (value, 0),
         Expr::Binary { op, rhs, .. } => (rhs, bp_of_op(*op) + 1),
         Expr::Range { end, .. } => (end, bp_of_op(BinOp::Or)),
-        Expr::Neg { operand, .. } if matches!(operand.as_ref(), Expr::Neg { .. }) => return None,
         Expr::Not { operand, .. } | Expr::Neg { operand, .. } => (operand, NOT_BP),
         _ => return None,
     };
@@ -2275,6 +2270,26 @@ mod tests {
             p("if a { 1 } else if b { 2 } else { 3 }"),
             "if a {\n    1\n} else if b {\n    2\n} else {\n    3\n}"
         );
+    }
+
+    /// A run of `-` the parser just accepts prints back within `MAX_PARSE_DEPTH`.
+    #[test]
+    fn a_negated_negation_prints_bare_and_no_deeper_than_written() {
+        assert_eq!(p("-(-x)"), "--x");
+        assert_eq!(p("- -x"), "--x");
+        assert_eq!(p("a - -(-b)"), "a - --b");
+        // A comment between the signs is printed outside the expression, so none splits the run.
+        assert_eq!(f("- // why\n-x"), "--x // why\n");
+        assert_eq!(p("-!-x"), "-!-x");
+        // Before `else` and in a head, what both signs end in is what counts.
+        let src = "let 1 = (--match x {\n    _ => 1,\n}) else {\n    return;\n};\n";
+        assert_eq!(f(src), src);
+        assert_eq!(f("while (|| -(-x)) { }"), "while (|| --x) {\n}\n");
+        // The tail's `parse_binary` takes one level and the literal's atom none.
+        let deepest = format!("{}1", "-".repeat(crate::parser::MAX_PARSE_DEPTH as usize - 1));
+        let printed = f(&deepest);
+        assert_eq!(f(&printed), printed);
+        assert_eq!(unspanned(&printed), unspanned(&deepest));
     }
 
     #[test]
@@ -3415,6 +3430,8 @@ mod tests {
         let src = "match t {\n    (0, 0) => {\n        1\n    },\n    (1, _) | (_, 1) => if true {\n        2\n    } else {\n        3\n    },\n    (_, _) => 4,\n}\n";
         assert_eq!(f(src), src);
         assert_eq!(f(&src.replace('\n', " ")), src);
+        let grouped = "match n {\n    0 => {\n        1\n    },\n    (-3 | 3) | 4 => 2,\n    _ => 3,\n}\n";
+        assert_eq!(f(grouped), grouped);
         // Before any other pattern, the comma goes.
         assert_eq!(f("match t { 0 => { 1 }, _ => 2 }"), "match t {\n    0 => {\n        1\n    }\n    _ => 2,\n}\n");
     }
@@ -3458,7 +3475,7 @@ mod tests {
             "break x.f",
             "return f(x)",
             "break o?",
-            "break -(-x)",
+            "break --1",
             "break x + 1",
             "return x == [x]",
             "break (|| x) + 1",
@@ -3499,6 +3516,7 @@ mod tests {
             "return x",
             "break 1 + x",
             "break !x",
+            "break --x",
             "break 0..x",
             "break O::N",
             "return 1 == O::N",
