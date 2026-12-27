@@ -10,6 +10,7 @@ import { ASM_COPY, type AsmCompiled, type AsmConfig, type AsmState, DEFAULT_ASM_
 import { INTENT_MS } from '../../src/clif-intent'
 import { DEFAULT_ENCODING, EXAMPLES } from '../../src/examples'
 import { mcListingMetrics, splitAsm } from '../../src/mc-view'
+import { PanelStack } from '../../src/panel-stack'
 import type { ClifLoad } from '../../src/protocol'
 import type { McListing, McTarget } from '../../src/types'
 import { type AsmDisplay, DEFAULT_ASM_DISPLAY } from '../../src/workspace'
@@ -464,6 +465,25 @@ describe('AsmPane listing, panels, linking, and marks', () => {
       controlState(true, 'step 0', false, false, false, true),
     )
     expect(host.querySelector('.asm-row.is-next')?.getAttribute('aria-rowindex')).toBe(String(firstRow + 1))
+  })
+})
+
+describe('AsmPane, drawing a frame', () => {
+  // THE ROW IS TOLD AT EVERY DRAW WHETHER IT IS HIDDEN (`MachineRow.setHidden`), and a row that fits itself and
+  // syncs its panel stack each time reads the layout in the middle of every frame of a run.
+  it('asks nothing of its panel stack when the frame hides and shows nothing', async () => {
+    const { pane } = mount()
+    pane.render(sampleState(), CONTROLS)
+    await frames()
+    const sync = vi.spyOn(PanelStack.prototype, 'sync')
+    try {
+      for (let step = 3; step < 8; step += 1) pane.render(sampleState({ step }), CONTROLS)
+      // A FRAME ON, so a `hidden` written again would have reached the stack's observer by now.
+      await frames()
+      expect(sync).not.toHaveBeenCalled()
+    } finally {
+      sync.mockRestore()
+    }
   })
 })
 

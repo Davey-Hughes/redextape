@@ -1,5 +1,5 @@
-import { centredScrollTop, Follow, ownScroll, ROW_HEIGHT } from './state-table'
-import { type VisibleWindow, visibleWindow } from './virtual-list'
+import { centredScrollTop, Follow, ownScroll, ROW_HEIGHT, SCROLL_SLACK } from './state-table'
+import { type ScrollScale, scrollCap, scrollScale, type VisibleWindow, visibleWindow } from './virtual-list'
 
 /** Rows drawn beyond the viewport on each side, so a fast scroll does not show blank space. */
 export const OVERSCAN = 4
@@ -134,10 +134,22 @@ export class VirtualGrid {
   #hold: { frame: number | null; row: number } | null = null
   /** The box's height at the last draw — how its `scroll` handler tells a clamp from a user's scroll. */
   #drawnHeight = 0
-  /** Where the box was scrolled to at the last draw, which a box that is not rendered no longer says. */
+  /** The content position the last draw showed at the top of the box, which a box that is not rendered no longer says. */
   #drawnTop = 0
   /** The row `renumber` keeps in place, and how far its top is from the box's middle, until a draw can write it. */
   #kept: { row: number; offset: number } | null = null
+  /**
+   * Where the last draw, or a capped scroll of the grid's own since, left the box: its `scrollTop`, the content position
+   * at its top, which a capped spacer's `scrollTop` alone gives back rows off (`#top`), and what the two were for — the
+   * content's height, the box's and the scale — which `#rescale` compares.
+   */
+  #written: {
+    readonly scroll: number
+    readonly content: number
+    readonly total: number
+    readonly view: number
+    readonly scale: ScrollScale
+  } | null = null
 
   constructor(opts: GridOptions) {
     this.#opts = opts
@@ -170,7 +182,8 @@ export class VirtualGrid {
       // A BOX THAT CHANGED HEIGHT SINCE IT WAS DRAWN MAY HAVE HAD ITS SCROLL CLAMPED (its height is the view's, Plan
       // 7 part 4 spec §9.1), and this event can come before the resize observer's: a panel beside it that closes
       // reads the layout at once, in its own toggle.
-      if (this.el.clientHeight !== this.#drawnHeight) this.#follow.onResize(this.el.scrollTop)
+      // So may one whose spacer the page's scale made too tall for the browser (`#capMoved`).
+      if (this.el.clientHeight !== this.#drawnHeight || this.#capMoved()) this.#follow.onResize(this.el.scrollTop)
       this.#follow.onScroll(this.el.scrollTop)
       this.draw()
     })
@@ -212,6 +225,13 @@ export class VirtualGrid {
       if (this.el.clientHeight > 0) this.#follow.onResize(this.el.scrollTop)
       this.draw()
     }).observe(this.el)
+    // A WINDOW MOVED TO A SCREEN OF ANOTHER SCALE can leave the box its size in the page's pixels, which the observer
+    // above watches, and change it in the screen's. Safari has no such box to observe, and `observe` throws there.
+    if ('devicePixelContentBoxSize' in ResizeObserverEntry.prototype) {
+      new ResizeObserver(() => {
+        if (this.#capMoved()) this.draw()
+      }).observe(this.el, { box: 'device-pixel-content-box' })
+    }
   }
 
   /**
@@ -287,6 +307,54 @@ export class VirtualGrid {
     this.#follow.attach()
     this.#follow.onProgrammaticScroll(0)
     this.el.scrollTop = 0
+    this.#written = null
+  }
+
+  /** The content position at the top of the box, in the rows' own pixels: `scrollTop` itself unless `scale` is capped. */
+  #top(scale: ScrollScale, total: number): number {
+    const at = this.el.scrollTop
+    const w = this.#written
+    if (!scale.capped) return at
+    return w !== null && w.scroll === at && w.total === total ? w.content : scale.contentTop(at)
+  }
+
+  /** Put content position `top` at the top of the box; `announce` tells `Follow`, and where a capped write landed. */
+  #scrollTo(scale: ScrollScale, total: number, top: number, announce: boolean): void {
+    const to = scale.scrollTop(top)
+    if (announce) this.#follow.onProgrammaticScroll(to)
+    this.el.scrollTop = to
+    if (!scale.capped) return
+    const landed = this.el.scrollTop
+    if (announce && landed !== to) this.#follow.onProgrammaticScroll(landed)
+    this.#written =
+      Math.abs(landed - to) <= SCROLL_SLACK
+        ? { scroll: landed, content: top, total, view: this.el.clientHeight, scale }
+        : null
+  }
+
+  /** Whether the page's scale has changed the height the last draw's spacer should have; a short list's never does. */
+  #capMoved(): boolean {
+    const w = this.#written
+    return w !== null && Math.min(w.total, scrollCap(devicePixelRatio)) !== w.scale.height
+  }
+
+  /**
+   * Keep the content position under a capped spacer when the scale changes: with the box's height, the rows' count or the
+   * page's scale. A box of fewer rows keeps it by keeping its `scrollTop`; here the same `scrollTop` is another
+   * position, so the position is written again. **NOTHING FROM ONE DRAW TO THE NEXT OF ONE SCALE**, so its own `scroll`
+   * event ends there.
+   */
+  #rescale(scale: ScrollScale, total: number, view: number): void {
+    const w = this.#written
+    if (w === null || !(scale.capped || w.scale.capped)) return
+    if (w.total === total && w.view === view && w.scale.height === scale.height) return
+    const most = Math.max(0, total - view)
+    // THE BROWSER MOVES THE BOX TOO, onto a pixel of the new scale or back to a nearer end, which the old spacer's can
+    // have been in the new height; past that it was the user.
+    const end = Math.min(w.scale.height, scale.height) - view
+    const at = this.el.scrollTop
+    const still = Math.abs(at - w.scroll) <= 2 || (w.scroll > end && at >= end - 2)
+    this.#scrollTo(scale, total, Math.min(still ? w.content : w.scale.contentTop(at), most), true)
   }
 
   /**
@@ -374,8 +442,11 @@ export class VirtualGrid {
     // until its `afterDraw` — so the clamp this draw is about to cause is recorded from `total`, the content's new
     // height, before anything shrinks. The browser's own position can land a couple of pixels past this one, when
     // a row overflows the spacer; that is inside `ECHO_TOLERANCE`.
+    // NEVER TALLER THAN A BROWSER LAYS OUT (`scrollCap`): past the cap `scrollScale` maps the scroll to rows.
+    const cap = scrollCap(devicePixelRatio)
+    const spacer = Math.min(total, cap)
     if (this.#opts.shrinks === true) {
-      const clamped = Math.max(0, total - this.el.clientHeight)
+      const clamped = Math.max(0, spacer - this.el.clientHeight)
       if (this.el.scrollTop > clamped) this.#follow.onProgrammaticScroll(clamped)
     }
 
@@ -393,7 +464,9 @@ export class VirtualGrid {
     // truncates the next write — including the one the reopen below performs. Hence both orderings here are
     // load-bearing: before the early return, and before the `scrollTop` write further down. `visibleWindow`'s
     // `totalHeight` is this same product, so it is not written twice.
-    this.#spacer.style.height = `${total}px`
+    this.#spacer.style.height = `${spacer}px`
+    // A CAPPED SPACER CLIPS ITS ROWS, or those drawn past its end would add to the height the scroll is mapped over.
+    this.#spacer.style.overflowY = total > spacer ? 'clip' : ''
 
     // NOTHING BELOW THIS LINE MAY RUN AGAINST A CLOSED GRID, because everything below reads `clientHeight`, and a
     // non-rendered box reports 0. `targetScrollTop` against a zero viewport returns the UNCENTRED position —
@@ -417,13 +490,14 @@ export class VirtualGrid {
     // row, and every draw renders every row. The browser tier loads `style.css` (`tests/browser/setup.ts`) and
     // asserts the rule table stays bounded, so that gap fails a test rather than silently costing O(rows) per frame.
     this.#drawnHeight = viewportHeight
+    const scale = scrollScale(total, viewportHeight, cap)
     if (this.#kept !== null) {
       // CLAMPED TO THE NEW CONTENT HERE: the rows drawn before can hold the range past it until they are replaced.
       const top = this.#kept.row * ROW_HEIGHT - this.#kept.offset - viewportHeight / 2
-      this.el.scrollTop = Math.max(0, Math.min(top, total - viewportHeight))
+      this.#scrollTo(scale, total, Math.max(0, Math.min(top, total - viewportHeight)), false)
       this.#follow.onProgrammaticScroll(this.el.scrollTop)
       this.#kept = null
-    }
+    } else this.#rescale(scale, total, viewportHeight)
     // A PENDING LINK ROW WINS OVER THE FOLLOW TARGET, is consumed, and then holds the box until the frame on
     // display changes — `scrollToRow`. Read and cleared together so a link recorded during THIS call is what the
     // very next draw writes, never twice: `Follow`'s expectation is armed ONCE below, by whichever branch runs,
@@ -435,10 +509,7 @@ export class VirtualGrid {
       this.#hold = { frame: rows.frame, row: pending }
       // Shared with `Follow.targetScrollTop` via `centredScrollTop` — see that function's doc.
       const top = centredScrollTop(pending, ROW_HEIGHT, viewportHeight, count * ROW_HEIGHT)
-      if (top !== this.el.scrollTop) {
-        this.#follow.onProgrammaticScroll(top)
-        this.el.scrollTop = top
-      }
+      if (top !== this.#top(scale, total)) this.#scrollTo(scale, total, top, true)
     } else if (this.#hold === null || this.#hold.frame !== rows.frame) {
       this.#hold = null
       if (rows.follow !== null) {
@@ -446,22 +517,24 @@ export class VirtualGrid {
         const fits = (last - rows.follow + 1) * ROW_HEIGHT <= viewportHeight
         const first = fits ? rows.follow : (rows.followRest ?? rows.follow)
         const top = this.#follow.targetScrollTop(first, ROW_HEIGHT, viewportHeight, count * ROW_HEIGHT, last)
-        if (top !== null && top !== this.el.scrollTop) {
-          this.#follow.onProgrammaticScroll(top)
-          this.el.scrollTop = top
-        }
+        if (top !== null && top !== this.#top(scale, total)) this.#scrollTo(scale, total, top, true)
       }
     }
 
-    this.#drawnTop = this.el.scrollTop
-    const w = visibleWindow(count, ROW_HEIGHT, viewportHeight, this.#drawnTop, OVERSCAN)
+    // WHERE THE BOX STANDS IN THE ROWS' OWN PIXELS, and how far that is from its `scrollTop`: nothing up to the cap.
+    const at = this.#top(scale, total)
+    const scroll = scale.capped ? this.el.scrollTop : at
+    const shift = scroll - at
+    this.#drawnTop = at
+    this.#written = { scroll, content: at, total, view: viewportHeight, scale }
+    const w = visibleWindow(count, ROW_HEIGHT, viewportHeight, at, OVERSCAN)
     // THE ACTIVE ROW COMES WITH THE VIEW: kept to the whole rows on screen, not the overscan, so whatever moved the
     // view — following, a link, the user — leaves `aria-activedescendant` naming a drawn row.
-    const firstWhole = Math.ceil(this.el.scrollTop / ROW_HEIGHT)
-    const lastWhole = Math.max(firstWhole, Math.floor((this.el.scrollTop + viewportHeight) / ROW_HEIGHT) - 1)
+    const firstWhole = Math.ceil((at - SCROLL_SLACK) / ROW_HEIGHT)
+    const lastWhole = Math.max(firstWhole, Math.floor((at + viewportHeight + SCROLL_SLACK) / ROW_HEIGHT) - 1)
     // NEVER BELOW 0: with rows, every bound here is at least 0 already; with none, `count - 1` would make it -1.
     this.#active = Math.max(0, Math.min(Math.max(this.#active, firstWhole), lastWhole, count - 1))
-    this.#rowsEl.style.transform = `translateY(${w.offsetY}px)`
+    this.#rowsEl.style.transform = `translateY(${w.offsetY + shift}px)`
 
     const els: HTMLElement[] = []
     for (let i = w.firstIndex; i <= w.lastIndex; i += 1) {
@@ -490,7 +563,7 @@ export class VirtualGrid {
     } else {
       this.el.removeAttribute('aria-activedescendant')
     }
-    this.#opts.afterDraw?.(w)
+    this.#opts.afterDraw?.(shift === 0 ? w : { ...w, offsetY: w.offsetY + shift })
   }
 
   /**
@@ -502,6 +575,8 @@ export class VirtualGrid {
    * active row with it. The λ view's keys do the same (`lambda-body.ts`).
    */
   #key(e: KeyboardEvent): void {
+    // A CHORD IS THE BROWSER'S, as Alt+ArrowLeft is its Back.
+    if (e.altKey || e.ctrlKey || e.metaKey) return
     const count = this.#opts.rows().count
     if (count === null || count === 0) return
     const page = Math.max(1, Math.floor(this.el.clientHeight / ROW_HEIGHT) - 1)
@@ -536,11 +611,13 @@ export class VirtualGrid {
     e.preventDefault()
     this.#active = Math.min(Math.max(next, 0), count - 1)
     const top = this.#active * ROW_HEIGHT
-    const from = this.el.scrollTop
+    const total = count * ROW_HEIGHT
+    const scale = scrollScale(total, this.el.clientHeight, scrollCap(devicePixelRatio))
+    const from = this.#top(scale, total)
     const to = top < from ? top : Math.max(from, top + ROW_HEIGHT - this.el.clientHeight)
     if (to !== from) {
       this.#follow.detach()
-      this.el.scrollTop = to
+      this.#scrollTo(scale, total, to, false)
     }
     this.draw()
   }

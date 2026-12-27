@@ -2,6 +2,7 @@ import { followedGridPanel } from './followed-grid-panel'
 import type { Labels } from './label-rows'
 import type { Panel } from './panel'
 import { type ListingRow, listingRows, rowsOfPcs } from './rxm-view'
+import { firstRow } from './state-table'
 import type { GridOptions, GridRows, VirtualGrid } from './virtual-grid'
 
 /**
@@ -100,8 +101,8 @@ export class ListingPanel {
   setLink(pcs: readonly number[], scrollTo: boolean): void {
     this.#linked = new Set(pcs)
     if (scrollTo) {
-      const first = [...pcs].sort((a, b) => a - b)[0]
-      const row = first === undefined ? undefined : this.#rowOf[first]
+      const first = firstRow(pcs)
+      const row = first === null ? undefined : this.#rowOf[first]
       if (row === undefined) this.#grid.release()
       else this.#grid.scrollToRow(row)
     }

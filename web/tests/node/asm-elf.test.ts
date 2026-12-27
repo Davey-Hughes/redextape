@@ -19,6 +19,7 @@ import {
   RUNTIME_HANDLE,
   resolveRip,
 } from '../../src/asm-exec'
+import { AsmSession } from '../../src/asm-session'
 import blinkenlibFactory from '../../vendor/blink/blinkenlib.js'
 
 const ROOT = new URL('../../../', import.meta.url)
@@ -1015,6 +1016,38 @@ describe('AsmStepper defensive guards and Blink error paths', () => {
     expect(() => s2.raiseStepCap(10)).toThrow(/disposed/)
   })
 
+  /**
+   * A rewind hands the stepper a new runtime, and `AsmSession.rewind` frees that one when the reset throws. A stepper
+   * that had taken it by then, and freed its own, would have `dispose` free it a second time.
+   */
+  it('frees each runtime once when a rewind fails as it loads the program again', async () => {
+    const exec = syntheticExec()
+    // THE ENTRY STUB'S STEP RAISES NO SIGNAL THE SECOND TIME THE PROGRAM IS LOADED, which is the rewind's.
+    const mock = createMockBlink({
+      onStepi(step, view, emitSignal) {
+        if (step > 1) return
+        view.writeReg('rip', BASE_VADDR + 0x1000n)
+        emitSignal(5, 41)
+      },
+    })
+    const freed: number[] = []
+    const made: NativeRuntimeLike[] = []
+    const makeRuntime = (): NativeRuntimeLike => {
+      const id = made.length
+      const runtime = { ...noopRuntime(), free: () => freed.push(id) }
+      made.push(runtime)
+      return runtime
+    }
+    const session = new AsmSession(await AsmStepper.create(mock.mod, exec, makeRuntime()), makeRuntime)
+
+    expect(() => session.rewind()).toThrow(/no signal/i)
+    expect(made).toHaveLength(2)
+    expect(freed, 'the runtime the failed rewind made, and not the one the stepper keeps').toEqual([1])
+
+    session.free()
+    expect(freed.sort()).toEqual([0, 1])
+  })
+
   it('handles #stepBlinkOnce, #invokeRuntimeAtTrampoline, #trackCallStack, and readBytesHex edge paths', async () => {
     const exec = syntheticExec({
       listing: {
@@ -1445,7 +1478,9 @@ describe('AsmStepper.reset', () => {
     expect(() => stepper.reset(noopRuntime())).toThrow(/disposed/)
   })
 
-  it('frees old runtime even when reload fails during reset', async () => {
+  // THE RUNTIME A RESET IS HANDED IS ITS CALLER'S UNTIL THE RESET RETURNS: `AsmSession.rewind` frees it when the reset
+  // throws, so a stepper that had taken it by then, and freed its own, would free it again at `dispose`.
+  it('keeps its own runtime, and frees neither, when the reload fails during reset', async () => {
     const exec = syntheticExec()
     let failStarti = false
     const mock = createMockBlink({
@@ -1458,7 +1493,10 @@ describe('AsmStepper.reset', () => {
     const stepper = await AsmStepper.create(mock.mod, exec, first.runtime)
     failStarti = true
     expect(() => stepper.reset(second.runtime)).toThrow(/entry RIP mismatch/i)
-    expect(first.freeSpy).toHaveBeenCalledTimes(1)
+    expect(first.freeSpy).not.toHaveBeenCalled()
+    expect(second.freeSpy).not.toHaveBeenCalled()
     stepper.dispose()
+    expect(first.freeSpy).toHaveBeenCalledTimes(1)
+    expect(second.freeSpy, 'the stepper never took the runtime the failed reset was handed').not.toHaveBeenCalled()
   })
 })

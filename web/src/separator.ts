@@ -189,6 +189,8 @@ export function separatorGesture(el: HTMLElement, axis: SeparatorAxis, handlers:
   let armedKey: string | null = null
 
   el.addEventListener('keydown', (e) => {
+    // A CHORD IS THE BROWSER'S, as Alt+ArrowLeft is its Back.
+    if (e.altKey || e.ctrlKey || e.metaKey) return
     const forward = axis === 'x' ? 'ArrowRight' : 'ArrowDown'
     const back = axis === 'x' ? 'ArrowLeft' : 'ArrowUp'
     let sign: -1 | 1

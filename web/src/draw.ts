@@ -1,7 +1,7 @@
 import type { EditorView } from '@codemirror/view'
 import { type LegKey, tmEncodingOfKey } from './flag-keys'
 import { type HeadOf, headsOf } from './head-report'
-import { setFocus } from './highlight'
+import { focusIsDrawn, setFocus } from './highlight'
 import type { LambdaPane } from './lambda-pane'
 import type { LambdaTrees, TreeFor } from './lambda-trees'
 import { type Focus, isCoincident, type Link, runningFocus, sourceNodeOwner } from './link'
@@ -326,15 +326,15 @@ export function createDraw(deps: {
     // same small index `l` above already walks per frame, not the `frame_cost_probe`-scale cost that
     // motivated resolving `l` exactly once and sharing it.
     const focusSpan = focus !== null && linkWiring.index !== null ? linkWiring.index.sourceSpan(focus.node) : null
-    if (focus === null || focusSpan === null) {
-      view().dispatch({ effects: setFocus.of(null) })
-    } else {
-      // THE ONE COINCIDENCE THIS APP EXISTS TO SHOW: the pin and the running focus naming the SAME
-      // node. Not two overlapping highlights on one span — its own class (`.is-focus-coincident`,
-      // `style.css`), so a user reads "the run just reached what you pinned" as one signal.
-      const claim = isCoincident(linkWiring.link, focus) ? 'coincident' : focus.claim
-      view().dispatch({ effects: setFocus.of({ span: focusSpan, claim }) })
-    }
+    // THE ONE COINCIDENCE THIS APP EXISTS TO SHOW: the pin and the running focus naming the SAME
+    // node. Not two overlapping highlights on one span — its own class (`.is-focus-coincident`,
+    // `style.css`), so a user reads "the run just reached what you pinned" as one signal.
+    const sourceFocus =
+      focus === null || focusSpan === null
+        ? null
+        : { span: focusSpan, claim: isCoincident(linkWiring.link, focus) ? ('coincident' as const) : focus.claim }
+    // ONLY A FOCUS THE MARK IS NOT DRAWN FROM ALREADY: this runs at every frame of a run.
+    if (!focusIsDrawn(view().state, sourceFocus)) view().dispatch({ effects: setFocus.of(sourceFocus) })
     // `drawLink` RUNS HERE, AFTER THE RENDER LOOP, NOT AT THE TOP OF THIS FUNCTION — `link-status.ts`'s
     // SECOND job needs `running` (resolved above the render loop) to answer whether it coincides with the
     // pin. What it reads is settled by here, and the readout pass below reads nothing it writes.

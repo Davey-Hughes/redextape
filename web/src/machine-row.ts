@@ -157,11 +157,15 @@ export class MachineRow {
   /**
    * Show or hide the row and its regions together (non-executable asm mode): while hidden, breakpoint switches keep
    * `stackRegion` and `heapRegion` hidden; unhiding restores visibility for the active arrangement and re-fits.
+   * **NOTHING IS DONE WHERE ALL THREE ARE AS ASKED**: the asm view asks at every draw, and a fit reads the layout.
    */
   setHidden(hidden: boolean): void {
+    const stack = hidden || this.#arrangement !== 'narrow'
+    const heap = hidden || this.#arrangement === 'wide'
+    if (this.el.hidden === hidden && this.stackRegion.hidden === stack && this.heapRegion.hidden === heap) return
     this.el.hidden = hidden
-    this.stackRegion.hidden = hidden || this.#arrangement !== 'narrow'
-    this.heapRegion.hidden = hidden || this.#arrangement === 'wide'
+    this.stackRegion.hidden = stack
+    this.heapRegion.hidden = heap
     if (!hidden) this.#fit()
     this.#stack?.sync()
   }

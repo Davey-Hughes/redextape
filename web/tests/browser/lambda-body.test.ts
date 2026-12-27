@@ -1,5 +1,5 @@
 import { computeAccessibleName } from 'dom-accessibility-api'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { LANES, type LambdaBody, LINE_HEIGHT, NARROW_LANES } from '../../src/lambda-body'
 import { codeLines, type LayoutOptions, type Line, outlineLines } from '../../src/lambda-layout'
@@ -7,7 +7,18 @@ import { Tree } from '../../src/lambda-tree'
 import type { LambdaState } from '../../src/types'
 import { spanBytes } from '../node/span-bytes'
 import { wireOf } from '../node/tree-fixture'
-import { barPieces, barRows, drawsEdge, everyFrame, frames, keyOnBody, stripWidth, until, wordEdges } from './harness'
+import {
+  barPieces,
+  barRows,
+  CHORDS,
+  drawsEdge,
+  everyFrame,
+  frames,
+  keyOnBody,
+  stripWidth,
+  until,
+  wordEdges,
+} from './harness'
 import { mountLambdaBody } from './lambda-body-fixture'
 
 const opts = (width: number): LayoutOptions => ({ width, vars: 'names', open: () => true })
@@ -376,6 +387,21 @@ describe('LambdaBody', () => {
     expect(link).toHaveBeenCalledWith(2)
   })
 
+  it.each(CHORDS)('leaves a key with $held held to the browser', ({ init }) => {
+    const { body, toggle, link } = mount()
+    const t = new Tree(wireOf('g (a b c d) (e f g h)'))
+    body.showTree(t, codeLines(t, opts(12)), false, [], false)
+    const active = body.el.getAttribute('aria-activedescendant')
+    for (const key of ['ArrowDown', 'ArrowUp', 'PageDown', 'End', 'Home', 'ArrowLeft', 'ArrowRight', 'Enter']) {
+      const e = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
+      body.el.dispatchEvent(e)
+      expect(e.defaultPrevented, `${key} is not taken`).toBe(false)
+    }
+    expect(body.el.getAttribute('aria-activedescendant')).toBe(active)
+    expect(toggle).not.toHaveBeenCalled()
+    expect(link).not.toHaveBeenCalled()
+  })
+
   /**
    * A ROW IS OPEN WHEN THE NODE IT DISCLOSES IS. An application whose head is too wide writes that head's
    * first line as its own, so a folded head's `… N nodes` sits on the row of an open application: read by
@@ -671,6 +697,18 @@ describe('LambdaBody', () => {
     expect(body.following, 'the paint took the user’s scroll for its own').toBe(false)
   })
 
+  it('follows the next redex to where the next tree has it', () => {
+    const { body } = mount()
+    const end = new Tree(wireOf(long(400)))
+    body.showTree(end, codeLines(end, opts(20)), false, [], false)
+    expect(body.el.scrollTop, 'precondition: the first redex is at the end').toBeGreaterThan(0)
+    const start = new Tree(wireOf(`k ((\\y. y) z) ${Array.from({ length: 400 }, (_, i) => `a${i}`).join(' ')}`))
+    body.showTree(start, codeLines(start, opts(20)), false, [], false)
+    expect(body.following, 'precondition: still following').toBe(true)
+    expect(document.querySelector('.lambda-body-fixture .term-mark.is-next-redex')).not.toBeNull()
+    expect(body.el.scrollTop).toBe(0)
+  })
+
   it('draws only the rows in view, and follows the next redex until the user scrolls away', () => {
     const { body } = mount()
     const t = new Tree(wireOf(long(400)))
@@ -686,6 +724,28 @@ describe('LambdaBody', () => {
     body.attach()
     expect(body.following).toBe(true)
     expect(body.el.scrollTop).toBeGreaterThan(0)
+  })
+
+  // A PAINT RUNS AT EVERY SCROLL AND EVERY FRAME, and the search for the redex's line reads every token before it.
+  it('searches for the redex’s line once for a tree and its lines, not at every paint', () => {
+    const { body } = mount()
+    const t = new Tree(wireOf(long(400)))
+    const lines = codeLines(t, opts(20))
+    body.showTree(t, lines, false, [], false)
+    const followed = body.el.scrollTop
+    expect(followed).toBeGreaterThan(0)
+    const contains = vi.spyOn(t, 'contains')
+    body.showTree(t, lines, false, [], false)
+    body.el.dispatchEvent(new Event('scroll'))
+    body.el.dispatchEvent(new Event('scroll'))
+    expect(contains, 'a paint that drew no row searched the tree').not.toHaveBeenCalled()
+    expect(body.following).toBe(true)
+    expect(body.el.scrollTop).toBe(followed)
+    // OTHER LINES OF THE SAME TREE ARE SEARCHED AGAIN: a layout made anew may put the redex on another line.
+    body.showTree(t, codeLines(t, opts(20)), false, [], false)
+    expect(contains).toHaveBeenCalled()
+    expect(body.el.scrollTop).toBe(followed)
+    expect(document.querySelector('.lambda-body-fixture .term-mark.is-next-redex')).not.toBeNull()
   })
 })
 

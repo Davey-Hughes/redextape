@@ -182,6 +182,13 @@ export function linkedRows(index: StateIndex, states: number[]): Set<number> {
   return out
 }
 
+/** The first of a link's `rows`, in no order of theirs, or `null` for none: what a scroll to the link shows. */
+export function firstRow(rows: Iterable<number>): number | null {
+  let first: number | null = null
+  for (const row of rows) if (first === null || row < first) first = row
+  return first
+}
+
 /**
  * Which rows the RUNNING FOCUS marks: the first row of each state in `states`, the one with its name, and no other.
  *
@@ -238,6 +245,14 @@ export function centredScrollTop(
  * the movement having been a real, intentional scroll.
  */
 export const ECHO_TOLERANCE = ROW_HEIGHT / 2
+
+/**
+ * How far, in the page's pixels, a `scrollTop` can land from the one written: the browser puts it on the nearest pixel
+ * of the screen, which at the least zoom is 4 of the page's, and rounds the end of the scroll range as well. **A ROW CUT
+ * BY NO MORE THAN THIS IS WHOLE** where the active row is kept to the rows in view: a key scrolls the next row in, and a
+ * draw that found it cut would put the active row back, so the key would go no further.
+ */
+export const SCROLL_SLACK = 4
 
 /**
  * Whether the table tracks the machine, and where it should scroll to when it does.

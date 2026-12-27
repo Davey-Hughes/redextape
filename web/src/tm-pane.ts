@@ -12,7 +12,7 @@ import { createPanel, type Panel } from './panel'
 import { PanelStack, type Shares } from './panel-stack'
 import { drawCell, drawNamedCell, drawRegCells, namedCell, resultWord } from './regs-row'
 import { StateDiagram } from './state-diagram'
-import { focusedRows, highlight, type LineRow, linkedRows, type RuleForm, StateIndex } from './state-table'
+import { firstRow, focusedRows, highlight, type LineRow, linkedRows, type RuleForm, StateIndex } from './state-table'
 import {
   type RegCell,
   regCells,
@@ -584,8 +584,8 @@ export class TmPane extends MachineViewChrome {
     this.#linked = this.#index === null ? new Set() : linkedRows(this.#index, states)
     this.#diagram.setLinked(states)
     if (scrollTo) {
-      const first = [...this.#linked].sort((a, b) => a - b)[0]
-      if (first === undefined) this.#grid.release()
+      const first = firstRow(this.#linked)
+      if (first === null) this.#grid.release()
       else this.#grid.scrollToRow(first)
     }
     this.#drawTable()

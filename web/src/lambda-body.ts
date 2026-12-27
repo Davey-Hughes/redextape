@@ -1,7 +1,7 @@
 import { type Line, lineOf, lineText, type Token, type TreePlaces, treePlaces } from './lambda-layout'
 import type { Tree } from './lambda-tree'
 import { byteIndexAt, byteToIndex, decorationRanges } from './spans'
-import { Follow, ownScroll } from './state-table'
+import { Follow, ownScroll, SCROLL_SLACK } from './state-table'
 import { tokenClassName } from './theme'
 import type { LambdaState } from './types'
 import { visibleWindow } from './virtual-list'
@@ -361,6 +361,8 @@ export class LambdaBody {
   #outline = false
   #active = 0
   #painted = ''
+  /** The first line showing the next redex (`lineOf`), kept while the tree and its lines are: every scroll paints. */
+  #redexLine: number | undefined
   /** The strip's width the drawn rows have, from `lanesFor` at the last paint. */
   #lanes = LANES
   /** The body's height at its last paint: how its `scroll` handler tells a clamp from a user's scroll. */
@@ -523,6 +525,7 @@ export class LambdaBody {
       this.#outline = outline
       this.#active = Math.min(this.#active, Math.max(0, lines.length - 1))
       this.#painted = ''
+      this.#redexLine = undefined
     }
     this.el.setAttribute('role', 'tree')
     this.el.dataset.layout = outline ? 'outline' : 'code'
@@ -549,6 +552,7 @@ export class LambdaBody {
     this.#lines = []
     this.#places = treePlaces([])
     this.#painted = ''
+    this.#redexLine = undefined
     this.#rows.replaceChildren()
     this.#spacer.style.height = '0px'
     this.#spacer.hidden = true
@@ -624,7 +628,8 @@ export class LambdaBody {
     if (resized) this.#follow.onResize(this.el.scrollTop)
     const redex = tree.wire.nextRedex
     if (redex !== null) {
-      const at = lineOf(tree, this.#lines, redex)
+      this.#redexLine ??= lineOf(tree, this.#lines, redex)
+      const at = this.#redexLine
       // CLAMPED TO THE LAST ROW'S FOOT (`#foot`), which binds for any redex within half a view of the term's end.
       const end = this.#foot(this.#lines.length - 1)
       const top = at < 0 ? null : this.#follow.targetScrollTop(at, LINE_HEIGHT, viewport, end)
@@ -637,8 +642,8 @@ export class LambdaBody {
     // a user's scroll, can carry the view off it — on a tall term the first draw does — and a row outside the
     // drawn window is not in the DOM to be named. Kept to whole rows on screen, not the overscan.
     if (viewport > 0) {
-      const top = Math.ceil(this.el.scrollTop / LINE_HEIGHT)
-      const bottom = Math.max(top, Math.floor((this.el.scrollTop + viewport) / LINE_HEIGHT) - 1)
+      const top = Math.ceil((this.el.scrollTop - SCROLL_SLACK) / LINE_HEIGHT)
+      const bottom = Math.max(top, Math.floor((this.el.scrollTop + viewport + SCROLL_SLACK) / LINE_HEIGHT) - 1)
       this.#active = Math.min(Math.max(this.#active, top), bottom, this.#lines.length - 1)
     }
     const w = visibleWindow(this.#lines.length, LINE_HEIGHT, viewport, this.el.scrollTop, OVERSCAN)
@@ -767,6 +772,8 @@ export class LambdaBody {
   }
 
   #key(e: KeyboardEvent): void {
+    // A CHORD IS THE BROWSER'S, as Alt+ArrowLeft is its Back.
+    if (e.altKey || e.ctrlKey || e.metaKey) return
     const tree = this.#tree
     if (tree === null || this.#lines.length === 0) return
     const line = this.#lines[this.#active]

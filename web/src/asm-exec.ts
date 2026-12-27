@@ -796,24 +796,22 @@ export class AsmStepper {
   /** Rewind to step 0 synchronously by reloading the ELF image with a fresh runtime. */
   reset(runtime: NativeRuntimeLike): void {
     if (this.#disposed) throw new Error('AsmStepper has been disposed')
+    // `runtime` IS THE CALLER'S TO FREE IF THIS THROWS, and the stepper's, with its old one freed, only once it returns.
+    const initialFrame = loadElfAndEnterMain(this.#mod, this.#bridge, this.#view, this.#elf, runtime, this.#window)
     const oldRuntime = this.#runtime
-    try {
-      this.#runtime = runtime
-      const initialFrame = loadElfAndEnterMain(this.#mod, this.#bridge, this.#view, this.#elf, runtime, this.#window)
-      this.#stepCount = 0
-      this.#rtTicksCompleted = 0
-      this.#stepsCap = this.#initialStepsCap
-      this.#pausedCall = null
-      this.#callStack.length = 0
-      this.#disposed = false
-      this.#capturedSignal = null
-      this.#capturedExit = null
-      this.#bindBridge()
-      this.#currentFrame = initialFrame
-      this.#currentStop = { kind: 'running' }
-    } finally {
-      if (oldRuntime !== runtime) oldRuntime.free?.()
-    }
+    this.#runtime = runtime
+    this.#stepCount = 0
+    this.#rtTicksCompleted = 0
+    this.#stepsCap = this.#initialStepsCap
+    this.#pausedCall = null
+    this.#callStack.length = 0
+    this.#disposed = false
+    this.#capturedSignal = null
+    this.#capturedExit = null
+    this.#bindBridge()
+    this.#currentFrame = initialFrame
+    this.#currentStop = { kind: 'running' }
+    if (oldRuntime !== runtime) oldRuntime.free?.()
   }
 
   frame(): AsmFrame {

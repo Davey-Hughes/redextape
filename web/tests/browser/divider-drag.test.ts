@@ -133,6 +133,20 @@ describe('dragging a divider on a mounted app', () => {
     expect(first).toBeCloseTo(0.5 + 60 / span, 3)
   })
 
+  // THE FIRST VIEW IS AT ITS LEAST SIZE LONG BEFORE THE POINTER STOPS, twice the row's width left of the press. A
+  // divider that started back as the pointer turned would end that overshoot away from it, not 60 px from the press.
+  it('is under the pointer again after a drag past a view’s least size and back', () => {
+    const divider = verticalDivider()
+    const span = divider.parentElement?.getBoundingClientRect().width ?? 0
+    expect(span).toBeGreaterThan(0)
+
+    divider.dispatchEvent(pointer('pointerdown', 400))
+    for (const x of [400 - 2 * span, 400 - span, 340]) divider.dispatchEvent(pointer('pointermove', x))
+    divider.dispatchEvent(pointer('pointerup', 340))
+
+    expect(storedRowSizes()[0]).toBeCloseTo(0.5 - 60 / span, 3)
+  })
+
   it('writes storage once for the gesture, not once per frame', () => {
     const setItem = vi.spyOn(window.localStorage, 'setItem')
     const divider = verticalDivider()

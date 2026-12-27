@@ -1342,6 +1342,13 @@ export function scrollHeldAt(box: HTMLElement, top: number): boolean {
   return false
 }
 
+/** A chord is the browser's: Alt+ArrowLeft is its Back, and a handler that took the arrow would swallow it. */
+export const CHORDS = [
+  { held: 'Alt', init: { altKey: true } },
+  { held: 'Control', init: { ctrlKey: true } },
+  { held: 'Meta', init: { metaKey: true } },
+] as const
+
 /** Dispatch a bubbling `keydown` of `key` on `body`'s element. */
 export const keyOnBody = (body: LambdaBody, key: string) =>
   body.el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))

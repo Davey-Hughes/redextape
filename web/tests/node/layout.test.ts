@@ -26,6 +26,7 @@ import {
   pressRefusal,
   recordMove,
   resize,
+  resizeWithin,
   SOURCE_LEAF,
   serializeLayout,
   setLeafKind,
@@ -1025,6 +1026,39 @@ describe('moveLeaf', () => {
       expect(walked).toBeGreaterThan(3000)
       expect(backsOnTheWay).toBeGreaterThan(50)
     })
+  })
+})
+
+// A DIVIDER KEEPS ITS OWN COUNT OF WHAT A DRAG MOVED, so it must be the count `resize` keeps.
+describe('resizeWithin', () => {
+  it('is the whole of a move that leaves each neighbour its least share, and the part that does otherwise', () => {
+    expect(resizeWithin(0.5, 0.5, 0.1)).toBe(0.1)
+    expect(resizeWithin(0.5, 0.5, -0.25)).toBe(-0.25)
+    expect(resizeWithin(0.5, 0.5, 0.9)).toBeCloseTo(0.5 - MIN_PANE_FRACTION, 10)
+    expect(resizeWithin(0.5, 0.5, -0.9)).toBeCloseTo(MIN_PANE_FRACTION - 0.5, 10)
+    expect(resizeWithin(MIN_PANE_FRACTION, 0.6, -0.2)).toBe(0)
+  })
+
+  it('moves nothing between neighbours too small for both to keep the least share', () => {
+    expect(resizeWithin(0.08, 0.09, 0.01)).toBe(0)
+    expect(resizeWithin(0.08, 0.09, -0.01)).toBe(0)
+  })
+
+  it('is what resize moves the boundary by, for every share and move tried', () => {
+    for (const a of [0.1, 0.25, 0.5, 0.82]) {
+      for (const delta of [-0.9, -0.2, -0.01, 0, 0.03, 0.4, 0.9]) {
+        const b = 1 - a
+        const split: LayoutNode = {
+          kind: 'split',
+          dir: 'row',
+          sizes: [a, b],
+          children: [leafOf('a', 'lambda'), leafOf('b', 'tm')],
+        }
+        const after = resize(split, [], 0, delta)
+        if (after.kind !== 'split') throw new Error('unreachable')
+        expect((after.sizes[0] as number) - a).toBeCloseTo(resizeWithin(a, b, delta), 12)
+      }
+    }
   })
 })
 

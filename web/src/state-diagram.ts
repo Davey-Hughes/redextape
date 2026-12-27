@@ -553,6 +553,8 @@ export class StateDiagram {
 
   /** ↑/↓ move the runtime column's tab stop between its boxes, and the focus with it; Enter is a button's own. */
   #boxKey(e: KeyboardEvent): void {
+    // A CHORD IS THE BROWSER'S, as Alt+ArrowLeft is its Back.
+    if (e.altKey || e.ctrlKey || e.metaKey) return
     if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
     const boxes = [...this.#boxes.querySelectorAll<HTMLElement>('.program-box')]
     const at = boxes.indexOf(document.activeElement as HTMLElement)
@@ -636,7 +638,7 @@ export class StateDiagram {
     const gutter = this.#edges === 'arcs' && this.#lanes > 0 ? this.#lanes * LANE + GUTTER_PAD : 0
     this.#grid.rowsEl.style.left = `${gutter}px`
     this.#drawArcs(w.firstIndex, w.lastIndex, w.offsetY, gutter)
-    this.#drawLinks(groups)
+    this.#drawLinks(groups, w)
     // THE RUNTIME COLUMN'S BOXES CARRY THE ROWS' MARKS: in *arcs* a routine has no row, so its box is where the
     // machine is when it is inside one, and where a link into one lands.
     this.#paintBoxes()
@@ -768,9 +770,10 @@ export class StateDiagram {
 
   /**
    * The runtime column's connectors, against the view's own top: from each drawn row with an edge to or from a
-   * routine, across to that routine's box, and between routines on the column's far side.
+   * routine, across to that routine's box, and between routines on the column's far side. **FROM THE DRAWN WINDOW**
+   * `w`, NOT THE SCROLL ALONE: past the cap on the spacer (`MAX_SCROLL_HEIGHT`) a row is not drawn at its own height.
    */
-  #drawLinks(groups: Groups): void {
+  #drawLinks(groups: Groups, w: VisibleWindow): void {
     if (this.#side.hidden) return
     const height = this.#grid.el.clientHeight
     this.#sideLinks.setAttribute('height', String(height))
@@ -778,7 +781,8 @@ export class StateDiagram {
     let k = 0
     for (const [i, g] of groups.groups.entries()) if (g.runtime) boxOf.set(i, k++)
     const boxY = (g: number) => (boxOf.get(g) ?? 0) * ROW_HEIGHT + ROW_HEIGHT / 2
-    const rowY = (g: number) => (this.#rowOf[g] ?? 0) * ROW_HEIGHT + ROW_HEIGHT / 2 - this.#grid.el.scrollTop
+    const top = w.offsetY - this.#grid.el.scrollTop
+    const rowY = (g: number) => ((this.#rowOf[g] ?? 0) - w.firstIndex) * ROW_HEIGHT + ROW_HEIGHT / 2 + top
     const left = 16 + boxOf.size * 6
     const paths: SVGElement[] = []
     const edge = (d: string) => paths.push(svg('path', { d, class: 'program-link' }))
@@ -1324,6 +1328,8 @@ export class StateDiagram {
    * a button's own. The focus moves with the roving tab stop, so the level stays one tab stop.
    */
   #localKey(e: KeyboardEvent): void {
+    // A CHORD IS THE BROWSER'S, as Alt+ArrowLeft is its Back.
+    if (e.altKey || e.ctrlKey || e.metaKey) return
     const el = e.target instanceof HTMLElement ? e.target.closest<HTMLElement>('.local-node') : null
     if (el === null) return
     const nodes = [...this.#localNodes.querySelectorAll<HTMLElement>('.local-node')]

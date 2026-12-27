@@ -62591,3 +62591,66 @@ whose tree is that of `bca3366d`, the branch rebased onto `6ac11de2`.
 
 - Labelled blocks, `while` or `for` as a value, and labels in rxC or rxML.
 - The dumps, the comparison with rustc and the sabotages above ran before the first rebase and were not repeated.
+
+#### A LONG TABLE REACHES ITS LAST ROW, A SHORTCUT GOES TO THE BROWSER, AND A DIVIDER WAITS FOR ITS POINTER (2026-12-24 to 2026-12-27 UTC, branch `web-tables-dividers-and-focus`, branched from `language-server-bursts-and-format` at `25c0904b`, rebased onto `57c7fdd7` (#376))
+
+Fixes to the web app from one external set of patches and its review.
+
+##### WHAT LANDED
+
+- **A list past 333,333 rows is laid out in a spacer of a fixed height.** Chrome lays out no element taller than about
+  33.5 million pixels, so the last rows of a rule table of 1,556,239 rows could not be scrolled to. `scrollScale` in
+  `virtual-list.ts` maps the scroll over the rows, and `VirtualGrid` shifts the rows it draws to match. That is the rule
+  table, the four listings and the state diagram's program list. A shorter list is laid out as before.
+- **The spacer's cap follows the page's scale.** Chrome counts its limit in the screen's pixels, so `scrollCap` divides
+  it by `devicePixelRatio`, which lowers the cap above a ratio of 4. A second resize observer, of the box in the
+  screen's pixels, hears of a new scale that leaves the box's own size as it was.
+- **A capped list keeps its rows when its scale changes,** with the box's height, the row count or the page's scale. One
+  `scrollTop` then stands for other rows, so `#rescale` writes the position of the last draw again. Compact and split
+  forms keep their place past the cap too, through `renumber`.
+- **Ctrl, Alt and Meta chords are left to the browser** in the grids, the stage tabs, the dividers and panel boundaries,
+  the λ view's term and the state diagram. Alt+Left had changed the tab or moved the divider.
+- **A divider dragged past a view's least size waits for the pointer to come back.** `layout-view.ts` keeps the pixels a
+  floor refused, as a panel boundary already did.
+- **An arrow key moves on at the edge of the box at a fractional scale.** The browser lands a scroll on a pixel of the
+  screen, so the row a key scrolled in was cut by part of a pixel, and the draw put the active row back. A row cut by
+  `SCROLL_SLACK` or less now counts as whole, in the grids and in the λ view.
+- **Less work for the same page.** The worker checks for a newer compile before it compiles. `draw()` dispatches the
+  running focus only when it changes. The machine row syncs its panels only when a region toggles. The λ view keeps the
+  next redex's line between paints. `firstRow` finds a link's first row without a sort.
+- **An asm rewind that fails to load frees its runtime once.** It had been freed twice.
+
+##### WHAT A PERSON CAN SEE
+
+- Past 333,333 rows a wheel notch moves further: 11.8 rows at 935,808 and 19.5 at 1,556,239, against 4.2 in a shorter
+  table. In a box that shows fewer rows than that, a notch passes over some. Every row is reached by the keys.
+- Ctrl+Enter and its like no longer link a row or show a tab. Ctrl+Home and Ctrl+End scroll a table to its ends and leave
+  the active row at the edge of the view.
+
+##### GATE
+
+- On the branch rebased onto `57c7fdd7`, `scripts/check-scoped.sh origin/main..HEAD`, `scripts/check-all.sh
+  --browser-only` and, with the wasm packages rebuilt, `pnpm run typecheck` and every Node and Chromium web test pass.
+  The rest is CI's.
+- With real key presses in the app at 90%, 110% and 133%, in Chromium and Firefox, no arrow key stuck at either edge of
+  the rule table, the rxm listing or the λ view. Before the fix some did in each browser at each of those scales.
+- At `b2e28ed4`, `pnpm run typecheck`, all 2,863 Node tests and 1,111 Chromium tests around the change passed.
+- Lists of 0 to 333,333 rows at scales of 1 and 2, and of 0 to 274,000 at a scale of 5, gave the same position, height,
+  rows and following as the base over 400 random operations each, except where a list grew past the cap.
+- 2,400 comparisons of a capped table with an uncapped one, after random mixes of scrolls, keys, links, resizes and new
+  scales in Chromium and Firefox, differed in one case, below.
+- Under Chromium's own zoom, from 100% to 500% and back, tables of 1,000, 300,000 and 1,556,239 rows kept their rows to a
+  pixel, and those following a row went on following it.
+- Before the resize and zoom fixes, a real program of 935,808 rules and states was run in Chrome.
+- Each of the nine patches, and each change of behaviour made after review, has a test that failed with it taken out.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **A wheel notch, a touch drag and Alt+Up or Alt+Down move further in a capped list.** A wheel handler that matches a
+  short list was tried in review and works, at the cost of smooth scrolling there. The owner chose to leave it.
+- **A scroll to the end of a capped list in the same frame as its box grows a lot can stop short,** about 250 rows in the
+  case found. The next scroll reaches the end.
+- **Safari was not tried.** It cannot observe a box in the screen's pixels, and whether its limit follows the zoom is not
+  known.
+- **Zooming was not tried in Firefox,** nor a window moved between two screens in any browser.
+- **None of the savings was timed.**

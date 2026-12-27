@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
-import { ROW_HEIGHT } from '../../src/state-table'
+import { ROW_HEIGHT, restoreScroll } from '../../src/state-table'
 import { type GridOptions, type GridRows, OVERSCAN, VirtualGrid } from '../../src/virtual-grid'
-import type { VisibleWindow } from '../../src/virtual-list'
-import { frame, scrolled, steady, until } from './harness'
+import { MAX_SCROLL_HEIGHT, scrollCap, scrollScale, type VisibleWindow } from '../../src/virtual-list'
+import { chromiumOnly } from './engine'
+import { CHORDS, frame, frames, scrolled, steady, until } from './harness'
+import { inWindow } from './window-size'
 
 /**
  * `VirtualGrid` on its own, with nothing of a view around it: the contract the TM rule table and the rxm listing both
@@ -161,6 +163,49 @@ describe('a virtual grid', () => {
     expect(activate).toHaveBeenCalledExactlyOnceWith(at)
     expect(document.activeElement).toBe(grid.el)
     expect(grid.el.getAttribute('aria-activedescendant')).toBe(`g-${at}`)
+  })
+
+  // A SCROLL LANDS ON A PIXEL OF THE SCREEN, which at these scales is not on a row's edge.
+  it.for([0.9375, 1.0625])(
+    'moves the active row past each edge of the box at a page scale of %d',
+    async (scale, ctx) => {
+      chromiumOnly(ctx, 'the page’s scale is CDP’s Emulation.setDeviceMetricsOverride, which only Chromium has')
+      await inWindow({ height: 600, scale }, async () => {
+        const { grid } = make(1000, 241)
+        await frames()
+        const press = async (key: string) => {
+          grid.el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+          await frames()
+        }
+        for (let i = 1; i <= 30; i += 1) {
+          await press('ArrowDown')
+          expect(grid.active).toBe(i)
+        }
+        for (let i = 29; i >= 0; i -= 1) {
+          await press('ArrowUp')
+          expect(grid.active).toBe(i)
+        }
+      })
+    },
+  )
+
+  // THE END OF THE SCROLL RANGE IS ROUNDED TOO, by more than a scroll in its middle, and by how much hangs on the height.
+  it('makes the last row active at End whatever the height of its box, at a zoom of 33%', async (ctx) => {
+    chromiumOnly(ctx, 'the page’s scale is CDP’s Emulation.setDeviceMetricsOverride, which only Chromium has')
+    await inWindow({ height: 600, scale: Math.fround(0.33) }, async () => {
+      const { grid } = make(60)
+      await frames()
+      const missed: number[] = []
+      for (let i = 0; i < 240; i += 1) {
+        const height = 120 + i * 1.37
+        grid.el.style.height = `${height}px`
+        grid.el.scrollTop = 0
+        grid.draw()
+        grid.el.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))
+        if (grid.active !== 59) missed.push(height)
+      }
+      expect(missed).toEqual([])
+    })
   })
 
   it('centres the row it follows, stops at a scroll of the user’s, and follows again on attach', async () => {
@@ -580,5 +625,436 @@ describe('a virtual grid', () => {
     made.grid.attach()
     expect(made.grid.following).toBe(true)
     expect(made.grid.el.scrollTop).toBe(centred(100, 240, 1000))
+  })
+})
+
+/**
+ * **A GRID WHOSE ROWS PASS WHAT A BROWSER LAYS OUT.** 1,556,239 rows are 37.3 million pixels, where Chrome clamps an
+ * element near 33.5 million and Firefox near 17.9 million. A spacer of that height is clamped, so the last rows cannot
+ * be scrolled to, and a `scrollTop` written for one lands short and is reported as a scroll nobody asked for, which
+ * stops the table following its run.
+ */
+describe('a virtual grid of more rows than a browser lays out', () => {
+  const ROWS = 1_556_239
+
+  const pressKey = (el: HTMLElement, key: string) =>
+    el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+
+  /** Whether row `i` is drawn, whole, inside the box. */
+  const shown = (grid: VirtualGrid, i: number): boolean => {
+    const row = document.getElementById(`g-${i}`)?.parentElement
+    if (row === null || row === undefined) return false
+    const box = grid.el.getBoundingClientRect()
+    const r = row.getBoundingClientRect()
+    return r.top >= box.top - 0.5 && r.bottom <= box.bottom + 0.5
+  }
+
+  it('lays out a spacer the browser does not clamp', () => {
+    const { grid } = make(ROWS)
+    const spacer = grid.el.querySelector('.state-spacer') as HTMLElement
+    expect(ROWS * ROW_HEIGHT, 'precondition: the rows are past the cap').toBeGreaterThan(MAX_SCROLL_HEIGHT)
+    expect(spacer.getBoundingClientRect().height, 'the browser lays out all of it').toBe(MAX_SCROLL_HEIGHT)
+    expect(grid.el.scrollHeight).toBe(MAX_SCROLL_HEIGHT)
+    expect(grid.el.getAttribute('aria-rowcount')).toBe(String(ROWS))
+  })
+
+  it('reaches its last row and its first with the keys, and moves a row at a time between', async () => {
+    const { grid } = make(ROWS)
+    grid.el.focus()
+    await userEvent.keyboard('{End}')
+    expect(grid.el.getAttribute('aria-activedescendant')).toBe(`g-${ROWS - 1}`)
+    expect(shown(grid, ROWS - 1), 'the last row is in view').toBe(true)
+    await userEvent.keyboard('{ArrowUp}')
+    expect(grid.el.getAttribute('aria-activedescendant')).toBe(`g-${ROWS - 2}`)
+    expect(shown(grid, ROWS - 2)).toBe(true)
+    // A PAGE AND A ROW UP, so the box scrolls by less than one of its own pixels stands for, each row still drawn.
+    await userEvent.keyboard('{PageUp}{ArrowUp}')
+    expect(grid.el.getAttribute('aria-activedescendant')).toBe(`g-${ROWS - 12}`)
+    expect(shown(grid, ROWS - 12)).toBe(true)
+    await userEvent.keyboard('{Home}')
+    expect(grid.el.getAttribute('aria-activedescendant')).toBe('g-0')
+    expect(shown(grid, 0)).toBe(true)
+    expect(grid.el.scrollTop).toBe(0)
+  })
+
+  it('draws the rows a scroll of the user’s lands on, in order, in the box', async () => {
+    const { grid } = make(ROWS)
+    await frame()
+    await frame()
+    const moved = scrolled(grid.el)
+    grid.el.scrollTop = 4_000_000
+    await moved
+    await frame()
+    const rows = drawn(grid).map(indexOf)
+    expect(rows.length).toBeGreaterThan(0)
+    expect(rows).toEqual(rows.map((_, k) => (rows[0] as number) + k))
+    // HALFWAY DOWN THE SCROLL IS HALFWAY DOWN THE ROWS, within a row or two of rounding.
+    const middle = rows[Math.floor(rows.length / 2)] as number
+    expect(Math.abs(middle - ROWS * (4_000_000 / (MAX_SCROLL_HEIGHT - 240)))).toBeLessThan(20)
+    expect(shown(grid, middle)).toBe(true)
+  })
+
+  it('follows a row past where the browser would clamp the box, and goes on following', async () => {
+    const made = make(ROWS)
+    await frame()
+    await frame()
+    for (const row of [1_500_000, 1_500_001, 1_556_000, 700_000]) {
+      const echo = scrolled(made.grid.el)
+      made.set({ follow: row, frame: row })
+      made.grid.draw()
+      expect(shown(made.grid, row), `row ${row} is in view`).toBe(true)
+      // THE WRITE'S OWN `scroll` EVENT, which a box clamped short of the row reports as a scroll of the user's.
+      await echo
+      await frame()
+      expect(made.grid.following, `still following at row ${row}`).toBe(true)
+      expect(shown(made.grid, row), `row ${row} is still in view after the scroll’s event`).toBe(true)
+    }
+  })
+
+  it('centres a link’s row and holds it there', async () => {
+    const made = make(ROWS)
+    await frame()
+    await frame()
+    made.set({ follow: 10 })
+    const echo = scrolled(made.grid.el)
+    made.grid.scrollToRow(1_400_000)
+    made.grid.draw()
+    expect(shown(made.grid, 1_400_000)).toBe(true)
+    await echo
+    await frame()
+    expect(shown(made.grid, 1_400_000), 'held through the scroll’s own event').toBe(true)
+    expect(made.grid.following).toBe(true)
+  })
+
+  // THE RULE TABLE'S COMPACT AND SPLIT FORMS, whose counts can lie on either side of the cap.
+  it.each([
+    { to: 'more rows', from: ROWS, count: ROWS * 2, across: (row: number) => row * 2 },
+    { to: 'fewer rows, under the cap', from: ROWS, count: 155_624, across: (row: number) => Math.floor(row / 10) },
+    { to: 'more rows, over the cap', from: 155_624, count: ROWS, across: (row: number) => row * 10 },
+  ])('keeps its place when its rows are laid out again as $to', async ({ from, count, across }) => {
+    const made = make(from)
+    await frame()
+    await frame()
+    const moved = scrolled(made.grid.el)
+    made.grid.el.scrollTop = made.grid.el.scrollHeight / 2
+    await moved
+    await frame()
+    const rows = drawn(made.grid).map(indexOf)
+    const middle = rows.filter((i) => shown(made.grid, i))[5] as number
+    made.grid.renumber(across)
+    made.set({ count })
+    const echo = scrolled(made.grid.el)
+    made.grid.draw()
+    expect(shown(made.grid, across(middle)), 'the row in the middle is still in the box').toBe(true)
+    await echo
+    await frame()
+    expect(shown(made.grid, across(middle)), 'and after the scroll’s own event').toBe(true)
+  })
+
+  it('holds a link’s row, still following, when its rows are laid out again', async () => {
+    const made = make(ROWS)
+    await frame()
+    await frame()
+    const linked = scrolled(made.grid.el)
+    made.set({ follow: 10 })
+    made.grid.scrollToRow(1_400_000)
+    made.grid.draw()
+    await linked
+    await frame()
+    const echo = scrolled(made.grid.el)
+    made.grid.renumber((row) => Math.floor(row / 2))
+    made.set({ count: Math.ceil(ROWS / 2), follow: 5 })
+    made.grid.draw()
+    await echo
+    await frame()
+    expect(shown(made.grid, 700_000)).toBe(true)
+    expect(made.grid.following, 'the move was not the user scrolling').toBe(true)
+  })
+
+  it('keeps its scroll range at its end, where the rows drawn past the box pass the spacer', async () => {
+    const { grid } = make(ROWS)
+    await frames()
+    const moved = scrolled(grid.el)
+    grid.el.scrollTop = MAX_SCROLL_HEIGHT - 240 - 12
+    await moved
+    await frame()
+    expect(grid.el.scrollHeight).toBe(MAX_SCROLL_HEIGHT)
+  })
+
+  it('leaves the box where it is for a key to a row already in it', () => {
+    const { grid } = make(ROWS)
+    pressKey(grid.el, 'End')
+    const at = grid.el.scrollTop
+    pressKey(grid.el, 'ArrowUp')
+    expect(grid.el.getAttribute('aria-activedescendant')).toBe(`g-${ROWS - 2}`)
+    expect(grid.el.scrollTop).toBe(at)
+  })
+
+  /** The rows' own pixels above the top of the box. */
+  const top = (grid: VirtualGrid): number => {
+    const row = drawn(grid)[0] as HTMLElement
+    const box = grid.el.getBoundingClientRect()
+    const zoom = box.height / grid.el.offsetHeight
+    return indexOf(row) * ROW_HEIGHT + (box.top - row.getBoundingClientRect().top) / zoom
+  }
+  const toMiddle = (el: HTMLElement) => {
+    el.scrollTop = el.scrollHeight / 2
+  }
+  /** Nearer the end than a box that grows is taller by, in the box's pixels and not in the rows'. */
+  const nearEnd = (el: HTMLElement) => {
+    for (const key of ['End', 'PageUp', 'PageUp']) pressKey(el, key)
+  }
+  /** A drawn grid of `count` rows after the scroll `go` makes. */
+  const scrolledTo = async (count: number, go: (el: HTMLElement) => void, height = 240, extra: Extra = {}) => {
+    const made = make(count, height, extra)
+    await frames()
+    const moved = scrolled(made.grid.el)
+    go(made.grid.el)
+    await moved
+    await frame()
+    return made
+  }
+
+  it.each([
+    { place: 'in the middle', go: toMiddle },
+    { place: 'near the end', go: nearEnd },
+    {
+      place: 'at the end',
+      go: (el: HTMLElement) => {
+        el.scrollTop = el.scrollHeight
+      },
+    },
+  ])('moves no more than a short list does $place when its box changes height', async ({ go }) => {
+    const moves = async (count: number) => {
+      const { grid } = await scrolledTo(count, go, 480)
+      const from = top(grid)
+      const by: number[] = []
+      for (const height of [600, 300, 480]) {
+        grid.el.style.height = `${height}px`
+        await resized(grid.el)
+        await frame()
+        expect(grid.el.clientHeight).toBe(height)
+        by.push(top(grid) - from)
+      }
+      grid.el.remove()
+      return by
+    }
+    expect(await moves(ROWS)).toEqual(await moves(1000))
+  })
+
+  it('goes on from the rows it shows when it is scrolled after its box changed height', async () => {
+    const { grid } = await scrolledTo(ROWS, toMiddle, 480)
+    grid.el.style.height = '300px'
+    await resized(grid.el)
+    await frame()
+    const from = top(grid)
+    const moved = scrolled(grid.el)
+    grid.el.scrollTop += 1
+    await moved
+    expect(top(grid)).toBeGreaterThan(from)
+    expect(top(grid) - from).toBeLessThan(ROW_HEIGHT)
+  })
+
+  it('keeps its rows when rows are added after them', async () => {
+    const made = await scrolledTo(ROWS, toMiddle)
+    const from = top(made.grid)
+    made.set({ count: ROWS + 1000 })
+    made.grid.draw()
+    expect(top(made.grid)).toBe(from)
+  })
+
+  it('takes a scroll of the user’s that comes with a new height for where it was in the old one', async () => {
+    const { grid } = await scrolledTo(ROWS, toMiddle, 480)
+    const moved = scrolled(grid.el)
+    grid.el.scrollTop = 6_000_000
+    grid.el.style.height = '300px'
+    await moved
+    await frame()
+    expect(top(grid)).toBe(scrollScale(ROWS * ROW_HEIGHT, 480).contentTop(6_000_000))
+  })
+
+  it('comes back to its rows in a box of another height, its scroll put back from outside', async () => {
+    const { grid } = await scrolledTo(ROWS, toMiddle, 480)
+    const from = top(grid)
+    const at = grid.el.scrollTop
+    grid.el.remove()
+    await frames()
+    grid.el.style.height = '300px'
+    document.body.append(grid.el)
+    restoreScroll(grid.el, at, 0)
+    await resized(grid.el)
+    await frame()
+    expect(top(grid)).toBe(from)
+  })
+
+  it('reads the browser’s clamp for a new scale as no scroll of the user’s, when it is told of that first', async () => {
+    const made = make(ROWS)
+    await frames()
+    const echo = scrolled(made.grid.el)
+    made.set({ follow: ROWS - 30 })
+    made.grid.draw()
+    await echo
+    await frame()
+    vi.stubGlobal('devicePixelRatio', 5)
+    try {
+      const clamp = scrolled(made.grid.el)
+      made.grid.el.scrollTop = scrollCap(5) - 240
+      await clamp
+      await frame()
+      expect(made.grid.following).toBe(true)
+      expect(shown(made.grid, ROWS - 30)).toBe(true)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('keeps its rows near the end when a new scale and a new height come at once', async () => {
+    vi.stubGlobal('devicePixelRatio', 5)
+    try {
+      const { grid } = await scrolledTo(ROWS, nearEnd)
+      const from = top(grid)
+      const at = grid.el.scrollTop
+      vi.unstubAllGlobals()
+      grid.el.style.height = '400px'
+      expect(grid.el.scrollTop, 'precondition: the browser clamps it to the old spacer').toBeLessThan(at)
+      await resized(grid.el)
+      await frame()
+      expect(top(grid)).toBe(from)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  // THE BROWSER'S ZOOM PUTS A SCROLL ON A PIXEL OF THE SCREEN, a fraction of the page's off.
+  it('keeps its rows through the rounding of its scroll that a new scale brings', async () => {
+    const { grid } = await scrolledTo(ROWS, toMiddle)
+    const from = top(grid)
+    const moved = scrolled(grid.el)
+    grid.el.scrollTop += 1
+    grid.el.style.height = '300px'
+    await moved
+    await frame()
+    expect(top(grid)).toBe(from)
+  })
+
+  // A STUB OBSERVER: the browser's own cannot be made to report a box's size in the screen's pixels alone from a test.
+  it('draws for a new scale when only the box’s size in the screen’s pixels tells of it', () => {
+    const observers: { readonly tell: () => void; readonly box: string | undefined }[] = []
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        readonly #tell: () => void
+        constructor(tell: () => void) {
+          this.#tell = tell
+        }
+        observe(_el: Element, options?: ResizeObserverOptions) {
+          observers.push({ tell: this.#tell, box: options?.box })
+        }
+      },
+    )
+    try {
+      const { grid } = make(ROWS)
+      const spacer = grid.el.querySelector('.state-spacer') as HTMLElement
+      vi.stubGlobal('devicePixelRatio', 5)
+      for (const o of observers) if (o.box === 'device-pixel-content-box') o.tell()
+      expect(spacer.offsetHeight).toBe(scrollCap(5))
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  describe('on a page of another scale', () => {
+    const WHY = 'the page’s scale is CDP’s Emulation.setDeviceMetricsOverride, which only Chromium has'
+    /** Past the cap at every scale, and past it only where the scale brings it down. */
+    const COUNTS = [ROWS, 300_000]
+    const spacerOf = (grid: VirtualGrid) => (grid.el.querySelector('.state-spacer') as HTMLElement).offsetHeight
+
+    it.for(COUNTS)('reaches the last of %i rows where the browser’s limit is under the cap', async (rows, ctx) => {
+      chromiumOnly(ctx, WHY)
+      await inWindow({ height: 600, scale: 5 }, async () => {
+        const tall = document.createElement('div')
+        tall.style.height = `${MAX_SCROLL_HEIGHT}px`
+        document.body.append(tall)
+        expect(tall.offsetHeight, 'precondition: the browser clamps it').toBeLessThan(MAX_SCROLL_HEIGHT)
+        tall.remove()
+        const made = await scrolledTo(rows, (el) => {
+          el.scrollTop = MAX_SCROLL_HEIGHT
+        })
+        expect(shown(made.grid, rows - 1), 'by a scroll').toBe(true)
+        pressKey(made.grid.el, 'Home')
+        pressKey(made.grid.el, 'End')
+        expect(shown(made.grid, rows - 1), 'by a key').toBe(true)
+        nearEnd(made.grid.el)
+        expect(made.grid.active, 'two pages of nine rows up').toBe(rows - 19)
+        expect(shown(made.grid, rows - 19)).toBe(true)
+        await frames()
+        const echo = scrolled(made.grid.el)
+        made.set({ follow: rows - 30 })
+        made.grid.attach()
+        await echo
+        await frame()
+        expect(shown(made.grid, rows - 30), 'by following').toBe(true)
+        expect(made.grid.following).toBe(true)
+      })
+    })
+
+    it.for(
+      COUNTS.flatMap((rows) => [
+        { rows, place: 'the middle', go: toMiddle },
+        { rows, place: 'near the end', go: nearEnd },
+      ]),
+    )('keeps $rows rows where they are, $place, when the page’s scale changes', async ({ rows, go }, ctx) => {
+      chromiumOnly(ctx, WHY)
+      await inWindow({ height: 600, scale: 1 }, async (set) => {
+        let draws = 0
+        const { grid } = await scrolledTo(rows, go, 240, { beforeDraw: () => (draws += 1) })
+        const from = top(grid)
+        for (const scale of [5, 1, 4.5]) {
+          const before = draws
+          await set({ scale })
+          await until(() => spacerOf(grid) === Math.min(rows * ROW_HEIGHT, scrollCap(scale)), 'the spacer to change')
+          await frames()
+          expect(Math.abs(top(grid) - from), `the rows at a scale of ${scale}`).toBeLessThan(1)
+          const settled = draws
+          expect(settled - before).toBeLessThan(5)
+          for (let i = 0; i < 6; i += 1) await frame()
+          expect(draws, 'nothing draws again once it has').toBe(settled)
+        }
+      })
+    })
+
+    it('goes on following near the end when the browser clamps the box to a new scale', async (ctx) => {
+      chromiumOnly(ctx, WHY)
+      await inWindow({ height: 600, scale: 1 }, async (set) => {
+        const made = make(ROWS)
+        await frames()
+        const echo = scrolled(made.grid.el)
+        made.set({ follow: ROWS - 30 })
+        made.grid.draw()
+        await echo
+        await frame()
+        for (const scale of [5, 1]) {
+          await set({ scale })
+          await until(() => spacerOf(made.grid) === scrollCap(scale), 'the spacer to change')
+          await frames()
+          expect(made.grid.following, `still following at a scale of ${scale}`).toBe(true)
+          expect(shown(made.grid, ROWS - 30)).toBe(true)
+        }
+      })
+    })
+  })
+})
+
+describe('a virtual grid, under a chord', () => {
+  it.each(CHORDS)('leaves an arrow, Home, End and Enter with $held held to the browser', ({ init }) => {
+    const { grid, activate } = make(1000)
+    for (const key of ['ArrowDown', 'ArrowUp', 'PageDown', 'End', 'Home', 'Enter']) {
+      const e = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
+      grid.el.dispatchEvent(e)
+      expect(e.defaultPrevented, `${key} is not taken`).toBe(false)
+    }
+    expect(grid.el.getAttribute('aria-activedescendant')).toBe('g-0')
+    expect(grid.el.scrollTop).toBe(0)
+    expect(activate).not.toHaveBeenCalled()
   })
 })

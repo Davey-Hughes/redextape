@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cdp, page, userEvent } from 'vitest/browser'
+import { page, userEvent } from 'vitest/browser'
 import { LINE_HEIGHT } from '../../src/lambda-body'
 import { LambdaPane } from '../../src/lambda-pane'
 import type { LambdaState } from '../../src/types'
@@ -7,6 +7,7 @@ import { lambdaFrame } from '../node/session-fixtures'
 import { wireOf } from '../node/tree-fixture'
 import { chromiumOnly } from './engine'
 import { controlState, fixtureHost, frames, inertEvents, scrolled, until } from './harness'
+import { inWindow } from './window-size'
 
 /**
  * The λ view's permanent `follow` toggle (Plan 7 part 4 spec §5.3). The pane is built directly, as
@@ -198,77 +199,36 @@ describe('a λ view whose box changes size under it', () => {
     await page.viewport(1280, 600)
   })
 
-  /**
-   * Call `run` in a WINDOW `from` pixels tall, handing it `grow`, which makes the window `to` pixels tall: the
-   * top-level page's viewport, through CDP's `Emulation.setDeviceMetricsOverride`, the command Playwright's
-   * `setViewportSize` sends, with the test's iframe sized to that viewport.
-   *
-   * **BOTH ARE PUT BACK, AND THE WINDOW IS WAITED FOR UNTIL IT IS**, so the files after this one run in the page they
-   * expect: the frame's style first, which cannot throw, then the viewport, screen, scale and orientation that
-   * Playwright's own override sets for a desktop page, each read from the page before this one changed anything.
-   */
-  async function inWindow(from: number, run: (grow: (to: number) => Promise<void>) => Promise<void>): Promise<void> {
-    const box = (window.frameElement as HTMLElement).parentElement as HTMLElement
-    const saved = box.style.cssText
-    const top = window.parent
-    const now = () => ({
-      width: top.innerWidth,
-      height: top.innerHeight,
-      screenWidth: top.screen.width,
-      screenHeight: top.screen.height,
-      deviceScaleFactor: top.devicePixelRatio,
-      orientation: { angle: top.screen.orientation.angle, type: top.screen.orientation.type },
-    })
-    const was = now()
-    const session = cdp()
-    const set = (width: number, height: number) =>
-      session.send('Emulation.setDeviceMetricsOverride', {
-        width,
-        height,
-        screenWidth: was.screenWidth,
-        screenHeight: was.screenHeight,
-        deviceScaleFactor: was.deviceScaleFactor,
-        mobile: false,
-        // THE DOM SAYS `landscape-primary`, CDP `landscapePrimary`.
-        screenOrientation: {
-          angle: was.orientation.angle,
-          type: was.orientation.type.replace(/-(\w)/, (_, c: string) => c.toUpperCase()) as
-            | 'landscapePrimary'
-            | 'landscapeSecondary'
-            | 'portraitPrimary'
-            | 'portraitSecondary',
-        },
+  // A SCROLL LANDS ON A PIXEL OF THE SCREEN, which at these scales is not on a line's edge.
+  it.for([0.9375, 1.0625])(
+    'moves its active line past each edge of the box at a page scale of %d',
+    async (scale, ctx) => {
+      chromiumOnly(ctx, 'the page’s scale is CDP’s Emulation.setDeviceMetricsOverride, which only Chromium has')
+      await inWindow({ height: 600, scale }, async () => {
+        const { body } = mount(TALL)
+        await frames()
+        const press = async (key: string) => {
+          body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+          await frames()
+          return body.getAttribute('aria-activedescendant')
+        }
+        const lines = Math.ceil(body.clientHeight / LINE_HEIGHT) + 10
+        const down = [await press('Home')]
+        for (let i = 0; i < lines; i += 1) down.push(await press('ArrowDown'))
+        expect(new Set(down).size, 'a new line at every press').toBe(lines + 1)
+        const up = [down.at(-1)]
+        for (let i = 0; i < lines; i += 1) up.push(await press('ArrowUp'))
+        expect(up, 'and back over the same').toEqual(down.toReversed())
       })
-    let failed: { readonly error: unknown } | null = null
-    try {
-      box.style.cssText = 'width: 100vw; height: 100vh; transform: none;'
-      await set(900, from)
-      await until(() => innerHeight === from, 'the window to take its height')
-      await run(async (to) => {
-        await set(900, to)
-        await until(() => innerHeight === to, 'the window to grow')
-      })
-    } catch (error) {
-      failed = { error }
-    }
-    try {
-      box.style.cssText = saved
-      await set(was.width, was.height)
-      await until(() => JSON.stringify(now()) === JSON.stringify(was), 'the page to be as it was')
-    } catch (restore) {
-      // THE CASE'S OWN FAILURE IS NOT REPLACED BY THE RESTORE'S: both are reported, the case's first.
-      if (failed !== null) throw new AggregateError([failed.error, restore], 'the case failed, and so did the restore')
-      throw restore
-    }
-    if (failed !== null) throw failed.error
-  }
+    },
+  )
 
   it('stays following when the WINDOW grows and its clamp is reported before its resize', async (ctx) => {
     chromiumOnly(
       ctx,
       'it resizes the top-level window through CDP’s Emulation.setDeviceMetricsOverride, which only Chromium has',
     )
-    await inWindow(600, async (grow) => {
+    await inWindow({ height: 600 }, async (set) => {
       const { body, follow } = mount(TALL)
       await frames()
       // Following, and at the end: the redex is the term's last line, so the scroll is as far down as it goes.
@@ -287,7 +247,7 @@ describe('a λ view whose box changes size under it', () => {
         })
         o.observe(body)
       })
-      await grow(1000)
+      await set({ height: 1000 })
       await reported
       await frames()
       expect(body.clientHeight, 'the body grew with the window').toBeGreaterThan(before.height)

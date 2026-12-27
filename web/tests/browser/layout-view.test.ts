@@ -1,7 +1,8 @@
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { type LayoutNode, resize } from '../../src/layout'
-import { KEY_STEP, type ResizeHandlers, renderLayout, syncSizes } from '../../src/layout-view'
+import { KEY_STEP, type ResizeHandlers, renderLayout, renderStage, syncSizes } from '../../src/layout-view'
 import { mousePointerId } from './engine'
+import { CHORDS } from './harness'
 
 /**
  * THE TREE AS DOM — geometry, dividers, and the keyboard path design §6.2 refuses to defer.
@@ -194,6 +195,121 @@ describe('renderLayout', () => {
     // And it really is a fresh node, not the one that started focused — this is a rescue, not a case
     // where nothing happened.
     expect(restored).not.toBe(before)
+  })
+})
+
+describe('a divider, under a chord', () => {
+  it.each(CHORDS)('leaves an arrow and Enter with $held held to the browser', ({ init }) => {
+    const calls: number[] = []
+    renderLayout(root, tree(), hosts, { resize: (_path, _index, delta) => calls.push(delta), commit: () => {} })
+    const divider = root.querySelector('[role="separator"][aria-orientation="vertical"]') as HTMLElement
+    for (const key of ['ArrowLeft', 'ArrowRight', 'Enter']) {
+      const e = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
+      divider.dispatchEvent(e)
+      expect(e.defaultPrevented, `${key} is not taken`).toBe(false)
+    }
+    expect(calls).toEqual([])
+    // THE SAME KEY ALONE IS THE DIVIDER'S, so the case above is about the chord.
+    const plain = new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true })
+    divider.dispatchEvent(plain)
+    expect(plain.defaultPrevented).toBe(true)
+    expect(calls).toEqual([-KEY_STEP])
+  })
+})
+
+describe('a stage tab, under a chord', () => {
+  const stage = (select: (id: string) => void) => {
+    renderStage(root, tree(), hosts, { focused: 'lambda-0', title: (id) => id, select })
+    const tab = (leaf: string) => root.querySelector(`[role="tab"][data-leaf="${leaf}"]`) as HTMLElement
+    tab('lambda-0').focus()
+    return tab
+  }
+
+  it.each(CHORDS)('leaves an arrow, Home, End and Enter with $held held to the browser', ({ init }) => {
+    const selected: string[] = []
+    const tab = stage((id) => selected.push(id))
+    for (const key of ['ArrowLeft', 'ArrowRight', 'Home', 'End', 'Enter', ' ']) {
+      const e = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
+      tab('lambda-0').dispatchEvent(e)
+      expect(e.defaultPrevented, `${key} is not taken`).toBe(false)
+    }
+    expect(document.activeElement).toBe(tab('lambda-0'))
+    expect(selected).toEqual([])
+  })
+
+  it('still moves along the tabs for an arrow alone', () => {
+    const tab = stage(() => {})
+    const e = new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true })
+    tab('lambda-0').dispatchEvent(e)
+    expect(e.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(tab('source'))
+  })
+})
+
+/**
+ * **A DIVIDER DRAGGED PAST A VIEW'S LEAST SIZE WAITS FOR ITS POINTER TO COME BACK.** `resize` clamps each frame's move
+ * on its own, so a divider fed frames alone would start back the moment the pointer turned, and stay as far from
+ * it as the pointer had overshot. The model here is the real one: `resize`, then `syncSizes`, as `pane-host.ts` does.
+ */
+describe('a divider dragged past the least size of a view', () => {
+  let model: LayoutNode
+  const first = (): number => {
+    const row = model.kind === 'split' ? model.children[0] : undefined
+    if (row === undefined || row.kind !== 'split') throw new Error('the tree has no row')
+    return row.sizes[0] as number
+  }
+  const move = (el: HTMLElement, type: string, x: number) =>
+    el.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: x, clientY: 300, pointerId: mouseId }))
+  const dragging = (): HTMLElement => {
+    model = tree()
+    renderLayout(root, model, hosts, {
+      resize: (path, index, delta) => {
+        model = resize(model, path, index, delta)
+        syncSizes(root, model)
+      },
+      commit: () => {},
+    })
+    const divider = root.querySelector('[role="separator"][aria-orientation="vertical"]') as HTMLElement
+    move(divider, 'pointerdown', 400)
+    return divider
+  }
+
+  // THE ROW IS 800 px AND ITS VIEWS HALVES, so the first view is at its least, a tenth, 320 px left of the press.
+  it('stays at the floor until the pointer is back where the floor was reached, then follows it', () => {
+    const divider = dragging()
+    move(divider, 'pointermove', 400 - 320 - 200)
+    expect(first()).toBeCloseTo(0.1, 10)
+    // HALF OF THE OVERSHOOT BACK: the pointer is still past the floor.
+    move(divider, 'pointermove', 400 - 320 - 100)
+    expect(first(), 'the divider left the floor before its pointer came back to it').toBeCloseTo(0.1, 10)
+    move(divider, 'pointermove', 400 - 320)
+    expect(first()).toBeCloseTo(0.1, 10)
+    // AND FROM THERE IT IS UNDER THE POINTER AGAIN: 60 px left of the press is 60 px of the row.
+    move(divider, 'pointermove', 340)
+    expect(first()).toBeCloseTo(0.5 - 60 / 800, 10)
+    move(divider, 'pointerup', 340)
+  })
+
+  it('does the same at the other view’s floor', () => {
+    const divider = dragging()
+    for (const x of [400 + 320 + 50, 400 + 320 + 10]) {
+      move(divider, 'pointermove', x)
+      expect(first()).toBeCloseTo(0.9, 10)
+    }
+    move(divider, 'pointermove', 460)
+    expect(first()).toBeCloseTo(0.5 + 60 / 800, 10)
+    move(divider, 'pointerup', 460)
+  })
+
+  it('steps from the floor at once for an arrow key, which has no pointer to wait for', () => {
+    const divider = dragging()
+    move(divider, 'pointermove', 400 - 320 - 200)
+    divider.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    expect(first()).toBeCloseTo(0.1 + KEY_STEP, 10)
+    // THE KEY PAID WHAT THE DRAG OWED, so the pointer moves the divider again from where the key left it.
+    move(divider, 'pointermove', 400 - 320 - 190)
+    expect(first()).toBeCloseTo(0.1 + KEY_STEP + 10 / 800, 10)
+    move(divider, 'pointerup', 400 - 320 - 190)
   })
 })
 

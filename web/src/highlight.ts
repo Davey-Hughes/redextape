@@ -1,4 +1,4 @@
-import { Annotation, StateEffect, StateField, type Transaction } from '@codemirror/state'
+import { Annotation, type EditorState, StateEffect, StateField, type Transaction } from '@codemirror/state'
 import type { DecorationSet } from '@codemirror/view'
 import { Decoration, EditorView } from '@codemirror/view'
 import { byteIndexAt, byteToIndex } from './spans'
@@ -98,7 +98,27 @@ export const linkMark = StateField.define<DecorationSet>({
  * `draw()` substitutes when the focus names the same node as the pin (`link`), so the two states get
  * one combined look instead of two independently-coloured marks stacked on the same span.
  */
-export const setFocus = StateEffect.define<{ span: Span; claim: 'exact' | 'within' | 'coincident' } | null>()
+export const setFocus = StateEffect.define<SourceFocus | null>()
+
+/** What `setFocus` carries for a focus: its source span, and the class it is painted in. */
+export type SourceFocus = { readonly span: Span; readonly claim: 'exact' | 'within' | 'coincident' }
+
+/** What `focusMark` was last drawn from, cleared as the mark is: `draw.ts` dispatches no `setFocus` that repeats it. */
+const focusDrawn = StateField.define<SourceFocus | null>({
+  create: () => null,
+  update(drawn, tr) {
+    for (const e of tr.effects) if (e.is(setFocus)) return e.value
+    return retexted(tr) ? null : drawn
+  },
+})
+
+/** Whether `state`'s `focusMark` is already drawn from `focus`, so that a `setFocus` of it would change nothing. */
+export function focusIsDrawn(state: EditorState, focus: SourceFocus | null): boolean {
+  const drawn = state.field(focusDrawn, false)
+  if (drawn === undefined) return false
+  if (drawn === null || focus === null) return drawn === focus
+  return drawn.claim === focus.claim && drawn.span.start === focus.span.start && drawn.span.end === focus.span.end
+}
 
 const FOCUS_CLASS: Record<'exact' | 'within' | 'coincident', string> = {
   exact: 'is-focus-exact',
@@ -140,5 +160,5 @@ export const focusMark = StateField.define<DecorationSet>({
     // the edit would keep it pointing at text that no longer corresponds to the frame it named.
     return retexted(tr) ? Decoration.none : deco
   },
-  provide: (f) => EditorView.decorations.from(f),
+  provide: (f) => [EditorView.decorations.from(f), focusDrawn],
 })

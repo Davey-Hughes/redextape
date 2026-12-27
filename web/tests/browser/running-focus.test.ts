@@ -1,5 +1,5 @@
 import type { EditorView } from '@codemirror/view'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   idle,
   lambdaStepText,
@@ -194,6 +194,33 @@ describe('the running focus', () => {
     click('▶')
     expect(lambdaStepText()).toContain('step 4')
     expect(focusReading(), 'a None step must clear the previous step’s mark').toBe('')
+  }, 30_000)
+
+  // A DRAW RUNS FOR EVERY FRAME OF A PLAYBACK, and one that dispatched the focus it had already drawn would put the
+  // editor through a transaction and an update for each. Steps 4 to 7 own nothing; steps 2 and 3 differ in their claim.
+  it('dispatches nothing to the editor for a draw whose focus is the one already drawn', async () => {
+    await settledAtZero(SAMPLE)
+    for (let step = 1; step <= 4; step += 1) click('▶')
+    expect(lambdaStepText()).toContain('step 4')
+    const dispatch = vi.spyOn(view, 'dispatch')
+    try {
+      click('▶')
+      click('▶')
+      expect(lambdaStepText()).toContain('step 6')
+      expect(dispatch, 'a draw with no focus, over no focus').not.toHaveBeenCalled()
+      click('◀')
+      click('◀')
+      click('◀')
+      expect(lambdaStepText()).toContain('step 3')
+      expect(focusReading()).toBe('exact:x + 2')
+      expect(dispatch, 'the one draw whose focus changed').toHaveBeenCalledTimes(1)
+      // THE SAME SPAN UNDER ANOTHER CLAIM IS ANOTHER FOCUS, and is dispatched.
+      click('◀')
+      expect(focusReading()).toBe('within:x + 2')
+      expect(dispatch).toHaveBeenCalledTimes(2)
+    } finally {
+      dispatch.mockRestore()
+    }
   }, 30_000)
 
   // THE SAME SEQUENCE, THROUGH `⏵` RATHER THAN `▶`. A different code path: `transport.ts`'s `play()` hands

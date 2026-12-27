@@ -687,6 +687,12 @@ function at(root: LayoutNode, path: number[]): LayoutNode {
   return node
 }
 
+/** How much of `delta` the boundary between neighbours of shares `a` and `b` moves: `resize`'s clamp, a divider's too. */
+export function resizeWithin(a: number, b: number, delta: number): number {
+  if (a + b < 2 * MIN_PANE_FRACTION) return 0
+  return Math.max(MIN_PANE_FRACTION - a, Math.min(delta, b - MIN_PANE_FRACTION))
+}
+
 /**
  * Move the boundary between children `index` and `index + 1` of the split at `path` by `delta`.
  *
@@ -714,7 +720,7 @@ export function resize(root: LayoutNode, path: number[], index: number, delta: n
   if (a === undefined || b === undefined) throw new Error(`no divider at index ${index}`)
   if (a + b < 2 * MIN_PANE_FRACTION) return root
 
-  const clamped = Math.max(MIN_PANE_FRACTION - a, Math.min(delta, b - MIN_PANE_FRACTION))
+  const clamped = resizeWithin(a, b, delta)
   const sizes = [...split.sizes]
   sizes[index] = a + clamped
   sizes[index + 1] = b - clamped

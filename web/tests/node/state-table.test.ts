@@ -1,12 +1,13 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { compile, initSync, type Session } from '../../../pkg/redextape_wasm.js'
 import { EXAMPLE_GROUPS } from '../../src/examples'
 import type { LanguageId } from '../../src/lsp-protocol'
 import {
   centredScrollTop,
   Follow,
+  firstRow,
   focusedRows,
   highlight,
   type LineRow,
@@ -493,6 +494,37 @@ describe('linkedRows', () => {
     const i = new StateIndex(program())
     expect(linkedRows(i, []).size).toBe(0)
     expect(linkedRows(i, [99]).size).toBe(0)
+    expect(linkedRows(i, [-1]).size).toBe(0)
+  })
+
+  // A LINK NAMES WHOLE BLOCKS, of thousands of rows in a compiled machine, and `row` searches for each row's state
+  // and builds the row: the block is read off the index.
+  it('builds no row to find a block', () => {
+    const i = new StateIndex(program())
+    const row = vi.spyOn(i, 'row')
+    expect(linkedRows(i, [0, 2, 3]).size).toBe(9)
+    expect(row).not.toHaveBeenCalled()
+  })
+})
+
+describe('firstRow', () => {
+  it('is the least of the rows whatever their order, and nothing of none', () => {
+    expect(firstRow(new Set([7, 4, 9]))).toBe(4)
+    expect(firstRow([0])).toBe(0)
+    expect(firstRow([])).toBeNull()
+  })
+})
+
+describe('StateIndex.rowsOfState', () => {
+  it('spans a state header and its rules, and is nothing for an id that is no state', () => {
+    const i = new StateIndex(program())
+    expect([0, 1, 2, 3].map((s) => i.rowsOfState(s))).toEqual([
+      { first: 0, last: 3 },
+      { first: 4, last: 4 },
+      { first: 5, last: 7 },
+      { first: 8, last: 9 },
+    ])
+    expect([-1, 4, 99, 0.5].map((s) => i.rowsOfState(s))).toEqual([null, null, null, null])
   })
 })
 

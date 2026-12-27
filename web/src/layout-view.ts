@@ -1,5 +1,5 @@
 import type { Dir, LayoutNode } from './layout'
-import { leaves, MIN_PANE_FRACTION } from './layout'
+import { leaves, MIN_PANE_FRACTION, resizeWithin } from './layout'
 import type { LeafId } from './panes'
 import { separatorGesture } from './separator'
 
@@ -148,7 +148,7 @@ function build(
     el.style.flex = `${node.sizes[i] ?? 1 / node.children.length} 1 0`
     box.append(el)
     if (i < node.children.length - 1) {
-      box.append(divider(box, node.dir, path, i, node.sizes[i] ?? 0, handlers))
+      box.append(divider(box, node.dir, path, i, [node.sizes[i] ?? 0, node.sizes[i + 1] ?? 0], handlers))
     }
   })
 
@@ -228,9 +228,10 @@ function divider(
   dir: Dir,
   path: number[],
   index: number,
-  size: number,
+  sizes: readonly [number, number],
   handlers: ResizeHandlers,
 ): HTMLElement {
+  const size = sizes[0]
   const el = document.createElement('div')
   el.className = 'layout-divider'
   // The identity `renderLayout` reads back after a rebuild to decide which fresh divider (if any) is
@@ -255,10 +256,31 @@ function divider(
   // capture, a held arrow key as frames and one commit, and the `blur` that a rebuild fires on a detached divider
   // refused. What is this divider's own is what a pixel and a step are worth: a pixel is a fraction of the split
   // box's extent, measured at each frame (the denominator's note above), and a step is `KEY_STEP`.
+  //
+  // **A POINTER THAT OVERSHOOTS A FLOOR COMES ALL THE WAY BACK BEFORE THE DIVIDER FOLLOWS IT**, as a panel boundary's
+  // does (`panel-stack.ts`'s `Live`): `resize` clamps each frame alone, so the pixels a floor refused are `owed`,
+  // worked out from the two shares as this divider's frames leave them. An arrow key owes nothing,
+  // and a commit builds the divider again.
+  let [a, b] = sizes
+  let owed = 0
+  const move = (delta: number): number => {
+    const moved = resizeWithin(a, b, delta)
+    a += moved
+    b -= moved
+    handlers.resize(path, index, delta)
+    return moved
+  }
   separatorGesture(el, dir === 'row' ? 'x' : 'y', {
     ready: () => extent() > 0,
-    drag: (px) => handlers.resize(path, index, px / extent()),
-    step: (sign) => handlers.resize(path, index, sign * KEY_STEP),
+    drag: (px) => {
+      const span = extent()
+      const delta = (owed + px) / span
+      owed = (delta - move(delta)) * span
+    },
+    step: (sign) => {
+      owed = 0
+      move(sign * KEY_STEP)
+    },
     commit: () => handlers.commit(),
   })
 
@@ -341,6 +363,8 @@ export function renderStage(
   }
   tabs.forEach((t, i) => {
     t.addEventListener('keydown', (e) => {
+      // A CHORD IS THE BROWSER'S, as Alt+ArrowLeft is its Back.
+      if (e.altKey || e.ctrlKey || e.metaKey) return
       if (e.key === 'ArrowRight' || e.key === 'ArrowDown') focusAt(i + 1)
       else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') focusAt(i - 1)
       else if (e.key === 'Home') focusAt(0)

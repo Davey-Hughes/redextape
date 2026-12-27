@@ -414,6 +414,28 @@ describe('session-worker recording', () => {
   })
 
   /**
+   * **EVERY `compile` POSTED WHILE THE PACKAGE LOADS WAITS FOR IT TOGETHER**, and all but the last have been
+   * superseded by the time it has: none of those is compiled. Generation 1's text does not parse, so a compile of it
+   * would answer `no-session`, and the two are posted back to back so that both wait on the load.
+   */
+  it('compiles nothing for a generation superseded while the package loaded', async () => {
+    const worker = new Worker(new URL('../../src/session-worker.ts', import.meta.url), { type: 'module' })
+    const seen: RunReply[] = []
+    const done = new Promise<void>((resolve) => {
+      worker.addEventListener('message', (e: MessageEvent<RunReply>) => {
+        seen.push(e.data)
+        if (genOf(e.data) === 2 && (e.data.kind === 'result' || e.data.kind === 'no-session')) resolve()
+      })
+    })
+    worker.postMessage(compile('let x = ;', 1))
+    worker.postMessage(compile('let x: Nat = 40; x + 2', 2))
+    await done
+    worker.terminate()
+    expect(seen.some((r) => genOf(r) === 2 && r.kind === 'result')).toBe(true)
+    expect(seen.filter((r) => genOf(r) === 1)).toEqual([])
+  })
+
+  /**
    * **AN `extend` IS `continue` ALONE, AND A `run` RECORDS ONLY A LEG STILL GOING** (hidden-recording spec §5.2), so
    * of a leg that ended each posts nothing. A `lambda-tree` request closes the case: the worker takes it after both,
    * and its reply comes after anything either posted.

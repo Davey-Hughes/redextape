@@ -1,6 +1,15 @@
 import { EditorState } from '@codemirror/state'
 import { describe, expect, it } from 'vitest'
-import { declineMark, focusMark, formatEdit, linkMark, setDecline, setFocus, setLink } from '../../src/highlight'
+import {
+  declineMark,
+  focusIsDrawn,
+  focusMark,
+  formatEdit,
+  linkMark,
+  setDecline,
+  setFocus,
+  setLink,
+} from '../../src/highlight'
 
 /**
  * `declineMark` converts a byte offset to UTF-16 with `spans.ts`'s `byteIndexAt`, as `decorationRanges`
@@ -98,5 +107,48 @@ describe('an edit that replaces the document with the same text', () => {
   it('still drops them when the edit is not a format’s', () => {
     const state = start().update({ changes: { from: 0, to: text.length, insert: text } }).state
     expect(marked(state)).toEqual({ decline: 0, link: 0, focus: 0 })
+  })
+})
+
+/**
+ * `draw.ts` draws at every frame of a run and asks `focusIsDrawn` before it dispatches a `setFocus`, so the answer
+ * must be yes only while the mark stands as that focus would draw it.
+ */
+describe('focusIsDrawn', () => {
+  const text = 'let x = 1;\nx + 2\n'
+  const focus = { span: { start: 4, end: 5 }, claim: 'exact' } as const
+  const fresh = () => EditorState.create({ doc: text, extensions: [focusMark] })
+  const focused = () => fresh().update({ effects: setFocus.of(focus) }).state
+
+  it('is so for no focus in an editor that has drawn none, and for the focus last set', () => {
+    expect(focusIsDrawn(fresh(), null)).toBe(true)
+    expect(focusIsDrawn(fresh(), focus)).toBe(false)
+    expect(focusIsDrawn(focused(), { span: { start: 4, end: 5 }, claim: 'exact' })).toBe(true)
+    expect(focusIsDrawn(focused(), null)).toBe(false)
+  })
+
+  it('is not so for another span or another claim', () => {
+    expect(focusIsDrawn(focused(), { span: { start: 4, end: 6 }, claim: 'exact' })).toBe(false)
+    expect(focusIsDrawn(focused(), { span: { start: 3, end: 5 }, claim: 'exact' })).toBe(false)
+    expect(focusIsDrawn(focused(), { ...focus, claim: 'within' })).toBe(false)
+    expect(focusIsDrawn(focused(), { ...focus, claim: 'coincident' })).toBe(false)
+  })
+
+  it('is not so once an edit has cleared the mark, so the same span is marked again in the new text', () => {
+    const edited = focused().update({ changes: { from: 0, to: 0, insert: ' ' } }).state
+    expect(edited.field(focusMark).size, 'precondition: the edit cleared the mark').toBe(0)
+    expect(focusIsDrawn(edited, focus)).toBe(false)
+    expect(focusIsDrawn(edited, null)).toBe(true)
+  })
+
+  it('is still so after a format that replaces the text with itself, which keeps the mark', () => {
+    const changes = { from: 0, to: text.length, insert: text }
+    const same = focused().update({ changes, annotations: formatEdit.of(true) }).state
+    expect(same.field(focusMark).size).toBe(1)
+    expect(focusIsDrawn(same, focus)).toBe(true)
+  })
+
+  it('is never so in an editor without the mark, whose every focus is dispatched', () => {
+    expect(focusIsDrawn(EditorState.create({ doc: text }), null)).toBe(false)
   })
 })

@@ -767,6 +767,9 @@ async function onCompile(req: Extract<RunRequest, { kind: 'compile' }>): Promise
   const result = resultToCome(req.gen)
   runResult = result
   await claimLive(claim)
+  // Deliberate silence: a newer `compile` request landed while this one waited on `claimLive`, as every one posted
+  // during the package's first load does. ASKED BEFORE THE COMPILE, so nothing is built for a generation dropped.
+  if (latest !== req.gen) return
 
   const { diagnostics, session } = compileSession(
     req.src,
@@ -777,13 +780,6 @@ async function onCompile(req: Extract<RunRequest, { kind: 'compile' }>): Promise
     ctx.postMessage({ kind: 'no-session', gen: req.gen, diagnostics })
     return
   }
-  // Deliberate silence: a newer `compile` request landed while this one waited on `claimLive`. This
-  // session was never posted anywhere, so freeing it and returning is the whole cleanup.
-  if (latest !== req.gen) {
-    session.free()
-    return
-  }
-
   const held: Live = {
     gen: req.gen,
     session,

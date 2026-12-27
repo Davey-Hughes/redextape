@@ -949,6 +949,27 @@ describe('the switch between compact and split', () => {
     }
   })
 
+  // A LINK CAN NAME THOUSANDS OF STATES, in no order of theirs, and every pin and every row clicked comes this way.
+  it('scrolls to the first of a link’s rows without sorting them', async () => {
+    const { pane, list } = view(sum.program, 744, undefined, 620)
+    const index = new StateIndex(sum.program)
+    const first = index.rowOfState(20)
+    const linked = Array.from({ length: sum.program.states.length - 20 }, (_, i) => 20 + i).reverse()
+    await frames()
+    const sort = vi.spyOn(Array.prototype, 'sort')
+    let sorted: number[]
+    try {
+      pane.setLink(linked, true)
+      sorted = sort.mock.contexts.map((array) => (array as unknown[]).length)
+    } finally {
+      sort.mockRestore()
+    }
+    expect(sorted, 'sorted as many as the link has rows').not.toContain(index.rowCount - first)
+    const top = centredScrollTop(first, ROW_HEIGHT, list.clientHeight, index.rowCount * ROW_HEIGHT)
+    expect(top, 'precondition: the first row is below the top').toBeGreaterThan(0)
+    expect(list.scrollTop).toBe(top)
+  })
+
   it('keeps a link’s rows marked and in sight, and what the user scrolled to', async () => {
     const { host, pane, list, show } = view(sum.program, 744, undefined, 620)
     await show(sum.states[0])

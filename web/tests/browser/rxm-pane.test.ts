@@ -457,6 +457,22 @@ describe('the rxm listing', () => {
     expect(rowOfPc(host, 350)).toBeUndefined()
   })
 
+  it('scrolls to the first of a link’s instructions without sorting them', () => {
+    const { host, pane } = mount(LONG)
+    pane.render(frameOf({ pc: 0, next: 0 }), CONTROLS)
+    const sort = vi.spyOn(Array.prototype, 'sort')
+    let sorted: number[]
+    try {
+      pane.setLink([399, 350, 351], true)
+      sorted = sort.mock.contexts.map((array) => (array as unknown[]).length)
+    } finally {
+      sort.mockRestore()
+    }
+    expect(sorted).not.toContain(3)
+    expect(inView(host, 350)).toBe(true)
+    expect(inView(host, 399)).toBe(false)
+  })
+
   it('draws neither the link nor the running focus of the program before', () => {
     const { host, pane } = mount(LONG)
     pane.setLink([1], false)

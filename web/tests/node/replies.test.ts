@@ -1,3 +1,4 @@
+import { EditorState } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import { describe, expect, it, vi } from 'vitest'
 import { type AsmCompiled, type AsmConfig, type AsmState, DEFAULT_ASM_CONFIG } from '../../src/asm-view'
@@ -2223,7 +2224,7 @@ describe('recompile hold for clif and asm', () => {
     } as unknown as LinkWiring
 
     const draw = createDraw({
-      view: () => ({ dispatch: () => {} }) as unknown as EditorView,
+      view: () => ({ dispatch: () => {}, state: EditorState.create() }) as unknown as EditorView,
       session,
       panes,
       links,
@@ -2301,7 +2302,7 @@ describe('the running focus of two views of one kind under different keys', () =
       rxmOwners: { [DEFAULT_RXM_KEY]: Int32Array.of(99, 98), 'rxm:1f': Int32Array.of(99, 98, 98) },
     })
     const draw = createDraw({
-      view: () => ({ dispatch: () => {} }) as unknown as EditorView,
+      view: () => ({ dispatch: () => {}, state: EditorState.create() }) as unknown as EditorView,
       session: entry,
       panes,
       links: { index, linkable: true, link: null, drawLink: () => {} } as unknown as LinkWiring,
@@ -2335,7 +2336,7 @@ it('the link line reads a construct in the results line’s own runs where no vi
   const [rxm, tm] = ['rxm:1f', 'tm:1f:binary:8']
   const links: unknown[] = []
   const draw = createDraw({
-    view: () => ({ dispatch: () => {} }) as unknown as EditorView,
+    view: () => ({ dispatch: () => {}, state: EditorState.create() }) as unknown as EditorView,
     session: freshSession(),
     panes: new PaneCollection(),
     links: {
