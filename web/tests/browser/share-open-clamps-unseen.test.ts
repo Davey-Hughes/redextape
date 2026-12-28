@@ -2,8 +2,9 @@ import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { page } from 'vitest/browser'
 import type { LayoutNode } from '../../src/layout'
-import { encodeLink, type Positions } from '../../src/share-link'
+import type { Positions } from '../../src/share-link'
 import { defaultWorkspace, serializeWorkspace } from '../../src/workspace'
+import { linkBeforeFlags } from '../link-before-flags'
 import { live, mounted, noticeText, SHELL, sourceBeside, stateIdle, stepTextOf, undoButton, until } from './harness'
 
 /**
@@ -29,7 +30,7 @@ const runOver = (value: number): boolean =>
 
 /** A link to `program` whose workspace shows `tree`, with `positions`. */
 const link = (program: string, tree: LayoutNode, positions: Positions): Promise<string> =>
-  encodeLink({
+  linkBeforeFlags({
     program,
     language: 'redextape',
     encoding: 'unary',

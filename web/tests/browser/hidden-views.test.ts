@@ -17,6 +17,10 @@ let baselineSize = -1
 /** A machine's states and rules, counted together: enough to tell the machines of two different programs apart. */
 const sizeOf = (p: TmProgram): number => p.states.reduce((n, s) => n + 1 + s.rules.length, 0)
 
+/** The machines `spy` was handed. A view off the page is told `null` at a compile, which has it let its old one go. */
+const machinesOf = (spy: { mock: { calls: (readonly [TmProgram | null, ...unknown[]])[] } }): TmProgram[] =>
+  spy.mock.calls.flatMap(([p]) => (p === null ? [] : [p]))
+
 /** Walk the whole virtualized δ table and report whether any row is painted linked. */
 async function anyLinkedRow(): Promise<boolean> {
   const table = document.querySelector<HTMLElement>('[data-leaf="tm-0"] .state-table')
@@ -65,9 +69,9 @@ describe('views off the page', () => {
     await tick()
     const setProgram = vi.spyOn(TmPane.prototype, 'setProgram')
     await compile(view, 'let y = 1; y + 1')
-    expect(setProgram, 'the TM view is off the page').not.toHaveBeenCalled()
+    expect(machinesOf(setProgram), 'the TM view is off the page').toEqual([])
     stageTab('tm-0')?.click()
-    await until(() => setProgram.mock.calls.length > 0, 'the shown TM view to be seeded')
+    await until(() => machinesOf(setProgram).length > 0, 'the shown TM view to be seeded')
     expect(document.querySelector('[data-leaf="tm-0"] .state-row')).not.toBeNull()
     const seeded = setProgram.mock.calls.at(-1)?.[0] ?? null
     expect(seeded, 'the seeded program is not null').not.toBeNull()
@@ -85,10 +89,10 @@ describe('views off the page', () => {
     const group = vi.spyOn(StateDiagram.prototype, 'setProgram')
     const paint = vi.spyOn(StateDiagram.prototype, 'render')
     await compile(view, 'let z = 2; z + 3')
-    expect(group, 'no grouping off the page').not.toHaveBeenCalled()
+    expect(machinesOf(group), 'no grouping off the page').toEqual([])
     expect(paint, 'no drawing off the page').not.toHaveBeenCalled()
     stageTab('tm-0')?.click()
-    await until(() => group.mock.calls.length > 0, 'the shown view to group its states')
+    await until(() => machinesOf(group).length > 0, 'the shown view to group its states')
     await until(() => document.querySelector('[data-leaf="tm-0"] .program-row') !== null, 'the diagram to draw')
     expect(paint).toHaveBeenCalled()
   })

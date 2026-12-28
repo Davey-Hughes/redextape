@@ -182,6 +182,7 @@ export class RxmPane extends MachineViewChrome {
   render(frame: RxmState | null, controls: ControlState): void {
     this.#frame = frame
     this.steps.update(controls)
+    this.syncFlags()
     this.#draw()
   }
 

@@ -144,7 +144,14 @@ function check(where: string): HTMLElement[] {
     expect(isGlyph(name), `${id} is a bare glyph`).toBe(false)
     expect(straySymbol(name), `${id} carries a symbol a reader would have to name aloud`).toBe(false)
     const visible = el.matches('select, input, textarea') ? selectLabel(el) : visibleLabel(el)
-    if (visible !== '' && !isGlyph(visible))
+    // **A VIEW'S FLAGS BOX SAYS IN ITS TOOLTIP WHAT CAN BE TYPED**, which its name cannot: the name holds the word the
+    // empty box draws, and the tooltip, which a screen reader reads as the box's description, is no copy of it.
+    if (el.matches('.flags-box input')) {
+      const word = (el as HTMLInputElement).placeholder
+      expect(word, `${id}: the word in the empty box`).not.toBe('')
+      expect(name.split(' '), `${id}: name without the word the empty box draws`).toContain(word)
+      expect(['', name], `${id}: a tooltip that adds nothing`).not.toContain(el.title.trim())
+    } else if (visible !== '' && !isGlyph(visible))
       expect([visible, el.title.trim()], `${id}: name ≠ label or tooltip`).toContain(name)
     else expect(el.title.trim(), `${id}: a glyph-only control's tooltip must be its name`).toBe(name)
     // **FOCUSED, NOT ASKED ABOUT ITS `tabIndex`.** Measured in Chrome: `tabIndex` reads 0 for a disabled
@@ -321,19 +328,13 @@ describe.each(STATES)('every control in $name', ({ name, picks, tiled }) => {
    * the vacuous-negative failure spec §12 names for renames, arriving here instead.
    */
   it('with a split submenu open, where splits apply', () => {
-    const bare: string[] = []
     eachView(tiled, (leaf) => {
       const more = document.querySelector<HTMLButtonElement>(`[data-leaf="${leaf}"] button.view-more`)
       // **THE MENU'S OWN EXISTENCE IS ASSERTED, NOT OPTIONAL-CHAINED.** `viewMenu` removes `⋯` entirely
       // when nothing applies, so `more?.click()` on a null would open nothing and the `toBeNull()` below
       // would pass having proved only that a menu nobody opened contains no split items — the vacuous
-      // negative this case's own doc claims to prevent. **BUT ON THE STAGE A VIEW WHOSE MENU HOLDS NOTHING HAS NONE**,
-      // as no split or close applies there: the rxm view's, which is named after the walk, not skipped. The TM view's
-      // holds the program's encoding (the 6a spec, §4.5's note of 2026-11-30), so it is walked.
-      if (!tiled && more === null) {
-        bare.push(leaf)
-        return
-      }
+      // negative this case's own doc claims to prevent. **ON THE STAGE TOO**, where no split or close applies: each
+      // view walked has settings of its own there.
       expect(more, `${name}: ${leaf} has no ⋯ menu to open`).not.toBeNull()
       more?.click()
       expect(
@@ -355,8 +356,6 @@ describe.each(STATES)('every control in $name', ({ name, picks, tiled }) => {
       const menu = document.getElementById(more?.getAttribute('aria-controls') ?? '')
       if (menu?.matches(':popover-open')) menu.hidePopover()
     })
-    // ONLY THIS ONE HAD NO `⋯` ON THE STAGE, so every other view walked went through the stage branch above.
-    if (!tiled) expect(bare, `${name}: the views with no ⋯ on the stage`).toEqual(['rxm-0'])
   })
 })
 

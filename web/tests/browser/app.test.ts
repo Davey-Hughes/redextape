@@ -305,19 +305,15 @@ describe('the app, end to end', () => {
     expect(resultsText()).toContain('7 reductions')
   })
 
-  // `onReply`'s `compiled` arm dispatches `setLink.of(null)` alongside `setDecline.of(...)` — without it,
-  // a link painted before a recompile survives one that comes with NO document edit, which is exactly what an
-  // encoding chosen in a TM view causes: `main.ts`'s `chooseEncoding` calls `schedule` directly against the unchanged
-  // buffer, so `docChanged` never fires and `linkMark` never gets its own chance to clear the mark. The
-  // stale `.linked` would then be naming a construct resolved against the PREVIOUS compile's index, against
-  // a view now showing a different one.
-  it('clears the link mark when an encoding chosen recompiles with no document change', async () => {
+  // THE CONSTRUCT IS THE PROGRAM'S, AND NO COMPILE ANSWERS THE CHOICE: the mark stays on it, and the TM view marks what
+  // the new machine built from it.
+  it('keeps the link mark when an encoding is chosen, which compiles nothing', async () => {
     await settled(view, 'let x: Nat = 40; x + 2')
 
-    linkAt(view, 'let x: Nat = 40; x + 2'.indexOf('x + 2'))
-    const linked = document.querySelector('.cm-editor .linked')
-    expect(linked).not.toBeNull()
-    expect(linked?.textContent).not.toBe('')
+    // AT THE `+`, whose construct is the whole sum: a variable alone emits no machine states.
+    linkAt(view, 'let x: Nat = 40; x + 2'.indexOf('+'))
+    const marked = () => [...document.querySelectorAll('.cm-editor .linked')].map((el) => el.textContent).join('')
+    expect(marked()).toBe('x + 2')
 
     // Read off the TM view's choices rather than hardcoding a name — `encodings()` is what actually fills them. PRESSED
     // WITHOUT OPENING `⋯`: a pointer on the view's header is not what this case is about.
@@ -325,17 +321,18 @@ describe('the app, end to end', () => {
     const other = encodingChoices().find((v) => v !== now)
     expect(other).toBeDefined()
     if (!other) return
-    encodingGroups()[0]?.querySelector<HTMLButtonElement>(`[role="radio"][data-value="${other}"]`)?.click()
+    const was = resultsText()
+    encodingGroups()[0]?.querySelector<HTMLButtonElement>(`button[data-value="${other}"]`)?.click()
+    await until(() => stateIdle() && resultsText() !== was, 'the run under the encoding chosen')
 
-    // The recompile itself, NOT a document edit — `settled` dispatches a change to the buffer, which
-    // would trigger the very `docChanged` clear this test exists to bypass and prove nothing. Wait on
-    // the same idle signal `settled` uses instead.
-    await until(stateIdle)
-
-    expect(document.querySelector('.cm-editor .linked')).toBeNull()
+    expect(marked()).toBe('x + 2')
+    await until(
+      () => document.querySelectorAll('[data-kind="tm"] .state-row.is-linked').length > 0,
+      'the new machine’s states of the construct marked',
+    )
 
     // Leave the encoding and buffer as the other tests found them.
-    encodingGroups()[0]?.querySelector<HTMLButtonElement>('[role="radio"][data-value="unary"]')?.click()
+    encodingGroups()[0]?.querySelector<HTMLButtonElement>('button[data-value="unary"]')?.click()
     await settled(view, 'let x: Nat = 40; x + 2')
   })
 

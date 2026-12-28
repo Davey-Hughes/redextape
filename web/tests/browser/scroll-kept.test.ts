@@ -1,8 +1,8 @@
 import type { EditorView } from '@codemirror/view'
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
-import { encodeLink } from '../../src/share-link'
 import { defaultWorkspace, serializeWorkspace } from '../../src/workspace'
+import { linkBeforeFlags } from '../link-before-flags'
 import {
   controlIn,
   host,
@@ -299,7 +299,7 @@ describe('a view’s scroll position, across a rebuild made by another view', ()
     /** An opened link builds every view again and gives the source view another program: nothing is held. */
     it('opens a link’s program at its top', async () => {
       await armSource()
-      location.hash = await encodeLink({
+      location.hash = await linkBeforeFlags({
         program: LINKED,
         language: 'redextape',
         encoding: 'unary',

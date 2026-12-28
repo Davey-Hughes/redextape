@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import { commands } from 'vitest/browser'
 import { EXAMPLES } from '../../src/examples'
-import { encodeLink } from '../../src/share-link'
 import { defaultWorkspace, serializeWorkspace } from '../../src/workspace'
+import { linkBeforeFlags } from '../link-before-flags'
 import { hearSessionWorkers } from './clif-fixture'
 import { host, mounted, noticeText, SHELL, stepTextOf, until } from './harness'
 import { LLVM_MATCH, llvmFetched, SOURCE_AND_LLVM } from './llvm-fixture'
@@ -20,7 +20,7 @@ const AT = 4
 let ear: ReturnType<typeof hearSessionWorkers>
 
 beforeAll(async () => {
-  const fragment = await encodeLink({
+  const fragment = await linkBeforeFlags({
     program: FACT,
     language: 'redextape',
     encoding: 'unary',

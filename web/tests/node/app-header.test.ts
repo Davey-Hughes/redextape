@@ -76,15 +76,15 @@ describe('the help page', () => {
         " and its registers, stack and heap become the machine's tapes. A software interpreter steps it, and it is" +
         " not x86, ARM, WebAssembly or LLVM output. The clif view shows Cranelift's IR: what the native backends" +
         ' build from the rxm program, stepped one clif instruction at a time by the rules the compiled program runs' +
-        " by. Its <strong>as built</strong> and <strong>optimized</strong> buttons switch between redextape's" +
-        " lowering before Cranelift's passes and Cranelift's output at every opt level from O1 up, the same for every" +
+        " by. Its ⋯ menu switches that view between <strong>as built</strong>, redextape's lowering before" +
+        " Cranelift's passes, and <strong>optimized</strong>, Cranelift's output after them, the same for every" +
         ' target. Its step cap' +
         " counts loop iterations, as the compiled program's does, not instructions. The llvm" +
         " view shows the module the LLVM backend builds, before LLVM's passes, for x86-64 Linux, written by" +
         " redextape and held in CI to LLVM's own print; the <a" +
         ' href="https://github.com/Davey-Hughes/redextape/blob/main/crates/redextape-native/src/ll_text.rs">writer\'s' +
-        " source</a> is on GitHub. It draws the rxm run, so its step bar is the rxm view's, and a line that comes" +
-        ' from an rxm instruction links it. A step runs one rxm instruction, not one line. The module writes each' +
+        ' source</a> is on GitHub. It draws the rxm run at its own compile flags, so it steps together with an rxm' +
+        ' view at the same flags, and a line that comes from an rxm instruction links it. A step runs one rxm instruction, not one line. The module writes each' +
         ' instruction as a block named for its place in the rxm program, such as i10:, with its lines under the label' +
         " and, after the function's exit, a cont block for each runtime check it makes, where it carries on once the" +
         ' check passes. All of those lines are that one step, and none of them is a step of its own. While the run' +
@@ -92,10 +92,11 @@ describe('the help page', () => {
         ' it as runs next. The underlined labels are those of the other rxm instructions written for the same part of' +
         ' the source, as the rxm view underlines them: some of them may have run already and some not yet. Following' +
         ' keeps the block of the instruction about to run in view, not its cont blocks. The view has no registers,' +
-        " call stack or heap of its own: the run is rxm's, and the rxm view shows its state. The asm view shows the" +
+        " call stack or heap of its own: the run is rxm's, and an rxm view at the same flags shows its state. The asm view shows the" +
         ' emitted machine code, stepped one CPU instruction at a time: on x86-64, an instruction stepper runs the' +
-        ' machine code Cranelift emits, with calls into the runtime atomic, and arm64 shows linked disassembly. At' +
-        ' the end' +
+        ' machine code Cranelift emits, with calls into the runtime atomic, and arm64 shows linked disassembly. Its ⋯' +
+        ' menu picks the target, x86-64 or arm64, and code <strong>as built</strong> or <strong>optimized</strong>, for' +
+        ' that view alone. At the end' +
         ' of a run that halts, faults, or finds its call stack, heap or saved call frames full, where nothing runs' +
         ' next, the rxm, clif, llvm and asm listings and the state' +
         " diagram's program level show the row the run stopped on. In the llvm view that row is the block of the" +

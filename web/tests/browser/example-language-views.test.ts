@@ -16,12 +16,16 @@ import {
 } from './clif-fixture'
 import { colourOf, example, languageChoice, mount, pickExample, runsTo } from './examples-fixture'
 import {
+  chooseListing,
+  chooseTarget,
   controlIn,
   encodingShown,
   enterWidth,
   examplesButton,
   host,
   lambdaLayout,
+  lineOf,
+  listingShown,
   mounted,
   noticeText,
   shareButton,
@@ -29,6 +33,7 @@ import {
   shareMenu,
   stepOfLine,
   stepTextOf,
+  targetShown,
   text,
   undoButton,
   until,
@@ -36,6 +41,7 @@ import {
 } from './harness'
 import { storeWorkspace } from './llvm-fixture'
 import { hearLsp, SOURCE_URIS } from './lsp-ear'
+import { onArm64, rowCountOf } from './own-flags-fixture'
 import { stored } from './share-open-hashchange-fixture'
 import { viewKey } from './user-event-fixture'
 
@@ -85,7 +91,6 @@ function told(): { clif: Listing | null; asm: AsmConfig | null } {
   }
   return last
 }
-const AS_BUILT = { clif: 'as-built', asm: { emitter: 'clif', target: 'x86-64', listing: 'as-built' } }
 const OPTIMIZED = { clif: 'optimized', asm: { emitter: 'clif', target: 'x86-64', listing: 'optimized' } }
 
 /** The choice of `value` in the group of `leaf`'s header that has one. */
@@ -100,14 +105,14 @@ const standing = () => VIEWS.every((leaf) => /^step [\d,]+( of [\d,]+)?$/.test(s
 const lengths = () => VIEWS.map((leaf) => stepTextOf(leaf).replace(/^step [\d,]+/, ''))
 
 /**
- * The page on rxC's `fact(4)` with everything a pick puts back to its default set to something else, and each view a step
- * into its run or more.
+ * The page on rxC's `fact(4)` with a width pinned and both listings off their defaults, and each view a step into its
+ * run or more.
  */
 async function onRxcFact(): Promise<void> {
   await pickExample('fact', 'redextape_c')
   await enterWidth('40')
-  await userEvent.click(radio('clif-0', 'optimized'))
-  await userEvent.click(radio('asm-0', 'optimized'))
+  await chooseListing('optimized', { wait: false })
+  await chooseListing('optimized', { leaf: 'asm-0', wait: false })
   await runsTo('24')
   await until(standing, 'every view to show the example')
   for (const leaf of VIEWS) await forward(leaf)
@@ -125,7 +130,7 @@ beforeAll(async () => {
 afterAll(() => session.restore())
 
 describe('opening an rxML example over an rxC one', () => {
-  it('keeps the views, their settings and the encoding, and puts each view at step 0 of the new program', async () => {
+  it('keeps the views and their settings but the width, and puts each view at step 0 of the new program', async () => {
     await onRxcFact()
     if (!chosen('asm-0', 'intel')) await userEvent.click(radio('asm-0', 'intel'))
     const views = mounted()
@@ -137,12 +142,12 @@ describe('opening an rxML example over an rxC one', () => {
     expect(noticeText()).toBe('opened the rxML example fact 4')
     expect(text(view)).toBe(example('fact', 'redextape_ml').text)
     expect(widthShown()).toBe('auto')
-    expect(chosen('clif-0', 'as-built')).toBe(true)
-    expect(chosen('asm-0', 'as-built')).toBe(true)
+    expect(listingShown()).toBe('optimized')
+    expect(listingShown('asm-0')).toBe('optimized')
     await runsTo('24')
     await until(standing, 'every view to show the new example')
     expect(VIEWS.map(step)).toEqual(VIEWS.map(() => 0))
-    expect(told()).toEqual(AS_BUILT)
+    expect(told()).toEqual(OPTIMIZED)
     for (const [i, length] of lengths().entries()) expect(length, VIEWS[i]).not.toBe(before[i])
     expect(mounted()).toEqual(views)
     expect(encodingShown()).toBe('unary')
@@ -152,42 +157,50 @@ describe('opening an rxML example over an rxC one', () => {
   }, 60_000)
 
   // **THE UNDO IS USED BEFORE ANY WAIT ON THE PICK'S COMPILE**, which could spend the seconds it is offered for.
-  it('puts back the rxC program, its language, width and listings, on undo', async () => {
+  it('puts back the rxC program, its language and its width, on undo, and leaves the listings', async () => {
     await onRxcFact()
-    const before = stored()
-    expect(before, 'precondition').toMatchObject({
-      language: 'redextape_c',
-      width: 40,
-      listing: 'optimized',
-      asmListing: 'optimized',
-    })
+    const lines = () => ['tm-0', 'clif-0', 'asm-0'].map(lineOf)
+    const [before, linesBefore] = [stored(), lines()]
+    expect(before?.language, 'precondition').toBe('redextape_c')
+    expect(linesBefore, 'precondition').toEqual([
+      '--encoding unary --field-width 40',
+      '--cranelift-opt speed',
+      '--cranelift-opt speed',
+    ])
     await pickExample('fact', 'redextape_ml')
     const from = session.heard.length
     await userEvent.click(undoButton() as HTMLButtonElement)
     expect(noticeText()).toBe('put back the program')
     expect(text(view)).toBe(example('fact', 'redextape_c').text)
     expect(widthShown()).toBe('40')
-    expect(chosen('clif-0', 'optimized')).toBe(true)
-    expect(chosen('asm-0', 'optimized')).toBe(true)
+    expect(listingShown()).toBe('optimized')
+    expect(listingShown('asm-0')).toBe('optimized')
     await until(() => colourOf('nat') === 'tok-keyword', 'rxC’s colours')
     await until(() => compiles(from).length > 0, 'the program’s compile')
     expect(compiledAs(session.heard)).toBe('redextape_c')
     expect(stored()).toEqual(before)
+    expect(lines()).toEqual(linesBefore)
     await runsTo('24')
     expect(told()).toEqual(OPTIMIZED)
   }, 60_000)
 
-  it('brings an asm view back to x86-64 as built on the new program, which it steps', async () => {
+  it('keeps an asm view at arm64, optimized, on the new program, which it steps once at x86-64', async () => {
     await pickExample('is-even', 'redextape_c')
     await runsTo('true')
-    await userEvent.click(radio('asm-0', 'arm64'))
-    await userEvent.click(radio('asm-0', 'optimized'))
-    expect(chosen('asm-0', 'arm64') && chosen('asm-0', 'optimized'), 'precondition: not the pick’s settings').toBe(true)
+    await chooseTarget('arm64', { wait: false })
+    await chooseListing('optimized', { leaf: 'asm-0', wait: false })
+    expect([targetShown(), listingShown('asm-0')], 'precondition: not the defaults').toEqual(['arm64', 'optimized'])
+    await until(() => rowCountOf('asm-0') !== null, 'the arm64 listing')
+    const rows = rowCountOf('asm-0')
 
     await pickExample('sum-to', 'redextape_ml')
-    expect(chosen('asm-0', 'x86-64')).toBe(true)
-    expect(chosen('asm-0', 'as-built')).toBe(true)
     await runsTo('15')
+    expect([targetShown(), listingShown('asm-0')]).toEqual(['arm64', 'optimized'])
+    await until(
+      () => onArm64('asm-0') && ![null, rows].includes(rowCountOf('asm-0')),
+      'the arm64 listing of the new program',
+    )
+    await chooseTarget('x86-64', { wait: false })
     await until(() => /^step 0 of [\d,]+$/.test(stepTextOf('asm-0')), 'the asm view to record the new program')
     const next = () => host('asm-0')?.querySelector('.asm-row.is-next')?.getAttribute('aria-rowindex')
     const first = next()

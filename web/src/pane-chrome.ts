@@ -1,10 +1,12 @@
-import type { AsmConfig } from './asm-view'
-import type { FieldWidth } from './field-width'
+import type { FlagsPort } from './flags-box'
 import type { Shares } from './panel-stack'
 import type { ViewKind } from './panes'
-import type { ClifLoad, Listing, McTarget } from './protocol'
+import type { ClifLoad, McTarget } from './protocol'
 import type { ViewMove } from './view-header'
 import type { AsmDisplay, ClifDisplay, LambdaDisplay, Speed, TmDisplay } from './workspace'
+
+/** Where the load of one target's asm package stands, and why it failed. */
+export type AsmLoadState = { readonly state: ClifLoad; readonly error: string | null }
 
 export type PaneEvents = {
   back(): void
@@ -49,22 +51,21 @@ export type PaneEvents = {
   clifDisplay?: (d: ClifDisplay) => void
   /** An asm view's display settings changed — `clifDisplay`'s twin. */
   asmDisplay?: (d: AsmDisplay) => void
-  /** Leg-wide asm configuration changed (`emitter`, `target`, `listing`). */
-  asmConfig?: (c: AsmConfig) => void
-  /** User showed hover/focus intent on an asm target radio in `AsmPane`. */
+  /**
+   * The user may be about to need `target`'s asm package: `⋯` opened on an asm view at `target`, or a target choice in
+   * it was hovered or focused.
+   */
   asmIntent?: (target: McTarget) => void
-  /** User clicked Retry on a failed `AsmPane` package load for `target`. */
-  asmRetry?: (target: McTarget) => void
   /**
-   * The program's one encoding, for a TM view's `⋯` to show and choose. **ONE FOR THE PROGRAM, AS THE WIDTH IS**, so a
-   * choice in one TM view is every TM view's. OPTIONAL for `panel`'s reason: a TM view built without it offers none.
+   * The target of an asm view's own flags and where the load of its package stands, for the view to say while it has no
+   * listing, and `retry`, which asks for that target again after a load that failed. OPTIONAL for `panel`'s reason.
    */
-  encoding?: ProgramEncoding
+  asmLoad?: { target(): McTarget; state(): AsmLoadState; retry(): void }
   /**
-   * The program's one field width, which a TM view shows and sets in its header (`field-width.ts`).
-   * OPTIONAL for `panel`'s reason: a TM view built without it has no width box.
+   * This view's own compile flags, for its box and its `⋯` to show and set. OPTIONAL for `panel`'s reason: a view built
+   * without them has neither.
    */
-  fieldWidth?: FieldWidth
+  flags?: FlagsPort
   /**
    * Where the page's `pkg-clif` load stands, for a CLIF view to say while it has no listing, and `retry`, which asks
    * for the shown listing again after a load that failed. OPTIONAL for `panel`'s reason.
@@ -81,12 +82,6 @@ export type PaneEvents = {
    * reason.
    */
   legReason?: () => string
-  /**
-   * The program's one listing, which every CLIF view shows and switches on its bar, as a TM view does the width: the
-   * listing now, and `choose`, which `main.ts` records and re-records the CLIF leg for. OPTIONAL for `panel`'s
-   * reason: a CLIF view built without it has no switch.
-   */
-  clifListing?: { current(): Listing; choose(l: Listing): void }
   /** A state row was clicked. Absent on panes that have no table. */
   linkState?: (stateId: number) => void
   /**
@@ -148,6 +143,3 @@ export type PaneChoice = { readonly kind: ViewKind | 'source' }
 export type SplitChoices = {
   readonly sourceAvailable: boolean
 }
-
-/** `PaneEvents.encoding`: the names in Rust's order, the one in force, and `choose`, which `main.ts` recompiles for. */
-export type ProgramEncoding = { readonly names: readonly string[]; current(): string; choose(name: string): void }

@@ -32,8 +32,7 @@ import { type ProgramResult, programSegments, type ResultEntry, withoutGone } fr
 import { createReplies } from '../../src/replies'
 import { isCounted } from '../../src/results'
 import { SessionClient } from '../../src/session-client'
-import { createSession, defaultLegKey, legControlState, PaneSlot, startRun } from '../../src/sessions'
-import type { Positions } from '../../src/share-link'
+import { createSession, legControlState, PaneSlot, startRun } from '../../src/sessions'
 import { LinkPositions } from '../../src/share-positions'
 import { createTransport } from '../../src/transport'
 import type { LlvmListing } from '../../src/types'
@@ -114,7 +113,7 @@ const widthOf = (key: LegKey): number | null => (tmEncodingOfKey(key) === SYMBOL
  * - one draw for a reply, once `heard` has it too (`drawOwed`): `tm-encoding.test.ts`;
  * - seeding a view (`unseen`) and the run it starts on (`keyFor`): `asm-switch.test.ts`, `clif-switch-hold.test.ts`;
  * - taking back the ask for the IR of a view that is gone (`dropUnusedLlvm`): `llvm-recompile.test.ts`;
- * - the runs the link line goes by with no view of their kind (`compiledKeys`): `link-status-tm-closed.test.ts`.
+ * - the runs the link line goes by with no view of their kind (`answeredKeys`): `link-status-tm-closed.test.ts`.
  */
 export function page(views: readonly View[], results: readonly LegKey[] = []) {
   const wants = new Map<string, ViewWant>()
@@ -125,8 +124,9 @@ export function page(views: readonly View[], results: readonly LegKey[] = []) {
   const add = (id: string, kind: ViewKind, key: LegKey) => {
     want(id, kind, key)
     const slot = new PaneSlot(VIEW_LEG[kind], kind, key)
-    // Off the page, so that a reply leaves the view to the draw's seed and calls nothing on it.
-    panes.add({ id, kind, slot, pane: {}, host: { isConnected: false } } as never)
+    // Off the page, so that a reply leaves the view to the draw's seed: all a compile calls on it is a TM view's
+    // `setProgram`, to empty it.
+    panes.add({ id, kind, slot, pane: { setProgram: () => undefined }, host: { isConnected: false } } as never)
   }
   for (const [id, kind, key] of views) add(id, kind, key)
 
@@ -190,7 +190,7 @@ export function page(views: readonly View[], results: readonly LegKey[] = []) {
     entries: (has) => legs.entries(has),
     asm: {
       loaded: () => undefined,
-      wanted: () => [...wants.values()].find((w) => w.kind === 'asm' && !parked.has(w.id))?.key ?? null,
+      wanted: () => new Set([...wants.values()].flatMap((w) => (w.kind === 'asm' && !parked.has(w.id) ? [w.key] : []))),
     },
     llvm,
   })
@@ -225,14 +225,12 @@ export function page(views: readonly View[], results: readonly LegKey[] = []) {
       draw()
     },
   })
-  /** The run chosen for `leg`, whether or not a view of it is on the page. */
-  const chosenKey = (leg: Leg): LegKey =>
-    [...wants.values()].find((w) => VIEW_LEG[w.kind] === leg)?.key ?? defaultLegKey(leg)
+  /** Whether a view is to show `key`'s run, on the page or not. */
+  const wanted = (key: LegKey): boolean => key === LAMBDA_KEY || [...wants.values()].some((w) => w.key === key)
   const positions = new LinkPositions({
-    keyOf: chosenKey,
-    legOf: (leg) => session.legs.get(chosenKey(leg)),
-    run: (leg, to) => {
-      const key = chosenKey(leg)
+    wanted,
+    legs: () => session.legs,
+    run: (key, to) => {
       startRun(session.leg(key), key, client, to, heads)
     },
     awaitingRun: () => client.awaitingRun,
@@ -264,6 +262,10 @@ export function page(views: readonly View[], results: readonly LegKey[] = []) {
     legOfKey(key) === 'rxm' ? { program: FACT3 } : { program: ONE_RULE_PROGRAM, tapeNames: ['T'] }
   const isEager = (key: LegKey): boolean => legOfKey(key) === 'rxm' || legOfKey(key) === 'tm'
   let marked = 0
+  const controlsOf = (id: string) => {
+    const slot = p.slotOf(id)
+    return legControlState(client, slot.resolve(session), slot)
+  }
 
   const p = {
     session,
@@ -285,23 +287,24 @@ export function page(views: readonly View[], results: readonly LegKey[] = []) {
     set: (id: string, key: LegKey) => {
       want(id, wants.get(id)?.kind as ViewKind, key)
     },
-    /** `set`, then tell the page, as a picker does. */
+    /** `set`, then tell the page, as a change of `id`'s flags does. */
     choose: (id: string, key: LegKey) => {
+      const chosen = wanted(key)
       p.set(id, key)
-      positions.forget(legOfKey(key))
+      if (!chosen) positions.forget(key)
       applied()
     },
     /** Open a link to `steps`, its compile posted and, after `meanwhile`, answered. */
-    link: (steps: Positions, meanwhile = (): void => undefined) => {
+    link: (steps: Readonly<Record<LegKey, number>>, meanwhile = (): void => undefined) => {
       p.edit()
-      positions.hold(client.gen, steps)
+      positions.hold(client.gen, new Map(Object.entries(steps)))
       p.post()
       meanwhile()
       p.compiled()
       p.posts()
     },
     /** The steps of the link opened that a link made now passes on. */
-    linkSteps: (): Positions => positions.pendingFor(client.gen),
+    linkSteps: (): Readonly<Record<LegKey, number>> => Object.fromEntries(positions.pendingFor(client.gen)),
     /** A view of `kind` put on the page, on `key` from the start. */
     open: (id: string, kind: ViewKind, key: LegKey) => {
       add(id, kind, key)
@@ -310,7 +313,7 @@ export function page(views: readonly View[], results: readonly LegKey[] = []) {
     slotOf: (id: string): PaneSlot<Leg> => panes.get(id)?.slot as PaneSlot<Leg>,
     /** Press a step button of `id`'s view. */
     press: (id: string, button: '↺' | '◀' | '▶' | '⏵' | '⏭') => {
-      const on = transport.events(p.slotOf(id))
+      const on = transport.events(p.slotOf(id), id)
       if (button === '↺') on.restart()
       else if (button === '◀') on.back()
       else if (button === '▶') on.forward()
@@ -318,8 +321,8 @@ export function page(views: readonly View[], results: readonly LegKey[] = []) {
       else on.toNewest()
     },
     /** Whether `⏭` is on in `id`'s view, and what its step line says. */
-    toEndOn: (id: string): boolean => legControlState(client, session.leg(p.keyOfView(id) as LegKey)).running,
-    stepText: (id: string): string => legControlState(client, session.leg(p.keyOfView(id) as LegKey)).stepText,
+    toEndOn: (id: string): boolean => controlsOf(id).running,
+    stepText: (id: string): string => controlsOf(id).stepText,
     /**
      * A `result` of the runs `counted`: each by its count of steps, by why it was declined, or `null` for one the worker
      * has not counted.

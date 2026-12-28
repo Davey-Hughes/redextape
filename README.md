@@ -39,8 +39,8 @@ covers all three.
 - You can step a run forwards and backwards, play it at a speed you pick, or go back to the start. The
   λ-term and the machine step independently. A long run pauses at a limit, and you can tell it to
   carry on.
-- A share link holds the program, the layout and the step each view is on. It's kept in the URL's
-  fragment, which the browser doesn't send to the server.
+- A share link holds the program, and the views on screen with the flags and step of each. It's
+  kept in the URL's fragment, which the browser doesn't send to the server.
 - `redextape` is a command-line tool that formats, lints and runs programs, and writes out a
   program's λ-term, rxm program or Turing machine.
 - `redextape-lsp` is a language server. With the tree-sitter grammars and the Neovim plugin, it gives

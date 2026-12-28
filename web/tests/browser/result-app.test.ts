@@ -2,7 +2,8 @@ import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { EXAMPLES } from '../../src/examples'
-import { compile, host, hosts, outside, PREFIX, panelOf, SHELL, segments, until } from './harness'
+import type { Listing } from '../../src/protocol'
+import { chooseListing, compile, host, hosts, outside, PREFIX, panelOf, SHELL, segments, until } from './harness'
 
 /**
  * THE RESULT'S ROW IN THE VIEWS THE APP BUILDS (the return-value highlight design, goals 1-3): at the last step of
@@ -34,9 +35,6 @@ const register = (pane: HTMLElement, name: string) => registers(pane).find((r) =
 const marked = (pane: HTMLElement) => registers(pane).filter((r) => r.classList.contains('is-result'))
 /** Anything in the listing a result mark draws. */
 const listingMarks = (pane: HTMLElement) => panelOf(pane, 'listing').querySelectorAll('.is-result, .result-word')
-/** `pane`'s choice of `listing` on its bar. */
-const choice = (pane: HTMLElement, listing: string) =>
-  pane.querySelector<HTMLButtonElement>(`.view-actions [role="radiogroup"] button[data-value="${listing}"]`)
 
 /** Whether the step line says the last step. */
 const atEnd = (pane: HTMLElement) => /^step ([\d,]+) of \1$/.test(stepOf(pane))
@@ -78,12 +76,9 @@ async function splitSame(pane: HTMLElement): Promise<void> {
 }
 
 /** Show a listing in the clif view and wait for its run to be recorded, from step 0. */
-async function showListing(listing: string): Promise<void> {
-  await userEvent.click(choice(clif(), listing) as HTMLButtonElement)
-  await until(
-    () => choice(clif(), listing)?.getAttribute('aria-checked') === 'true' && /^step 0 of [\d,]+$/.test(stepOf(clif())),
-    `the clif view to record the ${listing} listing`,
-  )
+async function showListing(listing: Listing): Promise<void> {
+  await chooseListing(listing)
+  await until(() => /^step 0 of [\d,]+$/.test(stepOf(clif())), `the clif view to record the ${listing} listing`)
 }
 
 beforeAll(async () => {

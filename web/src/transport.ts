@@ -1,14 +1,24 @@
 import { canRecordFurther } from './controls'
-import type { FieldWidth } from './field-width'
 import { DEFAULT_RXM_KEY, type LegKey } from './flag-keys'
+import type { FlagsPort } from './flags-box'
 import type { LinkWiring } from './link-wiring'
 import { isLinkedLeg, LINKED } from './linked-legs'
 import type { LlvmIr } from './llvm-ir'
-import type { PaneEvents, ProgramEncoding } from './pane-chrome'
-import { createPlayer, type Player } from './player'
+import type { PaneEvents } from './pane-chrome'
+import type { LeafId, ViewKind } from './panes'
+import { createPlayer } from './player'
 import type { Leg, LegFrame } from './protocol'
 import type { SessionClient } from './session-client'
-import { isLegHeld, type LegState, type PaneSlot, rewindLeg, type Session, startRun } from './sessions'
+import {
+  isLegHeld,
+  type LegState,
+  type PaneSlot,
+  type PressAhead,
+  rewindLeg,
+  type Session,
+  startRun,
+  toEndAhead,
+} from './sessions'
 import type { Speed } from './workspace'
 
 /**
@@ -34,17 +44,13 @@ export function createTransport(deps: {
   speed: () => Speed
   /** Set the workspace's one speed — `main.ts` writes the workspace and draws. */
   setSpeed: (s: Speed) => void
-  /** The program's one encoding, handed to every view as `speed` is, for a TM view's `⋯` menu to show and choose. */
-  encoding?: ProgramEncoding
-  /** The program's one field width, handed to every view as `speed` is; a caller without it builds no width box. */
-  fieldWidth?: FieldWidth
-  /** The page's `pkg-clif` load, handed to every view as `fieldWidth` is, for a CLIF view to say. */
+  /** A view's own compile flags; `undefined` for a kind that has none of its own, whose views have no flags box. */
+  viewFlags?: (leaf: LeafId, kind: ViewKind) => FlagsPort | undefined
+  /** The page's `pkg-clif` load, handed to every view as `speed` is, for a CLIF view to say. */
   clifLoad?: NonNullable<PaneEvents['clifLoad']>
-  /** The program's one listing, handed to every view as `fieldWidth` is, for a CLIF view to show and switch. */
-  clifListing?: NonNullable<PaneEvents['clifListing']>
-  asmConfig?: NonNullable<PaneEvents['asmConfig']>
   asmIntent?: NonNullable<PaneEvents['asmIntent']>
-  asmRetry?: NonNullable<PaneEvents['asmRetry']>
+  /** The asm package load of one view's own target, for that view to say and ask for again. */
+  asmLoad?: (leaf: LeafId) => NonNullable<PaneEvents['asmLoad']>
   /** The program's LLVM IR, handed to every view as `clifLoad` is, for an llvm view to say and ask for. */
   llvm?: Pick<LlvmIr, 'load' | 'want' | 'retry'>
   /** The flags line of the rxm run under a key, which an llvm view asks for the IR of. */
@@ -59,11 +65,37 @@ export function createTransport(deps: {
 }): {
   play<T>(leg: LegState<T>): void
   /** `play` without its draw, for a caller that starts a leg before the page is ready to be drawn. */
-  toggle: Player['toggle']
-  events<K extends Leg>(slot: PaneSlot<K>): Omit<PaneEvents, 'pick'>
+  toggle(leg: LegState<unknown>): void
+  events<K extends Leg>(slot: PaneSlot<K>, leaf: LeafId): Omit<PaneEvents, 'pick'>
 } {
   const { session, draw, linkWiring } = deps
   const player = createPlayer({ speed: deps.speed, draw })
+
+  /** Take back each `⏵` pressed ahead on `leg`. */
+  const dropPlaysAhead = (leg: LegState<unknown>): void => {
+    for (const [slot, { button }] of leg.pressedAhead) if (button === '⏵') leg.pressedAhead.delete(slot)
+  }
+
+  /**
+   * Start or stop `leg` playing. **EVERY PLAY STARTS HERE, AND TAKES BACK EACH `⏵` PRESSED AHEAD**: one is for the play
+   * it began, and left from a play that is over it would count in the next.
+   */
+  const toggle = (leg: LegState<unknown>): void => {
+    dropPlaysAhead(leg)
+    player.toggle(leg)
+  }
+
+  /** How often `⏵` or `⏭` was pressed ahead on this page (`PressAhead.nth`). */
+  let presses = 0
+  /** Note `button`, pressed in `slot`'s view, for the run that view is about to go to. */
+  const pressAhead = (slot: PaneSlot<Leg>, leg: LegState<unknown>, button: PressAhead['button']): void => {
+    presses += 1
+    // As `player.ts` ends a play: not while a next step is to come, nor on a run a raised cap carries past.
+    const ended = leg.done !== null && leg.done !== 'capped'
+    leg.pressedAhead.set(slot, { button, nth: presses, atEnd: ended && leg.hist.currentStep === leg.hist.newestStep })
+  }
+  /** Whether `slot`'s view is about to leave the run it shows. */
+  const leaving = (slot: PaneSlot<Leg>): boolean => deps.leaving?.(slot) === true
 
   /**
    * Start or stop `leg` playing — playback is `player.ts`'s one animation-frame loop, which walks
@@ -79,45 +111,63 @@ export function createTransport(deps: {
    */
   const play = <T>(leg: LegState<T>) => {
     if (!leg.playing) leg.hist.follow(false)
-    player.toggle(leg)
+    toggle(leg)
     draw()
   }
 
   /**
-   * End `⏭`'s run on `leg`, or its wait, before a step gesture moves the head (hidden-recording spec §6): the ring
-   * stops following, and a `stop` goes to the worker while it holds the leg's recording, as `restart` says when; after
-   * a recompile the new generation's build ended the run.
+   * End `⏭`'s run on `leg`, or its wait in `slot`'s view, before a step gesture moves the head (hidden-recording spec
+   * §6): the ring stops following, and a `stop` goes to the worker while it holds the leg's recording, as `restart`
+   * says when; after a recompile the new generation's build ended the run.
    */
   const endRun = (slot: PaneSlot<Leg>, leg: LegState<unknown>, client: SessionClient): void => {
     if (leg.running && leg.gen === client.gen) client.stop(slot.key, leg.epoch)
-    if (leg.running || leg.runAfterMove) leg.hist.follow(false)
+    const waits = toEndAhead(leg, slot)
+    if (leg.running || waits) leg.hist.follow(false)
     leg.running = false
-    delete leg.runAfterMove
+    if (waits) leg.pressedAhead.delete(slot)
   }
 
   /**
    * Whether `slot`'s leg is to be asked for nothing: its ring is held (`ClifHold` / `AsmHold`), whose frames are of the
    * last program's run, or its view is about to leave it, and what it was asked for would come on screen just before.
    */
-  const still = (slot: PaneSlot<Leg>, leg: LegState<unknown>): boolean =>
-    isLegHeld(leg) || deps.leaving?.(slot) === true
+  const still = (slot: PaneSlot<Leg>, leg: LegState<unknown>): boolean => isLegHeld(leg) || leaving(slot)
 
-  /** `◀`, `▶` and `⏭` stop `⏵` on the leg they move (spec §6); `↺` leaves it playing on from step 0. */
+  /**
+   * `◀`, `▶` and `⏭` stop `⏵` on the leg they move (spec §6); `↺` leaves it playing on from step 0. A `⏵` pressed ahead
+   * goes too where nothing plays, since one pressed at the run's end outlasts its play.
+   */
   const pause = (leg: LegState<unknown>): void => {
+    dropPlaysAhead(leg)
     if (leg.playing) player.toggle(leg)
   }
 
   /**
    * The leg a step-control gesture acts on, taken from any shared link's position it was pending towards — Plan 7 part
    * 6a spec §5.4: a user stepping, playing, restarting or continuing a leg has taken it from the link, and the link
-   * neither moves it nor runs it towards that step. **EVERY SUCH GESTURE BEGINS HERE, THE STEP BAR'S TOO**, and reads
-   * the slot's key only after it, since `pressed` can change that.
+   * neither moves it nor runs it towards that step. **EVERY GESTURE THAT ACTS ON THE LEG TAKES IT HERE, THE STEP BAR'S
+   * TOO**, and reads the slot's key only after it, since `pressed` can change that. A `⏵` or `⏭` that did all it is to
+   * do before this (`joined`, a wait taken back) acts on none, and leaves the link's step.
    */
   const taken = <K extends Leg>(slot: PaneSlot<K>): LegState<LegFrame[K]> => {
     deps.pressed(slot)
     const leg = slot.resolve(session)
     delete leg.pending
     return leg
+  }
+
+  /**
+   * Whether `⏵` or `⏭`, just pressed in `slot`'s view, did all it is to do by taking the view to the run it waited for:
+   * **THE PRESS SAYS TO GO ON THERE**, where that run plays or runs already, for another view or to a link's step, and
+   * acted on as a press of its own it would pause or stop it. **ASKED BEFORE `taken`**, which takes the link's step
+   * away.
+   */
+  const joined = (slot: PaneSlot<Leg>): boolean => {
+    const left = slot.key
+    deps.pressed(slot)
+    const { playing, running } = slot.resolve(session)
+    return slot.key !== left && (playing || running)
   }
 
   /**
@@ -133,7 +183,7 @@ export function createTransport(deps: {
    * which a spread could take effect anyway. The second reason is `PaneSlot`'s: a slot's kind cannot change, so a fact
    * decided from it at construction cannot go stale.
    */
-  const linkedRowClick = (slot: PaneSlot<Leg>): Pick<PaneEvents, 'linkInstr' | 'linkState'> => {
+  const linkedRowClick = (slot: PaneSlot<Leg>, leaf: LeafId): Pick<PaneEvents, 'linkInstr' | 'linkState'> => {
     // **BY THE SLOT'S KIND, NOT ITS LEG**: an `llvm` view binds the rxm leg, and its rows' click is its own.
     const kind = slot.kind
     if (!isLinkedLeg(kind)) return {}
@@ -142,7 +192,7 @@ export function createTransport(deps: {
       [click.event]: (row: number | null) => {
         const state = slot.resolve(session)
         if (isLegHeld(state) && state.gen !== session.client.gen) return
-        click.link(linkWiring(), row, slot.key)
+        click.link(linkWiring(), row, { leaf, from: slot.key })
       },
     }
   }
@@ -160,8 +210,13 @@ export function createTransport(deps: {
     retry: () => llvm.retry(),
   })
 
+  const ownFlags = (leaf: LeafId, kind: ViewKind): Pick<PaneEvents, 'flags'> => {
+    const flags = deps.viewFlags?.(leaf, kind)
+    return flags === undefined ? {} : { flags }
+  }
+
   /**
-   * One pane's control handlers, on its slot's leg.
+   * One pane's control handlers, on its slot's leg, `leaf` being the pane's place in the layout.
    *
    * TAKES THE SLOT, NOT THE `LegState`. A `LegState` carries no identity, and a handler needs its leg's key as well as
    * its state — to say which leg a `stop` or an `extend` is for — so the slot, which carries both, is what is passed,
@@ -170,17 +225,14 @@ export function createTransport(deps: {
    * **A PICK IS NOT ANSWERED HERE.** Every pick that changes anything replaces the pane, which needs the layout tree,
    * and this file has none: `pane-host.ts` adds `pick` to what this returns.
    */
-  const events = <K extends Leg>(slot: PaneSlot<K>): Omit<PaneEvents, 'pick'> => ({
+  const events = <K extends Leg>(slot: PaneSlot<K>, leaf: LeafId): Omit<PaneEvents, 'pick'> => ({
     // ONE SPEED FOR THE WORKSPACE, NOT PER VIEW — every view's step controls read and set the same value.
     speed: deps.speed,
     setSpeed: deps.setSpeed,
-    ...(deps.encoding !== undefined ? { encoding: deps.encoding } : {}),
-    ...(deps.fieldWidth !== undefined ? { fieldWidth: deps.fieldWidth } : {}),
+    ...ownFlags(leaf, slot.kind),
     ...(deps.clifLoad !== undefined ? { clifLoad: deps.clifLoad } : {}),
-    ...(deps.clifListing !== undefined ? { clifListing: deps.clifListing } : {}),
-    ...(deps.asmConfig !== undefined ? { asmConfig: deps.asmConfig } : {}),
     ...(deps.asmIntent !== undefined ? { asmIntent: deps.asmIntent } : {}),
-    ...(deps.asmRetry !== undefined ? { asmRetry: deps.asmRetry } : {}),
+    ...(deps.asmLoad !== undefined && slot.kind === 'asm' ? { asmLoad: deps.asmLoad(leaf) } : {}),
     ...(deps.llvm !== undefined ? { llvm: llvmOf(deps.llvm, slot) } : {}),
     legReason: () => slot.resolve(session).status.reason,
     back: () => {
@@ -211,17 +263,25 @@ export function createTransport(deps: {
       }
       draw()
     },
-    // **`⏭`, IN ORDER** (hidden-recording spec §4.1): pressed again, it stops its run where it got to, or drops its
-    // wait; in a view about to leave its run, which is posted nothing, it waits (`runAfterMove`) to run the leg this
-    // view goes to; on a recording not ended, which the worker still holds, it runs it to its end or its step cap, the
-    // ring following; anywhere else it goes to the newest kept frame: an end, a refusal, or the cap, where `⏭` stops.
+    // **`⏭`, IN ORDER** (hidden-recording spec §4.1): pressed again, it drops its wait, and that alone, since the run
+    // on screen may go on for a view that stays, or it stops its run where it got to; in a view about to leave its run,
+    // which is posted nothing, it waits (`pressedAhead`) to run the leg this view goes to; on a recording not ended,
+    // which the worker still holds, it runs it to its end or its step cap, the ring following; anywhere else it goes to
+    // the newest kept frame: an end, a refusal, or the cap, where `⏭` stops.
     toNewest: () => {
-      const leg = taken(slot)
+      if (joined(slot)) return
+      const leg = slot.resolve(session)
       const { client } = session
-      pause(leg)
       const sameGen = !client.awaitingRun && leg.gen === client.gen
-      if (sameGen && (leg.running || leg.runAfterMove)) endRun(slot, leg, client)
-      else if (sameGen && deps.leaving?.(slot) === true) leg.runAfterMove = slot
+      if (sameGen && toEndAhead(leg, slot)) {
+        leg.pressedAhead.delete(slot)
+        draw()
+        return
+      }
+      taken(slot)
+      pause(leg)
+      if (sameGen && leg.running) endRun(slot, leg, client)
+      else if (sameGen && leaving(slot)) pressAhead(slot, leg, '⏭')
       else {
         endRun(slot, leg, client)
         if (!(leg.done === null && startRun(leg, slot.key, client, null, deps.heads)))
@@ -238,9 +298,11 @@ export function createTransport(deps: {
     // playback with one would silently stop the other's. An unwatched leg plays on only as far as its worker records
     // under its cap, at which the player stops it.
     play: () => {
+      if (joined(slot)) return
       const leg = taken(slot)
       endRun(slot, leg, session.client)
       play(leg)
+      if (leg.playing && leaving(slot)) pressAhead(slot, leg, '⏵')
     },
     // **A REWIND ONLY WHERE A SEEK CANNOT REACH STEP 0 AND THE WORKER CAN ANSWER ONE** (hidden-recording spec §6). The
     // ring keeps step 0 exactly while nothing was evicted, and the worker holds the leg's recording only while its
@@ -266,7 +328,7 @@ export function createTransport(deps: {
       // NOT ON A HELD RING, as `restart` says.
       if (!still(slot, leg)) session.client.extend(slot.key, leg.epoch)
     },
-    ...linkedRowClick(slot),
+    ...linkedRowClick(slot, leaf),
     // OMITTED ENTIRELY ON THE TM LEG, mirroring `linkedRowClick` above — `PaneEvents.linkLambda` is
     // optional under `exactOptionalPropertyTypes`, and the TM pane has no λ term to click.
     ...(slot.leg === 'lambda'
@@ -280,5 +342,5 @@ export function createTransport(deps: {
       : {}),
   })
 
-  return { play, toggle: player.toggle, events }
+  return { play, toggle, events }
 }

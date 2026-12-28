@@ -1,17 +1,15 @@
 import { icon } from './icons'
 
 /**
- * THE PROGRAM'S FIELD WIDTH: `null` for auto, where wasm fits the width itself, or a width every TM run of the program
- * is pinned to (the TM width design). **ONE FOR THE PROGRAM, AS THE ENCODING IS**: every TM view of the program shows
- * it in its header and sets it there, so a choice in one view is the value every other one shows. **UNDER `SYMBOLIC`
- * IT IS KEPT, AND NEITHER USED NOR SHOWN**: that machine's cells hold whole numbers.
+ * A TM VIEW'S FIELD WIDTH: `null` for auto, where wasm fits the width itself, or a width the view's run is pinned to
+ * (the TM width design). **UNDER `SYMBOLIC` THERE IS NONE**: that machine's cells hold whole numbers.
  */
 export type FieldWidth = {
-  /** wasm's `fieldWidths()`, read once: the widths a run can be pinned to, narrowest first. */
+  /** wasm's `fieldWidths()`: the widths a run can be pinned to, narrowest first. */
   readonly widths: readonly number[]
-  /** The program's width now: `null` for auto. */
+  /** The view's width now: `null` for auto. */
   current(): number | null
-  /** A choice made in a view's width box: `main.ts` records it and recompiles. */
+  /** A choice made in the box, which `flags-menu.ts` writes on the view's flags line. */
   choose(width: number | null): void
 }
 
@@ -33,20 +31,18 @@ export const STEP_PAUSE_MS = 400
 const NUMBER = /^\d+(?:\.\d+)?$/
 
 /**
- * A TM view's `width` box (the TM width design, decisions 29 to 33): empty for auto, or a width of `widths`. An entry
- * typed applies on Enter or when the focus leaves, a step of ↑/↓ or of the box's own arrows `STEP_PAUSE_MS` after the
- * last; not on each keystroke. Escape, or an entry that is not a listed width, puts it back. **THE STEPS GO THROUGH ONE
- * PLAIN ORDER, AUTO AND THEN `widths`**: ↑ from auto is the narrowest width whatever width auto fitted, ↓ from the
- * narrowest is auto, and ↓ at auto and ↑ at the widest stay. `sync`, which the view calls on every render, brings the
- * box to the program's width, **BUT NOT WHILE IT HOLDS AN ENTRY**, which a playing run's frames would wipe.
- * **A TEXT FIELD THAT IS A SPIN BUTTON, NOT A NUMBER INPUT** (decision 33): a number input's value is not the text it
- * shows, which an entry is judged on, and its browser's own steps leave the plain order.
+ * The `width` box in a TM view's `⋯` (the TM width design, decisions 29 to 33): empty for auto, or a width of
+ * `widths`. An entry typed applies on Enter or when the focus leaves, a step of ↑/↓ or of the box's own arrows
+ * `STEP_PAUSE_MS` after the last; not on each keystroke. Escape, or an entry that is not a listed width, puts it back.
+ * **THE STEPS GO THROUGH ONE PLAIN ORDER, AUTO AND THEN `widths`**: ↑ from auto is the narrowest width whatever width
+ * auto fitted, ↓ from the narrowest is auto, and ↓ at auto and ↑ at the widest stay. `sync`, which the view calls on
+ * every render, brings the box to the view's width, **BUT NOT WHILE IT HOLDS AN ENTRY**, which a playing run's frames
+ * would wipe. **A TEXT FIELD THAT IS A SPIN BUTTON, NOT A NUMBER INPUT** (decision 33): a number input's value is not
+ * the text it shows, which an entry is judged on, and its browser's own steps leave the plain order.
  */
 export function fieldWidthControl(on: FieldWidth): {
   readonly el: HTMLLabelElement
   sync(): void
-  /** Puts the box back to the program's width, as Escape does, whatever entry it holds. */
-  drop(): void
 } {
   const [min, max] = [on.widths[0] ?? 0, on.widths.at(-1) ?? 0]
   const box = document.createElement('input')
@@ -60,10 +56,7 @@ export function fieldWidthControl(on: FieldWidth): {
   box.setAttribute('aria-valuemax', String(max))
   // `auto` IS IN THE DESCRIPTION AS WELL AS IN THE VALUE TEXT: Chromium hands on no native input's `aria-valuetext`, so
   // there the empty box would be described to a screen reader as blank (decision 33).
-  box.setAttribute(
-    'aria-description',
-    'tape field width in cells for the program’s TM, shared by every TM view; empty for auto',
-  )
+  box.setAttribute('aria-description', 'tape field width in cells for this view’s TM; empty for auto')
   /** The box holds an entry not yet applied, typed or stepped. */
   let entered = false
   let pause: ReturnType<typeof setTimeout> | undefined
@@ -80,7 +73,7 @@ export function fieldWidthControl(on: FieldWidth): {
     if (n !== null && listedWidth(n, on.widths) !== null) box.setAttribute('aria-valuenow', String(n))
     else box.removeAttribute('aria-valuenow')
   }
-  /** Put the program's width in the box. */
+  /** Put the view's width in the box. */
   const show = (): void => {
     clearTimeout(pause)
     entered = false
@@ -171,6 +164,5 @@ export function fieldWidthControl(on: FieldWidth): {
     sync() {
       if (!entered) show()
     },
-    drop: show,
   }
 }

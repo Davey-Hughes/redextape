@@ -1,6 +1,5 @@
 import { EditorView } from '@codemirror/view'
 import { AsmPane } from './asm-pane'
-import type { AsmConfig } from './asm-view'
 import { ClifPane } from './clif-pane'
 import { DEFAULT_RXM_KEY, type LegKey } from './flag-keys'
 import { keepFocusOn } from './focus-handoff'
@@ -41,7 +40,7 @@ import {
   VIEW_LEG,
   type ViewKind,
 } from './panes'
-import type { ClifLoad, Leg, LegFrame, LegProgram, McTarget } from './protocol'
+import type { Leg, LegFrame, LegProgram } from './protocol'
 import { RxmPane } from './rxm-pane'
 import { seedRxm } from './rxm-seed'
 import { PaneSlot, type PaneView } from './sessions'
@@ -197,12 +196,14 @@ type LegPane = { lambda: LambdaPane; rxm: RxmPane; tm: TmPane; clif: ClifPane; a
 export function createPaneHost(deps: {
   root: HTMLElement
   panes: PaneCollection
-  transport: { events<K extends Leg>(slot: PaneSlot<K>): Omit<PaneEvents, 'pick'> }
+  transport: { events<K extends Leg>(slot: PaneSlot<K>, leaf: LeafId): Omit<PaneEvents, 'pick'> }
   sourceLayout: { update(canClose: boolean, tiled: boolean): void }
   nextLeafId(): LeafId
   neighbourOf(tree: LayoutNode, id: LeafId): LeafId | null
   getTree(): LayoutNode
   setTree(next: LayoutNode): void
+  /** Give the new view `to` the compile flags of `from`, the view of the same `kind` it was split from. */
+  copyLine(from: LeafId, to: LeafId, kind: ViewKind): void
   /**
    * Every live view and the kind it is: the leaves of the tree on screen and of every arrangement the workspace
    * remembers (`arrangements.ts`'s `liveLeaves`; the view layouts spec §5.1).
@@ -263,11 +264,8 @@ export function createPaneHost(deps: {
    * something; the pane is built here, so the push belongs here too.
    */
   programOf<K extends keyof LegProgram>(key: LegKey): LegProgram[K] | null
-  /** Initial canonical key for newly constructed slots of `leg`. */
-  keyFor?: (leg: Leg) => LegKey
-  /** Current leg-wide asm config and target load status used to seed newly mounted `AsmPane`s. */
-  asmConfig?: () => AsmConfig
-  asmLoad?: (target: McTarget) => { readonly state: ClifLoad; readonly error: string | null }
+  /** The run that `leaf`'s view of `kind`, built now, starts on. */
+  keyFor?: (leaf: LeafId, kind: ViewKind) => LegKey
   /**
    * The program's LLVM IR module for `rxmKey`, or why it has none, or the module held across a recompile, or `null`
    * for none of them: what an llvm view built or shown here is seeded with, for `programOf`'s reason, and a question of
@@ -284,6 +282,7 @@ export function createPaneHost(deps: {
     neighbourOf,
     getTree,
     setTree,
+    copyLine,
     liveLeaves,
     applied,
     rebuilding,
@@ -303,8 +302,6 @@ export function createPaneHost(deps: {
     draw,
     programOf,
     keyFor,
-    asmConfig,
-    asmLoad,
     llvmAnswerOf,
   } = deps
 
@@ -315,7 +312,7 @@ export function createPaneHost(deps: {
    * **A VIEW COMES TO SHOW THE PROGRAM IN TWO WAYS AFTER THE REPLIES HAVE GONE, AND EACH CALLER IS ONE OF THEM:** it
    * is created (`applyLayout`'s creation pass), or it is shown after compiles it missed off the page (`draw.ts`). The
    * second is what needs the `null`s: without them, a view shown after a compile that gave its leg nothing would keep
-   * the δ table it showed.
+   * the listing it showed.
    */
   const SEED: { readonly [K in ViewKind]: (pane: LegPane[K], slot: PaneSlot<LegOf<K>>) => void } = {
     lambda: () => {},
@@ -323,17 +320,7 @@ export function createPaneHost(deps: {
     tm: (pane, slot) => seedTm(pane, programOf<'tm'>(slot.key)),
     // THE CLIF THE SESSION KEPT, `null` until its listing or its reason came: the view says it is loading until then.
     clif: (pane, slot) => pane.setProgram(programOf<'clif'>(slot.key)),
-    asm: (pane, slot) => {
-      if (asmConfig !== undefined) {
-        const cfg = asmConfig()
-        pane.setConfig(cfg)
-        if (asmLoad !== undefined) {
-          const load = asmLoad(cfg.target)
-          pane.setLoad(load.state, load.error)
-        }
-      }
-      pane.setProgram(programOf<'asm'>(slot.key))
-    },
+    asm: (pane, slot) => pane.setProgram(programOf<'asm'>(slot.key)),
     llvm: (pane, slot) => pane.setAnswer(llvmAnswerOf(slot.rxmKey ?? DEFAULT_RXM_KEY)),
   }
 
@@ -393,7 +380,6 @@ export function createPaneHost(deps: {
         storedPanels(LEG_PANELS.asm, (name) => panelOpen(leaf, name)),
         panelSizesOf(leaf) ?? {},
         displayOf('asm', leaf) ?? LEG_DISPLAY.asm.fallback,
-        asmConfig?.(),
       ),
     llvm: (host, on, leaf) =>
       new LlvmPane(
@@ -414,7 +400,7 @@ export function createPaneHost(deps: {
   const buildPane = <K extends ViewKind>(kind: K, leaf: LeafId, host: HTMLElement): void => {
     // **ON THE KIND'S LEG**: an `llvm` view's slot binds the rxm leg, and keeps its own kind.
     const leg = VIEW_LEG[kind]
-    const slot = new PaneSlot(leg, kind, keyFor?.(leg))
+    const slot = new PaneSlot(leg, kind, keyFor?.(leaf, kind))
     const pane = PANE_BUILD[kind](host, paneEvents(leaf, slot), leaf)
     // **A NEW TM PANE IS SEEDED FROM THE SESSION, BECAUSE THE REPLY THAT WOULD HAVE TOLD IT HAS
     // ALREADY BEEN AND GONE.** Unseeded, a pane created after the last `compiled` reply would
@@ -437,9 +423,9 @@ export function createPaneHost(deps: {
     //
     // **A SESSION WITH NOTHING COMPILED PUSHES `null`.** A pane one statement old is already in that
     // state, so here the pushes redraw an empty table and change nothing. They are made anyway because
-    // `SEED.tm` is also `draw.ts`'s seed for a view shown after compiles it missed, where the pane is NOT fresh and a
-    // skipped `null` would leave an earlier program's machine on screen; one function for every route is what keeps
-    // them from disagreeing about what a pane is told.
+    // `SEED.tm` is also `draw.ts`'s seed for a view shown later, where the pane is NOT fresh: one that comes back to
+    // another run can hold the last run's machine, and a skipped `null` would leave it on screen; one function for
+    // every route is what keeps them from disagreeing about what a pane is told.
     SEED[kind](pane, slot)
     panes.add({ id: leaf, kind, slot, pane, host } satisfies Omit<PaneEntry<K>, 'pane'> & {
       readonly pane: LegPane[K]
@@ -576,7 +562,7 @@ export function createPaneHost(deps: {
    * this closure is the one place that pairs a pane with its leaf.
    */
   const paneEvents = <K extends Leg>(id: LeafId, slot: PaneSlot<K>): PaneEvents => {
-    const base = transport.events(slot)
+    const base = transport.events(slot, id)
 
     /**
      * Split `id` and create the pane `choice` names — the sibling of `pick`'s cross-kind arm below, and
@@ -632,6 +618,7 @@ export function createPaneHost(deps: {
       } else {
         created = nextLeafId()
         setTree(splitLeaf(getTree(), id, dir, created, choice.kind))
+        if (choice.kind === slot.kind) copyLine(id, created, choice.kind)
       }
       applyLayout()
       focusPane(created)

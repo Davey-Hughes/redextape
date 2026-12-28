@@ -1,8 +1,9 @@
 import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { cdp, page } from 'vitest/browser'
-import { encodeLink, type Positions } from '../../src/share-link'
+import type { Positions } from '../../src/share-link'
 import { serializeWorkspace } from '../../src/workspace'
+import { linkBeforeFlags } from '../link-before-flags'
 import { chromiumOnly } from './engine'
 import { fourViewWorkspace, liveText, noticeText, pageCentreOf, SHELL, stateIdle, undoButton, until } from './harness'
 
@@ -45,7 +46,7 @@ const LINKED = 'let y: Nat = 10; y + 5'
  * default workspace, the source beside the TM view, has none for the λ and rxm legs these cases clamp.
  */
 const link = (positions: Positions, program = LINKED): Promise<string> =>
-  encodeLink({
+  linkBeforeFlags({
     program,
     language: 'redextape',
     encoding: 'unary',

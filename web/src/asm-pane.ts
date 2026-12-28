@@ -2,20 +2,16 @@ import {
   ASM_COPY,
   ASM_VALUE_ROOM,
   type AsmCompiled,
-  type AsmConfig,
   type AsmExecError,
   type AsmState,
-  asmConfigEqual,
   asmFlags,
   asmHeap,
   asmNotice,
   asmStack,
   asmValues,
-  DEFAULT_ASM_CONFIG,
   formatRtNote,
   formatRtTitle,
 } from './asm-view'
-import { watchIntent } from './clif-intent'
 import { type ControlState, stepsOff } from './controls'
 import { handOff } from './focus-handoff'
 import type { LinkedPane } from './linked-legs'
@@ -36,7 +32,7 @@ import { MachineViewChrome } from './machine-view-chrome'
 import { asmTokens, type McRows, mcFunctionLine, mcLine, mcListingMetrics, mcOffset, mcRows } from './mc-view'
 import type { PaneEvents } from './pane-chrome'
 import { PanelStack, type Shares } from './panel-stack'
-import { type ClifLoad, knownListing, knownTarget, MC_TARGETS } from './protocol'
+import type { McTarget } from './protocol'
 import type { PaneView } from './sessions'
 import type { McListing, McRow } from './types'
 import { radioGroup } from './view-header'
@@ -49,15 +45,14 @@ let listingsMinted = 0
 export type AsmPanels = Partial<Record<'listing' | 'registers' | 'stack' | 'heap', boolean>>
 
 /**
- * Emitted machine-code view with emitter/ISA/optimization header pickers, lazy target intent fetching,
- * interactive x86-64 Blink stepping (registers, stack, heap), and read-only arm64 disassembly.
+ * Emitted machine-code view: interactive x86-64 Blink stepping (registers, stack, heap), and read-only arm64
+ * disassembly.
  */
 export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, LinkedPane {
   #on: PaneEvents
-  #config: AsmConfig
+  /** The target of the view's own flags, as last drawn: its listing can still be of another, until that one's comes. */
+  #target: McTarget
   #display: AsmDisplay
-  #load: ClifLoad = 'idle'
-  #loadError: string | null = null
   #program: AsmCompiled | null = null
   #rxmReason = ''
   #shown: {
@@ -77,9 +72,6 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
   #heap: RoomPanel<HeapView>
   #row: MachineRow
   #panelStack: PanelStack
-  #emitterGroup: ReturnType<typeof radioGroup>
-  #targetGroup: ReturnType<typeof radioGroup>
-  #listingGroup: ReturnType<typeof radioGroup>
   #syntaxGroup: ReturnType<typeof radioGroup>
   #notice: HTMLElement
   #said: string | null = null
@@ -90,79 +82,19 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
     panels: AsmPanels = {},
     sizes: Shares = {},
     display: AsmDisplay = DEFAULT_ASM_DISPLAY,
-    config: AsmConfig = DEFAULT_ASM_CONFIG,
   ) {
     super('asm', on)
     this.#on = on
     this.#display = display
-    this.#config = config
+    this.#target = this.#chosen()
 
     this.#notice = document.createElement('p')
     this.#notice.className = 'asm-notice'
     this.#notice.setAttribute('role', 'status')
 
-    this.#emitterGroup = radioGroup(
-      {
-        label: 'emitter',
-        choices: [
-          { value: 'clif', label: 'clif' },
-          { value: 'llvm', label: 'llvm', disabled: () => ASM_COPY.llvmTooltip },
-        ],
-        current: () => this.#config.emitter,
-        pick: (v) => {
-          if (v === 'clif') this.#pickConfig({ emitter: 'clif' })
-        },
-      },
-      'clif-listing-choice',
-    )
-    this.#emitterGroup.el.className = 'clif-switch asm-emitter'
-
-    this.#targetGroup = radioGroup(
-      {
-        label: 'target',
-        choices: MC_TARGETS.map((target) => ({
-          value: target,
-          label: target,
-          hint: () => (target === 'x86-64' ? ASM_COPY.x86Hint : ASM_COPY.arm64Hint),
-        })),
-        current: () => this.#config.target,
-        pick: (v) => {
-          const target = knownTarget(v)
-          if (target !== null) this.#pickConfig({ target })
-        },
-      },
-      'clif-listing-choice',
-    )
-    this.#targetGroup.el.className = 'clif-switch asm-target'
-
-    // Pre-fetch ONLY the hovered/focused target so `arm64` never warms `Blink`.
-    for (const target of MC_TARGETS) {
-      const radio = this.#targetGroup.el.querySelector<HTMLElement>(`[role="radio"][data-value="${target}"]`)
-      if (radio !== null) watchIntent(radio, () => on.asmIntent?.(target))
-    }
-
-    this.#listingGroup = radioGroup(
-      {
-        label: 'listing',
-        choices: [
-          { value: 'as-built', label: 'as built' },
-          { value: 'optimized', label: 'optimized' },
-        ],
-        current: () => this.#config.listing,
-        pick: (v) => {
-          const listing = knownListing(v)
-          if (listing !== null) this.#pickConfig({ listing })
-        },
-      },
-      'clif-listing-choice',
-    )
-    this.#listingGroup.el.className = 'clif-switch asm-listing-switch'
-
-    const pickers = document.createElement('div')
-    pickers.className = 'asm-pickers'
-    pickers.append(this.#emitterGroup.el, this.#targetGroup.el, this.#listingGroup.el)
-    this.header.actions.prepend(pickers)
-
+    // THE VIEW'S OWN TARGET: opening `⋯` on an `arm64` view fetches no Blink. The other's is fetched once its choice is
+    // rested on or takes the focus, which gives a keyboard the pointer's head start (`flags-menu.ts`).
+    this.menu.onOpen(() => on.asmIntent?.(this.#chosen()))
     this.menu.addCheck('asm-bytes', 'machine code bytes', {
       on: () => asmDisplay(this.#display).bytes,
       set: (show) => this.#setDisplay({ bytes: show }),
@@ -210,12 +142,12 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
         ],
         current: () => asmDisplay(this.#display).syntax,
         pick: (v) => this.#setDisplay({ syntax: v === 'intel' ? 'intel' : 'att' }),
-        // Of the listing on screen, which is not the one the pickers name while that is on its way.
-        disabled: () => (this.#listed().target !== 'x86-64' ? 'arm64 has one syntax' : null),
+        // Of the listing on screen, which is not of the target chosen while that one's is on its way.
+        disabled: () => (this.#listed() !== 'x86-64' ? 'arm64 has one syntax' : null),
       },
-      'clif-listing-choice',
+      'asm-syntax-choice',
     )
-    this.#syntaxGroup.el.className = 'clif-switch asm-syntax-switch'
+    this.#syntaxGroup.el.className = 'asm-syntax-switch'
     this.#listing.panel.actions.append(this.#syntaxGroup.el)
 
     this.#values = valuesPanel(
@@ -269,26 +201,19 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
       (next) => on.panelSizes?.(next),
     )
     this.#row.follow(host, this.#panelStack)
-    this.#syncPickers()
     this.#draw()
   }
 
   override setStepsShown(shown: boolean): void {
     this.#stepsWanted = shown
-    super.setStepsShown(this.#stepsWanted && !this.#nonExecutable())
+    this.#syncSteps()
   }
 
-  setConfig(config: AsmConfig): void {
-    if (asmConfigEqual(config, this.#config)) return
-    this.#config = config
-    this.#syncPickers()
-    this.#drawNotice()
-  }
-
-  setLoad(state: ClifLoad, error: string | null = null): void {
-    this.#load = state
-    this.#loadError = error
-    this.#drawNotice()
+  /** The step strip, which an arm64 listing has none of, and in its place the room for its row (`style.css`). */
+  #syncSteps(): void {
+    const nonExec = this.#nonExecutable()
+    super.setStepsShown(this.#stepsWanted && !nonExec)
+    this.header.el.toggleAttribute('data-steps-room', this.#stepsWanted && nonExec)
   }
 
   setProgram(program: AsmCompiled | null, rxmReason = ''): void {
@@ -297,7 +222,7 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
     // A person can be standing on `follow` or the syntax switch, on over an x86-64 listing and off over an arm64 one, or
     // below the listing, where the machine row and the boundaries go. **THE TWO ARE NAMED, NOT THEIR HEADER**: its
     // maximise button works over either.
-    if (this.#listed().target !== 'x86-64') {
+    if (this.#listed() !== 'x86-64') {
       const row = this.#nonExecutable() ? [...this.#body.children].filter((el) => el !== this.#listing.panel.el) : []
       handOff([this.#syntaxGroup.el, this.#listing.follow, ...row], [this.#listing.panel.toggle])
     }
@@ -337,34 +262,29 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
   render(frame: AsmState | null, controls: ControlState, before: AsmState | null = null): void {
     this.#frame = frame
     this.#before = before
+    this.syncFlags()
+    const target = this.#chosen()
+    if (target !== this.#target) {
+      this.#target = target
+      this.#syntaxGroup.sync()
+    }
     // By the target chosen, not the listing on screen: with an arm64 one on its way, a press could lead nowhere.
-    this.steps.update(this.#config.target === 'x86-64' ? controls : stepsOff(controls))
+    this.steps.update(target === 'x86-64' ? controls : stepsOff(controls))
     this.#draw()
   }
 
-  /** What the listing on screen is of, or with none on screen, the one chosen. */
-  #listed(): AsmConfig {
-    return this.#program?.kind === 'listing' ? this.#program.config : this.#config
+  /** The target the view's own flags name. */
+  #chosen(): McTarget {
+    return this.#on.asmLoad?.target() ?? 'x86-64'
+  }
+
+  /** The target the listing on screen is of, or with none on screen, the one chosen. */
+  #listed(): McTarget {
+    return this.#program?.kind === 'listing' ? this.#program.config.target : this.#target
   }
 
   #nonExecutable(): boolean {
     return this.#program !== null && this.#program.kind === 'listing' && !this.#program.executable
-  }
-
-  #pickConfig(change: Partial<AsmConfig>): void {
-    const next: AsmConfig = { ...this.#config, ...change }
-    if (asmConfigEqual(next, this.#config)) return
-    this.#config = next
-    this.#syncPickers()
-    this.#drawNotice()
-    this.#on.asmConfig?.(next)
-  }
-
-  #syncPickers(): void {
-    this.#emitterGroup.sync()
-    this.#targetGroup.sync()
-    this.#listingGroup.sync()
-    this.#syntaxGroup.sync()
   }
 
   #setDisplay(change: Partial<AsmDisplay>): void {
@@ -403,7 +323,7 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
 
   #draw(): void {
     const nonExec = this.#nonExecutable()
-    super.setStepsShown(this.#stepsWanted && !nonExec)
+    this.#syncSteps()
     this.#body.toggleAttribute('data-non-exec', nonExec)
     if (nonExec && this.#panelStack.maximised !== null && this.#panelStack.maximised !== 'listing') {
       this.#panelStack.unmaximise()
@@ -489,7 +409,8 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
     this.#syncNoticeHidden()
     const frameError = this.#frame?.error ?? null
     const reason = this.#rxmReason !== '' ? this.#rxmReason : (this.#on.legReason?.() ?? '')
-    const notice = asmNotice(this.#load, this.#program, reason, this.#loadError, frameError)
+    const { state, error } = this.#on.asmLoad?.state() ?? { state: 'idle', error: null }
+    const notice = asmNotice(state, this.#program, reason, error, frameError)
     const text =
       notice === null
         ? null
@@ -511,7 +432,7 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
         button.textContent = ASM_COPY.retry
         button.setAttribute('aria-label', ASM_COPY.retryLabel)
         button.title = ASM_COPY.retryLabel
-        button.addEventListener('click', () => this.#on.asmRetry?.(this.#config.target))
+        button.addEventListener('click', () => this.#on.asmLoad?.retry())
         this.#notice.replaceChildren(text ?? notice.text, ' ', button)
       } else {
         this.#notice.replaceChildren(text ?? notice.text)

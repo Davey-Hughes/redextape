@@ -1,3 +1,5 @@
+import { flagsBox } from './flags-box'
+import { flagsMenu } from './flags-menu'
 import type { Dir } from './layout'
 import type { PaneChoice, PaneEvents, SplitChoices } from './pane-chrome'
 import type { ViewKind } from './panes'
@@ -5,8 +7,8 @@ import { stepControls } from './step-controls'
 import { type ViewHeader, type ViewMenu, viewHeader, viewMenu } from './view-header'
 
 /**
- * The chrome the TM, rxm and CLIF views share: the header, the step strip, the `⋯` menu, and the members that hand off
- * to them. A view builds its panels after `super()` and hands its body to `mount`.
+ * The chrome the TM, rxm, CLIF, llvm and asm views share: the header, the step strip, the `⋯` menu, and the members
+ * that hand off to them. A view builds its panels after `super()` and hands its body to `mount`.
  *
  * **THE CONSTRUCTOR CALLS NOTHING A VIEW OVERRIDES.** A subclass's private fields do not exist until `super()` returns,
  * so an override reached from here would throw on its first read of one.
@@ -23,6 +25,9 @@ export abstract class MachineViewChrome {
    */
   #choices: SplitChoices = { sourceAvailable: false }
 
+  /** The view's compile flags, its box's and its `⋯`'s, brought to the line in force; nothing where it has none. */
+  protected readonly syncFlags: () => void
+
   /** `kind` is the view's own, which its title names. */
   constructor(kind: ViewKind, on: PaneEvents) {
     this.header = viewHeader(kind, on.pick)
@@ -36,6 +41,18 @@ export abstract class MachineViewChrome {
       ...(on.move !== undefined ? { move: on.move } : {}),
       choices: () => this.#choices,
     })
+    if (on.flags === undefined) {
+      this.syncFlags = () => {}
+      return
+    }
+    const box = flagsBox(on.flags)
+    const settings = flagsMenu(this.menu, on.flags, box, on.asmIntent)
+    // THE FIRST OF THE VIEW'S ACTIONS: `viewMenu` puts `⋯` after whatever the view has there.
+    this.header.actions.prepend(box.el)
+    this.syncFlags = () => {
+      box.sync()
+      settings.sync()
+    }
   }
 
   /** Put the view on the page: the step strip in the header, then the header and `body` in `host`. */

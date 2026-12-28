@@ -65,6 +65,9 @@ let mounts = 0
  * Mount the app on what storage and the address hold, as a load of the page does, and wait for its first compile.
  * **UNDER A QUERY OF ITS OWN**, since a module runs once a page. **A LINK IS PASTED BEFORE ANY SECOND MOUNT**: the app
  * mounted first goes on hearing `hashchange`, and takes the link from the one on the page.
+ *
+ * **A PAGE LEFT STAYS ALIVE, WORKERS AND ALL, UNTIL ITS FILE ENDS**, and a tab has room for some 120 WebAssembly
+ * memories (`collect.ts`), which about 20 pages with asm views fill. Split a file before its cases mount that many.
  */
 export async function mount(): Promise<EditorView> {
   const main = mounts === 0 ? '../../src/main' : `../../src/main?remount=${mounts}`

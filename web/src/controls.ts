@@ -30,7 +30,7 @@ export type LegView = {
   rewinding: boolean
   /** Whether `▶` pressed at the frontier owes the leg a step the next frame pays — `History.stepOwed`. */
   stepOwed: boolean
-  /** Whether `⏭`'s run goes on, or waits to start — `LegState.running` or `runAfterMove`. */
+  /** Whether `⏭`'s run goes on, or waits to start for this view — `LegState.running` or `toEndAhead`. */
   running: boolean
   /**
    * The run's length as compile found it (`LegState.total`), or `null`; for a run compile's cap stopped, the step it
@@ -87,14 +87,20 @@ export type ControlState = {
   continueLabel: string | null
   stepText: string
   /**
-   * The longer of `stepText` at the oldest kept step and at the newest, both read with the newest step's count, which
-   * no other head position outgrows. A view that must not reflow as the head moves or a playing run's count gains
-   * digits sizes its line by this (hidden-recording spec §11 call 23).
+   * The form of `stepText` that a view which must not reflow sizes its line by (hidden-recording spec §11 call 23).
+   * **IT IS THE SAME FROM A RUN'S FIRST STEP TO ITS END OR ITS CAP** where `total` is known: the run's length as its
+   * count, then the words of a stop at the cap where the run is to meet one, else the ` …` of a head that waits. So
+   * what follows the line stays as steps come in and as the recording ends. ` — recompiling` and a link's pending
+   * position are in place of those words while they last.
+   *
+   * **` — earlier steps dropped` IS NOT IN IT, SO THE LINE CAN GROW AT THE OLDEST KEPT STEP.** A press takes the
+   * head there, or a play that walks on it after two races (that spec's §5.3). Room for the words would come with the
+   * first step dropped, which no one pressed for, or be a gap in every long run.
    */
   stepTextWidest: string
   /**
-   * The step `stepText` names, as it is written there right after `step `, and the widest such count any head
-   * position gives, the newest step's; `null` where `stepText` names no step, as `not run` or a reason does. A view
+   * The step `stepText` names, as it is written there right after `step `, and the longest such count the run comes to,
+   * its `total` or its newest step's; `null` where `stepText` names no step, as `not run` or a reason does. A view
    * that holds the count's room sizes it by `widest`, so a smaller count's digits move and the words after them do not.
    */
   stepCount: { shown: string; widest: string } | null
@@ -211,22 +217,20 @@ export function controlState(v: LegView): ControlState {
   // design): the line then reads no longer than the one it turns into, where the tail could wrap the view's header and
   // move its panels until the first chunk.
   const started = v.length > 1 || v.done !== null
-  // At most one tail, the first that applies; `oldest` and `newest` say where the step read sits in the ring.
-  const tail = (oldest: boolean, newest: boolean) =>
+  // At most one tail, the first that applies, those of every step before those of one.
+  const everywhere =
     (v.awaitingRun ? ' — recompiling' : '') ||
-    (v.pending !== null && started ? ` — going to step ${n(v.pending)} from the link` : '') ||
-    (newest && v.done !== null ? doneText(v.done) : '') ||
-    (newest && v.done === null && started ? ' …' : '') ||
-    (oldest && v.evicted ? ' — earlier steps dropped' : '')
-  const readout = (at: number, oldest: boolean, newest: boolean) =>
-    v.length > 0
-      ? `step ${n(at)}${of}${tail(oldest, newest)}`
-      : v.rewinding
-        ? `step 0${of}${v.awaitingRun ? ' — recompiling' : ' …'}`
-        : 'not run'
-  const one = v.length === 1
-  const atOldestStep = readout(v.newestStep, true, one)
-  const atNewestStep = readout(v.newestStep, one, true)
+    (v.pending !== null && started ? ` — going to step ${n(v.pending)} from the link` : '')
+  const dropped = v.evicted ? ' — earlier steps dropped' : ''
+  const tail =
+    everywhere ||
+    (atNewest && v.done !== null ? doneText(v.done) : '') ||
+    (atNewest && v.done === null && started ? ' …' : '') ||
+    (v.head === 0 ? dropped : '')
+  const none = v.length === 0 && !v.rewinding
+  const longest = n(Math.max(v.newestStep, v.total ?? 0))
+  const stop = doneText(v.done ?? (v.totalCapped ? 'capped' : 'ended'))
+  const widestTail = everywhere || stop || ' …'
 
   return {
     canBack: v.head > 0,
@@ -245,13 +249,12 @@ export function controlState(v: LegView): ControlState {
     playing: v.playing,
     recompiling,
     continueLabel,
-    stepText: readout(v.currentStep, v.head === 0, atNewest),
-    stepTextWidest: atOldestStep.length > atNewestStep.length ? atOldestStep : atNewestStep,
-    stepCount:
-      v.length > 0
-        ? { shown: n(v.currentStep), widest: n(v.newestStep) }
-        : v.rewinding
-          ? { shown: '0', widest: '0' }
-          : null,
+    stepText: none
+      ? 'not run'
+      : v.length > 0
+        ? `step ${n(v.currentStep)}${of}${tail}`
+        : `step 0${of}${v.awaitingRun ? ' — recompiling' : ' …'}`,
+    stepTextWidest: none ? 'not run' : `step ${longest}${of}${widestTail}`,
+    stepCount: none ? null : { shown: v.length > 0 ? n(v.currentStep) : '0', widest: longest },
   }
 }

@@ -18,8 +18,9 @@
  */
 import '../../src/style.css'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
-import { PROGRAM_STORAGE_KEY, serializeProgram } from '../../src/program-store'
+import { PROGRAM_STORAGE_KEY } from '../../src/program-store'
 import { serializeWorkspace } from '../../src/workspace'
+import { programBeforeFlags } from '../program-before-flags'
 import { fourViewWorkspace } from './harness'
 
 /**
@@ -77,10 +78,10 @@ Object.defineProperty(window, 'localStorage', { value: shim, configurable: true 
  * clears storage before its mount starts on the example too.
  *
  * **IT IS STORED UNDER `unary` DELIBERATELY, AND THAT IS NOT THE DEFAULT ENCODING.** `unary` is the encoding these
- * files were written and measured against. A stored program keeps its own encoding, so a file that keeps this one
- * starts under `unary`; a file that removes it or clears storage starts on the example under the default.
+ * files were written and measured against. The page gives it to its TM views, so a file that keeps this program starts
+ * them under `unary`; a file that removes it or clears storage starts on the example under the default.
  */
-shim.setItem(PROGRAM_STORAGE_KEY, serializeProgram({ text: 'let x: Nat = 40; x + 2', encoding: 'unary' }))
+shim.setItem(PROGRAM_STORAGE_KEY, programBeforeFlags({ text: 'let x: Nat = 40; x + 2', encoding: 'unary' }))
 
 /**
  * Browser-tier setup, part four: every file starts on all four views, the arrangement it was written against.

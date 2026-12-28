@@ -3,8 +3,8 @@ import { afterAll, beforeAll, expect, it } from 'vitest'
 import { commands, page, userEvent } from 'vitest/browser'
 import { legOfKey } from '../../src/flag-keys'
 import type { LayoutNode } from '../../src/layout'
-import { encodeLink } from '../../src/share-link'
 import { defaultWorkspace, serializeWorkspace } from '../../src/workspace'
+import { linkBeforeFlags } from '../link-before-flags'
 import {
   CLIF_MATCH,
   clifFilled,
@@ -20,7 +20,19 @@ import {
   throwing,
   viewRequestsOf,
 } from './clif-fixture'
-import { compile, controlName, frame, host, noticeText, PREFIX, resultsText, SHELL, stepTextOf, until } from './harness'
+import {
+  chooseListing,
+  compile,
+  controlName,
+  frame,
+  host,
+  noticeText,
+  PREFIX,
+  resultsText,
+  SHELL,
+  stepTextOf,
+  until,
+} from './harness'
 
 /**
  * A CLIF stepper that throws once its run is in the readout: the CLIF view says why, and the readout says nothing more
@@ -111,7 +123,7 @@ it("runs a link's CLIF position no more once the stepper throws on the run to it
   const past = THROW_AT + 1000
   const mark = ear.heard.length
   const workspace = serializeWorkspace({ ...defaultWorkspace('wide'), tree: TREE, focused: 'source' })
-  location.hash = await encodeLink({
+  location.hash = await linkBeforeFlags({
     program: LOOP_SHORT,
     language: 'redextape',
     encoding: 'binary',
@@ -163,9 +175,7 @@ it('stops ⏵ on a CLIF view when its stepper throws, so the listing chosen next
   ).toEqual([false])
 
   const picked = ear.heard.length
-  await userEvent.click(
-    clif().querySelector('.view-actions [role="radiogroup"] button[data-value="optimized"]') as HTMLButtonElement,
-  )
+  await chooseListing('optimized', { wait: false })
   await until(
     () => viewRequestsOf(ear.heard.slice(picked), 'clif').some((r) => r.kind === 'ensure-leg'),
     'the clif request the pick posts',

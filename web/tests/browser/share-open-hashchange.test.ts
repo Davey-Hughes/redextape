@@ -4,8 +4,8 @@ import { page, userEvent } from 'vitest/browser'
 import { DEFAULT_ENCODING } from '../../src/examples'
 import { splitLeaf } from '../../src/layout'
 import type { LanguageId } from '../../src/lsp-protocol'
-import { encodeLink, type SharePayload } from '../../src/share-link'
 import { PRESETS, serializeWorkspace } from '../../src/workspace'
+import { type LinkBeforeFlags, linkBeforeFlags } from '../link-before-flags'
 import { compileTmEncoding, hearSessionWorkers, requestsOf } from './clif-fixture'
 import {
   chooseEncoding,
@@ -44,7 +44,7 @@ const OTHER = 'let z = 3; z + 4'
  * the opener's is code, so a view kept by the open would show; the inspector shut and the source outline open, the
  * other way round from the opener's; and a second λ view, `pane-2`, the id the opener's next view would take.
  */
-const LINK: SharePayload = {
+const LINK: LinkBeforeFlags = {
   program: LINKED,
   language: 'redextape',
   encoding: 'binary',
@@ -101,7 +101,7 @@ describe('a whole link pasted into an open page', () => {
     expect(leaves(), 'precondition: the λ view the split added').toContain(added)
     await until(() => lambdaLayout() !== 'flat', 'the λ tree')
     expect(lambdaLayout()).toBe('code')
-    await paste(await encodeLink(LINK), () => noticeText() === 'opened a shared link', 'the open')
+    await paste(await linkBeforeFlags(LINK), () => noticeText() === 'opened a shared link', 'the open')
     expect(view.state.doc.toString()).toBe(LINKED)
     expect(encodingShown()).toBe('binary')
     expect(location.hash).toBe('')
@@ -140,14 +140,14 @@ describe('a whole link pasted into an open page', () => {
   })
 
   it('withdraws the undo at the next edit that changes the program', async () => {
-    await paste(await encodeLink(LINK), () => undoButton() !== null, 'the open')
+    await paste(await linkBeforeFlags(LINK), () => undoButton() !== null, 'the open')
     view.dispatch({ changes: { from: view.state.doc.length, insert: '\n' } })
     expect(undoButton()).toBeNull()
   })
 
   it('withdraws the undo at the next encoding chosen', async () => {
-    await paste(await encodeLink({ ...LINK, program: OTHER }), () => undoButton() !== null, 'the open')
-    await chooseEncoding('unary')
+    await paste(await linkBeforeFlags({ ...LINK, program: OTHER }), () => undoButton() !== null, 'the open')
+    await chooseEncoding('unary', { wait: false })
     expect(undoButton()).toBeNull()
     await until(() => stateIdle() && readout() > 0, 'the compile under unary')
   })
@@ -157,7 +157,7 @@ describe('a whole link pasted into an open page', () => {
     // **THE PAGE IS ON `OTHER`, AS THE CASE ABOVE LEFT IT, SO ONLY THIS OPEN PUTS `LINKED` IN THE EDITOR.** That case's
     // open put `pane-2` on the page already, so a wait on it would let this open land in the middle of the gesture.
     expect(view.state.doc.toString()).toBe(OTHER)
-    await paste(await encodeLink(LINK), () => view.state.doc.toString() === LINKED, 'the open')
+    await paste(await linkBeforeFlags(LINK), () => view.state.doc.toString() === LINKED, 'the open')
     const added = await userSplit('lambda-0', 'lambda')
     expect(noticeText(), 'the split of the link’s λ view was refused').not.toMatch(/^no room to split /)
     expect(added, 'the split added no view under an id of its own').not.toBeNull()
@@ -172,8 +172,12 @@ describe('a whole link pasted into an open page', () => {
    */
   it('offers the later open’s undo when a second link opens', async () => {
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'let x: Nat = 40; x + 2' } })
-    await paste(await encodeLink(LINK), () => view.state.doc.toString() === LINKED, 'the first open')
-    await paste(await encodeLink({ ...LINK, program: OTHER }), () => view.state.doc.toString() === OTHER, 'the second')
+    await paste(await linkBeforeFlags(LINK), () => view.state.doc.toString() === LINKED, 'the first open')
+    await paste(
+      await linkBeforeFlags({ ...LINK, program: OTHER }),
+      () => view.state.doc.toString() === OTHER,
+      'the second',
+    )
     await userEvent.click(undoButton() as HTMLButtonElement)
     expect(view.state.doc.toString()).toBe(LINKED)
     expect(undoButton()).toBeNull()
@@ -189,7 +193,7 @@ describe('a whole link pasted into an open page', () => {
     expect(encodingShown(), 'precondition: the page is on binary').toBe('binary')
     expect(view.state.doc.toString()).toBe(LINKED)
     await paste(
-      await encodeLink({ ...LINK, program: OTHER, encoding: 'unary' }),
+      await linkBeforeFlags({ ...LINK, program: OTHER, encoding: 'unary' }),
       () => noticeText() === 'opened a shared link' && view.state.doc.toString() === OTHER,
       'the open',
     )
@@ -202,8 +206,8 @@ describe('a whole link pasted into an open page', () => {
 
 /**
  * **AN EMPTY PROGRAM OVER AN EMPTY ONE IS NO EDIT**, and in the same language nothing the editor hears at all, but the
- * link's language and encoding are the program's all the same: a compile is posted in them, and stored, and after the
- * undo one in the page's own.
+ * link's language is the program's all the same, and its encoding the TM view's: a compile is posted in them, and
+ * stored, and after the undo one in the page's own.
  */
 it.each(['redextape', 'redextape_c'] as const)(
   'compiles a link’s empty %s program over an empty one as the link says, and its undo as the page was',
@@ -211,14 +215,15 @@ it.each(['redextape', 'redextape_c'] as const)(
     await chooseEncoding('binary')
     view.dispatch({ changes: { from: 0, to: view.state.doc.length } })
     await until(() => stored()?.text === '', 'the empty program’s compile')
-    expect(stored(), 'precondition').toMatchObject({ language: 'redextape', encoding: 'binary' })
-    const link: SharePayload = { ...LINK, program: '', language, encoding: 'unary' }
-    await paste(await encodeLink(link), () => noticeText() === 'opened a shared link', 'the open')
-    await until(() => stored()?.encoding === 'unary', 'the link’s compile')
+    expect(stored()?.language, 'precondition').toBe('redextape')
+    expect(posted()?.encoding, 'precondition').toBe('binary')
+    const link: LinkBeforeFlags = { ...LINK, program: '', language, encoding: 'unary' }
+    await paste(await linkBeforeFlags(link), () => noticeText() === 'opened a shared link', 'the open')
+    await until(() => posted()?.encoding === 'unary', 'the link’s compile')
     expect(stored()).toMatchObject({ text: '', language })
     expect(posted()).toEqual({ src: '', encoding: 'unary', language })
     await userEvent.click(undoButton() as HTMLButtonElement)
-    await until(() => stored()?.encoding === 'binary', 'the undo’s compile')
+    await until(() => posted()?.encoding === 'binary', 'the undo’s compile')
     expect(stored()).toMatchObject({ text: '', language: 'redextape' })
     expect(posted()).toEqual({ src: '', encoding: 'binary', language: 'redextape' })
     // A PROGRAM THAT RUNS, which the cases below wait on.
@@ -235,7 +240,7 @@ describe('any other link pasted into an open page', () => {
     // and not the encoding group's own.
     expect(encodingShown()).toBe('binary')
     await paste(
-      await encodeLink({ ...LINK, program: OTHER, encoding: 'unary', workspace: 'not a workspace' }),
+      await linkBeforeFlags({ ...LINK, program: OTHER, encoding: 'unary', workspace: 'not a workspace' }),
       () => noticeText().startsWith("opened a shared link's program"),
       'the open',
     )
@@ -254,7 +259,7 @@ describe('any other link pasted into an open page', () => {
     const before = view.state.doc.toString()
     const workspace = workspaceName()
     await paste(
-      await encodeLink({ ...LINK, program: OTHER, language: 'redextape_hs' as LanguageId }),
+      await linkBeforeFlags({ ...LINK, program: OTHER, language: 'redextape_hs' as LanguageId }),
       () => noticeText().startsWith("opened a shared link's program"),
       'the open',
     )
@@ -263,7 +268,8 @@ describe('any other link pasted into an open page', () => {
     )
     expect(view.state.doc.toString()).toBe(OTHER)
     expect(workspaceName()).toBe(workspace)
-    await until(() => stored()?.text === OTHER, 'the link’s compile')
+    // BY ITS ENCODING TOO: the case above can have posted the same text, under `unary`.
+    await until(() => posted()?.src === OTHER && posted()?.encoding === 'binary', 'the link’s compile')
     expect(posted()).toEqual({ src: OTHER, encoding: 'binary', language: 'redextape' })
     await userEvent.click(undoButton() as HTMLButtonElement)
     expect(view.state.doc.toString()).toBe(before)

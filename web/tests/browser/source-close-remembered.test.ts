@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
+import { acceptsLine } from '../../src/view-flags'
 import { parseWorkspace, type Workspace } from '../../src/workspace'
 import { drawn, mountAt, sourcePane, toggle } from './harness'
 import { userSplit } from './user-event-fixture'
@@ -24,7 +25,7 @@ localStorage.removeItem(LAYOUT_STORAGE_KEY)
 
 /** The stored workspace, parsed as a load would parse it: a throw where the loader would refuse it. */
 const stored = (when: string): Workspace => {
-  const ws = parseWorkspace(localStorage.getItem(LAYOUT_STORAGE_KEY))
+  const ws = parseWorkspace(localStorage.getItem(LAYOUT_STORAGE_KEY), acceptsLine)
   if (ws === null) throw new Error(`${when}: the stored workspace does not parse`)
   return ws
 }

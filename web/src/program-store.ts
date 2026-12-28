@@ -1,20 +1,22 @@
 /**
- * THE PROGRAM, KEPT ACROSS RELOADS — Plan 7 part 6a spec §4.3: the source editor's text, its language, the currying,
- * encoding and width it compiles under, and the listing its CLIF views show, stored as the workspace is, under a key of
- * its own.
+ * THE PROGRAM, KEPT ACROSS RELOADS — Plan 7 part 6a spec §4.3: the source editor's text, its language and its currying,
+ * stored as the workspace is, under a key of its own. What its runs are compiled under is each view's flags, in the
+ * workspace; a program stored before views had flags has those settings itself.
  *
  * **VERSIONED AND VALIDATED AS THE OTHER STORES ARE, AND A REFUSAL IS SILENT.** `parseProgram` answers `null` for
  * anything it will not take, and `null` reads exactly as a first visit does: the app opens on the first-load example.
  * A stored program cannot be told from a hand-edited one or one a later version wrote, and a banner on every load
  * after a format change would be worse than what it reports.
  *
- * **THE ENCODINGS AND WIDTHS ARE PARAMETERS** rather than read from the wasm module, so this file and its node tests
- * need no wasm. `main.ts` hands in `encodings()` and `fieldWidths()`.
+ * **THE ENCODINGS AND WIDTHS ARE PARAMETERS** rather than read from the wasm module, so the node tests of this file
+ * need it built but not initialised. `main.ts` hands in `encodings()` and `fieldWidths()`.
  */
 
+import { DEFAULT_ENCODING } from './examples'
 import { listedWidth } from './field-width'
 import { type Currying, knownCurrying, knownLanguage, type LanguageId } from './lsp-protocol'
 import { knownListing, knownTarget, type Listing, type McTarget } from './protocol'
+import type { OldSettings } from './view-flags'
 
 /** The `localStorage` key, namespaced for the reason `appearance.ts`'s `STORAGE_KEY` gives. */
 export const PROGRAM_STORAGE_KEY = 'redextape.program'
@@ -31,9 +33,9 @@ export const PROGRAM_STORAGE_KEY = 'redextape.program'
 export const PROGRAM_VERSION = 1
 
 /**
- * What survives a reload of the program: its text and language, how its functions take their arguments, which only
- * rxML's can do all at once, the encoding it compiles under, its width, `null` for auto, and the listing its CLIF views
- * show.
+ * A program with the settings it had for all its views at once, before each had flags: its text and language, how its
+ * functions take their arguments, which only rxML's can do all at once, the encoding it compiles under, its width,
+ * `null` for auto, the listing its CLIF views show, and its asm views' target and listing.
  */
 export type StoredProgram = {
   readonly text: string
@@ -46,38 +48,52 @@ export type StoredProgram = {
   readonly asmListing: Listing
 }
 
+/** The language and currying as stored, each left out at its default. */
+const writtenModes = (language: LanguageId | undefined, currying: Currying | undefined) => ({
+  ...(language === undefined || language === 'redextape' ? {} : { language }),
+  ...(currying === 'all-at-once' ? { currying } : {}),
+})
+
 /**
- * `program` as stored. Default `language` (`'redextape'`), `currying` (`'curried'`), `width` (`null`), `listing`
- * (`'as-built'`), `asmTarget` (`'x86-64'`) and `asmListing` (`'as-built'`) are left out so payloads written before
- * these fields existed stay unchanged.
+ * What a program or a link says in place of its settings where the flags of the workspace beside it have them: `flags`
+ * is the mark, and `encoding` is no setting. A page that does not know the mark refuses a program with no encoding, or
+ * with one it lacks, so it is `binary`, which every page has, and not `DEFAULT_ENCODING`.
  */
-export function serializeProgram(
-  program: Omit<StoredProgram, 'language' | 'currying' | 'width' | 'listing' | 'asmTarget' | 'asmListing'> & {
-    readonly language?: LanguageId | undefined
-    readonly currying?: Currying | undefined
-    readonly width?: number | null | undefined
-    readonly listing?: Listing | undefined
-    readonly asmTarget?: McTarget | undefined
-    readonly asmListing?: Listing | undefined
-  },
-): string {
-  const { text, language, currying, encoding, width, listing, asmTarget, asmListing } = program
+export const SETTINGS_IN_FLAGS = { encoding: 'binary', flags: true } as const
+
+/** Whether a stored or linked program has `SETTINGS_IN_FLAGS`' mark. */
+export const settingsInFlags = (stored: Readonly<Record<string, unknown>>): boolean =>
+  stored.flags === SETTINGS_IN_FLAGS.flags
+
+/** `program` as stored beside a workspace that has each view's flags. */
+export function serializeProgramBesideFlags(program: {
+  readonly text: string
+  readonly language?: LanguageId | undefined
+  readonly currying?: Currying | undefined
+}): string {
   return JSON.stringify({
     version: PROGRAM_VERSION,
-    text,
-    encoding,
-    ...(language === undefined || language === 'redextape' ? {} : { language }),
-    ...(currying === 'all-at-once' ? { currying } : {}),
-    ...(typeof width === 'number' ? { width } : {}),
-    ...(listing === 'optimized' ? { listing } : {}),
-    ...(asmTarget === 'arm64' ? { asmTarget } : {}),
-    ...(asmListing === 'optimized' ? { asmListing } : {}),
+    text: program.text,
+    ...SETTINGS_IN_FLAGS,
+    ...writtenModes(program.language, program.currying),
   })
+}
+
+/** A program apart from its settings: what it is stored as beside a workspace that has each view's flags. */
+export type ProgramText = Pick<StoredProgram, 'text' | 'language' | 'currying'>
+
+/** The settings that give every view its default line, which a page with nothing stored opens at. */
+export const DEFAULT_SETTINGS: OldSettings = {
+  encoding: DEFAULT_ENCODING,
+  width: null,
+  listing: 'as-built',
+  asmTarget: 'x86-64',
+  asmListing: 'as-built',
 }
 
 /**
  * The stored program, or `null` for a missing key, text that is not JSON, another version, a `text` that is not a
- * string, or an `encoding` that is not one of `encodings`.
+ * string, or an `encoding` that is not one of `encodings` where it is a setting (`SETTINGS_IN_FLAGS`).
  *
  * **A `width` THAT IS NOT ONE OF `widths` READS AS AUTO, AND REFUSES NOTHING** (decision 15): refusing the program
  * would lose its text over a field that only says how its TM runs. **A `listing` IT DOES NOT KNOW READS AS BUILT**, for
@@ -102,11 +118,16 @@ export function parseProgram(
   const stored = parsed as Record<string, unknown>
   if (stored.version !== PROGRAM_VERSION) return null
   if (typeof stored.text !== 'string') return null
-  if (typeof stored.encoding !== 'string' || !encodings.includes(stored.encoding)) return null
-  return {
+  const program = {
     text: stored.text,
     language: knownLanguage(stored.language) ?? 'redextape',
     currying: knownCurrying(stored.currying) ?? 'curried',
+  }
+  // THE DEFAULTS, so that a view the workspace has no line for opens on its own, not on the encoding other pages read.
+  if (settingsInFlags(stored)) return { ...program, ...DEFAULT_SETTINGS }
+  if (typeof stored.encoding !== 'string' || !encodings.includes(stored.encoding)) return null
+  return {
+    ...program,
     encoding: stored.encoding,
     width: listedWidth(stored.width, widths),
     listing: knownListing(stored.listing) ?? 'as-built',

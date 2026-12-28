@@ -2,7 +2,8 @@ import type { EditorView } from '@codemirror/view'
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { n } from '../../src/format'
-import { PROGRAM_STORAGE_KEY, serializeProgram } from '../../src/program-store'
+import { PROGRAM_STORAGE_KEY } from '../../src/program-store'
+import { programBeforeFlags } from '../program-before-flags'
 import { STEP_CAP as CAP, capStopLine, EXAMPLE } from './capped-steps'
 import { capSessionWorkers, hearSessionWorkers } from './clif-fixture'
 import { host, mounted, SHELL, stateIdle, stepOfLine, stepTextOf, until } from './harness'
@@ -27,7 +28,7 @@ beforeAll(async () => {
   storeWorkspace(SOURCE_AND_LLVM)
   // `setup.ts` STORES ITS PROGRAM UNDER UNARY, AND EXAMPLE'S RUNS GO PAST THE CAP UNDER BINARY. With no TM view on the
   // page there is no `⋯` menu to choose the encoding in, so the program is stored under binary.
-  localStorage.setItem(PROGRAM_STORAGE_KEY, serializeProgram({ text: 'let x = 40; x + 2', encoding: 'binary' }))
+  localStorage.setItem(PROGRAM_STORAGE_KEY, programBeforeFlags({ text: 'let x = 40; x + 2', encoding: 'binary' }))
   capped = capSessionWorkers()
   hearing = hearSessionWorkers()
   await page.viewport(1280, 896)

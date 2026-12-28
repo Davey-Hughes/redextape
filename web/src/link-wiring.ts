@@ -1,7 +1,15 @@
 import type { EditorView } from '@codemirror/view'
-import type { LegKey } from './flag-keys'
 import { setLink } from './highlight'
-import { type InstrLeg, type Link, type LinkIndex, type Pin, pinAtInstr } from './link'
+import {
+  type Click,
+  type Clicked,
+  type InstrLeg,
+  type Link,
+  type LinkIndex,
+  type Pin,
+  pinAtInstr,
+  staysPut,
+} from './link'
 import { type LambdaLinkState, type LinkStatus, linkStatus } from './link-status'
 import { LINKED, LINKED_LEGS, type LinkedLeg, perLinkedLeg } from './linked-legs'
 import type { PaneCollection } from './panes'
@@ -74,12 +82,17 @@ export type LinkWiring = {
     lambda: LambdaLinkState,
     emits: Readonly<Record<LinkedLeg, boolean>>,
   ): void
-  setLinkTo(node: number | null, origin: Exclude<Pin['origin'], InstrLeg>): void
   /**
-   * Link the construct that owns instruction `pc` under `rxmKey`, or say on the status line that none does. `null`: a
-   * row lowered from no rxm instruction, which clears the pin and explains nothing.
+   * Link `node`, or clear. **A CLICK IN A VIEW WITH ROWS NAMES THAT VIEW**: without `clicked`, its table would scroll
+   * from under the pointer (`staysPut`).
    */
-  linkInstr(pc: number | null, origin: InstrLeg, rxmKey: LegKey): void
+  setLinkTo(node: number | null, origin: Exclude<Pin['origin'], LinkedLeg>): void
+  setLinkTo(node: number | null, origin: Exclude<LinkedLeg, InstrLeg>, clicked: Clicked): void
+  /**
+   * Link the construct that owns instruction `pc` in the view `clicked`, or say on the status line that none does.
+   * `null`: a row lowered from no rxm instruction, which clears the pin and explains nothing.
+   */
+  linkInstr(pc: number | null, origin: InstrLeg, clicked: Clicked): void
   linkAtSourceOffset(byteOffset: number): void
 }
 
@@ -165,52 +178,52 @@ export function createLinkWiring(deps: {
    * Take a gesture's resolved pin: count the gesture, write the pin and whether its click found no owner, and paint
    * every view: the source editor's mark, and each λ, rxm, TM and CLIF view's.
    *
-   * `origin` DRIVES SCROLLING ONLY. A scroll-into-view triggered by the pane the user is already
+   * `click` DRIVES SCROLLING ONLY. A scroll-into-view triggered by the pane the user is already
    * looking at moves the thing under their cursor, so the table scrolls for a source click and not
    * for its own.
    */
-  const commitLink = (pin: Pin | null, origin: Pin['origin'], noOwner: boolean) => {
+  const commitLink = (pin: Pin | null, click: Click, noOwner: boolean) => {
     gestures += 1
     link = pin
     ownerless = noOwner
-    paint(origin)
+    paint(click)
   }
 
-  const setLinkTo = (node: number | null, origin: Exclude<Pin['origin'], InstrLeg>) => {
-    commitLink(node === null ? null : { node, origin }, origin, false)
+  const setLinkTo = (node: number | null, origin: Exclude<Pin['origin'], InstrLeg>, clicked?: Clicked) => {
+    const click: Click = { origin, ...clicked }
+    commitLink(node === null ? null : { node, ...click }, click, false)
   }
 
   /**
    * Give every view of every linked leg its rows for `node`, resolved through each pane's own `LegKey` so a `pc` from
-   * one lowering never crosses into another. `from` is where the click came from, `null` for no click: a view scrolls
-   * to its rows, or drops its hold when it has none, only for a click from outside its own kind.
+   * one lowering never crosses into another. `click` is where the click was made, `null` for no click: a view scrolls
+   * to its rows, or drops its hold when it has none, for a click in any rows but its own (`staysPut`).
    */
-  const fanOut = (node: number | null, from: Pin['origin'] | null) => {
+  const fanOut = (node: number | null, click: Click | null) => {
     // EVERY VIEW OF EVERY LINKED LEG, HIDDEN ONES INCLUDED. `LINKED`'s `pane` HOLDS THE CAST: `PaneView<T>` is
-    // deliberately narrow and does not carry `setLink`, which is a fact about the concrete view classes. A click that
-    // came from a view's own kind must not scroll the table it was just clicked in out from under the cursor; a click
-    // from elsewhere should bring the state block or the construct's first instruction (spec §6.6) into view — or, when
-    // the pin names no row there, let the view follow the run again rather than stay held on the block an earlier link
-    // scrolled to.
+    // deliberately narrow and does not carry `setLink`, which is a fact about the concrete view classes. A click must
+    // not scroll the table it was just made in out from under the cursor; a click from elsewhere should bring the state
+    // block or the construct's first instruction (spec §6.6) into view — or, when the pin names no row there, let the
+    // view follow the run again rather than stay held on the block an earlier link scrolled to.
     //
     // **NOT SKIPPED FOR A HIDDEN PANE, UNLIKE `draw()`'S OWN RENDER LOOP.** A pane that saw the last
     // compile is not in `replies.ts`'s `unseen` set, so `draw()`'s seed block never runs for it —
     // this fan-out is the only place a pin made after that compile reaches it, hidden or not, and
     // skipping a hidden one here would leave it painting whatever pin it had before it was hidden,
     // unable to hear a later one made while it was off the page. A pane that MISSED the compile (in
-    // `unseen`) shows an older program, so the rows this call resolves against the CURRENT index can
-    // name the wrong ones there, or none — but that pane is about to be reseeded before it is next
-    // shown, and `draw.ts`'s seed block re-applies the CURRENT pin once it is, so a wrong answer
-    // written here never reaches the screen.
+    // `unseen`) has an older program, or none if it is a TM view, so the rows this call resolves against
+    // the CURRENT index can name the wrong ones there, or none — but that pane is about to be reseeded
+    // before it is next shown, and `draw.ts`'s seed block re-applies the CURRENT pin once it is, so a
+    // wrong answer written here never reaches the screen.
     for (const leg of LINKED_LEGS) {
       const { rows, pane } = LINKED[leg]
-      const scrollTo = from !== null && from !== leg
       for (const p of panes.of(leg)) {
+        const slotKey = p.slot.key
+        const scrollTo = click !== null && !staysPut(click, p)
         if (node === null || index === null) {
           pane(p).setLink([], scrollTo)
           continue
         }
-        const slotKey = p.slot.key
         const rxmKey = p.slot.rxmKey
         const paneLink = index.linkFor(node, rxmKey !== null ? { rxmKey } : { tmKey: slotKey })
         pane(p).setLink(rows(paneLink, link, rxmKey ?? slotKey), scrollTo)
@@ -219,10 +232,10 @@ export function createLinkWiring(deps: {
   }
 
   /**
-   * Draw `link` everywhere it is drawn; `from` is where the click came from, `null` when no click made this paint, and
+   * Draw `link` everywhere it is drawn; `click` is where the click was made, `null` when no click made this paint, and
    * says which views `fanOut` scrolls.
    */
-  const paint = (from: Pin['origin'] | null) => {
+  const paint = (click: Click | null) => {
     const node = link?.node ?? null
     view().dispatch({ effects: setLink.of(node === null || index === null ? null : index.sourceSpan(node)) })
     // `draw()` CALLS `drawLink()` itself, after its render loop and before its readout pass. `link` is
@@ -256,7 +269,7 @@ export function createLinkWiring(deps: {
     // sentence — which is the accessibility item this announcement exists to close.
     const sentence = linkStatusHost.textContent ?? ''
     if (sentence !== before) announce(sentence)
-    fanOut(node, from)
+    fanOut(node, click)
   }
 
   /** Link at a byte offset into the source document, or clear if nothing contains it. */
@@ -266,20 +279,20 @@ export function createLinkWiring(deps: {
   }
 
   /**
-   * Link the construct that owns an rxm instruction under `rxmKey`, or clear and say why if none does; for a row
+   * Link the construct that owns an rxm instruction in the view `clicked`, or clear and say why if none does; for a row
    * lowered from no instruction, clear and say nothing.
    */
-  const linkInstr = (pc: number | null, origin: InstrLeg, rxmKey: LegKey) => {
+  const linkInstr = (pc: number | null, origin: InstrLeg, clicked: Clicked) => {
     if (!linkable || index === null) return
     // A ROW WITH NO INSTRUCTION HAS NO OWNER TO MISS: the ownerless sentence names an instruction, and there is none.
     if (pc === null) {
-      commitLink(null, origin, false)
+      commitLink(null, { origin, ...clicked }, false)
       return
     }
-    const pin = pinAtInstr(index, rxmKey, pc, origin)
+    const pin = pinAtInstr(index, clicked, pc, origin)
     // AN RXM INSTRUCTION THAT RESOLVED TO NO CONSTRUCT IS THE ONE CLICK THE LINE EXPLAINS (Plan 7 part 5 spec
     // amendment 11); any other gesture, a resolved rxm click included, replaces that explanation.
-    commitLink(pin, origin, pin === null)
+    commitLink(pin, { origin, ...clicked }, pin === null)
   }
 
   return {

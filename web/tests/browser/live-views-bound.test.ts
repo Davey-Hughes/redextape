@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { LAYOUT_STORAGE_KEY, MAX_TREE_LEAVES, MIN_VIEW_PX } from '../../src/layout'
 import { DIVIDER_PX } from '../../src/layout-view'
+import { acceptsLine } from '../../src/view-flags'
 import { parseWorkspace, serializeWorkspace } from '../../src/workspace'
 import {
   focusInPage,
@@ -86,7 +87,7 @@ describe('a split, with four views on screen and 59 more remembered', () => {
   it('adds a view at 63 live views, which makes 64', async () => {
     // A STORED WORKSPACE THE LOADER REFUSED WOULD HAVE OPENED ON THE DEFAULT, the source beside the TM view.
     expect(mounted(), 'precondition: the page opened on the stored workspace').toEqual(FOUR)
-    const opened = parseWorkspace(storedLayoutText())
+    const opened = parseWorkspace(storedLayoutText(), acceptsLine)
     expect(Object.keys(opened?.arrangements ?? {}), 'precondition: one arrangement is remembered').toEqual(['lambda'])
     expect(liveViewCount(), 'precondition: the live views are one short of the bound').toBe(MAX_TREE_LEAVES - 1)
 
@@ -134,7 +135,9 @@ describe('a split, with four views on screen and 59 more remembered', () => {
       MAX_TREE_LEAVES,
     )
     // NO `focusView`: the ✕ handed the focus to the view before the closed one.
-    expect(parseWorkspace(storedLayoutText())?.focused, 'precondition: the focus is in the rxm view').toBe('rxm-0')
+    expect(parseWorkspace(storedLayoutText(), acceptsLine)?.focused, 'precondition: the focus is in the rxm view').toBe(
+      'rxm-0',
+    )
     const before = { mounted: mounted(), stored: storedLayoutText() }
     await userSplit('rxm-0', 'same')
     await focusInPage('the rxm view’s split, refused after a ✕ that made no room')

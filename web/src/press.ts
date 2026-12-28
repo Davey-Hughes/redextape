@@ -5,6 +5,12 @@
 export type Press = { readonly mine: boolean; readonly far: number; readonly touch: boolean }
 
 /**
+ * Whether a menu is open: a popover the browser closes on Escape and on a press outside it. Not a manual one, the flags
+ * box's message, which neither closes, so that a press or an Escape made while it shows is still the page's.
+ */
+export const menuOpen = (doc: Document): boolean => doc.querySelector(':popover-open:not([popover="manual"])') !== null
+
+/**
  * Follow the pointer's presses in `root`, and answer, once each, the press the click being handled ended: `null` for a
  * click that came with none, the keyboard's or a screen reader's.
  */
@@ -25,7 +31,7 @@ export function trackPress(root: HTMLElement): () => Press | null {
       release()
       // A PRESS WITH A MENU OPEN IS THE MENU'S: the browser closes the menu on it, and the click it ends does only
       // that, as Escape there does. Read here, before the menu's light dismiss, which follows the press.
-      const mine = e.isPrimary && e.button === 0 && doc.querySelector(':popover-open') === null
+      const mine = e.isPrimary && e.button === 0 && !menuOpen(doc)
       press = { id: e.pointerId, x: e.clientX, y: e.clientY, mine, far: 0, touch: e.pointerType === 'touch' }
       doc.addEventListener('pointermove', move, true)
     },

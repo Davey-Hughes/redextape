@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { LAYOUT_STORAGE_KEY, type LayoutNode, MIN_VIEW_PX } from '../../src/layout'
 import { DIVIDER_PX } from '../../src/layout-view'
+import { acceptsLine } from '../../src/view-flags'
 import { parseWorkspace, serializeWorkspace } from '../../src/workspace'
 import {
   fourViewWorkspace,
@@ -51,7 +52,7 @@ const SIXTY_FOUR: LayoutNode = {
 
 const ids = () => hosts().map((h) => h.dataset.leaf as string)
 const host = (leaf: string) => hosts().find((h) => h.dataset.leaf === leaf) as HTMLElement
-const focused = () => parseWorkspace(storedLayoutText())?.focused
+const focused = () => parseWorkspace(storedLayoutText(), acceptsLine)?.focused
 const titleOf = (leaf: string) =>
   (host(leaf).querySelector('.view-title-text') ?? host(leaf).querySelector('.view-title'))?.textContent
 const width = (el: Element) => el.getBoundingClientRect().width

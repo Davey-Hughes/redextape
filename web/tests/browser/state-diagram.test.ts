@@ -459,11 +459,11 @@ describe('the program level through a moving run', () => {
       const STOPPED = 'pc15'
       beforeAll(async () => {
         await enterWidth('4')
-        await until(stateIdle, 'the compile at width 4')
+        await until(stateIdle, 'the run at width 4')
       })
       afterAll(async () => {
         await enterWidth('auto')
-        await until(stateIdle, 'the compile at auto')
+        await until(stateIdle, 'the run at auto')
       })
       async function toGuard(): Promise<void> {
         tmPane().querySelector<HTMLButtonElement>('.controls button.to-newest')?.click()

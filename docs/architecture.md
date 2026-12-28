@@ -257,8 +257,9 @@ is decided: a tape per register, capped at `MAX_REG_TAPES` so the machine stays 
 Below a tape per register, the registers the code names most keep their own tapes and the rest share
 one, whose head the lowering tracks and walks back to its first cell at every label and every call.
 `redextape emit` and `redextape run` take the machine as `--encoding symbolic`, with `--reg-tapes` for the
-number of register tapes, and build a binary one by default. The web app runs all three machines and
-leaves the register tapes on `Auto`. Both of its defaults are the symbolic machine: `DEFAULT_ENCODING` in
+number of register tapes, and build a binary one by default. The web app runs all three machines, each
+TM view the one its flags line asks for, with the register tapes on `Auto` unless the line has
+`--reg-tapes`. Both of its defaults are the symbolic machine: `DEFAULT_ENCODING` in
 `web/src/examples.ts`, which a first visit opens on, and `VIEW_ENCODING` in `flags.rs`, which a TM
 view's flags line means when it names no encoding.
 
@@ -285,11 +286,25 @@ view's flags line means when it names no encoding.
 | TM | a unary, binary or symbolic machine: its tapes, its rules and a state diagram | one move |
 | rxm | the register machine's listing | one instruction |
 | clif | Cranelift IR, as built or optimized | one instruction, in Cranelift's interpreter |
-| llvm | the module the LLVM backend builds, before any pass | follows rxm |
+| llvm | the module the LLVM backend builds, before any pass | follows the rxm run at the same flags |
 | asm | machine code for x86-64 or arm64 | x86-64 one instruction, in Blink; arm64 is a listing only |
 
-The page can hold several runs of a kind, each under its own key. `view-legs.ts` asks for the runs
-the views want, moves a view once its new run is ready, and drops a run that nothing wants or shows.
+Each TM, rxm, clif, llvm and asm view has a flags line of its own. The box in the view's header
+(`flags-box.ts`) and the settings in its `⋯` menu (`flags-menu.ts`) both write that line, through
+`applyLine` in `main.ts`. The lines are the workspace's (`Workspace.flags`), by view, so they are stored
+with the layout. A share link carries those of the views on screen, for the kinds they are now.
+`view-flags.ts` asks `parse_line` in `flags.rs`, by `parseFlags`, what a line means. It adds two rules:
+it refuses a line past the parser's length before it reaches wasm, and it refuses `live-frames` outside
+the TM view, where that pass has next to nothing to change. A view with no line stored for it is at
+`DEFAULT_LINE`.
+
+The page can hold several runs of a kind, each under its own key. Views whose lines come to one key share
+its run, with its step and its play. `view-legs.ts` asks for the runs the views want, moves a view once
+its new run is ready, and drops a run that nothing wants or shows. A change of one view's line starts
+no compile: the worker is asked for that view's run alone. The page wants an rxm and a TM run even with no
+such view on screen (`pageRun` in `main.ts`): that of the first view in `viewsOfLeg`, which has the views on
+screen first and then those hidden last, or the default's where there is none. An llvm view counts as one of
+the rxm run there.
 
 Each run is recorded into a history with a byte budget, which drops its oldest steps as the run goes
 on. The runs, λ's among them, share five whole histories: up to five runs have a whole one each, and

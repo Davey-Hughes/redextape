@@ -2,8 +2,10 @@ import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { encodings, fieldWidths } from '../../../pkg/redextape_wasm.js'
-import { decodeLink, encodeLink, type SharePayload } from '../../src/share-link'
-import { PRESETS, serializeWorkspace } from '../../src/workspace'
+import { decodeLink } from '../../src/share-link'
+import { acceptsLine } from '../../src/view-flags'
+import { kindLine, PRESETS, serializeWorkspace } from '../../src/workspace'
+import { type LinkBeforeFlags, linkBeforeFlags } from '../link-before-flags'
 import {
   encodingShown,
   fourViewWorkspace,
@@ -30,7 +32,7 @@ import {
  */
 
 const LINKED = 'let y = 20; y + 5'
-const LINK: SharePayload = {
+const LINK: LinkBeforeFlags = {
   program: LINKED,
   language: 'redextape',
   encoding: 'binary',
@@ -39,13 +41,13 @@ const LINK: SharePayload = {
   positions: {},
 }
 
-/** The width the TM view's own line names: the program's, at whatever step it is on. */
+/** The width the TM view's own line names, at whatever step it is on. */
 const tmWidth = () => /^width (\d+) · /.exec(tmStatus())?.[1]
 
 let view: EditorView
 
 beforeAll(async () => {
-  history.replaceState(null, '', `${location.pathname}${location.search}${await encodeLink(LINK)}`)
+  history.replaceState(null, '', `${location.pathname}${location.search}${await linkBeforeFlags(LINK)}`)
   document.body.innerHTML = SHELL
   view = await (await import('../../src/main')).ready
   await until(() => stateIdle() && tmWidth() !== undefined, 'the first compile')
@@ -67,9 +69,15 @@ describe('a link carrying a width', () => {
     expect(shareMenuOpen()).toBe(true)
     await until(() => shareLinkField().value !== '', 'the link')
     const value = shareLinkField().value
-    const opened = await decodeLink(value.slice(value.indexOf('#')), encodings() as string[], fieldWidths() as number[])
+    const opened = await decodeLink(
+      value.slice(value.indexOf('#')),
+      encodings() as string[],
+      fieldWidths() as number[],
+      acceptsLine,
+    )
     shareMenu().hidePopover()
-    expect(opened).toMatchObject({ kind: 'whole', program: LINKED, encoding: 'binary', width: 4 })
+    expect(opened).toMatchObject({ kind: 'whole', program: LINKED, flags: true })
+    expect(opened.kind === 'whole' && kindLine(opened.workspace, 'tm')).toBe('--encoding binary --field-width 4')
   })
 
   it('puts back the width it replaced, auto, on undo', async () => {
@@ -83,7 +91,7 @@ describe('a link carrying a width', () => {
 
   /** Pasted on the open page, heard as `hashchange`, the link takes the other path in: `openLink`, not start-up. */
   it('opens at its width when pasted on the open page', async () => {
-    location.hash = await encodeLink({ ...LINK, width: 16 })
+    location.hash = await linkBeforeFlags({ ...LINK, width: 16 })
     await until(() => view.state.doc.toString() === LINKED, 'the pasted link')
     expect(widthShown()).toBe('16')
     await until(() => stateIdle() && tmWidth() === '16', 'the link’s compile')

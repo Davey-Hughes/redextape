@@ -121,6 +121,8 @@ export function hearSessionWorkers(): {
   /** Set while `release` hands a kept reply on, which the ear hears then and lets through. */
   let passing = false
   let program: { readonly worker: Worker; readonly post: (request: RunRequest) => void } | null = null
+  /** Whether a worker has been made after the program's, which is then another page's. */
+  let later = false
   let failing = false
   // The newest request's, as `protocol.ts` asks of a `clif-load`.
   let gen = 0
@@ -130,6 +132,7 @@ export function hearSessionWorkers(): {
       const worker: Worker = Reflect.construct(target, args, newTarget)
       if (String(args[0]).includes('session-worker')) {
         const post = worker.postMessage.bind(worker)
+        later = program !== null
         program ??= { worker, post }
         worker.postMessage = (request: RunRequest) => {
           heard.push({ request })
@@ -188,9 +191,11 @@ export function hearSessionWorkers(): {
     /**
      * Keep every reply of the program's worker from the page from now on, until `release`. **WHAT THE PAGE SHOWS
      * STANDS STILL**: no frame, listing or result reaches it, so a press can be made inside a window a reply would
-     * otherwise close, however long the press takes. Requests still go, and are heard as they are posted.
+     * otherwise close, however long the press takes. Requests still go, and are heard as they are posted. **NOT ONCE
+     * THE PAGE HAS BEEN MOUNTED AGAIN**, whose worker it would not hold: that mount needs an ear of its own.
      */
     hold: () => {
+      if (later) throw new Error('hold keeps the replies of the first session worker made, and there is one since')
       holding = true
     },
     /** The replies `hold` has kept so far, oldest first. */

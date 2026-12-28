@@ -35,7 +35,7 @@ import sumToC from './examples/sum-to.rxc?raw'
 import sumToMl from './examples/sum-to.rxml?raw'
 import sumTo from './examples/sum-to.rxt?raw'
 import type { LanguageId } from './lsp-protocol'
-import type { StoredProgram } from './program-store'
+import type { ProgramText } from './program-store'
 import type { Leg } from './protocol'
 
 /**
@@ -45,9 +45,10 @@ import type { Leg } from './protocol'
  * **EACH TEXT IS A FILE, IMPORTED WITH `?raw` AS `colour.ts` IMPORTS ITS QUERIES**, so a missing file fails the build
  * rather than the menu. Each `.rxt` is written as `redextape fmt` leaves it.
  *
- * **A PICK KEEPS THE PROGRAM'S ENCODING, SO THE OUTCOMES ARE DECLARED UNDER EVERY ENCODING** (spec §4.5's note of
+ * **A PICK LEAVES EACH TM VIEW ITS ENCODING, SO THE OUTCOMES ARE DECLARED UNDER EVERY ENCODING** (spec §4.5's note of
  * 2026-11-30), and each description is one line true under all of them. Only the TM leg takes an encoding, so only its
- * outcome can differ. `examples.test.ts` in the browser tier holds every outcome and value declared here.
+ * outcome can differ. `examples.test.ts` in the browser tier holds every outcome and value declared here, at no other
+ * flag.
  */
 
 /**
@@ -410,19 +411,11 @@ export const EXAMPLE_GROUPS: readonly {
 ]
 
 /**
- * The program a pick of `example` puts in place of `now` (spec §4.5 and its note of 2026-11-30): the example's text, in
- * its language, **UNDER `now`'S ENCODING**, the user's choice, which a pick has no reason to change; curried, the mode
- * the outcomes hold in; at auto, since a width pinned for one program can overflow another's TM and the outcomes hold
- * at auto (the TM width design, decision 7); and as built for x86-64, the clif listing and the asm view's target and
- * listing the outcomes were measured on.
+ * The program a pick of `example` puts in: its text, in its language, and curried, the mode the outcomes hold in. What
+ * its runs are compiled under is each view's flags, which a pick leaves but for a width (`main.ts`'s `openExample`).
  */
-export const pickedProgram = (example: Example, now: StoredProgram): StoredProgram => ({
+export const pickedProgram = (example: Example): ProgramText => ({
   text: example.text,
   language: example.language,
   currying: 'curried',
-  encoding: now.encoding,
-  width: null,
-  listing: 'as-built',
-  asmTarget: 'x86-64',
-  asmListing: 'as-built',
 })

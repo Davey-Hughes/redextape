@@ -1,8 +1,9 @@
 import type { EditorView } from '@codemirror/view'
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { EXAMPLES } from '../../src/examples'
-import { encodeLink, LINK_PREFIX } from '../../src/share-link'
+import { LINK_PREFIX } from '../../src/share-link'
 import { defaultWorkspace, PRESETS, serializeWorkspace } from '../../src/workspace'
+import { linkBeforeFlags } from '../link-before-flags'
 import { chooseEncoding, encodingShown, noticeText, readout, SHELL, stateIdle, undoButton, until } from './harness'
 import { workspaceName } from './share-open-hashchange-fixture'
 
@@ -47,7 +48,7 @@ const KINDS = [
   [
     'whole',
     () =>
-      encodeLink({
+      linkBeforeFlags({
         program: FACT,
         language: 'redextape',
         encoding: 'binary',
@@ -58,7 +59,7 @@ const KINDS = [
   [
     'as its program alone',
     () =>
-      encodeLink({
+      linkBeforeFlags({
         program: FACT,
         language: 'redextape',
         encoding: 'binary',
@@ -177,7 +178,7 @@ afterEach(() => {
 
 describe('a link whose read ends after a later link has opened', () => {
   it.each(KINDS)('is dropped unsaid, where it would open %s', async (_, linkA) => {
-    const [a, b] = [await linkA(), await encodeLink(LINK_B)]
+    const [a, b] = [await linkA(), await linkBeforeFlags(LINK_B)]
     expect(view.state.doc.toString()).toBe(BEFORE)
     expect(workspaceName()).toBe('Explorer ▾')
     // THE REAL DECOMPRESSOR TOO, which the `afterEach` put back after the case before.

@@ -4,8 +4,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { cdp, page, userEvent } from 'vitest/browser'
 import { fieldWidths } from '../../../pkg/redextape_wasm.js'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
+import { DEFAULT_SETTINGS } from '../../src/program-store'
 import { decodeLink } from '../../src/share-link'
-import { PRESETS, parseWorkspace } from '../../src/workspace'
+import { acceptsLine } from '../../src/view-flags'
+import { kindLine, PRESETS, parseWorkspace } from '../../src/workspace'
 import { chromiumOnly } from './engine'
 import {
   chooseEncoding,
@@ -58,6 +60,8 @@ afterAll(async () => {
   // ON WHAT A CASE DID, NOT ON THE ENGINE, so a permission set by a case that ran is always undone.
   if (permissionSet) await cdp().send('Browser.resetPermissions', { browserContextId: await context() })
 })
+
+const storedWorkspace = () => parseWorkspace(localStorage.getItem(LAYOUT_STORAGE_KEY), acceptsLine)
 
 /** The program `setup.ts` stores, which the page opens on. */
 const PROGRAM = 'let x: Nat = 40; x + 2'
@@ -175,19 +179,16 @@ describe('share', () => {
     expect(shareLinkField().hasAttribute('aria-describedby')).toBe(false)
   })
 
-  it('links to what is on the page: the program, its encoding, the workspace, and each leg’s step', async () => {
-    const opened = await decodeLink(fragmentOf(await openShare()), ENCODINGS, fieldWidths() as number[])
+  it('links to what is on the page: the program, the workspace with its views’ flags, and each leg’s step', async () => {
+    const opened = await decodeLink(fragmentOf(await openShare()), ENCODINGS, fieldWidths() as number[], acceptsLine)
     expect(opened).toEqual({
       kind: 'whole',
       program: 'let x: Nat = 40; x + 2',
       language: 'redextape',
       currying: 'curried',
-      encoding: 'unary',
-      width: null,
-      listing: 'as-built',
-      asmTarget: 'x86-64',
-      asmListing: 'as-built',
-      workspace: parseWorkspace(localStorage.getItem(LAYOUT_STORAGE_KEY)),
+      ...DEFAULT_SETTINGS,
+      flags: true,
+      workspace: storedWorkspace(),
       // STEP 0 IN EVERY LEG, where a run opens (`History`), and where each head is.
       positions: { lambda: 0, rxm: 0, tm: 0 },
     })
@@ -201,7 +202,7 @@ describe('share', () => {
     await userEvent.click(
       document.querySelector('[data-leaf="lambda-0"] button[aria-label="one step back"]') as HTMLButtonElement,
     )
-    const opened = await decodeLink(fragmentOf(await openShare()), ENCODINGS, fieldWidths() as number[])
+    const opened = await decodeLink(fragmentOf(await openShare()), ENCODINGS, fieldWidths() as number[], acceptsLine)
     expect(opened.kind === 'whole' && opened.positions).toEqual({ lambda: 6, rxm: 0, tm: 0 })
   })
 
@@ -212,7 +213,12 @@ describe('share', () => {
     // could land after it answers.
     shareButton().click()
     await until(() => shareLinkField().value !== '', 'the link')
-    const opened = await decodeLink(fragmentOf(shareLinkField().value), ENCODINGS, fieldWidths() as number[])
+    const opened = await decodeLink(
+      fragmentOf(shareLinkField().value),
+      ENCODINGS,
+      fieldWidths() as number[],
+      acceptsLine,
+    )
     // `toEqual` ON THE POSITIONS THEMSELVES: `toMatchObject` would take `{}` as a subset every positions object has.
     expect(opened.kind === 'whole' && opened.program).toBe('let y = 1; y + 2')
     expect(opened.kind === 'whole' && opened.positions).toEqual({})
@@ -374,11 +380,11 @@ describe('share', () => {
       'the compile',
     )
     expect(document.querySelector('#workspace')?.textContent).toBe('Debugger ▾')
-    const opened = await decodeLink(fragmentOf(await openShare()), ENCODINGS, fieldWidths() as number[])
+    const opened = await decodeLink(fragmentOf(await openShare()), ENCODINGS, fieldWidths() as number[], acceptsLine)
     expect(opened.kind).toBe('whole')
     if (opened.kind !== 'whole') return
-    expect(opened.encoding).toBe('binary')
+    expect(kindLine(opened.workspace, 'tm')).toBe('--encoding binary')
     expect(opened.workspace.switches).toEqual(PRESETS.debugger)
-    expect(opened.workspace).toEqual(parseWorkspace(localStorage.getItem(LAYOUT_STORAGE_KEY)))
+    expect(opened.workspace).toEqual(storedWorkspace())
   })
 })

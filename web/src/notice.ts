@@ -71,8 +71,8 @@ export type Notices = {
    */
   dismiss(): void
   /**
-   * What the line says when no notice is up — its one lasting condition, that the program is not being saved
-   * (`unsaved.ts`).
+   * What the line says when no notice is up — its one lasting condition, that the program, the compile flags or both
+   * are not being saved (`unsaved.ts`).
    *
    * **A RESTING STATE RATHER THAN A NOTICE THAT NEVER EXPIRES, BECAUSE A NOTICE IS REPLACED.** A
    * persistent notice still goes the moment anything else is said, and nearly every gesture says

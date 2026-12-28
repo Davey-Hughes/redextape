@@ -3,9 +3,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { encodings } from '../../../pkg/redextape_wasm.js'
 import { DEFAULT_ENCODING } from '../../src/examples'
+import { LAYOUT_STORAGE_KEY } from '../../src/layout'
 import { PROGRAM_STORAGE_KEY } from '../../src/program-store'
-import { decodeLink, encodeLink } from '../../src/share-link'
-import { chooseEncoding, encodingShown, noticeText, undoButton } from './harness'
+import { decodeLink } from '../../src/share-link'
+import { acceptsLine } from '../../src/view-flags'
+import { linkBeforeFlags } from '../link-before-flags'
+import { chooseEncoding, encodingShown, lineOf, noticeText, undoButton } from './harness'
 import {
   LEFT_OUT,
   LINK,
@@ -21,18 +24,18 @@ import {
 } from './share-open-hashchange-fixture'
 
 /**
- * **A LINK PASTED INTO AN OPEN PAGE, WHOSE ENCODING THIS BUILD DOES NOT HAVE, WITH THE PAGE STARTED ON `binary`** —
- * Plan 7 part 6a spec §5.3 and §5.5: its program opens alone under the encoding the page is on. These are the pastes of
- * `ternary` links `share-open-hashchange-encoding.test.ts` makes, with the two encodings the other way round, and this
- * file holds the same of them: the program, the encoding and the compile that follows, the notice and its `undo`, the
- * fragment cleared, a later paste once the encoding group is set to `unary`, and one more once it is set back to
- * `binary` while storage refuses the program's write.
+ * **A LINK PASTED INTO AN OPEN PAGE, WHOSE ENCODING THIS BUILD DOES NOT HAVE, ONTO A TM VIEW STARTED ON `binary`** —
+ * Plan 7 part 6a spec §5.3 and §5.5: its program opens alone under the encoding that view is at. These are the pastes
+ * of `ternary` links `share-open-hashchange-encoding.test.ts` makes, with the two encodings the other way round, and
+ * this file holds the same of them: the program, the encoding and the compile that follows, the notice and its `undo`,
+ * the fragment cleared, a later paste once the encoding group is set to `unary`, and one more once it is set back to
+ * `binary` while storage refuses the page's writes.
  *
  * **EACH PASTE OF A `ternary` LINK FAILS A FALLBACK TO A DIFFERENT WRONG ENCODING.** The first, onto the page as it
  * started on `binary`, fails the first encoding, which is what `encodings()` lists first, and the default. The second,
  * once `unary` is chosen, fails the default too, and fails the program storage opened on, `binary` still. The third,
- * once `binary` is chosen again with the program's write refused, fails the encoding group's first choice, and fails
- * the last program stored, `unary` still. Each such case asserts the value it must differ from. The other half says
+ * once `binary` is chosen again with the writes refused, fails the encoding group's first choice, and fails the flags
+ * last stored, `unary` still. Each such case asserts the value it must differ from. The other half says
  * what the two values storage holds are, and why the write is refused. A SECOND FILE, BECAUSE EACH MOUNTS ONCE, for the
  * reason `app.test.ts` gives.
  *
@@ -56,7 +59,7 @@ beforeAll(async () => {
 afterAll(unwrapPost)
 
 describe('a link pasted into a page that started on binary, whose encoding this build does not have', () => {
-  it('opens its program alone under the page’s encoding, compiles it under that, and clears the fragment', async () => {
+  it('opens its program alone under the TM view’s encoding, compiles it under that, and clears the fragment', async () => {
     // WHAT THE PAGE'S ENCODING IS TOLD APART FROM: were `binary` one of these, a fallback to it would pass here.
     expect(encodings()[0], 'precondition: binary is not the first encoding').not.toBe('binary')
     expect(DEFAULT_ENCODING, 'precondition: binary is not the default encoding').not.toBe('binary')
@@ -65,10 +68,10 @@ describe('a link pasted into a page that started on binary, whose encoding this 
     expect(runs, 'precondition: the start-up compile is heard').toEqual([{ src: PAGE, encoding: 'binary' }])
     // THE ENCODING ALONE KEEPS IT FROM OPENING WHOLE: the same link under an encoding this build has opens whole.
     const known = encodings() as string[]
-    const asKnown = await decodeLink(await encodeLink({ ...LINK, encoding: 'binary' }), known, [])
+    const asKnown = await decodeLink(await linkBeforeFlags({ ...LINK, encoding: 'binary' }), known, [], acceptsLine)
     expect(asKnown.kind, 'precondition: the link is whole but for its encoding').toBe('whole')
     const from = runs.length
-    location.hash = await encodeLink(LINK)
+    location.hash = await linkBeforeFlags(LINK)
     const posted = await postedSince(from, LINKED, 'the link’s compile')
     expect(view.state.doc.toString()).toBe(LINKED)
     // SOFT, SO AN ENCODING THAT IS NOT THE PAGE'S IS REPORTED IN EACH PLACE IT SHOWS, the encoding group and the post.
@@ -83,7 +86,7 @@ describe('a link pasted into a page that started on binary, whose encoding this 
     expect(undoButton()?.textContent).toBe('undo')
   })
 
-  it('puts back the program and its encoding on undo, and compiles them', async () => {
+  it('puts back the program and the TM view’s encoding on undo, and compiles them', async () => {
     const from = runs.length
     await userEvent.click(undoButton() as HTMLButtonElement)
     expect(view.state.doc.toString()).toBe(PAGE)
@@ -96,8 +99,8 @@ describe('a link pasted into a page that started on binary, whose encoding this 
   })
 
   /**
-   * **THE PAGE'S ENCODING IS THE ONE IN FORCE, NOT THE ONE STORAGE OPENED ON.** `unary` is chosen in the encoding
-   * group, and its compile waited for; storage opened on `binary`, which the start-up compile posted and an open
+   * **THE ENCODING IS THE ONE THE TM VIEW IS AT, NOT THE ONE STORAGE OPENED ON.** `unary` is chosen in the encoding
+   * group, and its run waited for; storage opened on `binary`, which the start-up compile posted and an open
    * falling back as the start-up open does would take.
    */
   it('opens a later link under the encoding chosen since start-up, not the one storage opened on', async () => {
@@ -105,11 +108,9 @@ describe('a link pasted into a page that started on binary, whose encoding this 
     expect(runs[0]?.encoding, 'precondition: storage opened on another encoding than the one chosen').not.toBe('unary')
     expect(encodingShown(), 'precondition: the page is on binary').toBe('binary')
     expect(view.state.doc.toString(), 'precondition: the page is on its program').toBe(PAGE)
-    let from = runs.length
     await chooseEncoding('unary')
-    expect(await postedSince(from, PAGE, 'the compile under unary')).toEqual([{ src: PAGE, encoding: 'unary' }])
-    from = runs.length
-    location.hash = await encodeLink(LINK)
+    const from = runs.length
+    location.hash = await linkBeforeFlags(LINK)
     const posted = await postedSince(from, LINKED, 'the link’s compile')
     expect(view.state.doc.toString()).toBe(LINKED)
     // SOFT, FOR THE REASON THE FIRST CASE GIVES.
@@ -119,47 +120,29 @@ describe('a link pasted into a page that started on binary, whose encoding this 
   })
 
   /**
-   * **NOR THE LAST PROGRAM STORED**, which the case above left under `unary`. `binary` is chosen while storage refuses
-   * the program's write, through the storage shim's own `setItem` as the other half does it, so the last program stored
-   * stays under `unary` while the encoding group holds `binary`.
+   * **NOR THE LAST ONE STORED**, which the case above left `unary`. `binary` is chosen while storage refuses the
+   * program and the layout, through the storage shim's own `setItem` as the other half does it, so the flags stored
+   * stay at `unary` while the encoding group holds `binary`.
    */
-  it('opens a link under the encoding chosen while the program’s write is refused, not the last one stored', async () => {
+  it('opens a link under the encoding chosen while the writes are refused, not the last one stored', async () => {
     expect(encodings()[0], 'precondition: binary is not the first encoding').not.toBe('binary')
     expect(encodingShown(), 'precondition: the page is on unary').toBe('unary')
-    expect(stored(), 'precondition: the last program stored is under unary').toEqual({
-      text: LINKED,
-      language: 'redextape',
-      currying: 'curried',
-      encoding: 'unary',
-      width: null,
-      listing: 'as-built',
-      asmTarget: 'x86-64',
-      asmListing: 'as-built',
-    })
+    expect(stored()?.text, 'precondition: the last program stored').toBe(LINKED)
+    expect(lineOf(), 'precondition: its flags are stored under unary').toBe('--encoding unary')
     let refused = 0
     const setItem = localStorage.setItem
     localStorage.setItem = (key: string, value: string) => {
-      if (key !== PROGRAM_STORAGE_KEY) return setItem.call(localStorage, key, value)
-      refused += 1
+      if (key !== PROGRAM_STORAGE_KEY && key !== LAYOUT_STORAGE_KEY) return setItem.call(localStorage, key, value)
+      if (key === LAYOUT_STORAGE_KEY) refused += 1
       throw new DOMException('full', 'QuotaExceededError')
     }
     try {
-      let from = runs.length
       await chooseEncoding('binary')
-      expect(await postedSince(from, LINKED, 'the compile under binary')).toEqual([{ src: LINKED, encoding: 'binary' }])
-      expect(refused, 'precondition: the write of that compile is refused').toBe(1)
-      expect(stored(), 'precondition: the last program stored is still under unary').toEqual({
-        text: LINKED,
-        language: 'redextape',
-        currying: 'curried',
-        encoding: 'unary',
-        width: null,
-        listing: 'as-built',
-        asmTarget: 'x86-64',
-        asmListing: 'as-built',
-      })
-      from = runs.length
-      location.hash = await encodeLink({ ...LINK, program: OTHER })
+      expect(refused, 'precondition: the write of the flags is refused').toBeGreaterThan(0)
+      expect(stored()?.text, 'precondition: the last program stored').toBe(LINKED)
+      expect(lineOf(), 'precondition: its flags are still stored under unary').toBe('--encoding unary')
+      const from = runs.length
+      location.hash = await linkBeforeFlags({ ...LINK, program: OTHER })
       const posted = await postedSince(from, OTHER, 'the link’s compile')
       expect(view.state.doc.toString()).toBe(OTHER)
       // SOFT, FOR THE REASON THE FIRST CASE GIVES.

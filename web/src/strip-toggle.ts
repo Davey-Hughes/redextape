@@ -1,5 +1,5 @@
 import { SECOND_CLICK_MS } from './notice'
-import { type Press, trackPress } from './press'
+import { menuOpen, type Press, trackPress } from './press'
 import { DRAG_THRESHOLD } from './separator'
 
 /**
@@ -74,7 +74,7 @@ export function createStripToggle(
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault()
       if (!e.repeat) toggle()
-    } else if (e.key === 'Escape' && open && document.querySelector(':popover-open') === null) {
+    } else if (e.key === 'Escape' && open && !menuOpen(document)) {
       // USED, so the link's clear leaves this press alone (`link-clear.ts`'s `escapeClears`).
       e.preventDefault()
       toggle()

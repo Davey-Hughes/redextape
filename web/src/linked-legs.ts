@@ -1,7 +1,7 @@
 import type { AsmPane } from './asm-pane'
 import type { ClifPane } from './clif-pane'
 import { type LegKey, rxmKeyOf } from './flag-keys'
-import type { Link, LinkIndex, Pin } from './link'
+import type { Clicked, Link, LinkIndex, Pin } from './link'
 import type { LinkWiring } from './link-wiring'
 import type { LlvmPane } from './llvm-pane'
 import type { LegOf, PaneEntry, ViewKind } from './panes'
@@ -52,7 +52,10 @@ export const LINKED: {
   readonly [K in LinkedLeg]: {
     rows(l: Link, pin: Pin | null, targetRxmKey: LegKey): number[]
     pane(p: PaneEntry<ViewKind>): LinkedPane
-    click: { readonly event: 'linkInstr' | 'linkState'; link(w: LinkWiring, row: number | null, slotKey: LegKey): void }
+    click: {
+      readonly event: 'linkInstr' | 'linkState'
+      link(w: LinkWiring, row: number | null, clicked: Clicked): void
+    }
     /** The construct the leg's running frame belongs to, `null` for a frame no construct owns. */
     focusNode(frame: LegFrame[LegOf<K>], index: LinkIndex, slotKey: LegKey): number | null
     emits: string | null
@@ -65,10 +68,7 @@ export const LINKED: {
     pane: (p) => p.pane as unknown as RxmPane,
     click: {
       event: 'linkInstr',
-      link: (w, pc, slotKey) => {
-        const rxmKey = rxmKeyOf(slotKey)
-        if (rxmKey !== null) w.linkInstr(pc, 'rxm', rxmKey)
-      },
+      link: (w, pc, clicked) => w.linkInstr(pc, 'rxm', clicked),
     },
     focusNode: (f) => f.source_node,
     emits: 'instructions',
@@ -85,9 +85,9 @@ export const LINKED: {
     pane: (p) => p.pane as unknown as TmPane,
     click: {
       event: 'linkState',
-      link: (w, id, slotKey) => {
+      link: (w, id, clicked) => {
         if (!w.linkable || w.index === null) return
-        w.setLinkTo(id === null ? null : w.index.nodeForState(slotKey, id), 'tm')
+        w.setLinkTo(id === null ? null : w.index.nodeForState(clicked.from, id), 'tm', clicked)
       },
     },
     focusNode: (f) => f.source_node,
@@ -120,10 +120,7 @@ export const LINKED: {
     pane: (p) => p.pane as unknown as ClifPane,
     click: {
       event: 'linkInstr',
-      link: (w, pc, slotKey) => {
-        const rxmKey = rxmKeyOf(slotKey)
-        if (rxmKey !== null) w.linkInstr(pc, 'clif', rxmKey)
-      },
+      link: (w, pc, clicked) => w.linkInstr(pc, 'clif', clicked),
     },
     focusNode: instrFocusNode,
     /**
@@ -139,10 +136,7 @@ export const LINKED: {
     pane: (p) => p.pane as unknown as AsmPane,
     click: {
       event: 'linkInstr',
-      link: (w, pc, slotKey) => {
-        const rxmKey = rxmKeyOf(slotKey)
-        if (rxmKey !== null) w.linkInstr(pc, 'asm', rxmKey)
-      },
+      link: (w, pc, clicked) => w.linkInstr(pc, 'asm', clicked),
     },
     focusNode: instrFocusNode,
     emits: null,
@@ -158,10 +152,7 @@ export const LINKED: {
     pane: (p) => p.pane as unknown as LlvmPane,
     click: {
       event: 'linkInstr',
-      link: (w, pc, slotKey) => {
-        const rxmKey = rxmKeyOf(slotKey)
-        if (rxmKey !== null) w.linkInstr(pc, 'llvm', rxmKey)
-      },
+      link: (w, pc, clicked) => w.linkInstr(pc, 'llvm', clicked),
     },
     /** The rxm leg's, whose frames the view draws. */
     focusNode: (f) => f.source_node,

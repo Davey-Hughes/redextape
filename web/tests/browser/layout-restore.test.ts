@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { page } from 'vitest/browser'
 import { LAYOUT_STORAGE_KEY, type LayoutNode, serializeLayout, splitLeaf } from '../../src/layout'
+import { acceptsLine } from '../../src/view-flags'
 import { parseWorkspace } from '../../src/workspace'
 import { lambdaLeaves, leafIds, SHELL, splitRow } from './harness'
 
@@ -97,7 +98,7 @@ describe('a layout restored from storage', () => {
     const stored = JSON.parse(localStorage.getItem(LAYOUT_STORAGE_KEY) ?? '{}')
     expect(stored.version).toBe(2)
     expect(stored.switches).toEqual({ steps: 'view', views: 'tiles', readout: 'strip' })
-    expect(parseWorkspace(localStorage.getItem(LAYOUT_STORAGE_KEY))?.tree).toEqual(JSON.parse(STORED).tree)
+    expect(parseWorkspace(localStorage.getItem(LAYOUT_STORAGE_KEY), acceptsLine)?.tree).toEqual(JSON.parse(STORED).tree)
   })
 
   /**

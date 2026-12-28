@@ -2,8 +2,8 @@ import type { EditorView } from '@codemirror/view'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
-import { encodeLink } from '../../src/share-link'
 import { defaultWorkspace, serializeWorkspace } from '../../src/workspace'
+import { linkBeforeFlags } from '../link-before-flags'
 import {
   drawn,
   firstButton,
@@ -291,7 +291,7 @@ describe('the scroll of the view a gesture gives the focus to', () => {
      */
     it('is not kept by an opened link’s undo, which builds every view again', async () => {
       await resetToFirstLoad()
-      location.hash = await encodeLink({
+      location.hash = await linkBeforeFlags({
         program: LINKED,
         language: 'redextape',
         encoding: 'unary',

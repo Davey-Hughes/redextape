@@ -124,8 +124,9 @@ describe('the llvm view’s part in a link', () => {
     const calls: unknown[] = []
     const w = { linkInstr: (...args: unknown[]) => calls.push(args) } as unknown as LinkWiring
     expect(LINKED.llvm.click.event).toBe('linkInstr')
-    LINKED.llvm.click.link(w, 4, DEFAULT_RXM_KEY)
-    expect(calls).toEqual([[4, 'llvm', DEFAULT_RXM_KEY]])
+    const clicked = { leaf: 'a', from: DEFAULT_RXM_KEY }
+    LINKED.llvm.click.link(w, 4, clicked)
+    expect(calls).toEqual([[4, 'llvm', clicked]])
   })
 
   it('says no clause of its own: rxm’s speaks for it, and its lines are rxm’s instructions', () => {

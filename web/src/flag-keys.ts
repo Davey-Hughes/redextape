@@ -1,4 +1,5 @@
 import type { AsmConfig } from './asm-view'
+import { LEG_NAME } from './legs'
 import type { Leg, Listing, McTarget } from './protocol'
 
 /**
@@ -47,7 +48,7 @@ export function tmEncodingOfKey(key: LegKey): string | null {
 /** The machine whose cells hold whole numbers. */
 export const SYMBOLIC = 'symbolic'
 
-/** The width `encoding`'s flags take: none under `SYMBOLIC`, which refuses one, though the program keeps its own. */
+/** The width `encoding`'s flags take: none under `SYMBOLIC`, which refuses one. */
 const widthUnder = (encoding: string, width: number | null): number | null => (encoding === SYMBOLIC ? null : width)
 
 /**
@@ -86,12 +87,12 @@ export function flagsLineForTm(encoding: string, width: number | null): string {
   return pinned === null ? `--encoding ${encoding}` : `--encoding ${encoding} --field-width ${pinned}`
 }
 
-/** CLI-compatible flags line representing CLIF `listing`. */
-export function flagsLineForClif(listing: Listing): string {
-  return `--cranelift-opt ${listing === 'optimized' ? 'speed' : 'none'}`
-}
+/** A run as the page names it: its key, and the flags line it was asked for with. */
+export type NamedRun = { readonly key: LegKey; readonly flags: string }
 
-/** CLI-compatible flags line representing asm `config`. */
-export function flagsLineForAsm(config: AsmConfig): string {
-  return `--cranelift-opt ${config.listing === 'optimized' ? 'speed' : 'none'} --target ${config.target}`
+/** `run`'s name on a page that shows `runs`: its leg's, with its flags where they have another run of that leg. */
+export function runName(run: NamedRun, runs: readonly NamedRun[]): string {
+  const leg = legOfKey(run.key)
+  const several = runs.some(({ key }) => key !== run.key && legOfKey(key) === leg)
+  return several ? `${LEG_NAME[leg]} (${run.flags || '-O0'})` : LEG_NAME[leg]
 }

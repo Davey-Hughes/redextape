@@ -40,7 +40,7 @@ describe('⏭ to the end, and pressed again', () => {
     // THE PLAY BUTTON, LIVE ONCE THE RING HOLDS A SECOND STEP: the line reads the same from the build on.
     const play = document.querySelector('[data-leaf="tm-0"] .controls button[aria-label="play"]') as HTMLButtonElement
     // THIS PROGRAM'S FIRST CHUNK, NOT THE RUN SHOWN WHILE IT COMPILES: `play` is live on a leg holding two steps,
-    // recompiling or not, and the page's own program can reach the TM view while the encoding is chosen above.
+    // recompiling or not, and the page's own program is in the TM view as the encoding is chosen above.
     await until(() => pressable(play) && !tmStepText().includes('recompiling'), 'the TM leg’s first chunk')
     const b = newest()
     expect({ name: controlName(b), live: pressable(b) }, 'precondition: ⏭ before the click').toEqual({

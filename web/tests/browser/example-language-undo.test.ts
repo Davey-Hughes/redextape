@@ -2,8 +2,8 @@ import { isolateHistory } from '@codemirror/commands'
 import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
-import { encodeLink } from '../../src/share-link'
 import { serializeWorkspace } from '../../src/workspace'
+import { linkBeforeFlags } from '../link-before-flags'
 import {
   colourOf,
   example,
@@ -134,7 +134,7 @@ describe('Mod-z after a pick in another language', () => {
    */
   it('puts back the language where a link changed nothing else, and withdraws the link’s undo', async () => {
     await start(PROGRAM)
-    location.hash = await encodeLink({
+    location.hash = await linkBeforeFlags({
       program: PROGRAM,
       language: 'redextape_c',
       encoding: 'unary',

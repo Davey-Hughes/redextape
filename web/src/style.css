@@ -684,7 +684,6 @@ select option {
 /* Same treatment as `.controls button` — chrome, not a new visual language. */
 .view-more,
 .view-close,
-.clif-listing-choice,
 .follow-toggle,
 .panel-actions button {
   font: inherit;
@@ -977,7 +976,8 @@ select option {
   margin-bottom: var(--space-2);
 }
 /* THE HEADING WRAPS THE HEADER AS ITS TITLE DOES: the line breaks on the heading's MIN-CONTENT width, which is the
-   title's, and the heading grows toward its max-content width ahead of the step controls — the 1000. Alone on a
+   title's, and the heading grows toward its max-content width ahead of the step controls — the 1000. Beside a flags
+   box a strip with a step text grows by as much, and the heading, a title alone, is at that width already. Alone on a
    narrower row, it shrinks to the row, the title's text taking the ellipsis (`.view-title-text`). */
 .view-header .view-title-heading {
   display: flex;
@@ -997,7 +997,13 @@ select option {
   flex: 1 1 22.5rem;
   min-width: 0;
 }
-/* THE ACTIONS WRAP, ON THE RIGHT, WHERE THEY DO NOT FIT ONE ROW. The TM view's width box with `⋯` and `✕` is wider
+/* THE HEADER OF AN ARM64 LISTING IS AS TALL AS ONE WITH THE STRIP ON THE TITLE'S ROW, though it has no strip: a step
+   button's line, padding and border (`.controls button`) under the header's own padding. So a pick of the target moves
+   nothing under such a header. A strip that has rows of its own, in a narrower view, takes them with it. */
+.view-header[data-steps-room] {
+  min-block-size: calc(var(--space-1) + 1lh + 0.3em + 2px);
+}
+/* THE ACTIONS WRAP, ON THE RIGHT, WHERE THEY DO NOT FIT ONE ROW. A view's flags box with `⋯` and `✕` can be wider
    than a view in Explorer's two columns on a phone, and unwrapped would run past the view's edge; wrapped, the box
    keeps a row of its own above `⋯ ✕`, the rows `var(--space-1)` apart as the strip's are, all on the right where the
    actions sit, as a panel header's do (`.panel-actions`). */
@@ -1280,14 +1286,14 @@ button.view-title[aria-expanded="true"] {
    button is otherwise every panel action's (`.panel-actions button`), which outranks a rule on its class. */
 .map-mode[aria-checked="true"],
 .diagram-mode[aria-checked="true"],
-.clif-listing-choice[aria-checked="true"] {
+.asm-syntax-choice[aria-checked="true"] {
   font-weight: 600;
   border-color: var(--accent);
   box-shadow: inset 0 -2px 0 var(--accent);
 }
 /* A choice that cannot be made now: dimmed, and its reason is its tooltip (`radioGroup`, umbrella rule 4). */
 .diagram-mode:disabled,
-.clif-listing-choice:disabled {
+.asm-syntax-choice:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
@@ -1348,12 +1354,12 @@ button.view-title[aria-expanded="true"] {
   overflow: hidden;
   white-space: pre;
 }
-/* THE STEP TEXT TAKES THE ROOM OF ITS LONGEST FORM (the TM width design, decision 28; hidden-recording spec §11 call
-   23), so the line's rows stay as they are as the head moves and a playing run's count gains digits; a row gained
-   then would push the tapes and everything under them down mid-run. `TmPane` puts that form in
-   `data-reserve`, drawn here unseen in the same grid cell as the shown part, so the cell is as wide and as tall as the
-   larger: where the part wraps, the unseen copy, whose every word is at least as long, wraps to at least as many
-   rows. Generated content, so it is not in the line's text, and hidden, so it is not read out. */
+/* THE STEP TEXT TAKES THE ROOM OF `ControlState.stepTextWidest` (the TM width design, decision 28; hidden-recording
+   spec §11 call 23), so the line's rows stay as they are as steps come in, a playing run's count gains digits and a
+   recording ends; a row gained then would push the tapes and everything under them down mid-run. `TmPane` puts that
+   form in `data-reserve`, drawn here unseen in the same grid cell as the shown part, so the cell is as wide and as tall
+   as the larger. The shown part is the larger at the oldest kept step alone, whose words the form leaves out.
+   Generated content, so it is not in the line's text, and hidden, so it is not read out. */
 .tm-line > .tm-reserved {
   display: grid;
 }
@@ -1365,7 +1371,7 @@ button.view-title[aria-expanded="true"] {
   content: attr(data-reserve);
   visibility: hidden;
 }
-/* THE COUNT TAKES THE ROOM OF THE WIDEST COUNT ANY HEAD POSITION GIVES, ITS DIGITS AT THE ROOM'S END (the TM width
+/* THE COUNT TAKES THE ROOM OF THE LONGEST COUNT THE RUN COMES TO, ITS DIGITS AT THE ROOM'S END (the TM width
    design, decision 35), so the room a smaller count leaves is between `step` and its digits, not after the line's
    words. `TmPane` puts that count in `data-reserve`, drawn unseen in the same cell, as `.tm-reserved` draws its own. */
 .tm-line .tm-count {
@@ -1773,6 +1779,11 @@ button.view-title[aria-expanded="true"] {
     margin-block-end: 0;
     max-height: calc(100% - var(--space-2));
   }
+  /* HELD AT THAT HEIGHT (`viewMenu`'s `holdHeight`), it would fit in placements it did not fit before, and is to stay
+     where it opened. */
+  .view-menu.is-capped {
+    position-try-fallbacks: --view-menu-capped, --view-menu-capped-between-gutters;
+  }
 }
 /* THE GLYPH'S COLUMN IS AN `.icon`'s WIDTH IN EVERY ITEM, WITH A GLYPH OR WITHOUT, so every label starts where
    *format*'s does after its `≡`. A choice and a split's view are text alone, which would take that column: an
@@ -1803,12 +1814,13 @@ button.view-title[aria-expanded="true"] {
 .view-menu-kinds button::before {
   content: "";
 }
-/* A SETTING'S CHECKED CHOICE (`view-header.ts`'s `radioGroup`) OR CHECKBOX (`DisplayMenu.addCheck`),
-   DRAWN WITHOUT RELYING ON COLOUR: heavier than its siblings, with a bar at its leading edge. The bar takes
-   `--accent`, a palette token; the weight is what still shows in a palette whose colours a reader cannot tell
-   apart. `lambda-display.test.ts` and `asm-pane.test.ts` compare the computed weights of checked and
+/* A SETTING'S CHECKED OR PRESSED CHOICE (`view-header.ts`'s `radioGroup` and `toggleGroup`) OR CHECKBOX
+   (`ViewMenu.addCheck`), DRAWN WITHOUT RELYING ON COLOUR: heavier than its siblings, with a bar at its leading edge.
+   The bar takes `--accent`, a palette token; the weight is what still shows in a palette whose colours a reader cannot
+   tell apart. `lambda-display.test.ts` and `asm-pane.test.ts` compare the computed weights of checked and
    unchecked settings, so every checked menu choice and menu checkbox is drawn with the same cue. */
 .view-menu-choice[aria-checked="true"],
+.view-menu-choice[aria-pressed="true"],
 .view-menu button[role="checkbox"][aria-checked="true"] {
   font-weight: 600;
   box-shadow: inset 2px 0 0 var(--accent);
@@ -1830,6 +1842,30 @@ button.view-title[aria-expanded="true"] {
   overflow: hidden;
   visibility: hidden;
   font-weight: 600;
+}
+/* A GROUP'S NAME, smaller and dim, STARTS WHERE ITS CHOICES' TEXT DOES: past a menu button's border, padding, glyph
+   column and gap, in the name's own smaller type. The TM view's width box (`field-width.ts`) is a group of one control,
+   with its name on the control's row. */
+.view-menu-group-label,
+.field-width {
+  --menu-name-size: 0.85;
+  display: block;
+  padding: var(--space-2) 0.6em 0.1em calc(2.1em / var(--menu-name-size) + 1px);
+  font-size: calc(var(--menu-name-size) * 1em);
+  color: var(--fg-dim);
+}
+/* THE CHOICE IN FORCE WHERE NONE IS PRESSED says so at its end. Every choice keeps the word's room, so that the menu
+   stays as wide when the default moves to another. */
+.view-menu-choice:has(> .view-menu-default) {
+  grid-template-columns: 1em 1fr auto;
+}
+.view-menu-default {
+  font-size: 0.85em;
+  font-weight: 400;
+  color: var(--fg-dim);
+}
+.view-menu-choice:not(.is-default) > .view-menu-default {
+  visibility: hidden;
 }
 .view-menu-sep {
   border: 0;
@@ -1990,8 +2026,8 @@ button.view-title[aria-expanded="true"] {
 .panel-actions:empty {
   display: none;
 }
-/* THE TM VIEW'S WIDTH BOX (`field-width.ts`), in the view's header: its word dim and as small as the speed select,
-   and the box in that select's chrome (`.controls .speed`), so the two read as one kind of control. `color` is `--fg`
+/* THE TM VIEW'S WIDTH BOX (`field-width.ts`), in its `⋯`: its word as a group's name is, and the box in the speed
+   select's chrome (`.controls .speed`), so the two read as one kind of control. `color` is `--fg`
    and not inherited, because the label is dim. Its `auto` is the dim word's colour at full opacity: every palette
    holds that colour to the text floor (`palettes.test.ts`); nothing holds the browser's placeholder grey.
    ITS ARROWS ARE ITS OWN (decision 30), the box being a text field (decision 33), which has none. They
@@ -2000,14 +2036,10 @@ button.view-title[aria-expanded="true"] {
    them. */
 .field-width {
   --field-width-arrows: 1.1em;
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: var(--space-1);
-  font-size: var(--step--2);
-  color: var(--fg-dim);
-}
-.field-width[hidden] {
-  display: none;
+  gap: var(--space-2);
+  padding-block-end: var(--space-1);
 }
 .field-width-box {
   position: relative;
@@ -2050,11 +2082,107 @@ button.view-title[aria-expanded="true"] {
   width: auto;
   height: 100%;
 }
-/* THE SPEED SELECT BESIDE A WIDTH BOX IS THE BOX'S HEIGHT, its line, padding and border, so the two stand as tall on
-   the bar in both engines: left to itself, Chromium sets a select taller than a box of the same three. */
-.view-header:has(.field-width) .speed {
+/* THE SPEED SELECT BESIDE A FLAGS BOX IS THE BOX'S HEIGHT, its line, padding and border, so the two stand as
+   tall on the bar in both engines: left to itself, Chromium sets a select taller than a box of the same three. */
+.view-header:has(.flags-box) .speed {
   line-height: normal;
   block-size: calc(1lh + 0.2em + 2px);
+}
+/* A VIEW'S FLAGS BOX (`flags-box.ts`), in the speed select's chrome. The actions that hold one take what the title and
+   the steps leave, between two widths and on one row, so a bar keeps its rows whatever is typed. THE BASIS IS THE LEAST
+   ROOM THE ACTIONS KEEP ON THE TITLE'S ROW, and is small so that no header has a row more for its box: a TM view's, a
+   quarter of a 1920px window wide, has no more to give. That view's strip, which has no step text, leaves the box all
+   that is over. */
+.view-actions:has(.flags-box) {
+  flex: 1 1 6rem;
+  flex-wrap: nowrap;
+  min-width: 0;
+  max-width: 26rem;
+}
+.view-header:has(.flags-box) .view-steps {
+  flex-grow: 0;
+}
+/* THE STEP TEXT COMES BEFORE THE BOX: the strip takes what is over first, up to a cap. A CAP AND NOT THE TEXT'S OWN
+   WIDTH, so the box stays as wide from step to step. The strip's basis stays, which is what the header's lines break
+   on. 29.5rem has room for "step 100,000 of 100,000+" in the styles with the widest text and buttons. In half of a
+   1280px window that would leave the box next to nothing: there 11.5rem stay for the title, the actions' buttons, the
+   gaps and a box as wide as a short flag. */
+.view-header:has(.flags-box):has(.view-steps .step) .view-steps {
+  flex-grow: 1000;
+  max-width: max(clamp(27rem, 100% - 11.5rem, 29.5rem), 62%);
+}
+/* WITH `continue` DRAWN, which it is at one step alone, THE STRIP TAKES WHAT ITS TEXT NEEDS of the room over, and the
+   box keeps room for a short flag: it is where the line is typed, and the step line is only read. */
+.view-header:has(.flags-box):has(.view-steps .step ~ .extend:not([hidden])) {
+  & .view-steps {
+    max-width: max-content;
+  }
+  & .view-actions {
+    flex-basis: 7rem;
+  }
+}
+/* THE BUTTONS OF THESE STYLES ARE WIDER, so in half of a 1280px window the box gives up most of that room for the
+   header to stay one row. 33.25rem IS WHAT THE REST OF THE ROW NEEDS: the llvm view's title (3.8), the widest; two gaps
+   (1); and the strip at its narrowest (28.3), which is its buttons, the speed select, `continue` and 8 characters of
+   step text. The 0.15 over is for a machine's own fonts. A wider part there is a wider figure here. */
+:root:is([data-style="paper"], [data-style="terminal"])
+  .view-header:has(.flags-box):has(.view-steps .step ~ .extend:not([hidden]))
+  .view-actions {
+  flex-basis: clamp(5.25rem, 100% - 33.25rem, 6.5rem);
+}
+.flags-box {
+  display: inline-flex;
+  flex: 1 1 8rem;
+  min-width: 0;
+  font-size: var(--step--2);
+}
+.flags-box input {
+  flex: 1 1 0;
+  min-width: 0;
+  font: inherit;
+  font-family: var(--font-mono);
+  line-height: normal;
+  block-size: calc(1lh + 0.2em + 2px);
+  padding: 0.1em 0.3em;
+  border-radius: var(--radius);
+  border: 1px solid var(--fg-dim);
+  background: transparent;
+  color: var(--fg);
+  text-overflow: ellipsis;
+}
+.flags-box input::placeholder {
+  color: var(--fg-dim);
+  opacity: 1;
+}
+.flags-box input[aria-invalid="true"] {
+  border-color: var(--error);
+}
+/* WHY A LINE IS REFUSED, under its box as a menu is under its button (`.view-menu`), and from the box's start. AS WIDE
+   AS ITS TEXT, up to its cap, and not as the room beside it, so near the window's end edge it flips to the box's end
+   and is not squeezed. Its cap leaves room for the gutters of the last two placements, a phone's. */
+.flags-message {
+  position-area: block-end span-inline-end;
+  position-try-fallbacks:
+    flip-inline,
+    flip-block,
+    flip-block flip-inline,
+    --menu-between-gutters,
+    --menu-between-gutters flip-block;
+  margin: var(--space-1) var(--space-1) var(--space-1) 0;
+  width: max-content;
+  max-width: min(24rem, calc(100vw - 2 * var(--space-2)));
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--error);
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+  color: var(--error);
+  font-size: var(--step--1);
+  overflow-wrap: anywhere;
+}
+@supports not (position-area: block-end) {
+  .flags-message {
+    margin: auto;
+  }
 }
 
 /* THE RULE TABLE TAKES A SHARE OF ITS VIEW'S HEIGHT (Plan 7 part 4 spec §9.1), not `40vh` of the window:
@@ -3351,13 +3479,6 @@ main {
 .asm-pane > *,
 .llvm-pane > * {
   flex: none;
-}
-/* Header picker groups in `AsmPane` wrap cleanly on narrow panes without overflowing the actions bar. */
-.asm-pickers {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1) var(--space-2);
 }
 /* THE CALL STACK'S AND THE HEAP'S REGIONS ARE `hidden` WHILE THEIR PANELS ARE IN THE ROW: a `display` here would
    outrank the browser's `[hidden]` and show them (`hidden.test.ts`), so each is guarded. */

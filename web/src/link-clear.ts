@@ -1,4 +1,4 @@
-import { trackPress } from './press'
+import { menuOpen, trackPress } from './press'
 import { DRAG_THRESHOLD } from './separator'
 
 /**
@@ -147,7 +147,7 @@ export function wireLinkClear(root: HTMLElement, on: { unpin(): void; gestures()
       prevented: e.defaultPrevented,
       composing: e.isComposing,
       focus,
-      popoverOpen: doc.querySelector(':popover-open') !== null,
+      popoverOpen: menuOpen(doc),
     })
     if (clears) on.unpin()
   })

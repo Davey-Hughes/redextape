@@ -85,12 +85,12 @@ const PANELS = [
  * the diagram's grid and its local level; and the diagram's program level, which on a level narrower than 14rem holds
  * its rows at the level's width and the runtime column past them, a sideways scroll away (`style.css`' container query
  * on `.state-diagram`), where it cannot sit beside them without taking their room. What that scroll must reach is held
- * by its own case; that a wider level does not scroll, by the in-between layouts'. An SVG clips
- * its own drawing (an icon, the arcs' gutter, the runtime column's connectors), and the speed select draws its own
- * option; each such box is held itself, and only what is inside it is skipped. Any other box that clips is a box that
- * hides what runs past it, and is a failure.
+ * by its own case; that a wider level does not scroll, by the in-between layouts'. An SVG clips its own drawing (an
+ * icon, the arcs' gutter, the runtime column's connectors), and the speed select draws its own option; the flags box, a
+ * text field, takes a line of any length and scrolls it. Each such box is held itself, and only what is inside it is
+ * skipped. Any other box that clips is a box that hides what runs past it, and is a failure.
  */
-const SCROLLS = '.cells, .state-table, .program-level, .program-scroll, .local-level, svg, select'
+const SCROLLS = '.cells, .state-table, .program-level, .program-scroll, .local-level, svg, select, .flags-box input'
 
 /** The outermost box strictly between `el` and `root` that clips or scrolls: it decides what of `el` shows. */
 function clipOf(el: Element, root: Element): Element | null {
@@ -322,7 +322,7 @@ beforeAll(async () => {
   // UNDER BINARY, WHICH `COUNTED`'S FIGURES WERE MEASURED UNDER: a pick keeps the encoding in force (the 6a spec,
   // §4.5's note of 2026-11-30), and the page opens under `unary`, as `setup.ts` stores its program.
   await chooseEncoding('binary')
-  await until(stateIdle, 'the compile under binary')
+  await until(stateIdle, 'the run under binary')
   const before = { lambda: stepOf('lambda-0'), tm: stepOf('tm-0') }
   await userEvent.click(buttonOf('examples'))
   await userEvent.click(menuOfId('examples').querySelector('button[data-example="sum-to"]') as HTMLElement)
@@ -528,8 +528,7 @@ describe('the TM view, on sum_to(5)', () => {
    * browser tier loads.
    *
    * **THEY INCLUDE THE PERMANENT `follow` AND MAXIMISE BUTTONS** in each header's actions (the view layouts spec
-   * §11.3): `follow` (54.78px wide with an 8px gap after it) and `maximise` (24.78px wide with the 8px gap before it),
-   * the program's width box being on the view's bar (the TM width design, decision 24).
+   * §11.3): `follow` (54.78px wide with an 8px gap after it) and `maximise` (24.78px wide with the 8px gap before it).
    */
   it('at 1280 px, the TM view’s panels are where the figures put them, each header with its follow and maximise buttons', async () => {
     await at(1280, 800, false)

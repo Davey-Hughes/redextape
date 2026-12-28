@@ -35,6 +35,8 @@ export type LegState<T> = {
   /**
    * Whether the play button is on for this leg — `player.ts`'s flag, which the player follows. Among those that clear
    * it, `resetLegs` does as a compile answers or a worker errs, and `replies.ts` does as a reply drops the leg's stepper.
+   * **THE RUN'S, AS ITS STEP IS, AND SO EVERY VIEW'S THAT SHOWS IT**: `⏵` pressed in a view that is to leave this run
+   * plays it in each of them, and one that stays on it plays on after that view has gone to its own.
    */
   playing: boolean
   /**
@@ -61,8 +63,8 @@ export type LegState<T> = {
   /**
    * The step a shared link's position is taking this leg to, while the frames have not reached it — Plan 7 part 6a
    * spec §5.4: set and spent by `share-positions.ts`'s `LinkPositions`; dropped at a recompile by `resetLegs`; read by
-   * the step line; and taken away by a gesture on the leg's step controls. Absent on every leg no link is taking
-   * anywhere.
+   * the step line; and taken away by a gesture on the leg's step controls (`transport.ts`'s `taken`). Absent on every
+   * leg no link is taking anywhere.
    */
   pending?: number
   /** A CLIF leg's hold while it waits for a recording. Absent on every other leg, and on a CLIF leg at every other time. */
@@ -78,12 +80,18 @@ export type LegState<T> = {
    */
   running: boolean
   /**
-   * The slot `⏭` was pressed in where its `run` waits: in a view that is to leave this run, for the one it goes to, or
-   * for this one if it stays (`view-legs.ts`). **THE SLOT, SINCE ANOTHER VIEW OF THE RUN MAY LEAVE IT FOR A THIRD**, which
-   * no one pressed `⏭` for. A second press, a step gesture, a reset or a rewind drops it, and so does an asm listing that
-   * cannot run. **NEVER ON A HELD LEG**: its ring is empty, where `⏭` is off, or of a program since replaced.
+   * The last of `⏵` and `⏭` pressed in each view that is to leave this run, by its slot: for the run that view goes to,
+   * or for this one if it stays (`view-legs.ts`). **EACH VIEW'S OWN, SINCE ANOTHER MAY LEAVE THIS RUN FOR A THIRD**,
+   * which no one pressed either for. A reset drops them all, and so does an asm listing that cannot run.
+   *
+   * `⏭` waits, its button on in the view it was pressed in alone (`toEndAhead`), and a second press or a step gesture
+   * there drops it. **NO `⏭` ON A HELD LEG**: its ring is empty, where `⏭` is off, or of a program since replaced.
+   *
+   * `⏵` plays this run meanwhile, and **COUNTS ONLY WHILE `playing` IS ON**: whatever ends that play takes it back, in
+   * whichever view. One pressed where the run had nothing left to play (`PressAhead.atEnd`) outlasts the play, which
+   * ends at once, until a gesture that stops `⏵`, or the next play, takes it back.
    */
-  runAfterMove?: PaneSlot<Leg>
+  readonly pressedAhead: Map<PaneSlot<Leg>, PressAhead>
   /**
    * The run's length as compile found it, for the step line (`LegView.total`), or for a run compile's cap stopped, the
    * step it stopped at: set by the `compiled` arm (`replies.ts`) and cleared by `resetLegs` alone, since a rewind
@@ -93,6 +101,12 @@ export type LegState<T> = {
   /** Whether compile's run stopped at a cap at `total`, which a raised cap carries past (`compiled.capped`). */
   totalCapped: boolean
 }
+
+/**
+ * A press for the run its view goes to (`LegState.pressedAhead`). `nth` counts the page's from 1, to tell the last.
+ * `atEnd` says it was made on the last step of a run that records no further, so it can only be for the new run.
+ */
+export type PressAhead = { readonly button: '⏵' | '⏭'; readonly nth: number; readonly atEnd?: boolean }
 
 /** `landing` is the listing that came for the recording awaited, and `rewinding` whether the step line says step 0. */
 type Hold<C> = {
@@ -238,8 +252,8 @@ export function resetLegs(
     const l = legOfKey(key)
     leg.playing = false
     leg.running = false
-    delete leg.runAfterMove
-    // On every leg, where `LinkPositions` knows only the one chosen: a view can still show another.
+    leg.pressedAhead.clear()
+    // On every leg, where `LinkPositions` knows only the runs its link has a step of.
     delete leg.pending
     leg.epoch = 0
     leg.total = null
@@ -272,6 +286,11 @@ export function isLegHeld(leg: LegState<unknown>): boolean {
   return leg.clifHold !== undefined || leg.asmHold !== undefined
 }
 
+/** Whether `⏭` waits in `slot`'s view, which shows `leg` (`LegState.pressedAhead`). */
+export function toEndAhead(leg: LegState<unknown>, slot: PaneSlot<Leg>): boolean {
+  return leg.pressedAhead.get(slot)?.button === '⏭'
+}
+
 /** Drop `leg`'s hold, if it has one. */
 export function clearLegHold(leg: LegState<unknown>): void {
   delete leg.clifHold
@@ -289,7 +308,6 @@ export function rewindLeg(leg: LegState<unknown>): void {
   leg.done = null
   clearLegHold(leg)
   leg.running = false
-  delete leg.runAfterMove
 }
 
 /**
@@ -341,6 +359,7 @@ export function freshLeg<K extends Leg>(_leg: K, bytes: number, status: LegAvail
     epoch: 0,
     gen: 0,
     running: false,
+    pressedAhead: new Map(),
     total: null,
     totalCapped: false,
   }
@@ -398,7 +417,7 @@ export type PaneView<T> = {
 }
 
 /**
- * One leg's `ControlState` — what a step control shows for it.
+ * One leg's `ControlState` — what a step control of `slot`'s view shows for it.
  *
  * **ONE FUNCTION BECAUSE THERE ARE TWO STEP CONTROLS** (Plan 7 part 2 spec §8): a view's own, and the one
  * bar. The bar drives a leg it reaches through the layout rather than through a slot it owns, so it cannot
@@ -409,7 +428,11 @@ export type PaneView<T> = {
  * shares it. That is exactly the subtlety a hand-copied second version would lose, and it is
  * why this is one function rather than two copies.
  */
-export function legControlState<K extends Leg>(client: SessionClient, leg: LegState<LegFrame[K]>): ControlState {
+export function legControlState<K extends Leg>(
+  client: SessionClient,
+  leg: LegState<LegFrame[K]>,
+  slot: PaneSlot<K>,
+): ControlState {
   const awaitingRun = client.awaitingRun || (isLegHeld(leg) && leg.gen !== client.gen)
   return controlState({
     available: leg.status.available,
@@ -426,7 +449,7 @@ export function legControlState<K extends Leg>(client: SessionClient, leg: LegSt
     pending: awaitingRun ? null : (leg.pending ?? null),
     rewinding: legRewinding(leg),
     stepOwed: leg.hist.stepOwed,
-    running: leg.running || leg.runAfterMove !== undefined,
+    running: leg.running || toEndAhead(leg, slot),
     total: leg.total,
     totalCapped: leg.totalCapped,
   })
@@ -503,6 +526,6 @@ export class PaneSlot<K extends Leg> {
    * wrong LEG KIND is a type error, which is `K` doing the only work it can do here.
    */
   render(session: Session, pane: PaneView<LegFrame[K]>, leg: LegState<LegFrame[K]>): void {
-    pane.render(leg.hist.current ?? null, legControlState(session.client, leg), leg.hist.previous ?? null)
+    pane.render(leg.hist.current ?? null, legControlState(session.client, leg, this), leg.hist.previous ?? null)
   }
 }

@@ -36,8 +36,9 @@ import type { ViewLegs } from './view-legs'
 
 /**
  * Views `draw()` seeds from the session, and removes, when it next draws them on the page: those a compile reached
- * while they were off the page, which `storeAndSetProgram` adds, and every CLIF view when a CLIF listing lands. Over
- * every program leg's views, so a view is put in without a cast and seeded because it is in the set, whatever its leg.
+ * while they were off the page, which `storeAndSetProgram` and, for every TM view, `setLegPrograms` add, every CLIF
+ * view when a CLIF listing lands, and every view on a run when its `leg-ready` does. Over every program leg's views, so
+ * a view is put in without a cast and seeded because it is in the set, whatever its leg.
  */
 export type UnseenViews = WeakSet<PaneView<LegFrame[keyof LegProgram]>>
 
@@ -96,8 +97,8 @@ export function createReplies(deps: {
   links: LinkWiring
   trees: LambdaTrees
   /**
-   * `UnseenViews`' set. Optional: a caller that never hides a view and has none a `clif-listing` could leave unseen
-   * (every direct test of this module) needs none, and gets a set nothing reads.
+   * `UnseenViews`' set. Optional: a caller that hides no view and hears no `leg-ready` and no listing, each of which
+   * leaves its views to the seed, needs none, and gets a set nothing reads.
    */
   unseen?: UnseenViews
   draw: () => void
@@ -124,18 +125,18 @@ export function createReplies(deps: {
    */
   clif?: { loaded(state: 'loading' | 'ready' | 'failed'): void }
   /**
-   * The page's asm state beside the program's legs: each target's package load, and the key of the run chosen for the
-   * asm views, `null` while there is none to hold a listing for across a recompile. **A VIEW MAY STILL SHOW ANOTHER**,
-   * the run it waits to leave, while its pickers name the one chosen.
+   * The page's asm state beside the program's legs: each target's package load, and the runs that the asm views on
+   * screen are to show, none while there is no such view to hold a listing for across a recompile. **A VIEW MAY STILL
+   * SHOW ANOTHER**, the run it waits to leave.
    */
   asm?: {
     loaded(target: McTarget, state: ClifLoad, error: string | null): void
-    wanted?: () => LegKey | null
+    wanted?: () => ReadonlySet<LegKey>
   }
   /**
    * The program's LLVM IR (`llvm-ir.ts`'s `LlvmIr`): each `compiled`'s generation and whether its rxm leg can run, or 0
-   * for a program that no longer compiles, where the worker's `pkg-llvm` load stands, and each `llvm` answer, which
-   * every llvm view is told, or the module it holds until one comes. Optional, for `clif`'s reason.
+   * for a program that no longer compiles, where the worker's `pkg-llvm` load stands, and each `llvm` answer, which the
+   * llvm views of its own run are told, or the module they hold until one comes. Optional, for `clif`'s reason.
    */
   llvm?: {
     compiled(gen: number, rxmRuns: ReadonlyMap<LegKey, boolean>): void
@@ -172,13 +173,16 @@ export function createReplies(deps: {
   } = deps
 
   /**
-   * Tell every llvm view on the page what the store now shows for its slot's `rxmKey`, or nothing; one off the page
-   * goes in `unseen`, and `draw()`'s seed tells it, as `storeAndSetProgram` leaves a view off the page.
+   * Tell every llvm view on the page, or `key`'s alone, what the store now shows for its slot's `rxmKey`, or nothing;
+   * one off the page goes in `unseen`, and `draw()`'s seed tells it, as `storeAndSetProgram` leaves a view off the
+   * page. **A MODULE IS TOLD TO ITS OWN RUN'S VIEWS ALONE**: told again that it has none, a view drops its pin.
    */
-  const tellLlvm = (): void => {
+  const tellLlvm = (key?: LegKey): void => {
     if (llvm === undefined) return
     for (const p of panes.of('llvm')) {
-      const answer = llvm.shown(p.slot.rxmKey ?? DEFAULT_RXM_KEY)
+      const rxmKey = p.slot.rxmKey ?? DEFAULT_RXM_KEY
+      if (key !== undefined && rxmKey !== key) continue
+      const answer = llvm.shown(rxmKey)
       if (p.host.isConnected) (p.pane as LlvmPane).setAnswer(answer)
       else unseen.add(p.pane)
     }
@@ -201,9 +205,9 @@ export function createReplies(deps: {
     session.programs.set(key, compiled)
     for (const p of panes.of(leg)) {
       if (p.slot.key !== key) continue
-      // **A VIEW OFF THE PAGE IS NOT TOLD NOW** (Plan 7 part 4 spec §5.5): the session keeps what it was told,
+      // **A VIEW OFF THE PAGE IS NOT TOLD THE NEW PROGRAM NOW** (Plan 7 part 4 spec §5.5): the session keeps it,
       // above, and `draw()` seeds the view from it when its tab is next shown. Building a hidden view's δ table
-      // on every compile is the cost this skips.
+      // on every compile is the cost this skips. `setLegPrograms` empties a TM one, which builds nothing.
       if (!p.host.isConnected) {
         unseen.add(p.pane)
         continue
@@ -234,8 +238,8 @@ export function createReplies(deps: {
 
   /**
    * Give every leg the page holds its program out of `compiled`, or none for `null`; those in `hold` keep theirs. **THE
-   * VIEWS OF A LEG THE COMPILE DID NOT ASK FOR ARE LEFT TO `draw()`'S SEED**: they go to another leg before it
-   * (`view-legs.ts`), and emptied here they would lose their scroll and a control's focus on the way.
+   * VIEWS ON THE PAGE OF A LEG THE COMPILE DID NOT ASK FOR ARE LEFT TO `draw()`'S SEED**: they go to another leg before
+   * it (`view-legs.ts`), and emptied here they would lose their scroll and a control's focus on the way.
    */
   const setLegPrograms = (
     compiled: Pick<Extract<RunReply, { kind: 'compiled' }>, 'programs' | 'statuses'> | null,
@@ -249,6 +253,14 @@ export function createReplies(deps: {
         continue
       }
       setLegProgram(leg, key, (compiled?.programs[key] ?? null) as LegProgram[typeof leg] | null)
+    }
+    // A TM VIEW OFF THE PAGE LETS ITS OLD MACHINE GO: `draw()`'s seed tells the view its program before it is next
+    // drawn, so nothing would read that machine, and a unary or binary one can be most of the page's heap. A parked
+    // view can be on a run the session has dropped, which no key above reaches.
+    for (const p of panes.of('tm')) {
+      if (p.host.isConnected) continue
+      seedTm(p.pane as TmPane, null)
+      unseen.add(p.pane)
     }
   }
 
@@ -359,7 +371,7 @@ export function createReplies(deps: {
     emptyRing(leg)
     leg.done = null
     clearLegHold(leg)
-    delete leg.runAfterMove
+    leg.pressedAhead.clear()
   }
 
   /**
@@ -454,7 +466,7 @@ export function createReplies(deps: {
         draw()
         return
       case 'compiled': {
-        const hold = recompileHoldLegs(session, reply.statuses, asm?.wanted?.() !== null)
+        const hold = recompileHoldLegs(session, reply.statuses, asm?.wanted?.().size !== 0)
         resetLegs(legs, new Map(Object.entries(reply.statuses)), '', hold)
         // TM AND RXM ALONE: compile runs their machines, and the reset left λ's and clif's `null`.
         for (const [key, l] of legs) {
@@ -490,12 +502,11 @@ export function createReplies(deps: {
         tellLlvm()
         linkWiring.setIndex(reply.linkIndex === null ? null : new LinkIndex(reply.linkIndex))
         // `setLink.of(null)` HERE TOO, NOT ONLY `setDecline`. `linkMark` clears its own decoration when
-        // the text is edited, which covers the ordinary typing path — but an encoding chosen in a TM view (`main.ts`'s
-        // `chooseEncoding`) calls `schedule` with NO document edit at all, so a `compiled` reply from
-        // switching encodings can land with the `.linked` mark still painted from the PREVIOUS compile's
-        // index. `link` is already cleared above; this is what makes the source pane agree. Combined
-        // into one dispatch with `setDecline` so the two decorations never appear half-updated for a
-        // frame.
+        // the text is edited, which covers the ordinary typing path — but a program put in over the same text at other
+        // flags or another currying (`main.ts`'s `replaceProgram`) compiles with NO change of text, so its `compiled`
+        // reply can land with the `.linked` mark still painted from the PREVIOUS compile's index. `link` is already
+        // cleared above; this is what makes the source pane agree. Combined into one dispatch with `setDecline` so the
+        // two decorations never appear half-updated for a frame.
         view().dispatch({ effects: [setDecline.of(reply.declinedSpan), setLink.of(null)] })
         draw()
         return
@@ -512,7 +523,10 @@ export function createReplies(deps: {
         leg.total = reply.status.total_steps
         leg.totalCapped = reply.capped
         if (reply.first !== null) seedFirst(reply.key, reply.first, reply.gen)
-        setLegProgram(reply.leg, reply.key, reply.program)
+        // LEFT TO `draw()`'S SEED, for `showClif`'s reason: a view put back can be on the run before it answers. An
+        // llvm view, whose rows are its rxm run's, had none to mark for a pin until this owner column.
+        storeAndSetProgram(reply.leg, reply.key, reply.program, (pane) => unseen.add(pane))
+        for (const p of panes.of('llvm')) if (p.slot.rxmKey === reply.key) unseen.add(p.pane)
         if (reply.leg === 'rxm') linkWiring.index?.setRxmOwner(reply.key, reply.owner)
         else linkWiring.index?.setTmOwner(reply.key, reply.owner)
         draw()
@@ -576,7 +590,7 @@ export function createReplies(deps: {
         if (!legs.has(reply.key)) return
         if (reply.rxmOwner !== undefined) linkWiring.index?.setRxmOwner(reply.key, reply.rxmOwner)
         llvm?.answered(reply)
-        tellLlvm()
+        tellLlvm(reply.key)
         draw()
         return
       // ANOTHER GENERATION'S NEVER GETS HERE (`SessionClient` drops it). ONE OF ANOTHER EPOCH IS DROPPED: it answers a
@@ -585,7 +599,7 @@ export function createReplies(deps: {
         if (!legs.has(reply.key)) return
         const leg = session.leg<'clif'>(reply.key)
         if (reply.epoch !== leg.epoch) return
-        if (reply.listing !== null && reply.rxmOwner !== undefined) {
+        if (reply.rxmOwner !== undefined) {
           const rxmKey = rxmKeyOf(reply.key)
           if (rxmKey !== null) linkWiring.index?.setRxmOwner(rxmKey, reply.rxmOwner)
         }
@@ -612,11 +626,11 @@ export function createReplies(deps: {
       }
       case 'asm-load': {
         asm?.loaded(reply.target, reply.state, reply.error ?? null)
-        const chosen = asm?.wanted?.() ?? null
         if (reply.state === 'failed') {
+          const wanted = asm?.wanted?.() ?? new Set<LegKey>()
           for (const key of legs.keys()) {
-            // A run about to be left keeps what its views show: the failure is not of the one they name.
-            if (asmTargetOfKey(key) !== reply.target || (chosen !== null && key !== chosen)) continue
+            // A run that every view of it is to leave keeps what they show: the failure is not of one they are to show.
+            if (asmTargetOfKey(key) !== reply.target || (wanted.size > 0 && !wanted.has(key))) continue
             const leg = session.leg<'asm'>(key)
             // So that the Retry notice replaces what the target's views show, and the readout drops its rows.
             if (leg.asmHold !== undefined || session.programOf<'asm'>(key) !== null) {
@@ -628,11 +642,7 @@ export function createReplies(deps: {
             dropPart(key)
           }
         }
-        for (const p of panes.of('asm')) {
-          if (asmTargetOfKey(chosen ?? p.slot.key) !== reply.target) continue
-          if (!p.host.isConnected) unseen.add(p.pane)
-          else (p.pane as AsmPane).setLoad(reply.state, reply.error ?? null)
-        }
+        // Each asm view reads how the load of its own target stands as it is drawn.
         draw()
         return
       }
@@ -640,7 +650,7 @@ export function createReplies(deps: {
         if (!legs.has(reply.key)) return
         const leg = session.leg<'asm'>(reply.key)
         if (reply.epoch !== leg.epoch) return
-        if (reply.listing !== null && reply.rxmOwner !== undefined) {
+        if (reply.rxmOwner !== undefined) {
           const rxmKey = rxmKeyOf(reply.key)
           if (rxmKey !== null) linkWiring.index?.setRxmOwner(rxmKey, reply.rxmOwner)
         }

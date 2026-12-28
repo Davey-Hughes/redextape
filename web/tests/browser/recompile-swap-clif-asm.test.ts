@@ -5,6 +5,7 @@ import { ASM_COPY } from '../../src/asm-view'
 import type { McTarget, RunReply } from '../../src/protocol'
 import { CASE_MS, FACT, LIST_DECLINED } from './asm-fixture'
 import {
+  chooseTarget,
   compile,
   frame,
   frames,
@@ -54,10 +55,6 @@ const back = (pane: HTMLElement) =>
   pane.querySelector<HTMLButtonElement>('.controls button[aria-label="one step back"]') as HTMLButtonElement
 const forward = (pane: HTMLElement) =>
   pane.querySelector<HTMLButtonElement>('.controls button[aria-label="one step forward"]') as HTMLButtonElement
-const targetRadio = (target: McTarget) =>
-  asm().querySelector<HTMLButtonElement>(
-    `.asm-pickers [role="radiogroup"][aria-label="target"] [data-value="${target}"]`,
-  ) as HTMLButtonElement
 
 type ClifSample = {
   readonly rowCount: string
@@ -375,7 +372,7 @@ describe('recompile-hold browser swaps for clif and asm', () => {
   it(
     'swaps arm64 asm listing cleanly with zero Loading machine code…, empty rows, or step controls flashing in',
     async () => {
-      await userEvent.click(targetRadio('arm64'))
+      await chooseTarget('arm64', { wait: false })
       await until(
         () =>
           asm().querySelector('p.asm-notice')?.textContent === ASM_COPY.arm64Notice &&
@@ -437,7 +434,7 @@ describe('recompile-hold browser swaps for clif and asm', () => {
       })
 
       // Switch back to x86-64 on valid program, then clear held x86-64 asm and clif on syntax error.
-      await userEvent.click(targetRadio('x86-64'))
+      await chooseTarget('x86-64', { wait: false })
       await compile(view, FACT)
       await settledReady()
       expect(readClif().rows).toBeGreaterThan(0)

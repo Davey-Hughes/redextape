@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
 import { decodeLink, LINK_PREFIX } from '../../src/share-link'
+import { acceptsLine } from '../../src/view-flags'
 
 /**
  * **THE INFLATE IS HANDED ITS INPUT A KILOBYTE AT A TIME, AS ITS OUTPUT IS READ** — `share-link.ts`'s
@@ -45,7 +46,9 @@ it('refuses a link inflating to 64 MiB having handed the inflate under 16 KiB of
   }
   globalThis.DecompressionStream = Counted as unknown as typeof DecompressionStream
   try {
-    expect(await decodeLink(`${LINK_PREFIX}${base64url(bomb)}`, ['unary'], [])).toEqual({ kind: 'unreadable' })
+    expect(await decodeLink(`${LINK_PREFIX}${base64url(bomb)}`, ['unary'], [], acceptsLine)).toEqual({
+      kind: 'unreadable',
+    })
   } finally {
     globalThis.DecompressionStream = Real
   }

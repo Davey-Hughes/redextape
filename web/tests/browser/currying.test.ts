@@ -4,8 +4,8 @@ import { page, userEvent } from 'vitest/browser'
 import { n } from '../../src/format'
 import { PROGRAM_STORAGE_KEY } from '../../src/program-store'
 import { EXTEND_STEPS } from '../../src/protocol'
-import { encodeLink } from '../../src/share-link'
 import { serializeWorkspace } from '../../src/workspace'
+import { linkBeforeFlags } from '../link-before-flags'
 import { STEP_CAP } from './capped-steps'
 import { capSessionWorkers, compiledAs, hearSessionWorkers, requestsOf } from './clif-fixture'
 import { CAPPED_MS, example, messagesIn, mount, pickExample, redo, runsTo, undo } from './examples-fixture'
@@ -18,6 +18,8 @@ import {
   frames,
   host,
   inNormalMode,
+  linkAt,
+  linkStatus,
   menuOf,
   moreOf,
   noticeText,
@@ -28,6 +30,7 @@ import {
   shareButton,
   shareLinkField,
   shareMenu,
+  sourceLinked,
   sourcePane,
   stateIdle,
   stepOfLine,
@@ -185,6 +188,21 @@ describe('the source view’s functions setting', () => {
     expect(lsp.told).toHaveLength(told)
   })
 
+  /**
+   * The text stays as it is, and what the construct was known by in the program before means nothing in the new one.
+   */
+  it('clears the link mark, though the text it is on is the same', async () => {
+    await pickExample('fact', 'redextape_ml')
+    await runsTo('24')
+    linkAt(view, text(view).indexOf('*'))
+    expect(sourceLinked(), 'precondition: a construct is pinned').toMatch(/^n \* fact/)
+    const compiled = lastCompile()
+    await choose('all-at-once')
+    await until(() => lastCompile() !== compiled && stateIdle(), 'the compile the choice asks for')
+    expect(text(view)).toBe(example('fact', 'redextape_ml').text)
+    expect([sourceLinked(), linkStatus()]).toEqual([null, ''])
+  })
+
   it('withdraws a pick’s undo, which would put back the program as it ran', async () => {
     await pickExample('fact', 'redextape_ml')
     expect(undoButton(), 'precondition: the pick offers its undo').not.toBeNull()
@@ -194,7 +212,7 @@ describe('the source view’s functions setting', () => {
   })
 
   it('withdraws a link’s undo too', async () => {
-    location.hash = await encodeLink({
+    location.hash = await linkBeforeFlags({
       program: R1,
       language: 'redextape_ml',
       encoding: 'unary',
@@ -246,7 +264,7 @@ describe('the diagnostics of an rxML program', () => {
     // OR ONE STILL ON ITS WAY WOULD BE TAKEN FOR AN ANSWER TO THE LINK.
     await until(() => answers(before).length >= 2, 'the server’s answers to the pick and to the mode')
     const from = lsp.published.length
-    location.hash = await encodeLink({
+    location.hash = await linkBeforeFlags({
       program: R1,
       language: 'redextape_ml',
       encoding: 'unary',
@@ -275,7 +293,7 @@ describe('the program’s mode', () => {
   it('is kept by a link that opens its program alone', async () => {
     await pickExample('fact')
     await runsTo('24')
-    location.hash = await encodeLink({
+    location.hash = await linkBeforeFlags({
       program: example('map-fold', 'redextape_ml').text,
       language: 'redextape_ml',
       currying: 'all-at-once',
@@ -300,7 +318,7 @@ describe('the program’s mode', () => {
   it('is not taken from a link to a program in another language', async () => {
     await pickExample('sum-to')
     await runsTo('15')
-    location.hash = await encodeLink({
+    location.hash = await linkBeforeFlags({
       program: example('fact').text,
       language: 'redextape',
       currying: 'all-at-once',

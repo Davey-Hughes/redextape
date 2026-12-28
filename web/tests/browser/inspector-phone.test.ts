@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
 import { DIVIDER_PX } from '../../src/layout-view'
+import { acceptsLine } from '../../src/view-flags'
 import { parseWorkspace } from '../../src/workspace'
 import { hosts, inspector, noticeText, queryEl, SHELL, stepBar, until, views, workspaceMenu } from './harness'
 
@@ -38,7 +39,7 @@ const header = () => queryEl('#inspector .panel-header')
 const body = () => queryEl('#inspector .inspector-body')
 const toggle = () => queryEl('#inspector .panel-toggle') as HTMLButtonElement
 const isOpen = () => toggle().getAttribute('aria-expanded') === 'true'
-const stored = () => parseWorkspace(localStorage.getItem(LAYOUT_STORAGE_KEY))
+const stored = () => parseWorkspace(localStorage.getItem(LAYOUT_STORAGE_KEY), acceptsLine)
 /** `main`'s minimum height, as the page resolves it. */
 const minimum = () => Number.parseFloat(getComputedStyle(main()).minHeight)
 const name = (el: Element) => `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ''}.${[...el.classList].join('.')}`

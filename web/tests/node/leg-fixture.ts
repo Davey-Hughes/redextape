@@ -16,6 +16,7 @@ export function legState<T>(available: boolean, budgetBytes: number): LegState<T
     epoch: 0,
     gen: 0,
     running: false,
+    pressedAhead: new Map(),
     total: null,
     totalCapped: false,
   }

@@ -4,7 +4,7 @@ import { type HeadOf, headsOf } from './head-report'
 import { focusIsDrawn, setFocus } from './highlight'
 import type { LambdaPane } from './lambda-pane'
 import type { LambdaTrees, TreeFor } from './lambda-trees'
-import { type Focus, isCoincident, type Link, runningFocus, sourceNodeOwner } from './link'
+import { type Focus, isCoincident, type Link, runningFocus, sourceNodeOwner, staysPut } from './link'
 import type { LambdaLinkState } from './link-status'
 import type { LinkWiring } from './link-wiring'
 import { isLinkedLeg, LINKED, type LinkedLeg, perLinkedLeg } from './linked-legs'
@@ -68,8 +68,8 @@ export function createDraw(deps: {
   entries: () => readonly ResultEntry[]
   /**
    * The run of `leg` the results line has of its own, which the link line reads a construct's instructions or states by
-   * while the tree on screen holds no view of one. **AS THE LAST COMPILE ANSWERED NAMED IT**: until the next is
-   * answered, the link index knows no other, and the line would say that the construct emits nothing.
+   * while the tree on screen holds no view of one. **THE LAST ONE WITH SOMETHING TO SAY**: the link index knows nothing
+   * of a run still to be answered, and the line would say that the construct emits nothing.
    */
   resultsKey: (leg: 'rxm' | 'tm') => LegKey
   /**
@@ -193,8 +193,8 @@ export function createDraw(deps: {
       const kind = p.kind
       const linked = isLinkedLeg(kind) ? kind : null
       const machine = linked === null ? null : LINKED[linked].pane(p)
-      // A VIEW THAT MISSED WHAT THE VIEWS WERE TOLD, off the page when it came or a CLIF view when a listing landed,
-      // is seeded from what the session kept: because it is in `unseen`, whatever its leg, so `SEED` reaches every leg
+      // A VIEW NOT TOLD ITS PROGRAM, off the page when it came, or on it as its listing landed or its run answered, is
+      // seeded from what the session kept: because it is in `unseen`, whatever its leg, so `SEED` reaches every leg
       // with a program here.
       const seeded = unseen.has(p.pane)
       if (seeded) {
@@ -217,15 +217,15 @@ export function createDraw(deps: {
         machine.setResult(resultMarked(program(), p.slot.key, leg, ended), tmEncodingOfKey(p.slot.key) === BINARY)
       }
       p.slot.render(session, p.pane, leg)
-      // **THE SEED DROPPED THE PIN AND ITS SCROLL, AND BOTH ARE GIVEN BACK AFTER THE VIEW'S RENDER.** The view missed
-      // the compile or the listing, so its seed's `setProgram` dropped the pin it held and any link row still waiting
-      // in its grid — rightly, since it had turned `link-wiring.ts`'s fan-out into rows of the content it held before
-      // the seed. The pin is resolved here against `linkWiring.index`, the index this frame's pin is current against,
-      // so a view shown frames later still gets the right rows.
+      // **THE SEED DROPPED THE PIN AND ITS SCROLL, AND BOTH ARE GIVEN BACK AFTER THE VIEW'S RENDER.** Its `setProgram`
+      // dropped the pin the view held and any link row still waiting in its grid — rightly, since the view had turned
+      // `link-wiring.ts`'s fan-out into rows of the content it held before the seed, if any. The pin is resolved here
+      // against `linkWiring.index`, the index this frame's pin is current against, so a view shown frames later still
+      // gets the right rows.
       //
-      // `scrollTo` IS THE FAN-OUT'S, `origin` AGAINST THIS VIEW'S KIND: a pin made in the source or in another kind's
-      // view scrolls the view to it, held until the run moves, as it does a view that saw the compile and is shown
-      // after the link (`VirtualGrid.scrollToRow`); a pin made in a view of this kind only paints, as it does there.
+      // `scrollTo` IS THE FAN-OUT'S (`staysPut`): a pin made in the source, in another kind's view or in another run
+      // scrolls the view to it, held until the run moves, as it does a view that saw the compile and is shown after the
+      // link (`VirtualGrid.scrollToRow`); a pin made in this view, or in its run, only paints, as it does there.
       //
       // **AFTER `render`, NOT BEFORE IT.** The seed's `setProgram` nulled the view's frame, so a scroll written before
       // `render` would be held against a `null` frame, and `render`'s own draw of this tick's frame would release it
@@ -237,9 +237,10 @@ export function createDraw(deps: {
           ? linkWiring.index.linkFor(linkWiring.link.node, rxmKey !== null ? { rxmKey } : { tmKey: slotKey })
           : null
       if (seeded && machine !== null && linked !== null) {
+        const pin = linkWiring.link
         machine.setLink(
-          seededPin === null ? [] : LINKED[linked].rows(seededPin, linkWiring.link, targetKey),
-          linkWiring.link !== null && linkWiring.link.origin !== linked,
+          seededPin === null ? [] : LINKED[linked].rows(seededPin, pin, targetKey),
+          pin !== null && !staysPut(pin, p),
         )
       }
       // WHICH LAYOUT GESTURES THIS PANE OFFERS — driven from here because they are facts about something OTHER than
@@ -281,6 +282,10 @@ export function createDraw(deps: {
       const entry = panes.active(leg, watched)
       const rxmKey = entry !== undefined ? entry.slot.rxmKey : leg === 'tm' ? null : statusRxmKey
       const slotKey = entry !== undefined ? entry.slot.key : leg === 'tm' ? statusTmKey : statusRxmKey
+      // NOTHING IS KNOWN OF A RUN THAT HAS NOT ANSWERED, and the line is not to say then that the construct emits
+      // nothing. **ASKED OF THE INDEX, NOT OF THE RUN'S LEG**: a clif or an asm view brings what its rxm run owns, and
+      // the page may hold no leg for that run. A run refused has answered, and owns nothing.
+      if (!linkWiring.index.knows(rxmKey ?? slotKey)) return true
       const legLink =
         (rxmKey !== null && rxmKey === statusRxmKey) || (leg === 'tm' && slotKey === statusTmKey)
           ? l

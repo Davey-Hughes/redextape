@@ -6,8 +6,9 @@ import { defaultClifKey } from '../../src/flag-keys'
 import { n } from '../../src/format'
 import type { LayoutNode } from '../../src/layout'
 import type { Listing } from '../../src/protocol'
-import { encodeLink, type Positions, type SharePayload } from '../../src/share-link'
+import type { Positions } from '../../src/share-link'
 import { defaultWorkspace, serializeWorkspace } from '../../src/workspace'
+import { type LinkBeforeFlags, linkBeforeFlags } from '../link-before-flags'
 import {
   clifChunks,
   clifFilled,
@@ -19,10 +20,12 @@ import {
   viewRequestsOf,
 } from './clif-fixture'
 import {
+  chooseListing,
   everyFrame,
   frames,
   framesOfCompile,
   host,
+  listingShown,
   newestIn,
   noticeText,
   PREFIX,
@@ -71,8 +74,6 @@ afterAll(() => ear.restore())
 afterEach(() => ear.release())
 
 const clif = () => host('clif-0') as HTMLElement
-const choice = (listing: Listing) =>
-  clif().querySelector<HTMLButtonElement>(`.view-actions [role="radiogroup"] button[data-value="${listing}"]`)
 
 /** Put `text` in the editor and wait for its compile. */
 async function program(text: string): Promise<void> {
@@ -174,7 +175,7 @@ async function switchTo(
   await frames()
   const before = seen(pane, placed, line)
   const pressed = ear.heard.length
-  await userEvent.click(choice(to) as HTMLButtonElement)
+  await chooseListing(to, { wait: false })
   await until(
     () => viewRequestsOf(ear.heard.slice(pressed), 'clif').some((r) => r.kind === 'ensure-leg'),
     'the clif request the press posts',
@@ -228,7 +229,7 @@ const TREE: LayoutNode = {
 }
 
 /** A link to `program` in `TREE`, with `positions`, run in `listing`. */
-const linkTo = (program: string, positions: Positions, listing: Listing = 'as-built'): SharePayload => ({
+const linkTo = (program: string, positions: Positions, listing: Listing = 'as-built'): LinkBeforeFlags => ({
   program,
   language: 'redextape',
   encoding: 'binary',
@@ -238,8 +239,8 @@ const linkTo = (program: string, positions: Positions, listing: Listing = 'as-bu
 })
 
 /** Paste `link` into the open page, a `hashchange`, and wait until the open is said. */
-async function open(link: SharePayload): Promise<void> {
-  location.hash = await encodeLink(link)
+async function open(link: LinkBeforeFlags): Promise<void> {
+  location.hash = await linkBeforeFlags(link)
   await until(() => location.hash === '' && noticeText() === 'opened a shared link', 'the open')
 }
 
@@ -253,7 +254,7 @@ const isLoadingFrame = (s: Record<string, string>) =>
  * every frame from just before the press until the chosen listing's recording has stopped. Gives what each frame
  * showed, in order, a run of the same once, asserting zero empty/`Loading clif…`/`not run` frames throughout.
  */
-async function chooseInCompile(to: Listing, link: SharePayload, press: 'in flight' | 'after compiled') {
+async function chooseInCompile(to: Listing, link: LinkBeforeFlags, press: 'in flight' | 'after compiled') {
   const pane = clif()
   const mark = ear.heard.length
   ear.hold()
@@ -272,7 +273,7 @@ async function chooseInCompile(to: Listing, link: SharePayload, press: 'in fligh
     expect(isLoadingFrame(before), 'precondition: the old listing stays held after compiled').toBe(false)
     expect(before.line, 'precondition: the held step line says recompiling').toContain('— recompiling')
   }
-  await userEvent.click(choice(to) as HTMLButtonElement)
+  await chooseListing(to, { wait: false })
   for (let i = 0; i < 3; i++) await frames()
   const heard = ear.heard.slice(mark)
   if (press === 'in flight') expect(repliesOf(heard, 'compiled'), 'precondition: the run is in flight').toEqual([])
@@ -310,7 +311,7 @@ async function chooseInCompile(to: Listing, link: SharePayload, press: 'in fligh
 
 describe('a listing switch', () => {
   it('goes from as built to optimized in one frame', async () => {
-    expect(choice('as-built')?.getAttribute('aria-checked'), 'precondition: the view shows as built').toBe('true')
+    expect(listingShown(), 'precondition: the view shows as built').toBe('as-built')
     await switchTo('optimized', true)
   })
 

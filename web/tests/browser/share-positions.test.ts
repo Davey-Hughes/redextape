@@ -4,8 +4,9 @@ import { page, userEvent } from 'vitest/browser'
 import { EXAMPLES } from '../../src/examples'
 import { LAMBDA_KEY } from '../../src/flag-keys'
 import { n } from '../../src/format'
-import { encodeLink, type Positions } from '../../src/share-link'
+import type { Positions } from '../../src/share-link'
 import { serializeWorkspace } from '../../src/workspace'
+import { linkBeforeFlags } from '../link-before-flags'
 import {
   fourViewWorkspace,
   frames,
@@ -117,7 +118,7 @@ async function open(program: string, positions: Positions, encoding = 'binary'):
     runs: posted.filter((m) => m.kind === 'run' && m.key === LAMBDA_KEY).length,
     extends: posted.filter((m) => m.kind === 'extend' && m.key === LAMBDA_KEY).length,
   }
-  const fragment = await encodeLink({
+  const fragment = await linkBeforeFlags({
     program,
     language: 'redextape',
     encoding,

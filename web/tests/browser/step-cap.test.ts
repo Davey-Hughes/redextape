@@ -4,8 +4,8 @@ import { page, userEvent } from 'vitest/browser'
 import { DEFAULT_RXM_KEY, defaultTmKey, LAMBDA_KEY, legOfKey } from '../../src/flag-keys'
 import { n } from '../../src/format'
 import { EXTEND_STEPS, LEG_FRAME_BYTES } from '../../src/protocol'
-import { encodeLink } from '../../src/share-link'
 import { serializeWorkspace } from '../../src/workspace'
+import { linkBeforeFlags } from '../link-before-flags'
 import { STEP_CAP as CAP, capStopLine, EXAMPLE } from './capped-steps'
 import {
   capSessionWorkers,
@@ -19,6 +19,7 @@ import {
 import {
   alphaOf,
   chooseEncoding,
+  chooseListing,
   controlName,
   firstFills,
   fourViewWorkspace,
@@ -26,6 +27,7 @@ import {
   framesOfCompile,
   HIGH_MARK,
   host,
+  listingShown,
   newestIn,
   noticeText,
   pressable,
@@ -79,9 +81,9 @@ const lineOf = (leaf = TM) => ({
 })
 /** The TM line and its continue button at a cap stop at `step`. */
 const capStop = (step: number) => ({ line: capStopLine(step), continue: 'continue' })
-/** The clif view's listing choice that is not the one shown. */
-const otherListing = () =>
-  pane(CLIF).querySelector('.view-actions [role="radiogroup"] button[aria-checked="false"]') as HTMLButtonElement
+/** Choose the listing the clif view does not show. */
+const chooseOther = () =>
+  chooseListing(listingShown(CLIF) === 'as-built' ? 'optimized' : 'as-built', { leaf: CLIF, wait: false })
 /** The `head`, `run` and `stop` requests in `heard` for the clif leg, by kind, in order. */
 const clifPosts = (heard: readonly Heard[]): string[] =>
   heard.flatMap((h) =>
@@ -250,7 +252,7 @@ describe('the step cap, on the capped worker', () => {
    */
   it("a link's TM step past the cap stops at the cap stop and says it is past the step cap", async () => {
     const wanted = 3 * CAP
-    location.hash = await encodeLink({
+    location.hash = await linkBeforeFlags({
       program: EXAMPLE,
       language: 'redextape',
       encoding: 'binary',
@@ -464,7 +466,7 @@ describe('the step cap, on the capped worker', () => {
       await showClif()
       hearing.hold()
       const pressed = hearing.heard.length
-      await userEvent.click(otherListing())
+      await chooseOther()
       await until(
         () => viewRequestsOf(hearing.heard.slice(pressed), 'clif').some((r) => r.kind === 'ensure-leg'),
         'the clif request the choice posts',
@@ -515,7 +517,7 @@ describe('the step cap, on the capped worker', () => {
       })
       hearing.hold()
       const pressed = hearing.heard.length
-      await userEvent.click(otherListing())
+      await chooseOther()
       await until(
         () => viewRequestsOf(hearing.heard.slice(pressed), 'clif').some((r) => r.kind === 'ensure-leg'),
         'the clif request the choice posts',

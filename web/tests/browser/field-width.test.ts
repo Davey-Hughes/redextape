@@ -6,8 +6,8 @@ import { contrastRatio } from '../../src/contrast'
 import { STEP_PAUSE_MS } from '../../src/field-width'
 import { SYMBOLIC } from '../../src/flag-keys'
 import { SessionClient } from '../../src/session-client'
-import { encodeLink } from '../../src/share-link'
 import { STYLE_IDS } from '../../src/skin'
+import { linkBeforeFlags } from '../link-before-flags'
 import { chromiumOnly } from './engine'
 import {
   chooseEncoding,
@@ -25,6 +25,7 @@ import {
   settled,
   splitSame,
   stateIdle,
+  stepTextOf,
   tmLeaves,
   tmPane,
   tmState,
@@ -32,17 +33,18 @@ import {
   tmStepText,
   undoButton,
   until,
-  widthBox,
+  viewMenu,
+  widthBox as widthBoxOf,
   widthShown,
 } from './harness'
 
 /**
  * **THE WIDTH BOX: EMPTY FOR AUTO, OR A FIELD WIDTH PINNED FROM `fieldWidths()`** (the TM width design, decisions 1 to
- * 3, 17, 19, 24, 27 and 29). It sits at the end of a TM view's header bar, before `⋯`, each TM view of the program has
- * one, and every one shows and sets the program's one width, recompiling as an encoding chosen in `⋯` does. A pinned
- * run that overflows keeps its TM, which halts in `overflow`, and its value says so at that width. Driven by real
- * gestures, because a synthetic event is not one. The page opens on the program `setup.ts` stores, under `unary`. ONE
- * MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
+ * 3, 17, 19 and 29). It is in a TM view's `⋯`, under the encoding, and shows and sets the width on that view's flags
+ * line, which runs that view alone again and compiles nothing. A pinned run that overflows keeps its TM, which halts in
+ * `overflow`, and its value says so at that width. Driven by real gestures, because a synthetic event is not one. The
+ * page opens on the program `setup.ts` stores, under `unary`. ONE MOUNT FOR THE FILE, for the reason `app.test.ts`
+ * gives.
  */
 
 /** `9 + 9` as `Nat` under binary: 18 outgrows a 4-cell field, which holds up to 15, and auto fits it at 8. */
@@ -58,6 +60,20 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 let view: EditorView
 
+/** `leaf`'s width box, which its machine must have. */
+const widthBox = (leaf = 'tm-0'): HTMLInputElement => {
+  const box = widthBoxOf(leaf)
+  if (box === null) throw new Error(`the machine of ${leaf} has no width`)
+  return box
+}
+/** `leaf`'s `⋯`, opened with the pointer where it is shut: a press of an open menu's button shuts it. */
+async function opened(leaf = 'tm-0'): Promise<HTMLElement> {
+  const menu = viewMenu(paneOrThrow(leaf))
+  if (!menu.matches(':popover-open')) await userEvent.click(moreOf(paneOrThrow(leaf)))
+  await until(() => menu.matches(':popover-open'), 'the TM view’s menu to open')
+  return menu
+}
+
 beforeAll(async () => {
   await page.viewport(1280, 800)
   document.body.innerHTML = SHELL
@@ -67,6 +83,7 @@ beforeAll(async () => {
 
 afterEach(() => {
   vi.restoreAllMocks()
+  for (const menu of document.querySelectorAll<HTMLElement>('.view-menu:popover-open')) menu.hidePopover()
 })
 
 /** `src` in the editor under `encoding`, both put there by the gestures a user makes, compiled. */
@@ -75,29 +92,23 @@ async function under(encoding: string, src: string): Promise<void> {
   await settled(view, src)
 }
 
-/**
- * Enter `value` in `leaf`'s width box, and wait for the compile it starts. **THE ENTRY CLAIMS A GENERATION AT ONCE**,
- * and that is what is checked: a short run can end before the page is read, and without a compile the wait would return
- * on the previous run.
- */
+/** Enter `value` in `leaf`'s width box, and wait for the run it starts. */
 async function choose(value: string, leaf = 'tm-0'): Promise<void> {
-  const supersede = vi.spyOn(SessionClient.prototype, 'supersede')
-  const before = supersede.mock.calls.length
-  await enterWidth(value, leaf)
+  await enterWidth(value, { leaf })
   expect(widthShown(leaf)).toBe(value)
-  expect(supersede.mock.calls.length, `entering ${value} starts a compile`).toBeGreaterThan(before)
-  await until(stateIdle, `the compile at width ${value}`)
 }
 
-/** `SUM` under binary at `width`, compiled, and the compiles from here on counted. */
+/** Every run asked of the worker from here on, each by one `ensureLeg`. */
+const runsAsked = () => vi.spyOn(SessionClient.prototype, 'ensureLeg').mockClear()
+
+/** `SUM` under binary at `width`, run, and the runs asked for from here on counted. */
 async function at(width: string) {
   await under('binary', SUM)
   if (widthShown() !== width) await choose(width)
-  return {
-    supersede: vi.spyOn(SessionClient.prototype, 'supersede').mockClear(),
-    request: vi.spyOn(SessionClient.prototype, 'request'),
-  }
+  return { runs: runsAsked() }
 }
+/** The results line's TM run, once the page has gone to one that reads as `run`. */
+const tmRuns = (run: RegExp) => until(() => stateIdle() && run.test(tmSegment()), `the run that reads as ${run}`)
 
 /** The up or the down half of `leaf`'s width box's own arrows. */
 const arrow = (half: 'up' | 'down', leaf = 'tm-0') =>
@@ -162,37 +173,21 @@ async function axBox(
 
 /** Select the box's text with the keyboard, after a click in it, and type `text` over it. */
 async function typeOver(text: string): Promise<void> {
+  await opened()
   await userEvent.click(widthBox())
   await userEvent.keyboard(`{Control>}a{/Control}${text}`)
 }
 
 describe('the width box', () => {
-  it('sits on the view’s bar on the title’s row, after the strip and right before ⋯, named by its visible word, in the speed select’s chrome', async () => {
-    const header = bar()
+  it('sits in ⋯ on one row with its word, which names it, in the speed select’s chrome', async () => {
+    const menu = await opened()
     const box = widthBox()
-    const title = header.querySelector(':scope > .view-title-heading') as HTMLElement
-    const speed = header.querySelector('.controls select.speed') as HTMLSelectElement
-    const actions = header.querySelector(':scope > .view-actions') as HTMLElement
-    const more = actions.querySelector('button.view-more') as HTMLElement
-    // THE PRECONDITIONS: the bar holds the title, the strip's last box and `⋯`, which the box is placed between.
-    expect(isShown(title) && isShown(speed) && isShown(more), 'precondition: the title, speed and ⋯ are drawn').toBe(
-      true,
-    )
-    expect(isShown(header.querySelector('.controls .extend') as Element), 'precondition: no continue button').toBe(
-      false,
-    )
-
-    // ON THE TITLE'S ROW, AFTER THE STRIP AND RIGHT BEFORE `⋯`, AT THE GAP `⋯` KEEPS BEFORE `✕`, INSIDE THE BAR.
+    const speed = bar().querySelector('.controls select.speed') as HTMLSelectElement
+    expect(isShown(speed), 'precondition: the speed select is drawn').toBe(true)
+    expect(bar().querySelector(':scope > .view-actions > .field-width'), 'not on the bar').toBeNull()
     const centre = (r: DOMRect) => (r.top + r.bottom) / 2
-    expect(Math.abs(centre(rect(box)) - centre(rect(title))), 'on the title’s row').toBeLessThanOrEqual(1)
-    expect(rect(box).left, 'after the speed select').toBeGreaterThan(rect(speed).right)
-    const gap = rect(more).left - rect(box).right
-    const actionsGap = Number.parseFloat(getComputedStyle(actions).columnGap)
-    expect(Math.abs(gap - actionsGap), `${gap}px before ⋯, the actions’ ${actionsGap}px`).toBeLessThanOrEqual(0.5)
-    const controls = [...header.querySelectorAll<HTMLElement>('button, select, input')].filter(isShown)
-    expect(controls[controls.indexOf(box) + 1], '⋯ is the next control').toBe(more)
-    expect(rect(box).top).toBeGreaterThanOrEqual(rect(header).top)
-    expect(rect(box).bottom).toBeLessThanOrEqual(rect(header).bottom)
+    expect(rect(box).left).toBeGreaterThan(rect(menu).left)
+    expect(rect(box).right).toBeLessThan(rect(menu).right)
 
     // ITS WORD IS ON SCREEN, BEFORE IT ON ITS LINE, AND IS ITS NAME.
     const label = box.closest('label') as HTMLLabelElement
@@ -206,11 +201,10 @@ describe('the width box', () => {
     const named = await page.getByRole('spinbutton', { name: 'width', exact: true }).elements()
     expect(named, 'the box is the spin button named “width”').toContain(box)
 
-    // THE SPEED SELECT'S CHROME, THE PAGE'S TEXT COLOUR, AND A WORD AS DIM AS THE STATUS LINE UNDER THE BAR.
+    // THE SPEED SELECT'S CHROME, THE PAGE'S TEXT COLOUR, AND A WORD AS DIM AS THE STATUS LINE, IN THE BOX'S SIZE.
     const [ours, action] = [box, speed].map((el) => getComputedStyle(el))
     for (const property of [
       'font-family',
-      'font-size',
       'border-top-width',
       'border-top-style',
       'border-top-color',
@@ -219,9 +213,7 @@ describe('the width box', () => {
     ]) {
       expect.soft(ours?.getPropertyValue(property), property).toBe(action?.getPropertyValue(property))
     }
-    // AS TALL AS THE SPEED SELECT, in each engine.
-    const taller = rect(speed).height - rect(box).height
-    expect(Math.abs(taller), `the speed select is ${taller}px taller`).toBeLessThanOrEqual(0.5)
+    expect(ours?.fontSize).toBe(getComputedStyle(label).fontSize)
     expect(ours?.color).toBe(getComputedStyle(document.body).color)
     const dim = getComputedStyle(tmPane().querySelector('.tm-status') as Element).color
     expect(getComputedStyle(label).color).toBe(dim)
@@ -259,6 +251,7 @@ describe('the width box', () => {
    * left of ours, where an arrow of the browser's would take some of it (the placement case above).
    */
   it('draws its own up and down arrows inside its border at its end, each half its height, and none of the browser’s', async () => {
+    await opened()
     const box = widthBox()
     const b = rect(box)
     const border = Number.parseFloat(getComputedStyle(box).borderTopWidth)
@@ -315,23 +308,29 @@ describe('the width box', () => {
     const steps = /· ([\d,]+) transitions ·/.exec(tmSegment())?.[1]
     expect(steps, `the run’s length in ${tmSegment()}`).toBeDefined()
     // THE RUN'S RESULT, WHICH COMES ONCE EVERY LEG HAS RECORDED: the line reads the run's length from its build on.
-    await until(stateIdle, 'the TM recording to reach the halt')
+    await tmRuns(/ · width 4 \(pinned\)$/)
     await userEvent.click(toNewest())
     await until(() => tmStepText().startsWith(`step ${steps} of ${steps}`), `the TM view at step ${steps}`)
     expect(tmState()).toMatch(/\boverflow\b/)
     expect(tmStatus()).toContain('width 4')
   })
 
-  /** The encoding choice's case in `app.test.ts`, for the width box: a recompile with no edit to clear the mark. */
-  it('recompiles with no document change, and clears the source’s link mark', async () => {
+  /**
+   * No compile answers it, which would clear the mark: the construct is the program's, and every other view keeps it.
+   */
+  it('compiles nothing, and keeps the source’s link mark', async () => {
     await under('binary', 'let x = 40; x + 2')
-    linkAt(view, 'let x = 40; x + 2'.indexOf('x + 2'))
-    expect(document.querySelector('.cm-editor .linked'), 'precondition: a link mark').not.toBeNull()
-    const doc = view.state.doc
+    linkAt(view, 'let x = 40; x + 2'.indexOf('+'))
+    const marked = () => [...document.querySelectorAll('.cm-editor .linked')].map((el) => el.textContent).join('')
+    expect(marked(), 'precondition: a link mark').toBe('x + 2')
+    const others = ['lambda-0', 'rxm-0'].map(stepTextOf)
+    const supersede = vi.spyOn(SessionClient.prototype, 'supersede')
+    const runs = runsAsked()
     await choose(widthShown() === '16' ? '32' : '16')
-    expect(view.state.doc, 'the same document').toBe(doc)
     expect(tmSegment()).toMatch(new RegExp(`· width ${widthShown()} \\(pinned\\)$`))
-    expect(document.querySelector('.cm-editor .linked')).toBeNull()
+    expect([supersede.mock.calls.length, runs.mock.calls.length], 'compiles, and runs asked for').toEqual([0, 1])
+    expect(marked()).toBe('x + 2')
+    expect(['lambda-0', 'rxm-0'].map(stepTextOf), 'the other views where they were').toEqual(others)
   })
 
   /** **A PICK'S UNDO GOES AT A WIDTH CHOSEN**, as at an encoding chosen (`examples-menu.test.ts`). */
@@ -345,59 +344,49 @@ describe('the width box', () => {
     expect(noticeText()).toBe('')
   })
 
-  /**
-   * **ONE WIDTH FOR THE PROGRAM, HOWEVER MANY VIEWS SHOW IT**: an entry in a second TM view is what the first one
-   * shows, and it recompiles once, not once per view. A second compile is a second `supersede`, which the debounce
-   * would fold into one post, so the count is of `supersede`.
-   */
-  it('entered in one of two TM views, shows in both and recompiles once', async () => {
+  /** **EACH TM VIEW HAS A WIDTH OF ITS OWN**, and a view split from one starts at that one's. */
+  it('entered in one of two TM views, is that view’s alone and runs it alone', async () => {
     await under('binary', SUM)
     if (widthShown() !== 'auto') await choose('auto')
     const before = new Set(tmLeaves())
     splitSame('tm-0', 'row')
     await until(() => tmLeaves().length === before.size + 1, 'a second TM view')
     const second = tmLeaves().find((leaf) => !before.has(leaf)) as string
-    await until(() => widthBox(second) !== null, 'the second view’s width box')
-    expect(widthShown(second), 'a new view shows the program’s width').toBe('auto')
+    await until(() => widthBoxOf(second) !== null, 'the second view’s width box')
+    expect(widthShown(second), 'a new view starts at the width it was split at').toBe('auto')
 
-    const supersede = vi.spyOn(SessionClient.prototype, 'supersede').mockClear()
-    const request = vi.spyOn(SessionClient.prototype, 'request')
+    const runs = runsAsked()
+    const step = stepTextOf('tm-0')
     await choose('4', second)
-    expect(widthShown('tm-0'), 'the first view shows the entry').toBe('4')
-    expect(supersede, 'one compile').toHaveBeenCalledTimes(1)
-    expect(askedWidths(request)).toEqual([4])
-    expect(tmSegment()).toMatch(/· width 4 \(pinned\)$/)
-
-    // AND BACK FROM THE FIRST VIEW TO THE SECOND.
-    await choose('auto', 'tm-0')
-    expect(widthShown(second)).toBe('auto')
-    expect(tmSegment()).toMatch(AUTO_AT_8)
+    expect([widthShown('tm-0'), widthShown(second)]).toEqual(['auto', '4'])
+    expect(askedWidths(runs)).toEqual([4])
+    expect(segments().filter((s) => s.startsWith('TM'))).toEqual([
+      expect.stringMatching(/ · width 8$/),
+      expect.stringMatching(/ · width 4 \(pinned\)$/),
+    ])
+    expect(stepTextOf('tm-0'), 'the first view where it was').toBe(step)
+    await userEvent.click(paneOrThrow(second).querySelector('.view-close') as HTMLElement)
+    await until(() => tmLeaves().length === 1, 'one TM view')
   })
 
-  /** A symbolic machine's cells hold whole numbers, so it has no width to set; the program keeps its own meanwhile. */
-  it('is in no TM view under symbolic, and back in each with its width under binary', async () => {
-    const { request } = await at('16')
-    if (tmLeaves().length === 1) splitSame('tm-0', 'row')
-    await until(() => tmLeaves().length === 2, 'two TM views')
-    const boxes = () => tmLeaves().map((leaf) => (isShown(widthBox(leaf)) ? widthShown(leaf) : 'none'))
-    expect(boxes(), 'precondition: a box in each').toEqual(['16', '16'])
+  /** A symbolic machine's cells hold whole numbers, so it has no width to set, and its view's flags hold none. */
+  it('is not there under symbolic, and back at auto under binary', async () => {
+    const { runs } = await at('16')
     await chooseEncoding(SYMBOLIC)
-    await until(stateIdle, 'the compile under symbolic')
-    expect(boxes()).toEqual(['none', 'none'])
+    expect(widthBoxOf()).toBeNull()
     expect(tmSegment(), 'a run no width pins').toMatch(/^TM 18 · [\d,]+ transitions$/)
     await chooseEncoding('binary')
-    await until(stateIdle, 'the compile under binary')
-    expect(boxes()).toEqual(['16', '16'])
-    expect(askedWidths(request)).toEqual([null, 16])
+    expect(widthShown()).toBe('auto')
+    expect(askedWidths(runs)).toEqual([null, null])
   })
 
   /** An open that leaves the focus where it is, unlike a whole link's, over a box still holding an entry. */
-  it('hands the focus to ⋯ and drops its entry when a link opens a symbolic program under it', async () => {
+  it('hands the focus on in ⋯ and drops its entry when a link opens a symbolic program under it', async () => {
     await at('auto')
     await typeOver('8')
     expect(document.activeElement, 'precondition: the focus in the box').toBe(widthBox())
     const program = 'let y = 10; y + 5'
-    location.hash = await encodeLink({
+    location.hash = await linkBeforeFlags({
       program,
       language: 'redextape',
       encoding: SYMBOLIC,
@@ -405,43 +394,27 @@ describe('the width box', () => {
       positions: {},
     })
     await until(() => view.state.doc.toString() === program && stateIdle(), 'the link’s compile')
-    expect(isShown(widthBox()), 'precondition: no box').toBe(false)
-    expect(document.activeElement).toBe(moreOf(tmPane()))
+    expect(widthBoxOf(), 'precondition: no box').toBeNull()
+    expect(viewMenu(tmPane()).contains(document.activeElement)).toBe(true)
     await chooseEncoding('binary')
-    await until(stateIdle, 'the compile under binary')
     expect(widthShown(), 'the link’s width').toBe('auto')
   })
 
-  /**
-   * **REACHED FROM THE KEYBOARD, IN THE BAR'S VISUAL ORDER**: Tab from the title passes the step buttons and the speed
-   * select, then reaches the box, then `⋯` and `✕`.
-   */
-  it('is the Tab stop after the speed select and before ⋯, named and described', async () => {
+  it('is the Tab stop after the encodings in ⋯, named and described', async () => {
     await under('binary', SUM)
-    const title = bar().querySelector('button.view-title') as HTMLButtonElement
-    const speed = bar().querySelector('.controls select.speed') as HTMLSelectElement
-    const more = bar().querySelector('button.view-more') as HTMLButtonElement
-    const close = bar().querySelector('button.view-close') as HTMLButtonElement
-    expect(isShown(title) && isShown(close), 'precondition: the title and ✕ are drawn').toBe(true)
-
-    title.focus()
-    const stops: Element[] = []
-    for (let i = 0; i < 20 && document.activeElement !== close; i++) {
-      await userEvent.tab()
-      stops.push(document.activeElement as Element)
-    }
-    const at = stops.indexOf(widthBox())
-    expect(stops.slice(at - 1, at + 3), 'speed, width, ⋯, ✕').toEqual([speed, widthBox(), more, close])
-    for (const el of stops.slice(0, at)) {
-      expect(el.closest('.controls'), `${el.getAttribute('aria-label')} is in the strip`).not.toBeNull()
-    }
+    const menu = await opened()
+    const last = menu.querySelector('[role="group"][aria-label="encoding"] button:last-of-type') as HTMLButtonElement
+    last.focus()
+    await userEvent.tab()
+    expect(document.activeElement).toBe(widthBox())
+    await userEvent.tab()
+    expect(document.activeElement).toBe(menu.querySelector('button.tapes-follow'))
     await userEvent.tab({ shift: true })
-    await userEvent.tab({ shift: true })
-    expect(document.activeElement, 'Shift+Tab back from ✕ past ⋯').toBe(widthBox())
-    // THE VISIBLE WORD IS THE NAME; WHAT IT SETS, AND THAT EVERY TM VIEW SHARES IT, IS SAID ONLY TO A SCREEN READER.
+    // THE VISIBLE WORD IS THE NAME; WHAT IT SETS, AND FOR WHICH VIEW, IS SAID ONLY TO A SCREEN READER.
+    expect(document.activeElement).toBe(widthBox())
     expect(document.activeElement).toHaveAccessibleName('width')
     expect(document.activeElement).toHaveAccessibleDescription(
-      'tape field width in cells for the program’s TM, shared by every TM view; empty for auto',
+      'tape field width in cells for this view’s TM; empty for auto',
     )
   })
 
@@ -454,10 +427,13 @@ describe('the width box', () => {
   it('tells a screen reader in Chromium that empty is auto, and its width when set, in Chromium’s own accessibility node', async (ctx) => {
     chromiumOnly(ctx, 'the accessibility node is read by CDP, which only Chromium has')
     await at('auto')
+    // OPEN, as a reader meets it: a box in a closed popover has no node.
+    await opened()
     const auto = await axBox()
     expect([auto.role, auto.name], 'precondition: the box’s node').toEqual(['spinbutton', 'width'])
     expect(auto.description, 'at auto').toMatch(/; empty for auto$/)
     await choose('13')
+    await opened()
     const set = await axBox()
     expect([set.valuetext, set.description], 'at 13').toEqual(['13', auto.description])
     await choose('auto')
@@ -468,51 +444,45 @@ describe('the width box', () => {
  * **AN ENTRY APPLIES ON ENTER OR ON LEAVING THE BOX, A STEP AFTER A PAUSE, AND NOTHING ELSE APPLIES** (the TM width
  * design, decision 29).
  */
-const askedWidths = (request: { readonly mock: { readonly calls: readonly unknown[][] } }): (number | null)[] =>
-  request.mock.calls.map((c) => {
-    const legs = c[2] as readonly { readonly view: string; readonly flags: string }[]
-    const flags = legs.find((w) => w.view === 'tm')?.flags ?? ''
-    const m = /--field-width\s+(\d+)/.exec(flags)
+const askedWidths = (runs: { readonly mock: { readonly calls: readonly unknown[][] } }): (number | null)[] =>
+  runs.mock.calls.map(([want]) => {
+    const m = /--field-width\s+(\d+)/.exec((want as { readonly flags: string }).flags)
     return m === null ? null : Number(m[1])
   })
 
 describe('the width box under real input', () => {
   it('runs nothing while 13 is typed, then on Enter runs once at 13, and the strip says it is pinned', async () => {
-    const { supersede, request } = await at('auto')
+    const { runs } = await at('auto')
     await typeOver('13')
     expect(widthBox().value, 'precondition: the box holds the entry').toBe('13')
     await pause(STEP_PAUSE_MS + 200)
-    expect(supersede, 'typing runs nothing').toHaveBeenCalledTimes(0)
+    expect(runs, 'typing runs nothing').toHaveBeenCalledTimes(0)
     await userEvent.keyboard('{Enter}')
-    expect(supersede, 'Enter starts a compile').toHaveBeenCalledTimes(1)
-    await until(stateIdle, 'the compile at width 13')
-    expect(supersede, 'one compile').toHaveBeenCalledTimes(1)
-    expect(askedWidths(request)).toEqual([13])
-    expect(tmSegment()).toMatch(/· width 13 \(pinned\)$/)
+    await tmRuns(/· width 13 \(pinned\)$/)
+    expect(askedWidths(runs)).toEqual([13])
     expect(widthShown()).toBe('13')
   })
 
   it('cleared, runs at auto on Enter, and on leaving the box', async () => {
-    const { supersede } = await at('16')
+    const { runs } = await at('16')
     await choose('auto')
     expect(tmSegment()).toMatch(AUTO_AT_8)
     expect(widthBox().getAttribute('aria-valuetext')).toBe('auto')
     await choose('16')
-    supersede.mockClear()
+    runs.mockClear()
     await typeOver('{Backspace}')
     expect(widthBox().value, 'precondition: the box is cleared').toBe('')
-    expect(supersede, 'clearing runs nothing').toHaveBeenCalledTimes(0)
+    expect(runs, 'clearing runs nothing').toHaveBeenCalledTimes(0)
     await userEvent.tab()
-    expect(supersede, 'leaving the box starts a compile').toHaveBeenCalledTimes(1)
-    await until(stateIdle, 'the compile at auto')
+    expect(runs, 'leaving the box runs').toHaveBeenCalledTimes(1)
+    await tmRuns(AUTO_AT_8)
     expect(widthShown()).toBe('auto')
-    expect(tmSegment()).toMatch(AUTO_AT_8)
   })
 
   it.each(['0', '65', '7.5', 'ten', 'abc', '1a3'])(
     'puts back its width for %s, on Enter and on leaving the box, and runs nothing',
     async (entry) => {
-      const { supersede } = await at('16')
+      const { runs } = await at('16')
       for (const leave of ['{Enter}', '{Tab}']) {
         await typeOver(entry)
         const box = widthBox()
@@ -521,26 +491,26 @@ describe('the width box under real input', () => {
         expect(box.value, `after ${leave}`).toBe('16')
       }
       await pause(STEP_PAUSE_MS + 200)
-      expect(supersede, 'nothing runs').toHaveBeenCalledTimes(0)
+      expect(runs, 'nothing runs').toHaveBeenCalledTimes(0)
       expect(tmSegment()).toMatch(/· width 16 \(pinned\)$/)
     },
   )
 
   /** **EACH ENTRY IS JUDGED ON THE TEXT THE BOX HOLDS WHEN IT APPLIES**: a refused letter typed before is gone with its text. */
   it('runs at a width typed over text it would refuse', async () => {
-    const { request } = await at('9')
+    const { runs } = await at('9')
     await typeOver('1x')
     await typeOver('16')
     expect(widthBox().value, 'precondition: the box holds 16').toBe('16')
     await userEvent.keyboard('{Enter}')
-    await until(() => request.mock.calls.length > 0 && stateIdle(), 'the compile at 16')
-    expect(askedWidths(request)).toEqual([16])
-    expect(tmSegment()).toMatch(/· width 16 \(pinned\)$/)
+    await tmRuns(/· width 16 \(pinned\)$/)
+    expect(askedWidths(runs)).toEqual([16])
   })
 
   /** **↑/↓ WITH CTRL, ALT OR META LEAVE THE BOX AS IT IS**: never a step past the plain order (decision 32). */
   it('is not stepped by ↑ or ↓ held with Ctrl, Alt or Meta, and runs nothing on leaving', async () => {
-    const { supersede } = await at('auto')
+    const { runs } = await at('auto')
+    await opened()
     await userEvent.click(widthBox())
     for (const key of ['Control', 'Alt', 'Meta']) {
       for (const arrow of ['ArrowDown', 'ArrowUp']) {
@@ -550,7 +520,7 @@ describe('the width box under real input', () => {
     }
     await userEvent.tab()
     await pause(STEP_PAUSE_MS + 200)
-    expect(supersede, 'nothing runs').toHaveBeenCalledTimes(0)
+    expect(runs, 'nothing runs').toHaveBeenCalledTimes(0)
     expect(tmSegment()).toMatch(AUTO_AT_8)
   })
 
@@ -569,7 +539,8 @@ describe('the width box under real input', () => {
   })
 
   it('steps ↓ from 2 to 1 and on to auto, which ↓ keeps and ↑ leaves for 1, and runs once at auto after the pause', async () => {
-    const { supersede, request } = await at('2')
+    const { runs } = await at('2')
+    await opened()
     await userEvent.click(widthBox())
     await userEvent.keyboard('{ArrowDown}')
     expect(widthBox().value, '↓ from 2').toBe('1')
@@ -581,26 +552,28 @@ describe('the width box under real input', () => {
     expect(widthBox().value, '↑ from that auto').toBe('1')
     await userEvent.keyboard('{ArrowDown}')
     expect(widthShown(), '↓ from 1 again').toBe('auto')
-    expect(supersede, 'not at once').toHaveBeenCalledTimes(0)
-    await until(() => supersede.mock.calls.length > 0 && stateIdle(), 'the compile after the pause')
+    expect(runs, 'not at once').toHaveBeenCalledTimes(0)
+    await until(() => runs.mock.calls.length > 0, 'the run after the pause')
     await pause(STEP_PAUSE_MS + 200)
-    expect(askedWidths(request)).toEqual([null])
-    expect(tmSegment()).toMatch(AUTO_AT_8)
+    expect(askedWidths(runs)).toEqual([null])
+    await tmRuns(AUTO_AT_8)
   })
 
   it('steps to auto from 1 when its down arrow is pressed, as ↓ does', async () => {
-    const { request } = await at('1')
+    const { runs } = await at('1')
+    await opened()
     await userEvent.click(arrow('down'))
     expect(widthShown(), 'the down arrow from 1').toBe('auto')
     expect(document.activeElement, 'the press puts the focus in the box').toBe(widthBox())
-    await until(() => request.mock.calls.length > 0 && stateIdle(), 'the compile after the pause')
-    expect(askedWidths(request)).toEqual([null])
-    expect(tmSegment()).toMatch(AUTO_AT_8)
+    await until(() => runs.mock.calls.length > 0, 'the run after the pause')
+    expect(askedWidths(runs)).toEqual([null])
+    await tmRuns(AUTO_AT_8)
   })
 
   it('keeps auto on ↓ from auto, steps ↑ from auto to 1 though auto fitted 8, ↓ from 1 to auto, and runs nothing', async () => {
-    const { supersede } = await at('auto')
+    const { runs } = await at('auto')
     expect(tmSegment(), 'precondition: auto fits 8').toMatch(AUTO_AT_8)
+    await opened()
     await userEvent.click(widthBox())
     await userEvent.keyboard('{ArrowDown}')
     expect([widthShown(), widthBox().getAttribute('aria-valuetext')], '↓ from auto').toEqual(['auto', 'auto'])
@@ -609,14 +582,15 @@ describe('the width box under real input', () => {
     await userEvent.keyboard('{ArrowDown}')
     expect([widthShown(), widthBox().getAttribute('aria-valuetext')], '↓ from 1').toEqual(['auto', 'auto'])
     await pause(STEP_PAUSE_MS + 200)
-    expect(supersede, 'back at the program’s auto, nothing runs').toHaveBeenCalledTimes(0)
+    expect(runs, 'back at the view’s auto, nothing runs').toHaveBeenCalledTimes(0)
     expect(tmSegment()).toMatch(AUTO_AT_8)
   })
 
   it('keeps auto when its down arrow is pressed at auto, and steps to 1 and on with its up arrow, as ↑/↓ do, the focus in the box', async () => {
-    const { supersede, request } = await at('auto')
+    const { runs } = await at('auto')
     ;(document.activeElement as HTMLElement | null)?.blur()
     expect(document.activeElement, 'precondition: the focus is not in the box').not.toBe(widthBox())
+    await opened()
     await userEvent.click(arrow('down'))
     expect(widthShown(), 'the down arrow from auto').toBe('auto')
     expect(document.activeElement, 'the press puts the focus in the box').toBe(widthBox())
@@ -625,29 +599,30 @@ describe('the width box under real input', () => {
     await userEvent.click(arrow('up'))
     expect(widthBox().value, 'the up arrow from 1').toBe('2')
     expect(document.activeElement, 'and keeps it there').toBe(widthBox())
-    expect(supersede, 'not at once').toHaveBeenCalledTimes(0)
-    await until(() => request.mock.calls.length > 0 && stateIdle(), 'the compile after the pause')
+    expect(runs, 'not at once').toHaveBeenCalledTimes(0)
+    await until(() => runs.mock.calls.length > 0, 'the run after the pause')
     await pause(STEP_PAUSE_MS + 200)
-    expect(askedWidths(request)).toEqual([2])
-    expect(tmSegment()).toMatch(/· width 2 \(pinned\)$/)
+    expect(askedWidths(runs)).toEqual([2])
+    await tmRuns(/· width 2 \(pinned\)$/)
   })
 
   it('runs once for three quick presses of its up arrow, at the third width on, the focus staying in the box', async () => {
-    const { supersede, request } = await at('9')
+    const { runs } = await at('9')
+    await opened()
     await userEvent.click(widthBox())
     for (let n = 0; n < 3; n++) await userEvent.click(arrow('up'))
     expect(widthBox().value).toBe('12')
     expect(document.activeElement, 'the presses leave the focus in the box').toBe(widthBox())
-    expect(supersede, 'nothing runs before the pause').toHaveBeenCalledTimes(0)
-    await until(() => supersede.mock.calls.length > 0 && stateIdle(), 'the compile after the pause')
+    expect(runs, 'nothing runs before the pause').toHaveBeenCalledTimes(0)
+    await until(() => runs.mock.calls.length > 0, 'the run after the pause')
     await pause(STEP_PAUSE_MS + 200)
-    expect(supersede, 'one compile').toHaveBeenCalledTimes(1)
-    expect(askedWidths(request)).toEqual([12])
+    expect(runs, 'one run').toHaveBeenCalledTimes(1)
+    expect(askedWidths(runs)).toEqual([12])
   })
 
   /**
-   * **A PLAYING RUN REDRAWS THE VIEW AT EVERY STEP**, and each redraw brings the box to the program's width: an entry
-   * being typed is not the program's width yet, and stays.
+   * **A PLAYING RUN REDRAWS THE VIEW AT EVERY STEP**, and each redraw brings the box to the view's width: an entry
+   * being typed is not that width yet, and stays.
    */
   it('keeps a width being typed while a playing run draws its frames', async () => {
     await at('16')
@@ -674,19 +649,20 @@ describe('the width box under real input', () => {
   })
 
   it('runs once for three quick presses of ↑, at the third width on', async () => {
-    const { supersede, request } = await at('9')
+    const { runs } = await at('9')
+    await opened()
     await userEvent.click(widthBox())
     await userEvent.keyboard('{ArrowUp}{ArrowUp}{ArrowUp}')
     expect(widthBox().value).toBe('12')
-    await until(() => supersede.mock.calls.length > 0 && stateIdle(), 'the compile after the pause')
+    await until(() => runs.mock.calls.length > 0, 'the run after the pause')
     await pause(STEP_PAUSE_MS + 200)
-    expect(supersede, 'one compile').toHaveBeenCalledTimes(1)
-    expect(askedWidths(request)).toEqual([12])
-    expect(tmSegment()).toMatch(/· width 12 \(pinned\)$/)
+    expect(runs, 'one run').toHaveBeenCalledTimes(1)
+    expect(askedWidths(runs)).toEqual([12])
+    await tmRuns(/· width 12 \(pinned\)$/)
   })
 
   it('puts back its width on Escape, after typing and after a step, and runs nothing then or on leaving', async () => {
-    const { supersede } = await at('16')
+    const { runs } = await at('16')
     await typeOver('20')
     await userEvent.keyboard('{Escape}')
     expect(widthBox().value, 'after typing').toBe('16')
@@ -696,18 +672,19 @@ describe('the width box under real input', () => {
     expect(widthBox().value, 'after a step').toBe('16')
     await userEvent.tab()
     await pause(STEP_PAUSE_MS + 200)
-    expect(supersede, 'nothing runs').toHaveBeenCalledTimes(0)
+    expect(runs, 'nothing runs').toHaveBeenCalledTimes(0)
   })
 
   it('is not changed by the wheel over it with the focus in it', async () => {
-    const { supersede } = await at('16')
+    const { runs } = await at('16')
+    await opened()
     await userEvent.click(widthBox())
     expect(document.activeElement, 'precondition: the focus').toBe(widthBox())
     await userEvent.wheel(widthBox(), { delta: { y: -100 } })
     await userEvent.wheel(widthBox(), { delta: { y: -100 } })
     expect(widthBox().value).toBe('16')
     await pause(STEP_PAUSE_MS + 200)
-    expect(supersede, 'nothing runs').toHaveBeenCalledTimes(0)
+    expect(runs, 'nothing runs').toHaveBeenCalledTimes(0)
   })
 
   /**
@@ -720,6 +697,7 @@ describe('the width box under real input', () => {
     await cdp().send('Emulation.setEmulatedMedia', { features: [{ name: 'forced-colors', value: 'active' }] })
     try {
       expect(matchMedia('(forced-colors: active)').matches, 'precondition: forced colours').toBe(true)
+      await opened()
       const gray = document.createElement('span')
       gray.style.color = 'GrayText'
       document.body.append(gray)
@@ -754,7 +732,7 @@ describe('the width box under real input', () => {
 
 /**
  * **ITS ARROWS STAND AT 3:1 OR MORE AGAINST WHAT IS BEHIND THE BOX** (decision 30), the floor for a control's parts,
- * in every style, light and dark. The box draws no background of its own, so behind it is its bar's.
+ * in every style, light and dark. The box draws no background of its own, so behind it is its menu's.
  */
 describe('the width box’s arrows in each style and theme', () => {
   it('stand at 3:1 or more against the box', async () => {

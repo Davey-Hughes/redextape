@@ -3,8 +3,8 @@
 // instead if the median `Within` span exceeded 60% of program length on MORE THAN ONE corpus program; it did not
 // trip (the `PLAN 5c CLOSES` entry of `docs/superpowers/plans/2026-07-19-redextape-roadmap.md` has the tables).
 // See `draw.ts`'s `createDraw` for the wiring and `style.css`'s `.is-focus-within` for the weaker treatment.
-import type { LegKey } from './flag-keys'
-import type { ViewKind } from './panes'
+import { type LegKey, rxmKeyOf } from './flag-keys'
+import type { LeafId, ViewKind } from './panes'
 import type { Cut, Owner, Span } from './types'
 import { ownerNode } from './types'
 
@@ -106,6 +106,11 @@ export class LinkIndex {
     this.#rxmOwners = new Map(Object.entries(rxmOwners))
     this.lambdaText = wire.lambdaText
     this.lambdaCut = wire.lambdaCut
+  }
+
+  /** Whether the run of `key`, an rxm or a TM run, has told what it owns, which is nothing where it was refused. */
+  knows(key: LegKey): boolean {
+    return this.#rxmOwners.has(key) || this.#tmOwners.has(key)
   }
 
   /** Replace or add the rxm instruction owner column for `rxmKey` and drop its cached inverted map. */
@@ -239,21 +244,41 @@ export type Focus = { node: number; claim: 'exact' | 'within' }
  * `Pin['origin']` less `InstrLeg` rather than spelling it a second time, so a pin from an instruction view cannot be
  * made without its `pc`. **A KIND, NOT A LEG**: an `llvm` view's pin is its own, though the view binds the rxm leg.
  *
+ * `leaf` AND `from` ARE THE VIEW'S WHOSE ROW WAS CLICKED (`Clicked`), absent on a click in the source or a λ view.
+ *
  * `pc` AND `rxmKey` ARE THE INSTRUCTION AND RXM PROGRAM A CLICK ON AN INSTRUCTION VIEW'S ROW NAMED. `pinAtInstr` is the
  * only code that writes them, so a `pc` is never matched against a view lowered under different flags.
  */
-export type Pin = { node: number; origin: 'source' | ViewKind; pc?: number; rxmKey?: LegKey }
+export type Pin = { node: number; origin: 'source' | ViewKind; pc?: number; rxmKey?: LegKey } & Partial<Clicked>
+
+/** The view a row was clicked in: its leaf, which still names it on another run, and the run it showed then. */
+export type Clicked = { readonly leaf: LeafId; readonly from: LegKey }
+
+/** Where a click was made: what a `Pin` says of its view, which a click that pins nothing has too. */
+export type Click = Pick<Pin, 'origin' | keyof Clicked>
+
+/**
+ * Whether `click` is not to scroll `view`: it shows the rows clicked in, which are not to move under the pointer, or it
+ * is the view clicked in, which its new flags are to show where its run stands. **BY THE KIND TOO**: an `llvm` view and
+ * an rxm one can be on one run, and each lists it in rows of its own.
+ */
+export const staysPut = (
+  click: Click,
+  view: { readonly id: LeafId; readonly kind: ViewKind; readonly slot: { readonly key: LegKey } },
+): boolean => click.origin === view.kind && (click.from === view.slot.key || click.leaf === view.id)
 
 /** The kinds of view whose rows are rxm instructions or name one, so whose pins carry its pc. */
 export type InstrLeg = Extract<ViewKind, 'rxm' | 'clif' | 'asm' | 'llvm'>
 
 /**
- * The pin a click on instruction `pc` under `rxmKey` makes, or `null` for an instruction with no owner: one `defunc`
- * minted, a missing `rxmKey`, or a `pc` outside the program.
+ * The pin a click on instruction `pc` in the view `clicked` makes, or `null` for an instruction with no owner: one
+ * `defunc` minted, a run of no rxm program the index has, or a `pc` outside the program.
  */
-export function pinAtInstr(index: LinkIndex, rxmKey: LegKey, pc: number, origin: Pin['origin']): Pin | null {
+export function pinAtInstr(index: LinkIndex, clicked: Clicked, pc: number, origin: InstrLeg): Pin | null {
+  const rxmKey = rxmKeyOf(clicked.from)
+  if (rxmKey === null) return null
   const node = index.nodeForInstr(rxmKey, pc)
-  return node === null ? null : { node, origin, pc, rxmKey }
+  return node === null ? null : { node, origin, ...clicked, pc, rxmKey }
 }
 
 /**

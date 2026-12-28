@@ -2,6 +2,7 @@ import type { EditorView } from '@codemirror/view'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
+import { acceptsLine } from '../../src/view-flags'
 import { parseWorkspace } from '../../src/workspace'
 import {
   drawn,
@@ -93,7 +94,7 @@ async function settled(what: string, tree: string, focused: string, before: Held
       expect(el.scrollTop, `${what}: the ${leaf} view, which took the focus`).toBe(Math.min(was.top, scrollRange(el)))
     }
   }
-  expect(parseWorkspace(storedLayoutText()), `${what}: the stored workspace does not parse`).not.toBeNull()
+  expect(parseWorkspace(storedLayoutText(), acceptsLine), `${what}: the stored workspace does not parse`).not.toBeNull()
 }
 
 /** The first view of `tree` that is not the source, or the source: where the focus goes when its view is hidden. */
@@ -260,6 +261,6 @@ describe.each([FIRST_LOAD, WIDE_FOUR])('on $name', (layout) => {
       )
       if (same) expect(el.scrollTop, `the drag reset the ${leaf} view, whose box did not change`).toBe(held.top)
     }
-    expect(parseWorkspace(storedLayoutText())).not.toBeNull()
+    expect(parseWorkspace(storedLayoutText(), acceptsLine)).not.toBeNull()
   })
 })

@@ -1,8 +1,9 @@
 import type { EditorView } from '@codemirror/view'
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_RXM_KEY, defaultTmKey, type LegKey, rxmKeyOf } from '../../src/flag-keys'
-import { type InstrLeg, LinkIndex } from '../../src/link'
+import { type Clicked, type InstrLeg, LinkIndex } from '../../src/link'
 import { createLinkWiring, type LinkWiring } from '../../src/link-wiring'
+import { LINKED } from '../../src/linked-legs'
 import type { PaneCollection, PaneEntry, ViewKind } from '../../src/panes'
 import { defaultLegKey } from '../../src/sessions'
 
@@ -15,6 +16,15 @@ const OWNERLESS = 'this instruction has no source construct'
 const STATES = [10, 11]
 const INSTRS = [20, 21]
 const TM_KEY = defaultTmKey('unary', null)
+/** A click in the view 'clicked' while it shows `from`'s run. */
+const clickedOn = (from: LegKey): Clicked => ({ leaf: 'clicked', from })
+/** An index in which `OWNED_PC` is the one row of each run that has an owner, a state of a TM's. */
+const OWNING = {
+  sourceSpan: () => null,
+  nodeForInstr: (_: LegKey, pc: number) => (pc === OWNED_PC ? NODE : null),
+  nodeForState: (_: LegKey, id: number) => (id === OWNED_PC ? NODE : null),
+  linkFor: () => ({ source: null, states: STATES, instrs: INSTRS }),
+}
 
 /**
  * A link wiring over the views given, none by default, whose index owns one instruction. `steps`, when given, collects
@@ -51,12 +61,19 @@ function wiring(views: Record<string, unknown[]> = {}, steps?: string[]) {
 
 describe('linkInstr', () => {
   it.each<InstrLeg>(['rxm', 'clif', 'asm', 'llvm'])(
-    'linkInstr pins the node, the pc, its origin %s and rxmKey, and counts one gesture',
+    'linkInstr pins the node, the pc, its origin %s, its view, that view’s run and rxmKey, and counts one gesture',
     (origin) => {
       const { links } = wiring()
       const before = links.gestures
-      links.linkInstr(OWNED_PC, origin, DEFAULT_RXM_KEY)
-      expect(links.link).toStrictEqual({ node: NODE, origin, pc: OWNED_PC, rxmKey: DEFAULT_RXM_KEY })
+      links.linkInstr(OWNED_PC, origin, clickedOn(DEFAULT_RXM_KEY))
+      expect(links.link).toStrictEqual({
+        node: NODE,
+        origin,
+        leaf: 'clicked',
+        from: DEFAULT_RXM_KEY,
+        pc: OWNED_PC,
+        rxmKey: DEFAULT_RXM_KEY,
+      })
       expect(links.gestures).toBe(before + 1)
     },
   )
@@ -64,7 +81,7 @@ describe('linkInstr', () => {
   it('a minted pc pins nothing, counts one gesture and says so until unpin', () => {
     const { links, line } = wiring()
     const before = links.gestures
-    links.linkInstr(MINTED_PC, 'rxm', DEFAULT_RXM_KEY)
+    links.linkInstr(MINTED_PC, 'rxm', clickedOn(DEFAULT_RXM_KEY))
     expect(links.link).toBeNull()
     expect(links.gestures).toBe(before + 1)
     expect(line()).toBe(OWNERLESS)
@@ -74,10 +91,10 @@ describe('linkInstr', () => {
 
   it('a row lowered from no instruction clears the pin, says nothing and counts one gesture', () => {
     const { links, line } = wiring()
-    links.linkInstr(OWNED_PC, 'rxm', DEFAULT_RXM_KEY)
-    expect(links.link).toStrictEqual({ node: NODE, origin: 'rxm', pc: OWNED_PC, rxmKey: DEFAULT_RXM_KEY })
+    links.linkInstr(OWNED_PC, 'rxm', clickedOn(DEFAULT_RXM_KEY))
+    expect(links.link?.node, 'precondition: pinned').toBe(NODE)
     const before = links.gestures
-    links.linkInstr(null, 'rxm', DEFAULT_RXM_KEY)
+    links.linkInstr(null, 'rxm', clickedOn(DEFAULT_RXM_KEY))
     expect(links.link).toBeNull()
     expect(line()).toBe('')
     expect(links.gestures).toBe(before + 1)
@@ -87,7 +104,7 @@ describe('linkInstr', () => {
     const { links } = wiring()
     links.clearLink()
     const before = links.gestures
-    links.linkInstr(OWNED_PC, 'rxm', DEFAULT_RXM_KEY)
+    links.linkInstr(OWNED_PC, 'rxm', clickedOn(DEFAULT_RXM_KEY))
     expect(links.link).toBeNull()
     expect(links.gestures).toBe(before)
   })
@@ -100,9 +117,22 @@ describe('setLinkTo', () => {
     expect(links.link).toStrictEqual({ node: NODE, origin: 'lambda' })
   })
 
+  it('names the view clicked and its run', () => {
+    const { links } = wiring()
+    links.setLinkTo(NODE, 'tm', clickedOn(TM_KEY))
+    expect(links.link).toStrictEqual({ node: NODE, origin: 'tm', leaf: 'clicked', from: TM_KEY })
+  })
+
+  it('takes no click in a TM view that does not name the view', () => {
+    const { links } = wiring()
+    // @ts-expect-error — the table clicked would scroll from under the pointer: nothing says which one it is.
+    links.setLinkTo(NODE, 'tm')
+    expect(links.link?.leaf).toBeUndefined()
+  })
+
   it('a TM state with no owner says nothing', () => {
     const { links, line } = wiring()
-    links.setLinkTo(null, 'tm')
+    links.setLinkTo(null, 'tm', clickedOn(TM_KEY))
     expect(links.link).toBeNull()
     expect(line()).toBe('')
   })
@@ -115,6 +145,7 @@ function wiringOverViews(steps?: string[]) {
     const own: [readonly number[], boolean][] = []
     calls[name] = own
     return {
+      id: name,
       kind,
       slot: {
         key: defaultLegKey(kind === 'llvm' ? 'rxm' : kind),
@@ -143,8 +174,18 @@ describe('the fan-out', () => {
   it.each<{ origin: string; click: (links: LinkWiring) => void; rxm: boolean; tm: boolean }>([
     { origin: 'source', click: (links) => links.setLinkTo(NODE, 'source'), rxm: true, tm: true },
     { origin: 'lambda', click: (links) => links.setLinkTo(NODE, 'lambda'), rxm: true, tm: true },
-    { origin: 'tm', click: (links) => links.setLinkTo(NODE, 'tm'), rxm: true, tm: false },
-    { origin: 'rxm', click: (links) => links.linkInstr(OWNED_PC, 'rxm', DEFAULT_RXM_KEY), rxm: false, tm: true },
+    {
+      origin: 'tm',
+      click: (links) => links.setLinkTo(NODE, 'tm', clickedOn(defaultLegKey('tm'))),
+      rxm: true,
+      tm: false,
+    },
+    {
+      origin: 'rxm',
+      click: (links) => links.linkInstr(OWNED_PC, 'rxm', clickedOn(DEFAULT_RXM_KEY)),
+      rxm: false,
+      tm: true,
+    },
   ])('gives each view its leg’s rows and scrolls it unless the click came from its leg: $origin', (c) => {
     const { links, taken } = wiringOverViews()
     c.click(links)
@@ -159,7 +200,7 @@ describe('the fan-out', () => {
   it('gives the rxm views a CLIF or asm row’s pc alone and the TM views its construct’s states, scrolling both', () => {
     for (const origin of ['clif', 'asm'] as const) {
       const { links, taken } = wiringOverViews()
-      links.linkInstr(OWNED_PC, origin, DEFAULT_RXM_KEY)
+      links.linkInstr(OWNED_PC, origin, clickedOn(DEFAULT_RXM_KEY))
       expect(taken()).toStrictEqual({
         rxm: [[[OWNED_PC], true]],
         'rxm split': [[[OWNED_PC], true]],
@@ -167,6 +208,32 @@ describe('the fan-out', () => {
         'tm split': [[STATES, true]],
       })
     }
+  })
+
+  it.each<{ kind: 'rxm' | 'tm' | 'clif'; own: LegKey; other: LegKey }>([
+    { kind: 'rxm', own: 'rxm:0', other: 'rxm:7ff' },
+    { kind: 'tm', own: 'tm:0:unary:auto', other: 'tm:0:binary:auto' },
+    { kind: 'clif', own: 'clif:0:none', other: 'clif:0:speed' },
+  ])('leaves a $kind view where it is only when both its kind and its run are the clicked view’s', (c) => {
+    const scrolled: string[] = []
+    const mk = (name: string, kind: ViewKind, key: LegKey) => ({
+      id: name,
+      kind,
+      slot: { key, rxmKey: rxmKeyOf(key) },
+      pane: { setLink: (_: unknown, scrollTo: boolean) => scrollTo && scrolled.push(name) },
+    })
+    const views = {
+      [c.kind]: [mk('clicked', c.kind, c.own), mk('beside it', c.kind, c.own), mk('other flags', c.kind, c.other)],
+      llvm: [mk('llvm', 'llvm', 'rxm:0')],
+    }
+    const { links } = wiring(views)
+    const click = (row: number | null) => LINKED[c.kind].click.link(links, row, clickedOn(c.own))
+    links.setIndex(OWNING as never)
+    click(OWNED_PC)
+    expect(links.link?.node, 'precondition: pinned').toBe(NODE)
+    expect(scrolled.splice(0)).toEqual(['other flags', 'llvm'])
+    click(null)
+    expect(scrolled, 'and at a click that clears the pin').toEqual(['other flags', 'llvm'])
   })
 
   it('fanOut_maps_two_rxm_panes_at_different_flags_through_their_own_owners', () => {
@@ -212,9 +279,9 @@ describe('the fan-out', () => {
       }),
     )
 
-    links.linkInstr(2, 'rxm', 'rxm:0')
+    links.linkInstr(2, 'rxm', clickedOn('rxm:0'))
     expect(calls.paneA).toStrictEqual([[[1, 2], false]])
-    expect(calls.paneB).toStrictEqual([[[0, 3], false]])
+    expect(calls.paneB).toStrictEqual([[[0, 3], true]])
     expect(calls.clifA).toStrictEqual([[[2], true]])
     expect(calls.clifB).toStrictEqual([[[0, 3], true]])
 
@@ -222,11 +289,11 @@ describe('the fan-out', () => {
     calls.paneB = []
     calls.clifA = []
     calls.clifB = []
-    links.linkInstr(2, 'clif', 'rxm:0')
+    links.linkInstr(2, 'clif', clickedOn('clif:0:none'))
     expect(calls.paneA).toStrictEqual([[[2], true]])
     expect(calls.paneB).toStrictEqual([[[0, 3], true]])
     expect(calls.clifA).toStrictEqual([[[2], false]])
-    expect(calls.clifB).toStrictEqual([[[0, 3], false]])
+    expect(calls.clifB).toStrictEqual([[[0, 3], true]])
   })
 
   it('reaches the views last, after the source mark, the draw and the announcement', () => {

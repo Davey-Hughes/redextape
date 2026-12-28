@@ -115,83 +115,9 @@ describe('the examples manifest', () => {
 })
 
 describe('a pick', () => {
-  const fact12 = EXAMPLES.find((e) => e.id === 'fact-12')
-  if (fact12 === undefined) throw new Error('no fact(12) in the manifest')
-  /** The asm view's target and listing a pick puts back, which the manifest's outcomes hold on. */
-  const ASM_DEFAULTS = { asmTarget: 'x86-64', asmListing: 'as-built' } as const
-
-  /** A pick keeps the encoding in force (spec §4.5's note of 2026-11-30). */
-  it.each(EXAMPLE_ENCODINGS)('keeps the program’s encoding, %s', (encoding) => {
-    const now = {
-      text: 'let x = 40; x + 2',
-      language: 'redextape',
-      currying: 'curried',
-      encoding,
-      width: null,
-      listing: 'as-built',
-      ...ASM_DEFAULTS,
-    } as const
-    expect(pickedProgram(fact12, now)).toEqual({ ...now, text: fact12.text })
-  })
-
-  /** Both ways, so a pick that kept the program's language, or always set one, fails. */
-  it('sets the example’s language, whatever the program’s was', () => {
-    const now = {
-      text: '1',
-      currying: 'curried',
-      encoding: 'unary',
-      width: null,
-      listing: 'as-built',
-      ...ASM_DEFAULTS,
-    } as const
-    for (const language of LANGUAGE_IDS)
-      for (const { language: wanted, examples } of EXAMPLE_GROUPS)
-        for (const e of examples)
-          expect(pickedProgram(e, { ...now, language }), `${fileOf(e)} over ${language}`).toEqual({
-            ...now,
-            text: e.text,
-            language: wanted,
-          })
-  })
-
-  /** In every language, rxML's own among them: the manifest's outcomes hold curried. */
-  it('opens curried from all at once', () => {
-    const now = {
-      text: 'let main = 1',
-      language: 'redextape_ml',
-      currying: 'all-at-once',
-      encoding: 'unary',
-      width: null,
-      listing: 'as-built',
-      ...ASM_DEFAULTS,
-    } as const
-    for (const e of EVERY_EXAMPLE) expect(pickedProgram(e, now).currying, fileOf(e)).toBe('curried')
-  })
-
-  it('puts the width back to auto and the listing back as built', () => {
-    const picked = pickedProgram(fact12, {
-      text: '1',
-      language: 'redextape_c',
-      currying: 'curried',
-      encoding: 'unary',
-      width: 32,
-      listing: 'optimized',
-      ...ASM_DEFAULTS,
-    })
-    expect({ width: picked.width, listing: picked.listing }).toEqual({ width: null, listing: 'as-built' })
-  })
-
-  it('puts the asm view back on x86-64 and as built', () => {
-    const picked = pickedProgram(fact12, {
-      text: '1',
-      language: 'redextape_ml',
-      currying: 'curried',
-      encoding: 'unary',
-      width: null,
-      listing: 'as-built',
-      asmTarget: 'arm64',
-      asmListing: 'optimized',
-    })
-    expect({ asmTarget: picked.asmTarget, asmListing: picked.asmListing }).toEqual(ASM_DEFAULTS)
+  /** Curried in every language, rxML's own among them: the manifest's outcomes hold curried. */
+  it('puts in the example’s text, in its language and curried', () => {
+    for (const e of EVERY_EXAMPLE)
+      expect(pickedProgram(e), fileOf(e)).toEqual({ text: e.text, language: e.language, currying: 'curried' })
   })
 })

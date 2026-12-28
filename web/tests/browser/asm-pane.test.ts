@@ -6,20 +6,19 @@ import initArm64, { machineCode as arm64Code } from '../../../pkg-mc-arm64/redex
 import initX86, { machineCode as x86Code } from '../../../pkg-mc-x86-64/redextape_mc_wasm.js'
 import { REG_NAMES, type RegName } from '../../src/asm-exec'
 import { AsmPane, type AsmPanels } from '../../src/asm-pane'
-import { ASM_COPY, type AsmCompiled, type AsmConfig, type AsmState, DEFAULT_ASM_CONFIG } from '../../src/asm-view'
-import { INTENT_MS } from '../../src/clif-intent'
+import { ASM_COPY, type AsmCompiled, type AsmState, DEFAULT_ASM_CONFIG } from '../../src/asm-view'
 import { DEFAULT_ENCODING, EXAMPLES } from '../../src/examples'
 import { mcListingMetrics, splitAsm } from '../../src/mc-view'
 import { PanelStack } from '../../src/panel-stack'
 import type { ClifLoad } from '../../src/protocol'
 import type { McListing, McTarget } from '../../src/types'
 import { type AsmDisplay, DEFAULT_ASM_DISPLAY } from '../../src/workspace'
-import { controlState, frames, hearLoops, menuOf, moreOf, paneEvents } from './harness'
+import { controlState, frames, hearLoops, menuOf, moreOf, paneEvents, until } from './harness'
 
 /**
- * Browser unit tests for `AsmPane` on its own: three header pickers, `⋯` syntax/bytes menu items, `watchIntent` on the
- * ISA radios, row link clicks (mapped vs unmapped), register/stack/heap panels, result marks, end-of-run follow, arm64
- * disassembly mode, load-failure Retry focus handoff, and frame emulator error notices.
+ * Browser unit tests for `AsmPane` on its own: `⋯` syntax/bytes menu items, the target whose load it says, row link
+ * clicks (mapped vs unmapped), register/stack/heap panels, result marks, end-of-run follow, arm64 disassembly mode,
+ * load-failure Retry focus handoff, and frame emulator error notices.
  */
 
 const CONTROLS = controlState(true, 'step 2 of 10')
@@ -99,7 +98,7 @@ function mount(
     rxmReason?: string
     panels?: AsmPanels
     display?: AsmDisplay
-    config?: AsmConfig
+    target?: McTarget
     width?: number
   } = {},
 ) {
@@ -110,27 +109,26 @@ function mount(
   host.style.height = '900px'
   document.body.append(host)
 
-  const onAsmConfig = vi.fn()
   const onAsmDisplay = vi.fn()
   const onAsmRetry = vi.fn()
   const onAsmIntent = vi.fn()
   const linkInstr = vi.fn()
+  // What the page has for the view, which it reads at each render: the target of its flags, and that one's load.
+  const flags = { target: opts.target ?? 'x86-64' }
+  const load: { state: ClifLoad; error: string | null } = { state: opts.load ?? 'ready', error: opts.loadError ?? null }
   const pane = new AsmPane(
     host,
     {
       ...paneEvents(),
-      asmConfig: onAsmConfig,
       asmDisplay: onAsmDisplay,
-      asmRetry: onAsmRetry,
       asmIntent: onAsmIntent,
+      asmLoad: { target: () => flags.target, state: () => load, retry: onAsmRetry },
       linkInstr,
     },
     opts.panels ?? {},
     {},
     opts.display ?? DEFAULT_ASM_DISPLAY,
-    opts.config ?? DEFAULT_ASM_CONFIG,
   )
-  pane.setLoad(opts.load ?? 'ready', opts.loadError ?? null)
   pane.setProgram(
     opts.program === undefined
       ? { kind: 'listing', listing: listings['x86-64'], config: DEFAULT_ASM_CONFIG, executable: true }
@@ -138,17 +136,19 @@ function mount(
     opts.rxmReason,
   )
   pane.render(null, CONTROLS)
-  return { host, pane, onAsmConfig, onAsmDisplay, onAsmRetry, onAsmIntent, linkInstr }
+  /** Change what the page has for the view, and render it. */
+  const change = (to: { target?: McTarget; load?: ClifLoad }): void => {
+    flags.target = to.target ?? flags.target
+    if (to.load !== undefined) Object.assign(load, { state: to.load, error: null })
+    pane.render(null, CONTROLS)
+  }
+  return { host, pane, change, onAsmDisplay, onAsmRetry, onAsmIntent, linkInstr }
 }
 
 const notice = (host: HTMLElement) => host.querySelector<HTMLElement>('p.asm-notice')
 const listingPanel = (host: HTMLElement) =>
   host.querySelector<HTMLElement>('.panel[data-panel="listing"]') as HTMLElement
 const listingBox = (host: HTMLElement) => listingPanel(host).querySelector<HTMLElement>('.asm-listing') as HTMLElement
-const radio = (host: HTMLElement, label: string, value: string) =>
-  host.querySelector<HTMLButtonElement>(
-    `[role="radiogroup"][aria-label="${label}"] [data-value="${value}"]`,
-  ) as HTMLButtonElement
 
 function rowInView(host: HTMLElement, row: number): boolean {
   const el = host.querySelector<HTMLElement>(`.asm-row[aria-rowindex="${row + 1}"]`)
@@ -158,52 +158,39 @@ function rowInView(host: HTMLElement, row: number): boolean {
   return r.top >= box.top - 0.5 && r.bottom <= box.bottom + 0.5
 }
 
-describe('AsmPane header pickers and menu', () => {
-  it('renders emitter, ISA, and optimization radio groups and dispatches config changes only for enabled choices', async () => {
-    const { host, onAsmConfig } = mount()
-
-    const groups = [...host.querySelectorAll<HTMLElement>('.asm-pickers [role="radiogroup"]')]
-    expect(groups.map((g) => g.getAttribute('aria-label'))).toEqual(['emitter', 'target', 'listing'])
-
-    const clif = radio(host, 'emitter', 'clif')
-    const llvm = radio(host, 'emitter', 'llvm')
-    expect(clif.getAttribute('aria-checked')).toBe('true')
-    expect(llvm.disabled).toBe(true)
-    expect(llvm.title).toBe(ASM_COPY.llvmTooltip)
-    expect(llvm.getAttribute('aria-description')).toBe(ASM_COPY.llvmTooltip)
-
-    const x86 = radio(host, 'target', 'x86-64')
-    const arm64 = radio(host, 'target', 'arm64')
-    expect(x86.getAttribute('aria-checked')).toBe('true')
-    expect(x86.title).toBe(ASM_COPY.x86Hint)
-    expect(arm64.title).toBe(ASM_COPY.arm64Hint)
-
-    const asBuilt = radio(host, 'listing', 'as-built')
-    const optimized = radio(host, 'listing', 'optimized')
-    expect(asBuilt.getAttribute('aria-checked')).toBe('true')
-    expect(optimized.getAttribute('aria-checked')).toBe('false')
-
-    llvm.click()
-    expect(onAsmConfig).not.toHaveBeenCalled()
-
-    await userEvent.click(optimized)
-    expect(onAsmConfig).toHaveBeenCalledWith({ emitter: 'clif', target: 'x86-64', listing: 'optimized' })
-
-    await userEvent.click(arm64)
-    expect(onAsmConfig).toHaveBeenCalledWith({ emitter: 'clif', target: 'arm64', listing: 'optimized' })
+describe('the AsmPane menu', () => {
+  it('asks for the package of its own target as ⋯ opens, and at no other time', async () => {
+    for (const target of ['arm64', 'x86-64'] as const) {
+      const { host, onAsmIntent } = mount({ target })
+      expect(onAsmIntent).not.toHaveBeenCalled()
+      await userEvent.click(moreOf(host))
+      await until(() => onAsmIntent.mock.calls.length > 0, 'the intent')
+      expect(onAsmIntent.mock.calls).toEqual([[target]])
+      await userEvent.keyboard('{Escape}')
+      await frames()
+      expect(onAsmIntent.mock.calls, 'nor as it shuts').toHaveLength(1)
+      host.remove()
+    }
   })
 
-  it('triggers onAsmIntent on ISA radio hover intent without switching config', async () => {
-    const { host, onAsmIntent, onAsmConfig } = mount()
-    const arm64 = radio(host, 'target', 'arm64')
-    arm64.focus()
-    await new Promise((r) => setTimeout(r, INTENT_MS + 40))
-    expect(onAsmIntent).toHaveBeenCalledWith('arm64')
-    expect(onAsmConfig).not.toHaveBeenCalled()
+  it('has the syntaxes of the target of its flags on while it has no listing', () => {
+    const { host, change } = mount({ program: null })
+    const off = () =>
+      [...host.querySelectorAll<HTMLButtonElement>('.asm-syntax-switch [role="radio"]')].map((b) => b.disabled)
+    expect(off()).toEqual([false, false])
+    change({ target: 'arm64' })
+    expect(off()).toEqual([true, true])
+    change({ target: 'x86-64' })
+    expect(off()).toEqual([false, false])
+  })
+
+  it('has no pickers on its header', () => {
+    const { host } = mount()
+    expect(host.querySelectorAll('.view-header [role="radiogroup"]:not(.view-menu *)')).toHaveLength(0)
   })
 
   it('shows AT&T / Intel syntax on the listing header, disables it on arm64, and toggles ⋯ checks in place', async () => {
-    const { host, pane, onAsmConfig, onAsmDisplay } = mount()
+    const { host, pane, change, onAsmDisplay } = mount()
     const instWithIntel = listings['x86-64'].rows.find(
       (r, idx) => r.kind === 'Inst' && r.intel !== null && r.intel !== r.text && idx < 15,
     )
@@ -230,7 +217,6 @@ describe('AsmPane header pickers and menu', () => {
     expect(intel.getAttribute('aria-checked')).toBe('true')
     expect(rowText()).toContain(instWithIntel?.intel)
     expect(onAsmDisplay).toHaveBeenCalledWith({ syntax: 'intel' })
-    expect(onAsmConfig).not.toHaveBeenCalled()
 
     await userEvent.click(moreOf(host))
     const menu = menuOf(moreOf(host))
@@ -260,26 +246,27 @@ describe('AsmPane header pickers and menu', () => {
     expect(cueOf(bytes).shadow).toContain('inset')
     expect(host.querySelector('.asm-row .mc-bytes')).not.toBeNull()
     expect(onAsmDisplay).toHaveBeenLastCalledWith({ syntax: 'intel', bytes: true })
-    expect(onAsmConfig).not.toHaveBeenCalled()
 
     await userEvent.click(focus)
     expect(focus.getAttribute('aria-checked')).toBe('true')
     expect(cueOf(focus).weight).toBeGreaterThan(offWeights.get(focus) as number)
     expect(cueOf(focus).shadow).toContain('inset')
     expect(onAsmDisplay).toHaveBeenLastCalledWith({ syntax: 'intel', bytes: true, focus: true })
-    expect(onAsmConfig).not.toHaveBeenCalled()
 
     await userEvent.click(ripChange)
     expect(ripChange.getAttribute('aria-checked')).toBe('true')
     expect(cueOf(ripChange).weight).toBeGreaterThan(offWeights.get(ripChange) as number)
     expect(cueOf(ripChange).shadow).toContain('inset')
     expect(onAsmDisplay).toHaveBeenLastCalledWith({ syntax: 'intel', bytes: true, focus: true, ripChange: true })
-    expect(onAsmConfig).not.toHaveBeenCalled()
 
-    const config: AsmConfig = { emitter: 'clif', target: 'arm64', listing: 'as-built' }
-    pane.setConfig(config)
+    change({ target: 'arm64' })
     expect([att.disabled, intel.disabled], 'while the listing on screen is the x86-64 one').toEqual([false, false])
-    pane.setProgram({ kind: 'listing', listing: listings.arm64, config, executable: false })
+    pane.setProgram({
+      kind: 'listing',
+      listing: listings.arm64,
+      config: { ...DEFAULT_ASM_CONFIG, target: 'arm64' },
+      executable: false,
+    })
     expect(att.disabled).toBe(true)
     expect(intel.disabled).toBe(true)
     expect(att.title).toBe('arm64 has one syntax')
@@ -489,8 +476,8 @@ describe('AsmPane, drawing a frame', () => {
 
 describe('AsmPane non-executable arm64 mode and notices', () => {
   it('renders arm64 disassembly with notice and hides machine row and step controls', () => {
-    const { host, pane } = mount({
-      config: { ...DEFAULT_ASM_CONFIG, target: 'arm64' },
+    const { host, pane, change } = mount({
+      target: 'arm64',
       program: {
         kind: 'listing',
         listing: listings.arm64,
@@ -514,7 +501,7 @@ describe('AsmPane non-executable arm64 mode and notices', () => {
     expect(host.querySelector('.view-steps')).toBeNull()
 
     // Switching back to executable x86-64 brings step controls and machine row back.
-    pane.setConfig(DEFAULT_ASM_CONFIG)
+    change({ target: 'x86-64' })
     pane.setProgram({ kind: 'listing', listing: listings['x86-64'], config: DEFAULT_ASM_CONFIG, executable: true })
     expect(notice(host)).toBeNull()
     expect(host.querySelector('.view-steps')).not.toBeNull()
@@ -527,7 +514,7 @@ describe('AsmPane non-executable arm64 mode and notices', () => {
 
   it('has its step buttons off from the choice of arm64, and those of another view on the same listing on', () => {
     const [left, stays] = [mount(), mount()]
-    left.pane.setConfig({ ...DEFAULT_ASM_CONFIG, target: 'arm64' })
+    left.change({ target: 'arm64' })
     const on = ({ host, pane }: ReturnType<typeof mount>) => {
       pane.render(null, CONTROLS)
       return [...host.querySelectorAll<HTMLButtonElement>('.controls button')].filter((b) => !b.disabled && !b.hidden)
@@ -535,14 +522,14 @@ describe('AsmPane non-executable arm64 mode and notices', () => {
     expect(on(left)).toEqual([])
     expect(on(stays).length).toBeGreaterThan(0)
     expect(left.host.querySelector('.step')?.textContent, 'the step the listing is at').toBe('step 2 of 10')
-    left.pane.setConfig(DEFAULT_ASM_CONFIG)
+    left.change({ target: 'x86-64' })
     expect(on(left), 'and back').toHaveLength(on(stays).length)
   })
 
   it('keeps 0 .panel-boundary elements when resizing arm64 across MachineRow breakpoints and restores x86-64 boundaries', async () => {
-    const { host, pane } = mount({
+    const { host, pane, change } = mount({
       width: 1000,
-      config: { ...DEFAULT_ASM_CONFIG, target: 'arm64' },
+      target: 'arm64',
       program: {
         kind: 'listing',
         listing: listings.arm64,
@@ -566,7 +553,7 @@ describe('AsmPane non-executable arm64 mode and notices', () => {
     }
 
     // Switching back to executable x86-64 at medium (600px) restores regions and boundaries cleanly.
-    pane.setConfig(DEFAULT_ASM_CONFIG)
+    change({ target: 'x86-64' })
     pane.setProgram({ kind: 'listing', listing: listings['x86-64'], config: DEFAULT_ASM_CONFIG, executable: true })
     await frames()
     expect(machine.hidden).toBe(false)
@@ -591,7 +578,7 @@ describe('AsmPane non-executable arm64 mode and notices', () => {
   })
 
   it('shows load failure Retry button and hands focus to listing toggle when notice leaves', async () => {
-    const { host, pane, onAsmRetry } = mount({ load: 'failed', loadError: 'network down', program: null })
+    const { host, change, onAsmRetry } = mount({ load: 'failed', loadError: 'network down', program: null })
     const btn = host.querySelector<HTMLButtonElement>('button.asm-retry')
     expect(btn).not.toBeNull()
     expect(btn?.textContent).toBe(ASM_COPY.retry)
@@ -599,10 +586,10 @@ describe('AsmPane non-executable arm64 mode and notices', () => {
     expect(btn?.title).toBe(ASM_COPY.retryLabel)
 
     await userEvent.click(btn as HTMLButtonElement)
-    expect(onAsmRetry).toHaveBeenCalledExactlyOnceWith('x86-64')
+    expect(onAsmRetry).toHaveBeenCalledOnce()
     expect(document.activeElement).toBe(btn)
 
-    pane.setLoad('loading', null)
+    change({ load: 'loading' })
     expect(host.querySelector('button.asm-retry')).toBeNull()
     expect(notice(host)?.textContent).toBe(ASM_COPY.loading)
     expect(document.activeElement).toBe(listingPanel(host).querySelector('.panel-toggle'))
@@ -627,8 +614,8 @@ describe('AsmPane non-executable arm64 mode and notices', () => {
   })
 
   it('mounts .asm-notice outside role="grid", keeps it visible on scrolled/mid-program frames, and hides it when collapsed or drawn over', async () => {
-    const { host, pane } = mount({
-      config: { ...DEFAULT_ASM_CONFIG, target: 'arm64' },
+    const { host, pane, change } = mount({
+      target: 'arm64',
       program: {
         kind: 'listing',
         listing: listings.arm64,
@@ -659,7 +646,7 @@ describe('AsmPane non-executable arm64 mode and notices', () => {
     const insts = listings['x86-64'].rows.flatMap((r, i) => (r.kind === 'Inst' ? [i] : []))
     const firstRow = insts[0] as number
     const lastRow = insts.at(-1) as number
-    pane.setConfig(DEFAULT_ASM_CONFIG)
+    change({ target: 'x86-64' })
     pane.setProgram({ kind: 'listing', listing: listings['x86-64'], config: DEFAULT_ASM_CONFIG, executable: true })
     pane.render(
       sampleState({
@@ -780,7 +767,7 @@ describe('AsmPane column alignment and syntax colouring', () => {
   })
 
   it('colours syntax tokens with palette variables and preserves clean instruction textContent', async () => {
-    const { host, pane } = mount({
+    const { host, pane, change } = mount({
       program: { kind: 'listing', listing: sumToX86, config: DEFAULT_ASM_CONFIG, executable: true },
     })
     await frames()
@@ -829,7 +816,7 @@ describe('AsmPane column alignment and syntax colouring', () => {
     expect(getComputedStyle(sym).fontWeight).toBe('600')
 
     // Verify arm64 renders aligned operands and syntax token classes too.
-    pane.setConfig({ ...DEFAULT_ASM_CONFIG, target: 'arm64' })
+    change({ target: 'arm64' })
     pane.setProgram({
       kind: 'listing',
       listing: sumToArm64,

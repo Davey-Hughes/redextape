@@ -2,22 +2,24 @@ import type { EditorView } from '@codemirror/view'
 import { describe, expect, it } from 'vitest'
 import { encodings } from '../../../pkg/redextape_wasm.js'
 import { DEFAULT_ENCODING } from '../../src/examples'
-import { PROGRAM_STORAGE_KEY, parseProgram, serializeProgram } from '../../src/program-store'
-import { chooseEncoding, encodingShown, SHELL, segments, stateIdle, until } from './harness'
+import { PROGRAM_STORAGE_KEY, parseProgram } from '../../src/program-store'
+import { programBeforeFlags } from '../program-before-flags'
+import { chooseEncoding, encodingShown, lineOf, SHELL, segments, stateIdle, until } from './harness'
 import { stored } from './share-open-hashchange-fixture'
 
 /**
- * **A STORED PROGRAM COMES BACK UNDER ITS OWN ENCODING, AND EACH COMPILE STORES WHAT IT POSTS** — Plan 7 part 6a spec
- * §4.3 and §4.4. The program is stored at module scope, before `main()` runs, as a previous page load would have
- * stored it, over the one `setup.ts` stores for every file. It has a function so that the outline can say which text
- * the language server was given. ONE MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
+ * **A PROGRAM STORED BEFORE VIEWS HAD FLAGS COMES BACK UNDER THE ENCODING STORED WITH IT, WHICH IS ITS TM VIEW'S FROM
+ * THEN ON, AND EACH COMPILE STORES WHAT IT POSTS** — Plan 7 part 6a spec §4.3 and §4.4. The program is stored at module
+ * scope, before `main()` runs, as a previous page load would have stored it, over the one `setup.ts` stores for every
+ * file. It has a function so that the outline can say which text the language server was given. ONE MOUNT FOR THE FILE,
+ * for the reason `app.test.ts` gives.
  *
  * **IT IS STORED UNDER `binary`, WHICH IS NEITHER THE FIRST ENCODING NOR THE DEFAULT, SO A START-UP THAT LEFT THE
  * ENCODING ON ITS FIRST OPTION, OR TOOK THE DEFAULT IN PLACE OF THE STORED ONE, FAILS THE FIRST CASE.**
  */
 
 const STORED = { text: 'fn times4(y) {\n    y * 4\n}\ntimes4(5)\n', encoding: 'binary' }
-localStorage.setItem(PROGRAM_STORAGE_KEY, serializeProgram(STORED))
+localStorage.setItem(PROGRAM_STORAGE_KEY, programBeforeFlags(STORED))
 
 const outlineRows = () =>
   [...document.querySelectorAll<HTMLElement>('[data-leaf="source"] .outline-row')].map((r) => r.textContent)
@@ -45,18 +47,15 @@ describe('a stored program', () => {
     expect(outlineRows()).toEqual(['times4'])
   })
 
-  it('is stored again under the encoding a change picks', async () => {
+  it('stands as it is stored when an encoding is chosen, which is stored with its view', async () => {
     await chooseEncoding('unary')
-    await until(() => stored()?.encoding === 'unary', 'the new encoding, stored')
-    expect(stored()).toEqual({
+    await until(() => stateIdle() && lineOf() === '--encoding unary', 'the new encoding, stored with its view')
+    // `symbolic`: A PROGRAM MARKED AS HAVING ITS SETTINGS IN THE VIEWS' FLAGS READS AT THE DEFAULT ONES.
+    expect(stored()).toMatchObject({
       text: STORED.text,
       language: 'redextape',
       currying: 'curried',
-      encoding: 'unary',
-      width: null,
-      listing: 'as-built',
-      asmTarget: 'x86-64',
-      asmListing: 'as-built',
+      encoding: 'symbolic',
     })
   })
 
@@ -64,16 +63,8 @@ describe('a stored program', () => {
     const edited = 'fn times4(y) {\n    y * 4\n}\ntimes4(6)\n'
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: edited } })
     await until(() => stored()?.text === edited, 'the edit, stored')
-    expect(stored()).toEqual({
-      text: edited,
-      language: 'redextape',
-      currying: 'curried',
-      encoding: 'unary',
-      width: null,
-      listing: 'as-built',
-      asmTarget: 'x86-64',
-      asmListing: 'as-built',
-    })
+    expect(stored()).toMatchObject({ text: edited, language: 'redextape', currying: 'curried', encoding: 'symbolic' })
+    expect(lineOf()).toBe('--encoding unary')
   })
 
   /**

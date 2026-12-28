@@ -5,6 +5,7 @@ import { SYMBOLIC } from '../../src/flag-keys'
 import { NOTICE_MS } from '../../src/notice'
 import {
   chooseEncoding,
+  controlIn,
   encodingShown,
   frame,
   frames,
@@ -21,7 +22,8 @@ import {
 /**
  * **A RECOMPILE SWAPS EVERY VIEW TO THE NEW PROGRAM'S STEP 0 IN ONE FRAME** (recompile-flash design): no frame shows an
  * emptied TM tape or rxm register panel, the λ term as flat text, `not run`, or the TM rules panel moved. Each case is
- * one way a recompile of the program starts, with the λ, rxm and TM views and their panels open.
+ * one way a recompile of the program starts, with the λ, rxm and TM views and their panels open. An encoding chosen
+ * recompiles nothing and swaps the TM view alone, by the same rule.
  *
  * **THE WORKER'S REPLIES ARE HANDED OVER ONE A PAINTED FRAME APART**, so every state between two replies is painted and
  * sampled however close together they were posted.
@@ -157,11 +159,14 @@ const forward = (leaf: string) =>
   document.querySelector(`[data-leaf="${leaf}"] .controls button[aria-label="${FORWARD}"]`) as HTMLButtonElement
 
 /**
- * Every view stepped on three steps, off step 0, so the old build's picture differs from the new one's step 0; then
- * `act`, the replies handed over one a frame from the new build's `compiled` to its `result`, every frame sampled.
+ * Every view stepped on three steps, off step 0, so the old run's picture differs from the new one's step 0; then
+ * `act`, the replies handed over one a frame from the first, of the kind `first`, to the `result`, every frame sampled.
  */
-async function recompile(act: () => Promise<void>): Promise<{ before: Sample; samples: Sample[] }> {
+async function swap(first: string, act: () => Promise<void>): Promise<{ before: Sample; samples: Sample[] }> {
   await settled()
+  // A SWAP OF ONE VIEW LEAVES THE OTHERS WHERE THEY WERE.
+  for (const leaf of LEAVES)
+    if (!/^step 0\b/.test(stepTextOf(leaf))) await userEvent.click(controlIn(paneByLeaf(leaf), '↺') as HTMLElement)
   for (const leaf of LEAVES) for (let i = 0; i < 3; i += 1) await userEvent.click(forward(leaf))
   await frames()
   const before = read()
@@ -172,7 +177,7 @@ async function recompile(act: () => Promise<void>): Promise<{ before: Sample; sa
   const stop = sampling()
   held = []
   await act()
-  await until(() => held?.some((r) => r.kind === 'compiled') ?? false, 'the new build’s compiled reply')
+  await until(() => held?.some((r) => r.kind === first) ?? false, `the ${first} reply`)
   let ended = false
   for (let n = 0; !ended || (held?.length ?? 0) > 0; n += 1) {
     if (n > 5_000) throw new Error('the new build’s replies did not end')
@@ -189,6 +194,14 @@ async function recompile(act: () => Promise<void>): Promise<{ before: Sample; sa
   await frames()
   return { before, samples: stop() }
 }
+const recompile = (act: () => Promise<void>) => swap('compiled', act)
+/** An encoding chosen, by which no view but the TM one leaves where it is. */
+async function reencode(name: string): Promise<{ before: Sample; samples: Sample[] }> {
+  const { before, samples } = await swap('leg-ready', () => chooseEncoding(name, { wait: false }))
+  const others = new Set(samples.map((s) => s.lines.slice(0, 2).join()))
+  expect([...others], 'the λ and rxm views stay where they are').toEqual([before.lines.slice(0, 2).join()])
+  return { before, samples }
+}
 
 /**
  * What each sample of `samples` shows emptied, as flat text or `not run`, with the number of frames that showed it, and
@@ -196,12 +209,12 @@ async function recompile(act: () => Promise<void>): Promise<{ before: Sample; sa
  * **THE TOP MAY CHANGE ONCE**, from the old program's to the new one's, since two programs' TM views can differ above
  * the panel; any other top is a frame drawn between the two.
  */
-function flashes(before: Sample, samples: readonly Sample[]): string[] {
+function flashes(before: Sample, samples: readonly Sample[], swapped: readonly Leaf[] = LEAVES): string[] {
   const lineOf = (s: Sample, leaf: Leaf) => s.lines[LEAVES.indexOf(leaf)] ?? ''
   expect(samples.length, 'precondition: frames were sampled').toBeGreaterThan(10)
   expect(
-    samples.some((s) => LEAVES.every((leaf) => /^step 0\b/.test(lineOf(s, leaf)))),
-    'precondition: a sampled frame shows every view at the new step 0',
+    samples.some((s) => swapped.every((leaf) => /^step 0\b/.test(lineOf(s, leaf)))),
+    'precondition: a sampled frame shows every view swapped at its new step 0',
   ).toBe(true)
   const found = new Map<string, number>()
   for (const s of samples) {
@@ -270,10 +283,10 @@ describe('a recompile, in the app with the λ, rxm and TM views and their panels
   }, 60_000)
 
   it('swaps in one frame on a change of encoding', async () => {
-    // ANOTHER ENCODING THAN THE PAGE IS ON: choosing the one in force recompiles nothing.
+    // ANOTHER ENCODING THAN THE PAGE IS ON: choosing the one in force runs nothing.
     const was = encodingShown()
-    const { before, samples } = await recompile(() => chooseEncoding(was === 'unary' ? 'binary' : 'unary'))
-    expect(flashes(before, samples)).toEqual([])
+    const { before, samples } = await reencode(was === 'unary' ? 'binary' : 'unary')
+    expect(flashes(before, samples, ['tm-0'])).toEqual([])
     await chooseEncoding(was)
   }, 60_000)
 
@@ -284,12 +297,12 @@ describe('a recompile, in the app with the λ, rxm and TM views and their panels
   it('swaps in one frame to the symbolic machine and back', async () => {
     const was = encodingShown()
     for (const next of [SYMBOLIC, was]) {
-      const { before, samples } = await recompile(() => chooseEncoding(next))
+      const { before, samples } = await reencode(next)
       const drawn = [before, ...samples]
         .map((s) => s.rows)
         .filter((rows, i, all) => String(rows) !== String(all[i - 1]))
       expect(drawn, next).toEqual([before.rows, samples.at(-1)?.rows])
-      expect(flashes(before, samples), next).toEqual([])
+      expect(flashes(before, samples, ['tm-0']), next).toEqual([])
       const names = drawn.map((rows) => rows.map(([name]) => name))
       expect(names[0], `precondition: ${next} names other tapes`).not.toEqual(names[1])
     }

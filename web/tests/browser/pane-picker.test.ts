@@ -2,7 +2,9 @@ import type { EditorView } from '@codemirror/view'
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
+import { serializeWorkspace } from '../../src/workspace'
 import {
+  fourViewWorkspace,
   lambdaLeaves,
   leafIds,
   leafKind,
@@ -39,10 +41,11 @@ let view: EditorView
 
 beforeAll(async () => {
   // Each browser test file gets its own in-memory `Storage`, installed in `tests/browser/setup.ts` before
-  // this file's own module body runs — see that file's doc for why clearing a shared key was not enough —
-  // so neither key needs clearing here.
+  // this file's own module body runs — see that file's doc for why clearing a shared key was not enough.
   // WIDE ENOUGH FOR ITS ADDS: at the runner's default 414 px a view is 201 px wide, and the app refuses a split that
   // leaves a view under `MIN_VIEW_PX` (`layout.ts`). The default's 896 px height is kept.
+  // AT THE DEFAULT LINE, so that a TM view made from a λ view, which starts there, is on the run `tm-0` shows.
+  localStorage.setItem(LAYOUT_STORAGE_KEY, serializeWorkspace({ ...fourViewWorkspace(), flags: {} }))
   await page.viewport(1280, 896)
   document.body.innerHTML = SHELL
   view = await (await import('../../src/main')).ready
@@ -132,7 +135,7 @@ describe('a split creates what the split menu was asked for', () => {
       const shown = showing(created)
       expect(shown.tapes).not.toBe('')
       expect(shown.rows).toBeGreaterThan(0)
-      expect(shown.status).toContain('width')
+      expect(shown.status).toMatch(/^step 0\b/)
       expect(shown.tapes).toBe(showing('tm-0').tapes)
       expect(shown.status).toBe(showing('tm-0').status)
       expect(errors).toEqual([])

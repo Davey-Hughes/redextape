@@ -219,6 +219,120 @@ whole draw, by the means.
 The highest share in any single round was 0.48%, with four views, against the 2% above which it was to be looked at
 again. The load average was 7 to 12 in the first run of each layout and 10 to 22 in the second.
 
+## What is outside the histories
+
+Measured on 2026-12-26 at `d1f3766d`, in headless Chromium 156.0.8078.4 on the machine above. Other builds shared it:
+the load average was 2 to 158, which does not move a heap figure. MB is 10^6 bytes. Each figure is the median of three
+readings, which were within 0.02 MB of each other unless the text says otherwise.
+
+**It is the TM's program: the table of its states and rules that the page is sent once a compile.** A binary TM of
+`map-fold.rxml` has 185,248 states and 538,376 rules, and the page holds them as 104.4 MB of small objects. The
+symbolic one has 2,501 and 2,601, in 0.7 MB. The size follows the program's rules, not its steps, its tape or the
+drawing.
+
+Two more parts came with it on the page itself:
+
+- **Each TM view adds 19.4 MB of its own on that example,** almost all of it a list of the states that lead to each
+  state, which only the state diagram's local level reads.
+- **A TM view that is off the page kept the machine of the program before,** with nothing to read it: 122.7 MB, that
+  machine and the view's own part together.
+
+### How it was read
+
+- **By owner:** case (k) of `record-cost.test.ts`. It records five runs as (j) does, with no view on the page, then
+  lets go of one thing after another and reads the heap after two forced collections each time. A figure is what the
+  heap gave back. The case first holds a list and a typed array of 8,000,000 bytes each: it read 8.000 MB for both, and
+  0.002 and 0.000 after they were let go.
+- **On the page:** the app from Vite's dev server, with its source and TM views. The heap was read there, and a heap
+  snapshot was taken and what each object alone keeps alive was worked out from it. The script is not in the repo.
+
+The case was run twice, the second time with a unary TM too, and the parts of the TM's program came out the same to 0.01
+MB. The tables give the first run. In it the heap after everything was let go was up to 2.5 MB from where it began on
+`map-fold.rxml`, either way, 1.5 on `first-big.rxml` and 0.25 on `shapes.rxc`. There the total and the rings moved by as
+much between rounds, in one lump. What the lump is was not found. The second run did not have it: it ended within 0.11
+MB of where it began every time.
+
+### By owner
+
+| MB, with five runs | `map-fold.rxml` | `first-big.rxml` | `shapes.rxc` | `sum-to.rxt` |
+|---|---|---|---|---|
+| **Binary TM:** states | 185,248 | 142,310 | 18,720 | 1,561 |
+| rules | 538,376 | 411,771 | 51,854 | 4,234 |
+| outside the rings | 105.44 | 80.73 | 10.38 | 0.88 |
+| the rules' lists: read, write and move, one entry a tape | 71.07 | 54.35 | 6.84 | 0.56 |
+| the rules themselves | 21.67 | 16.59 | 2.11 | 0.17 |
+| the states | 5.93 | 4.56 | 0.60 | 0.05 |
+| the states' names | 5.71 | 4.41 | 0.54 | 0.04 |
+| **the TM's program, all of it** | **104.38** | **79.92** | **10.10** | **0.83** |
+| the TM's owner column in the link index | 0.74 | 0.57 | 0.08 | 0.01 |
+| the rxm, clif and asm programs, the rest of the index, the results | 0.29 | 0.35 | 0.20 | 0.05 |
+| **Symbolic TM:** states | 2,501 | 2,194 | 267 | 52 |
+| rules | 2,601 | 2,305 | 327 | 53 |
+| outside the rings | 1.06 | 1.05 | 0.30 | 0.09 |
+| the TM's program | 0.73 | 0.64 | 0.09 | 0.02 |
+
+**It grows with the rules:** 194 to 195 bytes a rule on all four, from 4,234 rules to 538,376. The runs differ far more
+in steps, from 12,976 to a stop at the cap of 5,000,000. By the code, a rule's lists have an entry for each tape, so a
+machine with more tapes would hold more a rule. Every unary or binary machine here has
+five.
+
+**A unary TM is held the same way:** 193 to 199 bytes a rule. Its program is 92.44 MB on `map-fold.rxml`, for 166,800
+states and 478,022 rules, 74.39 on `first-big.rxml`, 7.65 on `shapes.rxc` and 0.67 on `sum-to.rxt`.
+
+**Once a run, not once a view.** The snapshot has one program object, held by the session, the TM view, its table and
+its diagram alike, with one view and with two. A second run has a machine of its own.
+
+**It goes when the run is dropped.** With the TM's run taken off the page as `view-legs.ts` does it, and no view there,
+what is left outside the rings is what the other four runs hold. Four edits from the program to one that does not
+compile and back left 0.6 MB more on `map-fold.rxml` and on `shapes.rxc` alike, so no machine stays behind.
+
+### What is held twice, or for no reader
+
+**Equal lists, over and over.** The 538,376 rules of `map-fold.rxml` have 1.6 million lists, and 54 that differ.
+Holding each once gave back 71.06 MB there, 54.35 on `first-big.rxml`, 6.84 on `shapes.rxc` and 0.56 on `sum-to.rxt`.
+
+**Each view's list of the states before each state.** `state-diagram.ts` builds it for every TM view at every compile,
+though only the local level reads it and a view opens on the program level.
+
+| The page's heap, MB | One TM view | Two of the same run | Three |
+|---|---|---|---|
+| `map-fold.rxml`, binary | 189.66 | 209.08 | 228.51 |
+| `first-big.rxml`, binary | 150.74 | 165.71 | 180.69 |
+| `shapes.rxc`, binary | 70.06 | 72.16 | 74.22 |
+| `sum-to.rxt`, binary | 31.33 | 31.59 | 31.92 |
+| `map-fold.rxml`, symbolic | 52.60 | 53.02 | 53.45 |
+
+Of the 19.4 MB, the snapshot gives the list 17.78, and two columns of a number a state 0.74 each.
+
+**The old machine of a view off the page.** A view whose toggle is off, or whose Stage tab is not the one shown, was
+not told of a compile. It is told the new program before it is drawn again, so nothing reads the machine it had.
+With `map-fold.rxml` and a binary TM, the view taken off the page and the program replaced by `sum-to.rxml`, the heap
+was 188.23 MB. With the view shown and hidden again it was 65.55. On the Stage it was 188.29 and 65.68, and on
+`shapes.rxc` 49.02 and 37.36. It is one machine for each such view and does not grow with the edits.
+
+**The branch now lets that machine go at the compile.** Read again with that change, the heap at the same moment was
+64.49 MB on `map-fold.rxml` and 64.55 on the Stage, and 36.91 on `shapes.rxc` both ways. One case is left: a view moved
+to another run while it is off the page keeps the machine of the run it was on until the next compile. That is read from
+the code, not tried.
+
+### What could make it smaller
+
+Cheapest first, with the gain on `map-fold.rxml`:
+
+1. **Build the list of states before each state when the local level is first shown.** The list is 17.8 MB for each TM
+   view, measured in the snapshot. That a view which never shows that level would save all of it is inferred, not tried.
+   A few lines in `state-diagram.ts`.
+2. **Send equal lists once.** 71.1 MB for each run of a binary TM and 63.1 for a unary one, both measured by sharing the
+   lists on the page. That doing it in the worker saves the same is inferred: a structured clone keeps a list shared
+   that was shared when it was sent, so the worker can do it before it posts, and no reader changes. What it adds to a
+   compile was not measured.
+3. **Hold the rules in number columns:** a rule's next state, and which of the few sets of lists it has. About 93 MB
+   for each run of a binary TM, an estimate from 8 bytes a rule, 8 a state and the names as they are. None of it was
+   tried. Every reader of a rule changes with it.
+
+The third takes the place of the second. The worker has a machine of its own beside the page's, which these readings do
+not cover.
+
 ## What follows
 
 - The plan's check passes on the example it names, and the total stays at five histories.
@@ -232,7 +346,8 @@ again. The load average was 7 to 12 in the first run of each layout and 10 to 22
   this too, as measured, on 2026-12-25.
 - **What the memory outside the histories is that comes with a binary or unary TM is to be found before the flags box
   ships,** in the PR that adds the box. No history budget reaches it, and more such TMs bring more of it:
-  `map-fold.rxml` held 321.62 MB with three of them beside a symbolic one, 204.34 of it outside.
+  `map-fold.rxml` held 321.62 MB with three of them beside a symbolic one, 204.34 of it outside. It was found on
+  2026-12-26: see [What is outside the histories](#what-is-outside-the-histories).
 - If fewer histories are wanted, there are two places to look before the total. Neither was measured, and neither
   changes what lies outside the rings.
   - The charges: `rxmFrameBytes` and `clifFrameBytes` could charge a frame what it holds. By the figures above

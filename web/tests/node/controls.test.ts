@@ -202,30 +202,73 @@ describe('controlState', () => {
   })
 
   /**
-   * A view that must not reflow as the head moves sizes its line by this (spec §11 call 23): the line at the oldest kept
-   * step and at the newest, both with the newest step's count, whichever is longer, whatever the head is on.
+   * A view that must not reflow as steps come in sizes its line by this (spec §11 call 23): the longest count, and the
+   * words of a stop at the cap or a waiting head's ` …`, whatever the head is on. The oldest kept step's words are not
+   * in it, on that step either.
    */
-  it('reads the widest line as the longer of the oldest kept step’s and the newest’s', () => {
+  it('reads the widest line as the longest count and the cap’s words or a waiting head’s …', () => {
     const ring = { evicted: true, length: 100, head: 7, oldestStep: 412, currentStep: 419, newestStep: 12_511 }
-    const recording = controlState(view({ ...ring, total: 5_000_000, totalCapped: true }))
-    expect(recording.stepText).toBe('step 419 of 5,000,000+')
-    expect(recording.stepTextWidest, 'the oldest’s longer').toBe('step 12,511 of 5,000,000+ — earlier steps dropped')
-    const capped = controlState(view({ ...ring, total: 5_000_000, totalCapped: true, done: 'capped' }))
-    expect(capped.stepTextWidest, 'the newest’s longer').toBe('step 12,511 of 5,000,000+ — stopped at the step cap')
-    expect(controlState(view({ ...ring, head: 0, currentStep: 412 })).stepTextWidest).toBe(
-      'step 12,511 — earlier steps dropped',
-    )
+    const recording = controlState(view({ ...ring, total: 1_103_464 }))
+    expect(recording.stepText).toBe('step 419 of 1,103,464')
+    expect(recording.stepTextWidest, 'a waiting head’s').toBe('step 1,103,464 of 1,103,464 …')
+    const capped = controlState(view({ ...ring, total: 5_000_000, totalCapped: true }))
+    expect(capped.stepTextWidest, 'the cap’s').toBe('step 5,000,000 of 5,000,000+ — stopped at the step cap')
+    const oldest = controlState(view({ ...ring, head: 0, currentStep: 412 }))
+    expect(oldest.stepText).toBe('step 412 — earlier steps dropped')
+    expect(oldest.stepTextWidest, 'on the oldest kept step').toBe('step 12,511 …')
     expect(controlState(view({ length: 0 })).stepTextWidest).toBe('not run')
     expect(controlState(view({ available: false, reason: 'no TM leg', length: 0 })).stepTextWidest).toBe('no TM leg')
   })
 
   /**
-   * A view that holds the count's room sizes it by the newest step's count (the TM width design, decision 35), which
-   * no head position outgrows; a line that names no step has no count.
+   * **A RUN'S LENGTH IS KNOWN BEFORE ITS STEPS ARE**, so the line has one room from its first step: no step that comes,
+   * the first that drops another among them, moves what follows it, and nor does the recording's end. A link's pending
+   * position and a recompile are the exceptions, whose words the line has at every step.
    */
-  it('names the count the line shows, and the newest step’s as the widest', () => {
+  it.each([
+    ['to its end', { total: 1_103_464 }, 'ended', 'step 1,103,464 of 1,103,464 …'],
+    [
+      'to the step cap',
+      { total: 5_000_000, totalCapped: true },
+      'capped',
+      'step 5,000,000 of 5,000,000+ — stopped at the step cap',
+    ],
+  ] as const)('gives a run %s one room from its first step to its last', (_, of, done, widest) => {
+    const DROPPED = { evicted: true, length: 100, oldestStep: 412 }
+    const at = [
+      view({ ...of, length: 0, rewinding: true }),
+      view({ ...of, length: 1 }),
+      view({ ...of, length: 256, newestStep: 255 }),
+      view({ ...of, length: 256, head: 255, currentStep: 255, newestStep: 255 }),
+      view({ ...of, ...DROPPED, head: 99, currentStep: 511, newestStep: 511 }),
+      view({ ...of, ...DROPPED, head: 7, currentStep: 419, newestStep: 511 }),
+      view({ ...of, ...DROPPED, head: 7, currentStep: of.total - 92, newestStep: of.total, done }),
+      view({ ...of, ...DROPPED, head: 99, currentStep: of.total, newestStep: of.total, done }),
+      view({ ...of, length: 256, newestStep: of.total, done }),
+    ].map(controlState)
+    expect(at.map((c) => c.stepTextWidest)).toEqual(at.map(() => widest))
+    expect(at.map((c) => c.stepCount?.widest)).toEqual(at.map(() => widest.split(' ')[1]))
+    expect(
+      at.map((c) => c.stepText).filter((text) => text.length > widest.length),
+      'the lines longer than the room',
+    ).toEqual([])
+  })
+
+  it('gives a run past the step cap the room of its newest step', () => {
+    const past = { total: 5_000_000, totalCapped: true, length: 100, newestStep: 10_000_050 }
+    const c = controlState(view(past))
+    expect(c.stepTextWidest).toBe('step 10,000,050 of 5,000,000+ — stopped at the step cap')
+    expect(c.stepCount?.widest).toBe('10,000,050')
+  })
+
+  /**
+   * A view that holds the count's room sizes it by the run's length, or where that is not known by the newest step's
+   * count (the TM width design, decision 35), which no head position outgrows; a line that names no step has no count.
+   */
+  it('names the count the line shows, and the longest the line can come to show', () => {
     const ring = { evicted: true, length: 100, head: 7, oldestStep: 412, currentStep: 419, newestStep: 12_511 }
-    expect(controlState(view({ ...ring, total: 5_000_000 })).stepCount).toEqual({ shown: '419', widest: '12,511' })
+    expect(controlState(view({ ...ring, total: 5_000_000 })).stepCount).toEqual({ shown: '419', widest: '5,000,000' })
+    expect(controlState(view(ring)).stepCount).toEqual({ shown: '419', widest: '12,511' })
     expect(controlState(view({ length: 0, rewinding: true })).stepCount).toEqual({ shown: '0', widest: '0' })
     expect(controlState(view({ length: 0 })).stepCount).toBeNull()
     expect(controlState(view({ available: false, reason: 'no TM leg', length: 0 })).stepCount).toBeNull()

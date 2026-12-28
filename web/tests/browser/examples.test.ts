@@ -7,14 +7,14 @@ import {
   defaultAsmKey,
   defaultClifKey,
   defaultTmKey,
-  flagsLineForAsm,
-  flagsLineForClif,
   flagsLineForTm,
   LAMBDA_KEY,
   legOfKey,
 } from '../../src/flag-keys'
 import { EAGER_LEGS, LEGS } from '../../src/legs'
+import { DEFAULT_SETTINGS } from '../../src/program-store'
 import type { FramesReply, Leg, RecordEnd, RunReply } from '../../src/protocol'
+import { lineFromSettings } from '../../src/view-flags'
 import { filled, paceRuns } from './harness'
 
 /**
@@ -174,8 +174,8 @@ function compileAndRun(example: Example, encoding: ExampleEncoding, ms: number):
       legs: [
         { view: 'rxm', flags: '' },
         { view: 'tm', flags: flagsLineForTm(encoding, null) },
-        { view: 'clif', flags: flagsLineForClif('as-built') },
-        { view: 'asm', flags: flagsLineForAsm(DEFAULT_ASM_CONFIG) },
+        { view: 'clif', flags: lineFromSettings('clif', DEFAULT_SETTINGS) },
+        { view: 'asm', flags: lineFromSettings('asm', DEFAULT_SETTINGS) },
       ],
     })
   })

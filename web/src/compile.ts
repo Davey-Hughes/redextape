@@ -14,7 +14,7 @@ export const DEBOUNCE_MS = 300
  *
  * **THE LANGUAGE, THE CURRYING, AND `legs` ARE THUNKS, READ AT EACH POST**: each is the program's, which `main.ts`
  * holds and a pick, a link or a view's gesture changes, and a change made during the debounce must reach the post it
- * delays. The gesture itself calls `schedule` (`main.ts`'s `chooseEncoding`), so this factory listens to nothing.
+ * delays. The source editor's update listener calls `schedule` for each, so this factory listens to nothing.
  */
 export function createCompile(deps: {
   client: SessionClient
@@ -26,9 +26,8 @@ export function createCompile(deps: {
   /** The view legs to compile for this post and their budget, read at each post (`view-legs.ts`'s `compileWants`). */
   legs: () => CompileWants
   /**
-   * Store the program as it is posted: its text, beside which the page stores its own pins. **NOT WHAT `legs`
-   * CARRIED**, which names no CLIF or asm listing while no view shows one: the program's listings are the page's to
-   * store.
+   * Store the program as it is posted. **ITS TEXT, AND NOT WHAT `legs` CARRIED**: those are the views' flags, which the
+   * page stores with the views.
    */
   persist: (text: string) => void
 }): { schedule(src: string): void } {
@@ -62,9 +61,9 @@ export function createCompile(deps: {
     timer = setTimeout(() => {
       const { legs, budget } = legsNow()
       client.request(gen, src, legs, languageNow(), curryingNow(), budget)
-      // **THE PROGRAM IS STORED WHERE IT IS POSTED — Plan 7 part 6a spec §4.3.** A keystroke, an encoding or width
-      // change, a picked example and the start-up program all arrive here, so this is the one write site and there is
-      // one write per pause. A keystroke in the last `DEBOUNCE_MS` before the tab closes is not stored.
+      // **THE PROGRAM IS STORED WHERE IT IS POSTED — Plan 7 part 6a spec §4.3.** A keystroke, a currying chosen, a
+      // picked example and the start-up program all arrive here, so this is the one write site and there is one write
+      // per pause. A keystroke in the last `DEBOUNCE_MS` before the tab closes is not stored.
       persist(src)
     }, DEBOUNCE_MS)
   }

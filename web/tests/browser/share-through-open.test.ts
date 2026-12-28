@@ -2,8 +2,10 @@ import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { EXAMPLES } from '../../src/examples'
-import { decodeLink, encodeLink, type Positions } from '../../src/share-link'
+import { decodeLink, type Positions } from '../../src/share-link'
+import { acceptsLine } from '../../src/view-flags'
 import { serializeWorkspace } from '../../src/workspace'
+import { linkBeforeFlags } from '../link-before-flags'
 import {
   fourViewWorkspace,
   noticeText,
@@ -52,7 +54,7 @@ const FACT = EXAMPLES.find((e) => e.id === 'fact')?.text ?? ''
 
 /** A link to `program` under `encoding`, in the four-view workspace, with `positions`. */
 const link = (program: string, positions: Positions, encoding = 'unary'): Promise<string> =>
-  encodeLink({
+  linkBeforeFlags({
     program,
     language: 'redextape',
     encoding,
@@ -79,7 +81,7 @@ async function sharedPositions(): Promise<Positions | null> {
   expect(shareMenuOpen()).toBe(true)
   await until(() => (shareLinkField()?.value ?? '') !== '', 'the link')
   const value = shareLinkField()?.value ?? ''
-  const opened = await decodeLink(value.slice(value.indexOf('#')), ENCODINGS, [])
+  const opened = await decodeLink(value.slice(value.indexOf('#')), ENCODINGS, [], acceptsLine)
   shareMenu().hidePopover()
   return opened.kind === 'whole' ? opened.positions : null
 }
@@ -102,7 +104,7 @@ describe("share's popover through an open", () => {
 
   it("closes when a pasted link's program alone opens", async () => {
     await openShare()
-    location.hash = await encodeLink({
+    location.hash = await linkBeforeFlags({
       program: 'let z = 3; z + 4',
       language: 'redextape',
       encoding: 'unary',

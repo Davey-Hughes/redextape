@@ -300,9 +300,10 @@ describe('enter, over generated sequences of switches and edits', () => {
       arrangements: now.arrangements,
       focused: defaultFocus(now.tree),
     }
-    expect(parseWorkspace(serializeWorkspace(workspace)), `${what}: the workspace does not read back`).toEqual(
-      workspace,
-    )
+    expect(
+      parseWorkspace(serializeWorkspace(workspace), () => true),
+      `${what}: the workspace does not read back`,
+    ).toEqual(workspace)
     const live = liveLeaves(now.tree, now.arrangements)
     const shown = leaves(now.tree)
     expect(

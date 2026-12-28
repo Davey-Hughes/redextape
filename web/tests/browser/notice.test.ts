@@ -5,7 +5,7 @@ import { unsavedLine } from '../../src/unsaved'
 import { hear } from './harness'
 
 /** The line's resting sentence: the program's storage refusal, as `unsaved.ts` words it. */
-const RESTING = unsavedLine('full')
+const RESTING = unsavedLine(new Set(['program']), 'full')
 
 let line: HTMLElement
 let live: HTMLElement

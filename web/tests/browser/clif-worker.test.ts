@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { commands } from 'vitest/browser'
 import { DEFAULT_ENCODING, EXAMPLES } from '../../src/examples'
-import { DEFAULT_RXM_KEY, defaultClifKey, flagsLineForClif, flagsLineForTm, legOfKey } from '../../src/flag-keys'
+import { DEFAULT_RXM_KEY, defaultClifKey, flagsLineForTm, legOfKey } from '../../src/flag-keys'
 import { EAGER_LEGS } from '../../src/legs'
+import { DEFAULT_SETTINGS } from '../../src/program-store'
 import type {
   FramesReply,
   Leg,
@@ -15,6 +16,7 @@ import type {
   RunRequest,
 } from '../../src/protocol'
 import { CLIF_ABSENT } from '../../src/protocol'
+import { lineFromSettings } from '../../src/view-flags'
 
 const partOf = <K extends Leg>(legs: ResultLegs | undefined, leg: K): LegResult[K] | undefined => {
   if (legs === undefined) return undefined
@@ -66,7 +68,8 @@ const compile = (src: string, clif: Listing | null, gen = 1): RunRequest => {
     { view: 'rxm', flags: '' },
     { view: 'tm', flags: flagsLineForTm(DEFAULT_ENCODING, null) },
   ]
-  if (clif !== null) legs.push({ view: 'clif', flags: flagsLineForClif(clif) })
+  if (clif !== null)
+    legs.push({ view: 'clif', flags: lineFromSettings('clif', { ...DEFAULT_SETTINGS, listing: clif }) })
   return { kind: 'compile', gen, src, legs }
 }
 
@@ -184,7 +187,12 @@ const clifReqs = (epoch: number, listing: Listing | null, prevKey?: string): Run
   const out: RunRequest[] = []
   if (prevKey !== undefined) out.push({ kind: 'drop-leg', gen: 1, key: prevKey })
   if (listing !== null)
-    out.push({ kind: 'ensure-leg', gen: 1, epoch, want: { view: 'clif', flags: flagsLineForClif(listing) } })
+    out.push({
+      kind: 'ensure-leg',
+      gen: 1,
+      epoch,
+      want: { view: 'clif', flags: lineFromSettings('clif', { ...DEFAULT_SETTINGS, listing }) },
+    })
   return out
 }
 
@@ -301,7 +309,16 @@ describe('the CLIF pass', () => {
         const reason = compiled?.statuses[DEFAULT_RXM_KEY]?.reason
         expect(reason).not.toBe('')
         expect(ofKind(s.replies, 'clif-listing')).toEqual([
-          { kind: 'clif-listing', key: CLIF_BUILT, gen: 1, epoch: 0, listing: null, error: reason },
+          {
+            kind: 'clif-listing',
+            key: CLIF_BUILT,
+            gen: 1,
+            epoch: 0,
+            listing: null,
+            error: reason,
+            // The declined run owns nothing, which is known.
+            rxmOwner: new Int32Array(0),
+          },
         ])
         expect(ofKind(s.replies, 'worker-error')).toEqual([])
         // THE RUN'S OWN ANSWER CAME FIRST: the λ and TM legs decline this list too, each for its own nesting guard, so
@@ -612,7 +629,10 @@ describe('a CLIF stepper that throws', () => {
         s.worker.postMessage(compile(FACT, 'as-built'))
         await s.wait('the CLIF pass to say why', (rs) => refusals(rs).length > 0)
         await s.flush()
-        expect(ofKind(s.replies, 'clif-listing')).toEqual([threw(0)])
+        const [said, ...more] = ofKind(s.replies, 'clif-listing')
+        // WITH WHAT ITS RXM RUN OWNS, which no listing has brought.
+        expect([said, more]).toEqual([{ ...threw(0), rxmOwner: expect.any(Int32Array) }, []])
+        expect(said?.rxmOwner?.length).toBeGreaterThan(0)
         expect(chunksOf(s.replies, 'clif')).toEqual([])
       } finally {
         s.worker.terminate()

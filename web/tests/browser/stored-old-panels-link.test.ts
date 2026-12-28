@@ -1,7 +1,7 @@
 import { beforeAll, describe } from 'vitest'
 import { page } from 'vitest/browser'
-import { encodeLink } from '../../src/share-link'
 import { serializeWorkspace } from '../../src/workspace'
+import { linkBeforeFlags } from '../link-before-flags'
 import { SHELL, stateIdle, until } from './harness'
 import { holdsOldPanels, oldPanels } from './stored-old-panels-fixture'
 
@@ -18,7 +18,7 @@ beforeAll(async () => {
   // TALL ENOUGH FOR EACH VIEW'S PAIR TO TAKE ITS SHARES OVER ITS FLOORS: in a TM view the tapes keep their own height
   // above the rules and the state diagram, and the rules a floor of their own, so a shorter view holds the rules on it.
   await page.viewport(1280, 1600)
-  const fragment = await encodeLink({
+  const fragment = await linkBeforeFlags({
     program: 'let y = 1; y + 2',
     language: 'redextape',
     encoding: 'unary',

@@ -258,7 +258,7 @@ export type { McTarget } from './types'
  */
 const MC_TARGET_KEYS: Record<McTarget, null> = { 'x86-64': null, arm64: null }
 
-/** Every `McTarget`, in the order the panel's picker lists them. */
+/** Every `McTarget`, in the order an asm view's `⋯` lists them. */
 export const MC_TARGETS = Object.keys(MC_TARGET_KEYS) as readonly McTarget[]
 
 /**
@@ -700,7 +700,8 @@ export type HeldLegs = Record<LegKey, LegResult[Leg] | null>
  *
  * **SO THAT A LEG PUT BACK TO STEP 0 IS NOT READ MID-WAY**, short of where it had got to. That reading would stay on
  * the readout until the leg's next end after a rewind, which posts no `result` (hidden-recording spec §5.2), and until
- * its fill's own `result` after an `ensure-leg`. A leg with no part held is read as it stands.
+ * the `result` after its fill, its own or the build's, after an `ensure-leg`. A leg with no part held is read as it
+ * stands.
  */
 export function keepInFlight(held: HeldLegs, next: ResultLegs, filling: Readonly<Record<LegKey, boolean>>): ResultLegs {
   const out: Record<LegKey, LegResult[Leg]> = {}
@@ -766,8 +767,8 @@ export type ClifCompiled =
   | {
       readonly listing: ClifListing
       /**
-       * The listing `listing` is, as the worker built it. **CARRIED WITH THE ROWS, NOT READ FROM THE SWITCH**: while a
-       * switch holds the old listing the switch already says the new one, and a view seeded then shows these rows.
+       * The listing `listing` is, as the worker built it. **CARRIED WITH THE ROWS, NOT READ FROM THE VIEW'S FLAGS**,
+       * which already name the new listing while the view, or one seeded then, still shows the old one.
        */
       readonly level: Listing
     }
@@ -880,9 +881,10 @@ export type RunReply =
   | FramesReply
   /**
    * Every leg interrogated once a request's recording stopped, or the leg it asked for was declined: what `results.ts`
-   * renders. A leg still recording keeps the part last posted for it, or before the generation's first `result` the one
-   * the worker held, where there is one (`keepInFlight`); one whose decided value a rewind took away keeps its last
-   * `result`'s (`keepDecided`).
+   * renders. A leg asked for by `ensure-leg` whose first fill ends while the compile's go on gets none of its own:
+   * theirs names it. A leg still recording keeps the part last posted for it, or before the generation's first `result`
+   * the one the worker held, where there is one (`keepInFlight`); one whose decided value a rewind took away keeps its
+   * last `result`'s (`keepDecided`).
    */
   | {
       kind: 'result'
@@ -919,7 +921,15 @@ export type RunReply =
       error: null
       readonly rxmOwner?: Int32Array
     }
-  | { kind: 'clif-listing'; readonly key: LegKey; gen: number; epoch: number; listing: null; error: string }
+  | {
+      kind: 'clif-listing'
+      readonly key: LegKey
+      gen: number
+      epoch: number
+      listing: null
+      error: string
+      readonly rxmOwner?: Int32Array
+    }
   | { kind: 'asm-load'; target: McTarget; state: ClifLoad; error?: string }
   | {
       kind: 'asm-listing'
@@ -941,6 +951,7 @@ export type RunReply =
       config: AsmConfig
       executable: false
       error: string
+      readonly rxmOwner?: Int32Array
     }
   /** Where `pkg-llvm`'s load stands, as `clif-load` says `pkg-clif`'s: no generation. */
   | { kind: 'llvm-load'; state: 'loading' | 'ready' | 'failed'; error?: string }

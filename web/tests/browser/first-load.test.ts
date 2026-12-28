@@ -4,10 +4,11 @@ import { fieldWidths, parseFlags } from '../../../pkg/redextape_wasm.js'
 import { DEFAULT_ENCODING, FIRST_LOAD } from '../../src/examples'
 import { defaultTmKey } from '../../src/flag-keys'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
-import { PROGRAM_STORAGE_KEY, parseProgram, serializeProgram } from '../../src/program-store'
+import { PROGRAM_STORAGE_KEY, parseProgram } from '../../src/program-store'
 import { defaultLegKey } from '../../src/sessions'
+import { programBeforeFlags } from '../program-before-flags'
 import { mount } from './examples-fixture'
-import { encodingShown, segments, stateIdle, until } from './harness'
+import { encodingShown, lineOf, segments, stateIdle, until } from './harness'
 
 /**
  * **A FIRST VISIT OPENS ON `sum_to(5)`, UNDER THE DEFAULT ENCODING, IN EXPLORER** — Plan 7 part 6a spec §4.4 and
@@ -48,7 +49,7 @@ describe('a first visit', () => {
     expect(tm).toMatch(/^TM 15 · /)
   })
 
-  it('stores it as its compile posts it', () => {
+  it('stores it as its compile posts it, and its settings with the view', () => {
     expect(parseProgram(localStorage.getItem(PROGRAM_STORAGE_KEY), ['symbolic'], fieldWidths() as number[])).toEqual({
       text: FIRST_LOAD.text,
       language: 'redextape',
@@ -59,6 +60,7 @@ describe('a first visit', () => {
       asmTarget: 'x86-64',
       asmListing: 'as-built',
     })
+    expect(lineOf()).toBe('--encoding symbolic')
   })
 
   /** Every line the page writes names one, so nothing else shows the two defaults, or a view's first key, apart. */
@@ -71,7 +73,9 @@ describe('a first visit', () => {
 
 describe('a visit with a program stored', () => {
   it('keeps a stored program’s own encoding', async () => {
-    localStorage.setItem(PROGRAM_STORAGE_KEY, serializeProgram({ text: FIRST_LOAD.text, encoding: 'binary' }))
+    // A PROGRAM WITH AN ENCODING HAS NO FLAGS BESIDE IT, and the visit above has stored some.
+    localStorage.removeItem(LAYOUT_STORAGE_KEY)
+    localStorage.setItem(PROGRAM_STORAGE_KEY, programBeforeFlags({ text: FIRST_LOAD.text, encoding: 'binary' }))
     view = await mount()
     expect(encodingShown()).toBe('binary')
     await until(() => stateIdle() && segments().length > 0, 'the compile')

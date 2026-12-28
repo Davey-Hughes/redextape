@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { treeKey } from '../../src/arrangements'
 import {
+  closeLeaf,
   defaultArrangement,
   defaultLayout,
   type LayoutNode,
@@ -8,28 +9,43 @@ import {
   serializeLayout,
   splitLeaf,
 } from '../../src/layout'
+import type { OldSettings } from '../../src/view-flags'
 import {
   asmDisplay,
   DEFAULT_SPEED,
   type DisplayLeg,
   defaultFocus,
   defaultWorkspace,
+  flagsOf,
   isSpeed,
+  kindLine,
   LEG_DISPLAY,
   legDisplayOf,
+  linesOf,
+  linkedWorkspace,
+  ownOf,
   PRESETS,
-  parseWorkspace,
+  parseWorkspace as parseStored,
   presetOf,
   SPEEDS,
   type Switches,
   serializeWorkspace,
+  undoneFlags,
+  type ViewFlags,
   WORKSPACE_VERSION,
+  type Workspace,
   withLegDisplay,
   withLegDisplaysKept,
+  withLines,
+  withoutWidths,
   withPanel,
   withPanelSizes,
+  withSettingsAsFlags,
 } from '../../src/workspace'
 import { fourViews, fourViewWorkspace } from '../browser/harness'
+
+/** `parseWorkspace` where every flags line is one the build takes. */
+const parseWorkspace = (raw: string | null) => parseStored(raw, () => true)
 
 /** All four views, two rows of two — the tree these cases are written against; `defaultLayout()` is two views. */
 const FOUR = fourViews()
@@ -103,6 +119,7 @@ describe('parseWorkspace', () => {
       tmDisplay: { 'tm-0': { level: 'local' as const, edges: 'chips' as const } },
       clifDisplay: {},
       asmDisplay: {},
+      flags: { 'tm-0': { kind: 'tm' as const, line: '--encoding binary' } },
       arrangements: { 'source+tm': defaultLayout('tall') },
     }
     const raw = serializeWorkspace(ws)
@@ -404,6 +421,332 @@ describe('an asm display', () => {
   })
 })
 
+describe('the views’ flags', () => {
+  const BINARY: ViewFlags = { kind: 'tm', line: '--encoding binary' }
+  const O2: ViewFlags = { kind: 'rxm', line: '-O2' }
+  const withFlags = (flags: Workspace['flags']): Workspace => ({ ...fourViewWorkspace(), flags })
+  /** The four views' workspace as stored, with `flags` as its flags, whatever they are. */
+  const holding = (flags: unknown): string =>
+    JSON.stringify({ ...JSON.parse(serializeWorkspace(fourViewWorkspace())), flags })
+
+  it('are written and read back, each line asked about as its own kind’s', () => {
+    const ws = withFlags({ 'tm-0': BINARY, 'rxm-0': O2 })
+    const accepts = vi.fn(() => true)
+    expect(parseStored(serializeWorkspace(ws), accepts)).toEqual(ws)
+    expect(accepts.mock.calls).toEqual([
+      ['tm', '--encoding binary'],
+      ['rxm', '-O2'],
+    ])
+  })
+
+  it('are null in a workspace stored without them, of either version, and in the default one', () => {
+    expect(defaultWorkspace('wide').flags).toBeNull()
+    expect(parseWorkspace(serializeLayout(SPLIT))?.flags).toBeNull()
+    const raw = serializeWorkspace(fourViewWorkspace())
+    expect('flags' in JSON.parse(raw), 'no key is written for null').toBe(false)
+    expect(parseWorkspace(raw)?.flags).toBeNull()
+  })
+
+  it('are not null once a workspace has them, though no view has a line', () => {
+    expect(parseWorkspace(serializeWorkspace(withFlags({})))?.flags).toEqual({})
+  })
+
+  it('lose a line the build refuses, and the rest of the workspace stays', () => {
+    const ws = { ...withFlags({ 'tm-0': BINARY, 'rxm-0': O2 }), panels: { 'tm-0': { rules: false } } }
+    expect(parseStored(serializeWorkspace(ws), (kind) => kind !== 'tm')).toEqual({ ...ws, flags: { 'rxm-0': O2 } })
+    expect(parseStored(serializeWorkspace(ws), () => false)).toEqual({ ...ws, flags: {} })
+  })
+
+  it('lose a line over 512 bytes without asking about it', () => {
+    const accepts = vi.fn(() => true)
+    for (const line of [' '.repeat(513), '“'.repeat(171)])
+      expect(parseStored(holding({ 'tm-0': { kind: 'tm', line } }), accepts)?.flags).toEqual({})
+    expect(accepts).not.toHaveBeenCalled()
+    const full = { kind: 'tm', line: ' '.repeat(512) }
+    expect(parseStored(holding({ 'tm-0': full }), accepts)?.flags, 'a line of 512').toEqual({ 'tm-0': full })
+  })
+
+  it('are told of where a line is not taken, for its length or by the build', () => {
+    const refused = vi.fn()
+    const stored = holding({ 'tm-0': { kind: 'tm', line: ' '.repeat(513) }, 'rxm-0': O2, 'lambda-0': BINARY })
+    parseStored(stored, (kind) => kind !== 'rxm', refused)
+    expect(refused.mock.calls).toEqual([
+      ['tm-0', 'tm'],
+      ['rxm-0', 'rxm'],
+    ])
+  })
+
+  it.each([
+    ['a list', []],
+    ['null', null],
+    ['a string', '-O2'],
+    ['a line alone', { 'tm-0': '-O2' }],
+    ['an entry that is null', { 'tm-0': null }],
+    ['an entry that is a list', { 'tm-0': ['tm', '-O2'] }],
+    ['an entry with no line', { 'tm-0': { kind: 'tm' } }],
+    ['an entry with no kind', { 'tm-0': { line: '-O2' } }],
+    ['a line that is not a string', { 'tm-0': { kind: 'tm', line: 2 } }],
+    ['a view with no flags', { 'lambda-0': { kind: 'lambda', line: '' } }],
+    ['a kind there is none of', { 'tm-0': { kind: 'toString', line: '' } }],
+    ['a leaf no tree holds', { 'nowhere-9': { kind: 'tm', line: '' } }],
+  ])('refuse the workspace where they are, or hold, %s', (_what, flags) => {
+    expect(parseStored(holding(flags), () => true)).toBeNull()
+    expect(
+      parseStored(holding(flags), () => false),
+      'whatever the build takes',
+    ).toBeNull()
+  })
+
+  it('are written for every live view, a parked one too, and for no other', () => {
+    const ws = {
+      ...defaultWorkspace('wide'),
+      arrangements: { [treeKey(FOUR)]: FOUR },
+      flags: { 'tm-0': BINARY, 'rxm-0': O2, 'pane-9': O2 },
+    }
+    const kept = { 'tm-0': BINARY, 'rxm-0': O2 }
+    expect(JSON.parse(serializeWorkspace(ws)).flags).toEqual(kept)
+    expect(parseWorkspace(serializeWorkspace(ws))?.flags).toEqual(kept)
+    expect(JSON.parse(serializeWorkspace({ ...ws, arrangements: {} })).flags).toEqual({ 'tm-0': BINARY })
+  })
+
+  /** The keys of a stored workspace that a page from before flags knows; it ignores any other. */
+  const BEFORE_FLAGS = [
+    'version',
+    'tree',
+    'switches',
+    'speed',
+    'focused',
+    'panels',
+    'inspector',
+    'display',
+    'tmDisplay',
+    'clifDisplay',
+    'asmDisplay',
+    'panelSizes',
+    'arrangements',
+  ]
+
+  it('leave every other field as a page from before them wrote and reads it', () => {
+    const ws: Workspace = {
+      ...fourViewWorkspace(),
+      panels: { 'tm-0': { rules: false } },
+      panelSizes: { 'rxm-0': { code: 0.5 } },
+      arrangements: { 'source+tm': defaultWorkspace('wide').tree },
+    }
+    const stored = JSON.parse(serializeWorkspace({ ...ws, flags: { 'tm-0': BINARY } }))
+    const known = Object.fromEntries(Object.entries(stored).filter(([key]) => BEFORE_FLAGS.includes(key)))
+    expect(Object.keys(stored).filter((key) => !BEFORE_FLAGS.includes(key))).toEqual(['flags'])
+    expect(JSON.stringify(known)).toBe(serializeWorkspace(ws))
+    expect(parseWorkspace(JSON.stringify(known))).toEqual(ws)
+  })
+
+  it('are kept for a view whose id is __proto__', () => {
+    const tree: LayoutNode = { kind: 'leaf', id: '__proto__', pane: 'rxm' }
+    const flags = Object.fromEntries([['__proto__', O2]])
+    const back = parseWorkspace(serializeWorkspace({ ...defaultWorkspace('wide'), tree, focused: '__proto__', flags }))
+    if (back === null) throw new Error('the written workspace was refused')
+    expect(flagsOf(back, '__proto__', 'rxm')).toBe('-O2')
+  })
+
+  it('of a view are its line while it is of the kind the line was written for, and that kind’s default otherwise', () => {
+    const ws = parseWorkspace(serializeWorkspace(withFlags({ 'tm-0': BINARY })))
+    if (ws === null) throw new Error('the written workspace was refused')
+    expect(flagsOf(ws, 'tm-0', 'rxm'), 'switched to rxm').toBe('')
+    expect(flagsOf(ws, 'tm-0', 'tm'), 'and back').toBe('--encoding binary')
+    expect(flagsOf(ws, 'pane-9', 'tm'), 'a view with none stored').toBe('--encoding symbolic')
+    expect(flagsOf(withFlags(null), 'tm-0', 'tm')).toBe('--encoding symbolic')
+  })
+})
+
+describe('linkedWorkspace', () => {
+  /** **STORAGE KEEPS WHAT A LINK LEAVES OUT**, so a view switched back has the line it had. */
+  it('has the lines of the kinds the views on screen are now, and storage every live view’s', () => {
+    const rxm = { kind: 'rxm', line: '-O2' } as const
+    const tm = { kind: 'tm', line: '--encoding unary' } as const
+    const ws: Workspace = {
+      ...fourViewWorkspace(),
+      flags: { 'tm-0': tm, 'rxm-0': tm, 'lambda-0': rxm, 'clif-0': { kind: 'clif', line: '-O1' } },
+      arrangements: { [treeKey(WITH_CLIF)]: WITH_CLIF },
+    }
+    expect(linkedWorkspace(ws)).toEqual({ ...ws, arrangements: {}, flags: { 'tm-0': tm } })
+    expect(parseWorkspace(serializeWorkspace(ws))?.flags).toEqual(ws.flags)
+  })
+
+  it('has none for a workspace from before views had flags', () => {
+    expect(linkedWorkspace(fourViewWorkspace()).flags).toBeNull()
+  })
+})
+
+describe('withSettingsAsFlags', () => {
+  const SETTINGS: OldSettings = {
+    encoding: 'unary',
+    width: 8,
+    listing: 'optimized',
+    asmTarget: 'arm64',
+    asmListing: 'optimized',
+  }
+
+  it('gives every live view its kind’s line, parked ones too', () => {
+    const all = defaultArrangement(['source', 'lambda', 'rxm', 'tm', 'clif', 'llvm', 'asm'], 'wide')
+    const ws = { ...defaultWorkspace('wide'), arrangements: { [treeKey(all)]: all } }
+    expect(
+      leaves(ws.tree).map((l) => l.id),
+      'precondition: the others are parked',
+    ).toEqual(['source', 'tm-0'])
+    expect(withSettingsAsFlags(ws, SETTINGS)).toEqual({
+      ...ws,
+      flags: {
+        'rxm-0': { kind: 'rxm', line: '' },
+        'tm-0': { kind: 'tm', line: '--encoding unary --field-width 8' },
+        'clif-0': { kind: 'clif', line: '--cranelift-opt speed' },
+        'llvm-0': { kind: 'llvm', line: '' },
+        'asm-0': { kind: 'asm', line: '--cranelift-opt speed --target arm64' },
+      },
+    })
+    expect(ws.flags, 'the workspace it was given is left as it was').toBeNull()
+  })
+
+  it('leaves a workspace that has flags alone, though no view has a line', () => {
+    for (const flags of [{}, { 'tm-0': { kind: 'tm', line: '--encoding binary' } }] as const) {
+      const ws = { ...fourViewWorkspace(), flags }
+      expect(withSettingsAsFlags(ws, SETTINGS)).toBe(ws)
+    }
+  })
+})
+
+/** Two TM views on screen, a third and a clif view parked, and what is stored for each. */
+describe('the lines of a kind’s views', () => {
+  const PARKED: LayoutNode = splitLeaf(
+    splitLeaf(defaultLayout('wide'), 'tm-0', 'row', 'pane-3', 'tm'),
+    'tm-0',
+    'row',
+    'clif-0',
+    'clif',
+  )
+  const UNARY: ViewFlags = { kind: 'tm', line: '--encoding unary' }
+  const BINARY: ViewFlags = { kind: 'tm', line: '--encoding binary' }
+  const ws: Workspace = {
+    ...fourViewWorkspace(),
+    tree: SPLIT,
+    arrangements: { [treeKey(PARKED)]: PARKED },
+    flags: { 'pane-1': UNARY, 'pane-3': BINARY, 'rxm-0': UNARY },
+  }
+  /** The same with no TM view. */
+  const NONE: Workspace = { ...ws, tree: closeLeaf(closeLeaf(SPLIT, 'tm-0'), 'pane-1'), arrangements: {} }
+
+  it('are the first live view’s for the kind, one on screen before one parked, and the default for a kind with none', () => {
+    expect(kindLine(ws, 'tm'), 'pane-1, which comes first in the tree').toBe('--encoding unary')
+    const parked = { ...NONE, arrangements: ws.arrangements, flags: { 'tm-0': BINARY } }
+    expect(kindLine(parked, 'tm'), 'a parked view').toBe('--encoding binary')
+    const older: LayoutNode = { kind: 'leaf', id: 'pane-3', pane: 'tm' }
+    const twice = {
+      ...NONE,
+      arrangements: { tm: older, ...ws.arrangements },
+      flags: { 'tm-0': UNARY, 'pane-3': BINARY },
+    }
+    expect(kindLine(twice, 'tm'), 'the first of the views parked last').toBe('--encoding unary')
+    expect(kindLine(NONE, 'tm'), 'no TM view').toBe('--encoding symbolic')
+    expect(kindLine(ws, 'asm')).toBe('')
+  })
+
+  it('are rewritten on every live view, parked ones too, and on no other', () => {
+    const asked: string[][] = []
+    const flags = withLines(ws, (leaf, kind, own) => {
+      asked.push([leaf, kind, own])
+      return kind === 'tm' ? '--encoding binary' : own
+    })
+    expect(asked.sort()).toEqual([
+      ['clif-0', 'clif', ''],
+      ['pane-1', 'tm', '--encoding unary'],
+      ['pane-3', 'tm', '--encoding binary'],
+      ['rxm-0', 'rxm', ''],
+      ['tm-0', 'tm', '--encoding symbolic'],
+    ])
+    // THE rxm VIEW KEEPS THE LINE IT HAD AS A TM VIEW, since its own did not change.
+    expect(flags).toEqual({ 'tm-0': BINARY, 'pane-1': BINARY, 'pane-3': BINARY, 'rxm-0': UNARY })
+    expect(
+      withLines(ws, (_leaf, _kind, own) => own),
+      'the same object where nothing changes',
+    ).toBe(ws.flags)
+  })
+
+  it('can be a view’s whose id is __proto__', () => {
+    const tree: LayoutNode = { kind: 'leaf', id: '__proto__', pane: 'tm' }
+    const flags = withLines({ tree, arrangements: {}, flags: {} }, () => '--encoding binary')
+    expect(Object.entries(flags ?? {})).toEqual([['__proto__', BINARY]])
+  })
+
+  it('go on to the workspace that follows: a view’s own, and to a view new to its kind the first one’s', () => {
+    const lineFor = linesOf(ws)
+    expect(lineFor('pane-3', 'tm', ''), 'a view that was there').toBe('--encoding binary')
+    expect(lineFor('pane-9', 'tm', ''), 'a new view').toBe('--encoding unary')
+    expect(lineFor('rxm-0', 'tm', ''), 'a view of another kind, though it was a TM view once').toBe('--encoding unary')
+    expect(linesOf(ws, new Set(['pane-1', 'pane-3']))('pane-3', 'tm', ''), 'a closed view').toBe('--encoding symbolic')
+    expect(linesOf(NONE)('rxm-0', 'tm', ''), 'the line it had, where no view of the kind is live').toBe(
+      '--encoding unary',
+    )
+    expect(linesOf(NONE)('pane-9', 'tm', '')).toBe('--encoding symbolic')
+  })
+})
+
+const tm = (line: string): ViewFlags => ({ kind: 'tm', line })
+
+describe('withoutWidths', () => {
+  it('takes a width out of every line, and nothing else', () => {
+    const others: Workspace['flags'] = {
+      'tm-1': tm('--encoding symbolic --reg-tapes 3'),
+      'rxm-0': { kind: 'rxm', line: '-O2' },
+      'llvm-0': { kind: 'llvm', line: '--no-opt tco' },
+      'clif-0': { kind: 'clif', line: '--cranelift-opt speed' },
+      'asm-0': { kind: 'asm', line: '--cranelift-opt speed --target arm64' },
+    }
+    const flags = {
+      'tm-0': tm('--encoding binary --field-width 9 -O1'),
+      'pane-1': tm('--encoding=unary --field-width=64'),
+      ...others,
+    }
+    expect(withoutWidths(flags)).toEqual({
+      'tm-0': tm('--encoding binary -O1'),
+      'pane-1': tm('--encoding=unary'),
+      ...others,
+    })
+  })
+
+  it('leaves a workspace from before views had flags without them', () => {
+    expect(withoutWidths(null)).toBeNull()
+  })
+})
+
+describe('undoneFlags', () => {
+  const [PINNED, AUTO] = [tm('--encoding unary --field-width 8'), tm('--encoding unary')]
+
+  it('puts back each line that was changed, and takes out one that was given', () => {
+    const was = { 'tm-0': PINNED, 'rxm-0': PINNED }
+    const set = { 'tm-0': AUTO, 'rxm-0': AUTO, 'pane-1': AUTO }
+    expect(undoneFlags({ was, set, now: set })).toEqual(was)
+  })
+
+  /** Each of the two gestures ends the `undo` of an example, so that no page shows these cases. */
+  it('leaves a view split off since at its own line, and one switched to another kind since at its line there', () => {
+    const now = { 'tm-0': tm('--encoding binary'), 'pane-1': { kind: 'rxm', line: '' }, 'pane-2': AUTO } as const
+    expect(
+      undoneFlags({ was: { 'tm-0': PINNED, 'pane-1': PINNED }, set: { 'tm-0': AUTO, 'pane-1': AUTO }, now }),
+    ).toEqual(now)
+  })
+
+  it('gives a view closed since no line', () => {
+    expect(undoneFlags({ was: { 'tm-0': PINNED }, set: { 'tm-0': AUTO }, now: {} })).toEqual({})
+  })
+
+  it('can be of a view whose id is __proto__', () => {
+    const [was, set] = [PINNED, AUTO].map((own) => Object.fromEntries([['__proto__', own]])) as [
+      Record<string, ViewFlags>,
+      Record<string, ViewFlags>,
+    ]
+    expect(Object.entries(undoneFlags({ was, set, now: set }) ?? {})).toEqual([['__proto__', PINNED]])
+  })
+})
+
 describe('withLegDisplay', () => {
   it('records one λ view’s display without touching the others', () => {
     const a = { layout: 'code' as const, vars: 'names' as const, map: 'icicle' as const }
@@ -481,6 +824,33 @@ describe('every entry of LEG_DISPLAY', () => {
     const kept = withLegDisplaysKept(protoViewWorkspace(leg), () => true)
     expect(Object.hasOwn(kept[field], '__proto__'), 'the open view keeps its setting').toBe(true)
     expect(legDisplayOf(kept, leg, '__proto__')).toEqual(fallback)
+  })
+})
+
+/** Members of every object, which a workspace written by hand can name a view as. */
+describe.each(['constructor', 'toString', '__proto__'])('a view named %s', (leaf) => {
+  it('has no entry in a record that holds none for it, and its own where one does', () => {
+    expect(ownOf({ 'tm-0': 1 }, leaf)).toBeUndefined()
+    expect(ownOf(Object.fromEntries([[leaf, 1]]), leaf)).toBe(1)
+  })
+
+  it.each(Object.keys(LEG_DISPLAY) as DisplayLeg[])('has no %s setting until one is recorded', (leg) => {
+    const ws = defaultWorkspace('wide')
+    expect(legDisplayOf(ws, leg, leaf)).toBeUndefined()
+    const { fallback } = LEG_DISPLAY[leg]
+    expect(legDisplayOf(withLegDisplay(ws, leg, leaf, fallback), leg, leaf)).toEqual(fallback)
+  })
+
+  it('has its panels and their sizes back once stored', () => {
+    const tree: LayoutNode = { kind: 'leaf', id: leaf, pane: 'tm' }
+    const panels = withPanel({}, leaf, 'rules', false)
+    const panelSizes = withPanelSizes({}, leaf, { diagram: 2 })
+    const back = parseWorkspace(
+      serializeWorkspace({ ...defaultWorkspace('wide'), tree, focused: leaf, panels, panelSizes }),
+    )
+    if (back === null) throw new Error('the stored workspace was refused')
+    expect(Object.entries(back.panels)).toEqual([[leaf, { rules: false }]])
+    expect(Object.entries(back.panelSizes)).toEqual([[leaf, { diagram: 2 }]])
   })
 })
 

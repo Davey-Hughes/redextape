@@ -2,7 +2,17 @@ import type { EditorView } from '@codemirror/view'
 import { describe, expect, it } from 'vitest'
 import { FIRST_LOAD } from '../../src/examples'
 import { PROGRAM_STORAGE_KEY, parseProgram, type StoredProgram } from '../../src/program-store'
-import { chooseEncoding, encodingShown, noticeEl, noticeElText, retype, SHELL, stateIdle, until } from './harness'
+import {
+  chooseEncoding,
+  encodingShown,
+  lineOf,
+  noticeEl,
+  noticeElText,
+  retype,
+  SHELL,
+  stateIdle,
+  until,
+} from './harness'
 import { stored } from './share-open-hashchange-fixture'
 
 /**
@@ -71,19 +81,15 @@ describe('a program write refused by storage, with the program put back', () => 
     expect(noticeElText()).toBe('')
   })
 
-  /** THE ENCODING IS HALF OF WHAT A RELOAD RESTORES, so a change of it alone is a change, and putting it back is too. */
-  it('counts a change of encoding alone, and takes it back when the encoding is put back', async () => {
-    // THE PAGE OPENED UNDER THE DEFAULT ENCODING, so `unary` is the change and `symbolic` puts it back.
+  /** The encoding is the TM view's, and stored with it. */
+  it('does not count a change of encoding alone', async () => {
+    // THE PAGE OPENED UNDER THE DEFAULT ENCODING, so `unary` is the change.
     expect(encodingShown(), 'precondition: the page is on the encoding it opened under').toBe('symbolic')
     const seen = refused.length
     await chooseEncoding('unary')
-    await until(() => refused.length > seen && lastRefused()?.encoding === 'unary', 'the encoding, refused')
-    expect(lastRefused()?.text).toBe(A)
-    expect(noticeElText()).toBe(PROGRAM_LINE)
-    const back = refused.length
-    await chooseEncoding('symbolic')
-    await until(() => refused.length > back && lastRefused()?.encoding === 'symbolic', 'the encoding put back, refused')
+    expect(refused.length, 'no write of the program').toBe(seen)
     expect(noticeEl().hidden).toBe(true)
+    expect(lineOf()).toBe('--encoding unary')
   })
 
   it('compares with the last program stored, once one has been', async () => {

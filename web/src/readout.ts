@@ -1,5 +1,5 @@
 import { showWorkerError } from './banner'
-import { isWidthPinned, LAMBDA_KEY, type LegKey, legOfKey } from './flag-keys'
+import { isWidthPinned, LAMBDA_KEY, type LegKey, legOfKey, type NamedRun, runName } from './flag-keys'
 import { n } from './format'
 import { LEG_NAME } from './legs'
 import { CURRYING_NAME, CURRYING_SETTING } from './lsp-protocol'
@@ -53,7 +53,7 @@ type Result = Extract<ProgramResult, { kind: 'result' }>
  * One run the results line has an entry for beside λ's, and the flags line it was asked for with. `left` is on a run
  * that no view is to stay on, whose entry stands for the run chosen until that is counted.
  */
-export type ResultEntry = { readonly key: LegKey; readonly flags: string; readonly left?: true }
+export type ResultEntry = NamedRun & { readonly left?: true }
 
 /**
  * `next`, a program's new result, with the parts of `last`, the one stored, that it is still to be shown with: those of
@@ -134,15 +134,15 @@ type Run = {
 function runsOf(r: Result, entries: readonly ResultEntry[]): Run[] {
   const legs = saidOf(r)
   const all = [{ key: LAMBDA_KEY, flags: '' }, ...entries]
-    .map(({ key, flags }) => ({ key, flags, leg: legOfKey(key), rows: legRows(legs, key, r.rxmCompiled) }))
+    .map(({ key, flags }) => ({ key, flags, rows: legRows(legs, key, r.rxmCompiled) }))
     .filter(({ rows }) => rows.length > 0)
-  return all.map(({ key, flags, leg, rows }) => ({
+  return all.map(({ key, flags, rows }) => ({
     key,
-    name: all.filter((other) => other.leg === leg).length > 1 ? `${LEG_NAME[leg]} (${flags || '-O0'})` : LEG_NAME[leg],
+    name: runName({ key, flags }, all),
     rows: isWidthPinned(key)
       ? rows.map((row) => (row.label === 'width' ? { ...row, value: `${row.value} ${PINNED}` } : row))
       : rows,
-    curriedAtCap: r.curried && leg === 'tm' && legs[key]?.value === 'Unfinished',
+    curriedAtCap: r.curried && legOfKey(key) === 'tm' && legs[key]?.value === 'Unfinished',
   }))
 }
 

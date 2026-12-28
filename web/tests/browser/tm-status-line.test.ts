@@ -4,6 +4,7 @@ import { page, userEvent } from 'vitest/browser'
 import { controlState as legControls } from '../../src/controls'
 import { EXAMPLES } from '../../src/examples'
 import type { TmProgram } from '../../src/types'
+import { hearSessionWorkers } from './clif-fixture'
 import {
   buttonOf,
   centreOf,
@@ -11,6 +12,9 @@ import {
   chooseStyle,
   controlState,
   encodingShown,
+  everyFrame,
+  filledHeard,
+  frames,
   isShown,
   leafEl,
   legView,
@@ -20,6 +24,7 @@ import {
   pressed,
   SHELL,
   settled,
+  startDropped,
   stateIdle,
   until,
 } from './harness'
@@ -79,14 +84,21 @@ const MACHINE: TmProgram = {
 /** `sum_to(5)`, whose TM run under binary is five digits long. */
 const SUM_TO = EXAMPLES.find((e) => e.id === 'sum-to')?.text ?? ''
 
+/** A loop whose TM run under binary is longer than its history and ends short of the step cap. */
+const LONGER = 'let mut n = 100; while n > 0 { n = n - 1; } n'
+
 let view: EditorView
+/** What the page posts and gets, heard from before it makes its worker. */
+let ear: ReturnType<typeof hearSessionWorkers>
 
 beforeAll(async () => {
   await page.viewport(1280, 800)
   document.body.innerHTML = SHELL
+  ear = hearSessionWorkers()
   view = await (await import('../../src/main')).ready
   await until(stateIdle, 'the first compile')
 })
+afterAll(() => ear.restore())
 
 /** Put the `steps` switch on `value` with the pointer, through the workspace menu, as a user does. */
 async function stepsOn(value: 'view' | 'bar'): Promise<void> {
@@ -114,7 +126,7 @@ describe('the TM view’s bar at 1280 px, in Explorer', () => {
       expect(leafEl('tm-0').getBoundingClientRect().width, 'precondition: the TM view’s width').toBeCloseTo(634, 0)
       const extend = leafEl('tm-0').querySelector('.controls .extend') as HTMLElement
       expect(isShown(extend), 'precondition: no continue button').toBe(false)
-      expect(isShown(bar('tm-0').querySelector('.field-width') as Element), 'precondition: the width box').toBe(true)
+      expect(isShown(bar('tm-0').querySelector('.flags-box') as Element), 'precondition: the flags box').toBe(true)
       const step = leafEl('tm-0').querySelector<HTMLElement>('.step') as HTMLElement
       const was = step.textContent
       try {
@@ -217,8 +229,8 @@ describe('the TM view’s status line while a run plays, in Explorer’s two col
     const stepText = () => statusOf().querySelector('.step')?.textContent ?? ''
     const stepNumber = () => Number((/^step ([\d,]+) of/.exec(stepText())?.[1] ?? '-1').replaceAll(',', ''))
     if (stepNumber() !== 0) await userEvent.click(named('back to step 0') as HTMLElement)
-    // THE RUN'S RESULT, WHICH COMES ONCE EVERY LEG HAS RECORDED: the line reads the run's length from its build on, and
-    // a reserve read before the newest step is in could still grow by a digit.
+    // THE RUN'S RESULT, WHICH COMES ONCE EVERY LEG HAS RECORDED: the play then waits for no step, whose ` …` the line
+    // keeps no room for.
     await until(
       () => stateIdle() && /^step 0 of \d{1,3}(,\d{3})+$/.test(stepText()),
       'the whole run recorded, on step 0',
@@ -248,6 +260,52 @@ describe('the TM view’s status line while a run plays, in Explorer’s two col
     const changes = [...seen].map(([at, step]) => `${at} from ${step}`)
     expect(changes.length, changes.join('; ')).toBe(1)
   })
+})
+
+describe('the TM view’s status line while ⏭ runs past what its history holds', () => {
+  /**
+   * **NO STEP THAT COMES IN MOVES WHAT FOLLOWS THE COUNT**, the first that drops another among them, and nor does the
+   * run's end: read in every frame from before the press. The run is longer than its history and short of the step cap,
+   * past which the line has the room of the cap's words.
+   */
+  it('keeps the state’s name where it starts, from the press to the run’s end', async () => {
+    await page.viewport(1280, 800)
+    presetOf('explorer')
+    if (encodingShown() !== 'binary') await chooseEncoding('binary')
+    ear.heard.length = 0
+    await settled(view, LONGER)
+    await until(() => filledHeard(ear.heard, 'tm'), 'the first fill')
+    const leaf = leafEl('tm-0')
+    const stepText = () => statusOf().querySelector('.step')?.textContent ?? ''
+    expect(stepText(), 'precondition: at step 0 of a run whose length is known').toMatch(/^step 0 of [\d,]+$/)
+    const ended = () => /^step ([\d,]+) of \1$/.test(stepText())
+    const watch = everyFrame(() => ({
+      step: stepText(),
+      name: statusOf().querySelector('.tm-state')?.getBoundingClientRect().left ?? Number.NaN,
+      tapes: (leaf.querySelector('.tapes') as HTMLElement).getBoundingClientRect().top,
+    }))
+    try {
+      await userEvent.click(leaf.querySelector('.controls button[aria-label="to the end"]') as HTMLElement)
+      for (let from = stepText(); !ended(); from = stepText())
+        await until(() => stepText() !== from, `the run past "${from}"`)
+      await frames()
+    } finally {
+      watch.stop()
+    }
+    expect(startDropped(ear.heard, 'tm'), 'precondition: the run dropped steps').toBe(true)
+    expect(
+      watch.seen.some(({ step }) => step.endsWith(' …')),
+      'precondition: the head waited',
+    ).toBe(true)
+    // WITHIN HALF A PIXEL: the shown line and its unseen room lay the same words out a fraction of a pixel apart.
+    for (const part of ['name', 'tapes'] as const) {
+      const start = watch.seen[0]?.[part] ?? Number.NaN
+      const moved = watch.seen.filter(
+        (s, i, all) => !(Math.abs(s[part] - start) < 0.5) && s[part] !== all[i - 1]?.[part],
+      )
+      expect.soft(moved, `the ${part}, from ${start}px`).toEqual([])
+    }
+  }, 60_000)
 })
 
 describe('the TM view’s status line at a phone’s width, in a view as wide as the page', () => {
@@ -321,20 +379,20 @@ describe('the TM view’s status line at a phone’s width, in a view as wide as
   })
 })
 
-describe('the TM view’s status line as the head moves between the oldest kept step and the newest', () => {
+describe('the TM view’s status line at each head of a run that dropped steps', () => {
   /**
    * A TM view of its own on `MACHINE`, as wide as a phone, whose step line is rendered from `controls.ts`'s
    * `controlState` of one ring that dropped steps: layout, which no user path reaches at both ends of one ring without
    * the run moving on under it.
    */
   let host: HTMLElement
-  let render: (head: number) => void
+  let render: (head: number, done: 'ended' | null) => void
   beforeAll(async () => {
     await page.viewport(1280, 800)
     const fixture = mountTmFixture(MACHINE, ['0', '1', '2', '3', '4'], { width: 375, height: 400 })
     host = fixture.host
-    const ring = legView({ evicted: true, length: 100, oldestStep: 1_000, newestStep: 1_099, total: 5_000_000 })
-    render = (head) =>
+    const ring = legView({ evicted: true, length: 100, oldestStep: 1_000, newestStep: 1_099, total: 1_099 })
+    render = (head, done) =>
       fixture.pane.render(
         {
           state: 0,
@@ -346,19 +404,19 @@ describe('the TM view’s status line as the head moves between the oldest kept 
           rule: 0,
           result: null,
         },
-        legControls({ ...ring, head, currentStep: 1_000 + head }),
+        legControls({ ...ring, done, head, currentStep: 1_000 + head }),
       )
   })
 
   /**
-   * **THE LINE RESERVES THE LONGEST FORM ANY HEAD POSITION GIVES** (hidden-recording spec §11 call 23): at the oldest
-   * kept step the tail ` — earlier steps dropped` outgrows the newest step's ` …`, so a reserve of the newest step's
-   * form alone would let the line reflow as the head moves.
+   * **ONE ROOM FROM A STEP BETWEEN TO THE NEWEST, WAITING THERE OR AT THE END** (hidden-recording spec §11 call 23):
+   * the ` …` of a head that waits is in the room of every other. The oldest kept step's words are not, so the line
+   * may grow at it.
    */
-  it('keeps its height and the step part’s width at the oldest kept step and at the newest', () => {
+  it('keeps its height and the step part’s width off the oldest kept step, whose words take more', () => {
     const status = host.querySelector('.tm-status') as HTMLElement
-    const at = (head: number) => {
-      render(head)
+    const at = (head: number, done: 'ended' | null) => {
+      render(head, done)
       const part = status.querySelector('.tm-reserved') as HTMLElement
       return {
         text: status.querySelector('.step')?.textContent,
@@ -366,13 +424,22 @@ describe('the TM view’s status line as the head moves between the oldest kept 
         width: part.getBoundingClientRect().width,
       }
     }
-    const oldest = at(0)
-    const newest = at(99)
-    expect([oldest.text, newest.text], 'precondition: the two forms').toEqual([
-      'step 1,000 of 5,000,000 — earlier steps dropped',
-      'step 1,099 of 5,000,000 …',
+    const [oldest, between, waiting, end] = [at(0, null), at(50, null), at(99, null), at(99, 'ended')]
+    expect(
+      [oldest, between, waiting, end].map((l) => l.text),
+      'precondition: the four forms',
+    ).toEqual([
+      'step 1,000 of 1,099 — earlier steps dropped',
+      'step 1,050 of 1,099',
+      'step 1,099 of 1,099 …',
+      'step 1,099 of 1,099',
     ])
-    expect({ height: newest.height, width: newest.width }).toEqual({ height: oldest.height, width: oldest.width })
+    // WITHIN HALF A PIXEL: the shown line and its unseen room lay the same words out a fraction of a pixel apart.
+    for (const [what, line] of Object.entries({ 'as the head waits': waiting, 'at the end': end })) {
+      expect.soft(line.height, `the height ${what}`).toBe(between.height)
+      expect.soft(Math.abs(line.width - between.width), `the width ${what}`).toBeLessThan(0.5)
+    }
+    expect(oldest.width, 'the oldest kept step’s words, in no other’s room').toBeGreaterThan(between.width + 1)
   })
 })
 
@@ -481,7 +548,7 @@ describe('the TM view’s step text alone on its line, before a frame', () => {
 describe('the TM view’s status line as the state and the step change', () => {
   /**
    * A TM view of its own on `MACHINE`, wide enough that nothing on its line is cut, rendered by hand in either state
-   * at either end of one ring that dropped steps, whose two forms of the step text differ in length.
+   * at two steps of one ring that dropped steps, whose two forms of the step text differ in length.
    */
   let host: HTMLElement
   let render: (state: number, head: number) => void
@@ -509,7 +576,8 @@ describe('the TM view’s status line as the state and the step change', () => {
   /**
    * **ONLY THE NAME'S OWN TEXT MOVES** (decision 35): the width is the run's, and the step takes the room of its
    * longest form (decision 28), so with the name after both, a step into a state of a longer or shorter name, or to a
-   * step text of another length, leaves every part where it starts.
+   * step text of another length, leaves every part where it starts. The oldest kept step, whose words are not in that
+   * room, is not one of the two.
    */
   it('keeps the width, the step and the name where they start, from a long name to a short one', () => {
     const status = host.querySelector('.tm-status') as HTMLElement
@@ -528,15 +596,15 @@ describe('the TM view’s status line as the state and the step change', () => {
         ),
       }
     }
-    const before = at(0, 0)
+    const before = at(0, 1)
     const after = at(1, 99)
     expect([before.name, after.name], 'precondition: a long name, then a short one').toEqual([LONG, 'done'])
     expect([before.step, after.step], 'precondition: two lengths of step text').toEqual([
-      'step 1,000 of 5,000,000 — earlier steps dropped',
+      'step 1,001 of 5,000,000',
       'step 1,099 of 5,000,000 …',
     ])
-    // WITHIN HALF A PIXEL: the step part's cell is as wide as its widest text, which the shown readout sets at the oldest
-    // step and the unseen reserve at the newest, and the two lay the same words out a fraction of a pixel apart.
+    // WITHIN HALF A PIXEL: the step part's cell is as wide as its widest text, the shown readout or the unseen reserve,
+    // and the two lay the same words out a fraction of a pixel apart.
     for (const part of ['width', 'step', 'name'] as const) {
       const moved = Math.abs((after.left[part] ?? Number.NaN) - (before.left[part] ?? Number.NaN))
       expect.soft(moved, `the ${part}, at ${before.left[part]}px then ${after.left[part]}px`).toBeLessThan(0.5)
@@ -552,7 +620,7 @@ describe('the TM view’s step count beside a state', () => {
     await page.viewport(1280, 800)
     const fixture = mountTmFixture(MACHINE, ['0', '1', '2', '3', '4'], { width: 900, height: 400 })
     host = fixture.host
-    const ring = legView({ length: 2_000, newestStep: 1_999, total: 5_000_000 })
+    const ring = legView({ length: 2_000, newestStep: 1_999, total: 1_999 })
     render = (head) =>
       fixture.pane.render(
         {
@@ -571,7 +639,7 @@ describe('the TM view’s step count beside a state', () => {
 
   /**
    * **THE ROOM A SMALLER COUNT LEAVES IS BETWEEN `step` AND ITS DIGITS** (decision 35): the count's box is as wide as
-   * the newest step's count, `1,999`, and its digits end where the box does, so the words after them start at one
+   * the run's length, `1,999`, and its digits end where the box does, so the words after them start at one
    * place; the readout's text is the one `controls.ts` wrote.
    */
   it('sets the count at the end of the room the widest count takes, its text unchanged', () => {
@@ -587,7 +655,7 @@ describe('the TM view’s step count beside a state', () => {
     }
     const one = at(5)
     const four = at(1_234)
-    expect([one.text, four.text], 'the readout’s text').toEqual(['step 5 of 5,000,000', 'step 1,234 of 5,000,000'])
+    expect([one.text, four.text], 'the readout’s text').toEqual(['step 5 of 1,999', 'step 1,234 of 1,999'])
     expect([one.box, four.box, one.digits, four.digits].includes(undefined), 'the count in a box of its own').toBe(
       false,
     )

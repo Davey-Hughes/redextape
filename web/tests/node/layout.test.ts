@@ -1588,7 +1588,7 @@ describe('parseTree', () => {
 
   it('reads back a workspace whose tree and remembered arrangement hold it', () => {
     const ws = { ...fourViewWorkspace(), tree: thirdsOverTwo(), arrangements: { 'source+lambda': thirds() } }
-    expect(parseWorkspace(serializeWorkspace(ws))).toEqual(ws)
+    expect(parseWorkspace(serializeWorkspace(ws), () => true)).toEqual(ws)
   })
 })
 

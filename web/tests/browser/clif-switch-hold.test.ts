@@ -5,6 +5,7 @@ import { encodings, fieldWidths } from '../../../pkg/redextape_wasm.js'
 import { defaultClifKey } from '../../src/flag-keys'
 import { CLIF_ABSENT, type Listing, type RunReply } from '../../src/protocol'
 import { decodeLink } from '../../src/share-link'
+import { acceptsLine } from '../../src/view-flags'
 import { SETTLE_MS } from '../../src/view-legs'
 import {
   clifChunks,
@@ -23,17 +24,22 @@ import {
   barButton,
   barStep,
   barTitle,
+  chooseListing,
   compile,
   filled,
   frames,
   holdTimers,
   host,
+  listingChoice,
+  listingShown,
   PREFIX,
   resultsText,
   SHELL,
+  scrollHeldAt,
   shareButton,
   shareLinkField,
   shareMenu,
+  splitSame,
   stageTab,
   startDropped,
   stateIdle,
@@ -80,11 +86,8 @@ afterAll(() => ear.restore())
 afterEach(() => ear.release())
 
 const clif = () => host('clif-0') as HTMLElement
-const choice = (listing: Listing) =>
-  clif().querySelector<HTMLButtonElement>(`.view-actions [role="radiogroup"] button[data-value="${listing}"]`)
-/** The listing chosen, by the CLIF view's switch, and the one that is not. */
-const chosen = (): Listing => (choice('as-built')?.getAttribute('aria-checked') === 'true' ? 'as-built' : 'optimized')
-const other = (): Listing => (chosen() === 'as-built' ? 'optimized' : 'as-built')
+/** The listing that is not the one chosen in the CLIF view. */
+const other = (): Listing => (listingShown() === 'as-built' ? 'optimized' : 'as-built')
 /** How many rows each of `LOOP`'s listings has, which tells the one a view shows. */
 const ROWS: { readonly [L in Listing]: string } = { 'as-built': '131', optimized: '98' }
 const rows = () => clif().querySelector('.clif-listing')?.getAttribute('aria-rowcount')
@@ -100,13 +103,13 @@ async function settled(mark: number): Promise<void> {
 }
 
 /**
- * Keep the worker's replies from the page and choose `to`: the CLIF view stays on the listing left from here until
- * `release`. Gives where in `heard` the press began.
+ * Keep the worker's replies from the page and choose `to` in each of `leaves`: those CLIF views stay on the listing
+ * left from here until `release`. Gives where in `heard` the presses began.
  */
-async function chooseHeld(to: Listing): Promise<number> {
+async function chooseHeld(to: Listing, leaves: readonly string[] = ['clif-0']): Promise<number> {
   ear.hold()
   const pressed = ear.heard.length
-  await userEvent.click(choice(to) as HTMLButtonElement)
+  for (const leaf of leaves) await chooseListing(to, { leaf, wait: false })
   await until(
     () => viewRequestsOf(ear.heard.slice(pressed), 'clif').some((r) => r.kind === 'ensure-leg'),
     'the clif request the press posts',
@@ -122,7 +125,7 @@ async function chooseHeld(to: Listing): Promise<number> {
 async function release(to: Listing, pressed: number): Promise<void> {
   await ear.release()
   await settled(pressed)
-  expect(choice(to)?.getAttribute('aria-checked'), 'the listing chosen').toBe('true')
+  expect(listingShown(), 'the listing chosen').toBe(to)
   expect(stepTextOf('clif-0'), 'the listing chosen, at its step 0').toMatch(/^step 0(?: of [\d,]+)?$/)
 }
 
@@ -160,7 +163,12 @@ async function shared(previous: string): Promise<{ readonly value: string; reado
   await userEvent.click(shareButton())
   await until(() => shareLinkField().value !== '' && shareLinkField().value !== previous, 'the link')
   const value = shareLinkField().value
-  const opened = await decodeLink(value.slice(value.indexOf('#')), encodings() as string[], fieldWidths() as number[])
+  const opened = await decodeLink(
+    value.slice(value.indexOf('#')),
+    encodings() as string[],
+    fieldWidths() as number[],
+    acceptsLine,
+  )
   shareMenu().hidePopover()
   if (opened.kind !== 'whole') throw new Error(`the share made a ${opened.kind} link`)
   return { value, clif: opened.positions.clif }
@@ -180,7 +188,7 @@ describe('a gesture while the listing left is still on screen', () => {
   it("a result of another request keeps the readout's CLIF rows, before the listing chosen has the view and after", async () => {
     await until(() => resultsText().includes('clif'), "the readout's CLIF rows")
     const seen = watch(() => `${resultsText()}, the CLIF view at ${Math.round(clif().getBoundingClientRect().top)}`)
-    const [left, to] = [chosen(), other()]
+    const [left, to] = [listingShown(), other()]
     const pressed = await chooseHeld(to)
     await anotherLegsResult(left)
     await anotherLegsResult(null)
@@ -190,6 +198,23 @@ describe('a gesture while the listing left is still on screen', () => {
     await release(to, pressed)
   }, 30_000)
 
+  it('a view split off meanwhile starts on the listing left, and goes to the one chosen with it', async () => {
+    const rowsOf = (leaf: string) => host(leaf)?.querySelector('.clif-listing')?.getAttribute('aria-rowcount')
+    const [left, to] = [listingShown(), other()]
+    const pressed = await chooseHeld(to)
+    splitSame('clif-0', 'column')
+    const leaves = [...document.querySelectorAll<HTMLElement>('#views [data-kind="clif"]')].map((el) => el.dataset.leaf)
+    const added = leaves.find((leaf) => leaf !== 'clif-0') as string
+    try {
+      expect(rowsOf(added)).toBe(ROWS[left])
+      expect(stepTextOf(added)).toBe(stepTextOf('clif-0'))
+      await release(to, pressed)
+      expect(rowsOf(added)).toBe(ROWS[to])
+    } finally {
+      await userEvent.click(host(added)?.querySelector('.view-close') as HTMLElement)
+    }
+  }, 30_000)
+
   it('a link made carries no CLIF step', async () => {
     await userEvent.click(button('one step forward'), { force: true })
     const at = Number(/^step ([\d,]+)/.exec(stepTextOf('clif-0'))?.[1]?.replaceAll(',', '') ?? Number.NaN)
@@ -197,16 +222,31 @@ describe('a gesture while the listing left is still on screen', () => {
     const first = await shared('')
     expect(first.clif, 'precondition: a link made before the press carries the CLIF step').toBe(at)
     const to = other()
-    const pressed = await chooseHeld(to)
-    const held = await shared(first.value)
-    expect(held.clif, 'a link made while the listing chosen is awaited').toBeUndefined()
+    // THE TIMER TOO, so that the view still waits once the listing chosen has its first frames, at step 0 of them.
+    const fire = holdTimers(SETTLE_MS)
+    let pressed = 0
+    try {
+      pressed = await chooseHeld(to)
+      const held = await shared(first.value)
+      expect(held.clif, 'a link made while the listing chosen is awaited').toBeUndefined()
+      const frame = (r: RunReply): boolean => r.kind === 'frames' && r.key === defaultClifKey(to)
+      await until(() => ear.kept().some(frame), "the chosen listing's first frames")
+      await ear.release(frame)
+      await frames()
+      expect(rows(), 'precondition: the view waits').not.toBe(ROWS[to])
+      // The same link as the last, so the field is emptied to tell when it is made.
+      shareLinkField().value = ''
+      expect((await shared('')).clif, 'a link made once it has its first frames').toBeUndefined()
+    } finally {
+      fire()
+    }
     await release(to, pressed)
   }, 30_000)
 
   it("a listing chosen before the last one's result keeps the readout's CLIF rows", async () => {
     await until(() => resultsText().includes('clif'), "the readout's CLIF rows")
     const seen = watch(resultsText)
-    const [left, to] = [chosen(), other()]
+    const [left, to] = [listingShown(), other()]
     await landed(await chooseHeld(to))
     const pressed = await chooseHeld(left)
     await anotherLegsResult(null)
@@ -247,7 +287,7 @@ describe('a gesture while the listing left is still on screen', () => {
     const running = () => clifToEnd().getAttribute('aria-label') === 'stop here'
     await userEvent.click(clifToEnd())
     await until(running, "⏭'s run")
-    const [from, to] = [chosen(), other()]
+    const [from, to] = [listingShown(), other()]
     const pressed = await chooseHeld(to)
     const seen = watch(() => `${running() ? 'running' : 'not running'} ${stepTextOf('clif-0').split(' of ')[0]}`)
     await frames()
@@ -255,6 +295,7 @@ describe('a gesture while the listing left is still on screen', () => {
     expect(left, 'once chosen').toMatch(/^not running step [1-9]/)
     const after = watch(() => `${running() ? 'running' : 'not running'} ${rows()}`)
     await release(to, pressed)
+    await frames()
     expect(after()).toEqual([`not running ${ROWS[from]}`, `not running ${ROWS[to]}`])
   }, 30_000)
 
@@ -279,7 +320,7 @@ describe('a gesture while the listing left is still on screen', () => {
       }
       const press = (name: string) => userEvent.click(stage ? barButton(name) : button(name), { force: true })
       const step = () => /^step [\d,]+/.exec(stage ? barStep() : stepTextOf('clif-0'))?.[0]
-      const [left, to] = [chosen(), other()]
+      const [left, to] = [listingShown(), other()]
       await press('back to step 0')
       await press('one step forward')
       await press('one step forward')
@@ -316,10 +357,114 @@ describe('a gesture while the listing left is still on screen', () => {
     60_000,
   )
 
+  it('a press in one of two CLIF views that wait takes that one alone to the listing chosen, and ⏵ in the other lets the play go on', async () => {
+    const second = await userSplit('clif-0', 'same')
+    if (second === null) throw new Error('precondition: a second CLIF view')
+    onTestFinished(() => userEvent.click(host(second)?.querySelector('.view-close') as HTMLElement))
+    const leaves = ['clif-0', second]
+    const rowsOf = () => leaves.map((leaf) => host(leaf)?.querySelector('.clif-listing')?.getAttribute('aria-rowcount'))
+    const playing = () => leaves.map((leaf) => host(leaf)?.querySelector('.controls [aria-label="pause"]') !== null)
+    const press = (leaf: string, name: string) =>
+      userEvent.click(host(leaf)?.querySelector(`.controls button[aria-label="${name}"]`) as HTMLElement, {
+        force: true,
+      })
+    const [left, to] = [listingShown(), other()]
+    await press('clif-0', 'back to step 0')
+    const fire = holdTimers(SETTLE_MS)
+    let timers = { held: 0, fired: 0 }
+    let pressed = 0
+    try {
+      pressed = await chooseHeld(to, leaves)
+      const first = (r: RunReply): boolean => r.kind === 'frames' && r.key === defaultClifKey(to)
+      await until(() => ear.kept().some(first), "the chosen listing's first frames")
+      await ear.release(first)
+      await frames()
+      expect(rowsOf(), 'precondition: both views wait').toEqual([ROWS[left], ROWS[left]])
+
+      await press('clif-0', 'play')
+      await until(() => rowsOf()[0] === ROWS[to], 'the listing chosen')
+      await frames()
+      expect([rowsOf(), playing()]).toEqual([
+        [ROWS[to], ROWS[left]],
+        [true, false],
+      ])
+      await press(second, 'play')
+      await until(() => rowsOf()[1] === ROWS[to], 'the listing chosen in the other view')
+      await frames()
+      expect(playing()).toEqual([true, true])
+      await press(second, 'pause')
+      await frames()
+      expect(playing()).toEqual([false, false])
+    } finally {
+      timers = fire()
+    }
+    expect(timers, 'the timer, held till no view waited').toEqual({ held: 1, fired: 0 })
+    await ear.release()
+    const asked = viewRequestsOf(ear.heard.slice(pressed), 'clif').find((r) => r.kind === 'ensure-leg')
+    await until(() => clifFilled(ear.heard.slice(pressed), asked?.epoch ?? -1, asked?.key), 'the CLIF recording')
+    await frames()
+  }, 60_000)
+
+  /** The other view shows the run clicked in meanwhile, so that run alone does not say which view was clicked. */
+  it('a CLIF view clicked in stays with its run as it goes alone to the listing chosen, and the other goes to the pin', async () => {
+    const second = await userSplit('clif-0', 'same')
+    if (second === null) throw new Error('precondition: a second CLIF view')
+    onTestFinished(() => userEvent.click(host(second)?.querySelector('.view-close') as HTMLElement))
+    const listing = (leaf: string) => host(leaf)?.querySelector<HTMLElement>('.clif-listing') as HTMLElement
+    const rowsOf = (leaf: string) => listing(leaf).getAttribute('aria-rowcount')
+    /** Whether `leaf`'s listing shows whole a row of the pin, and one of the run's step. */
+    const inView = (leaf: string) => {
+      const box = listing(leaf).getBoundingClientRect()
+      const whole = (row: Element): boolean =>
+        row.getBoundingClientRect().top >= box.top && row.getBoundingClientRect().bottom <= box.bottom
+      const some = (mark: string) => [...listing(leaf).querySelectorAll(`.clif-row.${mark}`)].some(whole)
+      return { pin: some('is-linked'), run: some('is-next') }
+    }
+    const [left, to] = [listingShown(), other()]
+    await userEvent.click(button('back to step 0'), { force: true })
+    await userEvent.click(button('one step forward'), { force: true })
+    await until(() => scrollHeldAt(listing('clif-0'), 1e6), "the listing's end")
+    const last = [...listing('clif-0').querySelectorAll<HTMLElement>('.clif-row')]
+      .filter((row) => (row.querySelector('.rxm-pc')?.textContent ?? '') !== '')
+      .sort((a, b) => Number(a.getAttribute('aria-rowindex')) - Number(b.getAttribute('aria-rowindex')))
+      .at(-1)
+    await userEvent.click(last as HTMLElement)
+    await until(() => inView('clif-0').pin, 'the row clicked to be marked')
+    await userEvent.click(clif().querySelector('.panel[data-panel="listing"] .table-reattach') as HTMLElement)
+    await until(() => inView('clif-0').run, 'the view back with its run')
+    expect(inView('clif-0').pin, 'precondition: the pin is out of view there').toBe(false)
+
+    const fire = holdTimers(SETTLE_MS)
+    let pressed = 0
+    try {
+      pressed = await chooseHeld(to, ['clif-0', second])
+      const first = (r: RunReply): boolean => r.kind === 'frames' && r.key === defaultClifKey(to)
+      await until(() => ear.kept().some(first), "the chosen listing's first frames")
+      await ear.release(first)
+      await frames()
+      // **`↺`, SINCE A STEP WOULD END THE SCROLL TO A PIN**: the new run is at step 0 and stays there.
+      await userEvent.click(button('back to step 0'), { force: true })
+      await until(() => rowsOf('clif-0') === ROWS[to], 'the listing chosen')
+      await frames()
+      expect(rowsOf(second), 'precondition: the other view is on the run clicked in').toBe(ROWS[left])
+      expect(inView('clif-0')).toEqual({ pin: false, run: true })
+    } finally {
+      fire()
+    }
+    await until(() => rowsOf(second) === ROWS[to], 'the listing chosen in the other view')
+    await frames()
+    expect(inView(second)).toEqual({ pin: true, run: false })
+    await userEvent.keyboard('{Escape}')
+    await ear.release()
+    const asked = viewRequestsOf(ear.heard.slice(pressed), 'clif').find((r) => r.kind === 'ensure-leg')
+    await until(() => clifFilled(ear.heard.slice(pressed), asked?.epoch ?? -1, asked?.key), 'the CLIF recording')
+    await frames()
+  }, 60_000)
+
   const toEndOf = (leaf: string) => host(leaf)?.querySelector('.controls button.to-newest') as HTMLButtonElement
-  /** Press the CLIF view's other listing, its run held back, and then `⏭` in the view `leaf`, where it waits. */
-  const waitToRun = async (leaf: string): Promise<void> => {
-    await chooseHeld(other())
+  /** Choose the other listing in each of `leaves`, its run held back, and then `⏭` in `leaf`, where it waits. */
+  const waitToRun = async (leaf: string, leaves: readonly string[]): Promise<void> => {
+    await chooseHeld(other(), leaves)
     await userEvent.click(toEndOf(leaf))
     expect(toEndOf(leaf).getAttribute('aria-label'), 'precondition: ⏭ waits').toBe('stop here')
   }
@@ -331,7 +476,7 @@ describe('a gesture while the listing left is still on screen', () => {
   }
 
   it('⏭ pressed before the listing chosen has the view is dropped when the view is hidden', async () => {
-    await waitToRun('clif-0')
+    await waitToRun('clif-0', ['clif-0'])
     await userEvent.click(toggle('clif'))
     await until(() => host('clif-0') === null, 'the CLIF view off the page')
     await ear.release()
@@ -357,7 +502,7 @@ describe('a gesture while the listing left is still on screen', () => {
         await userEvent.click(host(parked)?.querySelector('.view-close') as HTMLElement)
         await until(() => host(parked) === null, 'one CLIF view')
       })
-      await waitToRun(parked)
+      await waitToRun(parked, ['clif-0', parked])
       await userEvent.click(toggle('asm'))
       await until(() => host('asm-0') !== null && host(parked) === null, 'the arrangement with asm in it')
       expect(host('clif-0'), 'precondition: the other CLIF view').not.toBeNull()
@@ -381,11 +526,11 @@ describe('a gesture while the listing left is still on screen', () => {
    */
   it('a listing chosen while the run left is still being recorded has the next frames, and keeps a step pressed in it', async () => {
     const typed = ear.heard.length
-    const [left, to] = [chosen(), other()]
+    const [left, to] = [listingShown(), other()]
     view.dispatch({ changes: { from: view.state.doc.length, insert: '\n' } })
     await until(() => clifChunks(ear.heard.slice(typed), 0, defaultClifKey(left)).length > 0, "the run's first frames")
     const pressed = ear.heard.length
-    choice(to)?.click()
+    listingChoice(to).click()
     const isListed = (r: RunReply): boolean => r.kind === 'clif-listing' && r.key === defaultClifKey(to)
     const listed = () => ear.heard.findIndex((h, i) => i >= pressed && 'reply' in h && isListed(h.reply))
     const next = () => repliesOf(ear.heard.slice(listed()), 'frames').find((r) => r.leg === 'clif')
@@ -429,7 +574,7 @@ describe('a listing chosen again', () => {
     if (host('clif-0') === null) await userEvent.click(toggle('clif'))
     await until(() => host('clif-0') !== null, 'a CLIF view')
     await compile(view, LOOP_SHORT)
-    await userEvent.click(choice('optimized') as HTMLButtonElement)
+    await chooseListing('optimized', { wait: false })
     await until(() => rows() === ROWS.optimized && FINISHED.test(clifCount()), 'the optimized run, whole')
   }, 30_000)
 
@@ -446,12 +591,12 @@ describe('a listing chosen again', () => {
       let timers = { held: 0, fired: 0 }
       let quiet = 0
       try {
-        await userEvent.click(choice('as-built') as HTMLButtonElement)
+        await chooseListing('as-built', { wait: false })
         await until(() => counted(mark, 'as-built'), "the as-built run's result")
         await frames()
         expect(rows(), 'precondition: the view waits for the time to run out').toBe(ROWS.optimized)
         quiet = ear.heard.length
-        if (!moved) await userEvent.click(choice('optimized') as HTMLButtonElement)
+        if (!moved) await chooseListing('optimized', { wait: false })
       } finally {
         timers = fire()
       }

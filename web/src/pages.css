@@ -96,6 +96,12 @@
 .page #tm-rules code {
   display: inline-block;
 }
+/* A FLAG IN THE TABLE, OR IN THE LINES ON THE MENU UNDER IT, STAYS IN ONE PIECE, or a phone's line breaks after one of
+   its hyphens. Not in the lines on the command line, whose commands are longer than a phone's line. */
+.page #flags-table code,
+.page #flags-menu code {
+  white-space: nowrap;
+}
 
 /* THE LICENCE TEXTS: each in a `<details>`, whose text keeps its own line breaks and scrolls inside itself rather
    than widening the page at a phone's width. */

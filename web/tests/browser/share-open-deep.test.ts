@@ -1,9 +1,10 @@
 import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { DEFAULT_ENCODING } from '../../src/examples'
-import { PROGRAM_STORAGE_KEY, serializeProgram } from '../../src/program-store'
-import { encodeLink } from '../../src/share-link'
+import { PROGRAM_STORAGE_KEY } from '../../src/program-store'
 import { defaultWorkspace, serializeWorkspace } from '../../src/workspace'
+import { linkBeforeFlags } from '../link-before-flags'
+import { programBeforeFlags } from '../program-before-flags'
 import { encodingShown, mainLeafIds, readout, SHELL, stateIdle, until } from './harness'
 
 /**
@@ -53,8 +54,8 @@ beforeAll(async () => {
     tree: deepTree(DEPTH),
     focused: 'pane-1',
   })
-  localStorage.setItem(PROGRAM_STORAGE_KEY, serializeProgram(STORED))
-  const fragment = await encodeLink({
+  localStorage.setItem(PROGRAM_STORAGE_KEY, programBeforeFlags(STORED))
+  const fragment = await linkBeforeFlags({
     program: PROGRAM,
     language: 'redextape',
     encoding: 'unary',

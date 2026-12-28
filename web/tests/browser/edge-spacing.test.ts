@@ -752,12 +752,12 @@ const offRight = (menu: HTMLElement, button: HTMLElement): number => Math.abs(re
 /**
  * A VIEW'S `⋯` MENU STANDS CLEAR OF THE WINDOW'S EDGES AS A HEADER MENU DOES, where it cannot open below its button
  * leftward with `THRESHOLD` to spare: it opens above where it has too little room below, below and scrolling where it
- * fits neither below nor above, and between the window's gutters where it fits beside its button neither way, above
- * its button, or below it where it fits above it not at all, scrolling there too where it fits below it not at all
- * either. The TM view's, and the source and λ views' where their buttons put them in the last two, in Instrument for
- * the reason the settings case gives. Each precondition reads the room the menu's content asks against the room its
- * button leaves, with the gutter where only the gutter keeps the menu from fitting, so if the workspace ever leaves it
- * room, the case fails rather than passing blind.
+ * fits neither below nor above, and between the window's gutters where it fits beside its button neither way, above its
+ * button, or below it where it fits above it not at all, scrolling there too where it fits below it not at all either.
+ * The TM view's, and the rxm, source and λ views' where their buttons and their menus' heights put them in the last
+ * ones, in Instrument for the reason the settings case gives. Each precondition reads the room the menu's content asks
+ * against the room its button leaves, with the gutter where only the gutter keeps the menu from fitting, so if the
+ * workspace ever leaves it room, the case fails rather than passing blind.
  */
 describe('a view’s ⋯ menu', () => {
   afterAll(async () => {
@@ -766,8 +766,8 @@ describe('a view’s ⋯ menu', () => {
     await frames()
   })
 
-  it('opens above its button in explorer at 760 × 720, with too little room below', async () => {
-    const more = await moreOn('tm-0', 'explorer', 760, 720)
+  it('opens above its button in explorer at 760 × 960, with too little room below', async () => {
+    const more = await moreOn('tm-0', 'explorer', 760, 960)
     await holdOpen('explorer · tm', 'tm', more, (menu) => {
       const room = roomFor(menu, more)
       expect(room.below, 'precondition: too little room below its button').toBeLessThan(room.height + THRESHOLD)
@@ -788,8 +788,8 @@ describe('a view’s ⋯ menu', () => {
   })
 
   it('opens above its button between the window’s gutters on the stage at 262 × 844, where it fits beside its button neither way', async () => {
-    const more = await moreOn('tm-0', 'stage', 262, 844)
-    await holdOpen('stage · tm', 'tm', more, (menu) => {
+    const more = await moreOn('rxm-0', 'stage', 262, 844)
+    await holdOpen('stage · rxm', 'rxm', more, (menu) => {
       const room = roomFor(menu, more)
       expect(room.leftward, 'precondition: too little room leftward of its button').toBeLessThan(room.width + THRESHOLD)
       expect(room.rightward, 'precondition: too little room rightward of its button').toBeLessThan(

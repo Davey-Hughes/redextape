@@ -3,6 +3,7 @@ import { computeAccessibleName } from 'dom-accessibility-api'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
+import { acceptsLine } from '../../src/view-flags'
 import { parseWorkspace } from '../../src/workspace'
 import { buttonOf, mainLeafIds, SHELL, showFourViews, stateIdle, toggle, until } from './harness'
 
@@ -83,7 +84,7 @@ describe('the app header', () => {
     // the workspace normalises to when the tree is replaced. No case in this file moves a switch before
     // the reset, so the name passes whether or not the reset restores the switches.
     expect(document.querySelector('#workspace')?.textContent?.trim()).toBe('Explorer ▾')
-    expect(parseWorkspace(localStorage.getItem(LAYOUT_STORAGE_KEY))?.focused).toBe('tm-0')
+    expect(parseWorkspace(localStorage.getItem(LAYOUT_STORAGE_KEY), acceptsLine)?.focused).toBe('tm-0')
     // THE FOUR VIEWS THE CASES BELOW ARE WRITTEN AGAINST.
     await showFourViews()
     await until(() => mainLeafIds().length === 4, 'all four views')

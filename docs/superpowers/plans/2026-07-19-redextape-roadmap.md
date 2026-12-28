@@ -62933,3 +62933,111 @@ Four external patches to the type checker, then the fixes of six reviews.
 - **A `match` over an enum of thousands of variants with fields is slow to check.** 2,000 variants take about
   2 s, on `main` too, which then refuses the `match`. The time is a linear search in `Sums::variant`, which is older
   than this branch.
+
+#### EACH VIEW HAS COMPILE FLAGS OF ITS OWN, IN A BOX AND IN ITS `⋯` MENU (2026-12-26 to 2026-12-27 UTC, branch `view-flags-box`, branched from `main` at `eca9dcac` (#371), rebased onto `a1ec0d25` (#377) and `360e6121` (#379))
+
+The fourth and last PR of the per-view compile flags, after #342, #354 and #371. Each rxm, TM, clif, llvm and asm view
+has a line of flags in the command line's spellings, which it keeps in the workspace and sends in a share link. Two views
+of a kind can show the program compiled in two ways. The pickers that set one encoding, width, listing and target for
+every view of a kind are gone. The plan is `2026-12-23-view-flags-pr3-pr4-box.md`, Tasks 7 to 15.
+
+##### WHAT A PERSON SEES
+
+- **A box in the view's header.** Enter applies the line, and so does leaving the box; Escape puts back the line in
+  force. A line the view refuses stays in the box, marked, with the reason in a popover under it, and moves nothing. The
+  tooltip has the whole line in force and what the view takes.
+- **The same flags as settings in `⋯`:** the level in every such view, the encoding and the width in a TM view, Cranelift
+  in a clif view, Cranelift and the target in an asm view. A choice that is set is taken out by a second press, and the
+  default is marked. `--opt`, `--no-opt` and `--reg-tapes` are for the box alone.
+- **A change moves that view alone and compiles nothing else.** A run that was playing goes on in the view's new run, and
+  the link mark stays.
+- **A view split off as another view of its kind starts with the same line.** One of another kind starts at its default.
+- **An example picked leaves each view its line, but for `--field-width`,** which one program fits and another overflows.
+  The notice's undo gives the width back. An asm view at arm64 stays there, so it has no steps.
+- **An rxm or TM line can be pasted after `redextape emit --lang rxm` or `--lang tm`.** A TM view starts with
+  `--encoding symbolic` written out, since a line with no `--encoding` means binary on the command line.
+
+##### HOW IT IS BUILT
+
+- **`flags.rs` is the only parser.** `view-flags.ts` asks it what a line means, and itself reads only where each flag
+  stands, so that a choice in `⋯` rewrites one flag in place. A line is measured on the page before it reaches wasm.
+- **The workspace's lines are the one truth.** The box and `⋯` write the line through one function, and the run a view
+  wants is read back from it.
+- **A stored program and a link carry a mark that their settings are in the views' flags.** Without the mark, the old
+  settings become the lines of the views. With it, a layout that is lost or refused opens on the default lines, where it
+  would else have opened a new program with a binary TM.
+- **The nine points that the entry of #371 left for the box are settled:** the presses, what a new view starts on, the
+  steps in a link, the loads of two asm targets, and the order in which the worker fills runs asked for later. A run asked
+  for with no compile does not post the first `result` in its first fill; one that ends outside it still can. The worker
+  still skips a line that does not parse; a test holds that the page posts none.
+- **The TM status line's reserve** (call 23 of the hidden-recording spec) is now sized by the run's whole length and, for
+  a run its compile stopped at the step cap, by the words of that stop, from its first step, and for any other by a
+  waiting head's ` …`, also after its end. So what follows the count does not move as steps are recorded, as the head
+  waits or when the recording ends. The words ` — earlier steps dropped` are no longer in the reserve: they show only on
+  the oldest kept step, which `◀` or `↺` reaches, and a play only on the walk after two races of that spec's §5.3, and
+  the line may grow there. A ring is bounded by bytes, so the page cannot tell at the start whether a run will drop
+  steps, and a gap in every run would be worse.
+
+##### DECISIONS A LATER READER NEEDS
+
+- **A view on screen decides its kind's result,** or the results line would show another run than the one in view. An
+  llvm view counts as an rxm one. With no such view on screen it is that of the view hidden last, and with none at all
+  the default's. So hiding a view can change
+  a result, where the arrangement entered shows a view of that kind at another line.
+- **A link has no flags of a hidden view,** and no step of one off the default. The flags are in the link's workspace,
+  which holds the views on screen alone, each at the line of the kind it is now. A line that a view had as another kind
+  stays in storage. A result can then differ from the sender's where that kind was hidden.
+- **`live-frames` is refused outside the TM view.** Its doc names a rare program, with `cycle-copies`, whose rxm it
+  changes, but none was seen. `cse` and `cycle-copies` are taken, since each changes some program.
+- **A run's step and play are shared by all its views.** A `⏵` pressed before the view's new run has its first
+  frames plays the run still on screen, in every view of it, and the new run once the view moves to it. Where views leave
+  different runs for one, the last press made while they waited counts.
+- **An undo gives a line back only to a view that still has the line the change left it.** A view built since keeps its
+  own, even where the width that came back is then in no view on screen: an exception would have to guess whether a line
+  was meant.
+- **A view closed by `✕` that a hidden arrangement still holds follows the first view of its kind,** or its old line
+  would give the page's result once the others are hidden. Which views those are is not stored, so after a reload such a
+  view goes on with the line it has.
+- **The step line gets the header's room before the box.** The box is where a line is typed; the count is only read. At
+  1280 px the box keeps a short flag, as a box that shows none is worth less than the last digits of a long count.
+- **An asm header at arm64 keeps the height of a step button's row,** or each pick of a target would move the panels.
+- **A change of a view's flags that storage refuses to keep is said on the notice line,** as a refused program is, in one
+  line for both. It goes once the flags are what a reload would restore. The rest of the layout is refused in silence.
+
+##### WHAT WAS MEASURED
+
+- **Header heights, 2026-12-27, in Chromium, against `main` at `a1ec0d25`,** whose `web/src` is today's. 468 cases: each
+  kind, 1280, 1440 and 1920 px, two columns and split again, in the three styles. No header is taller but an asm one at
+  arm64, 33 px where `main` has 31.5. Many are lower: a clif or asm header at 1280 px in two columns is one row of 33 px
+  where it was 68.5.
+- **Between those widths a TM view split again takes a second row,** 33 to 64 px, in windows of 1660 to 1880 px, by style.
+- **The step line at 1280 px, the same day,** in Chromium, two columns, at rest. The box is 44 to 55 px wide and the line
+  has 163 px in the instrument style and 139 in paper and terminal. So lines that `main` shows whole are cut: in paper and
+  terminal "step 12,345 of 12,345" and longer ones, in instrument "step 100,000 of 100,000+". At 1440 px the box is 86 to
+  97 px, and at 1440 and 1920 px both are whole. An ending after the count, such as "— recompiling" or "— the call stack
+  is full", can be cut at any of the three widths, with its numbers whole from 1440 px. Beside `continue`, 61 cases between the three widths are cut that `main`
+  shows whole, and at 1280 px in paper and terminal the box is 23 px there, about one character. Its tooltip has the line.
+- **What a binary or unary TM holds outside the histories, 2026-12-26,** which #371 left open: it is the machine's table
+  of states and rules, 194 to 195 bytes a rule for a binary one, 104.4 MB on `map-fold.rxml`. A view off the page no
+  longer keeps the machine of the program before. `docs/superpowers/notes/2026-12-24-shared-history-budget.md` has the
+  figures and what could make it smaller.
+- **Memory of the whole browser project at six workers, 2026-12-27:** one run each, 11.4 GB for this branch, then on
+  `a1ec0d25`, and 10.3 for that commit, with more test files here. At `e0342e78`, with ten more files again, it was 12.5
+  GB, and 13.9 at `eaa37a24`, with two more. No leak was shown, and none is ruled out by it.
+
+##### CHECKS
+
+On the branch rebased onto `360e6121`, 2026-12-27, with the six packages built again:
+
+- At `eaa37a24`: the typecheck, the node project, 110 files and 3,134 tests, and in Chromium the whole `browser` project,
+  293 files and 3,132 tests with two more that are meant to fail, `browser-timing`, 27 tests, and `browser-scrollbars`, 18.
+- The files on flags and the notice in Firefox, at the same commit: 184 passed and one was skipped.
+- The rows of the headers and the arm64 cases, 40 tests, with DejaVu and Liberation as the only fonts of the machine.
+- No Rust changed, so the LLVM tier, the slow tier and the Docker image were not run.
+
+##### WHAT IS LEFT
+
+- **An example's description was measured at the default flags,** and may not hold at the flags the views keep.
+- **The emitter of an asm view is clif alone.** `llvm` is in the menu, off, with its reason.
+- **Where the steps wrap onto a row of their own, a pick of a target still moves the panels,** 31 to 84 px.
+- **The memory of a unary or binary TM.** The note above lists three ways to make it smaller. None is done.

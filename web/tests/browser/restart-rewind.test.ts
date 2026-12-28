@@ -154,11 +154,12 @@ const at = (leaf: string): { step: number; of: number } => {
 }
 
 /**
- * The TM view's reserve, its line's widest form, which reads the newest step the view holds: `data-reserve` without
- * the ` · ` it starts with after the state's name, which a view drawing a frame shows first.
+ * The state the TM view names at step 0, or `''` at another step and while it has no frame to draw. **THIS SHOWS A
+ * FRAME OF THE RUN A `↺` STOPPED**: the page counts steps from the first frame it takes after the `↺`, so such a frame
+ * would read step 0 with a later step's state.
  */
-const tmReserve = () =>
-  (document.querySelector('[data-leaf="tm-0"] .tm-reserved')?.getAttribute('data-reserve') ?? '').replace(/^ · /, '')
+const tmStart = () =>
+  stepOfLine(line('tm-0')) === 0 ? (document.querySelector('[data-leaf="tm-0"] .tm-state')?.textContent ?? '') : ''
 
 /**
  * **A RECORDING IS WAITED ON IN STAGES OF THIS MANY STEPS**, each within `until`'s one bound: a stage that records
@@ -195,11 +196,14 @@ const compiled = async (src: string): Promise<First> => {
     expect(l, `precondition: the ${leg} view at step 0`).toMatch(/^step 0\b/)
     expect(filledHeard(hearing.heard, leg as Leg), `precondition: the ${leg} view's first fill is over`).toBe(true)
   }
-  return { ...first, newest: { tm: at('tm-0').of, rxm: at('rxm-0').of, lambda: at('lambda-0').of } }
+  return { ...first, start: tmStart(), newest: { tm: at('tm-0').of, rxm: at('rxm-0').of, lambda: at('lambda-0').of } }
 }
 
-/** Each view's first-fill line, by leg, and the newest step each fill recorded. */
-type First = Record<'tm' | 'rxm' | 'lambda', string> & { readonly newest: Record<'tm' | 'rxm' | 'lambda', number> }
+/** Each view's first-fill line, by leg, the newest step each fill recorded, and the state the TM starts in. */
+type First = Record<'tm' | 'rxm' | 'lambda', string> & {
+  readonly start: string
+  readonly newest: Record<'tm' | 'rxm' | 'lambda', number>
+}
 
 /** Each of `leaves`' lines, by leaf. */
 const linesOf = (leaves: readonly string[]) => Object.fromEntries(leaves.map((l) => [l, line(l)]))
@@ -351,11 +355,6 @@ describe('↺ back to step 0, in the app', () => {
     release('let through')
     await until(() => at('tm-0').step >= 1, 'the TM view to play on from step 0')
     expect(fillOver('tm-0'), 'the TM view playing on while the rewound fill records').toBe(false)
-    // THE VIEW'S OWN NEWEST STEP, which an old run's frame kept after the ↺ would carry past the first fill's.
-    const viewNewest = stepOfLine(tmReserve())
-    expect(viewNewest, `the newest step the view holds, of the rewound fill: "${tmReserve()}"`).toBeLessThanOrEqual(
-      first.newest.tm,
-    )
     expect(button('tm-0', 'pause')?.disabled, '⏸ live, the leg still playing').toBe(false)
     await userEvent.click(button('tm-0', 'pause'))
     await userEvent.selectOptions(speed, was)
@@ -413,22 +412,13 @@ describe('↺ back to step 0, in the app', () => {
       'a frames reply of that recording to be held',
     )
     await userEvent.click(button('tm-0', RESTART))
-    const seen = watch(tmReserve)
+    const starts = watch(tmStart)
 
     release('let through')
     await refills('tm-0', first.tm)
     // THE WATCH SAMPLES ONCE A FRAME, so it is read once the view has drawn the refill's last frames.
-    await until(() => stepOfLine(tmReserve()) === first.newest.tm, 'the view to draw the refill’s newest step')
     await frames()
-    const reserves = seen()
-    // EVERY RESERVE READ A STEP, AND THE LAST THE REFILL'S NEWEST: a watch that parsed nothing would pass on anything.
-    expect(
-      reserves.filter((r) => Number.isNaN(stepOfLine(r))),
-      'the reserves that read no step',
-    ).toEqual([])
-    expect(stepOfLine(reserves.at(-1) ?? ''), 'the last reserve, at the refill’s newest step').toBe(first.newest.tm)
-    const past = reserves.filter((r) => stepOfLine(r) > first.newest.tm)
-    expect(past, 'the reserves from the ↺ on with a newest step past the first fill’s').toEqual([])
+    expect(starts().filter(Boolean), 'the states named at step 0 from the ↺ on').toEqual([first.start])
   }, 90_000)
 
   /**

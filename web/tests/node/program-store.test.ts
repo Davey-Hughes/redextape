@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import { CURRYING_MODES, LANGUAGE_IDS } from '../../src/lsp-protocol'
+import { VIEW_KINDS } from '../../src/panes'
 import {
   forgetCopies,
   PROGRAM_VERSION,
   parseProgram,
   type StoredProgram,
-  serializeProgram,
+  serializeProgramBesideFlags,
 } from '../../src/program-store'
+import { DEFAULT_LINE, isFlagKind, lineFromSettings } from '../../src/view-flags'
+import { programBeforeFlags } from '../program-before-flags'
 import { hostileStorage, memoryStorage } from './storage-fixture'
 
 /** The encodings `main.ts` hands in, as `encodings()` lists them today. */
@@ -32,7 +35,7 @@ const raw = (fields: Record<string, unknown>): string =>
 
 describe('parseProgram', () => {
   it('round-trips a program: its text, whatever it holds, its encoding, its width and its listing', () => {
-    expect(parseProgram(serializeProgram(PROGRAM), ENCODINGS, WIDTHS)).toEqual(PROGRAM)
+    expect(parseProgram(programBeforeFlags(PROGRAM), ENCODINGS, WIDTHS)).toEqual(PROGRAM)
     const odd: StoredProgram = {
       text: '',
       language: 'redextape',
@@ -43,53 +46,30 @@ describe('parseProgram', () => {
       asmTarget: 'x86-64',
       asmListing: 'as-built',
     }
-    expect(parseProgram(serializeProgram(odd), ENCODINGS, WIDTHS)).toEqual(odd)
+    expect(parseProgram(programBeforeFlags(odd), ENCODINGS, WIDTHS)).toEqual(odd)
     for (const width of [4, 8, 64]) {
       const pinned: StoredProgram = { ...PROGRAM, width }
-      expect(parseProgram(serializeProgram(pinned), ENCODINGS, WIDTHS), `width ${width}`).toEqual(pinned)
+      expect(parseProgram(programBeforeFlags(pinned), ENCODINGS, WIDTHS), `width ${width}`).toEqual(pinned)
     }
     const optimized: StoredProgram = { ...PROGRAM, width: 8, listing: 'optimized' }
-    expect(parseProgram(serializeProgram(optimized), ENCODINGS, WIDTHS)).toEqual(optimized)
+    expect(parseProgram(programBeforeFlags(optimized), ENCODINGS, WIDTHS)).toEqual(optimized)
     const asmCustom: StoredProgram = { ...PROGRAM, asmTarget: 'arm64', asmListing: 'optimized' }
-    expect(parseProgram(serializeProgram(asmCustom), ENCODINGS, WIDTHS)).toEqual(asmCustom)
+    expect(parseProgram(programBeforeFlags(asmCustom), ENCODINGS, WIDTHS)).toEqual(asmCustom)
   })
 
-  it('writes version 1, the text and the encoding, and nothing else', () => {
-    expect(JSON.parse(serializeProgram(PROGRAM))).toEqual({ version: 1, text: PROGRAM.text, encoding: 'binary' })
-  })
-
-  /**
-   * **AN AUTO PROGRAM IS STORED WITH NO `width` KEY** (the TM width design, decision 14), so it is the version-1
-   * payload every build at this version reads as this program: the literal is that payload. A width left out is
-   * auto, as `null` is.
-   */
-  it('stores auto with no width key, and a pinned width beside the encoding', () => {
-    const auto = '{"version":1,"text":"let x = 40;\\nx + 2\\n","encoding":"binary"}'
-    expect(serializeProgram(PROGRAM)).toBe(auto)
-    expect(serializeProgram({ text: PROGRAM.text, encoding: 'binary' })).toBe(auto)
-    expect(serializeProgram({ ...PROGRAM, width: 8 })).toBe(
-      '{"version":1,"text":"let x = 40;\\nx + 2\\n","encoding":"binary","width":8}',
+  /** The literals are what the last such pages stored: a setting at its default had no key. */
+  it('has old payloads to read here that are written as pages from before flags wrote them', () => {
+    const written = '{"version":1,"text":"let x = 40;\\nx + 2\\n","encoding":"binary"'
+    expect(programBeforeFlags(PROGRAM)).toBe(`${written}}`)
+    const others = { width: 8, listing: 'optimized', asmTarget: 'arm64', asmListing: 'optimized' } as const
+    expect(programBeforeFlags({ ...PROGRAM, language: 'redextape_ml', currying: 'all-at-once', ...others })).toBe(
+      `${written},"language":"redextape_ml","currying":"all-at-once","width":8,"listing":"optimized",` +
+        '"asmTarget":"arm64","asmListing":"optimized"}',
     )
   })
 
   it('reads a program stored with no width as auto', () => {
     expect(parseProgram(raw({}), ENCODINGS, WIDTHS)).toStrictEqual(PROGRAM)
-  })
-
-  /**
-   * **A PROGRAM AS BUILT IS STORED WITH NO `listing` KEY**, as auto is stored with no `width`, so it is the version-1
-   * payload every build at this version reads as this program, and `PROGRAM_VERSION` stays 1. Optimized sits after the
-   * width.
-   */
-  it('stores as built with no listing key, and optimized after the width', () => {
-    expect(PROGRAM_VERSION).toBe(1)
-    expect(serializeProgram(PROGRAM)).toBe('{"version":1,"text":"let x = 40;\\nx + 2\\n","encoding":"binary"}')
-    expect(serializeProgram({ ...PROGRAM, listing: 'optimized' })).toBe(
-      '{"version":1,"text":"let x = 40;\\nx + 2\\n","encoding":"binary","listing":"optimized"}',
-    )
-    expect(serializeProgram({ ...PROGRAM, width: 8, listing: 'optimized' })).toBe(
-      '{"version":1,"text":"let x = 40;\\nx + 2\\n","encoding":"binary","width":8,"listing":"optimized"}',
-    )
   })
 
   it('reads a program stored as optimized as optimized', () => {
@@ -101,21 +81,14 @@ describe('parseProgram', () => {
 
   /**
    * **A PROGRAM STORED UNDER THE UK SPELLING STILL READS AS OPTIMIZED**: builds before the listing took US spelling
-   * wrote `'optimised'`, and a tab's stored program must not fall back to as built over a rename. Stored again, it
-   * is written under the US spelling.
+   * wrote `'optimised'`, and a tab's stored program must not fall back to as built over a rename.
    */
-  it('reads a listing or asm listing stored as optimised as optimized, and stores it again as optimized', () => {
+  it('reads a listing or asm listing stored as optimised as optimized', () => {
     const legacy = parseProgram(raw({ listing: 'optimised', asmListing: 'optimised' }), ENCODINGS, WIDTHS)
     expect(legacy).toStrictEqual({ ...PROGRAM, listing: 'optimized', asmListing: 'optimized' })
     for (const key of ['listing', 'asmListing'] as const) {
       const one = parseProgram(raw({ [key]: 'optimised' }), ENCODINGS, WIDTHS)
       expect(one, key).toStrictEqual({ ...PROGRAM, [key]: 'optimized' })
-      expect(one && JSON.parse(serializeProgram(one)), key).toEqual({
-        version: 1,
-        text: PROGRAM.text,
-        encoding: 'binary',
-        [key]: 'optimized',
-      })
     }
   })
 
@@ -142,19 +115,7 @@ describe('parseProgram', () => {
     }
   })
 
-  it('stores default asmTarget and asmListing with no keys, round-trips arm64/optimized, and falls back without rejection', () => {
-    expect(JSON.parse(serializeProgram({ ...PROGRAM, asmTarget: 'x86-64', asmListing: 'as-built' }))).toEqual({
-      version: 1,
-      text: PROGRAM.text,
-      encoding: 'binary',
-    })
-    expect(JSON.parse(serializeProgram({ ...PROGRAM, asmTarget: 'arm64', asmListing: 'optimized' }))).toEqual({
-      version: 1,
-      text: PROGRAM.text,
-      encoding: 'binary',
-      asmTarget: 'arm64',
-      asmListing: 'optimized',
-    })
+  it('reads an asm target and an asm listing, and one it does not know as the default', () => {
     expect(parseProgram(raw({ asmTarget: 'arm64', asmListing: 'optimized' }), ENCODINGS, WIDTHS)).toStrictEqual({
       ...PROGRAM,
       asmTarget: 'arm64',
@@ -165,24 +126,10 @@ describe('parseProgram', () => {
     }
   })
 
-  /**
-   * **A redextape PROGRAM IS STORED WITH NO `language` KEY**, as auto is stored with no `width`, so it is the version-1
-   * payload every build at this version reads as this program. Another language sits after the encoding.
-   */
-  it('stores redextape with no language key, and another language after the encoding', () => {
-    const written = '{"version":1,"text":"let x = 40;\\nx + 2\\n","encoding":"binary"}'
-    const { language: _, ...unsaid } = PROGRAM
-    expect(serializeProgram(unsaid)).toBe(written)
-    expect(serializeProgram(PROGRAM)).toBe(written)
-    expect(serializeProgram({ ...PROGRAM, language: 'redextape_c', width: 8 })).toBe(
-      '{"version":1,"text":"let x = 40;\\nx + 2\\n","encoding":"binary","language":"redextape_c","width":8}',
-    )
-  })
-
   it('round-trips a program in each language', () => {
     for (const language of LANGUAGE_IDS) {
       const program: StoredProgram = { ...PROGRAM, language }
-      expect(parseProgram(serializeProgram(program), ENCODINGS, WIDTHS), language).toStrictEqual(program)
+      expect(parseProgram(programBeforeFlags(program), ENCODINGS, WIDTHS), language).toStrictEqual(program)
     }
   })
 
@@ -196,24 +143,10 @@ describe('parseProgram', () => {
     }
   })
 
-  /**
-   * **A CURRIED PROGRAM IS STORED WITH NO `currying` KEY**, as auto is stored with no `width`, so it is the version-1
-   * payload every build at this version reads as this program. All at once sits after the language.
-   */
-  it('stores curried with no currying key, and all at once after the language', () => {
-    const { currying: _, ...unsaid } = PROGRAM
-    for (const program of [PROGRAM, unsaid])
-      expect(serializeProgram(program)).toBe('{"version":1,"text":"let x = 40;\\nx + 2\\n","encoding":"binary"}')
-    expect(serializeProgram({ ...PROGRAM, language: 'redextape_ml', currying: 'all-at-once', width: 8 })).toBe(
-      '{"version":1,"text":"let x = 40;\\nx + 2\\n","encoding":"binary","language":"redextape_ml",' +
-        '"currying":"all-at-once","width":8}',
-    )
-  })
-
   it('round-trips an rxML program in each mode', () => {
     for (const currying of CURRYING_MODES) {
       const program: StoredProgram = { ...PROGRAM, language: 'redextape_ml', currying }
-      expect(parseProgram(serializeProgram(program), ENCODINGS, WIDTHS), currying).toStrictEqual(program)
+      expect(parseProgram(programBeforeFlags(program), ENCODINGS, WIDTHS), currying).toStrictEqual(program)
     }
   })
 
@@ -288,6 +221,91 @@ describe('parseProgram', () => {
     expect(parseProgram(raw({ encoding: undefined }), ENCODINGS, WIDTHS)).toBeNull()
     // THE LIST IS THE ONE HANDED IN, NOT A LIST OF ITS OWN: an encoding a build stops offering is refused.
     expect(parseProgram(raw({}), ['unary'], WIDTHS)).toBeNull()
+  })
+})
+
+/** A program whose settings are the flags of the workspace beside it. */
+describe('a program beside flags', () => {
+  const { text } = PROGRAM
+  const read = (raw: string) => parseProgram(raw, ENCODINGS, WIDTHS)
+
+  it('is written with its language and currying, an encoding, the mark, and no other setting', () => {
+    expect(serializeProgramBesideFlags(PROGRAM)).toBe(
+      '{"version":1,"text":"let x = 40;\\nx + 2\\n","encoding":"binary","flags":true}',
+    )
+    expect(serializeProgramBesideFlags({ text, language: 'redextape_ml', currying: 'all-at-once' })).toBe(
+      '{"version":1,"text":"let x = 40;\\nx + 2\\n","encoding":"binary","flags":true,"language":"redextape_ml",' +
+        '"currying":"all-at-once"}',
+    )
+  })
+
+  it('takes the place of one with all five settings, which still reads', () => {
+    const settings = {
+      encoding: 'unary',
+      width: 8,
+      listing: 'optimized',
+      asmTarget: 'arm64',
+      asmListing: 'optimized',
+    } as const
+    const old = read(raw(settings))
+    expect(old).toStrictEqual({ ...PROGRAM, ...settings })
+    expect(old && JSON.parse(serializeProgramBesideFlags(old))).toEqual({
+      version: 1,
+      text,
+      encoding: 'binary',
+      flags: true,
+    })
+  })
+
+  it('reads back at settings that give every view its default line', () => {
+    const back = read(serializeProgramBesideFlags({ text, language: 'redextape_ml', currying: 'all-at-once' }))
+    if (back === null) throw new Error('the written program was refused')
+    expect(back).toMatchObject({ text, language: 'redextape_ml', currying: 'all-at-once' })
+    for (const kind of VIEW_KINDS.filter(isFlagKind))
+      expect(lineFromSettings(kind, back), kind).toBe(DEFAULT_LINE[kind])
+  })
+
+  it('is told from an old one, whose encoding is its own', () => {
+    for (const flags of [undefined, false, null, 'true', 1, {}]) {
+      const old = read(raw({ flags }))
+      expect(old, JSON.stringify(flags)).toStrictEqual(PROGRAM)
+      expect(old && lineFromSettings('tm', old), JSON.stringify(flags)).toBe('--encoding binary')
+    }
+  })
+
+  it('has no setting of its own, whatever is stored beside the mark', () => {
+    const marked = read(serializeProgramBesideFlags(PROGRAM))
+    for (const stray of [{ encoding: 'unary', width: 8, asmTarget: 'arm64' }, { encoding: 'ternary' }, { encoding: 1 }])
+      expect(read(raw({ flags: true, ...stray })), JSON.stringify(stray)).toStrictEqual(marked)
+  })
+
+  /**
+   * How a page that knows no flags, nor the symbolic machine, reads a stored program: by the keys it knows, so the mark
+   * says nothing to it.
+   */
+  const readBeforeFlags = (raw: string): StoredProgram | null => {
+    const { version, text, encoding, ...rest } = JSON.parse(raw)
+    if (version !== 1 || typeof text !== 'string' || !['unary', 'binary'].includes(encoding)) return null
+    return {
+      text,
+      language: rest.language ?? 'redextape',
+      currying: rest.currying ?? 'curried',
+      encoding,
+      width: rest.width ?? null,
+      listing: rest.listing ?? 'as-built',
+      asmTarget: rest.asmTarget ?? 'x86-64',
+      asmListing: rest.asmListing ?? 'as-built',
+    }
+  }
+
+  it('is one that the old rules, as written here, read as they do without the mark', () => {
+    const ml = { ...PROGRAM, language: 'redextape_ml', currying: 'all-at-once' } as const
+    for (const program of [PROGRAM, ml]) {
+      const { flags, ...unmarked } = JSON.parse(serializeProgramBesideFlags(program))
+      expect(flags, 'precondition: the mark').toBe(true)
+      expect(readBeforeFlags(JSON.stringify({ ...unmarked, flags }))).toStrictEqual(program)
+      expect(readBeforeFlags(JSON.stringify(unmarked))).toStrictEqual(program)
+    }
   })
 })
 

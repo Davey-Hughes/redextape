@@ -58,7 +58,7 @@ async function menuDrawn(leaf: string): Promise<string[]> {
   await userEvent.click(more as HTMLButtonElement)
   await until(() => viewMenu(pane).matches(':popover-open'), 'the view menu to open')
   const menu = viewMenu(pane)
-  const items = [...menu.querySelectorAll<HTMLButtonElement>('.view-menu-main button')]
+  const items = [...menu.querySelectorAll<HTMLElement>('.view-menu-main :is(button, input)')]
   expect(items.length, 'precondition: the menu holds items').toBeGreaterThan(0)
   for (const item of items) {
     const box = item.getBoundingClientRect()
@@ -69,7 +69,7 @@ async function menuDrawn(leaf: string): Promise<string[]> {
   for (const [i, part] of parts.entries()) {
     if (part.classList.contains('view-menu-group'))
       expect(
-        part.querySelector('.view-menu-group-label ~ button'),
+        part.querySelector('.view-menu-group-label ~ button, .field-width-box input'),
         `${part.className}: a group with no item`,
       ).not.toBeNull()
     else if (!holdsItem(part))

@@ -2,6 +2,7 @@ import type { EditorView } from '@codemirror/view'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
 import { KEY_STEP } from '../../src/layout-view'
+import { acceptsLine } from '../../src/view-flags'
 import { parseWorkspace } from '../../src/workspace'
 import { mousePointerId } from './engine'
 import { SHELL, storeFourViews } from './harness'
@@ -64,7 +65,7 @@ const verticalDivider = (): HTMLElement => {
 const storedRowSizes = (): number[] => {
   const raw = localStorage.getItem(LAYOUT_STORAGE_KEY)
   if (raw === null) throw new Error('nothing stored')
-  const tree = parseWorkspace(raw)?.tree ?? null
+  const tree = parseWorkspace(raw, acceptsLine)?.tree ?? null
   if (tree === null || tree.kind !== 'split') throw new Error('stored tree is not a split')
   const inner = tree.children[0]
   if (inner === undefined || inner.kind !== 'split') throw new Error('stored inner node is not a split')

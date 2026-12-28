@@ -196,6 +196,11 @@ async function load(program: string): Promise<void> {
 /** A TM view's width box, its label round it. */
 const widthField = () => tmPane().querySelector('label.field-width') as HTMLLabelElement
 const widthBox = () => widthField().querySelector('input') as HTMLInputElement
+/** Open the TM view's `⋯`, which holds that box. */
+async function openTmMenu(): Promise<void> {
+  await userEvent.click(tmPane().querySelector('.view-more') as HTMLElement)
+  await until(() => tmPane().querySelector('.view-menu:popover-open') !== null, 'the menu to open')
+}
 
 beforeAll(async () => {
   await page.viewport(1280, 1600)
@@ -290,11 +295,10 @@ describe('what keeps the pin', () => {
     expect(pinned(), 'the pin').toBe(true)
   })
 
-  // EACH ASSERTED AS SOON AS ITS GESTURE ENDS, BEFORE A STEPPED WIDTH APPLIES (`STEP_PAUSE_MS` after the step): the
-  // width applied recompiles the program, and a compile drops every pin, the rule an edit's clear keeps, not this one.
-  it('a click on a TM view’s width box, on its label and on each arrow, and typing in the box', async () => {
+  it('a click on the width box in a TM view’s ⋯, on its label and on each arrow, and typing in the box', async () => {
     await pin()
-    expect(isShown(widthBox()), 'precondition: the width box on the view’s bar').toBe(true)
+    await openTmMenu()
+    expect(isShown(widthBox()), 'precondition: the width box in the menu').toBe(true)
     expect(widthBox().value, 'precondition: auto').toBe('')
     await userEvent.click(widthBox())
     expect(pinned(), 'the pin, after a click on the box').toBe(true)
@@ -394,6 +398,7 @@ describe('Escape', () => {
   // ONE ESCAPE DOES ONE THING, THE INNERMOST FIRST: the box's own, where it has a width typed to put back.
   it('keeps it on an Escape that puts back a width typed in a TM view’s width box', async () => {
     await pin()
+    await openTmMenu()
     await userEvent.click(widthBox())
     await userEvent.keyboard('9')
     expect(widthBox().value, 'precondition: typed').toBe('9')
@@ -403,13 +408,15 @@ describe('Escape', () => {
     expect(pinned(), 'the pin').toBe(true)
   })
 
-  it('clears it on an Escape in that box with nothing typed there to put back', async () => {
+  it('keeps it on an Escape in that box with nothing typed there to put back, which closes the menu', async () => {
     await pin()
+    await openTmMenu()
     await userEvent.click(widthBox())
     expect(widthBox().value, 'precondition: nothing typed').toBe('')
     expect(document.activeElement, 'precondition: the focus in the box').toBe(widthBox())
     await userEvent.keyboard('{Escape}')
-    await until(cleared, 'every mark of the pin to go')
+    await until(() => document.querySelector(':popover-open') === null, 'the menu to close')
+    expect(pinned(), 'the pin').toBe(true)
   })
 
   it('keeps it while a view’s menu is open, which it closes', async () => {

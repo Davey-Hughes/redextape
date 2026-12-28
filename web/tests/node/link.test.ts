@@ -1,8 +1,19 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_RXM_KEY, defaultTmKey } from '../../src/flag-keys'
-import { isCoincident, LinkIndex, type LinkIndexWire, pinAtInstr, runningFocus, sourceNodeOwner } from '../../src/link'
+import { DEFAULT_RXM_KEY, defaultClifKey, defaultTmKey, type LegKey } from '../../src/flag-keys'
+import {
+  type Click,
+  isCoincident,
+  LinkIndex,
+  type LinkIndexWire,
+  pinAtInstr,
+  runningFocus,
+  sourceNodeOwner,
+  staysPut,
+} from '../../src/link'
+import type { ViewKind } from '../../src/panes'
 
 const TM_KEY = defaultTmKey('unary', null)
+const CLIF_KEY = defaultClifKey('as-built')
 
 /**
  * A hand-built index. Source spans are deliberately NESTED — `[0,17)` contains `[4,5)` and `[12,17)` —
@@ -101,10 +112,12 @@ describe('LinkIndex.nodeForInstr', () => {
 })
 
 describe('pinAtInstr', () => {
-  it('pins an owned instruction by its node, pc and rxmKey', () => {
-    expect(pinAtInstr(new LinkIndex(wire()), DEFAULT_RXM_KEY, 2, 'rxm')).toStrictEqual({
+  it('pins an owned instruction by its node, its pc, the view, its own run and the rxm one behind it', () => {
+    expect(pinAtInstr(new LinkIndex(wire()), { leaf: 'a', from: CLIF_KEY }, 2, 'clif')).toStrictEqual({
       node: 101,
-      origin: 'rxm',
+      origin: 'clif',
+      leaf: 'a',
+      from: CLIF_KEY,
       pc: 2,
       rxmKey: DEFAULT_RXM_KEY,
     })
@@ -112,9 +125,29 @@ describe('pinAtInstr', () => {
 
   it('pins nothing for a minted, past-the-end or negative pc', () => {
     const ix = new LinkIndex(wire())
-    expect(pinAtInstr(ix, DEFAULT_RXM_KEY, 1, 'rxm')).toBeNull()
-    expect(pinAtInstr(ix, DEFAULT_RXM_KEY, 4, 'rxm')).toBeNull()
-    expect(pinAtInstr(ix, DEFAULT_RXM_KEY, -1, 'rxm')).toBeNull()
+    const clicked = { leaf: 'a', from: DEFAULT_RXM_KEY }
+    expect(pinAtInstr(ix, clicked, 1, 'rxm')).toBeNull()
+    expect(pinAtInstr(ix, clicked, 4, 'rxm')).toBeNull()
+    expect(pinAtInstr(ix, clicked, -1, 'rxm')).toBeNull()
+  })
+})
+
+describe('staysPut', () => {
+  const OTHER_CLIF = defaultClifKey('optimized')
+  const click: Click = { origin: 'clif', leaf: 'a', from: CLIF_KEY }
+
+  it.each<[what: string, id: string, kind: ViewKind, key: LegKey, stays: boolean]>([
+    ['the view clicked', 'a', 'clif', CLIF_KEY, true],
+    ['the view clicked, at other flags since', 'a', 'clif', OTHER_CLIF, true],
+    ['another view on the run clicked in', 'b', 'clif', CLIF_KEY, true],
+    ['another view at other flags', 'b', 'clif', OTHER_CLIF, false],
+    ['a view of another kind in the place of the one clicked', 'a', 'rxm', DEFAULT_RXM_KEY, false],
+  ])('leaves %s: %s, a %s view on %s: %s', (_, id, kind, key, stays) => {
+    expect(staysPut(click, { id, kind, slot: { key } })).toBe(stays)
+  })
+
+  it('leaves no view for a click in the source', () => {
+    expect(staysPut({ origin: 'source' }, { id: 'a', kind: 'clif', slot: { key: CLIF_KEY } })).toBe(false)
   })
 })
 
@@ -166,6 +199,12 @@ describe('LinkIndex.linkFor', () => {
     expect(ix.instrsFor(DEFAULT_RXM_KEY, 100)).toEqual([0, 3])
     expect(ix.instrsFor(rxmOpt, 100)).toEqual([1])
     expect(ix.instrsFor('rxm:99', 100)).toEqual([])
+    expect([rxmOpt, tmOpt, 'rxm:99', 'tm:99:unary:auto'].map((key) => ix.knows(key))).toEqual([
+      true,
+      true,
+      false,
+      false,
+    ])
 
     expect(ix.nodeForState(TM_KEY, 1)).toBe(100)
     expect(ix.nodeForState(tmOpt, 1)).toBe(101)
@@ -188,6 +227,7 @@ describe('LinkIndex.linkFor', () => {
     ix.deleteRxmOwner(rxmOpt)
     expect(ix.nodeForInstr(rxmOpt, 0)).toBeNull()
     expect(ix.instrsFor(rxmOpt, 100)).toEqual([])
+    expect(ix.knows(rxmOpt)).toBe(false)
     expect(ix.instrsFor(DEFAULT_RXM_KEY, 100)).toEqual([0, 3])
 
     ix.setTmOwner(tmOpt, new Int32Array([100, -1, 100]))

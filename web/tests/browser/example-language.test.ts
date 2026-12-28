@@ -1,8 +1,8 @@
 import type { EditorView } from '@codemirror/view'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
-import { encodeLink } from '../../src/share-link'
 import { serializeWorkspace } from '../../src/workspace'
+import { linkBeforeFlags } from '../link-before-flags'
 import { compiledAs, hearSessionWorkers } from './clif-fixture'
 import { colourOf, example, formatOffered, messagesIn, pickExample, runsTo } from './examples-fixture'
 import {
@@ -153,7 +153,7 @@ it('compiles the same text again when only its language changes', async () => {
   await pickExample('sum-to')
   retype(view, program)
   await until(() => errors().length > 0, 'redextape’s diagnostics')
-  location.hash = await encodeLink({
+  location.hash = await linkBeforeFlags({
     program,
     language: 'redextape_ml',
     encoding: 'unary',

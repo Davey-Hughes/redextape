@@ -119,7 +119,7 @@ beforeAll(async () => {
   // UNDER BINARY, WHOSE NAMES THE SCREENSHOT SHOWS: chosen first, since a pick keeps the encoding in force (the 6a
   // spec, §4.5's note of 2026-11-30), and the page opens under `unary`, as `setup.ts` stores its program.
   await chooseEncoding('binary')
-  await until(stateIdle, 'the compile under binary')
+  await until(stateIdle, 'the run under binary')
   // PICKED FROM THE MENU, AS THE USER DID.
   await userEvent.click(document.querySelector('#examples') as HTMLElement)
   await userEvent.click(document.querySelector('#examples-menu [data-example="is-even"]') as HTMLElement)

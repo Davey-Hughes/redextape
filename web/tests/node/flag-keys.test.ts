@@ -5,8 +5,6 @@ import {
   defaultAsmKey,
   defaultClifKey,
   defaultTmKey,
-  flagsLineForAsm,
-  flagsLineForClif,
   flagsLineForTm,
   isWidthPinned,
   LAMBDA_KEY,
@@ -102,18 +100,10 @@ describe('flag-keys', () => {
     expect(asmTargetOfKey('asm:0:none:arm64:extra')).toBeNull()
   })
 
-  it('formats CLI-compatible default flags lines for TM, CLIF, and asm', () => {
+  it('formats CLI-compatible default flags lines for TM', () => {
     expect(flagsLineForTm('unary', null)).toBe('--encoding unary')
     expect(flagsLineForTm('binary', null)).toBe('--encoding binary')
     expect(flagsLineForTm('binary', 8)).toBe('--encoding binary --field-width 8')
     for (const width of [null, 8]) expect(flagsLineForTm(SYMBOLIC, width), `width ${width}`).toBe('--encoding symbolic')
-    expect(flagsLineForClif('as-built')).toBe('--cranelift-opt none')
-    expect(flagsLineForClif('optimized')).toBe('--cranelift-opt speed')
-    expect(flagsLineForAsm({ emitter: 'clif', target: 'x86-64', listing: 'as-built' })).toBe(
-      '--cranelift-opt none --target x86-64',
-    )
-    expect(flagsLineForAsm({ emitter: 'clif', target: 'arm64', listing: 'optimized' })).toBe(
-      '--cranelift-opt speed --target arm64',
-    )
   })
 })

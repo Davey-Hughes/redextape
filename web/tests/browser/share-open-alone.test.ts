@@ -3,9 +3,10 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { DEFAULT_ENCODING } from '../../src/examples'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
-import { PROGRAM_STORAGE_KEY, serializeProgram } from '../../src/program-store'
-import { encodeLink } from '../../src/share-link'
+import { PROGRAM_STORAGE_KEY } from '../../src/program-store'
 import { defaultWorkspace, PRESETS, serializeWorkspace } from '../../src/workspace'
+import { linkBeforeFlags } from '../link-before-flags'
+import { programBeforeFlags } from '../program-before-flags'
 import { encodingShown, noticeText, readout, SHELL, stateIdle, undoButton, until } from './harness'
 
 /**
@@ -27,12 +28,12 @@ const LINKED = 'let y = 10; y + 5'
 let view: EditorView
 
 beforeAll(async () => {
-  localStorage.setItem(PROGRAM_STORAGE_KEY, serializeProgram({ text: 'let x = 40; x + 2', encoding: 'unary' }))
+  localStorage.setItem(PROGRAM_STORAGE_KEY, programBeforeFlags({ text: 'let x = 40; x + 2', encoding: 'unary' }))
   localStorage.setItem(
     LAYOUT_STORAGE_KEY,
     serializeWorkspace({ ...defaultWorkspace('wide'), switches: PRESETS.debugger }),
   )
-  const fragment = await encodeLink({
+  const fragment = await linkBeforeFlags({
     program: LINKED,
     language: 'redextape',
     encoding: 'ternary',

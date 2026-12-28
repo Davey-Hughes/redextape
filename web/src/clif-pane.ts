@@ -34,7 +34,6 @@ import { PanelStack, type Shares } from './panel-stack'
 import type { ClifCompiled } from './protocol'
 import type { PaneView } from './sessions'
 import type { ClifAt, ClifListing, ClifRow, ClifRowKind, ClifState } from './types'
-import { radioGroup } from './view-header'
 import { type ClifDisplay, DEFAULT_CLIF_DISPLAY } from './workspace'
 
 /** Mints each view's listing a prefix for its cells' ids, which `aria-activedescendant` names. */
@@ -84,8 +83,6 @@ export class ClifPane extends MachineViewChrome implements PaneView<ClifState> {
   #notice: HTMLElement
   /** What `#notice` says, or `null` while it is off the page. */
   #said: string | null = null
-  /** The listing switch on the view's bar, or `null` for a view built without `clifListing`. */
-  #switch: ReturnType<typeof listingSwitch> | null
 
   /**
    * `panels`, `sizes` and `display` are the view's stored panel state, shares and display settings, read once here; a
@@ -104,10 +101,6 @@ export class ClifPane extends MachineViewChrome implements PaneView<ClifState> {
     this.#notice = document.createElement('p')
     this.#notice.className = 'clif-notice'
     this.#notice.setAttribute('role', 'status')
-    // THE SWITCH GOES BEFORE `⋯`, AS THE TM VIEW'S WIDTH BOX DOES: the program's setting this view shows, ahead of the
-    // view's own actions.
-    this.#switch = on.clifListing === undefined ? null : listingSwitch(on.clifListing)
-    if (this.#switch !== null) this.header.actions.prepend(this.#switch.el)
     // IN THE VIEW'S `⋯` MENU, AS A λ VIEW'S *EXPAND ALL* IS: how this view shows the listing, not what it shows.
     this.menu.addCheck('clif-compact', 'compact', {
       on: () => this.#layout === 'compact',
@@ -240,8 +233,7 @@ export class ClifPane extends MachineViewChrome implements PaneView<ClifState> {
   render(frame: ClifState | null, controls: ControlState): void {
     this.#frame = frame
     this.steps.update(controls)
-    // ON EVERY RENDER, since a choice in another CLIF view, a link or an undo changes the program's listing.
-    this.#switch?.sync()
+    this.syncFlags()
     this.#draw()
   }
 
@@ -331,32 +323,6 @@ export class ClifPane extends MachineViewChrome implements PaneView<ClifState> {
   #lead(row: number | undefined): number {
     return row === undefined ? 0 : (this.#shown?.leads[this.#layout][row] ?? 0)
   }
-}
-
-/**
- * *as built* and *optimized*, each titled with what it lists (CLIF view design §4, *The switch*): a radio group,
- * `radioGroup`'s keys and its roving Tab stop, whose choice is the program's.
- */
-function listingSwitch(on: NonNullable<PaneEvents['clifListing']>): { readonly el: HTMLElement; sync(): void } {
-  const group = radioGroup(
-    {
-      label: 'listing',
-      choices: [
-        { value: 'as-built', label: 'as built', hint: () => "redextape's lowering, before Cranelift's passes" },
-        {
-          value: 'optimized',
-          label: 'optimized',
-          hint: () => "Cranelift's output at every opt level from O1 up, the same for every target",
-        },
-      ],
-      current: () => on.current(),
-      pick: (v) => on.choose(v === 'optimized' ? 'optimized' : 'as-built'),
-    },
-    'clif-listing-choice',
-  )
-  group.el.className = 'clif-switch'
-  group.sync()
-  return group
 }
 
 /**

@@ -1,7 +1,19 @@
 import type { EditorView } from '@codemirror/view'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
-import { armed, encodingShown, host, mounted, notice, PREFIX, SHELL, stateIdle, toggle, until } from './harness'
+import {
+  armed,
+  encodingShown,
+  host,
+  menuChoice,
+  mounted,
+  notice,
+  PREFIX,
+  SHELL,
+  stateIdle,
+  toggle,
+  until,
+} from './harness'
 import { viewKey } from './user-event-fixture'
 
 /**
@@ -175,18 +187,16 @@ describe('view keys under an open popover', () => {
     })
 
     /**
-     * **THE CHOICE'S OWN `keydown` LISTENER IS WHAT IS ASKED, AND THE ENCODING.** The group chooses on an arrow key
-     * (`view-header.ts`'s `radioGroup`), so a key of the mode that reached a choice is one it could act on. The
-     * listener hears `Control`, which the mode lets through, so it is known to be listening.
+     * **THE CHOICE'S OWN `keydown` LISTENER IS WHAT IS ASKED, AND THE ENCODING**: a key of the mode that reached a
+     * choice is one it could act on. The listener hears `Control`, which the mode lets through, so it is known to be
+     * listening.
      */
     it('gives an encoding choice in the TM view’s open ⋯ no key of the mode, and closes the menu', async () => {
       await start()
       const button = more('tm-0')
       const menu = await press(button)
       const shown = encodingShown()
-      const choice = menu.querySelector<HTMLButtonElement>(
-        '.view-menu-group[aria-label="encoding"] [role="radio"][aria-checked="true"]',
-      ) as HTMLButtonElement
+      const choice = menuChoice('encoding', shown, menu) as HTMLButtonElement
       choice.focus()
       expect(document.activeElement, 'precondition: the focus is on the encoding in force').toBe(choice)
       const heard: string[] = []

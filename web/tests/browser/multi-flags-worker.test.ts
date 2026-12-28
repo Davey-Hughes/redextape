@@ -539,6 +539,52 @@ describe('multi-flag-set session worker', () => {
     CASE_MS,
   )
 
+  it(
+    'a_leg_recorded_while_the_build_fills_is_in_the_builds_result_and_brings_none_before_it',
+    async () => {
+      const filling = { view: 'tm', flags: '--encoding binary' } as const
+      const since = { view: 'rxm', flags: '-O1' } as const
+      const [fillingKey, key] = [(await keyFor('tm', filling.flags)).key, (await keyFor('rxm', since.flags)).key]
+
+      const s = listenWorker({ [fillingKey]: [{ kind: 'ensure-leg', gen: 1, want: since, epoch: 0 }] })
+      try {
+        s.worker.postMessage({ kind: 'compile', gen: 1, src: LOOP, legs: [filling] } satisfies RunRequest)
+        await s.wait('both first fills', (rs) => [key, fillingKey].every((k) => filled(framesFor(rs, k))))
+        await s.wait('a result', (rs) => ofKind(rs, 'result').length > 0)
+        const last = (k: LegKey) => s.replies.lastIndexOf(framesFor(s.replies, k).at(-1) as RunReply)
+        expect(last(key), 'precondition: recorded before the build was').toBeLessThan(last(fillingKey))
+        const [result] = ofKind(s.replies, 'result')
+        expect(s.replies.indexOf(result as RunReply)).toBeGreaterThan(last(fillingKey))
+        expect(result?.legs[key]?.status.available).toBe(true)
+      } finally {
+        s.worker.terminate()
+      }
+    },
+    CASE_MS,
+  )
+
+  it(
+    'a_compiles_clif_run_with_no_chunk_yet_has_its_first_before_the_rest_of_one_asked_for_since',
+    async () => {
+      const lines = ['--cranelift-opt speed', '--cranelift-opt none', '-O2 --cranelift-opt none']
+      const [first, second, since] = await Promise.all(lines.map(async (flags) => (await keyFor('clif', flags)).key))
+      const want = { view: 'clif', flags: lines[2] ?? '' } as const
+      const s = listenWorker({ [first ?? '']: [{ kind: 'ensure-leg', gen: 1, want, epoch: 0 }] })
+      try {
+        const legs = lines.slice(0, 2).map((flags) => ({ view: 'clif', flags }) as const)
+        s.worker.postMessage({ kind: 'compile', gen: 1, src: LOOP, legs } satisfies RunRequest)
+        const keys = [first, second, since].map((key) => key ?? '')
+        await s.wait('the three first fills', (rs) => keys.every((key) => filled(framesFor(rs, key))))
+        const recorded = ofKind(s.replies, 'frames').flatMap(({ key }) => (keys.includes(key) ? [key] : []))
+        const order = recorded.filter((key, i) => key !== recorded[i - 1])
+        expect(order).toEqual([first, since, second, since, first, second])
+      } finally {
+        s.worker.terminate()
+      }
+    },
+    CASE_MS,
+  )
+
   /**
    * **A LINE THAT DOES NOT PARSE NAMES NO LEG**, so the worker says nothing of one, and every other leg goes on. An llvm
    * view asks with a request of its own, which always gets an answer, since its view holds the last module until then.

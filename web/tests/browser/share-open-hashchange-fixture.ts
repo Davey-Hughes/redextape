@@ -1,9 +1,10 @@
 import type { EditorView } from '@codemirror/view'
 import { fieldWidths } from '../../../pkg/redextape_wasm.js'
-import { PROGRAM_STORAGE_KEY, parseProgram, serializeProgram } from '../../src/program-store'
+import { PROGRAM_STORAGE_KEY, parseProgram } from '../../src/program-store'
 import type { RunRequest } from '../../src/protocol'
-import type { SharePayload } from '../../src/share-link'
 import { defaultWorkspace, PRESETS, serializeWorkspace } from '../../src/workspace'
+import type { LinkBeforeFlags } from '../link-before-flags'
+import { programBeforeFlags } from '../program-before-flags'
 import { compileTmEncoding } from './clif-fixture'
 import { readout, SHELL, stateIdle, until } from './harness'
 
@@ -24,7 +25,7 @@ export const LINKED = 'let y = 10; y + 5'
 /** A program no paste before the one carrying it put in the editor. */
 export const OTHER = 'let z = 3; z + 4'
 /** The link: `ternary`, which this build lacks, and the Debugger preset's workspace, which the page is not in. */
-export const LINK: SharePayload = {
+export const LINK: LinkBeforeFlags = {
   program: LINKED,
   language: 'redextape',
   encoding: 'ternary',
@@ -61,7 +62,7 @@ export async function mountOn(encoding: string): Promise<EditorView> {
     if (m?.kind === 'compile') runs.push({ src: m.src ?? '', encoding: compileTmEncoding(m) })
     ;(post as (this: Worker, m: unknown, o?: unknown) => void).call(this, message, options)
   }
-  localStorage.setItem(PROGRAM_STORAGE_KEY, serializeProgram({ text: PAGE, encoding }))
+  localStorage.setItem(PROGRAM_STORAGE_KEY, programBeforeFlags({ text: PAGE, encoding }))
   document.body.innerHTML = SHELL
   const view = await (await import('../../src/main')).ready
   await until(() => stateIdle() && readout() > 0, 'the first compile')

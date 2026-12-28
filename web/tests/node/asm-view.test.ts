@@ -6,10 +6,8 @@ import {
   ASM_COPY,
   ASM_VALUE_ROOM,
   type AsmCompiled,
-  type AsmConfig,
   type AsmExecError,
   type AsmState,
-  asmConfigEqual,
   asmFlags,
   asmHeap,
   asmNotice,
@@ -75,15 +73,7 @@ const SAMPLE_LISTING: McListing = {
 }
 
 describe('config and formatting helpers', () => {
-  it('checks AsmConfig equality across nulls and fields', () => {
-    const base: AsmConfig = { ...DEFAULT_ASM_CONFIG }
-    expect(asmConfigEqual(null, null)).toBe(true)
-    expect(asmConfigEqual(base, null)).toBe(false)
-    expect(asmConfigEqual(null, base)).toBe(false)
-    expect(asmConfigEqual(base, { emitter: 'clif', target: 'x86-64', listing: 'as-built' })).toBe(true)
-    expect(asmConfigEqual(base, { ...base, emitter: 'llvm' })).toBe(false)
-    expect(asmConfigEqual(base, { ...base, target: 'arm64' })).toBe(false)
-    expect(asmConfigEqual(base, { ...base, listing: 'optimized' })).toBe(false)
+  it('gives a register value the room of a 64-bit one', () => {
     expect(ASM_VALUE_ROOM).toBe(23)
   })
 

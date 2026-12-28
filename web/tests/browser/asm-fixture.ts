@@ -1,8 +1,10 @@
 import { commands } from 'vitest/browser'
 import type { AsmConfig } from '../../src/asm-view'
 import { DEFAULT_ENCODING, EXAMPLES } from '../../src/examples'
-import { defaultAsmKey, flagsLineForAsm, flagsLineForClif, flagsLineForTm, type LegKey } from '../../src/flag-keys'
+import { defaultAsmKey, flagsLineForTm, type LegKey } from '../../src/flag-keys'
+import { DEFAULT_SETTINGS } from '../../src/program-store'
 import type { FramesReply, Leg, LegWant, Listing, RecordEnd, RunReply, RunRequest } from '../../src/protocol'
+import { lineFromSettings } from '../../src/view-flags'
 import { chargedOf, cuedWorker, fillEndIn, paceRuns } from './harness'
 import type { Cues } from './heard-drops-session-worker'
 
@@ -48,14 +50,19 @@ export const doneOf = (replies: readonly RunReply[], leg: Leg, gen = 1): RecordE
 export const settled = (replies: readonly RunReply[], gen = 1): boolean =>
   replies.some((r) => r.kind === 'result' && r.gen === gen)
 
+/** The line that asks for `config`. */
+const asmLine = ({ target, listing }: AsmConfig): string =>
+  lineFromSettings('asm', { ...DEFAULT_SETTINGS, asmTarget: target, asmListing: listing })
+
 export const compileReq = (src: string, asm: AsmConfig | null, gen = 1, clif: Listing | null = null): RunRequest => {
   const legs: LegWant[] = [
     { view: 'rxm', flags: '' },
     { view: 'tm', flags: flagsLineForTm(DEFAULT_ENCODING, null) },
   ]
-  if (clif !== null) legs.push({ view: 'clif', flags: flagsLineForClif(clif) })
+  if (clif !== null)
+    legs.push({ view: 'clif', flags: lineFromSettings('clif', { ...DEFAULT_SETTINGS, listing: clif }) })
   if (asm !== null) {
-    legs.push({ view: 'asm', flags: flagsLineForAsm(asm) })
+    legs.push({ view: 'asm', flags: asmLine(asm) })
   }
   return { kind: 'compile', gen, src, legs }
 }
@@ -64,7 +71,7 @@ export const asmReq = (epoch: number, config: AsmConfig | null, gen = 1, prevKey
   const out: RunRequest[] = []
   if (prevKey !== undefined) out.push({ kind: 'drop-leg', gen, key: prevKey })
   if (config !== null) {
-    out.push({ kind: 'ensure-leg', gen, epoch, want: { view: 'asm', flags: flagsLineForAsm(config) } })
+    out.push({ kind: 'ensure-leg', gen, epoch, want: { view: 'asm', flags: asmLine(config) } })
   }
   return out
 }

@@ -31,7 +31,10 @@
           are small languages in the style of C and OCaml; they do not compile C or OCaml files. Opening an example puts
           the editor in its language, and what you type from there is read in it; the source view's title names the
           language when it is rxC or rxML. Formatting, by <strong>format</strong> in the source view's ⋯ menu or on
-          leaving the editor, is for redextape programs alone.
+          leaving the editor, is for redextape programs alone. Opening an example leaves every view its
+          <a href="#flags">compile flags</a>, but for a TM view's <code>--field-width</code>: a width that one program
+          fits can be too small for another. The <strong>undo</strong> that the notice line then offers puts back your
+          program and that width.
         </li>
         <li id="step-controls">
           Step it with the step controls: <strong>▶</strong> one step forward, <strong>◀</strong> one step back,
@@ -82,24 +85,26 @@
           machine's states, and its registers, stack and heap become the machine's tapes. A software interpreter steps
           it, and it is not x86, ARM, WebAssembly or LLVM output. The clif view shows Cranelift's IR: what the native
           backends build from the rxm program, stepped one clif instruction at a time by the rules the compiled program
-          runs by. Its <strong>as built</strong> and <strong>optimized</strong> buttons switch between redextape's
-          lowering before Cranelift's passes and Cranelift's output at every opt level from O1 up, the same for every
+          runs by. Its ⋯ menu switches that view between <strong>as built</strong>, redextape's lowering before
+          Cranelift's passes, and <strong>optimized</strong>, Cranelift's output after them, the same for every
           target. Its step cap counts loop
           iterations, as the compiled program's does, not instructions. The llvm view shows the module the LLVM backend
           builds, before LLVM's passes, for x86-64 Linux, written by redextape and held in CI to LLVM's own print; the
           <a href="https://github.com/Davey-Hughes/redextape/blob/main/crates/redextape-native/src/ll_text.rs">writer's
-          source</a> is on GitHub. It draws the rxm run, so its step bar is the rxm view's, and a line that comes from
-          an rxm instruction links it. A step runs one rxm instruction, not one line. The module writes each
-          instruction as a block named for its place in the rxm program, such as i10:, with its lines under the label
-          and, after the function's exit, a cont block for each runtime check it makes, where it carries on once the
-          check passes. All of those lines are that one step, and none of them is a step of its own. While the run can
-          move, the instruction about to run has its label filled and its lines tinted, and a screen reader reads it as
-          runs next. The underlined labels are those of the other rxm instructions written for the same part of the
-          source, as the rxm view underlines them: some of them may have run already and some not yet. Following keeps
-          the block of the instruction about to run in view, not its cont blocks. The view has no registers, call stack
-          or heap of its own: the run is rxm's, and the rxm view shows its state. The asm view shows the emitted machine
-          code, stepped one CPU instruction at a time: on x86-64, an instruction stepper runs the machine code Cranelift
-          emits, with calls into the runtime atomic, and arm64 shows linked disassembly.
+          source</a> is on GitHub. It draws the rxm run at its own compile flags, so it steps together with an rxm view
+          at the same flags, and a line that comes from an rxm instruction links it. A step runs one rxm instruction,
+          not one line. The module writes each instruction as a block named for its place in the rxm program, such as
+          i10:, with its lines under the label and, after the function's exit, a cont block for each runtime check it
+          makes, where it carries on once the check passes. All of those lines are that one step, and none of them is a
+          step of its own. While the run can move, the instruction about to run has its label filled and its lines
+          tinted, and a screen reader reads it as runs next. The underlined labels are those of the other rxm
+          instructions written for the same part of the source, as the rxm view underlines them: some of them may have
+          run already and some not yet. Following keeps the block of the instruction about to run in view, not its cont
+          blocks. The view has no registers, call stack or heap of its own: the run is rxm's, and an rxm view at the
+          same flags shows its state. The asm view shows the emitted machine code, stepped one CPU instruction at a
+          time: on x86-64, an instruction stepper runs the machine code Cranelift emits, with calls into the runtime
+          atomic, and arm64 shows linked disassembly. Its ⋯ menu picks the target, x86-64 or arm64, and code <strong>as
+          built</strong> or <strong>optimized</strong>, for that view alone.
           At the end of a run that halts, faults, or finds its call stack, heap or saved call frames full, where nothing runs next, the rxm, clif, llvm and asm listings and the state diagram's program level show the row the run stopped on.
           In the llvm view that row is the block of the instruction the run stopped on, where it has one, kept in view
           with no label filled as runs next, though the labels of its part of the source can stay underlined.
@@ -114,11 +119,13 @@
         <li>
           The results line at the foot of the page keeps to one row. Click anywhere in that row to open it over the views
           and read all of it, and again to close it; with the focus on the line, <kbd>Enter</kbd> or <kbd>Space</kbd> does
-          the same.
+          the same. Where views of a kind run at different compile flags, or an rxm and an llvm view do, each run has
+          its own entry there, named with its flags, as rxm (-O2).
         </li>
         <li>
-          <strong>share</strong> makes a link to the program, the views and where each one stands; the workspace
-          menu (<strong>Explorer ▾</strong> at first) switches between the Explorer, Debugger and Stage presets; and
+          <strong>share</strong> makes a link to the program, the views on screen, their compile flags and where each
+          one stands, and leaves out the flags of a view that is hidden; the workspace menu
+          (<strong>Explorer ▾</strong> at first) switches between the Explorer, Debugger and Stage presets; and
           <strong>settings</strong> holds the style, palette, appearance and keymap choices, and whether to format when
           leaving the editor.
         </li>
@@ -151,20 +158,59 @@
         apply, if anything, then what it writes and which tapes it moves on, then the state it goes to.
         <code>r1 := r8 + r9</code> <code>goto pc10</code> puts r8 plus r9 in r1 and goes to state pc10, and
         <code>if r3 == 0</code> <code>goto pc17</code> goes to state pc17, but only when r3 is 0. State pc10 is where
-        the instruction the rxm view lists as pc10 starts. With <strong>compact</strong> off, in the view's ⋯ menu,
-        each part of a rule has a line of its own.
+        the instruction listed as pc10 starts, in an rxm view with the same optimization. With
+        <strong>compact</strong> off, in the TM view's ⋯ menu, each part of a rule has a line of its own.
       </p>
       <p id="tm-strict">
-        A TM view's ⋯ menu chooses the encoding, unary, binary or symbolic, for the whole program. Unary and binary are
+        A TM view's ⋯ menu chooses the encoding, unary, binary or symbolic, for that view. Unary and binary are
         stricter machines: a cell holds one character, so a number takes a run of cells, called a tape field, and adding
         two numbers takes many steps. Unary writes a number as that many 1s, and binary writes it in 0s and 1s. A rule
         there lists the character to find on each tape, the one to write, which way to move, and the next state. A
         <code>*</code> to find is any character, and a <code>*</code> to write leaves the cell as it is.
         <code>L</code>, <code>R</code> and <code>S</code> are left, right and stay. The registers are the fields of one
-        tape, REG, with rr first. An Int n is written as 2n, or as -2n - 1 when it is negative, so -5 is 9 there. The
-        view's <strong>width</strong> box sets how many cells a field has; left empty, the page picks a width that fits.
-        A number too big for its field stops the run. Where a binary run's result is marked, the status line adds
-        little-endian when it has room: a field's digits read from right to left.
+        tape, REG, with rr first. An Int n is written as 2n, or as -2n - 1 when it is negative, so -5 is 9 there. For
+        these two the menu has a <strong>width</strong> box, which sets how many cells a field has; left empty, the page
+        picks a width that fits. A number too big for its field stops the run. Where a binary run's result is marked,
+        the status line adds little-endian when it has room: a field's digits read from right to left.
+      </p>
+
+      <h2 id="flags">Compile flags</h2>
+      <p id="flags-box">
+        Each of the TM, rxm, clif, llvm and asm views has a box in its header for compile flags. They are for that view
+        alone, so two views of a kind can show the program compiled in two ways, side by side. <kbd>Enter</kbd> applies
+        what you typed, and so does leaving the box; <kbd>Esc</kbd> puts back what the box had. Flags the view does not
+        take stay in the box, marked, with the reason under it, and the view goes on with the flags it had. Resting the
+        pointer on the box shows all of its flags, and the flags the view takes.
+      </p>
+      <table id="flags-table">
+        <thead>
+          <tr><th scope="col">Flag</th><th scope="col">Sets</th><th scope="col">Views</th></tr>
+        </thead>
+        <tbody>
+          <tr data-key="-O"><td><code>-O</code> 0, 1 or 2</td><td>how far redextape optimizes the program: 0, the default, not at all; 1 within each function; 2 with every pass it has</td><td>TM, rxm, clif, llvm and asm</td></tr>
+          <tr data-key="--opt"><td><code>--opt</code> or <code>--no-opt</code> and a pass name</td><td>one pass on or off, whatever the level</td><td>TM, rxm, clif, llvm and asm</td></tr>
+          <tr data-key="--encoding"><td><code>--encoding</code> unary, binary or symbolic</td><td>the machine, one of the three under <a href="#tm-view">The TM view</a></td><td>TM</td></tr>
+          <tr data-key="--field-width"><td><code>--field-width</code> auto or a number from 1 to 64</td><td>how many cells each number gets in a unary or binary machine</td><td>TM</td></tr>
+          <tr data-key="--reg-tapes"><td><code>--reg-tapes</code> auto or a number from 1 to 58</td><td>at most how many tapes a symbolic machine has for its registers</td><td>TM</td></tr>
+          <tr data-key="--cranelift-opt"><td><code>--cranelift-opt</code> none or speed</td><td>whether Cranelift's passes run: none is as built and speed is optimized. Left out, it is none at level 0 and speed at 1 and 2</td><td>clif and asm</td></tr>
+          <tr data-key="--target"><td><code>--target</code> x86-64 or arm64</td><td>the processor the machine code is for</td><td>asm</td></tr>
+        </tbody>
+      </table>
+      <p id="flags-menu">
+        A view's ⋯ menu has its flags as settings too, all but <code>--opt</code>, <code>--no-opt</code> and
+        <code>--reg-tapes</code>. A choice made there writes its flag in the box, and pressing one that is set takes the
+        flag out again. The one marked default is what the view uses while none is set. Choosing symbolic also takes out
+        <code>--field-width</code>, and choosing unary or binary takes out <code>--reg-tapes</code>.
+      </p>
+      <p id="flags-kept">
+        A view keeps its flags while it is hidden and when the page is loaded again. Closing it with ✕ forgets them.
+        Splitting off <strong>another view of this</strong>, in the ⋯ menu, gives the new view the same flags.
+      </p>
+      <p id="flags-cli">
+        The flags of a TM or rxm view are the command line's as well. Copied from the box, they work after
+        <code>redextape emit prog.rxt --lang tm</code> or <code>redextape emit prog.rxt --lang rxm</code>. A TM line
+        with no <code>--encoding</code> means symbolic in a view, and binary on the command line unless
+        <code>redextape.toml</code> says otherwise.
       </p>
 
       <h2>Keys in the source editor</h2>
@@ -274,8 +320,8 @@
             <td>any view, outside the source editor</td>
             <td>
               <kbd>Esc</kbd> clears the link, as a click on empty space in a view does; with a menu or dialog open,
-              or the focus on the results line while that is open, it closes that instead, and in a TM view's
-              <strong>width</strong> box it first puts back a width typed there
+              or the focus on the results line while that is open, it closes that instead, and in a view's flags
+              box or a TM view's <strong>width</strong> box it first puts back what the box had before you typed
             </td>
           </tr>
           <tr>
@@ -299,6 +345,13 @@
           <tr>
             <td>a choice in a view's ⋯ menu or a panel's header</td>
             <td>arrow keys move the choice — the term map's mode, the state diagram's level and edges, and the like</td>
+          </tr>
+          <tr>
+            <td>a compile flag's choices in a view's ⋯ menu</td>
+            <td>
+              <kbd>Tab</kbd> goes from one to the next; <kbd>Enter</kbd> or <kbd>Space</kbd> sets one, or takes it out
+              where it is set
+            </td>
           </tr>
         </tbody>
       </table>

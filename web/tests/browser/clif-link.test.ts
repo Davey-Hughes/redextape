@@ -6,7 +6,20 @@ import { EXAMPLES } from '../../src/examples'
 import { DEFAULT_RXM_KEY, defaultTmKey } from '../../src/flag-keys'
 import { LinkIndex, type LinkIndexWire } from '../../src/link'
 import type { Listing, RunReply } from '../../src/protocol'
-import { compile, host, linkAt, linkStatus, PREFIX, SHELL, scrollHeldAt, sourceLinked, toggle, until } from './harness'
+import {
+  chooseListing,
+  compile,
+  frames,
+  host,
+  linkAt,
+  linkStatus,
+  PREFIX,
+  SHELL,
+  scrollHeldAt,
+  sourceLinked,
+  toggle,
+  until,
+} from './harness'
 
 type RawLinkIndex = Omit<LinkIndexWire, 'tmOwners' | 'rxmOwners'> & {
   tmOwner: Int32Array
@@ -197,10 +210,7 @@ async function setUp(program: string, listing: Listing): Promise<void> {
     await until(() => clifView() !== null, 'a CLIF view')
   }
   if (view.state.doc.toString() !== program) await compile(view, program)
-  const choice = clif().querySelector<HTMLButtonElement>(
-    `.view-actions [role="radiogroup"] button[data-value="${listing}"]`,
-  ) as HTMLButtonElement
-  if (choice.getAttribute('aria-checked') !== 'true') await userEvent.click(choice)
+  await chooseListing(listing, { wait: false })
   const marker = MARKER[program]?.[listing]
   if (marker === undefined) throw new Error('no marker for this program')
   await until(
@@ -354,15 +364,33 @@ describe('linking through the CLIF view', () => {
       await setUp(FACT, 'as-built')
       await press(rxm(), 'rxm', await rxmRow(13))
       await until(() => sourceLinked() === construct.text, 'the source to be linked')
-      await userEvent.click(
-        clif().querySelector<HTMLButtonElement>(
-          '.view-actions [role="radiogroup"] button[data-value="optimized"]',
-        ) as HTMLButtonElement,
-      )
+      await chooseListing('optimized', { wait: false })
       await until(() => listed(130), 'the CLIF view to list the program optimized')
       const rows = await scan(clif(), 'clif')
       expect(where(rows, (r) => r.linked)).toEqual(where(rows, (r) => r.pc === 'pc13'))
       expect(where(rows, (r) => r.linked)).toHaveLength(5)
+    },
+    CASE_MS,
+  )
+
+  it(
+    'a pin made in the CLIF view leaves it with its run at the listing switch, where one made elsewhere scrolls it',
+    async () => {
+      /** Where the CLIF view stands once it lists the program optimized, `pin` made while it listed it as built. */
+      const topAfter = async (pin: () => Promise<void>): Promise<number> => {
+        await setUp(FACT, 'as-built')
+        await pin()
+        await follow()
+        await chooseListing('optimized', { wait: false })
+        await until(() => listed(130), 'the CLIF view to list the program optimized')
+        await frames()
+        return listingOf(clif(), 'clif').scrollTop
+      }
+      const withRun = await topAfter(() => scrollTo(clif(), 'clif', NO_SRCLOC).then((row) => userEvent.click(row)))
+      expect(sourceLinked(), 'precondition: no pin').toBeNull()
+      expect(await topAfter(() => press(clif(), 'clif', PC13_BUILT[0] as number))).toBe(withRun)
+      expect(sourceLinked(), 'precondition: a pin').toBe(construct.text)
+      expect(await topAfter(async () => press(rxm(), 'rxm', await rxmRow(13)))).not.toBe(withRun)
     },
     CASE_MS,
   )

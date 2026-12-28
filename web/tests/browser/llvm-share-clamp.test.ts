@@ -1,8 +1,8 @@
 import type { EditorView } from '@codemirror/view'
 import { beforeAll, expect, it } from 'vitest'
 import { page } from 'vitest/browser'
-import { encodeLink } from '../../src/share-link'
 import { defaultWorkspace, serializeWorkspace } from '../../src/workspace'
+import { linkBeforeFlags } from '../link-before-flags'
 import { live, mounted, noticeText, SHELL, stateIdle, stepTextOf, until } from './harness'
 import { SOURCE_AND_LLVM } from './llvm-fixture'
 
@@ -34,7 +34,7 @@ beforeAll(async () => {
 })
 
 it('says the rxm leg’s clamp on a page of the source and llvm views, at the step the llvm view shows', async () => {
-  location.hash = await encodeLink({
+  location.hash = await linkBeforeFlags({
     program: OPENER,
     language: 'redextape',
     encoding: 'unary',

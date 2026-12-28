@@ -108,26 +108,13 @@ import type {
   TmState,
   TmStatus,
 } from './types'
+import type { ParsedFlagsOk, ParsedLine } from './view-flags'
 
 /** Raw `Session.baseLinkIndex` shape emitted by `redextape-wasm`. */
 type RawLinkIndexWire = Omit<LinkIndexWire, 'tmOwners' | 'rxmOwners'> & {
   tmOwner: Int32Array
   rxmOwner: Int32Array
 }
-
-/** Structured outcome returned by `redextape-wasm`'s `parseFlags`. */
-type ParsedFlagsOk = {
-  readonly ok: true
-  readonly key: LegKey
-  readonly rxm_key: LegKey
-  readonly opt_bits: number
-  readonly encoding: string | null
-  readonly field_width: number | null
-  readonly cranelift: 'none' | 'speed'
-  readonly target: McTarget
-}
-type ParsedFlagsErr = { readonly ok: false }
-type ParsedViewFlags = ParsedFlagsOk | ParsedFlagsErr
 
 /**
  * The wasm-bindgen `Session`, described structurally — `pkg`'s generated declarations type every
@@ -530,7 +517,8 @@ const yieldToEventLoop = (): Promise<void> =>
 
 /**
  * The stream engine over the live session (`streams.ts`). **A CHUNK THAT THROWS DROPS WHAT THREW**: the CLIF/asm stepper
- * alone (`clifThrew` / `asmThrew`), or the session, as the listener's `catch` drops it (`fail`).
+ * alone (`clifThrew` / `asmThrew`), or the session, as the listener's `catch` drops it (`fail`), and with it the
+ * generation, as a run of a build's needs (`StreamHost.failed`).
  */
 const streams = new Streams({
   epoch: epochOf,
@@ -728,7 +716,8 @@ function holdPart(key: LegKey, held: Live): void {
  * Post the live session's `result`, through `keepInFlight` so that a leg being recorded again is not read mid-fill,
  * and `keepDecided` so that a value decided before a rewind is not taken away by the rewound cursor's
  * `Unfinished`, and keep what it posted as `posted`. The stream engine posts here (`StreamHost.result`), after a
- * build's, an ensured leg's or a CLIF pass's first fills and at a leg's end, `curried` as the session was lowered.
+ * build's, an ensured leg's or a CLIF pass's first fills, but none for an ensured leg's while the build's fill is open,
+ * and at a leg's end, `curried` as the session was lowered.
  * `countDeclined` posts here for a leg that records nothing.
  */
 function postResult(gen: number, held: Live): void {
@@ -813,7 +802,7 @@ async function onCompile(req: Extract<RunRequest, { kind: 'compile' }>): Promise
   // `ensureTm` RUNS THE WHOLE TM LEG and is one uninterruptible call, as `ensureRxmFor` runs the rxm one. Off the main
   // thread that can only delay the next result; it can never block input, highlighting or linting.
   for (const want of req.legs) {
-    const parsed = parseFlags(want.view, want.flags) as ParsedViewFlags
+    const parsed = parseFlags(want.view, want.flags) as ParsedLine
     // SKIPPED, NOT ENSURED: wasm throws for a line it cannot parse, which would drop the other legs with the session.
     if (!parsed.ok || seenKeys.has(parsed.key)) continue
     seenKeys.add(parsed.key)
@@ -983,16 +972,16 @@ async function recordClif(
   if (clif === null) return
   const held = clifOwner(gen, key, at, token)
   if (held === null) return
+  /**
+   * **WITH WHAT THE RXM RUN OWNS**, which a refusal leaves known: the page may have heard of that run from no other.
+   */
+  const refuse = (error: string): void => {
+    const rxmOwner = held.session.rxmOwnerFor(rxmKey)
+    ctx.postMessage({ kind: 'clif-listing', key, gen, epoch: at, listing: null, error, rxmOwner }, [rxmOwner.buffer])
+  }
   const input = held.session.clifInputFor(rxmKey)
   if (input === null) {
-    ctx.postMessage({
-      kind: 'clif-listing',
-      key,
-      gen,
-      epoch: at,
-      listing: null,
-      error: held.session.rxmStatusFor(rxmKey).reason,
-    })
+    refuse(held.session.rxmStatusFor(rxmKey).reason)
     return
   }
   let stepper: ClifHandle
@@ -1000,7 +989,7 @@ async function recordClif(
     stepper = new clif.ClifSession(input, listing)
   } catch (e) {
     // `ClifSession` throws its sentence as a string, not an `Error`.
-    ctx.postMessage({ kind: 'clif-listing', key, gen, epoch: at, listing: null, error: String(e) })
+    refuse(String(e))
     return
   }
   if (clifOwner(gen, key, at, token) === null) {
@@ -1014,9 +1003,9 @@ async function recordClif(
   dropClif(key)
   held.clifAbsent.delete(key)
   held.clif.set(key, { session: stepper, listing, rxmKey })
-  const rows = clifRead(gen, key, () => stepper.listing())
-  if (rows === null) return
   const rxmOwner = held.session.rxmOwnerFor(rxmKey)
+  const rows = clifRead(gen, key, () => stepper.listing(), rxmOwner)
+  if (rows === null) return
   ctx.postMessage({ kind: 'clif-listing', key, gen, epoch: at, listing: rows, level: listing, error: null, rxmOwner }, [
     rxmOwner.buffer,
   ])
@@ -1036,12 +1025,12 @@ async function clifRecorded<T>(gen: number, key: LegKey, record: () => Promise<T
   }
 }
 
-/** `clifRecorded` for a `read` of a CLIF stepper that records nothing: its listing, or its part. */
-function clifRead<T>(gen: number, key: LegKey, read: () => T): T | null {
+/** `clifRecorded` for a `read` of a CLIF stepper that records nothing: its listing, with `rxmOwner`, or its part. */
+function clifRead<T>(gen: number, key: LegKey, read: () => T, rxmOwner?: Int32Array): T | null {
   try {
     return read()
   } catch (e) {
-    clifThrew(gen, key, e)
+    clifThrew(gen, key, e, rxmOwner)
     return null
   }
 }
@@ -1053,15 +1042,17 @@ function clifRead<T>(gen: number, key: LegKey, read: () => T): T | null {
  * `clifRead`**, or in one of the engine's chunks, whose throw the engine hands to `StreamHost.failed`, so no call on
  * one reaches that `catch`. **ITS PART OF THE LAST `result` GOES WITH IT**, as when the leg is ensured again: a
  * `result` read while the leg is in its first fill keeps the leg's last part (`keepInFlight`), which would say the
- * stepper dropped here is running.
+ * stepper dropped here is running. `rxmOwner` is what the rxm run owns, for a throw before a listing has brought it.
  */
-function clifThrew(gen: number, key: LegKey, thrown: unknown): void {
+function clifThrew(gen: number, key: LegKey, thrown: unknown, rxmOwner?: Int32Array): void {
   dropClif(key)
   live?.clifAbsent.add(key)
   streams.drop(key, { failed: true })
   if (posted !== null) posted = { ...posted, [key]: CLIF_ABSENT }
   const error = thrown instanceof Error ? thrown.message : String(thrown)
-  ctx.postMessage({ kind: 'clif-listing', key, gen, epoch: epochOf(key), listing: null, error })
+  const refusal = { kind: 'clif-listing', key, gen, epoch: epochOf(key), listing: null, error } as const
+  if (rxmOwner === undefined) ctx.postMessage(refusal)
+  else ctx.postMessage({ ...refusal, rxmOwner }, [rxmOwner.buffer])
 }
 
 /**
@@ -1091,18 +1082,24 @@ function asmOwner(gen: number, key: LegKey, at: number, token: number): Live | n
   return live?.gen === gen && epochOf(key) === at && live.legTokens.get(key) === token ? live : null
 }
 
+/** Say why `key` has no listing, with what the rxm run owns, for `recordClif`'s reason. */
 function failAsmListing(
   gen: number,
   key: LegKey,
+  rxmKey: LegKey,
   at: number,
   config: AsmConfig,
-  held: Live | null,
+  held: Live,
   error: string,
 ): void {
-  held?.asmAbsent.add(key)
-  ctx.postMessage({ kind: 'asm-listing', key, gen, epoch: at, listing: null, config, executable: false, error })
+  held.asmAbsent.add(key)
+  const rxmOwner = held.session.rxmOwnerFor(rxmKey)
+  ctx.postMessage(
+    { kind: 'asm-listing', key, gen, epoch: at, listing: null, config, executable: false, error, rxmOwner },
+    [rxmOwner.buffer],
+  )
   if (posted !== null) posted = { ...posted, [key]: ASM_ABSENT }
-  if (held !== null && live === held && (asmSent.has(key) || held.hadExecAsm)) postResult(gen, held)
+  if (live === held && (asmSent.has(key) || held.hadExecAsm)) postResult(gen, held)
 }
 
 /**
@@ -1129,7 +1126,7 @@ async function recordAsm(
   if (held === null) return
   const input = held.session.clifInputFor(rxmKey)
   if (input === null) {
-    failAsmListing(gen, key, at, config, held, held.session.rxmStatusFor(rxmKey).reason)
+    failAsmListing(gen, key, rxmKey, at, config, held, held.session.rxmStatusFor(rxmKey).reason)
     return
   }
   if (config.target === 'arm64') {
@@ -1137,7 +1134,7 @@ async function recordAsm(
     try {
       listing = loaded.mc.machineCode(input, config.listing)
     } catch (e) {
-      failAsmListing(gen, key, at, config, held, e instanceof Error ? e.message : String(e))
+      failAsmListing(gen, key, rxmKey, at, config, held, e instanceof Error ? e.message : String(e))
       return
     }
     const rxmOwner = held.session.rxmOwnerFor(rxmKey)
@@ -1156,7 +1153,7 @@ async function recordAsm(
   try {
     exec = mc.machineCodeExecutable(input, config.listing)
   } catch (e) {
-    failAsmListing(gen, key, at, config, held, e instanceof Error ? e.message : String(e))
+    failAsmListing(gen, key, rxmKey, at, config, held, e instanceof Error ? e.message : String(e))
     return
   }
   // Free any prior stepper before claiming Blink, so that this one takes the module it gives back and loads no other.
@@ -1194,7 +1191,7 @@ async function recordAsm(
     // Only reuse modules whose bridge finished initializing; partial setup may leave poisoned C globals.
     if (blinkMod !== null && hasBlinkBridge(blinkMod)) blinkPool.release(blinkMod)
     const still = asmOwner(gen, key, at, token)
-    if (still !== null) failAsmListing(gen, key, at, config, still, e instanceof Error ? e.message : String(e))
+    if (still !== null) failAsmListing(gen, key, rxmKey, at, config, still, e instanceof Error ? e.message : String(e))
     return
   }
   const rxmOwner = held.session.rxmOwnerFor(rxmKey)
@@ -1263,7 +1260,7 @@ function asmThrew(gen: number, key: LegKey, thrown: unknown): void {
 /**
  * Post the `result` that names a run whose `leg-ready` has just said that it is declined. **IT RECORDS NOTHING**, so no
  * end of a recording need bring one, and the results line would go on with the run its view left. Before the build's
- * `result` none is owed: that one names every run held.
+ * `result` none is owed, as none is for a run recorded by then (`Streams.fresh`): that one names every run held.
  */
 function countDeclined(gen: number, held: Live): void {
   if (posted !== null) postResult(gen, held)
@@ -1286,7 +1283,8 @@ function toStart(held: Live, leg: RecordLeg<'rxm', Session> | RecordLeg<'tm', Se
  * **THE EPOCH IS RAISED, AND THE LEG'S STREAM AND ANY CLIF OR ASM STEPPER DROPPED, AT ONCE**, so the old recording
  * posts no more frames, and a request of the new epoch finds nothing to step until `fresh` records the new one. **A
  * CLIF OR ASM BUILD WAITS FOR THE RUN'S `result`**, and `runResult` is that run's while its session is live: the next
- * `compile` replaces it and drops the session before this thread reads another request.
+ * `compile` replaces it and drops the session before this thread reads another request. An rxm or TM leg is recorded at
+ * once, beside the run's own fills, and is in that `result`.
  */
 async function onEnsureLeg(req: Extract<RunRequest, { kind: 'ensure-leg' }>): Promise<void> {
   const held = live
@@ -1294,7 +1292,7 @@ async function onEnsureLeg(req: Extract<RunRequest, { kind: 'ensure-leg' }>): Pr
   const { want } = req
   const reqEpoch = req.epoch ?? 0
   const budget = req.budget ?? HISTORY_BYTES
-  const parsed = parseFlags(want.view, want.flags) as ParsedViewFlags
+  const parsed = parseFlags(want.view, want.flags) as ParsedLine
   // Skipped for `onCompile`'s reason.
   if (!parsed.ok) return
 
@@ -1496,7 +1494,7 @@ function onDropLeg(req: Extract<RunRequest, { kind: 'drop-leg' }>): void {
 async function answerLlvm(req: Extract<RunRequest, { kind: 'llvm' }>): Promise<void> {
   const startHeld = live?.gen === req.gen ? live : null
   if (startHeld === null) return
-  const parsed = parseFlags('llvm', req.flags) as ParsedViewFlags
+  const parsed = parseFlags('llvm', req.flags) as ParsedLine
   const consumer = `llvm:${parsed.ok ? parsed.rxm_key : req.key}`
   const token = ++nextLegToken
   startHeld.legTokens.set(consumer, token)

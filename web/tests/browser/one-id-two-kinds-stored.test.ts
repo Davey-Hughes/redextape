@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { LAYOUT_STORAGE_KEY, type LayoutNode, leaves, MAX_TREE_LEAVES } from '../../src/layout'
+import { acceptsLine } from '../../src/view-flags'
 import { parseWorkspace, serializeWorkspace } from '../../src/workspace'
 import {
   focusInPage,
@@ -71,7 +72,7 @@ const REFUSED =
 
 /** The stored workspace's trees, and how many ids they name between them; a throw where it does not parse. */
 const storedTrees = (): { live: number; twoKinds: string[]; screen: string[] } => {
-  const ws = parseWorkspace(storedLayoutText())
+  const ws = parseWorkspace(storedLayoutText(), acceptsLine)
   if (ws === null) throw new Error('the stored workspace does not parse')
   const kinds = new Map<string, Set<string>>()
   for (const tree of [ws.tree, ...Object.values(ws.arrangements)])
@@ -155,7 +156,9 @@ describe('a stored workspace with rxm-0 and tm-0 each under two kinds', () => {
     expect.soft(pressed(), 'the refused switch moved the toggles').toEqual(before.pressed)
     expect.soft(mounted(), 'the refused switch changed the views on the page').toEqual(before.mounted)
     expect.soft(storedLayoutText() === before.stored, 'the refused switch stored another workspace').toBe(true)
-    expect.soft(parseWorkspace(storedLayoutText()), 'the stored workspace is one the loader refuses').not.toBeNull()
+    expect
+      .soft(parseWorkspace(storedLayoutText(), acceptsLine), 'the stored workspace is one the loader refuses')
+      .not.toBeNull()
   })
 
   /**

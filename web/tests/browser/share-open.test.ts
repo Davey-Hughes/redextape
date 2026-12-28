@@ -4,8 +4,9 @@ import { userEvent } from 'vitest/browser'
 import { encodings } from '../../../pkg/redextape_wasm.js'
 import { DEFAULT_ENCODING } from '../../src/examples'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
-import { encodeLink } from '../../src/share-link'
+import { acceptsLine } from '../../src/view-flags'
 import { PRESETS, parseWorkspace, serializeWorkspace } from '../../src/workspace'
+import { linkBeforeFlags } from '../link-before-flags'
 import {
   encodingShown,
   fourViewWorkspace,
@@ -53,7 +54,7 @@ let view: EditorView
 
 beforeAll(async () => {
   localStorage.setItem(LAYOUT_STORAGE_KEY, serializeWorkspace(fourViewWorkspace()))
-  const fragment = await encodeLink({
+  const fragment = await linkBeforeFlags({
     program: LINKED,
     language: 'redextape',
     encoding: 'binary',
@@ -88,7 +89,7 @@ describe('a link at start-up', () => {
     // **READ ONCE ITS TREE HAS ARRIVED**: until a step's tree lands, the view is drawn `flat` whatever its display.
     await until(() => lambdaLayout() !== 'flat', 'the λ tree')
     expect(lambdaLayout()).toBe('outline')
-    expect(parseWorkspace(localStorage.getItem(LAYOUT_STORAGE_KEY))?.switches).toEqual(PRESETS.debugger)
+    expect(parseWorkspace(localStorage.getItem(LAYOUT_STORAGE_KEY), acceptsLine)?.switches).toEqual(PRESETS.debugger)
   })
 
   it('says so, with an undo', () => {

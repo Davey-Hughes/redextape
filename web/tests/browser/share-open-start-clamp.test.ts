@@ -1,8 +1,8 @@
 import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
-import { encodeLink } from '../../src/share-link'
 import { serializeWorkspace } from '../../src/workspace'
+import { linkBeforeFlags } from '../link-before-flags'
 import { fourViewWorkspace, noticeText, SHELL, stepTextOf, undoButton, until } from './harness'
 
 /**
@@ -20,7 +20,7 @@ const LINKED = 'let y: Nat = 10; y + 5'
 let view: EditorView
 
 beforeAll(async () => {
-  const fragment = await encodeLink({
+  const fragment = await linkBeforeFlags({
     program: LINKED,
     language: 'redextape',
     encoding: 'unary',

@@ -284,8 +284,8 @@ describe('the view menu’s separator', () => {
 
 /**
  * **A GROUP'S DESCRIPTION IS ITS `radiogroup`'S** (`DisplayGroup.description`): what the group sets, described to a
- * screen reader where its visible label says too little, as the TM view's encoding group says it. A group given none
- * has none.
+ * screen reader where its visible label says too little, as the source view's `functions` group says it. A group
+ * given none has none.
  */
 describe('the view menu’s setting groups', () => {
   const group = (label: string, description?: string) => ({

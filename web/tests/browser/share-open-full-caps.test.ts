@@ -2,8 +2,9 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { page } from 'vitest/browser'
 import { n } from '../../src/format'
 import type { LayoutNode } from '../../src/layout'
-import { encodeLink, type Positions } from '../../src/share-link'
+import type { Positions } from '../../src/share-link'
 import { defaultWorkspace, serializeWorkspace } from '../../src/workspace'
+import { linkBeforeFlags } from '../link-before-flags'
 import { CASE_MS } from './asm-fixture'
 import type { FullCaps } from './full-caps-session-worker'
 import FULL_CAPS_WORKER from './full-caps-session-worker.ts?worker&url'
@@ -115,7 +116,7 @@ describe.each(['rxm', 'clif'] as const)("a link's %s step past a full cap", (leg
   it.each(FULL)(
     'clamps at the $cap cap, the notice names it as the step line does, and nothing is marked next',
     async ({ caps, program, line, why, pc }) => {
-      const fragment = await encodeLink({
+      const fragment = await linkBeforeFlags({
         program,
         language: 'redextape',
         encoding: 'binary',
@@ -149,7 +150,7 @@ describe('the llvm listing at a full cap', () => {
   it.each(FULL)(
     'marks nothing next and no row current at the $cap cap, the refused block in view',
     async ({ caps, program, pc }) => {
-      const fragment = await encodeLink({
+      const fragment = await linkBeforeFlags({
         program,
         language: 'redextape',
         encoding: 'binary',

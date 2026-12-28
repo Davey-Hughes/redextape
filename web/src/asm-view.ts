@@ -27,12 +27,6 @@ export const DEFAULT_ASM_CONFIG: AsmConfig = {
   listing: 'as-built',
 }
 
-export function asmConfigEqual(a: AsmConfig | null, b: AsmConfig | null): boolean {
-  if (a === b) return true
-  if (a === null || b === null) return false
-  return a.emitter === b.emitter && a.target === b.target && a.listing === b.listing
-}
-
 export type AsmExecError = {
   readonly message: string
   readonly func: number | null

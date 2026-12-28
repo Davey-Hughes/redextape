@@ -7,15 +7,22 @@ import { compile, initSync, type Session } from '../../../pkg/redextape_wasm.js'
 import { CYCLE } from '../../src/arrangements'
 import { switchKey, tabKeymap } from '../../src/editor-tab'
 import { DEFAULT_ENCODING, EXAMPLE_ENCODINGS, FIRST_LOAD } from '../../src/examples'
-import { HEADER_ORDER, KIND_WORD, MOVE_DIRECTIONS } from '../../src/layout'
+import { HEADER_ORDER, KIND_WORD, LAYOUT_STORAGE_KEY, MOVE_DIRECTIONS } from '../../src/layout'
 import { LINK_KEY } from '../../src/link-wiring'
 import { navKeymap } from '../../src/lsp-nav'
 import { CURRYING_MODES, CURRYING_NAME, CURRYING_SETTING } from '../../src/lsp-protocol'
-import { PROGRAM_STORAGE_KEY, type StoredProgram, serializeProgram } from '../../src/program-store'
+import {
+  PROGRAM_STORAGE_KEY,
+  type ProgramText,
+  SETTINGS_IN_FLAGS,
+  serializeProgramBesideFlags,
+} from '../../src/program-store'
 import { TM_RADIUS } from '../../src/protocol'
 import { StateIndex } from '../../src/state-table'
 import type { SymbolicTapeKind, TmProgram, TmState } from '../../src/types'
+import { fallbackOf, isFlagKind, takes } from '../../src/view-flags'
 import { HINT_ROWS, PREFIX, PREFIX_LABEL, VIEW_KEYS } from '../../src/view-keys'
+import { defaultWorkspace, serializeWorkspace } from '../../src/workspace'
 import { REMOVED_HELP_WORDS } from '../removed-wording'
 import { readRelative } from './read-fixture'
 
@@ -176,7 +183,7 @@ describe('the help page', () => {
     const page = html('help')
       .replace(/<[^>]+>/g, '')
       .replace(/\s+/g, ' ')
-    const said = /A TM view's ⋯ menu chooses the encoding, ([^.]+), for the whole program\./.exec(page)?.[1]
+    const said = /A TM view's ⋯ menu chooses the encoding, ([^.]+), for that view\./.exec(page)?.[1]
     expect(said, 'the sentence').toBeDefined()
     expect(said?.split(/, | or /)).toEqual([...EXAMPLE_ENCODINGS])
   })
@@ -214,7 +221,7 @@ describe('the help page', () => {
         .some((at, i, all) => i > 0 && at < (all[i - 1] ?? -1)),
     )
     expect(outOfOrder).toEqual([])
-    expect(lists).toHaveLength(8)
+    expect(lists).toHaveLength(12)
   })
 
   /** **THE VIEWS ARE DESCRIBED IN THE HEADER'S ORDER**, llvm's description before asm's, as their toggles stand. */
@@ -331,6 +338,45 @@ describe('the help page’s Turing machine section', () => {
   })
 })
 
+describe('the help page’s compile flags', () => {
+  /**
+   * **THE TABLE IS WHAT THE BOXES' TOOLTIPS LIST** (`takes`): every flag, the values it takes and the views that take
+   * it. The passes are left to the tooltip, which the page sends a reader to.
+   */
+  it('lists every flag, its values and its views as the boxes do', () => {
+    const views = new Map<string, string[]>()
+    for (const kind of HEADER_ORDER) {
+      if (!isFlagKind(kind)) continue
+      for (const line of takes(kind).split('\n').slice(1)) {
+        const flag = line.split(':')[0] ?? ''
+        views.set(flag, [...(views.get(flag) ?? []), KIND_WORD[kind]])
+      }
+    }
+    const listed = (words: string[]): string =>
+      [words.slice(0, -1).join(', '), ...words.slice(-1)].filter(Boolean).join(' and ')
+    const rows = [...inner('flags-table', 'table').matchAll(/<tr data-key="([^"]+)">([\s\S]*?)<\/tr>/g)].map(
+      ([, key, row]) => {
+        const cells = [...(row ?? '').matchAll(/<td>([\s\S]*?)<\/td>/g)].map((m) => read(m[1] ?? ''))
+        return [key, cells[0], cells[2]]
+      },
+    )
+    expect(rows).toEqual([...views].map(([flag, words]) => [flag.split(' ')[0], flag, listed(words)]))
+    expect(tableKeys('help', 'flags-table')).toHaveLength(rows.length)
+  })
+
+  it('names what a view uses with no level, no --cranelift-opt and no --encoding', () => {
+    initSync({ module: readFileSync(fileURLToPath(new URL('../../../pkg/redextape_wasm_bg.wasm', import.meta.url))) })
+    const table = read(inner('flags-table', 'table'))
+    expect(table).toContain(`${fallbackOf('clif', '', 'level')}, the default`)
+    const [at0, at1, at2] = ['-O0', '-O1', '-O2'].map((level) => fallbackOf('clif', level, 'cranelift'))
+    expect(at2).toBe(at1)
+    expect(table).toContain(`Left out, it is ${at0} at level 0 and ${at1} at 1 and 2`)
+    expect(prose('flags-cli')).toContain(
+      `A TM line with no --encoding means ${fallbackOf('tm', '', 'encoding')} in a view`,
+    )
+  })
+})
+
 describe('the help page’s view keys', () => {
   /**
    * **THE TABLE IS `view-keys.ts`'s OWN**: every key an armed machine answers, with the words the page's hint gives
@@ -437,35 +483,33 @@ describe('the privacy page', () => {
     expect(tableKeys('privacy', 'storage-keys').sort()).toEqual(keys.sort())
   })
 
-  /** **EVERY FIELD OF THE STORED PROGRAM**, by the words its row has for it: a field added to it has to be said too. */
+  /** What `privacy.html` says the app keeps under `key`. */
+  const kept = (key: string): string => new RegExp(`<tr data-key="${key}">(.*)</tr>`).exec(html('privacy'))?.[1] ?? ''
+
+  /**
+   * **EVERY FIELD OF THE STORED PROGRAM**, by the words its row has for it: a field added to it has to be said too. But
+   * for the mark that its settings are its views' (`SETTINGS_IN_FLAGS`), which says nothing of the program.
+   */
   it('says everything the stored program holds', () => {
-    const WORDS: Readonly<Record<keyof StoredProgram, string>> = {
+    const WORDS: Readonly<Record<keyof ProgramText, string>> = {
       text: "the program's text",
       language: 'language',
       currying: 'how its functions take their arguments',
-      encoding: 'encoding',
-      width: 'width',
-      listing: "the clif view's listing",
-      asmTarget: "the asm view's target",
-      asmListing: 'target and listing',
     }
     // NO FIELD AT ITS DEFAULT, which the payload leaves out.
     const { version, ...stored } = JSON.parse(
-      serializeProgram({
-        text: 'let main = 1',
-        language: 'redextape_ml',
-        currying: 'all-at-once',
-        encoding: 'unary',
-        width: 8,
-        listing: 'optimized',
-        asmTarget: 'arm64',
-        asmListing: 'optimized',
-      }),
+      serializeProgramBesideFlags({ text: 'let main = 1', language: 'redextape_ml', currying: 'all-at-once' }),
     ) as Record<string, unknown>
     expect(version, 'the payload’s own, and no part of the program').toBeTypeOf('number')
-    expect(Object.keys(stored).sort()).toEqual(Object.keys(WORDS).sort())
-    const row = new RegExp(`<tr data-key="${PROGRAM_STORAGE_KEY}">(.*)</tr>`).exec(html('privacy'))?.[1]
-    for (const words of Object.values(WORDS)) expect(row).toContain(words)
+    expect(Object.keys(stored).sort()).toEqual([...Object.keys(WORDS), ...Object.keys(SETTINGS_IN_FLAGS)].sort())
+    for (const words of Object.values(WORDS)) expect(kept(PROGRAM_STORAGE_KEY)).toContain(words)
+  })
+
+  it('says that the layout holds each view’s flags, and that the program does not', () => {
+    const flags = { 'tm-0': { kind: 'tm', line: '--encoding binary' } } as const
+    expect(JSON.parse(serializeWorkspace({ ...defaultWorkspace('wide'), flags }))).toHaveProperty('flags')
+    expect(kept(LAYOUT_STORAGE_KEY)).toContain("each view's compile flags")
+    expect(kept(PROGRAM_STORAGE_KEY)).not.toMatch(/encoding|width|listing|target/)
   })
 
   it('names no other store the app could keep things in', () => {

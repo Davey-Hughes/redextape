@@ -2,7 +2,8 @@ import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { hearSessionWorkers } from './clif-fixture'
-import { encodingShown, firstFills, moreOf, SHELL, tmStepText, until, viewMenu } from './harness'
+import { pickExample, runsTo } from './examples-fixture'
+import { firstFills, menuOf, moreOf, SHELL, sourcePane, tmStepText, until } from './harness'
 
 /** A program whose legs all record, so that a recompile of it withdraws each view's step controls for its window. */
 const SRC =
@@ -65,29 +66,26 @@ describe('focus when a frontier control is withdrawn', () => {
     expect(document.activeElement).toBe(view.contentDOM)
     await firstFills(hearing.heard)
 
-    // AN ENCODING CHOSEN IN THE TM VIEW'S `⋯` MENU: the choice keeps the menu open and the focus on itself
-    // (`viewMenu`'s doc), so the focus is on the control the user touched as the window opens.
-    const pane = mustFind<HTMLElement>('[data-leaf="tm-0"]')
-    moreOf(pane).click()
-    await until(() => viewMenu(pane).matches(':popover-open'), 'the TM view’s menu to open')
-    // Another encoding than the one shown is always offered — pressed, so the gesture below is a user actually choosing
-    // a different encoding rather than a bare event standing in for one.
-    const originalEncoding = encodingShown()
-    const other = mustFind<HTMLButtonElement>(
-      `[data-leaf="tm-0"] .view-menu-group[aria-label="encoding"] [role="radio"]:not([data-value="${originalEncoding}"])`,
-    )
+    // HOW FUNCTIONS TAKE THEIR ARGUMENTS, CHOSEN IN THE SOURCE VIEW'S `⋯`, which an rxML program's view alone offers:
+    // the choice keeps the menu open and the focus on itself (`viewMenu`'s doc), so the focus is on the control the
+    // user touched as the window opens.
+    await pickExample('fact', 'redextape_ml')
+    await runsTo('24')
+    const more = moreOf(sourcePane())
+    more.click()
+    await until(() => menuOf(more).matches(':popover-open'), 'the source view’s menu to open')
+    const mode = (checked: boolean) =>
+      mustFind<HTMLButtonElement>(`.view-menu-group[aria-label="functions"] [role="radio"][aria-checked="${checked}"]`)
+    const [original, other] = [mode(true), mode(false)]
     other.focus()
     other.click()
     // Defends the focus assertion below: it is only evidence about the hazard if this gesture
     // genuinely opened the withdrawal window, same as the typing sub-case's check above.
     expect(tmStepText()).toContain('— recompiling')
     expect(document.activeElement).toBe(other)
-    // `compile.ts`'s `schedule` reads the encoding only when its debounce timer fires, well after this synchronous
-    // block, so choosing the first one back here — before the next test runs — supersedes the compile the gesture
-    // scheduled, and leaks no different encoding into the test that runs after it.
-    mustFind<HTMLButtonElement>(
-      `[data-leaf="tm-0"] .view-menu-group[aria-label="encoding"] [role="radio"][data-value="${originalEncoding}"]`,
-    ).click()
-    viewMenu(pane).hidePopover()
+    // `compile.ts`'s `schedule` reads the choice only when its debounce timer fires, well after this synchronous
+    // block, so choosing the first one back here supersedes the compile the gesture scheduled.
+    original.click()
+    menuOf(more).hidePopover()
   }, 90_000)
 })

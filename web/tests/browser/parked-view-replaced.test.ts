@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { LAYOUT_STORAGE_KEY, type LayoutNode, leaves } from '../../src/layout'
+import { acceptsLine } from '../../src/view-flags'
 import { parseWorkspace } from '../../src/workspace'
 import { host, mountAt, mounted } from './harness'
 import { clickToggle, userSplit } from './user-event-fixture'
@@ -31,7 +32,7 @@ const THREE = 'source+lambda+rxm'
 
 /** The ids each stored tree holds, the one on screen under `screen`. */
 const storedIds = (): Record<string, string[]> => {
-  const ws = parseWorkspace(localStorage.getItem(LAYOUT_STORAGE_KEY))
+  const ws = parseWorkspace(localStorage.getItem(LAYOUT_STORAGE_KEY), acceptsLine)
   if (ws === null) throw new Error('the stored workspace does not parse')
   const ids = (tree: LayoutNode): string[] => leaves(tree).map((l) => l.id)
   return {

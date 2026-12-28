@@ -32,8 +32,6 @@ import {
   shapeOf,
   toggled,
 } from './arrangements'
-import type { AsmPane } from './asm-pane'
-import { type AsmConfig, asmConfigEqual } from './asm-view'
 import { showBanner } from './banner'
 import { schemeName } from './base16'
 import { createBase16Dialog } from './base16-dialog'
@@ -60,15 +58,11 @@ import { DEFAULT_ENCODING, EXAMPLE_GROUPS, type Example, FIRST_LOAD, pickedProgr
 import {
   asmTargetOfKey,
   DEFAULT_RXM_KEY,
-  defaultAsmKey,
-  defaultClifKey,
-  defaultTmKey,
-  flagsLineForAsm,
-  flagsLineForClif,
-  flagsLineForTm,
   LAMBDA_KEY,
   type LegKey,
   legOfKey,
+  type NamedRun,
+  tmEncodingOfKey,
 } from './flag-keys'
 import { focusHolder, handOff } from './focus-handoff'
 import { createHeadReporter, headsOf } from './head-report'
@@ -86,7 +80,6 @@ import {
   MAX_TREE_LEAVES,
   SOURCE_LEAF,
 } from './layout'
-import { LEGS } from './legs'
 import { wireLinkClear } from './link-clear'
 import { createLinkWiring, LINK_KEY, type LinkWiring } from './link-wiring'
 import { LlvmIr } from './llvm-ir'
@@ -108,13 +101,22 @@ import { applyEdits, revealRange } from './lsp-text'
 import { createNotices, floatInRun, type Notice, type NoticeAction } from './notice'
 import { createOutlinePanel } from './outline'
 import { paletteDeclarations } from './palettes'
-import type { PaneChoice } from './pane-chrome'
+import type { AsmLoadState, PaneChoice } from './pane-chrome'
 import { type AddRefused, createPaneHost, type LayoutEvent } from './pane-host'
 import { createPanel } from './panel'
 import { PanelStack, type Shares } from './panel-stack'
 import { type LeafId, PaneCollection, type PaneEntry, type PaneKind, VIEW_NAME, type ViewKind } from './panes'
-import { forgetCopies, PROGRAM_STORAGE_KEY, parseProgram, type StoredProgram, serializeProgram } from './program-store'
-import type { ClifLoad, Leg, LegProgram, Listing, McTarget, RunReply } from './protocol'
+import {
+  DEFAULT_SETTINGS,
+  forgetCopies,
+  PROGRAM_STORAGE_KEY,
+  type ProgramText,
+  parseProgram,
+  SETTINGS_IN_FLAGS,
+  type StoredProgram,
+  serializeProgramBesideFlags,
+} from './program-store'
+import type { ClifLoad, LegProgram, McTarget, RunReply } from './protocol'
 import { HISTORY_BYTES } from './protocol'
 import { createReadout, type ProgramResult, type ResultEntry, withoutGone } from './readout'
 import { createReplies, type UnseenViews } from './replies'
@@ -123,7 +125,7 @@ import { SessionClient } from './session-client'
 import { createSession, freshLeg, isLegHeld, legControlState, type Session, startRun } from './sessions'
 import { decodeLink, isLink, type OpenedLink, openedAlone, type SharePayload } from './share-link'
 import { createShare } from './share-popover'
-import { LinkPositions, shortNotice, viewedShorts } from './share-positions'
+import { LinkPositions, shortNotice, stepsByRun, stepsByView, viewedShorts } from './share-positions'
 import {
   applySkin,
   customPaletteLabel,
@@ -143,7 +145,16 @@ import {
 import { type BarTarget, barTarget, createStepBar } from './step-bar'
 import { createTransport } from './transport'
 import { assertTokenClasses } from './types'
-import { createUnsaved, refusalOf } from './unsaved'
+import { createUnsaved, type Refusal, refusalOf } from './unsaved'
+import {
+  acceptsLine,
+  DEFAULT_LINE,
+  type FlagKind,
+  isFlagKind,
+  lineFromSettings,
+  type TakenLine,
+  takenLine,
+} from './view-flags'
 import { sourceViewHeader, viewMenu } from './view-header'
 import { HINT_ROWS, HINT_SENTENCE, type ViewKeyAction, wireViewKeys } from './view-keys'
 import { createViewLegs, isBlank, type ViewWant } from './view-legs'
@@ -151,8 +162,14 @@ import {
   type DisplayLeg,
   defaultFocus,
   defaultWorkspace,
+  flagsOf,
+  kindLine,
   type LegDisplay,
+  type LineFor,
   legDisplayOf,
+  linesOf,
+  linkedWorkspace,
+  ownOf,
   PRESETS,
   parseSwitches,
   parseWorkspace,
@@ -160,11 +177,18 @@ import {
   type Speed,
   type Switches,
   serializeWorkspace,
+  undoneFlags,
+  type ViewFlags,
+  viewsOfLeg,
   type Workspace,
   withLegDisplay,
   withLegDisplaysKept,
+  withLines,
+  without,
+  withoutWidths,
   withPanel,
   withPanelSizes,
+  withSettingsAsFlags,
 } from './workspace'
 
 /**
@@ -227,6 +251,28 @@ function seedLeafCounter(ids: Iterable<LeafId>): void {
 function nextLeafId(): LeafId {
   return `pane-${leafCounter++}`
 }
+
+/** The program a link opens; its settings are its views' flags. */
+const textOfLink = (opened: Exclude<OpenedLink, { kind: 'unreadable' }>): ProgramText => ({
+  text: opened.program,
+  language: opened.language ?? 'redextape',
+  currying: opened.currying,
+})
+
+/**
+ * The lines a link that opened its program alone puts on the views of `ws`. **ONE WHOSE SETTINGS WERE ITS VIEWS' FLAGS
+ * LEAVES EACH VIEW ITS OWN**, those flags having gone with its workspace. One from before flags has its settings: all
+ * its own but an encoding this build does not have, which is `ws`'s (spec §5.3). **WITH NO WIDTH IT IS AN AUTO RUN**,
+ * and never at `ws`'s width, as it was where it was made.
+ */
+function linesAlone(opened: Extract<OpenedLink, { kind: 'program' }>, ws: Workspace): LineFor {
+  if (opened.flags) return (_leaf, _kind, own) => own
+  const encoding = opened.encoding ?? tmEncodingOfKey(takenLine('tm', kindLine(ws, 'tm')).key) ?? DEFAULT_ENCODING
+  return (_, kind) => lineFromSettings(kind, { ...opened, encoding })
+}
+
+/** The run a view of `kind` with `line` is to show. */
+const runOf = (kind: FlagKind, line: string): LegKey => takenLine(kind, line).key
 
 /**
  * The view a `✕` on the leaf `id` gives the focus to: the leaf before `id` in `leaves(tree)` order, or the one after
@@ -670,9 +716,9 @@ async function main(): Promise<EditorView> {
         notices.notify(`${LANGUAGE_LABEL[id]} is showing uncoloured: this document is too large to colour`),
     })
 
-  /** The build's encodings, read once, in Rust's order: a TM view's choices, and all a stored or linked one may be. */
+  /** The build's encodings: all that the one of a program stored, or of a link made, before views had flags may be. */
   const encodingNames = encodings() as string[]
-  /** The widths a run can be pinned to, read once: what the width boxes take, and what a stored or linked width may be. */
+  /** The widths a run can be pinned to: all that the one of such a program or link may be. */
   const widths = fieldWidths() as number[]
 
   /** The stored program's raw text, or `null` where storage refuses the read, which reads as a first visit. */
@@ -693,46 +739,20 @@ async function main(): Promise<EditorView> {
     text: FIRST_LOAD.text,
     language: FIRST_LOAD.language,
     currying: 'curried',
-    encoding: DEFAULT_ENCODING,
-    width: null,
-    listing: 'as-built',
-    asmTarget: 'x86-64',
-    asmListing: 'as-built',
+    ...DEFAULT_SETTINGS,
   }
   /**
    * A LINK IN THE PAGE'S FRAGMENT — Plan 7 part 6a spec §5.3, read before either store is taken from, since a link
    * takes precedence over both: what it opens, or `null` on a page with no link.
    */
-  const startLink = isLink(location.hash) ? await decodeLink(location.hash, encodingNames, widths) : null
+  const startLink = isLink(location.hash) ? await decodeLink(location.hash, encodingNames, widths, acceptsLine) : null
   /**
-   * THE PROGRAM THE PAGE OPENS ON: a link's, whole or alone, under its own encoding or, where the link's is not one this
-   * build has, the one storage opens on (spec §5.3); otherwise `storedProgram`. **A LINK'S WIDTH IS ALWAYS ITS OWN**,
-   * never storage's: a link without one is an auto run, whose positions are that run's steps (the TM width design,
-   * decision 16). **AND SO ARE ITS LISTING AND CURRYING**: a link without them opens as built and curried, as it ran.
-   *
-   * **CHOSEN HERE, AFTER `init()`, BECAUSE AN ENCODING IS VALID ONLY IF `encodings()` LISTS IT**, and before anything
-   * reads it: the editor's document, the language server's first text and the start-up compile are its three uses.
-   * `programEncoding` is set from it, since a compile reads that when it posts, and the encoding is kept across
-   * reloads.
+   * THE PROGRAM THE PAGE OPENS ON: a link's, whole or alone (spec §5.3), otherwise `storedProgram`. **A LINK'S CURRYING
+   * IS ALWAYS ITS OWN**, never storage's: a link without one opens curried, as it ran. What its runs are compiled under
+   * is `restored`'s, below.
    */
-  const loaded: StoredProgram =
-    startLink === null || startLink.kind === 'unreadable'
-      ? storedProgram
-      : {
-          text: startLink.program,
-          language: startLink.language ?? 'redextape',
-          currying: startLink.currying,
-          encoding: startLink.encoding ?? storedProgram.encoding,
-          width: startLink.width,
-          listing: startLink.listing,
-          asmTarget: startLink.asmTarget,
-          asmListing: startLink.asmListing,
-        }
-  /**
-   * THE PROGRAM'S ENCODING, what its TM leg is compiled under: a TM view's `⋯` chooses it, a link or an undo replaces
-   * it with their program's, and a compile reads it as it posts. **A PICK KEEPS IT** (`openExample`).
-   */
-  let programEncoding: string = loaded.encoding
+  const loaded: ProgramText =
+    startLink === null || startLink.kind === 'unreadable' ? storedProgram : textOfLink(startLink)
   /**
    * THE LANGUAGE THE PROGRAM IS WRITTEN IN: what a compile, the source editor's colours and the language server read it
    * as. **SET BY THE EDITOR'S UPDATE LISTENER ALONE** (`takeLanguage`), from the transaction that changed it: a pick's or
@@ -752,46 +772,129 @@ async function main(): Promise<EditorView> {
    * view has no group to show it or change it.
    */
   const curryingNow = (): Currying => (programLanguage === 'redextape_ml' ? programCurrying : 'curried')
-  /**
-   * THE PROGRAM'S FIELD WIDTH (`field-width.ts`): `null` for auto. A TM view's width box sets it, a pick, a link or
-   * an undo replaces it with the program they put in, and a compile reads it when it posts, as it reads the encoding.
-   */
-  let fieldWidth: number | null = loaded.width
-  /**
-   * The listing every CLIF view shows: the program's, as its field width is. A CLIF view's switch sets it, and a pick,
-   * a link or an undo replaces it with the program they put in.
-   */
-  let clifListing: Listing = loaded.listing
-  let asmConfig: AsmConfig = { emitter: 'clif', target: loaded.asmTarget, listing: loaded.asmListing }
-  /** The run a view of `kind` is to show: the program has one of each kind. */
-  const chosen = (kind: ViewKind): { readonly key: LegKey; readonly flags: string } => {
-    switch (kind) {
-      case 'lambda':
-        return { key: LAMBDA_KEY, flags: '' }
-      case 'rxm':
-      case 'llvm':
-        return { key: DEFAULT_RXM_KEY, flags: '' }
-      case 'tm':
-        return {
-          key: defaultTmKey(programEncoding, fieldWidth),
-          flags: flagsLineForTm(programEncoding, fieldWidth),
-        }
-      case 'clif':
-        return { key: defaultClifKey(clifListing), flags: flagsLineForClif(clifListing) }
-      case 'asm':
-        return { key: defaultAsmKey(asmConfig), flags: flagsLineForAsm(asmConfig) }
+  /** What the program is now, apart from what its views compile it under. */
+  const programNow = (): ProgramText => ({
+    text: view.state.doc.toString(),
+    language: programLanguage,
+    currying: curryingNow(),
+  })
+
+  // `localStorage` ACCESS IS GUARDED, same reason and same shape as `readAppearanceStorage`/
+  // `writeAppearanceStorage` above: it throws in some privacy modes, and a layout is a preference —
+  // design §4.4 says a failure to persist or restore one must stay silent to the user, not blank the
+  // page or block the app from starting. The flags in it are not one: `persistWorkspace` speaks for them.
+  const readLayoutStorage = (): string | null => {
+    try {
+      return localStorage.getItem(LAYOUT_STORAGE_KEY)
+    } catch {
+      return null
     }
   }
-  /** The results line's own runs, as the last compile posted names them, which the next `compiled` answers. */
-  let postedKeys = { rxm: chosen('rxm').key, tm: chosen('tm').key }
-  /** Those of the last compile answered, whether or not the program can run them. */
-  let compiledKeys = postedKeys
+  /** Store the layout: `null` where storage took it, or why it did not. */
+  const writeLayoutStorage = (raw: string): Refusal | null => {
+    try {
+      localStorage.setItem(LAYOUT_STORAGE_KEY, raw)
+      return null
+    } catch (thrown) {
+      return refusalOf(thrown)
+    }
+  }
+
+  /**
+   * The views area's shape, which decides how a combination's first two views sit (`layout.ts`'s `defaultArrangement`):
+   * measured each time a default is built and never stored, since the tree it gave is.
+   */
+  const viewsShape = () => shapeOf(root.getBoundingClientRect())
+  /**
+   * The workspace storage opens on: the stored one if there is a usable value there, the default otherwise. One stored
+   * before views had flags takes the settings of the program stored beside it.
+   */
+  const storedWorkspace = withSettingsAsFlags(
+    parseWorkspace(readLayoutStorage(), acceptsLine) ?? defaultWorkspace(viewsShape()),
+    storedProgram,
+  )
+  /**
+   * THE WORKSPACE — a link's where one opens whole (Plan 7 part 6a spec §5.3), otherwise restored from `localStorage`
+   * if there is a usable value there (a version 1 layout is migrated: `workspace.ts`'s `parseWorkspace`), the default
+   * otherwise.
+   *
+   * **`tree` STAYS ITS OWN `let`, AND `ws` HOLDS THE REST.** `pane-host.ts` reads and writes the tree through
+   * `getTree`/`setTree` on every gesture, and its doc argues why the tree has one owner; folding it into `ws`
+   * would move that owner without changing anything a reader could see. `persistWorkspace` joins the two at
+   * the one moment they are written.
+   *
+   * **ITS `flags` ARE THE ONE PLACE A COMPILE SETTING IS KEPT.**
+   */
+  const restored =
+    startLink?.kind === 'whole'
+      ? withSettingsAsFlags(startLink.workspace, startLink)
+      : startLink?.kind === 'program'
+        ? { ...storedWorkspace, flags: withLines(storedWorkspace, linesAlone(startLink, storedWorkspace)) }
+        : storedWorkspace
+  let tree: LayoutNode = restored.tree
+  let ws: Omit<Workspace, 'tree'> = {
+    switches: restored.switches,
+    speed: restored.speed,
+    focused: restored.focused,
+    panels: restored.panels,
+    panelSizes: restored.panelSizes,
+    inspector: restored.inspector,
+    display: restored.display,
+    tmDisplay: restored.tmDisplay,
+    clifDisplay: restored.clifDisplay,
+    asmDisplay: restored.asmDisplay,
+    flags: restored.flags,
+    arrangements: restored.arrangements,
+  }
+  /**
+   * The lines in force, by whose each is, read again once the views or their flags are not those they were read from.
+   */
+  let lines: { readonly of: readonly unknown[]; readonly taken: Map<string, TakenLine> } = { of: [], taken: new Map() }
+  const lineHeld = (whose: string, read: () => ViewFlags): TakenLine => {
+    const of = [tree, ws.arrangements, ws.flags]
+    if (of.some((part, i) => part !== lines.of[i])) lines = { of, taken: new Map() }
+    const held = lines.taken.get(whose)
+    if (held !== undefined) return held
+    const { kind, line } = read()
+    const taken = takenLine(kind, line)
+    lines.taken.set(whose, taken)
+    return taken
+  }
+  /** The line of the first view of `kind`. */
+  const lineNow = (kind: FlagKind): TakenLine => lineHeld(kind, () => ({ kind, line: kindLine({ tree, ...ws }, kind) }))
+  /** The line of `leaf`'s view, of `kind`. */
+  const viewLine = (leaf: LeafId, kind: FlagKind): TakenLine =>
+    lineHeld(`${kind} ${leaf}`, () => ({ kind, line: flagsOf(ws, leaf, kind) }))
+  const runAt = ({ key, line }: TakenLine): NamedRun => ({ key, flags: line })
+  /** The run that `leaf`'s view, of `kind`, is to show. */
+  const viewRun = (leaf: LeafId, kind: ViewKind): NamedRun =>
+    kind === 'lambda' ? { key: LAMBDA_KEY, flags: '' } : runAt(viewLine(leaf, kind))
+  /**
+   * The run of `leg` that the page has whether or not a view shows one, for the results line: the first view's. **WITH
+   * NONE ON SCREEN, A HIDDEN ONE'S**, so that hiding every view of a kind keeps its result.
+   */
+  const pageRun = (leg: 'rxm' | 'tm'): NamedRun =>
+    runAt(lineHeld(`page ${leg}`, () => viewsOfLeg({ tree, ...ws }, leg)[0] ?? { kind: leg, line: DEFAULT_LINE[leg] }))
+  const pageKeys = (): Record<'rxm' | 'tm', LegKey> => ({ rxm: pageRun('rxm').key, tm: pageRun('tm').key })
+  /** The page's own runs, as the last compile posted names them, which the next `compiled` answers. */
+  let postedKeys = pageKeys()
+  /**
+   * Those that last had something to say: of the last compile answered, whether or not the program can run them, or
+   * asked for since (`takeAnsweredKeys`).
+   */
+  let answeredKeys = postedKeys
   /** What the views and the results line are to show, as `view-legs.ts` takes it. */
   const viewWants = (): readonly ViewWant[] => [
-    { id: 'rxm', kind: 'rxm', ...chosen('rxm') },
-    { id: 'tm', kind: 'tm', ...chosen('tm') },
-    ...leaves(tree).flatMap(({ id, pane }) => (pane === 'source' ? [] : [{ id, kind: pane, ...chosen(pane) }])),
+    { id: 'rxm', kind: 'rxm', ...pageRun('rxm') },
+    { id: 'tm', kind: 'tm', ...pageRun('tm') },
+    ...leaves(tree).flatMap(({ id, pane }) => (pane === 'source' ? [] : [{ id, kind: pane, ...viewRun(id, pane) }])),
   ]
+  /** The runs that the live views, parked ones too, and the results line are to show. */
+  const runsWanted = (): ReadonlySet<LegKey> => {
+    const live = [...liveLeaves(tree, ws.arrangements)]
+    const ofViews = live.flatMap(([leaf, kind]) => (kind === 'source' ? [] : [viewRun(leaf, kind).key]))
+    return new Set([LAMBDA_KEY, ...Object.values(pageKeys()), ...ofViews])
+  }
   /**
    * The views of the tree in force: one on a Stage tab not selected counts and one parked by another arrangement does
    * not, since a leg records only for a view the page holds.
@@ -800,7 +903,7 @@ async function main(): Promise<EditorView> {
   /** Where the `pkg-clif` load stands, which a CLIF view says while it has no listing. */
   let clifLoadState: ClifLoad = 'idle'
   /** Per-target package load state (`x86-64` includes Blink; `arm64` never loads Blink). */
-  const asmLoadState: Record<McTarget, { state: ClifLoad; error: string | null }> = {
+  const asmLoadState: Record<McTarget, AsmLoadState> = {
     'x86-64': { state: 'idle', error: null },
     arm64: { state: 'idle', error: null },
   }
@@ -872,9 +975,8 @@ async function main(): Promise<EditorView> {
     if (current.state !== 'idle' && current.state !== 'failed') return
     const failed = current.state === 'failed'
     asmLoadState[target] = { state: 'loading', error: null }
-    if (target === asmConfig.target) syncOpenAsmPanes()
     session.client.asmLoad(target)
-    if (failed && target === asmConfig.target) viewLegs.retry('asm')
+    if (failed) viewLegs.retry(target)
     draw()
   }
 
@@ -927,7 +1029,7 @@ async function main(): Promise<EditorView> {
     new SessionClient(
       worker,
       (reply: RunReply) => {
-        if (reply.kind === 'compiled') compiledKeys = postedKeys
+        if (reply.kind === 'compiled') answeredKeys = postedKeys
         if (reply.kind === 'compiled' || reply.kind === 'no-session' || reply.kind === 'worker-error') {
           // A view parked by another arrangement has no leg to be told by, so it is seeded anew when it comes back.
           for (const p of panes.all()) if (!arranged(p.id)) unseen.add(p.pane)
@@ -951,25 +1053,24 @@ async function main(): Promise<EditorView> {
       bytes: HISTORY_BYTES,
       legs: [
         [LAMBDA_KEY, freshLeg('lambda', HISTORY_BYTES, { available: false, reason: '' })],
-        [compiledKeys.rxm, freshLeg('rxm', HISTORY_BYTES, { available: false, reason: '' })],
-        [compiledKeys.tm, freshLeg('tm', HISTORY_BYTES, { available: false, reason: '' })],
+        [answeredKeys.rxm, freshLeg('rxm', HISTORY_BYTES, { available: false, reason: '' })],
+        [answeredKeys.tm, freshLeg('tm', HISTORY_BYTES, { available: false, reason: '' })],
       ],
     },
   )
-  /** The key the arranged views of `leg` show, or `null` where none does. **THEY SHOW ONE RUN**, as they want one. */
-  const shownKey = (leg: Leg): LegKey | null => {
-    const keys = arrangedViews().flatMap(({ slot }) => (slot.leg === leg ? [slot.key] : []))
-    return keys.find((key) => !isBlank(session, key)) ?? keys[0] ?? null
-  }
   /**
-   * The key a view of `leg` put on the page now starts on: what a view of it beside it shows, else a run the page still
-   * holds, which the views an opened link replaces were on, so that the new ones do not start empty.
+   * The key that `leaf`'s view of `kind`, put on the page now, starts on: its own run's, or, where a view beside it is
+   * to leave another run for that one, what that view shows, so that the two go there together. **WHILE A COMPILE IS
+   * AWAITED, ELSE ANY RUN OF ITS LEG THE PAGE STILL HOLDS**: every view shows the program before then, and those an
+   * opened link builds are not to start empty.
    */
-  const keyFor = (leg: Leg): LegKey => {
-    const has = (key: LegKey): boolean => legOfKey(key) === leg && !isBlank(session, key)
-    const beside = shownKey(leg)
-    if (beside !== null && has(beside)) return beside
-    return [...session.legs.keys()].find(has) ?? chosen(leg).key
+  const keyFor = (leaf: LeafId, kind: ViewKind): LegKey => {
+    const { key: own } = viewRun(leaf, kind)
+    const has = (key: LegKey): boolean => legOfKey(key) === legOfKey(own) && !isBlank(session, key)
+    const beside = arrangedViews().find(({ slot }) => has(slot.key) && viewLegs.nextOf(slot) === own)
+    if (beside !== undefined) return beside.slot.key
+    if (has(own) || !session.client.awaitingRun) return own
+    return [...session.legs.keys()].find(has) ?? own
   }
   /** Where the program's play heads are, which `draw()` reports and its worker hears through its client. */
   const heads = createHeadReporter({ post: (head) => session.client.head(head) })
@@ -990,13 +1091,12 @@ async function main(): Promise<EditorView> {
     resultEntries = viewLegs.entries((key) => isCounted(program, key))
     program = withoutGone(program, session.legs, resultEntries)
   }
-  const syncOpenAsmPanes = (): void => {
-    const load = asmLoadState[asmConfig.target]
-    for (const e of panes.of('asm')) {
-      const pane = e.pane as AsmPane
-      pane.setConfig(asmConfig)
-      pane.setLoad(load.state, load.error)
-    }
+  /** Go on to each of the page's own runs that has something to say. */
+  const takeAnsweredKeys = (): void => {
+    if (session.client.awaitingRun) return
+    const now = pageKeys()
+    const answered = (leg: 'rxm' | 'tm'): LegKey => (isBlank(session, now[leg]) ? answeredKeys[leg] : now[leg])
+    answeredKeys = { rxm: answered('rxm'), tm: answered('tm') }
   }
 
   /**
@@ -1015,18 +1115,16 @@ async function main(): Promise<EditorView> {
       persistWorkspace()
       draw()
     },
-    // Each `choose` IS A THUNK over `chooseEncoding` or `chooseFieldWidth`, declared below with the notices they end,
-    // and called only at a gesture, long after `main()` has run.
-    encoding: {
-      names: encodingNames,
-      current: () => programEncoding,
-      choose: (name) => chooseEncoding(name),
-    },
-    fieldWidth: {
-      widths,
-      current: () => fieldWidth,
-      choose: (width) => chooseFieldWidth(width),
-    },
+    viewFlags: (leaf, kind) =>
+      isFlagKind(kind)
+        ? {
+            kind,
+            current: () => flagsOf(ws, leaf, kind),
+            // A THUNK over `applyLine`, declared below with the notices it ends, and called only at a gesture, long
+            // after `main()` has run.
+            apply: (line) => applyLine(leaf, kind, line),
+          }
+        : undefined,
     clifLoad: {
       state: () => clifLoadState,
       retry: () => {
@@ -1038,14 +1136,11 @@ async function main(): Promise<EditorView> {
     flagsOf: (key) => viewLegs.flagsOf(key),
     leaving: (slot) => viewLegs.nextOf(slot) !== slot.key,
     pressed: (slot) => viewLegs.pressed(slot),
-    // `choose` IS A THUNK over `chooseClifListing`, for `fieldWidth`'s reason.
-    clifListing: {
-      current: () => clifListing,
-      choose: (listing) => chooseClifListing(listing),
-    },
-    asmConfig: (config) => chooseAsmConfig(config),
     asmIntent: (target) => askAsmLoad(target),
-    asmRetry: (target) => askAsmLoad(target),
+    asmLoad: (leaf) => {
+      const target = () => viewLine(leaf, 'asm').target
+      return { target, state: () => asmLoadState[target()], retry: () => askAsmLoad(target()) }
+    },
     linkWiring: () => linkWiring,
   })
 
@@ -1218,28 +1313,8 @@ async function main(): Promise<EditorView> {
     draw()
   })
 
-  // `localStorage` ACCESS IS GUARDED, same reason and same shape as `readAppearanceStorage`/
-  // `writeAppearanceStorage` above: it throws in some privacy modes, and a layout is a preference —
-  // design §4.4 says a failure to persist or restore one must stay silent to the user, not blank the
-  // page or block the app from starting.
-  const readLayoutStorage = (): string | null => {
-    try {
-      return localStorage.getItem(LAYOUT_STORAGE_KEY)
-    } catch {
-      return null
-    }
-  }
-  const writeLayoutStorage = (raw: string): void => {
-    try {
-      localStorage.setItem(LAYOUT_STORAGE_KEY, raw)
-    } catch {
-      // Nothing to do — the layout still works for the rest of this page load, it just will not
-      // survive a reload. The same tradeoff `writeAppearanceStorage` makes.
-    }
-  }
-
   /**
-   * The notice line's resting sentence about storage, the program's (`unsaved.ts`). **A RESTING STATE, NOT A NOTICE**:
+   * The notice line's resting sentence about storage (`unsaved.ts`). **A RESTING STATE, NOT A NOTICE**:
    * every notice is replaced by the next gesture's, and a refused write lasts as long as the storage's condition does.
    */
   const unsaved = createUnsaved((line) => notices.rest(line))
@@ -1249,11 +1324,11 @@ async function main(): Promise<EditorView> {
    * the stored one, or the first-load example where nothing was stored or `parseProgram` refused what was. A link's
    * program is not it until a write stores it: its fragment is cleared once it opens (spec §5.3).
    */
-  let restorable: StoredProgram = storedProgram
+  let restorable: ProgramText = storedProgram
 
   /**
-   * Store the program — as each compile posts, with what it posted and the listing in force, and at each listing chosen
-   * (Plan 7 part 6a spec §4.3).
+   * Store the program, as each compile posts it (Plan 7 part 6a spec §4.3). What it is compiled under is the views'
+   * flags, which `persistWorkspace` stores.
    *
    * **A REFUSED WRITE IS REPORTED ONLY WHILE THE PROGRAM DIFFERS FROM WHAT A RELOAD WOULD RESTORE** (spec row 17). A
    * program a reload would not give back is work not yet saved; the first-load example, or a stored program only looked
@@ -1263,58 +1338,21 @@ async function main(): Promise<EditorView> {
    * restore exactly what the page shows. That refines row 17's "changed from what was loaded", under which a change
    * once made was reported for the rest of the page load.
    */
-  const writeProgramStorage = (program: StoredProgram): void => {
+  const writeProgramStorage = (program: ProgramText): void => {
     try {
-      localStorage.setItem(PROGRAM_STORAGE_KEY, serializeProgram(program))
+      localStorage.setItem(PROGRAM_STORAGE_KEY, serializeProgramBesideFlags(program))
       restorable = program
-      unsaved.saved()
+      unsaved.saved('program')
     } catch (thrown) {
       const differs =
         program.text !== restorable.text ||
         program.language !== restorable.language ||
-        program.currying !== restorable.currying ||
-        program.encoding !== restorable.encoding ||
-        program.width !== restorable.width ||
-        program.listing !== restorable.listing ||
-        program.asmTarget !== restorable.asmTarget ||
-        program.asmListing !== restorable.asmListing
-      if (differs) unsaved.refused(refusalOf(thrown))
-      else unsaved.saved()
+        program.currying !== restorable.currying
+      if (differs) unsaved.refused('program', refusalOf(thrown))
+      else unsaved.saved('program')
     }
   }
 
-  /**
-   * The views area's shape, which decides how a combination's first two views sit (`layout.ts`'s `defaultArrangement`):
-   * measured each time a default is built and never stored, since the tree it gave is.
-   */
-  const viewsShape = () => shapeOf(root.getBoundingClientRect())
-  /** The workspace storage opens on: the stored one if there is a usable value there, the default otherwise. */
-  const storedWorkspace = parseWorkspace(readLayoutStorage()) ?? defaultWorkspace(viewsShape())
-  /**
-   * THE WORKSPACE — a link's where one opens whole (Plan 7 part 6a spec §5.3), otherwise restored from `localStorage`
-   * if there is a usable value there (a version 1 layout is migrated: `workspace.ts`'s `parseWorkspace`), the default
-   * otherwise.
-   *
-   * **`tree` STAYS ITS OWN `let`, AND `ws` HOLDS THE REST.** `pane-host.ts` reads and writes the tree through
-   * `getTree`/`setTree` on every gesture, and its doc argues why the tree has one owner; folding it into `ws`
-   * would move that owner without changing anything a reader could see. `persistWorkspace` joins the two at
-   * the one moment they are written.
-   */
-  const restored = startLink?.kind === 'whole' ? startLink.workspace : storedWorkspace
-  let tree: LayoutNode = restored.tree
-  let ws: Omit<Workspace, 'tree'> = {
-    switches: restored.switches,
-    speed: restored.speed,
-    focused: restored.focused,
-    panels: restored.panels,
-    panelSizes: restored.panelSizes,
-    inspector: restored.inspector,
-    display: restored.display,
-    tmDisplay: restored.tmDisplay,
-    clifDisplay: restored.clifDisplay,
-    asmDisplay: restored.asmDisplay,
-    arrangements: restored.arrangements,
-  }
   /**
    * Whether the tree on screen holds the view `id` — false for a view kept alive in an arrangement the workspace
    * remembers. The surfaces the views share ask it: the step bar, the link status line and the running focuses each
@@ -1322,21 +1360,6 @@ async function main(): Promise<EditorView> {
    * `pane-host.ts`'s `laidOut` asks it of the tree `applyLayout` last drew.
    */
   const arranged = (id: LeafId): boolean => leaves(tree).some((l) => l.id === id)
-  /**
-   * PUT `next` ON SCREEN — the one place a gesture writes the tree (the view layouts spec §4.3): `arrangements.ts`'s
-   * `enter`, which remembers the tree left under its own combination where `next` shows another. A divider, a
-   * split, a title pick and `✕` reach it through `pane-host.ts`'s `setTree`; the source view's own `✕` and
-   * a switch call it here.
-   *
-   * **NOT *RESET PRESET* AND NOT AN OPENED LINK**: each replaces the workspace whole, what it remembers included, and
-   * writes `tree` and `ws` together.
-   *
-   * **A VIEW AN EDIT TAKES OUT OF THE TREE IS CLOSED, AND ITS PANEL STATE AND DISPLAY GO WITH IT** — unless the write
-   * is a switch's (`parks`), whose views are only off the screen. The tree a `✕` left is remembered, so the
-   * closed view's id is still a live one by `liveLeaves`' test and `normaliseWorkspace` would keep its state for the
-   * view built there next; `tests/browser/workspace-restore.test.ts`'s "does not give a re-minted view the panel
-   * state of the one that closed" is that case.
-   */
   /**
    * Put the source view's own elements back as they are built: its outline closed, its regions at the heights they
    * start with, no panel maximised. Set once those exist, further down.
@@ -1347,28 +1370,84 @@ async function main(): Promise<EditorView> {
    * stored neither, and the next drag would write the dropped shares back.
    */
   let sourceClosed: () => void = () => {}
-  const enterTree = (next: LayoutNode, parks = false): void => {
-    const entered = enter({ tree, arrangements: ws.arrangements }, next)
-    if (!parks) {
-      const kept = new Set(leaves(next).map((l) => l.id))
+  /**
+   * Make `change`, and drop a link's position in each run it has the views come to (`LinkPositions.forget`). One in a
+   * run they leave is not gone to any more (`runsWanted`).
+   */
+  const changingRuns = (change: () => void): void => {
+    const was = runsWanted()
+    change()
+    for (const key of runsWanted()) if (!was.has(key)) positions.forget(key)
+  }
+  /** Put each live view, parked ones too, on the line `lineFor` gives it. */
+  const setLines = (lineFor: LineFor): void => {
+    ws = { ...ws, flags: withLines({ tree, ...ws }, lineFor) }
+  }
+  /**
+   * The views closed by a `✕` that a remembered arrangement still holds. **EACH FOLLOWS THE FIRST LIVE VIEW OF ITS
+   * KIND** until an arrangement brings it back: on a line of its own, it would give the page that line's result once
+   * the others are hidden.
+   */
+  let closedYetHeld: ReadonlySet<LeafId> = new Set()
+  /** Put each of them on the line of the view it follows, where there is one. */
+  const syncClosed = (): void => {
+    const lineFor = linesOf({ tree, ...ws }, closedYetHeld)
+    setLines((leaf, kind, own) => (closedYetHeld.has(leaf) ? lineFor(leaf, kind, own) : own))
+  }
+  /** Give the new view `to` the line of `from`, a view of its kind that it was split from. */
+  const copyLine = (from: LeafId, to: LeafId, kind: ViewKind): void => {
+    if (kind === 'lambda') return
+    const line = flagsOf(ws, from, kind)
+    setLines((leaf, _, own) => (leaf === to ? line : own))
+  }
+  /**
+   * PUT `next` ON SCREEN — the one place a gesture writes the tree (the view layouts spec §4.3): `arrangements.ts`'s
+   * `enter`, which remembers the tree left under its own combination where `next` shows another. A divider, a
+   * split, a title pick and `✕` reach it through `pane-host.ts`'s `setTree`; the source view's own `✕` and
+   * a switch call it here.
+   *
+   * **NOT *RESET PRESET* AND NOT AN OPENED LINK**: each replaces the workspace whole, what it remembers included, and
+   * writes `tree` and `ws` together.
+   *
+   * **A VIEW AN EDIT TAKES OUT OF THE TREE IS CLOSED, AND ITS PANEL STATE, DISPLAY AND FLAGS GO WITH IT** — unless the
+   * write is a switch's (`parks`), whose views are only off the screen. The tree a `✕` left is remembered, so the
+   * closed view's id is still a live one by `liveLeaves`' test and `normaliseWorkspace` would keep its state for the
+   * view built there next; `tests/browser/workspace-restore.test.ts`'s "does not give a re-minted view the panel
+   * state of the one that closed" is that case.
+   */
+  const enterTree = (next: LayoutNode, parks = false): void =>
+    changingRuns(() => {
+      const entered = enter({ tree, arrangements: ws.arrangements }, next)
+      const kept = new Set(leaves(parks ? tree : next).map((l) => l.id))
       const closed = new Set(
         leaves(tree)
           .map((l) => l.id)
           .filter((id) => !kept.has(id)),
       )
       if (closed.size > 0) {
-        const without = <T>(by: Readonly<Record<LeafId, T>>): Record<LeafId, T> =>
-          Object.fromEntries(Object.entries(by).filter(([leaf]) => !closed.has(leaf)))
         ws = withLegDisplaysKept(
-          { ...ws, panels: without(ws.panels), panelSizes: without(ws.panelSizes) },
+          {
+            ...ws,
+            panels: without(ws.panels, closed),
+            panelSizes: without(ws.panelSizes, closed),
+            flags: ws.flags && without(ws.flags, closed),
+          },
           (leaf) => !closed.has(leaf),
         )
         if (closed.has(SOURCE_LEAF)) sourceClosed()
       }
-    }
-    tree = entered.tree
-    if (entered.arrangements !== ws.arrangements) ws = { ...ws, arrangements: entered.arrangements }
-  }
+      // **A VIEW CLOSED THAT A REMEMBERED ARRANGEMENT STILL HOLDS TAKES THE LINE OF THE FIRST VIEW OF ITS KIND**, or
+      // its default line would be the kind's once no other view is on screen. **AND SO DOES ANY VIEW A SWITCH BUILDS**,
+      // since it can stand for one of its kind that was on screen. The id of a view built by a split is never one that
+      // an arrangement holds.
+      const lineFor = linesOf({ tree, ...ws }, closed)
+      tree = entered.tree
+      if (entered.arrangements !== ws.arrangements) ws = { ...ws, arrangements: entered.arrangements }
+      setLines((leaf, kind, own) => (closed.has(leaf) || parks ? lineFor(leaf, kind, own) : own))
+      const [live, shown] = [liveLeaves(tree, ws.arrangements), new Set(leaves(tree).map((l) => l.id))]
+      closedYetHeld = new Set([...closedYetHeld, ...closed].filter((id) => live.has(id) && !shown.has(id)))
+      syncClosed()
+    })
   /**
    * The focused view, repaired against the tree it names a leaf of.
    *
@@ -1379,9 +1458,9 @@ async function main(): Promise<EditorView> {
   const focusedLeaf = (): LeafId => (leaves(tree).some((l) => l.id === ws.focused) ? ws.focused : defaultFocus(tree))
 
   /**
-   * Drop what no arrangement holds any longer — the panel state and the display of a closed view — and a focus on a
-   * view that is not on screen. A view a remembered arrangement holds is live and keeps both (the view layouts spec
-   * §5.1).
+   * Drop what no arrangement holds any longer — the panel state, the display and the flags of a closed view — and a
+   * focus on a view that is not on screen. A view a remembered arrangement holds is live and keeps them all (the view
+   * layouts spec §5.1).
    *
    * **A DEFAULT ARRANGEMENT RE-MINTS `source`, `lambda-0`, `rxm-0` AND `tm-0` AS LITERALS**, so a leaf id genuinely
    * comes back: close the TM view with its rules panel shut, then *reset preset*, and the new `tm-0`
@@ -1394,12 +1473,29 @@ async function main(): Promise<EditorView> {
     const live = liveLeaves(tree, ws.arrangements)
     const panels = Object.fromEntries(Object.entries(ws.panels).filter(([leaf]) => live.has(leaf)))
     const panelSizes = Object.fromEntries(Object.entries(ws.panelSizes).filter(([leaf]) => live.has(leaf)))
-    ws = withLegDisplaysKept({ ...ws, focused: focusedLeaf(), panels, panelSizes }, (leaf) => live.has(leaf))
+    const flags = ws.flags && Object.fromEntries(Object.entries(ws.flags).filter(([leaf]) => live.has(leaf)))
+    ws = withLegDisplaysKept({ ...ws, focused: focusedLeaf(), panels, panelSizes, flags }, (leaf) => live.has(leaf))
   }
 
-  const persistWorkspace = (): void => {
+  /** The flags a reload would open the views at, as `restorable` is the program. */
+  let restorableFlags = storedWorkspace.flags
+  /** Whether a person's change of a view's flags has been refused since the last write that was taken. */
+  let flagsRefused = false
+  /**
+   * Store the workspace. **A REFUSED WRITE IS SILENT UNTIL ONE OF `flagsChosen` IS REFUSED**: sizes and places are
+   * preferences, but a person's change of a view's flags is work, and it is reported while the flags differ from what a
+   * reload would restore, as the program is. **WHICHEVER WRITE FINDS THEM DIFFERENT**: an example picked or a switch of
+   * kind can take the change out of force, and the undo or the switch back returns it still unsaved.
+   */
+  const persistWorkspace = (flagsChosen = false): void => {
     normaliseWorkspace()
-    writeLayoutStorage(serializeWorkspace({ tree, ...ws }))
+    const workspace = { tree, ...ws }
+    const why = writeLayoutStorage(serializeWorkspace(workspace))
+    flagsRefused = why !== null && (flagsRefused || flagsChosen)
+    if (why === null) restorableFlags = ws.flags
+    const restored = withLines(workspace, (leaf, kind) => flagsOf({ flags: restorableFlags }, leaf, kind))
+    if (why === null || restored === ws.flags) unsaved.saved('flags')
+    else if (flagsRefused) unsaved.refused('flags', why)
   }
   // IMMEDIATELY, AND ON THE RESTORED TREE RATHER THAN ONLY THE DEFAULT ONE — see `seedLeafCounter`'s
   // own doc. HERE AND IN `showWorkspace`, NOT ON EVERY `applyLayout`: the counter only ever needs to learn about ids
@@ -1440,14 +1536,15 @@ async function main(): Promise<EditorView> {
     neighbourOf,
     getTree: () => tree,
     setTree: enterTree,
+    copyLine,
     liveLeaves: () => liveLeaves(tree, ws.arrangements),
     applied: () => {
       viewsToggles.sync(combinationOf(tree), viewsOfKind)
       // A view back from another arrangement can be on a run dropped since: it starts where one built now would. A CLIF
       // view keeps the rows it has until a listing comes, and any other is seeded anew.
-      for (const { slot, pane } of arrangedViews()) {
+      for (const { id, kind, slot, pane } of arrangedViews()) {
         if (!isBlank(session, slot.key)) continue
-        slot.setKey(keyFor(slot.leg))
+        slot.setKey(keyFor(id, kind))
         if (slot.leg !== 'clif' || !isBlank(session, slot.key)) unseen.add(pane)
       }
       // **THE LEGS FOLLOW THE TREE**, so views shown or hidden by any route are heard here.
@@ -1475,11 +1572,11 @@ async function main(): Promise<EditorView> {
       ws = { ...ws, focused: id }
       persistWorkspace()
     },
-    panelOpen: (leaf: LeafId, name: string) => ws.panels[leaf]?.[name],
+    panelOpen: (leaf: LeafId, name: string) => ownOf(ws.panels, leaf)?.[name],
     setPanel: (leaf: LeafId, name: string, open: boolean) => {
       ws = { ...ws, panels: withPanel(ws.panels, leaf, name, open) }
     },
-    panelSizesOf: (leaf: LeafId) => ws.panelSizes[leaf],
+    panelSizesOf: (leaf: LeafId) => ownOf(ws.panelSizes, leaf),
     setPanelSizes: (leaf: LeafId, sizes: Shares) => {
       ws = { ...ws, panelSizes: withPanelSizes(ws.panelSizes, leaf, sizes) }
     },
@@ -1493,8 +1590,6 @@ async function main(): Promise<EditorView> {
     // THE SESSION QUESTIONS `pane-host.ts` ASKS, ANSWERED HERE BECAUSE THIS FILE IS WHERE THE SESSION IS.
     programOf: <K extends keyof LegProgram>(key: LegKey) => session.programOf<K>(key),
     keyFor,
-    asmConfig: () => asmConfig,
-    asmLoad: (target) => asmLoadState[target],
     llvmAnswerOf: (rxmKey: LegKey) => llvmIr.shown(rxmKey),
   })
 
@@ -1657,6 +1752,14 @@ async function main(): Promise<EditorView> {
     return held === undefined ? 1 : of(held)
   }
 
+  /** The targets of the asm views that the asm toggle's press would show, or of the ones on screen. */
+  const asmTargetsToShow = (): ReadonlySet<McTarget> => {
+    const shown = combinationOf(tree)
+    const showing = shown.includes('asm') ? tree : ws.arrangements[keyOf(toggled(shown, 'asm'))]
+    const views = showing === undefined ? [] : leaves(showing).filter((l) => l.pane === 'asm')
+    return new Set(views.length === 0 ? [lineNow('asm').target] : views.map((l) => viewLine(l.id, 'asm').target))
+  }
+
   /**
    * Show `kind`'s views or hide them: what a `views` toggle's press and a toggle key both ask.
    *
@@ -1679,10 +1782,10 @@ async function main(): Promise<EditorView> {
   // from `idle` or `failed`, since a load asked for or in needs no other. `viewToggles` has thrown already where the
   // page has no CLIF toggle.
   watchIntent(viewsShown.querySelector('button.view-toggle[data-shows="clif"]') as HTMLElement, askClifLoad)
-  // Pass `() => askAsmLoad(asmConfig.target)` dynamically so stored `arm64` never preloads Blink.
-  watchIntent(viewsShown.querySelector('button.view-toggle[data-shows="asm"]') as HTMLElement, () =>
-    askAsmLoad(asmConfig.target),
-  )
+  // THE TARGETS ARE READ AT THE INTENT, so that a page whose asm views are on `arm64` never preloads Blink.
+  watchIntent(viewsShown.querySelector('button.view-toggle[data-shows="asm"]') as HTMLElement, () => {
+    for (const target of asmTargetsToShow()) askAsmLoad(target)
+  })
   // **`pkg-llvm` THE SAME WAY**, into the program's worker, which an llvm view the toggle adds shows. From `failed`
   // too, as Retry asks, since a view shown after a failed load would say it failed with the load under way.
   watchIntent(viewsShown.querySelector('button.view-toggle[data-shows="llvm"]') as HTMLElement, () => {
@@ -1810,14 +1913,18 @@ async function main(): Promise<EditorView> {
     const entry = panes.get(id)
     if (entry === undefined) return null
     lastSteppable = id
-    return { id, title: viewTitle(id), controls: legControlState(session.client, entry.slot.resolve(session)) }
+    return {
+      id,
+      title: viewTitle(id),
+      controls: legControlState(session.client, entry.slot.resolve(session), entry.slot),
+    }
   }
 
   const stepBar = createStepBar({
     target: barTargetNow,
     events: (id) => {
       const entry = panes.get(id)
-      return entry === undefined ? null : transport.events(entry.slot)
+      return entry === undefined ? null : transport.events(entry.slot, id)
     },
     // THE SAME PAIR `createTransport` WAS BUILT WITH, not a second reader of `ws.speed`: one global speed
     // (spec §8), so every step control on the page reflects a change at once.
@@ -1863,8 +1970,11 @@ async function main(): Promise<EditorView> {
     const preset = presetOf(ws.switches) ?? 'explorer'
     // **EVERY REMEMBERED ARRANGEMENT GOES WITH IT** (the view layouts spec §4.6): the default views are back, and a
     // toggle pressed next shows that combination's default, not what it was left as.
-    tree = defaultLayout(viewsShape())
-    ws = { ...ws, switches: PRESETS[preset], arrangements: {} }
+    changingRuns(() => {
+      tree = defaultLayout(viewsShape())
+      ws = { ...ws, switches: PRESETS[preset], arrangements: {} }
+      closedYetHeld = new Set()
+    })
     // **THE FOCUS GOES INTO THE NEW ARRANGEMENT.** `hidePopover()` above hands focus back to whatever held it
     // before the menu opened, which for a user reaching this item is a control inside one of the views.
     // Rebuilding the tree from `defaultLayout()` detaches that host — `renderLayout`'s `root.replaceChildren()` —
@@ -1886,29 +1996,28 @@ async function main(): Promise<EditorView> {
   })
 
   /**
-   * Put `program` in the source editor: its encoding into `programEncoding`, its width into `fieldWidth`, its listing
-   * into `clifListing`, and its text in one dispatch, whose update listener clears the link state and schedules the
-   * compile as it does for any edit. The compile reads the encoding, the width and the listing when it posts,
-   * `DEBOUNCE_MS` later, so it posts them together, and the `supersede` that schedule claims draws every view, which
-   * brings each TM view's encoding choice and width box and each listing switch to the program's. Its language and its
-   * currying go in the same dispatch, and the listener takes them from there (`takeLanguage`, `takeCurrying`).
+   * Put `program` in the source editor, in one dispatch, whose update listener takes its language and currying from it
+   * and schedules the compile as it does for any edit. Where `flags` is given, the views take those first: the compile
+   * reads them when it posts, `DEBOUNCE_MS` later. **THE PROGRAM IS STORED AT ONCE, AS THE FLAGS ARE**: a reload before
+   * the compile would else open them on the program they replaced.
    *
    * **AN EMPTY PROGRAM OVER AN EMPTY ONE CHANGES NO TEXT, AND THE LISTENER STILL HEARS IT**, by the language and
-   * mode the dispatch carries: unheard, the program's settings would be neither run nor stored.
+   * mode the dispatch carries: unheard, the program would not run at the new flags.
    */
-  const replaceProgram = (program: StoredProgram): void => {
-    programEncoding = program.encoding
-    fieldWidth = program.width
-    clifListing = program.listing
-    asmConfig = { emitter: 'clif', target: program.asmTarget, listing: program.asmListing }
-    syncOpenAsmPanes()
+  const replaceProgram = (program: ProgramText, flags?: Workspace['flags']): void => {
+    if (flags !== undefined) {
+      ws = { ...ws, flags }
+      syncClosed()
+      persistWorkspace()
+    }
     view.dispatch(programReplacement(view.state, program))
+    writeProgramStorage(programNow())
   }
 
   /**
    * The last pick's notice, offering its `undo`. The source editor's update listener ends it at every edit that changes
-   * the program and at every currying chosen, and `chooseEncoding` at every encoding, which does nothing once it is off
-   * the line.
+   * the program and at every currying chosen, and `applyLine` at every change of a view's flags, which does nothing
+   * once it is off the line.
    */
   let pick: Notice | null = null
 
@@ -1956,8 +2065,8 @@ async function main(): Promise<EditorView> {
    * THE LAST LINK'S OPEN, WHILE ITS `undo` IS OFFERED — Plan 7 part 6a spec §5.5: the action, and the notice carrying it
    * now. **HELD APART FROM THE NOTICE, WHICH GOES IN `NOTICE_MS`**, because a later notice about the same open — a
    * clamp, the tenth continue — offers the same `undo` again, however long after the open it comes. It is withdrawn as
-   * a pick's is, at the next edit that changes the program and at the next encoding or currying chosen, since it puts
-   * back the whole document; and it ends when it is used, or when another link opens.
+   * a pick's is, at the next edit that changes the program and at the next change of a view's flags or of the currying,
+   * since it puts back the whole document; and it ends when it is used, or when another link opens.
    */
   let offer: { readonly undo: NoticeAction; notice: Notice } | null = null
   const withdrawOffer = (): void => {
@@ -1976,130 +2085,75 @@ async function main(): Promise<EditorView> {
    * at whatever end its step line names. Each redraws the one notice, naming every leg stopped short so far (§5.4's
    * note of 2026-10-01).
    *
-   * **ONLY OF A LEG THE TREE HAS A VIEW OF.** A link carries a step for every leg with frames, whichever views its page
+   * **ONLY OF A RUN THE TREE HAS A VIEW OF.** A link carries a step for every leg with frames, whichever views its page
    * showed, and the notice ends *showing step …*. The leg still goes to its last step, and its view shows that step if
    * a toggle brings it back. **AND A LEG NO VIEW SHOWS DRAWS NOTHING OVER THE LINE**: said again for it, the notice
    * would repeat the legs already named.
    */
   const positions = new LinkPositions({
-    keyOf: (leg) => chosen(leg).key,
-    legOf: (leg) => session.legs.get(chosen(leg).key),
-    run: (leg, to) => {
-      const { key } = chosen(leg)
+    wanted: (key) => runsWanted().has(key),
+    legs: () => session.legs,
+    run: (key, to) => {
       startRun(session.leg(key), key, session.client, to, headsNow)
     },
     awaitingRun: () => session.client.awaitingRun,
     short: (shorts) => {
-      const viewed = viewedShorts(shorts, combinationOf(tree))
+      const shown = arrangedViews().map(({ id, kind }) => viewRun(id, kind))
+      const viewed = viewedShorts(
+        shorts,
+        shown.map(({ key }) => key),
+      )
       // THE LEG THAT STOPPED NOW IS THE LAST OF `shorts`: where no view shows it, there is nothing new to say.
-      if (viewed.at(-1) === shorts.at(-1)) sayAboutOpen(shortNotice(viewed))
+      if (viewed.at(-1) === shorts.at(-1)) sayAboutOpen(shortNotice(viewed, shown))
     },
     draw: () => draw(),
   })
 
   /**
-   * AN ENCODING CHOSEN IN A TM VIEW'S `⋯` IS THE PROGRAM'S, as a width is: it recompiles once, and that compile's
-   * `supersede` brings every TM view's choice to it. **IT IS PART OF WHAT AN UNDO PUTS BACK**, so it ends a pick's and
-   * a link's notice, whose undo restores the program as it ran when offered; those and their undos set it through
-   * `replaceProgram`, so none ends its own. The encoding in force, chosen again, changes nothing and ends nothing.
+   * Put `leaf`'s view, of `kind`, on `line`, and no other view on screen. **IT RECOMPILES NOTHING**: no other view's
+   * run depends on it, so `viewLegs` asks the session worker for that line's run alone, and the view goes to it once it
+   * has something to show (CLIF view design §6, *The switch*). **IT IS CHOSEN FOR THE PROGRAM ON SCREEN**, which an
+   * undo would take away, so it ends a pick's and a link's notice. A line already in force, or for a view that has
+   * closed, changes nothing.
    */
-  const chooseEncoding = (name: string): void => {
-    if (name === programEncoding) return
-    programEncoding = name
+  const applyLine = (leaf: LeafId, kind: FlagKind, line: string): void => {
+    if (closedYetHeld.has(leaf)) return
+    const was = ws.flags
+    changingRuns(() => {
+      setLines((id, of, own) => (id === leaf && of === kind ? line : own))
+      syncClosed()
+    })
+    if (ws.flags === was) return
+    persistWorkspace(true)
     pick?.dismiss()
     withdrawOffer()
-    compile.schedule(view.state.doc.toString())
+    viewLegs.reconcile()
+    draw()
   }
   /**
-   * A CURRYING CHOSEN IN THE SOURCE VIEW'S `⋯` IS THE PROGRAM'S, as an encoding is. **IT GOES THROUGH THE EDITOR**, whose
+   * A CURRYING CHOSEN IN THE SOURCE VIEW'S `⋯` IS THE PROGRAM'S. **IT GOES THROUGH THE EDITOR**, whose
    * history records it at the next program put in, and whose listener takes it as it takes a program's.
    */
   const chooseCurrying = (currying: Currying): void => {
     if (currying !== programCurrying) view.dispatch(curryingChoice(view.state, currying))
   }
-  /**
-   * A WIDTH CHOSEN IN A TM VIEW IS THE PROGRAM'S, so it recompiles the program, once, and the `supersede` that compile
-   * claims draws every view, which brings each view's width box to it. It ends a pick's and a link's notice as an
-   * encoding chosen does: their undo restores the program as it ran when they were offered, and a width chosen since
-   * changes that run.
-   */
-  const chooseFieldWidth = (width: number | null): void => {
-    fieldWidth = width
-    pick?.dismiss()
-    withdrawOffer()
-    compile.schedule(view.state.doc.toString())
-  }
 
   /**
-   * A LISTING CHOSEN IN A CLIF VIEW IS THE PROGRAM'S, as a width is, so it is stored with the program, and the draw
-   * shows it in every CLIF view. **IT RECOMPILES NOTHING**: no other leg's run depends on it, so `viewLegs` asks the
-   * session worker for that listing's leg alone, and the views go to it once it has something to show (CLIF view design
-   * §6, *The switch*). It ends a pick's and a link's notice as a width chosen does: their undo puts back the listing they
-   * replaced.
-   */
-  const chooseClifListing = (listing: Listing): void => {
-    if (listing === clifListing) return
-    clifListing = listing
-    pick?.dismiss()
-    withdrawOffer()
-    writeProgramStorage({
-      text: view.state.doc.toString(),
-      language: programLanguage,
-      currying: curryingNow(),
-      encoding: programEncoding,
-      width: fieldWidth,
-      listing,
-      asmTarget: asmConfig.target,
-      asmListing: asmConfig.listing,
-    })
-    // **A LINK'S CLIF POSITION GOES**, held for the link's compile: it is a step of the run of the listing it was made
-    // in, and the share link's reader drops one whose listing it cannot run for the same reason.
-    positions.forget('clif')
-    viewLegs.reconcile()
-    draw()
-  }
-
-  /**
-   * Switch the leg-wide asm config (`target` / `listing`) without recompiling other legs, persisting it independently of
-   * `clifListing`. The pickers name it at once, over the run the views show until the new one is ready.
-   */
-  const chooseAsmConfig = (next: AsmConfig): void => {
-    if (asmConfigEqual(next, asmConfig)) return
-    asmConfig = next
-    pick?.dismiss()
-    withdrawOffer()
-    writeProgramStorage({
-      text: view.state.doc.toString(),
-      language: programLanguage,
-      currying: curryingNow(),
-      encoding: programEncoding,
-      width: fieldWidth,
-      listing: clifListing,
-      asmTarget: next.target,
-      asmListing: next.listing,
-    })
-    syncOpenAsmPanes()
-    positions.forget('asm')
-    viewLegs.reconcile()
-    draw()
-  }
-
-  /**
-   * PICK AN EXAMPLE — Plan 7 part 6a spec §4.5. It replaces the program at once with `pickedProgram`'s: the example
-   * under the encoding in force, curried, at auto and as built (spec §4.5's note of 2026-11-30). The workspace stays.
-   * The notice's `undo` puts back the program it replaced, and so recompiles.
+   * PICK AN EXAMPLE — Plan 7 part 6a spec §4.5. It replaces the program at once with `pickedProgram`'s. The workspace
+   * stays, **AND EACH VIEW KEEPS ITS FLAGS BUT `--field-width`**, on screen or not: a width that one program fits,
+   * another's TM can overflow. The notice's `undo` puts back the program and the widths the pick replaced, and so
+   * recompiles.
    *
    * **THE UNDO IS WITHDRAWN AT THE NEXT EDIT THAT CHANGES THE PROGRAM**, typed or otherwise, and by the next pick,
    * whose own replacement is such an edit. It puts back the whole document the pick replaced, so offered past an edit
    * it would throw that edit away with the example. An edit that leaves the document as it was — a format pass on text
-   * already formatted — has nothing to lose, and leaves the undo where it is. **AND AT THE NEXT ENCODING, WIDTH
-   * OR CURRYING CHOSEN**, which the undo would take back with the program the pick replaced.
+   * already formatted — has nothing to lose, and leaves the undo where it is. **AND AT THE NEXT CHANGE OF A VIEW'S
+   * FLAGS OR OF THE CURRYING**, a choice made for the example, which the undo would take away.
    *
    * **THE EDITOR'S OWN UNDO STEPS BACK THROUGH A PICK TOO, AND PUTS BACK THE TEXT, ITS LANGUAGE AND ITS CURRYING ALONE**
-   * (`editor-language.ts`), which decide whether the program compiles. It leaves the width at auto and the listing as
-   * built, as the pick set them: the editor's history holds no encoding, width or listing — undoing in the editor after
-   * choosing another width by hand does not put the earlier one back either — so a pick's width and listing are the
-   * notice's `undo` to put back, and otherwise the width boxes' and the listing switches' to change.
+   * (`editor-language.ts`), which decide whether the program compiles. It leaves the widths at auto, as the pick set
+   * them: the editor's history holds no flags — undoing in the editor after choosing another width by hand does not put
+   * the earlier one back either — so the widths are the notice's `undo` to put back.
    *
    * **UNDO REMOVES THE CONTROL IT WAS ACTIVATED FROM, SO IT OWES THE FOCUS SOMEWHERE**, as an open's undo does: the
    * source editor, where the program came back — or, where no view shows the source and the editor is off the page,
@@ -2113,24 +2167,17 @@ async function main(): Promise<EditorView> {
    * focus lands, so the sentence is not spoken over by the editor or the button taking it.
    */
   const openExample = (example: Example): void => {
-    const before: StoredProgram = {
-      text: view.state.doc.toString(),
-      language: programLanguage,
-      currying: curryingNow(),
-      encoding: programEncoding,
-      width: fieldWidth,
-      listing: clifListing,
-      asmTarget: asmConfig.target,
-      asmListing: asmConfig.listing,
-    }
-    replaceProgram(pickedProgram(example, before))
+    const before = programNow()
+    const was = ws.flags
+    replaceProgram(pickedProgram(example), withoutWidths(was))
+    const set = ws.flags
     const named = example.language === 'redextape' ? '' : `${LANGUAGE_NAME[example.language]} `
     pick = notices.notify(`opened the ${named}example ${example.title}`, {
       action: {
         label: 'undo',
         fallback: () => examplesButton,
         run: () => {
-          replaceProgram(before)
+          replaceProgram(before, undoneFlags({ was, set, now: ws.flags }))
           view.focus()
           if (!view.hasFocus) examplesButton.focus()
           notices.notify('put back the program')
@@ -2143,8 +2190,8 @@ async function main(): Promise<EditorView> {
   wireMenu(examplesButton, examplesMenu, () => exampleItems(examplesMenu, EXAMPLE_GROUPS, programLanguage, openExample))
 
   /**
-   * WHAT A LINK CARRIES — Plan 7 part 6a spec §5.1: the source editor's text, the program's currying, encoding,
-   * width and listing, the workspace as `serializeWorkspace` writes it, and each program leg's step.
+   * WHAT A LINK CARRIES — Plan 7 part 6a spec §5.1: the source editor's text, the program's language and currying,
+   * the workspace as `serializeWorkspace` writes it, with each view's flags, and the step each view stands at.
    *
    * **A POSITION IS TAKEN ONLY WHILE THE PROGRAM SESSION IS NOT AWAITING A RUN** (`SessionClient.awaitingRun`).
    * Positions describe the frames on screen, and while the editor's text is compiling those are the last program's, so
@@ -2157,31 +2204,24 @@ async function main(): Promise<EditorView> {
    */
   const sharePayload = (): SharePayload => {
     const { client } = session
-    const steps: { [L in Leg]?: number } = { ...positions.pendingFor(client.gen) }
-    if (!client.awaitingRun) {
-      for (const leg of LEGS) {
-        // OF THE RUN CHOSEN, AND ONLY ONCE ITS VIEWS SHOW IT: until then what they show is a step of another run, and
-        // the one chosen is still at step 0. A held ring's frames (`ClifHold` / `AsmHold`) are the last program's.
-        const { key } = chosen(leg)
-        const state = session.legs.get(key)
-        if (steps[leg] !== undefined || state === undefined || state.hist.length === 0 || isLegHeld(state)) continue
-        if ((shownKey(leg) ?? key) === key) steps[leg] = state.hist.currentStep
-      }
+    const pending = positions.pendingFor(client.gen)
+    const standing = (key: LegKey): number | undefined => {
+      const state = session.legs.get(key)
+      // A held ring's frames (`ClifHold` / `AsmHold`) are the last program's.
+      if (client.awaitingRun || state === undefined || state.hist.length === 0 || isLegHeld(state)) return undefined
+      // ONLY ONCE A VIEW THAT IS TO SHOW THE RUN DOES: until then each shows a step of another, and this one is at step
+      // 0.
+      const views = arrangedViews().filter(({ slot }) => viewLegs.nextOf(slot) === key)
+      return views.length === 0 || views.some(({ slot }) => slot.key === key) ? state.hist.currentStep : undefined
     }
+    const workspace = linkedWorkspace({ tree, ...ws })
     return {
+      ...SETTINGS_IN_FLAGS,
       program: view.state.doc.toString(),
       language: programLanguage,
       ...(curryingNow() === 'all-at-once' ? { currying: 'all-at-once' } : {}),
-      encoding: programEncoding,
-      width: fieldWidth,
-      ...(clifListing === 'optimized' ? { listing: clifListing } : {}),
-      ...(asmConfig.target === 'arm64' ? { asmTarget: asmConfig.target } : {}),
-      ...(asmConfig.listing === 'optimized' ? { asmListing: asmConfig.listing } : {}),
-      // **THE ARRANGEMENT ON SCREEN AND NO OTHER** (the view layouts spec §4.7): a reader needs what the sender saw, and
-      // a link has a size to keep down. Emptied here, `serializeWorkspace` writes no `arrangements` and no state of a
-      // view only a remembered arrangement held.
-      workspace: serializeWorkspace({ tree, ...ws, arrangements: {} }),
-      positions: steps,
+      workspace: serializeWorkspace(workspace),
+      ...stepsByView(workspace, runOf, (key) => pending.get(key) ?? standing(key)),
     }
   }
 
@@ -2201,23 +2241,27 @@ async function main(): Promise<EditorView> {
   )
 
   /**
-   * What an open replaced, for its *undo* to put back (spec §5.5): the program; and where the link opened whole, the
-   * workspace.
+   * What an open replaced, for its *undo* to put back (spec §5.5): the program, and the workspace, which the undo of a
+   * link that did not open `whole` takes the views' flags of and nothing else.
    */
   type Replaced = {
-    readonly program: StoredProgram
-    readonly workspace: Workspace | null
+    readonly program: ProgramText
+    readonly workspace: Workspace
+    /** `closedYetHeld` for `workspace`. */
+    readonly closed: ReadonlySet<LeafId>
+    readonly whole: boolean
   }
 
   /**
    * Put `next` in force as the workspace: the tree and the rest of it, its switches applied, the inspector and the
    * source outline open or shut as it says, and every view built again from it on the program
-   * (`PaneHost.rebuildViews`).
+   * (`PaneHost.rebuildViews`). `closed` is `closedYetHeld` for it: none for a link's, which remembers no arrangement.
    */
-  const showWorkspace = (next: Workspace): void => {
+  const showWorkspace = (next: Workspace, closed: ReadonlySet<LeafId> = new Set()): void => {
     const { tree: nextTree, ...rest } = next
     tree = nextTree
     ws = rest
+    closedYetHeld = closed
     seedLeafCounter(liveLeaves(tree, ws.arrangements).keys())
     applySwitches()
     inspectorPanel.setOpen(ws.inspector)
@@ -2240,13 +2284,15 @@ async function main(): Promise<EditorView> {
    * **IT CLOSES `share`'S POPOVER**, as an open does (`openLink`): the link in it is to the program the undo replaces.
    * Used from the keyboard, the popover can still be open; a press outside it would have closed it.
    */
-  const undoOpen = (before: Replaced): void => {
+  const undoOpen = (before: Replaced, set: Workspace['flags']): void => {
     shareMenu.hidePopover()
-    replaceProgram(before.program)
-    if (before.workspace !== null) showWorkspace(before.workspace)
+    // THE FLAGS A LINK OPENED ALONE CHANGED, to `set`, AND NO OTHER: a view can have been built since.
+    const flags = before.whole ? undefined : undoneFlags({ was: before.workspace.flags, set, now: ws.flags })
+    replaceProgram(before.program, flags)
+    if (before.whole) showWorkspace(before.workspace, before.closed)
     view.focus()
     if (!view.hasFocus) shareButton.focus()
-    notices.notify(before.workspace === null ? 'put back the program' : 'put back the program and the workspace')
+    notices.notify(before.whole ? 'put back the program and the workspace' : 'put back the program')
   }
 
   /**
@@ -2267,17 +2313,18 @@ async function main(): Promise<EditorView> {
     // AWAITED BETWEEN THAT CLAIM AND THIS HOLD**: that compile's `compiled` reply gives each leg its position, and one
     // heard first would leave them held for a reply already gone. An earlier link's go here (`hold`), and these go at
     // any recompile's first reply (`LinkPositions.onReply`).
-    if (opened.kind === 'whole') positions.hold(session.client.gen, opened.positions)
+    if (opened.kind === 'whole') positions.hold(session.client.gen, stepsByRun(opened, runOf))
+    const { flags } = ws
     // ANY EARLIER OPEN'S OFFER GOES WITH IT: this notice replaces its notice, and this offer takes its place.
-    const undo: NoticeAction = { label: 'undo', fallback: () => shareButton, run: () => undoOpen(before) }
+    const undo: NoticeAction = { label: 'undo', fallback: () => shareButton, run: () => undoOpen(before, flags) }
     const text = opened.kind === 'whole' ? 'opened a shared link' : openedAlone(opened)
     offer = { undo, notice: notices.notify(text, { action: undo }) }
   }
 
   /**
    * OPEN A LINK ON AN OPEN PAGE — spec §5.3: one pasted into the address bar, heard as `hashchange`. Whole, it replaces
-   * the program and the workspace and builds every view again on the program; alone, the program, under the link's
-   * encoding where this build has it and the program's otherwise; unreadable, nothing.
+   * the program and the workspace and builds every view again on the program; alone, the program, its views on the
+   * lines `linesAlone` gives; unreadable, nothing.
    *
    * **THE LATEST LINK WINS.** A call whose read ends after a later call has begun does nothing at all, whatever its
    * link held: it replaces nothing, says nothing, leaves the offer to the open that won and the fragment as that open
@@ -2295,48 +2342,23 @@ async function main(): Promise<EditorView> {
   let linkTicket = 0
   const openLink = async (fragment: string): Promise<void> => {
     const ticket = ++linkTicket
-    const opened = await decodeLink(fragment, encodingNames, widths)
+    const opened = await decodeLink(fragment, encodingNames, widths, acceptsLine)
     // COMPARED AFTER THE READ, NOT BEFORE IT: before it, every call's ticket is the latest.
     if (ticket !== linkTicket) return
     if (opened.kind !== 'unreadable') shareMenu.hidePopover()
-    const program: StoredProgram = {
-      text: view.state.doc.toString(),
-      language: programLanguage,
-      currying: curryingNow(),
-      encoding: programEncoding,
-      width: fieldWidth,
-      listing: clifListing,
-      asmTarget: asmConfig.target,
-      asmListing: asmConfig.listing,
+    const before: Replaced = {
+      program: programNow(),
+      workspace: { tree, ...ws },
+      closed: closedYetHeld,
+      whole: opened.kind === 'whole',
     }
     if (opened.kind === 'whole') {
-      const before: Replaced = { program, workspace: { tree, ...ws } }
-      replaceProgram({
-        text: opened.program,
-        language: opened.language,
-        currying: opened.currying,
-        encoding: opened.encoding,
-        width: opened.width,
-        listing: opened.listing,
-        asmTarget: opened.asmTarget,
-        asmListing: opened.asmListing,
-      })
-      showWorkspace(opened.workspace)
-      announceOpen(opened, before)
-    } else {
-      if (opened.kind === 'program')
-        replaceProgram({
-          text: opened.program,
-          language: opened.language ?? 'redextape',
-          currying: opened.currying,
-          encoding: opened.encoding ?? programEncoding,
-          width: opened.width,
-          listing: opened.listing,
-          asmTarget: opened.asmTarget,
-          asmListing: opened.asmListing,
-        })
-      announceOpen(opened, { program, workspace: null })
+      replaceProgram(textOfLink(opened))
+      showWorkspace(withSettingsAsFlags(opened.workspace, opened))
+    } else if (opened.kind === 'program') {
+      replaceProgram(textOfLink(opened), withLines(before.workspace, linesAlone(opened, before.workspace)))
     }
+    announceOpen(opened, before)
   }
 
   /**
@@ -2403,7 +2425,7 @@ async function main(): Promise<EditorView> {
     readout,
     program: () => program,
     entries: () => resultEntries,
-    resultsKey: (leg) => compiledKeys[leg],
+    resultsKey: (leg) => answeredKeys[leg],
     stepsInView: () => ws.switches.steps === 'view',
     stage: () => ws.switches.views === 'stage',
     stepBar,
@@ -2416,6 +2438,7 @@ async function main(): Promise<EditorView> {
     // moves a view (`SETTLE_MS`), after which no reply need come. **AND EACH CHOICE BEFORE THE NEXT `result`**, which
     // would else change what the line says of the run being left.
     forgetParts()
+    takeAnsweredKeys()
     drawPage()
   }
 
@@ -2432,20 +2455,10 @@ async function main(): Promise<EditorView> {
     language: () => programLanguage,
     currying: curryingNow,
     legs: () => {
-      postedKeys = { rxm: chosen('rxm').key, tm: chosen('tm').key }
+      postedKeys = pageKeys()
       return viewLegs.compileWants()
     },
-    persist: (text) =>
-      writeProgramStorage({
-        text,
-        language: programLanguage,
-        currying: curryingNow(),
-        encoding: programEncoding,
-        width: fieldWidth,
-        listing: clifListing,
-        asmTarget: asmConfig.target,
-        asmListing: asmConfig.listing,
-      }),
+    persist: (text) => writeProgramStorage({ ...programNow(), text }),
   })
 
   /**
@@ -2484,7 +2497,7 @@ async function main(): Promise<EditorView> {
       loaded: (target, state, error) => {
         asmLoadState[target] = { state, error }
       },
-      wanted: () => (combinationOf(tree).includes('asm') ? chosen('asm').key : null),
+      wanted: () => new Set(viewWants().flatMap(({ kind, key }) => (kind === 'asm' ? [key] : []))),
     },
     llvm: llvmIr,
     heads,
@@ -2696,9 +2709,13 @@ async function main(): Promise<EditorView> {
   // THE START-UP LINK'S NOTICE, NOW THAT EVERYTHING IT CAN UNDO EXISTS (spec §5.3): what it replaced is what storage
   // would have opened on — the program, and where it opened whole the workspace.
   if (startLink !== null) {
+    // Its views' flags are in storage since `applyLayout` above: `replaceProgram`'s doc.
+    if (startLink.kind !== 'unreadable') writeProgramStorage(programNow())
     announceOpen(startLink, {
       program: storedProgram,
-      workspace: startLink.kind === 'whole' ? storedWorkspace : null,
+      workspace: storedWorkspace,
+      closed: closedYetHeld,
+      whole: startLink.kind === 'whole',
     })
   }
   // A LINK PASTED INTO AN OPEN PAGE (spec §5.3). Any other fragment is left alone.

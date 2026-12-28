@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { page } from 'vitest/browser'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
-import { PROGRAM_STORAGE_KEY, serializeProgram } from '../../src/program-store'
+import { PROGRAM_STORAGE_KEY, serializeProgramBesideFlags } from '../../src/program-store'
 import { serializeWorkspace } from '../../src/workspace'
 import { COPIES_KEY, STORED_COPIES } from './copies-key-removed-fixture'
 import { fourViewWorkspace, SHELL, segments, stateIdle, titleOf, until } from './harness'
@@ -12,7 +12,7 @@ import { fourViewWorkspace, SHELL, segments, stateIdle, titleOf, until } from '.
  * a page load that met them would find them. ONE MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
  */
 
-const PROGRAM = serializeProgram({ text: 'let x = 40; x + 2', encoding: 'unary' })
+const PROGRAM = serializeProgramBesideFlags({ text: 'let x = 40; x + 2' })
 localStorage.setItem(LAYOUT_STORAGE_KEY, serializeWorkspace(fourViewWorkspace()))
 localStorage.setItem(PROGRAM_STORAGE_KEY, PROGRAM)
 localStorage.setItem(COPIES_KEY, STORED_COPIES)

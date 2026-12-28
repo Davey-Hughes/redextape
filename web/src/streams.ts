@@ -97,7 +97,10 @@ export type StreamHost = {
   memory(): number
   /** A `result` is due for `gen`. */
   result(gen: number): void
-  /** A chunk of `key` threw `thrown`: that key has stopped, and the host says so. */
+  /**
+   * A chunk of `key` threw `thrown`: that key has stopped, and the host says so. **FOR A KEY OF `build`'S THE HOST MUST
+   * END THE GENERATION**: a fill with a throw in it owes no `result`, and one that `fresh` left to it would never come.
+   */
   failed(key: LegKey, gen: number, thrown: unknown): void
 }
 
@@ -145,6 +148,8 @@ type Books = {
 /** Fills awaited together; `owes` answers at their end whether a `result` is due, and is `null` for a rewind's. */
 type Fill = {
   readonly gen: number
+  /** Whether it is `build`'s, whose `result` names every run held by then. */
+  readonly builds: boolean
   readonly legs: Set<LegKey>
   readonly owes: (() => boolean) | null
   readonly resolve: () => void
@@ -175,20 +180,30 @@ const idle = (key: LegKey, leg: Leg, gen: number, served: number, budget: number
   asked: 0,
 })
 
-/**
- * Whether `b`'s run has had no turn since it was asked for: a view may have nothing of it to show yet. **NOT TRUE OF A
- * COMPILE'S RUN UNTIL A REWIND**, as its `asked` is 0: with no turn yet, it waits for all of a later one's first fill.
- */
-const unserved = (b: Books): boolean => b.served < b.asked
+/** Whether `⏵` plays `b`'s run in a view on the page. */
+const plays = (b: Books): boolean => b.head?.playing === true && b.head.shown
 
 /**
- * Which of two first fills of one kind records next: one with no turn yet, then the one asked for last. **A VIEW STAYS
- * ON ITS OLD RUN UNTIL THE NEW ONE HAS FRAMES** (`view-legs.ts`), and in the order they were asked for those would come
- * after all of the old one's fill. A compile asks for its runs together, so each is recorded whole, in its order.
+ * Whether `b`'s run is owed a first chunk, as one with no turn since it was asked for is: a view may have nothing of it
+ * to show yet. **A COMPILE'S RUN, WHOSE `asked` IS 0, IS OWED ONE ONLY WHILE ONE ASKED FOR `since` FILLS**: it would
+ * else wait for all of that fill, its view on the program before. A run whose step 0 was announced has that to show.
  */
-const sooner = (a: Books | null, b: Books): Books => {
+const unserved = (b: Books, since: boolean): boolean => b.served < b.asked || (since && b.initial)
+
+/**
+ * Which of two first fills of one kind records next: one owed a first chunk (`unserved`), then one that plays, then the
+ * one asked for last. **A VIEW STAYS ON ITS OLD RUN UNTIL THE NEW ONE HAS FRAMES** (`view-legs.ts`), and in the order
+ * they were asked for those would come after all of the old one's fill. **A RUN THAT PLAYS DOES NOT WAIT FOR THE REST
+ * OF THE FILL OF ONE THAT DOES NOT**: its play would stop at the newest step it has. A compile asks for its runs
+ * together, so with none asked for `since` each is recorded whole, in its order, and one that plays before its first
+ * turn waits.
+ */
+const sooner = (a: Books | null, b: Books, since: boolean): Books => {
   if (a === null) return b
-  if (unserved(a) !== unserved(b)) return unserved(b) ? b : a
+  const owed = unserved(a, since)
+  if (owed !== unserved(b, since)) return owed ? a : b
+  const goesOn = (x: Books): boolean => plays(x) && (since || x.served > x.asked)
+  if (!owed && goesOn(a) !== goesOn(b)) return goesOn(a) ? a : b
   return b.asked > a.asked ? b : a
 }
 
@@ -231,11 +246,15 @@ export class Streams {
     for (const leg of legs) first[leg.key] = this.#begin(gen, leg)
     announce(first)
     const built = legs.map((leg) => leg.key).filter((key) => this.#books.get(key)?.filling === true)
-    await this.#fill(gen, built, () => this.#host.owns(gen))
+    await this.#fill(gen, built, () => this.#host.owns(gen), true)
   }
 
   /**
    * A key whose handle was just built, recorded from step 0 under `epoch` when that is the key's, then a `result`.
+   * **NONE WHILE `build`'S FILL IS OPEN**: it would give the compile's runs that still fill as unfinished, and the
+   * `result` that `build` owes names this run too. A run that ends outside its first fill, in a refill or after a
+   * rewind, still brings one then, which `build`'s puts right.
+   *
    * Pass `{ compiled: true }` for a run that `gen`'s compile asked for, whose handle was not ready for `build`: it then
    * has its place among that compile's runs (`sooner`).
    */
@@ -261,7 +280,11 @@ export class Streams {
     await this.#fill(
       gen,
       [leg.key],
-      () => this.#host.owns(gen) && this.#host.epoch(leg.key) === epoch && this.#books.get(leg.key) === b,
+      () =>
+        !this.#fills.some((f) => f.builds) &&
+        this.#host.owns(gen) &&
+        this.#host.epoch(leg.key) === epoch &&
+        this.#books.get(leg.key) === b,
     )
   }
 
@@ -297,8 +320,8 @@ export class Streams {
     const b = this.#books.get(key)
     if (b === undefined || !this.#holds(b, gen, epoch)) return
     b.head = at
-    if (b.mode === 'follow' || b.mode === 'play-past-cap') b.mode = this.#plays(b) ? 'play-past-cap' : 'follow'
-    if (b.done === 'capped' && this.#plays(b)) this.#raise(b)
+    if (b.mode === 'follow' || b.mode === 'play-past-cap') b.mode = plays(b) ? 'play-past-cap' : 'follow'
+    if (b.done === 'capped' && plays(b)) this.#raise(b)
     if (b.paused && this.#ahead(b) < b.marks.low) b.paused = false
     this.#wake()
   }
@@ -390,10 +413,6 @@ export class Streams {
     )
   }
 
-  #plays(b: Books): boolean {
-    return b.head?.playing === true && b.head.shown
-  }
-
   /** Raise a capped leg's cap; `false` when its generation holds no cursor for it. */
   #raise(b: Books): boolean {
     const held = b.piece?.handle(b.gen) ?? null
@@ -404,7 +423,7 @@ export class Streams {
   }
 
   #leaveRun(b: Books): void {
-    b.mode = this.#plays(b) ? 'play-past-cap' : 'follow'
+    b.mode = plays(b) ? 'play-past-cap' : 'follow'
     b.to = null
   }
 
@@ -432,8 +451,8 @@ export class Streams {
    * behind its frontier, then that of a first fill, in `LEGS`' order, then that of a run or a key whose head waits at
    * its frontier, its lookahead at most its newest reply's charge. Turns go round within a group by chunk. **A FIRST
    * FILL WAITS BEHIND A REFILL**, so a clif request or a rewind does not hold a TM that ⏵ plays; during a build, only a
-   * key whose own fill has ended can refill. **THEN THE RUN OF THAT KIND**: one with no turn since it was asked for,
-   * then a refill, then the first fill asked for last (`sooner`), then the rest.
+   * key whose own fill has ended can refill. **THEN THE RUN OF THAT KIND**: one owed a first chunk (`unserved`),
+   * then a refill, then the other first fills (`sooner`), then the rest.
    */
   #pick(): Books | null {
     let refill: Books | null = null
@@ -441,11 +460,14 @@ export class Streams {
     let share: Books | null = null
     /** Each kind's own next first fill. */
     const fills = perLeg<Books | null>(() => null)
+    /** Whether a run of the kind that was asked for by itself is in its first fill. */
+    const since = perLeg(() => false)
+    for (const b of this.#books.values()) if (b.filling && b.asked > 0) since[b.leg] = true
     const older = (a: Books | null, b: Books) => (a === null || b.served < a.served ? b : a)
     for (const leg of LEGS) {
       for (const b of this.#books.values()) {
         if (b.leg !== leg || !this.#eligible(b)) continue
-        if (b.filling) fills[leg] = sooner(fills[leg], b)
+        if (b.filling) fills[leg] = sooner(fills[leg], b, since[leg])
         else if (b.mode !== 'run' && this.#ahead(b) > (b.replies.at(-1)?.size ?? 0)) refill = older(refill, b)
         else share = older(share, b)
       }
@@ -454,7 +476,7 @@ export class Streams {
     if (refill === null) return fill ?? share
     // A chunk is what the view of a new run waits for. The rest of the fill would hold up a run of the kind that plays.
     const own = fills[refill.leg]
-    return own !== null && unserved(own) ? own : refill
+    return own !== null && unserved(own, since[refill.leg]) ? own : refill
   }
 
   /** The next number of the count that `served` and `asked` are read off. */
@@ -525,7 +547,7 @@ export class Streams {
         continue
       }
       const end = leg.end(held)
-      if (end === 'capped' && b.mode !== 'run' && this.#plays(b)) leg.raise(held)
+      if (end === 'capped' && b.mode !== 'run' && plays(b)) leg.raise(held)
       else {
         done = end
         break
@@ -542,7 +564,7 @@ export class Streams {
     leg.forget?.(held, b.head?.oldest ?? 0)
     if (frames.length > 0) b.replies.push({ step: b.newest, end: b.charge, size: b.charge - start })
     while (b.charge - (b.replies[0]?.end ?? b.charge) >= b.budget) b.replies.shift()
-    // A `done` ending a build's or a `fresh`'s fill is in that fill's `result`, which waits for the others' fills.
+    // A `done` ending a build's or a `fresh`'s fill is in that fill's `result`, or in the build's while that is open.
     const covered = b.filling && this.#fills.some((f) => f.owes !== null && f.legs.has(b.key))
     if (done !== null) {
       b.done = done
@@ -554,9 +576,9 @@ export class Streams {
   }
 
   /** Waits for `keys`' first fills; a fill with nothing to record ends at once. */
-  #fill(gen: number, keys: readonly LegKey[], owes: (() => boolean) | null): Promise<void> {
+  #fill(gen: number, keys: readonly LegKey[], owes: (() => boolean) | null, builds = false): Promise<void> {
     return new Promise<void>((resolve) => {
-      const fill: Fill = { gen, legs: new Set(keys), owes, resolve, failed: false }
+      const fill: Fill = { gen, builds, legs: new Set(keys), owes, resolve, failed: false }
       this.#fills.push(fill)
       if (keys.length === 0) this.#close(fill)
       else this.#wake()

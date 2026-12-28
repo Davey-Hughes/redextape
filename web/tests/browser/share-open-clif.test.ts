@@ -7,8 +7,10 @@ import { EXAMPLES } from '../../src/examples'
 import { legOfKey } from '../../src/flag-keys'
 import type { LayoutNode } from '../../src/layout'
 import type { Leg, Listing } from '../../src/protocol'
-import { decodeLink, encodeLink, type Positions, type SharePayload } from '../../src/share-link'
-import { defaultWorkspace, serializeWorkspace } from '../../src/workspace'
+import { decodeLink, type Positions } from '../../src/share-link'
+import { acceptsLine } from '../../src/view-flags'
+import { defaultWorkspace, kindLine, serializeWorkspace } from '../../src/workspace'
+import { type LinkBeforeFlags, linkBeforeFlags } from '../link-before-flags'
 import {
   clifChunks,
   clifFilled,
@@ -19,10 +21,12 @@ import {
   viewRequestsOf,
 } from './clif-fixture'
 import {
+  chooseListing,
   compile,
   framesOfCompile,
   holdTimers,
   host,
+  listingShown,
   newestIn,
   noticeText,
   resultsText,
@@ -76,7 +80,7 @@ const linkTo = (
   positions: Positions,
   listing: Listing = 'as-built',
   kind: 'clif' | 'asm' = 'clif',
-): SharePayload => ({
+): LinkBeforeFlags => ({
   program,
   language: 'redextape',
   encoding: 'binary',
@@ -103,15 +107,15 @@ async function mount(): Promise<EditorView> {
 }
 
 /** Paste `link` into the open page, a `hashchange`, and wait until the open is said. */
-async function open(link: SharePayload): Promise<void> {
-  location.hash = await encodeLink(link)
+async function open(link: LinkBeforeFlags): Promise<void> {
+  location.hash = await linkBeforeFlags(link)
   await until(() => location.hash === '' && noticeText() === 'opened a shared link', 'the open')
 }
 
 beforeAll(async () => {
   ear = hearSessionWorkers()
   await page.viewport(1280, 1600)
-  const fragment = await encodeLink(linkTo(FACT, { clif: 95 }, 'optimized'))
+  const fragment = await linkBeforeFlags(linkTo(FACT, { clif: 95 }, 'optimized'))
   history.replaceState(null, '', `${location.pathname}${location.search}${fragment}`)
   view = await mount()
 }, 30_000)
@@ -119,10 +123,6 @@ beforeAll(async () => {
 afterAll(() => ear.restore())
 
 const clif = () => host('clif-0') as HTMLElement
-/** `pane`'s choice of `listing` on its bar. */
-const choice = (pane: HTMLElement, listing: Listing) =>
-  pane.querySelector<HTMLButtonElement>(`.view-actions [role="radiogroup"] button[data-value="${listing}"]`)
-const checked = (pane: HTMLElement, listing: Listing) => choice(pane, listing)?.getAttribute('aria-checked')
 /** The CLIF listing's row about to run, once it is drawn. */
 const nextRow = () => clif().querySelector<HTMLElement>('.clif-row.is-next')
 /**
@@ -168,8 +168,7 @@ describe('a CLIF view in a link or a stored workspace', () => {
     expect(view.state.doc.toString(), "precondition: the link's program").toBe(FACT)
     expect(compileClif(requestsOf(ear.heard, 'compile')[0]), 'the listing the first run carries').toBe('optimized')
     await until(() => shows('clif-0', 95), 'the CLIF view to land on step 95')
-    expect(checked(clif(), 'optimized')).toBe('true')
-    expect(checked(clif(), 'as-built')).toBe('false')
+    expect(listingShown()).toBe('optimized')
   })
 
   /**
@@ -186,7 +185,7 @@ describe('a CLIF view in a link or a stored workspace', () => {
     const fire = holdTimers(DEBOUNCE_MS)
     try {
       await open(linkTo(FACT, { rxm: rxmStep, clif: 95 }, 'optimized'))
-      await userEvent.click(choice(clif(), 'as-built') as HTMLButtonElement)
+      await chooseListing('as-built', { wait: false })
       expect(requestsOf(ear.heard.slice(mark), 'compile'), 'precondition: no run is posted before the choice').toEqual(
         [],
       )
@@ -208,7 +207,7 @@ describe('a CLIF view in a link or a stored workspace', () => {
     await until(() => newestOf('clif-0') === last, 'the CLIF view to draw its whole run')
     expect(stepTextOf('clif-0')).toMatch(/^step 0\b/)
     expect(stepTextOf('clif-0')).not.toContain('from the link')
-    expect(checked(clif(), 'as-built')).toBe('true')
+    expect(listingShown()).toBe('as-built')
   }, 30_000)
 
   /** **HELD FROM THE LINK'S `compiled` ON**, so that the view goes before a frame of its run is in. */
@@ -216,7 +215,7 @@ describe('a CLIF view in a link or a stored workspace', () => {
     ['CLIF', 'clif', 'optimized'],
     ['asm', 'asm', 'as-built'],
   ] as const)(
-    "the %s view hidden on the way to a link's step goes there once it is back, and a link made meanwhile has the step",
+    "the %s view hidden on the way to a link's step goes there once it is back, and a link made meanwhile has the step where its reader would run the same",
     async (_, kind, listing) => {
       const line = () => document.querySelector(`#views [data-kind="${kind}"] .step`)?.textContent ?? ''
       ear.hold()
@@ -233,8 +232,14 @@ describe('a CLIF view in a link or a stored workspace', () => {
       await userEvent.click(toggle(kind))
       await ear.release()
       await until(() => stepOfLine(line()) === 95, 'the view to land on step 95')
-      const made = await decodeLink(value.slice(value.indexOf('#')), encodings() as string[], fieldWidths() as number[])
-      expect(made.kind === 'whole' && made.positions).toMatchObject({ [kind]: 95 })
+      const made = await decodeLink(
+        value.slice(value.indexOf('#')),
+        encodings() as string[],
+        fieldWidths() as number[],
+        acceptsLine,
+      )
+      // The link has no flags of a view that is not on screen, and so no step but of the default's run.
+      expect(made.kind === 'whole' && made.positions[kind]).toBe(listing === 'as-built' ? 95 : undefined)
     },
     30_000,
   )
@@ -287,14 +292,14 @@ describe('a CLIF view in a link or a stored workspace', () => {
   }, 60_000)
 
   it('a link made with a CLIF view open carries its step and listing', async () => {
-    expect(checked(clif(), 'as-built'), "precondition: the link's listing").toBe('true')
+    expect(listingShown(), "precondition: the link's listing").toBe('as-built')
     // HEARD, SINCE THE VIEW DOES NOT TELL: it names the listing chosen over the steps of the one before until this one's
     // first frames come.
     const chosen = ear.heard.length
-    await userEvent.click(choice(clif(), 'optimized') as HTMLButtonElement)
+    await chooseListing('optimized', { wait: false })
     const asked = () => viewRequestsOf(ear.heard.slice(chosen), 'clif').find((r) => r.kind === 'ensure-leg')
     await until(() => clifFilled(ear.heard.slice(chosen), asked()?.epoch ?? -1), "the optimized listing's first fill")
-    expect(checked(clif(), 'optimized')).toBe('true')
+    expect(listingShown()).toBe('optimized')
     expect(newestOf('clif-0'), 'precondition: 40 steps to take').toBeGreaterThanOrEqual(40)
     const forward = clif().querySelector<HTMLButtonElement>('.controls button[aria-label="one step forward"]')
     for (let step = 0; step < 40; step++) await userEvent.click(forward as HTMLButtonElement)
@@ -303,10 +308,15 @@ describe('a CLIF view in a link or a stored workspace', () => {
     expect(shareMenuOpen()).toBe(true)
     await until(() => shareLinkField().value !== '', 'the link')
     const value = shareLinkField().value
-    const opened = await decodeLink(value.slice(value.indexOf('#')), encodings() as string[], fieldWidths() as number[])
+    const opened = await decodeLink(
+      value.slice(value.indexOf('#')),
+      encodings() as string[],
+      fieldWidths() as number[],
+      acceptsLine,
+    )
     shareMenu().hidePopover()
     expect(opened.kind === 'whole' && opened.positions.clif).toBe(40)
-    expect(opened.kind === 'whole' && opened.listing).toBe('optimized')
+    expect(opened.kind === 'whole' && kindLine(opened.workspace, 'clif')).toBe('--cranelift-opt speed')
   }, 30_000)
 
   /**

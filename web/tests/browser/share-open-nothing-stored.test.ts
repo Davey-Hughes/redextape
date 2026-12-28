@@ -2,8 +2,8 @@ import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
-import { encodeLink } from '../../src/share-link'
 import { serializeWorkspace } from '../../src/workspace'
+import { linkBeforeFlags } from '../link-before-flags'
 import {
   box,
   fourViewWorkspace,
@@ -38,7 +38,7 @@ let view: EditorView
 
 beforeAll(async () => {
   await page.viewport(414, 896)
-  const fragment = await encodeLink({
+  const fragment = await linkBeforeFlags({
     program: LINKED,
     language: 'redextape',
     encoding: 'unary',

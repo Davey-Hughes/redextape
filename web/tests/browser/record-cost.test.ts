@@ -1,24 +1,16 @@
 import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import init, { parseFlags } from '../../../pkg/redextape_wasm.js'
-import { type AsmState, DEFAULT_ASM_CONFIG } from '../../src/asm-view'
+import type { AsmState } from '../../src/asm-view'
 import { EXAMPLE_GROUPS, EXAMPLES, type Example } from '../../src/examples'
-import {
-  defaultTmKey,
-  flagsLineForAsm,
-  flagsLineForClif,
-  flagsLineForTm,
-  LAMBDA_KEY,
-  type LegKey,
-  legOfKey,
-  SYMBOLIC,
-} from '../../src/flag-keys'
+import { defaultTmKey, flagsLineForTm, LAMBDA_KEY, type LegKey, legOfKey, SYMBOLIC } from '../../src/flag-keys'
 import { LambdaTrees } from '../../src/lambda-trees'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
 import { EAGER_LEGS } from '../../src/legs'
 import type { LinkIndex } from '../../src/link'
 import type { LinkWiring } from '../../src/link-wiring'
 import { PaneCollection } from '../../src/panes'
+import { DEFAULT_SETTINGS } from '../../src/program-store'
 import {
   type EagerLeg,
   HISTORY_BYTES,
@@ -33,7 +25,8 @@ import type { ProgramResult } from '../../src/readout'
 import { createReplies } from '../../src/replies'
 import { SessionClient } from '../../src/session-client'
 import { createSession, defaultLegKey, freshLeg, type Session } from '../../src/sessions'
-import type { ClifState, LambdaState, RxmState, TmState } from '../../src/types'
+import type { ClifState, LambdaState, RuleView, RxmState, TmProgram, TmState } from '../../src/types'
+import { lineFromSettings } from '../../src/view-flags'
 import { createViewLegs, type ViewWant } from '../../src/view-legs'
 import { legState } from '../node/leg-fixture'
 import { fakeClient } from '../node/session-fixtures'
@@ -451,8 +444,8 @@ const heldWith = (encoding: string): Readonly<Record<string, readonly LegWant[]>
   const today: readonly LegWant[] = [
     { view: 'rxm', flags: '' },
     { view: 'tm', flags: tm },
-    { view: 'clif', flags: flagsLineForClif('as-built') },
-    { view: 'asm', flags: flagsLineForAsm(DEFAULT_ASM_CONFIG) },
+    { view: 'clif', flags: lineFromSettings('clif', DEFAULT_SETTINGS) },
+    { view: 'asm', flags: lineFromSettings('asm', DEFAULT_SETTINGS) },
   ]
   const withTm = (flags: string): readonly LegWant[] => [
     ...today,
@@ -494,7 +487,7 @@ describe('the heap the runs hold together', () => {
     program: Pick<Example, 'id' | 'text' | 'language'>,
     legs: readonly LegWant[],
   ) {
-    const wants = legs.map(({ view, flags }): ViewWant => {
+    let wants = legs.map(({ view, flags }): ViewWant => {
       const { key } = parseFlags(view, flags) as { key: LegKey }
       return { id: key, kind: view, key, flags }
     })
@@ -546,7 +539,23 @@ describe('the heap the runs hold together', () => {
       `(j) ${program.id}: ${legs.length + 1} runs`,
       RUN_MS,
     )
-    return { session, charged, full }
+    /** Take `kind`'s runs off the page as it does when no view wants them. */
+    const leave = (kind: Leg): void => {
+      wants = wants.filter((w) => w.kind !== kind)
+      viewLegs.reconcile()
+    }
+    return { session, said: replies.said, charged, full, leave }
+  }
+
+  /**
+   * The heap after what is garbage is gone. **TWICE**, since a typed array is counted for one collection after it is
+   * let go.
+   */
+  const collected = async (collect: () => void): Promise<number> => {
+    await new Promise((r) => setTimeout(r, 200))
+    collect()
+    collect()
+    return heapNow()
   }
 
   it.each([ENCODING, SYMBOLIC])(
@@ -555,28 +564,21 @@ describe('the heap the runs hold together', () => {
       const held = Object.entries(heldWith(encoding))
       await init()
       const collect = requireHeapHarness()
-      // TWICE, since a typed array is counted for one collection after it is let go.
-      const collected = async (): Promise<number> => {
-        await new Promise((r) => setTimeout(r, 200))
-        collect()
-        collect()
-        return heapNow()
-      }
       const read = async (program: Pick<Example, 'id' | 'text' | 'language'>, legs: readonly LegWant[]) => {
-        const base = await collected()
+        const base = await collected(collect)
         const worker = new Worker(new URL('../../src/session-worker.ts', import.meta.url), { type: 'module' })
         try {
           const { session, charged, full } = await recorded(worker, program, legs)
           expect(session.legs.size, '(j): the runs').toBe(legs.length + 1)
           for (const leg of session.legs.values())
             expect(leg.budget, '(j): a run’s share').toBe(legBudget(legs.length + 1))
-          const total = (await collected()) - base
+          const total = (await collected(collect)) - base
           const rings: RingRead[] = []
           let left = total
           for (const [key, leg] of session.legs) {
             const frames = leg.hist.length
             leg.hist.clear()
-            const after = (await collected()) - base
+            const after = (await collected(collect)) - base
             rings.push({ key, frames, charge: charged.get(key) ?? 0, full: full(key), heap: left - after })
             left = after
           }
@@ -629,6 +631,180 @@ describe('the heap the runs hold together', () => {
           ]
         })
         console.error(`\n${rows.join('\n')}\n`)
+      }
+    },
+    CASE_MS,
+  )
+
+  const programOf = (id: string, language: string): Example => {
+    const found = EXAMPLE_GROUPS.flatMap((g): readonly Example[] => g.examples).find(
+      (x) => x.id === id && x.language === language,
+    )
+    if (found === undefined) throw new Error(`no example ${id} in ${language}`)
+    return found
+  }
+  const listsOf = (rule: RuleView): unknown[][] =>
+    'text' in rule ? [rule.parts, rule.writes] : [rule.read, rule.write, rule.moves]
+  const setLists = (rule: RuleView, to: (list: unknown[]) => unknown[]): void => {
+    const each = rule as unknown as Record<string, unknown[]>
+    for (const name of 'text' in rule ? ['parts', 'writes'] : ['read', 'write', 'moves'])
+      each[name] = to(each[name] as unknown[])
+  }
+  const eachRule = ({ states }: TmProgram, does: (rule: RuleView) => void): void => {
+    for (const { rules } of states) for (const rule of rules) does(rule)
+  }
+  /** Have `machine` hold each list its rules have once, however many rules have an equal one. */
+  const shareLists = (machine: TmProgram): void => {
+    const held = new Map<string, unknown[]>()
+    eachRule(machine, (rule) =>
+      setLists(rule, (list) => {
+        const text = JSON.stringify(list)
+        const one = held.get(text) ?? list
+        held.set(text, one)
+        return one
+      }),
+    )
+  }
+  const countsOf = (machine: TmProgram): string => {
+    const seen = new Set<string>()
+    let [rules, text] = [0, 0]
+    eachRule(machine, (rule) => {
+      rules += 1
+      if ('text' in rule) text += rule.text.length
+      for (const list of listsOf(rule)) seen.add(JSON.stringify(list))
+    })
+    const names = machine.states.reduce((sum, s) => sum + s.name.length, 0)
+    return (
+      `${machine.states.length} states, ${rules} rules, ${machine.tapes} tapes, ${seen.size} lists that differ, ` +
+      `${names} characters of names, ${text} of rules, ${machine.listing.length} lines`
+    )
+  }
+
+  /**
+   * **(k) WHAT IS BESIDE THE RINGS, BY WHAT HOLDS IT**: the heap that no history budget reaches, which comes almost all
+   * with a TM of characters. A page's five runs are recorded as in (j), and what the page keeps for them is let go one
+   * thing after another, so each figure is what the heap gave back and no estimate of a type's size.
+   */
+  it.each([ENCODING, 'unary', SYMBOLIC])(
+    '(k) what is beside the rings, the TM %s',
+    async (encoding) => {
+      await init()
+      const collect = requireHeapHarness()
+      const mb = (x: number): string => (x / 1e6).toFixed(3).padStart(8)
+
+      // THE INSTRUMENT FIRST: eight million bytes on the heap, and as many in a typed array, come and go in full.
+      for (const [name, make] of [
+        ['a list of a million doubles', () => new Array<number>(1e6).fill(0.5)],
+        ['a typed array of two million ints', () => new Int32Array(2e6).fill(1)],
+      ] as const) {
+        const before = await collected(collect)
+        const hold: { it: ArrayLike<number> | null } = { it: make() }
+        const with8 = (await collected(collect)) - before
+        expect(hold.it?.length, `(k): ${name}`).toBeGreaterThan(0)
+        hold.it = null
+        const without = (await collected(collect)) - before
+        console.error(`(k) ${name}: ${mb(with8).trim()} MB held, ${mb(without).trim()} after`)
+        expect(Math.abs(with8 - 8e6), `(k): ${name}, held`).toBeLessThan(5e4)
+        expect(Math.abs(without), `(k): ${name}, let go`).toBeLessThan(5e4)
+      }
+
+      const tm = flagsLineForTm(encoding, null)
+      const legs = heldWith(encoding).five as readonly LegWant[]
+      const tmKey = defaultTmKey(encoding, null)
+      /**
+       * One reading of `program`: its parts let go one after another, or the TM's lists shared first, or the TM's run
+       * taken off the page as the page does it.
+       */
+      const read = async (program: Example, way: 'parts' | 'shared' | 'left') => {
+        const base = await collected(collect)
+        const worker = new Worker(new URL('../../src/session-worker.ts', import.meta.url), { type: 'module' })
+        const rows: [string, number][] = []
+        let counts = ''
+        try {
+          const { session, said, leave } = await recorded(worker, program, legs)
+          await until(() => said.program !== null, `(k) ${program.id}: the result`, RUN_MS)
+          expect(session.legs.size, '(k): the runs').toBe(legs.length + 1)
+          const machine = (): TmProgram => {
+            const compiled = session.programOf<'tm'>(tmKey)
+            if (compiled === null) throw new Error(`(k) ${program.id}: no ${tm} machine`)
+            return compiled.program
+          }
+          counts = countsOf(machine())
+          let left = (await collected(collect)) - base
+          rows.push(['all', left])
+          const gone = async (name: string, letGo: () => void): Promise<void> => {
+            letGo()
+            const now = (await collected(collect)) - base
+            rows.push([name, left - now])
+            left = now
+          }
+          if (way === 'left') {
+            await gone('the TM run, taken off the page', () => leave('tm'))
+            expect([session.legs.has(tmKey), session.legs.size], '(k): the runs left').toEqual([false, legs.length])
+          }
+          await gone('the rings', () => {
+            for (const leg of session.legs.values()) leg.hist.clear()
+          })
+          rows.push(['beside the rings', left])
+          if (way === 'shared') await gone('equal lists shared', () => shareLists(machine()))
+          if (way !== 'left') {
+            const none: never[] = []
+            await gone('TM: the lists of its rules', () => eachRule(machine(), (rule) => setLists(rule, () => none)))
+            await gone('TM: its rules', () => {
+              for (const state of machine().states) state.rules = none
+            })
+            await gone('TM: the names of its states', () => {
+              for (const state of machine().states) state.name = ''
+            })
+            await gone('TM: its states', () => {
+              machine().states = none
+            })
+            await gone('TM: the rest of it', () => session.programs.delete(tmKey))
+          }
+          for (const key of [...session.programs.keys()])
+            await gone(`the program of ${legOfKey(key)}`, () => session.programs.delete(key))
+          await gone('the TM owners', () => said.index?.deleteTmOwner(tmKey))
+          await gone('the rest of the link index', () => {
+            said.index = null
+          })
+          await gone('the results', () => {
+            said.program = null
+          })
+        } finally {
+          worker.terminate()
+        }
+        const last = (await collected(collect)) - base
+        rows.push(['left when all is gone', last])
+        return { rows, counts }
+      }
+
+      for (const [id, language] of [
+        ['map-fold', 'redextape_ml'],
+        ['first-big', 'redextape_ml'],
+        ['shapes', 'redextape_c'],
+        ['sum-to', 'redextape'],
+      ] as const) {
+        const program = programOf(id, language)
+        const reads = { parts: [], shared: [], left: [] } as Record<
+          'parts' | 'shared' | 'left',
+          Awaited<ReturnType<typeof read>>[]
+        >
+        for (let round = 0; round <= 3; round++)
+          for (const way of ['parts', 'shared', 'left'] as const) {
+            const r = await read(program, way)
+            if (round > 0) reads[way].push(r)
+          }
+        const lines = [fixed(`(k) ${encoding}, ${id}.${language}`, reads.parts[0]?.counts ?? '')]
+        for (const [way, of] of Object.entries(reads))
+          for (const [i, [name]] of (of[0]?.rows ?? []).entries())
+            lines.push(
+              figure(
+                `(k) ${encoding}, ${id}.${language}, ${way}: ${name}, MB`,
+                mb,
+                of.map((r) => r.rows[i]?.[1] ?? Number.NaN),
+              ),
+            )
+        console.error(`\n${lines.join('\n')}\n`)
       }
     },
     CASE_MS,

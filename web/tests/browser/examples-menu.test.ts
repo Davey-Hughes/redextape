@@ -244,10 +244,10 @@ describe('examples ▾', () => {
   })
 
   /**
-   * **A PICK KEEPS THE ENCODING IN FORCE** (spec §4.5's note of 2026-11-30). The page opens under `unary`, the encoding
-   * `setup.ts` stores its program under, which is not the default: a pick that set the default would fail this.
+   * **A PICK KEEPS THE TM VIEW'S ENCODING** (spec §4.5's note of 2026-11-30). The view opens under `unary`, as
+   * `setup.ts` stores it, which is not the default: a pick that set the default would fail this.
    */
-  it('opens a picked example under the encoding in force, and says so with an undo', async () => {
+  it('opens a picked example under the TM view’s encoding, and says so with an undo', async () => {
     if (open()) menu().hidePopover()
     expect(encodingShown(), 'precondition: the page is on unary').toBe('unary')
     expect(DEFAULT_ENCODING, 'precondition: unary is not the default encoding').not.toBe('unary')
@@ -308,15 +308,15 @@ describe('examples ▾', () => {
   })
 
   /**
-   * **AND AT THE NEXT ENCODING CHOSEN IN A TM VIEW'S `⋯` MENU.** The undo puts back the encoding the program had as
-   * well as the text, so offered past a choice of encoding it would take that choice back.
+   * **AND AT THE NEXT ENCODING CHOSEN IN A TM VIEW'S `⋯` MENU.** The undo puts back the program the pick
+   * replaced, so offered past a choice of encoding it would take away the program the choice was made for.
    */
-  it('withdraws its undo when an encoding is chosen, which the undo would take back', async () => {
+  it('withdraws its undo when an encoding is chosen, whose program the undo would take away', async () => {
     expect(encodingShown(), 'precondition: the page is on unary').toBe('unary')
     await userEvent.click(examplesButton())
     await userEvent.click(item('map-fold'))
     expect(undoButton()?.textContent).toBe('undo')
-    await chooseEncoding('binary')
+    await chooseEncoding('binary', { wait: false })
     expect(encodingShown()).toBe('binary')
     expect(view.state.doc.toString()).toBe(example('map-fold').text)
     expect(undoButton()).toBeNull()
@@ -325,15 +325,15 @@ describe('examples ▾', () => {
 
   /**
    * **A PICK RESETS THE WIDTH TO AUTO, AND ITS UNDO PUTS BACK THE WIDTH IT REPLACED** (the TM width design, decision
-   * 7): the manifest's outcomes and descriptions hold under auto, and under the encoding in force. `fact(4)` is 24,
+   * 7): the manifest's outcomes and descriptions hold under auto, and under any encoding. `fact(4)` is 24,
    * which outgrows a 4-cell field and which auto fits at 8, so the TM's own line tells a pick that reset the width from
-   * one that kept it. The width is chosen with the pointer on the TM view's header bar, as a user chooses it.
+   * one that kept it. The width is entered in the TM view's `⋯`, as a user enters it.
    */
   it('resets the width to auto, and its undo puts back the width it replaced', async () => {
     await chooseEncoding('binary')
     await settled(view, 'let x: Nat = 40; x + 2')
     await enterWidth('4')
-    await until(stateIdle, 'the compile at width 4')
+    await until(stateIdle, 'the run at width 4')
     expect(tmSegment(), 'precondition: the program runs at width 4').toMatch(/· width 4 \(pinned\)$/)
 
     await userEvent.click(examplesButton())

@@ -1,7 +1,6 @@
 import type { EditorView } from '@codemirror/view'
-import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
 import { page } from 'vitest/browser'
-import { SessionClient } from '../../src/session-client'
 import {
   chooseEncoding,
   enterWidth,
@@ -18,10 +17,10 @@ import {
 } from './harness'
 
 /**
- * **THE RESULTS STRIP MARKS A PINNED WIDTH** (the TM width design, decision 23): the width box lives in a TM view,
- * so with none open the strip's `width N` is all the page says of the width, and a pinned run's overflow fault points
- * at a wider width or auto. Auto's fit stays `width N`. `2 + 3` under binary fits a 4-cell field, so auto runs it at 4
- * too, and only the mark tells the two apart. Measured on what is drawn: the strip cuts a long segment with an
+ * **THE RESULTS STRIP MARKS A PINNED WIDTH** (the TM width design, decision 23): each TM view has its width in its own
+ * `⋯`, so with none open the strip's `width N` is all the page says of the width, and a pinned run's overflow fault
+ * points at a wider width or auto. Auto's fit stays `width N`. `2 + 3` under binary fits a 4-cell field, so auto runs
+ * it at 4 too, and only the mark tells the two apart. Measured on what is drawn: the strip cuts a long segment with an
  * ellipsis and keeps the whole text in the DOM, so a `Range` over the mark's own characters must lie inside the
  * segment's box. ONE MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
  */
@@ -70,12 +69,7 @@ describe('the results strip, with no TM view open', () => {
   })
 
   it('marks a pinned width, drawn in full on the strip', async () => {
-    // THE ENTRY CLAIMS A GENERATION AT ONCE, and that is what is checked: the run can end before the page is read.
-    const supersede = vi.spyOn(SessionClient.prototype, 'supersede')
-    onTestFinished(() => supersede.mockRestore())
-    await enterWidth('4', tmLeaves()[0])
-    expect(supersede, 'the choice starts a compile').toHaveBeenCalled()
-    await until(stateIdle, 'the compile at width 4')
+    await enterWidth('4', { leaf: tmLeaves()[0] as string })
     await tmViews(0)
     expect(document.querySelectorAll('.field-width').length, 'precondition: no width box on the page').toBe(0)
     expect(tmSegment()).toMatch(/^TM 5 · [\d,]+ transitions · width 4 \(pinned\)$/)

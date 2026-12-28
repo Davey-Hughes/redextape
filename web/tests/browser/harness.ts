@@ -15,11 +15,14 @@ import {
   LEG_FRAME_BYTES,
   type Leg,
   type LegFrame,
+  type Listing,
   lookahead,
+  type McTarget,
   type RecordEnd,
   type RunReply,
   type RunRequest,
 } from '../../src/protocol'
+import { acceptsLine } from '../../src/view-flags'
 import { viewToggleButtons } from '../../src/view-toggle-markup'
 import { defaultWorkspace, parseWorkspace, serializeWorkspace, type Workspace } from '../../src/workspace'
 import type { Heard } from './clif-fixture'
@@ -940,22 +943,34 @@ export const noticeText = () => document.querySelector('#notice .notice-text')?.
 /** The notice line's action button, or `null` where the notice offers none. */
 export const undoButton = () => document.querySelector<HTMLButtonElement>('#notice button.notice-action')
 
-/**
- * Every TM view's encoding group in its `⋯` menu (`tm-pane.ts`), in the page's order. The groups stay in the page
- * while their menus are shut (`viewMenu`'s doc), so they can be read without opening one.
- */
-export const encodingGroups = (): HTMLElement[] => [
-  ...document.querySelectorAll<HTMLElement>('.view-menu-group[aria-label="encoding"]'),
+/** The groups of choices labelled `label` in the `⋯` menus of `within`'s views, in the page's order. */
+export const menuGroups = (label: string, within: ParentNode = document): HTMLElement[] => [
+  ...within.querySelectorAll<HTMLElement>(`.view-menu-group[aria-label="${label}"]`),
 ]
+/** The choice `value` of the group labelled `label` in a `⋯` menu of `within`, or `null`. */
+export const menuChoice = (label: string, value: string, within: ParentNode = document): HTMLButtonElement | null =>
+  menuGroups(label, within)[0]?.querySelector<HTMLButtonElement>(`button[data-value="${value}"]`) ?? null
 
 /**
- * The program's encoding, as the TM views' `⋯` menus show it: the checked choice, **THE SAME IN EVERY TM VIEW**, or
- * this throws, naming what each shows. It throws too where no TM view is on the page, which then shows no encoding.
+ * Every TM view's encoding group in its `⋯` menu (`flags-menu.ts`), in the page's order. The groups stay in the page
+ * while their menus are shut (`viewMenu`'s doc), so they can be read without opening one.
+ */
+export const encodingGroups = (): HTMLElement[] => menuGroups('encoding')
+
+/**
+ * The choice a menu's `group` of flags shows in force: the one pressed, or the one marked as the default where none is.
+ */
+const inForce = (group: HTMLElement): string =>
+  group.querySelector<HTMLElement>('[aria-pressed="true"]')?.dataset.value ??
+  group.querySelector<HTMLElement>('.is-default')?.dataset.value ??
+  '(none)'
+
+/**
+ * The encoding in force in the TM views, as their `⋯` menus show it. **FOR A PAGE WHOSE TM VIEWS ARE ALL AT ONE**: it
+ * throws where they differ, naming what each shows, and where no TM view is on the page.
  */
 export const encodingShown = (): string => {
-  const shown = encodingGroups().map(
-    (g) => g.querySelector<HTMLButtonElement>('[role="radio"][aria-checked="true"]')?.dataset.value ?? '(none)',
-  )
+  const shown = encodingGroups().map(inForce)
   if (shown.length === 0) throw new Error('no TM view on the page shows an encoding')
   if (new Set(shown).size !== 1) throw new Error(`the TM views show different encodings: ${shown.join(' | ')}`)
   return shown[0] as string
@@ -969,46 +984,126 @@ export const encodingShown = (): string => {
 export const encodingChoices = (): string[] => {
   const group = encodingGroups()[0]
   if (group === undefined) throw new Error('no TM view on the page offers an encoding')
-  return [...group.querySelectorAll<HTMLButtonElement>('[role="radio"]')].map((b) => b.dataset.value ?? '')
+  return [...group.querySelectorAll<HTMLButtonElement>('button')].map((b) => b.dataset.value ?? '')
+}
+
+/** Do `act` in the `⋯` menu of `pane`, opened with the pointer and shut with Escape, which a choice leaves open. */
+async function inViewMenu(pane: HTMLElement, act: () => Promise<void>): Promise<void> {
+  const { userEvent } = await import('vitest/browser')
+  const menu = viewMenu(pane)
+  if (!menu.matches(':popover-open')) await userEvent.click(moreOf(pane))
+  await until(() => menu.matches(':popover-open'), 'the view’s menu to open')
+  await act()
+  await userEvent.keyboard('{Escape}')
+  await until(() => !menu.matches(':popover-open'), 'the view’s menu to shut')
 }
 
 /**
- * Choose `name` as the program's encoding as a user does: open the first TM view's `⋯` with the pointer, press the
- * choice, and shut the menu with Escape, which a choice leaves open (`viewMenu`'s doc). **CHOOSING THE ENCODING IN
- * FORCE CHANGES NOTHING**, so a case that needs a compile chooses another.
- * `vitest/browser` is imported when it is called, as `chooseSetting` says why.
+ * Which view a helper sets a flag in, the first of its kind on the page unless it is named, and whether it waits for
+ * the run at the new flags. A case that keeps the worker's replies from the page, or whose program has no such run,
+ * does not.
  */
-export async function chooseEncoding(name: string): Promise<void> {
+type FlagGesture = { readonly leaf?: string; readonly wait?: boolean }
+
+/**
+ * Do `act`, a change of a view's flags, and wait for its run. **THE RESULTS LINE TELLS OF IT, AND `stateIdle` DOES
+ * NOT**: a change of flags compiles nothing, and the line keeps the last run until the new one is built.
+ */
+async function toItsRun(act: () => Promise<void>, wait: boolean): Promise<void> {
+  // NOT WHILE A COMPILE IS UNDER WAY, whose own answer would change the line too.
+  if (wait) await until(stateIdle, 'the compile before the change of flags')
+  const was = resultsText()
+  await act()
+  if (wait) await until(() => stateIdle() && resultsText() !== was, 'the run at the new flags')
+}
+
+/**
+ * Choose `name` as a TM view's encoding, as a user does in its `⋯`. **ONE IN FORCE ALREADY IS LEFT ALONE**, as a second
+ * press would take it out. `vitest/browser` is imported when it is called, as `chooseSetting` says why.
+ */
+export async function chooseEncoding(name: string, { leaf, wait = true }: FlagGesture = {}): Promise<void> {
   const { userEvent } = await import('vitest/browser')
-  const group = encodingGroups()[0]
+  const group = encodingGroups().find((g) => leaf === undefined || g.closest(`[data-leaf="${leaf}"]`) !== null)
   const pane = group?.closest<HTMLElement>('[data-leaf]')
   if (group === undefined || pane === null || pane === undefined) throw new Error('no TM view to choose an encoding in')
-  const menu = viewMenu(pane)
-  await userEvent.click(moreOf(pane))
-  await until(() => menu.matches(':popover-open'), 'the TM view’s menu to open')
-  const choice = group.querySelector<HTMLButtonElement>(`[role="radio"][data-value="${name}"]`)
+  if (inForce(group) === name) return
+  const choice = group.querySelector<HTMLButtonElement>(`button[data-value="${name}"]`)
   if (choice === null)
     throw new Error(`the TM view offers no encoding ${name}: it offers ${encodingChoices().join(' | ')}`)
-  await userEvent.click(choice)
-  await userEvent.keyboard('{Escape}')
-  await until(() => !menu.matches(':popover-open'), 'the TM view’s menu to shut')
+  await toItsRun(() => inViewMenu(pane, () => userEvent.click(choice)), wait)
 }
 
-/** The width box on `leaf`'s TM view's header bar (`field-width.ts`). */
-export const widthBox = (leaf = 'tm-0'): HTMLInputElement =>
-  document.querySelector<HTMLInputElement>(`[data-leaf="${leaf}"] .field-width input`) as HTMLInputElement
-/** What `leaf`'s width box shows: its number, or `auto`, its placeholder, when it is empty. */
-export const widthShown = (leaf = 'tm-0'): string => widthBox(leaf).value || 'auto'
 /**
- * Enter `value` in `leaf`'s width box as a user does: a click in it, its text selected, `value` typed over it, or the
- * text deleted for `auto`, and Enter, which applies it.
+ * The choice of `listing` in the `Cranelift` group of a clif or asm view's `⋯`, in the page while the menu is shut too.
+ * For a case about the choice itself, or one that presses it from the page at once.
  */
-export async function enterWidth(value: string, leaf = 'tm-0'): Promise<void> {
+export const listingChoice = (listing: Listing, leaf = 'clif-0'): HTMLButtonElement => {
+  const value = listing === 'optimized' ? 'speed' : 'none'
+  const choice = menuChoice('Cranelift', value, paneByLeaf(leaf))
+  if (choice === null) throw new Error(`the view ${leaf} offers no listing to choose`)
+  return choice
+}
+
+/** The listing in force in a clif or asm view, as its `⋯` shows it. */
+export const listingShown = (leaf = 'clif-0'): Listing =>
+  inForce(listingChoice('as-built', leaf).parentElement as HTMLElement) === 'speed' ? 'optimized' : 'as-built'
+
+/**
+ * Choose `listing` in a clif or asm view's `⋯`, as `chooseEncoding` does an encoding: one in force already is left
+ * alone.
+ */
+export async function chooseListing(
+  listing: Listing,
+  { leaf = 'clif-0', wait = true }: FlagGesture = {},
+): Promise<void> {
   const { userEvent } = await import('vitest/browser')
-  await userEvent.click(widthBox(leaf))
-  await userEvent.keyboard('{Control>}a{/Control}')
-  await userEvent.keyboard(value === 'auto' ? '{Backspace}' : value)
-  await userEvent.keyboard('{Enter}')
+  if (listingShown(leaf) === listing) return
+  await toItsRun(() => inViewMenu(paneByLeaf(leaf), () => userEvent.click(listingChoice(listing, leaf))), wait)
+}
+
+/**
+ * The choice of `target` in an asm view's `⋯`, which is in the page while the menu is shut, as `listingChoice`'s is.
+ */
+export const targetChoice = (target: McTarget, leaf = 'asm-0'): HTMLButtonElement => {
+  const choice = menuChoice('target', target, paneByLeaf(leaf))
+  if (choice === null) throw new Error(`the view ${leaf} offers no target to choose`)
+  return choice
+}
+
+/** The target in force in an asm view, as its `⋯` shows it. */
+export const targetShown = (leaf = 'asm-0'): string =>
+  inForce(targetChoice('x86-64', leaf).parentElement as HTMLElement)
+
+/** Choose `target` in an asm view's `⋯`, as `chooseEncoding` does an encoding: one in force already is left alone. */
+export async function chooseTarget(target: McTarget, { leaf = 'asm-0', wait = true }: FlagGesture = {}): Promise<void> {
+  const { userEvent } = await import('vitest/browser')
+  if (targetShown(leaf) === target) return
+  await toItsRun(() => inViewMenu(paneByLeaf(leaf), () => userEvent.click(targetChoice(target, leaf))), wait)
+}
+
+/** The width box in `leaf`'s `⋯` (`field-width.ts`), or `null` where its machine has no width. */
+export const widthBox = (leaf = 'tm-0'): HTMLInputElement | null =>
+  document.querySelector<HTMLInputElement>(`[data-leaf="${leaf}"] .field-width input`)
+/** What `leaf`'s width box shows: its number, `auto`, its placeholder, when it is empty, or `none` without a box. */
+export const widthShown = (leaf = 'tm-0'): string => {
+  const box = widthBox(leaf)
+  return box === null ? 'none' : box.value || 'auto'
+}
+/**
+ * Enter `value` in `leaf`'s width box as a user does in its `⋯`: a click in it, its text selected, `value` typed over
+ * it, or the text deleted for `auto`, and Enter, which applies it. The width in force entered again runs nothing.
+ */
+export async function enterWidth(value: string, { leaf = 'tm-0', wait = true }: FlagGesture = {}): Promise<void> {
+  const { userEvent } = await import('vitest/browser')
+  const box = widthBox(leaf)
+  if (box === null) throw new Error(`the machine of ${leaf} has no width to enter`)
+  const enter = async (): Promise<void> => {
+    await userEvent.click(box)
+    await userEvent.keyboard('{Control>}a{/Control}')
+    await userEvent.keyboard(value === 'auto' ? '{Backspace}' : value)
+    await userEvent.keyboard('{Enter}')
+  }
+  await toItsRun(() => inViewMenu(paneByLeaf(leaf), enter), wait && widthShown(leaf) !== value)
 }
 
 /** The text of each segment of the results line, in order. */
@@ -1465,13 +1560,17 @@ export const storedLayoutText = (): string | null => localStorage.getItem(LAYOUT
 export const storedLayout = <T = Record<string, unknown>>(): T =>
   JSON.parse(localStorage.getItem(LAYOUT_STORAGE_KEY) ?? 'null')
 
+/** The flags line the stored layout has for `leaf`'s view, or `undefined` where it has none: an empty line is one. */
+export const lineOf = (leaf = 'tm-0'): string | undefined =>
+  storedLayout<{ flags?: Record<string, { line: string }> } | null>()?.flags?.[leaf]?.line
+
 /** The stored layout, parsed, or `{}` where storage holds none. */
 export const storedLayoutOrEmpty = (): Record<string, unknown> =>
   JSON.parse(localStorage.getItem('redextape.layout') ?? '{}')
 
 /** How many ids the stored workspace's trees name between them; a throw where the loader would refuse it. */
 export const liveViewCount = (): number => {
-  const ws = parseWorkspace(storedLayoutText())
+  const ws = parseWorkspace(storedLayoutText(), acceptsLine)
   if (ws === null) throw new Error('the stored workspace does not parse')
   return new Set([ws.tree, ...Object.values(ws.arrangements)].flatMap((t) => leaves(t)).map((l) => l.id)).size
 }

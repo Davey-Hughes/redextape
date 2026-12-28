@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { asmTargetOfKey, LAMBDA_KEY, type LegKey, legOfKey } from '../../src/flag-keys'
 import type { History } from '../../src/history'
 import { HISTORY_BYTES, legBudget, type RunReply } from '../../src/protocol'
-import { legControlState, rewindLeg, startRun } from '../../src/sessions'
+import { rewindLeg, startRun } from '../../src/sessions'
 import { SETTLE_MS } from '../../src/view-legs'
 import { noSessionReply } from './session-fixtures'
 import {
@@ -147,12 +147,16 @@ describe('when a view goes to its new run', () => {
     expect(p.posts().filter((post) => post.startsWith('run'))).toEqual([])
   })
 
-  it('keeps a ⏭ that waits in a view which stays, where another leaves its run for an arm64 listing', () => {
+  it('keeps a ⏭ that waits in any other view, where one leaves its run for an arm64 listing', () => {
     const p = waitingToRun()
     p.set('b', X86)
     p.choose('a', ARM64)
     expect(p.toEndOn('b')).toBe(true)
-    expect(p.posts()).toContain(`run ${X86} to its end`)
+    expect(p.posts(), 'of the run it stays on').toContain(`run ${X86} to its end`)
+
+    const r = waitingToRun()
+    r.choose('a', ARM64)
+    expect(r.toEndOn('b'), 'of the run it still waits for').toBe(true)
 
     const q = waitingToRun()
     q.set('a', X86)
@@ -160,20 +164,93 @@ describe('when a view goes to its new run', () => {
     expect(q.toEndOn('a'), 'and drops one that waits in the view which leaves').toBe(false)
   })
 
-  it.each(['⏵', '⏭'] as const)('moves the views of a run together where %s was pressed in one', (button) => {
-    const p = page([
-      ['a', 'clif', CLIF],
-      ['b', 'clif', CLIF],
-    ])
+  /** Which of two views of a run goes to the arm64 listing: the first of its kind on the page, or the second. */
+  const orders = [
+    ['a', 'b'],
+    ['b', 'a'],
+  ] as const
+  /** A button on in the other view, from before it chooses another run or pressed as it waits for that. */
+  const presses = [
+    { on: 'the ⏵ under way', early: '⏵', plays: true },
+    { on: 'a ⏵ pressed as it waits', late: '⏵', plays: true },
+    { on: 'a ⏭ pressed as it waits', late: '⏭', plays: false },
+  ] as const
+  type Press = { readonly on: string; readonly plays: boolean } & { readonly [when in 'early' | 'late']?: '⏵' | '⏭' }
+  it.each(
+    orders.flatMap(([goes, other]) =>
+      presses.flatMap((press: Press) => [true, false].map((first) => ({ goes, other, first, ...press }))),
+    ),
+  )(
+    'an arm64 choice in $goes leaves $on in $other, which leaves the run too (arm64 chosen first: $first)',
+    ({ goes, other, first, early, late, plays }) => {
+      const p = page(['a', 'b'].map((id) => [id, 'asm', X86] as const))
+      p.start()
+      p.recording(X86)
+      if (early !== undefined) p.press(other, early)
+      if (first) p.choose(goes, ARM64)
+      p.choose(other, X86_2)
+      if (late !== undefined) p.press(other, late)
+      if (!first) p.choose(goes, ARM64)
+      p.whole(ARM64)
+      expect([p.keyOfView(goes), p.keyOfView(other)], 'the listing first').toEqual([ARM64, X86])
+      p.recording(X86_2)
+      expect(p.keyOfView(other)).toBe(X86_2)
+      const { playing, running } = p.session.leg(X86_2)
+      expect([playing, running]).toEqual([plays, !plays])
+    },
+  )
+
+  /** Till its listing comes, that view has no button to stop the play with. */
+  it.each(orders)('a play goes on in no view left waiting for an arm64 listing alone (%s)', (goes, other) => {
+    const p = page(['a', 'b'].map((id) => [id, 'asm', X86] as const))
     p.start()
-    p.recording(CLIF)
-    p.set('a', CLIF_SPEED)
-    p.choose('b', CLIF_SPEED)
-    p.press('a', button)
-    p.recording(CLIF_SPEED)
-    expect([p.keyOfView('a'), p.keyOfView('b')]).toEqual([CLIF_SPEED, CLIF_SPEED])
-    expect(p.moves()).toBe(1)
+    p.recording(X86)
+    p.press(other, '⏵')
+    p.choose(goes, ARM64)
+    p.choose(other, X86_2)
+    p.recording(X86_2)
+    expect([p.keyOfView(goes), p.keyOfView(other)], 'the run first').toEqual([X86, X86_2])
+    expect([X86, X86_2].map((key) => p.session.leg(key).playing)).toEqual([false, true])
   })
+
+  it.each(orders)('a play goes back to the run of a view left waiting for an arm64 listing (%s)', (goes, other) => {
+    const p = page(['a', 'b'].map((id) => [id, 'asm', X86] as const))
+    p.start()
+    p.recording(X86)
+    p.press(other, '⏵')
+    p.choose(goes, ARM64)
+    p.choose(other, X86_2)
+    p.recording(X86_2)
+    p.choose(other, X86)
+    expect([p.keyOfView(goes), p.keyOfView(other)], 'the run both show').toEqual([X86, X86])
+    expect(p.session.leg(X86).playing).toBe(true)
+  })
+
+  it.each([
+    ['⏵', CLIF_SPEED, 1],
+    ['⏭', CLIF, 2],
+  ] as const)(
+    '%s pressed in one of two views of a run takes each view it is on in there at the first frames',
+    (button, other, moves) => {
+      const p = page([
+        ['a', 'clif', CLIF],
+        ['b', 'clif', CLIF],
+      ])
+      p.start()
+      p.recording(CLIF)
+      p.set('a', CLIF_SPEED)
+      p.choose('b', CLIF_SPEED)
+      p.press('a', button)
+      expect([p.toEndOn('a'), p.toEndOn('b')], 'precondition: a ⏭ is on where it was pressed').toEqual([
+        button === '⏭',
+        false,
+      ])
+      p.recording(CLIF_SPEED)
+      expect([p.keyOfView('a'), p.keyOfView('b')]).toEqual([CLIF_SPEED, other])
+      vi.advanceTimersByTime(SETTLE_MS)
+      expect([p.keyOfView('b'), p.moves()]).toEqual([CLIF_SPEED, moves])
+    },
+  )
 
   it('moves at once to a leg that cannot run', () => {
     const p = page([
@@ -571,12 +648,51 @@ describe('a step control pressed while a view waits', () => {
     const p = waitingFor(0, 1, 2)
     p.press('a', button)
     expect(shown(p)).toEqual([CLIF_SPEED, step, playing, running])
-    expect(p.keyOfView('b'), 'with the other view that waits for it').toBe(CLIF_SPEED)
-    expect(p.posts()).toEqual([`drop ${CLIF}`, ...(running ? [`run ${CLIF_SPEED} to its end`] : [])])
+    expect(p.keyOfView('b'), 'the other view that waits for it').toBe(CLIF)
+    expect(p.posts()).toEqual(running ? [`run ${CLIF_SPEED} to its end`] : [])
     p.press('a', button)
     expect(shown(p).slice(2), 'and pressed again').toEqual([false, false])
+    p.posts()
     vi.advanceTimersByTime(SETTLE_MS)
-    expect(p.moves(), 'the wait being over').toBe(1)
+    expect([p.keyOfView('b'), p.moves()], 'once its own wait is over').toEqual([CLIF_SPEED, 2])
+    expect(p.posts()).toEqual([`drop ${CLIF}`])
+  })
+
+  it('ends the wait for the run once no other view waits for it', () => {
+    const p = waitingFor(0, 1, 2)
+    p.close('b')
+    p.press('a', '▶')
+    expect(p.keyOfView('a'), 'precondition').toBe(CLIF_SPEED)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it.each([
+    ['⏵', '⏵'],
+    ['⏵', '⏭'],
+    ['⏭', '⏵'],
+    ['⏭', '⏭'],
+  ] as const)('with %s on in the new run through another view, %s goes on in it', (on, button) => {
+    const p = waitingFor(0, 1, 2)
+    p.press('b', on)
+    expect(shown(p), 'precondition: it waits still').toEqual([CLIF, 1, false, false])
+    p.posts()
+    p.press('a', button)
+    expect(shown(p)).toEqual([CLIF_SPEED, on === '⏵' ? 0 : 2, on === '⏵', on === '⏭'])
+    expect(p.posts()).toEqual([`drop ${CLIF}`])
+    p.press('a', button)
+    const { playing, running } = p.session.leg(CLIF_SPEED)
+    expect(button === '⏵' ? playing : running, 'and pressed again is a press of the run').toBe(on !== button)
+  })
+
+  it("leaves a run on its way to a link's step to go there", () => {
+    const p = waitingFor(0, 1, 2)
+    const leg = p.session.leg(CLIF_SPEED)
+    leg.pending = 5
+    startRun(leg, CLIF_SPEED, p.client, 5, () => undefined)
+    p.posts()
+    p.press('a', '⏵')
+    expect([p.keyOfView('a'), leg.pending, leg.running, leg.playing]).toEqual([CLIF_SPEED, 5, true, false])
+    expect(p.posts()).toEqual([])
   })
 
   it('⏵ acts on the run on screen while the new one has no frames, and pressed again ends there', () => {
@@ -680,14 +796,96 @@ describe('a ⏭ pressed while a view waits', () => {
     expect(ranOn(p, RXM_2)).toBe(false)
   })
 
-  it.each(['⏭', '◀', '⏵'] as const)('is taken back by %s in another view of the run', (button) => {
-    const p = pressedInB(CLIF_SPEED)
-    expect([p.toEndOn('a'), p.toEndOn('b')], 'on in both views').toEqual([true, true])
+  it.each(['◀', '▶', '↺', '⏵'] as const)('is its view’s own: %s in another view of the run leaves it', (button) => {
+    const p = pressedInB(CLIF_2)
+    expect([p.toEndOn('a'), p.toEndOn('b')], 'on where it was pressed').toEqual([false, true])
     p.press('a', button)
-    expect([p.toEndOn('a'), p.toEndOn('b')]).toEqual([false, false])
-    if (button === '⏵') p.press('a', '⏵')
-    expect(ranOn(p, CLIF_SPEED)).toBe(false)
-    expect(p.keyOfView('b')).toBe(CLIF_SPEED)
+    expect([p.toEndOn('a'), p.toEndOn('b')]).toEqual([false, true])
+    p.posts()
+    p.recording(CLIF_SPEED)
+    expect([p.keyOfView('a'), p.keyOfView('b')]).toEqual([CLIF, CLIF_SPEED])
+    expect(p.posts()).toEqual([`run ${CLIF_SPEED} to its end`])
+    expect(p.session.leg(CLIF_SPEED).running).toBe(true)
+  })
+
+  it('pressed in two views of a run, runs the new run of each', () => {
+    const p = pressedInB(CLIF_2)
+    p.press('a', '⏭')
+    expect([p.toEndOn('a'), p.toEndOn('b')]).toEqual([true, true])
+    p.posts()
+    p.recording(CLIF_SPEED)
+    p.recording(CLIF_2)
+    expect([p.keyOfView('a'), p.keyOfView('b')]).toEqual([CLIF_2, CLIF_SPEED])
+    expect(p.posts()).toEqual([`run ${CLIF_SPEED} to its end`, `run ${CLIF_2} to its end`, `drop ${CLIF}`])
+  })
+
+  it.each([
+    ['a', 'b'],
+    ['b', 'a'],
+  ] as const)('gives way to a ⏵ pressed after it for the same new run: ⏭ in %s, ⏵ in %s', (first, second) => {
+    const p = page([
+      ['a', 'clif', CLIF],
+      ['b', 'clif', CLIF],
+    ])
+    p.start()
+    p.recording(CLIF)
+    p.set('a', CLIF_SPEED)
+    p.choose('b', CLIF_SPEED)
+    p.press(first, '⏭')
+    p.press(second, '⏵')
+    p.recording(CLIF_SPEED)
+    const { playing, running } = p.session.leg(CLIF_SPEED)
+    expect([p.keyOfView('a'), p.keyOfView('b'), playing, running]).toEqual([CLIF_SPEED, CLIF_SPEED, true, false])
+  })
+
+  it('runs a new run that another view has been on since before it had frames', () => {
+    const p = page([['a', 'rxm', RXM]])
+    p.run()
+    p.open('b', 'rxm', RXM_2)
+    p.choose('a', RXM_2)
+    p.press('a', '⏭')
+    p.posts()
+    p.recording(RXM_2)
+    expect([p.keyOfView('a'), p.keyOfView('b')]).toEqual([RXM_2, RXM_2])
+    expect(p.posts()).toEqual([`run ${RXM_2} to its end`, `drop ${RXM}`])
+  })
+
+  it('pressed in a view that stays, runs the run on screen, and leaves the ⏭ of a view that waits', () => {
+    const p = page([
+      ['a', 'rxm', RXM],
+      ['b', 'rxm', RXM],
+    ])
+    p.start()
+    p.recording(RXM)
+    p.choose('b', RXM_2)
+    p.press('b', '⏭')
+    expect(p.posts(), 'asked of the view it was pressed in').not.toContain(`run ${RXM} to its end`)
+    p.press('a', '⏭')
+    expect(p.posts()).toEqual([`run ${RXM} to its end`])
+    p.recording(RXM_2)
+    expect([p.keyOfView('a'), p.keyOfView('b')]).toEqual([RXM, RXM_2])
+    expect(p.posts()).toEqual([`run ${RXM_2} to its end`])
+  })
+
+  it.each(['⏵', '⏭'] as const)('taken back, leaves %s on in the run on screen for a view that stays', (button) => {
+    const p = page([
+      ['a', 'clif', CLIF],
+      ['b', 'clif', CLIF],
+    ])
+    p.start()
+    p.recording(CLIF)
+    p.choose('b', CLIF_SPEED)
+    p.press('b', '⏭')
+    p.press('a', button)
+    const goesOn = () => [p.session.leg(CLIF).playing, p.session.leg(CLIF).running]
+    const on = [button === '⏵', button === '⏭']
+    expect(goesOn(), 'precondition').toEqual(on)
+    p.posts()
+    p.press('b', '⏭')
+    expect([goesOn(), p.posts()]).toEqual([on, []])
+    p.settle(CLIF_SPEED)
+    expect([p.keyOfView('a'), p.keyOfView('b'), ...goesOn()]).toEqual([CLIF, CLIF_SPEED, ...on])
+    expect(p.session.leg(CLIF_SPEED).running, 'and the new run is not run to its end').toBe(false)
   })
 
   it('goes with the view it was pressed in, and is then off in the others', () => {
@@ -697,11 +895,26 @@ describe('a ⏭ pressed while a view waits', () => {
     expect(ranOn(p, CLIF_SPEED)).toBe(false)
   })
 
-  it('taken back in another view, leaves the next one to the view it is pressed in', () => {
+  it('goes with a view parked while another stays on the run, and is off in it when it is back', () => {
+    const p = page([
+      ['a', 'clif', CLIF],
+      ['b', 'clif', CLIF],
+    ])
+    p.run()
+    p.choose('a', CLIF_SPEED)
+    p.press('a', '⏭')
+    p.park('a', true)
+    p.park('a', false)
+    expect([p.keyOfView('a'), p.toEndOn('a')]).toEqual([CLIF, false])
+    p.posts()
+    expect(ranOn(p, CLIF_SPEED)).toBe(false)
+  })
+
+  it('taken back in its view, leaves that of another view to it', () => {
     const p = pressedInB(CLIF_2)
     p.press('a', '⏭')
-    expect(p.toEndOn('a'), 'precondition: taken back').toBe(false)
-    p.press('a', '⏭')
+    p.press('b', '⏭')
+    expect([p.toEndOn('a'), p.toEndOn('b')]).toEqual([true, false])
     p.posts()
     p.settle(CLIF_SPEED)
     expect([p.keyOfView('a'), p.keyOfView('b')], 'precondition: the other view leaves first').toEqual([
@@ -736,6 +949,243 @@ describe('a ⏭ pressed while a view waits', () => {
     p.park('a', false)
     expect(ranOn(p, CLIF_SPEED)).toBe(false)
     expect([p.toEndOn('a'), p.session.leg(CLIF_SPEED).hist.currentStep]).toEqual([false, 0])
+  })
+})
+
+/** `⏵` plays the run on screen meanwhile, as in any view, and the new run once its view goes there. */
+describe('a ⏵ pressed while a view waits', () => {
+  /** `a` waits on `RXM`'s run of two steps for `RXM_2`, which `b` has been on since before that had frames. */
+  const waitingForB = (): Page => {
+    const p = page([['a', 'rxm', RXM]])
+    p.run()
+    p.open('b', 'rxm', RXM_2)
+    p.choose('a', RXM_2)
+    return p
+  }
+  const playing = (p: Page, ...keys: LegKey[]): boolean[] => keys.map((key) => p.session.leg(key).playing)
+
+  it('plays a new run that another view has been on since before it had frames', () => {
+    const p = waitingForB()
+    p.press('a', '⏵')
+    expect([p.keyOfView('a'), ...playing(p, RXM, RXM_2)], 'precondition').toEqual([RXM, true, false])
+    p.recording(RXM_2)
+    expect([p.keyOfView('a'), ...playing(p, RXM_2)]).toEqual([RXM_2, true])
+  })
+
+  it('plays a new run that another view is on once the IR its own shows has come', () => {
+    const p = page([
+      ['a', 'llvm', RXM],
+      ['b', 'rxm', RXM_2],
+    ])
+    p.run()
+    p.deliver({ kind: 'llvm-load', state: 'ready' })
+    p.ir(RXM)
+    p.choose('a', RXM_2)
+    p.press('a', '⏵')
+    expect([p.keyOfView('a'), ...playing(p, RXM, RXM_2)], 'precondition').toEqual([RXM, true, false])
+    p.ir(RXM_2)
+    expect([p.keyOfView('a'), ...playing(p, RXM_2)]).toEqual([RXM_2, true])
+  })
+
+  /** The same page: that run is in `b` as it plays, and a view that arrives late is not to end the play. */
+  it('or ⏭ there leaves a play already going on in the new run as it is', () => {
+    const p = page([
+      ['a', 'llvm', RXM],
+      ['b', 'rxm', RXM_2],
+    ])
+    p.run()
+    p.deliver({ kind: 'llvm-load', state: 'ready' })
+    p.ir(RXM)
+    p.press('b', '⏵')
+    p.choose('a', RXM_2)
+    p.press('a', '⏭')
+    const { playing: plays, running } = p.session.leg(RXM_2)
+    expect([p.keyOfView('a'), plays, running], 'precondition').toEqual([RXM, true, false])
+    p.ir(RXM_2)
+    expect(p.keyOfView('a')).toBe(RXM_2)
+    expect([p.session.leg(RXM_2).playing, p.session.leg(RXM_2).running]).toEqual([true, false])
+  })
+
+  it.each([
+    ['⏵', false, false],
+    ['◀', false, false],
+    ['▶', false, false],
+    ['⏭', false, true],
+    ['↺', true, false],
+  ] as const)('and then %s in it: the new run plays %s, and runs to its end %s', (button, plays, runs) => {
+    const p = waitingForB()
+    p.press('a', '⏵')
+    p.press('a', button)
+    p.settle(RXM_2)
+    expect(p.keyOfView('a')).toBe(RXM_2)
+    const { playing, running } = p.session.leg(RXM_2)
+    expect([playing, running]).toEqual([plays, runs])
+  })
+
+  /** `c` stays on the run `a` leaves. */
+  it('ends with the play it began, and does not come back with one begun since in another view', () => {
+    const p = page([
+      ['a', 'rxm', RXM],
+      ['c', 'rxm', RXM],
+    ])
+    p.run()
+    p.open('b', 'rxm', RXM_2)
+    p.choose('a', RXM_2)
+    p.press('a', '⏵')
+    for (let i = 0; i < 4; i++) p.tick()
+    expect(playing(p, RXM), 'precondition: the run is over').toEqual([false])
+    p.press('c', '↺')
+    p.press('c', '⏵')
+    p.recording(RXM_2)
+    expect([p.keyOfView('a'), p.keyOfView('c')]).toEqual([RXM_2, RXM])
+    expect(playing(p, RXM, RXM_2)).toEqual([true, false])
+  })
+
+  it('does not start the new run once its own is over', () => {
+    const p = waitingForB()
+    p.press('a', '⏵')
+    for (let i = 0; i < 4; i++) p.tick()
+    expect(playing(p, RXM), 'precondition: the run is over').toEqual([false])
+    p.settle(RXM_2)
+    expect([p.keyOfView('a'), ...playing(p, RXM_2)]).toEqual([RXM_2, false])
+  })
+
+  /** `waitingForB`, `a`'s run stepped to its last step, where `⏵` has nothing to play and ends at once. */
+  const pressedAtTheEnd = (): Page => {
+    const p = waitingForB()
+    p.press('a', '▶')
+    p.press('a', '▶')
+    const { hist, done } = p.session.leg(RXM)
+    expect([done, hist.currentStep], 'precondition: on the last step').toEqual(['ended', hist.newestStep])
+    p.press('a', '⏵')
+    p.tick()
+    p.tick()
+    expect(playing(p, RXM), 'precondition: the play has ended').toEqual([false])
+    return p
+  }
+
+  it('starts the new run where its own had nothing left to play at the press', () => {
+    const p = pressedAtTheEnd()
+    p.settle(RXM_2)
+    expect([p.keyOfView('a'), ...playing(p, RXM_2)]).toEqual([RXM_2, true])
+  })
+
+  /** On the newest step of a run that still records, `⏵` holds for the next one: it has a play, and goes with it. */
+  it('does not start the new run where its own had more to record at the press, once that play is over', () => {
+    const p = page([['a', 'rxm', RXM]])
+    p.start()
+    p.recording(RXM)
+    p.open('b', 'rxm', RXM_2)
+    p.choose('a', RXM_2)
+    p.press('a', '▶')
+    p.press('a', '▶')
+    const { hist, done } = p.session.leg(RXM)
+    expect([done, hist.currentStep, hist.newestStep], 'precondition: on the newest step, more to come').toEqual([
+      null,
+      2,
+      2,
+    ])
+    p.press('a', '⏵')
+    p.frames(RXM, 'ended', 3)
+    for (let i = 0; i < 4; i++) p.tick()
+    expect([p.session.leg(RXM).hist.currentStep, ...playing(p, RXM)], 'precondition: played to its end').toEqual([
+      3,
+      false,
+    ])
+    p.settle(RXM_2)
+    expect([p.keyOfView('a'), ...playing(p, RXM_2)]).toEqual([RXM_2, false])
+  })
+
+  it.each(['◀', '▶'] as const)('and then %s takes that press back', (button) => {
+    const p = pressedAtTheEnd()
+    p.press('a', button)
+    p.settle(RXM_2)
+    expect([p.keyOfView('a'), ...playing(p, RXM_2)]).toEqual([RXM_2, false])
+  })
+
+  it('plays the run on screen for a view that stays on it too, which plays on', () => {
+    const p = page([
+      ['a', 'rxm', RXM],
+      ['b', 'rxm', RXM],
+    ])
+    p.start()
+    p.recording(RXM)
+    p.choose('a', RXM_2)
+    p.press('a', '⏵')
+    p.recording(RXM_2)
+    expect([p.keyOfView('a'), p.keyOfView('b')]).toEqual([RXM_2, RXM])
+    expect(playing(p, RXM, RXM_2)).toEqual([true, true])
+  })
+
+  it('is kept when the line changes again', () => {
+    const p = waitingForB()
+    p.choose('a', RXM_1)
+    p.press('a', '⏵')
+    p.choose('a', RXM_2)
+    p.recording(RXM_2)
+    expect([p.keyOfView('a'), ...playing(p, RXM_2)]).toEqual([RXM_2, true])
+  })
+
+  it('plays on when the line changes back, and starts no other run that a view is on after that', () => {
+    const p = page([
+      ['a', 'rxm', RXM],
+      ['b', 'rxm', RXM_2],
+    ])
+    p.run()
+    p.choose('a', RXM_1)
+    p.press('a', '⏵')
+    p.choose('a', RXM)
+    expect([p.keyOfView('a'), ...playing(p, RXM)]).toEqual([RXM, true])
+    p.choose('a', RXM_2)
+    expect([p.keyOfView('a'), ...playing(p, RXM_2)]).toEqual([RXM_2, false])
+  })
+})
+
+describe('two views that leave different runs for one', () => {
+  /** `a` on `CLIF` and `b` on `CLIF_2`, both recording; `first` is done, and then `CLIF_SPEED` chosen in both. */
+  const leaving = (first: (p: Page) => void = () => undefined): Page => {
+    const p = page([
+      ['a', 'clif', CLIF],
+      ['b', 'clif', CLIF_2],
+    ])
+    p.start()
+    p.recording(CLIF)
+    p.recording(CLIF_2)
+    first(p)
+    p.set('a', CLIF_SPEED)
+    p.choose('b', CLIF_SPEED)
+    return p
+  }
+  /** Whether `⏵` and `⏭` are on in the new run, once both views went to it at its first frames. */
+  const goesOn = (p: Page): boolean[] => {
+    p.recording(CLIF_SPEED)
+    expect([p.keyOfView('a'), p.keyOfView('b')]).toEqual([CLIF_SPEED, CLIF_SPEED])
+    const { playing, running } = p.session.leg(CLIF_SPEED)
+    return [playing, running]
+  }
+  const ORDERS = [
+    ['a', 'b'],
+    ['b', 'a'],
+  ] as const
+
+  it.each(ORDERS)(
+    'go on there as the last press while they waited says, %s being pressed first and then %s',
+    (x, y) => {
+      const toEnd = leaving()
+      toEnd.press(x, '⏵')
+      toEnd.press(y, '⏭')
+      expect(goesOn(toEnd), '⏭ last').toEqual([false, true])
+      const play = leaving()
+      play.press(x, '⏭')
+      play.press(y, '⏵')
+      expect(goesOn(play), '⏵ last').toEqual([true, false])
+    },
+  )
+
+  it.each(ORDERS)('go on there as a press in %s says, not as %s did, which played before', (x, y) => {
+    const p = leaving((at) => at.press(y, '⏵'))
+    p.press(x, '⏭')
+    expect(goesOn(p)).toEqual([false, true])
   })
 })
 
@@ -841,7 +1291,7 @@ describe('a wish that changes before its run is ready', () => {
 describe("a link's step for a run that is chosen no longer at the next edit", () => {
   it('is gone from a run its view goes on showing over a program that does not compile', () => {
     const p = page([['a', 'tm', TM_BINARY]])
-    p.link({ tm: 5 })
+    p.link({ [TM_BINARY]: 5 })
     p.frames(TM_BINARY, null)
     expect(p.stepText('a'), 'precondition').toContain('going to step 5 from the link')
     p.set('a', TM_SYMBOLIC)
@@ -857,7 +1307,7 @@ describe("a link's step for a run that is chosen no longer at the next edit", ()
 
   it('is gone from a run let go of after the edit and asked for again', () => {
     const p = page([['a', 'clif', CLIF]])
-    p.link({ clif: 3 })
+    p.link({ [CLIF]: 3 })
     p.recording(CLIF)
     p.choose('a', CLIF_SPEED)
     expect(p.stepText('a'), 'precondition').toContain('going to step 3 from the link')
@@ -890,7 +1340,7 @@ describe("a link's step whose view is hidden on the way there", () => {
   /** A page a link to step 3 of `key`'s run opened, which is on the way there. */
   const onTheWay = (kind: 'clif' | 'asm', key: LegKey) => {
     const p = page([['a', kind, key]])
-    p.link({ [kind]: 3 })
+    p.link({ [key]: 3 })
     record(p, key)
     expect(p.posts(), 'precondition').toEqual([`run ${key} to 3`])
     return p
@@ -914,11 +1364,11 @@ describe("a link's step whose view is hidden on the way there", () => {
   it.each(KINDS)('a link made with the %s view hidden, or just back, passes it on', (kind, key) => {
     const p = onTheWay(kind, key)
     p.park('a', true)
-    expect(p.linkSteps()).toEqual({ [kind]: 3 })
+    expect(p.linkSteps()).toEqual({ [key]: 3 })
     p.park('a', false)
-    expect(p.linkSteps(), 'just back').toEqual({ [kind]: 3 })
+    expect(p.linkSteps(), 'just back').toEqual({ [key]: 3 })
     p.park('a', true)
-    expect(p.linkSteps(), 'hidden again').toEqual({ [kind]: 3 })
+    expect(p.linkSteps(), 'hidden again').toEqual({ [key]: 3 })
   })
 
   it.each([
@@ -974,25 +1424,25 @@ describe("a link's step whose view is hidden on the way there", () => {
   it('a new link ends it, and takes the view to its own step where it shows one', () => {
     const p = onTheWay('clif', CLIF)
     p.park('a', true)
-    p.link({ clif: 5 })
+    p.link({ [CLIF]: 5 })
     p.park('a', false)
     p.posts()
     record(p, CLIF)
     expect(p.posts(), 'a link that shows no clif view').toEqual([])
 
-    p.link({ clif: 4 })
+    p.link({ [CLIF]: 4 })
     p.park('a', true)
     p.edit()
     p.park('a', false)
-    p.link({ clif: 5 })
+    p.link({ [CLIF]: 5 })
     record(p, CLIF)
     expect(p.posts(), 'one that shows it').toEqual([`run ${CLIF} to 5`])
   })
 
   it.each(KINDS)('it outlasts the %s view being hidden before the compile answers', (kind, key) => {
     const p = page([['a', kind, key]])
-    p.link({ [kind]: 3 }, () => p.park('a', true))
-    expect(p.linkSteps(), 'and is no other run’s').toEqual({ [kind]: 3 })
+    p.link({ [key]: 3 }, () => p.park('a', true))
+    expect(p.linkSteps(), 'and is no other run’s').toEqual({ [key]: 3 })
     p.park('a', false)
     p.posts()
     record(p, key)
@@ -1002,7 +1452,7 @@ describe("a link's step whose view is hidden on the way there", () => {
   it('a view first shown once the compile is out is not taken there', () => {
     const p = page([['a', 'clif', CLIF]])
     p.park('a', true)
-    p.link({ clif: 3 }, () => p.park('a', false))
+    p.link({ [CLIF]: 3 }, () => p.park('a', false))
     record(p, CLIF)
     expect(p.posts()).toEqual([])
     expect(p.linkSteps()).toEqual({})
@@ -1223,7 +1673,7 @@ describe('how much history each run has', () => {
     p.run()
     return p
   }
-  /** Choose other flags for every kind, as today's pickers do: for each view of it and the results line at once. */
+  /** Choose other flags for every kind, for each view of it and the results line's own run at once. */
   const chooseAll = (p: ReturnType<typeof page>): void => {
     for (const id of ['rxm', 'a', 'b']) p.set(id, RXM_2)
     for (const id of ['tm', 'c']) p.set(id, TM_BINARY)
@@ -1330,7 +1780,7 @@ describe('how much history each run has', () => {
         p.choose('e', X86_2)
         p.deliver({ kind: 'asm-load', target: 'x86-64', state: 'failed', error: 'offline' })
         p.open('g', 'tm', TM_BINARY)
-        p.legs.retry('asm')
+        p.legs.retry('x86-64')
         p.whole(X86_2)
       },
     ],
@@ -1471,10 +1921,9 @@ describe('across a compile', () => {
       rewindLeg(p.session.leg(CLIF))
       p.choose('a', CLIF_SPEED)
       expect(p.posts()).toEqual([`drop ${CLIF}`, `ensure ${CLIF_SPEED} at 0`])
-      const text = () => legControlState(p.client, p.session.leg<'clif'>(CLIF)).stepText
-      expect(text()).toBe('step 0 …')
+      expect(p.stepText('a')).toBe('step 0 …')
       p.choose('a', CLIF)
-      expect(text(), 'and asked for again').toBe('step 0 …')
+      expect(p.stepText('a'), 'and asked for again').toBe('step 0 …')
       p.choose('a', CLIF_SPEED)
       p.listing(CLIF_SPEED)
       p.frames(CLIF_SPEED, null)
@@ -1632,7 +2081,7 @@ describe('a package that did not load', () => {
   const failed = { kind: 'clif-load', state: 'failed' } as const
   const ready = { kind: 'clif-load', state: 'ready' } as const
 
-  it('retry raises the epoch of every leg of the kind whose load failed', () => {
+  it('retry raises the epoch of every leg of the package whose load failed', () => {
     const p = page([
       ['a', 'clif', CLIF],
       ['b', 'clif', CLIF_SPEED],
@@ -1666,18 +2115,31 @@ describe('a package that did not load', () => {
     expect(state(), 'precondition').toEqual([0, 2, 1, true])
 
     p.deliver({ kind: 'asm-load', target: 'arm64', state: 'failed' })
-    p.legs.retry('asm')
+    p.legs.retry('arm64')
     expect(p.posts()).toEqual([`ensure ${ARM64} at 1`])
     expect(p.session.legs.get(X86)).toBe(leg)
     expect(state()).toEqual([0, 2, 1, true])
   })
 
-  it('retry posts nothing for a kind with no failed leg, while a compile is awaited, or with no program', () => {
+  it('retry asks for one target’s runs where both targets’ loads failed', () => {
+    const p = page([
+      ['a', 'asm', X86],
+      ['b', 'asm', ARM64],
+    ])
+    p.start()
+    for (const target of ['x86-64', 'arm64'] as const) p.deliver({ kind: 'asm-load', target, state: 'failed' })
+    p.legs.retry('arm64')
+    expect(p.posts()).toEqual([`ensure ${ARM64} at 1`])
+    p.legs.retry('x86-64')
+    expect(p.posts()).toEqual([`ensure ${X86} at 1`])
+  })
+
+  it('retry posts nothing for a package with no failed leg, while a compile is awaited, or with no program', () => {
     const p = page([['a', 'clif', CLIF]])
     p.legs.retry('clif')
     p.start()
     p.deliver(failed)
-    p.legs.retry('asm')
+    p.legs.retry('x86-64')
     p.edit()
     p.legs.retry('clif')
     p.post()
@@ -1739,7 +2201,7 @@ describe('a package that did not load', () => {
     p.start()
     p.deliver(failed)
     p.legs.retry('clif')
-    expect(legControlState(p.client, p.session.leg<'clif'>(CLIF)).stepText).toBe('not run')
+    expect(p.stepText('a')).toBe('not run')
   })
 })
 

@@ -1,7 +1,4 @@
 import type { ControlState } from './controls'
-import { fieldWidthControl } from './field-width'
-import { SYMBOLIC } from './flag-keys'
-import { handOff, nearest } from './focus-handoff'
 import { createFollowToggle, type FollowToggle } from './follow-toggle'
 import { followedGridPanel } from './followed-grid-panel'
 import { n } from './format'
@@ -184,11 +181,12 @@ export class TmPane extends MachineViewChrome {
    */
   #stepsShown = true
   /**
-   * The step line's longest form any head position gives (`ControlState.stepTextWidest`), which `#drawStatus` gives the
-   * step part the room of, so the line's rows do not change as the head moves or a playing run's count gains digits.
+   * The form of the step line that `#drawStatus` gives the step part the room of (`ControlState.stepTextWidest`), so
+   * the line's rows do not change as steps come in, a playing run's count gains digits or a recording ends. They can at
+   * the oldest kept step, whose words are longer.
    */
   #stepWidest = ''
-  /** The count the step line names and the widest any head position gives (`ControlState.stepCount`). */
+  /** The count the step line names and the longest the run comes to (`ControlState.stepCount`). */
   #stepCount: ControlState['stepCount'] = null
   /** Whether `#frame` is the run's result, which the tapes mark, a list's cells on HEAP too: `setResult`. */
   #result = false
@@ -250,12 +248,8 @@ export class TmPane extends MachineViewChrome {
   /** This view's display settings, and where a change to them is recorded — `LambdaPane`'s pair. */
   #display: TmDisplay
   #onDisplay: ((d: TmDisplay) => void) | undefined
-  /** The program's width box, in the view's header; absent where the view was built without a width. */
-  #width: ReturnType<typeof fieldWidthControl> | null
   /** `⋯`'s *compact* check, there while the machine is symbolic. */
   #compact: { readonly sync: () => void }
-  /** For `⋯`'s encoding group: the program's encoding now, the group's sync, the one last synced; `null` without. */
-  #encoding: { readonly current: () => string; readonly sync: () => void; shown: string } | null = null
   #index: StateIndex | null = null
   /** The states `setLink` and `setFocus` were last given, whose rows `#linked` and `#focused` hold. */
   #linkedStates: number[] = []
@@ -321,35 +315,8 @@ export class TmPane extends MachineViewChrome {
     })
     this.#grid = rules.grid
     this.#rulesPanel = rules.panel
-    // THE PROGRAM'S WIDTH, ON THE VIEW'S HEADER BAR (the TM width design, decision 24): it sizes the whole machine the
-    // view shows, not one panel of it. AT THE BAR'S END, RIGHT BEFORE `⋯` (decision 27): the first of the view's own
-    // actions, as `LambdaPane`'s re-attach is, so it keeps `⋯`'s gap and order, and the Tab order follows the bar.
-    // Prepended, so it is first whether or not `viewMenu` has mounted `⋯` yet, which it puts after the view's own.
-    this.#width = on.fieldWidth === undefined ? null : fieldWidthControl(on.fieldWidth)
-    if (this.#width !== null) this.header.actions.prepend(this.#width.el)
-    // THE PROGRAM'S ENCODING, IN `⋯` (spec §4.5's note of 2026-11-30): chosen once for how the TM shows a program,
-    // unlike the width and clif listing a run is tried at, which stay on their bars. ONE FOR THE PROGRAM, AS THE WIDTH
-    // IS: every TM view's group shows the encoding in force, and a view on the Stage gains `⋯` for it.
-    if (on.encoding !== undefined) {
-      const encoding = on.encoding
-      this.#encoding = {
-        current: () => encoding.current(),
-        sync: this.menu.addGroup({
-          label: 'encoding',
-          // WHAT THE VISIBLE WORD LEAVES OUT, DESCRIBED TO A SCREEN READER, as the width box says what it sets: the
-          // choice is the program's, in every TM view (spec §4.5's note of 2026-12-05).
-          // No encoding is named, as the names come from the wasm module.
-          description: 'number encoding for the program’s TM, shared by every TM view; a choice recompiles the program',
-          choices: encoding.names.map((name) => ({ value: name, label: name })),
-          current: () => encoding.current(),
-          pick: (name) => encoding.choose(name),
-        }).sync,
-        shown: encoding.current(),
-      }
-    }
     // THE TAPES' FOLLOWING, A SETTING IN `⋯` AND NOT A TOGGLE ON THE BAR: the TM width design keeps the bar one row at
-    // 1280 px in Explorer (decisions 25 and 27), and a toggle there wraps it. After the encoding, as a λ view's checks
-    // come after its groups.
+    // 1280 px in Explorer (decisions 25 and 27), and a toggle there wraps it.
     this.#tapesFollow = this.menu.addCheck('tapes-follow', 'follow the tapes', {
       on: () => this.#tapeFollow.following,
       set: (on) => {
@@ -630,30 +597,6 @@ export class TmPane extends MachineViewChrome {
     this.#littleEndian = littleEndian
   }
 
-  /** Brings the width box to the program's width, and hides it for a machine whose cells hold whole numbers. */
-  #syncWidth(): void {
-    const width = this.#width
-    if (width === null) return
-    const hidden = this.#encoding?.current() === SYMBOLIC
-    if (hidden && !width.el.hidden) {
-      // ITS ENTRY FIRST: applied as the focus leaves the box, it would pin the program that has just opened.
-      width.drop()
-      handOff(width.el, nearest(this.header.el, width.el))
-    }
-    width.sync()
-    width.el.hidden = hidden
-  }
-
-  /** Syncs `⋯`'s group **ONLY ON A CHANGE**: `render` runs every frame of a run, and a sync writes every choice. */
-  #syncEncoding(): void {
-    const encoding = this.#encoding
-    if (encoding === null) return
-    const now = encoding.current()
-    if (now === encoding.shown) return
-    encoding.shown = now
-    encoding.sync()
-  }
-
   /** Spec §8's `steps` switch, per `PaneView.setStepsShown` — the view's header owns the slot. */
   override setStepsShown(shown: boolean): void {
     super.setStepsShown(shown)
@@ -667,8 +610,7 @@ export class TmPane extends MachineViewChrome {
     this.steps.update(controls)
     this.#stepWidest = controls.stepTextWidest
     this.#stepCount = controls.stepCount
-    this.#syncWidth()
-    this.#syncEncoding()
+    this.syncFlags()
     this.#diagram.render(this.#program === null ? null : frame, before)
     this.#syncDiagramReattach()
     if (frame === null || this.#program === null) {

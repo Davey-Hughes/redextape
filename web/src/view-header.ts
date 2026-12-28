@@ -1,3 +1,4 @@
+import { watchIntent } from './clif-intent'
 import { handOff, nearest } from './focus-handoff'
 import { type IconName, icon } from './icons'
 import { type Dir, MOVE_DIRECTIONS, type MoveDirection } from './layout'
@@ -193,6 +194,8 @@ export type ViewMenu = {
   setLayout(canClose: boolean, tiled: boolean): void
   /** Bring the items up to date with what the view holds: `format` goes with the document's language. */
   sync(): void
+  /** Call `run` each time the menu opens. */
+  onOpen(run: () => void): void
   /**
    * Add a display setting that is on or off at the menu's end, built as "expand all" is, and mount `⋯` if it was not.
    * For a setting the view can read only once its own constructor has run: a `MachineViewChrome` view's, whose menu
@@ -211,6 +214,36 @@ export type ViewMenu = {
    * leave the DOM when the view's config changes.
    */
   addGroup(group: DisplayGroup, visible?: () => boolean): { readonly sync: () => void }
+  /** Add a group of settings that can be set or left out, at the menu's end. */
+  addToggles(group: ToggleGroup): { readonly sync: () => void }
+  /** Add `el`, a control of its own, at the menu's end. `sync` and `visible` are `addCheck`'s. */
+  addControl(el: HTMLElement, sync: () => void, visible?: () => boolean): { readonly sync: () => void }
+}
+
+/**
+ * A setting that can be set to one of its choices, or left out and so at its default: one flag of a view's flags line.
+ *
+ * **A `group` OF TOGGLE BUTTONS**, each a Tab stop, where `DisplayGroup` is a `radiogroup`: a radio cannot be unset,
+ * and a second press of the choice set takes it out.
+ */
+export type ToggleGroup = {
+  readonly label: string
+  /**
+   * `hint` is what the choice gives, its tooltip and its description, or `''` for none. `intent` is called as the
+   * choice looks about to be pressed (`watchIntent`).
+   */
+  readonly choices: readonly {
+    readonly value: string
+    readonly label: string
+    readonly hint: string
+    readonly intent?: (() => void) | undefined
+  }[]
+  /** The choice set, or `''` while the setting is left out. */
+  readonly set: () => string
+  /** The choice in force where none is set, which is marked `default`. */
+  readonly fallback: () => string
+  /** A choice was pressed: `null` for the one set, which is to be left out from now on. */
+  readonly press: (value: string | null) => void
 }
 
 /** One group of mutually exclusive settings in a view's `⋯` menu — `layout: code | outline`. */
@@ -329,6 +362,48 @@ export function radioGroup(
   el.append(...radios)
   sync()
   return { el, sync }
+}
+
+/** `g` as its `group` of toggle buttons, `radioGroup`'s twin. A press leaves the focus on its button. */
+function toggleGroup(g: ToggleGroup): {
+  readonly el: HTMLElement
+  readonly buttons: readonly HTMLButtonElement[]
+  readonly sync: () => void
+} {
+  const el = document.createElement('div')
+  el.setAttribute('role', 'group')
+  el.setAttribute('aria-label', g.label)
+  const buttons = g.choices.map((c) => {
+    const b = document.createElement('button')
+    b.type = 'button'
+    b.className = 'view-menu-choice'
+    b.dataset.value = c.value
+    b.textContent = c.label
+    if (c.hint !== '') b.title = c.hint
+    if (c.intent !== undefined) watchIntent(b, c.intent)
+    return b
+  })
+  const sync = (): void => {
+    const [now, fallback] = [g.set(), g.fallback()]
+    for (const b of buttons) {
+      b.setAttribute('aria-pressed', String(b.dataset.value === now))
+      const isDefault = b.dataset.value === fallback
+      b.classList.toggle('is-default', isDefault)
+      const said = [isDefault ? 'the default' : '', b.title].filter((part) => part !== '').join(', ')
+      if (said === '') b.removeAttribute('aria-description')
+      else b.setAttribute('aria-description', said)
+    }
+  }
+  for (const b of buttons) {
+    b.addEventListener('click', () => {
+      const value = b.dataset.value ?? ''
+      g.press(value === g.set() ? null : value)
+      sync()
+    })
+  }
+  el.append(...buttons)
+  sync()
+  return { el, buttons, sync }
 }
 
 /**
@@ -570,29 +645,37 @@ export function viewMenu(actions: HTMLElement, opts: ViewMenuOptions): ViewMenu 
   const syncChecked = (): void => {
     for (const s of syncs) s()
   }
-  const addGroupItem = (g: DisplayGroup, visible?: () => boolean): { readonly sync: () => void } => {
-    const group = radioGroup(g, 'view-menu-choice')
-    group.el.className = 'view-menu-group'
-    for (const b of group.el.querySelectorAll<HTMLButtonElement>('.view-menu-choice')) {
-      const label = b.textContent ?? ''
-      b.dataset.reserve = label
-      b.setAttribute('aria-label', label)
+  const addItem = (
+    added: { readonly el: HTMLElement; readonly sync: () => void },
+    visible?: () => boolean,
+  ): { readonly sync: () => void } => {
+    syncs.push(added.sync)
+    displayItems.push({ el: added.el, ...(visible === undefined ? {} : { visible }) })
+    return added
+  }
+  /** Put `group`'s name above its choices, and reserve the room each takes in bold. */
+  const dressGroup = (group: HTMLElement, label: string): void => {
+    group.className = 'view-menu-group'
+    for (const b of group.querySelectorAll<HTMLButtonElement>('.view-menu-choice')) {
+      const name = b.textContent ?? ''
+      b.dataset.reserve = name
+      b.setAttribute('aria-label', name)
     }
     const title = document.createElement('span')
     title.className = 'view-menu-group-label'
     title.setAttribute('aria-hidden', 'true')
-    title.textContent = g.label
-    group.el.prepend(title)
-    syncs.push(group.sync)
-    displayItems.push({ el: group.el, ...(visible === undefined ? {} : { visible }) })
-    return group
+    title.textContent = label
+    group.prepend(title)
+  }
+  const addGroupItem = (g: DisplayGroup, visible?: () => boolean): { readonly sync: () => void } => {
+    const group = radioGroup(g, 'view-menu-choice')
+    dressGroup(group.el, g.label)
+    return addItem(group, visible)
   }
   if (opts.display !== undefined) {
     const display = opts.display
     for (const g of display.groups) addGroupItem(g)
-    const expand = checkItem('expand-all', 'expand all', display.expandAll)
-    syncs.push(expand.sync)
-    displayItems.push({ el: expand.el })
+    addItem(checkItem('expand-all', 'expand all', display.expandAll))
     const reset = item('reset-folds', 'reset folds')
     reset.addEventListener('click', () => {
       shut()
@@ -601,10 +684,33 @@ export function viewMenu(actions: HTMLElement, opts: ViewMenuOptions): ViewMenu 
     displayItems.push({ el: reset })
   }
 
+  /**
+   * Keep a menu too tall for the room it has at the height it opened with. **CHROMIUM TRIES THE UNCAPPED PLACEMENTS
+   * AGAIN AT A LATER LAYOUT**, and nothing scrolls in those: a menu scrolled down would jump to its top as the press of
+   * a choice moves the focus, and the release would miss the choice.
+   */
+  const holdHeight = (): void => {
+    const at = menu.scrollTop
+    menu.classList.remove('is-capped')
+    menu.style.maxHeight = ''
+    if (menu.scrollHeight <= menu.clientHeight) return
+    // ROUNDED DOWN, or a fraction of a pixel too much would have it fit nowhere.
+    menu.style.maxHeight = `${Math.floor(Number.parseFloat(getComputedStyle(menu).height))}px`
+    menu.classList.add('is-capped')
+    menu.scrollTop = at
+  }
+  menu.addEventListener('toggle', (e) => {
+    if (e.newState === 'open') {
+      holdHeight()
+      window.addEventListener('resize', holdHeight)
+    } else window.removeEventListener('resize', holdHeight)
+  })
   menu.addEventListener('beforetoggle', (e) => {
     const open = e.newState === 'open'
     more.setAttribute('aria-expanded', String(open))
     if (open) {
+      menu.classList.remove('is-capped')
+      menu.style.maxHeight = ''
       sync()
       syncChecked()
       // BEFORE THE FIRST ITEM IS CHOSEN BELOW, which skips a disabled one.
@@ -660,6 +766,7 @@ export function viewMenu(actions: HTMLElement, opts: ViewMenuOptions): ViewMenu 
         if (at === undefined) main.append(b)
         else main.insertBefore(b, at)
       }
+      if (menu.matches(':popover-open')) holdHeight()
     }
     const showMore = wanted.length > 0
     // `⋯` GOES AFTER THE VIEW'S OWN ACTIONS AND BEFORE `✕`, the umbrella's order: before `✕` when it is there,
@@ -694,18 +801,31 @@ export function viewMenu(actions: HTMLElement, opts: ViewMenuOptions): ViewMenu 
 
   return {
     sync,
+    onOpen(run: () => void): void {
+      menu.addEventListener('toggle', (e) => {
+        if (e.newState === 'open') run()
+      })
+    },
     setLayout(nextClose: boolean, nextTiled: boolean): void {
       if (nextClose === canClose && nextTiled === tiled) return
       canClose = nextClose
       tiled = nextTiled
       sync()
     },
-    addCheck(className, label, check, visible) {
-      const added = checkItem(className, label, check)
-      syncs.push(added.sync)
-      displayItems.push({ el: added.el, ...(visible === undefined ? {} : { visible }) })
-      return mounted(added)
-    },
+    addCheck: (className, label, check, visible) => mounted(addItem(checkItem(className, label, check), visible)),
     addGroup: (g, visible) => mounted(addGroupItem(g, visible)),
+    addToggles: (g) => {
+      const group = toggleGroup(g)
+      dressGroup(group.el, g.label)
+      for (const b of group.buttons) {
+        const mark = document.createElement('span')
+        mark.className = 'view-menu-default'
+        mark.setAttribute('aria-hidden', 'true')
+        mark.textContent = 'default'
+        b.append(mark)
+      }
+      return mounted(addItem(group))
+    },
+    addControl: (el, syncControl, visible) => mounted(addItem({ el, sync: syncControl }, visible)),
   }
 }

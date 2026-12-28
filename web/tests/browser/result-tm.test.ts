@@ -2,7 +2,7 @@ import type { EditorView } from '@codemirror/view'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { EXAMPLES } from '../../src/examples'
-import { hearSessionWorkers } from './clif-fixture'
+import { hearSessionWorkers, requestsOf } from './clif-fixture'
 import {
   chooseEncoding,
   compile,
@@ -228,15 +228,16 @@ describe('the result in the TM view', () => {
 })
 
 /**
- * **HELD FRAMES KEEP THEIR OWN BIT ORDER.** From the pick of an encoding until its compile answers, the TM view still
- * shows the last run, whose tapes were written in the encoding before, so the words follow the frames and not the pick.
+ * **THE RUN A VIEW IS TO LEAVE KEEPS ITS OWN BIT ORDER.** From the pick of an encoding until its run answers, the TM
+ * view still shows the last run, whose tapes were written in the encoding before, so the words follow the frames and
+ * not the pick.
  */
-describe('the bit order while an encoding picked is compiled', () => {
+describe('the bit order while the run at an encoding picked is awaited', () => {
   const WORDS = { binary: ' · little-endian', unary: null } as const
 
   afterEach(async () => {
     await ear.release()
-    await until(stateIdle, 'the compile after the pick')
+    await until(stateIdle, 'the run after the pick')
   }, CASE_MS)
 
   /** The words the TM view says of bit order beside the result it marks, or `null` for none. */
@@ -256,25 +257,25 @@ describe('the bit order while an encoding picked is compiled', () => {
       await toEnd(tm())
       expect(words(), `precondition: the words under ${from}`).toBe(WORDS[from])
       const end = stepOf(tm())
-      const held = `${end} — recompiling`
 
       const before = ear.heard.length
       ear.hold()
-      await chooseEncoding(to)
-      await until(() => ear.kept().some((r) => r.kind === 'compiled'), 'the worker to answer the pick')
+      await chooseEncoding(to, { wait: false })
+      await until(() => ear.kept().some((r) => r.kind === 'leg-ready'), 'the worker to answer the pick')
       expect(
-        ear.heard.slice(before).flatMap((h) => ('request' in h && h.request.kind === 'compile' ? h.request.legs : [])),
-        'precondition: the pick asked for a compile under it',
-      ).toContainEqual({ view: 'tm', flags: expect.stringContaining(`--encoding ${to}`) })
-      expect(stepOf(tm()), 'precondition: the last run still on screen').toBe(held)
+        requestsOf(ear.heard.slice(before), 'ensure-leg').map((r) => r.want),
+        'precondition: the pick asked for a run under it',
+      ).toEqual([{ view: 'tm', flags: `--encoding ${to}` }])
+      expect(stepOf(tm()), 'precondition: the last run still on screen').toBe(end)
       expect(words(), 'the words on it').toBe(WORDS[from])
+      // `▶` AND NOT `⏭`, which waits for the run this view goes to.
       await back(tm())
-      await userEvent.click(tm().querySelector('.controls .to-newest') as HTMLButtonElement)
-      await until(() => stepOf(tm()) === held, 'the view to go back to its last step')
+      await userEvent.click(control(tm(), '▶') as HTMLButtonElement)
+      await until(() => stepOf(tm()) === end, 'the view to go back to its last step')
       expect(words(), 'the words on its last step drawn again').toBe(WORDS[from])
 
       await ear.release()
-      await until(stateIdle, 'the compile after the pick')
+      await until(() => !stepOf(tm()).endsWith(end.replace(/^step [\d,]+/, '')), 'the view on the run picked')
       await toEnd(tm())
       expect(words(), 'the words on the new frames').toBe(WORDS[to])
       expect(stepOf(tm()), 'precondition: another run').not.toBe(end)

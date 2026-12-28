@@ -176,6 +176,7 @@ export class LlvmPane extends MachineViewChrome {
     this.#on.llvm?.want()
     this.#frame = frame
     this.steps.update(controls)
+    this.syncFlags()
     this.#draw()
   }
 

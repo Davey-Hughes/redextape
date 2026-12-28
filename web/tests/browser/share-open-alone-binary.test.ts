@@ -2,8 +2,9 @@ import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { encodings } from '../../../pkg/redextape_wasm.js'
 import { DEFAULT_ENCODING } from '../../src/examples'
-import { PROGRAM_STORAGE_KEY, serializeProgram } from '../../src/program-store'
-import { encodeLink } from '../../src/share-link'
+import { PROGRAM_STORAGE_KEY } from '../../src/program-store'
+import { linkBeforeFlags } from '../link-before-flags'
+import { programBeforeFlags } from '../program-before-flags'
 import { encodingShown, readout, SHELL, stateIdle, until } from './harness'
 
 /**
@@ -22,8 +23,8 @@ const LINKED = 'let y = 10; y + 5'
 let view: EditorView
 
 beforeAll(async () => {
-  localStorage.setItem(PROGRAM_STORAGE_KEY, serializeProgram({ text: 'let x = 40; x + 2', encoding: 'binary' }))
-  const fragment = await encodeLink({
+  localStorage.setItem(PROGRAM_STORAGE_KEY, programBeforeFlags({ text: 'let x = 40; x + 2', encoding: 'binary' }))
+  const fragment = await linkBeforeFlags({
     program: LINKED,
     language: 'redextape',
     encoding: 'ternary',

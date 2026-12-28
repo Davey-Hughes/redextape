@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { commands } from 'vitest/browser'
 import type { AsmConfig } from '../../src/asm-view'
-import { defaultAsmKey, flagsLineForClif, legOfKey } from '../../src/flag-keys'
+import { defaultAsmKey, legOfKey } from '../../src/flag-keys'
+import { DEFAULT_SETTINGS } from '../../src/program-store'
 import {
   ASM_ABSENT,
   type Leg,
@@ -10,6 +11,7 @@ import {
   type RunReply,
   type RunRequest,
 } from '../../src/protocol'
+import { lineFromSettings } from '../../src/view-flags'
 
 const partOf = <K extends Leg>(legs: ResultLegs | undefined, leg: K): LegResult[K] | undefined => {
   if (legs === undefined) return undefined
@@ -222,7 +224,7 @@ describe('session-worker asm recording and Blink loading', () => {
           kind: 'ensure-leg',
           gen: 1,
           epoch: 1,
-          want: { view: 'clif', flags: flagsLineForClif('as-built') },
+          want: { view: 'clif', flags: lineFromSettings('clif', DEFAULT_SETTINGS) },
         } satisfies RunRequest)
         await s.wait('the clif result', (rs) => available(rs, 'clif'))
         expect(partOf(ofKind(s.replies, 'result').at(-1)?.legs, 'asm'), 'precondition: no asm leg').toBeUndefined()
@@ -414,6 +416,7 @@ describe('session-worker asm recording and Blink loading', () => {
           { kind: 'asm-listing' }
         >
         expect(declinedListing.listing).toBeNull()
+        expect(declinedListing.rxmOwner, 'the declined run owns nothing, which is known').toEqual(new Int32Array(0))
         expect(declinedListing.executable).toBe(false)
         expect(declinedListing.error).toBe("the program nests deeper than the rxm lowering's 580 levels")
         expect(ofKind(s.replies, 'worker-error')).toEqual([])

@@ -4,8 +4,8 @@ import { commands, page, userEvent } from 'vitest/browser'
 import { legOfKey } from '../../src/flag-keys'
 import { n } from '../../src/format'
 import { EXTEND_STEPS } from '../../src/protocol'
-import { encodeLink } from '../../src/share-link'
 import { defaultWorkspace, serializeWorkspace } from '../../src/workspace'
+import { linkBeforeFlags } from '../link-before-flags'
 import { CASE_MS, MC_X86_WATCH } from './asm-fixture'
 import { capSessionWorkers, hearSessionWorkers, repliesOf, requestsOf } from './clif-fixture'
 import {
@@ -73,7 +73,7 @@ beforeAll(async () => {
   await page.viewport(1280, 1400)
   view = await mount()
   await chooseEncoding('binary')
-  await until(stateIdle, 'binary encoding compile settled')
+  await until(stateIdle, 'the TM run under binary')
 }, CASE_MS)
 
 afterAll(async () => {
@@ -184,7 +184,7 @@ describe('asm step cap and terminal stack/heap caps', () => {
     async () => {
       // A mount of its own reads the link as it starts: a `hashchange` would reach the earlier mounts too.
       await commands.stubRequest(MC_X86_WATCH, TERMINAL_CAPS_STUB)
-      const fragment = await encodeLink({
+      const fragment = await linkBeforeFlags({
         program: DEEP_RECURSION,
         language: 'redextape',
         encoding: 'binary',

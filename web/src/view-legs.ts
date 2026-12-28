@@ -3,17 +3,19 @@ import { LEGS } from './legs'
 import type { LinkIndex } from './link'
 import type { LlvmIr } from './llvm-ir'
 import { type PaneEntry, VIEW_LEG, type ViewKind } from './panes'
-import type { Player } from './player'
-import { type Leg, type LegWant, legBudget, type RunReply } from './protocol'
+import { type Leg, type LegWant, legBudget, type McTarget, type RunReply } from './protocol'
 import type { ResultEntry } from './readout'
 import {
   emptyRing,
   isLegHeld,
   type LegAvailability,
+  type LegState,
   type PaneSlot,
+  type PressAhead,
   rewindLeg,
   type Session,
   startRun,
+  toEndAhead,
 } from './sessions'
 import type { LinkPositions } from './share-positions'
 
@@ -29,6 +31,13 @@ export type ViewWant = { readonly id: string; readonly kind: ViewKind; readonly 
 /** The runs a compile is to build, and the budget of each and of λ's (`legBudget`). */
 export type CompileWants = { readonly legs: readonly LegWant[]; readonly budget: number }
 
+/** A package that some legs are built with: clif's, or the asm one of a target. */
+export type LegPackage = 'clif' | McTarget
+
+/** Whether `key`'s leg is built with `of`'s package. */
+const builtWith = (key: LegKey, of: LegPackage): boolean =>
+  of === 'clif' ? legOfKey(key) === 'clif' : asmTargetOfKey(key) === of
+
 export type ViewLegs = {
   /**
    * What a compile asks for: each distinct key once, in the results line's order, then the runs the views on screen
@@ -40,8 +49,10 @@ export type ViewLegs = {
   reconcile(): void
   /** After `replies.ts` stored `reply`. */
   heard(reply: RunReply): void
-  /** Ask again, under a raised epoch, for each leg of `kind` whose package failed to load, and for no other. */
-  retry(kind: 'clif' | 'asm'): void
+  /**
+   * Ask again, under a raised epoch, for each leg that `of`'s package builds and whose load failed, and for no other.
+   */
+  retry(of: LegPackage): void
   /** The flags line the worker was asked for `key`'s leg with, `''` while it was asked for none. */
   flagsOf(key: LegKey): string
   /**
@@ -56,7 +67,8 @@ export type ViewLegs = {
   nextOf(slot: PaneSlot<Leg>): LegKey
   /**
    * A step control of `slot`'s view was pressed, and nothing done about it yet. If the view waits for a run that has
-   * its first frames, it goes there now, so that the press is of the run chosen and not lost with the one left.
+   * its first frames, it goes there now, so that the press is of the run chosen and not lost with the one left. **IT
+   * GOES ALONE**: another view that waits for that run is still at rest.
    */
   pressed(slot: PaneSlot<Leg>): void
 }
@@ -104,7 +116,7 @@ export function createViewLegs(deps: {
   /** Where the step a link was taking a leg to waits while the leg is off the page. */
   readonly linkSteps: () => Pick<LinkPositions, 'keep' | 'take'>
   /** Start a leg that is not playing. **IT DRAWS NOTHING**: the view still has its old program until `moved`. */
-  readonly play: Player['toggle']
+  readonly play: (leg: LegState<unknown>) => void
   /** Post the program's heads at once, which a run's start does (`startRun`). */
   readonly heads: () => void
   /** `views` moved: bring their panes, the llvm asks and the page up to date. */
@@ -117,9 +129,9 @@ export function createViewLegs(deps: {
   let compiling: ReadonlyMap<LegKey, LegWant> = new Map()
   /**
    * The legs asked for beside a program already on screen, until each is recorded whole, its timer, set at its first
-   * frame, runs out, or a step control of a view that waits for it is pressed. **A COMPILE PUTS NO LEG HERE**: the old
-   * runs of the views of one it is first to ask for go with the old program, so those views take the new one's first
-   * frame, as an edit has every view do.
+   * frame, runs out, or a press has taken the last view that waits for it there. **A COMPILE PUTS NO LEG HERE**: the
+   * old runs of the views of one it is first to ask for go with the old program, so those views take the new one's
+   * first frame, as an edit has every view do.
    */
   const waiting = new Map<LegKey, ReturnType<typeof setTimeout> | null>()
   /** The clif and asm legs whose package failed to load, whose views are to say so. */
@@ -274,25 +286,24 @@ export function createViewLegs(deps: {
   const owedIr = (view: PaneEntry<ViewKind>, key: LegKey): boolean =>
     view.kind === 'llvm' && llvm.shown(view.slot.key) !== null && llvm.answer(key) === null
 
-  /** Whether the views on `key`'s run stand still on a step of it: it does not play, and no `⏭` waits in it. */
-  const atRest = (key: LegKey): boolean => {
-    const { status, playing, runAfterMove } = session.leg(key)
-    return begun(key) && status.available && !playing && runAfterMove === undefined
+  /** Whether `slot`'s view stands still on a step of its run: that does not play, and no `⏭` waits in the view. */
+  const atRest = (slot: PaneSlot<Leg>): boolean => {
+    const leg = session.leg(slot.key)
+    return begun(slot.key) && leg.status.available && !leg.playing && !toEndAhead(leg, slot)
   }
 
   /**
-   * Whether `view` may leave its run for `key`'s. **ONLY A VIEW AT REST WAITS OUT `waiting`**, which is there so that
-   * its step buttons are not drawn off and then on. One that is moving, or that has no step to stand on (an arm64
-   * listing, a refusal, the rows of the program before), goes at the first frames of `key`'s run. **ASKED OF THE RUN
-   * AND NOT OF THE VIEW**, since `⏵` and `⏭` are on in every view of a run: those that leave it together arrive
-   * together.
+   * Whether `view` may leave its run for `key`'s, `now` where a press in it ends its wait. **ONLY A VIEW AT REST WAITS
+   * OUT `waiting`**, which is there so that its step buttons are not drawn off and then on. One that is moving, or that
+   * has no step to stand on (an arm64 listing, a refusal, the rows of the program before), goes at the first frames of
+   * `key`'s run. `⏵` is on in every view of a run, so those that leave a playing one together arrive together.
    */
-  const ready = (view: PaneEntry<ViewKind>, key: LegKey): boolean => {
+  const ready = (view: PaneEntry<ViewKind>, key: LegKey, now: boolean): boolean => {
     if (cannotRun(session, key) || unloaded.has(key)) return true
     if (owedIr(view, key)) return false
     // With nothing of its own on screen yet, a view has no old run to keep.
     if (isBlank(session, view.slot.key)) return true
-    if (waiting.has(key)) return begun(key) && !atRest(view.slot.key)
+    if (waiting.has(key)) return begun(key) && (now || !atRest(view.slot))
     return (session.legs.get(key)?.hist.length ?? 0) > 0
   }
 
@@ -306,13 +317,15 @@ export function createViewLegs(deps: {
 
   /**
    * Each view on screen, by its slot, and the run it is to show, which is the one it shows where it is to stay, or where
-   * its leaf has another kind by now and it is about to be replaced.
+   * its leaf has another kind by now and it is about to be replaced. `buttons` is whether it has step buttons till
+   * then: one that leaves its run for an arm64 listing has none.
    */
-  const bound = (): { readonly slot: PaneSlot<Leg>; readonly next: LegKey }[] => {
+  const bound = (): { readonly slot: PaneSlot<Leg>; readonly next: LegKey; readonly buttons: boolean }[] => {
     const to = new Map(wants().map((w) => [w.id, w]))
     return shown().map(({ id, kind, slot }) => {
       const want = to.get(id)
-      return { slot, next: want?.kind === kind ? want.key : slot.key }
+      const next = want?.kind === kind ? want.key : slot.key
+      return { slot, next, buttons: next === slot.key || asmTargetOfKey(next) !== 'arm64' }
     })
   }
   const nextOf = (slot: PaneSlot<Leg>): LegKey => bound().find((view) => view.slot === slot)?.next ?? slot.key
@@ -321,8 +334,8 @@ export function createViewLegs(deps: {
 
   /**
    * End each run on screen, `⏭`'s or one to a link's step, that every view of it is to leave: **IT WAS ASKED FOR IN THAT
-   * RUN**, where a `⏭` pressed from here on is for the run chosen (`LegState.runAfterMove`). The leg keeps `pending`, so
-   * its step line goes on saying where a link was taking it: said no longer at the press, the line could re-wrap and
+   * RUN**, where a `⏭` pressed from here on is for the run chosen (`LegState.pressedAhead`). The leg keeps `pending`,
+   * so its step line goes on saying where a link was taking it: said no longer at the press, the line could re-wrap and
    * move the rows before the view changes.
    */
   const endRuns = (): void => {
@@ -337,46 +350,53 @@ export function createViewLegs(deps: {
   }
 
   /**
-   * Take back the `⏵` of each run that a view leaves for an arm64 listing, and a `⏭` that waits in it, but for those of
-   * a view that stays: until that listing comes, the view that leaves has no button to take either back with.
+   * Take back what was pressed ahead in each view that leaves its run for an arm64 listing, and the `⏵` of a run that
+   * every view of it leaves so: until that listing comes, such a view has no button to take either back with. **ANY
+   * OTHER VIEW HAS ITS BUTTONS**, one that leaves for a run that steps too, and that run is to go on as this one does.
    */
   const endPresses = (): void => {
-    const kept = staying()
-    for (const { slot, next } of bound()) {
+    const views = bound()
+    const kept = new Set(views.flatMap(({ slot, buttons }) => (buttons ? [slot.key] : [])))
+    for (const { slot, buttons } of views) {
       const leg = session.legs.get(slot.key)
-      if (leg === undefined || next === slot.key || asmTargetOfKey(next) !== 'arm64') continue
-      if (!kept.some(({ key }) => key === slot.key)) leg.playing = false
-      if (leg.runAfterMove !== undefined && !kept.includes(leg.runAfterMove)) delete leg.runAfterMove
+      if (leg === undefined || buttons) continue
+      if (!kept.has(slot.key)) leg.playing = false
+      leg.pressedAhead.delete(slot)
     }
   }
 
-  /** Forget each `⏭` that waited in a view no longer on screen: its button is on in every view of the run. */
+  /** Forget what was pressed ahead in a view no longer on screen, which would have a leg go on once it is back. */
   const forgetWaits = (): void => {
     const slots = new Set(shown().map(({ slot }) => slot))
     for (const leg of session.legs.values()) {
-      if (leg.runAfterMove !== undefined && !slots.has(leg.runAfterMove)) delete leg.runAfterMove
+      for (const slot of leg.pressedAhead.keys()) if (!slots.has(slot)) leg.pressedAhead.delete(slot)
     }
   }
 
-  /** Have a `⏭` pressed while `view` waited run the leg it shows, which it is to stay on after all. */
+  /**
+   * Have a `⏭` pressed while `view` waited run the leg it shows, which it is to stay on after all. A `⏵` plays that one
+   * already.
+   */
   const stay = ({ slot }: PaneEntry<ViewKind>): void => {
     const leg = session.legs.get(slot.key)
-    if (leg?.runAfterMove !== slot) return
-    delete leg.runAfterMove
-    goOn(slot.key, '⏭')
+    const press = leg?.pressedAhead.get(slot)
+    leg?.pressedAhead.delete(slot)
+    if (press?.button === '⏭') goOn(slot.key, '⏭')
   }
 
-  /** Point each view whose new run is ready at it, have that run go on as the old one did, and drop what is left. */
-  const settle = (): void => {
+  /**
+   * Point each view whose new run is ready at it, have that run go on as the old one did, and drop what is left.
+   * `pressed` is the slot of the view, if any, whose wait a press ends.
+   */
+  const settle = (pressed?: PaneSlot<Leg>): void => {
     // The answer keeps only the runs the compile carries, and a view moved to another would go blank.
     if (session.client.awaitingRun) return
     const byView = new Map(wants().map((w) => [w.id, w]))
     const views = shown()
-    // A run a view already shows keeps its own state: no one touched that view.
-    const onScreen = new Set(views.map((v) => v.slot.key))
-    const goingOn: [key: LegKey, button: '⏵' | '⏭'][] = []
+    /** The runs of views that have step buttons. */
+    const onScreen = new Set(bound().flatMap(({ slot, buttons }) => (buttons ? [slot.key] : [])))
+    const goingOn = new Map<LegKey, PressAhead>()
     const left = new Set<LegKey>()
-    // All found before the first goes, which takes with it the `⏭` that lets the others go too.
     const going = views.flatMap((view): [PaneEntry<ViewKind>, LegKey][] => {
       const want = byView.get(view.id)
       if (want === undefined || want.kind !== view.kind) return []
@@ -384,21 +404,26 @@ export function createViewLegs(deps: {
       if (want.key === view.slot.key || !asked?.has(want.key)) return []
       // Asked for here, since the view's own draw asks only for the run it shows.
       if (owedIr(view, want.key)) llvm.want(want.key, want.flags)
-      return ready(view, want.key) ? [[view, want.key]] : []
+      return ready(view, want.key, view.slot === pressed) ? [[view, want.key]] : []
     })
     if (going.length === 0) return
-    for (const [view, key] of going) {
-      const from = session.legs.get(view.slot.key)
+    for (const [{ slot }, key] of going) {
+      const from = session.legs.get(slot.key)
       // Not in a ring held across an edit, whose play ends with the old program.
       const playing = from?.playing === true && from.gen === session.client.gen
-      const pressed = from?.runAfterMove === view.slot
-      const button = playing ? '⏵' : pressed ? '⏭' : null
-      if (button !== null && !onScreen.has(key)) goingOn.push([key, button])
-      left.add(view.slot.key)
-      if (pressed) delete from.runAfterMove
-      view.slot.setKey(key)
+      let press = from?.pressedAhead.get(slot)
+      from?.pressedAhead.delete(slot)
+      // One pressed at the run's end had no play to keep it, but is not for a program compiled since.
+      const atEnd = press?.atEnd === true && from?.gen === session.client.gen
+      if (press?.button === '⏵' && !playing && !atEnd) press = undefined
+      // A play the view merely brings gives way to any press, and starts no run already in a view with buttons: no one
+      // touched that view. A press is for the run its view goes to, whoever else is on it.
+      if (press === undefined && playing && !onScreen.has(key)) press = { button: '⏵', nth: 0 }
+      if (press !== undefined && press.nth >= (goingOn.get(key)?.nth ?? 0)) goingOn.set(key, press)
+      left.add(slot.key)
+      slot.setKey(key)
     }
-    for (const [key, button] of goingOn) goOn(key, button)
+    for (const [key, { button }] of goingOn) goOn(key, button)
     for (const view of views) left.delete(view.slot.key)
     collect()
     // `⏵` went with the views, where the results line keeps the run too: left on, one press would drive two runs, and a
@@ -407,6 +432,8 @@ export function createViewLegs(deps: {
       const leg = session.legs.get(key)
       if (leg !== undefined) leg.playing = false
     }
+    // The views that went may have left one that waits for an arm64 listing alone on a run that plays.
+    endPresses()
     moved(going.map(([view]) => view))
   }
 
@@ -528,8 +555,7 @@ export function createViewLegs(deps: {
       if (reply.kind === 'compiled') return began(new Map(compiling))
       if (reply.kind === 'no-session' || reply.kind === 'worker-error') return began(null)
       if (reply.kind === 'clif-load' || reply.kind === 'asm-load') {
-        const needs = (key: LegKey): boolean =>
-          reply.kind === 'clif-load' ? legOfKey(key) === 'clif' : asmTargetOfKey(key) === reply.target
+        const needs = (key: LegKey): boolean => builtWith(key, reply.kind === 'clif-load' ? 'clif' : reply.target)
         if (reply.state === 'failed') for (const key of asked?.keys() ?? []) if (needs(key)) unloaded.add(key)
         // Of the recorded legs alone: every pass says `ready`, while the listing of its own leg is still to come.
         if (reply.state === 'ready') askAgain(needs)
@@ -543,7 +569,7 @@ export function createViewLegs(deps: {
       watch()
       settle()
     },
-    retry: (kind) => askAgain((key) => legOfKey(key) === kind),
+    retry: (of) => askAgain((key) => builtWith(key, of)),
     flagsOf: (key) => asked?.get(key)?.flags ?? '',
     entries: (has) => {
       line = entriesOf(has)
@@ -553,7 +579,9 @@ export function createViewLegs(deps: {
     nextOf,
     pressed: (slot) => {
       const key = nextOf(slot)
-      if (key !== slot.key && waiting.has(key) && begun(key)) endWait(key)
+      if (key === slot.key || !waiting.has(key) || !begun(key)) return
+      settle(slot)
+      if (!bound().some((view) => view.next === key && view.slot.key !== key)) stopWait(key)
     },
   }
 }

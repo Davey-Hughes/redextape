@@ -794,6 +794,51 @@ describe('Streams, results', () => {
     expect(h.results).toEqual([GEN, GEN])
   })
 
+  it("a run asked for while a build fills owes no `result` of its own: the build's names it", async () => {
+    const h = harness({ [TM]: cursor(10 * WINDOW), [RXM]: cursor(100), [RXM_OPT]: cursor(10 * WINDOW) }, [TM])
+    const built = h.build()
+    const asked = [RXM, RXM_OPT].map((key) => h.streams.fresh(GEN, h.legOf(key), 0))
+    for (let n = 0; h.streams.filling()[RXM] || h.streams.filling()[RXM_OPT]; n += 1) {
+      expect(n, 'precondition: both fills end').toBeLessThan(100)
+      await h.release()
+    }
+    expect(await settled(Promise.all(asked)), 'each fill over').toBe(true)
+    expect(h.streams.filling()[TM], "precondition: the build's still open").toBe(true)
+    expect(h.results).toEqual([])
+    await h.drain()
+    expect(await settled(built)).toBe(true)
+    expect(h.results).toEqual([GEN])
+    expect(h.events.at(-1), 'after every chunk').toBe(`result ${GEN}`)
+  })
+
+  it("the drop of a build's last run posts the `result` that names one recorded since", async () => {
+    const h = harness({ [TM]: cursor(10 * WINDOW), [RXM]: cursor(100) }, [TM])
+    const built = h.build()
+    const asked = h.streams.fresh(GEN, h.legOf(RXM), 0)
+    await h.release()
+    expect(await settled(asked), 'precondition: its fill is over').toBe(true)
+    expect(h.streams.filling(), "precondition: the build's is open").toEqual({ [TM]: true, [RXM]: false })
+    expect(h.results).toEqual([])
+    h.streams.drop(TM)
+    expect(await settled(built)).toBe(true)
+    expect(h.results).toEqual([GEN])
+    await h.drain()
+    expect(h.results, 'the one `result`').toEqual([GEN])
+  })
+
+  it("a run asked for while a build fills owes its own `result` once the build's is posted", async () => {
+    const h = harness({ [RXM]: cursor(1_000), [TM]: cursor(100) }, [RXM])
+    void h.build()
+    void h.streams.fresh(GEN, h.legOf(TM), 0)
+    await h.drain()
+    expect(h.dones(TM)).toEqual(['ended'])
+    expect(h.events.filter((e) => e.startsWith('result') || e.startsWith(TM))).toEqual([
+      `result ${GEN}`,
+      `${TM}@0 0..100 ended`,
+      `result ${GEN}`,
+    ])
+  })
+
   it('the first frame after a rewind is step 0, and its fill posts no `result`', async () => {
     const tm = cursor(3 * WINDOW)
     const h = await filled({ [TM]: tm })
@@ -1255,6 +1300,8 @@ describe('Streams, the order within a kind', () => {
   const long = (over: Partial<Cursor> = {}) => cursor(10 * WINDOW, over)
   /** Record `key` as a request of its own does. */
   const ask = (h: Harness, key: LegKey) => void h.streams.fresh(GEN, h.legOf(key), 0)
+  /** Ask for `key` as an rxm or TM request does, whose step 0 is announced. */
+  const askAnnounced = (h: Harness, key: LegKey) => void h.streams.fresh(GEN, h.legOf(key), 0, () => {})
   /** The chunks from post `from` on: each key in turn, with how many it had in a row. */
   const turns = (h: Harness, from: number): [LegKey, number][] => {
     const out: [LegKey, number][] = []
@@ -1364,6 +1411,67 @@ describe('Streams, the order within a kind', () => {
     ).toEqual([...chunks(CLIF_OPT, FILL), 'result', ...chunks(CLIF, FILL - 3), 'result'])
   })
 
+  const PLAYS: Partial<HeadAt> = { playing: true }
+  it.each<[what: string, heads: readonly [LegKey, Partial<HeadAt>][], turns: [LegKey, number][]]>([
+    [
+      'plays is recorded whole before the rest of one asked for since',
+      [[CLIF, PLAYS]],
+      [
+        [CLIF, FILL - 3],
+        [CLIF_OPT, FILL - 1],
+      ],
+    ],
+    [
+      'plays with no view on it waits for the one asked for since',
+      [[CLIF, { playing: true, shown: false }]],
+      [
+        [CLIF_OPT, FILL - 1],
+        [CLIF, FILL - 3],
+      ],
+    ],
+    [
+      'plays beside one asked for since that plays too waits for it',
+      [
+        [CLIF, PLAYS],
+        [CLIF_OPT, PLAYS],
+      ],
+      [
+        [CLIF_OPT, FILL - 1],
+        [CLIF, FILL - 3],
+      ],
+    ],
+  ])('of two first fills under way, one that %s', async (_, heads, expected) => {
+    const h = await switching()
+    await h.release(2)
+    ask(h, CLIF_OPT)
+    await h.release()
+    expect(turns(h, 1), 'precondition: each has had a turn').toEqual([
+      [CLIF, 3],
+      [CLIF_OPT, 1],
+    ])
+    const from = h.posts.length
+    for (const [key, over] of heads) h.head(key, 100, over)
+    await h.drain()
+    expect(turns(h, from)).toEqual(expected)
+  })
+
+  it('a run asked for has its first chunk before one that plays in its first fill, which goes on until it is paused', async () => {
+    const h = await switching()
+    await h.release(2)
+    h.head(CLIF, 100, PLAYS)
+    const from = h.posts.length
+    ask(h, CLIF_OPT)
+    await h.release(3)
+    h.head(CLIF, 200)
+    await h.drain()
+    expect(turns(h, from)).toEqual([
+      [CLIF_OPT, 1],
+      [CLIF, 2],
+      [CLIF_OPT, FILL - 1],
+      [CLIF, FILL - 5],
+    ])
+  })
+
   /** Its books keep their place in the engine's table, so the order cannot be read off that. */
   it('a rewind counts as asking for the run again', async () => {
     const h = await switching()
@@ -1415,27 +1523,128 @@ describe('Streams, the order within a kind', () => {
     ])
   })
 
+  it('of two asked for with no turn yet, the last has its first chunk first, though the other plays', async () => {
+    const h = harness({ [LAMBDA_KEY]: long(), [RXM]: long(), [RXM_OPT]: long() }, [LAMBDA_KEY])
+    void h.build()
+    askAnnounced(h, RXM)
+    h.head(RXM, 0, PLAYS)
+    askAnnounced(h, RXM_OPT)
+    await h.drain()
+    expect(turns(h, 0)).toEqual([
+      [LAMBDA_KEY, FILL],
+      [RXM_OPT, 1],
+      [RXM, FILL],
+      [RXM_OPT, FILL - 1],
+    ])
+  })
+
   /** The clif and asm runs of a compile come after its `build`, each as its stepper is ready. */
-  it("a compile's runs are each recorded whole in the order it asked for them, and one asked for since goes first", async () => {
+  describe("a compile's runs", () => {
     const SINCE = 'clif:7ff:speed'
-    const cursors = { [RXM]: long(), [RXM_OPT]: long(), [CLIF]: long(), [CLIF_OPT]: long(), [SINCE]: long() }
-    const compiled = async (): Promise<Harness> => {
+    const record = (h: Harness, key: LegKey) =>
+      void h.streams.fresh(GEN, h.legOf(key), 0, undefined, { compiled: true })
+    const compiled = async (...keys: readonly LegKey[]): Promise<Harness> => {
+      const cursors = { [RXM]: long(), [RXM_OPT]: long(), [CLIF]: long(), [CLIF_OPT]: long(), [SINCE]: long() }
       const h = await filled(cursors, [RXM, RXM_OPT])
-      for (const key of [CLIF, CLIF_OPT]) void h.streams.fresh(GEN, h.legOf(key), 0, undefined, { compiled: true })
+      for (const key of keys) record(h, key)
       return h
     }
-    const h = await compiled()
-    await h.drain()
-    expect(turns(h, 0)).toEqual([RXM, RXM_OPT, CLIF, CLIF_OPT].map((key) => [key, FILL]))
 
-    const later = await compiled()
-    const from = later.posts.length
-    ask(later, SINCE)
-    await later.drain()
-    expect(turns(later, from)).toEqual([
-      [SINCE, FILL],
-      [CLIF, FILL - 1],
-      [CLIF_OPT, FILL],
-    ])
+    it('are each recorded whole, in the order it asked for them, one that plays before its first turn too', async () => {
+      const h = await compiled(CLIF, CLIF_OPT)
+      h.head(CLIF_OPT, 0, PLAYS)
+      await h.drain()
+      expect(turns(h, 0)).toEqual([RXM, RXM_OPT, CLIF, CLIF_OPT].map((key) => [key, FILL]))
+    })
+
+    it('with no chunk yet has its first before the rest of one asked for since', async () => {
+      const h = await compiled(CLIF, CLIF_OPT)
+      const from = h.posts.length
+      ask(h, SINCE)
+      await h.drain()
+      expect(turns(h, from)).toEqual([
+        [SINCE, 1],
+        [CLIF_OPT, 1],
+        [SINCE, FILL - 1],
+        [CLIF, FILL - 1],
+        [CLIF_OPT, FILL - 1],
+      ])
+    })
+
+    it('with no chunk yet has its first before a refill goes on, once one is asked for since', async () => {
+      const h = await compiled(CLIF)
+      await h.drain()
+      h.head(CLIF, 3_500, PLAYS)
+      const from = h.posts.length
+      ask(h, SINCE)
+      record(h, CLIF_OPT)
+      await h.drain()
+      expect(turns(h, from)).toEqual([
+        [SINCE, 1],
+        [CLIF_OPT, 1],
+        [CLIF, 2],
+        [SINCE, FILL - 1],
+        [CLIF_OPT, FILL - 1],
+      ])
+    })
+
+    it('whose stepper is ready only as one asked for since fills has its first chunk next', async () => {
+      const h = await compiled()
+      ask(h, SINCE)
+      await h.release(2)
+      const from = h.posts.length
+      record(h, CLIF)
+      await h.drain()
+      expect(turns(h, from)).toEqual([
+        [CLIF, 1],
+        [SINCE, FILL - 3],
+        [CLIF, FILL - 1],
+      ])
+    })
+
+    const SINCE_RXM = 'rxm:7ff'
+
+    it.each<[what: string, since: readonly LegKey[], turns: [LegKey, number][]]>([
+      [
+        'goes before the rest of one asked for since',
+        [SINCE_RXM],
+        [
+          [SINCE_RXM, 1],
+          [RXM_OPT, FILL],
+          [SINCE_RXM, FILL - 1],
+          [RXM, FILL],
+        ],
+      ],
+      [
+        'waits for those ahead of it with none asked for since',
+        [],
+        [
+          [RXM, FILL],
+          [RXM_OPT, FILL],
+        ],
+      ],
+    ])('one of them that plays from the step 0 `build` announced %s', async (_, since, expected) => {
+      const cursors = { [LAMBDA_KEY]: long(), [RXM]: long(), [RXM_OPT]: long(), [SINCE_RXM]: long() }
+      const h = harness(cursors, [LAMBDA_KEY, RXM, RXM_OPT])
+      void h.build()
+      h.head(RXM_OPT, 0, PLAYS)
+      for (const key of since) askAnnounced(h, key)
+      await h.drain()
+      expect(turns(h, 0)).toEqual([[LAMBDA_KEY, FILL], ...expected])
+    })
+
+    /** Their views have step 0 from `compiled`, so none of them shows the program before. */
+    it('that `build` announced wait for all of one asked for since', async () => {
+      const h = harness({ [RXM]: long(), [RXM_OPT]: long(), [SINCE_RXM]: long() }, [RXM, RXM_OPT])
+      void h.build()
+      ask(h, SINCE_RXM)
+      await h.drain()
+      expect(turns(h, 0)).toEqual([
+        [RXM, 1],
+        [SINCE_RXM, FILL],
+        [RXM, FILL - 1],
+        [RXM_OPT, FILL],
+      ])
+    })
   })
 })
