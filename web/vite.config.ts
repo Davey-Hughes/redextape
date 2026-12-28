@@ -541,7 +541,7 @@ export default defineConfig({
           // heap delta in that test reads exactly 0. WITH IT, the reading tracks allocation and
           // collection within one read.
           //
-          // `--js-flags=--expose-gc` — exposes `globalThis.gc()`, a full synchronous collection.
+          // `--js-flags=--expose-gc` — exposes `globalThis.gc()`, a full collection, synchronous by default.
           // WITHOUT IT the heap delta across a window is "bytes allocated MINUS whatever the
           // collector happened to do in that window", which is a schedule, not a size: partial
           // collection lands asymmetrically between the two windows, with no fixed sign or bound

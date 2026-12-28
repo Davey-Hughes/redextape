@@ -1,6 +1,6 @@
 import { expect, inject } from 'vitest'
-import { cdp, commands } from 'vitest/browser'
-import { CHROMIUM } from './engine'
+import { cdp } from 'vitest/browser'
+import { CHROMIUM, collect } from './engine'
 
 /**
  * Browser-tier setup, the FIRST of its three files: collect the pages the test files before this one left behind, and
@@ -15,10 +15,8 @@ import { CHROMIUM } from './engine'
  * WITHOUT A COLLECTION HERE, V8 WOULD LEAVE THAT GARBAGE WHERE IT IS WHILE THE TAB STAYS BUSY, and a tab runs its
  * files one after another. Chrome's shared memory would stay with it: Playwright launches Chromium with
  * `--disable-dev-shm-usage`, so those segments are files in `/tmp`, a RAM tmpfs here, and every file loaded would
- * leave more of them until a collection. TWICE, BECAUSE THAT IS WHAT WAS MEASURED; one call alone was not. A THROW,
- * NOT A SKIP, WHEN `gc` IS MISSING: `--js-flags=--expose-gc` in `vite.config.ts` is what puts it there, and a guard
- * that quietly did nothing would put the peak back with every test still green. The roadmap entry that added the
- * collection has the measurement.
+ * leave more of them until a collection. `collect` SCANS NO STACK (`engine.ts`), AND THIS FILE NEEDS THAT: under
+ * coverage, a collection that does can keep one more page at each file.
  *
  * **UNDER `--coverage` THAT COLLECTION ALONE WOULD FREE NO PAGE AT ALL.** Vitest starts V8's precise coverage once in
  * each tab and never stops it (`@vitest/coverage-v8`'s browser module: "Browser mode should not stop coverage as same
@@ -45,38 +43,23 @@ import { CHROMIUM } from './engine'
  * Whether coverage is on comes from `global-setup.ts`: starting precise coverage in a run without it would put the
  * leak back, and a page cannot read the run's settings itself.
  */
-if (CHROMIUM) {
-  const gc = (
-    globalThis as typeof globalThis & {
-      gc?: (options?: { type: 'major'; execution: 'sync'; flavor: 'last-resort' }) => void
-    }
-  ).gc
-  if (typeof gc !== 'function') {
-    throw new Error('BLOCKED: globalThis.gc is unavailable — launch Chromium with --js-flags=--expose-gc')
-  }
-  const coverage = inject('coverageOn')
-  if (coverage) await cdp().send('Profiler.stopPreciseCoverage')
-  gc()
-  gc()
-  if (coverage) {
-    gc({ type: 'major', execution: 'sync', flavor: 'last-resort' })
-    await cdp().send('Profiler.startPreciseCoverage', { callCount: true, detailed: true })
-  }
-} else {
-  // ANY OTHER ENGINE GIVES A PAGE NO `gc`, AND PRECISE COVERAGE IS CHROMIUM'S ALONE: a coverage run that starts a
-  // Firefox project exits 1, on coverage-v8's error in each file's page. Playwright's own collection,
-  // `page.requestGC()`, frees the earlier pages in its place, through a command only the Firefox projects register
-  // (`vite.config.ts`). The guard below holds every engine to the same bound, since a page Firefox keeps alive keeps
-  // its WebAssembly memories as Chromium's does.
-  await commands.requestGC()
+// PRECISE COVERAGE IS CHROMIUM'S ALONE: a coverage run that starts a Firefox project exits 1, on coverage-v8's error in
+// each file's page. The guard below holds every engine to the same bound, since a page Firefox keeps alive keeps its
+// WebAssembly memories as Chromium's does.
+const coverage = CHROMIUM && inject('coverageOn')
+if (coverage) await cdp().send('Profiler.stopPreciseCoverage')
+await collect()
+if (coverage) {
+  await collect('last-resort')
+  await cdp().send('Profiler.startPreciseCoverage', { callCount: true, detailed: true })
 }
 
 /**
  * The most pages of earlier files a tab may still hold after the collection above.
  *
- * **A HEALTHY TAB HELD THREE AT MOST, AND THE LEAK ADDS ONE A FILE.** Eight leaves that margin more than twice over
- * and still trips at a tab's tenth file, so a tab of nineteen files, as on the faster runner, shows a leak that only
- * the slower runner's seventy could turn into a failed allocation.
+ * **A LEAK ADDS ONE PAGE A FILE.** Eight leaves room for pages held a moment longer and still trips at a tab's tenth
+ * file, so a tab of nineteen files, as on the faster runner, shows a leak that only the slower runner's seventy could
+ * turn into a failed allocation.
  */
 const MOST_PAGES_ALIVE = 8
 
@@ -99,8 +82,8 @@ const alive = files.filter((_, i) => pages[i]?.deref() !== undefined)
 if (alive.length > MOST_PAGES_ALIVE) {
   throw new Error(
     `${alive.length} of the ${files.length} pages this tab ran before this file are still alive after a full ` +
-      `collection (${alive.join(', ')}), where a healthy tab holds three at most. Each keeps the WebAssembly ` +
-      'memories its app made, and a renderer has room for 123 of them: see collect.ts.',
+      `collection (${alive.join(', ')}). Each keeps the WebAssembly memories its app made, and a renderer has ` +
+      'room for 123 of them: see collect.ts.',
   )
 }
 pages.push(new orchestrator.WeakRef(window))

@@ -63041,3 +63041,60 @@ On the branch rebased onto `360e6121`, 2026-12-27, with the six packages built a
 - **The emitter of an asm view is clif alone.** `llvm` is in the menu, off, with its reason.
 - **Where the steps wrap onto a row of their own, a pick of a target still moves the panels,** 31 to 84 px.
 - **The memory of a unary or binary TM.** The note above lists three ways to make it smaller. None is done.
+
+#### THE WEB SUITE'S PAGE GUARD NO LONGER COUNTS PAGES THAT ONLY THE STACK KEEPS (2026-12-28 UTC, branch `collect-without-stack`, branched from `main` at `85ea5da3` (#381))
+
+CI's `web` job had gone red four times with no test failed: runs 943, 1766, 1777 and 1870, the first on the Arch runner
+and the rest on unraid. Each time `collect.ts`'s guard threw in one tab, "9 of the N pages this tab ran before this file
+are still alive", and every later file of that tab failed to import. All four passed when run again.
+
+##### THE CAUSE
+
+- **The pages held here were garbage, and CI's most likely were too, with the stack the likely holder.** `collect.ts`
+  collected with a plain `gc()`, which has Blink's C++ heap scan the calling thread's stack (`InvokeGC` in V8's
+  `gc-extension.cc`, `StackState::kMayContainHeapPointers`); by V8's defaults its own heap is not scanned. A stale word
+  there can keep a dead page. `gc({ execution: 'async' })` runs in a task of its own and scans none. That this held CI's
+  nine pages is inferred: no run showed the word.
+- **The control:** in a tab that held two pages, two more plain collections left both, and the asynchronous ones right
+  after them freed both. In a second tab the counts were 2, 1 and 0, and later 2, 2 and 0.
+- **Held pages can add up.** In one plain run a tab held 1, 2, 3 and then 4 pages, one more at each file; at the next
+  file those four were gone and one newer page was held. The guard throws at nine. Whether load makes this likelier was
+  not measured.
+- **Why held pages add up is not shown.**
+
+##### WHAT CHANGED
+
+- **`collect()` in `engine.ts` collects asynchronously, and `collect.ts` calls it** in place of its own copy, the
+  last-resort collection that clears the compilation cache included. `state-diagram-font-listeners.test.ts` and
+  `machine-row.test.ts`, which read a `WeakRef` after `collect()`, could have met the same fault; neither was seen to.
+- **The guard's limit stays at eight.**
+- **The heap measurements** (`frame-cost.test.ts`, and through `probe-fixture.ts` `session-memory.test.ts` and
+  `record-cost.test.ts`) keep the plain `gc()`: they compare sizes. `session-memory.test.ts` and `record-cost.test.ts`
+  also drop a `Worker`, a Blink object whose listener reaches the recording (its rings already emptied in
+  `record-cost.test.ts`), so a stale word could in principle skew a reading; none was seen to.
+  `tests/node/history.test.ts` keeps it too: Node has no Blink heap to scan.
+
+##### WHAT WAS MEASURED
+
+On 2026-12-28, at `46f421e1`, whose tree is `85ea5da3`'s: the `browser` project under coverage in three tabs held to one
+and a half cores, stopped after 91 files had started with the plain collection and 92 with the asynchronous, a line
+printed at each start.
+
+| Collection | Files that found an earlier page alive | Most pages alive |
+|---|---|---|
+| plain `gc()` | 41 of 91 | 2, where the probe then freed them |
+| asynchronous | 0 of 92 | 0 |
+
+##### CHECKS
+
+- The whole web suite with coverage, in six tabs: 415 files and 6,320 tests pass, with two more that are meant to fail.
+  The report is 98.41 / 94.01 / 98.61 / 99.49, where CI's for the same source is 98.40 / 94.00 / 98.61 / 99.49.
+- **The guard still sees a leak.** With `Profiler.stopPreciseCoverage` taken out, twelve files in one tab fail from the
+  tenth on, "9 of the 9 pages"; with it back, all twelve pass.
+- In Firefox, thirteen files that start on `collect()`: twelve pass. `virtual-grid.test.ts` fails eight tests by a
+  twelfth of a pixel, the same eight as on `main`.
+
+##### WHAT IS LEFT
+
+- **No run without a sabotage reached nine pages here,** so the guard's throw itself was not reproduced, only the pages
+  it counts. One plain run was stopped after 39 files, and the other freed the pages whenever it found two.

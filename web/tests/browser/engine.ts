@@ -50,19 +50,33 @@ declare module 'vitest/browser' {
 /** Whether this page runs in Chromium, the one engine with CDP, `gc` and `performance.memory`. */
 export const CHROMIUM = server.browser === 'chromium'
 
+type Gc = (options: { type: 'major'; execution: 'async'; flavor?: 'last-resort' }) => Promise<void>
+
 /**
  * Collect garbage now: in Chromium `--js-flags=--expose-gc` in `vite.config.ts` puts `gc` on the global, and Firefox,
- * which has no such flag, takes Playwright's collection through the `requestGC` command its projects register.
+ * which has no such flag, takes Playwright's collection through the `requestGC` command its projects register. A throw,
+ * not a skip, when `gc` is missing: a collection that quietly did nothing would show, if at all, as a fault in what its
+ * caller checks.
+ *
+ * ASYNCHRONOUS, BECAUSE A PLAIN `gc()` SCANS THE STACK IT IS CALLED ON for pointers into Blink's C++ heap: a stale word
+ * there can keep a dead DOM object and all it reaches, a whole page included. An asynchronous one scans no stack.
+ * Twice, because one collection alone was not measured. `last-resort` also clears V8's compilation cache.
  */
-export async function collect(): Promise<void> {
+export async function collect(flavor?: 'last-resort'): Promise<void> {
   if (!CHROMIUM) {
     await commands.requestGC()
     return
   }
-  const gc = (globalThis as { gc?: () => void }).gc
-  if (typeof gc !== 'function') throw new Error('BLOCKED: globalThis.gc is unavailable')
-  gc()
-  gc()
+  const gc = (globalThis as { gc?: Gc }).gc
+  if (typeof gc !== 'function') {
+    throw new Error('BLOCKED: globalThis.gc is unavailable — launch Chromium with --js-flags=--expose-gc')
+  }
+  if (flavor !== undefined) {
+    await gc({ type: 'major', execution: 'async', flavor })
+    return
+  }
+  await gc({ type: 'major', execution: 'async' })
+  await gc({ type: 'major', execution: 'async' })
 }
 
 /**
