@@ -63152,3 +63152,152 @@ printed at each start.
 - **In rxML a field of an unknown value is not looked up.** `let p = nope 1 in p.z` hides that no record has a `z`, and
   `let p = nope 1 in if p.x then 1 else 2` that `x` is a `nat` where `type point = { x : nat; y : nat }` is declared,
   until `nope` is put right.
+
+#### λ RUNS A LOOP'S TURNS ONCE WHERE A TEST RE-READS THEM (2026-12-22 to 2026-12-28 UTC, branch `lambda-loop-stores`, branched from `main` at `ecc0a461` (#348), rebased onto `85a1adce` (#383))
+
+The reducer shares nothing, so a store handed on unworked runs again at every read of it. #337 works each store out to
+its slots, but only in a region that holds a `Demand` or a `Fail`. The rest, `Nat` and list loops and nearly every loop
+in the library, kept the old form, and there a test in the body that reads what an earlier turn set ran those turns
+again, so the cost multiplied by the turn. No value, message or language rule changes, and some programs that stopped
+at λ's cap now answer. The exceptions are some long loops that now stop at `MAX_TERM_DEPTH` where they answered,
+as do some blocks near `main`'s own limit of variables or loops, and one library call that now stops at the cap. They
+are listed under "What stops sooner than on `main`".
+
+##### WHAT LANDED
+
+- **`src/lambda/stores.rs` picks the stores to work out in a region with no `Demand` and no `Fail`,** from two analyses
+  of Core. A turn's store is, where the loop's next test is certain to read a slot and a test in the body that every
+  turn reaches reads a variable the loop carries. The store an `if` or a loop leaves outside any loop is, where what
+  follows is certain to read a slot and is more than a value that reads the store once. A region with a `Demand` or a
+  `Fail` keeps its term.
+- **In a turn that is worked out, each statement is too,** and so is the store that a `let mut` or an assignment changes.
+  Otherwise each statement puts every slot one projection deeper until the turn ends, and the more variables a turn
+  sets, the fewer turns fit in `MAX_TERM_DEPTH`: with eight more than its test reads, a loop stopped after 17 turns that
+  now runs 61. Only the store is worked out. The value that a slot gets is handed on as it stands, since it may be that
+  nothing reads it.
+- **What follows a store that is worked out nests no deeper for it.** The store goes on through a closed term
+  (`hand_on`), and the rest of the block is an argument beside it, 2 levels down as after any other statement. Under
+  the walk's own binders it stands `k + 3` levels down, `k` being the number of `let mut`s, and a function of 20 of
+  them and 128 `while`s that nobody calls stopped λ before its first step.
+- **"Certain to read", not "the loop ends".** Where a read of a store is certain, whatever built it runs anyway, so
+  working it out runs nothing new. λ still answers the programs whose endless loop, or whose faulting bound, nothing
+  reads. `unread_loops_still_answer` holds 72 of them, 40 found at random.
+- **Calls are resolved through scope.** What a call reads comes from its `fn`'s body, worked out once, so a closure, a
+  parameter or a `fn` of the program's own that takes a `fn`'s or a built-in's name is not mistaken for it. Where
+  parameters share a name, as two `_` may, only the last counts: λ drops the arguments for the others.
+- **Plain loops keep their term.** Working out every turn would gain them little and nest deeper: an rxC `do` of 200
+  turns answers today and would then stop at `MAX_TERM_DEPTH`. Six loops that a looser rule would rework are pinned to
+  their steps in `tests/lambda_loop_cost.rs`.
+- **A variable that every turn sets afresh does not count, wherever the turn sets it.** The first form of the rule took
+  any variable set under an `if` or in an inner loop for one the loop carries, and any list for as old as its items.
+  That lost programs that finish: `for i in 0..110 { for x in [i, 1] { .. } }` and a `do` of 96 turns that sets its flag
+  in a `for (nat j = 0; j < 2; j++)` ran to `MAX_TERM_DEPTH`. So an `if` or a loop whose test reads nothing older than
+  the turn sets a variable for good, and `is_empty` of a `cons` reads none of its items. One case still counts: a
+  variable that an inner loop sets from an old one and then afresh, for the reason under "What was not done".
+- **Demos.** `LAMBDA_LOOP_DEMOS` holds `..=`, `continue`, `while let` and `let … else` loops of sixteen turns, which
+  stopped at λ's cap and now run on every leg. The sixteen-item `concat` moved to `OPTION_DEMOS`, and the rxC
+  `return` from inside two loops to `C_DEMOS`, whose λ-capped list was then empty and is gone. So is that of
+  `LOOP_VALUE_EXIT_DEMOS`, which takes its two programs: λ finished them on `main` too.
+- **The list and string methods' λ limits.** `split`, `join`, `flat_map` and `sort_by` written the direct way, with an
+  `if` statement or a loop in a loop, now finish on λ where their own entries above say it stopped, so the comment in
+  `split` that warned of it is gone. Written that way, `join` takes eight words. The limits of `sort` and `sort_by` as the
+  library writes them have not moved: six one-letter strings in descending order if they are capitals and five if they are
+  small letters, and seven ascending `Int`s. A loop in the comparison `sort` makes would still stop λ at fewer words, so
+  that comment stays.
+
+##### λ STEPS
+
+The `continue` row is `CONTINUE` in `tests/lambda_loop_cost.rs`. The `while let` and `..=` rows are programs of
+`LAMBDA_LOOP_DEMOS` in `tests/three_way_oracle.rs`, `concat` is one of its `OPTION_DEMOS` and the rxC `return` one of
+its `C_DEMOS`.
+
+| Program | Before | After |
+| --- | --- | --- |
+| `countdown.rxt` | 5,958 | 1,549 |
+| `shapes.rxc` | 1,287 | 1,092 |
+| `first-big.rxt` | 988 | 760 |
+| `continue` in a `for`, 8 turns; 16 | 79,643; cap | 4,495; 19,311 |
+| `while let` over 16 items | cap | 4,336 |
+| `..=` in a function, 16 turns | cap | 12,457 |
+| `concat` of 16 items | cap | 12,794 |
+| rxC `return` from inside two loops | cap | 1,502 |
+| `take(15)` of 16 items | 288,678 | 19,373 |
+| `"12" < "2"` | 25,085 | 8,448 |
+
+No other shipped example moves: `sum-to.rxt` stays at 951.
+
+##### COMPARED WITH THE BASE
+
+An uncommitted probe ran both lowerings to `MAX_REDUCTION_STEPS` and compared the outcome, the steps and the value. A
+program whose λ term is the base's own needs no run.
+
+| Programs | Rows | Terms that differ | Lost | Newly answered | More steps, at most |
+| --- | --- | --- | --- | --- | --- |
+| This lane's demos and `web/src/examples` | 198 | 45 | 0 | 6 | 7 |
+| `swept_programs()` | 1,344 | 73 | 0 | 7 | 5 |
+| Each loop form at 2 to 400 turns, and random loops of 60 to 170 | 3,768 | 2,401 | 0 | 892 | 0 |
+| More random long loops, in rxC and redextape and over lists | 3,232 | 2,221 | 0 | 814 | 0 |
+| Random short programs | 6,000 | 1,995 | 0 | 9 | 62 |
+| The typed programs of #368's generator | 11,295 | 2,569 | 0 | 0 | 108 |
+| Random loops of 60 to 215 turns whose tests name a variable the loop carries | 1,600 | 1,560 | 128 | 596 | 0 |
+| 1 to 300 loops in a row over 1 to 60 variables | 4,980 | 2,453 | 19 | 458 | 0 |
+| Random loops over a parameter and slots that never end, capped at 60,000 steps | 24,000 | 21,138 | 0 | 547 | 66 |
+
+The base is `f3232838`. Of what came after it, only #383 changes Rust, and it changes only programs that are refused.
+The library's methods ran as well, 126 series in the three languages, each up to the longest input the base answers: one
+input is lost, below, and 16 series reach further than on the base.
+
+No value differs, and every value agrees with the reference's where it has one; the last row was not compared with
+it, since most of its programs never end there. 51 of the long and random rows ran out of 60 seconds or 3 GB on one
+side or on both, and the base answers none of those.
+
+Reading Core costs little but in deep nests, since each loop asks about every loop inside it. In native code at
+`opt-level` 2, 55 nested `for`s lower in 6 ms, 2 ms on the base, and 110, near the deepest λ lowers, in 32 ms, 7 ms
+on the base.
+
+##### WHAT STOPS SOONER THAN ON `main`
+
+The last number of turns that answers. `main` stops at the step limit, and λ now at `MAX_TERM_DEPTH`, in fewer steps.
+The rxC rows are this program, with `n` written as a number and another inner loop where the row gives one:
+
+    nat main() { nat i = 0; nat s = 0; nat lo = 0; while (i < n) { nat k = 0; while (k > s) k = 0; s += 1; i += 1; } return s; }
+
+The two redextape rows are this one, where each further variable is a `let mut a0: Nat = 0;` between `i`'s
+`let mut` and the loop, the next ones starting at 1, 2, 0 and so on, and an `a0 = 1;` after `k`'s `let mut`:
+
+    let mut s: Nat = 0; let mut i: Nat = 0; while i < n { let mut k: Nat = 0; if k > s { break; } s += 1; i += 1; } s
+
+The last but one is `run` in `a_store_worked_out_leaves_room_for_what_follows`.
+
+| Program | `main` | Now |
+| --- | --- | --- |
+| rxC, `while (k > s) k = 0;` | 219 | 156 |
+| rxC, `while (0 * s > 3) k = 0;`; with `i < 0` or `s < lo` as the test | 219; 221 | 156; 156 |
+| redextape, `if k > s { break; }` | 205 | 134 |
+| The same with 2, 8 and 16 more variables set in each turn | 182, 120, 76 | 105, 61, 36 |
+| A loop that skips its first `warmup` turns by `continue`, called with 0; with 2 | 215; 14 | 98; 98 |
+| rxC, `for (nat j = 0; j < 2; j++) { k = i; k = 1; } while (k > 3) k = 0;` | 126 | 60 |
+
+- **The 128 rows lost above are all of the kind in the rows before the last.** Each test names a variable the loop
+  carries, so the rule counts it, and never reads it: λ's `k > s` does not read `s` where `k` is 0. Left alone such a
+  turn costs little; worked out it nests deeper. Whether the left side is 0 is known only when it runs, and leaving
+  such tests out would lose the loops where it is not.
+- **The 19 are one variable or one loop short of `main`'s own limit.** The smallest is a `for` of two turns after
+  50 `let mut`s, then the sum of two of them.
+- **The last row's turns are worked out for nothing,** since every turn sets `k` afresh.
+- **`.contains("z")` on a list of 295 one-letter strings, `"a"` to `"g"` over and over,** takes 4,999,380 steps on
+  `main` and 1,180 more now, which passes the cap. 294 of them answer on both, and 296 on neither.
+
+##### WHAT WAS NOT DONE
+
+- **A `continue 'a` from inside an inner loop still costs what it did.** The exit reaches the outer body as a flag, which
+  is set to a constant under a test of the old value, and the rule doesn't follow a test into what is set under it. So
+  `let mut s: Nat = 0; 'a: for i in 0..16 { for j in 0..1 { if i == 1 { continue 'a; } } s += 1; } s` stops at λ's
+  cap, before and after.
+- **A region with a `Demand` or a `Fail` is as it was,** and so is rxC's refusal of a `for` clause that may fault.
+- **A variable that an inner loop sets from an old one and then afresh still counts as old.** Where no turn enters that
+  loop, the variable is carried, and the rule does not know whether one does. Not counting it gives the last row above
+  its 126 turns back, but of 6,080 generated loops of 2 to 200 turns that set variables in inner loops, 29 that answer
+  now would then stop at the step cap, and 4 that stop would answer. `main` answers 3 of the 4 and none of the 29.
+- **`sort` of eight items still stops at λ's cap.** Its cost is not the loops this rule reaches.
+- **Sharing in the reducer** would remove the cause; this picks where not to need it.

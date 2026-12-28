@@ -2738,6 +2738,8 @@ const LOOP_VALUE_EXIT_DEMOS: &[&str] = &[
     "struct Point { x: Nat, y: Nat } let mut s = 0; for Point { x, y } in [Point { x: 0, y: 9 }, Point { x: 2, y: 5 }] { let v = if x == 0 { continue } else { y }; s += v; } s",
     "struct Point { x: Nat, y: Nat } fn f(c: Bool, p: Point) -> Nat { let Point { x, y } = if c { return 0 } else { p }; x * 10 + y } (f(true, Point { x: 1, y: 2 }), f(false, Point { x: 3, y: 4 }))",
     "struct Point { x: Nat, y: Nat } fn f(c: Bool, ps: List<Point>) -> Nat { let mut s = 0; for Point { x, y } in (if c { return 9 } else { ps }) { s += x * y; } s } (f(true, [Point { x: 1, y: 2 }]), f(false, [Point { x: 1, y: 2 }, Point { x: 3, y: 1 }]))",
+    "let mut sum = 0; for i in 0..6 { let v = if i % 2 == 0 { continue } else { i }; sum += v; } sum",
+    "fn f(x) { let mut i = 0; while (if i == x { return 50 + i } else { i < 10 }) { i += 1; } i } (f(3), f(20))",
 ];
 
 /// A value-position `return` of 99, which the fitted unary field cannot hold: the unary leg refuses with
@@ -2754,17 +2756,6 @@ const LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS: &[&str] = &[
     "fn f(xs: List<Nat>) { let mut i = 0; loop { if i == xs.len() { return 0; } let v = match xs.get(i) { Option::Some(n) => n, Option::None => return 0 }; if v > 5 { break v } i += 1; } } (f([1, 8, 2]), f([1, 2]))",
 ];
 
-/// Loops whose value-position exits λ cannot finish under `MAX_REDUCTION_STEPS`, while the reference and
-/// every TM leg run them. Each turn's store holds that turn's unforced test, and normal order forces it
-/// again on every later read, so λ's cost multiplies with each turn. The same loops written with
-/// statement exits (`if i % 2 == 0 { continue }`, or `if i == x { return 50 + i }` in a `while true`)
-/// already stop at the cap, so this is λ's limit and not the lowering's. `LOOP_VALUE_EXIT_DEMOS` runs
-/// each program over fewer turns on every leg. Copied with `LOOP_VALUE_EXIT_DEMOS`.
-const LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS: &[&str] = &[
-    "let mut sum = 0; for i in 0..6 { let v = if i % 2 == 0 { continue } else { i }; sum += v; } sum",
-    "fn f(x) { let mut i = 0; while (if i == x { return 50 + i } else { i < 10 }) { i += 1; } i } (f(3), f(20))",
-];
-
 /// A part evaluated before a value-position `return` faults first: `head([])` runs before `return 7`, so
 /// every strict leg faults. λ walks the part it keeps in a `$tmp{n}` before the `return`, and faults too.
 /// Copied with `LOOP_VALUE_EXIT_DEMOS`.
@@ -2779,7 +2770,7 @@ const LOOP_VALUE_EXIT_FREE_FAULT_DEMOS: &[&str] = &["fn k(a: Nat) -> Bool { true
 #[test]
 fn three_way_oracle_on_loops_and_value_exits() {
     for (i, src) in LOOP_VALUE_EXIT_DEMOS.iter().enumerate() {
-        if matches!(i, 2 | 6 | 9) {
+        if matches!(i, 2 | 6 | 9 | 28) {
             assert_three_way_unary_overflow(src);
         } else {
             assert_three_way(src);
@@ -2799,16 +2790,6 @@ fn loop_value_exit_capped_demos_cap_only_the_unary_leg() {
     for src in LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS {
         assert_unary_stops(src, |t| matches!(t, TmRun::HitCap), "HitCap");
     }
-}
-
-#[test]
-fn the_tm_legs_run_the_value_exit_demos_lambda_cannot_finish() {
-    // Both entries finish on λ under signed `Int`, matching the reference and TMs (entry 1 overflows Unary ZigZag).
-    assert_three_way(LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS[0]);
-    assert_three_way_unary_overflow(LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS[1]);
-    assert_eq!(run(LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS[0]).ok(), Some(Value::Int(9)));
-    let pair = run(LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS[1]).expect("runs");
-    assert_eq!(format!("{pair:?}"), "Cons(Int(53), Cons(Int(10), Nil))");
 }
 
 #[test]
@@ -2961,6 +2942,7 @@ fn a_label_on_the_nearest_loop_changes_no_core() {
         "let mut n = 0; 'l0: for i in 0..2 { 'l1: while if i == 0 { continue 'l0 } else { false } { } n += 1; } n",
         "fn f() -> Nat { 'l0: for i in 0..'l1: loop { break 'l1 3 } { if i == 1 { return 10; } } 99 } f()",
         "struct Point { x: Nat, y: Nat } let mut s = 0; 'l0: for Point { x, y } in [Point { x: 0, y: 9 }, Point { x: 2, y: 5 }] { let v = if x == 0 { continue 'l0 } else { y }; s += v; } s",
+        "let mut sum = 0; 'l0: for i in 0..6 { let v = if i % 2 == 0 { continue 'l0 } else { i }; sum += v; } sum",
     ];
     // A program's tokens as written, and without its labels: each one's `Label`, and the `:` after a loop's own.
     let texts = |src: &str| {
@@ -3129,7 +3111,6 @@ fn loop_value_exit_demos_stay_synced_with_every_copy() {
         ("LOOP_VALUE_EXIT_DEMOS", LOOP_VALUE_EXIT_DEMOS.len()),
         ("LOOP_VALUE_EXIT_WIDE_DEMOS", LOOP_VALUE_EXIT_WIDE_DEMOS.len()),
         ("LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS", LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS.len()),
-        ("LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS", LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS.len()),
         ("LOOP_VALUE_EXIT_FAULT_DEMOS", LOOP_VALUE_EXIT_FAULT_DEMOS.len()),
         ("LOOP_VALUE_EXIT_FREE_FAULT_DEMOS", LOOP_VALUE_EXIT_FREE_FAULT_DEMOS.len()),
     ]);
@@ -4511,8 +4492,8 @@ fn example_demos_stay_synced_with_every_copy() {
 }
 
 /// Programs written in the rxC front-end: a `for` that `continue`s, `k--` then `k++` across zero,
-/// a `for (;;)` left by `break`, mutual recursion, and `&&`, `||`, `!`, `/` and `%` at their C
-/// precedences. Copied into `redextape-native`'s oracles and kept equal by
+/// a `for (;;)` left by `break`, mutual recursion, `&&`, `||`, `!`, `/` and `%` at their C
+/// precedences, and a `return` from inside two loops. Copied into `redextape-native`'s oracles and kept equal by
 /// `c_demos_stay_synced_with_every_copy`.
 const C_DEMOS: &[&str] = &[
     "nat main() { nat s = 0; for (nat i = 0; i < 6; i++) { if (i == 2) continue; s += i; } return s; }",
@@ -4522,15 +4503,9 @@ const C_DEMOS: &[&str] = &[
      bool even(nat n) { if (n == 0) return true; return odd(n - 1); } bool main() { return even(7); }",
     "nat main() { nat a = 17; bool b = a % 5 == 2 && !(a / 5 < 3) || false; \
      if (b) return a / 5 * 10 + a % 5; return 0; }",
+    "nat pair(nat n) { for (nat i = 0; i < n; i++) { for (nat j = 0; j < n; j++) { \
+     if (i * j == 2) return i * 10 + j; } } return 0; } nat main() { return pair(3); }",
 ];
-
-/// An rxC program λ cannot finish under `MAX_REDUCTION_STEPS`: an inner loop that reads the outer
-/// loop's mutable counter and returns from inside both. The redextape `while` loops it lowers to cost λ
-/// the same, so it is the λ backend's limit and not the front-end's; the reference and every TM leg
-/// run it.
-const C_LAMBDA_CAPPED_DEMOS: &[&str] = &["nat pair(nat n) { for (nat i = 0; i < n; i++) { \
-     for (nat j = 0; j < n; j++) { if (i * j == 2) return i * 10 + j; } } return 0; } \
-     nat main() { return pair(3); }"];
 
 /// An rxC program that takes the head of an empty list: the reference faults, and λ and every TM leg
 /// run to their caps.
@@ -4576,12 +4551,11 @@ const C_STRUCT_FAULT_DEMOS: &[&str] = &["struct bag { list<nat> xs; }; \
 
 #[test]
 fn the_c_demos_run_to_their_values() {
-    let want = [Value::Nat(13), Value::Nat(1), Value::Nat(3), Value::Bool(false), Value::Nat(32)];
+    let want = [Value::Nat(13), Value::Nat(1), Value::Nat(3), Value::Bool(false), Value::Nat(32), Value::Nat(12)];
     assert_eq!(C_DEMOS.len(), want.len());
     for (src, want) in C_DEMOS.iter().zip(want) {
         assert_eq!(run_in(Language::C, src).ok(), Some(want), "{src}");
     }
-    assert_eq!(run_in(Language::C, C_LAMBDA_CAPPED_DEMOS[0]).ok(), Some(Value::Nat(12)));
 }
 
 #[test]
@@ -4709,16 +4683,6 @@ fn c_for_first_turn_uses_the_reachable_branch_of_a_literal_if() {
 }
 
 #[test]
-fn the_tm_legs_run_the_c_demo_lambda_cannot_finish() {
-    for src in C_LAMBDA_CAPPED_DEMOS {
-        let reference = run_in(Language::C, src);
-        let core = desugar(&parsed(Language::C, src, &reference));
-        assert!(matches!(run_lambda(&core, MAX_REDUCTION_STEPS), LambdaRun::HitCap), "λ finished {src}");
-        assert_tm_legs_agree_in(Language::C, src);
-    }
-}
-
-#[test]
 fn three_way_c_faults_diverge_on_all_backends() {
     for src in C_FAULT_DEMOS {
         assert_three_way_diverges_in(Language::C, src);
@@ -4768,7 +4732,6 @@ fn three_way_oracle_on_the_c_examples() {
 fn c_demos_stay_synced_with_every_copy() {
     assert_demos_stay_synced(&[
         ("C_DEMOS", C_DEMOS.len()),
-        ("C_LAMBDA_CAPPED_DEMOS", C_LAMBDA_CAPPED_DEMOS.len()),
         ("C_FAULT_DEMOS", C_FAULT_DEMOS.len()),
         ("C_DISCARDED_STEP_FAULT_DEMOS", C_DISCARDED_STEP_FAULT_DEMOS.len()),
         ("C_FOR_INITIALIZER_FAULT_DEMOS", C_FOR_INITIALIZER_FAULT_DEMOS.len()),
@@ -6023,7 +5986,6 @@ const SWEPT: &[(&str, &[&str], Read)] = &[
     ("LOOP_VALUE_EXIT_FAULT_DEMOS", LOOP_VALUE_EXIT_FAULT_DEMOS, Read::Rxt),
     ("LOOP_VALUE_EXIT_FREE_FAULT_DEMOS", LOOP_VALUE_EXIT_FREE_FAULT_DEMOS, Read::Rxt),
     ("LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS", LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS, Read::Rxt),
-    ("LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS", LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS, Read::Rxt),
     ("TYPE_ANNOTATION_DEMOS", TYPE_ANNOTATION_DEMOS, Read::Rxt),
     ("TYPE_ANNOTATION_FAULT_DEMOS", TYPE_ANNOTATION_FAULT_DEMOS, Read::Rxt),
     ("TYPE_ALIAS_DEMOS", TYPE_ALIAS_DEMOS, Read::Rxt),
@@ -6066,7 +6028,6 @@ const SWEPT: &[(&str, &[&str], Read)] = &[
     ("LET_ELSE_FAULT_DEMOS", LET_ELSE_FAULT_DEMOS, Read::Rxt),
     ("EXAMPLE_DEMOS", EXAMPLE_DEMOS, Read::RxtStem),
     ("C_DEMOS", C_DEMOS, Read::C),
-    ("C_LAMBDA_CAPPED_DEMOS", C_LAMBDA_CAPPED_DEMOS, Read::C),
     ("C_FAULT_DEMOS", C_FAULT_DEMOS, Read::C),
     ("C_DISCARDED_STEP_FAULT_DEMOS", C_DISCARDED_STEP_FAULT_DEMOS, Read::C),
     ("C_FOR_INITIALIZER_FAULT_DEMOS", C_FOR_INITIALIZER_FAULT_DEMOS, Read::C),
@@ -6112,6 +6073,7 @@ const SWEPT: &[(&str, &[&str], Read)] = &[
     ("STRING_METHOD_LETTER_DEMOS", STRING_METHOD_LETTER_DEMOS, Read::Rxt),
     ("STRING_METHOD_LAMBDA_CAPPED_DEMOS", STRING_METHOD_LAMBDA_CAPPED_DEMOS, Read::Rxt),
     ("STRING_METHOD_UNARY_CAPPED_DEMOS", STRING_METHOD_UNARY_CAPPED_DEMOS, Read::Rxt),
+    ("LAMBDA_LOOP_DEMOS", LAMBDA_LOOP_DEMOS, Read::Rxt),
     ("ML_EVERYDAY_DEMOS", ML_EVERYDAY_DEMOS, Read::Ml),
     ("ML_EVERYDAY_UNARY_STOPS", ML_EVERYDAY_UNARY_STOPS, Read::Ml),
     ("ML_EVERYDAY_FAULT_DEMOS", ML_EVERYDAY_FAULT_DEMOS, Read::Ml),
@@ -6240,8 +6202,8 @@ const UNARY_TWINS: &[(&str, usize, Language, &str)] = &[
          (f(2), f(9))",
     ),
     (
-        "LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS",
-        1,
+        "LOOP_VALUE_EXIT_DEMOS",
+        28,
         Language::Redextape,
         "fn f(x: Nat) -> Nat { let mut i: Nat = 0; while (if i == x { return 50 + i } else { i < 10 }) { i += 1; } i } \
          (f(3), f(20))",
@@ -8153,8 +8115,8 @@ fn named_equality_demos_stay_synced_with_every_copy() {
     ]);
 }
 
-/// The library's `Option` and the list methods that answer one or walk with loops: `take`, `skip`,
-/// `concat` and `sort`; `get`, `first`, `last` and `find`; `any`, `all` and `find` stopping at the item
+/// The library's `Option` and the list methods that answer one or walk with loops: `take`, `skip`, `sort` and
+/// `concat`, of sixteen items too; `get`, `first`, `last` and `find`; `any`, `all` and `find` stopping at the item
 /// that decides, before a division by zero; the `Option` methods; an annotation, a variant as a function
 /// and `any` standing in for `contains`; a program's own `Option`, of the library's shape, of another
 /// shape (the methods that do not mention it still work) and as a `struct`; and programs whose own
@@ -8183,12 +8145,12 @@ const OPTION_DEMOS: &[&str] = &[
     "fn first(x) { x + 10 } fn skip(a) { a } fn reverse(x) { x } [4, 5, 6].get(1)",
     "fn insert(a, b) { 0 } ([3, 1, 2].sort(), insert(1, 2))",
     "Option::Some(1) == Option::None",
+    "[[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16]].concat()",
 ];
 
-/// λ stops at `MAX_REDUCTION_STEPS` on eight items of `sort` and sixteen of `concat`; the reference, every
-/// TM leg and the rxm interpreter finish.
-const OPTION_LAMBDA_CAPPED_DEMOS: &[&str] =
-    &["[1, 2, 3, 4, 5, 6, 7, 8].sort()", "[[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16]].concat()"];
+/// λ stops at `MAX_REDUCTION_STEPS` on eight items of `sort`; the reference, every TM leg and the rxm
+/// interpreter finish.
+const OPTION_LAMBDA_CAPPED_DEMOS: &[&str] = &["[1, 2, 3, 4, 5, 6, 7, 8].sort()"];
 
 /// A closure that calls `any` with a closure of its own, passed to `map`: the call graph through `map`'s and
 /// `any`'s dispatchers is a cycle, which `defunc` emits as one binding group, so every leg gives `[false, true]`.
@@ -8248,6 +8210,36 @@ fn option_demos_stay_synced_with_every_copy() {
         ("OPTION_NESTED_CLOSURE_DEMOS", OPTION_NESTED_CLOSURE_DEMOS.len()),
         ("OPTION_FAULT_DEMOS", OPTION_FAULT_DEMOS.len()),
     ]);
+}
+
+/// Loops with nothing to fault in them, sixteen turns each, whose body tests what an earlier turn set: `..=`'s
+/// check for a next turn, a `continue`, a `while let` and a `let … else` that leaves the turn. λ runs each turn
+/// once and finishes with every other leg; running the earlier turns again at each read of them would stop it at
+/// `MAX_REDUCTION_STEPS`.
+/// `redextape-native/tests/native_oracle.rs` and `llvm_oracle.rs` copy this list; see
+/// `lambda_loop_demos_stay_synced_with_every_copy`.
+const LAMBDA_LOOP_DEMOS: &[&str] = &[
+    "fn count(n: Nat) -> Nat { let mut t: Nat = 0; for i in 1..=n { t = t + 1; } t } count(16)",
+    "let mut s: Nat = 0; for i in 0..16 { if i == 1 { continue; } s += 1; } s",
+    "let mut xs: List<Nat> = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]; let mut s: Nat = 0; \
+     while let [h, t @ ..] = xs { xs = t; s += h; } s",
+    "let mut s: Nat = 0; for i in 0..16 { let 1..=30 = i else { continue; }; s += 1; } s",
+    "let mut s: Nat = 0; for i in 0..16 { let n @ 1..=30 = s else { s = 1; continue; }; s = n + 1; } s",
+];
+
+#[test]
+fn three_way_oracle_on_loops_that_reread_a_turn() {
+    let want = [16, 15, 16, 15, 16].map(Value::Nat);
+    assert_eq!(LAMBDA_LOOP_DEMOS.len(), want.len());
+    for (src, want) in LAMBDA_LOOP_DEMOS.iter().zip(want) {
+        assert_eq!(run(src).ok(), Some(want), "{src}");
+        assert_three_way(src);
+    }
+}
+
+#[test]
+fn lambda_loop_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[("LAMBDA_LOOP_DEMOS", LAMBDA_LOOP_DEMOS.len())]);
 }
 
 /// `flat_map`, `enumerate`, `sort_by` and `contains`, `min` and `max`, and `Option`'s `map`: sixteen items
@@ -8361,8 +8353,7 @@ const STRING_METHOD_DEMOS: &[&str] = &[
     "let mut n = 0; 'parts: for p in \"1,,2\".split(',') { for c in chars(p) { if c == '2' { break 'parts; } n += 1; } if p.starts_with(\"1\") { continue 'parts; } n += 5; } n",
 ];
 
-/// The string methods on letters, which overflow unary's field: every other leg runs them. λ finishes each
-/// only as the library writes its loops, so a slip there stops here at λ's cap.
+/// The string methods on letters, which overflow unary's field: every other leg runs them, λ within its cap.
 const STRING_METHOD_LETTER_DEMOS: &[&str] = &[
     "\"a,,b,\".split(',')",
     "\"one two three\".split(' ')",

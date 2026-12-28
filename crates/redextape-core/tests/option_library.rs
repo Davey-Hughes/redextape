@@ -67,6 +67,10 @@ const VALUES: &[(&str, &str)] = &[
     ("fn first(x) { x + 10 } fn skip(a) { a } fn reverse(x) { x } [4, 5, 6].get(1)", "Some(5)"),
     ("fn insert(a, b) { 0 } ([3, 1, 2].sort(), insert(1, 2))", "([1, 2, 3], 0)"),
     ("Option::Some(1) == Option::None", "false"),
+    (
+        "[[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16]].concat()",
+        "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]",
+    ),
 ];
 
 #[test]

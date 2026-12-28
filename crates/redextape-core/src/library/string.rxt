@@ -84,8 +84,7 @@ fn split(s: String, c: Char) -> List<String> {
         rest = cons(head(left), rest);
         left = tail(left);
     }
-    // `rest` is backwards, so each piece is built from its last character. An assignment inside an `if`
-    // statement would make λ run the earlier turns again at each read.
+    // `rest` is backwards, so each piece is built from its last character.
     let mut so_far = nil;
     let mut out = nil;
     while !is_empty(rest) {

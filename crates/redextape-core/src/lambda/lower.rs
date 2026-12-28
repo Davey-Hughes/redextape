@@ -2,12 +2,14 @@
 //! for `let mut`/`while`. Lowering is syntax-directed and total (returns `LowerError`, never panics).
 
 use std::cell::OnceCell;
+use std::collections::HashSet;
 
 use crate::core::{Core, NodeId};
 use crate::diagnostic::source_name;
 use crate::lambda::encode;
 use crate::lambda::force::forcer;
 use crate::lambda::reduce::{MAX_TERM_DEPTH, depth_exceeds};
+use crate::lambda::stores::{Calls, worked_out};
 use crate::lambda::term::{Dir, LambdaTerm, Path, abs, app, app_owned, shift, var};
 use std::sync::Arc;
 
@@ -198,29 +200,43 @@ fn update(store: &LambdaTerm, i: usize, new: LambdaTerm, selectors: &Selectors) 
 /// assigns would sit one projection deeper after every statement, and a loop would nest it past
 /// `MAX_TERM_DEPTH`.
 fn on_slots(new: Option<(usize, &LambdaTerm)>, next: Option<LambdaTerm>, k: usize) -> LambdaTerm {
+    let store = rebuilt(new, k, 0);
+    let body = match next {
+        Some(next) => app(next, store),
+        None => store,
+    };
+    under_slots(body, k)
+}
+
+/// `\v0 … \v(k-1). \next. next (\sel. sel v0 … v(k-1))`: `on_slots` with what follows as an argument of its
+/// own, `store (hand_on new k) next`. `next` then stands outside the `k` binders, so the rest of a block nests
+/// 2 levels down for a store that is worked out, as it does for one that is not, and not `k + 3`.
+fn hand_on(new: Option<(usize, &LambdaTerm)>, k: usize) -> LambdaTerm {
+    under_slots(abs("next", app(var(0), rebuilt(new, k, 1))), k)
+}
+
+/// The store of the `k` slots that `under_slots` binds, `inner` binders further in. `new` is `on_slots`'s.
+fn rebuilt(new: Option<(usize, &LambdaTerm)>, k: usize, inner: u32) -> LambdaTerm {
     // `k` is bounded as `selector`'s is.
     #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
     let slots: Vec<LambdaTerm> = (0..k as u32)
         .map(|j| match new {
-            Some((i, value)) if i == j as usize => shift(k as i64, 0, value),
-            _ => var(k as u32 - 1 - j),
+            Some((i, value)) if i == j as usize => shift(k as i64 + i64::from(inner), 0, value),
+            _ => var(k as u32 - 1 - j + inner),
         })
         .collect();
-    let store = store_of(&slots);
-    let mut body = match next {
-        Some(next) => app(next, store),
-        None => store,
-    };
-    for _ in 0..k {
-        body = abs(SLOT, body);
-    }
-    body
+    store_of(&slots)
+}
+
+/// `\v0 … \v(k-1). body`.
+fn under_slots(body: LambdaTerm, k: usize) -> LambdaTerm {
+    (0..k).fold(body, |body, _| abs(SLOT, body))
 }
 
 /// Refuses a value a store would have to `shift` through more levels than the reducer steps
 /// (`MAX_TERM_DEPTH`). `shift` recurses once per level and lowering bounds only Core's nesting, not the
-/// term's: each statement of a region that may fault nests the rest of it `k + 3` levels down. A closed
-/// value is handed back unwalked, so it is left for the reducer to decline.
+/// term's: in a region that may fault each statement nests the rest `k + 3` levels down. A closed value is
+/// handed back unwalked, so it is left for the reducer to decline.
 fn refuse_unshiftable(value: &LambdaTerm, node: NodeId) -> Result<(), LowerError> {
     if value.maxfree() == 0 || !depth_exceeds(value, MAX_TERM_DEPTH) {
         return Ok(());
@@ -250,10 +266,16 @@ struct StoreCtx {
     /// Whether running the region may fault: it holds a `Demand` or a `Fail`. Every store in it is then
     /// worked out to its slots (`on_slots`) before what follows gets it. That runs the statement that built
     /// the store though nothing after it reads a slot, and runs it once: handed on as it is, each read
-    /// would run it again, and in a loop each turn's reads would run every turn before it. A region with
-    /// neither leaves its stores to the reads, which lose nothing by never working one out. An `if` statement
-    /// is a `Demand` whether or not it can fault, so a region holding one counts as one that may.
+    /// would run it again, and in a loop each turn's reads would run every turn before it. In a region with
+    /// neither, `worked` says which stores are. An `if` statement that cannot leave its block is a `Demand`
+    /// whether or not it can fault, so a region holding one counts as one that may.
     may_fault: bool,
+    /// In a region that cannot fault, the statements that work a store out all the same (`stores.rs`): a loop
+    /// the one each turn leaves, a `Seq` the one its first statement leaves, and a `let mut` or an assignment
+    /// the one it changes, whose other slots it then hands on as they stand. Each such store is certain to be
+    /// read. Every other store here is left to its reads, since one that nothing reads must not run, and so
+    /// is the value a `let mut` or an assignment puts in its slot.
+    worked: HashSet<NodeId>,
 }
 
 impl StoreCtx {
@@ -263,6 +285,10 @@ impl StoreCtx {
     fn k(&self) -> usize {
         self.vars.len()
     }
+    /// Whether the statement at `id` works a store out to its slots, as `worked` says for each kind.
+    fn works_out(&self, id: NodeId) -> bool {
+        self.may_fault || self.worked.contains(&id)
+    }
     /// The context a `fn` statement's continuation lowers under: the same slots, judged already.
     fn continuation(&self) -> StoreCtx {
         StoreCtx {
@@ -270,6 +296,7 @@ impl StoreCtx {
             selectors: Selectors(self.selectors.0.clone()),
             in_fn_continuation: true,
             may_fault: self.may_fault,
+            worked: HashSet::new(),
         }
     }
 }
@@ -291,6 +318,8 @@ enum Pos {
 #[derive(Default)]
 struct Origins {
     pairs: Vec<(NodeId, Path)>,
+    /// The whole program's calls, carried to each region's `StoreCtx::worked`.
+    calls: Calls,
 }
 
 impl Origins {
@@ -370,7 +399,7 @@ pub fn lower_mapped(core: &Core) -> Result<(LambdaTerm, Vec<(NodeId, Path)>), Lo
     let core = renamed.as_ref().unwrap_or(core);
     check_closures(core, &[])?;
     let mut scope: Vec<String> = Vec::new();
-    let mut origins = Origins::default();
+    let mut origins = Origins { calls: Calls::of(core), ..Origins::default() };
     let term = lower_expr(core, &mut scope, None, &mut origins)?;
     for (_, p) in &mut origins.pairs {
         p.reverse();
@@ -821,7 +850,9 @@ fn lower_region(node: &Core, scope: &mut Vec<String>, origins: &mut Origins) -> 
     }
     let initial_store = store_of(&slots);
 
-    let ctx = StoreCtx { vars, selectors: Selectors::new(k), in_fn_continuation: false, may_fault: may_fault(node) };
+    let may_fault = may_fault(node);
+    let worked = if may_fault { HashSet::new() } else { worked_out(node, &origins.calls) };
+    let ctx = StoreCtx { vars, selectors: Selectors::new(k), in_fn_continuation: false, may_fault, worked };
     scope.push(STORE.to_string());
     let mb = origins.mark();
     let body = lower_region_body(node, scope, &ctx, Pos::Value, origins);
@@ -904,6 +935,24 @@ fn lower_region_body(
                 let rest = app(store, on_slots(Some((i, &var(0))), Some(cont), k));
                 return Ok(app_owned(lv, abs(DEMANDED, rest), *id));
             }
+            // `$store (\v0 … \v(k-1). \next. next (\sel. sel v0 … v … v(k-1))) (\$store. cont)`.
+            if ctx.works_out(*id) {
+                let k = ctx.k();
+                wrap_into_slot(origins, mv, i, k);
+                origins.wrap(mv, Dir::AppR);
+                origins.wrap_n(mv, Dir::AbsBody, k + 1);
+                origins.wrap(mv, Dir::AppR);
+                origins.wrap(mv, Dir::AppL);
+                let handed_on = app(cur_store(scope)?, hand_on(Some((i, &lv)), k));
+                scope.push(STORE.to_string());
+                let mc = origins.mark();
+                let cont = lower_region_body(body, scope, ctx, pos, origins);
+                scope.pop();
+                let cont = cont?;
+                origins.wrap(mc, Dir::AbsBody);
+                origins.wrap(mc, Dir::AppR);
+                return Ok(app_owned(handed_on, abs(STORE, cont), *id));
+            }
             let new_store = update(&cur_store(scope)?, i, lv, &ctx.selectors);
             wrap_into_slot(origins, mv, i, ctx.k());
             origins.wrap(mv, Dir::AppR); // the rebuilt store is the argument
@@ -944,8 +993,8 @@ fn lower_region_body(
             Ok(encode::diverge())
         }
         // Thread the store: run `first` for its effect on the store, then continue with `then`. Where the
-        // region may fault, `then` waits for the store `first` leaves:
-        // `first_store (\v0 … \v(k-1). (\$store. cont) (\sel. sel v0 … v(k-1)))`.
+        // store `first` leaves is worked out, `then` waits for it. In a region that may fault it does so under
+        // the slots: `first_store (\v0 … \v(k-1). (\$store. cont) (\sel. sel v0 … v(k-1)))`.
         Core::Seq(id, first, then) if ctx.may_fault => {
             origins.at_root(*id);
             let mf = origins.mark();
@@ -964,6 +1013,21 @@ fn lower_region_body(
             origins.wrap_n(mc, Dir::AbsBody, k);
             origins.wrap(mc, Dir::AppR);
             Ok(app_owned(first_store, on_slots(None, Some(abs(STORE, cont)), k), *id))
+        }
+        // `first_store (\v0 … \v(k-1). \next. next (\sel. sel v0 … v(k-1))) (\$store. cont)`.
+        Core::Seq(id, first, then) if ctx.works_out(*id) => {
+            origins.at_root(*id);
+            let mf = origins.mark();
+            let first_store = lower_region_body(first, scope, ctx, Pos::Store, origins)?;
+            origins.wrap_n(mf, Dir::AppL, 2);
+            scope.push(STORE.to_string());
+            let mc = origins.mark();
+            let cont = lower_region_body(then, scope, ctx, pos, origins);
+            scope.pop();
+            let cont = cont?;
+            origins.wrap(mc, Dir::AbsBody);
+            origins.wrap(mc, Dir::AppR);
+            Ok(app_owned(app(first_store, hand_on(None, ctx.k())), abs(STORE, cont), *id))
         }
         Core::Seq(id, first, then) => {
             origins.at_root(*id);
@@ -1006,7 +1070,7 @@ fn lower_region_body(
                 return Ok(encode::church(0));
             }
             refuse_unshiftable(&lv, *id)?;
-            if ctx.may_fault {
+            if ctx.works_out(*id) {
                 wrap_into_slot(origins, mv, i, k);
                 origins.wrap_n(mv, Dir::AbsBody, k);
                 origins.wrap(mv, Dir::AppR);
@@ -1217,9 +1281,10 @@ fn in_position(store: LambdaTerm, pos: Pos) -> LambdaTerm {
 }
 
 /// `fix (\loop. \s. (cond@s) (loop (body@s)) s) store` — the Scott bool `cond@s` selects
-/// `loop (body@s)` (continue with the updated store) when true, else `s` (the final store). Where the
-/// region may fault, the next turn waits for the store the body leaves:
-/// `(body@s) (\v0 … \v(k-1). loop (\sel. sel v0 … v(k-1)))` in place of `loop (body@s)`.
+/// `loop (body@s)` (continue with the updated store) when true, else `s` (the final store). Where a turn's
+/// store is worked out (`StoreCtx::works_out`), the next turn waits for the store the body leaves:
+/// `(body@s) (\v0 … \v(k-1). loop (\sel. sel v0 … v(k-1)))` in place of `loop (body@s)`. `loop` is one
+/// variable, which nests nothing under the slots, so `hand_on` would only add a step to each turn.
 fn build_while(
     id: NodeId,
     cond: &Core,
@@ -1229,6 +1294,7 @@ fn build_while(
     origins: &mut Origins,
 ) -> Result<LambdaTerm, LowerError> {
     let s_init = cur_store(scope)?;
+    let worked = ctx.works_out(id);
     scope.push(LOOP.to_string());
     scope.push(STORE.to_string());
     // `\loop. \s.` sits at `AppL, AppR` of `(fix g) s_init`; inside its body `iter`, the condition is
@@ -1243,7 +1309,7 @@ fn build_while(
     origins.wrap(mcond, Dir::AppL);
     let mbody = origins.mark();
     let body_store = lower_region_body(body, scope, ctx, Pos::Store, origins);
-    origins.wrap(mbody, if ctx.may_fault { Dir::AppL } else { Dir::AppR });
+    origins.wrap(mbody, if worked { Dir::AppL } else { Dir::AppR });
     origins.wrap(mbody, Dir::AppR);
     origins.wrap(mbody, Dir::AppL);
     origins.wrap_n(mbody, Dir::AbsBody, 2);
@@ -1256,7 +1322,7 @@ fn build_while(
     scope.pop();
     let (loop_var, body_store) = (loop_var?, body_store?);
     let k = ctx.k();
-    let next = if ctx.may_fault {
+    let next = if worked {
         // `loop` is used under the slot binders; `k` is bounded as `selector`'s is.
         #[allow(clippy::cast_possible_wrap)]
         let loop_var = shift(k as i64, 0, &loop_var);
@@ -1522,7 +1588,7 @@ fn rename_shadowing_let_muts(core: &Core) -> Option<Core> {
 
 /// A name `resolve` falls back to the prelude for: bound around every program, so a `let mut` of it
 /// shadows a binding.
-fn a_prelude_name(name: &str) -> bool {
+pub(super) fn a_prelude_name(name: &str) -> bool {
     resolve(name, &[]).is_some()
 }
 
@@ -1686,7 +1752,7 @@ fn check_closures(body: &Core, params: &[String]) -> Result<(), LowerError> {
 
 /// The first mention in `c`, in source order, of a name `target` picks that neither `bound` nor a
 /// binder inside `c` captures: a `Var`, or an `Assign` by its target.
-fn first_free_mention<'a>(
+pub(super) fn first_free_mention<'a>(
     c: &'a Core,
     bound: &mut Vec<&'a str>,
     target: &dyn Fn(&str) -> bool,

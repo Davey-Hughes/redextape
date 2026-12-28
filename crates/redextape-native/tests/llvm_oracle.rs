@@ -831,6 +831,8 @@ const LOOP_VALUE_EXIT_DEMOS: &[&str] = &[
     "struct Point { x: Nat, y: Nat } let mut s = 0; for Point { x, y } in [Point { x: 0, y: 9 }, Point { x: 2, y: 5 }] { let v = if x == 0 { continue } else { y }; s += v; } s",
     "struct Point { x: Nat, y: Nat } fn f(c: Bool, p: Point) -> Nat { let Point { x, y } = if c { return 0 } else { p }; x * 10 + y } (f(true, Point { x: 1, y: 2 }), f(false, Point { x: 3, y: 4 }))",
     "struct Point { x: Nat, y: Nat } fn f(c: Bool, ps: List<Point>) -> Nat { let mut s = 0; for Point { x, y } in (if c { return 9 } else { ps }) { s += x * y; } s } (f(true, [Point { x: 1, y: 2 }]), f(false, [Point { x: 1, y: 2 }, Point { x: 3, y: 1 }]))",
+    "let mut sum = 0; for i in 0..6 { let v = if i % 2 == 0 { continue } else { i }; sum += v; } sum",
+    "fn f(x) { let mut i = 0; while (if i == x { return 50 + i } else { i < 10 }) { i += 1; } i } (f(3), f(20))",
 ];
 
 /// A copy of `three_way_oracle.rs`'s `LOOP_VALUE_EXIT_WIDE_DEMOS`. Only the unary TM refuses it, so both
@@ -844,13 +846,6 @@ const LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS: &[&str] = &[
     "fn f(xs: List<Nat>) { let mut i = 0; loop { if i == xs.len() { return 0; } let v = match xs.get(i) { Option::Some(n) => n, Option::None => return 0 }; if v > 5 { break v } i += 1; } } (f([1, 8, 2]), f([1, 2]))",
 ];
 
-/// A copy of `three_way_oracle.rs`'s `LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS`. Only λ caps them, so both
-/// native backends run them.
-const LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS: &[&str] = &[
-    "let mut sum = 0; for i in 0..6 { let v = if i % 2 == 0 { continue } else { i }; sum += v; } sum",
-    "fn f(x) { let mut i = 0; while (if i == x { return 50 + i } else { i < 10 }) { i += 1; } i } (f(3), f(20))",
-];
-
 /// A copy of `three_way_oracle.rs`'s `LOOP_VALUE_EXIT_FAULT_DEMOS`; `llvm_faults_and_caps_match` compares
 /// its text.
 const LOOP_VALUE_EXIT_FAULT_DEMOS: &[&str] = &["fn f() { let _ = head([]) + (return 7); 0 } f()"];
@@ -861,11 +856,7 @@ const LOOP_VALUE_EXIT_FREE_FAULT_DEMOS: &[&str] = &["fn k(a: Nat) -> Bool { true
 
 #[test]
 fn reference_cranelift_llvm_agree_on_loops_and_value_exits() {
-    for src in LOOP_VALUE_EXIT_DEMOS
-        .iter()
-        .chain(LOOP_VALUE_EXIT_WIDE_DEMOS)
-        .chain(LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS)
-        .chain(LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS)
+    for src in LOOP_VALUE_EXIT_DEMOS.iter().chain(LOOP_VALUE_EXIT_WIDE_DEMOS).chain(LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS)
     {
         assert_cross_backend_agree(src);
     }
@@ -1367,9 +1358,8 @@ fn reference_cranelift_llvm_agree_on_records() {
     }
 }
 
-/// Programs written in the rxC front-end. Copies of `redextape-core`'s `three_way_oracle.rs`
-/// `C_DEMOS` and `C_LAMBDA_CAPPED_DEMOS`, kept equal to them by that file's
-/// `c_demos_stay_synced_with_every_copy`. This oracle has no λ leg, so the two run alike here.
+/// Programs written in the rxC front-end. A copy of `redextape-core`'s `three_way_oracle.rs`
+/// `C_DEMOS`, kept equal to it by that file's `c_demos_stay_synced_with_every_copy`.
 const C_DEMOS: &[&str] = &[
     "nat main() { nat s = 0; for (nat i = 0; i < 6; i++) { if (i == 2) continue; s += i; } return s; }",
     "nat main() { nat k = 0; k--; k++; return k; }",
@@ -1378,11 +1368,9 @@ const C_DEMOS: &[&str] = &[
      bool even(nat n) { if (n == 0) return true; return odd(n - 1); } bool main() { return even(7); }",
     "nat main() { nat a = 17; bool b = a % 5 == 2 && !(a / 5 < 3) || false; \
      if (b) return a / 5 * 10 + a % 5; return 0; }",
+    "nat pair(nat n) { for (nat i = 0; i < n; i++) { for (nat j = 0; j < n; j++) { \
+     if (i * j == 2) return i * 10 + j; } } return 0; } nat main() { return pair(3); }",
 ];
-
-const C_LAMBDA_CAPPED_DEMOS: &[&str] = &["nat pair(nat n) { for (nat i = 0; i < n; i++) { \
-     for (nat j = 0; j < n; j++) { if (i * j == 2) return i * 10 + j; } } return 0; } \
-     nat main() { return pair(3); }"];
 
 /// A copy of `three_way_oracle.rs`'s `C_FAULT_DEMOS`, kept equal to it the same way.
 const C_FAULT_DEMOS: &[&str] = &["nat main() { list<nat> xs = {}; return head(xs); }"];
@@ -1407,7 +1395,7 @@ const C_FOR_ASSIGNMENT_STEP_FAULT_DEMOS: &[&str] = &[
 
 #[test]
 fn reference_cranelift_llvm_agree_on_the_c_demos() {
-    for src in C_DEMOS.iter().chain(C_LAMBDA_CAPPED_DEMOS) {
+    for src in C_DEMOS {
         assert_cross_backend_agree_in(Language::C, src);
     }
 }
@@ -2177,7 +2165,6 @@ const OPTIMIZED: &[(&str, &[&str], Read)] = &[
     ("LOOP_VALUE_EXIT_DEMOS", LOOP_VALUE_EXIT_DEMOS, Read::Rxt),
     ("LOOP_VALUE_EXIT_WIDE_DEMOS", LOOP_VALUE_EXIT_WIDE_DEMOS, Read::Rxt),
     ("LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS", LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS, Read::Rxt),
-    ("LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS", LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS, Read::Rxt),
     ("LOOP_VALUE_EXIT_FAULT_DEMOS", LOOP_VALUE_EXIT_FAULT_DEMOS, Read::Rxt),
     ("LOOP_VALUE_EXIT_FREE_FAULT_DEMOS", LOOP_VALUE_EXIT_FREE_FAULT_DEMOS, Read::Rxt),
     ("LOOP_SUGAR_DEMOS", LOOP_SUGAR_DEMOS, Read::Rxt),
@@ -2215,7 +2202,6 @@ const OPTIMIZED: &[(&str, &[&str], Read)] = &[
     ("RECORD_DEMOS", RECORD_DEMOS, Read::Rxt),
     ("RECORD_FAULT_DEMOS", RECORD_FAULT_DEMOS, Read::Rxt),
     ("C_DEMOS", C_DEMOS, Read::C),
-    ("C_LAMBDA_CAPPED_DEMOS", C_LAMBDA_CAPPED_DEMOS, Read::C),
     ("C_FAULT_DEMOS", C_FAULT_DEMOS, Read::C),
     ("C_DISCARDED_STEP_FAULT_DEMOS", C_DISCARDED_STEP_FAULT_DEMOS, Read::C),
     ("C_FOR_INITIALIZER_FAULT_DEMOS", C_FOR_INITIALIZER_FAULT_DEMOS, Read::C),
@@ -2260,6 +2246,7 @@ const OPTIMIZED: &[(&str, &[&str], Read)] = &[
     ("STRING_METHOD_LETTER_DEMOS", STRING_METHOD_LETTER_DEMOS, Read::Rxt),
     ("STRING_METHOD_LAMBDA_CAPPED_DEMOS", STRING_METHOD_LAMBDA_CAPPED_DEMOS, Read::Rxt),
     ("STRING_METHOD_UNARY_CAPPED_DEMOS", STRING_METHOD_UNARY_CAPPED_DEMOS, Read::Rxt),
+    ("LAMBDA_LOOP_DEMOS", LAMBDA_LOOP_DEMOS, Read::Rxt),
     ("ML_EVERYDAY_DEMOS", ML_EVERYDAY_DEMOS, Read::Ml),
     ("ML_EVERYDAY_UNARY_STOPS", ML_EVERYDAY_UNARY_STOPS, Read::Ml),
     ("ML_EVERYDAY_FAULT_DEMOS", ML_EVERYDAY_FAULT_DEMOS, Read::Ml),
@@ -2639,8 +2626,8 @@ fn llvm_and_cranelift_fault_alike_on_named_equality() {
 
 /// The library's `Option` and the new list methods. Copies of `redextape-core`'s `three_way_oracle.rs`
 /// `OPTION_DEMOS`, `OPTION_LAMBDA_CAPPED_DEMOS`, `OPTION_NESTED_CLOSURE_DEMOS` and `OPTION_FAULT_DEMOS`, kept
-/// equal to them by that file's `option_demos_stay_synced_with_every_copy`. λ caps on the second list's
-/// `sort` (it finishes `concat`), which both codegens run, as they run the third.
+/// equal to them by that file's `option_demos_stay_synced_with_every_copy`. λ caps on the second
+/// list, which both codegens run, as they run the third.
 const OPTION_DEMOS: &[&str] = &[
     "([4, 5, 6].take(2), [4, 5].take(9), [4, 5].take(0))",
     "([4, 5, 6].skip(2), [4, 5].skip(9))",
@@ -2663,9 +2650,9 @@ const OPTION_DEMOS: &[&str] = &[
     "fn first(x) { x + 10 } fn skip(a) { a } fn reverse(x) { x } [4, 5, 6].get(1)",
     "fn insert(a, b) { 0 } ([3, 1, 2].sort(), insert(1, 2))",
     "Option::Some(1) == Option::None",
+    "[[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16]].concat()",
 ];
-const OPTION_LAMBDA_CAPPED_DEMOS: &[&str] =
-    &["[1, 2, 3, 4, 5, 6, 7, 8].sort()", "[[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16]].concat()"];
+const OPTION_LAMBDA_CAPPED_DEMOS: &[&str] = &["[1, 2, 3, 4, 5, 6, 7, 8].sort()"];
 const OPTION_NESTED_CLOSURE_DEMOS: &[&str] = &["[[1, 2], [3]].map(|xs| xs.any(|x| x > 2))"];
 const OPTION_FAULT_DEMOS: &[&str] = &["[1, 0].any(|x| 4 / x > 5)"];
 
@@ -2688,6 +2675,24 @@ fn cranelift_and_llvm_fault_on_an_option_fault_demo() {
             let llvm = run_native_with(&core, DEFAULT_CAPS, Codegen::Llvm { opt });
             assert!(matches!(&llvm, NativeRun::Fault(m) if *m == fault.message), "llvm {opt:?} `{src}`: {llvm:?}");
         }
+    }
+}
+
+/// Loops whose body tests what an earlier turn set. A copy of `redextape-core`'s `three_way_oracle.rs`
+/// `LAMBDA_LOOP_DEMOS`, kept equal to it by that file's `lambda_loop_demos_stay_synced_with_every_copy`.
+const LAMBDA_LOOP_DEMOS: &[&str] = &[
+    "fn count(n: Nat) -> Nat { let mut t: Nat = 0; for i in 1..=n { t = t + 1; } t } count(16)",
+    "let mut s: Nat = 0; for i in 0..16 { if i == 1 { continue; } s += 1; } s",
+    "let mut xs: List<Nat> = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]; let mut s: Nat = 0; \
+     while let [h, t @ ..] = xs { xs = t; s += h; } s",
+    "let mut s: Nat = 0; for i in 0..16 { let 1..=30 = i else { continue; }; s += 1; } s",
+    "let mut s: Nat = 0; for i in 0..16 { let n @ 1..=30 = s else { s = 1; continue; }; s = n + 1; } s",
+];
+
+#[test]
+fn reference_cranelift_llvm_agree_on_loops_that_reread_a_turn() {
+    for src in LAMBDA_LOOP_DEMOS {
+        assert_cross_backend_agree(src);
     }
 }
 

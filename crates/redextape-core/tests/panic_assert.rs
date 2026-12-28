@@ -14,7 +14,9 @@
 
 use redextape_core::core::Core;
 use redextape_core::desugar::desugar;
-use redextape_core::lambda::{LambdaRun, MAX_REDUCTION_STEPS, run_lambda};
+use redextape_core::interp::eval_with_budget;
+use redextape_core::lambda::{LambdaRun, MAX_REDUCTION_STEPS, decode_lambda_ty, run_lambda};
+use redextape_core::language::{Language, ParseFor};
 use redextape_core::parser::parse;
 use redextape_core::tm::symbolic::{RegTapes, SymbolicRun, run_symbolic};
 use redextape_core::tm::{
@@ -315,6 +317,154 @@ fn an_unread_endless_loop_is_pinned() {
     assert_eq!(redextape_core::lambda::decode(&nf, &Value::Int(0)), Some(Value::Int(3)));
     assert!(matches!(lambda("let mut x = 0; while true { x = head([1]); } 3"), LambdaRun::HitCap));
     assert!(matches!(lambda("let mut x = 0; while head([true]) { x = 1; } 3"), LambdaRun::HitCap));
+}
+
+/// Programs whose loops never end, or whose bound faults, though nothing certain to run reads what they set:
+/// λ's value, then the program. A store is worked out only where a read of it is certain, and each of these
+/// has one that a looser rule would take for that: a comparison or a product that never reads the operand; a
+/// `fn` that takes a value and drops it, or rebinds it; a closure, a parameter or a `fn` of the program's own
+/// that has the name of one that would read it; two parameters of one name, of which only the last is read; an
+/// assignment that replaces it, in a later loop included; and a loop's next test that may stop short of it,
+/// because an `&&` does or because the turn set the bound, itself a `let mut` or a parameter.
+const UNREAD_LOOPS: &[(Language, &str, &str)] = &[
+    (Language::Redextape, "false", "let mut x: Nat = 0; while true { x = 1; } x < 0 || x < 0"),
+    (
+        Language::Redextape,
+        "3",
+        "fn g(s: Nat) -> Nat { s + 1 } let g = |s: Nat| 3; let mut s: Nat = 0; while true { s = 1; } g(s)",
+    ),
+    (Language::Redextape, "3", "let mut x = 0; while true { x = 1; } 3"),
+    (Language::Redextape, "3", "let mut x: Nat = 0; for i in 0..3 { x = i; } while true { x = 1; } 3"),
+    (Language::Redextape, "0", "let mut x: Nat = 0; while true { x = 1; } 0 * x + 0 * x"),
+    (Language::Redextape, "3", "let mut x: Nat = 0; for i in 0..3 { while true { x = 1; } } 3"),
+    (
+        Language::Redextape,
+        "1",
+        "let mut p: Nat = 0; let mut x: Nat = 1; while p == 0 && x > 0 { while x > 0 { x = 1; } p = 1; } p",
+    ),
+    (Language::Redextape, "3", "let mut x: Nat = 0; while true { x = 1; } x = 3; x"),
+    (
+        Language::Redextape,
+        "true",
+        "fn is_empty(xs: List<Nat>) -> Bool { true } let mut xs: List<Nat> = [1]; while true { xs = [2]; } is_empty(xs) && is_empty(xs)",
+    ),
+    (
+        Language::Redextape,
+        "3",
+        "fn g(s: Nat) -> Nat { s + 1 } fn h(g: fn(Nat) -> Nat) -> Nat { let mut s: Nat = 0; while true { s = 1; } g(s) } h(|x: Nat| 3)",
+    ),
+    (
+        Language::Redextape,
+        "3",
+        "fn g(s: Nat) -> Nat { let s: Nat = 3; s } let mut s: Nat = 0; while true { s = 1; } g(s)",
+    ),
+    (
+        Language::C,
+        "3",
+        "nat main() { nat p = 0; nat q = 0; nat x = 0; for (; x < 3; x = 3) { while (p == 0) { p = 0; } if (p == 1) continue; q = 1; } return x; }",
+    ),
+    (Language::Redextape, "3", "fn f(n: Nat) -> Nat { let mut s: Nat = 0; for i in 0..n { s += i; } 3 } f(head([]))"),
+    (Language::Redextape, "3", "fn g(s: Nat) -> Nat { 3 } let mut s: Nat = 0; while true { s = 1; } g(s)"),
+    (Language::Redextape, "3", "let mut x: Nat = 0; 'a: while true { while true { x = 1; continue 'a; } } 3"),
+    (
+        Language::Redextape,
+        "0",
+        "let mut x: Nat = 0; 'a: while true { for i in 0..3 { if x > 1 { continue 'a; } x = i; } } 0 * x",
+    ),
+    (Language::Redextape, "3", "let mut x: Nat = 0; while true { let 1..=9 = x else { x = 1; continue; }; x = 2; } 3"),
+    (
+        Language::C,
+        "3",
+        "nat f(nat a, nat a) { return a; } nat main() { nat s = 0; while (true) { s = 1; } return f(s, 3); }",
+    ),
+    (Language::Redextape, "3", "fn f(_: Nat, _: Nat) -> Nat { _ } let mut s: Nat = 0; while true { s = 1; } f(s, 3)"),
+    (Language::Redextape, "4", "let mut x: Nat = 0; while true { x = 1; } for i in 0..3 { x = i; } x + x"),
+    (
+        Language::Redextape,
+        "0",
+        "let mut n: Nat = 1; let mut i: Nat = 0; let mut s: Nat = 0; while i < n { while s > 5 { s = 0; } s = s + 1; while true { i = 1; } n = 0; } n",
+    ),
+    (
+        Language::Redextape,
+        "0",
+        "let mut n: Nat = 1; let mut i: Nat = 0; let mut s: Nat = 0; while n > i { while s > 5 { s = 0; } s = s + 1; while true { i = 1; } n = 0; } n",
+    ),
+    (
+        Language::Redextape,
+        "0",
+        "fn f(n: Nat) -> Nat { let mut i: Nat = 0; let mut s: Nat = 0; while i < n { while s > 5 { s = 0; } s = s + 1; while true { i = 1; } n = 0; } n } f(1)",
+    ),
+    // Loops whose turns are worked out, statement by statement. In the first five, a parameter that never ends or
+    // faults goes to a slot that nothing reads: by a `let mut`, by an assignment, in an `if` and in an inner loop. In
+    // the last four, what is set in each of those places reads nothing of the store before it, which an endless loop
+    // left.
+    (
+        Language::Redextape,
+        "3",
+        "fn spin(n: Nat) -> Nat { spin(n) } fn f(p: Nat) -> Nat { let mut s: Nat = 0; let mut i: Nat = 0; while i < 3 { while s > 5 { s = 0; } let mut d: Nat = p; s = s + 1; d = s; i = i + 1; } s } f(spin(0))",
+    ),
+    (
+        Language::Redextape,
+        "3",
+        "fn spin(n: Nat) -> Nat { spin(n) } fn f(p: Nat) -> Nat { let mut s: Nat = 0; let mut i: Nat = 0; let mut d: Nat = 0; while i < 3 { while s > 5 { s = 0; } d = p; s = s + 1; i = i + 1; } s } f(spin(0))",
+    ),
+    (
+        Language::Redextape,
+        "2",
+        "fn spin(n: Nat) -> Nat { spin(n) } fn f(p: Nat) -> Nat { let mut s: Nat = 0; let mut i: Nat = 0; let mut d: Nat = 0; while i < 3 { if s > 1 { d = p; i = i + 1; continue; } s = s + 1; i = i + 1; } s } f(spin(0))",
+    ),
+    (
+        Language::Redextape,
+        "6",
+        "fn spin(n: Nat) -> Nat { spin(n) } fn f(p: Nat) -> Nat { let mut s: Nat = 0; let mut i: Nat = 0; let mut d: Nat = 0; while i < 3 { let mut j: Nat = 0; while j < 2 { while s > 9 { s = 0; } d = p; s = s + 1; j = j + 1; } i = i + 1; } s } f(spin(0))",
+    ),
+    (
+        Language::Redextape,
+        "3",
+        "fn f(p: Nat) -> Nat { let mut s: Nat = 0; let mut i: Nat = 0; let mut d: Nat = 0; while i < 3 { while s > 5 { s = 0; } d = p; s = s + 1; i = i + 1; } s } f(head([]))",
+    ),
+    (
+        Language::Redextape,
+        "3",
+        "let mut x: Nat = 0; let mut s: Nat = 0; while x < 3 { while s > 5 { s = 0; } s = s + 1; while true { s = s + 1; } x = 3; } x",
+    ),
+    (
+        Language::Redextape,
+        "3",
+        "let mut x: Nat = 0; let mut s: Nat = 0; while x < 3 { while s > 5 { s = 0; } s = s + 1; while true { s = s + 1; } let mut y: Nat = 4; y = 3; x = y; } x",
+    ),
+    (
+        Language::Redextape,
+        "3",
+        "let b = true; let mut x: Nat = 0; let mut s: Nat = 0; while x < 3 { while s > 5 { s = 0; } if b { while true { s = s + 1; } x = 3; continue; } x = 4; } x",
+    ),
+    (
+        Language::Redextape,
+        "3",
+        "let mut x: Nat = 0; let mut s: Nat = 0; while x < 3 { while s > 5 { s = 0; } s = s + 1; while x < 3 { while s > 5 { s = 0; } while true { s = s + 1; } x = 3; } } x",
+    ),
+];
+
+/// λ answers each of `UNREAD_LOOPS`, and each program of the fixture, found at random, in a few steps, where the
+/// reference stays in the loop or faults.
+#[test]
+fn unread_loops_still_answer() {
+    let found = include_str!("fixtures/unread-loops.tsv").lines().map(|row| {
+        let (value, src) = row.split_once('\t').expect("a value, a tab and the program");
+        (Language::Redextape, value, src)
+    });
+    let mut run = 0;
+    for (language, want, src) in UNREAD_LOOPS.iter().copied().chain(found) {
+        let program = language.parse(src, ParseFor::Run).0.unwrap();
+        let core = desugar(&program);
+        assert!(eval_with_budget(&core, 20_000).is_err(), "{src}: the reference gives a value");
+        let LambdaRun::Reduced(nf) = run_lambda(&core, 20_000) else { panic!("{src}: λ stopped at a cap") };
+        let ty = result_type(&program).unwrap();
+        let value = decode_lambda_ty(&nf, &ty).and_then(|v| language.value_text(&v, &ty, 100));
+        assert_eq!(value.as_deref(), Some(want), "{src}");
+        run += 1;
+    }
+    assert_eq!(run, UNREAD_LOOPS.len() + 40);
 }
 
 /// λ refuses this program for the second `c`, and the fault in the skipped statement must not change that:

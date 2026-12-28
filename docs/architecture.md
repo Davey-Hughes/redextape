@@ -118,9 +118,8 @@ Desugaring leaves the backends little to know about:
   `break value` sets a per-loop result slot. A labelled exit carries the number of loop
   bodies it crosses, which the parser counts, and each loop it crosses tests its flag before another
   turn. A `while` condition that can exit runs at the top of each turn of a `while true`. λ keeps its
-  store only along the spine, so this hoisting is what lets it run these programs at all, but each turn
-  of such a loop costs λ more than the last. A statement whose value always exits or faults ends its
-  block, and nothing after it is lowered.
+  store only along the spine, so this hoisting is what lets it run these programs at all. A statement
+  whose value always exits or faults ends its block, and nothing after it is lowered.
 - **Enums and structs.** A constructor lowers to a pair of a zero-based tag and a list of fields, and a
   struct to a list of fields in declaration order, so a struct pattern reads each field it names with
   `$tail`s and a `$head` and tests no tag. Result types carry the reachable declarations, so
@@ -170,11 +169,28 @@ argument, a function, a value whose type the function leaves open, and what lies
 `let mut` and the statements around it share a store, a tuple of the variables' values. The reducer shares
 nothing, so a store passed on as a term runs the statements that built it again at each read. Where a
 block holds a `Demand`, a `panic` or an `assert`, `lower.rs` works each statement's store out to its slots
-before the next statement, or the next turn of a loop, gets it: each statement then runs, and runs once. A
-block with none of them passes its stores on unworked, and one that nothing reads never runs. So a loop's
-test that may fault is in a `Demand` too, though λ reads it on every turn anyway: without one, nothing would
-run the loop. An `if` statement gets a `Demand` whether or not it can fault, so a block holding one is
-worked out too.
+before the next statement, or the next turn of a loop, gets it: each statement then runs, and runs once. So a
+loop's test that may fault is in a `Demand` too, though λ reads it on every turn anyway: without one, nothing
+would run the loop. An `if` statement that cannot leave its block gets a `Demand` whether or not it can fault,
+so a block holding one is worked out too.
+
+A block with none of them runs what is read and no more, since λ answers a program whose endless loop nothing
+reads. `lambda/stores.rs` reads Core for three places where a store in it is worked out all the same:
+
+- **After a turn of a loop,** where the loop's next test is certain to read a slot, and a test in the body that
+  every turn reaches reads a variable the loop carries from turn to turn. Left unworked, each such test
+  would run the turns before it again, and the cost would multiply by the turn.
+- **Within such a turn,** the store that each statement leaves, and the one that each `let mut` and assignment
+  changes, where a read of it is certain. Left to the end of the turn, every statement would put each slot one
+  projection deeper, and the more a turn did, the fewer turns λ could step.
+- **After an `if` or a loop** outside any loop, or a block that holds one, where what follows is certain to read a
+  slot, and may read the store more than once or calls a `fn` or closure.
+
+Where a read of a store is certain, whatever built it runs anyway, so working the store out runs nothing new,
+whether or not a loop in it ends. The rest of the block is an argument of this walk, so it nests no deeper for it;
+in a block that may fault, it stands inside the walk. Every other store is passed on unworked: a plain loop gains
+little from the walk, and would nest past the depth λ can step. So is the value that a `let mut` or an assignment
+gives its slot, since it may be that nothing reads it.
 
 A `Demand` changes nothing for the strict backends. The interpreter runs the value inside it, and the rxm
 lowerings start from `Core::without_demands`, so inlining, known closures, defunctionalization and tail

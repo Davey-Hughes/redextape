@@ -1521,6 +1521,8 @@ const LOOP_VALUE_EXIT_DEMOS: &[&str] = &[
     "struct Point { x: Nat, y: Nat } let mut s = 0; for Point { x, y } in [Point { x: 0, y: 9 }, Point { x: 2, y: 5 }] { let v = if x == 0 { continue } else { y }; s += v; } s",
     "struct Point { x: Nat, y: Nat } fn f(c: Bool, p: Point) -> Nat { let Point { x, y } = if c { return 0 } else { p }; x * 10 + y } (f(true, Point { x: 1, y: 2 }), f(false, Point { x: 3, y: 4 }))",
     "struct Point { x: Nat, y: Nat } fn f(c: Bool, ps: List<Point>) -> Nat { let mut s = 0; for Point { x, y } in (if c { return 9 } else { ps }) { s += x * y; } s } (f(true, [Point { x: 1, y: 2 }]), f(false, [Point { x: 1, y: 2 }, Point { x: 3, y: 1 }]))",
+    "let mut sum = 0; for i in 0..6 { let v = if i % 2 == 0 { continue } else { i }; sum += v; } sum",
+    "fn f(x) { let mut i = 0; while (if i == x { return 50 + i } else { i < 10 }) { i += 1; } i } (f(3), f(20))",
 ];
 
 /// A copy of `three_way_oracle.rs`'s `LOOP_VALUE_EXIT_WIDE_DEMOS`: the unary TM refuses its 99 with
@@ -1532,13 +1534,6 @@ const LOOP_VALUE_EXIT_WIDE_DEMOS: &[&str] =
 /// so it runs four-way on the binary encoding alone.
 const LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS: &[&str] = &[
     "fn f(xs: List<Nat>) { let mut i = 0; loop { if i == xs.len() { return 0; } let v = match xs.get(i) { Option::Some(n) => n, Option::None => return 0 }; if v > 5 { break v } i += 1; } } (f([1, 8, 2]), f([1, 2]))",
-];
-
-/// A copy of `three_way_oracle.rs`'s `LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS`: λ cannot finish them, so here
-/// native runs them against the rxm interpreter only.
-const LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS: &[&str] = &[
-    "let mut sum = 0; for i in 0..6 { let v = if i % 2 == 0 { continue } else { i }; sum += v; } sum",
-    "fn f(x) { let mut i = 0; while (if i == x { return 50 + i } else { i < 10 }) { i += 1; } i } (f(3), f(20))",
 ];
 
 /// A copy of `three_way_oracle.rs`'s `LOOP_VALUE_EXIT_FAULT_DEMOS`; `faults_diverge_on_native` compares its
@@ -1555,7 +1550,7 @@ const LOOP_VALUE_EXIT_FREE_FAULT_DEMOS: &[&str] = &["fn k(a: Nat) -> Bool { true
 fn four_way_oracle_on_loops_and_value_exits() {
     for (_, kind) in machine_kinds() {
         for (i, src) in LOOP_VALUE_EXIT_DEMOS.iter().enumerate() {
-            if matches!(i, 2 | 6 | 9) {
+            if matches!(i, 2 | 6 | 9 | 28) {
                 assert_four_way_with_unary_stop(Language::Redextape, Options::default(), src, kind, false);
             } else {
                 assert_four_way(src, kind);
@@ -1571,11 +1566,7 @@ fn four_way_oracle_on_loops_and_value_exits() {
 
 #[test]
 fn native_matches_rxm_interp_on_loops_and_value_exits() {
-    for src in LOOP_VALUE_EXIT_DEMOS
-        .iter()
-        .chain(LOOP_VALUE_EXIT_WIDE_DEMOS)
-        .chain(LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS)
-        .chain(LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS)
+    for src in LOOP_VALUE_EXIT_DEMOS.iter().chain(LOOP_VALUE_EXIT_WIDE_DEMOS).chain(LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS)
     {
         assert_native_matches_rxm(src);
     }
@@ -2318,13 +2309,9 @@ const C_DEMOS: &[&str] = &[
      bool even(nat n) { if (n == 0) return true; return odd(n - 1); } bool main() { return even(7); }",
     "nat main() { nat a = 17; bool b = a % 5 == 2 && !(a / 5 < 3) || false; \
      if (b) return a / 5 * 10 + a % 5; return 0; }",
+    "nat pair(nat n) { for (nat i = 0; i < n; i++) { for (nat j = 0; j < n; j++) { \
+     if (i * j == 2) return i * 10 + j; } } return 0; } nat main() { return pair(3); }",
 ];
-
-/// The rxC program λ cannot finish, so it has no four-way row. A copy of `three_way_oracle.rs`'s
-/// `C_LAMBDA_CAPPED_DEMOS`, kept equal to it the same way.
-const C_LAMBDA_CAPPED_DEMOS: &[&str] = &["nat pair(nat n) { for (nat i = 0; i < n; i++) { \
-     for (nat j = 0; j < n; j++) { if (i * j == 2) return i * 10 + j; } } return 0; } \
-     nat main() { return pair(3); }"];
 
 /// A copy of `three_way_oracle.rs`'s `C_FAULT_DEMOS`, kept equal to it the same way.
 const C_FAULT_DEMOS: &[&str] = &["nat main() { list<nat> xs = {}; return head(xs); }"];
@@ -2358,7 +2345,7 @@ fn four_way_oracle_on_the_c_demos() {
 
 #[test]
 fn native_matches_rxm_interp_on_the_c_demos() {
-    for src in C_DEMOS.iter().chain(C_LAMBDA_CAPPED_DEMOS) {
+    for src in C_DEMOS {
         assert_native_matches_rxm_in(Language::C, src);
     }
 }
@@ -3274,7 +3261,6 @@ const OPTIMIZED: &[(&str, &[&str], Read)] = &[
     ("LOOP_VALUE_EXIT_DEMOS", LOOP_VALUE_EXIT_DEMOS, Read::Rxt),
     ("LOOP_VALUE_EXIT_WIDE_DEMOS", LOOP_VALUE_EXIT_WIDE_DEMOS, Read::Rxt),
     ("LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS", LOOP_VALUE_EXIT_UNARY_CAPPED_DEMOS, Read::Rxt),
-    ("LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS", LOOP_VALUE_EXIT_LAMBDA_CAPPED_DEMOS, Read::Rxt),
     ("LOOP_VALUE_EXIT_FAULT_DEMOS", LOOP_VALUE_EXIT_FAULT_DEMOS, Read::Rxt),
     ("LOOP_VALUE_EXIT_FREE_FAULT_DEMOS", LOOP_VALUE_EXIT_FREE_FAULT_DEMOS, Read::Rxt),
     ("LOOP_SUGAR_DEMOS", LOOP_SUGAR_DEMOS, Read::Rxt),
@@ -3316,7 +3302,6 @@ const OPTIMIZED: &[(&str, &[&str], Read)] = &[
     ("RECORD_DEMOS", RECORD_DEMOS, Read::Rxt),
     ("RECORD_FAULT_DEMOS", RECORD_FAULT_DEMOS, Read::Rxt),
     ("C_DEMOS", C_DEMOS, Read::C),
-    ("C_LAMBDA_CAPPED_DEMOS", C_LAMBDA_CAPPED_DEMOS, Read::C),
     ("C_FAULT_DEMOS", C_FAULT_DEMOS, Read::C),
     ("C_DISCARDED_STEP_FAULT_DEMOS", C_DISCARDED_STEP_FAULT_DEMOS, Read::C),
     ("C_FOR_INITIALIZER_FAULT_DEMOS", C_FOR_INITIALIZER_FAULT_DEMOS, Read::C),
@@ -3358,6 +3343,7 @@ const OPTIMIZED: &[(&str, &[&str], Read)] = &[
     ("STRING_METHOD_LETTER_DEMOS", STRING_METHOD_LETTER_DEMOS, Read::Rxt),
     ("STRING_METHOD_LAMBDA_CAPPED_DEMOS", STRING_METHOD_LAMBDA_CAPPED_DEMOS, Read::Rxt),
     ("STRING_METHOD_UNARY_CAPPED_DEMOS", STRING_METHOD_UNARY_CAPPED_DEMOS, Read::Rxt),
+    ("LAMBDA_LOOP_DEMOS", LAMBDA_LOOP_DEMOS, Read::Rxt),
     ("ML_EVERYDAY_DEMOS", ML_EVERYDAY_DEMOS, Read::Ml),
     ("ML_EVERYDAY_UNARY_STOPS", ML_EVERYDAY_UNARY_STOPS, Read::Ml),
     ("ML_EVERYDAY_FAULT_DEMOS", ML_EVERYDAY_FAULT_DEMOS, Read::Ml),
@@ -3798,8 +3784,8 @@ fn native_compares_a_recursive_value_past_the_reference_depth_limit() {
 /// The library's `Option` and the new list methods. Copies of `redextape-core`'s `three_way_oracle.rs`
 /// `OPTION_DEMOS`, `OPTION_LAMBDA_CAPPED_DEMOS`, `OPTION_NESTED_CLOSURE_DEMOS` and `OPTION_FAULT_DEMOS`, kept
 /// equal to them by that file's `option_demos_stay_synced_with_every_copy`; here and not in
-/// `common/corpus.rs` for the reason `FUNCTION_RESULT_DEMOS` gives. λ caps on the second list's `sort`
-/// (it finishes `concat`), which native runs; every leg runs the third.
+/// `common/corpus.rs` for the reason `FUNCTION_RESULT_DEMOS` gives. λ caps on the second list, which
+/// native runs; every leg runs the third.
 const OPTION_DEMOS: &[&str] = &[
     "([4, 5, 6].take(2), [4, 5].take(9), [4, 5].take(0))",
     "([4, 5, 6].skip(2), [4, 5].skip(9))",
@@ -3822,9 +3808,9 @@ const OPTION_DEMOS: &[&str] = &[
     "fn first(x) { x + 10 } fn skip(a) { a } fn reverse(x) { x } [4, 5, 6].get(1)",
     "fn insert(a, b) { 0 } ([3, 1, 2].sort(), insert(1, 2))",
     "Option::Some(1) == Option::None",
+    "[[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16]].concat()",
 ];
-const OPTION_LAMBDA_CAPPED_DEMOS: &[&str] =
-    &["[1, 2, 3, 4, 5, 6, 7, 8].sort()", "[[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16]].concat()"];
+const OPTION_LAMBDA_CAPPED_DEMOS: &[&str] = &["[1, 2, 3, 4, 5, 6, 7, 8].sort()"];
 const OPTION_NESTED_CLOSURE_DEMOS: &[&str] = &["[[1, 2], [3]].map(|xs| xs.any(|x| x > 2))"];
 const OPTION_FAULT_DEMOS: &[&str] = &["[1, 0].any(|x| 4 / x > 5)"];
 
@@ -3868,6 +3854,34 @@ fn option_faults_diverge_on_native() {
             }
             (r, x, n) => panic!("expected faults for {src}:\n  reference={r:?}\n  rxm={x:?}\n  native={n:?}"),
         }
+    }
+}
+
+/// Loops whose body tests what an earlier turn set. A copy of `redextape-core`'s `three_way_oracle.rs`
+/// `LAMBDA_LOOP_DEMOS`, kept equal to it by that file's `lambda_loop_demos_stay_synced_with_every_copy`.
+const LAMBDA_LOOP_DEMOS: &[&str] = &[
+    "fn count(n: Nat) -> Nat { let mut t: Nat = 0; for i in 1..=n { t = t + 1; } t } count(16)",
+    "let mut s: Nat = 0; for i in 0..16 { if i == 1 { continue; } s += 1; } s",
+    "let mut xs: List<Nat> = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]; let mut s: Nat = 0; \
+     while let [h, t @ ..] = xs { xs = t; s += h; } s",
+    "let mut s: Nat = 0; for i in 0..16 { let 1..=30 = i else { continue; }; s += 1; } s",
+    "let mut s: Nat = 0; for i in 0..16 { let n @ 1..=30 = s else { s = 1; continue; }; s = n + 1; } s",
+];
+
+/// Every machine kind in one test, as the enums run.
+#[test]
+fn four_way_oracle_on_loops_that_reread_a_turn() {
+    for (_, kind) in machine_kinds() {
+        for src in LAMBDA_LOOP_DEMOS {
+            assert_four_way(src, kind);
+        }
+    }
+}
+
+#[test]
+fn native_matches_rxm_interp_on_loops_that_reread_a_turn() {
+    for src in LAMBDA_LOOP_DEMOS {
+        assert_native_matches_rxm(src);
     }
 }
 

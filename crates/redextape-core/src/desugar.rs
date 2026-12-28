@@ -235,8 +235,8 @@ fn value_may_fault(g: &Lower<'_>, value: &Expr) -> bool {
 /// `core`, a loop's lowered test, in a `Demand` when the test may fault. λ reads the test on every turn
 /// anyway, so the `Demand` walks nothing new. It makes the region around the loop one that may fault, which
 /// works out every store in it (`lambda/lower.rs`) and so runs the loop though nothing reads what it assigns.
-/// A loop whose test cannot fault, such as `while true`, is left for its store's reads, as on every leg a
-/// loop that never ends is no error.
+/// A loop whose test cannot fault, such as `while true`, is left for its store's reads, unless one is certain
+/// (`lambda/stores.rs`), as on every leg a loop that never ends is no error.
 fn demand_test(g: &Lower<'_>, test: &Expr, core: Core) -> Core {
     if g.demands && value_may_fault(g, test) { Core::Demand(UNNUMBERED, Shape::Bool, Box::new(core)) } else { core }
 }

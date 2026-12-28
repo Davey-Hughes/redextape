@@ -605,7 +605,7 @@ fn sort_by_with_a_test_true_of_equals_reverses_them() {
     assert_eq!(printed("[(1, 1), (1, 2)].sort_by(|a, b| a.0 <= b.0)").as_deref(), Ok("[(1, 2), (1, 1)]"));
 }
 
-/// The largest cases λ's step cap leaves room for need `insert` recursive and `push` outside the outer loop.
+/// `sort_by` and `flat_map` finish on λ well inside its step cap.
 #[test]
 fn lambda_runs_sort_by() {
     assert_lambda_runs("[1, 2, 3, 4].sort_by(|a, b| a < b)");

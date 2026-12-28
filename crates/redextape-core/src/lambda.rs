@@ -7,6 +7,7 @@ pub mod encode;
 mod force;
 pub mod lower;
 pub mod reduce;
+mod stores;
 pub mod syntax;
 pub mod term;
 

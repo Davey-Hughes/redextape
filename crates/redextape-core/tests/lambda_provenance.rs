@@ -580,16 +580,87 @@ fn a_demands_tag_names_the_value_it_walks() {
         let span = map.source_span(id).expect("a `Demand` has its value's span");
         assert_eq!(&src[span.start..span.end], value, "{src}");
         let tagged = app_tagged_with(&term, id).expect("the forcer's application is tagged");
-        let mut at = term.clone();
-        for dir in map.node_to_lambda.get(&id).expect("the map holds the `Demand`") {
-            at = match (at.node(), dir) {
-                (Node::App(f, _, _), redextape_core::lambda::Dir::AppL) => f.clone(),
-                (Node::App(_, a, _), redextape_core::lambda::Dir::AppR) => a.clone(),
-                (Node::Abs(_, b), redextape_core::lambda::Dir::AbsBody) => b.clone(),
-                (_, dir) => panic!("{src}: the path leaves the term at {dir:?}"),
-            };
-        }
+        let at = map_target(&map, &term, id).expect("the map holds the `Demand`");
         assert_eq!(at, tagged, "{src}: the map and the tag disagree");
+    }
+}
+
+/// The subterm of `term` the map's path for `id` ends at, if the map holds one.
+fn map_target(map: &redextape_core::sourcemap::SourceMap, term: &LambdaTerm, id: u32) -> Option<LambdaTerm> {
+    let mut at = term.clone();
+    for dir in map.node_to_lambda.get(&id)? {
+        at = match (at.node(), dir) {
+            (Node::App(f, _, _), redextape_core::lambda::Dir::AppL) => f.clone(),
+            (Node::App(_, a, _), redextape_core::lambda::Dir::AppR) => a.clone(),
+            (Node::Abs(_, b), redextape_core::lambda::Dir::AbsBody) => b.clone(),
+            (at, dir) => unreachable!("the path for node {id} leaves the term at {dir:?} of {at:?}"),
+        };
+    }
+    Some(at)
+}
+
+/// The next turn takes the store a turn leaves as its argument, or waits for it to be worked out to its slots,
+/// and each puts the body somewhere else in the term. So does each statement of a turn that is worked out, a
+/// `let mut` and an assignment included, with its value and with what follows it. Whichever form each took, the
+/// map's path for the loop's test, for each statement of its body and for the statement after it ends, where
+/// the node has a tag, at the application that carries it. In these programs each `let mut`, assignment and
+/// sequence of a turn that is worked out has one. A wrong path or a lost tag would mark other source and change
+/// no answer.
+#[test]
+fn a_loops_paths_follow_the_form_its_turns_took() {
+    use redextape_core::core::Core;
+    for (src, worked_out) in [
+        ("let mut n: Nat = 2; let mut s: Nat = 0; while n > 0 { s = s + 1; n = n - 1; } s = s + 1; s + n", false),
+        ("let mut s: Nat = 0; for i in 0..3 { if i == 1 { continue; } s += 1; } s = s + 1; s + s", true),
+        (
+            "let mut s: Nat = 0; let mut i: Nat = 0; while i < 3 { if s > 5 { s = i + 2; i = i + 1; continue; } \
+             let mut d: Nat = i + 1; d = d + s; s = s + d; i = i + 1; } s = s + 1; s + s",
+            true,
+        ),
+        ("let mut s: Nat = 0; for i in 1..3 { let y = 6 / i; s += 1; } s = s + 1; s + s", true),
+    ] {
+        let (core, map, term) = lower_with_map(src);
+        // A `for` puts its loop under the `let`s of its counter and its end.
+        let is_a_loop = |mut c: &Core| {
+            while let Core::Let { body, .. } = c {
+                c = body;
+            }
+            matches!(c, Core::While(..))
+        };
+        let mut nodes = Vec::new();
+        let mut stack = vec![&core];
+        while let Some(c) = stack.pop() {
+            match c {
+                Core::While(_, test, body) => nodes.extend([("the test", test.as_ref()), ("the body", body.as_ref())]),
+                Core::Seq(_, first, then) if is_a_loop(first) => nodes.push(("the rest", then.as_ref())),
+                _ => {}
+            }
+            c.for_each_child(&mut |c| stack.push(c));
+        }
+        assert_eq!(nodes.len(), 3, "{src}: one loop");
+        for (part, node) in nodes {
+            let (mut tagged, mut stack) = (0, vec![node]);
+            while let Some(c) = stack.pop() {
+                c.for_each_child(&mut |c| stack.push(c));
+                if app_tagged_with(&term, c.id()).is_none() {
+                    let a_statement = matches!(c, Core::Let { mutable: true, .. } | Core::Seq(..) | Core::Assign(..));
+                    assert!(!(worked_out && part == "the body" && a_statement), "{src}: no tag on {c:?}");
+                    continue;
+                }
+                let at = map_target(&map, &term, c.id()).expect("the map holds a node with a tag");
+                assert!(
+                    matches!(at.node(), Node::App(_, _, Some(owner)) if *owner == c.id()),
+                    "{src}: the map and the tag disagree in {part} on {c:?}"
+                );
+                tagged += 1;
+            }
+            assert!(tagged > 0, "{src}: {part} holds no tagged node");
+            if part == "the body" {
+                let form =
+                    if worked_out { redextape_core::lambda::Dir::AppL } else { redextape_core::lambda::Dir::AppR };
+                assert_eq!(map.node_to_lambda[&node.id()].last(), Some(&form), "{src}: the form its turns took");
+            }
+        }
     }
 }
 

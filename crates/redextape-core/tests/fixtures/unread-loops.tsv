@@ -1,0 +1,40 @@
+3	fn f(a: Nat, b: Nat) -> Nat { let mut v0: Nat = 2; while true { a = 2; } b } f(0, 3)
+8	fn f(a: Nat, b: Nat) -> Nat { let mut v0: Nat = a; while true { v0 = ((3 + 1) + 2); } 8 } f(3, 0)
+0	fn f(a: Nat, b: Nat) -> Nat { let mut v0: Nat = 1; while v0 <= 3 { v0 = 2; } v0 = 0; v0 } f(2, 2)
+1	let mut v0: Nat = 1; while v0 <= 1 { v0 = 0; v0 = (v0 + v0); v0 = v0; } v0 = v0; v0 = v0; v0 = 1; v0
+2	fn f(a: Nat, b: Nat) -> Nat { let mut v0: Nat = b; while b == b { v0 = b; } let k1: Nat = a; b } f(3, 2)
+0	let mut v0: Nat = 3; while v0 > 1 { while v0 > 0 { v0 = (v0 + v0); v0 = v0 - 1; } v0 = 0; v0 = v0 - 1; } v0
+4	let mut v0: Nat = 0; while true { v0 = v0; if v0 < v0 { break; } } let mut v1: Nat = 0; { let z: Nat = 4; z }
+0	let mut v0: Nat = 2; v0 = v0; while v0 > 1 { v0 = ((v0 * v0) + (0 + v0)); v0 = v0 - 1; } { let z: Nat = 0; z }
+1	fn f(a: Nat, b: Nat) -> Nat { let mut v0: Nat = (0 + 2); while true { v0 = 0; v0 = ((a + v0) - 1);  } b } f(2, 1)
+1	let mut v0: Nat = 1; let mut v1: Nat = 2; v1 = 2; v0 = v0; v0 = v1; while true { v0 = v1;  } { let z: Nat = 1; z }
+4	fn f(a: Nat, b: Nat) -> Nat { let mut v0: Nat = b; while v0 > 0 { if v0 > 1 { continue; } v0 = v0 - 1; } 4 } f(3, 3)
+0	let mut v0: Nat = 3; let mut v1: Nat = v0; while true { v0 = ((v1 * v1) * v1); v0 = v1; if 3 != v0 { break; } } v1 = 0; v1
+4	let mut v0: Nat = 2; let mut v1: Nat = 1; while true { let mut v2: Nat = v1; v0 = (v2 + (v1 + v1));  } { let z: Nat = 4; z }
+6	fn f(a: Nat, b: Nat) -> Nat { let mut v0: Nat = 3; while a >= v0 && a > 1 { v0 = b; let mut v1: Nat = (1 * b); } 6 } f(3, 2)
+6	let mut v0: Nat = 2; v0 = v0; for e1 in [v0] { while v0 > 1 { v0 = 3; v0 = v0 - 1; } v0 = v0; } v0 = 1; { let z: Nat = 6; z }
+3	let mut v0: Nat = 1; v0 = ((v0 + 2) * (v0 + 2)); while v0 > 0 { for e1 in [v0] { v0 = 2; } v0 = v0; v0 = v0 - 1; } v0 = 3; v0
+2	let mut v0: Nat = 1; v0 = 3; v0 = 3; v0 = 1; while true { v0 = (v0 * v0); v0 = ((1 - v0) - (0 - v0));  } { let z: Nat = 2; z }
+0	let mut v0: Nat = 0; v0 = v0; let mut v1: Nat = v0; while true { v1 = (v1 - v1); v1 = 3; if (v0 - v0) > 1 { break; } } v1 = 0; v1
+3	fn f(a: Nat, b: Nat) -> Nat { let mut v0: Nat = 3; let mut v1: Nat = 1; while a != (a + (b + 2)) { a = (2 + a); } v1 = 2; b } f(1, 3)
+(0, 2)	let mut v0: Nat = 2; v0 = v0; while true { while v0 > v0 { let mut v1: Nat = v0; } if 3 < (1 * 2) { break; } } v0 = v0; v0 = 2; (0, v0)
+0	let mut v0: Nat = 2; for i1 in 0..=0 { while 1 != 2 { v0 = (2 * 0); v0 = ((v0 + i1) + (2 - 0)); } v0 = ((v0 + 2) * 0); } v0 = 2; v0 = 0; v0
+5	let mut v0: Nat = 2; v0 = ((v0 - v0) + (v0 + v0)); while 1 <= ((1 * v0) + (v0 - 2)) { v0 = (v0 * (v0 + 3)); } v0 = 1; { let z: Nat = 5; z }
+3	fn f(a: Nat, b: Nat) -> Nat { let mut v0: Nat = a; v0 = 0; v0 = 3; v0 = ((v0 + a) + (b + b)); while v0 > 1 { v0 = b; v0 = v0 - 1; } b } f(3, 3)
+3	fn f(a: Nat, b: Nat) -> Nat { let mut v0: Nat = a; let mut v1: Nat = (b + b); while v0 > 1 { while true { v1 = b;  } v0 = v0 - 1; } b } f(3, 3)
+1	fn f(a: Nat, b: Nat) -> Nat { let mut v0: Nat = b; v0 = 2; while true { v0 = (b - 1); for i1 in 1..1 { v0 = a; } if 1 == v0 { break; } } 1 } f(1, 1)
+3	fn f(a: Nat, b: Nat) -> Nat { let mut v0: Nat = (2 + a); v0 = b; let mut v1: Nat = (a + 3); while v1 > 1 { v1 = (v1 + v0); v1 = v1 - 1; } b } f(1, 3)
+0	fn f(a: Nat, b: Nat) -> Nat { let mut v0: Nat = a; v0 = 3; for i1 in 1..2 { while v0 > 0 { v0 = (v0 + 3); v0 = 3; v0 = v0 - 1; } } v0 = 1; 0 } f(3, 2)
+(3, 1)	let mut v0: Nat = 3; let mut v1: Nat = 1; while true { v1 = 1; let mut v2: Nat = (v0 * (0 + v0)); v1 = ((v2 * v0) + v0);  } v0 = 1; v0 = (v0 - 2); (3, 1)
+1	fn f(a: Nat, b: Nat) -> Nat { let mut v0: Nat = b; let mut v1: Nat = 3; while v1 > 0 { v0 = b; if 2 != v1 { continue; } v1 = v1 - 1; } v0 = 2; b } f(3, 1)
+0	let mut v0: Nat = 0; while true { v0 = ((2 + 1) - v0); let mut v1: Nat = (v0 + 1); while v0 > 0 { v1 = v1; v0 = v0 - 1; } } v0 = 2; let k2: Nat = (v0 - v0); k2
+1	fn f(a: Nat, b: Nat) -> Nat { let mut v0: Nat = b; let mut v1: Nat = 0; v1 = v0; for e2 in [1] { while true { v0 = (a - v0); } v1 = (e2 + (v1 * v0)); } b } f(1, 1)
+3	fn f(a: Nat, b: Nat) -> Nat { let mut v0: Nat = 0; for i1 in 0..2 { v0 = ((1 + a) + a); v0 = i1; } v0 = b; v0 = 2; while v0 > 1 { v0 = b; v0 = v0 - 1; } a } f(3, 3)
+2	fn f(a: Nat, b: Nat) -> Nat { let mut v0: Nat = a; v0 = ((b + a) + a); while v0 > 1 { v0 = (v0 + (v0 + v0)); if 0 == 1 { break; } v0 = v0 - 1; } v0 = 3; 2 } f(1, 1)
+2	fn f(a: Nat, b: Nat) -> Nat { let mut v0: Nat = ((0 + a) - 0); v0 = b; while ((0 - b) + b) <= v0 { if 3 <= 0 { continue; } v0 = (a + b); } v0 = 0; v0 = b; v0 } f(2, 2)
+5	let mut v0: Nat = 3; let mut v1: Nat = (1 * 2); while true { let mut v2: Nat = 3; for i3 in 1..0 { v0 = ((1 + v0) * (3 + 3)); } v0 = (3 - 3);  } v1 = (v0 - v0); (3 + 2)
+0	fn f(a: Nat, b: Nat) -> Nat { let mut v0: Nat = (b - (b * a)); let mut v1: Nat = 0; v0 = 1; a = (b * v0); while true { v1 = b; if v1 > 2 { break; } } v1 = 0; v1 } f(0, 0)
+3	fn f(a: Nat, b: Nat) -> Nat { let mut v0: Nat = 2; let mut v1: Nat = b; while true { v0 = (1 + 2); v1 = v0; if (b + (1 + 1)) != v1 { break; } } v0 = (b + v1); 3 } f(0, 1)
+0	let mut v0: Nat = 0; for e1 in [((v0 + v0) - (v0 + v0)), v0] { for i2 in 0..3 { let k3: Nat = 0; } v0 = 1; } while (v0 - 3) == 0 { let k4: Nat = v0; } v0 = 0; v0 = v0; v0
+1	fn f(a: Nat, b: Nat) -> Nat { let mut v0: Nat = 2; while v0 > 1 { while true { v0 = 3; if (1 + (1 + v0)) != ((1 * a) * 2) { break; } } v0 = v0; v0 = v0 - 1; } 1 } f(0, 3)
+0	fn f(a: Nat, b: Nat) -> Nat { let mut v0: Nat = 1; let mut v1: Nat = ((v0 + a) + 2); while true { let k2: Nat = v1;  } if a > a { a } else { ((a - 2) - (a + a)) } } f(2, 1)
