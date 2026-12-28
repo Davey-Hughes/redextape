@@ -195,6 +195,24 @@ fn each_refused_record_names_what_is_wrong() {
     }
 }
 
+/// A field of a refused name, or of a call of one, is not looked up, so a mistake in it shows once the name is fixed.
+#[test]
+fn a_field_of_what_a_refused_name_gives_adds_no_error() {
+    let declares_its_own = "`Option.map` uses the library's `option`, and this program declares a different `option`";
+    for (src, starts, at) in [
+        (format!("{POINT}let main = let p = nope 1 in p.z"), "unbound variable `nope`", "nope"),
+        ("let main = let p = List.nope 1 in p.z".to_string(), "unbound variable `List.nope`", "List.nope"),
+        ("type option = A\nlet main = let p = Option.map in p.z".to_string(), declares_its_own, "Option.map"),
+    ] {
+        let found = errors(&src);
+        assert_eq!(found.len(), 1, "{src}: {found:?}");
+        assert!(found[0].0.starts_with(starts) && found[0].1 == at, "{src}: {found:?}");
+    }
+    // An argument of the wrong type leaves what the function gives as it was, a curried call's second included.
+    let pick = format!("{POINT}let pick a b = if b then a else a\nlet main = let r = pick (List.hd []) 1 in r.z");
+    assert_eq!(errors(&pick).last(), Some(&("unbound record field `z`".to_string(), "z")));
+}
+
 /// `nat * bool` in a record field is one tuple, which the variant reading would split at `*`.
 #[test]
 fn a_record_declaration_parses_its_field_types_whole() {

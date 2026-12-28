@@ -937,16 +937,26 @@ fn a_lookup_on_the_result_of_a_refused_question_mark_adds_nothing() {
     }
 }
 
-/// A `?` on a value that no refusal left open gives one that is not either. The second row is the reason: its `o` still
-/// needs a type once `oops` is mended.
+/// A `?` on a value that no refusal left open gives one that is not either: `o` still needs a type once `oops` is
+/// mended.
 #[test]
 fn a_lookup_on_the_result_of_a_question_mark_on_an_unknown_value_is_told() {
-    for operand in ["oops", "{ oops; o }"] {
-        let src = format!("fn h(o) -> Option<Int> {{ let y = {operand}?; Option::Some(y.len()) }} 0");
-        let told: Vec<_> = diagnostics(&src).into_iter().map(|d| d.1).collect();
-        let needs = "the type of this value must be known here to call `len`; add a type annotation";
-        assert_eq!(told, ["unbound variable `oops`", needs], "{src}");
+    let src = "fn h(o) -> Option<Int> { let y = { oops; o }?; Option::Some(y.len()) } 0";
+    let told: Vec<_> = diagnostics(src).into_iter().map(|d| d.1).collect();
+    let needs = "the type of this value must be known here to call `len`; add a type annotation";
+    assert_eq!(told, ["unbound variable `oops`", needs]);
+}
+
+/// Nothing is known of what a `?` on no `Option` gives, so no use of it adds an error.
+#[test]
+fn what_a_question_mark_on_another_type_gives_has_no_type_to_disagree_with() {
+    for src in ["fn f() { let v = 5?; (v == 1, v == true) } f()", "fn f() { 5?.len() } f()"] {
+        refused(src, first(src, "5"), "`?` takes an `Option`, found `Int`");
     }
+    let unknown = "fn h() -> Option<Int> { let y = oops?; Option::Some(y.len()) } 0";
+    refused(unknown, first(unknown, "oops"), "unbound variable `oops`");
+    let src = "enum Option { A, B(Int) } fn f(o: Option) { let v = o?; (v == 1, v == true) } f(Option::A)";
+    refused(src, first(src, "?"), "`?` uses the library's `Option`, and this program declares a different `Option`");
 }
 
 /// `f` and `g` are checked together, and a `let` in `f` has read the type of `f` before the `?` is refused. That gives

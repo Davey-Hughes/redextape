@@ -857,7 +857,7 @@ struct Infer<'a> {
     /// Flexible type variables constrained to be either `Ty::Int` or `Ty::Nat`.
     /// Never rigid, never quantified in `Scheme::vars`.
     int_vars: HashSet<u32>,
-    /// Type variables that are open only because a `?` or a method call was refused, with what was made of them: a
+    /// Type variables that are open only because a `?`, a call or a name was refused, with what was made of them: a
     /// lookup that needs a known type adds no error on one. Empty in a program with no such refusal.
     quiet: HashSet<u32>,
     /// Typed-operator sites whose operand type is still open. A site leaves once its type is ground.
@@ -1747,6 +1747,8 @@ impl<'a> Infer<'a> {
     }
 
     /// `unify` a function's type with the type its call asks for, and say so where a `let` is why they differ.
+    /// Where `callee` is no function of that many arguments, the call's result is matched with nothing, so it stays
+    /// unknown and a lookup on it adds no error. A function given an argument of the wrong type gives what it says.
     /// `callee_expr` and `args` are as in `one_type_name`.
     fn unify_call<'e>(
         &mut self,
@@ -1760,6 +1762,12 @@ impl<'a> Infer<'a> {
         let reported = self.diags.len();
         self.unify(callee, call, span);
         self.say_one_type(reported, one_type);
+        if self.diags.len() > reported
+            && let Ty::Fun(args, ret) = call
+            && !matches!(self.resolve(callee), Ty::Fun(params, _) if params.len() == args.len())
+        {
+            self.leave_quiet(ret);
+        }
     }
 
     /// `generalize`, before its variables are recorded as quantified.
@@ -3473,13 +3481,13 @@ impl<'a> Infer<'a> {
                                 "`{name}` uses the library's `{ty}`, and this program declares a different `{ty}`"
                             );
                             self.error(*span, message);
-                            return self.fresh();
+                            return self.fresh_quiet();
                         }
                         return self.instantiate_library(&f.scheme);
                     }
                     let message = library.unbound_member(self.language, name);
                     self.error(*span, message.unwrap_or_else(|| format!("unbound variable `{name}`")));
-                    self.fresh()
+                    self.fresh_quiet()
                 } else if let Some(f) = library::of(self.language, self.curried).named(name) {
                     // Asked only on a miss: the library's own bodies name nothing free (`Library::build`
                     // refuses it), so checking them never re-enters the library being built.
@@ -3494,7 +3502,7 @@ impl<'a> Infer<'a> {
                     ty
                 } else {
                     self.error(*span, format!("unbound variable `{name}`"));
-                    self.fresh()
+                    self.fresh_quiet()
                 }
             }
             Expr::List { items, .. } => {
@@ -3661,11 +3669,11 @@ impl<'a> Infer<'a> {
                 Ok(scheme) => self.instantiate_library(&scheme),
                 Err(true) => {
                     self.no_such_type(ty, *ty_span);
-                    self.fresh()
+                    self.fresh_quiet()
                 }
                 Err(false) => {
                     self.error(*variant_span, format!("`{ty}` has no variant `{variant}`"));
-                    self.fresh()
+                    self.fresh_quiet()
                 }
             },
             // A variant with no fields is a value already, not a function to call.
@@ -3682,6 +3690,9 @@ impl<'a> Infer<'a> {
             }
             Expr::Call { callee, args, span } => {
                 let ft = self.infer_expr(env, callee);
+                if self.is_quiet(&ft) {
+                    return self.infer_quiet_method(env, args);
+                }
                 let arg_tys = self.infer_args(env, &ft, Vec::new(), args, *span);
                 let ret = self.fresh();
                 let call = Ty::Fun(arg_tys, Box::new(ret.clone()));
@@ -3889,8 +3900,9 @@ impl<'a> Infer<'a> {
         ret
     }
 
-    /// The result of a refused method call, or of a call on a receiver that is open only for a refusal: no signature
-    /// can be held to it, so only the arguments are checked. As little is known of what a closure among them is given.
+    /// The result of a refused method call, or of a call of, or on, a value that is open only for a refusal: no
+    /// signature can be held to it, so only the arguments are checked. As little is known of what a closure among them
+    /// is given.
     #[inline(never)]
     fn infer_quiet_method(&mut self, env: &TyEnv, args: &'a [Expr]) -> Ty {
         self.infer_quiet_args(env, args);
@@ -4111,12 +4123,12 @@ impl<'a> Infer<'a> {
             let message =
                 format!("`?` uses the library's `{OPTION}`, and this program declares a different `{OPTION}`");
             self.error(at, message);
-            return self.fresh();
+            return self.fresh_quiet();
         }
         if !self.may_be_option(&found) {
             let found = self.known_type_text(&found);
             self.error(operand.span(), format!("`?` takes an `{OPTION}`, found `{found}`"));
-            return self.fresh();
+            return self.fresh_quiet();
         }
         let value = self.fresh();
         self.unify(&Ty::Named(OPTION.to_string(), vec![value.clone()]), &ty, operand.span());
@@ -5314,6 +5326,49 @@ mod tests {
             ),
         ] {
             assert_eq!(only_error(src), (message.to_string(), at), "{src}");
+        }
+    }
+
+    /// Nor of what a refused call of a function gives, or an unknown name.
+    #[test]
+    fn what_a_refused_call_or_an_unknown_name_gives_has_no_type_to_disagree_with() {
+        let count = "this function takes 1 argument(s) but 2 were supplied";
+        for (src, message, at) in [
+            ("let r = nope(1); (r == 1, r == true)", "unbound variable `nope`", "nope"),
+            ("let r = nope(1)(2); (r == 1, r == true)", "unbound variable `nope`", "nope"),
+            ("fn id(x) { x } let r = id(nope); (r == 1, r == true)", "unbound variable `nope`", "nope"),
+            ("let r = nope(1); r.len()", "unbound variable `nope`", "nope"),
+            ("let r = nope; r.len()", "unbound variable `nope`", "nope"),
+            ("let r = nope(1); r.0", "unbound variable `nope`", "nope"),
+            ("nope(|x| x.len())", "unbound variable `nope`", "nope"),
+            ("fn g(x) { x } let r = g(1, 2); (r == 1, r == true)", count, "g(1, 2)"),
+            ("fn g(x) { x } g(1, 2).len()", count, "g(1, 2)"),
+            ("fn f(g) { let r = g.g(); (r == 1, r == true) } 0", "recursive type (occurs check failed)", "g.g()"),
+            ("enum E { A } E::B(1).len()", "`E` has no variant `B`", "B"),
+            ("E::B(1).len()", "unknown type `E`", "E"),
+        ] {
+            assert_eq!(only_error(src), (message.to_string(), at), "{src}");
+        }
+        assert_eq!(only_error("5(1).len()").1, "5(1)");
+    }
+
+    /// An argument of the wrong type leaves what the function gives as it was, so a lookup on that is told as it would
+    /// be with the right one.
+    #[test]
+    fn a_call_given_the_wrong_type_still_gives_what_its_function_says() {
+        let pick = "fn pick(a, b: Bool) { a }";
+        let empty = "fn empty(b: Bool) { head([]) }";
+        for (src, at) in [
+            (format!("{pick} fn f(x) {{ pick(x, 1); x.max(2).len() }} 0"), "x.max(2).len()"),
+            (format!("{pick} let e = head([]); pick(e, 1); e.len()"), "e.len()"),
+            (format!("{pick} pick(head([]), 1).len()"), "pick(head([]), 1).len()"),
+            (format!("{empty} empty(1).len()"), "empty(1).len()"),
+            (format!("{empty} let r = empty(1); (r == 1, r == true)"), "true"),
+            ("fn f(g) { let y = g(1); g(true); y.len() } 0".to_string(), "y.len()"),
+        ] {
+            let ds = diags(&src);
+            assert_eq!(ds.len(), 2, "{src}: {ds:?}");
+            assert_eq!(&src[ds[1].span.start..ds[1].span.end], at, "{src}: {ds:?}");
         }
     }
 

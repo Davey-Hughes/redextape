@@ -63098,3 +63098,57 @@ printed at each start.
 
 - **No run without a sabotage reached nine pages here,** so the guard's throw itself was not reproduced, only the pages
   it counts. One plain run was stopped after 39 files, and the other freed the pages whenever it found two.
+
+#### WHAT A REFUSED CALL, `?` OR NAME GIVES ADDS NO SECOND ERROR (2026-12-28 UTC, branch `one-error-let`, branched from `main` at `f3232838` (#380), rebased onto `e4850252` (#382))
+
+##### WHAT A PERSON SEES
+
+- **One mistake, one error.** #380 left `fn f() { let v = 5?; (v == 1, v == true) } f()` and
+  `let r = nope(1); (r == 1, r == true)` with a second error, a type mismatch between the two uses. Each has one now.
+- **A lookup on such a value adds none either.** In a function `5?.len()`, and anywhere `nope(1).len()` and
+  `let r = nope; r.len()`, also said that "the type of this value must be known here". A method call already worked so:
+  `"a".nope().len()` had one error where `nope("a").len()` had two.
+- **The same holds** for a call with the wrong number of arguments, `g(1, 2).len()`, a variant that an enum does not
+  have, `E::B(1)`, a path into a type that does not exist, a call of a number, `5(1).len()`, and a variable called on
+  itself, `let r = g.g();`.
+- **In rxML,** a field read from a name bound to such a value adds no error, as one read from the value itself already
+  did not: `let p = nope 1 in p.z`.
+- **Only programs that are refused anyway change.** What it costs: a second mistake that involves the unknown value may
+  be told only once the first is put right, as after a refused method call, and as in Rust.
+
+##### DECISIONS
+
+- **`Infer::quiet` holds these too,** the set that refused method calls and some refused `?`s already used. An unknown
+  name, a missing variant and a `?` on no `Option` give a quiet type. `unify_call` marks what a call gives when its
+  callee is no function of that many arguments, for both forms of call. A call of a quiet value only reads its
+  arguments, as a method call on one does.
+- **An argument of the wrong type hides nothing.** The function still gives what it says it gives, so what a lookup on
+  that has to say is no part of the first mistake: `head(5).len()` keeps its two errors. With a wrong count, or a call
+  of something that is no function, the call's result is not matched with anything, so it stays unknown.
+- **A value that a mistake stands beside is still asked for its type.** In
+  `fn h(o) -> Option<Int> { let y = { oops; o }?; Option::Some(y.len()) }`, `o` needs an annotation once `oops` is
+  mended, so both errors are told.
+
+##### CHECKS
+
+- `scripts/check-scoped.sh origin/main..HEAD` passes: 4,733 tests.
+- Each part of the change taken out alone fails a test: the unknown name, the missing variant, the unknown type, the two
+  refusals of a `?`, what `unify_call` marks and what it does not, and the call of a quiet value.
+- Each program above ran on `main`'s code and on the branch's, with the error counts given.
+- One pinned row changed: `oops?` followed by `.len()` in `let_else_and_question.rs` had two errors and has one.
+
+##### WHAT IS LEFT
+
+- **Other refusals still give an ordinary open type, and so a second error on a lookup:** an unknown type name in an
+  annotation, or a wrong number of type arguments; a record literal of an unknown type, `let p = Nope { a: 1 }; p.a`; a
+  field a record does not have, `p.y.len()`, or of no record, `let n = 5; n.y.len()`; a tuple part out of range,
+  `let v = (1, 2).5; v.len()`, or of no tuple, `let t = 5; t.0.len()`; a `for` over no list, `for x in 5 { x.len(); }`;
+  the names of a pattern with an unknown variant or type, or on a value of another type, `let (a, b) = 5; a.len()`; and
+  a closure given to a call with the wrong number or type of arguments, `g(1, |x| x.len())`, or of no function,
+  `5(|x| x.len())`.
+- **A number compared with an unknown value counts as unknown too.** `let n = 1; let b = n == nope; n.len()` has one
+  error, though no number has a `len`. `bind` marks what a quiet type meets, as it already did after a refused method
+  call; to tell this one is a change to those programs as well.
+- **In rxML a field of an unknown value is not looked up.** `let p = nope 1 in p.z` hides that no record has a `z`, and
+  `let p = nope 1 in if p.x then 1 else 2` that `x` is a `nat` where `type point = { x : nat; y : nat }` is declared,
+  until `nope` is put right.
