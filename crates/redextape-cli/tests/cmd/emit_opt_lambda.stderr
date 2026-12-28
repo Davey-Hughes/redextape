@@ -1,1 +1,1 @@
-error: `--opt` applies to `--lang tm` and `--lang rxm` only
+error: `--opt` does not apply to `--lang lambda`

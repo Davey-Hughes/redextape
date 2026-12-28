@@ -1,0 +1,4 @@
+bin.name = "redextape"
+args = ["emit", "p.rxt", "--lang", "asm", "--target", "arm64", "--syntax", "att"]
+fs.sandbox = true
+status.code = 2

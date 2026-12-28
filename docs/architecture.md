@@ -38,7 +38,7 @@ Sixteen crates under `crates/`.
 | `redextape-core` | the languages, the type checker, the interpreter, and the λ and Turing machine backends |
 | `redextape-native` | native code: a Cranelift JIT, standalone executables, and an LLVM JIT behind the `llvm` feature |
 | `redextape-native-rt` | the runtime native code calls (heap, boxes, caps), split out so an executable can link it without Cranelift |
-| `redextape-cli` | the `redextape` command; see [its README](../crates/redextape-cli/README.md) |
+| `redextape-cli` | the `redextape` command, over `redextape-core`, `redextape-native` and `redextape-mc`; see [its README](../crates/redextape-cli/README.md) |
 | `redextape-lsp` | the language server |
 | `redextape-grammar-check` | compares each tree-sitter grammar with the Rust front end, span for span |
 | `redextape-test-support` | shared proptest generators |
@@ -225,7 +225,9 @@ copies builds at), no cycle in the program is copied.
 `OptConfig::from_flags` is where a level and its `--opt` and `--no-opt` flags resolve, for `run` and
 `emit` alike. `flags.rs` reads the same flags, with `--encoding`, `--field-width`, `--reg-tapes`,
 `--cranelift-opt` and `--target`, as one view's flags line (`parse_line`), and a CLI test holds it to
-what `emit` accepts, but for a TM line that names no encoding, where each has its own default.
+what `emit` accepts, but for a TM line that names no encoding, where each has its own default, and a clif,
+llvm or asm line that names `live-frames`, which `emit` and the site's `view-flags.ts` refuse and
+`parse_line` takes. `view-flags.ts` refuses that pass in an rxm view too, where `emit --lang rxm` takes it.
 
 The optimized form's machines, the symbolic one below among them, also use live-`Loc` frames
 (`FrameMode::LiveLocs` in `lower_tm.rs`). As built, a `Call` pushes its return tag and then every
@@ -631,16 +633,19 @@ Every backend is checked against every other on a shared corpus of programs:
 - `redextape-native`'s `tests/native_oracle.rs` adds native code. `tests/llvm_oracle.rs` holds
   Cranelift and LLVM to the same answer at every optimization level, and `tests/aot_oracle.rs` links a
   standalone binary and runs it as a subprocess.
-- `tests/generated_programs.rs`, one in each of those two crates, holds λ, rxm, the Turing machines and
-  Cranelift to the reference on random programs that type-check, which `redextape-test-support`'s
-  `programs.rs` writes in redextape. It cannot see a bug in the parser, the checker or desugar, since every
-  leg and the reference run the same Core, and it leaves out LLVM, strings, rxC and rxML. The constructs and the
-  kinds of fault take turns, so a program with each runs on every leg at any seed. As built, the unary and
-  binary machines run small programs of their own. A program that faults comes with others: a twin with a
-  harmless value in the fault's place, and that twin with other values there or for the block around the fault.
-  They tell whether λ had to meet the fault, as it may answer past one only where [the guide](language.md#λ)
-  says it can. λ is also known to miss a fault in six shapes the guide does not name; there its wrong answers
-  are pinned by tests of their own, and the generator does not write the shapes.
+- `redextape-cli`'s `tests/native.rs` holds `run --backend native` to `--backend reference` through the
+  command itself: the same output, fault text and exit code, on the site's example programs and at every level.
+- `tests/generated_programs.rs`, one in each of `redextape-core` and `redextape-native`, holds λ, rxm, the
+  Turing machines and Cranelift to the reference on random programs that type-check, which
+  `redextape-test-support`'s `programs.rs` writes in redextape. It cannot see a bug in the parser, the
+  checker or desugar, since every leg and the reference run the same Core, and it leaves out LLVM, strings,
+  rxC and rxML. The constructs and the kinds of fault take turns, so a program with each runs on every leg at
+  any seed. As built, the unary and binary machines run small programs of their own. A program that faults
+  comes with others: a twin with a harmless value in the fault's place, and that twin with other values there
+  or for the block around the fault. They tell whether λ had to meet the fault, as it may answer past one
+  only where [the guide](language.md#λ) says it can. λ is also known to miss a fault in six shapes the guide
+  does not name; there its wrong answers are pinned by tests of their own, and the generator does not write
+  the shapes.
 - `redextape-llvm`'s `tests/agreement.rs` holds its LLVM IR stepper to the Cranelift JIT, in value, heap,
   fault and cap, and `tests/llvm_jit.rs` holds it to LLVM's. `redextape-clif`'s `tests/agreement.rs` does
   the first for the clif view's stepper. A deep run can still end apart, since each side has a bound the

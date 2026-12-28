@@ -8,7 +8,7 @@
 
 use redextape_core::language::Language;
 
-use crate::form::{Form, source_language};
+use crate::form::{Form, WriteOnly, source_language};
 use crate::input::{Input, write_atomic};
 use crate::report::render;
 
@@ -26,7 +26,7 @@ pub enum Outcome {
     Rewritten,
     /// `--check` only: at least one file would be rewritten.
     WouldChange,
-    /// At least one input could not be read, did not parse, or was a λ term.
+    /// At least one input could not be read, did not parse, or was a kind `fmt` has no printer for.
     Failed,
 }
 
@@ -73,21 +73,24 @@ pub fn diff(label: &str, before: &str, after: &str) -> String {
 /// The language `one` formats `input` in, or why it refuses the input before reading it.
 ///
 /// Before the read, for the reason `emit` and `lint` give: read as `.rxt`, a λ term raises a lexer
-/// error for every `λ`, which blames the file's content for what is its kind. `.tm` and `.rxm` are not
-/// refused because `fmt` has a printer for each. rxC and rxML source is refused on the same
-/// terms, since formatting is redextape's alone. Both are skipped under `--form`, which overrides the
-/// extension they are judged from and reads the file as the form it names.
+/// error for every `λ`, which blames the file's content for what is its kind, and a clif, LLVM IR or
+/// assembly listing fails to parse the same way. `.tm` and `.rxm` are not refused because `fmt` has a
+/// printer for each. rxC and rxML source is refused on the same terms, since formatting is redextape's
+/// alone. Both refusals are skipped under `--form`, which overrides the extension they are judged from
+/// and reads the file as the form it names.
 fn language_to_format(input: &Input, explicit_form: Option<Form>) -> Result<Language, String> {
     if explicit_form.is_some() {
         return Ok(Language::Redextape);
     }
     if let Input::Path(p) = input
-        && Form::is_lambda_term(p)
+        && let Some(written) = WriteOnly::from_extension(p)
     {
-        return Err("is a λ term, which `fmt` does not format\n  \
-                    `fmt` formats `.rxt`, `.tm` and `.rxm` files, and has no printer for a λ term\n  \
-                    format the `.rxt` program it was emitted from instead"
-            .to_string());
+        return Err(format!(
+            "is {noun}, which `fmt` does not format\n  \
+             `fmt` formats `.rxt`, `.tm` and `.rxm` files, and has no printer for {noun}\n  \
+             format the program it was emitted from instead",
+            noun = written.noun()
+        ));
     }
     match source_language(input) {
         Language::Redextape => Ok(Language::Redextape),
@@ -743,21 +746,25 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&p).unwrap(), TM_OUT);
     }
 
-    /// **A λ TERM IS REFUSED FOR WHAT IT IS, IN EITHER CASE AND UNDER `--check`.** Read as `.rxt`, a
-    /// λ term raises a lexer error for every `λ`, which blames a valid file on its content. A missing
-    /// `.rxlambda` gets the same refusal, which is what shows the check comes before the read, and
-    /// the `.rxt` file after each refused one must still be processed.
+    /// **A λ TERM OR A NATIVE LISTING IS REFUSED FOR WHAT IT IS, IN EITHER CASE AND UNDER `--check`.** Read
+    /// as `.rxt`, a λ term raises a lexer error for every `λ`, which blames a valid file on its content. The
+    /// λ term's text stands in for the listings', since a refused file is not read: a missing `.rxlambda`
+    /// gets the same refusal, which is what shows it. The `.rxt` file after each refused one must still be
+    /// processed.
     #[test]
-    fn a_lambda_term_is_refused_before_it_is_parsed() {
+    fn output_fmt_has_no_printer_for_is_refused_before_it_is_parsed() {
         let term = "(λm. λn. λf. λx. m f (n f x)) (λf. λx. f x) (λf. λx. f (f x))\n";
         let messy = "let   x=1;\nx+1";
         let d = tmpdir("lambda");
         let good = d.join("good.rxt");
-        for (filename, written, check) in [
-            ("q.rxlambda", true, false),
-            ("Q.RxLambda", true, false),
-            ("q.rxlambda", true, true),
-            ("nope.rxlambda", false, false),
+        for (filename, noun, written, check) in [
+            ("q.rxlambda", "a λ term", true, false),
+            ("Q.RxLambda", "a λ term", true, false),
+            ("q.rxlambda", "a λ term", true, true),
+            ("nope.rxlambda", "a λ term", false, false),
+            ("p.clif", "a clif listing", true, false),
+            ("p.ll", "an LLVM IR listing", true, true),
+            ("P.S", "an assembly listing", true, false),
         ] {
             let p = d.join(filename);
             if written {
@@ -766,7 +773,7 @@ mod tests {
             std::fs::write(&good, messy).unwrap();
             let (got, _, err) = run_fmt(&[Input::from_arg(&p), Input::from_arg(&good)], check, MAX_WIDTH);
             let text = String::from_utf8(err).unwrap();
-            let refusal = format!("error: `{}` is a λ term, which `fmt` does not format\n", p.display());
+            let refusal = format!("error: `{}` is {noun}, which `fmt` does not format\n", p.display());
             assert!(text.contains(&refusal), "{filename} check={check}: {text}");
             assert!(!text.contains("Error"), "{filename} check={check} was lexed as a program: {text}");
             assert_eq!(got, Outcome::Failed, "{filename} check={check}: the tool cannot answer, exit 2");
@@ -778,13 +785,15 @@ mod tests {
         }
 
         // `--form` overrides the extension the refusal is judged from, as it does everywhere else.
-        let named = d.join("named.rxlambda");
-        std::fs::write(&named, messy).unwrap();
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        let got = run(&[Input::from_arg(&named)], false, None, Some(Form::Rxt), MAX_WIDTH, &mut out, &mut err, false)
-            .unwrap();
-        assert_eq!(got, Outcome::Rewritten, "stderr: {}", String::from_utf8_lossy(&err));
-        assert_eq!(std::fs::read_to_string(&named).unwrap(), redextape_core::format(messy).unwrap());
+        for filename in ["named.rxlambda", "named.s"] {
+            let named = d.join(filename);
+            std::fs::write(&named, messy).unwrap();
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let input = [Input::from_arg(&named)];
+            let got = run(&input, false, None, Some(Form::Rxt), MAX_WIDTH, &mut out, &mut err, false).unwrap();
+            assert_eq!(got, Outcome::Rewritten, "{filename}: {}", String::from_utf8_lossy(&err));
+            assert_eq!(std::fs::read_to_string(&named).unwrap(), redextape_core::format(messy).unwrap(), "{filename}");
+        }
     }
 
     /// **rxC AND rxML SOURCE IS REFUSED BEFORE IT IS READ**, the λ term's rule above. A missing

@@ -1,0 +1,1 @@
+error: `--cranelift-opt` applies to `--lang clif` and `--lang asm` only

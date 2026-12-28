@@ -1,1 +1,1 @@
-error: `--optimize` applies to `--lang tm` and `--lang rxm` only
+error: `--optimize` does not apply to `--lang lambda`

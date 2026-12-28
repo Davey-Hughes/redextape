@@ -518,6 +518,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "cranelift-reader"
+version = "0.137.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "59777e2a29ab0b9af79471b6437974868f419b7155af61ba5173854c6acc5393"
+dependencies = [
+ "anyhow",
+ "cranelift-codegen",
+ "smallvec",
+ "target-lexicon",
+]
+
+[[package]]
 name = "cranelift-srcgen"
 version = "0.137.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1070,8 +1082,11 @@ dependencies = [
  "ariadne",
  "assert_cmd",
  "clap",
+ "cranelift-reader",
  "redextape-core",
  "redextape-lsp",
+ "redextape-mc",
+ "redextape-native",
  "redextape-test-support",
  "serde",
  "similar",

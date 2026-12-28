@@ -41,8 +41,8 @@ covers all three.
   carry on.
 - A share link holds the program, and the views on screen with the flags and step of each. It's
   kept in the URL's fragment, which the browser doesn't send to the server.
-- `redextape` is a command-line tool that formats, lints and runs programs, and writes out a
-  program's λ-term, rxm program or Turing machine.
+- `redextape` is a command-line tool that formats, lints and runs programs, and writes one out as a
+  λ-term, rxm, a Turing machine, Cranelift IR, LLVM IR or assembly.
 - `redextape-lsp` is a language server. With the tree-sitter grammars and the Neovim plugin, it gives
   an editor highlighting, diagnostics, hover and go to definition.
 - The tests run the same programs through a reference interpreter, the λ reducer, the Turing machine

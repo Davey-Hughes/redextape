@@ -1,4 +1,5 @@
-//! Which of the CLI's three text forms an input is, and nothing about what to do with one.
+//! Which of the CLI's text forms an input is, one it reads (`Form`) or one it only writes (`WriteOnly`), and
+//! nothing about what to do with one.
 //!
 //! **THIS MODULE ANSWERS IDENTITY, NOT BEHAVIOUR.** The formatting dispatch lives in `fmt.rs` and
 //! the running dispatch in `run.rs`; keeping printers out of here is what lets `run` — a command
@@ -88,6 +89,53 @@ pub enum Form {
     Rxm,
 }
 
+/// A form `emit` writes that no command reads back. A path is one by its extension.
+///
+/// Not a `Form`: no command has a front end for one. It is named here, beside the table, so that `run`,
+/// `emit`, `lint` and `fmt` can refuse it rather than let the `.rxt` fallback parse it and blame the
+/// program for the cascade of errors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteOnly {
+    /// The λ term of `--lang lambda`, `.rxlambda`.
+    Lambda,
+    /// Cranelift's IR of `--lang clif`, `.clif`.
+    Clif,
+    /// The LLVM IR of `--lang llvm`, `.ll`.
+    Llvm,
+    /// The machine code of `--lang asm`, `.s`.
+    Asm,
+}
+
+impl WriteOnly {
+    /// The form a path's extension names, matched ASCII-case-insensitively for the reason
+    /// `Form::from_extension` is, or `None` for anything else.
+    #[must_use]
+    pub fn from_extension(path: &Path) -> Option<WriteOnly> {
+        match lowercase_extension(path)?.as_str() {
+            "rxlambda" => Some(WriteOnly::Lambda),
+            "clif" => Some(WriteOnly::Clif),
+            "ll" => Some(WriteOnly::Llvm),
+            "s" => Some(WriteOnly::Asm),
+            _ => None,
+        }
+    }
+
+    /// The noun a refusal prints.
+    #[must_use]
+    pub fn noun(self) -> &'static str {
+        match self {
+            WriteOnly::Lambda => "a λ term",
+            WriteOnly::Clif => "a clif listing",
+            WriteOnly::Llvm => "an LLVM IR listing",
+            WriteOnly::Asm => "an assembly listing",
+        }
+    }
+}
+
+fn lowercase_extension(path: &Path) -> Option<String> {
+    Some(path.extension()?.to_string_lossy().to_ascii_lowercase())
+}
+
 impl Form {
     /// The form a path's extension names, or `None` for anything else.
     ///
@@ -100,36 +148,23 @@ impl Form {
     /// artifact" and "this is the default" stay two different answers.
     #[must_use]
     pub fn from_extension(path: &Path) -> Option<Form> {
-        let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
-        match ext.as_str() {
+        match lowercase_extension(path)?.as_str() {
             "tm" => Some(Form::Tm),
             "rxm" => Some(Form::Rxm),
             _ => None,
         }
     }
 
-    /// Whether a path's extension is `.rxlambda`, the λ term `emit --lang lambda` writes, matched
-    /// ASCII-case-insensitively for the reason `from_extension` is.
-    ///
-    /// Not a `Form`: neither `fmt` nor `run` has a front end for it. It is named here, beside the
-    /// table, so that `run`, `emit`, `lint` and `fmt` can refuse it rather than let the `.rxt`
-    /// fallback lex a λ term and blame the program for the cascade of errors.
-    #[must_use]
-    pub fn is_lambda_term(path: &Path) -> bool {
-        path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("rxlambda"))
-    }
-
     /// What compiled output a path's extension names, as the noun a refusal prints, or `None` when
     /// the path is read as `.rxt` source.
     ///
-    /// `emit` and `lint` read source only, and through the `.rxt` fallback a machine or a λ term
-    /// fails as a broken program at exit 1, so they refuse one by its extension instead. Built on
-    /// `from_extension` and `is_lambda_term` so that the extensions stay written once, with the same
-    /// case-insensitive match.
+    /// `emit` and `lint` read source only, and through the `.rxt` fallback compiled output fails as a
+    /// broken program at exit 1, so they refuse it by its extension instead. Built on the two
+    /// `from_extension`s so that the extensions stay written once, with the same case-insensitive match.
     #[must_use]
     pub fn compiled_noun(path: &Path) -> Option<&'static str> {
-        if Form::is_lambda_term(path) {
-            return Some("a λ term");
+        if let Some(written) = WriteOnly::from_extension(path) {
+            return Some(written.noun());
         }
         match Form::from_extension(path)? {
             Form::Tm => Some("a Turing machine"),
@@ -309,11 +344,17 @@ mod tests {
             ("R.RXM", "a register-machine program"),
             ("q.rxlambda", "a λ term"),
             ("Q.RXLAMBDA", "a λ term"),
+            ("p.clif", "a clif listing"),
+            ("P.CLIF", "a clif listing"),
+            ("p.ll", "an LLVM IR listing"),
+            ("P.Ll", "an LLVM IR listing"),
+            ("p.s", "an assembly listing"),
+            ("P.S", "an assembly listing"),
         ] {
             assert_eq!(Form::compiled_noun(Path::new(name)), Some(noun), "{name}");
         }
         // The `.rxt` fallback, which `emit` and `lint` read.
-        for name in ["p.rxt", "P.RXT", "p.txt", "noextension", "rxlambda"] {
+        for name in ["p.rxt", "P.RXT", "p.txt", "noextension", "rxlambda", "p.cliff", "p.lls", "p.sh", "s"] {
             assert_eq!(Form::compiled_noun(Path::new(name)), None, "{name}");
         }
     }

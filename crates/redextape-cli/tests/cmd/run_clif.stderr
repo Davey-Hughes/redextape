@@ -1,0 +1,3 @@
+error: `p.clif` is a clif listing, which `run` does not take
+  `redextape` has no reader for a clif listing
+  run the program it was compiled from with `--backend native` instead

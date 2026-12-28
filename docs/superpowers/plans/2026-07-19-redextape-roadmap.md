@@ -63301,3 +63301,77 @@ The last but one is `run` in `a_store_worked_out_leaves_room_for_what_follows`.
   now would then stop at the step cap, and 4 that stop would answer. `main` answers 3 of the 4 and none of the 29.
 - **`sort` of eight items still stops at λ's cap.** Its cost is not the loops this rule reaches.
 - **Sharing in the reducer** would remove the cause; this picks where not to need it.
+
+#### THE COMMAND LINE RUNS A PROGRAM AS NATIVE CODE, AND WRITES THAT CODE OUT (2026-12-28 UTC, branch `native-cli-run`, branched from `main` at `85a1adce` (#383), rebased onto `c9583b1b` (#384))
+
+The first of two PRs that give `redextape` the native code the library already made. This one runs it and writes it as
+text; the second writes executables. The spec is `2026-12-18-native-cli-design.md` and the plan `2026-12-28-native-cli.md`,
+Tasks 1 to 4.
+
+##### WHAT A PERSON SEES
+
+- **`redextape run p.rxt --backend native`** compiles a program with Cranelift and runs it in the same process. It prints
+  and faults as `reference` does, answers recursions that `reference` stops at 700 levels, and stops an endless program
+  at a cap with exit `1`. Nothing caps how many calls a run makes if they return: see
+  the decisions below.
+- **`--codegen llvm`** runs it through LLVM instead, in a `redextape` built with `--features llvm`. The default build needs
+  no LLVM and refuses the flag with the command that adds it.
+- **`emit --lang clif`, `llvm` and `asm`** write Cranelift's IR, the LLVM IR before LLVM's own passes, and the machine
+  code as assembly. `--target x86-64|arm64` and `--syntax att|intel` are for `asm`. None of the three needs LLVM.
+- **`--cranelift-opt none|speed`** sets Cranelift's optimizer apart from `-O`, for the native run, `clif` and `asm`.
+- **A flag typed where it does nothing is refused** with exit `2`.
+- **A saved clif, LLVM IR or assembly listing is refused by name.** `run`, `emit`, `lint` and `fmt` go by the extension,
+  `.clif`, `.ll` or `.s` in any letter case, and exit `2` before they read the file, as they do for `.rxlambda`.
+
+##### HOW IT IS BUILT
+
+- **The CLI calls what was there.** It depends on `redextape-native` and on `redextape-mc` with both targets. Below the CLI
+  only two constants are new, `CraneliftOpt::ALL` and `Target::ALL` in `flags.rs`, which the flags' values come from.
+- **A line from a clif, llvm or asm view's flags box works after `emit --lang` that form.** `flags_agreement.rs` puts every
+  pair of its flags to `emit` and to `parse_line`, for the five forms that have a view.
+- **`--workspace` now builds both targets of `redextape-mc`,** through the CLI, so CI's coverage run no longer names arm64.
+
+##### DECISIONS A LATER READER NEEDS
+
+- **A native run has no limit on how many calls it makes.** The library counts a step only at a backward jump and
+  bounds how deep calls nest, so `f(90)`, where `f(n)` is `f(n - 1) + f(n - 1)`, was still running when `timeout`
+  ended it at 10 s, at `-O0` and `-O2` and with either code generator. `reference` and `tm` stop it at their step
+  limits. The README, the help and the language guide say so; a call budget would be a change to the library.
+- **One sentence covers every `LowerError`,** `could not make native code for this program`. The library reports a
+  program it cannot compile and a thread it cannot start as the same error, and only the text after the colon differs.
+- **A function's value prints as `<fn>`,** as from `reference` and `tm`. The spec named the decoder that refuses one.
+- **`live-frames` typed for native code is refused,** as the site's views refuse it, since it is a pass for the Turing
+  machine alone. `-O2`, which turns it on, is taken. `emit --lang rxm` takes it, as before, and the site's rxm view does not.
+- **`clif` is Cranelift's own text,** which its reader parses back, under a comment with each function's name. The site
+  moves the source locations into a column.
+- **`asm` has the site's rows and columns, packed for a file.** The site pads the offset, the pc and the mnemonic to a
+  least width and lines the callees up in a column of their own; the file has columns only as wide as the widest entry
+  and each callee two spaces after its instruction. It has no bytes, which the site shows only when asked.
+- **`clif` and `llvm` are written for x86-64 Linux on any computer,** and so is `asm` without `--target`.
+- **`--syntax` is no compile flag:** on the site it is how a pane is drawn, so the flags box does not take it.
+- **What differs with the `llvm` feature is tested in Rust, behind `cfg`.** The LLVM tier runs the same transcripts as the
+  default build.
+
+##### WHAT WAS MEASURED
+
+A clean `cargo build -p redextape-cli` in the dev profile without sccache, one run each, on a machine with other work:
+
+| Build | Crates | Time | User CPU |
+| --- | --- | --- | --- |
+| `main` | 32 | 9.4 s | 21 s |
+| With the native run | 77 | 12.3 s | 46 s |
+| With `asm` too | 102 | 14.9 s | 69 s |
+
+##### HOW IT IS CHECKED
+
+- `tests/native.rs` holds `--backend native` to `--backend reference` through the command, on every program in
+  `web/src/examples` and on values, faults and functions, at `-O0`, `-O1` and `-O2`. In a build with LLVM the same runs
+  go through `--codegen llvm`.
+- Transcripts hold `clif`, `llvm` and `asm`, the last for both targets and both syntaxes, on a program of two functions at
+  `-O0` and `-O2`, and the wording of the refusals.
+
+##### WHAT IS LEFT
+
+- **`emit --lang exe`,** the second PR: Tasks 5 to 7 of the plan.
+- **`check-all.sh`'s test row for `redextape-mc`** repeats the arm64 tests the workspace row now runs. It stays for the
+  `ts` ones.

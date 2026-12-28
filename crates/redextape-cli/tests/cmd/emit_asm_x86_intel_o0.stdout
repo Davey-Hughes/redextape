@@ -1,0 +1,90 @@
+u0:15 $main  136 bytes
+0000      push  rbp
+0001      mov   rbp, rsp
+0004      sub   rsp, 0x20
+0008      mov   [rsp], r12
+000c      mov   [rsp+0x8], r13
+0011      mov   [rsp+0x10], r14
+0016      mov   r13, rdi
+0019 pc17 mov   r12d, 0x4
+001f pc19 mov   rcx, 0x0  ; u0:8 rt_enter
+0029 pc19 mov   rdi, r13
+002c pc19 call  rcx  ; u0:8 rt_enter
+002e pc19 test  rax, rax
+0031 pc19 jne   0x006e
+0037      mov   rsi, r12
+003a      mov   rdi, r13
+003d pc19 call  f.0  ; u0:16 f.0
+0042 pc19 mov   r14, rax
+0045 pc19 mov   rax, 0x0  ; u0:9 rt_leave
+004f pc19 mov   rdi, r13
+0052 pc19 call  rax  ; u0:9 rt_leave
+0054      mov   rax, r14
+0057 pc20 mov   r12, [rsp]
+005b pc20 mov   r13, [rsp+0x8]
+0060 pc20 mov   r14, [rsp+0x10]
+0065 pc20 add   rsp, 0x20
+0069 pc20 mov   rsp, rbp
+006c pc20 pop   rbp
+006d pc20 ret
+006e      xor   rax, rax
+0071      mov   r12, [rsp]
+0075      mov   r13, [rsp+0x8]
+007a      mov   r14, [rsp+0x10]
+007f      add   rsp, 0x20
+0083      mov   rsp, rbp
+0086      pop   rbp
+0087      ret
+
+u0:16 f.0  200 bytes
+0000      push  rbp
+0001      mov   rbp, rsp
+0004      sub   rsp, 0x20
+0008      mov   [rsp], rbx
+000c      mov   [rsp+0x8], r12
+0011      mov   [rsp+0x10], r13
+0016      mov   r13, rdi
+0019 pc5  test  rsi, rsi
+001c pc5  je    0x009f
+0022 pc10 mov   eax, 0x1
+0027 pc11 cmp   rax, rsi
+002a pc11 mov   rcx, rsi
+002d pc11 cmovb rcx, rax
+0031 pc11 mov   rbx, rsi
+0034 pc11 sub   rbx, rcx
+0037 pc11 mov   r12, rsi
+003a pc13 mov   rcx, 0x0  ; u0:8 rt_enter
+0044 pc13 mov   rdi, r13
+0047 pc13 call  rcx  ; u0:8 rt_enter
+0049 pc13 test  rax, rax
+004c pc13 jne   0x0085
+0052      mov   rsi, rbx
+0055      mov   rdi, r13
+0058 pc13 call  f.0  ; u0:16 f.0
+005d pc13 mov   rbx, rax
+0060 pc13 mov   rax, 0x0  ; u0:9 rt_leave
+006a pc13 mov   rdi, r13
+006d pc13 call  rax  ; u0:9 rt_leave
+006f      mov   rax, r12
+0072      mov   rcx, rbx
+0075 pc15 mul   rcx
+0078 pc15 cmovo rax, [rip+0x00c0]
+0080 pc15 jmp   0x00a4
+0085      xor   rax, rax
+0088      mov   rbx, [rsp]
+008c      mov   r12, [rsp+0x8]
+0091      mov   r13, [rsp+0x10]
+0096      add   rsp, 0x20
+009a      mov   rsp, rbp
+009d      pop   rbp
+009e      ret
+009f pc6  mov   eax, 0x1
+00a4 pc16 mov   rbx, [rsp]
+00a8 pc16 mov   r12, [rsp+0x8]
+00ad pc16 mov   r13, [rsp+0x10]
+00b2 pc16 add   rsp, 0x20
+00b6 pc16 mov   rsp, rbp
+00b9 pc16 pop   rbp
+00ba pc16 ret
+00bb      db    5 dup (0)
+00c0      dq    0xffffffffffffffff

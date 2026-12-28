@@ -195,6 +195,11 @@ too_deep_refused() {
     crates/redextape-core/src/tm.rs
 }
 
+# The field `$1` of the rxm `DEFAULT_CAPS`, which a native run takes too.
+rxm_default_cap() {
+  sed -nE "s/^pub const DEFAULT_CAPS: Caps = Caps \{.* $1: ([0-9_]+)[, ].*$/\1/p" crates/redextape-core/src/tm/rxm.rs | tr -d _
+}
+
 # The entries of the table `pub const $1` in the Rust source on stdin, one a line. rustfmt gives an entry too long
 # for a line a line for each part, with its `(` and its `),` alone on theirs. Those are joined, so that such an
 # entry reads as it would on one line, unless a list inside it is wrapped too: that list keeps its last comma.
@@ -271,6 +276,9 @@ derive() {
     lambda_shape_nodes) n=$(sed -nE 's/^const MAX_SHAPE_NODES: usize = ([0-9]+);$/\1/p' crates/redextape-core/src/desugar.rs) ;;
     interp_budget)      n=$(sed -nE 's/^pub const DEFAULT_BUDGET: u64 = ([0-9_]+);$/\1/p' crates/redextape-core/src/interp.rs | tr -d _) ;;
     interp_depth)       n=$(sed -nE 's/^pub const MAX_EVAL_DEPTH: u32 = ([0-9_]+);$/\1/p' crates/redextape-core/src/interp.rs | tr -d _) ;;
+    native_loop_turns)  n=$(rxm_default_cap steps) ;;
+    native_call_depth)  n=$(rxm_default_cap stack) ;;
+    native_heap_cells)  n=$(rxm_default_cap heap) ;;
     tm_field_width)     n=$(sed -nE 's/^pub const MAX_FIELD_WIDTH: usize = ([0-9]+);$/\1/p' crates/redextape-core/src/tm/build.rs) ;;
     tm_unary_max)       n=$(( $(sed -nE 's/^pub const MAX_FIELD_WIDTH: usize = ([0-9]+);$/\1/p' crates/redextape-core/src/tm/build.rs) - 1 )) ;;
     tm_unary_int_min)   n=$(( $(sed -nE 's/^pub const MAX_FIELD_WIDTH: usize = ([0-9]+);$/\1/p' crates/redextape-core/src/tm/build.rs) / 2 )) ;;
@@ -326,6 +334,7 @@ derive_cmd() {
     lambda_shape_nodes) echo "grep -n 'const MAX_SHAPE_NODES' crates/redextape-core/src/desugar.rs" ;;
     interp_budget)      echo "grep -n 'const DEFAULT_BUDGET' crates/redextape-core/src/interp.rs" ;;
     interp_depth)       echo "grep -n 'const MAX_EVAL_DEPTH' crates/redextape-core/src/interp.rs" ;;
+    native_loop_turns|native_call_depth|native_heap_cells) echo "grep -n 'const DEFAULT_CAPS' crates/redextape-core/src/tm/rxm.rs" ;;
     tm_field_width)     echo "grep -n 'const MAX_FIELD_WIDTH' crates/redextape-core/src/tm/build.rs" ;;
     tm_unary_max)       echo "grep -n 'const MAX_FIELD_WIDTH' crates/redextape-core/src/tm/build.rs  # less one" ;;
     tm_unary_int_min)   echo "grep -n 'const MAX_FIELD_WIDTH' crates/redextape-core/src/tm/build.rs  # halved" ;;
@@ -407,6 +416,9 @@ docs/language.md|.|tm_field_width|the widest tape field|a tape field, which is \
 docs/language.md|.|tm_unary_max|the largest `Nat` a unary field holds|In unary that's a `Nat` up to \*{0,2}([0-9,]+|[A-Za-z]+)
 docs/language.md|.|tm_unary_int_min|the lowest `Int` a unary field holds, without its sign|in unary it runs from -\*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} to
 docs/language.md|.|tm_unary_int_max|the highest `Int` a unary field holds|in unary it runs from -[0-9]+ to \*{0,2}([0-9,]+|[A-Za-z]+)
+docs/language.md|.|native_call_depth|how deep native calls nest|Calls can nest up to \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} deep
+docs/language.md|.|native_loop_turns|the loop turns a native run takes|its loops have gone round more than \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} times
+docs/language.md|.|native_heap_cells|the heap cells a native run has|it needs more than \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} heap cells
 docs/development.md|.|precommit_hooks|pre-commit hooks (1 of 2: "There are N")|There are \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} pre-commit hooks
 docs/development.md|.|precommit_hooks|pre-commit hooks (2 of 2: "All N are fast enough")|All \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} are fast enough
 docs/development.md|.|wasm_browser_tests|wasm browser tests|has \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} browser tests
@@ -615,7 +627,7 @@ self_test() {
       echo "  FAIL derive($k) returned '$v'" >&2; fails=$((fails + 1))
     fi
   done
-  for k in wasm_exports wasm_tapenames_ordinal rxm_lower_depth lambda_lower_depth rxm_refused_zeros rxm_lowered_zeros rxm_refused_lists interp_budget interp_depth lambda_max_literal lambda_max_int_literal lambda_shape_nodes tm_field_width tm_unary_max tm_unary_int_min tm_unary_int_max value_depth tm_max_reg_tapes tm_generated_cases tm_headered_pairs tm_headered_programs tm_shared_programs tm_reduced_files tm_golden_fixtures rxm_golden_fixtures coverage_floor; do
+  for k in wasm_exports wasm_tapenames_ordinal rxm_lower_depth lambda_lower_depth rxm_refused_zeros rxm_lowered_zeros rxm_refused_lists interp_budget interp_depth native_loop_turns native_call_depth native_heap_cells lambda_max_literal lambda_max_int_literal lambda_shape_nodes tm_field_width tm_unary_max tm_unary_int_min tm_unary_int_max value_depth tm_max_reg_tapes tm_generated_cases tm_headered_pairs tm_headered_programs tm_shared_programs tm_reduced_files tm_golden_fixtures rxm_golden_fixtures coverage_floor; do
     v="$(derive "." "$k")"
     if [ "$v" -gt 0 ] 2>/dev/null; then
       echo "  ok   derive($k) = $v"

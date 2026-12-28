@@ -1,0 +1,4 @@
+bin.name = "redextape"
+args = ["emit", "p.rxt", "--lang", "llvm", "--cranelift-opt", "speed"]
+fs.sandbox = true
+status.code = 2

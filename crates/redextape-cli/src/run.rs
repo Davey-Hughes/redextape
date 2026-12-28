@@ -7,12 +7,13 @@
 //! decoding or printing it, or an unreadable file. Collapsing the two would tell a script the program failed
 //! when it did not.
 
-use crate::form::{Form, source_language};
+use crate::form::{Form, WriteOnly, source_language};
 use crate::input::Input;
 use crate::machine::{
     DEFAULT_ENCODING, SYMBOLIC_HAS_NO_FIELD, no_lambda_lowering, no_tm_lowering, reg_tapes_off_encoding,
     symbolic_too_large, tm_too_large, write_curried_hint,
 };
+use crate::native::{NativeRequest, run_native_backend};
 use crate::opt::OptRequest;
 use crate::report;
 use redextape_core::language::{Language, Options};
@@ -38,6 +39,11 @@ pub enum Backend {
     /// the program's type: a tape encodes Nat, Int, Bool, Unit, Char, String, `List<T>`, tuples and declared
     /// types, and a function prints as it does under `reference`.
     Tm,
+    /// Compile to machine code and run it in this process. The decode is directed by the program's type, as
+    /// `tm`'s is, and a function prints as it does under `reference`. Calls can nest far deeper here than
+    /// under `reference`. Only the turns of loops count as steps, so a program that makes a great many calls
+    /// that return can run for as long as they take.
+    Native,
 }
 
 /// What happened, in exactly the three shapes `main` maps to exit codes.
@@ -67,8 +73,9 @@ impl MachineRequest {
 
 /// Run `input` on `backend` and print the value to `out`. `None` is an omitted `--backend`, which
 /// runs a program on `Backend::Reference`; any `Some` on a `.tm` or `.rxm` file is refused.
-/// `opt` is the rxm optimization `Backend::Tm` runs with and `machine` the machine it builds; any flag that
-/// asked for either is refused with any other backend and on a `.tm` or `.rxm` file.
+/// `opt` is the rxm optimization `Backend::Tm` and `Backend::Native` run with, `machine` the machine the first
+/// builds and `native` the code the second makes. A flag that asked for any of them is refused with a backend that
+/// does not take it and on a `.tm` or `.rxm` file.
 ///
 /// # Errors
 ///
@@ -81,24 +88,32 @@ pub fn run(
     backend: Option<Backend>,
     opt: OptRequest,
     machine: MachineRequest,
+    native: NativeRequest,
     options: Options,
     out: &mut impl std::io::Write,
     err: &mut impl std::io::Write,
     color: bool,
 ) -> std::io::Result<Outcome> {
-    // Before the read, so the answer does not depend on the file's content: a λ term is refused for
-    // what it is, not for the lexer errors it would raise as a program.
+    // Before the read, so the answer does not depend on the file's content: a λ term or a listing of native
+    // code is refused for what it is, not for the errors it would raise as a program.
     if let Input::Path(p) = input
-        && Form::is_lambda_term(p)
+        && let Some(written) = WriteOnly::from_extension(p)
     {
-        writeln!(
-            err,
-            "error: `{}` is a λ term, which `run` does not take\n  \
-             a bare λ term carries no result type, and the λ backend decodes its result by type, so \
-             there is nothing to decode it against\n  \
-             run the program it was emitted from with `--backend lambda` instead",
-            input.label()
-        )?;
+        let noun = written.noun();
+        writeln!(err, "error: `{}` is {noun}, which `run` does not take", input.label())?;
+        match written {
+            WriteOnly::Lambda => writeln!(
+                err,
+                "  a bare λ term carries no result type, and the λ backend decodes its result by type, so \
+                 there is nothing to decode it against\n  \
+                 run the program it was emitted from with `--backend lambda` instead"
+            )?,
+            WriteOnly::Clif | WriteOnly::Llvm | WriteOnly::Asm => writeln!(
+                err,
+                "  `redextape` has no reader for {noun}\n  \
+                 run the program it was compiled from with `--backend native` instead"
+            )?,
+        }
         return Ok(Outcome::ToolFailed);
     }
     let src = match input.read() {
@@ -147,15 +162,27 @@ pub fn run(
     }
     let encoding = machine.encoding.map(|_| "--encoding");
     let reg_tapes = machine.reg_tapes.map(|_| "--reg-tapes");
-    if let Some(flag) = opt.first_flag.or(encoding).or(reg_tapes) {
-        let refusal = match (form, backend) {
-            (Form::Tm, _) => Some("does not apply to a `.tm` file, which is already a machine"),
-            (Form::Rxm, _) => Some("does not apply to a `.rxm` file, which is already a program"),
-            (Form::Rxt, Some(Backend::Tm)) => None,
-            (Form::Rxt, None | Some(Backend::Reference | Backend::Lambda)) => Some("applies to `--backend tm` only"),
-        };
-        if let Some(refusal) = refusal {
-            writeln!(err, "error: `{flag}` {refusal}")?;
+    let codegen = native.codegen.map(|_| "--codegen");
+    let cranelift_opt = native.cranelift_opt.map(|_| "--cranelift-opt");
+    // The flags by what takes them, in the order a refusal names them.
+    let typed = [
+        (opt.first_flag, "applies to `--backend tm` and `--backend native` only"),
+        (encoding.or(reg_tapes), "applies to `--backend tm` only"),
+        (codegen.or(cranelift_opt), "applies to `--backend native` only"),
+    ];
+    // Which of `typed` this input and backend take, and what to say of the rest when it is not the backend's doing.
+    let (taken, artifact) = match (form, backend.unwrap_or_default()) {
+        (Form::Tm, _) => ([false; 3], Some("does not apply to a `.tm` file, which is already a machine")),
+        (Form::Rxm, _) => ([false; 3], Some("does not apply to a `.rxm` file, which is already a program")),
+        (Form::Rxt, Backend::Reference | Backend::Lambda) => ([false; 3], None),
+        (Form::Rxt, Backend::Tm) => ([true, true, false], None),
+        (Form::Rxt, Backend::Native) => ([true, false, true], None),
+    };
+    for ((flag, applies_to), taken) in typed.into_iter().zip(taken) {
+        if let Some(flag) = flag
+            && !taken
+        {
+            writeln!(err, "error: `{flag}` {}", artifact.unwrap_or(applies_to))?;
             return Ok(Outcome::ToolFailed);
         }
     }
@@ -170,6 +197,7 @@ pub fn run(
             Backend::Reference => run_reference(language, options, &src, &label, out, err, color),
             Backend::Lambda => run_lambda_backend(language, options, &src, &label, out, err, color),
             Backend::Tm => run_tm_backend(language, options, opt.config, machine, &src, &label, out, err, color),
+            Backend::Native => run_native_backend(language, options, opt, native, &src, &label, out, err, color),
         },
     }
 }
@@ -282,7 +310,7 @@ fn run_char_file(
 
 /// The second line of a refusal at a limit on `doing`, "Printing" or "Decoding" a value. The printer and the machines'
 /// decoders each report every limit alike, so the line names them all. `whose` names what is not at fault.
-fn limits(doing: &str, whose: &str) -> String {
+pub(crate) fn limits(doing: &str, whose: &str) -> String {
     format!(
         "{doing} limits how large and how deep a result and its types can get; the value may be entirely valid — this \
          is the tool's limit, not the {whose}'s"
@@ -544,7 +572,7 @@ fn run_reference(
 /// but a `Value` to test.
 ///
 /// **Reachable, and the most urgent of the three backend sites that cap (this, `print_lambda_value`
-/// and `print_tm_value`) — `Backend::Reference` is `#[default]`, so this is what `redextape run` does
+/// and `print_decoded_value`) — `Backend::Reference` is `#[default]`, so this is what `redextape run` does
 /// with no flags at all.** It runs the tree-walking interpreter under `interp::DEFAULT_BUDGET` =
 /// 5,000,000 steps. The interpreter's `Builtin::Tail` is `Ok((**t).clone())` — an `Rc` clone, O(1),
 /// no allocation — structurally the SAME sharing mechanism as the rxm VM's `Instr::Tail`.
@@ -573,7 +601,7 @@ fn print_reference_value(
 
 /// Parse, typecheck and desugar, returning the `Core`, the result type every backend prints its answer at,
 /// and `Program.curried` for the TM leg's cap hint; or render the errors and return `None`.
-fn analyzed(
+pub(crate) fn analyzed(
     language: Language,
     options: Options,
     src: &str,
@@ -809,7 +837,7 @@ fn run_tm_backend(
         Err(e) => MachineEnd::Refused(no_tm_lowering(&e)),
     };
     match end {
-        MachineEnd::Halted(Some(v)) => print_tm_value(language, &v, &ty, label, out, err),
+        MachineEnd::Halted(Some(v)) => print_decoded_value("tm", language, &v, &ty, label, out, err),
         // Left for tapes that do not match their own type, which is a lowering defect, and for a value past
         // `MAX_DECODE_NODES` or `MAX_VALUE_DEPTH`, or one whose named types nest too deep or cost too much to
         // expand, which the `_opaque` decoders fold into `None`. No other backend is suggested, since `reference`
@@ -916,18 +944,16 @@ fn report_overflow(kind: MachineKind, err: &mut impl std::io::Write) -> std::io:
     Ok(Outcome::ToolFailed)
 }
 
-/// `run_tm_backend`'s "decoded value in hand, print or refuse" step — see `print_reference_value`'s
-/// doc for why this is its own function rather than inline code.
+/// The "decoded value in hand, print or refuse" step of `run_tm_backend` and `run_native_backend`, which `backend`
+/// names as `--backend` does — see `print_reference_value`'s doc for why this is its own function rather than
+/// inline code.
 ///
-/// **Unresolved, not shown safe — capped precautionarily.** `decode_tape_ty_opaque` and
-/// `decode_rxm_ty_opaque` call the identical memoized `decode_word_ty` the two artifact seams
-/// (`report_tm_decode`/`report_rxm_decode` above) already route through this same cap, and
-/// `TM_DEFAULT_CAPS` bounds the TAPE, not the decoded value's LOGICAL size — the same category error
-/// `MAX_PRINT_NODES` exists to correct in the first place. Under `Unary` heap addresses are themselves
-/// unary-coded, which MAY limit the practically reachable size, and the other kinds have not even that — but
-/// nobody has derived a bound for any, and "unverified" is not "safe": this is capped on the strength of the
-/// shared decode mechanism, not on a proof that this call site cannot reach the cap.
-fn print_tm_value(
+/// **Unresolved, not shown safe — capped precautionarily.** Both decode with the memoized `decode_word_ty` that
+/// `report_tm_decode` and `report_rxm_decode` already cap, and a run's caps bound its cells, not the decoded
+/// value's LOGICAL size, which `MAX_PRINT_NODES` is for. Nobody has derived a bound that keeps a value here
+/// under it.
+pub(crate) fn print_decoded_value(
+    backend: &str,
     language: Language,
     v: &redextape_core::value::Value,
     ty: &redextape_core::ty::Ty,
@@ -939,7 +965,7 @@ fn print_tm_value(
         writeln!(out, "{text}")?;
         Ok(Outcome::Ran)
     } else {
-        writeln!(err, "error: `--backend tm` decoded `{label}` to a value, {}", too_large_to_print("program"))?;
+        writeln!(err, "error: `--backend {backend}` decoded `{label}` to a value, {}", too_large_to_print("program"))?;
         Ok(Outcome::ToolFailed)
     }
 }
@@ -947,6 +973,8 @@ fn print_tm_value(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::{Cli, Command};
+    use clap::Parser;
     use redextape_core::ty::Ty;
     use redextape_core::value::Value;
     use std::rc::Rc;
@@ -966,7 +994,7 @@ mod tests {
     /// allocations, 2^64 logical nodes — small enough to build here, but far too large for
     /// `format_value_capped` to walk within `MAX_PRINT_NODES`. Never printed by `format_value_capped` at
     /// `usize::MAX`; all five seam functions (`report_tm_decode`, `report_rxm_decode`,
-    /// `print_reference_value`, `print_lambda_value`, `print_tm_value`) route this through the
+    /// `print_reference_value`, `print_lambda_value`, `print_decoded_value`) route this through the
     /// cap only.
     fn tiny_but_logically_enormous_dag() -> Value {
         let mut v = Value::Cons(Rc::new(Value::Nat(1)), Rc::new(Value::Nil));
@@ -984,38 +1012,47 @@ mod tests {
     /// on. The directory is done with (its content already read into `out`/`err`/`outcome`) by the time
     /// this function returns, so it is safe to remove it right here.
     fn run_case(case: &str, filename: &str, src: &str, backend: Option<Backend>) -> (String, String, Outcome) {
-        run_case_with(case, filename, src, backend, MachineRequest::default())
+        run_case_with(case, filename, src, backend, Flags::default())
     }
 
-    /// `run_case` with the flags that pick a machine.
+    /// What the flags beside `--backend` ask for.
+    type Flags = (OptRequest, MachineRequest, NativeRequest);
+
+    /// What `redextape run p.rxt` reads from `flag`.
+    fn typed(flag: &str) -> Flags {
+        let Command::Run { codegen, cranelift_opt, encoding, reg_tapes, optimize, opt_level, pass_overrides, .. } =
+            Cli::try_parse_from(["redextape", "run", "p.rxt", flag]).unwrap().command
+        else {
+            panic!("not run")
+        };
+        (
+            OptRequest::from_flags(optimize, opt_level, &pass_overrides),
+            MachineRequest { encoding, reg_tapes },
+            NativeRequest { codegen, cranelift_opt },
+        )
+    }
+
+    /// `run_case` with `flags`.
     fn run_case_with(
         case: &str,
         filename: &str,
         src: &str,
         backend: Option<Backend>,
-        machine: MachineRequest,
+        (opt, machine, native): Flags,
     ) -> (String, String, Outcome) {
         let dir = redextape_test_support::ScratchDir::new(&format!("cli-{case}")).unwrap();
         let p = dir.join(filename);
         std::fs::write(&p, src).unwrap();
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let outcome = run(
-            &Input::from_arg(&p),
-            backend,
-            OptRequest::default(),
-            machine,
-            Options::default(),
-            &mut out,
-            &mut err,
-            false,
-        )
-        .unwrap();
+        let outcome =
+            run(&Input::from_arg(&p), backend, opt, machine, native, Options::default(), &mut out, &mut err, false)
+                .unwrap();
         (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap(), outcome)
     }
 
     /// `run_case` under `--backend tm` and `machine`'s flags.
     fn run_on(case: &str, src: &str, machine: MachineRequest) -> (String, String, Outcome) {
-        run_case_with(case, "p.rxt", src, Some(Backend::Tm), machine)
+        run_case_with(case, "p.rxt", src, Some(Backend::Tm), (OptRequest::default(), machine, NativeRequest::default()))
     }
 
     fn on(kind: MachineKind) -> MachineRequest {
@@ -1162,24 +1199,30 @@ mod tests {
         }
     }
 
-    /// `head` alone is a builtin used as a value. The reference evaluates it to a function; the TM has
-    /// no lowering for a builtin as a value, which is this tool's limit and not the program's fault.
+    /// `head` alone is a builtin used as a value. The reference evaluates it to a function; rxm, which the TM and
+    /// native code are built from, has no lowering for a builtin as a value, which is this tool's limit and not the
+    /// program's fault.
     #[test]
-    fn a_bare_builtin_is_a_function_to_the_reference_and_has_no_tm_lowering() {
+    fn a_bare_builtin_is_a_function_to_the_reference_and_has_no_tm_lowering_or_native_code() {
         let (out, err, outcome) = run_case("builtin-ref", "p.rxt", "head", Some(Backend::Reference));
         assert_eq!(out, "<fn>\n", "stderr: {err}");
         assert!(matches!(outcome, Outcome::Ran));
-        let (out, err, outcome) = run_case("builtin-tm", "p.rxt", "head", Some(Backend::Tm));
-        assert_eq!(out, "");
-        assert!(err.starts_with("error: this program has no TM lowering: "), "got: {err}");
-        assert!(matches!(outcome, Outcome::ToolFailed));
+        for (backend, refusal) in [
+            (Backend::Tm, "error: this program has no TM lowering: "),
+            (Backend::Native, "error: could not make native code for this program: "),
+        ] {
+            let (out, err, outcome) = run_case(&format!("builtin-{backend:?}"), "p.rxt", "head", Some(backend));
+            assert_eq!(out, "");
+            assert!(err.starts_with(refusal), "got: {err}");
+            assert!(matches!(outcome, Outcome::ToolFailed));
+        }
     }
 
-    /// The oracle, as a test: three backends, one answer. This is the property the whole project is
+    /// The oracle, as a test: four backends, one answer. This is the property the whole project is
     /// built on.
     #[test]
-    fn all_three_backends_agree_on_a_value_program() {
-        for backend in [Backend::Reference, Backend::Lambda, Backend::Tm] {
+    fn all_four_backends_agree_on_a_value_program() {
+        for backend in [Backend::Reference, Backend::Lambda, Backend::Tm, Backend::Native] {
             let (out, err, outcome) = run_case(&format!("agree-nat-{backend:?}"), "p.rxt", "1 + 2", Some(backend));
             assert_eq!(out, "3\n", "{backend:?} disagreed; stderr was: {err}");
             assert!(matches!(outcome, Outcome::Ran), "{backend:?} did not run");
@@ -1187,8 +1230,8 @@ mod tests {
     }
 
     #[test]
-    fn all_three_backends_agree_on_a_list_program() {
-        for backend in [Backend::Reference, Backend::Lambda, Backend::Tm] {
+    fn all_four_backends_agree_on_a_list_program() {
+        for backend in [Backend::Reference, Backend::Lambda, Backend::Tm, Backend::Native] {
             let (out, err, outcome) = run_case(&format!("agree-list-{backend:?}"), "p.rxt", "[1, 2, 3]", Some(backend));
             assert_eq!(out, "[1, 2, 3]\n", "{backend:?} disagreed; stderr was: {err}");
             assert!(matches!(outcome, Outcome::Ran));
@@ -1198,8 +1241,8 @@ mod tests {
     /// A tuple is stored as the list of its parts, and each backend prints it by the program's type, the
     /// reference included.
     #[test]
-    fn all_three_backends_print_a_tuple_by_its_type() {
-        for backend in [Backend::Reference, Backend::Lambda, Backend::Tm] {
+    fn all_four_backends_print_a_tuple_by_its_type() {
+        for backend in [Backend::Reference, Backend::Lambda, Backend::Tm, Backend::Native] {
             let (out, err, outcome) = run_case(&format!("agree-tuple-{backend:?}"), "p.rxt", "(1, [2])", Some(backend));
             assert_eq!(out, "(1, [2])\n", "{backend:?} disagreed; stderr was: {err}");
             assert!(matches!(outcome, Outcome::Ran));
@@ -1453,6 +1496,26 @@ mod tests {
         }
     }
 
+    /// The native sibling of the test above.
+    #[test]
+    fn a_native_value_past_a_decode_limit_is_the_tools_limit() {
+        let deep = "enum N { Z, S(N) } let mut n = N::Z; for _i in 0..512 { n = N::S(n); } n".to_string();
+        for (src, ty) in [(deep, "N"), (doubling_type(Language::Redextape), "P<Nat>"), (nesting_type(4, 16), "P<Nat>")]
+        {
+            let (out, err, outcome) = run_case("native-decode-limit", "p.rxt", &src, Some(Backend::Native));
+            assert_eq!(out, "", "{src}");
+            assert_eq!(
+                err,
+                format!(
+                    "error: `--backend native` cannot decode a result of type `{ty}`\n  {DECODE_LIMITS} the \
+                     program's\n"
+                ),
+                "{src}"
+            );
+            assert!(matches!(outcome, Outcome::ToolFailed), "{src}: the tool's limit, not the program's: exit 2");
+        }
+    }
+
     /// Normal order reduces under binders, so `fact` returned unapplied unfolds without end, each
     /// unfolding a level deeper. It stops at a cap as any program does, exit 1, the message names the
     /// cap that fired, and it says why a function can stop there.
@@ -1626,6 +1689,7 @@ mod tests {
             None,
             OptRequest::default(),
             MachineRequest::default(),
+            NativeRequest::default(),
             Options::default(),
             &mut out,
             &mut err,
@@ -1636,6 +1700,25 @@ mod tests {
         assert!(err.contains("is a λ term, which `run` does not take"), "refused before the read: {err}");
         assert!(matches!(outcome, Outcome::ToolFailed));
         assert_eq!(out, [] as [u8; 0]);
+    }
+
+    /// A listing of native code is refused as a λ term is: by its extension, in either case and under any
+    /// backend. Its text would raise parse errors as a program.
+    #[test]
+    fn a_native_listing_is_refused_before_it_is_parsed() {
+        let clif = "; $main\nfunction u0:15(i64) -> i64 system_v {\nblock0(v0: i64):\n    return v0\n}\n";
+        for (filename, noun, backend) in [
+            ("p.clif", "a clif listing", None),
+            ("P.CLIF", "a clif listing", Some(Backend::Native)),
+            ("p.ll", "an LLVM IR listing", None),
+            ("p.s", "an assembly listing", Some(Backend::Reference)),
+        ] {
+            let (out, err, outcome) = run_case(&format!("listing-{filename}"), filename, clif, backend);
+            assert_eq!(out, "", "{filename}");
+            assert!(err.contains(&format!("is {noun}, which `run` does not take")), "{filename} got: {err}");
+            assert!(!err.contains("Error"), "{filename} was parsed as a program: {err}");
+            assert!(matches!(outcome, Outcome::ToolFailed), "{filename}: the tool cannot answer, exit 2");
+        }
     }
 
     /// **THE FILE'S FAULT, NOT THE TOOL'S.** A header's `result` is a promise about the tapes. The parser
@@ -1800,6 +1883,32 @@ mod tests {
         assert!(matches!(outcome, Outcome::ToolFailed));
     }
 
+    /// `1 + true` does not typecheck and is no machine or listing, so an answer about the flag shows that it is
+    /// refused before the text is read as either.
+    #[test]
+    fn a_flag_is_refused_by_name_where_nothing_takes_it() {
+        const ON_TM: &str = "does not apply to a `.tm` file, which is already a machine";
+        const ON_RXM: &str = "does not apply to a `.rxm` file, which is already a program";
+        const NATIVE: Option<Backend> = Some(Backend::Native);
+        for (filename, backend, flag, refusal) in [
+            ("p.rxt", NATIVE, "--reg-tapes=auto", "`--reg-tapes` applies to `--backend tm` only".to_owned()),
+            ("p.tm", None, "--cranelift-opt=speed", format!("`--cranelift-opt` {ON_TM}")),
+            ("p.rxm", None, "--cranelift-opt=speed", format!("`--cranelift-opt` {ON_RXM}")),
+            ("p.tm", None, "--codegen=cranelift", format!("`--codegen` {ON_TM}")),
+            (
+                "p.rxt",
+                NATIVE,
+                "--no-opt=live-frames",
+                "`--no-opt live-frames` is a pass for the Turing machine alone, so `--backend native` does not take it"
+                    .to_owned(),
+            ),
+        ] {
+            let (out, err, outcome) = run_case_with("flag-off-target", filename, "1 + true", backend, typed(flag));
+            assert_eq!((out, err), (String::new(), format!("error: {refusal}\n")), "{filename} {flag}");
+            assert!(matches!(outcome, Outcome::ToolFailed), "{filename} {flag}: {refusal}");
+        }
+    }
+
     #[test]
     fn a_header_less_tm_cannot_be_run_and_says_why() {
         // `print_tm_mapped` (no header) records the transition function and start state and no tapes.
@@ -1836,7 +1945,7 @@ mod tests {
         let tm = include_str!("../../redextape-core/tests/fixtures/list_1_2.tm");
         let rxm = "result Nat\n\n    li\trr, #7\n    halt\n";
         for (filename, src) in [("m.tm", tm), ("p.rxm", rxm)] {
-            for backend in [Backend::Reference, Backend::Lambda, Backend::Tm] {
+            for backend in [Backend::Reference, Backend::Lambda, Backend::Tm, Backend::Native] {
                 let (out, err, outcome) =
                     run_case(&format!("backend-on-{filename}-{backend:?}"), filename, src, Some(backend));
                 assert_eq!(out, "", "{filename} {backend:?} must print no value");
@@ -2067,9 +2176,9 @@ mod tests {
         assert!(!err.contains("List<Nat>"), "the message must not blame the type, got: {err}");
     }
 
-    // ---- The capped print at `run_reference`, `run_lambda_backend` and `run_tm_backend` — see
-    // `print_reference_value`, `print_lambda_value` and `print_tm_value`'s own docs for the evidence
-    // behind capping each. Each test below drives the seam function directly with the same
+    // ---- The capped print at `run_reference`, `run_lambda_backend`, `run_tm_backend` and
+    // `run_native_backend` — see `print_reference_value`, `print_lambda_value` and `print_decoded_value`'s own
+    // docs for the evidence behind capping each. Each test below drives the seam function directly with the same
     // 65-allocation/2^64-logical-node fixture the two artifact-seam tests above use, handing it straight
     // to `Ok`/`Some` rather than producing it by evaluating source.
 
@@ -2122,28 +2231,31 @@ mod tests {
         );
     }
 
-    /// `run_tm_backend` sibling of the test above. See `print_tm_value`'s doc: `decode_tape_ty_opaque` calls
-    /// the same memoized `decode_word_ty` the `.tm` artifact seam above already caps, so this site is
-    /// capped on that shared mechanism rather than on a derivation that this call site itself reaches
-    /// the cap.
+    /// `run_tm_backend` and `run_native_backend` sibling of the test above. See `print_decoded_value`'s doc: both
+    /// decode with the same memoized `decode_word_ty` the `.tm` artifact seam above already caps, so this site is
+    /// capped on that shared mechanism rather than on a derivation that either backend itself reaches the cap.
     #[test]
-    fn a_tm_run_whose_value_is_too_large_to_print_is_the_tools_limit() {
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        let outcome = print_tm_value(
-            Language::Redextape,
-            &tiny_but_logically_enormous_dag(),
-            &Ty::Var(0),
-            "p.rxt",
-            &mut out,
-            &mut err,
-        )
-        .unwrap();
-        let err = String::from_utf8(err).unwrap();
-        assert!(out.is_empty(), "a too-large-to-print value must print no output");
-        assert!(matches!(outcome, Outcome::ToolFailed), "the tool's limit, not the program's: exit 2");
-        assert!(
-            err.ends_with(&format!(" to a value, {PRINT_SIZE} the program's\n")),
-            "the message must name size alone, got: {err}"
-        );
+    fn a_tm_or_native_run_whose_value_is_too_large_to_print_is_the_tools_limit() {
+        for backend in ["tm", "native"] {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let outcome = print_decoded_value(
+                backend,
+                Language::Redextape,
+                &tiny_but_logically_enormous_dag(),
+                &Ty::Var(0),
+                "p.rxt",
+                &mut out,
+                &mut err,
+            )
+            .unwrap();
+            let err = String::from_utf8(err).unwrap();
+            assert!(out.is_empty(), "a too-large-to-print value must print no output");
+            assert!(matches!(outcome, Outcome::ToolFailed), "the tool's limit, not the program's: exit 2");
+            assert_eq!(
+                err,
+                format!("error: `--backend {backend}` decoded `p.rxt` to a value, {PRINT_SIZE} the program's\n"),
+                "the message must name the backend, and size alone"
+            );
+        }
     }
 }

@@ -29,6 +29,11 @@ The command-line tool and the language server need only Rust:
     cargo build --release -p redextape-cli
     cargo build --release -p redextape-lsp
 
+The tool's `--codegen llvm` is behind a feature, which needs LLVM 23. The build uses the `llvm-config` on your
+`PATH`, or the one in the `bin/` of the directory `LLVM_SYS_231_PREFIX` names:
+
+    cargo build --release -p redextape-cli --features llvm
+
 ## Run the checks
 
 Before you push, commit, rebase onto the latest `origin/main`, and check what the branch changed:
@@ -65,7 +70,7 @@ Then add what the change calls for. The script ends by naming what it can tell f
 |---|---|
 | web code | the Vitest files that cover it: `pnpm exec vitest run --project <project> <path>` in `web/`, then `pnpm run typecheck`. If code that goes into the wasm packages changed too, build them again first |
 | a Rust type exported to TypeScript, or the source of a wasm crate | `pnpm run typecheck` in `web/`, which regenerates the bindings first. For a wasm crate, build its package again before it |
-| `redextape-native`, `redextape-native-rt`, `redextape-llvm`, the rxm or `BinOp` that `redextape-native` compiles, `inkwell`, or a program in `web/src/examples/` | `scripts/check-all.sh --llvm-only`, which needs LLVM 23 |
+| `redextape-native`, `redextape-native-rt`, `redextape-llvm`, `redextape-cli`'s `src/native.rs`, `tests/native.rs` or `Cargo.toml`, the rxm or `BinOp` that `redextape-native` compiles, `inkwell`, or a program in `web/src/examples/` | `scripts/check-all.sh --llvm-only`, which needs LLVM 23 |
 | `redextape-wasm`, `redextape-wire`, `wasm-bindgen` or `serde-wasm-bindgen` | `scripts/check-all.sh --browser-only`, which needs Chrome |
 | `Dockerfile`, `.dockerignore`, `deploy/nginx.conf`, `scripts/install-wasm-pack-ci.sh`, or which build outputs the web app imports | build the Docker image and start it, because CI's `docker` job never runs on a PR |
 
@@ -102,7 +107,8 @@ CI.
 
 The runner is [`cargo-nextest`](https://nexte.st), which runs test binaries side by side where
 `cargo test` runs them one at a time. The gate fails if it's missing. nextest doesn't run doctests, so
-the gate pairs each configuration with `cargo test --doc`.
+the gate pairs each configuration with `cargo test --doc`, except for a package with no library, such as
+the CLI, which has no doctests.
 
 `scripts/check-slow.sh` runs the slow tier: exhaustive sweeps and other long tests marked
 `#[ignore = "slow tier: ..."]`. `cargo test` prints the ignored count, so a skipped sweep stays

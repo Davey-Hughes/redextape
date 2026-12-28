@@ -14,8 +14,14 @@ path = "src/main.rs"
 [lints]
 workspace = true
 
+[features]
+# `--codegen llvm`, off by default because building it needs LLVM 23 installed.
+llvm = ["redextape-native/llvm"]
+
 [dependencies]
 redextape-core = { path = "../redextape-core" }
+redextape-native = { path = "../redextape-native", features = ["ll"] }
+redextape-mc = { path = "../redextape-mc", features = ["x86", "arm64"] }
 clap = { version = "4", features = ["derive"] }
 ariadne = "0.6"
 similar = "3"
@@ -24,6 +30,8 @@ serde = { version = "1.0.229", features = ["derive"] }
 
 [dev-dependencies]
 assert_cmd = "2"
+# Reads back what `emit --lang clif` writes, so it is the release of the `cranelift-codegen` that prints it.
+cranelift-reader = "0.137.2"
 # `cmd` runs the binary, `dir` gives each case its sandbox and checks its `.out` files, and `diff` makes a
 # failure print a unified diff; `diff` uses `similar` 3, which this crate already depends on.
 snapbox = { version = "1.2.2", default-features = false, features = ["cmd", "dir", "diff"] }

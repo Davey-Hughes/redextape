@@ -1,0 +1,132 @@
+; $main
+function u0:15(i64) -> i64 system_v {
+    sig0 = (i64) -> i64 system_v
+    sig1 = (i64, i64) -> i64 system_v
+    sig2 = (i64) system_v
+    fn0 = u0:8 sig0
+    fn1 = colocated u0:16 sig1
+    fn2 = u0:9 sig2
+
+                                block0(v0: i64):
+                                    v1 = iconst.i64 0
+                                    v2 = iconst.i64 0
+                                    v3 = iconst.i64 0
+                                    jump block1
+
+                                block1:
+@0000                               jump block2
+
+                                block2:
+@000e                               v4 = iconst.i64 4
+                                    v5 -> v4
+                                    v7 -> v4
+@000e                               jump block3
+
+                                block3:
+@000f                               jump block4
+
+                                block4:
+@0010                               v6 = call fn0(v0)
+@0010                               brif v6, block6, block7
+
+                                block7:
+@0010                               v8 = call fn1(v0, v7)  ; v7 = 4
+                                    v9 -> v8
+@0010                               call fn2(v0)
+@0010                               jump block5
+
+                                block5:
+@0011                               return v9
+
+                                block6:
+                                    v10 = iconst.i64 0
+                                    return v10  ; v10 = 0
+}
+
+; f.0
+function u0:16(i64, i64) -> i64 system_v {
+    sig0 = (i64) -> i64 system_v
+    sig1 = (i64, i64) -> i64 system_v
+    sig2 = (i64) system_v
+    fn0 = u0:8 sig0
+    fn1 = colocated u0:16 sig1
+    fn2 = u0:9 sig2
+
+                                block0(v0: i64, v1: i64):
+                                    v6 -> v1
+                                    v8 -> v1
+                                    v15 -> v1
+                                    v32 -> v1
+                                    v24 -> v32
+                                    v2 = iconst.i64 0
+                                    v3 = iconst.i64 0
+                                    v4 = iconst.i64 0
+                                    v5 = iconst.i64 0
+                                    jump block1
+
+                                block1:
+@0001                               jump block2
+
+                                block2:
+@0002                               v7 = iconst.i64 0
+                                    v9 -> v7
+@0002                               jump block3
+
+                                block3:
+@0003                               v10 = icmp.i64 eq v8, v9  ; v9 = 0
+@0003                               v11 = uextend.i64 v10
+                                    v12 -> v11
+@0003                               jump block4
+
+                                block4:
+@0004                               brif.i64 v12, block5, block7
+
+                                block5:
+@0005                               v13 = iconst.i64 1
+@0005                               jump block6
+
+                                block6:
+@0006                               jump block13(v13)  ; v13 = 1
+
+                                block7:
+@0007                               v14 = iconst.i64 1
+                                    v16 -> v14
+@0007                               jump block8
+
+                                block8:
+@0008                               v17 = umin.i64 v15, v16  ; v16 = 1
+@0008                               v18 = isub.i64 v15, v17
+                                    v19 -> v18
+                                    v21 -> v18
+@0008                               jump block9
+
+                                block9:
+@0009                               jump block10
+
+                                block10:
+@000a                               v20 = call fn0(v0)
+@000a                               brif v20, block14, block15
+
+                                block15:
+@000a                               v22 = call fn1(v0, v21)
+                                    v23 -> v22
+                                    v25 -> v22
+@000a                               call fn2(v0)
+@000a                               jump block11
+
+                                block11:
+@000b                               jump block12
+
+                                block12:
+@000c                               v26, v27 = umul_overflow.i64 v24, v25
+@000c                               v28 = iconst.i64 -1
+@000c                               v29 = select v27, v28, v26  ; v28 = -1
+@000c                               jump block13(v29)
+
+                                block13(v30: i64):
+@000d                               return v30
+
+                                block14:
+                                    v31 = iconst.i64 0
+                                    return v31  ; v31 = 0
+}

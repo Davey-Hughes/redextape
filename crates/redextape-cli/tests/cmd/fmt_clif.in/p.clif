@@ -1,0 +1,12 @@
+; $main
+function u0:15(i64) -> i64 system_v {
+                                block0(v0: i64):
+                                    jump block1
+
+                                block1:
+@0000                               jump block2
+
+                                block2:
+@0000                               v2 = iconst.i64 3
+@0001                               return v2  ; v2 = 3
+}

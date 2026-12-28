@@ -4,6 +4,7 @@
 use clap::{
     Arg, ArgAction, ArgMatches, Args, Command, FromArgMatches, ValueEnum, builder::EnumValueParser, error::ErrorKind,
 };
+use redextape_core::flags::CraneliftOpt;
 use redextape_core::tm::{OptConfig, OptLevel, OptPass};
 
 /// `-O`'s value.
@@ -54,7 +55,9 @@ pub enum PassArg {
     Tco,
     /// Copy a cycle of tail calls for each function a call enters; it finds nothing without tco.
     CycleCopies,
-    /// Save only the registers a call site reads after it returns, in the machine's call frames.
+    /// Save only the registers a call site reads after it returns, in the machine's call frames. An error with
+    /// `--backend native`, `--lang clif`, `--lang llvm` and `--lang asm`, since the pass is for the Turing machine
+    /// alone.
     LiveFrames,
 }
 
@@ -151,6 +154,12 @@ impl FromArgMatches for PassOverrides {
 pub struct OptRequest {
     pub first_flag: Option<&'static str>,
     pub config: OptConfig,
+    /// The level `config` starts from. It also picks the code generator's: LLVM's own level, and Cranelift's
+    /// setting when `--cranelift-opt` does not.
+    pub level: OptLevel,
+    /// `--opt` or `--no-opt`, whichever first named `live-frames`, the one pass for the Turing machine alone,
+    /// for a target that builds none to refuse. A level that turns the pass on leaves this `None`.
+    pub machine_only: Option<&'static str>,
 }
 
 impl OptRequest {
@@ -165,10 +174,33 @@ impl OptRequest {
         } else if opt_level.is_some() {
             Some("--opt-level")
         } else {
-            overrides.0.first().map(|&(_, enabled)| if enabled { "--opt" } else { "--no-opt" })
+            overrides.0.first().copied().map(override_flag)
         };
-        OptRequest { first_flag, config }
+        let machine_only =
+            overrides.0.iter().find(|(pass, _)| *pass == PassArg::LiveFrames).copied().map(override_flag);
+        OptRequest { first_flag, config, level, machine_only }
     }
+
+    /// Cranelift's setting: `typed`, which is `--cranelift-opt`'s, or the one that goes with the level. The passes
+    /// turned on or off beside the level change neither.
+    #[must_use]
+    pub fn cranelift(self, typed: Option<CraneliftOpt>) -> CraneliftOpt {
+        typed.unwrap_or(CraneliftOpt::for_level(self.level))
+    }
+
+    /// What `target`, which builds no Turing machine, says to a typed `live-frames`, after `error: `. `target` is the
+    /// flag that chose it, as it is typed.
+    #[must_use]
+    pub fn machine_only_refusal(self, target: &str) -> Option<String> {
+        self.machine_only.map(|flag| {
+            format!("`{flag} live-frames` is a pass for the Turing machine alone, so `{target}` does not take it")
+        })
+    }
+}
+
+/// The flag that typed one of `PassOverrides`.
+fn override_flag((_, enabled): (PassArg, bool)) -> &'static str {
+    if enabled { "--opt" } else { "--no-opt" }
 }
 
 #[cfg(test)]
@@ -192,6 +224,49 @@ mod tests {
 
     fn level(level: OptLevel) -> OptConfig {
         OptConfig::for_level(level)
+    }
+
+    /// What `flag` alone asks for when it picks `level`.
+    fn at_level(flag: &'static str, level: OptLevel) -> OptRequest {
+        OptRequest { first_flag: Some(flag), config: OptConfig::for_level(level), level, machine_only: None }
+    }
+
+    /// Cranelift's setting for `run p.rxt --backend native` with `flags`.
+    fn cranelift(flags: &[&str]) -> CraneliftOpt {
+        let argv = [&["redextape", "run", "p.rxt", "--backend", "native"][..], flags].concat();
+        let Sub::Run { optimize, opt_level, pass_overrides, cranelift_opt, .. } =
+            Cli::try_parse_from(argv).unwrap().command
+        else {
+            panic!("not run")
+        };
+        OptRequest::from_flags(optimize, opt_level, &pass_overrides).cranelift(cranelift_opt)
+    }
+
+    #[test]
+    fn cranelift_follows_the_level_unless_its_own_flag_says_otherwise() {
+        for (flags, want) in [
+            (&[][..], CraneliftOpt::None),
+            (&["-O0"], CraneliftOpt::None),
+            (&["-O1"], CraneliftOpt::Speed),
+            (&["-O2"], CraneliftOpt::Speed),
+            (&["--optimize"], CraneliftOpt::Speed),
+            (&["--opt", "tco"], CraneliftOpt::None),
+            (&["-O2", "--cranelift-opt", "none"], CraneliftOpt::None),
+            (&["--cranelift-opt", "none", "-O2"], CraneliftOpt::None),
+            (&["-O0", "--cranelift-opt", "speed"], CraneliftOpt::Speed),
+            (&["--cranelift-opt", "none", "--cranelift-opt", "speed"], CraneliftOpt::Speed),
+        ] {
+            assert_eq!(cranelift(flags), want, "{flags:?}");
+        }
+    }
+
+    #[test]
+    fn machine_only_is_the_first_flag_that_names_live_frames() {
+        let machine_only = |flags: &[&str]| request(&[&["run", "p.rxt"][..], flags].concat()).unwrap().machine_only;
+        assert_eq!(machine_only(&["-O2", "--no-opt", "live-frames"]), Some("--no-opt"));
+        assert_eq!(machine_only(&["--no-opt", "tco", "--opt=live-frames", "--no-opt=live-frames"]), Some("--opt"));
+        assert_eq!(machine_only(&["-O2"]), None);
+        assert_eq!(machine_only(&["-O2", "--no-opt", "tco"]), None);
     }
 
     #[test]
@@ -229,7 +304,7 @@ mod tests {
                 for head in [&["run", "p.rxt", "--backend", "tm"][..], &["emit", "p.rxt", "--lang", "rxm"]] {
                     let argv: Vec<&str> = head.iter().chain(spelling.iter()).copied().collect();
                     let got = request(&argv).unwrap();
-                    assert_eq!(got, OptRequest { first_flag: Some("--opt-level"), config: level(want) }, "{argv:?}");
+                    assert_eq!(got, at_level("--opt-level", want), "{argv:?}");
                 }
             }
         }
@@ -246,7 +321,7 @@ mod tests {
             for (levels, want) in [(&["-O1", "-O2"][..], OptLevel::O2), (&["-O2", "--opt-level", "0"], OptLevel::O0)] {
                 let argv: Vec<&str> = head.iter().chain(levels).copied().collect();
                 let got = request(&argv).unwrap();
-                assert_eq!(got, OptRequest { first_flag: Some("--opt-level"), config: level(want) }, "{argv:?}");
+                assert_eq!(got, at_level("--opt-level", want), "{argv:?}");
             }
         }
         let got = request(&["run", "p.rxt", "--backend", "tm", "-O2", "--no-opt", "dce", "-O1"]).unwrap();
@@ -284,12 +359,12 @@ mod tests {
             request(&["emit", "p.rxt", "--lang", "rxm", "-O0", "--opt=dce", "--no-opt=dce", "--opt", "dce"]).unwrap();
         let mut want = level(OptLevel::O0);
         want.enable(OptPass::Dce);
-        assert_eq!(got, OptRequest { first_flag: Some("--opt-level"), config: want });
+        assert_eq!(got, OptRequest { config: want, ..at_level("--opt-level", OptLevel::O0) });
 
         let got = request(&["run", "p.rxt", "--backend", "tm", "--optimize", "--no-opt", "known-closures"]).unwrap();
         let mut want = level(OptLevel::O2);
         want.disable(OptPass::KnownClosures);
-        assert_eq!(got, OptRequest { first_flag: Some("--optimize"), config: want });
+        assert_eq!(got, OptRequest { config: want, ..at_level("--optimize", OptLevel::O2) });
     }
 
     #[test]

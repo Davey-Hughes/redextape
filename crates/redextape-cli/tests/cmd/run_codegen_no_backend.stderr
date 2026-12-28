@@ -1,0 +1,1 @@
+error: `--codegen` applies to `--backend native` only

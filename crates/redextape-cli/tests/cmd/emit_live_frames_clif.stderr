@@ -1,0 +1,1 @@
+error: `--no-opt live-frames` is a pass for the Turing machine alone, so `--lang clif` does not take it

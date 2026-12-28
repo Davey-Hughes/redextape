@@ -1,0 +1,4 @@
+bin.name = "redextape"
+args = ["run", "p.rxt", "--codegen", "cranelift"]
+fs.sandbox = true
+status.code = 2

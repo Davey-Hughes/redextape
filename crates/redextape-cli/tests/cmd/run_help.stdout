@@ -8,15 +8,33 @@ Arguments:
 
 Options:
       --backend <BACKEND>
-          Which backend evaluates a `.rxt`, `.rxc` or `.rxml` program, `reference` when omitted. All three agree on any program all three can answer for; `lambda` and `tm` decode their result by type. A function-typed result prints as `<fn>` (`<fun>` in rxML) under `reference` and `tm`, and as its λ normal form under `lambda`. Rejected with any value, `reference` included, for a `.tm` or `.rxm` file, which is already compiled
+          Which backend evaluates a `.rxt`, `.rxc` or `.rxml` program, `reference` when omitted. All four agree on any program all four can answer for; `lambda`, `tm` and `native` decode their result by type. A function-typed result prints as `<fn>` (`<fun>` in rxML) under every backend but `lambda`, which prints its λ normal form. Rejected with any value, `reference` included, for a `.tm` or `.rxm` file, which is already compiled
 
           Possible values:
           - reference: The tree-walking interpreter, and the only backend that takes every program that typechecks. It has limits of its own on steps and depth, so another backend can finish a program that this one does not. A function prints as `<fn>`, or as `<fun>` in rxML
           - lambda:    Lower to the λ-calculus, reduce, and decode the normal form back to a value. The decode is directed by the program's type and covers Nat, Int, Bool, Unit, Char, String, `List<T>`, tuples and declared types; a result that holds a function prints its normal form as λ text instead, since a function is a value there, unless its type names a declared type outside any function type: then it prints as it does under `reference`, or is refused if a limit stops the decode
           - tm:        Lower to a Turing machine, simulate it, and decode the final tapes. The decode is directed by the program's type: a tape encodes Nat, Int, Bool, Unit, Char, String, `List<T>`, tuples and declared types, and a function prints as it does under `reference`
+          - native:    Compile to machine code and run it in this process. The decode is directed by the program's type, as `tm`'s is, and a function prints as it does under `reference`. Calls can nest far deeper here than under `reference`. Only the turns of loops count as steps, so a program that makes a great many calls that return can run for as long as they take
 
       --config <PATH>
           Read settings from this file instead of searching for one. Naming a file that does not exist is an error, where finding no file during the search is not
+
+      --codegen <CODEGEN>
+          Which code generator `--backend native` uses, `cranelift` when omitted. `--backend native` only: an error with any other backend or on a `.tm` or `.rxm` file
+
+          Possible values:
+          - cranelift: Cranelift, which every build of this command has
+          - llvm:      LLVM, which this command has only when it was built with it
+
+      --no-config
+          Ignore any `redextape.toml` and use built-in defaults
+
+      --cranelift-opt <SETTING>
+          Whether Cranelift optimizes the machine code it makes. Omitted, it follows the level: `none` at `-O 0` and `speed` above it. The answer is the same either way. `--codegen cranelift` only: an error with `--codegen llvm`, with any other backend or on a `.tm` or `.rxm` file
+
+          Possible values:
+          - none:  Translate the program as it is
+          - speed: Optimize for speed
 
       --encoding <ENCODING>
           Tape encoding of the machine `--backend tm` builds, binary when omitted; `emit.encoding` in `redextape.toml` is not read. `--backend tm` only: an error with any other backend or on a `.tm` or `.rxm` file. `binary` packs a far larger value into the same field width, so it can run programs unary refuses, and `symbolic` has no field at all
@@ -25,9 +43,6 @@ Options:
           - unary:    One cell per unit, and the narrowest: the widest field there is holds a `Nat` up to 63, or an `Int` from -32 to 31
           - binary:   Packed digits. The default. Holds a far larger value in the same field, so it expresses programs unary refuses
           - symbolic: A whole 64-bit number in each cell, so there is no field to outgrow, and one step can add or compare two of them
-
-      --no-config
-          Ignore any `redextape.toml` and use built-in defaults
 
       --reg-tapes <N|auto>
           How many register tapes the symbolic machine has. Accepts 1..=58, or `auto`, which is also what omitting the flag means: a tape for each register, up to 58. With fewer, the registers the program names least share one tape, which takes more steps and more states. `--encoding symbolic` only: an error with any other encoding or backend or on a `.tm` or `.rxm` file
@@ -40,10 +55,10 @@ Options:
           - all-at-once: A function takes all its parameters, and an application of a known function passes them in one call, which can cost a machine far fewer steps
 
       --optimize
-          Run the optimized rxm program: the same value and the same first fault as the program as built, usually in far fewer steps. `--backend tm` only: an error with any other backend or on a `.tm` or `.rxm` file. The same as `-O 2`
+          Run the optimized rxm program: the same value and the same first fault as the program as built, usually in far fewer steps. `--backend tm` and `--backend native` only: an error with any other backend or on a `.tm` or `.rxm` file. The same as `-O 2`
 
   -O, --opt-level <LEVEL>
-          How much of the optimizer to run: `0` the program as built, `1` the passes that never add an instruction, `2` every pass. Every level keeps the value and the first fault. `--backend tm` only, like `--optimize`, which it cannot be passed with
+          How much of the optimizer to run: `0` the program as built, `1` the passes that never add an instruction, `2` every pass. Every level keeps the value and the first fault. `--backend tm` and `--backend native` only, like `--optimize`, which it cannot be passed with
 
           Possible values:
           - 0: The program as built
@@ -64,7 +79,7 @@ Options:
           - inline:         Copy small functions into their calls
           - tco:            Turn calls in tail position into jumps
           - cycle-copies:   Copy a cycle of tail calls for each function a call enters; it finds nothing without tco
-          - live-frames:    Save only the registers a call site reads after it returns, in the machine's call frames
+          - live-frames:    Save only the registers a call site reads after it returns, in the machine's call frames. An error with `--backend native`, `--lang clif`, `--lang llvm` and `--lang asm`, since the pass is for the Turing machine alone
 
       --no-opt <PASS>
           Leave this optimizer pass out of the level, wherever `-O` applies. Repeatable, in order with `--opt`
@@ -80,7 +95,7 @@ Options:
           - inline:         Copy small functions into their calls
           - tco:            Turn calls in tail position into jumps
           - cycle-copies:   Copy a cycle of tail calls for each function a call enters; it finds nothing without tco
-          - live-frames:    Save only the registers a call site reads after it returns, in the machine's call frames
+          - live-frames:    Save only the registers a call site reads after it returns, in the machine's call frames. An error with `--backend native`, `--lang clif`, `--lang llvm` and `--lang asm`, since the pass is for the Turing machine alone
 
   -h, --help
           Print help (see a summary with '-h')

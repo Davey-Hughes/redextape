@@ -62,14 +62,31 @@ pub enum Command {
         /// register-machine listing, both already compiled. `-` reads standard input as a `.rxt` program.
         path: PathBuf,
         /// Which backend evaluates a `.rxt`, `.rxc` or `.rxml` program, `reference` when omitted. All
-        /// three agree on any program all three can answer for; `lambda` and `tm` decode their result by
-        /// type. A function-typed result prints as `<fn>` (`<fun>` in rxML) under `reference` and `tm`,
-        /// and as its λ normal form under `lambda`. Rejected with any value, `reference` included, for a
+        /// four agree on any program all four can answer for; `lambda`, `tm` and `native` decode their result
+        /// by type. A function-typed result prints as `<fn>` (`<fun>` in rxML) under every backend but
+        /// `lambda`, which prints its λ normal form. Rejected with any value, `reference` included, for a
         /// `.tm` or `.rxm` file, which is already compiled.
         // An `Option` with no `default_value_t`: a default would make a typed `--backend reference`
         // indistinguishable from an omitted flag, and `run` could not refuse it on an artifact.
         #[arg(long, value_enum)]
         backend: Option<crate::run::Backend>,
+        /// Which code generator `--backend native` uses, `cranelift` when omitted. `--backend native` only: an
+        /// error with any other backend or on a `.tm` or `.rxm` file.
+        // An `Option` with no `default_value_t`, as `backend` is: a typed `--codegen cranelift` must be refused
+        // off target, and a default would make it indistinguishable from an omitted flag.
+        #[arg(long, value_enum)]
+        codegen: Option<crate::native::Codegen>,
+        /// Whether Cranelift optimizes the machine code it makes. Omitted, it follows the level: `none` at
+        /// `-O 0` and `speed` above it. The answer is the same either way. `--codegen cranelift` only: an error
+        /// with `--codegen llvm`, with any other backend or on a `.tm` or `.rxm` file.
+        // It may repeat, the last one winning, because the site's flags box lets it.
+        #[arg(
+            long,
+            value_name = "SETTING",
+            value_parser = crate::native::cranelift_opt_arg(),
+            overrides_with = "cranelift_opt"
+        )]
+        cranelift_opt: Option<redextape_core::flags::CraneliftOpt>,
         /// Tape encoding of the machine `--backend tm` builds, binary when omitted; `emit.encoding` in
         /// `redextape.toml` is not read. `--backend tm` only: an error with any other backend or on a
         /// `.tm` or `.rxm` file. `binary` packs a far larger value into the same field width, so it can run
@@ -88,13 +105,13 @@ pub enum Command {
         #[arg(long, value_enum, value_name = "MODE")]
         ml_currying: Option<crate::form::CurryingArg>,
         /// Run the optimized rxm program: the same value and the same first fault as the program as
-        /// built, usually in far fewer steps. `--backend tm` only: an error with any other backend or
-        /// on a `.tm` or `.rxm` file. The same as `-O 2`.
+        /// built, usually in far fewer steps. `--backend tm` and `--backend native` only: an error with any
+        /// other backend or on a `.tm` or `.rxm` file. The same as `-O 2`.
         #[arg(long)]
         optimize: bool,
         /// How much of the optimizer to run: `0` the program as built, `1` the passes that never add an
         /// instruction, `2` every pass. Every level keeps the value and the first fault. `--backend tm`
-        /// only, like `--optimize`, which it cannot be passed with.
+        /// and `--backend native` only, like `--optimize`, which it cannot be passed with.
         // An `Option` with no `default_value_t`, as `backend` is: a typed `-O 0` must be refused off
         // target, and a default would make it indistinguishable from an omitted flag.
         #[arg(
@@ -144,14 +161,34 @@ pub enum Command {
         /// that are single characters.
         #[arg(long, value_name = "STAGES")]
         reduce: Option<String>,
+        /// Whether Cranelift optimizes the functions before they are written. Omitted, it follows the level:
+        /// `none` at `-O 0` and `speed` above it. `--lang clif` and `--lang asm` only: passing it with any
+        /// other target is an error rather than a silent no-op.
+        // It may repeat, as `run`'s does.
+        #[arg(
+            long,
+            value_name = "SETTING",
+            value_parser = crate::native::cranelift_opt_arg(),
+            overrides_with = "cranelift_opt"
+        )]
+        cranelift_opt: Option<redextape_core::flags::CraneliftOpt>,
+        /// Which processor the assembly is for, `x86-64` when omitted, whatever computer this is. `--lang asm`
+        /// only: passing it with any other target is an error rather than a silent no-op.
+        #[arg(long, value_name = "ARCH", value_parser = crate::listing::target_arg())]
+        target: Option<redextape_core::flags::Target>,
+        /// How x86-64 assembly is written, `att` when omitted. `--lang asm` only: passing it with any other
+        /// target is an error rather than a silent no-op, and so is passing it with `--target arm64`, which
+        /// has one syntax.
+        #[arg(long, value_enum)]
+        syntax: Option<crate::listing::Syntax>,
         /// Compile the optimized rxm program: the same value and the same first fault as the program as
-        /// built, usually in far fewer steps. The file does not say it was optimized. `--lang tm` and
-        /// `--lang rxm` only: passing it with `--lang lambda` is an error. The same as `-O 2`.
+        /// built, usually in far fewer steps. The file does not say it was optimized. Passing it with
+        /// `--lang lambda` is an error. The same as `-O 2`.
         #[arg(long)]
         optimize: bool,
         /// How much of the optimizer to run: `0` the program as built, `1` the passes that never add an
-        /// instruction, `2` every pass. Every level keeps the value and the first fault. `--lang tm` and
-        /// `--lang rxm` only, like `--optimize`, which it cannot be passed with.
+        /// instruction, `2` every pass. Every level keeps the value and the first fault. An error with
+        /// `--lang lambda`, like `--optimize`, which it cannot be passed with.
         // An `Option` with no `default_value_t`, as `encoding` is: a typed `-O 0` must be refused with
         // `--lang lambda`, and a default would make it indistinguishable from an omitted flag.
         #[arg(

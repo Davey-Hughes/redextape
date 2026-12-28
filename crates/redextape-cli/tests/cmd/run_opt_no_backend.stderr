@@ -1,1 +1,1 @@
-error: `--opt` applies to `--backend tm` only
+error: `--opt` applies to `--backend tm` and `--backend native` only

@@ -1,0 +1,72 @@
+u0:15 $main  116 bytes
+0000      stp    x29, x30, [sp, #-0x10]!
+0004      mov    x29, sp
+0008      stp    x19, x20, [sp, #-0x10]!
+000c      mov    x19, x0
+0010 pc16 ldr    x11, 0x0018
+0014 pc16 b      0x0020
+0018 pc16 .8byte 0x0  ; u0:8 rt_enter
+0020 pc16 mov    x0, x19
+0024 pc16 blr    x11  ; u0:8 rt_enter
+0028 pc16 cbnz   x0, 0x0064
+002c pc14 mov    x1, #0x4
+0030 pc14 mov    x0, x19
+0034 pc16 bl     f.0  ; u0:16 f.0
+0038 pc16 mov    x20, x0
+003c pc16 ldr    x12, 0x0044
+0040 pc16 b      0x004c
+0044 pc16 .8byte 0x0  ; u0:9 rt_leave
+004c pc16 mov    x0, x19
+0050 pc16 blr    x12  ; u0:9 rt_leave
+0054      mov    x0, x20
+0058 pc17 ldp    x19, x20, [sp], #0x10
+005c pc17 ldp    x29, x30, [sp], #0x10
+0060 pc17 ret
+0064      mov    x0, #0x0
+0068      ldp    x19, x20, [sp], #0x10
+006c      ldp    x29, x30, [sp], #0x10
+0070      ret
+
+u0:16 f.0  176 bytes
+0000      stp    x29, x30, [sp, #-0x10]!
+0004      mov    x29, sp
+0008      str    x22, [sp, #-0x10]!
+000c      stp    x19, x20, [sp, #-0x10]!
+0010      mov    x20, x0
+0014 pc4  cbz    x1, 0x009c
+0018      mov    x19, x1
+001c pc10 ldr    x1, 0x0024
+0020 pc10 b      0x002c
+0024 pc10 .8byte 0x0  ; u0:8 rt_enter
+002c pc10 mov    x0, x20
+0030 pc10 blr    x1  ; u0:8 rt_enter
+0034 pc10 cbnz   x0, 0x0088
+0038 pc7  mov    x0, #0x1
+003c pc8  cmp    x19, #0x1
+0040 pc8  csel   x0, x19, x0, lo
+0044 pc8  sub    x1, x19, x0
+0048 pc8  mov    x0, x20
+004c pc10 bl     f.0  ; u0:16 f.0
+0050 pc10 mov    x22, x0
+0054 pc10 ldr    x1, 0x005c
+0058 pc10 b      0x0064
+005c pc10 .8byte 0x0  ; u0:9 rt_leave
+0064 pc10 mov    x0, x20
+0068 pc10 blr    x1  ; u0:9 rt_leave
+006c      mov    x2, x22
+0070 pc12 mul    x0, x19, x2
+0074 pc12 mov    x1, #0xffffffffffffffff
+0078 pc12 umulh  x2, x19, x2
+007c pc12 cmp    x2, #0x0
+0080 pc12 csel   x0, x1, x0, ne
+0084 pc12 b      0x00a0
+0088      mov    x0, #0x0
+008c      ldp    x19, x20, [sp], #0x10
+0090      ldr    x22, [sp], #0x10
+0094      ldp    x29, x30, [sp], #0x10
+0098      ret
+009c      mov    x0, #0x1
+00a0 pc13 ldp    x19, x20, [sp], #0x10
+00a4 pc13 ldr    x22, [sp], #0x10
+00a8 pc13 ldp    x29, x30, [sp], #0x10
+00ac pc13 ret

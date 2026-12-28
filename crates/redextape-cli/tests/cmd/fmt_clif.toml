@@ -1,0 +1,4 @@
+bin.name = "redextape"
+args = ["fmt", "p.clif"]
+fs.sandbox = true
+status.code = 2

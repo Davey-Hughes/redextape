@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 # One feature per target, each turning on that target's Cranelift ISA and its disassembler. A wasm32
-# build turns on one; the native tests turn on both.
+# build turns on one; `redextape-cli` and the native tests turn on both.
 x86 = ["cranelift-codegen/x86", "dep:iced-x86"]
 arm64 = ["cranelift-codegen/arm64", "dep:yaxpeax-arm", "dep:yaxpeax-arch"]
 ts = ["dep:ts-rs", "redextape-core/ts", "redextape-wire/ts"]

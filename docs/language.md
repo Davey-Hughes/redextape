@@ -1045,15 +1045,15 @@ interpreter. Two limits stop a run, and no setting raises them:
 - A run stops after 5,000,000 steps, so a loop that never ends stops there, and so does a very long one.
 - A run stops when its work nests more than 700 levels deep. A function that calls itself takes a few levels
   each time: with `fn count(n) { if n == 0 { 0 } else { 1 + count(n - 1) } }`, `count(200)` is `200` and
-  `count(300)` stops, where `--backend tm` runs both. Some library functions, such as `len` and `map`, call
-  themselves too, so a list of a few hundred items can be too long for them. A loop doesn't nest, however
-  often it goes round.
+  `count(300)` stops, where `--backend native` and `--backend tm` run both. Some library functions, such as
+  `len` and `map`, call themselves too, so a list of a few hundred items can be too long for them. A loop
+  doesn't nest, however often it goes round.
 
 Code that looks flat can nest too. Each element of a list literal, each statement or `fn` in a block or at
 the top level, each number in a chain of `+`, each call in a chain of method calls, each character of a
-string literal and each arm a `match` tries is a level. The Turing machine allows
+string literal and each arm a `match` tries is a level. Native code and the Turing machine allow
 [even fewer of these](../crates/redextape-cli/README.md#a-program-that-nests-too-deep-has-no-lowering), so
-`--backend tm` doesn't help here.
+neither `--backend native` nor `--backend tm` helps here.
 
 ### λ
 
@@ -1107,6 +1107,8 @@ string literal and each arm a `match` tries is a level. The Turing machine allow
   numbers can still pass it.
 - In unary and binary, the machine's own heap addresses have to fit a field too, so a long list can be
   too big in unary.
+- A builtin such as `head` can't be used as a value: `let f = head; f([1])` is `1` in the interpreter and refused
+  here. Write `let f = |xs| head(xs); f([1])` instead.
 
 ### λ and the Turing machine
 
@@ -1115,3 +1117,25 @@ string literal and each arm a `match` tries is a level. The Turing machine allow
   Turing machine, which stops because the number doesn't fit.
 - A run stops at a step limit, and on the site you can carry on past it. A λ-term that nests too deep
   stops for good. Division is slow in the λ-calculus, and even a small one can reach either limit.
+
+### Native code
+
+[`--backend native`](../crates/redextape-cli/README.md#run) runs a program as machine code, on the command
+line only. It reports an error such as a division by zero as the interpreter does. On the site, the asm view
+steps through x86-64 machine code and the clif view through the Cranelift IR it is made from, with limits of
+their own. No setting raises the command line's:
+
+- Calls can nest up to 100,000 deep, so `count(5000)`, with the interpreter's `count` above, is `5000`. The limit can be
+  lower when any function in the program, or its top-level code, is long: many variables, a long calculation, or
+  a long list or string literal.
+- A run stops when its loops have gone round more than 5,000,000 times in all. With
+  [`-O 2`](../crates/redextape-cli/README.md#run), a function that ends by calling itself is a loop too, and
+  no longer nests.
+- A run stops when it needs more than 5,000,000 heap cells. Each item in a list, part of a tuple or
+  struct, and character of a string takes one. An enum value takes one more than it has parts, and a closure
+  one more than the variables it captures. None is given back.
+- Nothing limits how many calls a run makes if they return, so a function that calls itself twice can run for
+  as long as that takes. With `fn f(n) { if n == 0 { 1 } else { f(n - 1) + f(n - 1) } }`, `f(24)` is `16777216`
+  here and stops the interpreter at its step limit, and `f(90)` would not end in a lifetime.
+- As on the Turing machine, a [builtin used as a value](#turing-machine) is refused, and so is code that
+  [nests too deep](../crates/redextape-cli/README.md#a-program-that-nests-too-deep-has-no-lowering).

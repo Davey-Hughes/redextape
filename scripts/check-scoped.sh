@@ -133,6 +133,8 @@ for f in "${files[@]}"; do
     web/*) need_web=1 need_types=1 ;;
     *.md) ;;
     crates/redextape-native/*|crates/redextape-native-rt/*|crates/redextape-llvm/*) need_llvm=1 ;;
+    # The CLI's `llvm` feature and what it changes. The second `case` skips the CLI, its `cfg`s included.
+    crates/redextape-cli/src/native.rs|crates/redextape-cli/tests/native.rs|crates/redextape-cli/Cargo.toml) need_llvm=1 ;;
     # The program and the operators the LLVM backend compiles.
     crates/redextape-core/src/tm/rxm.rs|crates/redextape-core/src/core.rs) need_llvm=1 ;;
     crates/redextape-wasm/*|crates/redextape-wire/*) need_browser=1 ;;

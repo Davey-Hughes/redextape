@@ -56,8 +56,8 @@ pub fn run(
     let mut worst = Outcome::Clean;
     for input in inputs {
         let label = input.label();
-        // Before the read, for the reason `emit` gives: a machine or a λ term read as `.rxt` fails
-        // as a broken program at exit 1, which blames the program for what is the input's kind.
+        // Before the read, for the reason `emit` gives: compiled output read as `.rxt` fails as a
+        // broken program at exit 1, which blames the program for what is the input's kind.
         if let Input::Path(p) = input
             && let Some(noun) = Form::compiled_noun(p)
         {
@@ -303,6 +303,9 @@ mod tests {
             ("R.RXM", Some(rxm), "a register-machine program"),
             ("q.rxlambda", Some(lambda), "a λ term"),
             ("Q.RxLambda", Some(lambda), "a λ term"),
+            ("p.clif", Some("; $main\n"), "a clif listing"),
+            ("p.ll", Some("target triple = \"x86_64-unknown-linux-gnu\"\n"), "an LLVM IR listing"),
+            ("P.S", Some("u0:15 $main  14 bytes\n"), "an assembly listing"),
             ("nope.tm", None, "a Turing machine"),
         ];
         for (filename, src, noun) in cases {

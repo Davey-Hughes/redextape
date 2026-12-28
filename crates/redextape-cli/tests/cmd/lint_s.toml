@@ -1,0 +1,4 @@
+bin.name = "redextape"
+args = ["lint", "p.s"]
+fs.sandbox = true
+status.code = 2

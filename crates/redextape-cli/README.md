@@ -12,6 +12,11 @@ Build it from the repository, then put `target/release/redextape` on your `PATH`
 
     cargo build --release -p redextape-cli
 
+That needs no LLVM. With LLVM 23 installed, this builds a `redextape` that also takes
+[`--codegen llvm`](#run):
+
+    cargo build --release -p redextape-cli --features llvm
+
 The [language guide](../../docs/language.md) covers writing programs. Every command has `--help`.
 
 ## Files it takes
@@ -26,6 +31,9 @@ A file's kind comes from its extension, in any letter case.
 | `.tm` | a Turing machine | yes | no | no | yes |
 | `.rxm` | an rxm listing | yes | no | no | yes |
 | `.rxlambda` | a λ-term | no | no | no | no |
+| `.clif` | a clif listing | no | no | no | no |
+| `.ll` | an LLVM IR listing | no | no | no | no |
+| `.s` | an assembly listing | no | no | no | no |
 
 `-` reads standard input. `run`, `emit` and `lint` read it, and any unknown extension, as redextape
 source. A file a command doesn't take is refused before it's read.
@@ -39,11 +47,12 @@ whatever it was compiled from.
     redextape run p.rxt                    evaluate the program
     redextape run p.rxt --backend lambda   through the λ-calculus
     redextape run p.rxt --backend tm       through a Turing machine
+    redextape run p.rxt --backend native   as machine code, for the computer it runs on
     redextape run p.tm                     simulate a machine and decode its tapes
     redextape run p.rxm                    execute an rxm listing and decode its result
     redextape run -                        a program from standard input
 
-`--backend` is `reference` (the interpreter) when omitted. All three print the same line on a program
+`--backend` is `reference` (the interpreter) when omitted. All four print the same line on a program
 they can all answer for, unless the answer holds a function, which `lambda` can print as a λ-term.
 [When a good program exits 2](#when-a-good-program-exits-2) covers the ones they can't.
 
@@ -63,9 +72,32 @@ they can all answer for, unless the answer holds a function, which `lambda` can 
 `--encoding` needs `--backend tm`, and `--reg-tapes` needs `--encoding symbolic`. All of `--backend`,
 `--encoding` and `--reg-tapes` are errors on a `.tm` or `.rxm` file, which is already compiled.
 
+`--backend native` compiles the program to machine code and runs it at once. Its calls can nest far deeper than
+the interpreter's, so it can answer a recursion that `reference` stops:
+
+    $ redextape run p.rxt    # p.rxt is `fn d(n: Nat) -> Nat { if n == 0 { 0 } else { 1 + d(n - 1) } } d(5000)`
+    error: evaluation exceeded maximum depth of 700 (deeply recursive or deeply nested)
+
+    $ redextape run p.rxt --backend native
+    5000
+
+Native code counts only the turns of loops as steps, and limits how deep calls nest, not how many there are. A
+program that never ends stops at one of those limits or at the one on memory, with exit `1`. A program that makes
+a great many calls that return, such as a function that calls itself twice at each level, can run for as long as
+they take, where the other backends stop at a step limit.
+
+Two flags say how the code is made:
+
+| Flag | What it does |
+|---|---|
+| `--codegen cranelift\|llvm` | chooses the code generator, `cranelift` when omitted. `-O` sets LLVM's own optimizer to the same level, and the answer is the same as Cranelift's. A command [built without LLVM](#redextape-the-command-line-tool) says so and exits `2` |
+| `--cranelift-opt none\|speed` | says whether Cranelift optimizes the machine code. Omitted, it is `none` at `-O 0` and `speed` at `-O 1` and `-O 2`. The answer is the same either way. An error with `--codegen llvm` |
+
+Both need `--backend native`, and are errors on a `.tm` or `.rxm` file.
+
 `-O 0|1|2`, also written `-O0` or `--opt-level 0`, chooses how much of the optimizer runs before the
-machine is built. Every level gives the same answer and the same first fault; a higher one usually takes
-far fewer steps, so a program that hits the step limit or is refused as built may finish.
+machine or the native code is built. Every level gives the same answer and the same first fault; a higher one
+usually takes far fewer steps, so a program that hits the step limit or is refused as built may finish.
 
 | Level | Passes |
 |---|---|
@@ -93,16 +125,19 @@ runs `tco`, and `-O2 --opt tco --no-opt tco` does not. `-O` repeats too, and the
 `--opt` and `--no-opt` apply on top of it wherever they come, so `-O2 --no-opt dce -O1` is `-O1` without
 `dce`. `--optimize` is `-O 2` and exits `2` with `-O`; `--opt` and `--no-opt` go with either.
 
-These flags, `-O 0` included, apply to `--backend tm` only, and exit `2` without it, with any other
-backend, or on a `.tm` or `.rxm` file (where `--backend` is refused first). The error names `--optimize`
-or `--opt-level` when one was typed, and otherwise the first `--opt` or `--no-opt`. There is no config
-key.
+These flags, `-O 0` included, apply to `--backend tm` and `--backend native` only, and exit `2` without
+either, with any other backend, or on a `.tm` or `.rxm` file (where `--backend` is refused first). The error
+names `--optimize` or `--opt-level` when one was typed, and otherwise the first `--opt` or `--no-opt`. There
+is no config key. `--backend native` also refuses `--opt live-frames` and `--no-opt live-frames`, since that pass
+is for the Turing machine alone.
 
 ## `emit`
 
     redextape emit p.rxt --lang tm -o p.tm
     redextape emit p.rxt --lang lambda -o p.rxlambda
     redextape emit p.rxt --lang rxm
+    redextape emit p.rxt --lang clif
+    redextape emit p.rxt --lang asm --target arm64
 
 Output goes to standard output unless `-o PATH` names a file:
 
@@ -123,12 +158,52 @@ If `PATH` can't be written, `emit` says ``cannot write `PATH` `` with the reason
 | `tm` | a complete machine, with a header that says how to run and decode it | yes |
 | `rxm` | the register machine listing, with a `result` header | yes |
 | `lambda` | the λ-term | no: a bare term carries no type to decode its answer by |
+| `clif` | Cranelift's IR, with each function under a comment that names it | no |
+| `llvm` | the LLVM IR, before any of LLVM's own passes. It needs no LLVM | no |
+| `asm` | the machine code Cranelift makes, as x86-64 or arm64 assembly | no |
 
-`-O`, `--opt`, `--no-opt` and `--optimize` choose the passes as they do for `run`, for `--lang rxm` or
-`--lang tm`, alongside any of the flags below. The program gives the same answer and the same first fault,
+`clif` and `llvm` are what native code is made from, written for x86-64 Linux whatever computer you are on, as
+`asm` is without `--target`. To run the program that way, use [`run --backend native`](#run). In `clif`, the
+`@0010` before an instruction is the number of the rxm instruction it comes from, in hex: the one `asm` shows as
+`pc16`.
+
+`-O`, `--opt`, `--no-opt` and `--optimize` choose the passes as they do for `run`, for every target but
+`--lang lambda`, alongside any of the flags below. The program gives the same answer and the same first fault,
 usually in far fewer steps, and one refused as built can sometimes lower at `-O 2`.
-The file doesn't say how it was optimized, and `run` reads it like any other. Uppercase `-O` is the level
-and lowercase `-o` the output file. With `--lang lambda` these flags, `-O 0` included, exit `2`.
+The file doesn't say how it was optimized, and `run` reads a `.tm` or `.rxm` one like any other. Uppercase
+`-O` is the level and lowercase `-o` the output file. With `--lang lambda` these flags, `-O 0` included, exit
+`2`. `--lang clif`, `--lang llvm` and `--lang asm` refuse `--opt live-frames` and `--no-opt live-frames`, since
+that pass is for the Turing machine alone.
+
+`--cranelift-opt none|speed` applies to `--lang clif` and `--lang asm` only. `none` writes each function as it is
+built, and `speed` as Cranelift's optimizer leaves it. Omitted, it follows the level, as it does for [`run`](#run).
+
+Two flags apply to `--lang asm` only, and are an error with any other target:
+
+| Flag | What it does |
+|---|---|
+| `--target x86-64\|arm64` | chooses the processor, `x86-64` when omitted |
+| `--syntax att\|intel` | chooses how x86-64 assembly is written, `att` when omitted. An error with `--target arm64`, which has one syntax |
+
+Each function starts with its number in the clif text, its name and its size. A line then gives an instruction's
+offset, the rxm instruction it comes from, and the instruction itself. The `N` of `pcN` counts the instructions
+of the `--lang rxm` listing written with the same passes, from 0 and without its header and labels. The column is
+blank for an instruction that comes from no rxm instruction, as the ones that set up a function's stack frame do.
+After the `;` is the function it calls or loads the address of. Constants that a function carries are lines too, such
+as `.quad` on x86-64 (`dq` with `--syntax intel`) and `.8byte` on arm64:
+
+    $ redextape emit p.rxt --lang asm -O2 | head -n 11    # p.rxt is `fn f(n: Nat) -> Nat { if n == 0 { 1 } else { n * f(n - 1) } } f(4)`
+    u0:15 $main  117 bytes
+    0000      pushq   %rbp
+    0001      movq    %rsp, %rbp
+    0004      subq    $0x10, %rsp
+    0008      movq    %r12, (%rsp)
+    000c      movq    %r13, 0x8(%rsp)
+    0011      movq    %rdi, %r12
+    0014 pc16 movabsq $0x0, %rax  ; u0:8 rt_enter
+    001e pc16 movq    %r12, %rdi
+    0021 pc16 callq   *%rax  ; u0:8 rt_enter
+    0023 pc16 testq   %rax, %rax
 
 These flags apply to `--lang tm` only, and are an error with any other target:
 
@@ -246,7 +321,7 @@ never when `NO_COLOR` is set.
 
 ### The answer is a function
 
-`reference` and `tm` print `<fn>`, or `<fun>` for an rxML program. `run` on a compiled file prints `<fn>`,
+`reference`, `tm` and `native` print `<fn>`, or `<fun>` for an rxML program. `run` on a compiled file prints `<fn>`,
 whatever it was compiled from. `lambda` prints the function itself:
 
     $ redextape run g.rxt                    # g.rxt is `let g = |x| x; g`
@@ -256,8 +331,8 @@ whatever it was compiled from. `lambda` prints the function itself:
     λx. x
 
 `lambda` exits `2` when that text would pass 65,536 bytes. A recursive function returned unapplied may
-have no normal form, and then stops at a limit with exit `1`. `tm` has no lowering for a builtin used as
-a value, such as `head` on its own.
+have no normal form, and then stops at a limit with exit `1`. `tm` and `native` have no lowering for a
+builtin used as a value, such as `head` on its own.
 
 A result whose type names a declared type outside any function type, such as an enum that holds a
 function, prints under `lambda` as it does under `reference`, for example `Inc(<fn>)`. If a limit on its
@@ -283,7 +358,7 @@ program: one that calls a function, divides by something that could be zero, cas
 
 ### A program that nests too deep has no lowering
 
-The rxm lowering, which the Turing machine is built through, takes 580 levels of nesting
+The rxm lowering, which the Turing machine and native code are built through, takes 580 levels of nesting
 (`MAX_LOWER_DEPTH`) and the λ lowering 700 (`MAX_LAMBDA_LOWER_DEPTH`):
 
     $ redextape emit p.rxt --lang rxm    # p.rxt is a list literal of 580 `0`s
@@ -316,8 +391,8 @@ answers 18446744073709551615. The binary machine has no answer:
     18446744073709551615
 
 Sometimes the program isn't fine. An `Int` result past 64 bits, such as `9223372036854775807 + 1`, is an
-error in the language, and it stops a unary or binary machine the same way, with exit `2`. `reference` and
-`--encoding symbolic` report it as an integer overflow, with exit `1`.
+error in the language, and it stops a unary or binary machine the same way, with exit `2`. `reference`, `native`
+and `--encoding symbolic` report it as an integer overflow, with exit `1`.
 
 `emit --lang tm` refuses all of these with exit `2` too, except with `--encoding symbolic`.
 
@@ -333,7 +408,7 @@ width you set.
 
 Every backend limits how many parts an answer has and how deep it nests. It limits the types inside the
 answer too, since they can outgrow it: in `enum P<T> { Z(List<T>), S(P<(T, T)>) }`, the type doubles with
-each `S`. `lambda`, `tm` and `run` on a compiled file decode the answer before they print it, and can
+each `S`. `lambda`, `tm`, `native` and `run` on a compiled file decode the answer before they print it, and can
 stop at either step. The decode checks depth and types, so an answer that decodes is refused only for its
 size, and the message says so. Any other message doesn't say which of the limits it was.
 

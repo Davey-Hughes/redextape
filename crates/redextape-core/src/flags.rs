@@ -90,6 +90,9 @@ pub enum CraneliftOpt {
 }
 
 impl CraneliftOpt {
+    /// Every setting, the default first.
+    pub const ALL: [CraneliftOpt; 2] = [CraneliftOpt::None, CraneliftOpt::Speed];
+
     /// The `--cranelift-opt` spelling (`"none"` or `"speed"`).
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -128,6 +131,9 @@ pub enum Target {
 }
 
 impl Target {
+    /// Every target, the default first.
+    pub const ALL: [Target; 2] = [Target::X86_64, Target::Arm64];
+
     /// The `--target` spelling (`"x86-64"` or `"arm64"`).
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -714,14 +720,14 @@ mod tests {
             assert_eq!(View::parse(bad), None, "{bad:?}");
         }
 
-        for opt in [CraneliftOpt::None, CraneliftOpt::Speed] {
+        for opt in CraneliftOpt::ALL {
             assert_eq!(CraneliftOpt::parse(opt.name()), Some(opt));
         }
         for bad in ["Speed", "NONE", "fast", ""] {
             assert_eq!(CraneliftOpt::parse(bad), None, "{bad:?}");
         }
 
-        for target in [Target::X86_64, Target::Arm64] {
+        for target in Target::ALL {
             assert_eq!(Target::parse(target.name()), Some(target));
         }
         for bad in ["x86_64", "ARM64", "aarch64", ""] {

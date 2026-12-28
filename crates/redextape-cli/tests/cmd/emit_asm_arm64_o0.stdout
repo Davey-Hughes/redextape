@@ -1,0 +1,75 @@
+u0:15 $main  120 bytes
+0000      stp    x29, x30, [sp, #-0x10]!
+0004      mov    x29, sp
+0008      stp    x19, x20, [sp, #-0x10]!
+000c      mov    x20, x0
+0010 pc17 mov    x19, #0x4
+0014 pc19 ldr    x11, 0x001c
+0018 pc19 b      0x0024
+001c pc19 .8byte 0x0  ; u0:8 rt_enter
+0024 pc19 mov    x0, x20
+0028 pc19 blr    x11  ; u0:8 rt_enter
+002c pc19 cbnz   x0, 0x0068
+0030      mov    x1, x19
+0034      mov    x0, x20
+0038 pc19 bl     f.0  ; u0:16 f.0
+003c pc19 mov    x19, x0
+0040 pc19 ldr    x12, 0x0048
+0044 pc19 b      0x0050
+0048 pc19 .8byte 0x0  ; u0:9 rt_leave
+0050 pc19 mov    x0, x20
+0054 pc19 blr    x12  ; u0:9 rt_leave
+0058      mov    x0, x19
+005c pc20 ldp    x19, x20, [sp], #0x10
+0060 pc20 ldp    x29, x30, [sp], #0x10
+0064 pc20 ret
+0068      mov    x0, #0x0
+006c      ldp    x19, x20, [sp], #0x10
+0070      ldp    x29, x30, [sp], #0x10
+0074      ret
+
+u0:16 f.0  184 bytes
+0000      stp    x29, x30, [sp, #-0x10]!
+0004      mov    x29, sp
+0008      stp    x22, x26, [sp, #-0x10]!
+000c      stp    x19, x20, [sp, #-0x10]!
+0010      mov    x20, x0
+0014 pc5  cbz    x1, 0x00a4
+0018 pc10 mov    x0, #0x1
+001c pc11 cmp    x1, #0x1
+0020 pc11 csel   x0, x1, x0, lo
+0024 pc11 sub    x26, x1, x0
+0028 pc11 mov    x19, x1
+002c pc13 ldr    x1, 0x0034
+0030 pc13 b      0x003c
+0034 pc13 .8byte 0x0  ; u0:8 rt_enter
+003c pc13 mov    x0, x20
+0040 pc13 blr    x1  ; u0:8 rt_enter
+0044 pc13 cbnz   x0, 0x0090
+0048      mov    x1, x26
+004c      mov    x0, x20
+0050 pc13 bl     f.0  ; u0:16 f.0
+0054 pc13 mov    x22, x0
+0058 pc13 ldr    x1, 0x0060
+005c pc13 b      0x0068
+0060 pc13 .8byte 0x0  ; u0:9 rt_leave
+0068 pc13 mov    x0, x20
+006c pc13 blr    x1  ; u0:9 rt_leave
+0070      mov    x2, x22
+0074      mov    x3, x19
+0078 pc15 mul    x0, x3, x2
+007c pc15 mov    x1, #0xffffffffffffffff
+0080 pc15 umulh  x2, x3, x2
+0084 pc15 cmp    x2, #0x0
+0088 pc15 csel   x0, x1, x0, ne
+008c pc15 b      0x00a8
+0090      mov    x0, #0x0
+0094      ldp    x19, x20, [sp], #0x10
+0098      ldp    x22, x26, [sp], #0x10
+009c      ldp    x29, x30, [sp], #0x10
+00a0      ret
+00a4 pc6  mov    x0, #0x1
+00a8 pc16 ldp    x19, x20, [sp], #0x10
+00ac pc16 ldp    x22, x26, [sp], #0x10
+00b0 pc16 ldp    x29, x30, [sp], #0x10
+00b4 pc16 ret

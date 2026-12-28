@@ -1,23 +1,31 @@
 //! `redextape emit` — compile a program to a backend text form.
 //!
-//! **ALL THREE TARGETS ROUND-TRIP; TWO OF THE THREE ARE ALSO EXECUTABLE.** `tm` re-parses through
-//! `parse_tm_file` and `lambda` through `parse_lambda`, and `rxm` through `parse_rxm` — all three
-//! emitted forms read back. `redextape run` executes an emitted `.tm` or `.rxm` file directly; a
-//! `.rxlambda` file carries no result type to decode against, so it stays read-only from the command
-//! line. The rxm target writes a header comment naming the function that reads it back.
+//! **`tm`, `lambda` AND `rxm` ROUND-TRIP; `tm` AND `rxm` ARE ALSO EXECUTABLE.** `tm` re-parses through
+//! `parse_tm_file`, `lambda` through `parse_lambda` and `rxm` through `parse_rxm`. `redextape run`
+//! executes an emitted `.tm` or `.rxm` file directly; a `.rxlambda` file carries no result type to decode
+//! against, so it stays read-only from the command line. The rxm target writes a header comment naming the
+//! function that reads it back.
+//!
+//! `clif` and `llvm` write the IR of the native code, in the text Cranelift and LLVM read, and `asm` lists
+//! the code itself. Nothing in this tool reads a `clif`, `llvm` or `asm` listing back, and a file named as one is
+//! refused as input.
 
 use crate::form::Form;
 use crate::input::{Input, write_output};
+use crate::listing::{Syntax, asm_text, clif_text, llvm_listing_text};
 use crate::machine::{
     DEFAULT_ENCODING, SYMBOLIC_HAS_NO_FIELD, no_lambda_lowering, no_tm_lowering, reg_tapes_off_encoding,
     symbolic_too_large, tm_too_large, write_curried_hint,
 };
+use crate::native::no_native_code;
 use crate::opt::OptRequest;
 use crate::report;
-use redextape_core::flags::FieldWidth;
+use redextape_core::flags::{CraneliftOpt, FieldWidth, Target};
 use redextape_core::tm::reduction::check_reducible;
 use redextape_core::tm::symbolic::{RegTapes, lower_for, print_symbolic};
-use redextape_core::tm::{EncodingKind, MachineKind, OptConfig, PINNED_FIELD_WIDTHS, ReduceError, StageKind};
+use redextape_core::tm::{
+    EncodingKind, LowerError, MachineKind, OptConfig, PINNED_FIELD_WIDTHS, Program, ReduceError, StageKind,
+};
 use std::path::Path;
 
 /// Which text form to write.
@@ -29,6 +37,12 @@ pub enum Lang {
     Lambda,
     /// The register-machine lowering, which `redextape run` executes.
     Rxm,
+    /// Cranelift's IR, from which `redextape run --backend native` makes machine code.
+    Clif,
+    /// The LLVM IR of the same program, before any of LLVM's own passes. It needs no LLVM.
+    Llvm,
+    /// The machine code Cranelift makes from the program, as x86-64 or arm64 assembly.
+    Asm,
 }
 
 /// The rxm form's emitted header comment. It names the command that runs it, because a file that states
@@ -100,7 +114,7 @@ pub fn field_width_arg(s: &str) -> Result<FieldWidth, String> {
 
 /// The machine `--lang tm` builds, with the settings its kind takes.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Target {
+enum TmTarget {
     /// `stages` is `--reduce`'s list, or `None` when it was not passed.
     Char { encoding: EncodingKind, width: Width, stages: Option<Vec<StageKind>> },
     /// `typed` is whether `--reg-tapes` asked for `tapes`, rather than the config file or no one.
@@ -123,6 +137,13 @@ pub struct Options<'a> {
     pub reg_tapes: Option<RegTapes>,
     /// `--reduce`'s list as typed, or `None` when it was not passed. It has no config key.
     pub reduce: Option<&'a str>,
+    /// `--cranelift-opt`, or `None` when it was not passed, for the setting the `-O` level gives. It has no
+    /// config key.
+    pub cranelift_opt: Option<CraneliftOpt>,
+    /// `--target`, or `None` when it was not passed. It has no config key.
+    pub target: Option<Target>,
+    /// `--syntax`, or `None` when it was not passed. It has no config key.
+    pub syntax: Option<Syntax>,
     /// `-O`, `--opt`, `--no-opt` and `--optimize`, resolved: the passes the rxm program is compiled
     /// with, and the flag that asked, which `--lang lambda` refuses. It has no config key.
     pub opt: OptRequest,
@@ -145,16 +166,16 @@ impl Options<'_> {
     /// # Errors
     ///
     /// The refusal for a `--reduce` list that `stage_list` does not take.
-    fn target(&self) -> Result<Target, String> {
+    fn tm_target(&self) -> Result<TmTarget, String> {
         let char_target = |encoding| {
             let width = Width::resolve(self.field_width, self.defaults.field_width);
             let stages = self.reduce.map(stage_list).transpose()?;
-            Ok(Target::Char { encoding, width, stages })
+            Ok(TmTarget::Char { encoding, width, stages })
         };
         match self.machine() {
             MachineKind::Unary => char_target(EncodingKind::Unary),
             MachineKind::Binary => char_target(EncodingKind::Binary),
-            MachineKind::Symbolic => Ok(Target::Symbolic {
+            MachineKind::Symbolic => Ok(TmTarget::Symbolic {
                 tapes: self.reg_tapes.unwrap_or(self.defaults.reg_tapes),
                 typed: self.reg_tapes.is_some(),
             }),
@@ -181,12 +202,39 @@ pub fn off_target(lang: Lang, opts: &Options<'_>) -> Option<String> {
             return Some("error: `--reduce` applies to `--lang tm` only".to_owned());
         }
     }
-    if lang == Lang::Lambda
-        && let Some(flag) = opts.opt.first_flag
-    {
-        return Some(format!("error: `{flag}` applies to `--lang tm` and `--lang rxm` only"));
+    if !matches!(lang, Lang::Clif | Lang::Asm) && opts.cranelift_opt.is_some() {
+        return Some("error: `--cranelift-opt` applies to `--lang clif` and `--lang asm` only".to_owned());
     }
-    if lang == Lang::Tm { off_encoding(opts) } else { None }
+    if lang != Lang::Asm {
+        if opts.target.is_some() {
+            return Some("error: `--target` applies to `--lang asm` only".to_owned());
+        }
+        if opts.syntax.is_some() {
+            return Some("error: `--syntax` applies to `--lang asm` only".to_owned());
+        }
+    }
+    match lang {
+        Lang::Tm => off_encoding(opts),
+        Lang::Lambda => opts.opt.first_flag.map(|flag| format!("error: `{flag}` does not apply to `--lang lambda`")),
+        // It takes `live-frames`, which can change the rxm program where `cycle-copies` runs too.
+        Lang::Rxm => None,
+        Lang::Clif => machine_only(opts, "--lang clif"),
+        Lang::Llvm => machine_only(opts, "--lang llvm"),
+        Lang::Asm => off_syntax(opts).or_else(|| machine_only(opts, "--lang asm")),
+    }
+}
+
+/// The refusal of a typed `--syntax` for a target whose assembly has one syntax.
+fn off_syntax(opts: &Options<'_>) -> Option<String> {
+    match opts.target.unwrap_or_default() {
+        Target::X86_64 => None,
+        Target::Arm64 => opts.syntax.map(|_| "error: `--syntax` applies to `--target x86-64` only".to_owned()),
+    }
+}
+
+/// The refusal of a typed `live-frames` for `target`, which builds no Turing machine.
+fn machine_only(opts: &Options<'_>, target: &str) -> Option<String> {
+    opts.opt.machine_only_refusal(target).map(|refusal| format!("error: {refusal}"))
 }
 
 /// `off_target` for `--lang tm`'s flags and the encoding in effect. When the config file chose that
@@ -231,7 +279,7 @@ pub fn run(
         writeln!(
             err,
             "error: `{}` is already {noun}, which `emit` does not take\n  \
-             `emit` takes `.rxt`, `.rxc` and `.rxml` source, and a machine or a λ term has nothing left to compile\n  \
+             `emit` takes `.rxt`, `.rxc` and `.rxml` source, and this file is compiled output\n  \
              to emit another target, pass `emit` the program this file was compiled from",
             input.label()
         )?;
@@ -258,7 +306,7 @@ pub fn run(
     let opt = opts.opt.config;
     // AFTER the guard, never before, as the comment above says. And before the input is read, so a
     // `--reduce` list that can never be valid costs nothing.
-    let target = match opts.target() {
+    let tm_target = match opts.tm_target() {
         Ok(target) => target,
         Err(refusal) => {
             writeln!(err, "{refusal}")?;
@@ -281,7 +329,7 @@ pub fn run(
     };
     let (core, ty, curried) = (front.prepared.into_core(), front.result_type, front.program.curried);
     let text = match lang {
-        Lang::Tm => match emit_tm(language, &core, opt, ty, target, curried, err)? {
+        Lang::Tm => match emit_tm(language, &core, opt, ty, tm_target, curried, err)? {
             Some(t) => t,
             None => return Ok(Outcome::ToolFailed),
         },
@@ -326,6 +374,25 @@ pub fn run(
                 }
             }
         }
+        Lang::Clif => {
+            let cranelift = opts.opt.cranelift(opts.cranelift_opt);
+            match emit_native(&core, opt, |prog| clif_text(prog, cranelift), err)? {
+                Some(t) => t,
+                None => return Ok(Outcome::ToolFailed),
+            }
+        }
+        Lang::Llvm => match emit_native(&core, opt, llvm_listing_text, err)? {
+            Some(t) => t,
+            None => return Ok(Outcome::ToolFailed),
+        },
+        Lang::Asm => {
+            let cranelift = opts.opt.cranelift(opts.cranelift_opt);
+            let (target, syntax) = (opts.target.unwrap_or_default(), opts.syntax.unwrap_or_default());
+            match emit_native(&core, opt, |prog| asm_text(prog, cranelift, target, syntax), err)? {
+                Some(t) => t,
+                None => return Ok(Outcome::ToolFailed),
+            }
+        }
     };
     match dest {
         Some(p) => {
@@ -337,6 +404,23 @@ pub fn run(
         None => write!(out, "{text}")?,
     }
     Ok(Outcome::Emitted)
+}
+
+/// `core` lowered with the passes in `opt` and written by `text`, or `None` after the refusal. A native form names no
+/// result type, so it takes a program whose type no `result` line can carry.
+fn emit_native(
+    core: &redextape_core::core::Core,
+    opt: OptConfig,
+    text: impl FnOnce(&Program) -> Result<String, LowerError>,
+    err: &mut impl std::io::Write,
+) -> std::io::Result<Option<String>> {
+    match redextape_core::tm::lower_program_with(core, opt).and_then(|prog| text(&prog)) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) => {
+            writeln!(err, "error: {}", no_native_code(&e))?;
+            Ok(None)
+        }
+    }
 }
 
 /// The refusal `--lang tm` and `--lang rxm` share for a result type no `result` line can name: `run`
@@ -388,7 +472,7 @@ fn emit_tm(
     core: &redextape_core::core::Core,
     opt: OptConfig,
     ty: redextape_core::ty::Ty,
-    target: Target,
+    target: TmTarget,
     // `Program.curried`: a capped fitting run adds `machine::CURRIED_HINT` to its note or refusal.
     curried: bool,
     err: &mut impl std::io::Write,
@@ -416,8 +500,8 @@ fn emit_tm(
         }
     };
     let (encoding, width, stages) = match target {
-        Target::Char { encoding, width, stages } => (encoding, width, stages),
-        Target::Symbolic { tapes, typed } => return emit_symbolic(&prog, opt, &grounded, tapes, typed, err),
+        TmTarget::Char { encoding, width, stages } => (encoding, width, stages),
+        TmTarget::Symbolic { tapes, typed } => return emit_symbolic(&prog, opt, &grounded, tapes, typed, err),
     };
     // `AutoFit` is the fitting search. A pin skips the search, which can refuse a program the search
     // would have accepted — the whole reason to ask for it, and the reason `Width` carries where the
@@ -718,6 +802,8 @@ fn reduce_refusal(e: &ReduceError) -> String {
 
 #[cfg(test)]
 mod tests {
+    use clap::ValueEnum;
+
     use super::*;
 
     /// Reaches `MAX_FIELD_WIDTH` under unary and still does not fit: `n` counts to 300 and the
@@ -1069,7 +1155,7 @@ mod tests {
 
     #[test]
     fn reduce_is_rejected_off_the_tm_target() {
-        for lang in [Lang::Lambda, Lang::Rxm] {
+        for &lang in Lang::value_variants().iter().filter(|&&lang| lang != Lang::Tm) {
             let (out, err, outcome) =
                 emit_opts(&format!("reduce-off-target-{lang:?}"), "1 + 2", lang, reduce_opts("fold"));
             assert_eq!(out, "", "{lang:?}");
@@ -1328,6 +1414,11 @@ mod tests {
             let fun_depth = format!("this type nests them {} deep\n", depth + 1);
             assert!(err.ends_with(&fun_depth), "{lang:?}: a function under the spine is one level more: {err}");
         }
+        for lang in [Lang::Clif, Lang::Llvm, Lang::Asm] {
+            let (out, err, outcome) = emit_case("deep-list-native", &nested("1"), lang, None);
+            assert_eq!((out.is_empty(), err.as_str()), (false, ""), "{lang:?}: a native form names no type");
+            assert!(matches!(outcome, Outcome::Emitted), "{lang:?}");
+        }
     }
 
     /// **COMPILED OUTPUT IS REFUSED FOR WHAT IT IS, IN EITHER CASE AND FOR EVERY TARGET.** Read as
@@ -1338,6 +1429,7 @@ mod tests {
     fn a_compiled_file_is_refused_before_it_is_parsed() {
         let emitted = |lang| emit_case(&format!("compiled-src-{lang:?}"), "1 + 2", lang, None).0;
         let (tm, rxm, lambda) = (emitted(Lang::Tm), emitted(Lang::Rxm), emitted(Lang::Lambda));
+        let (clif, llvm, asm) = (emitted(Lang::Clif), emitted(Lang::Llvm), emitted(Lang::Asm));
         let cases = [
             ("m.tm", tm.as_str(), "a Turing machine"),
             ("M.TM", tm.as_str(), "a Turing machine"),
@@ -1345,12 +1437,15 @@ mod tests {
             ("R.RXM", rxm.as_str(), "a register-machine program"),
             ("q.rxlambda", lambda.as_str(), "a λ term"),
             ("Q.RxLambda", lambda.as_str(), "a λ term"),
+            ("p.clif", clif.as_str(), "a clif listing"),
+            ("p.ll", llvm.as_str(), "an LLVM IR listing"),
+            ("P.S", asm.as_str(), "an assembly listing"),
         ];
         let dir = redextape_test_support::ScratchDir::new("emit-compiled").unwrap();
         for (filename, src, noun) in cases {
             let p = dir.join(filename);
             std::fs::write(&p, src).unwrap();
-            for lang in [Lang::Tm, Lang::Lambda, Lang::Rxm] {
+            for &lang in Lang::value_variants() {
                 let (mut out, mut err) = (Vec::new(), Vec::new());
                 let outcome =
                     run(&Input::from_arg(&p), lang, Options::default(), None, &mut out, &mut err, false).unwrap();

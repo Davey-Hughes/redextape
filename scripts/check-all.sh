@@ -172,10 +172,10 @@ LEGS=(
   "base|test|-p redextape-clif --features ts"
   "base|wasm|-p redextape-clif --lib --features ts"
   # Each target of `redextape-mc` is a feature, and each package holds one target, so each builds alone for
-  # wasm32; `--workspace` turns on `x86` alone, through `redextape-mc-wasm`'s default, and runs the corpus tests on
-  # x86-64 only, so arm64's run in a row of their own. arm64 alone and `ts` alone, which no other row builds
-  # natively, are clippied alone with no test row: no code in the crate is built only when a target is absent, so
-  # their tests are the arm64 and `ts` halves of the row that tests both targets, and a row would run them again.
+  # wasm32; `--workspace` turns on both, through `redextape-cli`, but not `ts`, so the row that tests all three
+  # is the one that runs the `ts` tests. arm64 alone and `ts` alone, which no other row builds natively, are
+  # clippied alone with no test row: no code in the crate is built only when a target is absent, so their tests
+  # are the arm64 and `ts` parts of that row, and a row would run them again.
   "base|clippy|-p redextape-mc --features x86,arm64,ts --all-targets"
   "base|test|-p redextape-mc --features x86,arm64,ts"
   "base|clippy|-p redextape-mc --features arm64 --all-targets"
@@ -230,6 +230,9 @@ LEGS=(
   # The llvm view's stepper, held to LLVM's own JIT.
   "llvm|clippy|-p redextape-llvm --features llvm-jit --all-targets"
   "llvm|test|-p redextape-llvm --features llvm-jit"
+  # `run --codegen llvm`, and the same transcripts as the default build, which `llvm` must not change.
+  "llvm|clippy|-p redextape-cli --features llvm --all-targets"
+  "llvm|test|-p redextape-cli --features llvm"
   # The browser tier is one leg, and the probe leads it for the same reason `llvm|probe|` leads the
   # LLVM tier: a missing browser should fail in seconds, not after wasm-pack has built a module.
   "browser|browserprobe|"
@@ -310,8 +313,14 @@ fi
 
 # NEXTEST DOES NOT RUN DOCTESTS. `cargo test` runs them as a side effect, so nextest alone silently
 # drops them — a gate covering less than its name claims. Every `test` leg therefore pairs nextest
-# with an explicit `cargo test --doc` AT THE SAME FEATURE FLAGS. Keep the pairing if a leg is ever added.
-test_cfg() { run cargo nextest run "$@"; run cargo test "$@" --doc; }
+# with an explicit `cargo test --doc` AT THE SAME FEATURE FLAGS, but for a leg of one package with no
+# library: only a library has doctests, and `cargo test --doc` fails without one. Keep the pairing if a
+# leg is ever added.
+test_cfg() {
+  run cargo nextest run "$@"
+  if [ "$1" = -p ] && [ ! -e "crates/$2/src/lib.rs" ]; then return 0; fi
+  run cargo test "$@" --doc
+}
 
 # The wasm32 target is what makes `redextape-core`'s WASM-cleanliness a CHECK rather than a claim.
 #

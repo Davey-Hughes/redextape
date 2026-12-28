@@ -1,0 +1,84 @@
+u0:15 $main  117 bytes
+0000      pushq   %rbp
+0001      movq    %rsp, %rbp
+0004      subq    $0x10, %rsp
+0008      movq    %r12, (%rsp)
+000c      movq    %r13, 0x8(%rsp)
+0011      movq    %rdi, %r12
+0014 pc16 movabsq $0x0, %rax  ; u0:8 rt_enter
+001e pc16 movq    %r12, %rdi
+0021 pc16 callq   *%rax  ; u0:8 rt_enter
+0023 pc16 testq   %rax, %rax
+0026 pc16 jne     0x0060
+002c pc14 movl    $0x4, %esi
+0031 pc14 movq    %r12, %rdi
+0034 pc16 callq   f.0  ; u0:16 f.0
+0039 pc16 movq    %rax, %r13
+003c pc16 movabsq $0x0, %rax  ; u0:9 rt_leave
+0046 pc16 movq    %r12, %rdi
+0049 pc16 callq   *%rax  ; u0:9 rt_leave
+004b      movq    %r13, %rax
+004e pc17 movq    (%rsp), %r12
+0052 pc17 movq    0x8(%rsp), %r13
+0057 pc17 addq    $0x10, %rsp
+005b pc17 movq    %rbp, %rsp
+005e pc17 popq    %rbp
+005f pc17 retq
+0060      xorq    %rax, %rax
+0063      movq    (%rsp), %r12
+0067      movq    0x8(%rsp), %r13
+006c      addq    $0x10, %rsp
+0070      movq    %rbp, %rsp
+0073      popq    %rbp
+0074      retq
+
+u0:16 f.0  192 bytes
+0000      pushq   %rbp
+0001      movq    %rsp, %rbp
+0004      subq    $0x20, %rsp
+0008      movq    %rbx, (%rsp)
+000c      movq    %r12, 0x8(%rsp)
+0011      movq    %r13, 0x10(%rsp)
+0016      movq    %rdi, %r12
+0019 pc4  testq   %rsi, %rsi
+001c pc4  movq    %rsi, %rbx
+001f pc4  je      0x009c
+0025 pc10 movabsq $0x0, %rax  ; u0:8 rt_enter
+002f pc10 movq    %r12, %rdi
+0032 pc10 callq   *%rax  ; u0:8 rt_enter
+0034 pc10 testq   %rax, %rax
+0037 pc10 jne     0x0082
+003d pc7  movl    $0x1, %eax
+0042 pc8  cmpq    %rbx, %rax
+0045 pc8  movq    %rbx, %rcx
+0048 pc8  cmovbq  %rax, %rcx
+004c pc8  movq    %rbx, %rsi
+004f pc8  subq    %rcx, %rsi
+0052 pc8  movq    %r12, %rdi
+0055 pc10 callq   f.0  ; u0:16 f.0
+005a pc10 movq    %rax, %r13
+005d pc10 movabsq $0x0, %rax  ; u0:9 rt_leave
+0067 pc10 movq    %r12, %rdi
+006a pc10 callq   *%rax  ; u0:9 rt_leave
+006c      movq    %rbx, %rax
+006f      movq    %r13, %rcx
+0072 pc12 mulq    %rcx
+0075 pc12 cmovoq  0x00b8(%rip), %rax
+007d pc12 jmp     0x00a1
+0082      xorq    %rax, %rax
+0085      movq    (%rsp), %rbx
+0089      movq    0x8(%rsp), %r12
+008e      movq    0x10(%rsp), %r13
+0093      addq    $0x20, %rsp
+0097      movq    %rbp, %rsp
+009a      popq    %rbp
+009b      retq
+009c      movl    $0x1, %eax
+00a1 pc13 movq    (%rsp), %rbx
+00a5 pc13 movq    0x8(%rsp), %r12
+00aa pc13 movq    0x10(%rsp), %r13
+00af pc13 addq    $0x20, %rsp
+00b3 pc13 movq    %rbp, %rsp
+00b6 pc13 popq    %rbp
+00b7 pc13 retq
+00b8      .quad   0xffffffffffffffff
