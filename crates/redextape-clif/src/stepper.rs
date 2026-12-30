@@ -17,6 +17,8 @@ use redextape_core::trace::{RxmCap, WordTag};
 use redextape_native::{RtFn, answer, refusal};
 use redextape_native_rt::{Runtime, Tripped};
 
+use crate::origin::Origin;
+
 /// The bytes a frame holds per value of its function: the interpreter's slot and the stepper's tag. A
 /// call's frame is `num_values` of these, which `caps.mem` bounds.
 pub const FRAME_BYTES_PER_VALUE: usize = size_of::<Option<DataValue>>() + size_of::<Option<WordTag>>();
@@ -49,6 +51,7 @@ pub enum ClifEnd {
 /// A run of a program's CLIF functions.
 pub struct Stepper<'f> {
     funcs: &'f [Function],
+    origin: Origin,
     state: InterpreterState<'f>,
     /// One per interpreter frame, innermost last.
     frames: Vec<Activation>,
@@ -70,9 +73,9 @@ pub(crate) struct Activation {
     pub(crate) inst: Inst,
     /// A tag per value slot, `None` until the slot is set, so a reader knows which slots `Frame::get` can
     /// read without panicking. Each value takes its tag when it is set, by one rule: an instruction's
-    /// results are values; a block's parameters take the tags of the arguments the branch passed it; a
-    /// callee's parameters take its call's arguments' tags, and the call's results the returned values';
-    /// a runtime call's result takes the tag `redextape_native::answer` gives it.
+    /// results take the tags `Origin::tag` gives them; a block's parameters take the tags of the arguments the
+    /// branch passed it; a callee's parameters take its call's arguments' tags, and the call's results the
+    /// returned values'; a runtime call's result takes the tag `redextape_native::answer` gives it.
     tags: Vec<Option<WordTag>>,
 }
 
@@ -81,18 +84,19 @@ impl<'f> Stepper<'f> {
     /// interpreter keeps its frames on the heap, so no host stack bounds its depth below `caps.stack`.
     #[must_use]
     pub fn new(funcs: &'f [Function], caps: Caps) -> Stepper<'f> {
-        Self::with_messages(funcs, caps, Vec::new())
+        Self::with_origin(funcs, caps, Origin::default())
     }
 
-    /// `new`, with the runtime holding `messages`, the program's `fail` texts in pc order
-    /// (`Program::fail_messages`), so a `rt_fail` faults with the text its ordinal names. `new` leaves
-    /// them empty, and a `fail` then faults with `fault site {k} has no message`.
+    /// `new`, with `origin` the program's that `funcs` were built from, so a `rt_fail` faults with the text its
+    /// ordinal names and an `Int` is tagged as one. Under `new` a `fail` faults with `fault site {k} has no
+    /// message`, and every word is tagged a value but the lists and boxes.
     #[must_use]
-    pub fn with_messages(funcs: &'f [Function], caps: Caps, messages: Vec<String>) -> Stepper<'f> {
+    pub fn with_origin(funcs: &'f [Function], caps: Caps, mut origin: Origin) -> Stepper<'f> {
         let mut rt = Runtime::new(caps);
-        rt.messages = messages;
+        rt.messages = std::mem::take(&mut origin.messages);
         let mut stepper = Stepper {
             funcs,
+            origin,
             state: InterpreterState::default(),
             frames: Vec::new(),
             rt,
@@ -235,7 +239,9 @@ impl<'f> Stepper<'f> {
         match flow {
             ControlFlow::Assign(values) => {
                 let results = func.dfg.inst_results(inst);
-                self.define(results, values.into_vec(), &vec![WordTag::Value; results.len()])?;
+                let function = self.frames.last().map_or(0, |activation| activation.function);
+                let tags: Vec<WordTag> = results.iter().map(|&value| self.origin.tag(function, value)).collect();
+                self.define(results, values.into_vec(), &tags)?;
                 self.next_in_block(func, inst)?;
             }
             ControlFlow::Continue => self.next_in_block(func, inst)?,

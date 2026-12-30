@@ -53,6 +53,12 @@ impl BinOp {
                 | BinOp::IGe
         )
     }
+
+    /// True for the operators whose result is an `Int`: the signed ones but for the comparisons.
+    #[must_use]
+    pub const fn makes_int(self) -> bool {
+        matches!(self, BinOp::IAdd | BinOp::ISub | BinOp::IMul | BinOp::IDiv | BinOp::IMod)
+    }
 }
 
 #[derive(Clone, Debug)]

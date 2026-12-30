@@ -222,11 +222,7 @@ impl Vm {
             }
             Instr::Bin(op, rd, ra, rb) => {
                 let v = eval_bin(*op, self.read(*ra), self.read(*rb))?;
-                let tag = if matches!(op, BinOp::IAdd | BinOp::ISub | BinOp::IMul | BinOp::IDiv | BinOp::IMod) {
-                    WordTag::Signed
-                } else {
-                    WordTag::Value
-                };
+                let tag = if op.makes_int() { WordTag::Signed } else { WordTag::Value };
                 self.write(*rd, v, tag);
                 self.pc += 1;
             }

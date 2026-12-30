@@ -109,6 +109,21 @@ fn a_rewind_keeps_the_length_the_cursor_found() {
     }
 }
 
+/// A rewound cursor still reads an `Int` signed.
+#[test]
+fn a_rewind_keeps_an_int_signed() {
+    for listing in LISTINGS {
+        let mut leg = leg("let x = -40; x - 2", Ty::Int, DEFAULT_CAPS, listing);
+        for run in ["first", "rewound"] {
+            step_to_stop(&mut leg);
+            let state = leg.state(ClifWindow { values: 64, ..WINDOW });
+            let returned = state.values.iter().find(|v| Some(v.value) == state.returned);
+            assert_eq!(returned.map(|v| v.word.word.as_str()), Some("-42"), "{} {run}", listing.name());
+            leg.rewind();
+        }
+    }
+}
+
 /// A pause the cursor reaches under the input's caps stays the run's length once a raise has carried the
 /// cursor past it and a rewind has brought it back.
 #[test]

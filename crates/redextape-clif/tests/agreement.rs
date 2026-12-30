@@ -13,7 +13,7 @@ use cranelift_codegen::ir::types::I64;
 use cranelift_codegen::ir::{AbiParam, Function, InstBuilder, Signature, TrapCode, UserFuncName};
 use cranelift_codegen::isa::CallConv;
 use proptest::prelude::*;
-use redextape_clif::{ClifEnd, ClifWindow, Stepper};
+use redextape_clif::{ClifEnd, ClifWindow, Origin, Stepper};
 use redextape_core::desugar::desugar;
 use redextape_core::parser::parse;
 use redextape_core::tm::{Caps, DEFAULT_CAPS, RxmOutcome, RxmRun, lower_program, parse_rxm, run_rxm};
@@ -330,10 +330,10 @@ fn steps_count_every_instruction() {
 
 /// Signed `.rxm` programs step identically to `run_rxm` in both `AsBuilt` and `Optimized`
 /// listings (covering arithmetic, truncating div/mod quadrants, signed comparisons, conversions, and
-/// all 4 `rt_trap` fault paths with exact `fault_pc`), while `redextape_clif::state` preserves raw
-/// unsigned 64-bit word display (`WordTag::Value`).
+/// all 4 `rt_trap` fault paths with exact `fault_pc`), and a returned `-3` reads `-3`
+/// (`WordTag::Signed`).
 #[test]
-fn signed_rxm_programs_agree_with_rxm_and_keep_unsigned_clif_display() {
+fn signed_rxm_programs_agree_with_rxm_and_read_signed() {
     let parse_ok = |name: &str, src: &str| {
         let (prog, ds) = parse_rxm(src);
         assert!(ds.is_empty(), "{name}: parse diagnostics {ds:?}");
@@ -534,7 +534,7 @@ fn signed_rxm_programs_agree_with_rxm_and_keep_unsigned_clif_display() {
     let window = ClifWindow { values: 64, frames: 8, cells: 16, boxes: 16, result: 64 };
     for listing in LISTINGS {
         let funcs = build_listing(&neg3, listing).unwrap();
-        let mut stepper = Stepper::new(&funcs, DEFAULT_CAPS);
+        let mut stepper = Stepper::with_origin(&funcs, DEFAULT_CAPS, Origin::of(&neg3, &funcs));
         while stepper.step() {}
         assert_eq!(
             stepper.status(),
@@ -545,9 +545,8 @@ fn signed_rxm_programs_agree_with_rxm_and_keep_unsigned_clif_display() {
         let state = stepper.state(window);
         let returned = state.returned.expect("returned value");
         let row = state.values.iter().find(|v| v.value == returned).expect("returned row");
-        assert_eq!(row.word, RxmWord::of((-3i64).cast_unsigned(), WordTag::Value), "{}", listing.name());
-        assert_eq!(row.word.word, "18446744073709551613", "{}", listing.name());
-        assert_eq!(row.word.tag, WordTag::Value, "{}", listing.name());
+        assert_eq!(row.word, RxmWord::of((-3i64).cast_unsigned(), WordTag::Signed), "{}", listing.name());
+        assert_eq!(row.word.word, "-3", "{}", listing.name());
         assert!(row.regs.iter().any(|r| r == "rr"), "{}: {:?}", listing.name(), row.regs);
     }
 }

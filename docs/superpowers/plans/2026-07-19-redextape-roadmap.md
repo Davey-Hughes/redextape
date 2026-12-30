@@ -63724,3 +63724,42 @@ now, one LLVM instruction to a step, in place of the rxm run it followed. The sp
 
 - **The clif view reads a negative `Int` as the unsigned number,** so beside it llvm shows `-3` where clif shows
   18446744073709551613.
+
+#### THE CLIF VIEW READS A NEGATIVE `Int` SIGNED (2026-12-30 UTC, branch `clif-negative-int`, branched from `main` at `f6e6edfa` (#386), rebased onto `c84301db` (#391))
+
+What #386 left: beside an rxm and an llvm view showing `-3`, the clif view showed 18446744073709551613.
+
+- **The values panel, the heap and the marked result read `-3`,** in both listings, as in the rxm view. A `Nat` past
+  9223372036854775807 still reads as itself. The help page has the new reading.
+- **CLIF's `i64` has no sign,** so the stepper takes it from the program (`redextape-clif`'s `origin.rs`): a result is an
+  `Int` where the rxm instruction its srcloc names makes one.
+- **What the optimizer writes itself has no srcloc.** Two rules cover the `Int`s among it. A division or remainder by a
+  constant becomes shifts and multiplies, known by an opcode no `Nat` brings (`sshr`, `ushr`, `smulhi`, a word's
+  `band`) and followed on from there by the opcodes such a division is made of, and no others: a `Nat` dividend, or one
+  worked out from the quotient, can have no srcloc either. And a constant can be worked out, copied, or merged with the
+  `u64::MAX` a `Nat` sum saturates at, so a negative one that anything but a `select` reads is an `Int`.
+- **An `Int` and a `Nat` with the same bits,** such as `-1` and 18446744073709551615, are one constant in the optimized
+  listing, under the srcloc of either. So in a function that writes a `Nat` past 9223372036854775807, a negative constant
+  with that `Nat`'s bits reads unsigned. If the function also subtracts `Nat`s, the optimizer can have worked out a
+  difference with any bits, so any negative constant there can read unsigned. The doubt falls on the `Int`, which then
+  reads as it did before.
+
+##### HOW IT IS CHECKED
+
+- `a_ran_end_reads_as_the_rxm_view_does` compares the result and every heap word with the rxm cursor's, over the
+  snapshot corpus, each signed operation with 14 constants, and programs that bring `Int`s and `Nat`s together, in both
+  listings.
+- `an_int_reads_signed_at_every_step` and `a_nat_never_reads_signed` read every value at every step.
+- `a_nat_reads_as_itself_beside_an_int_with_its_bits` puts the two in one cell, the `Nat` written or worked out, and
+  `an_int_reads_signed_beside_a_nat_with_other_bits` holds the rule to the constants in doubt.
+
+##### WHAT IS LEFT
+
+- **In a function that writes a `Nat` past 9223372036854775807,** a negative `Int` constant with its bits can read as the
+  unsigned number in the optimized listing, as can any negative `Int` constant if the function also subtracts `Nat`s:
+  with `a` such a `Nat`, the `-5` of `(a - 1, -5)` does.
+- **A `-1` merged with the `u64::MAX` a sum saturates at** reads `-1` in that constant's row. The sum reads right.
+- **A comparison of two `Nat` differences** becomes one of sums, whose words are no value of the program and can read
+  oddly: `(5 - a) == (3 - b)` shows an offset of `-2` and a sum that wraps, and a sum with a quotient in it can read
+  negative past 9223372036854775807.
+- **The asm view's heap shows the unsigned number,** and its registers hex.

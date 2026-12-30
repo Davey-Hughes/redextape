@@ -171,8 +171,8 @@ fn bits(held: &DataValue) -> Option<u64> {
     u64::try_from(held.clone().into_int_unsigned().ok()?).ok()
 }
 
-/// `held` as the views write a word: an integer's unsigned bits in decimal, and anything else, which no
-/// lowering makes, as Cranelift prints it.
+/// `held` as the views write a word: an integer in decimal, signed where `tag` says so, and anything else,
+/// which no lowering makes, as Cranelift prints it.
 fn word(held: &DataValue, tag: WordTag) -> RxmWord {
     match bits(held) {
         Some(word) => RxmWord::of(word, tag),

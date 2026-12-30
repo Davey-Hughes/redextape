@@ -11,9 +11,9 @@ mod common;
 
 use common::{TIGHT, corpus, program_of};
 use cranelift_codegen::ir::{ExternalName, Function, Inst, InstructionData, Opcode};
-use redextape_clif::{ClifAt, ClifEnd, ClifState, ClifValue, ClifWindow, Stepper};
+use redextape_clif::{ClifAt, ClifEnd, ClifState, ClifValue, ClifWindow, Origin, Stepper};
 use redextape_core::tm::{Caps, DEFAULT_CAPS, Program};
-use redextape_core::trace::{RxmCap, WordTag};
+use redextape_core::trace::{RxmCap, RxmCursor, RxmStatus, WordTag};
 use redextape_core::viewmodel::{RxmBox, RxmCell, RxmWord};
 use redextape_native::{Listing, RtFn, build_listing};
 
@@ -421,5 +421,253 @@ fn a_ran_end_names_the_cells_its_returned_list_reaches() {
             let ended = ran(src, listing);
             assert_eq!((ended.heap_len, ended.result), (1, None), "{src} {}", listing.name());
         }
+    }
+}
+
+/// Every value and heap word `prog`'s run shows at any step, and the returned word where it ends `Ran`.
+fn words_shown(prog: &Program, listing: Listing) -> (Vec<RxmWord>, Option<RxmWord>) {
+    let funcs = build_listing(prog, listing).unwrap();
+    let mut stepper = Stepper::with_origin(&funcs, DEFAULT_CAPS, Origin::of(prog, &funcs));
+    let mut words = Vec::new();
+    loop {
+        let state = stepper.state(EVERY);
+        words.extend(state.values.iter().map(|v| v.word.clone()));
+        words.extend(state.cells.iter().flat_map(|c| [c.head.clone(), c.tail.clone()]));
+        words.extend(state.boxes.iter().map(|b| b.content.clone()));
+        if !stepper.step() {
+            let returned = state.values.into_iter().find(|v| Some(v.value) == state.returned);
+            return (words, returned.map(|v| v.word));
+        }
+    }
+}
+
+/// Programs whose numbers are all `Int`s, among them each signed operation with constants the optimizer rewrites.
+fn int_programs() -> Vec<(String, Program)> {
+    let mut programs: Vec<(String, Program)> = [
+        "-3",
+        "[-1, 2]",
+        "head([-7])",
+        "let mut n = -5; let get = |x| n; get(0)",
+        include_str!("../../../web/src/examples/signed.rxt"),
+    ]
+    .map(|src| (src.to_string(), program_of(src, src)))
+    .into();
+    for op in ["iadd", "isub", "imul", "idiv", "imod"] {
+        for c in [1, -1, 2, -2, 3, -3, 4, -4, 7, 8, -8, 10, i64::MIN, i64::MAX] {
+            for x in [-7, 7, -1000, 1000] {
+                for (a, b) in [("a0", "r0"), ("r0", "a0")] {
+                    let src = format!(
+                        "\tjmp\tmain\nf:\n\tili\tr0, #{c}\n\t{op}\trr, {a}, {b}\n\tret\nmain:\n\tili\ta0, #{x}\n\tcall\tf\n\thalt\n"
+                    );
+                    programs.push((format!("{op} {a}, {b} of {x} with {c}"), program_of("rxm-int", &src)));
+                }
+                let src = format!("\tili\tr0, #{x}\n\tili\tr1, #{c}\n\t{op}\trr, r0, r1\n\thalt\n");
+                programs.push((format!("{op} of the constants {x} and {c}"), program_of("rxm-int", &src)));
+            }
+        }
+    }
+    // The optimizer compares the dividend's sum instead of the quotient, whose shift it then drops.
+    let src = "\tjmp\tmain\nf:\n\tili\tr0, #8\n\tidiv\tr1, a0, r0\n\tili\tr2, #0\n\ticmpge\trr, r1, r2\n\tret\nmain:\n\tili\ta0, #-80\n\tcall\tf\n\thalt\n";
+    programs.push(("a quotient compared with 0".to_string(), program_of("rxm-int", src)));
+    programs
+}
+
+/// Where every number is an `Int`, no step of either listing shows one as an unsigned number past `i64::MAX`,
+/// and the returned word reads as the rxm view's `rr` does.
+#[test]
+fn an_int_reads_signed_at_every_step() {
+    let mut negative = 0;
+    for (key, prog) in int_programs() {
+        let mut cursor = RxmCursor::new(&prog, DEFAULT_CAPS);
+        while cursor.next().is_some() {}
+        let halted = matches!(cursor.status(), Some(RxmStatus::Halted));
+        let rr = RxmWord::of(cursor.rr(), cursor.rr_tag());
+        for listing in LISTINGS {
+            let (words, returned) = words_shown(&prog, listing);
+            let unsigned = words.iter().find(|w| w.word.parse::<u64>().is_ok_and(|n| i64::try_from(n).is_err()));
+            assert_eq!(unsigned, None, "{key} {}", listing.name());
+            assert_eq!(returned.map(|w| w.word), halted.then(|| rr.word.clone()), "{key} {}", listing.name());
+            negative += usize::from(rr.word.starts_with('-'));
+        }
+    }
+    assert!(negative > 0, "no run returned a negative number");
+}
+
+/// A `Nat` past `i64::MAX` keeps its unsigned number, also where `n2i` reads it into its own register and faults.
+#[test]
+fn a_nat_never_reads_signed() {
+    let programs = [
+        ("let a: Nat = 18446744073709551615; a", false),
+        ("let a: Nat = 18446744073709551615; a - 1", false),
+        ("fn f(a: Nat) -> Nat { a * 3 } f(9223372036854775808)", false),
+        ("fn f(a: Nat, b: Nat) -> Nat { a + b } f(9223372036854775808, 5)", false),
+        // The word past `i64::MAX` here is the `u64::MAX` a sum saturates at.
+        ("fn f(a: Nat, b: Nat) -> Nat { a + b } f(1, 2)", false),
+        ("let xs: List<Nat> = [18446744073709551615]; xs", false),
+        (
+            "fn same(a: Nat, b: Nat, c: Nat, d: Nat) -> Bool { (a - b) == (c - d) } same(18446744073709551615, 2, 3, 4)",
+            false,
+        ),
+        ("fn flip(m: Nat) -> Nat { 18446744073709551615 - m } flip(5)", false),
+        (
+            "\tjmp\tmain\nf:\n\tn2i\ta0, a0\n\tmov\trr, a0\n\tret\nmain:\n\tli\ta0, #18446744073709551615\n\tcall\tf\n\thalt\n",
+            true,
+        ),
+    ];
+    for (src, rxm) in programs {
+        let prog = program_of(if rxm { "rxm-nat" } else { src }, src);
+        for listing in LISTINGS {
+            let (words, _) = words_shown(&prog, listing);
+            assert_eq!(words.iter().find(|w| w.word.starts_with('-')), None, "{src} {}", listing.name());
+            let past = words.iter().any(|w| w.word.parse::<u64>().is_ok_and(|n| i64::try_from(n).is_err()));
+            assert!(past, "{src} {}: no word past i64::MAX was shown", listing.name());
+        }
+    }
+}
+
+/// Programs whose `Int`s and `Nat`s the optimizer brings together: a `-1` beside the `u64::MAX` a sum saturates
+/// at, in either order; a quotient that a rewritten `sub` reads; and a `sub` copied into both arms, of a quotient
+/// and as a dividend.
+const MIXED: [&str; 6] = [
+    "\tjmp\tmain\nf:\n\tadd\tr0, a0, a1\n\tili\trr, #-1\n\tret\nmain:\n\tli\ta0, #1\n\tli\ta1, #2\n\tcall\tf\n\thalt\n",
+    "\tjmp\tmain\nf:\n\tadd\tr0, a0, a1\n\tili\tr1, #-1\n\tcons\trr, r1, r0\n\tret\nmain:\n\tli\ta0, #1\n\tli\ta1, #2\n\tcall\tf\n\thalt\n",
+    "\tjmp\tmain\nf:\n\tili\tr1, #-1\n\tadd\tr0, a0, a1\n\tcons\trr, r1, r0\n\tret\nmain:\n\tli\ta0, #1\n\tli\ta1, #2\n\tcall\tf\n\thalt\n",
+    "\tjmp\tmain\nf:\n\tili\tr0, #8\n\tidiv\tr1, a0, r0\n\ti2n\tr2, r1\n\tli\tr3, #18446744073709551615\n\tsub\trr, r3, r2\n\tret\nmain:\n\tili\ta0, #80\n\tcall\tf\n\thalt\n",
+    "\tjmp\tmain\nf:\n\tili\tr0, #8\n\tidiv\tr1, a0, r0\n\ti2n\tr2, r1\n\tsub\tr3, a1, r2\n\tjz\ta2, other\n\tcons\trr, r3, r3\n\tret\nother:\n\tbox\trr, r3\n\tret\nmain:\n\tili\ta0, #80\n\tli\ta1, #18446744073709551615\n\tli\ta2, #1\n\tcall\tf\n\thalt\n",
+    "\tjmp\tmain\nf:\n\tsub\tr3, a0, a1\n\tjz\ta2, other\n\tbox\tr5, r3\n\tjz\ta3, skip\n\tn2i\tr4, r3\n\tili\tr0, #8\n\tidiv\trr, r4, r0\n\tret\nskip:\n\tmov\trr, r3\n\tret\nother:\n\tbox\trr, r3\n\tret\nmain:\n\tli\ta0, #18446744073709551615\n\tli\ta1, #1\n\tli\ta2, #1\n\tli\ta3, #0\n\tcall\tf\n\thalt\n",
+];
+
+/// At a `Ran` end the returned word and every word of the heap read as the rxm view reads them.
+#[test]
+fn a_ran_end_reads_as_the_rxm_view_does() {
+    let mut programs = int_programs();
+    programs.extend(MIXED.map(|src| (src.to_string(), program_of("rxm-mixed", src))));
+    programs.extend(corpus().into_iter().filter(|(key, _)| !key.starts_with("measure-")));
+    let mut negative = 0;
+    for (key, prog) in programs {
+        let mut cursor = RxmCursor::new(&prog, DEFAULT_CAPS);
+        while cursor.next().is_some() {}
+        if !matches!(cursor.status(), Some(RxmStatus::Halted)) {
+            continue;
+        }
+        let read = |word: u64, tag: WordTag| RxmWord::of(word, tag).word;
+        let cells = cursor.heap().iter().zip(cursor.heap_tags());
+        let want: Vec<String> = [read(cursor.rr(), cursor.rr_tag())]
+            .into_iter()
+            .chain(cells.flat_map(|(&(h, t), &(ht, tt))| [read(h, ht), read(t, tt)]))
+            .chain(cursor.boxes().iter().zip(cursor.box_tags()).map(|(&word, &tag)| read(word, tag)))
+            .collect();
+        negative += want.iter().filter(|word| word.starts_with('-')).count();
+        for listing in LISTINGS {
+            let funcs = build_listing(&prog, listing).unwrap();
+            let mut stepper = Stepper::with_origin(&funcs, DEFAULT_CAPS, Origin::of(&prog, &funcs));
+            stepper.run(u64::MAX);
+            let every = ClifWindow { values: usize::MAX, frames: 0, cells: usize::MAX, boxes: usize::MAX, result: 0 };
+            let mut state = stepper.state(every);
+            state.cells.sort_by_key(|c| c.cell);
+            state.boxes.sort_by_key(|b| b.handle);
+            let returned = state.values.iter().find(|v| Some(v.value) == state.returned).unwrap();
+            let got: Vec<String> = [returned.word.word.clone()]
+                .into_iter()
+                .chain(state.cells.iter().flat_map(|c| [c.head.word.clone(), c.tail.word.clone()]))
+                .chain(state.boxes.iter().map(|b| b.content.word.clone()))
+                .collect();
+            assert_eq!(got, want, "{key} {}", listing.name());
+        }
+    }
+    assert!(negative > 0, "no run left a negative number");
+}
+
+/// Functions that end in a cell of an `Int` and a `Nat` with the same bits, and whether the `Int` is one constant
+/// with a `Nat` in the optimized listing: two literals, in either order; a difference the optimizer works out, with
+/// its first operand read again and not; a `Nat` read twice; an `Int` sum, which stays one; and a `Nat` with 0 taken
+/// from it and added to it.
+const SAME_BITS: [(&str, i64, bool); 8] = [
+    ("\tili\tr0, #-1\n\tli\tr1, #18446744073709551615\n", -1, true),
+    ("\tli\tr1, #18446744073709551615\n\tili\tr0, #-1\n", -1, true),
+    ("\tili\tr0, #-2\n\tli\tr2, #18446744073709551615\n\tli\tr3, #1\n\tsub\tr1, r2, r3\n", -2, true),
+    ("\tili\tr0, #-2\n\tli\tr2, #18446744073709551615\n\tli\tr3, #1\n\tsub\tr1, r2, r3\n\tbox\tr4, r2\n", -2, true),
+    ("\tili\tr0, #-1\n\tli\tr1, #18446744073709551615\n\tbox\tr4, r1\n\tbox\tr5, r1\n", -1, true),
+    ("\tili\tr2, #-3\n\tili\tr3, #2\n\tiadd\tr0, r2, r3\n\tli\tr1, #18446744073709551615\n", -1, false),
+    ("\tili\tr0, #-6\n\tli\tr2, #18446744073709551610\n\tli\tr3, #0\n\tsub\tr1, r2, r3\n", -6, true),
+    ("\tili\tr0, #-6\n\tli\tr2, #18446744073709551610\n\tli\tr3, #0\n\tadd\tr1, r2, r3\n", -6, true),
+];
+
+/// A `Nat` reads as itself beside an `Int` with its bits. The `Int` does too, but for one the optimized listing
+/// holds as one constant with the `Nat`, which reads unsigned.
+#[test]
+fn a_nat_reads_as_itself_beside_an_int_with_its_bits() {
+    for (body, int, one) in SAME_BITS {
+        let nat = int.cast_unsigned().to_string();
+        let src = format!("\tjmp\tmain\nf:\n{body}\tcons\trr, r0, r1\n\tret\nmain:\n\tcall\tf\n\thalt\n");
+        let prog = program_of("rxm-same-bits", &src);
+        for listing in LISTINGS {
+            let funcs = build_listing(&prog, listing).unwrap();
+            let mut stepper = Stepper::with_origin(&funcs, DEFAULT_CAPS, Origin::of(&prog, &funcs));
+            stepper.run(u64::MAX);
+            let state = stepper.state(EVERY);
+            let [cell] = &state.cells[..] else { panic!("{body} {}: {:?}", listing.name(), state.cells) };
+            assert_eq!(cell.tail.word, nat, "the Nat of {body} {}", listing.name());
+            let int = if one && listing == Listing::Optimized { nat.clone() } else { int.to_string() };
+            assert_eq!(cell.head.word, int, "the Int of {body} {}", listing.name());
+        }
+    }
+}
+
+/// A `Nat` past `i64::MAX` leaves an `Int` with other bits signed in its own function, also where the optimizer drops
+/// it, unread, or works the `Int` out. A difference of small `Nat`s does too.
+#[test]
+fn an_int_reads_signed_beside_a_nat_with_other_bits() {
+    let max = "18446744073709551615";
+    for (src, want) in [
+        ("let a: Nat = 18446744073709551615; -5", vec!["-5"]),
+        ("let a: Nat = 18446744073709551615; (a, -5)", vec![max, "-5"]),
+        ("let a: Nat = 18446744073709551615; (a, -7 / 2)", vec![max, "-3"]),
+        ("let a: Nat = 5; (a - 3, -5, -7 / 2)", vec!["-5", "-3"]),
+        // The large `Nat` is unread, and the difference is none of its.
+        (
+            "\tjmp\tmain\nf:\n\tli\tr0, #18446744073709551615\n\tsub\tr1, a0, a1\n\tili\tr2, #-5\n\tcons\trr, r2, r1\n\tret\nmain:\n\tli\ta0, #9\n\tli\ta1, #2\n\tcall\tf\n\thalt\n",
+            vec!["-5"],
+        ),
+    ] {
+        let prog = program_of(if src.starts_with('\t') { "rxm-other-bits" } else { src }, src);
+        for listing in LISTINGS {
+            let (words, _) = words_shown(&prog, listing);
+            for want in &want {
+                assert!(words.iter().any(|w| w.word == *want), "{src} {}: no {want}", listing.name());
+            }
+            let past = |w: &&RxmWord| w.word != max && w.word.parse::<u64>().is_ok_and(|n| i64::try_from(n).is_err());
+            assert_eq!(words.iter().find(past), None, "{src} {}", listing.name());
+        }
+    }
+}
+
+/// Comparing two `Nat` differences that stay in the listing brings an offset between them, which reads as no
+/// negative `Int` where one of them starts past `i64::MAX`.
+#[test]
+fn a_comparison_of_large_nat_differences_shows_no_negative_number() {
+    let src = "\tjmp\tmain\nf:\n\tli\tr0, #18446744073709551610\n\tsub\tr1, r0, a0\n\tbox\tr2, r1\n\tli\tr3, #3\n\tsub\tr3, r3, a1\n\tbox\tr5, r3\n\tcmpeq\trr, r3, r1\n\tret\nmain:\n\tli\ta0, #5\n\tli\ta1, #2\n\tcall\tf\n\thalt\n";
+    let prog = program_of("rxm-compared", src);
+    for listing in LISTINGS {
+        let (words, _) = words_shown(&prog, listing);
+        assert_eq!(words.iter().find(|w| w.word.starts_with('-')), None, "{}", listing.name());
+    }
+}
+
+/// The constants of a function that writes no `Nat` past `i64::MAX` read signed whatever another function writes,
+/// the copies the optimizer makes in later blocks among them.
+#[test]
+fn an_int_reads_signed_beside_a_function_that_writes_a_large_nat() {
+    let src = "\tjmp\tmain\nf:\n\tli\trr, #18446744073709551615\n\tret\nmain:\n\tili\tr1, #-1\n\tbox\tr4, r1\n\tbox\tr5, r1\n\tcall\tf\n\thalt\n";
+    let prog = program_of("rxm-two-functions", src);
+    for listing in LISTINGS {
+        let funcs = build_listing(&prog, listing).unwrap();
+        let mut stepper = Stepper::with_origin(&funcs, DEFAULT_CAPS, Origin::of(&prog, &funcs));
+        stepper.run(u64::MAX);
+        let state = stepper.state(EVERY);
+        let boxes: Vec<&str> = state.boxes.iter().map(|b| b.content.word.as_str()).collect();
+        assert_eq!(boxes, ["-1", "-1"], "{}", listing.name());
+        let returned = state.values.iter().find(|v| Some(v.value) == state.returned);
+        assert_eq!(returned.map(|v| v.word.word.as_str()), Some("18446744073709551615"), "{}", listing.name());
     }
 }

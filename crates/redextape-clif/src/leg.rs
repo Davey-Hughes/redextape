@@ -12,6 +12,7 @@ use redextape_native::{Listing, build_listing};
 use redextape_wire::{Decoded, RunStatus, decoded_or_undecodable, rxm_fault};
 
 use crate::listing::ClifListing;
+use crate::origin::Origin;
 use crate::state::{ClifState, ClifWindow};
 use crate::stepper::{ClifEnd, Stepper};
 
@@ -54,8 +55,8 @@ pub struct ClifLeg {
     /// then stops need not be where the run under the input's caps stops, so `step` does not hand it to the
     /// scout.
     raised: bool,
-    /// The program's `fail` texts in pc order, which every stepper's runtime holds, a rewound one too.
-    messages: Vec<String>,
+    /// What every stepper takes from the program, a rewound one too.
+    origin: Origin,
 }
 
 self_cell::self_cell!(
@@ -93,12 +94,12 @@ impl ClifLeg {
         let names: Vec<String> = partition(&input.program)?.into_iter().map(|sub| sub.name).collect();
         let rows = crate::listing::listing(&funcs, &names);
         let caps = input.caps;
-        let messages = input.program.fail_messages();
+        let origin = Origin::of(&input.program, &funcs);
         let runs = Runs::new(funcs, |funcs| Steppers {
-            cursor: Stepper::with_messages(funcs, caps, messages.clone()),
-            scout: Scout::Running(Box::new(Stepper::with_messages(funcs, caps, messages.clone()))),
+            cursor: Stepper::with_origin(funcs, caps, origin.clone()),
+            scout: Scout::Running(Box::new(Stepper::with_origin(funcs, caps, origin.clone()))),
         });
-        Ok(ClifLeg { runs, listing: rows, ty: input.ty, language: input.language, caps, raised: false, messages })
+        Ok(ClifLeg { runs, listing: rows, ty: input.ty, language: input.language, caps, raised: false, origin })
     }
 
     /// The rows of the leg's functions.
@@ -150,8 +151,8 @@ impl ClifLeg {
     /// Back to step 0 under the input's caps, keeping the end the cursor found under them, which `step` gave
     /// the scout.
     pub fn rewind(&mut self) {
-        let (caps, messages) = (self.caps, self.messages.clone());
-        self.runs.with_dependent_mut(|funcs, runs| runs.cursor = Stepper::with_messages(funcs, caps, messages));
+        let (caps, origin) = (self.caps, self.origin.clone());
+        self.runs.with_dependent_mut(|funcs, runs| runs.cursor = Stepper::with_origin(funcs, caps, origin));
         self.raised = false;
     }
 

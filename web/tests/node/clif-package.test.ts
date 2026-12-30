@@ -123,6 +123,12 @@ describe('a CLIF session built from clifInput()', () => {
     const session = compiled('let x = -40; x - 2')
     expect(ended(session, listing).value()).toEqual(session.rxmValue())
     expect(session.rxmValue()).toEqual({ Value: { text: '-42' } })
+    const clif = new ClifSession(session.clifInput(), listing)
+    for (let steps = 0; clif.step(); steps += 1) {
+      if (steps === 1_000) throw new Error(`no end after ${steps} steps`)
+    }
+    const state = clif.state({ values: 64, frames: 0, cells: 0, boxes: 0, result: 0 }) as ClifState
+    expect(state.values.find((v) => v.value === state.returned)?.word).toEqual({ word: '-42', tag: 'Signed' })
   })
 
   /** A filled `result` comes back out of `state()` at the run's end as numbers, the window's `result` crossing in. */

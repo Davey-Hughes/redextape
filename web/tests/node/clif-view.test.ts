@@ -37,7 +37,7 @@ const CELLS_AND_BOX_64: ClifState = {
   values: [
     { value: 0, word: { word: '0', tag: 'Value' }, regs: [] },
     { value: 1, word: { word: '4', tag: 'List' }, regs: ['a0'] },
-    { value: 2, word: { word: '1', tag: 'Value' }, regs: ['a1'] },
+    { value: 2, word: { word: '1', tag: 'Signed' }, regs: ['a1'] },
   ],
   values_len: 3,
   returned: null,
@@ -51,11 +51,11 @@ const CELLS_AND_BOX_64: ClifState = {
   cells: [
     { cell: 4, head: { word: '0', tag: 'Value' }, tail: { word: '3', tag: 'List' } },
     { cell: 3, head: { word: '1', tag: 'Box' }, tail: { word: '0', tag: 'Value' } },
-    { cell: 2, head: { word: '1', tag: 'Value' }, tail: { word: '1', tag: 'List' } },
-    { cell: 1, head: { word: '2', tag: 'Value' }, tail: { word: '0', tag: 'Value' } },
+    { cell: 2, head: { word: '1', tag: 'Signed' }, tail: { word: '1', tag: 'List' } },
+    { cell: 1, head: { word: '2', tag: 'Signed' }, tail: { word: '0', tag: 'Value' } },
   ],
   box_len: 1,
-  boxes: [{ handle: 1, content: { word: '2', tag: 'Value' } }],
+  boxes: [{ handle: 1, content: { word: '2', tag: 'Signed' } }],
 }
 
 beforeAll(() => {
