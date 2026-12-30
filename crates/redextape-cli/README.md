@@ -92,19 +92,19 @@ Two flags say how the code is made:
 | Flag | What it does |
 |---|---|
 | `--codegen cranelift\|llvm` | chooses the code generator, `cranelift` when omitted. `-O` sets LLVM's own optimizer to the same level, and the answer is the same as Cranelift's. A command [built without LLVM](#redextape-the-command-line-tool) says so and exits `2` |
-| `--cranelift-opt none\|speed` | says whether Cranelift optimizes the machine code. Omitted, it is `none` at `-O 0` and `speed` at `-O 1` and `-O 2`. The answer is the same either way. An error with `--codegen llvm` |
+| `--cranelift-opt none\|speed` | says whether Cranelift optimizes the machine code. Omitted, it is `none` at `-O0` and `speed` at `-O1` and `-O2`. The answer is the same either way. An error with `--codegen llvm` |
 
 Both need `--backend native`, and are errors on a `.tm` or `.rxm` file.
 
-`-O 0|1|2`, also written `-O0` or `--opt-level 0`, chooses how much of the optimizer runs before the
-machine or the native code is built. Every level gives the same answer and the same first fault; a higher one
+`-O0`, `-O1` or `-O2`, also written `-O 0` or `--opt-level 0`, chooses how much of the optimizer runs before
+the machine or the native code is built. Every level gives the same answer and the same first fault; a higher one
 usually takes far fewer steps, so a program that hits the step limit or is refused as built may finish.
 
 | Level | Passes |
 |---|---|
-| `-O 0` (the default) | none: the program as built |
-| `-O 1` | `copy-prop`, `const-fold`, `cse`, `jump-thread`, `dce` and `reg-share`, which rewrite within a function and never add an instruction |
-| `-O 2` | those of `-O 1`, and `known-closures`, `inline`, `tco`, `cycle-copies` and `live-frames` |
+| `-O0` (the default) | none: the program as built |
+| `-O1` | `copy-prop`, `const-fold`, `cse`, `jump-thread`, `dce` and `reg-share`, which rewrite within a function and never add an instruction |
+| `-O2` | those of `-O1`, and `known-closures`, `inline`, `tco`, `cycle-copies` and `live-frames` |
 
 | Pass | What it does |
 |---|---|
@@ -120,13 +120,13 @@ usually takes far fewer steps, so a program that hits the step limit or is refus
 | `cycle-copies` | gives each function a call enters in a cycle of tail calls its own copy of the cycle, so `tco` turns the cycle's calls into jumps. It finds nothing without `tco`, and makes no copy the machine could not build |
 | `live-frames` | makes the machine's calls save only the registers read after they return, or every one where that machine would be too large. The rxm program changes only where `cycle-copies` makes copies one layout of frames builds and the other does not |
 
-`--opt PASS` turns one pass on and `--no-opt PASS` turns one off, on top of the level, or of `-O 0` without
+`--opt PASS` turns one pass on and `--no-opt PASS` turns one off, on top of the level, or of `-O0` without
 one. Both repeat and apply left to right, so the last one naming a pass wins: `-O2 --no-opt tco --opt tco`
 runs `tco`, and `-O2 --opt tco --no-opt tco` does not. `-O` repeats too, and the last one is the level:
 `--opt` and `--no-opt` apply on top of it wherever they come, so `-O2 --no-opt dce -O1` is `-O1` without
-`dce`. `--optimize` is `-O 2` and exits `2` with `-O`; `--opt` and `--no-opt` go with either.
+`dce`. `--optimize` is `-O2` and exits `2` with `-O`; `--opt` and `--no-opt` go with either.
 
-These flags, `-O 0` included, apply to `--backend tm` and `--backend native` only, and exit `2` without
+These flags, `-O0` included, apply to `--backend tm` and `--backend native` only, and exit `2` without
 either, with any other backend, or on a `.tm` or `.rxm` file (where `--backend` is refused first). The error
 names `--optimize` or `--opt-level` when one was typed, and otherwise the first `--opt` or `--no-opt`. There
 is no config key. `--backend native` also refuses `--opt live-frames` and `--no-opt live-frames`, since that pass
@@ -172,9 +172,9 @@ it comes from, in hex: the one `asm` shows as `pc16`.
 
 `-O`, `--opt`, `--no-opt` and `--optimize` choose the passes as they do for `run`, for every target but
 `--lang lambda`, alongside any of the flags below. The program gives the same answer and the same first fault,
-usually in far fewer steps, and one refused as built can sometimes lower at `-O 2`.
+usually in far fewer steps, and one refused as built can sometimes lower at `-O2`.
 The file doesn't say how it was optimized, and `run` reads a `.tm` or `.rxm` one like any other. Uppercase
-`-O` is the level and lowercase `-o` the output file. With `--lang lambda` these flags, `-O 0` included, exit
+`-O` is the level and lowercase `-o` the output file. With `--lang lambda` these flags, `-O0` included, exit
 `2`. `--lang clif`, `--lang llvm`, `--lang asm` and `--lang exe` refuse `--opt live-frames` and
 `--no-opt live-frames`, since that pass is for the Turing machine alone.
 

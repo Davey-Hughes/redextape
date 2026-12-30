@@ -29,6 +29,114 @@ is the running log of what was built and what each part found, and the
 [original design](superpowers/specs/2026-07-19-tm-lambda-visualizer-design.md) is the spec it started
 from.
 
+## Every compilation pathway
+
+The sketch above in full. Blue boxes are forms of the program, yellow ones are files, grey ones are steps, and
+green ones run something. A step with a dashed border is skipped unless its flag is on. Defunctionalization
+has no flag: it runs where the program, after any step before it, still uses a function as a value or has a
+function that captures a variable. A name in brackets is the site's view of that stage. Only tests go down a
+dotted arrow. A … is where one diagram goes on in another.
+
+From source to a λ term, or to rxm, which the Turing machines and native code start from:
+
+```mermaid
+flowchart TD
+    rxt[/".rxt"/] & rxc[/".rxc"/] & rxml[/".rxml"/] --> ast["surface AST"]
+    ast --> infer("type inference") --> desugar("desugaring") --> core["Core"]
+
+    core --> interp(["reference interpreter"])
+    core --> term["de Bruijn term<br/>(λ view)"]
+    term --> reducer(["normal-order reducer"])
+    term --> rxlambda[/".rxlambda"/]
+
+    core --> corepasses("known closures, inlining<br/>-O2")
+    corepasses --> defunc("defunctionalization")
+    defunc --> lower("lowering to rxm") --> cleanup("cleanup<br/>-O1, -O2") --> rxm["rxm program<br/>(rxm view)"]
+    rxm <--> rxmfile[/".rxm"/]
+    rxm --> rxmrun(["rxm interpreter"])
+    rxm --> machines["Turing machines"] --> moreMachines(("…"))
+    rxm --> native["native code"] --> moreNative(("…"))
+
+    classDef file fill:#fdecc8,stroke:#b7791f,color:#3b2a08
+    class rxt,rxc,rxml,rxlambda,rxmfile file
+    classDef form fill:#dfe6fb,stroke:#4c5fb0,color:#1b2347
+    class ast,core,term,rxm,machines,native form
+    classDef opt fill:#eeeef1,stroke:#7a7a88,color:#2a2a33,stroke-dasharray:5 3
+    class corepasses,defunc,cleanup opt
+    classDef step fill:#eeeef1,stroke:#7a7a88,color:#2a2a33
+    class infer,desugar,lower step
+    classDef runs fill:#d5efdf,stroke:#2f855a,color:#12341f
+    class interp,reducer,rxmrun runs
+    classDef more fill:none,stroke:none,font-size:24px
+    class moreMachines,moreNative more
+```
+
+From rxm to the Turing machines:
+
+```mermaid
+flowchart LR
+    before(("…")) --> rxm["rxm program"] --> tm["unary or binary machine<br/>(TM view)"]
+    rxm --> sym["symbolic machine<br/>(TM view)"]
+    tm --> sim(["simulator"])
+    tm <--> tmfile[/".tm"/]
+    tm --> reductions("reductions<br/>--reduce") --> tmfile
+    tm -.-> utm(["universal machine"])
+    tm -.-> counter(["counter machine"])
+    sym --> symsim(["symbolic simulator"])
+    sym <--> symfile[/".tm"/]
+
+    classDef file fill:#fdecc8,stroke:#b7791f,color:#3b2a08
+    class tmfile,symfile file
+    classDef form fill:#dfe6fb,stroke:#4c5fb0,color:#1b2347
+    class rxm,tm,sym form
+    classDef opt fill:#eeeef1,stroke:#7a7a88,color:#2a2a33,stroke-dasharray:5 3
+    class reductions opt
+    classDef runs fill:#d5efdf,stroke:#2f855a,color:#12341f
+    class sim,utm,counter,symsim runs
+    classDef more fill:none,stroke:none,font-size:24px
+    class before more
+```
+
+From rxm to native code:
+
+```mermaid
+flowchart LR
+    before(("…")) --> rxm["rxm program"] --> clif["Cranelift IR<br/>(clif view)"]
+    clif --> cropt("Cranelift's<br/>optimizer<br/>--cranelift-opt<br/>speed")
+    cropt --> clifinterp(["Cranelift's interpreter"])
+    cropt --> jit(["Cranelift JIT"])
+    cropt --> exe[/"executable"/]
+    cropt --> mc["machine code<br/>(asm view)"] --> blink(["Blink, x86-64 only"])
+
+    rxm --> llvm["LLVM IR, built<br/>through LLVM"]
+    llvm --> llvmopt("LLVM's passes<br/>-O1, -O2") --> llvmjit(["LLVM JIT"])
+    rxm --> lltext["LLVM IR text<br/>(llvm view)"] --> llstep(["LLVM IR stepper"])
+
+    classDef file fill:#fdecc8,stroke:#b7791f,color:#3b2a08
+    class exe file
+    classDef form fill:#dfe6fb,stroke:#4c5fb0,color:#1b2347
+    class rxm,clif,mc,llvm,lltext form
+    classDef opt fill:#eeeef1,stroke:#7a7a88,color:#2a2a33,stroke-dasharray:5 3
+    class cropt,llvmopt opt
+    classDef runs fill:#d5efdf,stroke:#2f855a,color:#12341f
+    class clifinterp,jit,blink,llvmjit,llstep runs
+    classDef more fill:none,stroke:none,font-size:24px
+    class before more
+```
+
+- **Flags.** The command line takes the flags shown. So does a view's flags line, except `--reduce`, and there
+  `-O` doesn't run LLVM's passes. `--opt` and `--no-opt` switch single passes of rxm's optimizer, and `-O`
+  sets Cranelift's optimizer too unless `--cranelift-opt` is given. `-O2` also lays the machines out with
+  smaller call frames ([Turing machine backend](#turing-machine-backend)).
+- **Files.** `emit` writes all but the source files, and the Cranelift IR, the LLVM IR text and the machine
+  code as listings. `run` takes source, a `.rxm` file, which goes to the rxm interpreter alone, and a `.tm`
+  file, which goes to its simulator alone.
+- **Reductions.** `emit --lang tm --reduce` rewrites the machine to one-way tapes, one tape or two symbols, or to
+  several of these in that order.
+- **Native code.** The clif view lists the Cranelift IR before or after the optimizer. The machine code is for
+  x86-64 or arm64. An executable is linked with `redextape-native-rt`. The LLVM JIT needs a build with the
+  `llvm` feature; the LLVM IR text is written without LLVM.
+
 ## Crates
 
 Sixteen crates under `crates/`.
@@ -207,7 +315,7 @@ has the four designs that were dropped.
 defunctionalized. Numbers are stored in fixed-width fields in one of two encodings, `Unary` or
 `Binary`, except on the symbolic machine below. Both encodings ZigZag-code an `Int` first, 0, -1, 1,
 -2, 2 … as 0, 1, 2, 3, 4 …, so their machines still store only naturals. The opt-in optimized form
-that `RxmForm::Optimized`, `-O 2` and `--optimize` ask for first turns each call of a known closure
+that `RxmForm::Optimized`, `-O2` and `--optimize` ask for first turns each call of a known closure
 into a direct call (`known_closures.rs`) and copies small non-recursive functions into their calls
 (`inline.rs`) before defunctionalization, then runs a cleanup pass (`cleanup.rs`) over rxm: copies
 forwarded, constants, identities and branches on known values folded and repeated pure computations

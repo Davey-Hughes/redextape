@@ -1130,7 +1130,7 @@ their own. A native run and an executable share the limits below, and no setting
   lower when any function in the program, or its top-level code, is long: many variables, a long calculation, or
   a long list or string literal.
 - A run stops when its loops have gone round more than 5,000,000 times in all. With
-  [`-O 2`](../crates/redextape-cli/README.md#run), a function that ends by calling itself is a loop too, and
+  [`-O2`](../crates/redextape-cli/README.md#run), a function that ends by calling itself is a loop too, and
   no longer nests.
 - A run stops when it needs more than 5,000,000 heap cells. Each item in a list, part of a tuple or
   struct, and character of a string takes one. An enum value takes one more than it has parts, and a closure
