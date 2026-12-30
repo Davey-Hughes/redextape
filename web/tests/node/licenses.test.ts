@@ -1,4 +1,6 @@
+import { statSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { importedPackages } from '../../scripts/licences'
 import { readRelative } from './read-fixture'
 
 // Vite copies `public/` into the site as-is, so these are the licence texts a visitor can reach at
@@ -23,5 +25,18 @@ describe('the font licences the site ships', () => {
     expect(readRelative('../../public/licenses/stix-two-math-LICENSE.txt')).toBe(
       readRelative('../../node_modules/@fontsource/stix-two-math/LICENSE'),
     )
+  })
+
+  it('attribute the STIX Two Math font to its source package', () => {
+    expect(importedPackages()).toContain('@fontsource/stix-two-math')
+  })
+})
+
+describe('the STIX Two Math font', () => {
+  it('ships a separate subset under 10 KiB', () => {
+    const css = readRelative('../../src/fonts.css')
+    const face = css.match(/@font-face\s*\{[^}]*font-family:\s*"STIX Two Math"[^}]*\}/)?.[0]
+    expect(face).toContain('url("./stix-symbols.woff2?no-inline")')
+    expect(statSync(new URL('../../src/stix-symbols.woff2', import.meta.url)).size).toBeLessThan(10 * 1024)
   })
 })

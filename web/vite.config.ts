@@ -435,6 +435,11 @@ export default defineConfig({
     assetsInlineLimit: (filePath) => (filePath.endsWith('.wasm') ? false : undefined),
     rolldownOptions: {
       input: Object.fromEntries(PAGES.map((p) => [p, fileURLToPath(new URL(`${p}.html`, import.meta.url))])),
+      output: {
+        codeSplitting: {
+          groups: [{ name: 'treesitter', test: /web-tree-sitter/ }],
+        },
+      },
     },
   },
   test: {

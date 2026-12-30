@@ -63375,3 +63375,38 @@ A clean `cargo build -p redextape-cli` in the dev profile without sccache, one r
 - **`emit --lang exe`,** the second PR: Tasks 5 to 7 of the plan.
 - **`check-all.sh`'s test row for `redextape-mc`** repeats the arm64 tests the workspace row now runs. It stays for the
   `ts` ones.
+
+#### LESS TO DOWNLOAD ON THE FIRST VISIT (2026-12-29 UTC, branch `shrink-frontend`, based on `0506f5d2` (#385))
+
+The rxm, clif and asm panes share their listing, stack and heap layout setup. The separately cached STIX Two Math
+file keeps the five symbols the site uses, shrinking from 403,344 to 3,196 bytes. The Docker build writes level-9 gzip
+siblings for nginx, and the app still imports the tree-sitter JavaScript runtime statically, in its own chunk.
+
+##### WHAT WAS MEASURED
+
+A fresh Chromium load of the default Instrument page at 1440 × 900 identified the cold request paths. Replaying
+those requests with `Accept-Encoding: gzip` measured nginx response-body bytes, excluding HTTP headers and chunk
+framing. The load went from 17 responses and 3,402,215 bytes to 19 responses and 2,626,986 bytes (22.79% fewer
+bytes). All emitted WASM binaries match byte for byte. In local Vite builds immediately before and after the
+tree-sitter split, using the same release packages, the app entry went from 958,978 to 811,145 raw bytes and all
+emitted JavaScript from 1,445,859 to 1,378,989: both direct `eval` calls are now in the 80,353-byte tree-sitter
+chunk.
+
+Optional views stay off the default load. Opening one cold added these response body bytes:
+
+| View | Before | After |
+| --- | ---: | ---: |
+| clif | 486,212 | 417,964 |
+| llvm | 145,424 | 129,605 |
+| x86-64 asm | 1,213,880 | 1,033,104 |
+| arm64 asm | 729,023 | 631,783 |
+
+Switching asm targets fetched the newly selected target when cold and reused it when warm.
+
+##### HOW IT IS CHECKED
+
+Typechecking, Biome, the Node and browser colour tests and the browser grammar differential passed. On the
+production image, all three source languages highlighted and ran, and blocking the tree-sitter WASM runtime gave
+one notice while edits and undo still compiled. Chromium and Firefox screenshots matched at 390 × 844 and
+1440 × 900. nginx served byte-exact gzip and identity bodies with the expected content types, cache headers and
+`Vary: Accept-Encoding`.

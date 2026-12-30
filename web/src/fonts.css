@@ -20,10 +20,10 @@
    lines and the TM diagram's `⚠` would then lay out differently from one machine to the next, and with
    them where the header wraps. Its `unicode-range` names exactly those glyphs, and it sits after Inter
    and after Hack in their stacks (`style.css`), so a glyph either face has is still that face's: Hack
-   keeps `→` and `▾` in the monospace grid. The package's one subset holds all five, so it is the one file
-   bundled, in WOFF2 alone as Hack is. It has no preload: Paper and Terminal never draw from it, and
-   Instrument asks for it on its first paint, where the header draws `▾`. One weight, 400; a bolder
-   request is the browser's to synthesise.
+   keeps `→` and `▾` in the monospace grid. `scripts/subset-stix.py` keeps just those five in a separate
+   WOFF2 file. It has no preload: Paper and Terminal never draw from it, and Instrument asks for it on
+   its first paint, where the header draws `▾`. One weight, 400; a bolder request is the browser's to
+   synthesise.
 
    ITS GLYPHS ARE DRAWN SMALLER THAN ITS EM (`size-adjust`). At STIX's own size its carets and `◐` are
    wide enough to wrap Debugger's header onto a second row at a desktop width and a fourth at a phone's;
@@ -55,7 +55,7 @@
   font-style: normal;
   font-weight: 400;
   font-display: swap;
-  src: url("@fontsource/stix-two-math/files/stix-two-math-latin-400-normal.woff2") format("woff2");
+  src: url("./stix-symbols.woff2?no-inline") format("woff2");
   unicode-range: U+2192, U+2197, U+25BE, U+25D0, U+26A0;
   size-adjust: 83%;
 }

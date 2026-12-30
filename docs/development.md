@@ -239,6 +239,11 @@ workflow's header says how to accept a finding.
 The `Dockerfile` builds the WASM packages, then the web app, then an nginx image that serves the static
 files. `docker-compose.yml` and `deploy/nginx.conf` run it.
 
+After Vite builds the app, the image build writes level-9 gzip siblings for WASM, JavaScript, CSS,
+HTML, JSON and SVG. nginx negotiates gzip at the original URLs and sends `Vary: Accept-Encoding`
+for these representations. Clients that decline gzip receive the original files. If a sibling is
+missing, nginx can still compress the response on the fly.
+
 Every push to `main` that changes anything outside `docs/` builds an image and pushes it to
 `forge.daveynet.xyz`, once `gate` passes. A push that changes only `docs/` starts no run.
 

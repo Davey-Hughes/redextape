@@ -17,9 +17,7 @@ import type { ControlState } from './controls'
 import { ListingPanel } from './listing-panel'
 import { appendTokens, rowName } from './listing-tokens'
 import {
-  callStackPanel,
   type HeapView,
-  heapPanel,
   type MachinePanel,
   type RoomPanel,
   type StackView,
@@ -27,10 +25,9 @@ import {
   valuesPanel,
   WORD_ROOM,
 } from './machine-panels'
-import { MachineRow } from './machine-row'
 import { MachineViewChrome } from './machine-view-chrome'
 import type { PaneEvents } from './pane-chrome'
-import { PanelStack, type Shares } from './panel-stack'
+import type { Shares } from './panel-stack'
 import type { ClifCompiled } from './protocol'
 import type { PaneView } from './sessions'
 import type { ClifAt, ClifListing, ClifRow, ClifRowKind, ClifState } from './types'
@@ -122,8 +119,6 @@ export class ClifPane extends MachineViewChrome implements PaneView<ClifState> {
       activate: (ordinal) => on.linkInstr?.(this.#instRow(ordinal)?.pc ?? null),
       onToggle: (open) => on.panel?.('listing', open),
     })
-    const listingPanel = this.#listing.panel
-
     // A 20-DIGIT WORD'S ROOM FROM THE FIRST STEP (the squeezed values design), not the room the run's widest value has
     // needed: most clif runs reach one, and the grid would change its tracks at that step.
     this.#values = valuesPanel(
@@ -135,52 +130,18 @@ export class ClifPane extends MachineViewChrome implements PaneView<ClifState> {
       },
       WORD_ROOM,
     )
-    this.#stack = callStackPanel({
-      name: 'stack',
-      label: 'call stack',
-      open: panels.stack ?? true,
-      onToggle: (open) => on.panel?.('stack', open),
-    })
-    this.#heap = heapPanel({
-      name: 'heap',
-      label: 'heap',
-      open: panels.heap ?? true,
-      onToggle: (open) => on.panel?.('heap', open),
-    })
 
-    // THE VALUES, THE CALL STACK AND THE HEAP, laid out by the view's width as the rxm view's are (`machine-row.ts`).
-    // THE THREE AS WIDE AS EACH OTHER (the squeezed values design): the call stack's and the heap's least width holds a
-    // header's count whole (the machine panels row design §5.1), and the values' holds the track they keep, a 20-digit
-    // word's, with a register after it.
-    const row = new MachineRow({
-      values: this.#values.panel,
-      stack: this.#stack.panel,
-      heap: this.#heap.panel,
-      columns: [14.75, 14.75, 14.75],
-    })
-
-    const body = document.createElement('div')
-    body.className = 'clif-pane'
-    body.append(listingPanel.el, row.el, row.stackRegion, row.heapRegion)
-    this.mount(host, body)
-    // IT KEEPS ITSELF, as `RxmPane`'s does: its listeners are on the regions and their headers, and only the row reads
-    // it again.
-    const stack = new PanelStack(
-      [
-        {
-          name: 'listing',
-          label: 'listing',
-          el: listingPanel.el,
-          share: 2,
-          panels: [listingPanel],
-          bodies: () => [listingPanel.body],
-        },
-        ...row.regions,
-      ],
+    const { stack, heap } = this.mountMachineLayout(
+      host,
+      'clif',
+      this.#listing.panel,
+      this.#values.panel,
+      panels,
       sizes,
-      (next) => on.panelSizes?.(next),
+      on,
     )
-    row.follow(host, stack)
+    this.#stack = stack
+    this.#heap = heap
     this.#draw()
   }
 

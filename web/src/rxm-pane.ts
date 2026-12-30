@@ -3,19 +3,16 @@ import type { ControlState } from './controls'
 import { ListingPanel } from './listing-panel'
 import { appendTokens, rowName, tokenClass } from './listing-tokens'
 import {
-  callStackPanel,
   type HeapView,
-  heapPanel,
   type MachinePanel,
   type RoomPanel,
   type StackView,
   type ValuesView,
   valuesPanel,
 } from './machine-panels'
-import { MachineRow } from './machine-row'
 import { MachineViewChrome } from './machine-view-chrome'
 import type { PaneEvents } from './pane-chrome'
-import { PanelStack, type Shares } from './panel-stack'
+import type { Shares } from './panel-stack'
 import { instrParts, rxmHeap, rxmStack, rxmTokens, rxmValues } from './rxm-view'
 import type { RxmProgram, RxmState } from './types'
 
@@ -49,7 +46,6 @@ export type RxmPanels = {
  * clause — `sessions.ts`'s `PaneView` doc says why the parameterisation is the check.
  */
 export class RxmPane extends MachineViewChrome {
-  #body: HTMLElement
   #program: RxmProgram | null = null
   #frame: RxmState | null = null
   /** Whether `#frame` is the run's result, which the registers and the heap mark: `setResult`. */
@@ -81,7 +77,6 @@ export class RxmPane extends MachineViewChrome {
       activate: (pc) => on.linkInstr?.(pc),
       onToggle: (open) => on.panel?.('listing', open),
     })
-    const listingPanel = this.#listing.panel
 
     this.#values = valuesPanel({
       name: 'registers',
@@ -89,52 +84,18 @@ export class RxmPane extends MachineViewChrome {
       open: panels.registers ?? true,
       onToggle: (open) => on.panel?.('registers', open),
     })
-    this.#stack = callStackPanel({
-      name: 'stack',
-      label: 'call stack',
-      open: panels.stack ?? true,
-      onToggle: (open) => on.panel?.('stack', open),
-    })
-    this.#heap = heapPanel({
-      name: 'heap',
-      label: 'heap',
-      open: panels.heap ?? true,
-      onToggle: (open) => on.panel?.('heap', open),
-    })
 
-    // THE REGISTERS, THE CALL STACK AND THE HEAP, laid out by the view's width (`machine-row.ts`). 18REM EACH (the
-    // machine panels row design §5.1): a frame lists its caller's saved locals and a heap line every register that
-    // points at its cell, and a narrower column cuts each short.
-    const row = new MachineRow({
-      values: this.#values.panel,
-      stack: this.#stack.panel,
-      heap: this.#heap.panel,
-      columns: [18, 18, 18],
-    })
-
-    this.#body = document.createElement('div')
-    this.#body.className = 'rxm-pane'
-    this.#body.append(listingPanel.el, row.el, row.stackRegion, row.heapRegion)
-    this.mount(host, this.#body)
-    // THE REGIONS THAT SHARE THE VIEW'S HEIGHT (the view layouts spec §11.1), top to bottom. The row and the call
-    // stack's and the heap's regions are three, whichever of them each panel is in now (`machine-row.ts`).
-    // IT KEEPS ITSELF: its listeners are on the regions and their headers, and only the row reads it again.
-    const stack = new PanelStack(
-      [
-        {
-          name: 'listing',
-          label: 'listing',
-          el: listingPanel.el,
-          share: 2,
-          panels: [listingPanel],
-          bodies: () => [listingPanel.body],
-        },
-        ...row.regions,
-      ],
+    const { stack, heap } = this.mountMachineLayout(
+      host,
+      'rxm',
+      this.#listing.panel,
+      this.#values.panel,
+      panels,
       sizes,
-      (next) => on.panelSizes?.(next),
+      on,
     )
-    row.follow(host, stack)
+    this.#stack = stack
+    this.#heap = heap
   }
 
   /**

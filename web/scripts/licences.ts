@@ -11,10 +11,10 @@
  * bundler what survived tree-shaking:
  *
  * - npm: every bare specifier `src/` and the pages' inline module scripts import, every package the CSS loads, and
- *   every package a page references under `/node_modules/`, walked along `dependencies` and `peerDependencies`. The
- *   specifiers are read from the sources rather than listed here, so a new import is counted without editing this
- *   file; an import this cannot read — a specifier built in a template — makes it throw, and `licences-scan.test.ts`
- *   holds the scan to Vite's parser over every source and every page's inline module scripts. `vite` and `rolldown` are added by name: Vite's preload helper and rolldown's module helpers are in
+ *   every package a page references under `/node_modules/`, plus the source of the checked-in STIX subset, walked
+ *   along `dependencies` and `peerDependencies`. The scan counts new imports from source. A specifier built in a
+ *   template makes it throw, and `licences-scan.test.ts` holds the scan to Vite's parser over every source and
+ *   every page's inline module scripts. `vite` and `rolldown` are added by name: Vite's preload helper and rolldown's module helpers are in
  *   the built chunk though nothing imports them; their own dependencies are their Node build's and are not walked.
  * - Rust: `cargo tree` for each wasm crate on `wasm32-unknown-unknown`, along normal edges and not into a proc-macro
  *   crate, which runs in the compiler and leaves nothing in the `.wasm`. Each build resolves its own features, so
@@ -242,9 +242,10 @@ export function scanHtml(html: string): string[] {
   return [...found].sort(byCodeUnit)
 }
 
-/** Every package `src/` and the pages beside it import or load. */
+/** Every package that supplies code or fonts to `src/` and the pages beside it. */
 export function importedPackages(): string[] {
-  const found = new Set<string>()
+  // The CSS loads the local subset made by `subset-stix.py`, not the package file.
+  const found = new Set(['@fontsource/stix-two-math'])
   for (const file of readdirSync(join(WEB, 'src'), { recursive: true }) as string[]) {
     const path = join(WEB, 'src', file)
     if (file.endsWith('.ts')) for (const p of scanTs(readFileSync(path, 'utf8'), path)) found.add(p)

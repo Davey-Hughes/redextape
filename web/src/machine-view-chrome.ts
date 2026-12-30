@@ -1,7 +1,11 @@
 import { flagsBox } from './flags-box'
 import { flagsMenu } from './flags-menu'
 import type { Dir } from './layout'
+import { callStackPanel, heapPanel } from './machine-panels'
+import { MachineRow } from './machine-row'
 import type { PaneChoice, PaneEvents, SplitChoices } from './pane-chrome'
+import type { Panel } from './panel'
+import { PanelStack, type Shares } from './panel-stack'
 import type { ViewKind } from './panes'
 import { stepControls } from './step-controls'
 import { type ViewHeader, type ViewMenu, viewHeader, viewMenu } from './view-header'
@@ -59,6 +63,62 @@ export abstract class MachineViewChrome {
   protected mount(host: HTMLElement, body: HTMLElement): void {
     this.header.steps.append(this.steps.el)
     host.replaceChildren(this.header.el, body)
+  }
+
+  /** Mount a listing and its machine state, then let the row fit the mounted host. */
+  protected mountMachineLayout(
+    host: HTMLElement,
+    kind: 'rxm' | 'clif' | 'asm',
+    listing: Panel,
+    values: Panel,
+    panels: { readonly stack?: boolean; readonly heap?: boolean },
+    sizes: Shares,
+    on: PaneEvents,
+  ) {
+    const stack = callStackPanel({
+      name: 'stack',
+      label: 'call stack',
+      open: panels.stack ?? true,
+      onToggle: (open) => on.panel?.('stack', open),
+    })
+    const heap = heapPanel({
+      name: 'heap',
+      label: 'heap',
+      open: panels.heap ?? true,
+      onToggle: (open) => on.panel?.('heap', open),
+    })
+    // rxm needs extra room for saved locals in frames and lists of registers pointing to heap cells.
+    // clif and asm need room for panel counts and a full machine word beside its register.
+    const width = kind === 'rxm' ? 18 : 14.75
+    const row = new MachineRow({
+      values,
+      stack: stack.panel,
+      heap: heap.panel,
+      columns: [width, width, width],
+    })
+
+    const body = document.createElement('div')
+    body.className = `${kind}-pane`
+    body.append(listing.el, row.el, row.stackRegion, row.heapRegion)
+    this.mount(host, body)
+
+    const panelStack = new PanelStack(
+      [
+        {
+          name: 'listing',
+          label: 'listing',
+          el: listing.el,
+          share: 2,
+          panels: [listing],
+          bodies: () => [listing.body],
+        },
+        ...row.regions,
+      ],
+      sizes,
+      (next) => on.panelSizes?.(next),
+    )
+    row.follow(host, panelStack)
+    return { body, row, stack, heap, panelStack }
   }
 
   /** The `steps` switch, per `PaneView.setStepsShown` — the view's header owns the slot. */

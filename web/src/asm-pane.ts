@@ -18,20 +18,18 @@ import type { LinkedPane } from './linked-legs'
 import { ListingPanel } from './listing-panel'
 import { appendTokens, rowName, tokenClass } from './listing-tokens'
 import {
-  callStackPanel,
   type HeapView,
-  heapPanel,
   type MachinePanel,
   type RoomPanel,
   type StackView,
   type ValuesView,
   valuesPanel,
 } from './machine-panels'
-import { MachineRow } from './machine-row'
+import type { MachineRow } from './machine-row'
 import { MachineViewChrome } from './machine-view-chrome'
 import { asmTokens, type McRows, mcFunctionLine, mcLine, mcListingMetrics, mcOffset, mcRows } from './mc-view'
 import type { PaneEvents } from './pane-chrome'
-import { PanelStack, type Shares } from './panel-stack'
+import type { PanelStack, Shares } from './panel-stack'
 import type { McTarget } from './protocol'
 import type { PaneView } from './sessions'
 import type { McListing, McRow } from './types'
@@ -159,48 +157,13 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
       },
       ASM_VALUE_ROOM,
     )
-    this.#stack = callStackPanel({
-      name: 'stack',
-      label: 'call stack',
-      open: panels.stack ?? true,
-      onToggle: (open) => on.panel?.('stack', open),
-    })
-    this.#heap = heapPanel({
-      name: 'heap',
-      label: 'heap',
-      open: panels.heap ?? true,
-      onToggle: (open) => on.panel?.('heap', open),
-    })
 
-    this.#row = new MachineRow({
-      values: this.#values.panel,
-      stack: this.#stack.panel,
-      heap: this.#heap.panel,
-      columns: [14.75, 14.75, 14.75],
-    })
-
-    const listingPanel = this.#listing.panel
-    this.#body = document.createElement('div')
-    this.#body.className = 'asm-pane'
-    this.#body.append(listingPanel.el, this.#row.el, this.#row.stackRegion, this.#row.heapRegion)
-    this.mount(host, this.#body)
-
-    this.#panelStack = new PanelStack(
-      [
-        {
-          name: 'listing',
-          label: 'listing',
-          el: listingPanel.el,
-          share: 2,
-          panels: [listingPanel],
-          bodies: () => [listingPanel.body],
-        },
-        ...this.#row.regions,
-      ],
-      sizes,
-      (next) => on.panelSizes?.(next),
-    )
-    this.#row.follow(host, this.#panelStack)
+    const layout = this.mountMachineLayout(host, 'asm', this.#listing.panel, this.#values.panel, panels, sizes, on)
+    this.#body = layout.body
+    this.#row = layout.row
+    this.#stack = layout.stack
+    this.#heap = layout.heap
+    this.#panelStack = layout.panelStack
     this.#draw()
   }
 

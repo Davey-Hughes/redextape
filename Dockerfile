@@ -66,6 +66,7 @@ ENV COMMIT_HASH=$COMMIT_HASH
 # `build:app`, not `build`: this stage has no Rust toolchain — stage 1 already produced
 # /app/pkg, /app/pkg-lsp, /app/pkg-clif, the two /app/pkg-mc-* packages and /app/pkg-llvm.
 RUN pnpm run build:app
+RUN node scripts/precompress.ts dist
 
 ########################  3. Runtime (static nginx)  ##########################################
 FROM nginx:alpine AS runtime
