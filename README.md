@@ -44,7 +44,7 @@ covers all three.
 - `redextape` is a command-line tool that formats, lints and runs programs, and writes one out as a
   λ-term, rxm, a Turing machine, Cranelift IR, LLVM IR, assembly or an executable.
 - `redextape-lsp` is a language server. With the tree-sitter grammars and the Neovim plugin, it gives
-  an editor highlighting, diagnostics, hover and go to definition.
+  an editor highlighting, diagnostics, hover, completion, rename and go to definition.
 - The tests run the same programs through a reference interpreter, the λ reducer, the Turing machine
   and native code, and fail if any two disagree.
 

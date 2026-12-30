@@ -302,7 +302,7 @@ fn on_line(line: usize, from: usize, to: usize) -> serde_json::Value {
 }
 
 /// A symbolic machine's file gets what a char machine's does. It opens with a mistake in it, a missing comma, so
-/// everything but formatting is asked of a file that holds no machine.
+/// everything but formatting and a rename is asked of a file that holds no machine.
 #[test]
 fn a_symbolic_tm_file_is_served_as_a_char_one_is() {
     let (child, mut stdin, mut stdout) = spawn();
@@ -354,6 +354,19 @@ fn a_symbolic_tm_file_is_served_as_a_char_one_is() {
     let edits = ask(to, from, "textDocument/formatting", &options);
     assert_eq!(edits.as_array().map(Vec::len), Some(1), "one edit for the whole file: {edits:?}");
     assert_eq!(edits[0]["newText"], SYMBOLIC.replace(" ; the second", "  ; the second"));
+
+    // The `pc2` of the line that had the mistake, at its `goto` and at its `state` line.
+    let at = serde_json::json!({
+        "textDocument": file, "position": { "line": 11, "character": 19 }, "newName": "second"
+    });
+    let renamed = ask(to, from, "textDocument/rename", &at);
+    let edit = |range| serde_json::json!({ "range": range, "newText": "second" });
+    assert_eq!(
+        renamed["changes"]["file:///symbolic.tm"],
+        serde_json::json!([edit(on_line(11, 19, 22)), edit(on_line(12, 6, 9))])
+    );
+    // No form of a machine is completed.
+    assert_eq!(ask(to, from, "textDocument/completion", &at), serde_json::Value::Null);
 
     ask(to, from, "shutdown", &serde_json::Value::Null);
     send(to, &serde_json::json!({ "jsonrpc": "2.0", "method": "exit" }));

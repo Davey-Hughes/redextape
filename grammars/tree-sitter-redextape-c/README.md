@@ -16,10 +16,10 @@ the C front end's own lexer.
 committed `.wasm` and `queries/highlights.scm` for an rxC program. `plugin/redextape.lua` installs the
 grammar for Neovim and starts its highlighter on `.rxc` buffers.
 
-`redextape-lsp` already serves `.rxc` files with diagnostics, hover, definitions, references and an
-outline, and advertises no semantic tokens, for the reason the mini-language grammar's README gives.
-So colour in an external editor is this grammar or nothing. Formatting stays unavailable: there is no
-`redextape fmt` for this language.
+`redextape-lsp` already serves `.rxc` files with diagnostics, hover, completion, definitions, references,
+rename and an outline, and advertises no semantic tokens, for the reason the mini-language grammar's
+README gives. So colour in an external editor is this grammar or nothing. Formatting stays unavailable:
+there is no `redextape fmt` for this language.
 
 ## What it is NOT, and may never become
 

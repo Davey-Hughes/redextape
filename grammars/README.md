@@ -51,8 +51,8 @@ highlighter and starts `redextape-lsp` if it finds a built binary. `.tm` is also
 for Tcl, so the plugin takes a `.tm` file only when its text looks like a Turing machine or its path
 has a directory named `redextape`.
 
-To get diagnostics, formatting, navigation and hover as well as colour, build the language server in the
-plugin's directory, or put `redextape-lsp` on your `PATH`:
+To get diagnostics, formatting, navigation, rename, hover and completion as well as colour, build the
+language server in the plugin's directory, or put `redextape-lsp` on your `PATH`:
 
 ```sh
 cargo build --release -p redextape-lsp

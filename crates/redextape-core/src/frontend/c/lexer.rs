@@ -131,6 +131,17 @@ fn word(text: &str) -> Tok {
     }
 }
 
+/// On `Language`, since nothing outside this front-end can name this module.
+impl crate::language::Language {
+    /// Every word `word` reads as an rxC keyword or type, in its order, for completion to offer: a `match`
+    /// cannot be listed, so a test in `complete` holds the two together. `void` and `RESERVED`'s are left out, as
+    /// each is an error wherever it is written.
+    pub(crate) const C_KEYWORDS: &'static [&'static str] = &[
+        "if", "else", "while", "for", "return", "break", "continue", "switch", "case", "default", "do", "struct",
+        "enum", "typedef", "true", "false", "nat", "int", "char", "bool", "list",
+    ];
+}
+
 /// C's keywords that this front-end has no construct for. Reserved, so none of them can name a variable
 /// and each refusal can name it.
 pub(crate) const RESERVED: &[&str] = &[

@@ -348,6 +348,8 @@ programs.
 | diagnostics | yes | yes | yes | yes |
 | formatting | yes | no | yes | yes |
 | hover, definition, references, symbols | yes | yes | yes | no |
+| rename | yes | yes | yes | no |
+| completion | yes | yes | no | no |
 
 Formatting answers one edit that replaces the whole document, an empty list for a document that is
 already formatted, and `null` for one that does not parse or whose form has no printer. The λ printer
@@ -373,6 +375,41 @@ diagnostics go out before the next message that is not a `didChange` is handled,
 waiting, so a run of queued edits is analysed once, as its newest text. A `$/` notification, such as a
 cancel, and a response read no document and don't end a run. `redextape-lsp-wasm` is handed one message
 at a time and publishes at every change.
+
+A rename never changes what the file means, and `rename.rs` in the core checks that on a copy: it makes
+the edits, reads the copy back, and answers only if every name still refers to what it did and no error is
+new. Otherwise the editor shows the reason, before it asks for a name where every name would be refused.
+A new name may match a library function the file doesn't use. A record field written as its name alone
+(`Point { x }`, `{ x; y }`) is a label and a variable at one place, so a rename of either writes it out
+(`x: w`, `{ x = w; y }`). The tag of an rxC `typedef struct point { … } point;` can't be renamed, because
+the shared tree names are read from holds no second `point`. Nor can the state `overflow` of a `.tm` file
+of either form, because the tools tell an overflowed run by that name.
+
+A file with a parse error renames nothing. Any other error can hide what the checker would say of a
+rename, so while a file has one, a rename is refused where that could matter:
+
+- The new name is one the file already writes, or one of the language's own that could clash, as `None`
+  could.
+- The file also writes the old name, outside comments and literals, anywhere that is not a known use of the one being
+  renamed. A mistake can hide that the two are one, as in a `let fact` that calls itself without its `rec`, or
+  `Dot` in a pattern that should say `Shape::Dot`. The mistakes that can do so have no end, so no place is left out:
+  `x` in `let x = p.x` waits too, as does a parameter while another function's has its name.
+- The old name is that of a library type or one of its variants, such as `Option` or `None`, since `?` and library
+  methods use that type without naming it.
+
+A rename goes by the file as it stands. Where a mistake makes a name mean something else, as `f = a` for
+`let f = a` does, it follows what is written.
+
+Completion (`complete.rs` in the core crate) can't read the tree of a half-written program, since the
+parser drops what is unfinished. It puts a name the file doesn't hold in place of the word at the cursor and
+parses the file again. If the parser drops the name, it closes what is open at the cursor (`complete/unfinished.rs`),
+such as a bracket, an `if` with no body or an rxML `let` with no `in`, one level more at each try, from the
+innermost out. The number of tries has a limit. Once the name is in the tree, the binder's scope there gives the names.
+The checker gives a field's or method's receiver its type, a later use of the receiver included.
+
+The answer is `null` where nothing is offered: in a written type, at the start of a pattern, at a field's label in
+a struct literal or an rxC initializer, at an enumerator after `case`, at a loop's label, where a name is being
+declared, after a whole expression, and in comments and literals. The site sends no completion request.
 
 [Grammars](../grammars/README.md) covers editor setup.
 
@@ -743,5 +780,5 @@ that cap is `MAX_TERM_DEPTH` and not `MAX_REDUCTION_STEPS`, because the term gro
 
 - **The site's accessibility pass.** It waits until the controls stop changing shape, and is the last
   part of the roadmap's Plan 7.
-- **In the language server:** rename, and navigation and hover for `.rxlambda`, whose de Bruijn terms
-  carry no source positions.
+- **In the language server:** navigation, hover and rename for `.rxlambda`, whose de Bruijn terms carry no
+  source positions.

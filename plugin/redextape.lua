@@ -195,12 +195,11 @@ vim.api.nvim_create_autocmd("FileType", {
   end,
 })
 
--- THE LANGUAGE SERVER. Diagnostics and formatting for all four forms, plus go-to-definition,
--- find-references and document symbols for `.tm`, `.rxm` and `.rxt`, from the same
--- `redextape-core` the CLI and the web UI use — see crates/redextape-lsp. Navigation needs no
--- wiring here: Neovim
--- dispatches `vim.lsp.buf.definition` and friends off the capabilities the server advertises at
--- `initialize`.
+-- THE LANGUAGE SERVER. Diagnostics for all six forms, formatting for those with a printer, hover,
+-- go-to-definition, find-references, rename and document symbols for every form but `.rxlambda`, and
+-- completion for the three source languages, from the `redextape-core` the CLI and the web UI use: see
+-- crates/redextape-lsp. None needs wiring here: Neovim dispatches `vim.lsp.buf.definition`,
+-- `vim.lsp.buf.rename` and friends, and `<C-x><C-o>`, off the capabilities the server advertises.
 --
 -- `filetypes = FILETYPES` REUSES THE TABLE ABOVE rather than repeating its strings. That removes a
 -- duplication INSIDE this file and nothing more — no gate could have caught the repetition either
@@ -244,7 +243,8 @@ else
       .. "Run `cargo build --release -p redextape-lsp` in "
       .. ROOT
       .. ", or `cargo install --path crates/redextape-lsp` to put it on PATH.\n"
-      .. "Diagnostics, formatting and navigation are off until then; highlighting is unaffected.",
+      .. "Diagnostics, formatting, hover, navigation, rename and completion are off until then; "
+      .. "highlighting is unaffected.",
     vim.log.levels.WARN
   )
 end

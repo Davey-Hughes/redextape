@@ -63493,3 +63493,157 @@ make every executable slower and larger.
 ##### WHAT IS LEFT
 
 - **An executable has no limit on how many calls it makes,** as a native run has none.
+
+#### THE LANGUAGE SERVER RENAMES (2026-12-22 to 2026-12-30 UTC, branch `lsp-rename-and-completion`, branched from `main` at `ecc0a461` (#348), rebased onto `37fcac87` (#388))
+
+`textDocument/rename` and `textDocument/prepareRename` answer in `.rxt`, `.rxc`, `.rxml`, `.tm` and `.rxm`, the five
+forms with a name index. In Neovim `vim.lsp.buf.rename()` works with no plugin code. The site asks for no rename.
+
+##### WHAT LANDED
+
+- **`rename.rs` in the core, over `NameIndex`.** It makes the edits on a copy, indexes the copy and compares the two
+  lists of names one to one, then compares the errors. It answers only if every name refers to what it did and no
+  error is new; the refusals are worded there, and the server sends them as `RequestFailed`.
+- **Asking only whether the new name is free is not enough.** `f` renamed to `sum` in a file that calls `xs.sum()`
+  captures the library's method, and no scope says so. A renamed rxC `main` or a second label of one name leaves every
+  name where it was, and only the errors tell.
+- **A shorthand field is written out.** `Point { x }` and rxML's `{ x; y }` hold a label and a variable at one span, and
+  the index records the variable. The binder now also returns those spans, and a rename that touches one gives
+  `x: w`, or `x = w` in rxML.
+- **A new name may match a library function the file does not use**, as `let len = 3` may.
+- **An error hides what the checker would say next.** Since #383 it asks nothing more of a value that a mistake left
+  unknown, and it reads no `value` of an assignment to an unknown name and nothing past its limits. So the copy of a file
+  with an error shows only part of what a rename breaks. With a parse error nothing is renamed. With any other, one rule
+  covers what depends on how a name is spelled (a value's name that is also a variant's, two parameters or functions of
+  one name, a type parameter compiled headers reserve): the new name is one the file does not write, nor one of the
+  language's own that could clash, such as `None`. Nor is a name of the library's own types and variants renamed, such
+  as the file's own `Option`, which `?` and library methods use without naming.
+- **The old name is held to the same rule, so that a rename beside an error is one word for another over the whole file.**
+  It waits while the file writes it, outside comments and literals, anywhere that is no known use of it. The mistakes
+  that hide a use have no complete list: `fact` in a `let fact` without its `rec`, a pattern's `Dot` for `Shape::Dot`,
+  which binds a name, `s.area` without its `()`, `E::A` for `G::A`. Nor have the places that no mistake makes a use: of
+  a list of those, each review found entries that were wrong (a label, a member in rxC, a name inside another function).
+  So no place is left out. Even two functions' parameters of one name wait for each other: in
+  `fn f(x: Int) -> Int { 1 } let x = 2; fn g() -> Int { x } f() + g(3)` the parameter belongs to `g`, and once renamed
+  and moved there it would leave `g` reading the `let`. The price is that `x` in `let x = p.x` waits as well.
+- **`prepareRename` tries a name used nowhere**, so what every name would be refused for, such as rxC's `main`, is said
+  before the editor asks for one.
+- **A type written as the wrong kind leads to its declaration**, as an `enum`'s name in `Shape { x }` does and a
+  `struct`'s in `P::A`. Rename, definition, references and hover find it there, on the site as well.
+- **`$arg0` is no name of an rxML file.** `a |> f` binds `a` to a minted name over all of `a`. The binder has left it out
+  since #378, without which a cursor on any name left of `|>` finds the operand itself. Tests here hold it for the
+  outline and a rename.
+- **A type in a fully written rxML signature is one occurrence.** `let f (p : point) : point = …` keeps its types at the
+  parameters and in its own type as well, and the binder recorded the parameters' twice. A rename of `point` was refused
+  for it, and find references listed the place twice, in the site as well.
+- **Labels, aliases, names before an `@`, a `let … else`'s names, rxML's record patterns and annotations, and the newer
+  library methods** need no code of their own. A label's new name keeps its quote. `type` is an ordinary new name.
+- **A `.tm` file of either form** (#356) is read by the parser its `encoding` line picks, on the copy as well. Its only
+  names are its states', so a tape or an operator answers nothing. `overflow` keeps its name, and no other state may take
+  it, because a reader of either form tells an overflowed run by it. Every other state of a symbolic file renames to any
+  name its printer can write, `r0` and `->` among them. Where the file sets a target against its `goto`, as in `goto(a`,
+  a new name without the `(` is refused.
+
+##### MEASURED
+
+Every definition of the 36 web examples, of thirteen small programs and of the symbolic machine of `1 + 2` was renamed to
+a fresh name and to every other name in its file: 2,934 requests, 1,958 accepted, 976 refused. None accepted added an
+error or changed a value.
+`every_rename_of_every_example_keeps_its_meaning` repeats this.
+
+##### WHAT V1 LEAVES OUT
+
+- **The tag of `typedef struct point { … } point;`**, or of the same with `enum`, is refused: the shared
+  tree names are read from holds no second `point`, though rxC's own tree (#353) does. Carrying it over, so that both
+  rename together, is not done.
+- `.rxlambda`, whose terms carry no positions, other files, and names in comments.
+- `documentChanges` and change annotations: the answer is `WorkspaceEdit.changes` for the one document.
+- Two parameters of one name are no error in rxC and rxML, so a rename that makes a pair is accepted there when no name
+  then means something else. redextape refuses the pair, and so the rename.
+
+#### THE LANGUAGE SERVER COMPLETES NAMES, FIELDS AND METHODS (2026-12-22 to 2026-12-30 UTC, branch `lsp-rename-and-completion`, branched from `main` at `ecc0a461` (#348), rebased onto `37fcac87` (#388))
+
+`textDocument/completion` answers in `.rxt`, `.rxc` and `.rxml`, with `.` and `:` as trigger characters. Until now an
+editor on this server could look a name up but not be told which names there are.
+
+##### WHAT LANDED
+
+- **Where an expression can start:** the names in scope, innermost first, then the file's types or constructors,
+  enumerators and typedefs, the library functions called by name, the builtins the language can use, and its keywords.
+  After redextape's `Type::`, the variants of that type; after rxML's `List.`, `Option.` or `String.`, that module's
+  functions. After `value.`, the fields or members of its type, and in redextape also the library methods that take the
+  value, the functions in scope that take a parameter, but one whose written type cannot be the value's, and the
+  builtins that take it.
+- **The text is completed, not the tree.** The parsers drop the receiver of `xs.` and, in rxML, a whole unfinished item.
+  `complete.rs` in core puts a name the file does not hold in place of the word at the cursor, and parses that text with
+  one ending after another until the name reaches the tree.
+- **The endings close what is open at the cursor.** One pass over the tokens (`complete/unfinished.rs`) keeps a stack of
+  brackets and of constructs that wait for their rest: a head with no body, a `match` with no arm, an rxML `let` with no
+  `in`, an rxC `? …` with no `:`. First nothing is added, then in redextape a `,` or `;` where one can stand, then the
+  innermost thing is closed, then the innermost two, and so on for eight, and last all of them: at most 11 parses for
+  one request. After `value.` in redextape there is one more, 12 at most: the receiver is typed in the text that calls
+  the name, `value.name()`. The checker leaves a refused call's result open, but guesses at a refused field's, and in
+  `f(o.name.map(g))` inside `f(o)` that guess would reach `o`.
+- **The scope is the binder's.** `binder::cursor` runs navigation's own walk and copies out the scope the name stands in,
+  so shadowing, a block's end, a `let`'s own value and functions that call each other are decided in one place.
+- **A receiver is typed by later uses too.** `TypedSite::Missing` records the receiver of a field or method that was not
+  found, and resolves with every other site once inference ends. A receiver nothing settles offers every library method
+  in redextape and every field declared so far in rxML. A declared type parameter offers no method.
+- **A type the checker only guesses is still open.** It makes an untyped parameter an `Int` where its `fn` ends, takes the
+  items of a later `contains` or `sort` for numbers, and takes what a later `map` is called on for a list. The call being
+  written comes before the guess, so what is offered is what the types left by the uses of the value itself take: a
+  number's after `*`, a number's or a `String`'s after `+` or `sort`, a `Char`'s too after `<` or `contains`, a list's or
+  an `Option`'s before `map`, and everything after `==`. A guess made above the cursor stands. The receivers are resolved
+  with the guesses left out, and nothing else is. Three things are offered too widely: a use of what `map` gives does not
+  count, so before `xs.map(g).sum()` an `Option`'s functions are offered for `xs`, and before `xs.sort()` or
+  `xs.contains(w)` the functions of a list of any items are, and so they are for `[a]` after `a + b`.
+- **A receiver that a mistake left unknown is typed by a later use as well.** #383 returns early for one, before the
+  place that records it, so `field_type` records it there too.
+- **A list of unknown items offers the methods of every list,** `sum`, `sort`, `contains` and `join` among them, since
+  calling one settles the items. A list of a declared type parameter offers only what any list has.
+- **What the lanes before it added needs no code of its own.** Names bound by `name @`, a `let … else` and rxML's
+  record patterns are in scope where the binder says, a `?` types its receiver, a value of an alias is one of its
+  target, and the new methods come from the library. An alias, which no expression can start with, and a loop's label
+  are not offered.
+- **An item says what hover says of the name**, through hover's own helpers, with the library's doc line or the builtin's
+  description beside it.
+- **`null` where the server cannot place the cursor**, so that an editor's own word completion can step in: comments,
+  literals, a struct literal's labels, a name being declared, a written type, the start of a pattern, and a place the
+  parser reports an error at, where recovery alone would keep the name.
+
+##### MEASURED
+
+Each use of a name in the web examples was cut out and asked for again. With the rest of the file kept, 148 of 169 are
+offered in redextape, 109 of 132 in rxC and 104 of 115 in rxML; each one missed is a position listed below. With the rest
+of the line cut too, the same. With the rest of the file cut, 147, 109 and 103: the two more that are missed are functions
+declared further down. The tests hold these as floors, and hold which stretches of a program in each language offer
+nothing while it is typed.
+
+A request takes 0.03 ms at the median and 0.3 ms at the 99th percentile over every offset of those examples. The time
+grows with the file, in one run each at half of each of these sizes and at the whole, all below the limit of 100,000
+tokens:
+
+| File | Half | Whole |
+|---|---|---|
+| a redextape `enum` of 45,000 variants, at `E::` | 24 ms | 59 ms |
+| an rxC struct of 30,000 members, at `p.` | 37 ms | 59 ms |
+| 7,000 rxC functions, where an expression starts | 11 ms | 33 ms |
+| 7,000 rxC functions, where every ending is tried and none answers | 61 ms | 189 ms |
+| 9,000 redextape functions, at `1.` | 242 ms | 979 ms |
+
+The last is type checking, which `value.` needs and which grows faster than the file: that program takes 964 ms to check.
+
+##### WHAT WAS NOT DONE
+
+- **Positions left out:** written types, a typedef that repeats its tag, the start of a pattern, labels in a struct
+  literal or pattern and rxC's `{.x`, enumerators after `case`, and names being declared. `.tm`, `.rxm` and `.rxlambda`
+  answer `null`.
+- **A variant in a parenthesised `let` pattern,** `let (E::`, in redextape: the parser drops the statement with any ending
+  tried.
+- **A parameter that holds a function** is offered after `value.` only where its written type says so.
+- **A value compared with itself,** as in `xs.‸ == xs`, offers every name, also where a later `xs.contains("a")` settles it.
+- **A later `map` that is refused,** as `o.map()`, hides what another use says of `o`, and every name is offered.
+- **Snippets, added parentheses, `completionItem/resolve` and signature help.** The client ranks and filters.
+- **The site.** Its client sends no completion request, so nothing there changes.
+- **`type` in redextape.** It is a keyword only before a name, the lexer's table has no such word, and an alias stands
+  only at the top level, so it is not among the keywords offered.

@@ -13,9 +13,9 @@ reasons. `redextape_core::analysis::classify_source` colours nothing in `web/`; 
 authority the differential below holds this grammar to.
 
 Neovim, Helix, Zed and Emacs cannot call into `redextape-core` at all. `redextape-lsp` reaches
-Neovim over those same front ends — but with diagnostics, formatting, hover and navigation, and it
-advertises **no semantic tokens**, deliberately: these grammars already colour all six forms there,
-and a server answering the same question would compete with them rather than complete them. So
+Neovim over those same front ends — but with diagnostics, formatting, hover, completion, rename and
+navigation, and it advertises **no semantic tokens**, deliberately: these grammars already colour all six
+forms there, and a server answering the same question would compete with them rather than complete them. So
 colour in an external editor is still a grammar or nothing.
 
 ## What it is NOT, and may never become

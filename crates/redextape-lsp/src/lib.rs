@@ -19,6 +19,8 @@ pub mod language;
 mod outline;
 pub mod position;
 
+use std::collections::HashMap;
+
 use gen_lsp_types::json_rpc::{Error, Id, RequestObject, ResponseObject};
 use gen_lsp_types::{
     BaseSymbolInformation, Contents, Definition, DefinitionParams, DefinitionProvider, DefinitionRequest,
@@ -26,12 +28,19 @@ use gen_lsp_types::{
     DidOpenTextDocumentParams, DocumentFormattingParams, DocumentFormattingProvider, DocumentFormattingRequest,
     DocumentSymbol, DocumentSymbolParams, DocumentSymbolProvider, DocumentSymbolRequest, DocumentSymbolResponse,
     ErrorCodes, Hover, HoverParams, HoverProvider, HoverRequest, InitializeParams, InitializeRequest, InitializeResult,
-    Location, MarkupContent, MarkupKind, Position, PublishDiagnosticsNotification, PublishDiagnosticsParams, Range,
-    ReferenceParams, ReferencesProvider, ReferencesRequest, ServerCapabilities, ServerInfo, ShutdownRequest,
-    SymbolInformation, TextDocumentContentChangeEvent, TextDocumentSync, TextDocumentSyncKind, TextEdit,
+    Location, LspErrorCodes, MarkupContent, MarkupKind, Position, PrepareRenameParams, PrepareRenamePlaceholder,
+    PrepareRenameRequest, PublishDiagnosticsNotification, PublishDiagnosticsParams, Range, ReferenceParams,
+    ReferencesProvider, ReferencesRequest, RenameOptions, RenameParams, RenameProvider, RenameRequest,
+    ServerCapabilities, ServerInfo, ShutdownRequest, SymbolInformation, TextDocumentContentChangeEvent,
+    TextDocumentPositionParams, TextDocumentSync, TextDocumentSyncKind, TextEdit, WorkspaceEdit,
 };
+use gen_lsp_types::{
+    CompletionItem, CompletionItemKind, CompletionOptions, CompletionParams, CompletionRequest, CompletionResponse,
+};
+use redextape_core::complete::ItemKind;
 use redextape_core::language::{Currying, Options};
 use redextape_core::nav::NameIndex;
+use redextape_core::rename::Form;
 
 use crate::document::Documents;
 use crate::outline::{OutlineNode, outline};
@@ -76,7 +85,8 @@ pub struct Server {
     encoding: Encoding,
     /// How an rxML document's diagnostics lower a function of several parameters: `ml.currying` in
     /// `initializationOptions`, then in each `workspace/didChangeConfiguration`'s `settings`. Curried
-    /// when missing or unreadable. Hover, definitions, references and the outline keep the curried parse.
+    /// when missing or unreadable. Hover, definitions, references, the outline
+    /// and the names a rename finds keep the curried parse.
     currying: Currying,
 }
 
@@ -132,6 +142,9 @@ impl Server {
             ("textDocument/hover", Some(id)) => vec![self.hover(id, params)],
             ("textDocument/references", Some(id)) => vec![self.references(id, params)],
             ("textDocument/documentSymbol", Some(id)) => vec![self.document_symbol(id, params)],
+            ("textDocument/prepareRename", Some(id)) => vec![self.prepare_rename(id, params)],
+            ("textDocument/rename", Some(id)) => vec![self.rename(id, params)],
+            ("textDocument/completion", Some(id)) => vec![self.completion(id, params)],
             (_, Some(id)) => vec![Outgoing::Response(ResponseObject::from_error(
                 id,
                 Error {
@@ -174,6 +187,21 @@ impl Server {
             .and_then(|h| h.content_format.as_deref())
             .is_some_and(|formats| formats.contains(&MarkupKind::Markdown));
 
+        // THE PROTOCOL SENDS `RenameOptions` ONLY TO A CLIENT THAT SAID IT PREPARES: another may read the
+        // object as no answer to whether this server renames.
+        let prepares = params
+            .capabilities
+            .text_document
+            .as_ref()
+            .and_then(|t| t.rename.as_ref())
+            .and_then(|r| r.prepare_support)
+            .unwrap_or(false);
+        let rename_provider = if prepares {
+            RenameProvider::RenameOptions(RenameOptions { prepare_provider: Some(true), ..RenameOptions::default() })
+        } else {
+            RenameProvider::Bool(true)
+        };
+
         let capabilities = ServerCapabilities {
             position_encoding: Some(self.encoding.kind()),
             // FULL, deliberately: these files are small, and incremental sync is an optimization
@@ -184,6 +212,12 @@ impl Server {
             hover_provider: Some(HoverProvider::Bool(true)),
             references_provider: Some(ReferencesProvider::Bool(true)),
             document_symbol_provider: Some(DocumentSymbolProvider::Bool(true)),
+            rename_provider: Some(rename_provider),
+            // A client asks by itself as a word is typed; these two ask where no word has begun.
+            completion_provider: Some(CompletionOptions {
+                trigger_characters: Some(vec![".".to_string(), ":".to_string()]),
+                ..CompletionOptions::default()
+            }),
             // Everything else stays `None`. Diagnostics are PUSHED, via `publishDiagnostics`, which
             // needs no capability entry: it is universally supported, where pull diagnostics are a
             // 3.17 addition this server does not need.
@@ -359,6 +393,28 @@ impl Server {
         Outgoing::Response(ResponseObject::from_success::<HoverRequest>(id, found))
     }
 
+    /// What can be written at the cursor.
+    ///
+    /// The client filters the list by the word it has so far, which is why the word is no part of the
+    /// answer. `null` for every position core does not place, so that an editor's own word completion can
+    /// step in, where an empty list would say that nothing can be written there.
+    fn completion(&self, id: Id, params: serde_json::Value) -> Outgoing {
+        let params = match serde_json::from_value::<CompletionParams>(params) {
+            Ok(p) => p,
+            Err(e) => return invalid_params(id, "textDocument/completion", &e),
+        };
+        let found = Some(params).and_then(|p| {
+            let pos = p.text_document_position_params;
+            let doc = self.documents.get(pos.text_document.uri.as_ref())?;
+            let offset = doc.index.offset(&doc.text, pos.position, self.encoding);
+            let items = doc.language?.complete(&doc.text, offset)?;
+            Some(CompletionResponse::CompletionItemList(
+                items.into_iter().enumerate().map(|(rank, item)| to_completion_item(rank, item)).collect(),
+            ))
+        });
+        Outgoing::Response(ResponseObject::from_success::<CompletionRequest>(id, found))
+    }
+
     /// One answer, rendered as whatever the client said it could read.
     ///
     /// The answer is authored once and rendered twice; neither arm is a second copy of the words.
@@ -506,6 +562,64 @@ impl Server {
         }
     }
 
+    /// Whether the name under the cursor can be renamed: its range and the name as written, `null` when no
+    /// name is there, or the reason it cannot be, before the editor asks for a new one.
+    fn prepare_rename(&self, id: Id, params: serde_json::Value) -> Outgoing {
+        let params = match serde_json::from_value::<PrepareRenameParams>(params) {
+            Ok(p) => p,
+            Err(e) => return invalid_params(id, "textDocument/prepareRename", &e),
+        };
+        let pos = params.text_document_position_params;
+        let found = self.rename_target(&pos).map_or(Ok(None), |(doc, nav, offset, form)| {
+            let span = form.prepare(&doc.text, nav, offset)?;
+            Ok(span.map(|s| {
+                let placeholder = doc.text.get(s.start..s.end).unwrap_or_default().to_string();
+                PrepareRenamePlaceholder::new(doc.index.range(&doc.text, s, self.encoding), placeholder).into()
+            }))
+        });
+        match found {
+            Ok(found) => Outgoing::Response(ResponseObject::from_success::<PrepareRenameRequest>(id, found)),
+            Err(reason) => request_failed(id, reason),
+        }
+    }
+
+    /// Rename the name under the cursor everywhere this document writes it, or say why that would change
+    /// what the file means. `redextape_core::rename` decides, and words the reason.
+    fn rename(&self, id: Id, params: serde_json::Value) -> Outgoing {
+        let params = match serde_json::from_value::<RenameParams>(params) {
+            Ok(p) => p,
+            Err(e) => return invalid_params(id, "textDocument/rename", &e),
+        };
+        let pos = params.text_document_position_params;
+        let found = self.rename_target(&pos).map_or(Ok(None), |(doc, nav, offset, form)| {
+            let edits = form.rename(&doc.text, nav, offset, &params.new_name)?;
+            Ok(edits.map(|edits| {
+                let edits = edits
+                    .into_iter()
+                    .map(|e| TextEdit { range: doc.index.range(&doc.text, e.span, self.encoding), new_text: e.text })
+                    .collect();
+                WorkspaceEdit {
+                    changes: Some(HashMap::from([(pos.text_document.uri.clone(), edits)])),
+                    ..WorkspaceEdit::default()
+                }
+            }))
+        });
+        match found {
+            Ok(found) => Outgoing::Response(ResponseObject::from_success::<RenameRequest>(id, found)),
+            Err(reason) => request_failed(id, reason),
+        }
+    }
+
+    /// `locate`'s answer for a request at `pos`, beside what renames a name in the document's form.
+    fn rename_target(
+        &self,
+        pos: &TextDocumentPositionParams,
+    ) -> Option<(&crate::document::Document, &NameIndex, usize, Form)> {
+        let (doc, nav, offset) = self.locate(pos.text_document.uri.as_ref(), pos.position)?;
+        let form = doc.language?.rename_form(Options { currying: self.currying })?;
+        Some((doc, nav, offset, form))
+    }
+
     /// The document, its index and the cursor as a byte offset — the three things every
     /// navigation handler starts from.
     ///
@@ -543,6 +657,29 @@ impl Server {
     }
 }
 
+/// One of core's completion items as the protocol's, `rank`th in the list. A client sorts by `sortText`, or by
+/// label without one, so the rank goes there to keep core's order: an inner name before an outer one.
+fn to_completion_item(rank: usize, item: redextape_core::complete::Item) -> CompletionItem {
+    CompletionItem {
+        label: item.label,
+        kind: Some(match item.kind {
+            ItemKind::Function => CompletionItemKind::Function,
+            ItemKind::Method => CompletionItemKind::Method,
+            ItemKind::Field => CompletionItemKind::Field,
+            ItemKind::Variable => CompletionItemKind::Variable,
+            ItemKind::EnumMember => CompletionItemKind::EnumMember,
+            ItemKind::Enum => CompletionItemKind::Enum,
+            ItemKind::Struct => CompletionItemKind::Struct,
+            ItemKind::Module => CompletionItemKind::Module,
+            ItemKind::Keyword => CompletionItemKind::Keyword,
+        }),
+        detail: item.detail,
+        documentation: item.doc.map(Into::into),
+        sort_text: Some(format!("{rank:05}")),
+        ..CompletionItem::default()
+    }
+}
+
 /// `ml.currying` in an `initializationOptions` or `settings` object, as core spells the mode. A missing
 /// object, key or string, or a name core does not know, is the curried default.
 fn currying_in(object: Option<&serde_json::Value>) -> Currying {
@@ -568,6 +705,13 @@ fn invalid_params(id: Id, method: &str, err: &serde_json::Error) -> Outgoing {
         id,
         Error { code: ErrorCodes::InvalidParams, message: format!("{method}: {err}"), data: None },
     ))
+}
+
+/// The answer to a request this server read and refuses, with the reason an editor shows.
+fn request_failed(id: Id, message: String) -> Outgoing {
+    // `ErrorCodes` is JSON-RPC's own set; the protocol's are another enum over the same numbers.
+    let code = ErrorCodes::from(i32::from(LspErrorCodes::RequestFailed));
+    Outgoing::Response(ResponseObject::from_error(id, Error { code, message, data: None }))
 }
 
 /// A `redextape-core` diagnostic as the protocol's.
@@ -742,6 +886,7 @@ state q1: accept
         assert_eq!(caps.semantic_tokens_provider, None);
         assert_eq!(caps.hover_provider, Some(HoverProvider::Bool(true)));
         assert_eq!(caps.definition_provider, Some(DefinitionProvider::Bool(true)));
+        assert_eq!(caps.rename_provider, Some(RenameProvider::Bool(true)));
     }
 
     #[test]
@@ -785,8 +930,8 @@ state q1: accept
         // because there is no id to answer to. The two halves are why this is one test.
         let mut server = Server::new();
         // This test is about the arm that answers a method this server does not serve, so it uses
-        // `textDocument/rename`, not `textDocument/hover`, which is served.
-        let out = server.handle(request(3, "textDocument/rename", &json!({})));
+        // `textDocument/signatureHelp`, not `textDocument/hover`, which is served.
+        let out = server.handle(request(3, "textDocument/signatureHelp", &json!({})));
         let [Outgoing::Response(r)] = out.as_slice() else { panic!("expected one response") };
         assert_eq!(r.error().map(|e| e.code), Some(ErrorCodes::MethodNotFound));
 
@@ -1066,6 +1211,76 @@ state q1: accept
             assert_eq!(p.diagnostics.len(), expected, "{id} published the wrong count");
             assert!(expected > 0, "{id}'s fixture must actually error or this proves nothing");
         }
+    }
+
+    /// Ask for completion at `line`:`character` of `uri`, as a client that sends no context does.
+    fn complete_at(server: &mut Server, uri: &str, line: u64, character: u64) -> serde_json::Value {
+        let at = json!({ "textDocument": { "uri": uri }, "position": { "line": line, "character": character } });
+        success_value(&server.handle(request(5, "textDocument/completion", &at)))
+    }
+
+    /// The capability, then one request after a character that is two UTF-16 units, four bytes and one
+    /// character: only a column read in the negotiated encoding lands after the `.`.
+    #[test]
+    fn completion_is_advertised_with_its_triggers() {
+        let mut server = Server::new();
+        let caps =
+            initialize_result(&server.handle(request(1, "initialize", &json!({ "capabilities": {} })))).capabilities;
+        let completion = caps.completion_provider.expect("completion is advertised");
+        assert_eq!(completion.trigger_characters, Some(vec![".".to_string(), ":".to_string()]));
+        assert_eq!(completion.resolve_provider, None);
+        assert_eq!(server.encoding(), Encoding::Utf16);
+
+        let line = "let s = \"\u{1f600}\"; let xs = [1]; xs.";
+        did_open(&mut server, "file:///a.rxt", "redextape", &format!("let a = 1;\n{line}\n"));
+        let character = u64::try_from(line.encode_utf16().count()).expect("a column");
+        let v = complete_at(&mut server, "file:///a.rxt", 1, character);
+        let items = v.as_array().expect("a list of items");
+        let map = items.iter().find(|i| i["label"] == "map").expect("a list's `map`");
+        assert_eq!(
+            map,
+            &json!({
+                "label": "map",
+                "kind": CompletionItemKind::Method,
+                "detail": "List::map : (List<t0>, (t0) -> t1) -> List<t1>",
+                "documentation": "The list of `f` applied to each item.",
+                "sortText": map["sortText"],
+            })
+        );
+        assert!(items.iter().all(|i| i["label"] != "xs"), "{items:?}");
+        // The list keeps core's order in a client that sorts it, which two items of one text would leave to it.
+        let order: Vec<_> = items.iter().map(|i| i["sortText"].as_str().expect("a sort text")).collect();
+        assert!(order.is_sorted_by(|a, b| a < b) && order.len() > 10, "{order:?}");
+    }
+
+    /// Each kind core names has the protocol's of that meaning, and the forms and documents with no
+    /// completion answer `null` rather than an error or an empty list.
+    #[test]
+    fn completion_items_carry_their_kinds_and_other_documents_answer_null() {
+        let mut server = Server::new();
+        server.handle(request(1, "initialize", &json!({ "capabilities": {} })));
+        let src = "struct P { x: Int }\nenum E { A }\nfn f(p: P) -> Int { \n }\nf(P { x: 1 })\n";
+        did_open(&mut server, "file:///a.rxt", "redextape", src);
+        let kinds = |v: &serde_json::Value, names: &[&str]| -> Vec<Option<u64>> {
+            let items = v.as_array().expect("a list of items");
+            names.iter().map(|n| items.iter().find(|i| i["label"] == *n).and_then(|i| i["kind"].as_u64())).collect()
+        };
+        let v = complete_at(&mut server, "file:///a.rxt", 2, 20);
+        assert_eq!(kinds(&v, &["f", "p", "P", "E", "if"]), [Some(3), Some(6), Some(22), Some(13), Some(14)]);
+        did_open(&mut server, "file:///b.rxt", "redextape", &src.replace("{ \n }", "{ p. }"));
+        let v = complete_at(&mut server, "file:///b.rxt", 2, 22);
+        assert_eq!(kinds(&v, &["x"]), [Some(5)]);
+        did_open(&mut server, "file:///a.rxml", "redextape_ml", "let main = ");
+        let v = complete_at(&mut server, "file:///a.rxml", 0, 11);
+        assert_eq!(kinds(&v, &["Some", "List"]), [Some(20), Some(9)]);
+
+        did_open(&mut server, "file:///a.tm", "redextape_tm", TM_CLEAN);
+        did_open(&mut server, "file:///a.rs", "rust", "fn main() { }");
+        for uri in ["file:///a.tm", "file:///a.rs", "file:///never-opened.rxt"] {
+            assert_eq!(complete_at(&mut server, uri, 0, 3), serde_json::Value::Null, "{uri}");
+        }
+        let out = server.handle(request(7, "textDocument/completion", &json!({})));
+        assert_eq!(error_of(&out).code, ErrorCodes::InvalidParams);
     }
 
     /// An rxC program that `f`'s declared `x` is read and written in.
@@ -4349,5 +4564,213 @@ n
             let hover = ask_at(&mut server, "textDocument/hover", uri, line, col);
             assert_eq!(hover["contents"]["value"], want, "{line}:{col}");
         }
+    }
+
+    /// Three files of `rename`'s: a `|>` chain over a function, a struct whose field one use has no known
+    /// type for, and a function whose body does not parse.
+    const PIPE_RXML: &str = "let double n = n * 2\n\
+                             let total xs = xs |> List.map double |> List.fold_left (fun a b -> a + b) 0\n\
+                             let main = total [1; 2; 3]\n";
+    const OPEN_FIELD_RXT: &str =
+        "struct Point { x: Int, y: Int }\nfn g(p) { p.x }\nlet q = Point { x: 1, y: 2 };\nq.x\n";
+    const BROKEN_RXT: &str = "fn f(total: Int) -> Int {\n  let y = total +\n}\nf(1)\n";
+
+    /// The line and character of the `n`th `needle` in `src`, counting from 0. The source is ASCII.
+    fn place(src: &str, needle: &str, n: usize) -> (u64, u64) {
+        let at = src.match_indices(needle).nth(n).expect("the source holds it").0;
+        let line_start = src[..at].rfind('\n').map_or(0, |i| i + 1);
+        (src[..at].matches('\n').count() as u64, (at - line_start) as u64)
+    }
+
+    fn rename_at(server: &mut Server, uri: &str, (line, character): (u64, u64), new_name: &str) -> Vec<Outgoing> {
+        server.handle(request(
+            6,
+            "textDocument/rename",
+            &json!({
+                "textDocument": {"uri": uri},
+                "position": {"line": line, "character": character},
+                "newName": new_name
+            }),
+        ))
+    }
+
+    fn prepare_at(server: &mut Server, uri: &str, (line, character): (u64, u64)) -> Vec<Outgoing> {
+        server.handle(request(
+            7,
+            "textDocument/prepareRename",
+            &json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": character}}),
+        ))
+    }
+
+    /// Each edit a rename answered for `uri`, as its line, first and last character, and text.
+    fn rename_edits(out: &[Outgoing], uri: &str) -> Vec<(u64, u64, u64, String)> {
+        let v = success_value(out);
+        assert_eq!(v.as_object().map(serde_json::Map::len), Some(1), "only `changes`: {v}");
+        assert_eq!(v["changes"].as_object().map(serde_json::Map::len), Some(1), "only this document: {v}");
+        let edits: Vec<TextEdit> = serde_json::from_value(v["changes"][uri].clone()).expect("the document's edits");
+        edits
+            .into_iter()
+            .map(|e| {
+                assert_eq!(e.range.start.line, e.range.end.line, "a name is on one line");
+                let (start, end) = (e.range.start.character, e.range.end.character);
+                (u64::from(e.range.start.line), u64::from(start), u64::from(end), e.new_text)
+            })
+            .collect()
+    }
+
+    /// The reason of a request refused with the protocol's `RequestFailed`.
+    fn refusal(out: &[Outgoing]) -> String {
+        let e = error_of(out);
+        assert_eq!(i32::from(e.code), -32803, "{}", e.message);
+        e.message
+    }
+
+    /// The name `|>` gives its left operand covers every name written there, and is no name of the file.
+    #[test]
+    fn names_left_of_a_pipe_navigate() {
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        let uri = "file:///pipe.rxml";
+        assert_eq!(published(&did_open(&mut server, uri, "redextape_ml", PIPE_RXML)).diagnostics, Vec::new());
+        let word = |name: &str, n: usize| {
+            let (line, start) = place(PIPE_RXML, name, n);
+            (line, start, start + name.len() as u64)
+        };
+        for name in ["double", "xs"] {
+            let both = [word(name, 0), word(name, 1)];
+            for (line, start, _) in both {
+                let v = ask_at(&mut server, "textDocument/definition", uri, line, start);
+                assert_eq!(ranges(&json!([v])), [both[0]], "`{name}` at {line}:{start}");
+                let edits = rename_edits(&rename_at(&mut server, uri, (line, start), "other"), uri);
+                assert_eq!(edits, both.map(|(l, s, e)| (l, s, e, "other".to_string())), "`{name}` at {line}:{start}");
+            }
+        }
+        let out = server.handle(request(8, "textDocument/documentSymbol", &json!({"textDocument": {"uri": uri}})));
+        let v = success_value(&out);
+        let names: Vec<_> = v.as_array().expect("symbols").iter().map(|s| (&s["name"], s.get("children"))).collect();
+        assert_eq!(names, [(&json!("double"), None), (&json!("total"), None)]);
+    }
+
+    #[test]
+    fn prepare_rename_answers_a_range_nothing_or_a_reason() {
+        let method = "fn double(n: Int) -> Int { n * 2 }\n[1].len() + 3.double()\n";
+        let no_main = "int f(int n) { return n; }\n";
+        let tm = "tapes 1\nstart scan\nstate scan:\n  [1] -> write [1], move [S], goto overflow\nstate overflow:\n";
+        let symbolic = "version 3\nencoding symbolic\nreg-tapes 2\n\
+                        arithmetic nat 64-bit saturating, int 64-bit checked, division by 0 checked\nresult Int\n\
+                        tapes rr r1\nstart pc0\nstate pc0:\n  -> r1 := 1, goto pc1\nstate pc1:\n\
+                        \x20 -> rr := r1 +i r1, goto halt\n  -> goto overflow\nstate halt: accept\nstate overflow:\n";
+        let mut server = Server::new();
+        for (uri, id, src) in [
+            ("file:///m.rxt", "redextape", method),
+            ("file:///b.rxt", "redextape", BROKEN_RXT),
+            ("file:///o.rxt", "redextape", OPEN_FIELD_RXT),
+            ("file:///n.rxc", "redextape_c", no_main),
+            ("file:///s.tm", "redextape_tm", tm),
+            ("file:///y.tm", "redextape_tm", symbolic),
+            ("file:///l.rxlambda", "redextape_lambda", "λx. x"),
+        ] {
+            did_open(&mut server, uri, id, src);
+        }
+
+        for (uri, src, name, n) in [("file:///m.rxt", method, "double", 1), ("file:///y.tm", symbolic, "pc1", 1)] {
+            let (line, start) = place(src, name, n);
+            let v = success_value(&prepare_at(&mut server, uri, (line, start)));
+            let end = start + name.len() as u64;
+            let range = json!({"start": {"line": line, "character": start}, "end": {"line": line, "character": end}});
+            assert_eq!(v, json!({"range": range, "placeholder": name}));
+        }
+
+        // Off a name, a form with no index and a document never opened: nothing, to both requests.
+        for (uri, pos) in [
+            ("file:///m.rxt", (0, 0)),
+            ("file:///m.rxt", place(method, "Int", 0)),
+            ("file:///y.tm", place(symbolic, "r1 :=", 0)),
+            ("file:///l.rxlambda", (0, 1)),
+            ("file:///none.rxt", (0, 1)),
+        ] {
+            assert_eq!(success_value(&prepare_at(&mut server, uri, pos)), json!(null), "{uri} {pos:?}");
+            assert_eq!(success_value(&rename_at(&mut server, uri, pos, "w")), json!(null), "{uri} {pos:?}");
+        }
+
+        for (uri, pos, reason) in [
+            ("file:///m.rxt", place(method, "len", 0), "`len` is not defined in this file"),
+            ("file:///b.rxt", place(BROKEN_RXT, "total", 0), "fix this error before renaming: expected an expression"),
+            (
+                "file:///n.rxc",
+                place(no_main, "n)", 0),
+                "fix this error before renaming: the program has no `main` function",
+            ),
+            (
+                "file:///o.rxt",
+                place(OPEN_FIELD_RXT, "x", 0),
+                "fix this file's errors before renaming `x`: the `x` on line 2 is not known to be the same one",
+            ),
+            (
+                "file:///s.tm",
+                place(tm, "overflow", 0),
+                "the state name `overflow` tells the tools the machine overflowed",
+            ),
+            (
+                "file:///y.tm",
+                place(symbolic, "overflow", 0),
+                "the state name `overflow` tells the tools the machine overflowed",
+            ),
+        ] {
+            assert_eq!(refusal(&prepare_at(&mut server, uri, pos)), reason);
+            assert_eq!(refusal(&rename_at(&mut server, uri, pos, "w")), reason);
+        }
+
+        for method in ["textDocument/prepareRename", "textDocument/rename"] {
+            let e = error_of(&server.handle(request(9, method, &json!({}))));
+            assert_eq!(e.code, ErrorCodes::InvalidParams);
+            assert!(e.message.starts_with(method), "{}", e.message);
+        }
+    }
+
+    #[test]
+    fn prepare_is_offered_only_to_a_client_that_supports_it() {
+        let offer = |rename: &serde_json::Value| {
+            let params = json!({"capabilities": {"textDocument": {"rename": rename}}});
+            let out = Server::new().handle(request(1, "initialize", &params));
+            success_value(&out)["capabilities"]["renameProvider"].clone()
+        };
+        assert_eq!(offer(&json!({"prepareSupport": true})), json!({"prepareProvider": true}));
+        assert_eq!(offer(&json!({"prepareSupport": false})), json!(true));
+        assert_eq!(offer(&json!({})), json!(true));
+        let mut server = Server::new();
+        let out = server.handle(request(1, "initialize", &json!({"capabilities": {}})));
+        assert_eq!(success_value(&out)["capabilities"]["renameProvider"], json!(true));
+
+        // This client counts UTF-16 units, of which the character in the string is two and four bytes.
+        assert_eq!(server.encoding(), Encoding::Utf16);
+        let uri = "file:///u.rxt";
+        let src = "let s = \"\u{1F600}\"; let b = 2; b + b + s.len()\n";
+        assert_eq!(published(&did_open(&mut server, uri, "redextape", src)).diagnostics, Vec::new());
+        let edits = rename_edits(&rename_at(&mut server, uri, (0, 18), "wide"), uri);
+        let want = [(18, 19), (25, 26), (29, 30)].map(|(start, end)| (0, start, end, "wide".to_string()));
+        assert_eq!(edits, want);
+        let range = json!({"start": {"line": 0, "character": 18}, "end": {"line": 0, "character": 19}});
+        let prepared = success_value(&prepare_at(&mut server, uri, (0, 25)));
+        assert_eq!(prepared["placeholder"], "b");
+        assert_eq!(prepared["range"]["start"], json!({"line": 0, "character": 25}));
+        assert_eq!(success_value(&prepare_at(&mut server, uri, (0, 18)))["range"], range);
+    }
+
+    /// The errors a rename is held to are the ones the editor shows, which `ml.currying` moves.
+    #[test]
+    fn a_rename_reads_errors_in_the_server_s_currying_mode() {
+        let src = "type box = { x : int }\nlet apply1 g = g 1\nlet add a b = a + b\nlet b = { x = 2 }\n\
+                   let main = apply1 add b.x\n";
+        let uri = "file:///c.rxml";
+        let mut server = Server::new();
+        assert_eq!(published(&did_open(&mut server, uri, "redextape_ml", src)).diagnostics, Vec::new());
+        let edits = rename_edits(&rename_at(&mut server, uri, place(src, "x :", 0), "g"), uri);
+        assert_eq!(edits.iter().map(|e| e.0).collect::<Vec<_>>(), [0, 3, 4]);
+        configure(&mut server, &json!({"ml": {"currying": "all-at-once"}}));
+        assert_eq!(
+            refusal(&rename_at(&mut server, uri, place(src, "x :", 0), "g")),
+            "fix this file's errors before renaming `x` to `g`: they can hide a clash with the `g` on line 2"
+        );
     }
 }

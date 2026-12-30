@@ -24,6 +24,7 @@ use crate::tm::{Move, RuleFacts};
 use crate::ty::Ty;
 use crate::typeck::NodeTypes;
 use std::cell::OnceCell;
+use std::collections::{HashMap, HashSet};
 
 /// One hover answer, carrying no markup.
 ///
@@ -57,33 +58,107 @@ enum Lit {
 /// construct the other visits, and the symptom is a row that silently never answers inside a
 /// `while` body.
 #[derive(Default)]
-struct Walked {
+pub(crate) struct Walked {
     literal: Option<(Span, Lit)>,
     /// Every `fn` declaration, as the span of its NAME, its head as written (`fn id<T>(x: T) -> T`)
     /// and its parameter count. The span is the key because it is exactly what `NameIndex` stores for
     /// the same declaration, which is what lets a hover on a CALL resolve to its definition and read
     /// that definition's head and arity.
-    fns: Vec<(Span, String, usize)>,
+    fns: HashMap<Span, (String, usize)>,
     /// Every `enum`'s name and every variant's, each keyed by the span `NameIndex` stores for it, with
     /// the title and lines hover answers for it.
-    sums: Vec<(Span, String, Vec<String>)>,
+    sums: Rows,
     /// The span of every method call's NAME, beside the whole call's: a library method is reached only
     /// as one, so a name spelled like one elsewhere is not one, and typeck records the receiver's type,
     /// which picks among methods several types share (`len`), at the call's span.
     methods: Vec<(Span, Span)>,
     /// Every `struct` declaration, by the span of its NAME as `fns` is keyed: its head as written
     /// (`struct P<T>`) and each field's line (`x: Nat`).
-    records: Vec<(Span, String, Vec<String>)>,
+    records: Rows,
     /// Every declared field, by the span of its name, with its line as written and any lines under it.
-    fields: Vec<(Span, String, Vec<String>)>,
+    fields: Rows,
     /// Each rxC `enum` tag, which a C type names as `enum kind` rather than `struct kind`.
-    enums: std::collections::HashSet<String>,
+    enums: HashSet<String>,
     /// The span of every type name a written type spells, and of every path's type: where a library
     /// type's name is a mention of it, unlike a value spelled the same.
     type_names: Vec<Span>,
     /// Every path's variant, by the span of its name, beside the type the path writes: a library
     /// variant is reached only through one, so a bare name spelled like it is not it.
     paths: Vec<(Span, String)>,
+    /// The span of the name of each `let` or parameter that holds a function of a parameter, as `fns` is keyed:
+    /// its value is a closure, or its written type says so. Such a name has no head to show, but a method call
+    /// reaches it, so completion offers it after a `.`.
+    closures: HashSet<Span>,
+    /// The type written for the first parameter of a function, by the span of the name that holds it: a `fn`, or
+    /// one of `closures`.
+    first_types: HashMap<Span, TypeExpr>,
+    /// Every name a `fn` declares as a type parameter.
+    type_params: HashSet<String>,
+}
+
+/// A title and lines by the span of the name they are of. The first of two at one span stands (`add`).
+type Rows = HashMap<Span, (String, Vec<String>)>;
+
+fn add(rows: &mut Rows, span: Span, title: String, lines: Vec<String>) {
+    rows.entry(span).or_insert((title, lines));
+}
+
+impl Walked {
+    /// The title and lines of the declaration whose name is at `span`, where hover has any: a function's, a
+    /// type's, a variant's, an enumerator's or a field's. A parameter and a `let` have none.
+    pub(crate) fn declared(&self, span: Span) -> Option<(&str, Vec<String>)> {
+        // An `enum` or one of its variants, from the declaration or any path or type that names it. A type
+        // shows its head and its fields, a field its own line, each found by its definition's span.
+        for rows in [&self.sums, &self.records, &self.fields] {
+            if let Some((title, lines)) = rows.get(&span) {
+                return Some((title, lines.clone()));
+            }
+        }
+        let (head, arity) = self.fns.get(&span)?;
+        Some((head, vec![format!("{arity} parameter{}", if *arity == 1 { "" } else { "s" })]))
+    }
+
+    /// Whether the name at `span` declares a function, as hover reads one.
+    pub(crate) fn is_fn(&self, span: Span) -> bool {
+        self.fns.contains_key(&span)
+    }
+
+    /// Whether the name at `span` is a function or closure that takes a parameter.
+    pub(crate) fn takes_a_parameter(&self, span: Span) -> bool {
+        self.fns.get(&span).is_some_and(|(_, arity)| *arity > 0) || self.closures.contains(&span)
+    }
+
+    /// The type written for the first parameter of the function the name at `span` holds.
+    pub(crate) fn first_type(&self, span: Span) -> Option<&TypeExpr> {
+        self.first_types.get(&span)
+    }
+
+    /// Whether some `fn` declares `name` as a type parameter.
+    pub(crate) fn is_type_param(&self, name: &str) -> bool {
+        self.type_params.contains(name)
+    }
+}
+
+/// What a `fn`'s or closure's parameters add: their types' names, their patterns' literals, and which of them a
+/// written type makes a function.
+fn record_params(out: &mut Walked, params: &[Param], offset: usize) {
+    for p in params {
+        record_type_names(out, p.ty.as_ref());
+        record_function_type(out, p.span, p.ty.as_ref());
+        if let Some(pattern) = &p.pattern {
+            pattern_literal(pattern, offset, out);
+        }
+    }
+}
+
+/// Note the name at `span` as one that holds a function of a parameter, when its written type `ty` is of one.
+fn record_function_type(out: &mut Walked, span: Span, ty: Option<&TypeExpr>) {
+    if let Some(TypeExprKind::Fun { params, .. }) = ty.map(|t| &t.kind)
+        && let Some(first) = params.first()
+    {
+        out.closures.insert(span);
+        out.first_types.insert(span, first.clone());
+    }
 }
 
 /// Note every type name `ty` spells, each type argument's too. A worklist, as the walk is.
@@ -120,10 +195,10 @@ fn record_struct(out: &mut Walked, name: &str, name_span: Span, type_params: &[T
     for field in fields {
         let mut line = String::new();
         crate::printer::field_line(&mut line, field);
-        out.fields.push((field.span, line.clone(), Vec::new()));
+        add(&mut out.fields, field.span, line.clone(), Vec::new());
         lines.push(line);
     }
-    out.records.push((name_span, head, lines));
+    add(&mut out.records, name_span, head, lines);
 }
 
 /// An rxC `struct` declaration: `struct shape` over a line per member as C declares it, `nat w;`, and
@@ -141,10 +216,10 @@ fn record_c_struct(out: &mut Walked, name: &str, name_span: Span, fields: &[Para
     for field in fields {
         written = field.ty.as_ref().filter(|ty| ty.span.start < ty.span.end).or(written);
         let member = crate::frontend::c::member(&field.name, written, &out.enums);
-        out.fields.push((field.span, member.clone(), vec![format!("A member of `{owner}`.")]));
+        add(&mut out.fields, field.span, member.clone(), vec![format!("A member of `{owner}`.")]);
         lines.push(format!("{member};"));
     }
-    out.records.push((name_span, head, lines));
+    add(&mut out.records, name_span, head, lines);
 }
 
 /// An rxC `enum`: its tag, if it has one, as `enum kind` over a line per enumerator, `SQUARE = 0`,
@@ -163,11 +238,11 @@ fn record_int_consts(
         None => "an anonymous `enum`".to_string(),
     };
     for (item, line) in items.iter().zip(&lines) {
-        out.sums.push((item.name_span, line.clone(), vec![format!("An enumerator of {owner}.")]));
+        add(&mut out.sums, item.name_span, line.clone(), vec![format!("An enumerator of {owner}.")]);
     }
     if let Some((tag, tag_span)) = name {
         let head = if untagged { format!("typedef enum {{ … }} {tag}") } else { format!("enum {tag}") };
-        out.sums.push((*tag_span, head, lines));
+        add(&mut out.sums, *tag_span, head, lines);
     }
 }
 
@@ -177,15 +252,15 @@ fn record_typedef(out: &mut Walked, name: &str, name_span: Span, target: &TypeEx
     crate::frontend::c::type_expr(&mut head, target, &out.enums);
     head.push(' ');
     head.push_str(name);
-    out.records.push((name_span, head, Vec::new()));
+    add(&mut out.records, name_span, head, Vec::new());
 }
 
 fn record_enum(out: &mut Walked, name: &str, name_span: Span, params: &[TypeParam], variants: &[crate::ast::Variant]) {
     let (head, lines) = crate::printer::sum_head(name, params, variants);
-    out.sums.push((name_span, head, lines));
+    add(&mut out.sums, name_span, head, lines);
     for v in variants {
         let (sig, built) = crate::printer::variant_signature(name, params, v);
-        out.sums.push((v.span, sig, vec![format!("A variant of `{built}`.")]));
+        add(&mut out.sums, v.span, sig, vec![format!("A variant of `{built}`.")]);
     }
 }
 
@@ -204,9 +279,9 @@ fn record_ml_type(
     for v in variants {
         let constructor = constructor_text(v, params);
         lines.push(format!("| {constructor}"));
-        out.sums.push((v.span, constructor, vec![format!("A constructor of `{built}`.")]));
+        add(&mut out.sums, v.span, constructor, vec![format!("A constructor of `{built}`.")]);
     }
-    out.sums.push((name_span, format!("type {built}"), lines));
+    add(&mut out.sums, name_span, format!("type {built}"), lines);
 }
 
 /// An ML record `type`: `type 'a box` over a line per field, `value : 'a;`, and each field as its
@@ -218,9 +293,9 @@ fn record_ml_record(out: &mut Walked, name: &str, name_span: Span, params: &[Typ
     for field in fields {
         let text = field_text(field, params);
         lines.push(format!("{text};"));
-        out.fields.push((field.span, text, vec![format!("A field of `{built}`.")]));
+        add(&mut out.fields, field.span, text, vec![format!("A field of `{built}`.")]);
     }
-    out.records.push((name_span, format!("type {built}"), lines));
+    add(&mut out.records, name_span, format!("type {built}"), lines);
 }
 
 /// Walk every block and expression for the literal at `offset`, and every `fn` declaration reached
@@ -237,7 +312,7 @@ fn record_ml_record(out: &mut Walked, name: &str, name_span: Span, params: &[Typ
 /// rather than a construct hover silently never reaches — the same argument `outline_kind` makes for
 /// matching `DefKind` exhaustively.
 #[allow(clippy::too_many_lines, reason = "the statement and expression walks share one worklist of each kind")]
-fn walk(program: &Program, offset: usize) -> Walked {
+pub(crate) fn walk(program: &Program, offset: usize) -> Walked {
     // An explicit worklist rather than recursion: `ast.rs` builds trees up to roughly `MAX_TOKENS`/2
     // deep and states that its own `Drop` is iterative for exactly that reason. A recursive walk here
     // would overflow on the documents that module already guards against.
@@ -257,8 +332,15 @@ fn walk(program: &Program, offset: usize) -> Walked {
                     record_type_names(&mut out, ty.as_ref());
                     let arity = sugar_arity(Some(value));
                     if program.language == Language::Ml && arity > 0 {
-                        out.fns.push((*name_span, format!("let {name}"), arity));
+                        out.fns.entry(*name_span).or_insert((format!("let {name}"), arity));
                     }
+                    if let Expr::Lambda { params, .. } = value
+                        && let Some(first) = params.first()
+                    {
+                        out.closures.insert(*name_span);
+                        out.first_types.extend(first.ty.clone().map(|ty| (*name_span, ty)));
+                    }
+                    record_function_type(&mut out, *name_span, ty.as_ref());
                     exprs.push(value);
                 }
                 Stmt::Assign { value, .. } | Stmt::Expr(value) => exprs.push(value),
@@ -271,16 +353,15 @@ fn walk(program: &Program, offset: usize) -> Walked {
                     pattern_literal(pattern, offset, &mut out);
                     blocks.push(else_blk);
                 }
-                Stmt::Fn { name_span, body, params, ret, .. } => {
-                    for p in params {
-                        record_type_names(&mut out, p.ty.as_ref());
-                        if let Some(pattern) = &p.pattern {
-                            pattern_literal(pattern, offset, &mut out);
-                        }
-                    }
+                Stmt::Fn { name_span, body, params, type_params, ret, .. } => {
+                    record_params(&mut out, params, offset);
+                    out.type_params.extend(type_params.iter().map(|p| p.name.clone()));
+                    out.first_types.extend(params.first().and_then(|p| p.ty.clone()).map(|ty| (*name_span, ty)));
                     record_type_names(&mut out, ret.as_ref());
                     let head = fn_head(program.language, stmt, &out.enums);
-                    out.fns.extend(head.map(|(head, arity)| (*name_span, head, arity)));
+                    if let Some(head) = head {
+                        out.fns.entry(*name_span).or_insert(head);
+                    }
                     blocks.push(body);
                 }
                 // A `while` holds both an expression and a block: a walk that visited neither would
@@ -316,7 +397,7 @@ fn walk(program: &Program, offset: usize) -> Walked {
                 Stmt::TypeAlias { name, name_span, target, .. } if program.language == Language::Ml => {
                     record_type_names(&mut out, Some(target));
                     let head = crate::frontend::ml::display::abbreviation_text(name, target);
-                    out.records.push((*name_span, head, Vec::new()));
+                    add(&mut out.records, *name_span, head, Vec::new());
                 }
                 Stmt::TypeAlias { name, name_span, target, .. } if program.language == Language::C => {
                     record_typedef(&mut out, name, *name_span, target);
@@ -325,7 +406,7 @@ fn walk(program: &Program, offset: usize) -> Walked {
                     record_type_names(&mut out, Some(target));
                     let mut head = String::new();
                     crate::printer::type_alias(&mut head, name, target);
-                    out.records.push((*name_span, head, Vec::new()));
+                    add(&mut out.records, *name_span, head, Vec::new());
                 }
                 // Both bounds and the body: a literal can sit in any of the three.
                 Stmt::For { start, end, body, .. } => {
@@ -389,12 +470,7 @@ fn walk(program: &Program, offset: usize) -> Walked {
                 }
                 Expr::Block { block, .. } => blocks.push(block),
                 Expr::Lambda { params, body, .. } => {
-                    for p in params {
-                        record_type_names(&mut out, p.ty.as_ref());
-                        if let Some(pattern) = &p.pattern {
-                            pattern_literal(pattern, offset, &mut out);
-                        }
-                    }
+                    record_params(&mut out, params, offset);
                     exprs.push(body);
                 }
                 Expr::Qualified { ty, ty_span, variant_span, .. } => record_path(&mut out, ty, *ty_span, *variant_span),
@@ -442,42 +518,47 @@ fn walk(program: &Program, offset: usize) -> Walked {
 /// variants, its doc line and where it comes from at a type name; a variant's signature at a path's
 /// variant. `None` anywhere else, so a bare name spelled like a variant is not one.
 fn library_type(program: &Program, walked: &Walked, name: &str, span: Span) -> Option<HoverAnswer> {
-    let declared = |ty: &str| {
-        crate::library::types_for(program).find_map(|t| match &t.stmt {
-            Stmt::SumType { name, type_params, variants, .. } if name == ty => Some((t, type_params, variants)),
-            _ => None,
-        })
-    };
-    let ml = program.language == Language::Ml;
+    let declared = |ty: &str| crate::library::types_for(program).find(|t| t.name() == ty);
     if walked.type_names.contains(&span) {
-        let (t, params, variants) = declared(name)?;
-        let (head, mut lines) = if ml {
-            // As `record_ml_type` writes a program's own: `type 'a option` over `| Some of 'a`.
-            use crate::frontend::ml::display::{constructor_text, type_head};
-            let lines = variants.iter().map(|v| format!("| {}", constructor_text(v, params))).collect();
-            (format!("type {}", type_head(name, params)), lines)
-        } else {
-            crate::printer::sum_head(name, params, variants)
-        };
+        let t = declared(name)?;
+        let (title, mut lines) = library_type_head(program.language, t)?;
         lines.extend([t.doc.clone(), "standard library".to_string()]);
-        return Some(HoverAnswer { title: head, lines, span });
+        return Some(HoverAnswer { title, lines, span });
     }
     let (_, ty) = walked.paths.iter().find(|(s, _)| *s == span)?;
-    let (_, params, variants) = declared(ty)?;
-    let variant = variants.iter().find(|v| v.name == name)?;
-    let (title, line) = if ml {
-        use crate::frontend::ml::display::{constructor_text, type_head};
-        (constructor_text(variant, params), format!("A constructor of `{}`.", type_head(ty, params)))
-    } else {
-        let (sig, built) = crate::printer::variant_signature(ty, params, variant);
-        (sig, format!("A variant of `{built}`."))
-    };
+    let (title, line) = library_variant(program.language, declared(ty)?, name)?;
     Some(HoverAnswer { title, lines: vec![line, "standard library".to_string()], span })
+}
+
+/// A library type's head and a line per variant, as hover writes a program's own.
+pub(crate) fn library_type_head(language: Language, t: &crate::library::Type) -> Option<(String, Vec<String>)> {
+    let Stmt::SumType { name, type_params, variants, .. } = &t.stmt else { return None };
+    Some(if language == Language::Ml {
+        // As `record_ml_type` writes a program's own: `type 'a option` over `| Some of 'a`.
+        use crate::frontend::ml::display::{constructor_text, type_head};
+        let lines = variants.iter().map(|v| format!("| {}", constructor_text(v, type_params))).collect();
+        (format!("type {}", type_head(name, type_params)), lines)
+    } else {
+        crate::printer::sum_head(name, type_params, variants)
+    })
+}
+
+/// The signature of variant `name` of a library type, and the line naming its type.
+pub(crate) fn library_variant(language: Language, t: &crate::library::Type, name: &str) -> Option<(String, String)> {
+    let Stmt::SumType { name: ty, type_params, variants, .. } = &t.stmt else { return None };
+    let variant = variants.iter().find(|v| v.name == name)?;
+    Some(if language == Language::Ml {
+        use crate::frontend::ml::display::{constructor_text, type_head};
+        (constructor_text(variant, type_params), format!("A constructor of `{}`.", type_head(ty, type_params)))
+    } else {
+        let (sig, built) = crate::printer::variant_signature(ty, type_params, variant);
+        (sig, format!("A variant of `{built}`."))
+    })
 }
 
 /// A `fn`'s head as its language writes it, `fn id<T>(x: T) -> T` or `let rec add`, and how many
 /// parameters it takes as written.
-fn fn_head(language: Language, stmt: &Stmt, enums: &std::collections::HashSet<String>) -> Option<(String, usize)> {
+fn fn_head(language: Language, stmt: &Stmt, enums: &HashSet<String>) -> Option<(String, usize)> {
     let Stmt::Fn { name, params, body, type_params, ret, starts_run, .. } = stmt else { return None };
     if language == Language::Ml {
         let keyword = if *starts_run { "let rec" } else { "and" };
@@ -572,7 +653,7 @@ fn pattern_literal(pattern: &Pattern, offset: usize, out: &mut Walked) {
 /// **THE LOOKUP IS `type_env`, NOT `BUILTIN_NAMES`.** One lookup answers both "is this a builtin" and
 /// "what is its type", and `prelude`'s own test holds `BUILTIN_NAMES` to exactly `type_env`'s names, so
 /// the two cannot disagree on which names are builtins.
-fn builtin(language: Language, name: &str) -> Option<(String, &'static str)> {
+pub(crate) fn builtin(language: Language, name: &str) -> Option<(String, &'static str)> {
     let scheme = crate::prelude::type_env().into_iter().find(|(n, _)| n == name).map(|(_, s)| s)?;
     // Authored, because a type cannot say any of it. The `fault` halves are `interp`'s behaviour,
     // which the signatures above give no hint of.
@@ -590,11 +671,7 @@ fn builtin(language: Language, name: &str) -> Option<(String, &'static str)> {
         "nat" => "Converts an integer to a natural number. Faults on a negative one.",
         _ => return None,
     };
-    let signature = match language {
-        Language::C => crate::frontend::c::builtin_head(name, &scheme.ty),
-        Language::Redextape | Language::Ml => format!("{name} : {}", language.type_text(&scheme.ty)),
-    };
-    Some((signature, description))
+    Some((signature(language, name, &scheme.ty), description))
 }
 
 /// The library methods a call of `name` at `call` may reach: the one so spelled, the one of the
@@ -617,6 +694,29 @@ fn library_methods<'t>(
     if picked.is_empty() { all } else { picked }
 }
 
+/// The title and doc lines of the library methods `methods`, which share the name `name`: one row a type,
+/// `List::map : …`, or `None` when there is none. A single method's doc line stands alone.
+pub(crate) fn methods_text(
+    language: Language,
+    name: &str,
+    methods: &[&crate::library::Function],
+) -> Option<(String, Vec<String>)> {
+    let rows: Vec<_> = methods.iter().filter_map(|m| m.receiver().map(|r| (r, *m))).collect();
+    if rows.is_empty() {
+        return None;
+    }
+    let title = rows
+        .iter()
+        .map(|(r, m)| format!("{}::{name} : {}", r.name(), language.type_text(&m.scheme.ty)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let docs = match rows.as_slice() {
+        [(_, method)] => vec![method.doc.clone()],
+        rows => rows.iter().map(|(r, m)| format!("{}::{name}: {}", r.name(), m.doc)).collect(),
+    };
+    Some((title, docs))
+}
+
 /// Hover for the `.rxt` source form.
 ///
 /// `nav` is the caller's already-built `NameIndex` for `src` — `binder::nav_rxt(src)`, or `None`
@@ -634,17 +734,22 @@ pub fn rxt(src: &str, offset: usize, nav: Option<&NameIndex>) -> Option<HoverAns
 fn library_function(language: Language, program: &Program, name: &str, span: Span) -> Option<HoverAnswer> {
     let function = crate::library::of(language, program.curried).named(name)?;
     Some(HoverAnswer {
-        title: match language {
-            Language::C => crate::frontend::c::builtin_head(name, &function.scheme.ty),
-            Language::Redextape | Language::Ml => format!("{name} : {}", language.type_text(&function.scheme.ty)),
-        },
+        title: signature(language, name, &function.scheme.ty),
         lines: vec![function.doc.clone(), "standard library".to_string()],
         span,
     })
 }
 
+/// A builtin's or library function's name and type: `head : (List<t0>) -> t0`, or as C declares one.
+pub(crate) fn signature(language: Language, name: &str, ty: &Ty) -> String {
+    match language {
+        Language::C => crate::frontend::c::builtin_head(name, ty),
+        Language::Redextape | Language::Ml => format!("{name} : {}", language.type_text(ty)),
+    }
+}
+
 /// `fst` or `snd` at `span`, typed as `typeck` types it where nothing binds the name.
-fn pair_part(language: Language, name: &str, span: Span) -> Option<HoverAnswer> {
+pub(crate) fn pair_part(language: Language, name: &str, span: Span) -> Option<HoverAnswer> {
     let first = crate::typeck::pair_part(name)?;
     let part = Ty::Var(u32::from(!first));
     let ty = Ty::Fun(vec![Ty::Tuple(vec![Ty::Var(0), Ty::Var(1)])], Box::new(part));
@@ -782,24 +887,9 @@ fn answer<'t>(
     if nav.definition_of(i).is_none()
         && let Some(&(_, call)) = walked.methods.iter().find(|(name_span, _)| *name_span == span)
     {
+        // A name several types share, on a receiver whose type is not known here, shows every row it may be.
         let methods = library_methods(language, program, types, &name, call);
-        if let [method] = methods.as_slice()
-            && let Some(receiver) = method.receiver()
-        {
-            return Some(HoverAnswer {
-                title: format!("{}::{name} : {}", receiver.name(), language.type_text(&method.scheme.ty)),
-                lines: vec![method.doc.clone(), "standard library".to_string()],
-                span,
-            });
-        }
-        // A name several types share, on a receiver whose type is not known here: every row it may be.
-        if !methods.is_empty() {
-            let rows = || methods.iter().filter_map(|m| m.receiver().map(|r| (r, *m)));
-            let title = rows()
-                .map(|(r, m)| format!("{}::{name} : {}", r.name(), language.type_text(&m.scheme.ty)))
-                .collect::<Vec<_>>()
-                .join("\n");
-            let mut lines: Vec<String> = rows().map(|(r, m)| format!("{}::{name}: {}", r.name(), m.doc)).collect();
+        if let Some((title, mut lines)) = methods_text(language, &name, &methods) {
             lines.push("standard library".to_string());
             return Some(HoverAnswer { title, lines, span });
         }
@@ -833,23 +923,8 @@ fn answer<'t>(
         let name = if language == Language::Ml { src.get(definition.span.start..definition.span.end)? } else { &name };
         return Some(HoverAnswer { title: format!("type parameter {name}"), lines: Vec::new(), span });
     }
-    // An `enum` or one of its variants, from the declaration or any path or type that names it.
-    if let Some((_, title, lines)) = walked.sums.iter().find(|(s, _, _)| *s == definition.span) {
-        return Some(HoverAnswer { title: title.clone(), lines: lines.clone(), span });
-    }
-    // A type shows its head and its fields, a field its own line, each found by its definition's span.
-    if let Some((_, head, lines)) = walked.records.iter().find(|(s, _, _)| *s == definition.span) {
-        return Some(HoverAnswer { title: head.clone(), lines: lines.clone(), span });
-    }
-    if let Some((_, line, lines)) = walked.fields.iter().find(|(s, _, _)| *s == definition.span) {
-        return Some(HoverAnswer { title: line.clone(), lines: lines.clone(), span });
-    }
-    let (_, head, arity) = walked.fns.iter().find(|(s, _, _)| *s == definition.span)?;
-    Some(HoverAnswer {
-        title: head.clone(),
-        lines: vec![format!("{arity} parameter{}", if *arity == 1 { "" } else { "s" })],
-        span,
-    })
+    let (title, lines) = walked.declared(definition.span)?;
+    Some(HoverAnswer { title: title.to_string(), lines, span })
 }
 
 /// Hover for the `.tm` text form.

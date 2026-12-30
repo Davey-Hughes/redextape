@@ -439,6 +439,13 @@ fn one_char_kind(c: u8) -> Option<TokenKind> {
     })
 }
 
+/// Every word `keyword_kind` reads as a keyword, in its order, for completion to offer: a `match` cannot be
+/// listed, so a test in `complete` holds the two together.
+pub(crate) const KEYWORDS: &[&str] = &[
+    "fn", "let", "mut", "if", "else", "while", "loop", "true", "false", "for", "in", "break", "continue", "return",
+    "match", "panic", "assert", "enum", "struct",
+];
+
 pub(crate) fn keyword_kind(text: &str) -> Option<TokenKind> {
     Some(match text {
         "fn" => TokenKind::Fn,

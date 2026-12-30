@@ -132,6 +132,13 @@ const UNSUPPORTED: &[&str] = &[
     "while",
 ];
 
+/// Every word `keyword` reads, in its order, for completion to offer: a `match` cannot be listed, so a
+/// test in `complete` holds the two together. `UNSUPPORTED`'s are left out, as each is an error.
+pub(crate) const KEYWORDS: &[&str] = &[
+    "let", "rec", "and", "in", "fun", "if", "then", "else", "match", "with", "when", "true", "false", "not", "type",
+    "of", "function", "mod", "as",
+];
+
 fn keyword(word: &str) -> Option<Keyword> {
     Some(match word {
         "let" => Keyword::Let,

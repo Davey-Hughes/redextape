@@ -117,6 +117,15 @@ pub enum TypedSite {
     /// The resolved bound type (`Int` or `Nat`) of an `Expr::Range` or `Stmt::For`, at its own span.
     /// `desugar` reads it to pick `$range_int`/`$range_inclusive_int` and signed loop ops vs unsigned.
     Range,
+    /// The receiver type of a field or method that was not found, where `Field` or `Receiver` would have
+    /// stood: a field access's or a whole call's span, or a field's name span in an assignment's path. Only
+    /// `complete` reads it. A variable here is a type nothing in the program settles; a declared type
+    /// parameter, which has no field or method, is recorded as `Unit`, which has none either, also where it is a
+    /// list's item.
+    Missing,
+    /// Beside a `Missing`, the other types its receiver could have been, as a tuple: none, unless its own is only
+    /// what the checker makes of one nothing settled, as an `Int` is of any number. Only `complete` reads it.
+    Others,
 }
 
 /// The resolved type at each typed site of a program, for `desugar` to read what lowering a node needs.
@@ -127,6 +136,13 @@ pub type NodeTypes = HashMap<(Span, TypedSite), Ty>;
 #[must_use]
 pub fn node_types(program: &Program) -> NodeTypes {
     infer_program(program).node_types
+}
+
+/// The library types `program` declares at its top level with another shape (`Decls::mismatched`): a use of a
+/// library function whose type mentions one is refused, so completion does not offer it.
+#[must_use]
+pub(crate) fn reshaped_library_types(program: &Program) -> BTreeSet<String> {
+    declare(program).0.mismatched
 }
 
 /// `node_types`, with the types the program declares from the same inference run: what `desugar` reads to
@@ -430,8 +446,9 @@ fn declare_stmts<'s>(
         let result = Ty::Named(name.clone(), (0u32..).zip(&params).map(|(i, _)| Ty::Var(i)).collect());
         let mut sum: Vec<(String, Vec<Ty>)> = Vec::new();
         let mut ctors: Vec<(String, Scheme)> = Vec::new();
+        let mut names: HashSet<&str> = HashSet::new();
         for v in variants {
-            if sum.iter().any(|(n, _)| *n == v.name) {
+            if !names.insert(&v.name) {
                 inf.error(v.span, format!("`{}` is declared twice in `{name}`", v.name));
                 continue;
             }
@@ -632,7 +649,7 @@ struct OrdinaryInstances {
 
 /// Whether `ty` mentions the declared type `name`. Types match by name, so a program's own type of a
 /// library type's name is the one a library scheme mentions.
-fn mentions(ty: &Ty, name: &str) -> bool {
+pub(crate) fn mentions(ty: &Ty, name: &str) -> bool {
     let mut work = vec![ty];
     while let Some(ty) = work.pop() {
         match ty {
@@ -719,6 +736,19 @@ struct RecursiveParam {
     component: u32,
     // A class can include one parameter from each member, never two of the same member.
     owners: HashSet<usize>,
+}
+
+/// What an open variable can still be, the least first, so that of two uses the lesser says it. `Mapped` is of a
+/// variable `map` made a list, which could have been an `Option`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum OpenTo {
+    Number,
+    /// What `+` and `sort` take: a number or a `String`.
+    Added,
+    /// What `<` and `contains` take: a number, a `String` or a `Char`.
+    Ordered,
+    Mapped,
+    Any,
 }
 
 #[derive(Clone, Copy)]
@@ -857,6 +887,13 @@ struct Infer<'a> {
     /// Flexible type variables constrained to be either `Ty::Int` or `Ty::Nat`.
     /// Never rigid, never quantified in `Scheme::vars`.
     int_vars: HashSet<u32>,
+    /// What the uses of an open variable leave it, where `int_vars` does not say it.
+    narrowed: HashMap<u32, OpenTo>,
+    /// The variables in each `Missing` site's receiver that were numbers already where the site was noted.
+    numbers_at: HashMap<Span, HashSet<u32>>,
+    /// The variables the checker chose a type for only because nothing had settled them, and what else each could
+    /// have been. A receiver that is one was open where it was written (`resolve_missing`).
+    defaulted: HashMap<u32, OpenTo>,
     /// Type variables that are open only because a `?`, a call or a name was refused, with what was made of them: a
     /// lookup that needs a known type adds no error on one. Empty in a program with no such refusal.
     quiet: HashSet<u32>,
@@ -1038,6 +1075,9 @@ impl<'a> Infer<'a> {
             diags: Vec::new(),
             depth: 0,
             int_vars: HashSet::new(),
+            narrowed: HashMap::new(),
+            numbers_at: HashMap::new(),
+            defaulted: HashMap::new(),
             quiet: HashSet::new(),
             operand_pending: Vec::new(),
             literal_pending: Vec::new(),
@@ -1089,7 +1129,7 @@ impl<'a> Infer<'a> {
             .filter(|v| !self.is_rigid(*v) && matches!(self.resolve(&Ty::Var(*v)), Ty::Var(w) if w == *v))
             .collect();
         for v in open_ints {
-            self.bind(v, Ty::Int);
+            self.default_to_int(v);
         }
         self.settle_operand_sites();
         self.settle_method_sites();
@@ -1164,6 +1204,7 @@ impl<'a> Infer<'a> {
         let mut types: Vec<_> = self.node_types.drain().collect();
         types.sort_unstable_by_key(|((span, _), _)| (span.start, span.end));
         let mut left = MAX_FIELD_TYPE_WORK;
+        let mut missing = Vec::new();
         for ((span, site), ty) in types {
             let ty = if site == TypedSite::Field {
                 if !reserve_field_work(&ty, TypeVars::Inferred(&self.subst), &mut left) {
@@ -1171,6 +1212,9 @@ impl<'a> Infer<'a> {
                     continue;
                 }
                 self.clone_resolved(&ty)
+            } else if site == TypedSite::Missing {
+                missing.push((span, ty));
+                continue;
             } else if site == TypedSite::Value {
                 self.settle_unconstrained(span, &ty)
             } else {
@@ -1178,6 +1222,61 @@ impl<'a> Infer<'a> {
             };
             self.node_types.insert((span, site), ty);
         }
+        self.resolve_missing(missing);
+    }
+
+    /// Record each `Missing` site's receiver as it was before any default: the checker makes an untyped parameter an
+    /// `Int` where its `fn` ends, or a list where `map` is called on it, and the call being written stands before that.
+    /// The defaults are taken out of `subst` for this alone and put back, so nothing read later differs, and no
+    /// diagnostic comes of it.
+    fn resolve_missing(&mut self, missing: Vec<(Span, Ty)>) {
+        if missing.is_empty() {
+            return;
+        }
+        let defaults: HashMap<u32, Ty> =
+            self.defaulted.keys().filter_map(|v| Some((*v, self.subst.remove(v)?))).collect();
+        // The error is already reported, so a type too large to build is dropped.
+        let mut left = MAX_FIELD_TYPE_WORK;
+        for (span, ty) in missing {
+            if !reserve_field_work(&ty, TypeVars::Inferred(&self.subst), &mut left) {
+                continue;
+            }
+            let ty = self.clone_resolved(&ty);
+            // A number here may have been bound to another variable since, which is then the one in `ty`.
+            let mut numbers = Vec::new();
+            for v in self.numbers_at.get(&span).into_iter().flatten() {
+                vars_in(&self.clone_resolved(&Ty::Var(*v)), &mut numbers);
+            }
+            let open_to = |v: &u32| {
+                let to = *self.defaulted.get(v)?;
+                Some(if numbers.contains(v) { OpenTo::Number } else { to })
+            };
+            let (ty, others) = match (&ty, if let Ty::Var(v) = &ty { open_to(v) } else { None }) {
+                (_, Some(OpenTo::Number)) => (Ty::Int, vec![Ty::Nat]),
+                (_, Some(OpenTo::Added)) => (Ty::Int, vec![Ty::Nat, Ty::String]),
+                (_, Some(OpenTo::Ordered)) => (Ty::Int, vec![Ty::Nat, Ty::String, Ty::Char]),
+                (Ty::Var(v), Some(OpenTo::Mapped)) => {
+                    let Some(Ty::List(item)) = defaults.get(v) else { continue };
+                    if !reserve_field_work(item, TypeVars::Inferred(&self.subst), &mut left) {
+                        continue;
+                    }
+                    let item = self.clone_resolved(item);
+                    (Ty::List(Box::new(item.clone())), vec![Ty::Named(OPTION.to_string(), vec![item])])
+                }
+                _ => (ty, Vec::new()),
+            };
+            let closed = |ty: &Ty| {
+                let mut vars = Vec::new();
+                vars_in(ty, &mut vars);
+                let number = |v| (open_to(&v) == Some(OpenTo::Number)).then_some((v, Ty::Int));
+                let known = |v| if self.is_rigid(v) { Some((v, Ty::Unit)) } else { number(v) };
+                subst_vars(ty, &vars.into_iter().filter_map(known).collect())
+            };
+            let (ty, others) = (closed(&ty), closed(&Ty::Tuple(others)));
+            self.node_types.insert((span, TypedSite::Missing), ty);
+            self.node_types.insert((span, TypedSite::Others), others);
+        }
+        self.subst.extend(defaults);
     }
 
     /// Number the function or closure body about to be checked, and return the one around it.
@@ -1382,6 +1481,9 @@ impl<'a> Infer<'a> {
     }
 
     fn bind(&mut self, v: u32, ty: Ty) {
+        if let Ty::Var(w) = &ty {
+            self.leave_open(*w, self.open_to(v));
+        }
         // Keep `{integer}` on the representative variable if a caller binds an `int_var` to another var.
         if self.int_vars.remove(&v)
             && let Ty::Var(w) = &ty
@@ -1429,6 +1531,26 @@ impl<'a> Infer<'a> {
         }
         self.subst.insert(v, ty);
         self.bound.push(v);
+    }
+
+    /// Make `v`, which nothing settled, an `Int`.
+    fn default_to_int(&mut self, v: u32) {
+        self.defaulted.insert(v, self.open_to(v));
+        self.bind(v, Ty::Int);
+    }
+
+    /// What the uses of the open variable `v` leave it.
+    fn open_to(&self, v: u32) -> OpenTo {
+        let number = if self.int_vars.contains(&v) { OpenTo::Number } else { OpenTo::Any };
+        self.narrowed.get(&v).copied().unwrap_or(number)
+    }
+
+    /// Note a use of `v` that takes `to` alone. Only `resolve_missing` reads it, so it changes no type.
+    fn leave_open(&mut self, v: u32, to: OpenTo) {
+        let least = self.open_to(v).min(to);
+        if least != OpenTo::Any {
+            self.narrowed.insert(v, least);
+        }
     }
 
     fn align_recursive_params(&mut self, a: u32, b: u32) -> bool {
@@ -1816,7 +1938,7 @@ impl<'a> Infer<'a> {
             let constrained = site_vars.contains(&v) || self.int_vars.contains(&v);
             if constrained && !self.is_rigid(v) {
                 if matches!(eq_default, EqDefault::Int) {
-                    self.bind(v, Ty::Int);
+                    self.default_to_int(v);
                 }
             } else if !self.unit_tails.contains_key(&v) {
                 vars.push(v);
@@ -1851,7 +1973,7 @@ impl<'a> Infer<'a> {
             self.free_vars(&site.ty, &mut vs);
             vs.retain(|v| !self.is_rigid(*v));
             for v in vs {
-                self.bind(v, Ty::Int);
+                self.default_to_int(v);
             }
         }
         for site in &pending {
@@ -2685,8 +2807,9 @@ impl<'a> Infer<'a> {
 
     fn record_fields(&mut self, scope: &[(String, Ty)], fields: &[Param]) -> Vec<(String, Ty)> {
         let mut record = Vec::with_capacity(fields.len());
+        let mut names: HashSet<&str> = HashSet::new();
         for field in fields {
-            if record.iter().any(|(n, _)| n == &field.name) {
+            if !names.insert(&field.name) {
                 self.error(field.span, format!("field `{}` is declared twice", field.name));
                 continue;
             }
@@ -2713,7 +2836,10 @@ impl<'a> Infer<'a> {
         }
         let recv = self.resolve(recv);
         match &recv {
-            recv if self.is_quiet(recv) => return Some(self.fresh_quiet()),
+            quiet if self.is_quiet(quiet) => {
+                self.note_missing(site, &recv);
+                return Some(self.fresh_quiet());
+            }
             Ty::Var(v) if !self.is_rigid(*v) && self.language == Language::Ml => {
                 return self.field_owner_type(&recv, name, at, site);
             }
@@ -2721,6 +2847,7 @@ impl<'a> Infer<'a> {
                 let msg =
                     format!("the type of this value must be known here to read field `{name}`; add a type annotation");
                 self.error(at, msg);
+                self.note_missing(site, &recv);
                 return None;
             }
             Ty::Named(n, args) => {
@@ -2743,7 +2870,28 @@ impl<'a> Infer<'a> {
                 self.error(at, msg);
             }
         }
+        self.note_missing(site, &recv);
         None
+    }
+
+    /// Record `recv` as the receiver at `site` of a field or method that was not found, or that is not looked up
+    /// since a refusal left `recv` open. It is resolved with the other sites once inference ends, so that a later use
+    /// of the receiver still types it.
+    fn note_missing(&mut self, site: Span, recv: &Ty) {
+        // What the checker chose above this place for the receiver holds here, and so does a number it chose for a
+        // part of it. The numbers are kept for this site alone, as at one above the choice the variable is still open.
+        let recv = Self::trial_head(recv, TypeVars::Inferred(&self.subst)).clone();
+        let mut numbers = HashSet::new();
+        // Not `free_vars`, which reports a type too large to walk. `resolve_missing` drops one.
+        if reserve_field_work(&recv, TypeVars::Inferred(&self.subst), &mut { MAX_INSTANTIATION_WORK }) {
+            self.walk_free_vars(&recv, &mut |v| {
+                if self.int_vars.contains(&v) {
+                    numbers.insert(v);
+                }
+            });
+        }
+        self.numbers_at.insert(site, numbers);
+        self.node_types.insert((site, TypedSite::Missing), recv);
     }
 
     /// The type of field `name` read from `recv`, an open receiver in rxML: the one record type declared
@@ -2759,6 +2907,7 @@ impl<'a> Infer<'a> {
         });
         let Some((owner, arity, field)) = owner else {
             self.error(at, format!("unbound record field `{name}`"));
+            self.note_missing(site, recv);
             return None;
         };
         let args: Vec<Ty> = (0..arity).map(|_| self.fresh()).collect();
@@ -3105,6 +3254,7 @@ impl<'a> Infer<'a> {
         }
         if first.is_none() {
             self.error(span, format!("unbound variable `{name}`"));
+            self.note_missing(span, recv_ty);
             return None;
         }
         let recv_ty = self.resolve(recv_ty);
@@ -3112,7 +3262,12 @@ impl<'a> Infer<'a> {
             return Some(f);
         }
         // Picked at once, not deferred: a waiting call would hold its open types back from `generalize`.
-        if name == "map" && matches!(recv_ty, Ty::Var(v) if !self.is_rigid(v) && !self.int_vars.contains(&v)) {
+        if let Ty::Var(v) = recv_ty
+            && name == "map"
+            && !self.is_rigid(v)
+            && !self.int_vars.contains(&v)
+        {
+            self.defaulted.insert(v, OpenTo::Mapped);
             return library.method_of(library::Receiver::List, name);
         }
         let msg = match recv_ty {
@@ -3412,6 +3567,16 @@ impl<'a> Infer<'a> {
                 && !self.is_rigid(*v)
             {
                 self.int_vars.insert(*v);
+            }
+            if let Ty::Var(v) = &u {
+                let to = if ordering {
+                    OpenTo::Ordered
+                } else if promote {
+                    OpenTo::Number
+                } else {
+                    OpenTo::Added
+                };
+                self.leave_open(*v, to);
             }
             self.push_operand_site(OperandSite {
                 span: site,
@@ -3976,6 +4141,7 @@ impl<'a> Infer<'a> {
         }
         // `sort` takes strings too, so items open only for a refusal are not held to be numbers.
         if name != "sort" || !self.quiet.contains(&elem_var) {
+            self.leave_open(elem_var, if name == "sort" { OpenTo::Added } else { OpenTo::Number });
             self.int_vars.insert(elem_var);
             self.method_pending.push(MethodSite { span, recv: recv_ty.clone(), elem_var, free: Free::default() });
         }
@@ -4050,6 +4216,8 @@ impl<'a> Infer<'a> {
             if name == "contains" && self.quiet.contains(&v) {
                 return Some(Ty::Bool);
             }
+            // It takes a `Char` and a `String` as well, which a use written before this one can still make it.
+            self.leave_open(v, if name == "contains" { OpenTo::Ordered } else { OpenTo::Number });
             self.int_vars.insert(v);
         } else if self.library_method(recv_ty, name, span).is_none() {
             // Reading the argument settled the receiver.
@@ -4079,6 +4247,7 @@ impl<'a> Infer<'a> {
                 if let Ty::Var(v) = &u
                     && !self.is_rigid(*v)
                 {
+                    self.leave_open(*v, OpenTo::Number);
                     self.int_vars.insert(*v);
                 }
                 u

@@ -136,6 +136,32 @@ impl Language {
         }
     }
 
+    /// What renames a name in this form, or `None` for a form with no index: `.rxlambda`. `options` are
+    /// `diagnostics_with`'s, so that a rename is held to the errors the editor shows.
+    #[must_use]
+    pub fn rename_form(self, options: redextape_core::language::Options) -> Option<redextape_core::rename::Form> {
+        use redextape_core::rename::Form;
+        match self {
+            Language::Source(l) => Some(Form::Source(l, options)),
+            Language::Tm => Some(Form::Tm),
+            Language::Rxm => Some(Form::Rxm),
+            Language::Lambda => None,
+        }
+    }
+
+    /// What can be written at `offset`, best first, or `None` where nothing is offered.
+    ///
+    /// Core answers for the source forms and leaves the other three out. It takes no index, unlike
+    /// `hover`: `Document::nav`'s is of the text as it stands, and a half-written program is completed
+    /// from a text of its own.
+    #[must_use]
+    pub fn complete(self, src: &str, offset: usize) -> Option<Vec<redextape_core::complete::Item>> {
+        match self {
+            Language::Source(l) => redextape_core::complete::source(l, src, offset),
+            Language::Tm | Language::Rxm | Language::Lambda => None,
+        }
+    }
+
     /// The name-span index for this form, or `None` for a form that has none.
     ///
     /// **`None` IS NOT AN EMPTY INDEX.** An empty index says "this document contains no names",

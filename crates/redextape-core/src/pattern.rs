@@ -142,8 +142,9 @@ impl Sums {
             declared.insert(name);
             if let Some(fields) = fields {
                 let mut sig = RecordSig { name: name.clone(), fields: Vec::new() };
+                let mut names: HashSet<&str> = HashSet::new();
                 for f in fields {
-                    if !sig.fields.contains(&f.name) {
+                    if names.insert(&f.name) {
                         sig.fields.push(f.name.clone());
                     }
                 }
@@ -151,8 +152,9 @@ impl Sums {
             }
             let Some(variants) = variants else { continue };
             let mut sig = SumSig { name: name.clone(), variants: Vec::new() };
+            let mut names: HashSet<&str> = HashSet::new();
             for v in variants {
-                if !sig.variants.iter().any(|(n, _)| *n == v.name) {
+                if names.insert(&v.name) {
                     sig.variants.push((v.name.clone(), v.fields.len()));
                 }
             }

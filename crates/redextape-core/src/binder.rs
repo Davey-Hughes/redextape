@@ -81,14 +81,17 @@ enum Work<'a> {
 struct Binder<'a> {
     chain: Vec<Scope<'a>>,
     events: Vec<Ev<'a>>,
-    enums: HashMap<&'a str, EnumNames<'a>>,
-    /// Each declared `struct`'s definition event, by name, and each of its fields', by record and field
-    /// name: a field is found through its record's type, not through any scope.
-    records: HashMap<&'a str, usize>,
+    /// Each declared type's definition event, by name: what a path, a struct literal or a struct pattern
+    /// names, through no scope. The checker refuses one of the wrong kind there, such as an `enum` written as
+    /// a struct pattern, and the name still leads to its declaration.
+    declared: HashMap<&'a str, usize>,
+    /// Every name a type parameter has had so far (`resolve_type`).
+    type_param_names: HashSet<&'a str>,
+    /// Each declared `enum`'s variants, with their definition events.
+    enums: HashMap<&'a str, HashMap<&'a str, usize>>,
+    /// Each declared `struct`'s fields' definition events, by record and field name: a field is found through
+    /// its record's type, not through any scope.
     fields: HashMap<(&'a str, &'a str), usize>,
-    /// Each type alias's definition event, by name. The checker refuses a value built or matched through one,
-    /// and the name written there still leads to the alias.
-    aliases: HashMap<&'a str, usize>,
     /// The checker's record type at each field read and path segment (`TypedSite::Field`), inferred on the
     /// recovered tree, and only for a program that declares a `struct`: no other has a field to find.
     types: NodeTypes,
@@ -99,11 +102,17 @@ struct Binder<'a> {
     /// The library types the program sees (`library::types_for`): an annotation naming one that nothing
     /// in scope binds is an unresolved mention, as a path through it is.
     library_types: HashSet<&'static str>,
-}
-
-struct EnumNames<'a> {
-    def: usize,
-    variants: Vec<(&'a str, usize)>,
+    /// The type names the language itself has, which no file declares.
+    built_in_types: HashSet<&'static str>,
+    /// Every record field written as its name alone, a label and a variable at one span: the index holds the
+    /// variable, and `rename` writes the label out.
+    shorthands: Vec<Span>,
+    /// `Reading`'s lists of names that the index leaves out.
+    unknown: Vec<Span>,
+    refused: Vec<Span>,
+    /// The name completion put in the source (`cursor`), and where the walk first met it.
+    wanted: Option<&'a str>,
+    met: Option<(Place, usize)>,
 }
 
 /// Every name written in one `.rxt` document, each reference pointed at the binding it resolves
@@ -123,11 +132,87 @@ pub fn nav_rxt(src: &str) -> Option<NameIndex> {
 /// `parse_for_nav`'s answer for redextape. `None` when the parser cannot recover a tree.
 #[must_use]
 pub fn nav(language: Language, src: &str) -> Option<NameIndex> {
+    read(language, src).map(|reading| reading.index)
+}
+
+/// What `rename` reads of a text: its names, and what the index cannot say of them.
+#[derive(Default)]
+pub(crate) struct Reading {
+    pub index: NameIndex,
+    /// Every shorthand field a literal or a pattern writes, in source order.
+    pub shorthands: Vec<Span>,
+    /// Each written name of a type that neither the file nor the language declares, and each label and each name read or
+    /// stored after a `.` that no declared field answers.
+    pub unknown: Vec<Span>,
+    /// The name of each type declaration that is refused, for its place or for a name already taken, and its
+    /// variants' names, and each variant or field that repeats one of its own declaration: written as definitions,
+    /// they define nothing.
+    pub refused: Vec<Span>,
+}
+
+/// `nav`, with the rest of a `Reading`.
+pub(crate) fn read(language: Language, src: &str) -> Option<Reading> {
     let (program, _diags) = language.parse(src, ParseFor::Nav);
     let program = program?;
     let mut b = Binder::default();
     b.walk(&program);
-    Some(b.finish())
+    let mut shorthands = std::mem::take(&mut b.shorthands);
+    shorthands.sort_by_key(|s| s.start);
+    Some(Reading {
+        shorthands,
+        unknown: std::mem::take(&mut b.unknown),
+        refused: std::mem::take(&mut b.refused),
+        index: b.finish(),
+    })
+}
+
+/// Where completion's placeholder stands in a tree (`cursor`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// A name an expression reads, calls or stores into, or the type a struct literal starts with.
+    Name,
+    /// The type an expression's path starts with.
+    Path,
+    /// The variant of a path through the type `ty`, in an expression or a pattern.
+    Variant { ty: String },
+    /// A function of the rxML library module named.
+    Module(String),
+    /// A field read, or a method: `typeck` records its receiver's type at `site` (`TypedSite::Missing`).
+    Member { site: Span },
+    /// A member an assignment stores into, where no method can stand; `site` as in `Member`.
+    Stored { site: Span },
+    /// A name being declared, a label or a written type, which completion leaves alone.
+    Other,
+}
+
+/// A value in scope at the placeholder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Bound {
+    pub name: String,
+    /// The span of its definition's name, as `NameIndex` stores it.
+    pub span: Span,
+    pub kind: DefKind,
+}
+
+/// Where the name `wanted`, which `program` writes once, stands in it, and the values in scope there as
+/// `resolve` finds them: innermost first, and no name another hides. `None` when the tree does not hold it.
+pub(crate) fn cursor(program: &Program, wanted: &str) -> Option<(Place, Vec<Bound>)> {
+    let mut b = Binder { wanted: Some(wanted), ..Binder::default() };
+    b.walk(program);
+    let (place, scope) = b.met.take()?;
+    let mut seen = HashSet::new();
+    let mut values = Vec::new();
+    let mut cur = scope;
+    while let Some(&(parent, name, ev, ns)) = b.chain.get(cur) {
+        if ns == Ns::Value
+            && seen.insert(name)
+            && let Some(Ev::Def { span, kind, .. }) = b.events.get(ev)
+        {
+            values.push(Bound { name: name.to_string(), span: *span, kind: *kind });
+        }
+        cur = parent;
+    }
+    Some((place, values))
 }
 
 /// The name span of every binding an assignment in `program` resolves to: what a front-end with no
@@ -156,6 +241,14 @@ pub(crate) fn binds_value(program: &Program, name: &str) -> bool {
 }
 
 impl<'a> Binder<'a> {
+    /// Note that `name` stands at `place` in `scope`, when it is completion's placeholder. The first place
+    /// stands: a shorthand label is met as a label before it is met as the variable it reads.
+    fn meet(&mut self, name: &str, scope: usize, place: impl FnOnce() -> Place) {
+        if self.wanted == Some(name) && self.met.is_none() {
+            self.met = Some((place(), scope));
+        }
+    }
+
     /// Introduce `name`, and answer the scope that has it. Emits the definition event here, so a
     /// binding and the occurrence that records it cannot get out of step.
     fn bind(&mut self, scope: usize, name: &'a str, span: Span, kind: DefKind, extent: Option<Span>) -> usize {
@@ -169,6 +262,7 @@ impl<'a> Binder<'a> {
         } else {
             Ns::Value
         };
+        self.meet(name, scope, || Place::Other);
         let ev = self.events.len();
         self.events.push(Ev::Def { name, span, kind, extent });
         self.chain.push((scope, name, ev, ns));
@@ -204,8 +298,24 @@ impl<'a> Binder<'a> {
         None
     }
 
+    /// The event that defines the type `name` at `scope`. Every declared type is on the root's chain before
+    /// anything is walked, so only a name that some type parameter has can mean another, and the chain, as long
+    /// as the file has declarations, is walked for no other.
+    fn resolve_type(&self, scope: usize, name: &str) -> Option<usize> {
+        if self.type_param_names.contains(name) {
+            self.resolve(scope, name, Ns::Type)
+        } else {
+            self.declared.get(name).copied()
+        }
+    }
+
     /// Record a mention of a value, resolved against `scope` as it is written.
     fn note(&mut self, scope: usize, name: &'a str, span: Span) {
+        self.meet(name, scope, || Place::Name);
+        // rxML's `List.map` is one name, and no other language's holds a `.`.
+        if let Some((module, function)) = name.split_once('.') {
+            self.meet(function, scope, || Place::Module(module.to_string()));
+        }
         let def = self.resolve(scope, name, Ns::Value);
         self.events.push(Ev::Ref { name, span, def });
     }
@@ -270,6 +380,7 @@ impl<'a> Binder<'a> {
             // Resolve even invalid source the same way as the type checker: a duplicate cannot
             // replace its first declaration, and a built-in cannot acquire a definition.
             if !BUILTIN_TYPES.iter().any(|(name, _)| *name == p.name) && seen.insert(p.name.as_str()) {
+                self.type_param_names.insert(&p.name);
                 inner = self.bind(inner, p.name.as_str(), p.span, DefKind::TypeParam, None);
             }
         }
@@ -297,24 +408,25 @@ impl<'a> Binder<'a> {
                 }
                 _ => continue,
             };
-            if HEADER_TYPE_NAMES.contains(&name.as_str()) || self.resolve(cur, name, Ns::Type).is_some() {
+            if HEADER_TYPE_NAMES.contains(&name.as_str()) || self.declared.contains_key(name.as_str()) {
                 continue;
             }
             cur = self.bind(cur, name.as_str(), *name_span, kind, Some(*span));
-            let ty = self.chain[cur].2;
+            self.declared.insert(name, self.chain[cur].2);
             match stmt {
                 Stmt::SumType { variants, .. } => {
-                    let mut named: Vec<(&'a str, usize)> = Vec::new();
+                    let mut named: HashMap<&'a str, usize> = HashMap::new();
                     for Variant { name, span, .. } in variants {
-                        if named.iter().all(|(n, _)| n != name) {
-                            named.push((name.as_str(), self.events.len()));
+                        if let std::collections::hash_map::Entry::Vacant(entry) = named.entry(name) {
+                            entry.insert(self.events.len());
                             self.events.push(Ev::Def { name, span: *span, kind: DefKind::Variant, extent: None });
+                        } else {
+                            self.refused.push(*span);
                         }
                     }
-                    self.enums.insert(name, EnumNames { def: ty, variants: named });
+                    self.enums.insert(name, named);
                 }
                 Stmt::RecordType { fields, .. } => {
-                    self.records.insert(name, ty);
                     for field in fields {
                         let key = (name.as_str(), field.name.as_str());
                         if let std::collections::hash_map::Entry::Vacant(entry) = self.fields.entry(key) {
@@ -326,11 +438,10 @@ impl<'a> Binder<'a> {
                                 kind: DefKind::Field,
                                 extent: Some(extent),
                             });
+                        } else {
+                            self.refused.push(field.span);
                         }
                     }
-                }
-                Stmt::TypeAlias { .. } => {
-                    self.aliases.insert(name, ty);
                 }
                 _ => {}
             }
@@ -338,9 +449,40 @@ impl<'a> Binder<'a> {
         cur
     }
 
-    /// The definition of the type a struct literal or struct pattern names.
-    fn record_or_alias(&self, name: &str) -> Option<usize> {
-        self.records.get(name).or_else(|| self.aliases.get(name)).copied()
+    /// The type a struct literal or struct pattern names. One written at no width is no mention: rxML writes no
+    /// type there, and rxC's initializer takes the one its declaration wrote.
+    fn record_name(&mut self, name: &'a str, span: Span) {
+        if span.start == span.end {
+            return;
+        }
+        match self.declared.get(name).copied() {
+            Some(def) => self.events.push(Ev::Ref { name, span, def: Some(def) }),
+            None => self.unknown_type(name, span),
+        }
+    }
+
+    /// Note a written type name that nothing declares, unless the language has a type of that name.
+    fn unknown_type(&mut self, name: &str, span: Span) {
+        if !self.built_in_types.contains(name) && !self.library_types.contains(name) {
+            self.unknown.push(span);
+        }
+    }
+
+    /// Note a type declaration's names when `declare_types` made no definition of it.
+    fn refused_names(&mut self, stmt: &Stmt) {
+        let (name, span, variants) = match stmt {
+            Stmt::IntConsts { name: Some((name, span)), .. } => (name, *span, [].as_slice()),
+            Stmt::TypeAlias { name, name_span, .. } | Stmt::RecordType { name, name_span, .. } => {
+                (name, *name_span, [].as_slice())
+            }
+            Stmt::SumType { name, name_span, variants, .. } => (name, *name_span, variants.as_slice()),
+            _ => return,
+        };
+        let def = self.declared.get(name.as_str()).and_then(|&ev| self.events.get(ev));
+        if !matches!(def, Some(Ev::Def { span: own, .. }) if *own == span) {
+            self.refused.push(span);
+            self.refused.extend(variants.iter().map(|v| v.span));
+        }
     }
 
     /// An rxC `enum`: its tag, if it has one and the tag namespace has no such name yet, then each
@@ -353,9 +495,10 @@ impl<'a> Binder<'a> {
         span: Span,
     ) -> usize {
         if let Some((name, name_span)) = name
-            && self.resolve(cur, name, Ns::Type).is_none()
+            && !self.declared.contains_key(name.as_str())
         {
             cur = self.bind(cur, name.as_str(), *name_span, DefKind::IntConsts, Some(span));
+            self.declared.insert(name, self.chain[cur].2);
         }
         for item in items {
             if let std::collections::hash_map::Entry::Vacant(entry) = self.int_consts.entry(item.name.as_str()) {
@@ -379,13 +522,16 @@ impl<'a> Binder<'a> {
 
     /// Constructors name a declared enum even where a type parameter shadows it in annotations.
     fn path(&mut self, ty: &'a str, ty_span: Span, variant: &'a str, variant_span: Span) {
-        let declared = self.enums.get(ty);
+        // No scope: a path's type is found by name, and so are its variants. An expression has already met
+        // the type it starts with, so one met here starts a pattern.
+        self.meet(ty, ROOT, || Place::Other);
+        self.meet(variant, ROOT, || Place::Variant { ty: ty.to_string() });
         // An ML constructor writes no type: its type's span is empty, and names nothing to navigate.
         if ty_span.start != ty_span.end {
-            let def = declared.map(|e| e.def).or_else(|| self.aliases.get(ty).copied());
+            let def = self.declared.get(ty).copied();
             self.events.push(Ev::Ref { name: ty, span: ty_span, def });
         }
-        let target = declared.and_then(|e| e.variants.iter().find(|(n, _)| *n == variant)).map(|&(_, ev)| ev);
+        let target = self.enums.get(ty).and_then(|variants| variants.get(variant)).copied();
         self.events.push(Ev::Ref { name: variant, span: variant_span, def: target });
     }
 
@@ -403,17 +549,14 @@ impl<'a> Binder<'a> {
                 // are. A shorthand label is the name it binds, so it is that binding's definition and
                 // nothing else: one span holds one occurrence.
                 PatternKind::Record { name, name_span, fields, .. } => {
-                    // An rxML pattern writes no type, only its fields: a zero-width name mentions none.
-                    if name_span.start < name_span.end
-                        && let Some(def) = self.record_or_alias(name)
-                    {
-                        self.events.push(Ev::Ref { name, span: *name_span, def: Some(def) });
-                    }
+                    self.meet(name, ROOT, || Place::Other);
+                    self.record_name(name, *name_span);
                     for f in fields {
-                        if !f.shorthand
-                            && let Some(&def) = self.fields.get(&(name.as_str(), f.name.as_str()))
-                        {
-                            self.events.push(Ev::Ref { name: &f.name, span: f.name_span, def: Some(def) });
+                        self.meet(&f.name, ROOT, || Place::Other);
+                        if f.shorthand {
+                            self.shorthands.push(f.name_span);
+                        } else {
+                            self.label(name, &f.name, f.name_span);
                         }
                         work.push(&f.pattern);
                     }
@@ -443,11 +586,16 @@ impl<'a> Binder<'a> {
         let Some(ty) = ty else { return };
         match &ty.kind {
             TypeExprKind::Named { name, name_span, args } => {
-                let def = self.resolve(scope, name, Ns::Type);
+                self.meet(name, scope, || Place::Other);
+                let def = self.resolve_type(scope, name);
                 // A name at no width is a type no source writes again, as an rxC declarator after the
                 // first: its declaration's written type already mentions it.
-                if name_span.start < name_span.end && (def.is_some() || self.library_types.contains(name.as_str())) {
-                    self.events.push(Ev::Ref { name, span: *name_span, def });
+                if name_span.start < name_span.end {
+                    if def.is_some() || self.library_types.contains(name.as_str()) {
+                        self.events.push(Ev::Ref { name, span: *name_span, def });
+                    } else {
+                        self.unknown_type(name, *name_span);
+                    }
                 }
                 for a in args {
                     self.types(scope, Some(a));
@@ -476,8 +624,14 @@ impl<'a> Binder<'a> {
 impl<'a> Binder<'a> {
     fn walk(&mut self, program: &'a Program) {
         self.library_types = crate::library::types_for(program).map(crate::library::Type::name).collect();
+        self.built_in_types = BUILTIN_TYPES.iter().map(|(name, _)| *name).collect();
+        if program.language == Language::C {
+            // Not in the table: the checker reads it as `Int`.
+            self.built_in_types.insert("char");
+        }
         let root = self.declare_types(program);
-        if !self.records.is_empty() {
+        // `cursor` asks for no field's record, and is run again for each guess at the rest of the text.
+        if !self.fields.is_empty() && self.wanted.is_none() {
             self.types = crate::typeck::node_types(program);
         }
         let mut work = vec![Work::B(&program.block, root)];
@@ -513,17 +667,58 @@ impl<'a> Binder<'a> {
         }
     }
 
-    /// A mention of field `name` at `span`, of the record the checker found at `site`. Nothing when the
+    /// A mention of field `name` at `span`, of the record the checker found at `site`. No occurrence when the
     /// record is unknown there: like an unknown type, such a field has no definition to point at.
     fn note_field(&mut self, site: Span, name: &'a str, span: Span) {
-        let Some(Ty::Named(record, _)) = self.types.get(&(site, TypedSite::Field)) else { return };
-        if let Some(&def) = self.fields.get(&(record.as_str(), name)) {
-            self.events.push(Ev::Ref { name, span, def: Some(def) });
+        let def = match self.types.get(&(site, TypedSite::Field)) {
+            Some(Ty::Named(record, _)) => self.fields.get(&(record.as_str(), name)).copied(),
+            _ => None,
+        };
+        match def {
+            Some(def) => self.events.push(Ev::Ref { name, span, def: Some(def) }),
+            None => self.unknown.push(span),
+        }
+    }
+
+    /// The written label `name` of a struct literal or struct pattern of type `record`.
+    fn label(&mut self, record: &'a str, name: &'a str, span: Span) {
+        match self.fields.get(&(record, name)).copied() {
+            Some(def) => self.events.push(Ev::Ref { name, span, def: Some(def) }),
+            None => self.unknown.push(span),
+        }
+    }
+
+    /// `meet` each name `e` writes that is no name of a value: the type a path or struct literal starts with, a
+    /// literal's labels, and a field or method.
+    fn meet_in(&mut self, e: &Expr, scope: usize) {
+        match e {
+            Expr::Qualified { ty, .. } => self.meet(ty, scope, || Place::Path),
+            Expr::Field { name, span, .. } | Expr::Method { name, span, .. } => {
+                self.meet(name, scope, || Place::Member { site: *span });
+            }
+            Expr::RecordLit { name, name_span, fields, base, written, .. } => {
+                if written.is_none() {
+                    self.meet(name, scope, || Place::Name);
+                }
+                // A lone name in rxML's braces, whose type is never written, may be the record of `{ r with … }`.
+                let ml = name_span.start == name_span.end;
+                if let ([f], None) = (fields.as_slice(), base)
+                    && ml
+                    && f.shorthand
+                {
+                    self.meet(&f.name, scope, || Place::Name);
+                }
+                for f in fields {
+                    self.meet(&f.name, scope, || Place::Other);
+                }
+            }
+            _ => {}
         }
     }
 
     #[allow(clippy::too_many_lines, reason = "one arm per expression form, over one worklist")]
     fn expr(&mut self, e: &'a Expr, scope: usize, work: &mut Vec<Work<'a>>) {
+        self.meet_in(e, scope);
         match e {
             // A string's synthetic `$cons`/`$nil` are no references, as a list literal's are not, a
             // fault's message is text, naming nothing.
@@ -559,18 +754,12 @@ impl<'a> Binder<'a> {
             // else: one span holds one occurrence.
             Expr::RecordLit { name, name_span, fields, base, written, .. } => {
                 self.types(scope, written.as_ref());
-                // A zero-width name is the type an rxC initializer takes from its declaration, which
-                // that declaration's own type already mentions.
-                if name_span.start < name_span.end
-                    && let Some(def) = self.record_or_alias(name)
-                {
-                    self.events.push(Ev::Ref { name, span: *name_span, def: Some(def) });
-                }
+                self.record_name(name, *name_span);
                 for f in fields {
-                    if !f.shorthand
-                        && let Some(&def) = self.fields.get(&(name.as_str(), f.name.as_str()))
-                    {
-                        self.events.push(Ev::Ref { name: &f.name, span: f.name_span, def: Some(def) });
+                    if f.shorthand {
+                        self.shorthands.push(f.name_span);
+                    } else {
+                        self.label(name, &f.name, f.name_span);
                     }
                     work.push(Work::E(&f.value, scope));
                 }
@@ -659,6 +848,7 @@ impl<'a> Binder<'a> {
         let mut cur = scope;
         let mut i = 0;
         while let Some(stmt) = b.stmts.get(i) {
+            self.refused_names(stmt);
             match stmt {
                 Stmt::Fn { .. } => {
                     // The maximal run of consecutive `Stmt::Fn`, which is the unit
@@ -802,6 +992,7 @@ impl<'a> Binder<'a> {
                 self.assigned.push(self.events.len());
                 self.note(scope, target.as_str(), *target_span);
                 for seg in path {
+                    self.meet(&seg.name, scope, || Place::Stored { site: seg.span });
                     self.note_field(seg.span, &seg.name, seg.span);
                 }
                 work.push(Work::E(value, scope));
@@ -835,6 +1026,12 @@ impl Binder<'_> {
         };
         let mut order: Vec<usize> = (0..self.events.len()).collect();
         order.sort_by_key(|&i| span_of(&self.events[i]));
+        // rxML keeps the types a function writes at its parameters and in its whole type as well, so one written
+        // name can be met twice.
+        order.dedup_by(|b, a| match (&self.events[*a], &self.events[*b]) {
+            (Ev::Ref { span: a, def: x, .. }, Ev::Ref { span: b, def: y, .. }) => a == b && x == y,
+            _ => false,
+        });
         let mut remap = vec![0usize; self.events.len()];
         for (occurrence, &event) in order.iter().enumerate() {
             remap[event] = occurrence;
@@ -1256,6 +1453,25 @@ mod tests {
         let src = "typedef int _; int main() { _ x = 1; return x; }";
         let n = nav(Language::C, src).expect("within the token cap");
         assert_eq!(resolves(&n, src.rfind('_').unwrap()), Some((Some(DefKind::TypeAlias), src.find("_;").unwrap())));
+    }
+
+    /// The checker refuses each of these, and the name still leads to what the file declares under it.
+    #[test]
+    fn a_type_written_as_another_kind_leads_to_its_declaration() {
+        for src in [
+            "enum T { A(Nat) } fn f(t: T) -> Nat { match t { T { x } => x, _ => 0 } } f(T::A(1))",
+            "enum T { A } T { x: 1 }",
+            "struct T { x: Nat } T::A",
+            "struct T { x: Nat } match 1 { T::A => 1, _ => 2 }",
+        ] {
+            let n = nav_rxt(src).expect("within the token cap");
+            let mentions: Vec<usize> = src.match_indices('T').map(|(i, _)| i).collect();
+            for &at in &mentions {
+                assert_eq!(resolves(&n, at).map(|(_, start)| start), Some(mentions[0]), "at {at} of {src}");
+            }
+            let (def, _) = n.at(mentions[0]).expect("the declared name");
+            assert_eq!(n.references_to(def).count(), mentions.len() - 1, "{src}");
+        }
     }
 
     // --- `match` ---

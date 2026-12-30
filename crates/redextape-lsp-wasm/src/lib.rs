@@ -337,7 +337,7 @@ mod tests {
         let mut s = initialized();
         let out = call(
             &mut s,
-            &serde_json::json!({ "jsonrpc": "2.0", "id": 9, "method": "textDocument/rename", "params": {} }),
+            &serde_json::json!({ "jsonrpc": "2.0", "id": 9, "method": "textDocument/signatureHelp", "params": {} }),
         );
         assert_eq!(out.len(), 1);
         assert_eq!(out[0]["id"], serde_json::json!(9));
