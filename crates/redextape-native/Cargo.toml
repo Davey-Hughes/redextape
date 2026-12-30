@@ -15,7 +15,7 @@ clif = ["dep:cranelift-codegen", "dep:cranelift-frontend", "dep:target-lexicon"]
 # would carry a dependency it never uses.
 cranelift = ["clif", "cranelift-codegen/host-arch", "cranelift-codegen/std", "cranelift-codegen/unwind",
              "cranelift-codegen/timing", "dep:cranelift-jit", "dep:cranelift-module", "dep:cranelift-object",
-             "dep:cranelift-native", "dep:redextape-native-rt"]
+             "dep:cranelift-native", "dep:redextape-native-rt", "dep:serde_json"]
 llvm = ["dep:inkwell", "dep:redextape-native-rt"]
 # Our own LLVM IR text writer (`ll_text`), which builds for wasm32: the walk and nothing of Cranelift or LLVM.
 ll = []
@@ -34,6 +34,8 @@ cranelift-codegen = { version = "0.137.2", optional = true, default-features = f
 cranelift-object = { version = "0.137.2", optional = true }
 cranelift-native = { version = "0.137.2", optional = true }
 inkwell = { version = "0.11", optional = true, features = ["llvm23-1"] }
+# `aot.rs` reads where cargo put the staticlib from its JSON messages.
+serde_json = { version = "1", optional = true }
 target-lexicon = { version = "0.13.6", optional = true }
 
 [dev-dependencies]

@@ -1,4 +1,4 @@
-//! `redextape emit` — compile a program to a backend text form.
+//! `redextape emit` — compile a program to a backend text form or an executable.
 //!
 //! **`tm`, `lambda` AND `rxm` ROUND-TRIP; `tm` AND `rxm` ARE ALSO EXECUTABLE.** `tm` re-parses through
 //! `parse_tm_file`, `lambda` through `parse_lambda` and `rxm` through `parse_rxm`. `redextape run`
@@ -8,8 +8,9 @@
 //!
 //! `clif` and `llvm` write the IR of the native code, in the text Cranelift and LLVM read, and `asm` lists
 //! the code itself. Nothing in this tool reads a `clif`, `llvm` or `asm` listing back, and a file named as one is
-//! refused as input.
+//! refused as input. `exe` links that code into a program of its own.
 
+use crate::exe;
 use crate::form::Form;
 use crate::input::{Input, write_output};
 use crate::listing::{Syntax, asm_text, clif_text, llvm_listing_text};
@@ -28,7 +29,7 @@ use redextape_core::tm::{
 };
 use std::path::Path;
 
-/// Which text form to write.
+/// What to write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Lang {
     /// A complete self-describing Turing machine, header included, that `redextape run` executes.
@@ -43,6 +44,9 @@ pub enum Lang {
     Llvm,
     /// The machine code Cranelift makes from the program, as x86-64 or arm64 assembly.
     Asm,
+    /// An executable for this kind of computer, which prints the program's value. It needs `-o`, and to be linked it
+    /// needs a C compiler, `cargo` and the checkout this command was built from.
+    Exe,
 }
 
 /// The rxm form's emitted header comment. It names the command that runs it, because a file that states
@@ -202,8 +206,10 @@ pub fn off_target(lang: Lang, opts: &Options<'_>) -> Option<String> {
             return Some("error: `--reduce` applies to `--lang tm` only".to_owned());
         }
     }
-    if !matches!(lang, Lang::Clif | Lang::Asm) && opts.cranelift_opt.is_some() {
-        return Some("error: `--cranelift-opt` applies to `--lang clif` and `--lang asm` only".to_owned());
+    if !matches!(lang, Lang::Clif | Lang::Asm | Lang::Exe) && opts.cranelift_opt.is_some() {
+        return Some(
+            "error: `--cranelift-opt` applies to `--lang clif`, `--lang asm` and `--lang exe` only".to_owned(),
+        );
     }
     if lang != Lang::Asm {
         if opts.target.is_some() {
@@ -221,6 +227,7 @@ pub fn off_target(lang: Lang, opts: &Options<'_>) -> Option<String> {
         Lang::Clif => machine_only(opts, "--lang clif"),
         Lang::Llvm => machine_only(opts, "--lang llvm"),
         Lang::Asm => off_syntax(opts).or_else(|| machine_only(opts, "--lang asm")),
+        Lang::Exe => machine_only(opts, "--lang exe"),
     }
 }
 
@@ -303,6 +310,10 @@ pub fn run(
         writeln!(err, "{refusal}")?;
         return Ok(Outcome::ToolFailed);
     }
+    if lang == Lang::Exe && dest.is_none() {
+        writeln!(err, "error: `--lang exe` needs `-o PATH`: an executable is not written to standard output")?;
+        return Ok(Outcome::ToolFailed);
+    }
     let opt = opts.opt.config;
     // AFTER the guard, never before, as the comment above says. And before the input is read, so a
     // `--reduce` list that can never be valid costs nothing.
@@ -328,9 +339,9 @@ pub fn run(
         return Ok(Outcome::ProgramFailed);
     };
     let (core, ty, curried) = (front.prepared.into_core(), front.result_type, front.program.curried);
-    let text = match lang {
+    let contents = match lang {
         Lang::Tm => match emit_tm(language, &core, opt, ty, tm_target, curried, err)? {
-            Some(t) => t,
+            Some(t) => t.into_bytes(),
             None => return Ok(Outcome::ToolFailed),
         },
         Lang::Lambda => match redextape_core::lambda::lower(&core) {
@@ -347,7 +358,7 @@ pub fn run(
                     )?;
                     return Ok(Outcome::ToolFailed);
                 }
-                format!("{text}\n")
+                format!("{text}\n").into_bytes()
             }
             Err(e) => {
                 writeln!(err, "error: {}", no_lambda_lowering(&e))?;
@@ -363,11 +374,14 @@ pub fn run(
             // check because it is the one place a header is built from a program's type, so this file
             // and the grammar check's headered corpus agree on which types get one.
             let Some(header) = redextape_core::tm::RxmHeader::for_type(&ty) else {
-                write_undecodable_result(language, err, "rxm", "an rxm file's", &redextape_core::ty::ground(ty))?;
+                let grounded = redextape_core::ty::ground(ty);
+                write_undecodable_result(language, err, "rxm", "an rxm file's", RESULT_LINE, &grounded)?;
                 return Ok(Outcome::ToolFailed);
             };
             match redextape_core::tm::lower_program_with(&core, opt) {
-                Ok(prog) => format!("{RXM_PREAMBLE}{}", redextape_core::tm::print_rxm_with(&prog, &header)),
+                Ok(prog) => {
+                    format!("{RXM_PREAMBLE}{}", redextape_core::tm::print_rxm_with(&prog, &header)).into_bytes()
+                }
                 Err(e) => {
                     writeln!(err, "error: this program has no rxm lowering: {e}")?;
                     return Ok(Outcome::ToolFailed);
@@ -377,31 +391,38 @@ pub fn run(
         Lang::Clif => {
             let cranelift = opts.opt.cranelift(opts.cranelift_opt);
             match emit_native(&core, opt, |prog| clif_text(prog, cranelift), err)? {
-                Some(t) => t,
+                Some(t) => t.into_bytes(),
                 None => return Ok(Outcome::ToolFailed),
             }
         }
         Lang::Llvm => match emit_native(&core, opt, llvm_listing_text, err)? {
-            Some(t) => t,
+            Some(t) => t.into_bytes(),
             None => return Ok(Outcome::ToolFailed),
         },
         Lang::Asm => {
             let cranelift = opts.opt.cranelift(opts.cranelift_opt);
             let (target, syntax) = (opts.target.unwrap_or_default(), opts.syntax.unwrap_or_default());
             match emit_native(&core, opt, |prog| asm_text(prog, cranelift, target, syntax), err)? {
-                Some(t) => t,
+                Some(t) => t.into_bytes(),
+                None => return Ok(Outcome::ToolFailed),
+            }
+        }
+        Lang::Exe => {
+            let cranelift = opts.opt.cranelift(opts.cranelift_opt);
+            match emit_exe(language, &core, opt, ty, cranelift, err)? {
+                Some(bytes) => bytes,
                 None => return Ok(Outcome::ToolFailed),
             }
         }
     };
     match dest {
         Some(p) => {
-            if let Err(e) = write_output(p, &text, out) {
+            if let Err(e) = write_output(p, &contents, lang == Lang::Exe, out) {
                 writeln!(err, "cannot write `{}`: {e}", p.display())?;
                 return Ok(Outcome::ToolFailed);
             }
         }
-        None => write!(out, "{text}")?,
+        None => out.write_all(&contents)?,
     }
     Ok(Outcome::Emitted)
 }
@@ -423,8 +444,39 @@ fn emit_native(
     }
 }
 
-/// The refusal `--lang tm` and `--lang rxm` share for a result type no `result` line can name: `run`
-/// decodes either file's result by that line, so the two targets refuse the same types in one shape.
+/// `core` lowered with the passes in `opt` and built as an executable, or `None` after the refusal. The executable
+/// decodes its result by the type it carries, so it takes the types a `.tm` file's `result` line does.
+fn emit_exe(
+    language: redextape_core::language::Language,
+    core: &redextape_core::core::Core,
+    opt: OptConfig,
+    ty: redextape_core::ty::Ty,
+    cranelift: CraneliftOpt,
+    err: &mut impl std::io::Write,
+) -> std::io::Result<Option<Vec<u8>>> {
+    let ty = redextape_core::ty::ground(ty);
+    if !redextape_core::ty::is_decodable_ground(&ty) {
+        write_undecodable_result(language, err, "exe", "an executable's", "runtime takes a result type that", &ty)?;
+        return Ok(None);
+    }
+    let built = redextape_core::tm::lower_program_with(core, opt)
+        .map_err(|e| no_native_code(&e))
+        .and_then(|prog| exe::build(&prog, &ty, language, cranelift));
+    match built {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(refusal) => {
+            writeln!(err, "error: {refusal}")?;
+            Ok(None)
+        }
+    }
+}
+
+/// What a `.tm` or `.rxm` file has that a result type must fit, as `write_undecodable_result` words it.
+const RESULT_LINE: &str = "`result` line must name a type `run` can decode, which";
+
+/// The refusal `--lang tm`, `--lang rxm` and `--lang exe` share for a result type its reader would not take: `run`
+/// decodes either file's result by its `result` line, and an executable's runtime decodes its own by the type it
+/// carries, so the three targets refuse the same types in one shape. `takes` is what of `file` limits a type's depth.
 ///
 /// **`grounded` IS PRINTED, NOT THE RAW TYPE.** `ty::show` alone would print a free type variable as
 /// `t0` (`ty::show`'s own doc), where `RxmHeader::for_type` and a `.tm` header's own `describe_at`
@@ -436,17 +488,16 @@ fn write_undecodable_result(
     err: &mut impl std::io::Write,
     lang: &str,
     file: &str,
+    takes: &str,
     grounded: &redextape_core::ty::Ty,
 ) -> std::io::Result<()> {
     use redextape_core::ty::{HeaderTypeError, MAX_TY_DEPTH, check_ground_header_type};
     let shown = language.type_text(grounded);
     writeln!(err, "error: `--lang {lang}` cannot emit a result of type `{shown}`")?;
     match check_ground_header_type(grounded) {
-        Err(HeaderTypeError::TooDeep(depth)) => writeln!(
-            err,
-            "  {file} `result` line must name a type `run` can decode, which nests types at most \
-             {MAX_TY_DEPTH} deep; this type nests them {depth} deep"
-        ),
+        Err(HeaderTypeError::TooDeep(depth)) => {
+            writeln!(err, "  {file} {takes} nests types at most {MAX_TY_DEPTH} deep; this type nests them {depth} deep")
+        }
         Err(HeaderTypeError::IncompatibleName(name)) => {
             writeln!(err, "  {file} type declarations cannot represent the name `{name}`")
         }
@@ -488,7 +539,7 @@ fn emit_tm(
     // the simulation below, ungrounded.
     let grounded = redextape_core::ty::ground(ty.clone());
     if !redextape_core::ty::is_decodable_ground(&grounded) {
-        write_undecodable_result(language, err, "tm", "a TM file's", &grounded)?;
+        write_undecodable_result(language, err, "tm", "a TM file's", RESULT_LINE, &grounded)?;
         return Ok(None);
     }
     let prog = match redextape_core::tm::lower_program_with(core, opt) {
@@ -1414,11 +1465,33 @@ mod tests {
             let fun_depth = format!("this type nests them {} deep\n", depth + 1);
             assert!(err.ends_with(&fun_depth), "{lang:?}: a function under the spine is one level more: {err}");
         }
+        let dir = redextape_test_support::ScratchDir::new("emit-deep-exe").unwrap();
+        let (err, outcome) =
+            emit_opts_to("deep-list-exe", &nested("1"), Lang::Exe, Options::default(), &dir.join("prog"));
+        assert_eq!(
+            err,
+            format!(
+                "error: `--lang exe` cannot emit a result of type `{ty}`\n  an executable's runtime takes a result \
+                 type that nests types at most {max} deep; this type nests them {depth} deep\n"
+            )
+        );
+        assert!(matches!(outcome, Outcome::ToolFailed));
+        assert!(!dir.join("prog").exists(), "nothing may be written");
         for lang in [Lang::Clif, Lang::Llvm, Lang::Asm] {
             let (out, err, outcome) = emit_case("deep-list-native", &nested("1"), lang, None);
             assert_eq!((out.is_empty(), err.as_str()), (false, ""), "{lang:?}: a native form names no type");
             assert!(matches!(outcome, Outcome::Emitted), "{lang:?}");
         }
+    }
+
+    #[test]
+    fn an_executable_is_refused_in_the_native_forms_words_when_there_is_no_native_code() {
+        let dir = redextape_test_support::ScratchDir::new("emit-no-native-exe").unwrap();
+        let (err, outcome) = emit_opts_to("no-native-exe", "head", Lang::Exe, Options::default(), &dir.join("prog"));
+        assert_eq!(err, "error: could not make native code for this program: builtin `head` used as a value\n");
+        assert_eq!(err, emit_case("no-native-clif", "head", Lang::Clif, None).1);
+        assert!(matches!(outcome, Outcome::ToolFailed));
+        assert!(!dir.join("prog").exists(), "nothing may be written");
     }
 
     /// **COMPILED OUTPUT IS REFUSED FOR WHAT IT IS, IN EITHER CASE AND FOR EVERY TARGET.** Read as

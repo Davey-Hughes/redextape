@@ -166,7 +166,7 @@ pub(crate) fn declare_rt(module: &mut dyn Module) -> Result<PerRtFn<FuncId>, Cod
 #[cfg(feature = "cranelift")]
 pub(crate) const AOT_MAIN: &str = "main";
 #[cfg(feature = "cranelift")]
-pub(crate) const AOT_RT_RUN: &str = "rt_run";
+pub(crate) const AOT_RT_RUN: &str = redextape_native_rt::ENTRY_SYMBOL;
 #[cfg(feature = "cranelift")]
 pub(crate) const AOT_CONFIG: &str = "redextape_config";
 

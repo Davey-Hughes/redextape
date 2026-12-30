@@ -3,8 +3,8 @@
 #![allow(clippy::unwrap_used)]
 
 fn main() {
-    // Cargo sets TARGET for build scripts but not for the crate itself; re-export it so tests can
-    // select the right per-triple baseline.
+    // Cargo sets TARGET for build scripts but not for the crate itself; re-export it so that `aot.rs`
+    // builds the runtime for the same target, and tests can select the right per-triple baseline.
     println!("cargo:rustc-env=TARGET_TRIPLE={}", std::env::var("TARGET").unwrap());
 
     // Record the codegen toolchain versions the size baseline was produced with. Read from the

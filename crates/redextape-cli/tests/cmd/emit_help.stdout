@@ -1,4 +1,4 @@
-Compile a program to a backend text form
+Compile a program to a backend text form or an executable
 
 Usage: redextape emit [OPTIONS] --lang <LANG> <PATH>
 
@@ -11,7 +11,7 @@ Options:
           Read settings from this file instead of searching for one. Naming a file that does not exist is an error, where finding no file during the search is not
 
       --lang <LANG>
-          Which text form to write. `redextape run` takes an emitted `.tm` or `.rxm` file directly
+          What to write. `redextape run` takes an emitted `.tm` or `.rxm` file directly
 
           Possible values:
           - tm:     A complete self-describing Turing machine, header included, that `redextape run` executes
@@ -20,6 +20,7 @@ Options:
           - clif:   Cranelift's IR, from which `redextape run --backend native` makes machine code
           - llvm:   The LLVM IR of the same program, before any of LLVM's own passes. It needs no LLVM
           - asm:    The machine code Cranelift makes from the program, as x86-64 or arm64 assembly
+          - exe:    An executable for this kind of computer, which prints the program's value. It needs `-o`, and to be linked it needs a C compiler, `cargo` and the checkout this command was built from
 
       --encoding <ENCODING>
           Tape encoding, overriding `emit.encoding` in `redextape.toml` and defaulting to binary. `--lang tm` only: passing it with any other target is an error rather than a silent no-op. `binary` packs a far larger value into the same field width, so it can express programs unary refuses, and `symbolic` has no field at all
@@ -42,7 +43,7 @@ Options:
           Reduce the machine before writing it, through a comma-separated list of `fold`, `single-tape` and `two-symbol`, in that order and each at most once. The reduced machine is run and its value checked against the program's before anything is written, and the file it writes still runs under `redextape run`. `--lang tm` only: passing it with any other target is an error rather than a silent no-op, and so is passing it with `--encoding symbolic`: a reduction needs cells that are single characters
 
       --cranelift-opt <SETTING>
-          Whether Cranelift optimizes the functions before they are written. Omitted, it follows the level: `none` at `-O 0` and `speed` above it. `--lang clif` and `--lang asm` only: passing it with any other target is an error rather than a silent no-op
+          Whether Cranelift optimizes the functions before they are written. Omitted, it follows the level: `none` at `-O 0` and `speed` above it. `--lang clif`, `--lang asm` and `--lang exe` only: passing it with any other target is an error rather than a silent no-op
 
           Possible values:
           - none:  Translate the program as it is
@@ -87,7 +88,7 @@ Options:
           - inline:         Copy small functions into their calls
           - tco:            Turn calls in tail position into jumps
           - cycle-copies:   Copy a cycle of tail calls for each function a call enters; it finds nothing without tco
-          - live-frames:    Save only the registers a call site reads after it returns, in the machine's call frames. An error with `--backend native`, `--lang clif`, `--lang llvm` and `--lang asm`, since the pass is for the Turing machine alone
+          - live-frames:    Save only the registers a call site reads after it returns, in the machine's call frames. An error with `--backend native`, `--lang clif`, `--lang llvm`, `--lang asm` and `--lang exe`, since the pass is for the Turing machine alone
 
       --no-opt <PASS>
           Leave this optimizer pass out of the level, wherever `-O` applies. Repeatable, in order with `--opt`
@@ -103,10 +104,10 @@ Options:
           - inline:         Copy small functions into their calls
           - tco:            Turn calls in tail position into jumps
           - cycle-copies:   Copy a cycle of tail calls for each function a call enters; it finds nothing without tco
-          - live-frames:    Save only the registers a call site reads after it returns, in the machine's call frames. An error with `--backend native`, `--lang clif`, `--lang llvm` and `--lang asm`, since the pass is for the Turing machine alone
+          - live-frames:    Save only the registers a call site reads after it returns, in the machine's call frames. An error with `--backend native`, `--lang clif`, `--lang llvm`, `--lang asm` and `--lang exe`, since the pass is for the Turing machine alone
 
   -o, --out <OUT>
-          Write here instead of standard output
+          Write here instead of standard output. `--lang exe` needs it
 
       --ml-currying <MODE>
           How an rxML (`.rxml`) program lowers functions of several parameters, overriding `ml.currying` in `redextape.toml`. An error on any other input

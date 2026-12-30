@@ -32,9 +32,9 @@ proptest = { version = "1", optional = true }
 # `redextape-core`, `redextape-native`, `redextape-grammar-check` and `redextape-cli` declare it under a
 # PLAIN `[dev-dependencies]`, so `syn` and `quote` are in their wasm32 dev graphs — and those graphs are
 # already unbuildable for wasm32 (`wait-timeout`, through `proptest` or `assert_cmd`; the note above
-# `proptest` in `redextape-core`'s own manifest records the first). `redextape-wire` declares it plain
-# too, and no leg builds that crate's tests for wasm32. What SHIPS is unaffected either way, because
-# `wasm-pack build` compiles no dev-dependencies at all.
+# `proptest` in `redextape-core`'s own manifest records the first). `redextape-wire` and
+# `redextape-native-rt` declare it plain too, and no leg builds those crates' tests for wasm32. What SHIPS is
+# unaffected either way, because `wasm-pack build` compiles no dev-dependencies at all.
 syn = { version = "2", features = ["full", "parsing", "printing", "visit"] }
 quote = "1"
 # For reading a `cfg_attr`'s predicate as opaque tokens rather than trying to parse it: `syn::Meta`

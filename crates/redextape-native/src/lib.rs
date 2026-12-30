@@ -51,6 +51,7 @@ use redextape_core::core::{Core, NodeId};
 #[cfg(any(feature = "cranelift", feature = "llvm"))]
 use redextape_core::tm::lower_program;
 use redextape_core::tm::{Caps, LowerError, RxmOutcome};
+use std::path::PathBuf;
 
 pub mod analysis;
 #[cfg(feature = "cranelift")]
@@ -101,9 +102,8 @@ pub use shared::decline_reason;
 pub use shared::safe_depth_for_stack;
 
 /// An ahead-of-time (AOT) object-emission / link failure. Defined unconditionally (not behind the
-/// `cranelift` feature) so the no-`cranelift` `emit_object` stub can name it too. `Link`/`NoLinker`/
-/// `NoStaticlib` are produced by the linker driver; `emit_object` itself only ever yields
-/// `Unsupported`/`Lower`/`Codegen`/`Object`.
+/// `cranelift` feature) so the no-`cranelift` `emit_object` stub can name it too. `emit_object` yields
+/// `Unsupported`/`Lower`/`Codegen`/`Object`, and `link_executable` the rest.
 #[derive(Debug)]
 pub enum AotError {
     /// The program is out of scope for AOT emission (a result type with a type variable in it, or an
@@ -115,12 +115,19 @@ pub enum AotError {
     Codegen(String),
     /// Building or emitting the object (ISA setup, `declare`/`define`, `emit`) failed.
     Object(String),
-    /// Invoking the system linker failed.
+    /// The link failed, or its output names no file, or the object could not be written next to it.
     Link(String),
-    /// No usable system linker was found.
-    NoLinker,
-    /// The runtime static library (`libredextape_native_rt.a`) could not be located.
-    NoStaticlib,
+    /// The C compiler that drives the link was not found by the name held here.
+    NoLinker(String),
+    /// `cargo`, which builds the runtime, was not found by the name held here.
+    NoCargo(String),
+    /// The checkout this crate was compiled from, named here, is gone. The runtime is built there.
+    NoCheckout(PathBuf),
+    /// The runtime did not build in `checkout`. `output` is what cargo said.
+    RuntimeBuild { checkout: PathBuf, output: String },
+    /// The runtime built in the checkout, named here, does not define the entry the object calls: its source has
+    /// changed since this crate was compiled.
+    RuntimeChanged(PathBuf),
 }
 
 impl std::fmt::Display for AotError {
@@ -131,13 +138,50 @@ impl std::fmt::Display for AotError {
             AotError::Codegen(m) => write!(f, "native codegen error: {m}"),
             AotError::Object(m) => write!(f, "object emission error: {m}"),
             AotError::Link(m) => write!(f, "link error: {m}"),
-            AotError::NoLinker => write!(f, "no usable system linker found"),
-            AotError::NoStaticlib => write!(f, "runtime static library not found"),
+            AotError::NoLinker(cc) => write!(
+                f,
+                "no C compiler: {}\n  \
+                 linking an executable needs one; install it, or name another with `CC`",
+                not_found(cc)
+            ),
+            AotError::NoCargo(cargo) => {
+                write!(f, "{}\n  it builds the runtime an executable is linked with", not_found(cargo))
+            }
+            AotError::NoCheckout(checkout) => write!(
+                f,
+                "the checkout this `redextape` was built from is gone: `{}`\n  \
+                 the runtime an executable is linked with is built there",
+                checkout.display()
+            ),
+            AotError::RuntimeBuild { checkout, output } => write!(
+                f,
+                "the runtime an executable is linked with did not build in `{}`:\n{output}",
+                checkout.display()
+            ),
+            AotError::RuntimeChanged(checkout) => write!(
+                f,
+                "the checkout `{}` has changed since this `redextape` was built, so its runtime no longer matches\n  \
+                 build `redextape` again",
+                checkout.display()
+            ),
         }
     }
 }
 
 impl std::error::Error for AotError {}
+
+/// Whether `program` is a path to a file, which is not looked for on the `PATH`.
+fn has_directory(program: &str) -> bool {
+    program.contains(std::path::MAIN_SEPARATOR)
+}
+
+fn not_found(program: &str) -> String {
+    if has_directory(program) {
+        format!("`{program}` is not a file")
+    } else {
+        format!("`{program}` is not on the `PATH`")
+    }
+}
 
 /// Without the `cranelift` feature there is no codegen backend to emit an object file; report that
 /// as `Unsupported` (mirroring how `run_native` stubs) rather than failing to build the crate.
@@ -150,6 +194,7 @@ pub fn emit_object(
     _prog: &redextape_core::tm::Program,
     _caps: Caps,
     _ty: &redextape_core::ty::Ty,
+    _language: redextape_core::language::Language,
     _opt: OptLevel,
 ) -> Result<Vec<u8>, AotError> {
     Err(AotError::Unsupported("redextape-native built without the `cranelift` feature".into()))

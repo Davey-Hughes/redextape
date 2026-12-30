@@ -1,1 +1,1 @@
-error: `--cranelift-opt` applies to `--lang clif` and `--lang asm` only
+error: `--cranelift-opt` applies to `--lang clif`, `--lang asm` and `--lang exe` only

@@ -1,0 +1,1 @@
+error: `--lang exe` needs `-o PATH`: an executable is not written to standard output

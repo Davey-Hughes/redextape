@@ -8,6 +8,7 @@
 mod cli;
 mod config;
 mod emit;
+mod exe;
 #[cfg(test)]
 mod flags_agreement;
 mod fmt;

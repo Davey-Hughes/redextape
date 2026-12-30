@@ -7,6 +7,7 @@
 
 #[cfg(feature = "cranelift")]
 fn main() {
+    use redextape_core::language::Language;
     use redextape_core::tm::{DEFAULT_CAPS, lower_rxm};
     use redextape_core::typeck::result_type;
     use redextape_core::{desugar::desugar, parser::parse};
@@ -16,7 +17,7 @@ fn main() {
     let ast = parse(src).0.unwrap();
     let ty = result_type(&ast).unwrap();
     let prog = lower_rxm(&desugar(&ast)).unwrap();
-    let obj = emit_object(&prog, DEFAULT_CAPS, &ty, OptLevel::default()).unwrap();
+    let obj = emit_object(&prog, DEFAULT_CAPS, &ty, Language::Redextape, OptLevel::default()).unwrap();
     println!("program : {src}");
     println!("emitted : {} bytes of native object code (type {ty:?})", obj.len());
 

@@ -9,7 +9,8 @@
 //! AOT pipeline: emit -> link -> run -> decode/print/exit.
 //!
 //! Exit-code taxonomy the linked binary uses (`redextape-native-rt`'s `rt_run`), asserted here:
-//!   0 = value (printed to stdout as `format_value_capped(result, ty, MAX_PRINT_NODES)`), 2 = fault, 3 = cap hit.
+//!   0 = value (printed to stdout as `Language::value_text` spells it in the program's language),
+//!   2 = fault, 3 = cap hit.
 //!
 //! Gated on `cc` being present on `$PATH` (the linker driver's own requirement); prints a SKIP notice
 //! rather than silently passing when it is absent, since `emit_object` alone is already covered by
@@ -21,8 +22,9 @@ use redextape_core::tm::{Caps, DEFAULT_CAPS, Instr, Program, Reg, lower_program}
 use redextape_core::ty::{Ty, TyDef, TyDefKind, TyDefs};
 use redextape_core::typeck::result_type;
 use redextape_core::value::{MAX_PRINT_NODES, format_value_capped};
-use redextape_core::{desugar::desugar, parser::parse, run};
+use redextape_core::{desugar::desugar, parser::parse, run, run_in};
 use redextape_native::{LinkOptions, OptLevel, emit_object, link_executable};
+use redextape_native_rt::ENTRY_SYMBOL;
 
 fn cc_available() -> bool {
     std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("cc").is_file()))
@@ -61,12 +63,12 @@ fn run_binary_output_in(language: Language, src: &str, name: &str) -> std::proce
     let ty = redextape_core::ty::ground(result_type(&ast).unwrap());
     let core = desugar(&ast);
     let prog = lower_program(&core).unwrap();
-    run_rxm_binary_output(&prog, &ty, name)
+    run_rxm_binary_output(&prog, &ty, language, name)
 }
 
-/// Emit, link, and execute a hand-built rxm `Program` typed at `ty`, returning the process output.
-fn run_rxm_binary_output(prog: &Program, ty: &Ty, name: &str) -> std::process::Output {
-    let obj = emit_object(prog, DEFAULT_CAPS, ty, OptLevel::default()).unwrap();
+/// Emit, link, and execute an rxm `Program` typed at `ty` that prints in `language`, returning the process output.
+fn run_rxm_binary_output(prog: &Program, ty: &Ty, language: Language, name: &str) -> std::process::Output {
+    let obj = emit_object(prog, DEFAULT_CAPS, ty, language, OptLevel::default()).unwrap();
     let dir = redextape_test_support::ScratchDir::new(&format!("aot-{name}")).unwrap();
     let out = dir.join(name);
     link_executable(&obj, &out, &LinkOptions::default()).expect("link");
@@ -284,7 +286,7 @@ fn aot_binary_decodes_signed_int_values_and_reports_traps() {
     ];
 
     for (name, prog, ty, expected_stdout) in value_cases {
-        let output = run_rxm_binary_output(&prog, &ty, name);
+        let output = run_rxm_binary_output(&prog, &ty, Language::Redextape, name);
         assert_eq!(
             output.status.code(),
             Some(0),
@@ -404,7 +406,7 @@ fn aot_binary_decodes_signed_int_values_and_reports_traps() {
     ];
 
     for (name, prog, ty, expected_msg) in trap_cases {
-        let output = run_rxm_binary_output(&prog, &ty, name);
+        let output = run_rxm_binary_output(&prog, &ty, Language::Redextape, name);
         assert_eq!(output.status.code(), Some(2), "{name}: expected exit 2");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(stderr, format!("fault: {expected_msg}\n"), "{name}: stderr");
@@ -416,7 +418,7 @@ fn aot_binary_decodes_signed_int_values_and_reports_traps() {
 /// minute, when it is killed: a guard that a subroutine has taken over trips no cap, and that must
 /// fail one test, not hang the suite.
 fn run_rxm_binary_within_a_minute(prog: &Program, caps: Caps, name: &str) -> Option<std::process::Output> {
-    let obj = emit_object(prog, caps, &Ty::Nat, OptLevel::default()).unwrap();
+    let obj = emit_object(prog, caps, &Ty::Nat, Language::Redextape, OptLevel::default()).unwrap();
     let dir = redextape_test_support::ScratchDir::new(&format!("aot-{name}")).unwrap();
     let out = dir.join(name);
     link_executable(&obj, &out, &LinkOptions::default()).expect("link");
@@ -480,7 +482,7 @@ fn aot_subroutine_named_like_an_import_does_not_hijack_it() {
     assert_eq!((String::from_utf8_lossy(&output.stdout).trim(), output.status.code()), ("7", Some(0)));
 
     // `arg0 = 6; call <name>; halt` / `<name>: rr = arg0 + arg0; ret`.
-    for name in ["main", "rt_run", "redextape_config", "rt_head", "$main"] {
+    for name in ["main", "rt_run", ENTRY_SYMBOL, "redextape_config", "rt_head", "$main"] {
         let prog = Program {
             code: vec![
                 Instr::Li(Reg::Arg(0), 6),
@@ -494,6 +496,34 @@ fn aot_subroutine_named_like_an_import_does_not_hijack_it() {
         let file = format!("named_{}", name.trim_start_matches('$'));
         let output = run_rxm_binary_within_a_minute(&prog, DEFAULT_CAPS, &file).expect("it ends");
         assert_eq!((String::from_utf8_lossy(&output.stdout).trim(), output.status.code()), ("12", Some(0)), "{name}");
+    }
+}
+
+/// The binary prints its value in its program's language, as `Language::value_text` spells the reference's.
+/// If every binary printed as redextape, `list_rxc`, `list_rxml` and `function_rxml` would fail, and the other
+/// rows would still pass.
+#[test]
+fn aot_binary_prints_in_its_programs_language() {
+    if !cc_available() {
+        eprintln!("SKIP aot_binary_prints_in_its_programs_language: no `cc` on PATH");
+        return;
+    }
+    let cases = [
+        ("map_fold_rxt", Language::Redextape, include_str!("../../../web/src/examples/map-fold.rxt"), "9"),
+        ("map_fold_rxc", Language::C, include_str!("../../../web/src/examples/map-fold.rxc"), "9"),
+        ("map_fold_rxml", Language::Ml, include_str!("../../../web/src/examples/map-fold.rxml"), "9"),
+        ("list_rxt", Language::Redextape, "[1, 2]", "[1, 2]"),
+        ("list_rxc", Language::C, "list<int> main() { return {1, 2}; }", "{1, 2}"),
+        ("list_rxml", Language::Ml, "let main = [1; 2]", "[1; 2]"),
+        ("function_rxml", Language::Ml, "let main = fun x -> x + 1", "<fun>"),
+    ];
+    for (name, language, src, want) in cases {
+        let ty = result_type(&language.parse(src, ParseFor::Run).0.unwrap()).unwrap();
+        let reference = language.value_text(&run_in(language, src).unwrap(), &ty, MAX_PRINT_NODES);
+        assert_eq!(reference.as_deref(), Some(want), "{name}: the reference's value");
+        let output = run_binary_output_in(language, src, name);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), format!("{want}\n"), "{name}: stdout");
+        assert_eq!(output.status.code(), Some(0), "{name}: exit code");
     }
 }
 

@@ -5,6 +5,7 @@
     redextape run shapes.rxt                   evaluate a program and print its answer
     redextape run shapes.rxt --backend tm      run it on a Turing machine
     redextape emit shapes.rxt --lang tm        write it out as a Turing machine
+    redextape emit shapes.rxt --lang exe -o p  make an executable of it
     redextape lint shapes.rxt                  report errors and warnings
     redextape fmt shapes.rxt                   format it in place
 
@@ -138,8 +139,9 @@ is for the Turing machine alone.
     redextape emit p.rxt --lang rxm
     redextape emit p.rxt --lang clif
     redextape emit p.rxt --lang asm --target arm64
+    redextape emit p.rxt --lang exe -o p
 
-Output goes to standard output unless `-o PATH` names a file:
+Output goes to standard output unless `-o PATH` names a file, which [`exe`](#executables) needs:
 
 - A regular file is replaced whole, in one step, so a run that fails never leaves part of one. That takes
   permission to create a file in its directory, whatever the file's own permissions are.
@@ -161,22 +163,24 @@ If `PATH` can't be written, `emit` says ``cannot write `PATH` `` with the reason
 | `clif` | Cranelift's IR, with each function under a comment that names it | no |
 | `llvm` | the LLVM IR, before any of LLVM's own passes. It needs no LLVM | no |
 | `asm` | the machine code Cranelift makes, as x86-64 or arm64 assembly | no |
+| `exe` | [an executable](#executables) that prints the program's answer | no: it runs by itself |
 
 `clif` and `llvm` are what native code is made from, written for x86-64 Linux whatever computer you are on, as
-`asm` is without `--target`. To run the program that way, use [`run --backend native`](#run). In `clif`, the
-`@0010` before an instruction is the number of the rxm instruction it comes from, in hex: the one `asm` shows as
-`pc16`.
+`asm` is without `--target`. To run the program that way, use [`run --backend native`](#run), or make
+[an executable](#executables). In `clif`, the `@0010` before an instruction is the number of the rxm instruction
+it comes from, in hex: the one `asm` shows as `pc16`.
 
 `-O`, `--opt`, `--no-opt` and `--optimize` choose the passes as they do for `run`, for every target but
 `--lang lambda`, alongside any of the flags below. The program gives the same answer and the same first fault,
 usually in far fewer steps, and one refused as built can sometimes lower at `-O 2`.
 The file doesn't say how it was optimized, and `run` reads a `.tm` or `.rxm` one like any other. Uppercase
 `-O` is the level and lowercase `-o` the output file. With `--lang lambda` these flags, `-O 0` included, exit
-`2`. `--lang clif`, `--lang llvm` and `--lang asm` refuse `--opt live-frames` and `--no-opt live-frames`, since
-that pass is for the Turing machine alone.
+`2`. `--lang clif`, `--lang llvm`, `--lang asm` and `--lang exe` refuse `--opt live-frames` and
+`--no-opt live-frames`, since that pass is for the Turing machine alone.
 
-`--cranelift-opt none|speed` applies to `--lang clif` and `--lang asm` only. `none` writes each function as it is
-built, and `speed` as Cranelift's optimizer leaves it. Omitted, it follows the level, as it does for [`run`](#run).
+`--cranelift-opt none|speed` applies to `--lang clif`, `--lang asm` and `--lang exe` only. `none` writes each
+function as it is built, and `speed` as Cranelift's optimizer leaves it. Omitted, it follows the level, as it does
+for [`run`](#run).
 
 Two flags apply to `--lang asm` only, and are an error with any other target:
 
@@ -226,6 +230,55 @@ These flags apply to `--lang tm` only, and are an error with any other target:
 
 It doesn't simulate a symbolic machine, which has no width to find. One that overflows or never halts is
 written with no note, and `run` reports it.
+
+### Executables
+
+    $ redextape emit p.rxt --lang exe -o p && ./p    # p.rxt is `[1, 2, 3].map(|x| x * x)`
+    [1, 4, 9]
+
+Cranelift compiles the program, and a C compiler links it with a small runtime. That takes three things. If one
+is missing, `emit` says which and exits `2`:
+
+- **A C compiler:** `cc`, or the one the `CC` environment variable names, with any arguments, such as `ccache gcc`.
+- **`cargo`,** which builds the runtime: the one on the `PATH`, or the one `CARGO` names.
+- **The checkout `redextape` was built from,** which the runtime is built in. If the runtime's source has changed
+  since, `emit` says so. Build `redextape` again.
+
+The first executable takes longer to make than the ones after it, since `cargo` builds the runtime for it. `emit` shows
+nothing while it does.
+
+The executable needs none of them to run, but it runs only on this kind of computer: the same operating system,
+and a processor with every instruction this one has. On Linux it also needs `libgcc_s` and the C library it was
+linked with, no older than here, so one linked with glibc doesn't run on a system that has musl instead.
+
+The file gets execute permission for whoever may read it, and a file that was already there otherwise keeps its
+permissions. With `-o /dev/stdout > p` the shell makes the file, so its permissions are the shell's and you add
+execute permission yourself.
+
+On Linux most of the file is names and line numbers for a debugger. `strip p` takes them out, and the program runs the
+same.
+
+It prints the same answer as [`run --backend native`](#run) and has the same limits, but its exit codes are its own:
+
+| Code | What happened | Standard error |
+|---|---|---|
+| `0` | the program's answer is on standard output | nothing |
+| `2` | the program stopped with an error | `fault:` and the error, such as `fault: head of empty list` |
+| `3` | the run reached a limit | `hit cap` |
+| `4` | the executable could not run the program or give its answer | one line that says why: see below |
+
+Code `4` covers these cases:
+
+- The answer or its type is [too large or too deep](#the-answer-or-its-type-is-too-large-or-too-deep).
+- The answer could not be written, for example because the disk is full or standard output is closed.
+- The thread that runs the program could not start or did not finish.
+- The executable is damaged: what it says of its program, such as the type of the answer, cannot be read.
+
+An executable that writes to a pipe nobody reads any more, as `./p | true` can, is ended by the signal `SIGPIPE`, as most
+programs are. It says nothing, and a shell gives its code as `141`.
+
+`run --backend native` exits `1` where an executable exits `2` or `3`, and `2` where it exits `4`. Like a compiled
+file, an executable can't have a result type that [nests too deep](#compiled-files): `emit` refuses it.
 
 ## `fmt`
 
@@ -313,6 +366,8 @@ The flag is an error when no input is `.rxml`. The setting is ignored on other f
 | `0` | it worked |
 | `1` | the program or the check failed: a syntax or type error, `head([])`, a run past its step limit, a file `fmt --check` would change |
 | `2` | the tool couldn't answer: a missing file, bad arguments, a program a backend can't run, an answer that is too large or too deep to print, or whose type is, or a file `fmt` can't parse |
+
+These are `redextape`'s own. An executable that `emit` made has [others](#executables).
 
 Diagnostics go to standard error, so output is safe to pipe. They're coloured only on a terminal, and
 never when `NO_COLOR` is set.

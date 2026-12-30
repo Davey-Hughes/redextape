@@ -56,8 +56,8 @@ pub enum PassArg {
     /// Copy a cycle of tail calls for each function a call enters; it finds nothing without tco.
     CycleCopies,
     /// Save only the registers a call site reads after it returns, in the machine's call frames. An error with
-    /// `--backend native`, `--lang clif`, `--lang llvm` and `--lang asm`, since the pass is for the Turing machine
-    /// alone.
+    /// `--backend native`, `--lang clif`, `--lang llvm`, `--lang asm` and `--lang exe`, since the pass is for the
+    /// Turing machine alone.
     LiveFrames,
 }
 

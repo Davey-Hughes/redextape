@@ -586,12 +586,57 @@ binding, recovery can return to an aligned declaration that is still missing its
 item follows it on the same line. A local binding that already has its `in` leaves the diagnostic at
 the failing expression.
 
+## Linking an executable
+
+`link_executable`, in `redextape-native`'s `aot.rs`, links an emitted object with the staticlib of
+`redextape-native-rt` through the C compiler. It first builds the staticlib, with a `cargo build --release` in the
+checkout `redextape-native` was compiled from, whatever directory the caller is in, and takes the file
+cargo names in its messages. The build is for the target `redextape-native` was compiled for, whatever
+target the environment or a cargo config sets. A build that fails is an error: a staticlib already on disk
+is never used in its place. So linking needs the compiler `CC` names or `cc`, the checkout, and the
+`cargo` that `CARGO` names or the one on the `PATH`. They are checked in that order, and each has an error
+of its own. `CC` may carry arguments after the compiler's name; `CARGO` names one program.
+
+The C compiler is asked for a linker with `-fuse-ld`: the one the environment variable `REDEXTAPE_LINKER` names,
+or, without that variable, the first of mold, wild and lld on the `PATH`. No linker is asked for if none of them
+is there, if the variable is `default` or empty, and on macOS without the variable. The same goes, without the
+variable, for an argument of `CC` that starts with `-fuse-ld` or `--ld-path`: that is a choice already, and it is
+kept. If the variable names a linker too, both are passed, and gcc and clang take the last `-fuse-ld`, but clang
+puts `--ld-path` first. A link that fails is tried again without the `-fuse-ld` added here, and nothing says so: a
+name the compiler doesn't know is ignored.
+
+On Linux the link asks for `--gc-sections`. The staticlib holds all of `redextape-core`, with much that no
+program calls, and GNU ld and lld keep that unless told not to. macOS has `-dead_strip` for the same, which is
+not passed because it has not been tried.
+
+The object and the staticlib have to come from the same source: they share the functions the object calls
+and the layout of the configuration described below. The runtime's entry, `rt_run`, holds them to it. Its
+linker symbol is `rt_run_` and 16 hex digits, a hash that the runtime's `build.rs` takes over the path and
+bytes of every file in the `src/` of `redextape-native-rt` and of `redextape-core`, which the runtime
+decodes and prints through. Files and directories whose names start with `.`, end with `~` or stand between two
+`#` are left out, since an editor's swap, backup and auto-save files are not source. The paths are relative to
+the checkout, so features, profile and the checkout's own place leave the hash alone.
+
+The object calls the entry by the name it had when `redextape-native` was compiled. If a file has changed
+since, the staticlib defines another name and the link fails. After a failed link, `link_executable` looks
+for the name the object calls in the staticlib's bytes. If it is not there, the error says that the
+checkout has changed; otherwise the error is the linker's own output.
+
+`redextape emit --lang exe` reaches this through `redextape-cli`'s `exe.rs`. The link leaves its object beside
+its output, so the command links in a temporary directory of its own and then writes the executable to the
+`-o` path as it writes any other output: whole, in one step, with execute permission added. A build that fails
+leaves that path as it was.
+
 ## AOT result types
 
-The native executable's runtime configuration stores the whole result type. Type tags are bytes:
-`0` Nat, `1` Bool, `2` Unit, `3` List (element type), `4` function (parameter count, parameter types,
-result type), `5` Char, `6` String and `7` tuple (part count, part types). Named types use tag `8`
-(name, argument count, argument types); tag `9` is a parameter index inside a declaration.
+The native executable's runtime configuration names the program's language, so that its value prints as
+that language writes it, and stores the whole result type. The language is one byte, just before the
+type: `0` redextape, `1` rxC, `2` rxML.
+
+Type tags are bytes: `0` Nat, `1` Bool, `2` Unit, `3` List (element type), `4` function (parameter
+count, parameter types, result type), `5` Char, `6` String and `7` tuple (part count, part types). Named
+types use tag `8` (name, argument count, argument types); tag `9` is a parameter index inside a
+declaration.
 
 Tag `10` wraps the root type with its declaration table. It stores the declaration count, then each
 declaration's name, kind byte (`0` enum, `1` record), parameter count and parameter names. An enum
@@ -635,6 +680,9 @@ Every backend is checked against every other on a shared corpus of programs:
   standalone binary and runs it as a subprocess.
 - `redextape-cli`'s `tests/native.rs` holds `run --backend native` to `--backend reference` through the
   command itself: the same output, fault text and exit code, on the site's example programs and at every level.
+- `redextape-cli`'s `tests/exe.rs` builds executables with `emit --lang exe` and runs them: the printed
+  answer against `--backend reference` in the three languages, the exit codes, and what a build that fails
+  leaves behind.
 - `tests/generated_programs.rs`, one in each of `redextape-core` and `redextape-native`, holds λ, rxm, the
   Turing machines and Cranelift to the reference on random programs that type-check, which
   `redextape-test-support`'s `programs.rs` writes in redextape. It cannot see a bug in the parser, the

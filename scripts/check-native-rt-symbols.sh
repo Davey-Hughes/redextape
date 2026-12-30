@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Hold the AOT runtime's exported names to `redextape-native-rt`'s `link-names` feature: with it, which is the
-# default, the staticlib defines every runtime import under its bare name and `rt_run` beside them; without it,
-# no bare `rt_*` name at all.
+# default, the staticlib defines every runtime import under its bare name, and the entry `rt_run` beside them as
+# `rt_run_` and 16 hex digits, a hash of its source; without it, no bare `rt_*` name at all.
 #
 # `scripts/check-all.sh` runs it, self-test first, as its `base|rtsymbols|` row, so the local and CI gates cannot
 # drift; `scripts/check-scoped.sh` runs it the same way for a change to the runtime crate or to the table in
@@ -18,7 +18,7 @@
 #
 # EACH CONFIGURATION BUILDS ALONE, in its own fresh target directory: `-p redextape-native-rt` alone keeps any
 # other workspace member's features out of the resolution, and a fresh directory holds no archive that another
-# configuration built.
+# configuration built. Each is a release build, as the runtime `aot.rs` links into an executable is.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -31,7 +31,10 @@ fail() {
   exit 1
 }
 
-# The import table's functions, which both backends declare, then `rt_run`, the entry `aot.rs` imports.
+# How both lists write the entry: no symbol holds a `<`, so only `bare_names` can put it in the archive's.
+ENTRY="rt_run_<hash>"
+
+# The import table's functions, which both backends declare, then the entry `aot.rs` imports.
 # Reject unreadable rows and an unclosed table so a name cannot go unchecked.
 expected_names() {
   local names
@@ -51,7 +54,7 @@ expected_names() {
       exit bad
     }' "$1")" || fail "$1: could not read its \`rt_imports!\` table"
   [ -n "$names" ] || fail "$1: no \`Variant => rt_name,\` row in its \`rt_imports!\` table"
-  printf '%s\nrt_run\n' "$names" | LC_ALL=C sort
+  printf '%s\n%s\n' "$names" "$ENTRY" | LC_ALL=C sort
 }
 
 # The flags after `-g -P` that make an nm list defined symbols only, from its `--version` text and the object
@@ -84,7 +87,8 @@ set_nm_defined() {
 
 # The bare `rt_*` names among an archive's defined globals, for the archive's object format: `elf`, or `macho`,
 # whose symbols carry the C name after one leading underscore. An nm that fails or lists nothing is an error,
-# so an unreadable archive cannot pass as the empty set the no-default build must have.
+# so an unreadable archive cannot pass as the empty set the no-default build must have. The entry's 16 digits
+# are read as `$ENTRY`, and any other name as it is: a plain `rt_run` would link with an object of any source.
 bare_names() {
   local format="$1" archive="$2" listing prefix
   case "$format" in
@@ -98,8 +102,12 @@ bare_names() {
     $2 ~ /^[A-Za-z?]$/ && $3 ~ /^[0-9a-f]+$/ && (NF == 3 || (NF == 4 && $4 ~ /^[0-9a-f]+$/)) { print $1 }
   ')" || fail "could not parse $NM output for $archive"
   [ -n "$listing" ] || fail "$NM listed no defined global symbol in $archive"
-  printf '%s\n' "$listing" | awk -v p="$prefix" 'index($0, p "rt_") == 1 { print substr($0, length(p) + 1) }' |
-    LC_ALL=C sort
+  # The digits are counted by the name's length, since not every awk reads `{16}`.
+  printf '%s\n' "$listing" | LC_ALL=C awk -v p="$prefix" -v entry="$ENTRY" 'index($0, p "rt_") == 1 {
+    name = substr($0, length(p) + 1)
+    if (name ~ /^rt_run_[0-9a-f]+$/ && length(name) == length("rt_run_") + 16) name = entry
+    print name
+  }' | LC_ALL=C sort
 }
 
 # Both lists are sorted. Only literal equality passes; diagnostics cannot turn a mismatch into success.
@@ -134,12 +142,12 @@ if [ "${1:-}" = "--self-test" ]; then
   trap 'rm -rf "${tmp:?}"' EXIT
   printf 'rt_imports! {\n    Cons => rt_cons,\n    Head => rt_head,\n}\n' >"$tmp/table.rs"
   want="$(expected_names "$tmp/table.rs")"
-  [ "$want" = "$(printf 'rt_cons\nrt_head\nrt_run')" ] || fail "self-test: the table read as: $want"
+  [ "$want" = "$(printf 'rt_cons\nrt_head\nrt_run_<hash>')" ] || fail "self-test: the table read as: $want"
   printf 'rt_imports! {\n}\n' >"$tmp/empty.rs"
   if (expected_names "$tmp/empty.rs") 2>/dev/null; then fail "self-test: an empty table passed"; fi
   printf 'rt_imports! {\t// imports\n    Cons => rt_cons,\n    Head => rt_head , // why\n\tTail=>rt_tail,\n} // end\n' >"$tmp/loose.rs"
   want="$(expected_names "$tmp/loose.rs")"
-  [ "$want" = "$(printf 'rt_cons\nrt_head\nrt_run\nrt_tail')" ] || fail "self-test: a loose table read as: $want"
+  [ "$want" = "$(printf 'rt_cons\nrt_head\nrt_run_<hash>\nrt_tail')" ] || fail "self-test: a loose table read as: $want"
   printf 'rt_imports! {\n    Cons => rt_cons,\n    Alloc => host_alloc,\n}\n' >"$tmp/odd.rs"
   if (expected_names "$tmp/odd.rs") 2>/dev/null; then fail "self-test: an unreadable row was skipped"; fi
   printf 'rt_imports! {\n    Cons => rt_cons,\n' >"$tmp/unclosed.rs"
@@ -151,10 +159,10 @@ if [ "${1:-}" = "--self-test" ]; then
   want="$(expected_names "$tmp/table.rs")"
 
   compare "self-test" "$want" "$want" || fail "self-test: the expected set failed against itself"
-  if compare "self-test" "$want" "$(printf 'rt_cons\nrt_run')" 2>/dev/null; then
+  if compare "self-test" "$want" "$(printf 'rt_cons\nrt_run_<hash>')" 2>/dev/null; then
     fail "self-test: a missing name passed"
   fi
-  if compare "self-test" "$want" "$(printf 'rt_cons\nrt_head\nrt_run\nrt_tail')" 2>/dev/null; then
+  if compare "self-test" "$want" "$(printf 'rt_cons\nrt_head\nrt_run_<hash>\nrt_tail')" 2>/dev/null; then
     fail "self-test: an added name passed"
   fi
   if compare "self-test" "" "rt_cons" 2>/dev/null; then fail "self-test: a name in the empty set passed"; fi
@@ -190,12 +198,12 @@ if [ "${1:-}" = "--self-test" ]; then
   cat >"$tmp/nm-gnu" <<'NM'
 #!/bin/sh
 [ "$*" = "-g -P --defined-only $4" ] || exit 2
-printf '%s\n' "lib.o:" "rt_run T 0 0" "_RNvCs1_19redextape_native_rt7rt_head T 0 4" "rt_cons W 0 4"
+printf '%s\n' "lib.o:" "rt_run_0123456789abcdef T 0 0" "_RNvCs1_19redextape_native_rt7rt_head T 0 4" "rt_cons W 0 4"
 NM
   cat >"$tmp/nm-xcode" <<'NM'
 #!/bin/sh
 [ "$*" = "-g -P -U --no-llvm-bc $5" ] || { echo "nm: error: Not an int attribute" >&2; exit 1; }
-printf '%s\n' "" "/tmp/a b _rt_dir/lib.a(rt.o):" "_rt_run T 0 0" \
+printf '%s\n' "" "/tmp/a b _rt_dir/lib.a(rt.o):" "_rt_run_0123456789abcdef T 0 0" \
   "__RNvCs1_19redextape_native_rt7rt_head T 10 0" "_rt_cons W 20 0" \
   "__rt_twice T 30 0" "rt_none T 40 0" "_rt_alias I                  0" "_rt_alias_cctools I b 0"
 NM
@@ -211,10 +219,10 @@ NM
   for format in elf macho; do
     if [ "$format" = elf ]; then
       got="$(stand_in_names "$tmp/nm-gnu" "$gnu_version" elf)"
-      expected="$(printf 'rt_cons\nrt_run')"
+      expected="$(printf 'rt_cons\nrt_run_<hash>')"
     else
       got="$(stand_in_names "$tmp/nm-xcode" "$xcode_version" macho)"
-      expected="$(printf 'rt_alias\nrt_alias_cctools\nrt_cons\nrt_run')"
+      expected="$(printf 'rt_alias\nrt_alias_cctools\nrt_cons\nrt_run_<hash>')"
     fi
     [ "$got" = "$expected" ] || fail "self-test: a $format listing read as: $got"
     if (NM="$tmp/nm-fails" bare_names "$format" "$tmp/any.a") 2>/dev/null; then
@@ -223,6 +231,20 @@ NM
     if (NM="$tmp/nm-member" bare_names "$format" "$tmp/any.a") 2>/dev/null; then
       fail "self-test: a member with no global passed as $format"
     fi
+  done
+  # The entry is `rt_run_` and 16 lowercase hex digits; the plain name, another length or another digit is not.
+  printf '#!/bin/sh\necho "$ENTRY_NAME T 0 0"\n' >"$tmp/nm-entry"
+  chmod +x "$tmp/nm-entry"
+  entry_reads() {
+    local got
+    got="$(export ENTRY_NAME="$1"; stand_in_names "$tmp/nm-entry" "$gnu_version" elf)" ||
+      fail "self-test: could not list $1"
+    compare "self-test" "$ENTRY" "$got" 2>/dev/null
+  }
+  entry_reads rt_run_0123456789abcdef || fail "self-test: the entry was not read"
+  for name in rt_run rt_run_ rt_run_0123456789abcde rt_run_0123456789abcdef0 rt_run_0123456789abcdeg \
+    rt_run_0123456789ABCDEF; do
+    if entry_reads "$name"; then fail "self-test: $name was read as the entry"; fi
   done
   got="$(NM_DEFINED=(-U --no-llvm-bc); NM="$tmp/nm-xcode" bare_names elf "$tmp/any.a")"
   [ "$got" = rt_none ] || fail "self-test: a Mach-O listing read as ELF gave: $got"
@@ -248,9 +270,9 @@ status=0
 for config in default no-default; do
   flags=()
   if [ "$config" = no-default ]; then flags=(--no-default-features); fi
-  echo "==> cargo build -p redextape-native-rt${flags[*]+ ${flags[*]}}, in its own target directory"
-  cargo build -p redextape-native-rt ${flags[@]+"${flags[@]}"} --target "$host" --target-dir "$scratch/$config"
-  got="$(bare_names "$FORMAT" "$scratch/$config/$host/debug/$ARCHIVE")"
+  echo "==> cargo build --release -p redextape-native-rt${flags[*]+ ${flags[*]}}, in its own target directory"
+  cargo build --release -p redextape-native-rt ${flags[@]+"${flags[@]}"} --target "$host" --target-dir "$scratch/$config"
+  got="$(bare_names "$FORMAT" "$scratch/$config/$host/release/$ARCHIVE")"
   if [ "$config" = default ]; then expect="$want"; else expect=""; fi
   if compare "$config features: the bare rt_* names $ARCHIVE defines" "$expect" "$got"; then
     echo "==> $config features: $(printf '%s' "$got" | grep -c . || true) bare rt_* name(s), as expected"

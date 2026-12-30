@@ -5,10 +5,12 @@
 //! The object is *incomplete on its own*: its subroutines call the `rt_*` runtime helpers, which are
 //! left as undefined imports to be resolved at link time against `libredextape_native_rt.a`.
 //! `main` is a tiny shim that does nothing but `return rt_run(&$main, &CONFIG, CONFIG_LEN)` — the
-//! runtime's `rt_run` sets up a `Runtime`, calls `$main`, and prints the decoded result
-//! using the `Ty` and `Caps`/`depth_cap` recorded in the CONFIG blob. Splitting the driver logic into
+//! runtime's `rt_run` sets up a `Runtime`, calls `$main`, and prints the decoded result using the `Ty`,
+//! `Language` and `Caps`/`depth_cap` recorded in the CONFIG blob. Splitting the driver logic into
 //! `rt_run` (rather than emitting it as Cranelift IR here) keeps this emitter small and shares one
-//! run/decode path with the rest of the runtime.
+//! run/decode path with the rest of the runtime. The object imports `rt_run` as
+//! `redextape_native_rt::ENTRY_SYMBOL`, which ends in a hash of the runtime's source, so that it links
+//! only with the runtime it was emitted for.
 //!
 //! # Debuggability
 //! Subroutines are declared `Linkage::Local` (module-private) but their *names* (`$main`, each `fn`)
@@ -17,13 +19,18 @@
 //! object needs for itself (`rt_tick`, `main`; see `codegen::declare_subroutines`) has the name Cranelift
 //! gives a function without one, `.LfnN`.
 
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+
 use cranelift_codegen::ir::{AbiParam, InstBuilder, Signature, UserFuncName, types};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_module::{DataDescription, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
+use redextape_core::language::Language;
 use redextape_core::tm::{Caps, Program};
 use redextape_core::ty::{Ty, TyDefKind};
+use redextape_native_rt::language_tag;
 
 use crate::codegen::{self, DefineError};
 use crate::shared::{native_depth_cap, reg_over_cap};
@@ -163,7 +170,8 @@ fn serialize_params(params: &[String], out: &mut Vec<u8>) {
 /// [8..16)  caps.stack  u64 LE
 /// [16..24) caps.heap   u64 LE
 /// [24..32) depth_cap   u64 LE
-/// [32..)   Ty, tag-encoded (see `serialize_ty`)
+/// [32]     the program's language, one byte (see `redextape_native_rt::language_tag`)
+/// [33..)   Ty, tag-encoded (see `serialize_ty`)
 /// then     message count u64 LE, then per message its byte length u64 LE and its UTF-8
 /// ```
 ///
@@ -173,11 +181,18 @@ fn serialize_params(params: &[String], out: &mut Vec<u8>) {
 /// `caps.mem` is intentionally omitted: it bounds the reference interpreter's cloned-`Vec<RxmFrame>`
 /// words and has no native analog (native recursion is bounded by `depth_cap` instead — see
 /// `shared::native_depth_cap`).
-fn serialize_config(caps: Caps, depth_cap: u64, ty: &Ty, messages: &[String]) -> Result<Vec<u8>, AotError> {
+fn serialize_config(
+    caps: Caps,
+    depth_cap: u64,
+    language: Language,
+    ty: &Ty,
+    messages: &[String],
+) -> Result<Vec<u8>, AotError> {
     let mut b = Vec::new();
     for w in [caps.steps, caps.stack, caps.heap, depth_cap] {
         b.extend_from_slice(&w.to_le_bytes());
     }
+    b.push(language_tag(language));
     serialize_ty(ty, &mut b)?;
     b.extend_from_slice(&(messages.len() as u64).to_le_bytes());
     for m in messages {
@@ -188,8 +203,8 @@ fn serialize_config(caps: Caps, depth_cap: u64, ty: &Ty, messages: &[String]) ->
 }
 
 /// Compile `prog` to a host object file (`.o`) for `caps` at optimization level `opt`, recording
-/// `ty` in the CONFIG blob so the standalone binary can print its result. Returns the object bytes;
-/// never panics.
+/// `ty` and `language` in the CONFIG blob so the standalone binary can print its result as the program's
+/// language writes it. Returns the object bytes; never panics.
 ///
 /// The object exports `main` (a shim calling `rt_run`), keeps each subroutine's label as its symbol (for
 /// debuggability) unless it needs that name for itself, defines a local `redextape_config` data object,
@@ -209,7 +224,25 @@ fn serialize_config(caps: Caps, depth_cap: u64, ty: &Ty, messages: &[String]) ->
 /// - `AotError::Object` — ISA setup or Cranelift `Module`/`ObjectBuilder` construction, symbol
 ///   declaration, or final `emit()` failed. Caller: usually an environment problem (unsupported
 ///   host ISA); retrying with the same inputs will not help.
-pub fn emit_object(prog: &Program, caps: Caps, ty: &Ty, opt: OptLevel) -> Result<Vec<u8>, AotError> {
+pub fn emit_object(
+    prog: &Program,
+    caps: Caps,
+    ty: &Ty,
+    language: Language,
+    opt: OptLevel,
+) -> Result<Vec<u8>, AotError> {
+    emit_object_calling(codegen::AOT_RT_RUN, prog, caps, ty, language, opt)
+}
+
+/// `emit_object` with `main` calling the runtime entry whose symbol is `entry`.
+fn emit_object_calling(
+    entry: &str,
+    prog: &Program,
+    caps: Caps,
+    ty: &Ty,
+    language: Language,
+    opt: OptLevel,
+) -> Result<Vec<u8>, AotError> {
     // Check the result type before building IR that could not be used.
     serialize_ty(ty, &mut Vec::new())?;
 
@@ -243,15 +276,14 @@ pub fn emit_object(prog: &Program, caps: Caps, ty: &Ty, opt: OptLevel) -> Result
         DefineError::Module(e) => AotError::Object(e.to_string()),
     })?;
 
-    // CONFIG data object: `caps` + the frame-size-aware `depth_cap` + the result `ty`.
+    // CONFIG data object: `caps` + the frame-size-aware `depth_cap` + `language` + the result `ty`.
     let depth_cap = native_depth_cap(prog, &subs, caps);
-    let config = serialize_config(caps, depth_cap, ty, &prog.fail_messages())?;
-    // `config` is `serialize_config`'s own output: 32 bytes of `Caps`/`depth_cap` plus the result
-    // type's tags (`serialize_ty`, one byte per node of the type and eight more per function, a type the
-    // typechecker inferred from the program's source) and the program's `fail` texts, each a string
-    // literal in that source with eight bytes of length — nowhere near `i64::MAX`. This is the
-    // compile-time immediate `rt_run`'s ABI reads back as `config_len: u64` (ambient widening on the
-    // read side, not a Rust-side check on this one).
+    let config = serialize_config(caps, depth_cap, language, ty, &prog.fail_messages())?;
+    // `config` is `serialize_config`'s own output: 32 bytes of `Caps`/`depth_cap`, the language's tag,
+    // the result type's tags (`serialize_ty`) and the program's `fail` texts, each a string literal in
+    // its source with eight bytes of length — nowhere near `i64::MAX`. This is the compile-time
+    // immediate `rt_run`'s ABI reads back as `config_len: u64` (ambient widening on the read side, not
+    // a Rust-side check on this one).
     #[allow(clippy::cast_possible_wrap)]
     let config_len = config.len() as i64;
     let config_id = module
@@ -278,9 +310,8 @@ pub fn emit_object(prog: &Program, caps: Caps, ty: &Ty, opt: OptLevel) -> Result
     run_sig.params.push(AbiParam::new(ptr)); // config address
     run_sig.params.push(AbiParam::new(types::I64)); // config length
     run_sig.returns.push(AbiParam::new(types::I32));
-    let rt_run_id = module
-        .declare_function(codegen::AOT_RT_RUN, Linkage::Import, &run_sig)
-        .map_err(|e| AotError::Object(e.to_string()))?;
+    let rt_run_id =
+        module.declare_function(entry, Linkage::Import, &run_sig).map_err(|e| AotError::Object(e.to_string()))?;
 
     let mut ctx = module.make_context();
     ctx.func.signature = main_sig;
@@ -312,31 +343,64 @@ pub fn emit_object(prog: &Program, caps: Caps, ty: &Ty, opt: OptLevel) -> Result
     product.emit().map_err(|e| AotError::Object(e.to_string()))
 }
 
-// --- Linking: staticlib discovery, `cc` driver, platform-aware linker selection, strip ---
+// --- Linking: the runtime's build, `cc` driver, platform-aware linker selection, strip ---
 //
 // `emit_object` above produces an *incomplete* object -- its `rt_*` calls are undefined imports.
 // `link_executable` resolves them against `libredextape_native_rt.a` via the system `cc` driver,
-// producing a runnable executable. This is best-effort: a missing `cc`, missing staticlib, or a
-// failing link is a returned `AotError`, never a panic -- object emission is the always-works core,
-// linking degrades gracefully on top of it.
+// producing a runnable executable. Emitting an object needs nothing but this crate; linking needs a C
+// compiler, `cargo` and the checkout, and says which is missing. See
+// `docs/architecture.md#linking-an-executable`.
 
-/// True if `bin` is a regular file in some directory on `$PATH`, or (short-circuiting the `$PATH`
-/// scan entirely) if `bin` is itself an absolute or relative path to a regular file. Without this,
-/// an absolute/relative-path binary (e.g. `CC=/usr/bin/clang` or `REDEXTAPE_LINKER=/opt/ld/ld64`)
-/// would spuriously fail the probe whenever `$PATH` is empty or scrubbed (a minimal/sandboxed
-/// environment), even though the binary plainly exists at the given path.
-fn on_path(bin: &str) -> bool {
-    let path = std::path::Path::new(bin);
-    if bin.contains(std::path::MAIN_SEPARATOR) {
-        return path.is_file();
+/// The program `name` names, as an absolute path: the file itself if `name` has a directory part, else the first
+/// executable file of that name in `path`, a `PATH`'s value. A relative path is one from the caller's directory,
+/// so it is made absolute here, before a program is run in another.
+fn find_program(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
+    let found = if crate::has_directory(name) {
+        Some(PathBuf::from(name)).filter(|file| file.is_file())
+    } else {
+        std::env::split_paths(path?).map(|dir| dir.join(name)).find(|file| is_executable(file))
+    }?;
+    Some(std::path::absolute(&found).unwrap_or(found))
+}
+
+#[cfg(unix)]
+fn is_executable(file: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    file.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable(file: &Path) -> bool {
+    file.is_file()
+}
+
+/// `find_program` on this process's `PATH`.
+fn on_path(name: &str) -> Option<PathBuf> {
+    find_program(name, std::env::var_os("PATH").as_deref())
+}
+
+/// The C compiler `cc` names, `CC`'s value, and the arguments after its name, as in `ccache gcc`. A value that names a
+/// program whole is that program, so its path may have a space in it.
+fn compiler(cc: &str) -> Result<(PathBuf, Vec<&str>), AotError> {
+    if let Some(program) = on_path(cc) {
+        return Ok((program, Vec::new()));
     }
-    std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|d| d.join(bin).is_file()))
+    let mut words = cc.split_whitespace();
+    let name = words.next().unwrap_or(cc);
+    let program = on_path(name).ok_or_else(|| AotError::NoLinker(name.to_string()))?;
+    Ok((program, words.collect()))
+}
+
+/// The program an environment variable names, whose value is `set`, or `default` if it is unset or empty.
+/// A name that is not UTF-8 is looked for as it would be printed, and so reported as missing.
+fn named_or(set: Option<OsString>, default: &str) -> String {
+    set.filter(|name| !name.is_empty()).map_or_else(|| default.to_string(), |name| name.to_string_lossy().into_owned())
 }
 
 /// Which system linker to request via `cc`.
 ///
-/// `Auto` is platform-aware (see `selected_linker`); `Default` forces the platform's default linker
-/// (no `-fuse-ld`) even where a faster one is present; `Named` pins an exact `-fuse-ld` value.
+/// `REDEXTAPE_LINKER` overrides all three (see `selected_linker`). `Auto` is platform-aware; `Default` adds no
+/// `-fuse-ld`, even where a faster linker than the compiler's own is present; `Named` pins an exact `-fuse-ld` value.
 #[derive(Clone, Debug)]
 pub enum LinkerChoice {
     Auto,
@@ -357,15 +421,15 @@ impl Default for LinkOptions {
     }
 }
 
-/// Which linker to request via `-fuse-ld`, or `None` to use the platform default `cc` linker.
+/// Which linker to request via `-fuse-ld`, or `None` to add no `-fuse-ld` to what `CC` says.
 ///
 /// Env `REDEXTAPE_LINKER` overrides `LinkOptions.linker` unconditionally (including over an explicit
 /// `Named` choice) on any platform; `"default"`/empty means "no `-fuse-ld` override". Absent the env
 /// override, `Auto` is platform-aware: on macOS the default `ld` (ld-prime) is fastest and the other
-/// fast linkers (mold/wild) don't target Mach-O, so `Auto` = default (`None`); on Linux/ELF it prefers
-/// mold > wild > lld, probing `$PATH` for whichever is present, falling back to the platform default
-/// if none are.
-fn selected_linker(opts: &LinkOptions) -> Option<String> {
+/// fast linkers (mold/wild) don't target Mach-O, so `Auto` is `None`; on Linux/ELF it prefers
+/// mold > wild > lld, probing `$PATH` for whichever is present, and is `None` if none are.
+/// It leaves a linker chosen in `cc_args`, the arguments of `CC`, alone.
+fn selected_linker(opts: &LinkOptions, cc_args: &[&str]) -> Option<String> {
     if let Ok(v) = std::env::var("REDEXTAPE_LINKER") {
         return match v.as_str() {
             "default" | "" => None,
@@ -376,10 +440,12 @@ fn selected_linker(opts: &LinkOptions) -> Option<String> {
         LinkerChoice::Default => None,
         LinkerChoice::Named(n) => Some(n.clone()),
         LinkerChoice::Auto => {
-            if cfg!(target_os = "macos") {
-                None // ld-prime is fastest; don't override
+            // A compiler takes the last `-fuse-ld` it is given, so one added here would silently replace the user's.
+            let chosen_in_cc = cc_args.iter().any(|a| a.starts_with("-fuse-ld") || a.starts_with("--ld-path"));
+            if chosen_in_cc || cfg!(target_os = "macos") {
+                None // the user's choice, or ld-prime, which is fastest; don't override
             } else {
-                ["mold", "wild", "lld"].into_iter().find(|n| on_path(n)).map(str::to_string)
+                ["mold", "wild", "lld"].into_iter().find(|n| on_path(n).is_some()).map(str::to_string)
             }
         }
     }
@@ -388,94 +454,157 @@ fn selected_linker(opts: &LinkOptions) -> Option<String> {
 /// The staticlib built by `redextape-native-rt` that resolves `emit_object`'s `rt_*` imports.
 const RT_STATICLIB: &str = "libredextape_native_rt.a";
 
-/// Locate `libredextape_native_rt.a` under the cargo target directory, after building
-/// `redextape-native-rt` with its `link-names` feature.
-///
-/// The target dir is `$CARGO_TARGET_DIR` if set, else `{workspace-root}/target` where
-/// workspace-root is this crate's manifest dir joined with `../..`. Prefers the `debug` profile
-/// subdir over `release` (whichever exists; `debug` tried first, matching a plain `cargo build`).
-/// A failed build is not an error by itself: `AotError::NoStaticlib` comes only when neither subdir
-/// holds the staticlib after it. Total: every failure is a returned error, never a panic.
-fn locate_staticlib() -> Result<std::path::PathBuf, AotError> {
-    let target_dir = std::env::var_os("CARGO_TARGET_DIR").map_or_else(
-        || std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("target"),
-        std::path::PathBuf::from,
-    );
+/// The checkout this crate was compiled from: the workspace its manifest is in.
+fn checkout() -> &'static Path {
+    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+    package.ancestors().nth(2).unwrap_or(package)
+}
 
-    // Built every time, not only when none is found: one already in place may lack the `rt_*` names
-    // the object imports (a hand-run `--no-default-features` build leaves such a staticlib), and every
-    // link against it would fail. Cargo leaves a fresh build as it is. A failure to spawn or complete
-    // `cargo` leaves the search below to find what is there -- never a panic.
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-    let _ = std::process::Command::new(cargo)
-        .args(["build", "-p", "redextape-native-rt", "--features", "link-names"])
-        .output();
+/// Build `redextape-native-rt` with its `link-names` feature in `checkout`, with the `cargo` that `CARGO` names
+/// or the one on the `PATH`, and return where its staticlib is.
+fn runtime_staticlib(checkout: &Path) -> Result<PathBuf, AotError> {
+    build_runtime(&named_or(std::env::var_os("CARGO"), "cargo"), checkout)
+}
 
-    ["debug", "release"]
-        .into_iter()
-        .map(|p| target_dir.join(p).join(RT_STATICLIB))
-        .find(|p| p.is_file())
-        .ok_or(AotError::NoStaticlib)
+/// `runtime_staticlib` with the `cargo` named. It runs every time, and a build that fails is an error whatever an
+/// earlier one left on disk: a staticlib already there may be of other source or lack the `rt_*` names, and cargo
+/// leaves a fresh one as it is.
+fn build_runtime(cargo: &str, checkout: &Path) -> Result<PathBuf, AotError> {
+    if !checkout.is_dir() {
+        return Err(AotError::NoCheckout(checkout.to_path_buf()));
+    }
+    let program = on_path(cargo).ok_or_else(|| AotError::NoCargo(cargo.to_string()))?;
+    let failed = |output: String| AotError::RuntimeBuild { checkout: checkout.to_path_buf(), output };
+    let build = std::process::Command::new(&program)
+        // A program calls the runtime in its innermost loops, so a dev build of it would make an executable slower
+        // than a run under the JIT.
+        .args(["build", "--release", "-p", "redextape-native-rt", "--features", "link-names"])
+        // Named, so that a build target set in the environment or a cargo config cannot make the staticlib for
+        // another platform than the object's.
+        .args(["--target", env!("TARGET_TRIPLE")])
+        .arg("--message-format=json-render-diagnostics")
+        .current_dir(checkout)
+        .output()
+        .map_err(|e| failed(format!("`{}`: {e}", program.display())))?;
+    if !build.status.success() {
+        return Err(failed(failure_text(&program, &build)));
+    }
+    staticlib_named_in(&String::from_utf8_lossy(&build.stdout))
+        .ok_or_else(|| failed(format!("`{}` did not say where `{RT_STATICLIB}` is", program.display())))
+}
+
+/// What a failed run of `program` said on stderr. Its status is added if it said nothing there or a signal ended
+/// it, since its own words cannot tell of either, and what it wrote to stdout if stderr is blank.
+fn failure_text(program: &Path, run: &std::process::Output) -> String {
+    let stderr = String::from_utf8_lossy(&run.stderr).trim_end().to_string();
+    let blank = stderr.trim().is_empty();
+    if !blank && run.status.code().is_some() {
+        return stderr;
+    }
+    let status = format!("`{}`: {}", program.display(), run.status);
+    if !blank {
+        return format!("{stderr}\n{status}");
+    }
+    format!("{status}\n{}", String::from_utf8_lossy(&run.stdout)).trim_end().to_string()
+}
+
+/// The staticlib's path in `messages`, cargo's JSON, one message to a line. Cargo names it whether this build made
+/// it or found it fresh, and wherever the target directory is.
+fn staticlib_named_in(messages: &str) -> Option<PathBuf> {
+    messages
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|message| message["reason"] == "compiler-artifact")
+        .flat_map(|message| message["filenames"].as_array().cloned().unwrap_or_default())
+        .filter_map(|name| name.as_str().map(PathBuf::from))
+        .find(|path| path.file_name().is_some_and(|name| name == RT_STATICLIB))
 }
 
 /// Link an emitted object (`emit_object`'s output) into a runnable executable at `out`.
 ///
-/// Writes `obj` to a temp `.o` file next to `out`, locates the runtime staticlib (building it
-/// first), then invokes `cc` with the selected linker (`selected_linker`); a `strip: true` option
-/// adds `-Wl,-s`. If the selected non-default linker fails, falls back to one retry with the
-/// platform's default linker before giving up. Best-effort: a missing `cc`/linker/staticlib or a
-/// failing link is a returned `AotError` (`NoLinker`/`NoStaticlib`/`Link`), never a panic.
+/// Builds the runtime staticlib in the checkout this crate was compiled from (`runtime_staticlib`),
+/// writes `obj` next to `out`, under its whole name and `.o`, then invokes `cc` with the selected linker
+/// (`selected_linker`); a `strip: true` option adds `-Wl,-s`. If a link with that
+/// linker fails, it is tried once more without the `-fuse-ld` added here before giving up. Never panics:
+/// each thing the link needs and does not have is an `AotError` of its own, checked in the order below once `out`
+/// is known to name a file.
 ///
 /// # Errors
-/// - `AotError::NoLinker` — no `cc` (or `$CC`) found on `$PATH`. Caller: install a C toolchain, or
-///   point `$CC` at one; there is nothing this function can fall back to.
-/// - `AotError::NoStaticlib` — `libredextape_native_rt.a` could not be found or built
-///   (`locate_staticlib`). Caller: build `redextape-native-rt` first, or check `$CARGO_TARGET_DIR`.
-/// - `AotError::Link` — writing `obj` to a temp `.o` next to `out` failed (disk/permissions), or
-///   the selected linker ran and reported failure (and, if a non-default linker was selected, the
-///   default-linker retry also failed too). Caller: the message carries the underlying `io::Error`
-///   or `cc`'s own stderr, whichever applies.
-pub fn link_executable(obj: &[u8], out: &std::path::Path, opts: &LinkOptions) -> Result<(), AotError> {
-    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
-    if !on_path(&cc) {
-        return Err(AotError::NoLinker);
-    }
-    let staticlib = locate_staticlib()?;
+/// - `AotError::NoLinker` — `$CC`, or `cc` if it is unset or empty, was not found. Caller: install a C toolchain,
+///   or point `$CC` at one; there is nothing this function can fall back to.
+/// - `AotError::NoCheckout` — the checkout is gone. Caller: compile this crate from one that stays.
+/// - `AotError::NoCargo` — `$CARGO`, or `cargo` if it is unset or empty, was not found. Caller: install it.
+/// - `AotError::RuntimeBuild` — cargo ran and the runtime did not build. Caller: the message carries
+///   cargo's own stderr, or its status if it said nothing. A staticlib from an earlier build is never used in its place.
+/// - `AotError::RuntimeChanged` — the link failed and the staticlib does not hold the entry this build
+///   of `emit_object` calls: the runtime's source has changed since this crate was compiled. Caller:
+///   compile this crate again.
+/// - `AotError::Link` — `out` names no file, as `..` does not, writing `obj` next to it failed (disk/permissions), or
+///   the link failed (and, if a `-fuse-ld` was added here, the retry without it failed too). Caller: the
+///   message names `out`, or carries the underlying `io::Error` or `cc`'s own stderr, or its status if it
+///   said nothing, whichever applies.
+pub fn link_executable(obj: &[u8], out: &Path, opts: &LinkOptions) -> Result<(), AotError> {
+    link_calling(codegen::AOT_RT_RUN, obj, out, opts)
+}
 
-    // Write the object next to the output.
-    let obj_path = out.with_extension("o");
+/// `link_executable` for an object whose `main` calls the runtime entry whose symbol is `entry`.
+fn link_calling(entry: &str, obj: &[u8], out: &Path, opts: &LinkOptions) -> Result<(), AotError> {
+    let Some(name) = out.file_name() else {
+        return Err(AotError::Link(format!("`{}` does not name a file", out.display())));
+    };
+    let cc = named_or(std::env::var_os("CC"), "cc");
+    let (cc, cc_args) = compiler(&cc)?;
+    let checkout = checkout();
+    let staticlib = runtime_staticlib(checkout)?;
+
+    // Write the object next to the output. `.o` goes after the whole name, extension and all: `demo.x` and
+    // `demo.y` are two objects, and an output named `demo.o` is not its own.
+    let mut obj_name = name.to_os_string();
+    obj_name.push(".o");
+    let obj_path = out.with_file_name(obj_name);
     std::fs::write(&obj_path, obj).map_err(|e| AotError::Link(e.to_string()))?;
 
-    // Try the selected linker, then fall back to the default on failure.
-    let sel = selected_linker(opts);
+    // Try the selected linker, then on failure what the compiler uses without it.
+    let sel = selected_linker(opts, &cc_args);
     let sel_is_override = sel.is_some();
     let mut attempts: Vec<Option<String>> = vec![sel];
     if sel_is_override {
-        attempts.push(None); // fallback to default linker
+        attempts.push(None);
     }
 
     let mut last_err = String::new();
     for linker in attempts {
         let mut cmd = std::process::Command::new(&cc);
-        cmd.arg(&obj_path).arg(&staticlib);
+        cmd.args(&cc_args).arg(&obj_path).arg(&staticlib);
         if let Some(name) = &linker {
             cmd.arg(format!("-fuse-ld={name}"));
         }
         if opts.strip {
             cmd.arg("-Wl,-s");
         }
-        // Rust staticlibs need the C runtime deps; harmless where already implied.
         if cfg!(target_os = "linux") {
+            // Rust staticlibs need the C runtime deps; harmless where already implied.
             cmd.args(["-lpthread", "-ldl", "-lm"]);
+            // GNU ld and lld keep the parts of the staticlib that nothing calls unless they are told not to.
+            cmd.arg("-Wl,--gc-sections");
         }
         cmd.arg("-o").arg(out);
         match cmd.output() {
             Ok(o) if o.status.success() => return Ok(()),
-            Ok(o) => last_err = String::from_utf8_lossy(&o.stderr).into_owned(),
-            Err(e) => last_err = e.to_string(),
+            Ok(o) => last_err = failure_text(&cc, &o),
+            Err(e) => last_err = format!("`{}`: {e}", cc.display()),
         }
     }
+    // Asked of the staticlib and not of the linker's words, which can name an entry in a failure of any kind: in a
+    // path, or as the function another missing symbol is used in.
+    if std::fs::read(&staticlib).is_ok_and(|archive| !holds(&archive, entry.as_bytes())) {
+        return Err(AotError::RuntimeChanged(checkout.to_path_buf()));
+    }
     Err(AotError::Link(last_err))
+}
+
+fn holds(archive: &[u8], name: &[u8]) -> bool {
+    archive.windows(name.len()).any(|bytes| bytes == name)
 }
 
 #[cfg(all(test, feature = "cranelift"))]
@@ -490,20 +619,272 @@ mod tests {
     use redextape_core::ty::Ty;
     use redextape_core::{desugar::desugar, parser::parse};
 
+    /// Where the type starts in a CONFIG blob.
+    const TYPE_AT: usize = 33;
+
     fn prog(src: &str) -> redextape_core::tm::Program {
         lower_rxm(&desugar(&parse(src).0.unwrap())).unwrap()
     }
 
     #[test]
     fn emits_a_valid_object_with_main_and_rt_run() {
-        let bytes = emit_object(&prog("2 + 3"), DEFAULT_CAPS, &Ty::Nat, OptLevel::default()).unwrap();
+        let bytes =
+            emit_object(&prog("2 + 3"), DEFAULT_CAPS, &Ty::Nat, Language::Redextape, OptLevel::default()).unwrap();
         let obj = cranelift_object::object::File::parse(&*bytes).expect("valid object");
         let syms: Vec<String> = obj.symbols().filter_map(|s| s.name().ok().map(str::to_string)).collect();
         // `main` is defined/exported; the subroutine names are present (for debuggability); rt_run
         // is an undefined import to be linked later.
         assert!(syms.iter().any(|n| n == "main" || n == "_main"), "main symbol present: {syms:?}");
         assert!(syms.iter().any(|n| n.contains("$main")), "subroutine symbols kept: {syms:?}");
-        assert!(syms.iter().any(|n| n == "rt_run" || n == "_rt_run"), "rt_run import present: {syms:?}");
+        let entry = redextape_native_rt::ENTRY_SYMBOL;
+        assert!(syms.iter().any(|n| n.trim_start_matches('_') == entry), "{entry} import present: {syms:?}");
+    }
+
+    /// An object that calls another entry than the runtime in this checkout defines stands for one an older build
+    /// of this crate emitted: it does not link, and the error says the checkout changed.
+    #[test]
+    fn an_object_from_before_the_runtime_changed_does_not_link() {
+        if on_path("cc").is_none() {
+            eprintln!("SKIP an_object_from_before_the_runtime_changed_does_not_link: no `cc` on PATH");
+            return;
+        }
+        let stale = "rt_run_0000000000000000";
+        let obj = emit_object_calling(stale, &prog("2 + 3"), DEFAULT_CAPS, &Ty::Nat, Language::Redextape, OptLevel::O0)
+            .unwrap();
+        let dir = redextape_test_support::ScratchDir::new("aot-stale-runtime").unwrap();
+        let out = dir.join("stale");
+        match link_calling(stale, &obj, &out, &LinkOptions::default()) {
+            Err(AotError::RuntimeChanged(d)) => assert_eq!(d, checkout()),
+            other => panic!("expected RuntimeChanged, got {other:?}"),
+        }
+        assert!(!out.exists(), "a failed link leaves no executable");
+    }
+
+    /// A failure of any other kind keeps the linker's words, here with a path in them that reads like an entry's name.
+    #[test]
+    fn a_link_that_fails_for_another_reason_is_not_a_changed_runtime() {
+        if on_path("cc").is_none() {
+            eprintln!("SKIP a_link_that_fails_for_another_reason_is_not_a_changed_runtime: no `cc` on PATH");
+            return;
+        }
+        let dir = redextape_test_support::ScratchDir::new("aot-out-is-a-directory").unwrap();
+        let out = dir.join("rt_run_x");
+        std::fs::create_dir(&out).unwrap();
+        let obj =
+            emit_object(&prog("2 + 3"), DEFAULT_CAPS, &Ty::Nat, Language::Redextape, OptLevel::default()).unwrap();
+        match link_executable(&obj, &out, &LinkOptions::default()) {
+            Err(AotError::Link(said)) => assert!(said.contains("rt_run_x"), "the linker's own words: {said}"),
+            other => panic!("expected Link, got {other:?}"),
+        }
+    }
+
+    /// Outputs that differ only in extension do not share an object file, and one named `*.o` is not its own.
+    #[test]
+    fn each_output_has_an_object_file_of_its_own() {
+        if on_path("cc").is_none() {
+            eprintln!("SKIP each_output_has_an_object_file_of_its_own: no `cc` on PATH");
+            return;
+        }
+        let dir = redextape_test_support::ScratchDir::new("aot-object-names").unwrap();
+        for (name, src) in [("demo.x", "1 + 1"), ("demo.y", "2 + 2"), ("demo.o", "3 + 3")] {
+            let obj =
+                emit_object(&prog(src), DEFAULT_CAPS, &Ty::Nat, Language::Redextape, OptLevel::default()).unwrap();
+            link_executable(&obj, &dir.join(name), &LinkOptions::default()).unwrap();
+            assert_eq!(std::fs::read(dir.join(format!("{name}.o"))).unwrap(), obj, "{name}");
+        }
+    }
+
+    /// Refused before a compiler or a runtime is looked for, so no object is left in the directory above.
+    #[test]
+    fn an_output_that_names_no_file_is_refused() {
+        let dir = redextape_test_support::ScratchDir::new("aot-no-file-name").unwrap();
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        match link_executable(&[], &dir.join("sub/.."), &LinkOptions::default()) {
+            Err(AotError::Link(said)) => assert!(said.ends_with("sub/..` does not name a file"), "{said}"),
+            other => panic!("expected Link, got {other:?}"),
+        }
+        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(left, ["sub"]);
+    }
+
+    /// The staticlib holds all of core, and a program calls none of its parser. Not every linker leaves out what nothing
+    /// calls unless it is asked to, and the compiler's own is one that may not.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_executable_holds_no_code_that_nothing_calls() {
+        if on_path("cc").is_none() {
+            eprintln!("SKIP an_executable_holds_no_code_that_nothing_calls: no `cc` on PATH");
+            return;
+        }
+        let parser = "redextape_core6parser";
+        let staticlib = std::fs::read(runtime_staticlib(checkout()).unwrap()).unwrap();
+        assert!(holds(&staticlib, parser.as_bytes()), "the runtime has the parser to leave out");
+        let dir = redextape_test_support::ScratchDir::new("aot-unused-code").unwrap();
+        let out = dir.join("demo");
+        let obj =
+            emit_object(&prog("2 + 3"), DEFAULT_CAPS, &Ty::Nat, Language::Redextape, OptLevel::default()).unwrap();
+        link_executable(&obj, &out, &LinkOptions { linker: LinkerChoice::Default, strip: false }).unwrap();
+        let linked = std::fs::read(&out).unwrap();
+        let linked = cranelift_object::object::File::parse(&*linked).unwrap();
+        let names: Vec<&str> = linked.symbols().filter_map(|s| s.name().ok()).collect();
+        assert!(names.contains(&redextape_native_rt::ENTRY_SYMBOL), "the names are there to read");
+        let unused: Vec<_> = names.iter().filter(|name| name.contains(parser)).collect();
+        assert!(unused.is_empty(), "{} names of the parser, such as {}", unused.len(), unused[0]);
+    }
+
+    /// A build that fails without a word still says how it ended.
+    #[test]
+    fn a_silent_failed_build_gives_its_status() {
+        match build_runtime("false", checkout()) {
+            Err(AotError::RuntimeBuild { output, .. }) => assert!(output.contains("exit status: 1"), "{output:?}"),
+            other => panic!("expected RuntimeBuild, got {other:?}"),
+        }
+    }
+
+    /// A build a signal ended says so after what it had printed, and one with a blank stderr gives its stdout.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_build_says_what_its_own_words_leave_out() {
+        use std::os::unix::process::ExitStatusExt;
+        let text = |raw, stdout: &str, stderr: &str| {
+            let status = std::process::ExitStatus::from_raw(raw);
+            failure_text(
+                Path::new("/bin/cargo"),
+                &std::process::Output { status, stdout: stdout.into(), stderr: stderr.into() },
+            )
+        };
+        let exit_1 = 1 << 8;
+        assert_eq!(text(exit_1, "{}\n", "error: no\n"), "error: no");
+        assert_eq!(text(exit_1, "", "\n"), "`/bin/cargo`: exit status: 1");
+        assert_eq!(text(exit_1, "why\n", ""), "`/bin/cargo`: exit status: 1\nwhy");
+        assert_eq!(text(9, "{}\n", "Compiling\n"), "Compiling\n`/bin/cargo`: signal: 9 (SIGKILL)");
+    }
+
+    /// A bare name is an executable on the `PATH` and not any file there, and what is found is absolute, since cargo
+    /// runs in another directory than the one a relative entry is read from.
+    #[test]
+    fn a_program_is_found_as_an_absolute_path() {
+        let scripts = Some(OsStr::new("no-such-directory:../../scripts"));
+        let found = find_program("check-all.sh", scripts).unwrap();
+        assert!(found.is_absolute() && found.ends_with("scripts/check-all.sh"), "{found:?}");
+        assert_eq!(find_program("comment-budget.json", scripts), None, "not executable");
+        assert_eq!(find_program("check-all.sh", None), None, "no `PATH`");
+        let by_path = find_program("./build.rs", None).unwrap();
+        assert!(by_path.is_absolute() && by_path.ends_with("build.rs"), "{by_path:?}");
+        assert_eq!(find_program("./no-such-program", scripts), None);
+    }
+
+    /// Cargo puts a release build for a named target in `release` in a directory of the target's name, wherever the
+    /// target directory is.
+    #[test]
+    fn the_runtime_is_a_release_build_for_the_target_this_crate_was() {
+        let staticlib = runtime_staticlib(checkout()).unwrap();
+        let place = Path::new(env!("TARGET_TRIPLE")).join("release").join(RT_STATICLIB);
+        assert!(staticlib.ends_with(place), "{staticlib:?}");
+        assert!(staticlib.is_file(), "{staticlib:?}");
+    }
+
+    #[test]
+    fn an_empty_variable_names_no_program() {
+        assert_eq!(named_or(None, "cc"), "cc");
+        assert_eq!(named_or(Some(OsString::new()), "cc"), "cc");
+        assert_eq!(named_or(Some("clang".into()), "cc"), "clang");
+    }
+
+    #[test]
+    fn a_missing_checkout_is_named() {
+        let dir = redextape_test_support::ScratchDir::new("aot-no-checkout").unwrap();
+        let gone = dir.join("gone");
+        // The checkout is checked before `cargo` is, so a machine with neither hears of the checkout.
+        for built in [runtime_staticlib(&gone), build_runtime("no-such-cargo", &gone)] {
+            assert!(matches!(&built, Err(AotError::NoCheckout(d)) if *d == gone), "{built:?}");
+        }
+    }
+
+    /// A `cargo` that is not there is told apart from one that ran and failed, whose output is kept.
+    #[test]
+    fn a_missing_cargo_is_not_a_failed_build() {
+        for cargo in ["no-such-cargo", "/no/such/cargo"] {
+            let built = build_runtime(cargo, checkout());
+            assert!(matches!(&built, Err(AotError::NoCargo(name)) if name == cargo), "{cargo}: {built:?}");
+        }
+        let dir = redextape_test_support::ScratchDir::new("aot-broken-checkout").unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "not a manifest").unwrap();
+        match runtime_staticlib(dir.path()) {
+            Err(AotError::RuntimeBuild { checkout, output }) => {
+                assert_eq!(checkout, dir.path());
+                assert!(output.contains("not a manifest"), "cargo's own words: {output}");
+            }
+            other => panic!("expected RuntimeBuild, got {other:?}"),
+        }
+    }
+
+    /// `./build.rs` is a file here, in this crate's directory, and not in the checkout the build runs in, so it
+    /// is found, and refused for being no program, only if a relative path is read from here.
+    #[test]
+    fn a_relative_cargo_is_read_from_the_callers_directory() {
+        match build_runtime("./build.rs", checkout()) {
+            Err(AotError::RuntimeBuild { output, .. }) => {
+                let program = std::env::current_dir().unwrap().join("build.rs");
+                assert!(output.contains(program.to_str().unwrap()), "names the program: {output}");
+                assert!(output.contains("ermission denied"), "{output}");
+            }
+            other => panic!("expected RuntimeBuild, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_staticlib_is_the_one_cargo_names() {
+        let messages = r#"{"reason":"compiler-artifact","target":{"name":"redextape_core"},"filenames":["/t/release/libredextape_core.rlib"]}
+{"reason":"build-script-executed","out_dir":"/t/release/build/libredextape_native_rt.a"}
+not json
+{"reason":"compiler-artifact","target":{"name":"redextape_native_rt"},"filenames":["/t/release/libredextape_native_rt.rlib","/t/release/libredextape_native_rt.a"]}
+{"reason":"build-finished","success":true}"#;
+        assert_eq!(staticlib_named_in(messages), Some("/t/release/libredextape_native_rt.a".into()));
+        assert_eq!(staticlib_named_in(r#"{"reason":"build-finished","success":true}"#), None);
+    }
+
+    /// The CLI prints each after `error: `, so a second line is indented to read as part of it.
+    #[test]
+    fn a_link_that_cannot_be_tried_says_what_is_missing() {
+        let d = || PathBuf::from("/src/redextape");
+        let texts = [
+            (
+                AotError::NoLinker("cc".into()),
+                "no C compiler: `cc` is not on the `PATH`\n  \
+                 linking an executable needs one; install it, or name another with `CC`",
+            ),
+            (
+                AotError::NoLinker("/no/such/cc".into()),
+                "no C compiler: `/no/such/cc` is not a file\n  \
+                 linking an executable needs one; install it, or name another with `CC`",
+            ),
+            (
+                AotError::NoCargo("cargo".into()),
+                "`cargo` is not on the `PATH`\n  it builds the runtime an executable is linked with",
+            ),
+            (
+                AotError::NoCargo("./cargo".into()),
+                "`./cargo` is not a file\n  it builds the runtime an executable is linked with",
+            ),
+            (
+                AotError::NoCheckout(d()),
+                "the checkout this `redextape` was built from is gone: `/src/redextape`\n  \
+                 the runtime an executable is linked with is built there",
+            ),
+            (
+                AotError::RuntimeBuild { checkout: d(), output: "error: no such package".into() },
+                "the runtime an executable is linked with did not build in `/src/redextape`:\nerror: no such package",
+            ),
+            (
+                AotError::RuntimeChanged(d()),
+                "the checkout `/src/redextape` has changed since this `redextape` was built, so its runtime no \
+                 longer matches\n  build `redextape` again",
+            ),
+        ];
+        for (error, text) in texts {
+            assert_eq!(error.to_string(), text);
+        }
     }
 
     #[test]
@@ -511,7 +892,8 @@ mod tests {
         // A type variable names no shape for the runtime to decode by: `Unsupported`, not a panic, at the top of
         // the type and inside a function's.
         for ty in [Ty::Var(0), Ty::Fun(vec![Ty::Var(0)], Box::new(Ty::Nat))] {
-            let Err(AotError::Unsupported(why)) = emit_object(&prog("1 + 1"), DEFAULT_CAPS, &ty, OptLevel::default())
+            let Err(AotError::Unsupported(why)) =
+                emit_object(&prog("1 + 1"), DEFAULT_CAPS, &ty, Language::Redextape, OptLevel::default())
             else {
                 panic!("{ty:?} emitted");
             };
@@ -523,12 +905,12 @@ mod tests {
     #[test]
     fn a_function_type_is_written_whole() {
         let ty = Ty::List(Box::new(Ty::Fun(vec![Ty::Nat, Ty::Bool], Box::new(Ty::List(Box::new(Ty::Unit))))));
-        let b = serialize_config(DEFAULT_CAPS, 0, &ty, &[]).unwrap();
+        let b = serialize_config(DEFAULT_CAPS, 0, Language::Redextape, &ty, &[]).unwrap();
         let mut want = vec![3u8, 4];
         want.extend_from_slice(&2u64.to_le_bytes());
         want.extend_from_slice(&[0, 1, 3, 2]);
         want.extend_from_slice(&0u64.to_le_bytes()); // no messages
-        assert_eq!(&b[32..], &want[..]);
+        assert_eq!(&b[TYPE_AT..], &want[..]);
     }
 
     /// A Char is tag 5 and a String tag 6, alone and inside the types around them; the bytes
@@ -536,12 +918,12 @@ mod tests {
     #[test]
     fn char_and_string_are_tags_5_and_6() {
         let ty = Ty::Fun(vec![Ty::String], Box::new(Ty::List(Box::new(Ty::Char))));
-        let b = serialize_config(DEFAULT_CAPS, 0, &ty, &[]).unwrap();
+        let b = serialize_config(DEFAULT_CAPS, 0, Language::Redextape, &ty, &[]).unwrap();
         let mut want = vec![4u8];
         want.extend_from_slice(&1u64.to_le_bytes());
         want.extend_from_slice(&[6, 3, 5]);
         want.extend_from_slice(&0u64.to_le_bytes()); // no messages
-        assert_eq!(&b[32..], &want[..]);
+        assert_eq!(&b[TYPE_AT..], &want[..]);
     }
 
     /// The bytes `redextape-native-rt`'s `config_reads_a_tuple_type_back_whole` reads back: tag 7, the part
@@ -549,14 +931,14 @@ mod tests {
     #[test]
     fn a_tuple_type_is_written_whole() {
         let ty = Ty::Tuple(vec![Ty::Nat, Ty::List(Box::new(Ty::Tuple(vec![Ty::Bool, Ty::Unit])))]);
-        let b = serialize_config(DEFAULT_CAPS, 0, &ty, &[]).unwrap();
+        let b = serialize_config(DEFAULT_CAPS, 0, Language::Redextape, &ty, &[]).unwrap();
         let mut want = vec![7u8];
         want.extend_from_slice(&2u64.to_le_bytes());
         want.extend_from_slice(&[0, 3, 7]);
         want.extend_from_slice(&2u64.to_le_bytes());
         want.extend_from_slice(&[1, 2]);
         want.extend_from_slice(&0u64.to_le_bytes()); // no messages
-        assert_eq!(&b[32..], &want[..]);
+        assert_eq!(&b[TYPE_AT..], &want[..]);
     }
 
     /// `Option<Nat>` with its declaration: tag 10, the table, then the root, tag 8. A field's parameter is tag 9 and its
@@ -575,7 +957,7 @@ mod tests {
         let defs: TyDefs = [("Option".to_string(), def)].into_iter().collect();
         let root = Ty::Named("Option".into(), vec![Ty::Nat]);
         let ty = Ty::WithDefs(Box::new(defs.clone()), Box::new(root.clone()));
-        let b = serialize_config(DEFAULT_CAPS, 0, &ty, &[]).unwrap();
+        let b = serialize_config(DEFAULT_CAPS, 0, Language::Redextape, &ty, &[]).unwrap();
         let mut want = vec![10u8];
         want.extend_from_slice(&1u64.to_le_bytes());
         s("Option", &mut want);
@@ -594,12 +976,18 @@ mod tests {
         want.extend_from_slice(&1u64.to_le_bytes());
         want.push(0);
         want.extend_from_slice(&0u64.to_le_bytes()); // no messages
-        assert_eq!(&b[32..], &want[..]);
+        assert_eq!(&b[TYPE_AT..], &want[..]);
         // A table stands only at the root, and a parameter only in a declaration's field.
         let nested = Ty::List(Box::new(ty));
-        assert!(matches!(serialize_config(DEFAULT_CAPS, 0, &nested, &[]), Err(AotError::Unsupported(_))));
+        assert!(matches!(
+            serialize_config(DEFAULT_CAPS, 0, Language::Redextape, &nested, &[]),
+            Err(AotError::Unsupported(_))
+        ));
         let loose = Ty::WithDefs(Box::new(defs), Box::new(Ty::Named("Option".into(), vec![Ty::Var(0)])));
-        assert!(matches!(serialize_config(DEFAULT_CAPS, 0, &loose, &[]), Err(AotError::Unsupported(_))));
+        assert!(matches!(
+            serialize_config(DEFAULT_CAPS, 0, Language::Redextape, &loose, &[]),
+            Err(AotError::Unsupported(_))
+        ));
     }
 
     #[test]
@@ -608,7 +996,7 @@ mod tests {
         let def = TyDef { params: vec![], kind: TyDefKind::Record(vec![("x".into(), Ty::Bool)]) };
         let defs = Box::new([("P".into(), def)].into_iter().collect());
         let ty = Ty::WithDefs(defs, Box::new(Ty::Named("P".into(), vec![])));
-        let config = serialize_config(DEFAULT_CAPS, 0, &ty, &[]).unwrap();
+        let config = serialize_config(DEFAULT_CAPS, 0, Language::Redextape, &ty, &[]).unwrap();
         let mut want = vec![10];
         want.extend(1u64.to_le_bytes()); // One declaration.
         want.extend(1u64.to_le_bytes());
@@ -621,7 +1009,7 @@ mod tests {
         want.push(b'P');
         want.extend(0u64.to_le_bytes()); // No type arguments.
         want.extend(0u64.to_le_bytes()); // No messages.
-        assert_eq!(&config[32..], want);
+        assert_eq!(&config[TYPE_AT..], want);
     }
 
     #[test]
@@ -635,7 +1023,9 @@ mod tests {
             Ty::WithDefs(Box::new(defs), Box::new(Ty::Named("N".into(), vec![])))
         };
         let program = prog("enum N { Z } N::Z");
-        let emit = |depth| emit_object(&program, DEFAULT_CAPS, &with_field_at(depth), OptLevel::default());
+        let emit = |depth| {
+            emit_object(&program, DEFAULT_CAPS, &with_field_at(depth), Language::Redextape, OptLevel::default())
+        };
         assert!(emit(64).is_ok());
         assert!(matches!(emit(65), Err(AotError::Unsupported(_))));
     }
@@ -656,7 +1046,8 @@ mod tests {
             ],
             labels: vec![(name.to_string(), 2)],
         };
-        let bytes = emit_object(&labelled("rt_cons"), DEFAULT_CAPS, &Ty::Nat, OptLevel::default()).unwrap();
+        let bytes = emit_object(&labelled("rt_cons"), DEFAULT_CAPS, &Ty::Nat, Language::Redextape, OptLevel::default())
+            .unwrap();
         let obj = cranelift_object::object::File::parse(&*bytes).expect("valid object");
         let cons: Vec<bool> = obj
             .symbols()
@@ -665,7 +1056,8 @@ mod tests {
             .collect();
         assert_eq!(cons, [true], "one `rt_cons`, and it is the import");
         for name in [codegen::AOT_MAIN, codegen::AOT_RT_RUN, codegen::AOT_CONFIG] {
-            let emitted = emit_object(&labelled(name), DEFAULT_CAPS, &Ty::Nat, OptLevel::default());
+            let emitted =
+                emit_object(&labelled(name), DEFAULT_CAPS, &Ty::Nat, Language::Redextape, OptLevel::default());
             assert!(emitted.is_ok(), "a subroutine labelled `{name}`: {:?}", emitted.err());
         }
     }
@@ -676,23 +1068,29 @@ mod tests {
         // optimization headroom. If they do, the flag never reached the ISA builder, so without
         // this test the wiring could silently regress.
         let p = prog("fn twice(x){ x + x } twice(21)");
-        let o0 = emit_object(&p, DEFAULT_CAPS, &Ty::Nat, OptLevel::O0).expect("O0 object");
-        let o3 = emit_object(&p, DEFAULT_CAPS, &Ty::Nat, OptLevel::O3).expect("O3 object");
+        let o0 = emit_object(&p, DEFAULT_CAPS, &Ty::Nat, Language::Redextape, OptLevel::O0).expect("O0 object");
+        let o3 = emit_object(&p, DEFAULT_CAPS, &Ty::Nat, Language::Redextape, OptLevel::O3).expect("O3 object");
         assert_ne!(o0, o3, "opt_level did not reach the Cranelift ISA (O0 and O3 emitted identical objects)");
     }
 
     #[test]
     fn config_layout_is_fixed_little_endian() {
-        // The blob the runtime reads back: caps.steps/stack/heap, depth_cap, the Ty tag(s), then the
-        // message count.
+        // The blob the runtime reads back: caps.steps/stack/heap, depth_cap, the language's tag, the Ty
+        // tag(s), then the message count.
         let caps = Caps { steps: 7, stack: 9, heap: 11, mem: 0 };
-        let b = serialize_config(caps, 13, &Ty::List(Box::new(Ty::Nat)), &[]).unwrap();
+        let b = serialize_config(caps, 13, Language::Redextape, &Ty::List(Box::new(Ty::Nat)), &[]).unwrap();
         assert_eq!(&b[0..8], &7u64.to_le_bytes());
         assert_eq!(&b[8..16], &9u64.to_le_bytes());
         assert_eq!(&b[16..24], &11u64.to_le_bytes());
         assert_eq!(&b[24..32], &13u64.to_le_bytes());
-        assert_eq!(&b[32..34], &[3u8, 0u8]); // List(Nat) = tag 3 then Nat = tag 0
-        assert_eq!(&b[34..], &0u64.to_le_bytes()); // no messages
+        assert_eq!(b[32], 0); // redextape
+        assert_eq!(&b[33..35], &[3u8, 0u8]); // List(Nat) = tag 3 then Nat = tag 0
+        assert_eq!(&b[35..], &0u64.to_le_bytes()); // no messages
+        for (language, tag) in [(Language::C, 1), (Language::Ml, 2)] {
+            let other = serialize_config(caps, 13, language, &Ty::List(Box::new(Ty::Nat)), &[]).unwrap();
+            assert_eq!(other[32], tag, "{language:?}");
+            assert_eq!((&other[..32], &other[33..]), (&b[..32], &b[33..]), "{language:?}: only the tag differs");
+        }
     }
 
     /// The bytes `redextape-native-rt`'s `config_reads_two_messages_back` reads back: after the type, the
@@ -701,14 +1099,14 @@ mod tests {
     #[test]
     fn config_writes_the_fault_messages_after_the_type() {
         let messages = ["boom".to_string(), "a, b; \"c\" \u{e9}".to_string()];
-        let b = serialize_config(DEFAULT_CAPS, 0, &Ty::Nat, &messages).unwrap();
+        let b = serialize_config(DEFAULT_CAPS, 0, Language::Redextape, &Ty::Nat, &messages).unwrap();
         let mut want = vec![0u8];
         want.extend_from_slice(&2u64.to_le_bytes());
         for m in &messages {
             want.extend_from_slice(&(m.len() as u64).to_le_bytes());
             want.extend_from_slice(m.as_bytes());
         }
-        assert_eq!(&b[32..], &want[..]);
+        assert_eq!(&b[TYPE_AT..], &want[..]);
         let p = prog("fn pick(n) { if n == 0 { panic(\"zero\") } else { panic(\"one\") } } pick(1)");
         assert_eq!(p.fail_messages(), ["zero", "one"]);
     }
@@ -717,8 +1115,8 @@ mod tests {
     fn int_is_tag_11_bare_and_in_compound_types() {
         use redextape_core::ty::{TyDef, TyDefs};
         let bytes_of = |ty: &Ty| {
-            let b = serialize_config(DEFAULT_CAPS, 0, ty, &[]).unwrap();
-            b[32..b.len() - 8].to_vec()
+            let b = serialize_config(DEFAULT_CAPS, 0, Language::Redextape, ty, &[]).unwrap();
+            b[TYPE_AT..b.len() - 8].to_vec()
         };
         assert_eq!(bytes_of(&Ty::Int), vec![11]);
         assert_eq!(bytes_of(&Ty::List(Box::new(Ty::Int))), vec![3, 11]);
@@ -800,9 +1198,10 @@ mod linker_policy_tests {
         let _guard = EnvVarGuard::acquire();
         // SAFETY: serialized by `ENV_LOCK`; no other test observes `REDEXTAPE_LINKER` concurrently.
         unsafe { std::env::set_var("REDEXTAPE_LINKER", "lld") };
-        assert_eq!(selected_linker(&LinkOptions::default()), Some("lld".to_string()));
+        assert_eq!(selected_linker(&LinkOptions::default(), &[]), Some("lld".to_string()));
+        assert_eq!(selected_linker(&LinkOptions::default(), &["-fuse-ld=bfd"]), Some("lld".to_string()));
         unsafe { std::env::set_var("REDEXTAPE_LINKER", "default") };
-        assert_eq!(selected_linker(&LinkOptions::default()), None); // "default" = no -fuse-ld
+        assert_eq!(selected_linker(&LinkOptions::default(), &[]), None); // "default" = no -fuse-ld
         unsafe { std::env::remove_var("REDEXTAPE_LINKER") };
     }
 
@@ -814,11 +1213,16 @@ mod linker_policy_tests {
         unsafe { std::env::remove_var("REDEXTAPE_LINKER") };
         // Named always wins regardless of platform.
         let named = LinkOptions { linker: LinkerChoice::Named("mold".into()), strip: false };
-        assert_eq!(selected_linker(&named), Some("mold".to_string()));
-        // Auto on macOS selects the default (None); on Linux it may probe (`on_path`-dependent, not
+        assert_eq!(selected_linker(&named, &[]), Some("mold".to_string()));
+        assert_eq!(selected_linker(&named, &["-fuse-ld=bfd"]), Some("mold".to_string()));
+        // `Auto` leaves a choice made in `CC` alone, wherever it stands among the arguments.
+        for args in [&["-fuse-ld=bfd"][..], &["-m64", "--ld-path=/usr/bin/ld"]] {
+            assert_eq!(selected_linker(&LinkOptions::default(), args), None, "{args:?}");
+        }
+        // `Auto` is `None` on macOS; on Linux it may probe (`PATH`-dependent, not
         // asserted here to avoid depending on the test machine's installed toolchain).
         if cfg!(target_os = "macos") {
-            assert_eq!(selected_linker(&LinkOptions::default()), None);
+            assert_eq!(selected_linker(&LinkOptions::default(), &[]), None);
         }
     }
 }

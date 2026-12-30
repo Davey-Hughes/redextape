@@ -240,7 +240,7 @@ fn one(
             // A failure here is the target file's problem, not `out`/`err`'s — it must be reported and folded
             // into the outcome like a read or parse failure, not propagated with `?`, or every input after
             // this one is silently skipped. `a_write_failure_on_one_file_does_not_stop_the_others` pins this.
-            if let Err(e) = write_atomic(&target, &formatted) {
+            if let Err(e) = write_atomic(&target, formatted.as_bytes(), false) {
                 writeln!(err, "cannot write `{label}`: {e}")?;
                 return Ok(Outcome::Failed);
             }

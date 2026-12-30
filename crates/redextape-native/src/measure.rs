@@ -181,7 +181,11 @@ fn compile_runs(backend: Backend, prog: &Program, ty: &Ty, opt: OptLevel) -> (Du
     let emit = || -> usize {
         match backend {
             #[cfg(feature = "cranelift")]
-            Backend::Cranelift => crate::aot::emit_object(prog, DEFAULT_CAPS, ty, opt).expect("cranelift object").len(),
+            Backend::Cranelift => {
+                crate::aot::emit_object(prog, DEFAULT_CAPS, ty, redextape_core::language::Language::Redextape, opt)
+                    .expect("cranelift object")
+                    .len()
+            }
             #[cfg(feature = "llvm")]
             Backend::Llvm => crate::llvm::object_bytes(prog, DEFAULT_CAPS, opt).expect("llvm object").len(),
             #[allow(unreachable_patterns)]

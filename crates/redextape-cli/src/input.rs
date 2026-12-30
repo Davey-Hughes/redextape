@@ -83,12 +83,12 @@ impl Input {
 /// the cheapest guarantee against that. The temporary is a sibling rather than in the system temp
 /// directory because rename across filesystems is not atomic and may not be permitted at all.
 ///
-/// The temporary's name is `temp_path`'s, which carries this process's id, so two `redextape fmt` runs
-/// racing on the same file do not collide. It is opened with `create_new` (`O_EXCL` on Unix) so a file
-/// or symlink already at that path is refused rather than followed or truncated. Before the rename, the
-/// temporary takes the target's permissions (when the target exists), so replacing a `0600` file does not
-/// widen it. If anything fails after the temporary is created, the temporary is removed before the
-/// original error is returned; a failure to create it in the first place leaves nothing to remove.
+/// The temporary's name is `temp_path`'s, which carries this process's id, so two `redextape fmt` runs racing on the
+/// same file do not collide. It is opened with `create_new` (`O_EXCL` on Unix) so a file or symlink already at that
+/// path is refused rather than followed or truncated. Before the rename, the temporary takes the target's permissions
+/// (when the target exists), so replacing a `0600` file does not widen it, and under `executable` whoever may then
+/// read it may run it too. If anything fails after the temporary is created, it is removed before the original error
+/// is returned; a failure to create it in the first place leaves nothing to remove.
 ///
 /// Nothing is synced to disk: the guarantee is against a killed process, not a system crash, and `fmt`
 /// would pay for a sync on every file it is given.
@@ -104,11 +104,11 @@ impl Input {
 /// # Errors
 ///
 /// Any `std::io::Error` from creating, writing or renaming the temporary.
-pub fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
+pub fn write_atomic(path: &Path, contents: &[u8], executable: bool) -> std::io::Result<()> {
     let tmp = temp_path(path);
 
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-    let filled = fill_temp(&mut file, path, contents);
+    let filled = fill_temp(&mut file, path, contents, executable);
     drop(file);
 
     if let Err(err) = filled {
@@ -217,14 +217,14 @@ fn leads_to_standard_output(at: &Path, table: &Path, found: &std::fs::Metadata, 
 /// - Standard output by a descriptor's name, such as `/dev/stdout`, is written through `out`.
 /// - Any other regular file by a descriptor's name, such as `/dev/fd/3`, is refused. Whoever opened it may
 ///   still be writing: a rename would leave them a file with no name, and a second `open` would write over them.
-/// - Any other regular file, or nothing, is replaced or created as `write_atomic` does it.
+/// - Any other regular file, or nothing, is replaced or created as `write_atomic` does it, `executable` included.
 /// - Anything else, such as a FIFO or a device, is opened and written: a rename would replace it.
 ///
 /// # Errors
 ///
 /// Any `std::io::Error` from following `path`, a loop of links included; from writing `out`, a pipe or a
 /// device; or from `write_atomic`, which has to create a file in the target's directory.
-pub fn write_output(path: &Path, contents: &str, out: &mut impl Write) -> std::io::Result<()> {
+pub fn write_output(path: &Path, contents: &[u8], executable: bool, out: &mut impl Write) -> std::io::Result<()> {
     let mut at = path.to_path_buf();
     loop {
         // Asked of every link, since it is the call that refuses a loop, which `read_link` would go round.
@@ -245,16 +245,16 @@ pub fn write_output(path: &Path, contents: &str, out: &mut impl Write) -> std::i
             (Some(meta), Some(table))
                 if standard_output().is_some_and(|stdout| leads_to_standard_output(&at, &table, &meta, &stdout)) =>
             {
-                out.write_all(contents.as_bytes())?;
+                out.write_all(contents)?;
                 out.flush()
             }
             (Some(meta), _) if !meta.is_file() => {
-                std::fs::OpenOptions::new().write(true).open(&at)?.write_all(contents.as_bytes())
+                std::fs::OpenOptions::new().write(true).open(&at)?.write_all(contents)
             }
             (Some(_), Some(_)) => {
                 Err(std::io::Error::other("it is a file that is already open; redirect standard output to it"))
             }
-            _ => write_atomic(&at, contents),
+            _ => write_atomic(&at, contents, executable),
         };
     }
 }
@@ -269,12 +269,27 @@ fn descriptor_table(path: &Path) -> Option<PathBuf> {
 }
 
 /// Write `contents` into the freshly created `file`, then — if `target` already exists — copy its
-/// permissions onto `file` so the eventual rename does not widen them.
-fn fill_temp(file: &mut std::fs::File, target: &Path, contents: &str) -> std::io::Result<()> {
-    file.write_all(contents.as_bytes())?;
+/// permissions onto `file` so the eventual rename does not widen them — then make it `executable`.
+fn fill_temp(file: &mut std::fs::File, target: &Path, contents: &[u8], executable: bool) -> std::io::Result<()> {
+    file.write_all(contents)?;
     if let Ok(meta) = std::fs::metadata(target) {
         file.set_permissions(meta.permissions())?;
     }
+    if executable { let_readers_execute(file) } else { Ok(()) }
+}
+
+/// Give `file`'s owner, group and others permission to execute it wherever they have permission to read it.
+#[cfg(unix)]
+fn let_readers_execute(file: &std::fs::File) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut permissions = file.metadata()?.permissions();
+    let mode = permissions.mode();
+    permissions.set_mode(mode | (mode & 0o444) >> 2);
+    file.set_permissions(permissions)
+}
+
+#[cfg(not(unix))]
+fn let_readers_execute(_file: &std::fs::File) -> std::io::Result<()> {
     Ok(())
 }
 
@@ -321,7 +336,7 @@ mod tests {
         let dir = redextape_test_support::ScratchDir::new("input-atomic").unwrap();
         let p = dir.join("out.rxt");
         std::fs::write(&p, "old").unwrap();
-        write_atomic(&p, "new").unwrap();
+        write_atomic(&p, b"new", false).unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "new");
     }
 
@@ -339,11 +354,31 @@ mod tests {
         std::fs::write(&p, "old").unwrap();
         let before = std::fs::metadata(&p).unwrap().ino();
 
-        write_atomic(&p, "new").unwrap();
+        write_atomic(&p, b"new", false).unwrap();
 
         let after = std::fs::metadata(&p).unwrap().ino();
         assert_ne!(before, after, "write_atomic should replace the file via rename, not truncate it in place");
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "new");
+    }
+
+    // `0444` stays without write permission, and `0200` gives nobody anything to execute.
+    #[cfg(unix)]
+    #[test]
+    fn an_executable_write_lets_whoever_may_read_the_file_run_it() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = redextape_test_support::ScratchDir::new("input-atomic-executable").unwrap();
+        let p = dir.join("prog");
+        write_atomic(&p, b"new", true).unwrap();
+        let mode = || std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+        let created = mode();
+        assert_eq!((created & 0o444) >> 2, created & 0o111, "a new file: {created:o}");
+        assert_ne!(created & 0o100, 0, "a new file: {created:o}");
+        for (old, new) in [(0o644, 0o755), (0o640, 0o750), (0o600, 0o700), (0o444, 0o555), (0o200, 0o200)] {
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(old)).unwrap();
+            write_atomic(&p, b"newer", true).unwrap();
+            assert_eq!(mode(), new, "over {old:o}");
+        }
     }
 
     // A source file that was privately-permissioned before `fmt` touched it must come out with
@@ -359,7 +394,7 @@ mod tests {
         std::fs::write(&p, "old").unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
 
-        write_atomic(&p, "new").unwrap();
+        write_atomic(&p, b"new", false).unwrap();
 
         let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "write_atomic must not widen the target's permissions");
@@ -382,7 +417,7 @@ mod tests {
         let tmp = temp_path(&target);
         std::os::unix::fs::symlink(&victim, &tmp).unwrap();
 
-        let result = write_atomic(&target, "new");
+        let result = write_atomic(&target, b"new", false);
         assert!(result.is_err(), "a pre-existing temp path must not be silently written through");
         assert_eq!(
             std::fs::read_to_string(&victim).unwrap(),
@@ -401,7 +436,7 @@ mod tests {
         std::fs::create_dir_all(&target).unwrap();
         std::fs::write(target.join("occupant"), "keeps the directory non-empty").unwrap();
 
-        let result = write_atomic(&target, "new");
+        let result = write_atomic(&target, b"new", false);
         assert!(result.is_err(), "renaming a file onto an existing non-empty directory should fail");
 
         let tmp = temp_path(&target);
@@ -417,7 +452,7 @@ mod tests {
         let p = dir.join(&name);
         std::fs::write(&p, "old").unwrap();
 
-        write_atomic(&p, "new").unwrap();
+        write_atomic(&p, b"new", false).unwrap();
 
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "new");
         let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();

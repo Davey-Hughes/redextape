@@ -1121,9 +1121,10 @@ neither `--backend native` nor `--backend tm` helps here.
 ### Native code
 
 [`--backend native`](../crates/redextape-cli/README.md#run) runs a program as machine code, on the command
-line only. It reports an error such as a division by zero as the interpreter does. On the site, the asm view
+line only, and [`--lang exe`](../crates/redextape-cli/README.md#executables) makes an executable of it. Both
+report an error such as a division by zero with the interpreter's message. On the site, the asm view
 steps through x86-64 machine code and the clif view through the Cranelift IR it is made from, with limits of
-their own. No setting raises the command line's:
+their own. A native run and an executable share the limits below, and no setting raises them:
 
 - Calls can nest up to 100,000 deep, so `count(5000)`, with the interpreter's `count` above, is `5000`. The limit can be
   lower when any function in the program, or its top-level code, is long: many variables, a long calculation, or

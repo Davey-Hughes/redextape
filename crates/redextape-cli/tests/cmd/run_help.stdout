@@ -79,7 +79,7 @@ Options:
           - inline:         Copy small functions into their calls
           - tco:            Turn calls in tail position into jumps
           - cycle-copies:   Copy a cycle of tail calls for each function a call enters; it finds nothing without tco
-          - live-frames:    Save only the registers a call site reads after it returns, in the machine's call frames. An error with `--backend native`, `--lang clif`, `--lang llvm` and `--lang asm`, since the pass is for the Turing machine alone
+          - live-frames:    Save only the registers a call site reads after it returns, in the machine's call frames. An error with `--backend native`, `--lang clif`, `--lang llvm`, `--lang asm` and `--lang exe`, since the pass is for the Turing machine alone
 
       --no-opt <PASS>
           Leave this optimizer pass out of the level, wherever `-O` applies. Repeatable, in order with `--opt`
@@ -95,7 +95,7 @@ Options:
           - inline:         Copy small functions into their calls
           - tco:            Turn calls in tail position into jumps
           - cycle-copies:   Copy a cycle of tail calls for each function a call enters; it finds nothing without tco
-          - live-frames:    Save only the registers a call site reads after it returns, in the machine's call frames. An error with `--backend native`, `--lang clif`, `--lang llvm` and `--lang asm`, since the pass is for the Turing machine alone
+          - live-frames:    Save only the registers a call site reads after it returns, in the machine's call frames. An error with `--backend native`, `--lang clif`, `--lang llvm`, `--lang asm` and `--lang exe`, since the pass is for the Turing machine alone
 
   -h, --help
           Print help (see a summary with '-h')

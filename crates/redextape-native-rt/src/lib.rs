@@ -11,9 +11,10 @@
 //! rlib, while an AOT object resolves its `rt_*` imports against `libredextape_native_rt.a`. With the
 //! `link-names` feature, on by default, every `rt_*` function below is `#[unsafe(no_mangle)]` so its
 //! linker symbol is the literal name (`rt_cons`, `rt_head`, …) rather than a mangled Rust symbol —
-//! required for the staticlib case, and for no other: the JITs bind each function by address. A
-//! `no_mangle` function is exported from every `cdylib` that links the crate, so `redextape-clif` and
-//! `redextape-llvm`, which call the runtime from Rust in a wasm32 build, turn the feature off.
+//! required for the staticlib case, and for no other: the JITs bind each function by address. The
+//! entry, `rt_run`, has the name `ENTRY_SYMBOL` gives it instead. A function with a name of its own is
+//! exported from every `cdylib` that links the crate, so `redextape-clif` and `redextape-llvm`, which
+//! call the runtime from Rust in a wasm32 build, turn the feature off.
 
 // Test code is exempt from `pedantic`, for the reason `clippy.toml` gives for the
 // unwrap/expect/panic set: an assertion is a deliberate panic, and a probe that casts a `u64` step
@@ -24,9 +25,11 @@
 #![cfg_attr(test, allow(clippy::pedantic))]
 
 use redextape_core::heap::{self, Heap, HeapCapped, NoTags, Tags};
+use redextape_core::language::Language;
 use redextape_core::tm::{Caps, RxmOutcome};
 use redextape_core::trace::{ArithFault, checked_div, checked_mod};
 use redextape_core::ty::Ty;
+use std::io::Write as _;
 
 /// The native backend's runtime state: the heap, step/depth counters, and fault/cap flags.
 /// JIT-generated code holds a `*mut Runtime` for the duration of a run and calls the `rt_*` host
@@ -462,6 +465,19 @@ pub unsafe extern "C" fn rt_trap(rt: *mut Runtime, code: u64) -> u64 {
     unsafe { &mut *rt }.trap(code)
 }
 
+/// The byte that names `language` in a CONFIG blob. `redextape_native::aot` writes it and `config` reads it
+/// back by looking for the language it belongs to, so the two crates share this one table. The match has no
+/// wildcard, so a language added to core does not compile here until it has a tag, and
+/// `config_reads_each_language_back` holds the tags distinct.
+#[must_use]
+pub fn language_tag(language: Language) -> u8 {
+    match language {
+        Language::Redextape => 0,
+        Language::C => 1,
+        Language::Ml => 2,
+    }
+}
+
 /// Deserialize the CONFIG data blob `redextape_native::aot::emit_object` writes into an AOT
 /// object's `redextape_config` data section. The byte layout is a forward contract with
 /// `aot::serialize_config`/`serialize_ty` and must be read back byte-for-byte:
@@ -471,7 +487,8 @@ pub unsafe extern "C" fn rt_trap(rt: *mut Runtime, code: u64) -> u64 {
 /// [8..16)  caps.stack  u64 LE
 /// [16..24) caps.heap   u64 LE
 /// [24..32) depth_cap   u64 LE
-/// [32..)   Ty, tag-encoded: 0=Nat 1=Bool 2=Unit 3=List<elem follows recursively>
+/// [32]     the program's language, as `language_tag` numbers it
+/// [33..)   Ty, tag-encoded: 0=Nat 1=Bool 2=Unit 3=List<elem follows recursively>
 ///          4=Fun<parameter count u64 LE, each parameter, then the result> 5=Char 6=String
 ///          7=Tuple<part count u64 LE, at least 2, then each part>
 ///          8=Named<name, argument count u64 LE, each argument>
@@ -485,6 +502,7 @@ pub unsafe extern "C" fn rt_trap(rt: *mut Runtime, code: u64) -> u64 {
 /// then     message count u64 LE, then per message its byte length u64 LE and its UTF-8
 /// ```
 pub(crate) mod config {
+    use redextape_core::language::Language;
     use redextape_core::tm::Caps;
     use redextape_core::ty::{Ty, TyDef, TyDefKind, TyDefs};
 
@@ -633,23 +651,25 @@ pub(crate) mod config {
             .collect()
     }
 
-    /// Parse a CONFIG blob into `(caps, depth_cap, ty, messages)`. Returns `None` on malformed input —
-    /// the blob is too short for the four `u64`s, a `Ty` and the message list, the `Ty` carries an
-    /// unrecognized tag, a message is not UTF-8, or bytes follow the last message — so the caller
-    /// (`rt_run`) can turn a `None` into exit code `4` rather than panicking.
-    pub fn deserialize(b: &[u8]) -> Option<(Caps, u64, Ty, Vec<String>)> {
+    /// Parse a CONFIG blob into `(caps, depth_cap, language, ty, messages)`. Returns `None` on malformed
+    /// input — the blob is too short for the four `u64`s, the language's tag, a `Ty` and the message list,
+    /// the language or the `Ty` carries an unrecognized tag, a message is not UTF-8, or bytes follow the
+    /// last message — so the caller (`rt_run`) can turn a `None` into exit code `4` rather than panicking.
+    pub fn deserialize(b: &[u8]) -> Option<(Caps, u64, Language, Ty, Vec<String>)> {
         let steps = read_u64(b, 0)?;
         let stack = read_u64(b, 8)?;
         let heap = read_u64(b, 16)?;
         let depth = read_u64(b, 24)?;
-        let mut at = 32;
+        let tag = *b.get(32)?;
+        let language = Language::ALL.into_iter().find(|&l| super::language_tag(l) == tag)?;
+        let mut at = 33;
         let ty = read_ty(b, &mut at)?;
         let messages = read_messages(b, &mut at)?;
         if at != b.len() {
             return None;
         }
         // caps.mem has no native analog (see the JIT driver note); default it.
-        Some((Caps { steps, stack, heap, mem: u64::MAX }, depth, ty, messages))
+        Some((Caps { steps, stack, heap, mem: u64::MAX }, depth, language, ty, messages))
     }
 }
 
@@ -661,17 +681,25 @@ pub(crate) mod config {
 /// an uncapped walk would ever return.
 ///
 /// Separate from `print_outcome` so a test can drive the too-large-to-print refusal directly from a
-/// small fixture `Value`. Printed at `ty`, the CONFIG blob's type, so a tuple prints `(a, b)`.
+/// small fixture `Value`. `ty` and `language` are the CONFIG blob's: a tuple prints `(a, b)`, rxC's list `{1, 2}`.
 fn print_value_or_refuse(
     v: &redextape_core::value::Value,
     ty: &Ty,
+    language: Language,
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> i32 {
-    if let Some(text) = redextape_core::value::format_value_capped(v, ty, redextape_core::value::MAX_PRINT_NODES) {
-        // The value is the sole thing on `out` (stdout) — exit 0.
-        let _ = writeln!(out, "{text}");
-        0
+    if let Some(mut text) = language.value_text(v, ty, redextape_core::value::MAX_PRINT_NODES) {
+        // The value is the sole thing on `out` (stdout) — exit 0, once it is there. In one piece, since
+        // `AnswerOut` has no buffer to join a value and its newline in.
+        text.push('\n');
+        match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+            Ok(()) => 0,
+            Err(e) => {
+                let _ = writeln!(err, "{e}");
+                4
+            }
+        }
     } else {
         // Too-large-to-print is a diagnostic → `err` (stderr), NOT `out`, for the same reason a decode
         // failure is: a caller grepping stdout for the result must never mistake a refusal for one.
@@ -682,13 +710,13 @@ fn print_value_or_refuse(
 
 /// Classify + render a finished run. `outcome` is `Some` iff the run produced a value (not a
 /// fault/cap). Returns the process exit code: 0 value, 2 fault, 3 cap, 4 internal/decode failure
-/// (which also covers a value that decoded but is too large to print — see `print_value_or_refuse`).
+/// (which also covers a value that is too large to print or cannot be written — see `print_value_or_refuse`).
 ///
 /// Two writers keep the "value → stdout; everything else → stderr" contract: the decoded value is
 /// the ONLY thing written to `out` (a caller can grep `out` for the result unambiguously), while a
 /// cap trip or a decode failure is a diagnostic and goes to `err`. Pure and `Write`-generic so it
 /// is unit-testable without spawning a thread or capturing real stdout/stderr; `rt_run` wires in
-/// the real `Runtime` and `std::io::stdout()`/`stderr()`. The fault path (which carries a `String`
+/// the real `Runtime`, `AnswerOut` and `std::io::stderr()`. The fault path (which carries a `String`
 /// message) is handled directly in `rt_run` instead of here, since `outcome`/`hit_cap` alone can't
 /// distinguish "faulted" from "internal decode failure" — both would otherwise collapse to
 /// `outcome: None`.
@@ -696,6 +724,7 @@ pub(crate) fn print_outcome(
     outcome: Option<RxmOutcome>,
     hit_cap: bool,
     ty: &Ty,
+    language: Language,
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> i32 {
@@ -707,16 +736,37 @@ pub(crate) fn print_outcome(
     // before ever calling `print_outcome`, and only ever passes `Some(outcome)` here) — kept as a
     // defensive exit-4 so `print_outcome` is total for any caller.
     let Some(o) = outcome else { return 4 };
-    // A function, bare or in a list, prints as `<fn>`: every value here prints in redextape's spelling, whatever
-    // language it was compiled from.
+    // The decoder that answers for a function too, bare or in a list, so that one prints as its language's word for it,
+    // `<fn>` or `<fun>`.
     if let Some(v) = redextape_core::tm::decode_rxm_ty_opaque(&o, ty) {
-        print_value_or_refuse(&v, ty, out, err)
+        print_value_or_refuse(&v, ty, language, out, err)
     } else {
         // Decode failure is a diagnostic → `err` (stderr), NOT `out`, so it can't be mistaken
         // for a value by a caller grepping stdout — exit 4. "May", because the decoder answers `None`
         // for a result that does not fit its type too, which is a compiler defect.
         let _ = writeln!(err, "the result could not be decoded: it or its type may be too large or too deep");
         4
+    }
+}
+
+/// Standard output, for the answer. `Stdout` counts a write to a closed descriptor as done, so on Unix each write goes
+/// through a duplicate of the descriptor, which fails when it is closed.
+struct AnswerOut;
+
+impl std::io::Write for AnswerOut {
+    #[cfg(unix)]
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        use std::os::fd::AsFd as _;
+        std::fs::File::from(std::io::stdout().as_fd().try_clone_to_owned()?).write(bytes)
+    }
+
+    #[cfg(not(unix))]
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        std::io::stdout().write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        std::io::stdout().flush()
     }
 }
 
@@ -731,6 +781,11 @@ pub(crate) fn print_outcome(
 /// linked AOT binary.
 pub const RUN_STACK_SIZE: usize = 512 << 20;
 
+/// `rt_run`'s linker symbol under `link-names`: `rt_run_` and a hash of this crate's source and core's, from
+/// `build.rs`. An emitted object calls the entry of the runtime its emitter was built with, so linking it with a
+/// staticlib built from other source fails on this symbol, whatever else the two disagree about.
+pub const ENTRY_SYMBOL: &str = concat!("rt_run_", env!("REDEXTAPE_NATIVE_RT_HASH"));
+
 /// The AOT binary's entry point (called by the emitted `main`). Deserializes CONFIG, runs `main_fn`
 /// on a big reserved stack with the emit-time frame-size-aware `depth_cap`, then decodes + prints the
 /// result and returns the process exit code. Total: deep recursion → cap (exit 3), fault → exit 2,
@@ -739,7 +794,7 @@ pub const RUN_STACK_SIZE: usize = 512 << 20;
 /// # Safety
 /// `main_fn` must be the finalized `$main` (`extern "C" fn(*mut Runtime) -> u64`); `config_ptr`/
 /// `config_len` must describe a CONFIG blob produced by `emit_object`.
-#[cfg_attr(feature = "link-names", unsafe(no_mangle))]
+#[cfg_attr(feature = "link-names", unsafe(export_name = concat!("rt_run_", env!("REDEXTAPE_NATIVE_RT_HASH"))))]
 pub unsafe extern "C" fn rt_run(
     main_fn: extern "C" fn(*mut Runtime) -> u64,
     config_ptr: *const u8,
@@ -748,15 +803,16 @@ pub unsafe extern "C" fn rt_run(
     // No producer IN THIS TREE supplies `config_len` from anywhere but `aot::emit_object`'s own
     // `config.len() as i64` (see that function), baked into the emitted object as a compile-time
     // constant and widened back to u64 for this `extern "C"` signature — that blob is 32 bytes of
-    // `Caps`/`depth_cap`, the result type's tags (`aot::serialize_ty`) and the `fail` texts, so it can
-    // never approach `usize::MAX` from that path. This symbol is `#[unsafe(no_mangle)]` in the `staticlib`
-    // built for foreign linking, though, so nothing stops an external caller from passing something
-    // else: a `config_len` this cast does not represent losslessly still only reaches
-    // `config::deserialize` on a short slice, which exits 4 rather than reading out of bounds.
+    // `Caps`/`depth_cap`, the language's tag, the result type's tags and the `fail` texts, so it can
+    // never approach `usize::MAX` from that path. This function is exported from the `staticlib` built
+    // for foreign linking, though, so nothing stops an external caller from passing something else: a
+    // `config_len` this cast does not represent losslessly still only reaches `config::deserialize` on
+    // a short slice, which exits 4 rather than reading out of bounds.
     #[allow(clippy::cast_possible_truncation)]
     let bytes = unsafe { std::slice::from_raw_parts(config_ptr, config_len as usize) };
-    let Some((caps, depth_cap, ty, messages)) = config::deserialize(bytes) else {
-        eprintln!("internal: malformed AOT config");
+    let Some((caps, depth_cap, language, ty, messages)) = config::deserialize(bytes) else {
+        // Not `eprintln!`, here or below: it panics when standard error cannot be written, and a panic aborts here.
+        let _ = writeln!(std::io::stderr(), "this executable is damaged: what it says of its program cannot be read");
         return 4;
     };
     // Run on a big reserved stack so the emit-time depth_cap trips before the OS stack overflows.
@@ -767,18 +823,24 @@ pub unsafe extern "C" fn rt_run(
         (rt.hit_cap, rt.fault.take(), rt.into_outcome(word))
     });
     let Ok((hit_cap, fault, outcome)) = run.and_then(|h| h.join().map_err(|_| std::io::Error::other("panic"))) else {
-        eprintln!("internal: AOT run thread failed");
+        let _ = writeln!(std::io::stderr(), "the thread that runs the program could not start or did not finish");
         return 4;
     };
     if hit_cap {
-        return print_outcome(None, true, &ty, &mut std::io::stdout(), &mut std::io::stderr());
+        return print_outcome(None, true, &ty, language, &mut AnswerOut, &mut std::io::stderr());
     }
     if let Some(msg) = fault {
-        eprintln!("fault: {msg}");
+        let _ = writeln!(std::io::stderr(), "fault: {msg}");
         return 2;
     }
-    print_outcome(Some(outcome), false, &ty, &mut std::io::stdout(), &mut std::io::stderr())
+    print_outcome(Some(outcome), false, &ty, language, &mut AnswerOut, &mut std::io::stderr())
 }
+
+/// The build script, for the tests in it. Cargo runs a build script and never tests one.
+#[cfg(test)]
+#[path = "../build.rs"]
+#[allow(dead_code)] // `main`, which only cargo runs
+mod build_script;
 
 #[cfg(test)]
 mod tests {
@@ -1006,6 +1068,40 @@ mod tests {
         b
     }
 
+    /// Where a blob's type starts. A blob of this many zeros is zero caps, a zero depth cap and tag `0`, redextape.
+    const TYPE_AT: usize = 33;
+
+    /// The entry's symbol is `rt_run_` and 16 lowercase hex digits, the form `scripts/check-native-rt-symbols.sh`
+    /// reads in the staticlib.
+    #[test]
+    fn the_entry_symbol_ends_in_the_sources_hash() {
+        let hash = super::ENTRY_SYMBOL.strip_prefix("rt_run_").unwrap();
+        assert_eq!(hash.len(), 16, "{hash}");
+        assert!(hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')), "{hash}");
+    }
+
+    /// Each language is its own tag, read back from the byte before the type, and a tag no language has is malformed in
+    /// a blob that is otherwise whole.
+    #[test]
+    fn config_reads_each_language_back() {
+        let blob = |tag: u8| {
+            let mut b = vec![0u8; TYPE_AT];
+            b[TYPE_AT - 1] = tag;
+            b.push(0); // Nat
+            with_no_messages(&b)
+        };
+        for (tag, language) in [(0, Language::Redextape), (1, Language::C), (2, Language::Ml)] {
+            assert_eq!(super::language_tag(language), tag, "{language:?}");
+            let read = super::config::deserialize(&blob(tag)).map(|(_, _, language, _, _)| language);
+            assert_eq!(read, Some(language), "tag {tag}");
+        }
+        for language in Language::ALL {
+            let read = super::config::deserialize(&blob(super::language_tag(language)));
+            assert_eq!(read.map(|(_, _, language, _, _)| language), Some(language), "a tag two languages share");
+        }
+        assert!(super::config::deserialize(&blob(3)).is_none(), "a tag no language has");
+    }
+
     #[test]
     fn config_roundtrips() {
         // Bytes must match aot::serialize_config exactly. Build them the same way here.
@@ -1014,12 +1110,14 @@ mod tests {
         for w in [caps.steps, caps.stack, caps.heap, 7u64] {
             bytes.extend_from_slice(&w.to_le_bytes());
         }
+        bytes.push(2); // rxML
         bytes.push(3);
         bytes.push(0); // List<Nat>
         bytes.extend_from_slice(&0u64.to_le_bytes()); // no messages
-        let (c, depth, ty, messages) = super::config::deserialize(&bytes).unwrap();
+        let (c, depth, language, ty, messages) = super::config::deserialize(&bytes).unwrap();
         assert_eq!((c.steps, c.stack, c.heap), (10, 20, 30));
         assert_eq!(depth, 7);
+        assert_eq!(language, Language::Ml);
         assert_eq!(ty, redextape_core::ty::Ty::List(Box::new(redextape_core::ty::Ty::Nat)));
         assert!(messages.is_empty());
     }
@@ -1029,14 +1127,14 @@ mod tests {
     #[test]
     fn config_reads_a_function_type_back_whole() {
         use redextape_core::ty::Ty;
-        let mut bytes = vec![0u8; 32];
+        let mut bytes = vec![0u8; TYPE_AT];
         bytes.extend_from_slice(&[3, 4]);
         bytes.extend_from_slice(&2u64.to_le_bytes());
         bytes.extend_from_slice(&[0, 1, 3, 2]);
-        let (_, _, ty, _) = super::config::deserialize(&with_no_messages(&bytes)).unwrap();
+        let (_, _, _, ty, _) = super::config::deserialize(&with_no_messages(&bytes)).unwrap();
         let want = Ty::List(Box::new(Ty::Fun(vec![Ty::Nat, Ty::Bool], Box::new(Ty::List(Box::new(Ty::Unit))))));
         assert_eq!(ty, want);
-        let mut past = vec![0u8; 32];
+        let mut past = vec![0u8; TYPE_AT];
         past.push(4);
         past.extend_from_slice(&u64::MAX.to_le_bytes());
         past.push(0);
@@ -1050,16 +1148,16 @@ mod tests {
     #[test]
     fn config_reads_char_and_string_back() {
         use redextape_core::ty::Ty;
-        let mut bytes = vec![0u8; 32];
+        let mut bytes = vec![0u8; TYPE_AT];
         bytes.push(4);
         bytes.extend_from_slice(&1u64.to_le_bytes());
         bytes.extend_from_slice(&[6, 3, 5]);
-        let (_, _, ty, _) = super::config::deserialize(&with_no_messages(&bytes)).unwrap();
+        let (_, _, _, ty, _) = super::config::deserialize(&with_no_messages(&bytes)).unwrap();
         assert_eq!(ty, Ty::Fun(vec![Ty::String], Box::new(Ty::List(Box::new(Ty::Char)))));
         for (tag, want) in [(5, Ty::Char), (6, Ty::String)] {
-            let mut bytes = vec![0u8; 32];
+            let mut bytes = vec![0u8; TYPE_AT];
             bytes.push(tag);
-            let ty = super::config::deserialize(&with_no_messages(&bytes)).map(|(_, _, ty, _)| ty);
+            let ty = super::config::deserialize(&with_no_messages(&bytes)).map(|(_, _, _, ty, _)| ty);
             assert_eq!(ty, Some(want), "tag {tag}");
         }
     }
@@ -1070,7 +1168,7 @@ mod tests {
     fn config_reads_a_tuple_type_back_whole() {
         use redextape_core::ty::Ty;
         let tuple = |parts: &[u8], count: u64| {
-            let mut b = vec![0u8; 32];
+            let mut b = vec![0u8; TYPE_AT];
             b.push(7);
             b.extend_from_slice(&count.to_le_bytes());
             b.extend_from_slice(parts);
@@ -1079,7 +1177,7 @@ mod tests {
         let mut inner = vec![0u8, 3, 7];
         inner.extend_from_slice(&2u64.to_le_bytes());
         inner.extend_from_slice(&[1, 2]);
-        let (_, _, ty, _) = super::config::deserialize(&with_no_messages(&tuple(&inner, 2))).unwrap();
+        let (_, _, _, ty, _) = super::config::deserialize(&with_no_messages(&tuple(&inner, 2))).unwrap();
         let want = Ty::Tuple(vec![Ty::Nat, Ty::List(Box::new(Ty::Tuple(vec![Ty::Bool, Ty::Unit])))]);
         assert_eq!(ty, want);
         assert!(super::config::deserialize(&tuple(&[0], 1)).is_none(), "a one-part tuple");
@@ -1101,7 +1199,7 @@ mod tests {
         let n = |k: u64, out: &mut Vec<u8>| out.extend_from_slice(&k.to_le_bytes());
         // `enum Option<T> { None, Some(<field>) }` declared `count` times, then `root`.
         let blob = |field: &[u8], count: u64, root: &[u8]| {
-            let mut b = vec![0u8; 32];
+            let mut b = vec![0u8; TYPE_AT];
             b.push(10);
             n(count, &mut b);
             for _ in 0..count {
@@ -1125,7 +1223,7 @@ mod tests {
         s("Option", &mut option_nat);
         n(1, &mut option_nat);
         option_nat.push(0);
-        let (_, _, ty, _) = super::config::deserialize(&blob(&param, 1, &option_nat)).unwrap();
+        let (_, _, _, ty, _) = super::config::deserialize(&blob(&param, 1, &option_nat)).unwrap();
         let def = TyDef {
             params: vec!["T".into()],
             kind: TyDefKind::Sum(vec![("None".into(), vec![]), ("Some".into(), vec![Ty::Var(0)])]),
@@ -1163,7 +1261,7 @@ mod tests {
         n(0, &mut tree);
         assert!(super::config::deserialize(&blob(&param, 1, &tree)).is_none(), "an undeclared name");
         assert!(super::config::deserialize(&blob(&param, 1, &[0])).is_none(), "a definition the root does not reach");
-        let mut deep = vec![0u8; 32];
+        let mut deep = vec![0u8; TYPE_AT];
         deep.extend(std::iter::repeat_n(3u8, 100_000));
         deep.push(0);
         assert!(super::config::deserialize(&with_no_messages(&deep)).is_none(), "nested past the read depth");
@@ -1187,19 +1285,33 @@ mod tests {
             (5, vec![(51, 0), (32, 1), (50, 2), (3, 0), (49, 4)], texts, "('1', \"2 3\")\n"),
         ] {
             let (mut out, mut err) = (Vec::new(), Vec::new());
-            let code = super::print_outcome(Some(RxmOutcome { result: word, heap }), false, &ty, &mut out, &mut err);
+            let code = super::print_outcome(
+                Some(RxmOutcome { result: word, heap }),
+                false,
+                &ty,
+                Language::Redextape,
+                &mut out,
+                &mut err,
+            );
             assert_eq!((code, String::from_utf8(out).unwrap()), (0, want.to_string()), "{ty:?}");
             assert!(err.is_empty(), "{ty:?}: a value run must write nothing to stderr");
         }
         let triple = Ty::Tuple(vec![Ty::Nat, Ty::List(Box::new(Ty::Nat)), Ty::Nat]);
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = super::print_outcome(Some(RxmOutcome { result: 3, heap }), false, &triple, &mut out, &mut err);
+        let code = super::print_outcome(
+            Some(RxmOutcome { result: 3, heap }),
+            false,
+            &triple,
+            Language::Redextape,
+            &mut out,
+            &mut err,
+        );
         assert_eq!(code, 4, "two cells under a three-part type");
         assert!(out.is_empty());
     }
 
-    /// A function, bare or in a list, prints as `<fn>`, exit 0: its word points at the heap cell holding its
-    /// closure, which is not read.
+    /// In redextape, a function, bare or in a list, prints as `<fn>`, exit 0: its word points at the heap cell
+    /// holding its closure, which is not read.
     #[test]
     fn print_outcome_prints_a_function_as_fn() {
         use redextape_core::ty::Ty;
@@ -1211,9 +1323,38 @@ mod tests {
         ] {
             let mut out = Vec::new();
             let mut err = Vec::new();
-            let code = super::print_outcome(Some(RxmOutcome { result: word, heap }), false, &ty, &mut out, &mut err);
+            let code = super::print_outcome(
+                Some(RxmOutcome { result: word, heap }),
+                false,
+                &ty,
+                Language::Redextape,
+                &mut out,
+                &mut err,
+            );
             assert_eq!((code, String::from_utf8(out).unwrap()), (0, want.to_string()), "{ty:?}");
             assert!(err.is_empty(), "{ty:?}: a value run must write nothing to stderr");
+        }
+    }
+
+    /// The language the blob names decides how a list and a function print; the outcome and its type are the same.
+    #[test]
+    fn print_outcome_prints_in_the_programs_language() {
+        use redextape_core::ty::Ty;
+        // The list 1, 2: the cell at 2 holds 1 and the cell at 1, which holds 2 and nil.
+        let list = (2, vec![(2, 0), (1, 1)], Ty::List(Box::new(Ty::Nat)));
+        let function = (1, vec![(0, 0)], Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat)));
+        for (language, list_text, function_text) in [
+            (Language::Redextape, "[1, 2]\n", "<fn>\n"),
+            (Language::C, "{1, 2}\n", "<fn>\n"),
+            (Language::Ml, "[1; 2]\n", "<fun>\n"),
+        ] {
+            for ((word, heap, ty), want) in [(list.clone(), list_text), (function.clone(), function_text)] {
+                let (mut out, mut err) = (Vec::new(), Vec::new());
+                let outcome = Some(RxmOutcome { result: word, heap });
+                let code = super::print_outcome(outcome, false, &ty, language, &mut out, &mut err);
+                assert_eq!((code, String::from_utf8(out).unwrap()), (0, want.to_string()), "{language:?} {ty:?}");
+                assert!(err.is_empty(), "{language:?} {ty:?}: a value run must write nothing to stderr");
+            }
         }
     }
 
@@ -1231,7 +1372,14 @@ mod tests {
         ] {
             let mut out = Vec::new();
             let mut err = Vec::new();
-            let code = super::print_outcome(Some(RxmOutcome { result: word, heap }), false, &ty, &mut out, &mut err);
+            let code = super::print_outcome(
+                Some(RxmOutcome { result: word, heap }),
+                false,
+                &ty,
+                Language::Redextape,
+                &mut out,
+                &mut err,
+            );
             assert_eq!((code, String::from_utf8(out).unwrap()), (0, want.to_string()), "{ty:?}");
             assert!(err.is_empty(), "{ty:?}: a value run must write nothing to stderr");
         }
@@ -1243,14 +1391,20 @@ mod tests {
         // Ran → value on `out`, nothing on `err`, exit 0.
         let mut out = Vec::new();
         let mut err = Vec::new();
-        let code =
-            super::print_outcome(Some(RxmOutcome { result: 5, heap: vec![] }), false, &Ty::Nat, &mut out, &mut err);
+        let code = super::print_outcome(
+            Some(RxmOutcome { result: 5, heap: vec![] }),
+            false,
+            &Ty::Nat,
+            Language::Redextape,
+            &mut out,
+            &mut err,
+        );
         assert_eq!((code, String::from_utf8(out).unwrap()), (0, "5\n".to_string()));
         assert!(err.is_empty(), "value run must write nothing to stderr");
         // Cap → "hit cap" on `err`, nothing on `out`, exit 3.
         let mut out = Vec::new();
         let mut err = Vec::new();
-        assert_eq!(super::print_outcome(None, true, &Ty::Nat, &mut out, &mut err), 3);
+        assert_eq!(super::print_outcome(None, true, &Ty::Nat, Language::Redextape, &mut out, &mut err), 3);
         assert_eq!(String::from_utf8(err).unwrap(), "hit cap\n");
         assert!(out.is_empty(), "cap trip must write nothing to stdout");
         // Fault → exit 2 (handled directly in `rt_run`, not via `print_outcome`).
@@ -1264,8 +1418,14 @@ mod tests {
         // stdout can never mistake it for a value.
         let mut out = Vec::new();
         let mut err = Vec::new();
-        let code =
-            super::print_outcome(Some(RxmOutcome { result: 7, heap: vec![] }), false, &Ty::Bool, &mut out, &mut err);
+        let code = super::print_outcome(
+            Some(RxmOutcome { result: 7, heap: vec![] }),
+            false,
+            &Ty::Bool,
+            Language::Redextape,
+            &mut out,
+            &mut err,
+        );
         assert_eq!(code, 4);
         assert!(out.is_empty(), "decode failure must write NOTHING to stdout");
         assert_eq!(
@@ -1295,7 +1455,11 @@ mod tests {
             let rxm = lower_program(&redextape_core::desugar::desugar(&program)).unwrap();
             let RxmRun::Ran(outcome) = run_rxm(&rxm, DEFAULT_CAPS) else { panic!("{src} must run to its end") };
             let (mut out, mut err) = (Vec::new(), Vec::new());
-            assert_eq!(super::print_outcome(Some(outcome), false, &ty, &mut out, &mut err), code, "{src}");
+            assert_eq!(
+                super::print_outcome(Some(outcome), false, &ty, Language::Redextape, &mut out, &mut err),
+                code,
+                "{src}"
+            );
             assert_eq!(out.is_empty(), refused, "{src}");
             let want = "the result could not be decoded: it or its type may be too large or too deep\n";
             assert_eq!(String::from_utf8(err).unwrap(), if refused { want } else { "" }, "{src}");
@@ -1327,11 +1491,41 @@ mod tests {
     fn print_value_or_refuse_reports_a_logically_enormous_value_as_too_large_rather_than_hanging() {
         let mut out = Vec::new();
         let mut err = Vec::new();
-        let code = super::print_value_or_refuse(&tiny_but_logically_enormous_dag(), &Ty::Var(0), &mut out, &mut err);
+        let code = super::print_value_or_refuse(
+            &tiny_but_logically_enormous_dag(),
+            &Ty::Var(0),
+            Language::Redextape,
+            &mut out,
+            &mut err,
+        );
         assert_eq!(code, 4);
         assert!(out.is_empty(), "a too-large-to-print value must write nothing to stdout");
         assert_eq!(String::from_utf8(err).unwrap(), "the result is too large to print\n");
     }
+
+    /// The answer reaches nobody, so the run is no success, whichever of the two calls says so.
+    #[test]
+    fn an_answer_that_cannot_be_written_is_an_error() {
+        struct Full {
+            on_flush: bool,
+        }
+        impl std::io::Write for Full {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                if self.on_flush { Ok(bytes.len()) } else { Err(std::io::Error::other("the disk is full")) }
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(std::io::Error::other("the disk is full"))
+            }
+        }
+        for on_flush in [false, true] {
+            let mut err = Vec::new();
+            let outcome = Some(RxmOutcome { result: 5, heap: vec![] });
+            let code =
+                super::print_outcome(outcome, false, &Ty::Nat, Language::Redextape, &mut Full { on_flush }, &mut err);
+            assert_eq!((code, String::from_utf8(err).unwrap().as_str()), (4, "the disk is full\n"), "{on_flush}");
+        }
+    }
+
     /// `rt_fail` latches the message at its ordinal, the program's `k`th `fail` in pc order, and
     /// answers the word a faulted call answers.
     #[test]
@@ -1367,29 +1561,29 @@ mod tests {
     /// and a byte after the last message are each malformed.
     #[test]
     fn config_reads_two_messages_back() {
-        let mut bytes = vec![0u8; 32];
+        let mut bytes = vec![0u8; TYPE_AT];
         bytes.push(0); // Nat
         bytes.extend_from_slice(&2u64.to_le_bytes());
         for m in ["boom", "a, b; \"c\" \u{e9}"] {
             bytes.extend_from_slice(&(m.len() as u64).to_le_bytes());
             bytes.extend_from_slice(m.as_bytes());
         }
-        let (_, _, _, messages) = super::config::deserialize(&bytes).unwrap();
+        let (_, _, _, _, messages) = super::config::deserialize(&bytes).unwrap();
         assert_eq!(messages, ["boom", "a, b; \"c\" \u{e9}"]);
         let mut trailing = bytes.clone();
         trailing.push(0);
         assert!(super::config::deserialize(&trailing).is_none(), "a byte after the last message");
-        let mut short = vec![0u8; 33];
+        let mut short = vec![0u8; TYPE_AT + 1];
         short.extend_from_slice(&1u64.to_le_bytes());
         short.extend_from_slice(&5u64.to_le_bytes());
         short.extend_from_slice(b"boo");
         assert!(super::config::deserialize(&short).is_none(), "a length past the blob's end");
-        let mut not_utf8 = vec![0u8; 33];
+        let mut not_utf8 = vec![0u8; TYPE_AT + 1];
         not_utf8.extend_from_slice(&1u64.to_le_bytes());
         not_utf8.extend_from_slice(&1u64.to_le_bytes());
         not_utf8.push(0xff);
         assert!(super::config::deserialize(&not_utf8).is_none(), "text that is not UTF-8");
-        let mut huge = vec![0u8; 33];
+        let mut huge = vec![0u8; TYPE_AT + 1];
         huge.extend_from_slice(&u64::MAX.to_le_bytes());
         assert!(super::config::deserialize(&huge).is_none(), "a count past the blob's end");
     }
@@ -1424,9 +1618,9 @@ mod tests {
     fn config_reads_int_tag_11_bare_and_compound() {
         use redextape_core::ty::Ty;
         let read_ty = |payload: &[u8]| {
-            let mut bytes = vec![0u8; 32];
+            let mut bytes = vec![0u8; TYPE_AT];
             bytes.extend_from_slice(payload);
-            super::config::deserialize(&with_no_messages(&bytes)).map(|(_, _, ty, _)| ty)
+            super::config::deserialize(&with_no_messages(&bytes)).map(|(_, _, _, ty, _)| ty)
         };
         assert_eq!(read_ty(&[11]), Some(Ty::Int));
         assert_eq!(read_ty(&[3, 11]), Some(Ty::List(Box::new(Ty::Int))));

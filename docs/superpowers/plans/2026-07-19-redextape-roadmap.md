@@ -63410,3 +63410,86 @@ production image, all three source languages highlighted and ran, and blocking t
 one notice while edits and undo still compiled. Chromium and Firefox screenshots matched at 390 × 844 and
 1440 × 900. nginx served byte-exact gzip and identity bodies with the expected content types, cache headers and
 `Vary: Accept-Encoding`.
+
+#### THE COMMAND LINE MAKES AN EXECUTABLE (2026-12-29 UTC, branch `native-cli-exe`, branched from `main` at `0506f5d2` (#385))
+
+The second of the two PRs that give `redextape` the native code the library already made, Tasks 5 to 7 of
+`2026-12-28-native-cli.md`. The library could link an executable before this, but only the demo and the tests asked it to.
+
+##### WHAT A PERSON SEES
+
+- **`redextape emit p.rxt --lang exe -o p`** writes a program that runs by itself. It prints what `run --backend native`
+  prints, in the language the program was written in: a list is `[1, 2]`, `{1, 2}` or `[1; 2]`.
+- **It has exit codes of its own:** `0` for an answer, `2` for a fault, `3` for a cap and `4` when it can't run the program
+  or give its answer: the answer can't be decoded, printed or written, the run's thread fails, or the file is damaged.
+  They are the ones the runtime already had, but for an answer that can't be written, which used to exit `0`.
+- **`-O` and `--cranelift-opt` work as they do for the native run.** `--target`, `--syntax`, a typed `live-frames` and the
+  Turing machine's flags are refused, and so is leaving out `-o`, all with exit `2` and before the input is read.
+- **Making one needs a C compiler, `cargo` and the checkout `redextape` was built from,** and what is missing is named.
+  `CC` may carry arguments, as in `CC='ccache gcc'`, and a linker chosen in them is kept.
+- **A build that fails leaves the old file as it was,** and nothing beside it. A file that was not executable becomes so for
+  whoever may read it.
+
+##### HOW IT IS BUILT
+
+- **The object names its program's language** in one byte before the result type, and the runtime prints through that
+  language. It printed everything in redextape's style before.
+- **An object links only with the runtime it was emitted for.** The runtime's entry is exported as `rt_run_` and a hash of
+  the source of `redextape-native-rt` and `redextape-core`, and an object calls it by the name it had when the emitter was
+  compiled. Before, an object could be linked with a staticlib that reads its configuration differently.
+- **The runtime is built in the checkout,** whatever directory the caller is in, and the staticlib is the file cargo names.
+  A failed build used to fall back to any staticlib on disk, and is now an error.
+- **The answer goes through a duplicate of descriptor 1** on Unix, since Rust's `Stdout` counts a write to a closed one as
+  done. `redextape run` can't tell either way: Rust opens `/dev/null` in the place of a closed descriptor as it starts.
+- **On Linux the linker is told to drop what nothing calls,** with `--gc-sections`. The runtime holds all of core, and
+  GNU ld and lld keep the unused code unless told not to: the executable of `f(24)` was 12.8 MB with GNU ld.
+- **The CLI links in a temporary directory,** then writes the bytes to `-o` as every other target is written, since
+  `link_executable` leaves its object beside its output.
+
+##### WHERE IT DIFFERS FROM THE PLAN
+
+- **The runtime is built in cargo's release profile.** The plan's command built it in dev, and then an executable
+  takes two to four times as long as the native run of its program (measured below).
+- **`RuntimeChanged` is decided from the staticlib's bytes.** The plan read it from the linker's output, where `rt_run_` can
+  stand for other reasons, such as a path, and the linker's own words were then lost.
+- **The object is named after the whole output name,** `demo.x.o`, where `demo.x` and `demo.y` shared `demo.o`.
+- **The runtime is built for the target `redextape-native` was compiled for,** so a build target set in the environment can't
+  make a staticlib the object does not link with.
+- **`CC` or `CARGO` naming a path that is not a file** gets a text of its own, since a path is not looked for on the
+  `PATH`, and an empty one counts as unset.
+- **The runtime's hash leaves out editors' swap, backup and auto-save files.**
+- **A path that names no file, such as `..`,** is refused by `link_executable`, which left an object in the directory above.
+
+##### WHAT WAS MEASURED
+
+A release build of `redextape`, on a machine busy with other work, building the runtime in cargo's release profile, as the
+branch does, and in its dev profile, the alternative. Each time is the best of 15 runs, or of 6 first builds:
+
+| What | Release runtime | Dev runtime | `run --backend native` |
+| --- | --- | --- | --- |
+| `f(24)`, a function that calls itself twice | 0.098 s | 0.220 s | 0.096 s |
+| 1,500,000 turns that each make a list of two | 0.022 s | 0.083 s | 0.024 s |
+| The executable of `f(24)` | 4.9 MB | 20.7 MB | |
+| The same after `strip` | 0.62 MB | 0.99 MB | |
+| The first `emit --lang exe`, which builds the runtime | 12.8 s | 7.8 s | |
+
+Wild linked these files. With the release runtime, GNU ld's executable of `f(24)` is as large to within 3%, before
+`strip` and after, and lld's is 5.3 MB, or 0.80 MB after `strip`.
+
+With the release runtime an executable and the native run take about the same time. A dev one would save 5 s, once, and
+make every executable slower and larger.
+
+##### HOW IT IS CHECKED
+
+- `redextape-cli`'s `tests/exe.rs` builds executables through the command and runs them: against `--backend reference` in the
+  three languages at `-O0` and `-O2`, the codes for a fault, a cap and an answer that can't be written, a recursion and a
+  list that smaller limits would stop, a relative `-o` outside the checkout, a runtime build that fails, the file's
+  permissions, a `CC` with arguments, and a missing compiler or `cargo`. That each optimization flag reaches the
+  executable is read from its bytes. Without `cc` the ones that link print that they are skipped.
+- `aot.rs` links an object that calls another entry than the checkout's runtime has, which stands for one from an older
+  build, and `check-native-rt-symbols.sh` takes no entry but `rt_run_` and 16 hex digits.
+- Transcripts hold the refusals.
+
+##### WHAT IS LEFT
+
+- **An executable has no limit on how many calls it makes,** as a native run has none.

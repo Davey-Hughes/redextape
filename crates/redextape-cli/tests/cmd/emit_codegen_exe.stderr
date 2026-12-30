@@ -1,0 +1,7 @@
+error: unexpected argument '--codegen' found
+
+  tip: a similar argument exists: '--encoding'
+
+Usage: redextape emit --lang <LANG> --out <OUT> --encoding <ENCODING> <PATH>
+
+For more information, try '--help'.

@@ -1091,6 +1091,7 @@ dependencies = [
  "serde",
  "similar",
  "snapbox",
+ "tempfile",
  "toml",
 ]
 
@@ -1244,6 +1245,7 @@ dependencies = [
  "redextape-core",
  "redextape-native-rt",
  "redextape-test-support",
+ "serde_json",
  "target-lexicon",
 ]
 
@@ -1252,6 +1254,7 @@ name = "redextape-native-rt"
 version = "0.0.0"
 dependencies = [
  "redextape-core",
+ "redextape-test-support",
 ]
 
 [[package]]

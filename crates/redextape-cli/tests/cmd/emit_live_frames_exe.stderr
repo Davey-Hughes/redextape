@@ -1,0 +1,1 @@
+error: `--opt live-frames` is a pass for the Turing machine alone, so `--lang exe` does not take it

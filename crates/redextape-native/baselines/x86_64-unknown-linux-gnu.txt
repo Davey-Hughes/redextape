@@ -28,7 +28,7 @@ sum30000	llvm	O2	1520
 sum30000	llvm	O3	1536
 sum30000	llvm	Os	1472
 sum30000	llvm	Oz	1472
-list30000	cranelift	O0	2080
+list30000	cranelift	O0	2088
 list30000	cranelift	O1	2064
 list30000	cranelift	O2	2064
 list30000	cranelift	O3	2064
@@ -41,11 +41,11 @@ list30000	llvm	O3	1696
 list30000	llvm	Os	1632
 list30000	llvm	Oz	1632
 box30000	cranelift	O0	3360
-box30000	cranelift	O1	3328
-box30000	cranelift	O2	3328
-box30000	cranelift	O3	3328
-box30000	cranelift	Os	3328
-box30000	cranelift	Oz	3328
+box30000	cranelift	O1	3336
+box30000	cranelift	O2	3336
+box30000	cranelift	O3	3336
+box30000	cranelift	Os	3336
+box30000	cranelift	Oz	3336
 box30000	llvm	O0	4472
 box30000	llvm	O1	2568
 box30000	llvm	O2	2568

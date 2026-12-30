@@ -126,11 +126,11 @@ pub enum Command {
         #[command(flatten)]
         pass_overrides: crate::opt::PassOverrides,
     },
-    /// Compile a program to a backend text form.
+    /// Compile a program to a backend text form or an executable.
     Emit {
         /// The program to compile. `-` reads standard input.
         path: PathBuf,
-        /// Which text form to write. `redextape run` takes an emitted `.tm` or `.rxm` file directly.
+        /// What to write. `redextape run` takes an emitted `.tm` or `.rxm` file directly.
         #[arg(long, value_enum)]
         lang: crate::emit::Lang,
         /// Tape encoding, overriding `emit.encoding` in `redextape.toml` and defaulting to binary.
@@ -162,8 +162,8 @@ pub enum Command {
         #[arg(long, value_name = "STAGES")]
         reduce: Option<String>,
         /// Whether Cranelift optimizes the functions before they are written. Omitted, it follows the level:
-        /// `none` at `-O 0` and `speed` above it. `--lang clif` and `--lang asm` only: passing it with any
-        /// other target is an error rather than a silent no-op.
+        /// `none` at `-O 0` and `speed` above it. `--lang clif`, `--lang asm` and `--lang exe` only: passing it
+        /// with any other target is an error rather than a silent no-op.
         // It may repeat, as `run`'s does.
         #[arg(
             long,
@@ -202,7 +202,7 @@ pub enum Command {
         opt_level: Option<crate::opt::OptLevelArg>,
         #[command(flatten)]
         pass_overrides: crate::opt::PassOverrides,
-        /// Write here instead of standard output.
+        /// Write here instead of standard output. `--lang exe` needs it.
         #[arg(short = 'o', long)]
         out: Option<PathBuf>,
         /// How an rxML (`.rxml`) program lowers functions of several parameters, overriding

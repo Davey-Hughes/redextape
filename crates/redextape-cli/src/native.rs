@@ -4,7 +4,7 @@ use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
 use redextape_core::flags::CraneliftOpt;
 use redextape_core::language::{Language, Options};
 use redextape_core::tm::rxm::{Caps, DEFAULT_CAPS, Program};
-use redextape_core::tm::{self, LowerError, decode_rxm_ty_opaque, lower_program_with};
+use redextape_core::tm::{self, decode_rxm_ty_opaque, lower_program_with};
 use redextape_native::{NativeRun, OptLevel, jit};
 
 use crate::opt::OptRequest;
@@ -78,7 +78,7 @@ pub fn llvm_level(level: tm::OptLevel) -> OptLevel {
 /// What `run` and `emit` say when there is no native code, after `error: `. The sentence does not say why,
 /// since the cause may be the program, such as a builtin used as a value or code nested too deep, or not, such as a
 /// thread that would not start. The text after the colon names it.
-pub(crate) fn no_native_code(e: &LowerError) -> String {
+pub(crate) fn no_native_code(e: &impl std::fmt::Display) -> String {
     format!("could not make native code for this program: {e}")
 }
 

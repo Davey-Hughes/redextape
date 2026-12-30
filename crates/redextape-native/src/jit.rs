@@ -813,7 +813,8 @@ mod tests {
     #[test]
     fn a_subroutine_named_like_an_import_does_not_hijack_it() {
         let named = RtFn::ALL.map(|f| (f.symbol(), f.word_params()));
-        let others = ["$main", "main", "rt_run", "redextape_config", "memcpy", "malloc", "free", ".Lfn0", "helper"];
+        let (entry, config) = (crate::codegen::AOT_RT_RUN, crate::codegen::AOT_CONFIG);
+        let others = ["$main", "main", entry, config, "memcpy", "malloc", "free", ".Lfn0", "helper"];
         for (name, arity) in named.into_iter().chain(others.map(|name| (name, 0))) {
             let prog = every_import_beside_a_subroutine_named(name, u32::try_from(arity).unwrap());
             for opt in OPT_LEVELS {
