@@ -81,6 +81,8 @@ const lineOf = (leaf = TM) => ({
 })
 /** The TM line and its continue button at a cap stop at `step`. */
 const capStop = (step: number) => ({ line: capStopLine(step), continue: 'continue' })
+/** Whether a reply carries TM frames, for `hearing`'s `kept` and `release`. */
+const tmFrames = (r: { kind: string; leg?: string }) => r.kind === 'frames' && r.leg === 'tm'
 /** Choose the listing the clif view does not show. */
 const chooseOther = () =>
   chooseListing(listingShown(CLIF) === 'as-built' ? 'optimized' : 'as-built', { leaf: CLIF, wait: false })
@@ -172,7 +174,10 @@ describe('the step cap, on the capped worker', () => {
       step: CAP,
     })
 
-    await hearing.release()
+    // THE FIRST FRAMES ALONE: the worker records on for as long as the head plays, so where the page is slow a release of
+    // every reply does not catch up with it.
+    await until(() => hearing.kept().some(tmFrames), 'the frames past the cap')
+    await hearing.release(tmFrames)
     await until(() => stepOfLine(stepTextOf(TM)) > CAP, 'the TM view to play past the cap')
     const past = stepTextOf(TM)
     expect(past, 'the line past the cap').toMatch(new RegExp(`^step [\\d,]+ of ${n(CAP)}\\+`))
@@ -342,7 +347,6 @@ describe('the step cap, on the capped worker', () => {
     await tabToContinue()
     hearing.hold()
     await userEvent.keyboard('{Enter}')
-    const tmFrames = (r: { kind: string; leg?: string }) => r.kind === 'frames' && r.leg === 'tm'
     await until(() => hearing.kept().some(tmFrames), 'the frames continue records')
     await hearing.release(tmFrames)
     await until(() => tmHeard(hearing.heard) > CAP, 'the page to take the first frames past the cap')

@@ -4,6 +4,7 @@ import { page, userEvent } from 'vitest/browser'
 import { encodings } from '../../../pkg/redextape_wasm.js'
 import { DEFAULT_ENCODING } from '../../src/examples'
 import { History } from '../../src/history'
+import type { RunReply } from '../../src/protocol'
 import { SessionClient } from '../../src/session-client'
 import { setIn } from '../../src/view-flags'
 import { hearSessionWorkers } from './clif-fixture'
@@ -48,8 +49,12 @@ import {
 /** `9 + 9`: a TM run whose length differs under each encoding. */
 const SUM = 'let a = 9; let b = 9; a + b'
 
-/** Two loops, one in the other: a TM run far longer than its first fill, whose values unary's widest field holds. */
-const LOOPS = 'let mut i = 0; let mut j = 0; while i < 30 { j = 0; while j < 30 { j = j + 1; } i = i + 1; } i'
+/**
+ * A short loop on values near the most unary's widest field holds. Under `unary`, whose steps grow with the values, its
+ * TM run is far longer than its first fill, so the run replaced has not ended. Under `binary` it ends within one, so the
+ * replies its case leaves kept are few, which the `release` after the case hands on a task at a time.
+ */
+const LOOP = 'let mut i = 20; while i < 30 { i = i + 1; } i'
 
 /** The TM leg's segment of the results strip. */
 const tmSegment = () => segments()[2] ?? ''
@@ -182,7 +187,7 @@ describe('the TM view’s encoding group', () => {
     const play = pane.querySelector<HTMLButtonElement>('.controls button.play') as HTMLButtonElement
     const speed = pane.querySelector<HTMLSelectElement>('.controls select.speed') as HTMLSelectElement
     const was = speed.value
-    await compile(view, LOOPS)
+    await compile(view, LOOP)
     const recorded = framesOfCompile(ear.heard, 'tm').map((r) => r.done)
     expect(recorded.length, 'precondition: the TM leg recorded').toBeGreaterThan(0)
     expect(new Set(recorded), 'precondition: a run that has not ended').toEqual(new Set([null]))
@@ -195,12 +200,18 @@ describe('the TM view’s encoding group', () => {
     await userEvent.click(play)
     await until(() => stepped.mock.contexts.length > 0, 'the run to play')
     const [old] = stepped.mock.contexts
+    const answer = () => ear.kept().find((r) => r.kind === 'leg-ready')
     // KEPT FROM THE PAGE, so that the old run's play can be read before the view leaves it.
     ear.hold()
     await chooseEncoding('binary', { wait: false })
-    await until(() => ear.kept().some((r) => r.kind === 'leg-ready'), 'the worker to answer the choice')
+    await until(() => answer() !== undefined, 'the worker to answer the choice')
     expect(controlName(play), 'precondition: the run still plays while the choice is run').toBe('pause')
-    await ear.release()
+    // THE NEW RUN'S FIRST FRAMES ALONE: the case needs no more of its recording, which a slow page takes seconds to be
+    // handed. By its key, so that no other run's frames can end the release.
+    const chosen = answer()?.key
+    const itsFrames = (r: RunReply) => r.kind === 'frames' && r.key === chosen
+    await until(() => ear.kept().some(itsFrames), 'the new run’s first frames')
+    await ear.release(itsFrames)
     await until(() => !stepped.mock.contexts.slice(-1).includes(old), 'the new run to play')
     stepped.mockClear()
     for (let i = 0; i < 5; i += 1) await frames()
