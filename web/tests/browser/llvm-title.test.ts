@@ -3,12 +3,11 @@ import { userEvent } from 'vitest/browser'
 import { host, hosts, leafKind, mountAt, pickBinding, splitSame, titleOf, titleText, toggle, until } from './harness'
 
 /**
- * **AN `llvm` VIEW IS A KIND OF ITS OWN THAT DRAWS THE RXM LEG** (LLVM IR view design §6, *The pane*; §9): its title
- * reads `llvm`, its title's menu offers `llvm` beside `rxm` and marks its own current, and a
- * pick between the two kinds of one leg rebuilds the view as the kind picked, in either direction. **A VIEW BUILT
- * AFTER THE MODULE CAME LISTS IT**, from a pick or a split: the store asks once a generation and tells the views on
- * the page as the answer comes, so only the seed a new view is built with can give it the module. Not from the toggle,
- * which brings back the view it parked, its module with it.
+ * **AN `llvm` VIEW IS A KIND AND A LEG OF ITS OWN** (LLVM stepper design, *The page*): its title reads `llvm`, its
+ * title's menu offers `llvm` between `clif` and `asm` and marks its own current, and a pick rebuilds the view as the
+ * kind picked, in either direction. **A VIEW THAT A PICK OR A SPLIT BUILDS LISTS ITS MODULE**: the pick asks the worker
+ * for a run, since the one before went with the view, while the split's view shares the run on the page, whose module
+ * has come already, so only what a new view is seeded with can give it one.
  *
  * **THE KINDS ARE READ AS THE MENU'S ITEMS**, by `data-binding`, the kind a pick names, and the one marked current by
  * its `aria-current`, which is what a reader is told of it.

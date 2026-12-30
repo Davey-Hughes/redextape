@@ -83,31 +83,37 @@ describe('the help page', () => {
         " view shows the module the LLVM backend builds, before LLVM's passes, for x86-64 Linux, written by" +
         " redextape and held in CI to LLVM's own print; the <a" +
         ' href="https://github.com/Davey-Hughes/redextape/blob/main/crates/redextape-native/src/ll_text.rs">writer\'s' +
-        ' source</a> is on GitHub. It draws the rxm run at its own compile flags, so it steps together with an rxm' +
-        ' view at the same flags, and a line that comes from an rxm instruction links it. A step runs one rxm instruction, not one line. The module writes each' +
-        ' instruction as a block named for its place in the rxm program, such as i10:, with its lines under the label' +
+        " source</a> is on GitHub. The view has a run of its own, apart from the rxm view's. A step runs one instruction," +
+        ' which is one line, or the whole setup of a function, its prologue block, unless' +
+        ' <strong>step through setup</strong> is on in the ⋯ menu; the step number counts instructions either way.' +
+        " The step cap counts loop iterations, as the clif view's does. What is about to run is tinted, with its opcode" +
+        ' filled, or the label prologue for a whole setup, and a screen reader reads it as runs next. The module writes' +
+        ' each rxm instruction as a block named for its place in the rxm program, such as i10:, with its lines under the' +
+        ' label' +
         " and, after the function's exit, a cont block for each runtime check it makes, where it carries on once the" +
-        ' check passes. All of those lines are that one step, and none of them is a step of its own. While the run' +
-        ' can move, the instruction about to run has its label filled and its lines tinted, and a screen reader reads' +
-        ' it as runs next. The underlined labels are those of the other rxm instructions written for the same part of' +
-        ' the source, as the rxm view underlines them: some of them may have run already and some not yet. Following' +
-        ' keeps the block of the instruction about to run in view, not its cont blocks. The view has no registers,' +
-        " call stack or heap of its own: the run is rxm's, and an rxm view at the same flags shows its state. The asm view shows the" +
+        ' check passes. Each of those lines links that rxm instruction. The underlined labels are those of the blocks' +
+        ' written for the part of the source the line about to run belongs to: some of them may have run already and some' +
+        ' not yet. Under the listing, the values panel has two groups, each under its name and in columns where there' +
+        ' is room. The temporaries are the results, such as %r11.v, that the rxm instruction under way has set so' +
+        " far, or in a setup the function's parameters. Below them are the function's slots," +
+        ' such as %r11, which keep their values from one rxm instruction to the next; a slot marked · is not written yet.' +
+        ' The call stack names each function that has been called and not returned, with the rxm instruction it is at, or none' +
+        ' in its setup or at its exit, and the heap names the slots and temporaries that point at each cell. The asm view shows the' +
         ' emitted machine code, stepped one CPU instruction at a time: on x86-64, an instruction stepper runs the' +
         ' machine code Cranelift emits, with calls into the runtime atomic, and arm64 shows linked disassembly. Its ⋯' +
         ' menu picks the target, x86-64 or arm64, and code <strong>as built</strong> or <strong>optimized</strong>, for' +
         ' that view alone. At the end' +
         ' of a run that halts, faults, or finds its call stack, heap or saved call frames full, where nothing runs' +
         ' next, the rxm, clif, llvm and asm listings and the state' +
-        " diagram's program level show the row the run stopped on. In the llvm view that row is the block of the" +
-        ' instruction the run stopped on, where it has one, kept in view with no label filled as runs next, though' +
-        ' the labels of its part of the source can stay underlined. In the TM, rxm, clif, llvm and asm views,' +
+        " diagram's program level show the row the run stopped on. In the TM, rxm, clif, llvm and asm views," +
         ' a value,' +
         ' an instruction or a line cut' +
         " short reads whole in a tooltip while the pointer rests on it. The rxm view gives its registers the room the run's widest value" +
         ' has needed, so a register is cut only where its panel is narrower than the value with its name, and the' +
-        " clif view gives its values the room of a 20-digit value from the run's first step, so a longer value" +
-        ' never moves them. A call stack or heap line too long for its panel goes on below, indented. Each' +
+        " clif view gives its values the room of a 20-digit value from the run's first step, so a longer value never" +
+        ' moves them. The llvm view lines the values of a column up by their last digits, so a number that grows' +
+        ' stays where it is; one too long for its column widens every column, for the rest of the run. A call stack' +
+        ' or heap line too long for its panel goes on below, indented. Each' +
         ' combination of views keeps its own arrangement,',
     )
   })
@@ -132,11 +138,8 @@ describe('the help page', () => {
   })
 
   /**
-   * **THE PAGE SAYS WHAT THE LLVM LISTING'S DESCRIPTION SAYS, AND THE REST** (`LLVM_COPY.steps`): a step is one rxm
-   * instruction, its lines are not steps of their own, the filled label and the tinted lines are the instruction about
-   * to run, the underlined labels are the other instructions of its part of the source, some of which may not have run,
-   * following keeps the block in view and not its `cont` blocks, the end reads nothing next, and the view has no machine
-   * state of its own. Held to what each says, not to the paragraph's words.
+   * **THE PAGE SAYS WHAT THE LLVM LISTING'S DESCRIPTION SAYS** (`LLVM_COPY.steps`), and that some of the underlined
+   * labels may not have run. Held to what each says, not to the paragraph's words.
    */
   it('says what a step of the llvm view is and what its listing marks, as the listing’s description does', () => {
     const text = readRelative('../../help.html')
@@ -145,30 +148,23 @@ describe('the help page', () => {
     const start = text.indexOf('The llvm view shows')
     // THE END FOUND, OR THE SLICE IS NOT THE PARAGRAPH: an end not found is -1, and the slice then runs to the page's
     // end, where every assertion below can still pass.
-    const end = text.indexOf('In the TM, rxm, clif, llvm and asm views')
+    const end = text.indexOf('The asm view shows', start)
     expect(end, 'precondition: the sentence after the llvm paragraph found').toBeGreaterThan(start)
     const llvm = text.slice(start, end)
-    expect(llvm, 'precondition: the llvm paragraph found').toMatch(/^The llvm view shows .* In the llvm view /)
     for (const said of [
-      'a step runs one rxm instruction, not one line',
-      'the instruction about to run has its label filled and its lines tinted',
-      'the underlined labels are those of the other rxm instructions written for the same part of the source',
+      'a step runs one instruction, which is one line, or the whole setup of a function, its prologue block, unless' +
+        ' step through setup is on in the ⋯ menu',
+      'what is about to run is tinted, with its opcode filled, or the label prologue for a whole setup',
+      'the underlined labels are those of the blocks written for the part of the source',
     ]) {
       expect(llvm.toLowerCase()).toContain(said)
       expect(LLVM_COPY.steps.toLowerCase(), 'the description says it too').toContain(said)
     }
+    expect(llvm).toMatch(/a run of its own, apart from the rxm view's/)
     expect(llvm).toMatch(/such as i10:/)
-    expect(llvm).toMatch(/cont block/)
-    expect(llvm).toMatch(/none of them is a step of its own/)
     expect(llvm).toMatch(/some of them may have run already and some not yet/)
-    expect(llvm).toMatch(/Following keeps the block of the instruction about to run in view, not its cont blocks/)
     expect(llvm).toMatch(/a screen reader reads it as runs next/)
-    expect(llvm).toMatch(
-      /In the llvm view that row is the block of the instruction the run stopped on, where it has one/,
-    )
-    expect(llvm).toMatch(/kept in view with no label filled as runs next/)
-    expect(llvm).toMatch(/no registers, call stack or heap of its own/)
-    expect(llvm).not.toMatch(/each line is a step|one llvm (line|instruction) at a time|stepped one llvm/i)
+    expect(llvm).not.toMatch(/steps together|the run is rxm's/i)
   })
 
   /** The workspace menu draws its `tiles`/`stage` row under that row's label, so a bold label sends a reader to it. */

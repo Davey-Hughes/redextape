@@ -239,6 +239,7 @@ describe('the frozen format of a version 1 link', () => {
         // WRITTEN BEFORE A CLIF VIEW HAD A LAYOUT TO STORE, SO IT CARRIES NONE, AND READS AS NONE STORED.
         clifDisplay: {},
         asmDisplay: {},
+        llvmDisplay: {},
         // WRITTEN BEFORE A VIEW HAD FLAGS, SO IT CARRIES NONE.
         flags: null,
         // WRITTEN BEFORE THE VIEW LAYOUTS, SO IT CARRIES NONE, AND READS AS REMEMBERING NOTHING: its four views are
@@ -723,9 +724,8 @@ describe('a link carrying asm target and listing', () => {
 })
 
 /**
- * **A LINK KEEPS AN LLVM VIEW, AND NO POSITION OF ITS OWN** (LLVM IR view design §4, *Workspaces and links*): the view
- * is a leaf of the link's workspace, and it draws the rxm leg's frames, so the rxm position is its step. A position
- * keyed `llvm` names no leg, so a link carrying one is not whole.
+ * **A LINK KEEPS AN LLVM VIEW AND THE STEP OF ITS RUN**, a leg of its own: the view is a leaf of the link's workspace,
+ * and its position is keyed as each leg's is.
  */
 describe('a link that shows an llvm view', () => {
   const tree: LayoutNode = {
@@ -739,19 +739,13 @@ describe('a link that shows an llvm view', () => {
   }
   const workspace = serializeWorkspace({ ...defaultWorkspace('wide'), tree, focused: 'llvm-0' })
 
-  it('opens whole with the view, at the rxm position', async () => {
-    const payload: SharePayload = { ...FORTY_TWO, workspace, positions: { rxm: 4 } }
+  it('opens whole with the view, at the position of each run', async () => {
+    const payload: SharePayload = { ...FORTY_TWO, workspace, positions: { rxm: 4, llvm: 9 } }
     const opened = await decodeLink(await encodeLink(payload), ENCODINGS, WIDTHS)
     if (opened.kind !== 'whole') throw new Error(`the link opened as ${opened.kind}`)
     expect(opened.workspace.tree).toEqual(tree)
     expect(opened.workspace.focused).toBe('llvm-0')
-    expect(opened.positions).toEqual({ rxm: 4 })
-  })
-
-  it('opens the program alone for a position keyed llvm', async () => {
-    expect(await decodeLink(payloadLink({ workspace, positions: { llvm: 4 } }), ENCODINGS, WIDTHS)).toMatchObject({
-      kind: 'program',
-    })
+    expect(opened.positions).toEqual({ rxm: 4, llvm: 9 })
   })
 })
 

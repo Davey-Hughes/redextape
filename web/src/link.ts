@@ -242,7 +242,7 @@ export type Focus = { node: number; claim: 'exact' | 'within' }
  * `origin` IS THE SOURCE VIEW OR A KIND OF VIEW, AND IS TYPED FROM `ViewKind` RATHER THAN SPELLED OUT, so a new kind
  * can pin without this union being found and widened by hand — and `link-wiring.ts`'s `setLinkTo` takes
  * `Pin['origin']` less `InstrLeg` rather than spelling it a second time, so a pin from an instruction view cannot be
- * made without its `pc`. **A KIND, NOT A LEG**: an `llvm` view's pin is its own, though the view binds the rxm leg.
+ * made without its `pc`.
  *
  * `leaf` AND `from` ARE THE VIEW'S WHOSE ROW WAS CLICKED (`Clicked`), absent on a click in the source or a λ view.
  *
@@ -259,8 +259,7 @@ export type Click = Pick<Pin, 'origin' | keyof Clicked>
 
 /**
  * Whether `click` is not to scroll `view`: it shows the rows clicked in, which are not to move under the pointer, or it
- * is the view clicked in, which its new flags are to show where its run stands. **BY THE KIND TOO**: an `llvm` view and
- * an rxm one can be on one run, and each lists it in rows of its own.
+ * is the view clicked in, which its new flags are to show where its run stands.
  */
 export const staysPut = (
   click: Click,

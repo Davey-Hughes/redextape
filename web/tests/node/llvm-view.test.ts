@@ -2,26 +2,39 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { compile, initSync as initPkg, type Session } from '../../../pkg/redextape_wasm.js'
-import { initSync as initLlvm, llvmIr } from '../../../pkg-llvm/redextape_llvm_wasm.js'
+import { initSync as initLlvm, LlvmSession } from '../../../pkg-llvm/redextape_llvm_wasm.js'
 import { EXAMPLES } from '../../src/examples'
+import { History } from '../../src/history'
 import { placeLabels } from '../../src/label-rows'
 import {
+  GROUPS_ROOMS,
   LLVM_COPY,
-  type LlvmAnswer,
-  llvmHeldRows,
-  llvmMarks,
-  llvmNotice,
+  llvmHeap,
   llvmRows,
+  llvmStack,
+  llvmStops,
   llvmTokens,
+  llvmValues,
+  setupAt,
 } from '../../src/llvm-view'
-import { RXM_WINDOW } from '../../src/protocol'
-import type { LlvmLine, LlvmListing, RxmProgram, RxmState } from '../../src/types'
+import { LLVM_WINDOW } from '../../src/protocol'
+import type {
+  LlvmLine,
+  LlvmListing,
+  LlvmProgram,
+  LlvmSlot,
+  LlvmState,
+  LlvmStatus,
+  RxmProgram,
+  RxmWord,
+  WordTag,
+} from '../../src/types'
+import { llvmFrame } from './llvm-frames'
 
 /**
- * **THE LLVM VIEW'S ROWS, THE LINES OF A PC AND THE BLOCK IT FOLLOWS, AND ITS WORDS, FIRST ON A MODULE WRITTEN HERE
- * AND THEN ON EVERY EXAMPLE'S, AS `pkg-llvm/` WRITES IT FROM `pkg/`'s `clifInput()`.** The examples are where the view
- * meets the pcs a run stands on, so each is stepped through `pkg/`'s rxm leg and every pc it stands on must have its
- * lines.
+ * **THE LLVM VIEW'S ROWS, THE LINES OF A PC AND ITS WORDS, FIRST ON A MODULE WRITTEN HERE AND THEN ON EVERY
+ * EXAMPLE'S, AS `pkg-llvm/` WRITES IT FROM `pkg/`'s `clifInput()`.** The examples are where the view meets the lines a
+ * run stands on, so each is stepped to its end, and every line it stands on must be a row the view can mark.
  */
 
 const line = (text: string, pc: number | null = null): LlvmLine => ({ text, pc })
@@ -103,11 +116,10 @@ describe('the rows of a module', () => {
     expect(rows.ordinalsOfPc(9)).toEqual([])
   })
 
-  it("follows a pc's own block, from its first item to the last before another line, and not its `cont` block", () => {
+  it("gives a line's item, by which a frame names where its run stands, and none for a `define`", () => {
     const rows = llvmRows(MODULE)
-    expect(rows.followOf(0)).toEqual({ first: 4, last: 6 })
-    expect(rows.followOf(1)).toEqual({ first: 12, last: 13 })
-    expect(rows.followOf(9)).toBeNull()
+    expect([0, 3, 6, 12, 14].map(rows.ordinalOf)).toEqual([0, 2, 5, 11, 12])
+    expect([2, 13, -1, 17].map(rows.ordinalOf)).toEqual([null, null, null, null])
   })
 
   it("takes a `define` from its function's `first_line`: a line no function names is an item, whatever it says", () => {
@@ -121,129 +133,240 @@ describe('the rows of a module', () => {
   it('holds a module with no function as items alone', () => {
     const rows = llvmRows({ functions: [], lines: [line("; ModuleID = 'redextape'"), line('')] })
     expect(rows.source).toEqual({ listing: ["; ModuleID = 'redextape'", ''], labels: [] })
-    expect(rows.followOf(0)).toBeNull()
   })
 })
 
-describe('what the listing marks at a frame', () => {
-  it('marks every item of the pc about to run current, `cont` items too, and follows its `i<pc>` block alone', () => {
-    const rows = llvmRows(MODULE)
-    expect(llvmMarks(rows, 0, 1)).toEqual({ next: 4, follow: 4, last: 6, current: [4, 5, 6, 9, 10] })
+describe('a view that goes over setups', () => {
+  const inside = llvmFrame({ in_setup: true })
+
+  it('rests on every frame but one inside a setup, and there on the one its run ends at', () => {
+    const stops = llvmStops({})
+    expect([llvmFrame(), inside, llvmFrame({ in_setup: true, next: null })].map(stops)).toEqual([true, false, true])
+    expect(llvmStops({ stepSetup: false })(inside), 'chosen').toBe(false)
   })
 
-  it('marks nothing once the run has ended, and follows the block of the pc it stopped on', () => {
-    const rows = llvmRows(MODULE)
-    expect(llvmMarks(rows, null, 1)).toEqual({ next: null, follow: 12, last: 13, current: [] })
+  it('rests on every frame once it is to step through them', () => {
+    expect([llvmFrame(), inside].map(llvmStops({ stepSetup: true }))).toEqual([true, true])
   })
 
-  it('follows nothing for a pc with no line, and marks nothing for a next with none', () => {
-    const rows = llvmRows(MODULE)
-    expect(llvmMarks(rows, null, 9)).toEqual({ next: null, follow: null, last: null, current: [] })
-    expect(llvmMarks(rows, 9, 0)).toEqual({ next: null, follow: null, last: null, current: [] })
-  })
-})
-
-/**
- * A module held across a recompile (LLVM IR view design §4, *Across a recompile*): its rows are listed, dimmed, while
- * the rxm leg's frames, a pin and the running focus are the new program's, whose pcs name lines of another module.
- */
-describe('what a module held across a recompile marks', () => {
-  it('lists the same items and labels, and marks, follows and links nothing at any frame', () => {
-    const rows = llvmRows(MODULE)
-    const held = llvmHeldRows(rows)
-    expect(held.source).toBe(rows.source)
-    expect(held.lineOf).toBe(rows.lineOf)
-    const frames = [
-      [0, 1],
-      [null, 1],
-      [1, 0],
-    ] as const
-    for (const [next, pc] of frames) {
-      expect(llvmMarks(rows, next, pc).follow, `precondition: the module itself marks pc ${pc}`).not.toBeNull()
-      expect(llvmMarks(held, next, pc)).toEqual({ next: null, follow: null, last: null, current: [] })
-    }
-    expect(rows.ordinalsOfPc(0), 'precondition: pc 0 has items').not.toEqual([])
-    expect(
-      [0, 1].map((pc) => held.ordinalsOfPc(pc)),
-      'a pin or the focus marks no item',
-    ).toEqual([[], []])
-    const items = rows.source.listing.map((_, ordinal) => ordinal)
-    expect(
-      items.map((o) => rows.pcOf(o)).filter((pc) => pc !== null),
-      'precondition: the module itself has items of pcs',
-    ).not.toEqual([])
-    expect(
-      items.map((o) => held.pcOf(o)).filter((pc) => pc !== null),
-      'a press on an item pins no pc, and so clears the pin',
-    ).toEqual([])
+  it('finds the setup a line is in, its label and its last line too, and none for any other', () => {
+    const setup = { first: 3, last: 4 }
+    const program: LlvmProgram = { listing: MODULE, setups: [setup, { first: 14, last: 15 }], temps_room: 0 }
+    expect([2, 3, 4, 5, null].map((at) => setupAt(program, at))).toEqual([null, setup, setup, null, null])
+    expect(setupAt(program, 15)).toEqual({ first: 14, last: 15 })
   })
 })
 
-describe('what the view says while it has no rows', () => {
-  const ir: LlvmAnswer = { ir: MODULE }
+const word = (text: string, tag: WordTag = 'Value'): RxmWord => ({ word: text, tag })
+const temp = (name: string, text: string, tag?: WordTag): LlvmState['temps'][number] => ({
+  name,
+  word: word(text, tag),
+})
+/** A slot something wrote since the setup, but for what `over` says. */
+const slot = (name: string, text: string, tag?: WordTag, over: Partial<LlvmSlot> = {}): LlvmSlot => ({
+  name,
+  word: word(text, tag),
+  written: true,
+  ...over,
+})
+/** What a row says beside its name and its text, as one word a mark. */
+const marksOf = (r: { changed: boolean; unwritten: boolean; result: boolean }): string =>
+  [r.changed && 'changed', r.unwritten && 'unwritten', r.result && 'result'].filter(Boolean).join(' ')
 
-  it('says nothing over the rows, or while the leg cannot run', () => {
-    expect(llvmNotice('ready', ir, '')).toBeNull()
-    expect(
-      llvmNotice('ready', { held: MODULE }, ''),
-      'nor over a held module, whose view lays its own words over its lines',
-    ).toBeNull()
-    expect(llvmNotice('loading', null, 'not compiled')).toBeNull()
-    expect(llvmNotice('failed', null, 'not compiled')).toBeNull()
+describe('the values', () => {
+  /** A frame in the midst of an instruction: two temporaries set, the last by the last step, and three slots. */
+  const MID = llvmFrame({
+    temps: [temp('%r0.v', '5', 'Signed'), temp('%subo', '{ -3, false }')],
+    slots: [slot('%a0', '5', 'Signed'), slot('%r0', '-3', 'Signed'), slot('%rr', '0', 'Value', { written: false })],
+    slots_len: 3,
+    wrote: '%subo',
   })
 
-  it("gives the writer's refusal in its words, and a trap as the package's", () => {
-    expect(llvmNotice('ready', { declined: 'it has no main' }, '')).toEqual({
-      kind: 'declined',
-      text: 'it has no main',
+  it('has the temporaries first, in the order they were set, over a room the program sets, then the slots', () => {
+    const view = llvmValues(MID, 6, false)
+    expect(view.top?.lines).toBe(6)
+    expect(view.top?.rows.map((r) => [r.name, r.text])).toEqual([
+      ['%r0.v', '5'],
+      ['%subo', '{ -3, false }'],
+    ])
+    expect(view.rows.map((r) => [r.name, r.text])).toEqual([
+      ['%a0', '5'],
+      ['%r0', '-3'],
+      ['%rr', '0'],
+    ])
+    expect(llvmValues(llvmFrame(), 6, false).top, 'its room with nothing set').toEqual({
+      label: 'temporaries',
+      rows: [],
+      lines: 6,
     })
-    expect(llvmNotice('ready', { trapped: 'unreachable' }, '')).toEqual({ kind: 'trapped' })
   })
 
-  it('gives an answer already received before the leg says it cannot run', () => {
-    expect(llvmNotice('ready', { declined: 'it has no main' }, 'not compiled')).toEqual({
-      kind: 'declined',
-      text: 'it has no main',
+  it('marks what the last step wrote, a temporary or a slot, and says so', () => {
+    const view = llvmValues(MID, 6, false)
+    expect(view.top?.rows.map(marksOf)).toEqual(['', 'changed'])
+    expect(view.top?.rows[1]?.says).toEqual(['changed by the last instruction'])
+    expect(view.rows.map(marksOf)).toEqual(['', '', 'unwritten'])
+    const stored = llvmValues({ ...MID, wrote: '%r0' }, 6, false)
+    expect(stored.top?.rows.map(marksOf)).toEqual(['', ''])
+    expect(stored.rows.map(marksOf)).toEqual(['', 'changed', 'unwritten'])
+  })
+
+  it('reads a dash before a slot’s first store, and marks one nothing wrote since the setup, with the legend', () => {
+    const made = llvmFrame({
+      in_setup: true,
+      temps: [temp('%1', '5')],
+      slots: [
+        slot('%a0', '5'),
+        slot('%r0', '0', 'Value', { written: false }),
+        { name: '%r1', word: null, written: false },
+      ],
+      slots_len: 3,
     })
-  })
-
-  it('says the package loads, failed to, or is in and writing, while there is no answer', () => {
-    expect(llvmNotice('idle', null, '')).toEqual({ kind: 'loading' })
-    expect(llvmNotice('loading', null, '')).toEqual({ kind: 'loading' })
-    expect(llvmNotice('failed', null, '')).toEqual({ kind: 'failed' })
-    expect(llvmNotice('ready', null, '')).toEqual({ kind: 'writing' })
-  })
-
-  it('names itself llvm, as its toggle does, and puts the reason after a colon', () => {
-    expect(LLVM_COPY).toEqual({
-      loading: 'Loading llvm…',
-      writing: 'Writing llvm…',
-      failed: 'llvm could not be loaded.',
-      retry: 'Retry',
-      retryName: 'Retry loading llvm',
-      declined: expect.any(Function),
-      trapped: 'llvm could not be written: the package stopped with an error.',
-      steps: expect.any(String),
-    })
-    expect(LLVM_COPY.declined('the reason')).toBe('No llvm for this program: the reason')
-  })
-
-  /**
-   * **A STEP IS ONE RXM INSTRUCTION, ITS BLOCK AND ITS `cont` OR `trap` BLOCKS** (`llvmMarks`): the description says
-   * so, ties the filled label to the instruction about to run, since the words *runs next* are for a screen reader
-   * alone, and says the underline is a part of the source's other instructions, with no word that every one of them has
-   * run or that a line is a step of its own.
-   */
-  it('says that a step is one rxm instruction, what is filled and what is underlined', () => {
-    const steps = LLVM_COPY.steps
-    expect(steps).toMatch(/\ba step runs one rxm instruction, not one line\b/i)
-    expect(steps).toMatch(/\bcont or trap block/)
-    expect(steps).toMatch(/the instruction about to run has its label filled and its lines tinted/i)
-    expect(steps).toMatch(
-      /the underlined labels are those of the other rxm instructions written for the same part of the source/,
+    const view = llvmValues(made, 6, false)
+    expect(view.rows.map((r) => [r.name, r.text, marksOf(r), r.says])).toEqual([
+      ['%a0', '5', '', []],
+      ['%r0', '0', 'unwritten', ['not written yet']],
+      ['%r1', '—', 'unwritten', ['not written yet']],
+    ])
+    expect(view.notes).toEqual([{ text: '· not written yet', legend: true }])
+    expect(llvmValues({ ...made, slots: [slot('%a0', '5')], slots_len: 1 }, 6, false).notes, 'none to explain').toEqual(
+      [],
     )
-    expect(steps, 'a sighted reader sees no words runs next').not.toMatch(/reads runs next/i)
-    expect(steps).not.toMatch(/each line|every line is|have run|has run|already|register|heap|stack/i)
+  })
+
+  it('says of a slot the last step set to 0 in the setup that the setup did it, not that an instruction wrote it', () => {
+    const at = llvmFrame({
+      in_setup: true,
+      slots: [slot('%r0', '0', 'Value', { written: false })],
+      slots_len: 1,
+      wrote: '%r0',
+    })
+    const [r0] = llvmValues(at, 6, false).rows
+    expect(r0 && marksOf(r0)).toBe('changed unwritten')
+    expect(r0?.says).toEqual(['set to 0 by the setup, not written yet'])
+  })
+
+  it('gives a line of its own to the pair a checked sum sets, whatever its sign, and to no other value', () => {
+    const wide = (word: string) => {
+      const view = llvmValues({ ...MID, temps: [temp('%subo', word)], slots: [slot('%a0', '5')] }, 6, false)
+      return [...(view.top?.rows ?? []), ...view.rows].map((r) => r.wide === true)
+    }
+    expect(wide('{ -3, false }')).toEqual([true, false])
+    expect(wide('{ 120, true }')).toEqual([true, false])
+    expect(wide('false')).toEqual([false, false])
+    expect(wide('18446744073709551615')).toEqual([false, false])
+  })
+
+  it('names its two groups', () => {
+    const view = llvmValues(MID, 6, false)
+    expect([view.top?.label, view.label]).toEqual(['temporaries', 'slots'])
+  })
+
+  it('says how many slots the window hides, before the legend', () => {
+    const more = (hidden: number) =>
+      llvmValues({ ...MID, slots_len: 3 + hidden }, 6, false).notes.map((note) => note.text)
+    expect(more(1)).toEqual(['+1 more slot', '· not written yet'])
+    expect(more(1200)).toEqual(['+1,200 more slots', '· not written yet'])
+  })
+
+  it('marks the result where it stands, on the temporary main returned', () => {
+    const end = llvmFrame({
+      next: null,
+      temps: [temp('%r0.v', '7'), temp('%rr.v', '7')],
+      slots: [slot('%r0', '7'), slot('%rr', '7')],
+      slots_len: 2,
+      returned: '%rr.v',
+    })
+    const view = llvmValues(end, 6, true)
+    expect(view.top?.rows.map((r) => [r.name, marksOf(r)])).toEqual([
+      ['%r0.v', ''],
+      ['%rr.v', 'result'],
+    ])
+    expect(view.rows.map(marksOf)).toEqual(['', ''])
+    const unmarked = llvmValues(end, 6, false)
+    expect(unmarked.top?.rows.map(marksOf), 'a run whose value is not to be marked').toEqual(['', ''])
+  })
+})
+
+describe('the call stack', () => {
+  it('names each frame by its rxm label, top first, with the pc it stands at', () => {
+    const view = llvmStack(llvmFrame({ depth: 2, frames: [15, 6] }), MODULE)
+    expect(view).toEqual({
+      count: '2 frames',
+      frames: [
+        { callee: 'f.0', ret: 'pc1', saved: '' },
+        { callee: '$main', ret: 'pc0', saved: '' },
+      ],
+      notes: [],
+    })
+  })
+
+  it('gives a frame in its setup or its exit block no pc', () => {
+    const view = llvmStack(llvmFrame({ depth: 2, frames: [4, 9] }), MODULE)
+    expect(view.frames.map((f) => [f.callee, f.ret])).toEqual([
+      ['$main', ''],
+      ['$main', ''],
+    ])
+  })
+
+  it('says how many frames the window hides', () => {
+    const view = llvmStack(llvmFrame({ depth: 1202, frames: [15, 6] }), MODULE)
+    expect([view.count, view.notes]).toEqual(['1,202 frames', ['+1,200 more']])
+  })
+})
+
+describe('the heap', () => {
+  /** Two cells and a box, the newest cell held by a slot and a temporary, and the box by a slot. */
+  const HELD = llvmFrame({
+    temps: [temp('%r0.v', '2', 'List'), temp('%head', '1')],
+    slots: [
+      slot('%a0', '2'),
+      slot('%r0', '2', 'List'),
+      slot('%r1', '1', 'Box'),
+      { name: '%r2', word: null, written: false },
+    ],
+    slots_len: 4,
+    heap_len: 2,
+    cells: [
+      { cell: 2, head: word('7'), tail: word('1', 'List') },
+      { cell: 1, head: word('6'), tail: word('0', 'List') },
+    ],
+    box_len: 1,
+    boxes: [{ handle: 1, content: word('9') }],
+    result: { shown: [2, 1], len: 2 },
+  })
+  const lines = (result: boolean) => llvmHeap(HELD, result).items.flatMap((i) => (i.kind === 'line' ? [i] : []))
+
+  it('names each cell and box by the slots and then the temporaries whose word is it, by its tag', () => {
+    expect(llvmHeap(HELD, false).count).toBe('2 cells · 1 box')
+    expect(lines(false).map((l) => [l.lead, l.body, l.refs])).toEqual([
+      ['#2', '7 → #1', ['%r0', '%r0.v']],
+      ['#1', '6 → nil', []],
+      ['box #1', '9', ['%r1']],
+    ])
+  })
+
+  it("lights the returned list's cells at the run's result, and no box", () => {
+    expect(lines(true).map((l) => l.result)).toEqual([true, true, false])
+    expect(lines(false).map((l) => l.result)).toEqual([false, false, false])
+  })
+})
+
+describe("what the view's description says", () => {
+  /**
+   * The words *runs next* are for a screen reader alone, so the description names the fill a sighted reader sees, and
+   * says the underline is of a part of the source, with no word that all of it has run. **IT IS THE SAME WHATEVER THE
+   * VIEW'S SETTING IS**, so what it says of a setup is to hold with *step through setup* on and off.
+   */
+  it('says that a step is one line or a whole setup, what is filled and what is underlined', () => {
+    const steps = LLVM_COPY.steps
+    expect(steps).toMatch(
+      /\ba step runs one instruction, which is one line, or the whole setup of a function, its prologue/i,
+    )
+    expect(steps).toMatch(/unless step through setup is on in the ⋯ menu/)
+    expect(steps).toMatch(/what is about to run is tinted, with its opcode filled, or the label prologue for a whole/i)
+    expect(steps).toMatch(/the underlined labels are those of the blocks written for the part of the source/)
+    expect(steps).not.toMatch(/runs next|rxm|have run|has run|already/i)
   })
 })
 
@@ -481,7 +604,7 @@ function compiled(src: string): Session {
   return session
 }
 
-/** A bound on the steps of an example's rxm run, far past every example's end, so a run that never ends fails. */
+/** A bound on the steps of an example's run, far past every example's end, so a run that never ends fails. */
 const STEPS = 10_000
 
 /** The opcodes the writer prints at `O0`: the ten the `.ll` snapshots hold. */
@@ -489,7 +612,8 @@ const OPCODES = ['alloca', 'store', 'load', 'br', 'call', 'icmp', 'zext', 'extra
 
 describe.each(EXAMPLES)('example $id', ({ text: src }) => {
   const session = (): Session => compiled(src)
-  const module = (s: Session): LlvmListing => llvmIr(s.clifInput()) as LlvmListing
+  const stepper = (s: Session): LlvmSession => new LlvmSession(s.clifInput())
+  const module = (s: Session): LlvmListing => (stepper(s).program() as LlvmProgram).listing
 
   it('lays its items and labels out as the text, a label at each `define`, all of which the package names', () => {
     const ir = module(session())
@@ -509,7 +633,7 @@ describe.each(EXAMPLES)('example $id', ({ text: src }) => {
     expect(rows.lineOf.map((n) => ir.lines[n]?.pc)).toEqual(rows.lineOf.map((_, i) => rows.pcOf(i)))
   })
 
-  it("marks each line with a pc as that pc's, and follows each instruction's own `i<pc>` block whole", () => {
+  it("marks each line with a pc as that pc's, and every rxm instruction has lines, its label first", () => {
     const s = session()
     const ir = module(s)
     const rows = llvmRows(ir)
@@ -518,54 +642,107 @@ describe.each(EXAMPLES)('example $id', ({ text: src }) => {
     const marked = new Set<number>()
     for (const pc of program.listing.keys()) {
       const ordinals = rows.ordinalsOfPc(pc)
+      expect(rows.source.listing[ordinals[0] ?? -1], `pc ${pc}`).toMatch(new RegExp(`^i${pc}:`))
       for (const o of ordinals) {
         expect(rows.pcOf(o), `item ${o} of pc ${pc}`).toBe(pc)
         marked.add(o)
       }
-      const follow = rows.followOf(pc)
-      expect(follow, `pc ${pc} has a block`).not.toBeNull()
-      if (follow === null) continue
-      expect(ir.lines[rows.lineOf[follow.first] ?? -1]?.text).toMatch(new RegExp(`^i${pc}:`))
-      for (let o = follow.first; o <= follow.last; o += 1) expect(rows.pcOf(o)).toBe(pc)
-      expect(rows.pcOf(follow.last + 1), `the item after pc ${pc}'s block`).not.toBe(pc)
-      expect(ordinals.slice(0, follow.last - follow.first + 1)).toEqual(
-        Array.from({ length: follow.last - follow.first + 1 }, (_, i) => follow.first + i),
-      )
     }
     const withPc = rows.lineOf.flatMap((n, o) => (ir.lines[n]?.pc === null ? [] : [o]))
     expect([...marked].sort((a, b) => a - b)).toEqual(withPc)
   })
 
-  it('marks and follows each step of its run as the view draws it, and its end unmarked at its halt', () => {
-    const s = session()
-    const rows = llvmRows(module(s))
-    let split = 0
+  it('stands at each step of its run on an instruction the view can mark, and at its end on the line it stopped on', () => {
+    const llvm = stepper(session())
+    const ir = (llvm.program() as LlvmProgram).listing
+    const rows = llvmRows(ir)
     for (let steps = 0; ; steps += 1) {
-      const frame = s.rxmState(RXM_WINDOW) as RxmState
-      const marks = llvmMarks(rows, frame.next, frame.pc)
+      const frame = llvm.state(LLVM_WINDOW) as LlvmState
       const at = `step ${frame.step}`
-      expect(marks.follow, `${at} follows a block`).not.toBeNull()
-      const { follow, last } = marks as { follow: number; last: number }
-      if (frame.next === null) {
-        expect(marks.next, `${at}: the end reads nothing next`).toBeNull()
-        expect(marks.current, `${at}: the end marks nothing`).toEqual([])
-        expect(rows.pcOf(follow), `${at}: the end follows the pc it stopped on`).toBe(frame.pc)
-      } else {
-        expect(marks.next, `${at}: the i<pc> item reads runs next`).toBe(follow)
-        expect(marks.current, `${at}: every item of next`).toEqual(rows.ordinalsOfPc(frame.next))
-        expect(rows.pcOf(follow), `${at}: follows next`).toBe(frame.next)
-        if (marks.current.some((o) => o > last)) split += 1
-      }
-      if (!s.stepRxm()) break
+      const ordinal = rows.ordinalOf(frame.next ?? frame.at)
+      expect(ordinal, `${at} stands on an item`).not.toBeNull()
+      const text = rows.source.listing[ordinal ?? -1] ?? ''
+      expect(
+        llvmTokens(text).filter((t) => t.kind === 'mnemonic'),
+        `${at}: ${text} is an instruction`,
+      ).not.toEqual([])
+      expect(rows.pcOf(ordinal ?? -1), `${at}: the frame's pc is its line's`).toBe(frame.pc)
+      if (!llvm.step()) break
       expect(steps, 'the run ends').toBeLessThan(STEPS)
     }
-    expect((s.rxmState(RXM_WINDOW) as RxmState).next, 'precondition: the last frame is the end').toBeNull()
-    // EVERY EXAMPLE BUT ARITHMETIC, WHOSE MODULE HAS NO `cont` BLOCK, STANDS ON ONE, so the marks reach past a block.
-    const splitPcs = [...new Set(rows.lineOf.map((_, o) => rows.pcOf(o)))].filter((p) => {
-      const block = p === null ? null : rows.followOf(p)
-      return p !== null && block !== null && rows.ordinalsOfPc(p).some((o) => o > block.last)
-    })
-    if (splitPcs.length > 0) expect(split, 'precondition: a step marks items past its block').toBeGreaterThan(0)
+    expect((llvm.status() as LlvmStatus).run, 'precondition: the run ended').toBe('Ended')
+    expect((llvm.state(LLVM_WINDOW) as LlvmState).next, 'the end reads nothing next').toBeNull()
+  })
+
+  /**
+   * **THE FIRST GROUP IS AS TALL AS THE PROGRAM'S LARGEST NEED, KNOWN BEFORE IT RUNS**: a step that set one more than
+   * its room would move the slots under it.
+   */
+  it('sets no more temporaries at a step than their room, never shows the runtime pointer, and marks one result', () => {
+    const llvm = stepper(session())
+    const { listing: ir, temps_room } = llvm.program() as LlvmProgram
+    const labels = new Set(ir.functions.map((f) => f.label))
+    const most = { temps: 0, last: null as LlvmState | null }
+    do {
+      const frame = llvm.state(LLVM_WINDOW) as LlvmState
+      const view = llvmValues(frame, temps_room, true)
+      const names = [...(view.top?.rows ?? []), ...view.rows].map((r) => r.name)
+      expect(names, `step ${frame.step}`).not.toContain('%0')
+      // THE LAST ROOM HOLDS THE LONGEST: past it the words' ends would move for each character more.
+      for (const r of [...(view.top?.rows ?? []), ...view.rows].filter((r) => r.wide !== true))
+        expect(r.name.length + 1 + r.text.length, `${r.name} ${r.text}`).toBeLessThanOrEqual(GROUPS_ROOMS.at(-1) ?? 0)
+      const wide = [...(view.top?.rows ?? []), ...view.rows].filter((r) => r.wide === true)
+      expect(wide.length, `step ${frame.step}: the rows with a line of their own`).toBeLessThanOrEqual(1)
+      expect(new Set(names).size, `step ${frame.step}: no name twice`).toBe(names.length)
+      for (const f of llvmStack(frame, ir).frames) expect(labels, `step ${frame.step}`).toContain(f.callee)
+      most.temps = Math.max(most.temps, view.top?.rows.length ?? 0)
+      most.last = frame
+      expect(frame.step, 'the run ends').toBeLessThan(STEPS)
+    } while (llvm.step())
+    expect(most.temps, 'precondition: temporaries set').toBeGreaterThan(0)
+    expect(most.temps).toBeLessThanOrEqual(temps_room)
+    const end = llvmValues(most.last as LlvmState, temps_room, true)
+    expect(end.top?.rows, 'the result stands alone, first, where its mark can take the line').toHaveLength(1)
+    expect(end.top?.rows.filter((r) => r.result).map((r) => r.name)).toEqual([most.last?.returned])
+  })
+
+  /**
+   * **A SETUP TAKEN AS ONE STEP MARKS NO VALUE AS CHANGED**: it made every slot, and the last store of it alone would be
+   * a mark on one of them.
+   */
+  it('is stepped by a view that goes over setups from each one’s first instruction to the block after it, and back', () => {
+    const llvm = stepper(session())
+    const program = llvm.program() as LlvmProgram
+    const ring = new History<LlvmState>(Number.MAX_SAFE_INTEGER)
+    const outside: number[] = []
+    do {
+      const frame = llvm.state(LLVM_WINDOW) as LlvmState
+      ring.push(frame, 1)
+      if (!frame.in_setup) outside.push(frame.step)
+      expect(frame.step, 'the run ends').toBeLessThan(STEPS)
+    } while (llvm.step())
+    const stops = llvmStops({})
+    const rested = [ring.current as LlvmState]
+    while (ring.forward(stops)) rested.push(ring.current as LlvmState)
+    expect(rested.map((f) => f.step)).toEqual(outside)
+    let taken = 0
+    for (const [i, after] of rested.entries()) {
+      const before = rested[i - 1]
+      if (before === undefined || after.step === before.step + 1) continue
+      taken += 1
+      const setup = setupAt(program, before.next)
+      if (setup === null) throw new Error(`step ${before.step} begins no setup`)
+      expect(before.next, 'its first instruction, under its label').toBe(setup.first + 1)
+      expect(after.step - before.step, 'each of its instructions').toBe(setup.last - setup.first)
+      expect(setupAt(program, after.next)).toBeNull()
+      const values = llvmValues(after, program.temps_room, false)
+      expect(values.rows.length, 'its slots made').toBeGreaterThan(0)
+      expect([...(values.top?.rows ?? []), ...values.rows].filter((r) => r.changed)).toEqual([])
+    }
+    expect(taken, 'a setup for each call').toBeGreaterThan(0)
+    const back = [ring.currentStep]
+    while (ring.back(stops)) back.push(ring.currentStep)
+    expect(back).toEqual(outside.toReversed())
   })
 
   it("cuts every line into tokens that lose nothing, an instruction's opcode its first word, icmp's its predicate too", () => {
@@ -608,30 +785,14 @@ describe.each(EXAMPLES)('example $id', ({ text: src }) => {
       }
     }
   })
-
-  it('has lines for every pc its rxm run stands on to its halt, and a block for each instruction about to run', () => {
-    const s = session()
-    const rows = llvmRows(module(s))
-    const status = s.rxmStatus() as { available: boolean }
-    expect(status.available, 'precondition: the rxm leg runs').toBe(true)
-    let steps = 0
-    for (;;) {
-      const frame = s.rxmState(RXM_WINDOW) as RxmState
-      expect(rows.ordinalsOfPc(frame.pc), `step ${frame.step} at pc ${frame.pc}`).not.toEqual([])
-      if (frame.next !== null) expect(rows.followOf(frame.next), `step ${frame.step}`).not.toBeNull()
-      if (!s.stepRxm()) break
-      steps += 1
-      expect(steps, 'the run ends').toBeLessThan(STEPS)
-    }
-    expect(steps, 'precondition: the run stepped').toBeGreaterThan(0)
-    expect((s.rxmStatus() as { run: unknown }).run, 'precondition: the run ended').toBe('Ended')
-  })
 })
 
 describe('the tokens of every example', () => {
   /** Every example's lines, as `pkg-llvm/` writes them. */
   const lines = (): string[] =>
-    EXAMPLES.flatMap(({ text }) => (llvmIr(compiled(text).clifInput()) as LlvmListing).lines.map((l) => l.text))
+    EXAMPLES.flatMap(({ text }) =>
+      (new LlvmSession(compiled(text).clifInput()).program() as LlvmProgram).listing.lines.map((l) => l.text),
+    )
 
   it('colours each of the ten opcodes the writer uses, and every icmp predicate the examples reach', () => {
     const opcodes = new Set<string>()

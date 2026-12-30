@@ -3,6 +3,7 @@ import init, { encodings } from '../../../pkg/redextape_wasm.js'
 import { DEFAULT_ASM_CONFIG } from '../../src/asm-view'
 import { EXAMPLE_ENCODINGS, EXAMPLE_GROUPS, type Example, type ExampleEncoding, type Outcome } from '../../src/examples'
 import {
+  DEFAULT_LLVM_KEY,
   DEFAULT_RXM_KEY,
   defaultAsmKey,
   defaultClifKey,
@@ -76,11 +77,12 @@ const LAMBDA_STEPS = 10_000
 function compileAndRun(example: Example, encoding: ExampleEncoding, ms: number): Promise<Heard> {
   const worker = new Worker(new URL('../../src/session-worker.ts', import.meta.url), { type: 'module' })
   paceRuns(worker)
-  const done: Record<Leg, RecordEnd | null> = { lambda: null, rxm: null, tm: null, clif: null, asm: null }
-  const newest: Record<Leg, number> = { lambda: -1, rxm: -1, tm: -1, clif: -1, asm: -1 }
-  /** The CLIF and asm legs' chunks up to the run's post, all `filled` reads. */
+  const done: Record<Leg, RecordEnd | null> = { lambda: null, rxm: null, tm: null, clif: null, asm: null, llvm: null }
+  const newest: Record<Leg, number> = { lambda: -1, rxm: -1, tm: -1, clif: -1, asm: -1, llvm: -1 }
+  /** The CLIF, asm and llvm legs' chunks up to the run's post, all `filled` reads. */
   const clif: FramesReply[] = []
   const asm: FramesReply[] = []
+  const llvm: FramesReply[] = []
   let compiled: Compiled | null = null
   let ran = false
   let result: Result | null = null
@@ -94,7 +96,9 @@ function compileAndRun(example: Example, encoding: ExampleEncoding, ms: number):
           ? defaultTmKey(encoding, null)
           : leg === 'clif'
             ? defaultClifKey('as-built')
-            : defaultAsmKey(DEFAULT_ASM_CONFIG)
+            : leg === 'llvm'
+              ? DEFAULT_LLVM_KEY
+              : defaultAsmKey(DEFAULT_ASM_CONFIG)
   /** Each leg not declined has ended, or is λ at `LAMBDA_STEPS`, and the `result` on hand came after the last end. */
   const settled = (c: Compiled): boolean =>
     endsSinceResult === 0 &&
@@ -127,9 +131,10 @@ function compileAndRun(example: Example, encoding: ExampleEncoding, ms: number):
         newest[r.leg] = r.frames.at(-1)?.step ?? newest[r.leg]
         if (r.leg === 'clif' && !ran) clif.push(r)
         if (r.leg === 'asm' && !ran) asm.push(r)
+        if (r.leg === 'llvm' && !ran) llvm.push(r)
       } else if (r.kind === 'result') {
-        // The first `result` comes before CLIF/asm record; wait until both post-result fills have landed.
-        if (!ran && (!filled(clif) || !filled(asm))) return
+        // The first `result` comes before CLIF, asm and llvm record; wait until every post-result fill has landed.
+        if (!ran && ![clif, asm, llvm].every(filled)) return
         result = r
         endsSinceResult = 0
         const c = compiled
@@ -148,10 +153,12 @@ function compileAndRun(example: Example, encoding: ExampleEncoding, ms: number):
         (r.kind === 'clif-load' && r.state === 'failed') ||
         (r.kind === 'clif-listing' && r.error !== null) ||
         (r.kind === 'asm-load' && r.state === 'failed') ||
-        (r.kind === 'asm-listing' && r.error !== null)
+        (r.kind === 'asm-listing' && r.error !== null) ||
+        (r.kind === 'llvm-load' && r.state === 'failed') ||
+        (r.kind === 'llvm-listing' && r.error !== null)
       ) {
-        // EVERY EXAMPLE HAS CLIF AND ASM LEGS, so a pass that builds neither fails here rather than timing out.
-        end(() => reject(new Error(`${example.id}: no CLIF/asm stepper: ${JSON.stringify(r)}`)))
+        // EVERY EXAMPLE HAS CLIF, ASM AND LLVM LEGS, so a pass that builds none fails here rather than timing out.
+        end(() => reject(new Error(`${example.id}: no CLIF/asm/llvm stepper: ${JSON.stringify(r)}`)))
       }
       const c = compiled
       if (ran && result !== null && c !== null && settled(c)) {
@@ -176,6 +183,7 @@ function compileAndRun(example: Example, encoding: ExampleEncoding, ms: number):
         { view: 'tm', flags: flagsLineForTm(encoding, null) },
         { view: 'clif', flags: lineFromSettings('clif', DEFAULT_SETTINGS) },
         { view: 'asm', flags: lineFromSettings('asm', DEFAULT_SETTINGS) },
+        { view: 'llvm', flags: lineFromSettings('llvm', DEFAULT_SETTINGS) },
       ],
     })
   })

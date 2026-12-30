@@ -71,9 +71,9 @@ it('lists the program once a load the toggle asks for follows a failed one', asy
   await until(() => row() !== null, 'the CLIF listing to follow the load')
   expect(drawn(row())).toBe(true)
   expect(notice()).toBeNull()
-  // **THE LOAD IS ASKED FOR BEFORE THE LISTING** (`askClifLoad`), so the worker starts it first and the listing's own
-  // load shares it or follows it. Asked the other way round, the two share one fetch here and the listing comes all
-  // the same, so only the order of the posts shows it.
+  // **THE LOAD IS ASKED FOR BEFORE THE LISTING** (`packageLoad`'s `ask`), so the worker starts it first and the
+  // listing's own load shares it or follows it. Asked the other way round, the two share one fetch here and the listing
+  // comes all the same, so only the order of the posts shows it.
   const asked = ear.heard
     .slice(mark)
     .flatMap((h) =>

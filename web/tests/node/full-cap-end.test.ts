@@ -4,12 +4,13 @@ import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { compileWithCaps, initSync as initPkg, type Session } from '../../../pkg/redextape_wasm.js'
 import { ClifSession, initSync as initClif } from '../../../pkg-clif/redextape_clif_wasm.js'
+import { initSync as initLlvm, LlvmSession } from '../../../pkg-llvm/redextape_llvm_wasm.js'
 import { initSync as initMc, machineCodeExecutable, NativeRuntime } from '../../../pkg-mc-x86-64/redextape_mc_wasm.js'
 import type { McExecutable } from '../../bindings/McExecutable'
 import { AsmStepper, type BlinkFactory, type NativeRuntimeLike } from '../../src/asm-exec'
 import { AsmSession } from '../../src/asm-session'
 import { type AsmState, DEFAULT_ASM_CONFIG } from '../../src/asm-view'
-import { DEFAULT_RXM_KEY, defaultAsmKey, defaultClifKey, type LegKey } from '../../src/flag-keys'
+import { DEFAULT_LLVM_KEY, DEFAULT_RXM_KEY, defaultAsmKey, defaultClifKey, type LegKey } from '../../src/flag-keys'
 import { LambdaTrees } from '../../src/lambda-trees'
 import type { LinkWiring } from '../../src/link-wiring'
 import { PaneCollection } from '../../src/panes'
@@ -21,6 +22,8 @@ import {
   HISTORY_BYTES,
   type Leg,
   type LegFrame,
+  LLVM_WINDOW,
+  llvmFrameBytes,
   type RecordEnd,
   RXM_WINDOW,
   rxmFrameBytes,
@@ -29,18 +32,27 @@ import {
 import { createReplies } from '../../src/replies'
 import { createSession, defaultLegKey, type Session as PageSession } from '../../src/sessions'
 import { type RecordLeg, type StreamHost, Streams } from '../../src/streams'
-import type { ClifState, ClifStatus, LambdaState, RxmState, RxmStatus, TmState } from '../../src/types'
+import type {
+  ClifState,
+  ClifStatus,
+  LambdaState,
+  LlvmState,
+  LlvmStatus,
+  RxmState,
+  RxmStatus,
+  TmState,
+} from '../../src/types'
 import blinkenlibFactory from '../../vendor/blink/blinkenlib.js'
 import { legState } from './leg-fixture'
 import { fakeClient } from './session-fixtures'
 
 /**
  * **A RUN A FULL STACK, HEAP OR FRAMES CAP STOPS ENDS ON A FRAME THAT CALLS NOTHING NEXT**, on the real `pkg/`,
- * `pkg-clif/` and `pkg-mc-x86-64/` with the vendored Blink. The cap refuses an instruction before it changes anything
- * and counts no step, so the frame read after the step before still names that instruction as the one about to run, and
- * for rxm and clif so does a frame read after the refusal: the cursor's state answers `next` at a cap on purpose
- * (`RxmState::next`), and the page is what puts nothing next at these ends. Each leg is recorded by `Streams` and each
- * post is handed to the page's own `frames` arm, `createReplies`.
+ * `pkg-clif/`, `pkg-llvm/` and `pkg-mc-x86-64/` with the vendored Blink. The cap refuses an instruction before it
+ * changes anything and counts no step, so the frame read after the step before still names that instruction as the one
+ * about to run, and for rxm, clif and llvm so does a frame read after the refusal: the cursor's state answers `next` at
+ * a cap on purpose (`RxmState::next`), and the page is what puts nothing next at these ends. Each leg is recorded by
+ * `Streams` and each post is handed to the page's own `frames` arm, `createReplies`.
  */
 
 const ROOT = new URL('../../../', import.meta.url)
@@ -63,6 +75,7 @@ const GEN = 1
 beforeAll(() => {
   initPkg({ module: read('pkg/redextape_wasm_bg.wasm') })
   initClif({ module: read('pkg-clif/redextape_clif_wasm_bg.wasm') })
+  initLlvm({ module: read('pkg-llvm/redextape_llvm_wasm_bg.wasm') })
   initMc({ module: read('pkg-mc-x86-64/redextape_mc_wasm_bg.wasm') })
 })
 
@@ -122,6 +135,25 @@ function clifLeg(c: ClifSession): RecordLeg<'clif', ClifSession> {
   }
 }
 
+/** The worker's llvm leg over `l`, written out again for `rxmLeg`'s reason. */
+function llvmLeg(l: LlvmSession): RecordLeg<'llvm', LlvmSession> {
+  return {
+    key: DEFAULT_LLVM_KEY,
+    leg: 'llvm',
+    budget: HISTORY_BYTES,
+    handle: (gen) => (gen === GEN ? l : null),
+    available: () => true,
+    frame: (x) => x.state(LLVM_WINDOW) as LlvmState,
+    endFrame: (x) => x.state(LLVM_WINDOW) as LlvmState,
+    inside: (f) => f.in_setup,
+    bytes: llvmFrameBytes,
+    step: (x) => x.step(),
+    end: (x) => rxmRecordEnd(x.status() as LlvmStatus),
+    raise: () => undefined,
+    rewind: (x) => x.rewind(),
+  }
+}
+
 /** The worker's asm leg over `a`, written out again for `rxmLeg`'s reason. */
 function asmLeg(a: AsmSession): RecordLeg<'asm', AsmSession> {
   return {
@@ -170,6 +202,7 @@ function freshSession(): PageSession {
       [defaultLegKey('tm'), legState<TmState>(false, 1_000_000)],
       [defaultLegKey('clif'), legState<ClifState>(true, 1_000_000)],
       [defaultLegKey('asm'), legState<AsmState>(false, 1_000_000)],
+      [DEFAULT_LLVM_KEY, legState<LlvmState>(true, 1_000_000)],
     ],
   })
 }
@@ -270,6 +303,36 @@ describe('a clif run a full cap stops', () => {
     })
     clif.hist.seek(clif.hist.length - 1)
     expect(clif.hist.current).toEqual({ ...before, next: null })
+  })
+})
+
+describe('an llvm run a full cap stops', () => {
+  it.each(FULL)('$cap: ends, through the page, on its newest frame with nothing next', async (full) => {
+    const l = new LlvmSession(compiled(full).clifInput())
+    let before = l.state(LLVM_WINDOW) as LlvmState
+    while (l.step()) before = l.state(LLVM_WINDOW) as LlvmState
+    const status = l.status() as LlvmStatus
+    expect({ run: status.run, cap: status.cap }, 'precondition: the cap stopped the run').toEqual({
+      run: 'Capped',
+      cap: full.cap,
+    })
+    expect(before.next, 'the premise: the stepper names the refused call next').toBe(before.at)
+    expect(l.state(LLVM_WINDOW), 'and the refusal changed nothing a frame shows').toEqual(before)
+    l.rewind()
+
+    const posts: FramesReply[] = []
+    await new Streams(host(posts)).fresh(GEN, llvmLeg(l), 0)
+    const entry = freshSession()
+    const llvm = entry.leg<'llvm'>(DEFAULT_LLVM_KEY)
+    const replies = page(entry)
+    for (const reply of posts) replies.onReply(reply)
+
+    expect({ done: llvm.done, newest: llvm.hist.newestStep }).toEqual({
+      done: full.done as RecordEnd,
+      newest: status.total_steps,
+    })
+    llvm.hist.seek(llvm.hist.length - 1)
+    expect(llvm.hist.current).toEqual({ ...before, next: null })
   })
 })
 

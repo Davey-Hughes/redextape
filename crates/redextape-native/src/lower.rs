@@ -72,6 +72,10 @@ pub(crate) trait LowerSink {
     /// Store `v` in `r`; an index past its bank stores nothing.
     fn write(&mut self, r: Reg, v: Self::Value) -> Result<(), Self::Error>;
     fn constant(&mut self, n: u64) -> Result<Self::Value, Self::Error>;
+    /// The word of the `Int` literal `v`, for a sink that tells it from a `Nat` with the same bits.
+    fn int_constant(&mut self, v: i64) -> Result<Self::Value, Self::Error> {
+        self.constant(v.cast_unsigned())
+    }
     /// `x op y` as the rxm interpreter's `eval_bin` computes it: `Add` and `Mul` saturate at
     /// `u64::MAX`, `Sub` is monus, and comparisons yield `0` or `1`. The walk sends `Div`/`Mod` to
     /// the runtime and `IAdd..=IMod` to `signed_checked_bin` instead.
@@ -176,9 +180,9 @@ impl<A: Fn(usize) -> Option<u32>> Walk<'_, A> {
     fn instr<S: LowerSink>(&self, sink: &mut S, idx: usize, instr: &Instr) -> Result<(), S::Error> {
         let next = || self.block(idx + 1);
         match instr {
-            Instr::Li(rd, n) => self.write_const(sink, idx, *rd, *n),
-            Instr::LiInt(rd, v) => self.write_const(sink, idx, *rd, v.cast_unsigned()),
-            Instr::Nil(rd) => self.write_const(sink, idx, *rd, 0),
+            Instr::Li(rd, n) => self.write_const(sink, idx, *rd, |sink| sink.constant(*n)),
+            Instr::LiInt(rd, v) => self.write_const(sink, idx, *rd, |sink| sink.int_constant(*v)),
+            Instr::Nil(rd) => self.write_const(sink, idx, *rd, |sink| sink.constant(0)),
             Instr::NatToInt(rd, rs) => self.conv(sink, idx, *rd, *rs, S::nat_to_int),
             Instr::IntToNat(rd, rs) => self.conv(sink, idx, *rd, *rs, S::int_to_nat),
             Instr::Mov(rd, rs) => {
@@ -260,8 +264,14 @@ impl<A: Fn(usize) -> Option<u32>> Walk<'_, A> {
         }
     }
 
-    fn write_const<S: LowerSink>(&self, sink: &mut S, idx: usize, rd: Reg, n: u64) -> Result<(), S::Error> {
-        let v = sink.constant(n)?;
+    fn write_const<S: LowerSink>(
+        &self,
+        sink: &mut S,
+        idx: usize,
+        rd: Reg,
+        constant: impl FnOnce(&mut S) -> Result<S::Value, S::Error>,
+    ) -> Result<(), S::Error> {
+        let v = constant(sink)?;
         sink.write(rd, v)?;
         sink.jump(self.block(idx + 1)?)
     }

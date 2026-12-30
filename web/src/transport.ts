@@ -1,9 +1,7 @@
 import { canRecordFurther } from './controls'
-import { DEFAULT_RXM_KEY, type LegKey } from './flag-keys'
 import type { FlagsPort } from './flags-box'
 import type { LinkWiring } from './link-wiring'
 import { isLinkedLeg, LINKED } from './linked-legs'
-import type { LlvmIr } from './llvm-ir'
 import type { PaneEvents } from './pane-chrome'
 import type { LeafId, ViewKind } from './panes'
 import { createPlayer } from './player'
@@ -12,11 +10,13 @@ import type { SessionClient } from './session-client'
 import {
   isLegHeld,
   type LegState,
+  onToStop,
   type PaneSlot,
   type PressAhead,
   rewindLeg,
   type Session,
   startRun,
+  stopsOf,
   toEndAhead,
 } from './sessions'
 import type { Speed } from './workspace'
@@ -51,10 +51,8 @@ export function createTransport(deps: {
   asmIntent?: NonNullable<PaneEvents['asmIntent']>
   /** The asm package load of one view's own target, for that view to say and ask for again. */
   asmLoad?: (leaf: LeafId) => NonNullable<PaneEvents['asmLoad']>
-  /** The program's LLVM IR, handed to every view as `clifLoad` is, for an llvm view to say and ask for. */
-  llvm?: Pick<LlvmIr, 'load' | 'want' | 'retry'>
-  /** The flags line of the rxm run under a key, which an llvm view asks for the IR of. */
-  flagsOf?: (key: LegKey) => string
+  /** The `pkg-llvm` load, for an llvm view to say and ask for again, as `clifLoad` is `pkg-clif`'s. */
+  llvmLoad?: NonNullable<PaneEvents['llvmLoad']>
   /** Whether `slot`'s view waits to go to another run than the one it shows (`view-legs.ts`). */
   leaving?: (slot: PaneSlot<Leg>) => boolean
   /** Told of each press of a step control in `slot`'s view, before it acts: it may point the slot at another run. */
@@ -63,9 +61,9 @@ export function createTransport(deps: {
   /** Post the program's heads at once (`head-report.ts`'s `now`), which a run's start does (`startRun`). */
   heads: () => void
 }): {
-  play<T>(leg: LegState<T>): void
+  play<K extends Leg>(leg: LegState<LegFrame[K]>, by: PaneSlot<K>): void
   /** `play` without its draw, for a caller that starts a leg before the page is ready to be drawn. */
-  toggle(leg: LegState<unknown>): void
+  toggle<K extends Leg>(leg: LegState<LegFrame[K]>, by: PaneSlot<K>): void
   events<K extends Leg>(slot: PaneSlot<K>, leaf: LeafId): Omit<PaneEvents, 'pick'>
 } {
   const { session, draw, linkWiring } = deps
@@ -77,12 +75,14 @@ export function createTransport(deps: {
   }
 
   /**
-   * Start or stop `leg` playing. **EVERY PLAY STARTS HERE, AND TAKES BACK EACH `⏵` PRESSED AHEAD**: one is for the play
-   * it began, and left from a play that is over it would count in the next.
+   * Start `leg` playing by the stops of `by`'s view, or stop it. **EVERY PLAY STARTS HERE, AND TAKES BACK EACH `⏵`
+   * PRESSED AHEAD**: one is for the play it began, and left from a play that is over it would count in the next.
    */
-  const toggle = (leg: LegState<unknown>): void => {
+  const toggle = <K extends Leg>(leg: LegState<LegFrame[K]>, by: PaneSlot<K>): void => {
     dropPlaysAhead(leg)
-    player.toggle(leg)
+    if (!leg.playing) leg.playedBy = by
+    const stops = stopsOf(by)
+    player.toggle(leg, () => leg.hist.forward(stops))
   }
 
   /** How often `⏵` or `⏭` was pressed ahead on this page (`PressAhead.nth`). */
@@ -102,17 +102,44 @@ export function createTransport(deps: {
    * recorded frames and holds or stops at the frontier, never asking the worker for more. **A START STOPS FOLLOWING**,
    * so that the frames arriving do not carry the head past the speed it plays at.
    *
-   * `<T>(leg: LegState<T>)`, because this function toggles a leg and never looks at a frame: `T` is
-   * unused in the body, which is that claim written in the type.
-   *
    * **IT DRAWS, BECAUSE THE PLAYER ONLY DRAWS WHEN A STEP IS TAKEN.** The play button shows `⏸` from
-   * `LegState.playing`, and the first step at 8/s is ~125 ms away (a full second at 1/s); a pause takes no
-   * step at all, so without this the button would go on saying `pause` after the click that paused it.
+   * `LegState.playing`, and the first step at 8/s is ~125 ms away (a full second at 1/s); a pause on a
+   * stop takes none, so without this the button would go on saying `pause` after the click that paused it.
    */
-  const play = <T>(leg: LegState<T>) => {
-    if (!leg.playing) leg.hist.follow(false)
-    toggle(leg)
+  const play = <K extends Leg>(leg: LegState<LegFrame[K]>, by: PaneSlot<K>) => {
+    if (leg.playing) {
+      toggle(leg, by)
+      // **`⏸` LEAVES NO VIEW INSIDE A SETUP IT GOES OVER**: the play may be another view's, or this one's from before its
+      // setting changed, or have taken no step yet from the place a link left.
+      const { current } = leg.hist
+      if (current !== undefined && !by.stopsAt(current)) onward(by, leg)
+    } else {
+      leg.hist.follow(false)
+      // For a recompile that ends the play first, which takes a head that is owed a step back to a stop (`resetLegs`).
+      onToStop(leg, by)
+      toggle(leg, by)
+    }
     draw()
+  }
+
+  /**
+   * Take the head to the next stop of `slot`'s view, or **OWE THE LEG THAT STEP AT THE FRONTIER** (`History.awaitStep`),
+   * where a next step is to come: on a run still recording, or past an end it can record further from, which this asks
+   * the worker for as `[continue]` does. `canRecordFurther` is `controls.ts`'s call, not re-derived here — see its doc
+   * comment. Following stops first, so that the frames after that step leave the head on it.
+   *
+   * **ON A HELD RING IT ASKS FOR NOTHING**, as `restart` says, but owes the step where `done` is `null`, so that `▶`
+   * waits through the hold; the hold's first frames empty the ring and drop it.
+   */
+  const onward = <K extends Leg>(slot: PaneSlot<K>, leg: LegState<LegFrame[K]>): void => {
+    const { client } = session
+    const stops = stopsOf(slot)
+    if (leg.hist.forward(stops)) return
+    const asks = !still(slot, leg) && canRecordFurther(leg.done, client.awaitingRun)
+    if (asks) client.extend(slot.key, leg.epoch)
+    if (leg.done !== null && !asks) return
+    leg.hist.follow(false)
+    leg.hist.awaitStep(stops)
   }
 
   /**
@@ -129,7 +156,7 @@ export function createTransport(deps: {
   }
 
   /**
-   * Whether `slot`'s leg is to be asked for nothing: its ring is held (`ClifHold` / `AsmHold`), whose frames are of the
+   * Whether `slot`'s leg is to be asked for nothing: its ring is held (`LegHold`), whose frames are of the
    * last program's run, or its view is about to leave it, and what it was asked for would come on screen just before.
    */
   const still = (slot: PaneSlot<Leg>, leg: LegState<unknown>): boolean => isLegHeld(leg) || leaving(slot)
@@ -177,17 +204,15 @@ export function createTransport(deps: {
    * click. What a row links is the entry's `click.link`: an rxm instruction by its owner (Plan 7 part 5 spec §6.6),
    * where one `defunc` minted has none and `linkInstr` says so on the status line; a TM state by its node.
    *
-   * DECIDED FROM THE SLOT'S KIND, ONCE, AT CONSTRUCTION — not per click like `events`' other handlers, and sound for
+   * DECIDED FROM THE SLOT'S LEG, ONCE, AT CONSTRUCTION — not per click like `events`' other handlers, and sound for
    * two reasons. Which handlers a pane HAS is a fact about the pane's shape (the λ pane has no δ-table to click), and
    * `events`' object is built once and then held by the pane for the life of the page, so there is no later moment at
-   * which a spread could take effect anyway. The second reason is `PaneSlot`'s: a slot's kind cannot change, so a fact
+   * which a spread could take effect anyway. The second reason is `PaneSlot`'s: a slot's leg cannot change, so a fact
    * decided from it at construction cannot go stale.
    */
   const linkedRowClick = (slot: PaneSlot<Leg>, leaf: LeafId): Pick<PaneEvents, 'linkInstr' | 'linkState'> => {
-    // **BY THE SLOT'S KIND, NOT ITS LEG**: an `llvm` view binds the rxm leg, and its rows' click is its own.
-    const kind = slot.kind
-    if (!isLinkedLeg(kind)) return {}
-    const { click } = LINKED[kind]
+    if (!isLinkedLeg(slot.leg)) return {}
+    const { click } = LINKED[slot.leg]
     return {
       [click.event]: (row: number | null) => {
         const state = slot.resolve(session)
@@ -196,19 +221,6 @@ export function createTransport(deps: {
       },
     }
   }
-
-  /**
-   * The program's LLVM IR as every view is handed it: arrows over `LlvmIr`'s methods, so that a pane can call each one
-   * apart from the object without losing its `this`.
-   */
-  const llvmOf = (llvm: NonNullable<typeof deps.llvm>, slot: PaneSlot<Leg>): NonNullable<PaneEvents['llvm']> => ({
-    load: () => llvm.load(),
-    want: () => {
-      const key = slot.rxmKey ?? DEFAULT_RXM_KEY
-      llvm.want(key, deps.flagsOf?.(key) ?? '')
-    },
-    retry: () => llvm.retry(),
-  })
 
   const ownFlags = (leaf: LeafId, kind: ViewKind): Pick<PaneEvents, 'flags'> => {
     const flags = deps.viewFlags?.(leaf, kind)
@@ -229,45 +241,31 @@ export function createTransport(deps: {
     // ONE SPEED FOR THE WORKSPACE, NOT PER VIEW — every view's step controls read and set the same value.
     speed: deps.speed,
     setSpeed: deps.setSpeed,
-    ...ownFlags(leaf, slot.kind),
+    ...ownFlags(leaf, slot.leg),
     ...(deps.clifLoad !== undefined ? { clifLoad: deps.clifLoad } : {}),
     ...(deps.asmIntent !== undefined ? { asmIntent: deps.asmIntent } : {}),
-    ...(deps.asmLoad !== undefined && slot.kind === 'asm' ? { asmLoad: deps.asmLoad(leaf) } : {}),
-    ...(deps.llvm !== undefined ? { llvm: llvmOf(deps.llvm, slot) } : {}),
+    ...(deps.asmLoad !== undefined && slot.leg === 'asm' ? { asmLoad: deps.asmLoad(leaf) } : {}),
+    ...(deps.llvmLoad !== undefined ? { llvmLoad: deps.llvmLoad } : {}),
     legReason: () => slot.resolve(session).status.reason,
     back: () => {
       const leg = taken(slot)
       endRun(slot, leg, session.client)
       pause(leg)
-      leg.hist.back()
+      leg.hist.back(stopsOf(slot))
       draw()
     },
     forward: () => {
-      // **AT THE FRONTIER `▶` OWES THE LEG ONE STEP**, which the next frame pays (`History.awaitStep`), where a next
-      // step is to come: on a run still recording, or past a stop it can record further from, which `▶` asks the
-      // worker for as `[continue]` does. `canRecordFurther` is `controls.ts`'s call, not re-derived here — see its doc
-      // comment. Following stops first, so that the frames after that step leave the head on it.
       const leg = taken(slot)
-      const { client } = session
-      endRun(slot, leg, client)
+      endRun(slot, leg, session.client)
       pause(leg)
-      // **ON A HELD RING IT ASKS FOR NOTHING**, as `restart` says, but owes the step where `done` is `null`, so that
-      // `▶` waits through the hold; the hold's first frames empty the ring and drop it.
-      if (!leg.hist.forward()) {
-        const asks = !still(slot, leg) && canRecordFurther(leg.done, client.awaitingRun)
-        if (asks) client.extend(slot.key, leg.epoch)
-        if (leg.done === null || asks) {
-          leg.hist.follow(false)
-          leg.hist.awaitStep()
-        }
-      }
+      onward(slot, leg)
       draw()
     },
     // **`⏭`, IN ORDER** (hidden-recording spec §4.1): pressed again, it drops its wait, and that alone, since the run
-    // on screen may go on for a view that stays, or it stops its run where it got to; in a view about to leave its run,
-    // which is posted nothing, it waits (`pressedAhead`) to run the leg this view goes to; on a recording not ended,
-    // which the worker still holds, it runs it to its end or its step cap, the ring following; anywhere else it goes to
-    // the newest kept frame: an end, a refusal, or the cap, where `⏭` stops.
+    // on screen may go on for a view that stays, or it stops its run, at a stop of the view's (`onToStop`); in a view
+    // about to leave its run, which is posted nothing, it waits (`pressedAhead`) to run the leg this view goes to; on a
+    // recording not ended, which the worker still holds, it runs it to its end or its step cap, the ring following;
+    // anywhere else it goes to the newest kept stop: an end, a refusal, or the cap.
     toNewest: () => {
       if (joined(slot)) return
       const leg = slot.resolve(session)
@@ -280,12 +278,13 @@ export function createTransport(deps: {
       }
       taken(slot)
       pause(leg)
-      if (sameGen && leg.running) endRun(slot, leg, client)
-      else if (sameGen && leaving(slot)) pressAhead(slot, leg, '⏭')
+      if (sameGen && leg.running) {
+        endRun(slot, leg, client)
+        onToStop(leg, slot)
+      } else if (sameGen && leaving(slot)) pressAhead(slot, leg, '⏭')
       else {
         endRun(slot, leg, client)
-        if (!(leg.done === null && startRun(leg, slot.key, client, null, deps.heads)))
-          leg.hist.seek(leg.hist.length - 1)
+        if (!(leg.done === null && startRun(leg, slot.key, client, null, deps.heads))) leg.hist.toNewest(stopsOf(slot))
       }
       draw()
     },
@@ -301,7 +300,7 @@ export function createTransport(deps: {
       if (joined(slot)) return
       const leg = taken(slot)
       endRun(slot, leg, session.client)
-      play(leg)
+      play(leg, slot)
       if (leg.playing && leaving(slot)) pressAhead(slot, leg, '⏵')
     },
     // **A REWIND ONLY WHERE A SEEK CANNOT REACH STEP 0 AND THE WORKER CAN ANSWER ONE** (hidden-recording spec §6). The

@@ -19,11 +19,11 @@ export type MachinePanel<V> = { readonly panel: Panel; show(view: V | null): voi
 /**
  * A panel that also keeps the room its rows have needed across the frames it shows, a `null` among them, until
  * `forget`: its view calls that for a new program or listing, and for nothing else (the squeezed values design). The
- * values keep it for their grid (`valuesRoom`), the heap for each line (`lineRoom`).
+ * values keep it for their grid (`valuesRoom`, `groupsRoom`), the heap for each line (`lineRoom`).
  */
 export type RoomPanel<V> = MachinePanel<V> & { forget(): void }
 
-/** One row of the values panel: an rxm register, or a CLIF value. */
+/** One row of the values panel: an rxm register, a CLIF value, or a slot or temporary of an llvm run. */
 export type ValueRow = {
   readonly name: string
   readonly text: string
@@ -35,9 +35,20 @@ export type ValueRow = {
   readonly result: boolean
   /** What the row's marks mean, in words: its `aria-description`, so no mark is colour alone. */
   readonly says: readonly string[]
+  /** Whether the row takes a line of its own, across every column, and so asks no room of them: `ValuesTop`'s alone. */
+  readonly wide?: boolean
 }
 
+/**
+ * Rows drawn above the others, in the same columns, over room for `lines` of them, one `wide`, however many it has: an
+ * llvm run's temporaries, which come and go at nearly every step and must move nothing under them as they do. `label`
+ * names the list, as `ValuesView.label` names the one under it, on the page and to a screen reader.
+ */
+export type ValuesTop = { readonly label: string; readonly rows: readonly ValueRow[]; readonly lines: number }
+
 export type ValuesView = {
+  readonly top?: ValuesTop
+  readonly label?: string
   readonly rows: readonly ValueRow[]
   readonly notes: readonly { readonly text: string; readonly legend: boolean }[]
 }
@@ -81,6 +92,32 @@ export function valuesRoom(): { take(view: ValuesView): number; forget(): void }
     take(view) {
       for (const r of view.rows) if (!r.result) most = Math.max(most, rowRoom(r))
       return most
+    },
+    forget() {
+      most = 0
+    },
+  }
+}
+
+/**
+ * The room a row of a view with two groups needs, in `ch`: its name, a gap and its word, which ends where the room
+ * does. **NO ROOM IS KEPT FOR NAMES ALONE**: the words are aligned by their ends, so a long name takes only what its
+ * word leaves.
+ */
+const groupedRoom = (r: ValueRow): number => r.name.length + 1 + r.text.length
+
+/**
+ * `valuesRoom` for a view with two groups, over the rows of both: the least of `rooms`, in `ch` and rising, that has
+ * held every row, or the row's own past the last. **BY THE ROOMS GIVEN AND NOT BY THE CHARACTER**, so a number that
+ * goes on gaining digits moves the words' ends once for several of them.
+ */
+export function groupsRoom(rooms: readonly number[]): { take(view: ValuesView): number; forget(): void } {
+  let most = 0
+  return {
+    take(view) {
+      for (const r of [...(view.top?.rows ?? []), ...view.rows])
+        if (r.wide !== true) most = Math.max(most, groupedRoom(r))
+      return rooms.find((room) => room >= most) ?? most
     },
     forget() {
       most = 0
@@ -145,13 +182,18 @@ export function lineRoom(): { take(l: HeapLine): string | null; forget(): void }
  * after its word, in a `span.value-regs`. The run's result is marked `is-result`, and the word `result` at the end of
  * its `dd`, in a `span.result-word`, says so; the registers and the word go in one `span.result-tail`. Each track of
  * the grid is at least as wide as the widest row has needed (`valuesRoom`), or `fixed` ch from the start where it is
- * given, which no row changes, as `--values-room` on the body.
+ * given, which no row changes, as `--values-room` on the body. `groups` is `groupsRoom`'s rooms, for a view with a
+ * first group (`ValuesTop`): two lists in one set of columns, each under its label.
  */
-export function valuesPanel(o: MachinePanelOptions, fixed?: number): RoomPanel<ValuesView> {
+export function valuesPanel(
+  o: MachinePanelOptions,
+  { fixed, groups }: { readonly fixed?: number; readonly groups?: readonly number[] } = {},
+): RoomPanel<ValuesView> {
   const body = document.createElement('div')
   body.className = 'rxm-registers'
   const panel = machinePanel(o, body)
-  const room = valuesRoom()
+  if (groups !== undefined) body.classList.add('value-groups')
+  const room = groups === undefined ? valuesRoom() : groupsRoom(groups)
   let kept = 0
   /** The grid's room, `--values-room`, written only when it grows, so a step that keeps it writes none. */
   const keep = (to: number) => {
@@ -160,7 +202,8 @@ export function valuesPanel(o: MachinePanelOptions, fixed?: number): RoomPanel<V
     if (to === 0) body.style.removeProperty('--values-room')
     else body.style.setProperty('--values-room', `${to}ch`)
   }
-  if (fixed !== undefined) keep(fixed)
+  const least = fixed ?? groups?.[0] ?? 0
+  keep(least)
   return {
     panel,
     show(view) {
@@ -169,61 +212,123 @@ export function valuesPanel(o: MachinePanelOptions, fixed?: number): RoomPanel<V
         return
       }
       if (fixed === undefined) keep(room.take(view))
-      const list = document.createElement('dl')
-      list.className = 'rxm-register-list'
-      for (const r of view.rows) {
-        const item = document.createElement('div')
-        item.className = 'rxm-register'
-        const name = document.createElement('dt')
-        name.textContent = r.unwritten ? `· ${r.name}` : r.name
-        const value = document.createElement('dd')
-        value.textContent = r.text
-        let regs: HTMLElement | null = null
-        if (r.regs !== undefined && r.regs.length > 0) {
-          regs = document.createElement('span')
-          regs.className = 'value-regs'
-          regs.textContent = r.regs.join(', ')
-        }
-        if (r.result) {
-          const word = document.createElement('span')
-          word.className = 'result-word'
-          word.textContent = 'result'
-          // THE REGISTERS AND THE WORD AS ONE BOX, `style.css`'s `.result-tail`: the row breaks before it as a whole.
-          const tail = document.createElement('span')
-          tail.className = 'result-tail'
-          if (regs !== null) tail.append(regs, ' ')
-          tail.append(word)
-          value.append(' ', tail)
-          item.classList.add('is-result')
-        } else if (regs !== null) value.append(' ', regs)
-        if (r.changed) item.classList.add('is-changed')
-        if (r.unwritten) item.classList.add('is-unwritten')
-        if (r.says.length > 0) value.setAttribute('aria-description', r.says.join('; '))
-        item.append(name, value)
-        list.append(item)
-      }
-      const notes = view.notes.map((n) => {
+      const note = (n: ValuesView['notes'][number]): HTMLElement => {
         const p = document.createElement('p')
         p.className = n.legend ? 'rxm-note rxm-legend' : 'rxm-note'
         p.textContent = n.text
         return p
-      })
-      body.replaceChildren(list, ...notes)
+      }
+      const rows = valueList('rxm-register-list', view.rows, view.label, groups !== undefined)
+      if (groups === undefined) {
+        body.replaceChildren(rows, ...view.notes.map(note))
+        return
+      }
+      // THE LEGEND BESIDE ITS GROUP'S LABEL, whose line is there with or without it, so it moves nothing.
+      body.replaceChildren(
+        ...(view.top === undefined ? [] : [groupLabel(view.top.label), topGroup(view.top)]),
+        groupLabel(view.label ?? '', ...view.notes.filter((n) => n.legend).map(note)),
+        rows,
+        ...view.notes.filter((n) => !n.legend).map(note),
+      )
     },
     forget() {
       if (fixed !== undefined) return
       room.forget()
-      keep(0)
+      keep(least)
     },
   }
+}
+
+/** The line over a group of values: its name, hidden from a screen reader, which has it as the list's, then `after`. */
+function groupLabel(text: string, ...after: readonly HTMLElement[]): HTMLElement {
+  const line = document.createElement('div')
+  line.className = 'value-group-label'
+  const name = document.createElement('span')
+  name.setAttribute('aria-hidden', 'true')
+  name.textContent = text
+  line.append(name, ...after)
+  return line
+}
+
+/**
+ * The first group's list, in the room its rows can need in the columns the panel has. **THE ROOM IS `lines` EMPTY ROWS
+ * LAID OUT UNDER THE LIST**, in the same grid, as only the grid knows how many columns it has. A `wide` row can leave
+ * the row above it part empty, so `--value-lines` is the most rows two columns need with one, the least height.
+ */
+function topGroup({ label, rows, lines }: ValuesTop): HTMLElement {
+  const area = document.createElement('div')
+  area.className = 'value-top'
+  area.style.setProperty('--value-lines', String(Math.min(lines, Math.floor((lines + 3) / 2))))
+  const room = document.createElement('div')
+  room.className = 'value-top-room'
+  room.setAttribute('aria-hidden', 'true')
+  room.append(...Array.from({ length: lines }, () => document.createElement('div')))
+  area.append(room, valueList('value-lines', rows, label, true))
+  return area
+}
+
+/**
+ * A list of class `className`, named `label` where it is given, with a row for each of `rows`, as `valuesPanel` says a
+ * row reads; `grouped` for a list of a view with two groups, whose `·` is in a box the stylesheet puts beside the
+ * names' column, and whose result keeps to one line.
+ */
+function valueList(className: string, rows: readonly ValueRow[], label?: string, grouped = false): HTMLElement {
+  const list = document.createElement('dl')
+  list.className = className
+  if (label !== undefined) list.setAttribute('aria-label', label)
+  for (const r of rows) {
+    const item = document.createElement('div')
+    item.className = 'rxm-register'
+    const name = document.createElement('dt')
+    name.textContent = r.unwritten && !grouped ? `· ${r.name}` : r.name
+    if (r.unwritten && grouped) {
+      const mark = document.createElement('span')
+      mark.className = 'value-mark'
+      mark.textContent = '· '
+      name.prepend(mark)
+    }
+    const value = document.createElement('dd')
+    value.textContent = r.text
+    let regs: HTMLElement | null = null
+    if (r.regs !== undefined && r.regs.length > 0) {
+      regs = document.createElement('span')
+      regs.className = 'value-regs'
+      regs.textContent = r.regs.join(', ')
+    }
+    item.append(name, value)
+    if (r.result) {
+      item.classList.add('is-result')
+      const word = document.createElement(grouped ? 'dd' : 'span')
+      word.className = 'result-word'
+      word.textContent = 'result'
+      // A BOX OF ITS OWN BESIDE THE VALUE'S, so a value too long for the line is cut and the word is not.
+      if (grouped) item.append(word)
+      else value.append(' ', resultTail(regs, word))
+    } else if (regs !== null) value.append(' ', regs)
+    if (r.wide === true) item.classList.add('is-wide')
+    if (r.changed) item.classList.add('is-changed')
+    if (r.unwritten) item.classList.add('is-unwritten')
+    if (r.says.length > 0) value.setAttribute('aria-description', r.says.join('; '))
+    list.append(item)
+  }
+  return list
+}
+
+/** THE REGISTERS AND THE WORD AS ONE BOX, `style.css`'s `.result-tail`: the row breaks before it as a whole. */
+function resultTail(regs: HTMLElement | null, word: HTMLElement): HTMLElement {
+  const tail = document.createElement('span')
+  tail.className = 'result-tail'
+  if (regs !== null) tail.append(regs, ' ')
+  tail.append(word)
+  return tail
 }
 
 /**
  * The call stack (spec §6.4), top first: each frame the function it called, `→ pc14` where `ret` resumes, and the
  * caller's locals as they were at the call. Past the window, `+N more`. A frame too long for the panel goes on below,
- * indented. Unlike a heap line it keeps no room: a frame's text is fixed while it is on the stack, but for a clif
- * frame's pc, which the stylesheet keeps as wide as the listing's widest, so the stack's lines move only at a call or a
- * return.
+ * indented. Unlike a heap line it keeps no room: a frame's text is fixed while it is on the stack, but for a clif, asm
+ * or llvm frame's pc, which the stylesheet keeps as wide as the listing's widest, so the stack's lines move only at a
+ * call or a return.
  */
 export function callStackPanel(o: MachinePanelOptions): MachinePanel<StackView> {
   const body = document.createElement('ol')

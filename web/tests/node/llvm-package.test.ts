@@ -2,12 +2,14 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { beforeAll, expect, it } from 'vitest'
 import { compile, initSync as initPkg, type Session } from '../../../pkg/redextape_wasm.js'
-import { initSync as initLlvm, llvmIr } from '../../../pkg-llvm/redextape_llvm_wasm.js'
+import { initSync as initLlvm, LlvmSession } from '../../../pkg-llvm/redextape_llvm_wasm.js'
 import type { LlvmListing } from '../../bindings/LlvmListing'
+import type { LlvmProgram } from '../../bindings/LlvmProgram'
 import { EXAMPLES } from '../../src/examples'
 
 /**
- * **`pkg-llvm/` WRITES WHAT `pkg/`'s `clifInput()` HANDS IT AS THE SNAPSHOTS' BUILT MODULE, EACH LINE WITH ITS PC, THROUGH THE REAL EXPORTS.**
+ * **`pkg-llvm/` LISTS WHAT `pkg/`'s `clifInput()` HANDS IT AS THE SNAPSHOTS' BUILT MODULE, EACH LINE WITH ITS PC,
+ * THROUGH THE REAL EXPORTS.**
  * `redextape-native`'s test holds the writer to the snapshots natively; only here is it built for wasm32 and fed across
  * the boundary, where a word of 2^53 or more crosses as a `BigInt`.
  */
@@ -26,14 +28,14 @@ function compiled(src: string): Session {
   return session
 }
 
-/** What `run` threw: the export throws strings, not `Error`s. */
-function thrown(run: () => unknown): unknown {
+/** The module of `input`, as the llvm leg built from it lists it. */
+function listingOf(input: unknown): LlvmListing {
+  const llvm = new LlvmSession(input)
   try {
-    run()
-  } catch (e) {
-    return e
+    return (llvm.program() as LlvmProgram).listing
+  } finally {
+    llvm.free()
   }
-  throw new Error('nothing was thrown')
 }
 
 /** Example `id`'s snapshot's module as built, each line ended by a newline. */
@@ -84,7 +86,7 @@ function expectedPcs(listing: LlvmListing): (number | null)[] {
 }
 
 it.each(EXAMPLES)("writes example $id as the snapshot's built module", ({ id, text: src }) => {
-  const listing = llvmIr(compiled(src).clifInput()) as LlvmListing
+  const listing = listingOf(compiled(src).clifInput())
   expect(text(listing)).toBe(snapshotted(id))
   for (const f of listing.functions) expect(listing.lines[f.first_line]?.text).toMatch(/^define /)
   const want = expectedPcs(listing)
@@ -102,11 +104,11 @@ it('writes a word of 2^53 or more whole', () => {
   expect(input.program.code, 'precondition: an li of the word').toContainEqual({
     Li: [{ Loc: 1 }, 18446744073709551615n],
   })
-  expect(text(llvmIr(input) as LlvmListing)).toMatch(/^ {2}store i64 -1, ptr %/m)
+  expect(text(listingOf(input))).toMatch(/^ {2}store i64 -1, ptr %/m)
 })
 
 it('writes signed Int negative values and trap blocks with their instruction pcs', () => {
-  const listing = llvmIr(compiled('let x = -40; x - 2\n').clifInput()) as LlvmListing
+  const listing = listingOf(compiled('let x = -40; x - 2\n').clifInput())
   const ir = text(listing)
   expect(ir).toMatch(/^ {2}store i64 -40, ptr %/m)
   expect(ir).toMatch(/^trap\d*:/m)
@@ -120,18 +122,21 @@ it('writes signed Int negative values and trap blocks with their instruction pcs
 
 /** A call to a label nothing defines, which no program `pkg/` compiles can hold, so the input is built by hand, as the clif package's test builds one. */
 it('gives the reason for a program the LLVM backend refuses', () => {
-  const input = { program: { code: [{ Call: 'missing' }, 'Halt'], labels: [] } }
-  expect(thrown(() => llvmIr(input))).toBe('call to undefined label `missing`')
+  const program = { code: [{ Call: 'missing' }, 'Halt'], labels: [] }
+  const input = { ...compiled('1').clifInput(), program }
+  let refusal: unknown = null
+  try {
+    listingOf(input)
+  } catch (e) {
+    refusal = e
+  }
+  expect(refusal, 'a string, not an `Error`').toBe('call to undefined label `missing`')
 })
 
 /** `fn llvm`'s label, `llvm.0`, takes the prefix LLVM keeps for its intrinsics, so the backend names it `$llvm.0`. */
 it("writes a function whose label takes LLVM's intrinsic prefix under the name the backend gives it", () => {
-  const listing = llvmIr(compiled('fn llvm(n) { n + 1 }\nllvm(41)\n').clifInput()) as LlvmListing
+  const listing = listingOf(compiled('fn llvm(n) { n + 1 }\nllvm(41)\n').clifInput())
   expect(text(listing)).toMatch(/^define private i64 @"\$llvm\.0"\(ptr %0, i64 %1\) \{$/m)
   expect(text(listing)).toMatch(/^ {2}%call = call i64 @"\$llvm\.0"\(ptr %0, /m)
   expect(listing.functions).toContainEqual(expect.objectContaining({ name: '"$llvm.0"', label: 'llvm.0' }))
-})
-
-it('refuses an input clifInput() did not write', () => {
-  expect(thrown(() => llvmIr({ program: null }))).toMatch(/^llvmIr: not a clifInput\(\): /)
 })

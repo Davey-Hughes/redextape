@@ -37,6 +37,8 @@ import {
   flagsInput,
   forward,
   hearMount,
+  LLVM_O0,
+  LLVM_O2,
   linkMade,
   NO_TM,
   O0,
@@ -122,6 +124,23 @@ describe('two views of a kind at two lines', () => {
     expect(at()).toEqual([1, 2, 3])
   })
 
+  it('show an llvm run at -O0 and one at -O2, each with its own step', async () => {
+    const tree = splitLeaf(sourceBeside('llvm-0', 'llvm'), 'llvm-0', 'row', 'pane-7', 'llvm')
+    await open({ 'pane-7': ['llvm', '-O2'] }, { tree, focused: 'llvm-0' })
+    await until(() => steps('llvm-0', 'pane-7').join() === [LLVM_O0, LLVM_O2].join(), 'the two runs')
+    const results = () => segments().filter((s) => s.startsWith('llvm'))
+    await until(() => results().length === 2, 'a result of each')
+    expect(results()).toEqual([
+      expect.stringMatching(/^llvm \(-O0\) 15 · 305 /),
+      expect.stringMatching(/^llvm \(-O2\) 15 · 222 /),
+    ])
+    forward('llvm-0')
+    forward('llvm-0')
+    expect(steps('llvm-0', 'pane-7'), 'the setup, and a step more').toEqual(['step 8 of 305', LLVM_O2])
+    forward('pane-7')
+    expect(steps('llvm-0', 'pane-7'), 'the other’s setup').toEqual(['step 8 of 305', 'step 7 of 222'])
+  })
+
   it('show a clif listing as built and one optimized, which each step on their own', async () => {
     await open({ 'pane-7': ['clif', SPEED] }, { tree: TWO_CLIF, focused: 'clif-0' })
     await until(() => steps('clif-0', 'pane-7').join() === [AS_BUILT, OPTIMIZED].join(), 'the two runs')
@@ -179,10 +198,16 @@ describe('two views of a kind at two lines', () => {
 it('an llvm view at -O2 needs no rxm view', async () => {
   const from = ear.heard.length
   await open({ 'llvm-0': ['llvm', '-O2'] }, { tree: sourceBeside('llvm-0', 'llvm'), focused: 'llvm-0' })
-  await until(() => stepTextOf('llvm-0') === O2, 'the run at -O2')
+  await until(() => stepTextOf('llvm-0') === LLVM_O2, 'the run at -O2')
   const legs = requestsOf(ear.heard.slice(from), 'compile').flatMap((compile) => compile.legs)
-  expect(legs.filter((want) => want.view === 'rxm').map((want) => want.flags)).toEqual(['-O2'])
-  expect(rxmSegments()).toEqual([expect.stringMatching(/^rxm 15 · 57 /)])
+  const flagsOf = (view: LegWant['view']) => legs.filter((want) => want.view === view).map((want) => want.flags)
+  expect(flagsOf('llvm')).toEqual(['-O2'])
+  expect(flagsOf('rxm'), 'the page’s own rxm run, at the default').toEqual([''])
+  await until(() => segments().some((s) => s.startsWith('llvm')), 'the llvm run’s result')
+  expect(segments().filter((s) => /^(rxm|llvm)/.test(s))).toEqual([
+    expect.stringMatching(/^rxm 15 · 84 /),
+    expect.stringMatching(/^llvm 15 · 222 /),
+  ])
 })
 
 describe('a view’s flags box and its ⋯', () => {
@@ -227,9 +252,9 @@ describe('a view’s flags box and its ⋯', () => {
 
   it('are an llvm view’s too, for its IR and its run', async () => {
     await open({}, { tree: splitLeaf(sourceBeside('llvm-0', 'llvm'), 'llvm-0', 'row', 'rxm-0', 'rxm') })
-    await until(() => steps('rxm-0', 'llvm-0').join() === [O0, O0].join(), 'precondition: both at -O0')
+    await until(() => steps('rxm-0', 'llvm-0').join() === [O0, LLVM_O0].join(), 'precondition: both at -O0')
     await pressLevel('llvm-0', '-O2')
-    await until(() => stepTextOf('llvm-0') === O2, 'the run at -O2')
+    await until(() => stepTextOf('llvm-0') === LLVM_O2, 'the run at -O2')
     expect([stepTextOf('rxm-0'), flagsInput('llvm-0').value, lineOf('llvm-0')]).toEqual([O0, '-O2', '-O2'])
   })
 

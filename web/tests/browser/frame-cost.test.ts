@@ -1,19 +1,22 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, type TestContext } from 'vitest'
 import init, { compile } from '../../../pkg/redextape_wasm.js'
 import initClif, { ClifSession } from '../../../pkg-clif/redextape_clif_wasm.js'
+import initLlvm, { LlvmSession } from '../../../pkg-llvm/redextape_llvm_wasm.js'
 import { EXAMPLES } from '../../src/examples'
 import {
   CLIF_WINDOW,
   clifFrameBytes,
   FRAME_BYTES,
   HISTORY_BYTES,
+  LLVM_WINDOW,
   lambdaFrameBytes,
+  llvmFrameBytes,
   RXM_WINDOW,
   RXM_WORD_BYTES,
   SPAN_BYTES,
   SPAN_WIRE_BYTES,
 } from '../../src/protocol'
-import type { ClifState, ClifWindow, Cut, LambdaState, RxmState, RxmWindow } from '../../src/types'
+import type { ClifState, Cut, LambdaState, LlvmState, RxmState, RxmWindow } from '../../src/types'
 import { chromiumOnly } from './engine'
 import { heapNow, mean } from './probe-fixture'
 
@@ -321,55 +324,157 @@ const CLIF_SMALL_SRC = EXAMPLES.find((e) => e.id === 'arithmetic')?.text ?? ''
 /**
  * The fewest frames a reading holds: a run that ends sooner is filled again, so its differential stands above noise.
  */
-const CLIF_MIN_FRAMES = 20_000
+const MIN_FRAMES = 20_000
 
-/** The two `ClifSession` methods a fill calls, for `Session`'s reason above. */
-type ClifStepper = { step(): boolean; state(window: ClifWindow): ClifState; free(): void }
+/** One leg's stepper as a fill reads it, for `Session`'s reason above, and what the ring is charged for its frame. */
+type StepperLeg<F> = {
+  readonly load: () => Promise<unknown>
+  readonly build: (input: unknown) => { step(): boolean; read(): F; free(): void }
+  readonly charge: (frame: F) => number
+}
+
+const CLIF_LEG: StepperLeg<ClifState> = {
+  load: initClif,
+  build: (input) => {
+    const stepper = new ClifSession(input, 'as-built')
+    return {
+      step: () => stepper.step(),
+      read: () => stepper.state(CLIF_WINDOW) as ClifState,
+      free: () => stepper.free(),
+    }
+  },
+  charge: clifFrameBytes,
+}
+
+const LLVM_LEG: StepperLeg<LlvmState> = {
+  load: initLlvm,
+  build: (input) => {
+    const stepper = new LlvmSession(input)
+    return {
+      step: () => stepper.step(),
+      read: () => stepper.state(LLVM_WINDOW) as LlvmState,
+      free: () => stepper.free(),
+    }
+  },
+  charge: llvmFrameBytes,
+}
+
+type Fill<T> = { readonly frames: T[]; readonly charge: number }
 
 /**
- * The CLIF leg's first fill of `CLIF_SRC` as built, each frame kept with `pick`: from step 0 until the frames' charges
- * reach `HISTORY_BYTES`, where a first fill stops (`streams.ts`), or the run ends.
+ * `leg`'s first fill of `src`, each frame kept with `pick`: from step 0 until the frames' charges reach
+ * `HISTORY_BYTES`, where a first fill stops (`streams.ts`), or the run ends.
  */
-function clifFirstFill<T>(src: string, pick: (st: ClifState) => T): { frames: T[]; charge: number } {
+function firstFill<F, T>(leg: StepperLeg<F>, src: string, pick: (st: F) => T): Fill<T> {
   const { session } = compile(src, 'binary') as { session: { clifInput(): unknown; free(): void } | null }
-  if (!session) throw new Error('compile produced no session for the CLIF probe program')
-  const stepper = new ClifSession(session.clifInput(), 'as-built') as ClifStepper
+  if (!session) throw new Error('compile produced no session for the probe program')
+  const stepper = leg.build(session.clifInput())
   session.free()
   const frames: T[] = []
   let charge = 0
-  let st = stepper.state(CLIF_WINDOW)
+  let st = stepper.read()
   for (;;) {
     frames.push(pick(st))
-    charge += clifFrameBytes(st)
+    charge += leg.charge(st)
     if (charge >= HISTORY_BYTES || !stepper.step()) break
-    st = stepper.state(CLIF_WINDOW)
+    st = stepper.read()
   }
   stepper.free()
   return { frames, charge }
 }
 
-/**
- * `clifFirstFill` of `src`, again while the frames are fewer than `CLIF_MIN_FRAMES` and their charges short of a
- * fill's.
- */
-function clifFills<T>(src: string, pick: (st: ClifState) => T): { frames: T[]; charge: number } {
+/** `firstFill` of `src`, again while the frames are fewer than `MIN_FRAMES` and their charges short of a fill's. */
+function fills<F, T>(leg: StepperLeg<F>, src: string, pick: (st: F) => T): Fill<T> {
   const frames: T[] = []
   let charge = 0
   do {
-    const fill = clifFirstFill(src, pick)
+    const fill = firstFill(leg, src, pick)
     frames.push(...fill.frames)
     charge += fill.charge
-  } while (frames.length < CLIF_MIN_FRAMES && charge < HISTORY_BYTES)
+  } while (frames.length < MIN_FRAMES && charge < HISTORY_BYTES)
   return { frames, charge }
+}
+
+/**
+ * **WHAT THE RING KEEPS OF A STEPPER'S FRAME, AGAINST WHAT IT IS CHARGED**, measured as the rxm case measures a word: by
+ * heap differential after a full collection, full frames against the same frames emptied to their step and pc, three
+ * alternating rounds after a discarded pair.
+ */
+async function keepsNoMoreThanCharged<F extends { readonly step: number; readonly pc: number | null }>(
+  ctx: TestContext,
+  leg: StepperLeg<F>,
+  name: string,
+  src: string,
+): Promise<void> {
+  chromiumOnly(ctx, HEAP)
+  await init()
+  await leg.load()
+  if (heapNow() === 0) throw new Error('BLOCKED: performance.memory.usedJSHeapSize reads 0 — cannot measure heap size')
+  const collect = (globalThis as GlobalWithGc).gc
+  if (typeof collect !== 'function') {
+    throw new Error('BLOCKED: globalThis.gc is unavailable — launch Chromium with --js-flags=--expose-gc')
+  }
+
+  const retainedFull: F[][] = []
+  const retainedSlim: { step: number; pc: number | null }[][] = []
+  const readingsA: number[] = []
+  const readingsB: number[] = []
+  let charge = 0
+  const roundA = (): number => {
+    collect()
+    const before = heapNow()
+    const a = fills(leg, src, (st) => st)
+    collect()
+    const after = heapNow()
+    retainedFull.push(a.frames)
+    charge = a.charge
+    return after - before
+  }
+  const roundB = (): number => {
+    collect()
+    const before = heapNow()
+    const b = fills(leg, src, (st) => ({ step: st.step, pc: st.pc }))
+    collect()
+    const after = heapNow()
+    retainedSlim.push(b.frames)
+    return after - before
+  }
+  roundA()
+  roundB()
+  for (let round = 0; round < 3; round++) {
+    readingsA.push(roundA())
+    readingsB.push(roundB())
+  }
+  for (const frames of retainedFull) expect(frames.length).toBeGreaterThan(0)
+  for (const frames of retainedSlim) expect(frames.length).toBeGreaterThan(0)
+
+  const frames = retainedFull[0]?.length ?? 0
+  const meanCharge = charge / frames
+  const bytesPerFrame = (mean(readingsA) - mean(readingsB)) / frames
+  console.error(name, 'run A (full frames) heap deltas, bytes:', readingsA)
+  console.error(name, 'run B (emptied) heap deltas, bytes:', readingsB)
+  console.error(
+    name,
+    'frames per fill:',
+    frames,
+    'mean charge, bytes:',
+    meanCharge,
+    'retained bytes/frame:',
+    bytesPerFrame,
+  )
+
+  // Sanity bounds, for the λ case's reason: they catch a broken measurement, not a machine.
+  expect(bytesPerFrame).toBeGreaterThan(0)
+  // THE ONE DIRECTION WITH A CONSEQUENCE: a frame keeping more than it is charged means the ring keeps more than
+  // its budget says, `SPAN_BYTES`' failure on this leg.
+  expect(bytesPerFrame).toBeLessThanOrEqual(meanCharge)
 }
 
 describe('clif frame cost', () => {
   /**
-   * **WHAT THE RING KEEPS OF A CLIF FRAME, AGAINST WHAT `clifFrameBytes` CHARGES IT**, measured as the rxm case
-   * measures a word: by heap differential after a full collection, full frames against the same frames emptied to their
-   * step and pc, three alternating rounds after a discarded pair. A `ClifValue` is an object holding a word object and
-   * an array of register names, which the charge's words must cover. **ON A PROGRAM OF LARGE FRAMES AND ON ONE OF
-   * SMALL**, where the part of a frame that does not grow with its words weighs most.
+   * A `ClifValue` is an object holding a word object and an array of register names, which the charge's words must
+   * cover. **ON A PROGRAM OF LARGE FRAMES AND ON ONE OF SMALL**, where the part of a frame that does not grow with its
+   * words weighs most.
    */
   it.for<[string, string]>([
     ['map30000', CLIF_SRC],
@@ -377,71 +482,32 @@ describe('clif frame cost', () => {
   ])(
     'keeps no more of a %s CLIF frame than clifFrameBytes charges it, by heap differential',
     { timeout: 120_000 },
-    async ([name, src], ctx) => {
-      chromiumOnly(ctx, HEAP)
-      await init()
-      await initClif()
-      if (heapNow() === 0)
-        throw new Error('BLOCKED: performance.memory.usedJSHeapSize reads 0 — cannot measure heap size')
-      const collect = (globalThis as GlobalWithGc).gc
-      if (typeof collect !== 'function') {
-        throw new Error('BLOCKED: globalThis.gc is unavailable — launch Chromium with --js-flags=--expose-gc')
-      }
+    ([name, src], ctx) => keepsNoMoreThanCharged(ctx, CLIF_LEG, `${name} clif`, src),
+  )
+})
 
-      const retainedFull: ClifState[][] = []
-      const retainedSlim: { step: number; pc: number | null }[][] = []
-      const readingsA: number[] = []
-      const readingsB: number[] = []
-      let charge = 0
-      const roundA = (): number => {
-        collect()
-        const before = heapNow()
-        const a = clifFills<ClifState>(src, (st) => st)
-        collect()
-        const after = heapNow()
-        retainedFull.push(a.frames)
-        charge = a.charge
-        return after - before
-      }
-      const roundB = (): number => {
-        collect()
-        const before = heapNow()
-        const b = clifFills(src, (st) => ({ step: st.step, pc: st.pc }))
-        collect()
-        const after = heapNow()
-        retainedSlim.push(b.frames)
-        return after - before
-      }
-      roundA()
-      roundB()
-      for (let round = 0; round < 3; round++) {
-        readingsA.push(roundA())
-        readingsB.push(roundB())
-      }
-      for (const frames of retainedFull) expect(frames.length).toBeGreaterThan(0)
-      for (const frames of retainedSlim) expect(frames.length).toBeGreaterThan(0)
+/** 40 variables, each set twice: frames that are nearly all slots. */
+const VARS = Array.from({ length: 40 }, (_, i) => i)
+const LLVM_WIDE_SRC = [
+  ...VARS.map((i) => `let mut v${i}: Nat = ${i};`),
+  ...VARS.map((i) => `v${i} = v${i} + 1;`),
+  'v0 + v39',
+].join(' ')
 
-      const frames = retainedFull[0]?.length ?? 0
-      const meanCharge = charge / frames
-      const bytesPerFrame = (mean(readingsA) - mean(readingsB)) / frames
-      console.error(name, 'clif run A (full ClifState) heap deltas, bytes:', readingsA)
-      console.error(name, 'clif run B (emptied) heap deltas, bytes:', readingsB)
-      console.error(
-        name,
-        'clif frames per fill:',
-        frames,
-        'mean charge, bytes:',
-        meanCharge,
-        'retained bytes/frame:',
-        bytesPerFrame,
-      )
-
-      // Sanity bounds, for the λ case's reason: they catch a broken measurement, not a machine.
-      expect(bytesPerFrame).toBeGreaterThan(0)
-      // THE ONE DIRECTION WITH A CONSEQUENCE: a frame keeping more than it is charged means the ring keeps more than
-      // its budget says, `SPAN_BYTES`' failure on the CLIF leg.
-      expect(bytesPerFrame).toBeLessThanOrEqual(meanCharge)
-    },
+describe('llvm frame cost', () => {
+  /**
+   * A slot and a temporary are each an object holding a name and a word object. **ON THE CLIF CASES' PROGRAMS AND ON ONE
+   * OF WIDE FRAMES**: a cell keeps less than the slot's word it is charged, so the first two alone would pass a word
+   * charge too low for a slot.
+   */
+  it.for<[string, string]>([
+    ['map30000', CLIF_SRC],
+    ['arithmetic', CLIF_SMALL_SRC],
+    ['wide', LLVM_WIDE_SRC],
+  ])(
+    'keeps no more of a %s llvm frame than llvmFrameBytes charges it, by heap differential',
+    { timeout: 120_000 },
+    ([name, src], ctx) => keepsNoMoreThanCharged(ctx, LLVM_LEG, `${name} llvm`, src),
   )
 })
 

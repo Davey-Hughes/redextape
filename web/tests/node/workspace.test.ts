@@ -119,6 +119,7 @@ describe('parseWorkspace', () => {
       tmDisplay: { 'tm-0': { level: 'local' as const, edges: 'chips' as const } },
       clifDisplay: {},
       asmDisplay: {},
+      llvmDisplay: {},
       flags: { 'tm-0': { kind: 'tm' as const, line: '--encoding binary' } },
       arrangements: { 'source+tm': defaultLayout('tall') },
     }
@@ -421,6 +422,45 @@ describe('an asm display', () => {
   })
 })
 
+describe('an llvm display', () => {
+  const tree: LayoutNode = { kind: 'leaf', id: 'llvm-0', pane: 'llvm' }
+  const ws = { ...defaultWorkspace('wide'), tree, focused: 'llvm-0' }
+
+  it('is none stored in a workspace stored before the field, which opens as it was, and in a new one', () => {
+    const { llvmDisplay, ...before } = JSON.parse(serializeWorkspace(ws))
+    expect(llvmDisplay, 'precondition: a field it is written with now').toEqual({})
+    const opened = parseWorkspace(JSON.stringify(before))
+    expect(opened).toEqual(ws)
+    expect(opened?.llvmDisplay).toEqual({})
+    expect(parseWorkspace(serializeLayout(tree))?.llvmDisplay, 'a version 1 layout').toEqual({})
+  })
+
+  it('is written for a view in the tree and read back, on or off, and dropped for one that has left it', () => {
+    for (const own of [{ stepSetup: true }, { stepSetup: false }, {}]) {
+      const stored = serializeWorkspace(withLegDisplay(ws, 'llvm', 'llvm-0', own))
+      expect(JSON.parse(stored).llvmDisplay).toEqual({ 'llvm-0': own })
+      expect(parseWorkspace(stored)?.llvmDisplay).toEqual({ 'llvm-0': own })
+    }
+    const gone = withLegDisplay(ws, 'llvm', 'pane-9', { stepSetup: true })
+    expect(JSON.parse(serializeWorkspace(gone)).llvmDisplay).toEqual({})
+  })
+
+  it('refuses a malformed one', () => {
+    const stored = JSON.parse(serializeWorkspace(ws))
+    for (const bad of [
+      { 'llvm-0': { stepSetup: 'yes' } },
+      { 'llvm-0': { stepSetup: null } },
+      { 'llvm-0': [] },
+      { 'llvm-0': null },
+      { 'nowhere-9': { stepSetup: true } },
+      [],
+      null,
+    ]) {
+      expect(parseWorkspace(JSON.stringify({ ...stored, llvmDisplay: bad })), JSON.stringify(bad)).toBeNull()
+    }
+  })
+})
+
 describe('the views’ flags', () => {
   const BINARY: ViewFlags = { kind: 'tm', line: '--encoding binary' }
   const O2: ViewFlags = { kind: 'rxm', line: '-O2' }
@@ -522,6 +562,7 @@ describe('the views’ flags', () => {
     'tmDisplay',
     'clifDisplay',
     'asmDisplay',
+    'llvmDisplay',
     'panelSizes',
     'arrangements',
   ]

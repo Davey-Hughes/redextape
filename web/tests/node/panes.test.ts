@@ -1,18 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { ControlState } from '../../src/controls'
-import {
-  MENU_ORDER,
-  PaneCollection,
-  type PaneEntry,
-  splitKinds,
-  storedPanels,
-  titleChoices,
-  VIEW_KINDS,
-} from '../../src/panes'
+import { LEGS } from '../../src/legs'
+import { MENU_ORDER, PaneCollection, type PaneEntry, splitKinds, storedPanels, titleChoices } from '../../src/panes'
 import type { Leg } from '../../src/protocol'
 import type { PaneView } from '../../src/sessions'
 import { PaneSlot } from '../../src/sessions'
-import type { LambdaState, RxmState, TmState } from '../../src/types'
+import type { LambdaState, LlvmState, RxmState, TmState } from '../../src/types'
 
 /**
  * THE COLLECTION, DRIVEN WITHOUT A DOM.
@@ -49,9 +42,8 @@ function rxmEntry(id: string): PaneEntry<'rxm'> {
   return { id, kind: 'rxm', slot: new PaneSlot('rxm'), pane: fakePane<RxmState>(), host: fakeHost() }
 }
 
-/** An llvm view's entry: a kind of its own, on the rxm leg. */
 function llvmEntry(id: string): PaneEntry<'llvm'> {
-  return { id, kind: 'llvm', slot: new PaneSlot('rxm', 'llvm'), pane: fakePane<RxmState>(), host: fakeHost() }
+  return { id, kind: 'llvm', slot: new PaneSlot('llvm'), pane: fakePane<LlvmState>(), host: fakeHost() }
 }
 
 describe('PaneCollection', () => {
@@ -221,11 +213,7 @@ describe('active', () => {
  * `shown`: `active`, among the panes on the page. The collection is told which those are rather than
  * reading the DOM, so the test names them by id.
  */
-/**
- * **AN LLVM VIEW IS ITS KIND'S, NOT ITS LEG'S.** It binds the rxm leg, and a reader of the rxm views takes each one as
- * an rxm view, its pane an `RxmPane`, so `of` and `active` answer by the entry's kind.
- */
-describe('an llvm view, which binds the rxm leg', () => {
+describe('an llvm view beside an rxm one', () => {
   it('is of llvm, and not of rxm', () => {
     const panes = new PaneCollection()
     panes.add(llvmEntry('l'))
@@ -294,7 +282,7 @@ describe('storedPanels', () => {
 /**
  * **EVERY VIEW OFFERS EVERY KIND, BY ITS NAME ALONE**: the page's one session records every leg, so a title's menu lists
  * the six kinds in `MENU_ORDER`, which is the header's order: λ, TM, rxm, then llvm between CLIF and asm. A split
- * offers them all, the view's own first. Written out rather than read off `MENU_ORDER` and `VIEW_NAME`, so that a kind
+ * offers them all, the view's own first. Written out rather than read off `MENU_ORDER` and `LEG_NAME`, so that a kind
  * left out of either, a kind out of its place, or a name with more than the kind in it, fails.
  */
 describe('what a view offers', () => {
@@ -322,9 +310,9 @@ describe('what a view offers', () => {
     expect(splitKinds('rxm')).toEqual(['rxm', 'lambda', 'tm', 'clif', 'llvm', 'asm'])
   })
 
-  /** **THE ORDER IS THE MENUS' OWN**: the kinds of view, which the linked legs are listed in, keep theirs. */
-  it('leaves VIEW_KINDS in LEGS’ order, then llvm', () => {
-    expect(VIEW_KINDS).toEqual(['lambda', 'rxm', 'tm', 'clif', 'asm', 'llvm'])
-    expect([...MENU_ORDER].sort()).toEqual([...VIEW_KINDS].sort())
+  /** **THE ORDER IS THE MENUS' OWN**: the legs, which the linked legs are listed in, keep theirs. */
+  it('leaves LEGS in the app’s order, llvm last', () => {
+    expect(LEGS).toEqual(['lambda', 'rxm', 'tm', 'clif', 'asm', 'llvm'])
+    expect([...MENU_ORDER].sort()).toEqual([...LEGS].sort())
   })
 })

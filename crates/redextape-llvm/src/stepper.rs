@@ -125,12 +125,14 @@ impl Standing<'_> {
     }
 }
 
-/// What a temporary holds.
+/// What a temporary holds. LLVM has no instruction that makes a `Nat` an `Int` or an `Int` a `Nat`, so a converted
+/// word keeps the tag it had. It reads the same under either: the conversion refuses one past `i64::MAX`.
 #[derive(Clone, Copy)]
 pub(crate) enum Held {
     Word(u64, WordTag),
     Bit(bool),
-    Pair(u64, bool),
+    /// An overflow intrinsic's word, with its tag, and its overflow bit.
+    Pair(u64, WordTag, bool),
 }
 
 impl Stepper {
@@ -305,11 +307,11 @@ impl Stepper {
                 at.set(*dst, intrinsic(*f, x, y))?;
             }
             LlInst::Extract { dst, pair, part } => {
-                let Held::Pair(word, flag) = at.held(*pair)? else {
+                let Held::Pair(word, tag, flag) = at.held(*pair)? else {
                     return Err(at.wrong_kind(*pair, "a pair"));
                 };
                 let half = match part {
-                    LlPart::Word => Held::Word(word, WordTag::Value),
+                    LlPart::Word => Held::Word(word, tag),
                     LlPart::Flag => Held::Bit(flag),
                 };
                 at.set(*dst, half)?;
@@ -323,8 +325,8 @@ impl Stepper {
                 at.set(*dst, Held::Word(u64::from(bit), WordTag::Value))?;
             }
             LlInst::Select { dst, cond, then, otherwise } => {
-                let (word, _) = at.word(if at.bit(*cond)? { *then } else { *otherwise })?;
-                at.set(*dst, Held::Word(word, WordTag::Value))?;
+                let (word, tag) = at.word(if at.bit(*cond)? { *then } else { *otherwise })?;
+                at.set(*dst, Held::Word(word, tag))?;
             }
             LlInst::And { dst, x, y } => {
                 let both = at.bit(*x)? && at.bit(*y)?;
@@ -478,6 +480,7 @@ impl At<'_, '_> {
     fn word(&self, operand: LlOperand) -> Result<(u64, WordTag), LlvmEnd> {
         match operand {
             LlOperand::Const(n) => Ok((n, WordTag::Value)),
+            LlOperand::Int(v) => Ok((v.cast_unsigned(), WordTag::Signed)),
             LlOperand::Param(n) => {
                 let param = (n as usize).checked_sub(1).and_then(|n| self.frame.params.get(n));
                 param.copied().ok_or_else(|| broken(format!("%{n} is no parameter of the setup")))
@@ -536,7 +539,7 @@ impl At<'_, '_> {
     ) -> Result<(), LlvmEnd> {
         let (x, y) = (self.word(x)?.0.cast_signed(), self.word(y)?.0.cast_signed());
         let word = divide(x, y).ok_or_else(|| broken(format!("{op} of {x} by {y} is undefined")))?;
-        self.set(dst, Held::Word(word.cast_unsigned(), WordTag::Value))
+        self.set(dst, Held::Word(word.cast_unsigned(), WordTag::Signed))
     }
 
     fn name(&self, value: ValueId) -> String {
@@ -616,13 +619,13 @@ pub(crate) fn pc_of(block: &LlBlock) -> Option<u32> {
 
 /// `f` of `x` and `y`, as LLVM defines it on 64-bit words.
 fn intrinsic(f: Intrinsic, x: u64, y: u64) -> Held {
-    let signed = |(word, flag): (i64, bool)| Held::Pair(word.cast_unsigned(), flag);
+    let signed = |(word, flag): (i64, bool)| Held::Pair(word.cast_unsigned(), WordTag::Signed, flag);
     match f {
         Intrinsic::UaddSat => Held::Word(x.saturating_add(y), WordTag::Value),
         Intrinsic::UsubSat => Held::Word(x.saturating_sub(y), WordTag::Value),
         Intrinsic::UmulOverflow => {
             let (word, flag) = x.overflowing_mul(y);
-            Held::Pair(word, flag)
+            Held::Pair(word, WordTag::Value, flag)
         }
         Intrinsic::SaddOverflow => signed(x.cast_signed().overflowing_add(y.cast_signed())),
         Intrinsic::SsubOverflow => signed(x.cast_signed().overflowing_sub(y.cast_signed())),
@@ -674,6 +677,28 @@ mod tests {
         }
         held.dedup();
         assert_eq!(held, [(true, true), (false, false)], "in the setup, and whether it holds its parameter");
+    }
+
+    /// `select` passes on one of two words, so the tag goes with it. The writer selects only between `Nat`s, so this
+    /// takes a module it did not write.
+    #[test]
+    fn a_select_keeps_the_tag_of_the_word_it_takes() {
+        let code = vec![Instr::Li(Reg::Rr, 7), Instr::Halt];
+        for (x, want) in [(0, ((-3i64).cast_unsigned(), WordTag::Signed)), (1, (u64::MAX, WordTag::Value))] {
+            let mut module = llvm_text(&Program { code: code.clone(), labels: vec![] }).unwrap();
+            let body = &mut module.functions[0].body;
+            let cond = u32::try_from(body.values.len()).unwrap();
+            let dst = cond + 1;
+            body.values.extend(["cond", "dst"].map(String::from));
+            body.blocks[1].insts = vec![
+                LlInst::Icmp { dst: cond, pred: LlPred::Eq, x: LlOperand::Const(x), y: LlOperand::Const(0) },
+                LlInst::Select { dst, cond, then: LlOperand::Int(-3), otherwise: LlOperand::Const(u64::MAX) },
+            ];
+            let mut stepper = Stepper::new(Rc::new(module), DEFAULT_CAPS, Vec::new());
+            stepper.run(u64::MAX);
+            let held = stepper.standing().and_then(|standing| standing.frame.held(dst));
+            assert!(matches!(held, Some(Held::Word(word, tag)) if (word, tag) == want), "not {want:?}");
+        }
     }
 
     /// A lookup is a binary search only while the ids ascend, so a run of what the writer makes must keep them

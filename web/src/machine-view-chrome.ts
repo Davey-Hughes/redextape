@@ -2,7 +2,7 @@ import { flagsBox } from './flags-box'
 import { flagsMenu } from './flags-menu'
 import type { Dir } from './layout'
 import { callStackPanel, heapPanel } from './machine-panels'
-import { MachineRow } from './machine-row'
+import { MachineRow, WORD_COLUMNS } from './machine-row'
 import type { PaneChoice, PaneEvents, SplitChoices } from './pane-chrome'
 import type { Panel } from './panel'
 import { PanelStack, type Shares } from './panel-stack'
@@ -12,7 +12,8 @@ import { type ViewHeader, type ViewMenu, viewHeader, viewMenu } from './view-hea
 
 /**
  * The chrome the TM, rxm, CLIF, llvm and asm views share: the header, the step strip, the `⋯` menu, and the members
- * that hand off to them. A view builds its panels after `super()` and hands its body to `mount`.
+ * that hand off to them. A view builds its panels after `super()`, then hands its body to `mount`, or its listing and
+ * values to `mountMachineLayout`, which makes the rest.
  *
  * **THE CONSTRUCTOR CALLS NOTHING A VIEW OVERRIDES.** A subclass's private fields do not exist until `super()` returns,
  * so an override reached from here would throw on its first read of one.
@@ -68,7 +69,7 @@ export abstract class MachineViewChrome {
   /** Mount a listing and its machine state, then let the row fit the mounted host. */
   protected mountMachineLayout(
     host: HTMLElement,
-    kind: 'rxm' | 'clif' | 'asm',
+    kind: 'rxm' | 'clif' | 'llvm' | 'asm',
     listing: Panel,
     values: Panel,
     panels: { readonly stack?: boolean; readonly heap?: boolean },
@@ -88,13 +89,15 @@ export abstract class MachineViewChrome {
       onToggle: (open) => on.panel?.('heap', open),
     })
     // rxm needs extra room for saved locals in frames and lists of registers pointing to heap cells.
-    // clif and asm need room for panel counts and a full machine word beside its register.
-    const width = kind === 'rxm' ? 18 : 14.75
+    const columns = kind === 'rxm' ? ([18, 18, 18] as const) : WORD_COLUMNS
     const row = new MachineRow({
       values,
       stack: stack.panel,
       heap: heap.panel,
-      columns: [width, width, width],
+      columns,
+      // llvm's row has as much of the height as its listing, where the others' have half: the temporaries' room is over
+      // the slots, and in half the listing's height it leaves almost none of them in sight.
+      share: kind === 'llvm' ? 2 : 1,
     })
 
     const body = document.createElement('div')

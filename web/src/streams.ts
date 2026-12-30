@@ -44,6 +44,13 @@ export type RecordLeg<K extends Leg = Leg, H = unknown> = {
   frame(handle: H): LegFrame[K]
   /** What a frame costs against the leg's window and marks. */
   bytes(frame: LegFrame[K]): number
+  /**
+   * Whether `frame` is one that a view may step over (`PaneSlot.stopsAt`), inside a function's setup. **THE LEG PAUSES ON
+   * NONE**: a head at the setup's start waits for its end, and only a head that moves lets a paused leg go on, so one
+   * paused short of that end would hold `▶` for ever. Whichever views show the leg, since the worker is not told of
+   * their settings. A leg of a kind with no setups leaves it out.
+   */
+  inside?(frame: LegFrame[K]): boolean
   /** Advance the cursor one step; `false` once it is finished and did not move. */
   step(handle: H): boolean
   /** How the cursor's run ended, read from the leg's status once a step did not move it. */
@@ -54,9 +61,9 @@ export type RecordLeg<K extends Leg = Leg, H = unknown> = {
   rewind(handle: H): void
   /**
    * The frame the cursor stands on once its run has `ended`, which replaces the leg's newest frame (`FramesReply`'s
-   * `endFrame`). **A LEG WHOSE CURSOR CAN END WITHOUT A STEP SAYS SO HERE**: a clif trap or broken run counts no step,
-   * so the last step's frame still names the instruction that failed as next, which this frame corrects. The λ and TM
-   * legs, and the rxm and asm legs, which count a fault as a step of its own (`session.rs`'s `RxmLeg::step`,
+   * `endFrame`). **A LEG WHOSE CURSOR CAN END WITHOUT A STEP SAYS SO HERE**: a clif or llvm trap or broken run counts no
+   * step, so the last step's frame still names the instruction that failed as next, which this frame corrects. The λ
+   * and TM legs, and the rxm and asm legs, which count a fault as a step of its own (`session.rs`'s `RxmLeg::step`,
    * `AsmSession.step`), leave it out. **NOT READ AT A FULL STACK, HEAP OR FRAMES CAP**, which ends a leg without a
    * step too: the cursor's state names the instruction the cap refused as next on purpose (`RxmState::next`), so the
    * page makes that end's frame from the newest itself (`replies.ts`'s `AT_A_FULL_CAP`).
@@ -133,6 +140,8 @@ type Books = {
    */
   readonly replies: Reply[]
   newest: number
+  /** Whether the newest frame is inside a setup (`RecordLeg.inside`). */
+  inside: boolean
   head: HeadAt | null
   paused: boolean
   to: number | null
@@ -171,6 +180,7 @@ const idle = (key: LegKey, leg: Leg, gen: number, served: number, budget: number
   charge: 0,
   replies: [],
   newest: -1,
+  inside: false,
   head: null,
   paused: false,
   to: null,
@@ -383,6 +393,7 @@ export class Streams {
     const first = leg.frame(held)
     books.charge = leg.bytes(first)
     books.newest = first.step
+    books.inside = leg.inside?.(first) ?? false
     books.replies.push({ step: first.step, end: books.charge, size: books.charge })
     return { books, first }
   }
@@ -442,7 +453,7 @@ export class Streams {
     if (b.piece === null || b.mode === 'ended') return false
     if (b.filling) return true
     if (b.done === 'capped') return false
-    if (!b.paused && this.#ahead(b) >= b.marks.high) b.paused = true
+    if (!b.paused && !b.inside && this.#ahead(b) >= b.marks.high) b.paused = true
     return !b.paused
   }
 
@@ -531,6 +542,7 @@ export class Streams {
       frames.push(frame)
       b.charge += leg.bytes(frame)
       b.newest = frame.step
+      b.inside = leg.inside?.(frame) ?? false
     }
     if (b.initial) {
       b.initial = false
@@ -540,7 +552,7 @@ export class Streams {
     let done: RecordEnd | null = null
     // A raise takes a turn of the loop, so that a cap no raise lifts cannot hold the worker.
     for (let n = 0; n < RECORD_CHUNK; n += 1) {
-      if (b.filling ? b.charge >= b.budget : b.charge - base >= b.marks.high) break
+      if (b.filling ? b.charge >= b.budget : !b.inside && b.charge - base >= b.marks.high) break
       if (b.to !== null && b.newest >= b.to) break
       if (leg.step(held)) {
         take(leg.frame(held))

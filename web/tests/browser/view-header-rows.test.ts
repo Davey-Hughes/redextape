@@ -191,8 +191,11 @@ describe('the header of a view half as wide as the window', () => {
     beforeAll(async () => {
       retype(view, EXAMPLE)
       await until(() => stateIdle() && stepTextOf('rxm-0') === `step 0 of ${CAP.toLocaleString('en')}+`, 'the run')
-      toEnd('rxm')
+      await until(() => stepTextOf('llvm-0') === 'step 0', 'the llvm run, whose end is past the cap')
+      for (const kind of CAPPED) toEnd(kind)
       await until(() => stepTextOf('rxm-0') === capStopLine(CAP), 'the stop at the step cap')
+      // THE CAP COUNTS THE LOOP'S TURNS THERE, so the step it stops at is not the cap's own number.
+      await until(() => stepTextOf('llvm-0').endsWith(' — stopped at the step cap'), 'the llvm run’s own')
     })
 
     it.each(widths(1280, 1440))('is one row, in %s at %i px', async (style, width) => {

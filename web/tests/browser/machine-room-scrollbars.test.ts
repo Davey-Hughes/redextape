@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { frames, hearLoops } from './harness'
-import { type Counts, loadViews, mount, resize, VIEWS, type View, whole } from './machine-views'
+import { type Counts, LLVM_VIEW, loadViews, mount, resize, VIEWS, type View, whole } from './machine-views'
 
 /**
  * THE VALUES' ROOM UNDER CLASSIC SCROLL BARS, which take their width out of the box they scroll: `SCROLLBAR_FILES` in
@@ -66,5 +66,26 @@ describe.each(VIEWS)('the $kind view’s values under classic scroll bars', (vie
       else if (room < needs - 1) expect(whole(dd), `at ${w} px, value 0, its row ${needs} px in ${room}`).toBe(false)
     }
     expect(barred, 'precondition: widths at which the values panel draws a bar').toBeGreaterThan(0)
+  })
+})
+
+describe('the llvm view’s values under classic scroll bars', () => {
+  /** `MANY` slots of names three long, slot 0 with a word of `digits` digits. */
+  const widest = (digits: number): Counts => ({ ...MANY, words: (i) => (i === 0 ? '1'.repeat(digits) : '1') })
+
+  // 634 PX, BESIDE THE SOURCE IN A WINDOW 1280 PX WIDE.
+  it('stay in two columns beside the bar in the second room, and go to one in the third', async () => {
+    const { host, draw } = mount(LLVM_VIEW, 634, { height: 420 })
+    const tracks = () => getComputedStyle(list(host)).gridTemplateColumns.split(' ').length
+    draw(widest(1))
+    await frames()
+    const b = body(host)
+    expect(b.offsetWidth - b.clientWidth, 'precondition: a bar').toBeGreaterThanOrEqual(10)
+    expect(tracks(), 'the first room').toBe(2)
+    draw(widest(13))
+    expect(tracks(), 'the second').toBe(2)
+    draw(widest(14))
+    expect(tracks(), 'the third').toBe(1)
+    expect(b.scrollWidth, 'the panel scrolls sideways').toBeLessThanOrEqual(b.clientWidth)
   })
 })

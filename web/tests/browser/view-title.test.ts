@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { AsmState } from '../../src/asm-view'
 import { LambdaPane } from '../../src/lambda-pane'
+import { LEG_NAME, LEGS } from '../../src/legs'
 import type { PaneEvents } from '../../src/pane-chrome'
-import { MENU_ORDER, VIEW_KINDS, VIEW_NAME, type ViewKind } from '../../src/panes'
+import { MENU_ORDER, type ViewKind } from '../../src/panes'
 import { createSession, defaultLegKey, PaneSlot, type Session } from '../../src/sessions'
 import type { ClifState, LambdaState, RxmState, TmState } from '../../src/types'
 import { sourceViewHeader, viewHeader } from '../../src/view-header'
@@ -88,7 +89,7 @@ describe('the title-selector', () => {
 
     expect(el.querySelector('h2')?.textContent).toBe('λ')
     expect(viewTitleOf(el)?.dataset.binding).toBe('lambda')
-    expect(offered(el)).toEqual(MENU_ORDER.map((k) => [k, VIEW_NAME[k], k === 'lambda']))
+    expect(offered(el)).toEqual(MENU_ORDER.map((k) => [k, LEG_NAME[k], k === 'lambda']))
     // A DISCLOSURE, NOT A MENU BUTTON: it names the popover it opens and claims no menu, whose arrow keys it has not.
     expect(viewTitleOf(el)?.hasAttribute('aria-haspopup')).toBe(false)
     expect(viewTitleOf(el)?.getAttribute('aria-controls')).toMatch(/^view-title-menu-/)
@@ -134,7 +135,7 @@ describe('the title-selector', () => {
     paint(session, slot, pane)
     paint(session, slot, pane)
     expect(menuOf(el)?.matches(':popover-open')).toBe(true)
-    expect(menuOf(el)?.querySelectorAll('button').length).toBe(VIEW_KINDS.length)
+    expect(menuOf(el)?.querySelectorAll('button').length).toBe(LEGS.length)
     expect(menuOf(el)?.querySelector('button')).toBe(first)
     menuOf(el)?.hidePopover()
   })
@@ -158,7 +159,7 @@ describe('a view narrower than its title', () => {
   }
 
   const headers = (): [string, HTMLElement][] => [
-    ...VIEW_KINDS.map((k): [string, HTMLElement] => [k, viewHeader(k, () => undefined).el]),
+    ...LEGS.map((k): [string, HTMLElement] => [k, viewHeader(k, () => undefined).el]),
     ['source', sourceViewHeader().el],
   ]
 

@@ -28,10 +28,8 @@ export class ListingPanel {
   #focused: ReadonlySet<number> = new Set()
   /** The instruction about to run at the step on display, or `null` for none. */
   #next: number | null = null
-  /** The first instruction of the block following keeps in view, or `null` for none. */
+  /** The instruction following keeps in view, or `null` for none. */
   #follow: number | null = null
-  /** The last instruction of the block from `#follow` that following keeps in view: `#follow` itself, or a later one. */
-  #last: number | null = null
   /** The step on display, or `null` with no step to show. */
   #step: number | null = null
 
@@ -87,7 +85,6 @@ export class ListingPanel {
     this.#focused = new Set()
     this.#next = null
     this.#follow = null
-    this.#last = null
     this.#step = null
     this.#grid.reset()
   }
@@ -119,20 +116,15 @@ export class ListingPanel {
 
   /**
    * Draw the listing at a step: `next` is the instruction about to run there, `step` the step's number, and `follow`
-   * to `last` the block following keeps in view, `next` alone where none is given. **THE ROW FOLLOWED IS NOT ALWAYS
-   * THE ROW MARKED**: once the run has ended nothing runs next, yet the listing must still show where it ended, which
-   * the caller gives as `follow` with `next` `null`. **THE BLOCK IS NAMED, NOT POSITIONAL**: its ends are
-   * `number | null` like `next`, so a call passing them by position could put one in the other's place and compile.
+   * the instruction following keeps in view, `next` where none is given. **THE ROW FOLLOWED IS NOT ALWAYS THE ROW
+   * MARKED**: once the run has ended nothing runs next, yet the listing must still show where it ended, which the
+   * caller gives as `follow` with `next` `null`. **IT IS NAMED, NOT POSITIONAL**: it is `number | null` like `next`, so
+   * a call passing it by position could put one in the other's place and compile.
    */
-  show(
-    next: number | null,
-    step: number | null,
-    block: { follow: number | null; last?: number | null } = { follow: next },
-  ): void {
+  show(next: number | null, step: number | null, { follow }: { follow: number | null } = { follow: next }): void {
     this.#next = next
     this.#step = step
-    this.#follow = block.follow
-    this.#last = block.last === undefined ? block.follow : block.last
+    this.#follow = follow
     this.#grid.draw()
   }
 
@@ -147,7 +139,6 @@ export class ListingPanel {
     return {
       count: this.#rows.length,
       follow: this.#follow === null ? null : (this.#rowOf[this.#follow] ?? null),
-      followLast: this.#last === null ? null : (this.#rowOf[this.#last] ?? null),
       // THE STEP THIS DRAW SHOWS, NOT WHETHER THE FOLLOWED ROW MOVED — `TmPane.#tableRows`'s reason, one leg over:
       // the row above is the instruction the machine is ABOUT to run, and a jump to itself leaves that row
       // unchanged, so a hold keyed on `follow` alone would never release (Plan 7 part 5 spec amendment 21).

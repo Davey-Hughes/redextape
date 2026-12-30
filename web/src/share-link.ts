@@ -6,7 +6,7 @@ import type { LeafId } from './panes'
 import { DEFAULT_SETTINGS, type SETTINGS_IN_FLAGS, settingsInFlags } from './program-store'
 import { knownListing, knownTarget, type Leg } from './protocol'
 import type { AcceptsLine, FlagKind, OldSettings } from './view-flags'
-import { parseWorkspace, serializeWorkspace, viewsOfLeg, type Workspace, without } from './workspace'
+import { parseWorkspace, serializeWorkspace, type ViewLine, viewsOfLeg, type Workspace, without } from './workspace'
 
 /**
  * SHARE LINKS — Plan 7 part 6a spec §5.1 and §5.3: the program, its language and currying, the workspace with each
@@ -83,6 +83,10 @@ type LinkSettings = Omit<OldSettings, 'encoding'> & { readonly encoding: string 
  *
  * **WITHOUT `flags`, ITS SETTINGS ARE WHAT A LINK FROM BEFORE FLAGS RAN ALL ITS VIEWS UNDER.** With it they are the
  * defaults and say nothing: the views' flags are in `workspace`, and a program alone leaves the reader's as they are.
+ *
+ * **WITH `llvmOnRxm`, ITS LLVM VIEWS SHOWED RXM RUNS**, so every step it has for one is an rxm run's: it shows an llvm
+ * view and has no `llvm` position, which a page whose llvm views have runs of their own always gives
+ * (`share-positions.ts`'s `stepsByView`).
  */
 export type OpenedLink =
   | ({
@@ -94,6 +98,7 @@ export type OpenedLink =
       readonly workspace: Workspace
       readonly positions: Positions
       readonly steps?: Steps
+      readonly llvmOnRxm?: true
     } & OldSettings)
   | ({
       readonly kind: 'program'
@@ -307,6 +312,10 @@ function readSettings(
   return { settings, lost }
 }
 
+/** The view of `ws` whose run a link's `positions` has `leg`'s step of (`OpenedLink`'s `llvmOnRxm`). */
+export const firstViewOf = (ws: Workspace, leg: Leg, llvmOnRxm?: boolean): ViewLine | undefined =>
+  viewsOfLeg(ws, leg, ...(llvmOnRxm && leg === 'rxm' ? (['llvm'] as const) : []))[0]
+
 /** What `decodeLink` returns, where nothing throws. */
 async function readLink(
   fragment: string,
@@ -350,10 +359,19 @@ async function readLink(
     return { kind: 'program', ...read, language, ...settings }
   }
   const { workspace, refused } = opened
-  const whole = { kind: 'whole', ...read, language, ...settings, encoding, workspace } as const
+  const llvmOnRxm = positions.llvm === undefined && viewsOfLeg(workspace, 'llvm').length > 0
+  const whole = {
+    kind: 'whole',
+    ...read,
+    language,
+    ...settings,
+    encoding,
+    workspace,
+    ...(llvmOnRxm ? { llvmOnRxm: true as const } : {}),
+  } as const
   if (ranInAnotherMode) return { ...whole, positions: {} }
   const ofRefused = LEGS.filter((leg) => {
-    const [first] = viewsOfLeg(workspace, leg)
+    const first = firstViewOf(workspace, leg, llvmOnRxm)
     return first !== undefined && refused.has(first.leaf)
   })
   const ids = leaves(workspace.tree).map(({ id }) => id)

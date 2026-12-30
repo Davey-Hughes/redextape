@@ -148,8 +148,8 @@ function wiringOverViews(steps?: string[]) {
       id: name,
       kind,
       slot: {
-        key: defaultLegKey(kind === 'llvm' ? 'rxm' : kind),
-        rxmKey: rxmKeyOf(defaultLegKey(kind === 'llvm' ? 'rxm' : kind)),
+        key: defaultLegKey(kind),
+        rxmKey: rxmKeyOf(defaultLegKey(kind)),
       },
       pane: {
         setLink: (rows: readonly number[], scrollTo: boolean) => {

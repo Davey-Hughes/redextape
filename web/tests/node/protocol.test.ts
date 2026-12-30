@@ -1,13 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { type AsmState, DEFAULT_ASM_CONFIG } from '../../src/asm-view'
 import { DEFAULT_RXM_KEY, defaultAsmKey, defaultClifKey, defaultTmKey, LAMBDA_KEY } from '../../src/flag-keys'
-import { LEGS, mapLegs } from '../../src/legs'
+import { EAGER_LEGS, isStepperLeg, LEGS, mapLegs } from '../../src/legs'
 import {
-  ASM_ABSENT,
   asmCompileStatus,
   asmFrameBytes,
   asmListingOnly,
-  CLIF_ABSENT,
   clifCompileStatus,
   clifFrameBytes,
   endOf,
@@ -20,8 +18,12 @@ import {
   type LambdaLeg,
   LEG_FRAME_BYTES,
   type Leg,
+  LLVM_FRAME_BYTES,
+  LLVM_WORD_BYTES,
   lambdaFrameBytes,
   legBudget,
+  llvmCompileStatus,
+  llvmFrameBytes,
   lookahead,
   OWNER_BYTES,
   REDEX_SPAN_BYTES,
@@ -31,10 +33,12 @@ import {
   rxmFrameBytes,
   rxmRecordEnd,
   SPAN_BYTES,
+  STEPPER_ABSENT,
   type TmLeg,
   tmFrameBytes,
 } from '../../src/protocol'
 import type { Classified, ClifState, Decoded, LambdaState, RxmStatus, TmState } from '../../src/types'
+import { llvmFrame } from './llvm-frames'
 import { frameOf } from './rxm-fixtures'
 import { spanBytes } from './span-bytes'
 
@@ -299,6 +303,32 @@ describe('clifFrameBytes', () => {
   })
 })
 
+describe('llvmFrameBytes', () => {
+  const word = { word: '1', tag: 'Value' } as const
+  const full = llvmFrame({
+    temps: [{ name: '%t0', word }],
+    slots: [
+      { name: '%a0', word, written: true },
+      { name: '%r0', word: null, written: false },
+    ],
+    frames: [1, 1, 1],
+    cells: CELLS_AND_BOX.cells,
+    boxes: CELLS_AND_BOX.boxes,
+    result: { shown: [4, 3], len: 2 },
+  })
+
+  it('is the charge LEG_FRAME_BYTES gives an llvm frame', () => {
+    expect(LEG_FRAME_BYTES.llvm).toBe(llvmFrameBytes)
+  })
+
+  it('charges each temporary, each slot, each call-stack entry, both halves of each cell, each box and each result cell', () => {
+    // 1 temporary, 2 slots, 3 entries, 4 cells' 8 halves, 1 box and 2 result cells: 17 words.
+    const empty = FRAME_OVERHEAD_BYTES + LLVM_FRAME_BYTES
+    expect(llvmFrameBytes(llvmFrame())).toBe(empty)
+    expect(llvmFrameBytes(full)).toBe(empty + 17 * LLVM_WORD_BYTES)
+  })
+})
+
 describe('clifCompileStatus', () => {
   const AVAILABLE: RxmStatus = { available: true, reason: '', run: 'Ended', cap: null, total_steps: 4 }
   // A stand-in for the rxm leg's reason, whose words `clifCompileStatus` hands on unread.
@@ -317,6 +347,22 @@ describe('clifCompileStatus', () => {
   it("is unavailable with the rxm leg's reason when the rxm leg declined", () => {
     expect(clifCompileStatus(DECLINED, 'as-built')).toEqual({ available: false, reason: REASON, ...NOTHING_RUN })
     expect(clifCompileStatus(DECLINED, null)).toEqual({ available: false, reason: REASON, ...NOTHING_RUN })
+  })
+})
+
+describe('llvmCompileStatus', () => {
+  it("is the rxm leg's availability and reason, with nothing run", () => {
+    const none = { run: null, cap: null, total_steps: null }
+    expect(llvmCompileStatus({ available: true, reason: '', run: 'Ended', cap: null, total_steps: 4 })).toEqual({
+      available: true,
+      reason: '',
+      ...none,
+    })
+    expect(llvmCompileStatus({ available: false, reason: 'too deep', ...none })).toEqual({
+      available: false,
+      reason: 'too deep',
+      ...none,
+    })
   })
 })
 
@@ -369,7 +415,7 @@ describe('asmFrameBytes and asmCompileStatus', () => {
       reason: 'too deep',
       ...none,
     })
-    expect(ASM_ABSENT).toEqual({
+    expect(STEPPER_ABSENT).toEqual({
       status: { available: false, reason: '', run: null, cap: null, total_steps: null },
       value: null,
     })
@@ -444,8 +490,15 @@ const legs = (l: LambdaLeg, r: RxmLeg, t: TmLeg): ResultLegs => ({
   [LAMBDA_KEY]: l,
   [DEFAULT_RXM_KEY]: r,
   [TM_KEY]: t,
-  [CLIF_KEY]: CLIF_ABSENT,
-  [ASM_KEY]: ASM_ABSENT,
+  [CLIF_KEY]: STEPPER_ABSENT,
+  [ASM_KEY]: STEPPER_ABSENT,
+})
+
+describe('which legs a compile records', () => {
+  it('is λ, rxm and TM: the others have a stepper built once a view shows them', () => {
+    expect(EAGER_LEGS).toEqual(['lambda', 'rxm', 'tm'])
+    expect(LEGS.filter(isStepperLeg)).toEqual(['clif', 'asm', 'llvm'])
+  })
 })
 
 describe('mapLegs', () => {

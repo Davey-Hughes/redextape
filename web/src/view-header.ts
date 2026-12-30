@@ -2,9 +2,10 @@ import { watchIntent } from './clif-intent'
 import { handOff, nearest } from './focus-handoff'
 import { type IconName, icon } from './icons'
 import { type Dir, MOVE_DIRECTIONS, type MoveDirection } from './layout'
+import { LEG_NAME } from './legs'
 import { LANGUAGE_NAME, type LanguageId } from './lsp-protocol'
 import type { PaneChoice, SplitChoices } from './pane-chrome'
-import { splitKinds, titleChoices, VIEW_NAME, type ViewKind } from './panes'
+import { splitKinds, titleChoices, type ViewKind } from './panes'
 
 /**
  * A VIEW'S HEADER — Plan 7 part 2 spec §7. Left to right: the title, which is the selector; the step controls; the
@@ -86,10 +87,10 @@ export function viewHeader(kind: ViewKind, onPick: (kind: ViewKind) => void): Vi
   button.dataset.binding = kind
   const buttonText = document.createElement('span')
   buttonText.className = 'view-title-text'
-  buttonText.textContent = VIEW_NAME[kind]
+  buttonText.textContent = LEG_NAME[kind]
   // THE FULL TITLE IN A `title` TOO, for the pointer user whose narrow view cuts it with an ellipsis (`style.css`'s
   // `.view-title-text`); the text itself stays whole in the document, which is where the name comes from.
-  buttonText.title = VIEW_NAME[kind]
+  buttonText.title = LEG_NAME[kind]
   const caret = icon('disclose')
   caret.classList.add('view-title-caret')
   button.append(buttonText, caret)
@@ -284,7 +285,14 @@ export type DisplayMenu = {
 }
 
 /** A display setting that is on or off, and setting it: "expand all", a CLIF view's "compact". */
-export type DisplayCheck = { readonly on: () => boolean; readonly set: (on: boolean) => void }
+export type DisplayCheck = {
+  readonly on: () => boolean
+  readonly set: (on: boolean) => void
+  /** What the setting does, its tooltip and its description: true with it on and with it off. */
+  readonly hint?: string
+  /** Whether a line parts it from the group above it, whose last choice it would otherwise read as. */
+  readonly apart?: boolean
+}
 
 /**
  * One setting's choices as a radio group: a `radiogroup` named by the setting, a `radio` per choice, and
@@ -479,6 +487,10 @@ function checkItem(
   if (text !== null) text.dataset.reserve = label
   el.setAttribute('aria-label', label)
   el.setAttribute('role', 'checkbox')
+  if (check.hint !== undefined) {
+    el.title = check.hint
+    el.setAttribute('aria-description', check.hint)
+  }
   const sync = (): void => el.setAttribute('aria-checked', String(check.on()))
   sync()
   el.addEventListener('click', () => {
@@ -580,7 +592,7 @@ export function viewMenu(actions: HTMLElement, opts: ViewMenuOptions): ViewMenu 
         }
         for (const k of splitKinds(current)) {
           const same = k === current
-          add(same ? 'another view of this' : VIEW_NAME[k], { kind: k }, (p) => {
+          add(same ? 'another view of this' : LEG_NAME[k], { kind: k }, (p) => {
             if (same) p.dataset.same = ''
             p.dataset.binding = k
           })
@@ -640,7 +652,15 @@ export function viewMenu(actions: HTMLElement, opts: ViewMenuOptions): ViewMenu 
     })
   }
 
-  const displayItems: { readonly el: HTMLElement; readonly visible?: () => boolean }[] = []
+  const line = (): HTMLElement => {
+    const hr = document.createElement('hr')
+    hr.className = 'view-menu-sep'
+    return hr
+  }
+  const sep = line()
+
+  /** The items under the layout's, each with the line over it where it has one (`DisplayCheck.apart`). */
+  const displayItems: { readonly el: HTMLElement; readonly visible?: () => boolean; readonly over?: HTMLElement }[] = []
   const syncs: (() => void)[] = []
   const syncChecked = (): void => {
     for (const s of syncs) s()
@@ -648,11 +668,23 @@ export function viewMenu(actions: HTMLElement, opts: ViewMenuOptions): ViewMenu 
   const addItem = (
     added: { readonly el: HTMLElement; readonly sync: () => void },
     visible?: () => boolean,
+    over?: HTMLElement,
   ): { readonly sync: () => void } => {
     syncs.push(added.sync)
-    displayItems.push({ el: added.el, ...(visible === undefined ? {} : { visible }) })
+    displayItems.push({
+      el: added.el,
+      ...(visible === undefined ? {} : { visible }),
+      ...(over === undefined ? {} : { over }),
+    })
     return added
   }
+  const addCheckItem = (
+    className: string,
+    label: string,
+    check: DisplayCheck,
+    visible?: () => boolean,
+  ): { readonly sync: () => void } =>
+    addItem(checkItem(className, label, check), visible, check.apart === true ? line() : undefined)
   /** Put `group`'s name above its choices, and reserve the room each takes in bold. */
   const dressGroup = (group: HTMLElement, label: string): void => {
     group.className = 'view-menu-group'
@@ -675,7 +707,7 @@ export function viewMenu(actions: HTMLElement, opts: ViewMenuOptions): ViewMenu 
   if (opts.display !== undefined) {
     const display = opts.display
     for (const g of display.groups) addGroupItem(g)
-    addItem(checkItem('expand-all', 'expand all', display.expandAll))
+    addCheckItem('expand-all', 'expand all', display.expandAll)
     const reset = item('reset-folds', 'reset folds')
     reset.addEventListener('click', () => {
       shut()
@@ -727,9 +759,6 @@ export function viewMenu(actions: HTMLElement, opts: ViewMenuOptions): ViewMenu 
     main.hidden = false
   })
 
-  const sep = document.createElement('hr')
-  sep.className = 'view-menu-sep'
-
   let canClose = false
   let tiled = false
 
@@ -738,7 +767,10 @@ export function viewMenu(actions: HTMLElement, opts: ViewMenuOptions): ViewMenu 
     const other: HTMLElement[] = []
     if (fmt !== null && (opts.formats?.() ?? true)) other.push(fmt)
     for (const d of displayItems) {
-      if (d.visible === undefined || d.visible()) other.push(d.el)
+      if (d.visible !== undefined && !d.visible()) continue
+      // NO LINE WITH NOTHING OVER IT but the menu's edge or `sep`, which would be drawn beside it.
+      if (d.over !== undefined && other.length > 0) other.push(d.over)
+      other.push(d.el)
     }
     const wanted: HTMLElement[] =
       layout.length > 0 && other.length > 0 ? [...layout, sep, ...other] : [...layout, ...other]
@@ -812,7 +844,7 @@ export function viewMenu(actions: HTMLElement, opts: ViewMenuOptions): ViewMenu 
       tiled = nextTiled
       sync()
     },
-    addCheck: (className, label, check, visible) => mounted(addItem(checkItem(className, label, check), visible)),
+    addCheck: (className, label, check, visible) => mounted(addCheckItem(className, label, check, visible)),
     addGroup: (g, visible) => mounted(addGroupItem(g, visible)),
     addToggles: (g) => {
       const group = toggleGroup(g)

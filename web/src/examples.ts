@@ -91,7 +91,14 @@ export type Example = {
 export const DEFAULT_ENCODING: ExampleEncoding = 'symbolic'
 
 /** Every leg ends, the same under every encoding. */
-const EVERY_LEG_ENDS: Outcomes = { lambda: 'ended', rxm: 'ended', tm: 'ended', clif: 'ended', asm: 'ended' }
+const EVERY_LEG_ENDS: Outcomes = {
+  lambda: 'ended',
+  rxm: 'ended',
+  tm: 'ended',
+  clif: 'ended',
+  asm: 'ended',
+  llvm: 'ended',
+}
 const underEveryEncoding = (outcomes: Outcomes): Readonly<Record<ExampleEncoding, Outcomes>> => ({
   unary: outcomes,
   binary: outcomes,
@@ -158,13 +165,14 @@ export const EXAMPLES: readonly Example[] = [
     id: 'fact-12',
     language: 'redextape',
     title: 'fact(12)',
-    description: 'a value too wide for unary: rxm, clif and asm end, the TM under all but unary, λ keeps reducing',
+    description:
+      'a value too wide for unary: rxm, clif, asm and llvm end, the TM under all but unary, λ keeps reducing',
     text: fact12,
     value: '479001600',
     outcomes: {
-      unary: { lambda: 'unfinished', rxm: 'ended', tm: 'declined', clif: 'ended', asm: 'ended' },
-      binary: { lambda: 'unfinished', rxm: 'ended', tm: 'ended', clif: 'ended', asm: 'ended' },
-      symbolic: { lambda: 'unfinished', rxm: 'ended', tm: 'ended', clif: 'ended', asm: 'ended' },
+      unary: { lambda: 'unfinished', rxm: 'ended', tm: 'declined', clif: 'ended', asm: 'ended', llvm: 'ended' },
+      binary: { lambda: 'unfinished', rxm: 'ended', tm: 'ended', clif: 'ended', asm: 'ended', llvm: 'ended' },
+      symbolic: { lambda: 'unfinished', rxm: 'ended', tm: 'ended', clif: 'ended', asm: 'ended', llvm: 'ended' },
     },
   },
   {
@@ -189,7 +197,8 @@ export const EXAMPLES: readonly Example[] = [
     id: 'countdown',
     language: 'redextape',
     title: 'countdown(4)',
-    description: 'a for loop that builds a list; every leg ends, and the λ, TM, rxm, clif and asm views mark the list',
+    description:
+      'a for loop that builds a list; every leg ends, and the λ, TM, rxm, clif, llvm and asm views mark the list',
     text: countdown,
     value: '[4, 3, 2, 1]',
     outcomes: underEveryEncoding(EVERY_LEG_ENDS),
@@ -216,10 +225,17 @@ export const EXAMPLES: readonly Example[] = [
     id: 'parse-digits',
     language: 'redextape',
     title: 'parse("42") == 42',
-    description: 'a string of digits read as a number: rxm, the TM, clif and asm end at true, λ keeps reducing',
+    description: 'a string of digits read as a number: rxm, the TM, clif, asm and llvm end at true, λ keeps reducing',
     text: parseDigits,
     value: 'true',
-    outcomes: underEveryEncoding({ lambda: 'unfinished', rxm: 'ended', tm: 'ended', clif: 'ended', asm: 'ended' }),
+    outcomes: underEveryEncoding({
+      lambda: 'unfinished',
+      rxm: 'ended',
+      tm: 'ended',
+      clif: 'ended',
+      asm: 'ended',
+      llvm: 'ended',
+    }),
   },
   {
     id: 'rect-move',
@@ -301,7 +317,7 @@ export const C_EXAMPLES: readonly Example[] = [
   c(
     'parse-digits',
     'parse("42") == 42',
-    'a do loop reads a string of digits as a number: rxm, clif and asm end at true, the TM under all but unary, λ keeps reducing',
+    'a do loop reads a string of digits as a number: rxm, clif, asm and llvm end at true, the TM under all but unary, λ keeps reducing',
     parseDigitsC,
     'true',
     {

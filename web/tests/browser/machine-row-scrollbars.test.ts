@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { frame, frames, hearLoops } from './harness'
-import { arrangement, drawnAs, loadViews, mount, row, VIEWS } from './machine-views'
+import { arrangement, drawnAs, loadViews, MACHINE_VIEWS, mount, row, VIEWS } from './machine-views'
 
 /**
  * A MACHINE VIEW'S ARRANGEMENT UNDER CLASSIC SCROLL BARS, which take their width out of the box they scroll:
@@ -55,7 +55,7 @@ describe('the rxm view under classic scroll bars', () => {
   })
 })
 
-describe.each(VIEWS)('the $kind view under classic scroll bars', (view) => {
+describe.each(MACHINE_VIEWS)('the $kind view under classic scroll bars', (view) => {
   it('settles at once at every width across the threshold where medium scrolls and wide does not', async () => {
     const { host } = mount(view, view.wide + 1)
     await frames()

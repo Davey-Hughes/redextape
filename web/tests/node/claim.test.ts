@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { DEFAULT_ASM_CONFIG } from '../../src/asm-view'
 import { type Claim, claimLive, liveHandle, type Occupant } from '../../src/claim'
 import {
+  DEFAULT_LLVM_KEY,
   DEFAULT_RXM_KEY,
   defaultAsmKey,
   defaultClifKey,
@@ -19,6 +20,7 @@ const KEY_OF: Record<Leg, LegKey> = {
   tm: defaultTmKey('unary', null),
   clif: defaultClifKey('as-built'),
   asm: defaultAsmKey(DEFAULT_ASM_CONFIG),
+  llvm: DEFAULT_LLVM_KEY,
 }
 
 /**

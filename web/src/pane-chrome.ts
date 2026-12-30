@@ -3,7 +3,7 @@ import type { Shares } from './panel-stack'
 import type { ViewKind } from './panes'
 import type { ClifLoad, McTarget } from './protocol'
 import type { ViewMove } from './view-header'
-import type { AsmDisplay, ClifDisplay, LambdaDisplay, Speed, TmDisplay } from './workspace'
+import type { AsmDisplay, ClifDisplay, LambdaDisplay, LlvmDisplay, Speed, TmDisplay } from './workspace'
 
 /** Where the load of one target's asm package stands, and why it failed. */
 export type AsmLoadState = { readonly state: ClifLoad; readonly error: string | null }
@@ -51,6 +51,8 @@ export type PaneEvents = {
   clifDisplay?: (d: ClifDisplay) => void
   /** An asm view's display settings changed — `clifDisplay`'s twin. */
   asmDisplay?: (d: AsmDisplay) => void
+  /** An llvm view's display settings changed — `clifDisplay`'s twin, which changes the frames its buttons rest on too. */
+  llvmDisplay?: (d: LlvmDisplay) => void
   /**
    * The user may be about to need `target`'s asm package: `⋯` opened on an asm view at `target`, or a target choice in
    * it was hovered or focused.
@@ -71,12 +73,8 @@ export type PaneEvents = {
    * for the shown listing again after a load that failed. OPTIONAL for `panel`'s reason.
    */
   clifLoad?: { state(): ClifLoad; retry(): void }
-  /**
-   * The program's LLVM IR module (`llvm-ir.ts`'s `LlvmIr`): where its worker's load stands, `want`, which fetches the
-   * package and asks for the module, and `retry` after a failed load. OPTIONAL for `panel`'s reason: an llvm view
-   * built without it says it is loading.
-   */
-  llvm?: { load(): ClifLoad; want(): void; retry(): void }
+  /** `clifLoad` for the worker's `pkg-llvm` load and an llvm view. */
+  llvmLoad?: { state(): ClifLoad; retry(): void }
   /**
    * Why this view's leg cannot run, as its step bar says it, or `''` while nothing stops it. OPTIONAL for `panel`'s
    * reason.
@@ -85,8 +83,8 @@ export type PaneEvents = {
   /** A state row was clicked. Absent on panes that have no table. */
   linkState?: (stateId: number) => void
   /**
-   * An instruction row in the rxm or CLIF view's listing was clicked, or Enter pressed on it; `pc` is the rxm
-   * instruction it names, `null` for a row that names none.
+   * A row of an rxm, CLIF, asm or llvm view's listing was clicked, or Enter pressed on it; `pc` is the rxm instruction
+   * it names, `null` for a row that names none.
    */
   linkInstr?: (pc: number | null) => void
   /** A token in the λ view was clicked; `node` is the construct its node belongs to. */

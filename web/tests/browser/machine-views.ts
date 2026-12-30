@@ -2,43 +2,54 @@ import { beforeAll, expect, type Mock, vi } from 'vitest'
 import { page } from 'vitest/browser'
 import init, { compile } from '../../../pkg/redextape_wasm.js'
 import initClif, { ClifSession } from '../../../pkg-clif/redextape_clif_wasm.js'
+import initLlvm, { LlvmSession } from '../../../pkg-llvm/redextape_llvm_wasm.js'
 import { ClifPane, type ClifPanels } from '../../src/clif-pane'
 import { DEFAULT_ENCODING, EXAMPLES } from '../../src/examples'
+import { LlvmPane, type LlvmPanels } from '../../src/llvm-pane'
 import type { Shares } from '../../src/panel-stack'
 import { RxmPane, type RxmPanels } from '../../src/rxm-pane'
-import type { ClifAt, ClifListing, ClifState } from '../../src/types'
+import type { ClifAt, ClifListing, ClifState, LlvmProgram } from '../../src/types'
+import { llvmFrame } from '../node/llvm-frames'
 import { FACT3, frameOf, listWord, valueWord } from '../node/rxm-fixtures'
 import { boundary, controlState, frames, inertEvents, panelOf, panelToggle, region } from './harness'
 
 /**
- * THE TWO MACHINE VIEWS, BUILT BY HAND FOR THE BROWSER FILES THAT HOLD THEIR PANELS (the machine panels row design):
- * an rxm view and a CLIF view, each in a host a test sizes itself, drawn with whatever counts the test names, and the
- * readers those files share. One place, so a case about a header and a case about the row measure the same view.
+ * THE MACHINE VIEWS, BUILT BY HAND FOR THE BROWSER FILES THAT HOLD THEIR PANELS (the machine panels row design): an
+ * rxm view, a CLIF view and an llvm view, each in a host a test sizes itself, drawn with whatever counts the test names,
+ * and the readers those files share. One place, so a case about a header and a case about the row measure the same view.
  */
 
 const CONTROLS = controlState(true, 'step 3 of 55')
 
 let clifListing: ClifListing
+let llvmProgram: LlvmProgram
 
 /** `fact.rxt`'s CLIF listing, which `loadViews` loads and the CLIF view draws. */
 export const factClif = (): ClifListing => clifListing
 
+/** `fact.rxt`'s llvm program, which `loadViews` loads and the llvm view draws. */
+export const factLlvm = (): LlvmProgram => llvmProgram
+
 /**
- * Size the page and load what `VIEWS` builds from, before the calling file's first case: the CLIF view's listing is
- * `fact.rxt`'s from a real `ClifSession`. A function and not a hook of this module's own, which would be registered
- * for whichever file imported it first and for no other.
+ * Size the page and load what `MACHINE_VIEWS` builds from, before the calling file's first case: the CLIF view's listing
+ * and the llvm view's program are `fact.rxt`'s from real sessions. A function and not a hook of this module's own, which
+ * would be registered for whichever file imported it first and for no other.
  */
 export function loadViews(): void {
   beforeAll(async () => {
     await page.viewport(1280, 1000)
     await init()
     await initClif()
+    await initLlvm()
     const fact = EXAMPLES.find((e) => e.id === 'fact')?.text ?? ''
     const { session } = compile(fact, DEFAULT_ENCODING) as { session: { clifInput(): unknown; free(): void } | null }
     if (session === null) throw new Error('fact.rxt compiled to no session')
     const clif = new ClifSession(session.clifInput(), 'as-built')
     clifListing = clif.listing() as ClifListing
     clif.free()
+    const llvm = new LlvmSession(session.clifInput())
+    llvmProgram = llvm.program() as LlvmProgram
+    llvm.free()
     session.free()
   })
 }
@@ -65,11 +76,13 @@ export type Counts = {
   readonly saved?: string
   /**
    * The run has ended with this word, and the view is told to mark it: rxm's `next` is `null` and `rr` holds it, and
-   * clif's `next` is `null` and `returned` is the last value drawn, which holds it.
+   * clif's `next` is `null` and `returned` is the last value drawn, which holds it, as llvm's is the last temporary.
    */
   readonly result?: string
-  /** The register the rxm frame's last instruction wrote. */
+  /** The register the rxm frame's last instruction wrote, or the slot or temporary the llvm frame's did. */
   readonly wrote?: string
+  /** How many temporaries the llvm frame has set, reading as values do: beside slots as many as there is room for. */
+  readonly temps?: number
   /**
    * Where the clif frame and each of its call stack's frames stand: the first function's first instruction if not
    * given.
@@ -90,11 +103,11 @@ const heldBy = (c: Counts, i: number) => (i < (c.refs ?? 0) ? listWord('1') : wo
 const cellsOf = (c: Counts) => many(c.lines ?? 0, (i) => ({ cell: i + 1, head: wordOf(c, i), tail: listWord('0') }))
 
 /** The stored panel states either view reads: each takes its own names from it. */
-export type StoredPanels = RxmPanels & ClifPanels
+export type StoredPanels = RxmPanels & ClifPanels & LlvmPanels
 
 export type Mounted = {
   readonly host: HTMLElement
-  readonly pane: RxmPane | ClifPane
+  readonly pane: RxmPane | ClifPane | LlvmPane
   /** Draw a frame whose counts are `c`. */
   draw(c: Counts): void
 }
@@ -102,7 +115,8 @@ export type Mounted = {
 /**
  * Each view, with the thresholds its least widths (the design's §5.1, CLIF's values as the squeezed values design
  * widens them) and the row's gap of 8px (the after-the-try design's G2) give it, wide from `wide` px and medium from
- * `medium`, the name of its first panel, and the parts of the row its values, call stack and heap take, in that order.
+ * `medium`, the name of its first panel, the parts of the row its values, call stack and heap take, in that order, and
+ * the row's share of the view's height, the listing's being 2.
  */
 export const VIEWS = [
   {
@@ -111,6 +125,7 @@ export const VIEWS = [
     wide: 880,
     medium: 584,
     parts: [1, 1, 1],
+    row: 1,
     build(host: HTMLElement, panels: StoredPanels, sizes: Shares, onSizes: (s: Shares) => void): Mounted {
       const pane = new RxmPane(host, inertEvents({ panelSizes: onSizes }), panels, sizes)
       pane.setProgram(FACT3)
@@ -145,6 +160,7 @@ export const VIEWS = [
     wide: 724,
     medium: 480,
     parts: [1, 1, 1],
+    row: 1,
     build(host: HTMLElement, panels: StoredPanels, sizes: Shares, onSizes: (s: Shares) => void): Mounted {
       const pane = new ClifPane(host, inertEvents({ panelSizes: onSizes }), panels, sizes)
       pane.setProgram({ listing: clifListing, level: 'as-built' })
@@ -180,11 +196,64 @@ export const VIEWS = [
 export type View = (typeof VIEWS)[number]
 
 /**
+ * The llvm view, in `VIEWS`' shape: its slots are the values `Counts` names, as `%r0` and on, and over them it has the
+ * room `fact.rxt` gives its temporaries. **NOT ONE OF `VIEWS`**, whose cases hold a result drawn first in the grid.
+ */
+export const LLVM_VIEW = {
+  kind: 'llvm',
+  values: 'values',
+  wide: 724,
+  medium: 480,
+  parts: [1, 1, 1],
+  row: 2,
+  build(host: HTMLElement, panels: StoredPanels, sizes: Shares, onSizes: (s: Shares) => void): Mounted {
+    const pane = new LlvmPane(host, inertEvents({ panelSizes: onSizes }), panels, sizes)
+    pane.setProgram({ program: llvmProgram })
+    const { functions, lines } = llvmProgram.listing
+    // A LINE OF `fact`, not of `$main`: a name long enough that a narrow panel takes the frame onto another line.
+    const from = functions.find((fn) => fn.label !== '$main')?.first_line ?? 0
+    const at = lines.findIndex((l, i) => l.pc !== null && i > from)
+    const draw = (c: Counts) => {
+      const count = c.rows?.values ?? 0
+      const temps = c.temps ?? (count === 0 ? 0 : llvmProgram.temps_room)
+      const ended = c.result
+      const word = (i: number) => (ended !== undefined && i === temps - 1 ? valueWord(ended) : wordOf(c, i))
+      pane.setResult(ended !== undefined)
+      pane.render(
+        llvmFrame({
+          step: 1,
+          at,
+          next: ended === undefined ? at : null,
+          temps: many(temps, (i) => ({ name: `%t${i}`, word: word(i) })),
+          slots: many(count, (i) => ({ name: `%r${i}`, word: heldBy(c, i), written: true })),
+          slots_len: count,
+          wrote: c.wrote ?? null,
+          returned: ended === undefined ? null : `%t${temps - 1}`,
+          depth: c.depth,
+          frames: many(c.rows?.stack ?? 0, () => at),
+          heap_len: c.cells,
+          cells: cellsOf(c),
+          box_len: c.boxes,
+        }),
+        CONTROLS,
+      )
+    }
+    draw({ depth: 1, cells: 1, boxes: 0 })
+    return { host, pane, draw }
+  },
+} as const
+
+/** Every machine view built here, for the cases that hold of each. */
+export const MACHINE_VIEWS = [...VIEWS, LLVM_VIEW] as const
+
+export type MachineView = (typeof MACHINE_VIEWS)[number]
+
+/**
  * A view `width` px wide and `height` tall, built with the stored `panels` and `sizes`, on the page unless `parent`
  * is given, which is where it goes (`null`: nowhere yet). `sizes` in what it answers hears each share the view stores.
  */
 export function mount(
-  view: View,
+  view: MachineView,
   width: number,
   o: { height?: number; panels?: StoredPanels; sizes?: Shares; parent?: HTMLElement | null } = {},
 ): Mounted & { readonly sizes: Mock<(s: Shares) => void> } {
@@ -289,21 +358,33 @@ export const maximise = (host: HTMLElement, name: string) =>
   panelOf(host, name).querySelector('.panel-maximise') as HTMLButtonElement
 
 /**
- * Hold that the body of the panel named `name` is `n` of its rows tall and shows `n` whole, its rows its values' or
- * its frames', each a line, several side by side where the values' grid has room: by their boxes, not their text.
- * The body holds more rows than `n`, so a body that is `n` tall cuts the next at its edge.
+ * Hold that the body of the panel named `name` is `n` of its rows tall and shows `n` whole, its rows its values' or its
+ * frames', each a line, several side by side where the values' grid has room: by their boxes, not their text. The body
+ * holds more rows than `n`, so a body that is `n` tall cuts the next at its edge. **AN LLVM VIEW'S GROUPS TAKE LINES
+ * WITH NO ROW IN THEM TOO**, each one's name and the room its temporaries have not filled, so there the `n` are counted
+ * with the slots scrolled to the body's top, and one row at least is whole in it as it stands.
  */
 export function expectRows(host: HTMLElement, name: string, n: number, when: string): void {
   const body = document.getElementById(panelToggle(host, name).getAttribute('aria-controls') ?? '') as HTMLElement
   const b = body.getBoundingClientRect()
-  const rows = [...body.querySelectorAll<HTMLElement>('.rxm-register, .rxm-frame')].map((r) =>
-    r.getBoundingClientRect(),
-  )
+  const boxes = () =>
+    [...body.querySelectorAll<HTMLElement>('.rxm-register, .rxm-frame')].map((r) => r.getBoundingClientRect())
+  const rows = boxes()
   const lines = (rs: DOMRect[]) => new Set(rs.map((r) => Math.round(r.top))).size
   const row = rows[0]?.height ?? 0
   expect(lines(rows), `precondition: ${when}, the ${name} has more than ${n} rows`).toBeGreaterThan(n)
   expect(row, `precondition: ${when}, a row of the ${name} is drawn`).toBeGreaterThan(0)
   expect(b.height, `${when}: the body of the ${name} is not ${n} rows tall`).toBeCloseTo(n * row, 0)
-  const whole = rows.filter((r) => r.top >= b.top - 0.5 && r.bottom <= b.bottom + 0.5)
-  expect(lines(whole), `${when}: the ${name} does not show ${n} rows whole`).toBe(n)
+  const inSight = (rs: DOMRect[]) => lines(rs.filter((r) => r.top >= b.top - 0.5 && r.bottom <= b.bottom + 0.5))
+  const slot = body.querySelector('.value-top ~ .rxm-register-list > .rxm-register')
+  if (slot === null) {
+    expect(inSight(rows), `${when}: the ${name} does not show ${n} rows whole`).toBe(n)
+    return
+  }
+  expect(inSight(rows), `${when}: the ${name} shows no row whole`).toBeGreaterThan(0)
+  const was = body.scrollTop
+  body.scrollTop += slot.getBoundingClientRect().top - b.top
+  const scrolled = inSight(boxes())
+  body.scrollTop = was
+  expect(scrolled, `${when}: the ${name} does not show ${n} rows whole`).toBe(n)
 }

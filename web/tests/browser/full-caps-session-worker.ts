@@ -7,6 +7,7 @@ import { STEP_CAP } from './capped-steps'
 export type FullCaps = { readonly stack?: number; readonly heap?: number; readonly mem?: number }
 
 // THE PAGE NAMES THE CAPS IN THE WORKER'S `name`, which is set before the module runs, so this setter still comes before
-// the first compile, as in `capped-session-worker.ts`. The clif stepper takes the rxm caps, so both legs stop at them.
+// the first compile, as in `capped-session-worker.ts`. The clif and llvm steppers take the rxm caps, so all three legs
+// stop at them.
 const { stack, heap, mem } = JSON.parse(self.name) as FullCaps
 useCompile((src, language, currying) => compileCoreWithCaps(src, STEP_CAP, stack, heap, mem, language, currying))

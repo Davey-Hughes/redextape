@@ -132,6 +132,9 @@ export const onArm64 = (leaf: string): boolean => noticeOf(leaf) === ASM_COPY.ar
 /** The run of `FIRST_LOAD` at `-O0` and at `-O2`, as an rxm view's step line has it at its start. */
 export const O0 = 'step 0 of 84'
 export const O2 = 'step 0 of 57'
+/** The same two as an llvm view's step line has them, whose run counts lines of its module. */
+export const LLVM_O0 = 'step 0 of 305'
+export const LLVM_O2 = 'step 0 of 222'
 
 /**
  * An ear on the page mounted next, for the case under way. **A CASE THAT HOLDS ITS PAGE'S REPLIES IN A FILE OF SEVERAL
@@ -159,14 +162,19 @@ export async function pressLevel(leaf: string, flag: string): Promise<void> {
   await userEvent.keyboard('{Escape}')
 }
 
-/** What a link made now carries. */
-export async function linkMade() {
+/** The fragment of a link made now. */
+export async function fragmentMade(): Promise<string> {
   shareButton().click()
   await until(() => (shareLinkField()?.value ?? '') !== '', 'the link')
   const { value } = shareLinkField()
   shareMenu().hidePopover()
   shareLinkField().value = ''
-  const link = await decodeLink(value.slice(value.indexOf('#')), [], [], acceptsLine)
+  return value.slice(value.indexOf('#'))
+}
+
+/** What a link made now carries. */
+export async function linkMade() {
+  const link = await decodeLink(await fragmentMade(), [], [], acceptsLine)
   if (link.kind !== 'whole') throw new Error(`the share made a ${link.kind} link`)
   return link
 }

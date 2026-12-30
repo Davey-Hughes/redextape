@@ -119,7 +119,7 @@ it(
       'emulator error frame recorded',
     )
 
-    // Readout omits asm because asmLegResult maps stop.kind === 'error' to ASM_ABSENT.
+    // Readout omits asm because asmLegResult maps stop.kind === 'error' to STEPPER_ABSENT.
     expect(resultsText()).not.toContain('asm')
 
     // Step to the final diagnostic frame and inspect AsmPane's error notice.

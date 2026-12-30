@@ -96,6 +96,7 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
     this.menu.addCheck('asm-bytes', 'machine code bytes', {
       on: () => asmDisplay(this.#display).bytes,
       set: (show) => this.#setDisplay({ bytes: show }),
+      apart: true,
     })
     this.menu.addCheck('asm-focus', 'highlight current construct', {
       on: () => asmDisplay(this.#display).focus,
@@ -155,7 +156,7 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
         open: panels.registers ?? true,
         onToggle: (open) => on.panel?.('registers', open),
       },
-      ASM_VALUE_ROOM,
+      { fixed: ASM_VALUE_ROOM },
     )
 
     const layout = this.mountMachineLayout(host, 'asm', this.#listing.panel, this.#values.panel, panels, sizes, on)

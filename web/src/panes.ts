@@ -15,33 +15,8 @@ export type LeafId = string
  */
 export type PaneKind = 'source' | ViewKind
 
-/**
- * What a view renders: a leg, or `llvm`, which lists the module the LLVM backend builds and draws the rxm leg's frames
- * (the LLVM IR view design §3.1). **A KIND IS NOT ITS LEG**: an `llvm` view binds the rxm leg, so its steps, history
- * and position are rxm's, yet it is no rxm view, and a reader that asks for rxm views must never be handed one.
- */
-export type ViewKind = Leg | 'llvm'
-
-/** The leg a view of kind `K` binds: its own for a leg, rxm for `llvm`. */
-export type LegOf<K extends ViewKind> = K extends 'llvm' ? 'rxm' : K
-
-/**
- * The leg each kind of view binds, `LegOf` as a value. **A MAPPED TYPE**, so a kind with no leg is a type error here.
- */
-export const VIEW_LEG: { readonly [K in ViewKind]: LegOf<K> } = {
-  lambda: 'lambda',
-  rxm: 'rxm',
-  tm: 'tm',
-  clif: 'clif',
-  asm: 'asm',
-  llvm: 'rxm',
-}
-
-/**
- * Every kind of view: `LEGS`' order, then `llvm`. Read off `VIEW_LEG`'s keys, `LEGS`' idiom, so the list cannot lack
- * a kind. The linked legs are listed in this order (`linked-legs.ts`); a view's menus are in `MENU_ORDER`'s.
- */
-export const VIEW_KINDS: readonly ViewKind[] = Object.keys(VIEW_LEG) as ViewKind[]
+/** What a view renders: a leg, the one its slot binds. */
+export type ViewKind = Leg
 
 /**
  * The kinds of view in the order a view's title menu and its split's choices present them (`view-header.ts`): the
@@ -49,26 +24,20 @@ export const VIEW_KINDS: readonly ViewKind[] = Object.keys(VIEW_LEG) as ViewKind
  * header shows them.
  *
  * **READ OFF `HEADER_ORDER` AND NOT WRITTEN OUT**, so a toggle moved in the header moves in the menus too, and a kind
- * left out of the header is a type error there. **NOT `VIEW_KINDS`**: the linked legs are listed in its order, and
+ * left out of the header is a type error there. **NOT `LEGS`**: the linked legs are listed in its order, and
  * moving what a reader is shown must not move them.
  */
 export const MENU_ORDER: readonly ViewKind[] = HEADER_ORDER.filter((k): k is ViewKind => k !== 'source')
-
-/**
- * Each kind of view's name as a user reads it, in its title and its title's menu: its leg's `LEG_NAME`, and for `llvm`
- * the toggle's word, lowercase as `clif` is.
- */
-export const VIEW_NAME: Readonly<Record<ViewKind, string>> = { ...LEG_NAME, llvm: 'llvm' }
 
 /** One item of a view's title menu: a kind, its name, and whether it is the view's own. */
 export type TitleChoice = { readonly kind: ViewKind; readonly name: string; readonly current: boolean }
 
 /**
- * A view of `kind`'s title menu: every kind in `MENU_ORDER`, each by its `VIEW_NAME`, `kind`'s marked current. Every
+ * A view of `kind`'s title menu: every kind in `MENU_ORDER`, each by its `LEG_NAME`, `kind`'s marked current. Every
  * view offers every kind, because the page's one session records every leg.
  */
 export const titleChoices = (kind: ViewKind): readonly TitleChoice[] =>
-  MENU_ORDER.map((k) => ({ kind: k, name: VIEW_NAME[k], current: k === kind }))
+  MENU_ORDER.map((k) => ({ kind: k, name: LEG_NAME[k], current: k === kind }))
 
 /**
  * The kinds a split of a view of `kind` offers: `kind` first, as another view of this, then the rest in `MENU_ORDER`.
@@ -86,7 +55,7 @@ export const LEG_PANELS = {
   tm: ['rules', 'diagram'],
   clif: ['listing', 'values', 'stack', 'heap'],
   asm: ['listing', 'registers', 'stack', 'heap'],
-  llvm: ['listing'],
+  llvm: ['listing', 'values', 'stack', 'heap'],
 } as const satisfies { readonly [K in ViewKind]: readonly string[] }
 
 /**
@@ -111,14 +80,13 @@ export function storedPanels<N extends string>(
  *
  * PARAMETERISED BY THE KIND, so `of('lambda')` yields entries whose `kind` is `'lambda'`, whose `pane` is a
  * `PaneView<LambdaState>` and whose `slot` is a `PaneSlot<'lambda'>` — the property `PaneSlot<K>` exists to protect
- * (its own doc in `sessions.ts`), carried through the collection rather than lost at its boundary. **THE SLOT IS ON
- * THE KIND'S LEG**, so an `llvm` entry holds a `PaneSlot<'rxm'>` and a view of `RxmState` frames.
+ * (its own doc in `sessions.ts`), carried through the collection rather than lost at its boundary.
  */
 export type PaneEntry<K extends ViewKind> = {
   readonly id: LeafId
   readonly kind: K
-  readonly slot: PaneSlot<LegOf<K>>
-  readonly pane: PaneView<LegFrame[LegOf<K>]>
+  readonly slot: PaneSlot<K>
+  readonly pane: PaneView<LegFrame[K]>
   readonly host: HTMLElement
 }
 
@@ -176,8 +144,7 @@ export class PaneCollection {
   }
 
   /**
-   * Every view of `kind`, in insertion order. **BY THE ENTRY'S KIND, NOT ITS SLOT'S LEG**: an `llvm` view binds the
-   * rxm leg, and a reader of `of('rxm')` takes each entry as an rxm view, its pane an `RxmPane`.
+   * Every view of `kind`, in insertion order.
    */
   of<K extends ViewKind>(kind: K): PaneEntry<K>[] {
     const out: PaneEntry<K>[] = []

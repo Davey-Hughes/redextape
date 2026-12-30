@@ -33,4 +33,3 @@ redextape-clif = { path = "../redextape-clif" }
 # The default features add the JIT, whose ends the stepper's are compared with.
 redextape-native = { path = "../redextape-native" }
 redextape-test-support = { path = "../redextape-test-support" }
-serde_json = "1"

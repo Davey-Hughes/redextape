@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { LEGS } from '../../src/legs'
 import { CURRYING_MODES, LANGUAGE_IDS } from '../../src/lsp-protocol'
-import { VIEW_KINDS } from '../../src/panes'
 import {
   forgetCopies,
   PROGRAM_VERSION,
@@ -261,8 +261,7 @@ describe('a program beside flags', () => {
     const back = read(serializeProgramBesideFlags({ text, language: 'redextape_ml', currying: 'all-at-once' }))
     if (back === null) throw new Error('the written program was refused')
     expect(back).toMatchObject({ text, language: 'redextape_ml', currying: 'all-at-once' })
-    for (const kind of VIEW_KINDS.filter(isFlagKind))
-      expect(lineFromSettings(kind, back), kind).toBe(DEFAULT_LINE[kind])
+    for (const kind of LEGS.filter(isFlagKind)) expect(lineFromSettings(kind, back), kind).toBe(DEFAULT_LINE[kind])
   })
 
   it('is told from an old one, whose encoding is its own', () => {

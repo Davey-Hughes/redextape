@@ -1,5 +1,6 @@
 import { type LegKey, legOfKey } from './flag-keys'
 import { counted, n } from './format'
+import { isStepperLeg } from './legs'
 import type { LambdaLeg, Leg, LegResult, ResultLegs, RxmLeg, TmLeg } from './protocol'
 import type { ProgramResult } from './readout'
 import type { Diagnostic, RunStatus, RxmCap } from './types'
@@ -127,7 +128,7 @@ function machineRows(a: RxmLeg, compiled: number | null): Row[] {
 }
 
 /**
- * A clif or asm leg's rows, as the rxm leg's. **NONE WHILE IT HAS NO STEPPER** (`CLIF_ABSENT`, `ASM_ABSENT`), not a
+ * A stepper leg's rows, as the rxm leg's. **NONE WHILE IT HAS NO STEPPER** (`protocol.ts`'s `STEPPER_ABSENT`), not a
  * *declined* row: a leg not built, or built for arm64, has not been refused, and one whose build fails says why in its
  * view, which is the one place a reader asked for it.
  */
@@ -141,6 +142,7 @@ const ROWS: { readonly [K in Leg]: (part: LegResult[K], rxmCompiled: number | nu
   tm: tmRows,
   clif: stepperRows,
   asm: stepperRows,
+  llvm: stepperRows,
 }
 
 /**
@@ -151,12 +153,11 @@ export function partOf(r: ProgramResult | null, key: LegKey): LegResult[Leg] | u
   return r?.kind === 'result' ? r.legs[key] : undefined
 }
 
-/** Whether `r` says something of `key`'s run, by what is `held` of it or its own part: clif's and asm's once counted. */
+/** Whether `r` says something of `key`'s run, by what is `held` of it or its own part: a stepper leg's once counted. */
 export function isCounted(r: ProgramResult | null, key: LegKey): boolean {
   const part = (r?.kind === 'result' ? r.held?.[key] : undefined) ?? partOf(r, key)
   if (part === undefined) return false
-  const kind = legOfKey(key)
-  return (kind !== 'clif' && kind !== 'asm') || part.status.available
+  return !isStepperLeg(legOfKey(key)) || part.status.available
 }
 
 /** `r` with no part for `key`'s run: its stepper is gone, and the readout has rows for a run only while it has one. */

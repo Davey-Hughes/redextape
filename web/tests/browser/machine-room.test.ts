@@ -1,22 +1,39 @@
 import { describe, expect, it } from 'vitest'
 import type { ClifPane } from '../../src/clif-pane'
 import { pcColumn } from '../../src/clif-view'
+import type { LlvmPane } from '../../src/llvm-pane'
 import { type HeapView, heapPanel } from '../../src/machine-panels'
 import type { RxmPane } from '../../src/rxm-pane'
 import type { ClifAt } from '../../src/types'
+import { llvmFrame } from '../node/llvm-frames'
 import { FACT3 } from '../node/rxm-fixtures'
 import { controlState, frames, hearLoops } from './harness'
-import { arrangement, type Counts, factClif, loadViews, mount, resize, VIEWS, type View, whole } from './machine-views'
+import {
+  arrangement,
+  type Counts,
+  factClif,
+  factLlvm,
+  LLVM_VIEW,
+  loadViews,
+  MACHINE_VIEWS,
+  type MachineView,
+  type Mounted,
+  mount,
+  resize,
+  VIEWS,
+  type View,
+  whole,
+} from './machine-views'
 
 /**
- * THE ROOM THE MACHINE PANELS KEEP (the squeezed values design), in an rxm view and a clif view built by hand. Each
+ * THE ROOM THE MACHINE PANELS KEEP (the squeezed values design), in an rxm, a clif and an llvm view built by hand. Each
  * track of the rxm registers is at least as wide as the widest row the run has drawn since the view was told of its
- * program, and each of the clif values as wide as a 20-digit word's row from the first step, so a value reads whole
- * wherever the panel is as wide as its row, and is cut, with the tooltip `cut-text.ts` gives it, only where the panel
- * is narrower. A frame or a heap line too long for its panel goes on below, indented, and a heap line keeps the lines
- * its longest text took, as a clif frame keeps its pc as wide as the listing's widest. The room only grows: a step back
- * to shorter texts or a frame of none moves nothing, and only a new program or listing forgets it.
- * `result-app.test.ts` holds fact(12)'s `rr` in the app.
+ * program, each of the llvm values as wide as the least of a few rooms that holds it, and each of the clif values as
+ * wide as a 20-digit word's row from the first step, so a value reads whole wherever the panel is as wide as its row,
+ * and is cut, with the tooltip `cut-text.ts` gives it, only where the panel is narrower. A frame or a heap line too
+ * long for its panel goes on below, indented, and a heap line keeps the lines its longest text took, as a clif frame
+ * keeps its pc as wide as the listing's widest. The room only grows: a step back to shorter texts or a frame of none
+ * moves nothing, and only a new program or listing forgets it. `result-app.test.ts` holds fact(12)'s `rr` in the app.
  */
 
 loadViews()
@@ -104,8 +121,9 @@ async function widthWhereRoomMoves(view: View, from: number, by: number): Promis
 }
 
 /** Tell the view of its program again, as a recompile does, which forgets the room. */
-function forget(view: View, pane: RxmPane | ClifPane): void {
+function forget(view: MachineView, pane: Mounted['pane']): void {
   if (view.kind === 'rxm') (pane as RxmPane).setProgram(FACT3)
+  else if (view.kind === 'llvm') (pane as LlvmPane).setProgram({ program: factLlvm() })
   else (pane as ClifPane).setProgram({ listing: factClif(), level: 'as-built' })
 }
 
@@ -289,7 +307,7 @@ const named = (refs: number): Counts => ({
  * none does. Each width mounts a view of its own and draws the line none names and then the one four do, as the case
  * does, so the width found does not rest on `forget`, which the case holds.
  */
-async function widthWhereNamesWrap(view: View, from: number, by: number): Promise<number> {
+async function widthWhereNamesWrap(view: MachineView, from: number, by: number): Promise<number> {
   for (let w = from; w < view.wide + 300; w += by) {
     const { host, draw } = mount(view, w)
     try {
@@ -305,7 +323,7 @@ async function widthWhereNamesWrap(view: View, from: number, by: number): Promis
   throw new Error('precondition: no width at which the names take the heap line onto another line')
 }
 
-describe.each(VIEWS)('the lines of the $kind view’s call stack and heap', (view) => {
+describe.each(MACHINE_VIEWS)('the lines of the $kind view’s call stack and heap', (view) => {
   it('go on below where the panel is too narrow, indented, with nothing cut', async () => {
     const { host, draw } = mount(view, LINES)
     draw({ depth: 2, cells: 1, boxes: 0, rows: { stack: 2, values: 0 }, lines: 1, words: () => LONG, saved: LONG })
@@ -392,6 +410,110 @@ describe("the clif view's call stack", () => {
       draw(at(long))
       expect(pc().textContent, 'precondition: the longer label').toBe(longLabel)
       expect(boxes(), `at ${w} px, each frame's top and height`).toEqual(was)
+    }
+    expect(wrapped, 'precondition: some width at which the frame goes on below').toBe(true)
+  })
+})
+
+describe("the room of the llvm view's values", () => {
+  /** `SHORT` as an llvm frame early in an instruction, and later in it, more temporaries set. */
+  const EARLY: Counts = { ...SHORT, temps: 1 }
+  const LATE: Counts = { ...SHORT, temps: 3 }
+  /** Both groups' words the longest there is. */
+  const LONGEST: Counts = { ...LATE, words: () => LONG }
+
+  it('moves no slot for a temporary set over them, grows for a longer word, which is whole, and stays until a new program', async () => {
+    let moves = 0
+    let beside = 0
+    for (let w = 100; w <= LLVM_VIEW.wide + 700; w += 20) {
+      const { host, pane, draw } = mount(LLVM_VIEW, w)
+      await frames()
+      draw(EARLY)
+      const slots = () => Object.fromEntries(Object.entries(places(host)).filter(([name]) => name.startsWith('%r')))
+      const at = slots()
+      expect(Object.keys(at), 'precondition: the slots drawn').toHaveLength(12)
+      draw(LATE)
+      expect(rows(host).length, 'precondition: temporaries over the slots').toBe(15)
+      expect(slots(), `at ${w} px`).toEqual(at)
+      draw(LONGEST)
+      const grown = slots()
+      if (JSON.stringify(grown) !== JSON.stringify(at)) moves += 1
+      const words = rows(host).map((r) => r.querySelector('dd') as HTMLElement)
+      expect(words.map((dd) => dd.textContent)).toEqual(Array(15).fill(LONG))
+      // A PANEL NARROWER THAN THE ROW HAS ONE TRACK AS WIDE AS ITSELF, and cuts the word; any other has it whole.
+      if (tracks(host) > 1) {
+        beside += 1
+        expect(words.every(whole), `at ${w} px, every word whole`).toBe(true)
+      }
+      draw(EARLY)
+      expect(slots(), `at ${w} px, a step back`).toEqual(grown)
+      pane.render(null, controlState(true, 'step 0 of 55'))
+      draw(EARLY)
+      expect(slots(), `at ${w} px, after a frame of none`).toEqual(grown)
+      forget(LLVM_VIEW, pane)
+      draw(EARLY)
+      expect(slots(), `at ${w} px, a new program`).toEqual(at)
+      host.remove()
+    }
+    expect(moves, 'precondition: widths at which the longer words move the slots').toBeGreaterThan(0)
+    expect(beside, 'precondition: widths at which slots with the longest words stand side by side').toBeGreaterThan(0)
+  })
+})
+
+describe.each(VIEWS)('the $kind view’s values', (view) => {
+  it('are one list with no name over it, each word starting a gap after its name’s column', async () => {
+    const { host, draw } = mount(view, view.wide)
+    draw(ONE_NINE)
+    await frames()
+    expect([...body(host).children].map((el) => el.tagName)).toEqual(['DL'])
+    expect(body(host).querySelector('.value-group-label, .value-mark')).toBeNull()
+    for (const r of rows(host)) {
+      const [name, dd] = [r.querySelector('dt'), r.querySelector('dd')] as [HTMLElement, HTMLElement]
+      const gap = (lineStarts(dd)[0] ?? 0) - name.getBoundingClientRect().right
+      expect(gap, r.textContent ?? '').toBeCloseTo(chIn(dd, 1), 0)
+    }
+  })
+})
+
+describe("the llvm view's call stack", () => {
+  it('moves no line at a step that moves its frames to a pc label of another width, or to a line of none', async () => {
+    const { functions, lines } = factLlvm().listing
+    // THE LINES OF ONE FUNCTION, so its name is the same at each and only the label after it changes.
+    const [short, long] = functions.flatMap((f, i) => {
+      const pcs = lines.slice(f.first_line, functions[i + 1]?.first_line).flatMap((l) => l.pc ?? [])
+      const [least, most] = [Math.min(...pcs), Math.max(...pcs)]
+      return pcColumn(least).length < pcColumn(most).length ? [least, most] : []
+    }) as [number, number]
+    const longAt = lines.findIndex((l) => l.pc === long)
+    const lineOf = (pc: number | null) => lines.findLastIndex((l, i) => l.pc === pc && i <= longAt)
+    const { host, pane } = mount(LLVM_VIEW, LINES)
+    const at = (pc: number | null) =>
+      (pane as LlvmPane).render(
+        llvmFrame({ at: lineOf(pc), next: lineOf(pc), depth: 2, frames: [lineOf(pc), lineOf(short)] }),
+        controlState(true, 'step 3 of 55'),
+      )
+    const callee = () => stackFrames()[0]?.querySelector('.rxm-callee')?.textContent
+    const stackFrames = () => [...host.querySelectorAll<HTMLElement>('.rxm-frame')]
+    const boxes = () =>
+      stackFrames().map((f) => {
+        const b = f.getBoundingClientRect()
+        return `${Math.round(b.top)}+${Math.round(b.height)}`
+      })
+    let wrapped = false
+    for (let w = 60; w <= 400; w += 4) {
+      await resize(host, w)
+      at(long)
+      const name = callee()
+      expect(stackFrames()[0]?.querySelector('.rxm-ret')?.textContent, 'precondition: the longest label').toBe(
+        pcColumn(long),
+      )
+      const was = boxes()
+      if (lineStarts(stackFrames()[0] as HTMLElement).length > 1) wrapped = true
+      for (const pc of [short, null]) {
+        at(pc)
+        expect(callee(), 'precondition: the same function').toBe(name)
+        expect(boxes(), `at ${w} px, pc ${pc}: each frame's top and height`).toEqual(was)
+      }
     }
     expect(wrapped, 'precondition: some width at which the frame goes on below').toBe(true)
   })

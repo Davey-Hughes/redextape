@@ -215,6 +215,158 @@ describe('History', () => {
     expect(ring.stepOwed).toBe(false)
   })
 
+  /** Steps 3 to 6 are a setup, whose first instruction, step 2, is a stop. */
+  describe('over frames that are not stops', () => {
+    const over = (step: number): boolean => step < 3 || step > 6
+    const at = (ring: History<number>) => ({ step: ring.currentStep, owed: ring.stepOwed })
+    /** `roomy(frames)` with its head on `step`. */
+    const on = (step: number, frames: number): History<number> => {
+      const ring = roomy(frames)
+      ring.seek(step)
+      return ring
+    }
+
+    it('▶ and ◀ go to the next stop and the one before', () => {
+      const ring = on(1, 9)
+      const steps: number[] = []
+      while (ring.forward(over)) steps.push(ring.currentStep)
+      expect(steps).toEqual([2, 7, 8])
+      steps.length = 0
+      while (ring.back(over)) steps.push(ring.currentStep)
+      expect(steps).toEqual([7, 2, 1, 0])
+    })
+
+    it('from inside a setup, ▶ goes to its end and ◀ to its start', () => {
+      const ring = on(4, 9)
+      ring.forward(over)
+      expect(ring.currentStep).toBe(7)
+      ring.seek(4)
+      ring.back(over)
+      expect(ring.currentStep).toBe(2)
+    })
+
+    it('every frame is a stop where none is said', () => {
+      const ring = on(3, 9)
+      ring.forward()
+      expect(ring.currentStep).toBe(4)
+      ring.back()
+      expect(ring.currentStep).toBe(3)
+    })
+
+    it('▶ with no stop recorded ahead moves nothing, so that the head never enters the setup', () => {
+      const ring = on(2, 6)
+      expect([ring.forward(over), ring.hasNext(over), ring.hasNext()]).toEqual([false, false, true])
+      expect(ring.currentStep).toBe(2)
+      ring.push(6, 1)
+      expect(ring.hasNext(over)).toBe(false)
+      ring.push(7, 1)
+      expect(ring.hasNext(over)).toBe(true)
+    })
+
+    it('◀ stops at the oldest frame kept though it is inside a setup, and goes no further', () => {
+      const ring = new History<number>(5)
+      ring.follow(true)
+      for (let step = 0; step < 10; step++) ring.push(step, 1)
+      expect(ring.oldestStep, 'precondition: inside the setup').toBe(4)
+      ring.seek(3)
+      expect(ring.currentStep, 'precondition: the first stop after it').toBe(7)
+      expect(ring.back(over)).toBe(true)
+      expect(ring.currentStep).toBe(4)
+      expect(ring.back(over)).toBe(false)
+    })
+
+    it('a step owed is kept, over pushes and chunks, until a stop comes', () => {
+      const ring = on(2, 3)
+      ring.awaitStep(over)
+      for (const step of [3, 4]) ring.push(step, 1)
+      expect(at(ring), 'after the first chunk').toEqual({ step: 2, owed: true })
+      for (const step of [5, 6]) ring.push(step, 1)
+      expect(at(ring), 'after the second').toEqual({ step: 2, owed: true })
+      for (const step of [7, 8]) ring.push(step, 1)
+      expect(at(ring), 'after the third').toEqual({ step: 7, owed: false })
+    })
+
+    it('is paid by a frame put in the newest one’s place, as a run that ends inside a setup does', () => {
+      const ring = new History<{ step: number; next: number | null }>(1_000)
+      const stops = ({ step, next }: { step: number; next: number | null }): boolean => over(step) || next === null
+      for (let step = 0; step < 5; step++) ring.push({ step, next: step }, 1)
+      ring.seek(2)
+      ring.awaitStep(stops)
+      ring.replaceNewest({ step: 4, next: 4 }, 1)
+      expect([ring.currentStep, ring.stepOwed], 'one that is no stop').toEqual([2, true])
+      ring.replaceNewest({ step: 4, next: null }, 1)
+      expect([ring.currentStep, ring.stepOwed]).toEqual([4, false])
+    })
+
+    it('is not owed where a stop is recorded ahead already', () => {
+      const ring = on(2, 9)
+      ring.awaitStep(over)
+      expect(ring.stepOwed).toBe(false)
+    })
+
+    it('is dropped by an ask whose own stop is recorded ahead already', () => {
+      const ring = on(2, 5)
+      ring.awaitStep(over)
+      ring.awaitStep()
+      expect(ring.stepOwed).toBe(false)
+    })
+
+    it('is not owed on an empty ring, whose first frame is the one the head opens on', () => {
+      const ring = new History<number>(1_000)
+      ring.awaitStep()
+      expect(ring.stepOwed).toBe(false)
+      ring.push(0, 1)
+      ring.push(1, 1)
+      expect(ring.currentStep).toBe(0)
+    })
+
+    it('goes by the last press: a step taken pays it, and one owed again by other stops takes its place', () => {
+      const ring = on(2, 5)
+      ring.awaitStep(over)
+      expect(ring.forward(), 'pressed where every frame is a stop').toBe(true)
+      expect(at(ring)).toEqual({ step: 3, owed: false })
+      ring.seek(4)
+      ring.awaitStep(over)
+      ring.awaitStep()
+      ring.push(5, 1)
+      expect(at(ring)).toEqual({ step: 5, owed: false })
+    })
+
+    it('goes by what the stops are when a frame comes, to the first of them past the head', () => {
+      let all = false
+      const ring = on(2, 3)
+      ring.awaitStep((step) => all || over(step))
+      ring.push(3, 1)
+      all = true
+      ring.push(4, 1)
+      expect(at(ring)).toEqual({ step: 3, owed: false })
+    })
+
+    it.each([
+      ['◀', (ring: History<number>) => ring.back(over)],
+      ['a seek', (ring: History<number>) => ring.seek(2)],
+      ['↺', (ring: History<number>) => ring.toStart()],
+      ['a recompile', (ring: History<number>) => ring.clear()],
+      ['⏭ stopped', (ring: History<number>) => ring.follow(false)],
+    ])('is dropped inside a setup by %s', (_, op) => {
+      const ring = on(2, 5)
+      ring.awaitStep(over)
+      op(ring)
+      expect(ring.stepOwed).toBe(false)
+    })
+
+    it('⏭ goes to the newest stop, and not back to one behind the head', () => {
+      const ring = on(0, 6)
+      ring.toNewest(over)
+      expect(ring.currentStep).toBe(2)
+      ring.seek(4)
+      ring.toNewest(over)
+      expect(ring.currentStep).toBe(4)
+      ring.toNewest()
+      expect(ring.currentStep).toBe(5)
+    })
+  })
+
   it('stays on step 0 after toStart, even on a ring of one frame, as frames arrive', () => {
     h.push('a', 10)
     h.toStart()

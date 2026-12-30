@@ -472,8 +472,8 @@ type RingRead = {
 
 /**
  * **(j) WHAT THE PAGE'S RUNS HOLD, FIVE AGAINST EIGHT**: the heap that `HISTORY_TOTAL_BYTES` is to bound, for the largest
- * example and for a program that fills every ring. Today's page wants five runs at most, so `view-legs.ts` is given the
- * wants here, each of a key of its own, with no view on the page: it splits the budget, names it to a real worker and
+ * example and for a program that fills every ring. A page's wants depend on its views, so `view-legs.ts` is given them
+ * here, each of a key of its own, with no view on the page: it splits the budget, names it to a real worker and
  * sets each ring's, as for a page that wants them. **ONCE FOR EACH ENCODING OF THE PAGE'S TM**: the site opens on the
  * symbolic one, whose frames hold another share of their charge than a character machine's.
  */
@@ -512,7 +512,6 @@ describe('the heap the runs hold together', () => {
       session,
       wants: () => wants,
       shown: () => [],
-      llvm: { shown: () => null, answer: () => null, want: () => undefined, unask: () => undefined },
       links: () => replies.said.index,
       linkSteps: () => ({ keep: () => undefined, take: () => undefined }),
       play: () => undefined,
@@ -682,7 +681,7 @@ describe('the heap the runs hold together', () => {
 
   /**
    * **(k) WHAT IS BESIDE THE RINGS, BY WHAT HOLDS IT**: the heap that no history budget reaches, which comes almost all
-   * with a TM of characters. A page's five runs are recorded as in (j), and what the page keeps for them is let go one
+   * with a TM of characters. Five runs are recorded as in (j), and what the page keeps for them is let go one
    * thing after another, so each figure is what the heap gave back and no estimate of a type's size.
    */
   it.each([ENCODING, 'unary', SYMBOLIC])(

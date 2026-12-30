@@ -161,6 +161,36 @@ const ONE_LONG: Counts = {
   regs: ['rr', 'a0'],
 }
 
+it.each([
+  { scale: 1, past: 1 / 64, reads: '' },
+  { scale: 1, past: 1 / 32, reads: '1' },
+  { scale: 1, past: 1 / 16, reads: '1' },
+  // THE ALLOWANCE IS A LENGTH ON THE SCREEN: the same px past is a cut where the window is scaled up, and rounding
+  // where it is scaled down.
+  { scale: 2, past: 1 / 128, reads: '' },
+  { scale: 2, past: 1 / 64, reads: '1' },
+  { scale: 0.5, past: 1 / 32, reads: '' },
+  { scale: 0.5, past: 1 / 16, reads: '1' },
+])('at a scale of $scale, a text $past px past its box has the tooltip $reads', async ({ scale, past, reads }) => {
+  const { host, draw } = mount(VIEWS[0], VALUE_CUT)
+  draw(ONE_LONG)
+  await frames()
+  const v = value(host, VIEWS[0], 1)
+  const box = v.getBoundingClientRect()
+  const text = vi
+    .spyOn(Range.prototype, 'getBoundingClientRect')
+    .mockReturnValue(new DOMRect(box.left, box.top, box.width + past, box.height))
+  vi.stubGlobal('devicePixelRatio', scale)
+  try {
+    expect(pastEnd(v), 'precondition').toBeCloseTo(past, 5)
+    v.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))
+  } finally {
+    vi.unstubAllGlobals()
+    text.mockRestore()
+  }
+  expect(v.title).toBe(reads)
+})
+
 describe.each(VIEWS)('in the $kind view', (view) => {
   /** Value 0's whole text: its word, and in clif the registers it names. */
   const longText = view.kind === 'rxm' ? '18446744073709551615' : '18446744073709551615 rr, a0'
@@ -457,14 +487,14 @@ describe('in the llvm listing', () => {
     const host = document.createElement('section')
     host.className = 'pane'
     host.dataset.kind = 'llvm'
-    host.style.height = '600px'
+    host.style.height = '900px'
     host.style.width = '160px'
     document.body.append(host)
     const ir: LlvmListing = {
       functions: [{ name: '"$main"', label: '$main', first_line: 0 }],
       lines: LLVM_LINES.map((text) => ({ text, pc: null })),
     }
-    new LlvmPane(host, inertEvents()).setAnswer({ ir })
+    new LlvmPane(host, inertEvents()).setProgram({ program: { listing: ir, setups: [], temps_room: 0 } })
     await frames()
     // THE LINES TOO LONG FOR THE VIEW, which each case checks first: a short one, such as `prologue:`, may fit.
     for (const text of LLVM_LINES.filter((t) => t.length > 24)) {

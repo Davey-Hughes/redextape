@@ -61,7 +61,7 @@ function lookOf(leaf: string): Look {
       .map(controlName)
       .join(', '),
     'the step line': stepTextOf(leaf),
-    'the words for a listing to come': shown('.clif-notice, .asm-notice, .llvm-notice, .llvm-held-note')
+    'the words for a listing to come': shown('.clif-notice, .asm-notice')
       .map((el) => el.textContent)
       .join(' | '),
     'the listing’s rows': listing?.getAttribute('aria-rowcount') ?? 'none',
@@ -158,7 +158,8 @@ async function hold(ear: Ear, leaves: readonly string[], name: string, change: C
       await until(() => ear.kept().some(first), 'the first steps of the run asked for')
       await ear.release(first)
       await frames()
-      expect(settle().fired, 'precondition: the view waited for more').toBeGreaterThan(0)
+      expect(look(leaves), 'the view with its new run part recorded, before the wait is over').toEqual(before)
+      expect(settle().fired, 'precondition: a wait was on').toBeGreaterThan(0)
       await frames()
     }
     stop = pace(ear, change.gap ?? GAP_MS, () => readAt.push(watch.seen.length))
@@ -209,7 +210,6 @@ const recorded = (heard: readonly Heard[], run: LegKey): boolean => {
 const TO_ARM64 = {
   'asm-0: the buttons that are off': /^back to step 0, one step back, one step forward, to the end, play$/,
 }
-const written = (heard: readonly Heard[]): boolean => repliesOf(heard, 'llvm').length > 0
 const listed = (heard: readonly Heard[]): boolean => repliesOf(heard, 'asm-listing').length > 0
 
 /** A step line at the start of a run whose length is known. */
@@ -221,9 +221,7 @@ const AT_START = /^step 0 of [\d,]+$/
 async function atRest(ear: Ear, from: number, kind: FlagKind, leaves: readonly string[]): Promise<void> {
   const parsed = parseLine(kind, DEFAULT_LINE[kind])
   if (!parsed.ok) throw new Error('a default line is refused')
-  const run = kind === 'llvm' ? parsed.rxm_key : parsed.key
-  await hearing(ear, () => recorded(ear.heard.slice(from), run), 'precondition: the run')
-  if (kind === 'llvm') await until(() => written(ear.heard.slice(from)), 'precondition: the IR')
+  await hearing(ear, () => recorded(ear.heard.slice(from), parsed.key), 'precondition: the run')
   await ear.caughtUp()
   await until(
     () => steps(...leaves).every((s) => /^step 0 of [\d,]+\+?$/.test(s)),
@@ -261,7 +259,7 @@ const CHANGES: Readonly<Record<FlagKind, readonly (readonly [string, Change])[]>
       { press: () => enterWidth('32', { leaf: 'tm-0', wait: false }), over: recorded, gap: TM_GAP_MS },
     ],
   ],
-  llvm: [['-O2 pressed', { press: () => pressLevel('llvm-0', '-O2'), over: written }]],
+  llvm: [['-O2 pressed', { press: () => pressLevel('llvm-0', '-O2'), over: recorded }]],
   clif: [
     ['optimized pressed', { press: () => chooseListing('optimized', { leaf: 'clif-0', wait: false }), over: recorded }],
     ['-O2 pressed', { press: () => pressLevel('clif-0', '-O2'), over: recorded }],
@@ -313,7 +311,7 @@ describe.each(KINDS)('a change of the flags of a view of %s', (kind) => {
  * end. A TM and an rxm view have the run's length from the start.
  */
 describe('a run that takes its view part recorded', () => {
-  /** A clif or asm run's length is not known until its recording ends, and its line goes without it till then. */
+  /** A clif, asm or llvm run's length is not known until its recording ends, and its line goes without it till then. */
   const NO_LENGTH = { 'the step line': /^step 0$/ }
   const LOOP_200 = LOOP_SHORT.replace('600', '200')
   it.each([
@@ -329,6 +327,7 @@ describe('a run that takes its view part recorded', () => {
       AT_START,
       NO_LENGTH,
     ],
+    ['llvm', 'of a long loop', LOOP_200, () => pressLevel('llvm-0', '-O2'), AT_START, NO_LENGTH],
   ] as const)(
     'in a view of %s, %s',
     async (kind, _, program, press, line, third) => {

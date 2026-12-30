@@ -4,10 +4,8 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { compile, initSync as initPkg, type Session } from '../../../pkg/redextape_wasm.js'
 import { ClifSession, initSync as initClif } from '../../../pkg-clif/redextape_clif_wasm.js'
 import {
-  CLIF_COPY,
   clifHeap,
   clifLeads,
-  clifNotice,
   clifRows,
   clifStack,
   clifTokens,
@@ -274,10 +272,10 @@ describe('the call stack', () => {
 
   it("keeps room for the listing's widest pc label, which every frame's pc fits", () => {
     const l = listingOf(FACT, 'as-built')
-    expect(widestPc(l)).toBe('pc13'.length)
-    for (const f of clifStack(FACT_95, l).frames) expect(f.ret.length, f.ret).toBeLessThanOrEqual(widestPc(l))
-    expect(widestPc(listingOf(LONG, 'as-built')), 'pc 1,000 and more').toBe('pc1000'.length)
-    expect(widestPc({ ...l, rows: l.rows.map((r) => ({ ...r, pc: null })) }), 'no pc').toBe(0)
+    expect(widestPc(l.rows)).toBe('pc13'.length)
+    for (const f of clifStack(FACT_95, l).frames) expect(f.ret.length, f.ret).toBeLessThanOrEqual(widestPc(l.rows))
+    expect(widestPc(listingOf(LONG, 'as-built').rows), 'pc 1,000 and more').toBe('pc1000'.length)
+    expect(widestPc(l.rows.map((r) => ({ ...r, pc: null }))), 'no pc').toBe(0)
   })
 
   it('says how many frames the window hides', () => {
@@ -310,36 +308,6 @@ describe('the heap', () => {
     const lit = (on: boolean) => clifHeap(frame, on).items.map((item) => item.kind === 'line' && item.result)
     expect(lit(true)).toEqual([true, true, false, false, false])
     expect(lit(false)).toEqual([false, false, false, false, false])
-  })
-})
-
-describe('the notice', () => {
-  const listing: ClifListing = { functions: [], rows: [] }
-
-  it('gives way to a listing', () => {
-    expect(clifNotice('ready', { listing, level: 'as-built' }, '')).toBeNull()
-  })
-
-  it('shows a listing it holds whatever the load says', () => {
-    expect(clifNotice('failed', { listing, level: 'as-built' }, '')).toBeNull()
-  })
-
-  it('says why a program has no CLIF', () => {
-    expect(clifNotice('ready', { error: 'x' }, '')).toEqual({ kind: 'declined', text: 'x' })
-    expect(CLIF_COPY.declined('x')).toBe('No clif for this program: x')
-  })
-
-  it('says a failed load failed', () => {
-    expect(clifNotice('failed', null, '')).toEqual({ kind: 'failed' })
-  })
-
-  it('says nothing of the load while the leg cannot run, its step bar saying why', () => {
-    expect(clifNotice('ready', null, 'not compiled')).toBeNull()
-  })
-
-  it('says it is loading until it has a listing or a reason', () => {
-    expect(clifNotice('loading', null, '')).toEqual({ kind: 'loading' })
-    expect(clifNotice('ready', null, '')).toEqual({ kind: 'loading' })
   })
 })
 

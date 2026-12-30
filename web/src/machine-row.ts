@@ -19,6 +19,14 @@ export function arrangementFor(width: number, columns: readonly [number, number,
   return 'narrow'
 }
 
+/**
+ * The least widths, in rem, of a view whose values are 64-bit words: clif, llvm and asm. **THE THREE AS WIDE AS EACH
+ * OTHER** (the squeezed values design): the call stack's and the heap's least width holds a header's count whole (the
+ * machine panels row design §5.1), and the values' holds a 20-digit word's track, the widest a word needs, with a
+ * register after it.
+ */
+export const WORD_COLUMNS = [14.75, 14.75, 14.75] as const
+
 export type MachineRowOptions = {
   readonly values: Panel
   readonly stack: Panel
@@ -29,6 +37,8 @@ export type MachineRowOptions = {
    * has (`--column`, `style.css`), so the arrangement chosen always has room for the columns drawn.
    */
   readonly columns: readonly [number, number, number]
+  /** The row's part of the view's height, where the listing's is 2 and the heap's is 1. */
+  readonly share: number
 }
 
 type Movable = ParentNode & { moveBefore?: (node: Node, child: Node | null) => void }
@@ -123,7 +133,7 @@ export class MachineRow {
           return held.length === 0 ? last : `${held.join(', ')} and ${last}`
         },
         el: this.el,
-        share: 1,
+        share: o.share,
         panels: [o.values],
         bodies: () =>
           this.#inRow()

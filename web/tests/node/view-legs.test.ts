@@ -11,6 +11,9 @@ import {
   CLIF_2,
   CLIF_SPEED,
   fakeTimers,
+  LLVM,
+  LLVM_1,
+  LLVM_2,
   type Page,
   page,
   RXM,
@@ -62,19 +65,22 @@ describe('when a view goes to its new run', () => {
     expect(p.posts()).toEqual([`ensure ${TM_SYMBOLIC} at 0`, `drop ${TM_UNARY}`])
   })
 
-  it('moves a clif view SETTLE_MS after the first frames, which follow its listing', () => {
-    const p = page([['a', 'clif', CLIF]])
+  it.each<[kind: 'clif' | 'llvm', from: LegKey, to: LegKey]>([
+    ['clif', CLIF, CLIF_SPEED],
+    ['llvm', LLVM, LLVM_2],
+  ])('moves a view of %s SETTLE_MS after the first frames, which follow its listing', (kind, from, to) => {
+    const p = page([['a', kind, from]])
     p.run()
-    p.choose('a', CLIF_SPEED)
+    p.choose('a', to)
 
-    p.listing(CLIF_SPEED)
+    p.listing(to)
     vi.advanceTimersByTime(SETTLE_MS)
-    expect(p.keyOfView('a'), 'with a listing and no step').toBe(CLIF)
-    p.frames(CLIF_SPEED, null)
+    expect(p.keyOfView('a'), 'with a listing and no step').toBe(from)
+    p.frames(to, null)
     vi.advanceTimersByTime(SETTLE_MS - 1)
-    expect(p.keyOfView('a')).toBe(CLIF)
+    expect(p.keyOfView('a')).toBe(from)
     vi.advanceTimersByTime(1)
-    expect(p.keyOfView('a')).toBe(CLIF_SPEED)
+    expect(p.keyOfView('a')).toBe(to)
   })
 
   /** The wait keeps the buttons of a view at rest from going off and on, which is no use to any other. */
@@ -298,44 +304,19 @@ describe('when a view goes to its new run', () => {
     expect(p.keyOfView('a')).toBe(X86)
   })
 
-  it('moves a clif view to a run whose package did not load, which is to say so', () => {
-    const p = page([['a', 'clif', CLIF]])
-    p.start({ [CLIF]: 'does not lower' })
-    p.choose('a', CLIF_SPEED)
-    p.deliver({ kind: 'clif-load', state: 'loading' })
-    expect(p.keyOfView('a'), 'its reason stays till then').toBe(CLIF)
-    p.deliver({ kind: 'clif-load', state: 'failed' })
-    expect(p.keyOfView('a')).toBe(CLIF_SPEED)
-  })
-
-  it('an llvm view showing IR waits for the new IR, and one showing none does not', () => {
-    const p = page([['a', 'llvm', RXM]])
-    p.run()
-    p.choose('a', RXM_1)
-    p.whole(RXM_1)
-    expect(p.keyOfView('a'), 'with no IR on screen').toBe(RXM_1)
-
-    p.deliver({ kind: 'llvm-load', state: 'ready' })
-    p.ir(RXM_1)
-    p.posts()
-    p.choose('a', RXM_2)
-    expect(p.posts(), 'the run and its IR are asked for together').toEqual([`ensure ${RXM_2} at 0`, `ir ${RXM_2}`])
-    p.legReady(RXM_2)
-    p.frames(RXM_2, 'ended')
-    expect(p.keyOfView('a'), 'its run recorded and its IR still out').toBe(RXM_1)
-    p.ir(RXM_2)
-    expect(p.keyOfView('a')).toBe(RXM_2)
-    expect(p.posts()).toEqual([`drop ${RXM_1}`])
-  })
-
-  it('an llvm view waits for no IR of a program that does not lower', () => {
-    const p = page([['a', 'llvm', RXM]])
-    p.run()
-    p.deliver({ kind: 'llvm-load', state: 'ready' })
-    p.ir(RXM)
-    p.choose('a', RXM_2)
-    p.legReady(RXM_2, 'does not lower')
-    expect(p.keyOfView('a')).toBe(RXM_2)
+  it.each([
+    ['clif', CLIF, CLIF_SPEED, 'llvm'],
+    ['llvm', LLVM, LLVM_2, 'clif'],
+  ] as const)('moves a %s view to a run whose package did not load, which is to say so', (kind, was, next, other) => {
+    const p = page([['a', kind, was]])
+    p.start({ [was]: 'does not lower' })
+    p.choose('a', next)
+    p.deliver({ kind: `${kind}-load`, state: 'loading' })
+    expect(p.keyOfView('a'), 'its reason stays till then').toBe(was)
+    p.deliver({ kind: `${other}-load`, state: 'failed' })
+    expect(p.keyOfView('a'), "another package's failure is not its own").toBe(was)
+    p.deliver({ kind: `${kind}-load`, state: 'failed' })
+    expect(p.keyOfView('a')).toBe(next)
   })
 
   it('moves at once, asking for nothing, to a whole run another view shows', () => {
@@ -611,6 +592,105 @@ describe('⏵ and ⏭ at a move', () => {
     const old = p.session.leg(RXM)
     p.frames(RXM, null, 3)
     expect([old.running, old.hist.currentStep], 'and its head stays').toEqual([false, 0])
+  })
+})
+
+/** Steps 3 to 6 of every run are a setup, which `a`'s view goes over and `b`'s, where there is one, steps through. */
+describe('views that stop on different frames', () => {
+  const over = (frame: { readonly step: number }): boolean => frame.step < 3 || frame.step > 6
+  const both = (): Page => {
+    const p = page([
+      ['a', 'rxm', RXM],
+      ['b', 'rxm', RXM],
+    ])
+    p.slotOf('a').setStops(over)
+    p.start()
+    p.frames(RXM, null, [1, 2, 3, 4, 5, 6, 7])
+    return p
+  }
+
+  /** The view that started `key`'s play, found by identity: `toEqual` takes two slots on one key for the same. */
+  const starterOf = (p: Page, key: LegKey): string | undefined =>
+    ['a', 'b'].find((id) => p.slotOf(id) === p.session.leg(key).playedBy)
+
+  it.each([
+    ['a', 7],
+    ['b', 3],
+  ] as const)('a play goes on in the new run by the setting of %s, which started it', (by, to) => {
+    const p = both()
+    p.press(by, '⏵')
+    p.set('a', RXM_2)
+    p.choose('b', RXM_2)
+    p.legReady(RXM_2)
+    p.frames(RXM_2, 'ended', [1, 2, 3, 4, 5, 6, 7])
+    expect([p.keyOfView('a'), p.keyOfView('b')]).toEqual([RXM_2, RXM_2])
+    const leg = p.session.leg(RXM_2)
+    expect([leg.playing, starterOf(p, RXM_2)]).toEqual([true, by])
+    leg.hist.seek(2)
+    for (let i = 0; i < 2; i += 1) p.tick()
+    expect(leg.hist.currentStep).toBe(to)
+  })
+
+  it('a play taken along by another view than the one that started it goes on by that view’s', () => {
+    const p = both()
+    p.press('a', '⏵')
+    p.choose('b', RXM_2)
+    p.settle(RXM_2)
+    expect([p.keyOfView('a'), p.keyOfView('b')]).toEqual([RXM, RXM_2])
+    expect([RXM, RXM_2].map((key) => starterOf(p, key))).toEqual(['a', 'b'])
+  })
+
+  it('a ⏵ pressed while its view waits is that view’s in the new run', () => {
+    const p = both()
+    p.press('a', '⏵')
+    p.press('a', '⏵')
+    p.set('a', RXM_2)
+    p.choose('b', RXM_2)
+    p.press('b', '⏵')
+    p.settle(RXM_2)
+    expect([p.session.leg(RXM_2).playing, starterOf(p, RXM_2)]).toEqual([true, 'b'])
+  })
+
+  it('a ⏭ under way that a choice ends inside a setup goes on to the setup’s end', () => {
+    const p = page([['a', 'rxm', RXM]])
+    p.slotOf('a').setStops(over)
+    p.start()
+    p.press('a', '⏭')
+    p.frames(RXM, null, [1, 2, 3, 4])
+    const { hist } = p.session.leg(RXM)
+    expect(hist.currentStep, 'precondition: inside').toBe(4)
+    p.choose('a', RXM_2)
+    p.frames(RXM, null, [5, 6, 7, 8])
+    expect(hist.currentStep).toBe(7)
+  })
+
+  it.each(['a', 'b'] as const)('so does one that two views leave together, where %s goes over setups', (id) => {
+    const p = page([
+      ['a', 'rxm', RXM],
+      ['b', 'rxm', RXM],
+    ])
+    p.slotOf(id).setStops(over)
+    p.start()
+    p.press(id, '⏭')
+    p.frames(RXM, null, [1, 2, 3, 4])
+    p.set('a', RXM_2)
+    p.choose('b', RXM_2)
+    const stops = p.posts().filter((post) => post.startsWith('stop'))
+    expect(stops, 'one for the run').toEqual([`stop ${RXM}`])
+    p.frames(RXM, null, [5, 6, 7, 8])
+    expect(p.session.leg(RXM).hist.currentStep).toBe(7)
+  })
+
+  it('a ⏭ that goes on in a run stopped at a cap inside a setup goes to the last stop', () => {
+    const p = page([['a', 'clif', CLIF]])
+    p.slotOf('a').setStops(over)
+    p.run()
+    p.choose('a', CLIF_SPEED)
+    p.press('a', '⏭')
+    p.listing(CLIF_SPEED)
+    p.frames(CLIF_SPEED, 'capped', [0, 1, 2, 3, 4])
+    expect(p.keyOfView('a')).toBe(CLIF_SPEED)
+    expect(p.session.leg(CLIF_SPEED).hist.currentStep).toBe(2)
   })
 })
 
@@ -972,36 +1052,12 @@ describe('a ⏵ pressed while a view waits', () => {
     expect([p.keyOfView('a'), ...playing(p, RXM_2)]).toEqual([RXM_2, true])
   })
 
-  it('plays a new run that another view is on once the IR its own shows has come', () => {
-    const p = page([
-      ['a', 'llvm', RXM],
-      ['b', 'rxm', RXM_2],
-    ])
-    p.run()
-    p.deliver({ kind: 'llvm-load', state: 'ready' })
-    p.ir(RXM)
-    p.choose('a', RXM_2)
-    p.press('a', '⏵')
-    expect([p.keyOfView('a'), ...playing(p, RXM, RXM_2)], 'precondition').toEqual([RXM, true, false])
-    p.ir(RXM_2)
-    expect([p.keyOfView('a'), ...playing(p, RXM_2)]).toEqual([RXM_2, true])
-  })
-
   /** The same page: that run is in `b` as it plays, and a view that arrives late is not to end the play. */
   it('or ⏭ there leaves a play already going on in the new run as it is', () => {
-    const p = page([
-      ['a', 'llvm', RXM],
-      ['b', 'rxm', RXM_2],
-    ])
-    p.run()
-    p.deliver({ kind: 'llvm-load', state: 'ready' })
-    p.ir(RXM)
+    const p = waitingForB()
     p.press('b', '⏵')
-    p.choose('a', RXM_2)
     p.press('a', '⏭')
-    const { playing: plays, running } = p.session.leg(RXM_2)
-    expect([p.keyOfView('a'), plays, running], 'precondition').toEqual([RXM, true, false])
-    p.ir(RXM_2)
+    p.recording(RXM_2)
     expect(p.keyOfView('a')).toBe(RXM_2)
     expect([p.session.leg(RXM_2).playing, p.session.leg(RXM_2).running]).toEqual([true, false])
   })
@@ -1271,20 +1327,6 @@ describe('a wish that changes before its run is ready', () => {
       0,
     ])
   })
-
-  it('asks again for the IR of a dropped run that comes back', () => {
-    const p = page([['a', 'llvm', RXM]])
-    p.run()
-    p.deliver({ kind: 'llvm-load', state: 'ready' })
-    p.ir(RXM)
-    p.choose('a', RXM_2)
-    p.choose('a', RXM)
-    // The page holds no such run now, so it takes no notice.
-    p.ir(RXM_2)
-    p.posts()
-    p.choose('a', RXM_2)
-    expect(p.posts()).toEqual([`ensure ${RXM_2} at 1`, `ir ${RXM_2}`])
-  })
 })
 
 /** An edit ends a link's steps, and the view that is on the way to one can show a run other than the one chosen. */
@@ -1460,23 +1502,10 @@ describe("a link's step whose view is hidden on the way there", () => {
 })
 
 describe('what is asked for and dropped', () => {
-  it('asks for no IR before its run, whose answer the page would ignore', () => {
-    const p = page([['a', 'llvm', RXM]])
-    p.run()
-    p.deliver({ kind: 'llvm-load', state: 'ready' })
-    p.ir(RXM)
-    p.posts()
-    p.set('a', RXM_2)
-    p.deliver({ kind: 'llvm-load', state: 'ready' })
-    expect(p.posts()).toEqual([])
-    p.legs.reconcile()
-    expect(p.posts()).toEqual([`ensure ${RXM_2} at 0`, `ir ${RXM_2}`])
-  })
-
   it('asks once for a key two views want', () => {
     const p = page([
       ['a', 'rxm', RXM],
-      ['b', 'llvm', RXM],
+      ['b', 'rxm', RXM],
     ])
     p.edit()
     expect(p.post()).toEqual([RXM])
@@ -1491,29 +1520,32 @@ describe('what is asked for and dropped', () => {
     expect(p.posts()).toEqual([`ensure ${RXM_2} at 0`])
   })
 
-  it('makes and asks for the rxm leg of an llvm view that no rxm view shares', () => {
-    const p = page([['a', 'llvm', RXM_1]], [RXM])
+  it('makes and asks for an llvm view a leg of its own, and for no rxm leg', () => {
+    const p = page([['a', 'llvm', LLVM_1]], [RXM])
     p.edit()
-    expect(p.post()).toEqual([RXM, RXM_1])
-    expect(p.session.legs.has(RXM_1)).toBe(true)
+    expect(p.post()).toEqual([RXM, LLVM_1])
+    expect([...p.session.legs.keys()].sort()).toEqual([LLVM_1, RXM])
     p.compiled()
-    p.whole(RXM_1)
+    p.whole(LLVM_1)
     p.posts()
 
-    p.choose('a', RXM_2)
-    expect(p.posts()).toEqual([`ensure ${RXM_2} at 0`])
-    expect(p.session.legs.has(RXM_2)).toBe(true)
+    p.choose('a', LLVM_2)
+    expect(p.posts()).toEqual([`ensure ${LLVM_2} at 0`])
+    expect(p.session.legs.has(LLVM_2)).toBe(true)
   })
 
-  it('a clif listing asked for beside the program comes up with its first step', () => {
+  it.each([
+    ['clif', CLIF],
+    ['llvm', LLVM],
+  ] as const)('a %s listing asked for beside the program comes up with its first step', (kind, key) => {
     const p = page([['a', 'rxm', RXM]])
     p.run()
-    p.open('b', 'clif', CLIF)
-    expect(p.posts()).toEqual([`ensure ${CLIF} at 0`])
-    p.listing(CLIF)
-    expect(p.session.programOf(CLIF), 'no listing with no step marked').toBeNull()
-    p.frames(CLIF, null)
-    expect(p.session.programOf(CLIF)).not.toBeNull()
+    p.open('b', kind, key)
+    expect(p.posts()).toEqual([`ensure ${key} at 0`])
+    p.listing(key)
+    expect(p.session.programOf(key), 'no listing with no step marked').toBeNull()
+    p.frames(key, null)
+    expect(p.session.programOf(key)).not.toBeNull()
   })
 
   it("compiles the wanted legs in the results line's order, whatever the views' order", () => {
@@ -1521,13 +1553,13 @@ describe('what is asked for and dropped', () => {
       ['a', 'asm', X86],
       ['b', 'lambda', LAMBDA_KEY],
       ['c', 'clif', CLIF],
-      ['d', 'llvm', RXM_2],
+      ['d', 'llvm', LLVM_2],
       ['e', 'tm', TM_BINARY],
       ['f', 'rxm', RXM],
     ])
     p.edit()
-    expect(p.post()).toEqual([RXM_2, RXM, TM_BINARY, CLIF, X86])
-    expect([...p.session.legs.keys()].sort()).toEqual([CLIF, RXM, RXM_2, TM_BINARY, X86].sort())
+    expect(p.post()).toEqual([RXM, TM_BINARY, CLIF, X86, LLVM_2])
+    expect([...p.session.legs.keys()].sort()).toEqual([CLIF, LLVM_2, RXM, TM_BINARY, X86].sort())
   })
 
   it('asks nothing while a compile is awaited, and asks after its compiled', () => {
@@ -1657,12 +1689,12 @@ describe('how much history each run has', () => {
       ]),
     )
 
-  /** A view of each kind and the results line's own two runs, one run a kind: with λ's, the most the page now wants. */
+  /** A view of each kind but llvm, and the results line's own two runs, one run a kind: with λ's, five whole histories. */
   const today = () => {
     const p = page(
       [
         ['a', 'rxm', RXM],
-        ['b', 'llvm', RXM],
+        ['b', 'rxm', RXM],
         ['c', 'tm', TM_SYMBOLIC],
         ['d', 'clif', CLIF],
         ['e', 'asm', X86],
@@ -1682,7 +1714,7 @@ describe('how much history each run has', () => {
     p.legs.reconcile()
   }
 
-  it('is a whole one for each of the five runs today, at a switch too', () => {
+  it('is a whole one for each of five runs, at a switch too', () => {
     const p = today()
     chooseAll(p)
     expect(p.posts().filter((post) => post.startsWith('ensure'))).toHaveLength(4)
@@ -1730,6 +1762,19 @@ describe('how much history each run has', () => {
     p.whole(CLIF)
     p.whole(X86)
     expect(ringsOf(p, budgets)).toEqual({ ...each(sixth), [RXM_1]: sixth })
+  })
+
+  it('is a sixth of the total for the sixth run that an llvm view beside the other kinds is, the total as it was', () => {
+    const p = today()
+    p.open('f', 'llvm', LLVM)
+    p.recording(LLVM)
+    expect(p.budgetOf(LLVM)).toBe(legBudget(6))
+    expect(ringsOf(p, [HISTORY_BYTES, legBudget(6)])[LLVM]).toBe(legBudget(6))
+    p.edit()
+    p.post()
+    p.compiled()
+    expect([...p.session.legs.keys()].map(p.budgetOf)).toEqual(Array(6).fill(legBudget(6)))
+    expect(6 * legBudget(6)).toBeLessThanOrEqual(5 * HISTORY_BYTES)
   })
 
   it.each<[how: string, key: LegKey, runs: number, does: (p: Page) => void]>([
@@ -1867,12 +1912,12 @@ describe('across a compile', () => {
     expect([...p.session.legs.keys()]).toEqual([next])
   })
 
-  it('carries the old run of an llvm view, which waits for the new IR', () => {
-    const p = page([['a', 'llvm', RXM]])
+  it('carries the old run of an llvm view, which waits for the new listing', () => {
+    const p = page([['a', 'llvm', LLVM]])
     p.run()
-    p.set('a', RXM_2)
+    p.set('a', LLVM_2)
     p.edit()
-    expect(p.post()).toEqual([RXM_2, RXM])
+    expect(p.post()).toEqual([LLVM_2, LLVM])
   })
 
   describe('that was posted before the flags changed', () => {
@@ -2007,19 +2052,18 @@ describe('across a compile', () => {
     expect(p.keyOfView('a')).toBe(TM_BINARY)
   })
 
-  it('an llvm view holding its IR across the edit waits for the new IR too', () => {
-    const p = page([['a', 'llvm', RXM]])
+  it('an llvm view holding its module across the edit waits for the new one and its run', () => {
+    const p = page([['a', 'llvm', LLVM]])
     p.run()
-    p.deliver({ kind: 'llvm-load', state: 'ready' })
-    p.ir(RXM)
-    p.choose('a', RXM_2)
+    p.choose('a', LLVM_2)
     p.edit()
     p.post()
     p.compiled()
-    p.frames(RXM_2, 'ended')
-    expect(p.keyOfView('a')).toBe(RXM)
-    p.ir(RXM_2)
-    expect(p.keyOfView('a')).toBe(RXM_2)
+    expect(p.keyOfView('a')).toBe(LLVM)
+    p.listing(LLVM_2)
+    expect(p.keyOfView('a'), 'its run still out').toBe(LLVM)
+    p.frames(LLVM_2, 'ended')
+    expect(p.keyOfView('a')).toBe(LLVM_2)
   })
 
   it('a program put in with other flags takes its views to them, never to its run at the old ones', () => {

@@ -4,11 +4,10 @@ import { userEvent } from 'vitest/browser'
 import init, { compile as compileInPage } from '../../../pkg/redextape_wasm.js'
 import { EXAMPLES } from '../../src/examples'
 import { DEFAULT_RXM_KEY, defaultTmKey } from '../../src/flag-keys'
-import type { LayoutNode } from '../../src/layout'
 import { LinkIndex, type LinkIndexWire } from '../../src/link'
 import { hearSessionWorkers } from './clif-fixture'
-import { compile, host, linkAt, linkStatus, mountAt, scrollHeldAt, sourceLinked, until } from './harness'
-import { storeWorkspace } from './llvm-fixture'
+import { compile, host, linkAt, linkStatus, mountAt, scrollHeldAt, sourceLinked, stepTextOf, until } from './harness'
+import { SOURCE_RXM_AND_LLVM, storeWorkspace } from './llvm-fixture'
 
 type RawLinkIndex = Omit<LinkIndexWire, 'tmOwners' | 'rxmOwners'> & {
   tmOwner: Int32Array
@@ -35,18 +34,6 @@ const FACT = EXAMPLES.find((e) => e.id === 'fact')?.text ?? ''
 const ROW = 24
 /** Each long case's own bound, past every wait in it. */
 const CASE_MS = 60_000
-
-/** The source, the rxm view and the llvm view side by side. */
-const THREE: LayoutNode = {
-  kind: 'split',
-  dir: 'row',
-  sizes: [0.34, 0.33, 0.33],
-  children: [
-    { kind: 'leaf', id: 'source', pane: 'source' },
-    { kind: 'leaf', id: 'rxm-0', pane: 'rxm' },
-    { kind: 'leaf', id: 'llvm-0', pane: 'llvm' },
-  ],
-}
 
 type Kind = 'rxm' | 'llvm'
 /** A listing row as it was drawn: its text, the rxm view's pc column, and its link mark. */
@@ -114,16 +101,13 @@ let view: EditorView
 let construct: { readonly at: number; readonly text: string }
 
 beforeAll(async () => {
-  storeWorkspace(THREE)
+  storeWorkspace(SOURCE_RXM_AND_LLVM)
   ear = hearSessionWorkers()
   await mountAt(1600, 896)
   view = await (await import('../../src/main')).ready
   await compile(view, FACT)
-  // NOT A MODULE HELD ACROSS THE COMPILE, which the startup program's may be: its rows link nothing.
-  await until(
-    () => boxOf('llvm').getAttribute('aria-rowcount') !== null && !boxOf('llvm').hasAttribute('aria-busy'),
-    'the llvm view to list fact’s module',
-  )
+  // THE STARTUP PROGRAM'S MODULE STAYS LISTED PAST THE COMPILE, until fact's first frames come, and links nothing.
+  await until(() => stepTextOf('llvm-0') === 'step 0 of 388', 'the llvm view to list fact’s module')
 
   // WHICH CONSTRUCT OWNS PC 13, AND WHERE A CARET LINKS IT, ARE READ OFF THE SAME LOWERING THE APP RAN, in the page,
   // as `clif-link.test.ts` reads them.

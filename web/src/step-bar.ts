@@ -15,7 +15,7 @@ import type { Speed } from './workspace'
  *
  * **THE TITLE IS NOT DECORATION.** One bar driving one of several views is ambiguous the moment there are
  * two; `λ` in front of it is what makes every button's meaning unambiguous, and it is the same spelling the
- * view's own title uses (`panes.ts`'s `VIEW_NAME`), so the two name the same view the same way.
+ * view's own title uses (`legs.ts`'s `LEG_NAME`), so the two name the same view the same way.
  */
 
 /** What the bar is pointed at right now: the view, its title, and its leg's controls. */

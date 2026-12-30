@@ -3458,7 +3458,7 @@ main {
    `.machine-stack` and `.machine-heap`, by the view's width (`machine-row.ts`, the machine panels row design §5): the
    heap's with one share, the call stack's with a part of the row's (the after-the-try design's G1). A closed panel
    keeps only its header's height, and each body keeps a floor (below). A region takes no share of its own while
-   every panel in it is closed. The CLIF and asm views share height by the same rules. */
+   every panel in it is closed. The CLIF, asm and llvm views share height by the same rules. */
 .pane[data-kind="rxm"],
 .pane[data-kind="clif"],
 .pane[data-kind="asm"],
@@ -3494,8 +3494,8 @@ main {
   display: flex;
   flex-direction: column;
 }
-/* THE SHARES ARE `panel-stack.ts`'s TO WRITE, as the TM view's are: the listing's two and the others' one each, or
-   what a dragged boundary left. */
+/* THE SHARES ARE `panel-stack.ts`'s TO WRITE, as the TM view's are: the listing's two and the others' one each, but the
+   llvm view's row, which has two, or what a dragged boundary left. */
 .rxm-pane > .panel[data-panel="listing"][data-open="true"],
 .rxm-pane > .rxm-machine:has(> .panel[data-open="true"]),
 .rxm-pane > .machine-stack:has(> .panel[data-open="true"]),
@@ -3508,7 +3508,10 @@ main {
 .asm-pane > .rxm-machine:has(> .panel[data-open="true"]),
 .asm-pane > .machine-stack:has(> .panel[data-open="true"]),
 .asm-pane > .machine-heap:has(> .panel[data-open="true"]),
-.llvm-pane > .panel[data-panel="listing"][data-open="true"] {
+.llvm-pane > .panel[data-panel="listing"][data-open="true"],
+.llvm-pane > .rxm-machine:has(> .panel[data-open="true"]),
+.llvm-pane > .machine-stack:has(> .panel[data-open="true"]),
+.llvm-pane > .machine-heap:has(> .panel[data-open="true"]) {
   flex: var(--share, 1) 1 0;
 }
 .machine-stack > .panel[data-open="true"],
@@ -3552,29 +3555,6 @@ main {
 .llvm-pane > .panel[data-open="true"] > .clif-listing {
   flex: 1 1 0;
   min-height: calc(5 * 24px);
-}
-/* A MODULE HELD ACROSS A RECOMPILE, until its program's comes (LLVM IR view design §4, *Across a recompile*): dimmed,
-   and `aria-busy` says why. The rows' box, so every row, a `define` too. DIMMED NO FURTHER THAN EVERY BUILT-IN
-   PALETTE'S LISTING COLOURS KEEP WCAG AA'S 4.5:1 ON THE GROUND: a held module is still there to be read. */
-.llvm-listing[data-held] .clif-rows {
-  opacity: 0.95;
-}
-/* ITS WORDS, IN THE LISTING'S HEADER BEFORE `follow`, where they cover no line. A FLEX BASIS OF 0, AND A START MARGIN
-   THAT TAKES BACK THE HEADER'S COLUMN GAP, so they fill only the room the header has to spare, cut short when it is
-   short, and never wrap the header onto another line, which would move every row down. The indent gives that gap back
-   to the words, so cut short they do not run into the panel's label. */
-.llvm-held-note {
-  flex: 1 1 0;
-  min-width: 0;
-  margin-inline-start: calc(-1 * var(--space-2));
-  text-indent: var(--space-2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: end;
-  color: var(--fg-dim);
-  font-family: var(--font-ui);
-  font-size: var(--step--2);
 }
 .rxm-registers,
 .rxm-stack,
@@ -3742,7 +3722,8 @@ main {
   margin-inline-start: 2ch;
   color: var(--fg-dim);
 }
-/* WHAT A CLIF OR ASM VIEW'S LISTING SAYS WHILE IT HAS NONE, at the top of its body: words, so in the page's face. */
+/* WHAT A CLIF, ASM OR LLVM VIEW'S LISTING SAYS WHILE IT HAS NONE, at the top of its body: words, so in the page's
+   face. */
 .clif-notice,
 .asm-notice {
   margin: 0;
@@ -3758,16 +3739,16 @@ main {
 }
 /* WHERE A RUN IS, THE SAME IN EVERY VIEW: a faint tint on the row that runs next, the strong colour on its name alone
    (`.row-name`), and a line under the names of the running construct's other rows. Those rows take no tint, so
-   the one that runs next stands out among them. In llvm the tint is on every line of the instruction about to run:
-   each is `.is-current`, and the one that opens its block is `.is-next` too, so one label is marked. AFTER THE
-   `.is-linked` RULES, whose specificity is the same, so the tint and a box's strong ground show over a pin's.
+   the one that runs next stands out among them. AFTER THE `.is-linked` RULES, whose specificity is the same, so the
+   tint and a box's strong ground show over a pin's. An llvm function's setup taken as one step is tinted on each of its
+   lines (`.is-setup`), under the one label that is marked.
 
    NO `--accent-soft` IN THE PALETTE: mixed from `--accent` rather than added to it, because this is one feature's
    highlight. Both operands are `light-dark()`, so the mix is theme-aware without a second declaration. */
 .state-row.is-next,
 .rxm-row.is-next,
 .clif-row.is-next,
-.clif-row.is-current,
+.clif-row.is-setup,
 .asm-row.is-next,
 .program-row.is-current {
   background: color-mix(in oklab, var(--accent) 9%, var(--bg));
@@ -3819,8 +3800,7 @@ main {
 }
 /* FORCED COLOURS DROP GROUNDS AND SHADOWS, so what they would leave unmarked is outlined: the marked name, and the
    whole row where there is no name, whose one mark is the tint. A box has its border, and keeps its outline for
-   the keyboard's focus. AN LLVM INSTRUCTION'S OTHER LINES ARE THE EXCEPTION: they lose their tint, and its outlined
-   label still says where the run is. */
+   the keyboard's focus. */
 @media (forced-colors: active) {
   .is-next .row-name,
   .state-row.is-current .row-name,
@@ -3831,6 +3811,7 @@ main {
   .state-row.is-next:not(:has(.row-name)),
   .rxm-row.is-next:not(:has(.row-name)),
   .clif-row.is-next:not(:has(.row-name)),
+  .clif-row.is-setup:not(:has(.row-name)),
   .asm-row.is-next:not(:has(.row-name)) {
     outline: 1px solid Highlight;
     outline-offset: -1px;
@@ -3864,10 +3845,10 @@ main {
    a shape, not a colour — and a local the current call has not written is dimmed behind its `·`.
    EACH TRACK HAS THE ROOM `--values-room` GIVES IT (the squeezed values design), which `machine-panels.ts` sets on the
    panel's body: in the rxm view the room the widest row has needed, only ever wider until the view is told of a new
-   program, and in the clif view a 20-digit word's row from the start. To it the track adds the row's padding on both
-   sides, which the room leaves out, and a pixel, since the track and the text it holds are rounded apart. So a row no
-   wider than the room is cut only where the panel is narrower than it: `min(100%, …)` makes that one track as wide as
-   the panel, rather than a track wider than the panel that the grid would carry past its edge. */
+   program, and in the clif view a 20-digit word's row from the start. To it the track adds the row's padding,
+   which the room leaves out, and a pixel, since the track and the text it holds are rounded apart. So a row no wider
+   than the room is cut only where the panel is narrower than it: `min(100%, …)` makes that one track as wide as the
+   panel, rather than a track wider than the panel that the grid would carry past its edge. */
 .rxm-register-list {
   display: grid;
   grid-template-columns: repeat(
@@ -3892,6 +3873,88 @@ main {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* AN LLVM RUN'S TEMPORARIES, ABOVE ITS SLOTS, at least `--value-lines` tall (`machine-panels.ts`'s `topGroup`): they
+   come and go at nearly every step, and must move no slot as they do. So the result, which is one of them, keeps to one
+   line, where in the other views it wraps: a value too long for it is cut, whole in its tooltip, and the word beside it
+   is not. */
+.value-lines {
+  min-height: calc(var(--value-lines, 0) * 1lh);
+  margin: 0;
+}
+/* TWO GROUPS IN ONE SET OF COLUMNS, an llvm view's temporaries and slots: as many tracks as fit, each the room the rows
+   need (`machine-panels.ts`'s `groupsRoom`) and no wider, so a word, which ends at its track's end, stays by its name.
+   A NUMBER THAT GAINS DIGITS GROWS TO THE LEFT and keeps its last where it was. The panel is a container for
+   `100cqi`, the widest a track or a row across them can be. */
+.value-groups {
+  --value-track: min(100cqi, calc(var(--values-room, 0ch) + var(--value-gutter) + 0.25rem + 1px));
+  --value-gutter: 1.5ch;
+  container-type: inline-size;
+}
+.value-groups .rxm-register-list,
+.value-lines,
+.value-top-room {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, var(--value-track));
+  align-content: start;
+  gap: 0 0.5ch;
+}
+/* THE LIST OVER THE EMPTY ROWS THAT HOLD ITS ROOM (`machine-panels.ts`'s `topGroup`). */
+.value-top {
+  display: grid;
+}
+.value-top > * {
+  grid-area: 1 / 1;
+}
+.value-top-room > div {
+  height: 1lh;
+}
+.value-groups .rxm-register {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  padding-inline: var(--value-gutter) 0.25rem;
+}
+.value-groups .rxm-register dt {
+  position: relative;
+  min-width: 0;
+}
+.value-groups .rxm-register dd {
+  text-align: end;
+}
+/* THE `·` IS IN THE GUTTER BEFORE THE NAMES' COLUMN, so a name stays where it is when the first write takes it away. */
+.value-mark {
+  position: absolute;
+  inset-inline-end: 100%;
+  width: 1.25ch;
+}
+/* A ROW ACROSS THE COLUMNS, whose word ends where the last column's do, or past the one column where it needs to. */
+.value-groups .rxm-register.is-wide {
+  grid-column: 1 / -1;
+  width: max-content;
+  min-width: 100%;
+  max-width: 100cqi;
+}
+/* THE GROUPS' LABELS, a line each whether the legend is in it or not: a legend too long for its line is cut, whole in
+   its tooltip, as a second line would move the slots. */
+.value-group-label {
+  display: flex;
+  gap: 1.5ch;
+  height: 1lh;
+  overflow: hidden;
+  white-space: nowrap;
+  font-family: var(--font-ui);
+  color: var(--fg-dim);
+}
+.value-group-label > .rxm-legend {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.value-top + .value-group-label {
+  box-sizing: content-box;
+  margin-block-start: var(--space-1);
+  padding-block-start: var(--space-1);
+  border-block-start: 1px solid var(--rule);
+}
 /* The rxm registers a CLIF value stands for, after its word: `v1  2 a0`. */
 .value-regs {
   color: var(--fg-dim);
@@ -3904,8 +3967,8 @@ main {
 .rxm-register.is-unwritten {
   opacity: 0.55;
 }
-/* THE RUN'S RESULT, FIRST IN THE LIST AND ACROSS EVERY COLUMN, so it is never cut: its value wraps rather than end in
-   an ellipsis, breaking first before what follows the value, which `.result-tail` keeps as one box, and inside the
+/* THE RUN'S RESULT. In the grid it is first and across every column, so it is never cut: its value wraps rather than end
+   in an ellipsis, breaking first before what follows the value, which `.result-tail` keeps as one box, and inside the
    value only where the value alone is wider than the row. The edge is a box-shadow because `is-changed` owns the
    outline, and one row can be both. */
 .rxm-register.is-result {
@@ -3916,6 +3979,28 @@ main {
 .rxm-register.is-result dd {
   white-space: normal;
   overflow-wrap: anywhere;
+}
+/* AN LLVM RUN'S RESULT KEEPS ITS PLACE AMONG THE TEMPORARIES, its value ending where it did a step before: the word
+   goes after it, in the room the row has past the first column or, where the panel has one, past the row's own. The gap
+   before the word gives way first; IN A PANEL TOO NARROW FOR THE COLUMN AND THE WORD THE VALUE GIVES WAY to it, and is
+   cut, whole in its tooltip, where even that is too little. */
+.value-groups .rxm-register.is-result {
+  grid-template-columns: auto minmax(0, 1fr) max(4.8ch, calc(100% - var(--values-room, 0ch) - 1px));
+  column-gap: 0;
+  align-items: baseline;
+  width: min(100cqi, max(100%, calc(var(--value-track) + 6ch)));
+}
+.value-groups .rxm-register.is-result dd {
+  white-space: nowrap;
+}
+.value-groups .rxm-register.is-result dt {
+  padding-inline-end: 1ch;
+}
+/* A `ch` here is three quarters of the row's, and the word is six of them. The least padding leaves the word a hair of
+   its column to spare, so that rounding never makes it read as cut. */
+.value-groups .rxm-register.is-result > .result-word {
+  padding-inline-start: clamp(0.35ch, 100% - 6ch, 1.333ch);
+  text-align: start;
 }
 /* WHAT FOLLOWS THE RESULT'S VALUE, the rxm registers it stands for and the word, AS ONE BOX: a line break falls between
    the value and the box before any falls inside it, so a narrow row reads the value, then `rr result` under it. The box
@@ -3941,15 +4026,13 @@ main {
 .rxm-refs {
   color: var(--fg-dim);
 }
-/* A CLIF FRAME'S PC IS AS WIDE AS THE LISTING'S WIDEST, `--ret-room`, which `clif-pane.ts` sets on the call stack's
-   box: the running frame's changes at each step, and a frame that goes on below would otherwise move the stack's lines
-   at a step that neither calls nor returns. The frame's hanging indent is for its own lines, not the pc's. */
-.clif-pane .rxm-ret {
-  display: inline-block;
-  min-width: var(--ret-room, 0);
-  text-indent: 0;
-}
-.asm-pane .rxm-ret {
+/* A CLIF, ASM OR LLVM FRAME'S PC IS AS WIDE AS THE LISTING'S WIDEST, `--ret-room`, which the view sets on the call
+   stack's box: the running frame's changes at each step, and a frame that goes on below would otherwise move the
+   stack's lines at a step that neither calls nor returns. The frame's hanging indent is for its own lines, not the
+   pc's. */
+.clif-pane .rxm-ret,
+.asm-pane .rxm-ret,
+.llvm-pane .rxm-ret {
   display: inline-block;
   min-width: var(--ret-room, 0);
   text-indent: 0;

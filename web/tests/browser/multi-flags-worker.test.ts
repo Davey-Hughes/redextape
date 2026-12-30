@@ -33,7 +33,7 @@ type ParsedOk = {
   readonly rxm_key: LegKey
 }
 
-async function keyFor(view: Exclude<LegWant['view'], 'lambda'> | 'llvm', flags: string): Promise<ParsedOk> {
+async function keyFor(view: LegWant['view'], flags: string): Promise<ParsedOk> {
   await init()
   const parsed = parseFlags(view, flags) as { ok: boolean; key?: string; rxm_key?: string }
   if (!parsed.ok || typeof parsed.key !== 'string' || typeof parsed.rxm_key !== 'string') {
@@ -262,6 +262,7 @@ describe('multi-flag-set session worker', () => {
     async () => {
       const rxmO2 = (await keyFor('rxm', '-O2')).key
       const clifO2 = (await keyFor('clif', '-O2 --cranelift-opt speed')).key
+      const llvmO2 = (await keyFor('llvm', '-O2')).key
 
       const s = listenWorker()
       try {
@@ -296,11 +297,11 @@ describe('multi-flag-set session worker', () => {
         expect(framesFor(s.replies.slice(afterRxmDrop), clifO2, 1)[0]?.frames[0]?.step).toBe(0)
         expect(ofKind(s.replies.slice(afterRxmDrop), 'clif-listing')).toEqual([])
 
-        // Add llvm as a second consumer of rxmO2, drop clifO2, then release llvm:<rxmO2> (the last consumer).
-        s.worker.postMessage({ kind: 'llvm', gen: 1, key: rxmO2, flags: '-O2' } as RunRequest)
-        await s.wait('llvm O2 answer sharing rxmO2', (rs) => ofKind(rs, 'llvm').some((r) => r.key === rxmO2))
-        const llvmReply = ofKind(s.replies, 'llvm').find((r) => r.key === rxmO2)
-        expect(llvmReply?.ir).not.toBeNull()
+        // Add llvm as a second consumer of rxmO2, drop clifO2, then release llvmO2 (the last consumer).
+        s.worker.postMessage({ kind: 'ensure-leg', gen: 1, want: { view: 'llvm', flags: '-O2' } } as RunRequest)
+        await s.wait('the llvm -O2 run sharing rxmO2', (rs) => framesFor(rs, llvmO2).some((c) => c.done === 'ended'))
+        const llvmReply = ofKind(s.replies, 'llvm-listing').find((r) => r.key === llvmO2)
+        expect(llvmReply?.program).not.toBeNull()
         expect(llvmReply?.rxmOwner?.length).toBe(o2Listing.length)
 
         s.worker.postMessage({ kind: 'drop-leg', gen: 1, key: clifO2 } as RunRequest)
@@ -310,7 +311,7 @@ describe('multi-flag-set session worker', () => {
         expect(framesFor(s.replies.slice(afterClifDrop), clifO2, 2)).toEqual([])
 
         expect(s.dropped, 'no lowering let go while a view held it').toEqual([])
-        s.worker.postMessage({ kind: 'drop-leg', gen: 1, key: `llvm:${rxmO2}` } as RunRequest)
+        s.worker.postMessage({ kind: 'drop-leg', gen: 1, key: llvmO2 } as RunRequest)
         const afterLastDrop = s.replies.length
         await s.flush()
         expect(s.dropped, 'the lowering let go with its last view').toEqual([rxmO2])
@@ -485,9 +486,8 @@ describe('multi-flag-set session worker', () => {
         const mark = s.replies.length
         for (const epoch of [0, 1])
           s.worker.postMessage({ kind: 'ensure-leg', gen: 1, want, epoch } satisfies RunRequest)
-        // Answered whatever the legs are: the λ leg declines the list, and says nothing to `flush`.
-        s.worker.postMessage({ kind: 'llvm', gen: 1, key: DEFAULT_RXM_KEY, flags: '--nope' } satisfies RunRequest)
-        await s.wait('the answer to the last request', (rs) => ofKind(rs, 'llvm').length > 0)
+        // Not `flush`: the λ leg declines the list, and says nothing to it.
+        await s.wait('a result for each', (rs) => ofKind(rs.slice(mark), 'result').length === 2)
         const heard = s.replies.slice(mark)
         const ready = ofKind(heard, 'leg-ready')
         expect(
@@ -600,22 +600,14 @@ describe('multi-flag-set session worker', () => {
         s.worker.postMessage({ kind: 'compile', gen: 1, src: FACT_4, legs: [{ view: 'rxm', flags: '' }] } as RunRequest)
         await s.wait('the compile', (rs) => ofKind(rs, 'result').length > 0)
         const mark = s.replies.length
-        s.worker.postMessage(
-          view === 'llvm'
-            ? { kind: 'llvm', gen: 1, key: DEFAULT_RXM_KEY, flags }
-            : ({ kind: 'ensure-leg', gen: 1, want: { view, flags } } satisfies RunRequest),
-        )
+        s.worker.postMessage({ kind: 'ensure-leg', gen: 1, want: { view, flags } } satisfies RunRequest)
         s.worker.postMessage({ kind: 'ensure-leg', gen: 1, want: { view: 'rxm', flags: '-O1' } } satisfies RunRequest)
         await s.wait('the leg asked for next', (rs) => framesFor(rs, rxmO1).some((c) => c.done === 'ended'))
-        if (view === 'llvm') await s.wait('the refusal', (rs) => ofKind(rs, 'llvm').length > 0)
         await s.flush()
 
         const heard = s.replies.slice(mark)
         expect(ofKind(heard, 'leg-ready').map((r) => [r.key, r.status.available])).toEqual([[rxmO1, true]])
-        expect([...ofKind(heard, 'clif-listing'), ...ofKind(heard, 'asm-listing')]).toEqual([])
-        expect(ofKind(heard, 'llvm').map((r) => [r.ir, r.error?.includes(flags)])).toEqual(
-          view === 'llvm' ? [[null, true]] : [],
-        )
+        expect(heard.filter(({ kind }) => /-listing$/.test(kind))).toEqual([])
         expect(ofKind(s.replies, 'worker-error')).toEqual([])
       } finally {
         s.worker.terminate()
@@ -831,10 +823,13 @@ describe('multi-flag-set session worker', () => {
   )
 
   /** The page has the run its view is to go to first, before the one that view still shows (`compileWants`). */
-  it.each(['clif', 'asm'] as const)(
+  it.each([
+    ['clif', ['--cranelift-opt speed', '--cranelift-opt none']],
+    ['asm', ['--cranelift-opt speed', '--cranelift-opt none']],
+    ['llvm', ['-O2', '']],
+  ] as const)(
     'a_compile_records_its_two_%s_runs_one_whole_after_the_other_in_its_order',
-    async (view) => {
-      const lines = ['--cranelift-opt speed', '--cranelift-opt none']
+    async (view, lines) => {
       const keys = await Promise.all(lines.map(async (flags) => (await keyFor(view, flags)).key))
       const s = listenWorker()
       try {
@@ -934,7 +929,7 @@ describe('multi-flag-set session worker', () => {
   it(
     'llvm_at_o2_builds_lowering_on_demand_without_rxm_pane',
     async () => {
-      const o2RxmKey = (await keyFor('llvm', '-O2')).rxm_key
+      const { key: o2Key, rxm_key: o2RxmKey } = await keyFor('llvm', '-O2')
       const rxm0 = (await keyFor('rxm', '')).key
 
       const s = listenWorker()
@@ -949,21 +944,14 @@ describe('multi-flag-set session worker', () => {
         const [compiled] = ofKind(s.replies, 'compiled')
         expect(Object.keys(compiled?.linkIndex?.rxmOwners ?? {})).toEqual([rxm0])
 
-        s.worker.postMessage({
-          kind: 'llvm',
-          gen: 1,
-          key: o2RxmKey,
-          flags: '-O2',
-        } as RunRequest)
-        await s.wait('llvm O2 answer', (rs) => ofKind(rs, 'llvm').some((r) => r.key === o2RxmKey))
+        s.worker.postMessage({ kind: 'ensure-leg', gen: 1, want: { view: 'llvm', flags: '-O2' } } as RunRequest)
+        await s.wait('the llvm -O2 module', (rs) => ofKind(rs, 'llvm-listing').some((r) => r.key === o2Key))
         await s.flush()
 
-        const reply = ofKind(s.replies, 'llvm').find((r) => r.key === o2RxmKey)
-        expect(reply?.ir).not.toBeNull()
-        expect(reply?.ir?.lines.length ?? 0).toBeGreaterThan(0)
+        const reply = ofKind(s.replies, 'llvm-listing').find((r) => r.key === o2Key)
+        expect(reply?.program?.listing.lines.length ?? 0).toBeGreaterThan(0)
         expect(reply?.rxmOwner).toBeInstanceOf(Int32Array)
         expect(reply?.rxmOwner?.length ?? 0).toBeGreaterThan(0)
-        expect(reply?.trapped).toBe(false)
         expect(reply?.error).toBeNull()
 
         // Ensure the O2 rxm leg afterwards and verify `llvm`'s owner table matches O2 rather than O0.

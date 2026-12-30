@@ -3,6 +3,7 @@ import { afterEach, beforeEach, vi } from 'vitest'
 import { DEFAULT_ASM_CONFIG } from '../../src/asm-view'
 import {
   asmTargetOfKey,
+  DEFAULT_LLVM_KEY,
   DEFAULT_RXM_KEY,
   LAMBDA_KEY,
   type LegKey,
@@ -15,18 +16,18 @@ import { createHeadReporter, headsOf } from '../../src/head-report'
 import { LambdaTrees } from '../../src/lambda-trees'
 import type { LinkIndex } from '../../src/link'
 import type { LinkWiring } from '../../src/link-wiring'
-import { LlvmIr } from '../../src/llvm-ir'
-import { PaneCollection, VIEW_LEG, type ViewKind } from '../../src/panes'
+import { PaneCollection, type ViewKind } from '../../src/panes'
 import {
   asmCompileStatus,
-  CLIF_ABSENT,
   clifCompileStatus,
   type FramesReply,
   HISTORY_BYTES,
   type Leg,
   type LegWant,
+  llvmCompileStatus,
   type RecordEnd,
   type RunReply,
+  STEPPER_ABSENT,
 } from '../../src/protocol'
 import { type ProgramResult, programSegments, type ResultEntry, withoutGone } from '../../src/readout'
 import { createReplies } from '../../src/replies'
@@ -35,10 +36,10 @@ import { SessionClient } from '../../src/session-client'
 import { createSession, legControlState, PaneSlot, startRun } from '../../src/sessions'
 import { LinkPositions } from '../../src/share-positions'
 import { createTransport } from '../../src/transport'
-import type { LlvmListing } from '../../src/types'
 import { createViewLegs, SETTLE_MS, type ViewWant } from '../../src/view-legs'
 import { FACT_95 } from './clif-frames'
 import { clock } from './frame-clock'
+import { LLVM_PROGRAM, llvmFrame } from './llvm-frames'
 import { FACT3, frameOf } from './rxm-fixtures'
 import { fakePort, noRepaint } from './session-fixtures'
 import { ONE_RULE_PROGRAM, tmFrame } from './tm-machines'
@@ -55,6 +56,9 @@ export const CLIF_2 = 'clif:7ff:speed'
 export const X86 = 'asm:0:none:x86-64'
 export const X86_2 = 'asm:7ff:speed:x86-64'
 export const ARM64 = 'asm:0:none:arm64'
+export const LLVM = DEFAULT_LLVM_KEY
+export const LLVM_1 = 'llvm:3f'
+export const LLVM_2 = 'llvm:7ff'
 
 /** The line that asks for each key. */
 const LINE: Readonly<Record<LegKey, string>> = {
@@ -71,13 +75,15 @@ const LINE: Readonly<Record<LegKey, string>> = {
   [X86]: '--target x86-64',
   [X86_2]: '-O2 --target x86-64',
   [ARM64]: '--target arm64',
+  [LLVM]: '',
+  [LLVM_1]: '-O1',
+  [LLVM_2]: '-O2',
 }
 export const lineOf = (key: LegKey): string => LINE[key] as string
 /** The key the worker would answer `want` under. */
 const keyOf = (want: LegWant): LegKey =>
   Object.keys(LINE).find((key) => legOfKey(key) === want.view && LINE[key] === want.flags) as LegKey
 
-export const IR = { functions: [], lines: [] } as unknown as LlvmListing
 const ASM_FRAME = {
   step: 0,
   regs: {},
@@ -93,6 +99,8 @@ const frameAt = (key: LegKey, step: number): unknown => {
       return tmFrame(0, step, '_')
     case 'clif':
       return { ...FACT_95, step }
+    case 'llvm':
+      return llvmFrame({ step })
     default:
       return { ...ASM_FRAME, step }
   }
@@ -112,7 +120,6 @@ const widthOf = (key: LegKey): number | null => (tmEncodingOfKey(key) === SYMBOL
  * **IT LEAVES OUT WHAT ELSE `main.ts` DOES FOR A RUN**, each of which a browser file holds:
  * - one draw for a reply, once `heard` has it too (`drawOwed`): `tm-encoding.test.ts`;
  * - seeding a view (`unseen`) and the run it starts on (`keyFor`): `asm-switch.test.ts`, `clif-switch-hold.test.ts`;
- * - taking back the ask for the IR of a view that is gone (`dropUnusedLlvm`): `llvm-recompile.test.ts`;
  * - the runs the link line goes by with no view of their kind (`answeredKeys`): `link-status-tm-closed.test.ts`.
  */
 export function page(views: readonly View[], results: readonly LegKey[] = []) {
@@ -123,7 +130,7 @@ export function page(views: readonly View[], results: readonly LegKey[] = []) {
   for (const key of results) want(legOfKey(key), legOfKey(key), key)
   const add = (id: string, kind: ViewKind, key: LegKey) => {
     want(id, kind, key)
-    const slot = new PaneSlot(VIEW_LEG[kind], kind, key)
+    const slot = new PaneSlot(kind, key)
     // Off the page, so that a reply leaves the view to the draw's seed: all a compile calls on it is a TM view's
     // `setProgram`, to empty it.
     panes.add({ id, kind, slot, pane: { setProgram: () => undefined }, host: { isConnected: false } } as never)
@@ -142,11 +149,6 @@ export function page(views: readonly View[], results: readonly LegKey[] = []) {
     noRepaint,
   )
   const session = createSession(client)
-  const llvm = new LlvmIr({
-    gen: () => client.gen,
-    load: () => client.llvmLoad(),
-    ask: (key, flags) => client.llvmIr(key, flags),
-  })
   let index: LinkIndex | null = null
   const links = {
     setIndex: (next: LinkIndex | null) => {
@@ -156,10 +158,6 @@ export function page(views: readonly View[], results: readonly LegKey[] = []) {
       return index
     },
   } as unknown as LinkWiring
-  /** As the app's draw does: each llvm view asks for the IR of the run it shows. */
-  const draw = (): void => {
-    for (const p of panes.of('llvm')) if (!parked.has(p.id)) llvm.want(p.slot.key, lineOf(p.slot.key))
-  }
   let stored: ProgramResult | null = null
   const line = (): readonly ResultEntry[] => legs.entries((key) => isCounted(stored, key))
   /** What the app does ahead of each draw, whose readout has the entries this gives. */
@@ -181,7 +179,7 @@ export function page(views: readonly View[], results: readonly LegKey[] = []) {
     panes,
     links,
     trees: new LambdaTrees({ gen: 0, awaitingRun: false, tree: () => undefined }),
-    draw,
+    draw: () => undefined,
     frame: (cb) => cb(),
     setProgram: (r) => {
       stored = r
@@ -192,7 +190,6 @@ export function page(views: readonly View[], results: readonly LegKey[] = []) {
       loaded: () => undefined,
       wanted: () => new Set([...wants.values()].flatMap((w) => (w.kind === 'asm' && !parked.has(w.id) ? [w.key] : []))),
     },
-    llvm,
   })
   const frames = clock()
   vi.stubGlobal('requestAnimationFrame', frames.frame)
@@ -201,7 +198,7 @@ export function page(views: readonly View[], results: readonly LegKey[] = []) {
   const heads = (): void => reporter.now(() => headsOf(session.legs))
   const transport = createTransport({
     session,
-    draw,
+    draw: () => undefined,
     // One step for each `tick`.
     speed: () => 250,
     setSpeed: () => undefined,
@@ -215,14 +212,12 @@ export function page(views: readonly View[], results: readonly LegKey[] = []) {
     session,
     wants: () => [...wants.values()].filter((w) => !parked.has(w.id)),
     shown: onPage,
-    llvm,
     links: () => index,
     linkSteps: () => positions,
     play: transport.toggle,
     heads,
     moved: () => {
       moves += 1
-      draw()
     },
   })
   /** Whether a view is to show `key`'s run, on the page or not. */
@@ -235,7 +230,7 @@ export function page(views: readonly View[], results: readonly LegKey[] = []) {
     },
     awaitingRun: () => client.awaitingRun,
     short: () => undefined,
-    draw,
+    draw: () => undefined,
   })
 
   /** The keys the last compile posted carried, in order. */
@@ -254,6 +249,7 @@ export function page(views: readonly View[], results: readonly LegKey[] = []) {
   const statusOf = (key: LegKey, reason: string) => {
     const rxm = { available: reason === '', reason, run: null, cap: null, total_steps: null }
     if (legOfKey(key) === 'clif') return clifCompileStatus(rxm, 'as-built')
+    if (legOfKey(key) === 'llvm') return llvmCompileStatus(rxm)
     if (legOfKey(key) === 'asm')
       return asmCompileStatus(rxm, { ...DEFAULT_ASM_CONFIG, target: asmTargetOfKey(key) ?? 'x86-64' })
     return { ...rxm, width: widthOf(key) }
@@ -271,7 +267,6 @@ export function page(views: readonly View[], results: readonly LegKey[] = []) {
     session,
     client,
     legs,
-    llvm,
     /** The budget the worker records `key` to. */
     budgetOf: (key: LegKey): number => {
       const last = requestFor(key)
@@ -341,7 +336,7 @@ export function page(views: readonly View[], results: readonly LegKey[] = []) {
             typeof said === 'number'
               ? part(key, said)
               : said === null
-                ? CLIF_ABSENT
+                ? STEPPER_ABSENT
                 : { status: statusOf(key, said), value: null },
           ]),
         ),
@@ -392,7 +387,7 @@ export function page(views: readonly View[], results: readonly LegKey[] = []) {
         if (m.kind === 'drop-leg') return [`drop ${m.key}`]
         if (m.kind === 'run') return [`run ${m.key} to ${m.to ?? 'its end'}`]
         if (m.kind === 'stop') return [`stop ${m.key}`]
-        return m.kind === 'llvm' ? [`ir ${m.key}`] : []
+        return []
       })
     },
     /** Claim a generation, as a keystroke does. */
@@ -464,8 +459,13 @@ export function page(views: readonly View[], results: readonly LegKey[] = []) {
         owner: Int32Array.of(99),
         first: reason === '' ? frameAt(key, 0) : null,
       } as unknown as RunReply),
-    /** The listing of a clif or asm leg, or with `error` why it has none. */
+    /** The listing of a stepper's leg, or with `error` why it has none. */
     listing: (key: LegKey, error: string | null = null, epoch = epochOf(key)) => {
+      if (legOfKey(key) === 'llvm') {
+        const program = error === null ? LLVM_PROGRAM : null
+        port.deliver({ kind: 'llvm-listing', key, gen: client.gen, epoch, program, error } as RunReply)
+        return
+      }
       const target = asmTargetOfKey(key)
       const config = { ...DEFAULT_ASM_CONFIG, target }
       port.deliver({
@@ -494,8 +494,6 @@ export function page(views: readonly View[], results: readonly LegKey[] = []) {
       if (!isEager(key)) p.listing(key)
       if (asmTargetOfKey(key) !== 'arm64') p.frames(key, 'ended')
     },
-    ir: (key: LegKey) =>
-      port.deliver({ kind: 'llvm', key, gen: client.gen, ir: IR, error: null, trapped: false } as RunReply),
     deliver: port.deliver,
   }
   return p

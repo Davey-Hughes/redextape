@@ -124,8 +124,8 @@ type Run = {
 }
 
 /**
- * The runs the readout describes: λ's, then one for each of `entries`. **A RUN WITH NO ROWS IS NOT ONE**: a clif or asm
- * run has none until the worker counts it, and its bare name would say nothing. A run is named as `LEG_NAME` names its
+ * The runs the readout describes: λ's, then one for each of `entries`. **A RUN WITH NO ROWS IS NOT ONE**: a stepper
+ * leg's has none until the worker counts it, and its bare name would say nothing. A run is named as `LEG_NAME` names its
  * leg, and by its flags too where there are others of that leg.
  *
  * **WHETHER A TM STOPPED AT A CAP IS READ OFF THE STORED RESULT ALONE**, as `results.ts` words its steps: words that went

@@ -44,26 +44,26 @@
           again from step 0. Play goes on past the step cap while a view shows the run; <strong>▶</strong> and
           <strong>⏭</strong> stop at it, <strong>continue</strong> takes the run further, and <strong>⏭</strong>
           pressed again stops where the run has got to. At the last step of a run that ends with a number, a Bool or a
-          list, the TM, rxm, clif and asm views mark the result with a tinted box and the word result: the register
-          rr in the TM view and in the rxm view, the value main returns in the clif view, and the register rax in the
-          asm view. The rxm, clif and asm views show it whole in their first row. For a list, it is the list's pointer,
-          and the cells the list reaches are tinted and edged too: the rxm, clif and asm heaps light every one the frame
-          holds, as one box where they sit together, and say how many more there are; the TM view boxes them on the heap
-          tape where its window shows them. A tuple is kept as the list of its parts, so it is marked and its cells
-          tinted as a list's are, and the results line writes it in parentheses, (1, [2]). The λ view marks the term the
-          same way: round it on one line, with the word after it when the line has room for it, or as one tinted block
-          when it runs over several, the word after its first row, which has room for it wherever the view shows eleven
-          columns. A character is marked as a number is, and a string as the list of its characters is. The results line
-          at the foot of the page writes
+          list, the TM, rxm, clif, llvm and asm views mark the result with a tinted box and the word result: the register
+          rr in the TM view and in the rxm view, the value main returns in the clif and llvm views, and the register rax
+          in the asm view. The rxm, clif and asm views show it whole in their first row, and the llvm view marks it on
+          the line it already has. For a list, it is the list's pointer, and the cells the list reaches are tinted and
+          edged too: the rxm, clif, llvm and asm heaps light every one the frame holds, as one box where they sit
+          together, and say how many more there are; the TM view boxes them on the heap tape where its window shows them.
+          A tuple is kept as the list of its parts, so it is marked and its cells tinted as a list's are, and the
+          results line writes it in parentheses, (1, [2]). The λ view marks the term the same way: round it on one line,
+          with the word after it when the line has room for it, or as one tinted block when it runs over several, the
+          word after its first row, which has room for it wherever the view shows eleven columns. A character is marked
+          as a number is, and a string as the list of its characters is. The results line at the foot of the page writes
           them as 'a' and "hi", while the registers, heaps, tapes and the λ-term still show their code points. An Int
-          does not look the same in every view: a result of -5 is -5 in the rxm view and in the TM view as a first visit
-          shows it (see <a href="#tm-view">The TM view</a>), while the clif view and the asm view's heap write the
-          unsigned 64-bit number with the same bits, 18446744073709551611, and the asm view's registers write those bits
-          in hex. The results line gives a
-          function's value as &lt;fn&gt;, or [&lt;fn&gt;, &lt;fn&gt;] for a list of two, for every leg; in an rxML
-          program it is &lt;fun&gt;. At the end of such a run each view marks it as it marks a number, the term, rr, the
-          value main returns and rax, and tints none of the heap cells it reaches, as &lt;fn&gt; shows nothing of them. A
-          run that ends with () or with a value too large to print has no mark.
+          does not look the same in every view: a result of -5 is -5 in the rxm and llvm views and in the TM view as a
+          first visit shows it (see <a href="#tm-view">The TM view</a>), while the clif view and the asm view's heap
+          write the unsigned 64-bit number with the same bits, 18446744073709551611, and the asm view's registers write
+          those bits in hex. The results line gives a function's value as &lt;fn&gt;, or [&lt;fn&gt;, &lt;fn&gt;] for a
+          list of two, for every leg; in an rxML program it is &lt;fun&gt;. At the end of such a run each view marks it
+          as it marks a number, the term, rr, the value main returns and rax, and tints none of the heap cells it
+          reaches, as &lt;fn&gt; shows nothing of them. A run that ends with () or with a value too large to print has
+          no mark.
         </li>
         <li id="functions">
           For an rxML program, the source view's ⋯ menu also has <strong>functions</strong>. Under
@@ -91,27 +91,33 @@
           iterations, as the compiled program's does, not instructions. The llvm view shows the module the LLVM backend
           builds, before LLVM's passes, for x86-64 Linux, written by redextape and held in CI to LLVM's own print; the
           <a href="https://github.com/Davey-Hughes/redextape/blob/main/crates/redextape-native/src/ll_text.rs">writer's
-          source</a> is on GitHub. It draws the rxm run at its own compile flags, so it steps together with an rxm view
-          at the same flags, and a line that comes from an rxm instruction links it. A step runs one rxm instruction,
-          not one line. The module writes each instruction as a block named for its place in the rxm program, such as
-          i10:, with its lines under the label and, after the function's exit, a cont block for each runtime check it
-          makes, where it carries on once the check passes. All of those lines are that one step, and none of them is a
-          step of its own. While the run can move, the instruction about to run has its label filled and its lines
-          tinted, and a screen reader reads it as runs next. The underlined labels are those of the other rxm
-          instructions written for the same part of the source, as the rxm view underlines them: some of them may have
-          run already and some not yet. Following keeps the block of the instruction about to run in view, not its cont
-          blocks. The view has no registers, call stack or heap of its own: the run is rxm's, and an rxm view at the
-          same flags shows its state. The asm view shows the emitted machine code, stepped one CPU instruction at a
-          time: on x86-64, an instruction stepper runs the machine code Cranelift emits, with calls into the runtime
-          atomic, and arm64 shows linked disassembly. Its ⋯ menu picks the target, x86-64 or arm64, and code <strong>as
-          built</strong> or <strong>optimized</strong>, for that view alone.
-          At the end of a run that halts, faults, or finds its call stack, heap or saved call frames full, where nothing runs next, the rxm, clif, llvm and asm listings and the state diagram's program level show the row the run stopped on.
-          In the llvm view that row is the block of the instruction the run stopped on, where it has one, kept in view
-          with no label filled as runs next, though the labels of its part of the source can stay underlined.
-          In the TM, rxm, clif, llvm and asm views, a value, an instruction or a line cut short reads whole in a tooltip while the pointer rests
-          on it. The rxm view gives its registers the room the run's widest value has needed, so a register is cut only
-          where its panel is narrower than the value with its name, and the clif view gives its values the room of a
-          20-digit value from the run's first step, so a longer value never moves them. A call stack or heap line too
+          source</a> is on GitHub. The view has a run of its own, apart from the rxm view's. A step runs one
+          instruction, which is one line, or the whole setup of a function, its prologue block, unless <strong>step
+          through setup</strong> is on in the ⋯ menu; the step number counts instructions either way. The step cap
+          counts loop iterations, as the clif view's does. What is about to run is tinted, with its opcode filled, or
+          the label prologue for a whole setup, and a screen reader reads it as runs next. The module writes each rxm
+          instruction as a block named for its place in the rxm program, such as i10:, with its lines under the label
+          and, after the function's exit, a cont block for each runtime check it makes, where it carries on once the
+          check passes. Each of those lines links that rxm instruction. The underlined labels are those of the blocks
+          written for the part of the source the line about to run belongs to: some of them may have run already and
+          some not yet. Under the listing, the values panel has two groups, each under its name and in columns where
+          there is room. The temporaries are the results, such as %r11.v, that the rxm instruction under way has set so
+          far, or in a setup the function's parameters. Below them are the function's slots, such as %r11, which keep
+          their values from one rxm instruction to the next; a slot marked · is not written yet. The call stack names
+          each function that has been called and not returned, with the rxm instruction it is at, or none in its setup
+          or at its exit, and the heap names the slots and temporaries that point at each cell. The asm view shows the
+          emitted machine code, stepped one CPU instruction at a time: on x86-64, an instruction stepper runs the
+          machine code Cranelift emits, with calls into the runtime atomic, and arm64 shows linked disassembly. Its ⋯
+          menu picks the target, x86-64 or arm64, and code <strong>as built</strong> or <strong>optimized</strong>, for
+          that view alone.
+          At the end of a run that halts, faults, or finds its call stack, heap or saved call frames full, where nothing
+          runs next, the rxm, clif, llvm and asm listings and the state diagram's program level show the row the run
+          stopped on. In the TM, rxm, clif, llvm and asm views, a value, an instruction or a line cut short reads whole
+          in a tooltip while the pointer rests on it. The rxm view gives its registers the room the run's widest value
+          has needed, so a register is cut only where its panel is narrower than the value with its name, and the clif
+          view gives its values the room of a 20-digit value from the run's first step, so a longer value never moves
+          them. The llvm view lines the values of a column up by their last digits, so a number that grows stays where
+          it is; one too long for its column widens every column, for the rest of the run. A call stack or heap line too
           long for its panel goes on below, indented. Each combination of views keeps its own arrangement, so views come
           back where they were left. A window about 640 px wide or narrower, at the browser's usual text size, has no
           room for the buttons; the workspace menu holds them there, in its <strong>show</strong> row.
@@ -119,8 +125,8 @@
         <li>
           The results line at the foot of the page keeps to one row. Click anywhere in that row to open it over the views
           and read all of it, and again to close it; with the focus on the line, <kbd>Enter</kbd> or <kbd>Space</kbd> does
-          the same. Where views of a kind run at different compile flags, or an rxm and an llvm view do, each run has
-          its own entry there, named with its flags, as rxm (-O2).
+          the same. Where views of a kind run at different compile flags, each run has its own entry there, named with
+          its flags, as rxm (-O2).
         </li>
         <li>
           <strong>share</strong> makes a link to the program, the views on screen, their compile flags and where each

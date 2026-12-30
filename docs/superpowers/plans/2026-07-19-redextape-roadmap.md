@@ -63647,3 +63647,80 @@ The last is type checking, which `value.` needs and which grows faster than the 
 - **The site.** Its client sends no completion request, so nothing there changes.
 - **`type` in redextape.** It is a keyword only before a name, the lexer's table has no such word, and an alias stands
   only at the top level, so it is not among the keywords offered.
+
+#### THE LLVM VIEW STEPS ITS OWN MODULE, WITH VALUES, CALL STACK AND HEAP (2026-12-28 UTC, branch `llvm-stepper-view`, branched from `main` at `c9583b1b` (#384), rebased onto `cf1e548e` (#389))
+
+The second of the two PRs that let the llvm view follow a run; #365 wrote the stepper. The view has a run of its own
+now, one LLVM instruction to a step, in place of the rxm run it followed. The spec is
+`2026-12-24-llvm-stepper-design.md` and the plan `2026-12-28-llvm-stepper-view.md`.
+
+##### WHAT A PERSON SEES
+
+- **The llvm view has its own step, history and step bar.** Stepping it moves no rxm view, nor the reverse. A click still
+  links the views by rxm instruction.
+- **The line about to run is marked,** its opcode filled, in place of the whole block of the rxm instruction.
+- **Three panels under the listing.** Values has the temporaries of the rxm instruction under way and, below them, the
+  function's slots, each group under its name. The call stack and the heap are as the clif view's.
+- **Both groups share one set of columns,** as many as the panel has room for. A name starts and a value ends at the same
+  place in every row of a column, so a number that gains digits keeps its last one still.
+- **A function's setup, its `prologue` block, is one step.** *Step through setup* in the view's `⋯` menu makes each
+  instruction of it a step, and its tooltip says what it does. The step number counts instructions either way.
+- **A line in the `⋯` menu parts the checkboxes from the choices above them,** in the λ, TM, clif, llvm and asm views, so
+  that none reads as one more choice.
+- **A negative `Int` reads `-3`,** as in the rxm view. The clif view still shows the unsigned number.
+- **A share link carries the llvm step.** An older link opens its llvm views at the start.
+- **The results line has an entry for the llvm run,** and no longer takes its rxm entry's flags from an llvm view.
+- **A text drawn whole gets no tooltip,** in any view, where the browser's rounding puts its end a hair past its box.
+
+##### HOW IT IS BUILT
+
+- **`llvm` is a leg,** as `clif` and `asm` are: fetched only when a view of it is to be shown, and run and recorded only
+  while one is. No kind of view borrows another's leg any more, so the code for that is gone, and so is the export that
+  gave the text alone.
+- **The run records every instruction, and the view says which frames its buttons stop on** (`history.ts`'s `Stops`). So
+  two views of one run can go through a setup each its own way. A step owed at the newest recorded frame is owed until
+  a stop comes, and the worker does not pause inside a setup.
+- **The temporaries keep room for the most any function of the module needs,** in the columns the panel has, so none that
+  comes or goes moves the slots.
+- **A column starts with room for 13 characters,** a name, a gap and a value, and goes to 17 and then to 27 when a longer
+  row is first drawn (`llvm-view.ts`'s `GROUPS_ROOMS`). Past 27, which only a word of near 20 digits under a name longer
+  than six characters needs, it goes to that row's own length. It never narrows within a run. Where the wider columns are
+  fewer, the slots change places at that step, once for each width.
+- **A checked sum's pair, `{ 5, false }`, takes a line of its own** and widens no column, as in one it would leave no room
+  for a second.
+- **A link with an llvm view and no llvm step is an old one** (`share-link.ts`'s `llvmOnRxm`). Its steps for llvm views
+  are rxm steps: the one under `rxm` goes to the rxm run of whichever rxm or llvm view came first, and the others are
+  dropped. A new link always carries a step for each llvm run shown, 0 where it has none yet.
+- **The pane's panels are laid out by `mountMachineLayout`** (`machine-view-chrome.ts`), as the rxm, clif and asm panes'
+  are. Its row takes as much of the height as its listing, where theirs take half.
+
+##### DECISIONS A LATER READER NEEDS
+
+- **A view with the setting off can still be shown a step inside a setup,** by a link or by another view of the run. It
+  marks the whole setup and stays there; ▶ and ⏸ go on to its end.
+- **The history memory stays at 160 MiB for all runs.** With all six kinds of view open each run keeps about 27 MiB, where
+  five kept 32.
+- **An older page opens a new link that shows an llvm view as its program alone,** since it knows no `llvm` step.
+- **A trap says what stopped:** the writing of the module, or the run of it.
+
+##### THE PACKAGE'S SIZE
+
+| `redextape_llvm_wasm_bg.wasm` | plain | `gzip -9` |
+|---|---|---|
+| `main` at `c9583b1b` | 331,004 bytes | 124,813 bytes |
+| here, on `0506f5d2` | 331,693 bytes | 124,792 bytes |
+
+##### HOW IT IS CHECKED
+
+- `llvm-frames.test.ts` steps llvm and rxm apart, `llvm-panels.test.ts` holds the panels to a run made in the page, and
+  `llvm-setup.test.ts` walks two views of one run, one with the setting off and one with it on.
+- `tests/state.rs` in `redextape-llvm` compares every slot written, every cell and every box with the rxm cursor's at
+  the start of each rxm instruction, but for a frame's arguments once a call has returned to it.
+- `links-before-llvm-run.ts` has old links with the payloads that `main` at `0506f5d2` wrote, byte for byte.
+  `llvm-share-old.test.ts` opens them in the page.
+- `frame-cost.test.ts` holds the charge of an llvm frame to what the frame keeps.
+
+##### WHAT IS LEFT
+
+- **The clif view reads a negative `Int` as the unsigned number,** so beside it llvm shows `-3` where clif shows
+  18446744073709551613.

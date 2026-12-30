@@ -11,7 +11,10 @@ import type {
   Diagnostic,
   LambdaState,
   LambdaStatus,
-  LlvmListing,
+  LlvmProgram,
+  LlvmState,
+  LlvmStatus,
+  LlvmWindow,
   McListing,
   McTarget,
   RunStatus,
@@ -74,6 +77,13 @@ export const RXM_WINDOW: RxmWindow = { locals: 64, args: 16, frames: 8, cells: 1
 export const CLIF_WINDOW: ClifWindow = { values: 64, frames: 8, cells: 16, boxes: 16, result: 64 }
 
 /**
+ * How much of an llvm run one frame carries, by `CLIF_WINDOW`'s numbers and for its reason: the running frame's first
+ * 64 slots where a CLIF frame has values. Its temporaries are never cut, since the program bounds them
+ * (`LlvmProgram.temps_room`).
+ */
+export const LLVM_WINDOW: LlvmWindow = { slots: 64, frames: 8, cells: 16, boxes: 16, result: 64 }
+
+/**
  * A whole history, the most a leg's budget is (`legBudget`). ~3,200 λ frames at ~10 KB, or ~58,000 frames of a
  * character machine's TM at ~550 B.
  *
@@ -114,7 +124,7 @@ export const CLIF_WINDOW: ClifWindow = { values: 64, frames: 8, cells: 16, boxes
  */
 export const HISTORY_BYTES = 32 * 1024 * 1024
 
-/** The history that the page's runs share: five whole ones, so that λ and one run of each other kind have one each. */
+/** The history that the page's runs share, however many it shows: five whole ones. */
 export const HISTORY_TOTAL_BYTES = 5 * HISTORY_BYTES
 
 /**
@@ -225,12 +235,16 @@ export const FRAME_OVERHEAD_BYTES = 64
 export const EXTEND_STEPS = 100_000
 export const EXTEND_CELLS = 100_000
 
-export type Leg = 'lambda' | 'rxm' | 'tm' | 'clif' | 'asm'
+export type Leg = 'lambda' | 'rxm' | 'tm' | 'clif' | 'asm' | 'llvm'
 
 /**
- * Every leg compiled eagerly at `Streams.build`: CLIF and asm record only while shown.
+ * A leg that steps by a stepper of its own, which the worker builds from the rxm program its flags lower to, once the
+ * run has posted its `result`, and only while a view shows it.
  */
-export type EagerLeg = Exclude<Leg, 'clif' | 'asm'>
+export type StepperLeg = 'clif' | 'asm' | 'llvm'
+
+/** Every leg compiled eagerly at `Streams.build`: a stepper leg records only while shown. */
+export type EagerLeg = Exclude<Leg, StepperLeg>
 
 /** A CLIF listing, by the name `ClifSession`'s constructor takes. */
 export type Listing = 'as-built' | 'optimized'
@@ -274,7 +288,14 @@ export const knownTarget = (v: unknown): McTarget | null => MC_TARGETS.find((t) 
  * `LegState<LegFrame[K]>`, so a `PaneSlot<'lambda'>` resolves to `LegState<LambdaState>` and a `PaneSlot<'tm'>` to
  * `LegState<TmState>` with no narrowing at either call site — the property `PaneSlot`'s own doc is about. Two named resolvers would be the duplication 5d-i design §3.1 refused one layer down.
  */
-export type LegFrame = { lambda: LambdaState; rxm: RxmState; tm: TmState; clif: ClifState; asm: AsmState }
+export type LegFrame = {
+  lambda: LambdaState
+  rxm: RxmState
+  tm: TmState
+  clif: ClifState
+  asm: AsmState
+  llvm: LlvmState
+}
 
 /**
  * Why recording stopped. FOUR OUTCOMES, and only `capped` has a continue, so conflating it with any of the other three
@@ -422,6 +443,19 @@ export const CLIF_WORD_BYTES = 60
 export const CLIF_FRAME_BYTES = 236
 
 /**
+ * What one word of an llvm frame is charged. **AN LLVM WORD COSTS MORE THAN AN RXM WORD**: each temporary and slot is an
+ * object holding a name and a word object. **A FRAME WHOSE SLOTS FILL ITS WINDOW SETS IT**, since a cell or a box is
+ * charged a slot's word and keeps less. `frame-cost.test.ts`'s `llvm frame cost` cases hold it with `LLVM_FRAME_BYTES`.
+ */
+export const LLVM_WORD_BYTES = 64
+
+/**
+ * What an llvm frame is charged beside its words and `FRAME_OVERHEAD_BYTES`, for `CLIF_FRAME_BYTES`' reason. The
+ * smallest multiple of 4 that, with `LLVM_WORD_BYTES`, leaves a frame of few words the margin a clif one has.
+ */
+export const LLVM_FRAME_BYTES = 132
+
+/**
  * An rxm frame's size in bytes. **WORDS DOMINATE** — `rr`, the windowed locals and arguments, each shown frame's
  * saved locals, both halves of each cell, each box's content and each cell number in a halt's `result` — and a
  * written bit is charged a byte.
@@ -444,6 +478,22 @@ export function clifFrameBytes(f: ClifState): number {
   return FRAME_OVERHEAD_BYTES + CLIF_FRAME_BYTES + words * CLIF_WORD_BYTES
 }
 
+/**
+ * An llvm frame's size in bytes: `LLVM_WORD_BYTES` a word, for each temporary, each slot, each call-stack entry, both
+ * halves of each cell, each box's content and each cell number in a `Ran` end's `result`. **EACH CALL-STACK ENTRY IS
+ * CHARGED AS A WORD**, for `clifFrameBytes`' reason.
+ */
+export function llvmFrameBytes(f: LlvmState): number {
+  const words =
+    f.temps.length +
+    f.slots.length +
+    f.frames.length +
+    2 * f.cells.length +
+    f.boxes.length +
+    (f.result?.shown.length ?? 0)
+  return FRAME_OVERHEAD_BYTES + LLVM_FRAME_BYTES + words * LLVM_WORD_BYTES
+}
+
 /** An asm frame's size in bytes against the history ring budget. */
 export function asmFrameBytes(f: AsmState): number {
   return (
@@ -463,6 +513,7 @@ export const LEG_FRAME_BYTES: { readonly [K in Leg]: (frame: LegFrame[K]) => num
   tm: tmFrameBytes,
   clif: clifFrameBytes,
   asm: asmFrameBytes,
+  llvm: llvmFrameBytes,
 }
 
 /**
@@ -505,7 +556,7 @@ export type RunRequest =
    * Compile Core and λ once, then materialize each requested view leg in `legs`.
    *
    * **A WIDTH IS IN A TM LEG'S FLAGS ONLY WHEN PINNED**: absent, wasm fits the width itself (auto), or the machine is
-   * symbolic and has none. **A CLIF OR ASM LEG IS IN `legs` ONLY WHILE A VIEW SHOWS ONE**, and the worker builds and
+   * symbolic and has none. **A STEPPER LEG IS IN `legs` ONLY WHILE A VIEW SHOWS ONE**, and the worker builds and
    * records it once the other legs have posted their `result`, so a compile never waits on it.
    */
   | {
@@ -544,7 +595,7 @@ export type RunRequest =
   | { kind: 'stop'; gen: number; key: LegKey; epoch: number }
   /**
    * Take one leg back to step 0 and record its first fill again (hidden-recording spec §5.4), under `epoch`, the
-   * leg's count of rewinds and, for CLIF/asm legs, of rebuild requests, which the page raised as it posted this.
+   * leg's count of rewinds and, for a stepper leg, of rebuild requests, which the page raised as it posted this.
    *
    * **AN EPOCH PER LEG KEY, BESIDE THE GENERATION.** Every frames reply carries the epoch it was recorded under, and
    * each side drops the other's messages of an older epoch for that leg alone: frames a rewind replaced, an `extend`
@@ -587,13 +638,6 @@ export type RunRequest =
    * `clif-load` is, whatever generation is live.
    */
   | { kind: 'llvm-load'; gen: number }
-  /**
-   * Generation `gen`'s LLVM IR module for `key` / `flags`. **NOT RECORDED AND NOT KEPT**: the package holds no state,
-   * so the worker ensures the backing rxm lowering on demand, answers once after the run's `result`, and returns its
-   * `rxmOwner` column. It answers not at all for a generation no longer live, or while the page's own rxm leg cannot
-   * run, whose reason the step bar already gives.
-   */
-  | { kind: 'llvm'; gen: number; key: LegKey; flags: string }
 
 /**
  * `declinedSpan` IS RESOLVED IN THE WORKER, not on the main thread, because `sourceSpan` is a
@@ -609,38 +653,36 @@ export type LambdaLeg = {
 export type TmLeg = { status: TmStatus; value: Decoded | null }
 /** The rxm leg's answer after recording: its status and its value — `null` for an absent leg, as TM's. */
 export type RxmLeg = { status: RxmStatus; value: Decoded | null }
+/** A status with nothing run: `reason` says why a leg that is not `available` cannot. */
+const notRun = (available: boolean, reason: string): RxmStatus => ({
+  available,
+  reason,
+  run: null,
+  cap: null,
+  total_steps: null,
+})
 /**
- * The CLIF part of a `result` while no stepper is built: unavailable, no reason, nothing run. **NO REASON**, since a
- * leg not built has not been refused, and the readout gives such a leg no rows (`results.ts`'s `stepperRows`).
+ * A stepper leg's part of a `result` while it has no stepper, or steps none: unavailable, no reason, nothing run. **NO
+ * REASON**, since a leg not built has not been refused, and the readout gives such a leg no rows (`results.ts`'s
+ * `stepperRows`).
  */
-export const CLIF_ABSENT: RxmLeg = {
-  status: { available: false, reason: '', run: null, cap: null, total_steps: null },
-  value: null,
-}
-/** The asm part of a `result` while no stepper is built or target is non-executable. */
-export const ASM_ABSENT: RxmLeg = {
-  status: { available: false, reason: '', run: null, cap: null, total_steps: null },
-  value: null,
-}
+export const STEPPER_ABSENT: RxmLeg = { status: notRun(false, ''), value: null }
 /**
  * The CLIF status `compiled` carries: available when the rxm leg is and a CLIF view is shown; rxm's reason otherwise.
  * **NOTHING RUN YET**, since the CLIF stepper is built after the reply, from the session `compiled` announces.
  */
 export function clifCompileStatus(rxm: RxmStatus, listing: Listing | null): RxmStatus {
-  return { available: rxm.available && listing !== null, reason: rxm.reason, run: null, cap: null, total_steps: null }
+  return notRun(rxm.available && listing !== null, rxm.reason)
 }
+
+/** The llvm status `compiled` carries for a leg a view shows: `clifCompileStatus`'s, with no listing to choose. */
+export const llvmCompileStatus = (rxm: RxmStatus): RxmStatus => notRun(rxm.available, rxm.reason)
 
 /**
  * The asm status `compiled` carries: executable (can step) only when `rxm` compiled and `config` selects `'clif'` on `'x86-64'`.
  */
 export function asmCompileStatus(rxm: RxmStatus, config: AsmConfig | null): RxmStatus {
-  return {
-    available: rxm.available && config !== null && config.emitter === 'clif' && config.target === 'x86-64',
-    reason: rxm.reason,
-    run: null,
-    cap: null,
-    total_steps: null,
-  }
+  return notRun(rxm.available && config !== null && config.emitter === 'clif' && config.target === 'x86-64', rxm.reason)
 }
 
 /**
@@ -652,15 +694,16 @@ export function asmListingOnly(status: { readonly available: boolean; readonly r
 }
 
 /** A built stepper's part of a `result`: its status with `available: true`, and its value. */
-export function clifPart(status: ClifStatus, value: Decoded): RxmLeg {
+export function stepperPart(status: ClifStatus | LlvmStatus, value: Decoded): RxmLeg {
   return { status: { available: true, reason: '', ...status }, value }
 }
 
 /**
- * Each leg's part of a `result`, keyed as `LegFrame` is. **CLIF'S IS THE RXM LEG'S SHAPE**: a `ClifStatus` is an
- * `RxmStatus` without `available` and `reason`, which the worker adds, so the readout words both alike.
+ * Each leg's part of a `result`, keyed as `LegFrame` is. **A STEPPER LEG'S IS THE RXM LEG'S SHAPE**: a `ClifStatus` or
+ * an `LlvmStatus` is an `RxmStatus` without `available` and `reason`, which the worker adds, so the readout words them
+ * alike.
  */
-export type LegResult = { lambda: LambdaLeg; rxm: RxmLeg; tm: TmLeg; clif: RxmLeg; asm: RxmLeg }
+export type LegResult = { lambda: LambdaLeg; rxm: RxmLeg; tm: TmLeg; clif: RxmLeg; asm: RxmLeg; llvm: RxmLeg }
 /** Each leg key's part of a `result`: what the reply carries as `legs`. */
 export type ResultLegs = Readonly<Record<LegKey, LegResult[Leg]>>
 
@@ -720,7 +763,7 @@ export function keepInFlight(held: HeldLegs, next: ResultLegs, filling: Readonly
  * an `ended` chunk of a leg whose cursor can end without a step (`RecordLeg.endFrame`): the machine as the end left it,
  * at the newest frame's step, with nothing next. The frame it replaces may be this chunk's last, an earlier chunk's or
  * the step-0 frame `compiled` carried, so a page that pushed it as a frame would show one step twice. A chunk that ends
- * an rxm, clif or asm leg at a full stack, heap or frames cap carries none, and the page puts the newest frame with
+ * an rxm or stepper leg at a full stack, heap or frames cap carries none, and the page puts the newest frame with
  * nothing next in that frame's place (`replies.ts`'s `AT_A_FULL_CAP`).
  */
 export type FramesReply<L extends Leg = Leg> = {
@@ -752,6 +795,8 @@ export type LegStatus = {
   clif: RxmStatus
   /** `asmCompileStatus`'s: whether `x86-64` `'clif'` asm stepping can run. */
   asm: RxmStatus
+  /** `llvmCompileStatus`'s: whether the rxm leg can feed an llvm stepper. */
+  llvm: RxmStatus
 }
 
 /**
@@ -760,7 +805,13 @@ export type LegStatus = {
  * by `Leg` with a `lambda: never`, so a leg that comes to compile one is added here, and the worker's post fails `tsc`
  * until it sends it.
  */
-export type LegProgram = { rxm: RxmCompiled; tm: TmCompiled; clif: ClifCompiled; asm: AsmCompiled }
+export type LegProgram = {
+  rxm: RxmCompiled
+  tm: TmCompiled
+  clif: ClifCompiled
+  asm: AsmCompiled
+  llvm: LlvmCompiled
+}
 
 /** What a CLIF view is handed: the listing, or why there is none. `null` while it is being built. */
 export type ClifCompiled =
@@ -773,6 +824,18 @@ export type ClifCompiled =
       readonly level: Listing
     }
   | { readonly error: string }
+
+/** What `pkg-llvm` was doing as it stopped with an error: writing the module, or running it once the page had it. */
+export type LlvmTrap = 'writing' | 'running'
+
+/** What an llvm view is handed: the module and its setups, or why there is none. `null` while it is being built. */
+export type LlvmCompiled =
+  | { readonly program: LlvmProgram }
+  | {
+      readonly error: string
+      /** Where the package stopped with an error, which says nothing of the program; `null` for a program refused. */
+      readonly trapped: LlvmTrap | null
+    }
 
 /**
  * A session's machine in the form a TM view is handed one: `compiled`'s `programs.tm`, which the session keeps as
@@ -955,17 +1018,25 @@ export type RunReply =
     }
   /** Where `pkg-llvm`'s load stands, as `clif-load` says `pkg-clif`'s: no generation. */
   | { kind: 'llvm-load'; state: 'loading' | 'ready' | 'failed'; error?: string }
-  /**
-   * The answer to an `llvm` request: the module, or with `ir` `null`, the writer's refusal, or with `trapped`, the
-   * message of the trap it stopped on. Not a `worker-error`, for `clif-load`'s reason.
-   */
+  /** The llvm stepper's program for generation `gen` at the leg's `epoch`, or why it has none, as `clif-listing` is. */
   | {
-      kind: 'llvm'
+      kind: 'llvm-listing'
       readonly key: LegKey
       gen: number
-      ir: LlvmListing | null
-      error: string | null
-      trapped: boolean
+      epoch: number
+      program: LlvmProgram
+      error: null
+      readonly rxmOwner?: Int32Array
+    }
+  | {
+      kind: 'llvm-listing'
+      readonly key: LegKey
+      gen: number
+      epoch: number
+      program: null
+      error: string
+      /** `LlvmCompiled`'s. */
+      trapped: LlvmTrap | null
       readonly rxmOwner?: Int32Array
     }
   /** The answer to `lambda-tree`; `tree.step` is the step it answers, clamped to the run. */

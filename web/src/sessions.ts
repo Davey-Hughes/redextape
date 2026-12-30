@@ -1,6 +1,7 @@
-import { type AsmCompiled, DEFAULT_ASM_CONFIG } from './asm-view'
+import { DEFAULT_ASM_CONFIG } from './asm-view'
 import { type ControlState, controlState } from './controls'
 import {
+  DEFAULT_LLVM_KEY,
   DEFAULT_RXM_KEY,
   defaultAsmKey,
   defaultClifKey,
@@ -11,10 +12,10 @@ import {
   rxmKeyOf,
   SYMBOLIC,
 } from './flag-keys'
-import { History } from './history'
+import { everyFrame, History, type Stops } from './history'
+import { isStepperLeg } from './legs'
 import type { SplitChoices } from './pane-chrome'
-import type { ViewKind } from './panes'
-import type { ClifCompiled, Leg, LegFrame, LegProgram, RecordEnd } from './protocol'
+import type { Leg, LegFrame, LegProgram, RecordEnd, StepperLeg } from './protocol'
 import { HISTORY_BYTES, lookahead } from './protocol'
 import type { SessionClient } from './session-client'
 
@@ -39,6 +40,11 @@ export type LegState<T> = {
    * plays it in each of them, and one that stays on it plays on after that view has gone to its own.
    */
   playing: boolean
+  /**
+   * The slot of the view that started the play, whose stops it steps by, in every view that shows the run and after that
+   * one is closed. **IT COUNTS ONLY WHILE `playing` IS ON**, and what ends the play leaves it.
+   */
+  playedBy?: PaneSlot<Leg>
   /**
    * Whether a view on the page binds this leg: `draw()` writes it for every leg before it reports
    * the heads (`head-report.ts`). A view off the page, such as one on a Stage tab not selected, does not count, though
@@ -67,16 +73,14 @@ export type LegState<T> = {
    * leg no link is taking anywhere.
    */
   pending?: number
-  /** A CLIF leg's hold while it waits for a recording. Absent on every other leg, and on a CLIF leg at every other time. */
-  clifHold?: ClifHold
-  /** An asm leg's hold, as `clifHold` is a CLIF leg's. */
-  asmHold?: AsmHold
+  /** A stepper leg's hold while it waits for a recording. Absent on every other leg, and on a stepper leg at other times. */
+  hold?: LegHold
   /**
    * Whether `⏭`'s run goes on, the ring following its newest frame: set by `startRun` as it posts the `run`, and
    * cleared as `transport.ts` or `view-legs.ts` posts the `stop`, at a rewind or a reset, when a frames reply ends the
-   * leg (`replies.ts`'s `pushFrames`) or a `clif-listing` says it has no listing, and when a link's run reaches its step
-   * (`share-positions.ts`). **THE PAGE'S OWN FLAG, NOT READ OFF THE REPLIES**: a reply posted before the worker
-   * took a `run` or a `stop` says what was true then (hidden-recording plan call P1).
+   * leg (`replies.ts`'s `pushFrames`) or a stepper leg's listing reply says it has none, and when a link's run reaches
+   * its step (`share-positions.ts`). **THE PAGE'S OWN FLAG, NOT READ OFF THE REPLIES**: a reply posted before the
+   * worker took a `run` or a `stop` says what was true then (hidden-recording plan call P1).
    */
   running: boolean
   /**
@@ -108,22 +112,19 @@ export type LegState<T> = {
  */
 export type PressAhead = { readonly button: '⏵' | '⏭'; readonly nth: number; readonly atEnd?: boolean }
 
-/** `landing` is the listing that came for the recording awaited, and `rewinding` whether the step line says step 0. */
-type Hold<C> = {
-  landing?: { readonly gen: number; readonly epoch: number; readonly compiled: C }
+/**
+ * A stepper leg that waits for a recording: across an edit, with the last program's ring, end and listing
+ * (`resetLegs`), or, a clif or llvm leg alone, asked for beside the program on screen, with a ring that is empty or
+ * still that program's (`view-legs.ts`). **ALL THREE STAY AS THEY ARE UNTIL THE RECORDING'S FIRST FRAMES COME**, which
+ * `replies.ts` shows with the listing that came for them, or until a listing that says the leg has none. Every reset and
+ * rewind of the leg drops the hold. An arm64 asm listing, which has no frames, is held until the next one comes.
+ *
+ * `landing` is the listing that came for the recording awaited, and `rewinding` whether the step line says step 0.
+ */
+export type LegHold = {
+  landing?: { readonly gen: number; readonly epoch: number; readonly compiled: LegProgram[StepperLeg] }
   readonly rewinding: boolean
 }
-
-/**
- * A CLIF leg that waits for a recording: across an edit, with the last program's ring, end and listing (`resetLegs`), or
- * asked for beside the program on screen, with a ring that is empty or still that program's (`view-legs.ts`). **ALL
- * THREE STAY AS THEY ARE UNTIL THE RECORDING'S FIRST FRAMES COME**, which `replies.ts` shows with the listing that came
- * for them, or until a listing that says the leg has none. Every reset and rewind of the leg drops the hold.
- */
-type ClifHold = Hold<ClifCompiled>
-
-/** As `ClifHold`, across an edit alone. An arm64 listing, which has no frames, is held until the next one comes. */
-type AsmHold = Hold<AsmCompiled>
 
 /** Canonical default `LegKey` for `leg` at `-O0` and default view settings. */
 export function defaultLegKey(leg: Leg): LegKey {
@@ -138,6 +139,8 @@ export function defaultLegKey(leg: Leg): LegKey {
       return defaultClifKey('as-built')
     case 'asm':
       return defaultAsmKey(DEFAULT_ASM_CONFIG)
+    case 'llvm':
+      return DEFAULT_LLVM_KEY
   }
 }
 
@@ -239,17 +242,18 @@ export function createSession(
  * touches the client. **OF EACH STATUS IT READS `available` AND `reason` ALONE**, so a caller passes whatever status
  * its reply carries without fabricating fields this function never asks for.
  *
- * Keys named in `hold` (for `clif` or `asm` legs) retain their old frames, end, and status until replacement frames
- * land.
+ * Stepper legs named in `hold` retain their old frames, end, and status until replacement frames land. `slots` are those
+ * on screen, by whose stops the head of such a leg goes back to one (`backToStop`).
  */
 export function resetLegs(
   legs: SessionLegs,
   statuses: ReadonlyMap<LegKey, LegAvailability | null>,
   reason = '',
   hold?: ReadonlySet<LegKey>,
+  slots: readonly PaneSlot<Leg>[] = [],
 ): void {
   for (const [key, leg] of legs) {
-    const l = legOfKey(key)
+    const heldBack = leg.running || leg.hist.stepOwed
     leg.playing = false
     leg.running = false
     leg.pressedAhead.clear()
@@ -259,11 +263,11 @@ export function resetLegs(
     leg.total = null
     leg.totalCapped = false
     clearLegHold(leg)
-    if ((l === 'clif' || l === 'asm') && hold?.has(key)) {
+    if (isStepperLeg(legOfKey(key)) && hold?.has(key)) {
       // Keep old frames, end, and status until the replacement listing and frames land.
       leg.hist.follow(false)
-      if (l === 'clif') leg.clifHold = { rewinding: false }
-      else leg.asmHold = { rewinding: false }
+      if (heldBack) for (const slot of slots) if (slot.key === key) backToStop(leg, slot)
+      leg.hold = { rewinding: false }
       continue
     }
     emptyRing(leg)
@@ -281,9 +285,9 @@ export function emptyRing(leg: LegState<unknown>): void {
   leg.hist.clear(leg.budget)
 }
 
-/** Whether `leg` is held (`ClifHold`, `AsmHold`). */
+/** Whether `leg` is held (`LegHold`). */
 export function isLegHeld(leg: LegState<unknown>): boolean {
-  return leg.clifHold !== undefined || leg.asmHold !== undefined
+  return leg.hold !== undefined
 }
 
 /** Whether `⏭` waits in `slot`'s view, which shows `leg` (`LegState.pressedAhead`). */
@@ -293,8 +297,7 @@ export function toEndAhead(leg: LegState<unknown>, slot: PaneSlot<Leg>): boolean
 
 /** Drop `leg`'s hold, if it has one. */
 export function clearLegHold(leg: LegState<unknown>): void {
-  delete leg.clifHold
-  delete leg.asmHold
+  delete leg.hold
 }
 
 /**
@@ -339,7 +342,7 @@ export function startRun(
  * an epoch above 0, which a compile's reset puts to 0, or while held what its hold says.
  */
 function legRewinding(leg: LegState<unknown>): boolean {
-  return leg.clifHold?.rewinding ?? leg.asmHold?.rewinding ?? (leg.epoch > 0 && leg.hist.length === 0)
+  return leg.hold?.rewinding ?? (leg.epoch > 0 && leg.hist.length === 0)
 }
 
 /**
@@ -439,6 +442,7 @@ export function legControlState<K extends Leg>(
     reason: leg.status.reason,
     head: leg.hist.head,
     length: leg.hist.length,
+    hasNext: leg.hist.hasNext(stopsOf(slot)),
     oldestStep: leg.hist.oldestStep,
     currentStep: leg.hist.currentStep,
     newestStep: leg.hist.newestStep,
@@ -453,6 +457,29 @@ export function legControlState<K extends Leg>(
     total: leg.total,
     totalCapped: leg.totalCapped,
   })
+}
+
+/** The stops of `slot`'s view, asked for each frame, so that a setting changed since is the one gone by. */
+export function stopsOf<K extends Leg>(slot: PaneSlot<K>): Stops<LegFrame[K]> {
+  return (frame) => slot.stopsAt(frame)
+}
+
+/**
+ * Owe a head that `⏭`'s run left on the newest frame a step to the next stop of `slot`'s view, unless it is on one.
+ * **SO THE VIEW DOES NOT REST INSIDE A SETUP IT GOES OVER**, where the ring that followed the recording may have been.
+ */
+export function onToStop<K extends Leg>(leg: LegState<LegFrame[K]>, slot: PaneSlot<K>): void {
+  const { current } = leg.hist
+  if (current !== undefined && !slot.stopsAt(current)) leg.hist.awaitStep(stopsOf(slot))
+}
+
+/**
+ * `onToStop` for a ring no frame is to come to, as a held one is: the head goes back to the last stop of `slot`'s view,
+ * rather than on to one that would never come.
+ */
+function backToStop<K extends Leg>(leg: LegState<LegFrame[K]>, slot: PaneSlot<K>): void {
+  const { current } = leg.hist
+  if (current !== undefined && !slot.stopsAt(current)) leg.hist.back(stopsOf(slot))
 }
 
 /**
@@ -474,18 +501,14 @@ export function legControlState<K extends Leg>(
  */
 export class PaneSlot<K extends Leg> {
   readonly leg: K
-  /**
-   * The kind of view this slot is for: its leg, or a kind that draws its leg's frames, as `llvm` draws rxm's. Fixed, as
-   * the leg is: a pick of another kind replaces the pane, for the reason a pick of another leg does.
-   */
-  readonly kind: ViewKind
   #key: LegKey
   #rxmKey: LegKey | null
+  /** In an object with a method, as `History`'s step owed is, so that a `PaneSlot<K>` is a `PaneSlot<Leg>`. */
+  #setting: { stops(frame: LegFrame[K]): boolean } = { stops: everyFrame }
 
-  constructor(leg: K, kind: ViewKind = leg, key: LegKey = defaultLegKey(leg)) {
+  constructor(leg: K, key: LegKey = defaultLegKey(leg)) {
     if (legOfKey(key) !== leg) throw new Error(`key ${key} does not match leg ${leg}`)
     this.leg = leg
-    this.kind = kind
     this.#key = key
     this.#rxmKey = rxmKeyOf(key)
   }
@@ -505,6 +528,16 @@ export class PaneSlot<K extends Leg> {
     if (legOfKey(key) !== this.leg) throw new Error(`key ${key} does not match leg ${this.leg}`)
     this.#key = key
     this.#rxmKey = rxmKeyOf(key)
+  }
+
+  /** Whether this view's step buttons rest on `frame`: on every one until `setStops` says otherwise. */
+  stopsAt(frame: LegFrame[K]): boolean {
+    return this.#setting.stops(frame)
+  }
+
+  /** Have this view's step buttons rest on `stops` alone, a play it started and a step it is owed among them. */
+  setStops(stops: Stops<LegFrame[K]>): void {
+    this.#setting = { stops }
   }
 
   /**

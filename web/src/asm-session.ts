@@ -4,7 +4,7 @@
  */
 import type { AsmFrame, AsmStepper, AsmStop, NativeRuntimeLike } from './asm-exec'
 import type { AsmState } from './asm-view'
-import { ASM_ABSENT, EXTEND_STEPS, type RecordEnd, type RxmLeg } from './protocol'
+import { EXTEND_STEPS, type RecordEnd, type RxmLeg, STEPPER_ABSENT } from './protocol'
 import type { Decoded } from './types'
 
 export type AsmHandle = {
@@ -60,11 +60,11 @@ export function asmRecordEnd(stop: AsmStop): RecordEnd {
 }
 
 /**
- * Readout leg summary for `frame` and `stop`. Emulator errors return `ASM_ABSENT` so guest/CPU failures stay in
+ * Readout leg summary for `frame` and `stop`. Emulator errors return `STEPPER_ABSENT` so guest/CPU failures stay in
  * `AsmPane` rather than appearing as program faults in the readout strip.
  */
 export function asmLegResult(frame: AsmFrame, stop: AsmStop): RxmLeg {
-  if (stop.kind === 'error') return ASM_ABSENT
+  if (stop.kind === 'error') return STEPPER_ABSENT
   if (stop.kind === 'running') {
     return {
       status: { available: true, reason: '', run: 'Running', cap: null, total_steps: frame.step },

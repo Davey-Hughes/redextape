@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTes
 import { page, userEvent } from 'vitest/browser'
 import { encodings, fieldWidths } from '../../../pkg/redextape_wasm.js'
 import { defaultClifKey } from '../../src/flag-keys'
-import { CLIF_ABSENT, type Listing, type RunReply } from '../../src/protocol'
+import { type Listing, type RunReply, STEPPER_ABSENT } from '../../src/protocol'
 import { decodeLink } from '../../src/share-link'
 import { acceptsLine } from '../../src/view-flags'
 import { SETTLE_MS } from '../../src/view-legs'
@@ -152,7 +152,7 @@ async function landed(pressed: number): Promise<void> {
 async function anotherLegsResult(counted: Listing | null): Promise<void> {
   const last = repliesOf(ear.heard, 'result').findLast((r) => partOf(r.legs, 'clif').status.available)
   if (last === undefined) throw new Error('precondition: no result counted a CLIF run')
-  const part = (of: Listing) => (of === counted ? partOf(last.legs, 'clif') : CLIF_ABSENT)
+  const part = (of: Listing) => (of === counted ? partOf(last.legs, 'clif') : STEPPER_ABSENT)
   const runs = { [defaultClifKey('as-built')]: part('as-built'), [defaultClifKey('optimized')]: part('optimized') }
   ear.inject({ ...last, legs: { ...last.legs, ...runs } })
   await frames()

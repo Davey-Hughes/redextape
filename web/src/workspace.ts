@@ -1,6 +1,6 @@
 import { type Arrangements, liveLeaves, parseKey, treeKey } from './arrangements'
 import { defaultLayout, type LayoutNode, leaves, MAX_TREE_LEAVES, parseTree, type Shape, SOURCE_LEAF } from './layout'
-import { type LeafId, VIEW_LEG } from './panes'
+import type { LeafId } from './panes'
 import type { Leg } from './protocol'
 import {
   type AcceptsLine,
@@ -133,13 +133,32 @@ export function asmDisplay(d: AsmDisplay): Required<AsmDisplay> {
 /** Each asm view's display settings, by leaf — a view with none stored draws with `DEFAULT_ASM_DISPLAY`. */
 export type AsmDisplays = Readonly<Record<LeafId, AsmDisplay>>
 
+/**
+ * Whether an llvm view steps through a function's setup an instruction at a time (`llvm-view.ts`'s `llvmStops`), stored
+ * only once chosen; until then a setup is one step.
+ */
+export type LlvmDisplay = {
+  readonly stepSetup?: boolean
+}
+
+export const DEFAULT_LLVM_DISPLAY: LlvmDisplay = {}
+
+/** Each llvm view's display settings, by leaf — a view with none stored draws with `DEFAULT_LLVM_DISPLAY`. */
+export type LlvmDisplays = Readonly<Record<LeafId, LlvmDisplay>>
+
 /** The settings of each leg whose views have any. */
-export type LegDisplay = { lambda: LambdaDisplay; tm: TmDisplay; clif: ClifDisplay; asm: AsmDisplay }
+export type LegDisplay = {
+  lambda: LambdaDisplay
+  tm: TmDisplay
+  clif: ClifDisplay
+  asm: AsmDisplay
+  llvm: LlvmDisplay
+}
 
 export type DisplayLeg = keyof LegDisplay
 
 /** The `Workspace` field each such leg's settings are stored in, `LEG_DISPLAY`'s `field`. */
-type DisplayField = 'display' | 'tmDisplay' | 'clifDisplay' | 'asmDisplay'
+type DisplayField = 'display' | 'tmDisplay' | 'clifDisplay' | 'asmDisplay' | 'llvmDisplay'
 
 /**
  * Each such leg's settings: `field` names both the `Workspace` field and the key they are stored under, `fallback`
@@ -206,6 +225,16 @@ export const LEG_DISPLAY: {
       }
     },
   },
+  llvm: {
+    field: 'llvmDisplay',
+    fallback: DEFAULT_LLVM_DISPLAY,
+    parse(entry) {
+      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return null
+      const { stepSetup } = entry as Record<string, unknown>
+      if (stepSetup !== undefined && typeof stepSetup !== 'boolean') return null
+      return stepSetup === undefined ? {} : { stepSetup }
+    },
+  },
 }
 
 /**
@@ -251,6 +280,8 @@ export type Workspace = {
   readonly clifDisplay: ClifDisplays
   /** Each asm view's display settings — absent in workspaces stored before the asm view existed. */
   readonly asmDisplay: AsmDisplays
+  /** Each llvm view's display settings — absent in a workspace stored before the field existed. */
+  readonly llvmDisplay: LlvmDisplays
   /**
    * Each view's flags line; a view with none has its kind's default (`flagsOf`). `null` in a workspace
    * stored before the field existed, whose views run at the settings of the program beside it (`withSettingsAsFlags`),
@@ -296,6 +327,7 @@ export function defaultWorkspace(shape: Shape): Workspace {
     tmDisplay: {},
     clifDisplay: {},
     asmDisplay: {},
+    llvmDisplay: {},
     flags: null,
     arrangements: {},
   }
@@ -415,13 +447,11 @@ export function kindLine(ws: Flagged, kind: FlagKind): string {
 export type ViewLine = { readonly leaf: LeafId; readonly kind: FlagKind; readonly line: string }
 
 /**
- * The live views that show a run of `leg`, those on screen first. **THE FIRST IS THE ONE WHOSE STEP A LINK HAS UNDER
- * THE LEG'S NAME** (`share-positions.ts`), so whoever makes a link or opens one is to ask here.
+ * The live views that show a run of one of `legs`, those on screen first. **THE FIRST OF A LEG IS THE ONE WHOSE STEP A
+ * LINK HAS UNDER THE LEG'S NAME** (`share-positions.ts`), so whoever makes a link or opens one is to ask here.
  */
-export const viewsOfLeg = (ws: Flagged, leg: Leg): ViewLine[] =>
-  flagViews(ws).flatMap(([leaf, kind]) =>
-    VIEW_LEG[kind] === leg ? [{ leaf, kind, line: flagsOf(ws, leaf, kind) }] : [],
-  )
+export const viewsOfLeg = (ws: Flagged, ...legs: readonly Leg[]): ViewLine[] =>
+  flagViews(ws).flatMap(([leaf, kind]) => (legs.includes(kind) ? [{ leaf, kind, line: flagsOf(ws, leaf, kind) }] : []))
 
 /** What line a live view is to have, by its leaf, its kind and the line it has now. */
 export type LineFor = (leaf: LeafId, kind: FlagKind, own: string) => string
@@ -692,6 +722,7 @@ export function parseWorkspace(
       tmDisplay: {},
       clifDisplay: {},
       asmDisplay: {},
+      llvmDisplay: {},
       flags: null,
       arrangements: {},
     }
@@ -728,6 +759,8 @@ export function parseWorkspace(
   if (clifDisplay === null) return null
   const asmDisplay = parseDisplays('asm', e, ids)
   if (asmDisplay === null) return null
+  const llvmDisplay = parseDisplays('llvm', e, ids)
+  if (llvmDisplay === null) return null
   // A MISSING `flags` IS NOT AN INVALID ONE, and is told from one with no line in it: `Workspace.flags`.
   const flags = e.flags === undefined ? null : parseViewFlags(e.flags, ids, accepts, refused)
   if (flags === null && e.flags !== undefined) return null
@@ -743,6 +776,7 @@ export function parseWorkspace(
     tmDisplay,
     clifDisplay,
     asmDisplay,
+    llvmDisplay,
     flags,
     arrangements,
   }

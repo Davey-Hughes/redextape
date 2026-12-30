@@ -16,7 +16,7 @@ import {
   type RegName,
 } from '../../src/asm-exec'
 import { AsmSession, asmLegResult, asmRecordEnd, asmStateFrom } from '../../src/asm-session'
-import { ASM_ABSENT, EXTEND_STEPS } from '../../src/protocol'
+import { EXTEND_STEPS, STEPPER_ABSENT } from '../../src/protocol'
 import blinkenlibFactory from '../../vendor/blink/blinkenlib.js'
 
 const ROOT = new URL('../../../', import.meta.url)
@@ -163,7 +163,7 @@ describe('AsmSession pure mappers', () => {
     })
     expect(asmRecordEnd(errStop)).toBe('ended')
     // Emulator errors must never masquerade as program faults in the readout strip.
-    expect(asmLegResult(frame, errStop)).toEqual(ASM_ABSENT)
+    expect(asmLegResult(frame, errStop)).toEqual(STEPPER_ABSENT)
 
     const haltedFault: AsmStop = {
       kind: 'halted',
@@ -360,7 +360,7 @@ describe('AsmSession', () => {
       expect(state.error?.func).toBe(0)
       expect(state.error?.offset).toBe(0)
       expect(state.error?.bytesHex.startsWith('0f0b')).toBe(true)
-      expect(errSession.part()).toEqual(ASM_ABSENT)
+      expect(errSession.part()).toEqual(STEPPER_ABSENT)
 
       errSession.rewind()
       expect(errSession.state().step).toBe(0)

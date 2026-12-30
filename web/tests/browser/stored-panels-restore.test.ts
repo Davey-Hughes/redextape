@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { LambdaPane } from '../../src/lambda-pane'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
-import { LEGS } from '../../src/legs'
+import { EAGER_LEGS } from '../../src/legs'
 import { LEG_PANELS } from '../../src/panes'
 import type { Leg } from '../../src/protocol'
 import { RxmPane } from '../../src/rxm-pane'
@@ -16,11 +16,11 @@ import { fourViewWorkspace, host, inertEvents, SHELL, stateIdle, until } from '.
  */
 
 /**
- * The legs whose views `fourViewWorkspace` shows, every leg but CLIF and asm: `fourViewWorkspace` mounts λ, rxm,
- * and TM, and CLIF/asm views draw none of their step panels while unloaded or unbuilt.
+ * The legs whose views `fourViewWorkspace` shows, λ, rxm and TM: a clif, asm or llvm view draws none of its step panels
+ * while its package is unloaded or its stepper unbuilt.
  */
-type PanelLeg = Exclude<Leg, 'clif' | 'asm'>
-const PANEL_LEGS = LEGS.filter((leg): leg is PanelLeg => leg !== 'clif' && leg !== 'asm')
+type PanelLeg = (typeof EAGER_LEGS)[number]
+const PANEL_LEGS = EAGER_LEGS
 
 const BUILD_BARE: { readonly [K in PanelLeg]: (el: HTMLElement) => void } = {
   lambda: (el) => {

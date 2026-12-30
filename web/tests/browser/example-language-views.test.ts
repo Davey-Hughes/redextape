@@ -210,11 +210,10 @@ describe('opening an rxML example over an rxC one', () => {
   }, 60_000)
 
   it('lists the new program in an llvm view', async () => {
-    /** How many rows the module listed has, or `null` while none is, or the last program's is held. */
+    /** How many rows the module listed has, or `null` while none is, or while the last program's is still listed. */
     const rows = (): string | null => {
       const llvm = host('llvm-0') as HTMLElement
-      const held = llvm.querySelector('.llvm-listing')?.getAttribute('aria-busy') === 'true'
-      if (held || llvm.querySelector('.clif-row') === null) return null
+      if (!/^step 0 of [\d,]+$/.test(stepTextOf('llvm-0')) || llvm.querySelector('.clif-row') === null) return null
       return llvm.querySelector('[aria-rowcount]')?.getAttribute('aria-rowcount') ?? null
     }
     await pickExample('is-even', 'redextape_c')

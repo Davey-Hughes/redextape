@@ -1,7 +1,6 @@
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { page } from 'vitest/browser'
 import { n } from '../../src/format'
-import type { LayoutNode } from '../../src/layout'
 import type { Positions } from '../../src/share-link'
 import { defaultWorkspace, serializeWorkspace } from '../../src/workspace'
 import { linkBeforeFlags } from '../link-before-flags'
@@ -11,18 +10,20 @@ import FULL_CAPS_WORKER from './full-caps-session-worker.ts?worker&url'
 import { noticeText, paneByLeaf, SHELL, sourceBeside, stateIdle, stepOfLine, stepTextOf, until } from './harness'
 
 /**
- * A LINK'S RXM OR CLIF STEP PAST A FULL STACK, HEAP OR FRAMES CAP CLAMPS THERE, **AND THE NOTICE NAMES THE CAP AS THE
- * STEP LINE DOES** (6a spec §5.4). Each case opens its link on a session worker whose rxm caps, which the clif stepper
- * takes too, are a few frames, cells or words, so a small program fills one in a few dozen steps. **THE END MARKS
- * NOTHING NEXT**: the cap refused the instruction there and no step will run it, so the listing shows that row
- * unmarked, as a halt's end does.
+ * A LINK'S RXM, CLIF OR LLVM STEP PAST A FULL STACK, HEAP OR FRAMES CAP CLAMPS THERE, **AND THE NOTICE NAMES THE CAP AS
+ * THE STEP LINE DOES** (6a spec §5.4). Each case opens its link on a session worker whose rxm caps, which the clif and
+ * llvm steppers take too, are a few frames, cells or words, so a small program fills one in a few hundred steps. **THE
+ * END MARKS NOTHING NEXT**: the cap refused the instruction there and no step will run it, so the listing shows that
+ * row unmarked, as a halt's end does.
  */
 
 const DIVE = 'fn dive(n) { if n == 0 { 0 } else { dive(n - 1) } }\ndive(10)'
 
 /**
- * Each full cap: the caps it is filled under, a program that fills it, the step line's and the notice's words, and the
- * rxm instruction the cap refuses: dive's `call` at pc12, or the list's third `cons` at pc6.
+ * Each full cap: the caps it is filled under, a program that fills it, the step line's and the notice's words, the rxm
+ * instruction the cap refuses, dive's `call` at pc12 or the list's third `cons` at pc6, and the llvm call it refuses,
+ * by its block and what it calls. **THE RUNS COUNT THE FRAMES CAP IN DIFFERENT UNITS**, rxm in saved words and llvm in
+ * bytes, so a cap of 4 refuses the llvm run its first call of a function with a slot, main's own call of dive.
  */
 const FULL = [
   {
@@ -32,8 +33,17 @@ const FULL = [
     line: 'the call stack is full',
     why: "past the call stack's cap",
     pc: 12,
+    llvm: ['i12', '@rt_enter'],
   },
-  { cap: 'heap', caps: { heap: 2 }, program: '[1, 2, 3]', line: 'the heap is full', why: "past the heap's cap", pc: 6 },
+  {
+    cap: 'heap',
+    caps: { heap: 2 },
+    program: '[1, 2, 3]',
+    line: 'the heap is full',
+    why: "past the heap's cap",
+    pc: 6,
+    llvm: ['i6', '@rt_cons'],
+  },
   {
     cap: 'frames',
     caps: { mem: 4 },
@@ -41,6 +51,7 @@ const FULL = [
     line: 'its saved call frames are full',
     why: "past the saved call frames' cap",
     pc: 12,
+    llvm: ['cont', '@dive.0'],
   },
 ] as const
 
@@ -61,19 +72,26 @@ function rxmRowInView(pc: number): boolean {
   return inBox(row, pane.querySelector<HTMLElement>('.rxm-listing'))
 }
 
-/** The source, the rxm view and the llvm view, which follows the rxm run's frames. */
-const RXM_AND_LLVM: LayoutNode = {
-  kind: 'split',
-  dir: 'row',
-  sizes: [0.34, 0.33, 0.33],
-  children: [
-    { kind: 'leaf', id: 'source', pane: 'source' },
-    { kind: 'leaf', id: 'rxm-0', pane: 'rxm' },
-    { kind: 'leaf', id: 'llvm-0', pane: 'llvm' },
-  ],
+/** Whether the first line of the llvm block `label` that calls `callee` is drawn inside the listing's box. */
+function llvmRowInView([label, callee]: readonly [label: string, callee: string]): boolean {
+  const pane = paneByLeaf('llvm-0')
+  const rows = [...pane.querySelectorAll<HTMLElement>('.clif-row')]
+    .sort((a, b) => Number(a.getAttribute('aria-rowindex')) - Number(b.getAttribute('aria-rowindex')))
+    .map((row) => ({ row, text: row.querySelector('.clif-cell')?.textContent ?? '' }))
+  const at = rows.findIndex(({ text }) => text.startsWith(`${label}:`))
+  if (at < 0) return false
+  const after = rows.slice(at + 1)
+  // AN INSTRUCTION IS THE ONLY INDENTED LINE, so the block ends at the next one that is not.
+  const end = after.findIndex(({ text }) => !text.startsWith(' '))
+  const call = after.slice(0, end < 0 ? undefined : end).find(({ text }) => text.includes(` ${callee}(`))
+  return inBox(call?.row, pane.querySelector<HTMLElement>('.llvm-listing'))
 }
 
-const POSITIONS: Readonly<Record<'rxm' | 'clif', Positions>> = { rxm: { rxm: 100000 }, clif: { clif: 100000 } }
+const POSITIONS: Readonly<Record<'rxm' | 'clif' | 'llvm', Positions>> = {
+  rxm: { rxm: 100000 },
+  clif: { clif: 100000 },
+  llvm: { llvm: 100000 },
+}
 
 let mounts = 0
 let restore = () => {}
@@ -112,10 +130,10 @@ beforeAll(async () => {
 
 afterEach(() => restore())
 
-describe.each(['rxm', 'clif'] as const)("a link's %s step past a full cap", (leg) => {
+describe.each(['rxm', 'clif', 'llvm'] as const)("a link's %s step past a full cap", (leg) => {
   it.each(FULL)(
     'clamps at the $cap cap, the notice names it as the step line does, and nothing is marked next',
-    async ({ caps, program, line, why, pc }) => {
+    async ({ caps, program, line, why, pc, llvm }) => {
       const fragment = await linkBeforeFlags({
         program,
         language: 'redextape',
@@ -133,47 +151,11 @@ describe.each(['rxm', 'clif'] as const)("a link's %s step past a full cap", (leg
       const last = stepOfLine(stepTextOf(`${leg}-0`))
       expect(stepTextOf(`${leg}-0`)).toBe(`step ${n(last)} of ${n(last)} — ${line}`)
       expect(noticeText()).toBe(`the link's ${leg} step 100,000 is ${why} — showing step ${n(last)}`)
-      expect(paneByLeaf(`${leg}-0`).querySelector(`.${leg}-row.is-next`), 'nothing marked next').toBeNull()
+      // THE REFUSED ROW FIRST: its being in view shows that the end's marks are the ones drawn.
       if (leg === 'rxm') expect(rxmRowInView(pc), `the refused pc${pc} in view`).toBe(true)
+      if (leg === 'llvm') await until(() => llvmRowInView(llvm), `the refused call of ${llvm.join(' ')} in view`)
+      expect(paneByLeaf(`${leg}-0`).querySelector('.is-next'), 'nothing marked next').toBeNull()
     },
     CASE_MS,
-  )
-})
-
-/**
- * **THE LLVM LISTING AT A FULL CAP'S END MARKS NOTHING NEXT AND NO ROW CURRENT**, with the refused instruction's block
- * in view: it reads the rxm run's end frame, and `llvmMarks` marks from that frame's `next` on its own, so the rxm
- * view's cases cannot stand for it. The case waits for that block in view, not for a quiet moment: the listing takes
- * its marks and the block it follows from one `show` call, so the block in view means the end's marks are drawn.
- */
-describe('the llvm listing at a full cap', () => {
-  it.each(FULL)(
-    'marks nothing next and no row current at the $cap cap, the refused block in view',
-    async ({ caps, program, pc }) => {
-      const fragment = await linkBeforeFlags({
-        program,
-        language: 'redextape',
-        encoding: 'binary',
-        workspace: serializeWorkspace({ ...defaultWorkspace('wide'), tree: RXM_AND_LLVM, focused: 'source' }),
-        positions: POSITIONS.rxm,
-      })
-      restore = underCaps(caps)
-      await mountOn(fragment)
-      await until(() => noticeText().startsWith("the link's rxm step"), 'the clamp')
-      const llvm = paneByLeaf('llvm-0')
-      const box = () => llvm.querySelector<HTMLElement>('.llvm-listing')
-      const cell = (r: HTMLElement) => r.querySelector('.clif-cell')?.textContent?.trim() ?? ''
-      const refused = () =>
-        [...llvm.querySelectorAll<HTMLElement>('.clif-row')].find((r) => new RegExp(`^i${pc}:`).test(cell(r)))
-      await until(
-        () => stepTextOf('llvm-0') === stepTextOf('rxm-0') && inBox(refused(), box()),
-        `the llvm listing at the clamp, i${pc} in view`,
-        CASE_MS,
-      )
-      const next = llvm.querySelector<HTMLElement>('.clif-row.is-next')
-      expect(next === null ? null : cell(next), 'nothing marked next').toBeNull()
-      expect(llvm.querySelectorAll('.clif-row.is-current').length, 'no row current').toBe(0)
-    },
-    2 * CASE_MS,
   )
 })

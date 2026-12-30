@@ -323,6 +323,7 @@ export class TmPane extends MachineViewChrome {
         if (on) this.#tapeFollow.attach()
         else this.#tapeFollow.detach()
       },
+      apart: true,
     })
     this.#compact = this.menu.addCheck(
       'tm-compact',

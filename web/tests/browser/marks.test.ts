@@ -56,8 +56,8 @@ afterEach(() => {
 
 /**
  * The rows a view's name marks are drawn on, in the DOM the view builds: the row's class, the classes that say it runs
- * next, its cell's class, its name's, and what the cell holds round the name. **AN LLVM LABEL IS A TOKEN TOO**, the one
- * name with a colour and a weight of its own for the marks to win over.
+ * next, its cell's class, its name's, and what the cell holds round the name. **AN LLVM NAME IS A TOKEN TOO**, with a
+ * colour of its own for the marks to win over: only the line about to run has its opcode named.
  */
 const VIEWS = [
   {
@@ -104,12 +104,22 @@ const VIEWS = [
   {
     id: 'llvm',
     row: 'clif-row',
-    next: 'is-current is-next',
+    next: 'is-next',
     cell: 'clif-cell',
-    name: 'listing-tok-sym row-name',
-    holds: (name: string) => `<span class="llvm-line">${name}<span class="listing-tok-punct">:</span></span>`,
+    name: 'listing-tok-mnemonic row-name',
+    holds: (name: string) =>
+      `<span class="llvm-line">  ${name} i64 <span class="listing-tok-imm">0</span>, ptr <span class="listing-tok-reg">%r0</span></span>`,
   },
 ] as const
+
+/** A block's label in the llvm view, which names the block's rows for the running focus and never runs. */
+const LLVM_LABEL = {
+  id: 'llvm label',
+  row: 'clif-row',
+  cell: 'clif-cell',
+  name: 'listing-tok-sym row-name',
+  holds: (name: string) => `<span class="llvm-line">${name}<span class="listing-tok-punct">:</span></span>`,
+} as const
 
 type RowView = (typeof VIEWS)[number]
 
@@ -117,9 +127,11 @@ const viewOf = (id: RowView['id']): RowView => VIEWS.find((v) => v.id === id) as
 
 /** The views whose rows the running focus marks, which the program diagram's are not. */
 const FOCUSED = VIEWS.filter((v) => v.id !== 'program')
+/** The rows whose names the running focus underlines: in the llvm view a block's label, and no instruction. */
+const UNDERLINED = [...FOCUSED.filter((v) => v.id !== 'llvm'), LLVM_LABEL]
 /**
  * The views where a row that runs next can have no name: a program row is an instruction's or a runtime part's, and an
- * llvm row that runs next is a block's label.
+ * llvm row that runs next is an instruction, which has an opcode.
  */
 const UNNAMED = FOCUSED.filter((v) => v.id !== 'llvm')
 
@@ -150,15 +162,12 @@ const CLEAR = 'rgba(0, 0, 0, 0)'
 const GROUND_REACH = 2
 
 /** A row of `view` with the classes `marks`, named `name` or with no name, in a box `width` wide. */
-function rowOf(view: RowView, marks: string, name: string | null = 'pc9', width = '40rem') {
+function rowOf(view: RowView | typeof LLVM_LABEL, marks: string, name: string | null = 'pc9', width = '40rem') {
   const held = view.holds(name === null ? '' : `<span class="${view.name}">${name}</span>`)
   const row = mount(`<div class="${view.row} ${marks}"><div class="${view.cell}">${held}</div></div>`, `.${view.row}`)
   ;(row.parentElement as HTMLElement).style.width = width
   return { row, cell: row.firstElementChild as HTMLElement, name: row.querySelector('.row-name') as HTMLElement }
 }
-
-/** An llvm line that opens a `cont` block, in a row with the classes `marks`. */
-const llvmRowOf = (marks: string) => rowOf(viewOf('llvm'), marks, 'cont')
 
 const look = (el: Element) => getComputedStyle(el)
 
@@ -217,14 +226,7 @@ describe('a row’s marks are drawn on its name', () => {
     expectStrong(name)
   })
 
-  it('tints an llvm line that is current and not next, and marks no name on it', () => {
-    const { row, name } = llvmRowOf('is-current')
-    expect(look(row).backgroundColor, 'the tint of the line that runs next').toBe(tint())
-    expect(look(row).boxShadow).toBe('none')
-    expectPlain(name)
-  })
-
-  it.each(FOCUSED)('underlines a focused name in a $id row and fills nothing', (view) => {
+  it.each(UNDERLINED)('underlines a focused name in a $id row and fills nothing', (view) => {
     const { row, name } = rowOf(view, 'is-focus')
     expectUnderlined(name)
     expect(look(name).textDecorationColor).toBe(colourOf('var(--tok-operator)'))
@@ -241,15 +243,11 @@ describe('a row’s marks are drawn on its name', () => {
     expectStrong(name)
   })
 
-  it('gives a current row in the running construct no green mark: a state its strong one, an llvm line its tint', () => {
+  it('gives a current state in the running construct its strong mark and no green one', () => {
     const state = rowOf(viewOf('state'), 'is-state is-current is-focus')
     expect(look(state.name).textDecorationLine).toBe('none')
     expectStrong(state.name)
     expect(look(state.row).backgroundColor).toBe(CLEAR)
-    const line = llvmRowOf('is-current is-focus')
-    expect(look(line.name).textDecorationLine).toBe('none')
-    expectPlain(line.name)
-    expect(look(line.row).backgroundColor).toBe(tint())
   })
 
   it.each(VIEWS)('shows a pinned $id row that runs next by the tint and the pin’s dashed edge', (view) => {
@@ -260,7 +258,7 @@ describe('a row’s marks are drawn on its name', () => {
     expectStrong(name)
   })
 
-  it.each(FOCUSED)('shows the pin under the focus on a $id row', (view) => {
+  it.each(UNDERLINED)('shows the pin under the focus on a $id row', (view) => {
     const pinned = rowOf(view, 'is-linked')
     const both = rowOf(view, 'is-linked is-focus')
     expect(look(pinned.row).backgroundColor, 'precondition: a pin has a ground').not.toBe(CLEAR)
@@ -371,18 +369,13 @@ describe('a row’s marks are drawn on its name', () => {
         const bare = rowOf(view, view.next, null)
         expect(outlineOf(bare.row), `a next ${view.id} row with no name`).toEqual(['solid', '1px', '-1px'])
       }
-      for (const view of FOCUSED) {
+      for (const view of UNDERLINED) {
         const focused = rowOf(view, 'is-focus')
         expectUnderlined(focused.name)
         expect(look(focused.name).outlineStyle, `a focused ${view.id} row’s name`).toBe('none')
       }
       const state = rowOf(viewOf('state'), 'is-state is-current')
       expect(outlineOf(state.name), 'the current state’s name').toEqual(['solid', '1px', '1px'])
-      const cont = llvmRowOf('is-current')
-      expect(look(cont.name).outlineStyle, 'a cont line’s name').toBe('none')
-      expect(look(cont.row).outlineStyle, 'a cont line').toBe('none')
-      const bare = rowOf(viewOf('llvm'), 'is-current', null)
-      expect(look(bare.row).outlineStyle, 'a current llvm line with no name').toBe('none')
       const highlight = colourOf('Highlight')
       for (const box of BOXES) {
         expect(look(boxOf(box, '')).borderColor, `precondition: another ${box.id}`).not.toBe(highlight)
@@ -408,7 +401,7 @@ describe('a row’s marks are drawn on its name', () => {
           const page = colourOf('var(--bg)')
           const marked = [
             ...VIEWS.map((view) => [view, view.next] as const),
-            ...FOCUSED.flatMap((view) => [[view, 'is-focus'] as const, [view, 'is-linked is-focus'] as const]),
+            ...UNDERLINED.flatMap((view) => [[view, 'is-focus'] as const, [view, 'is-linked is-focus'] as const]),
           ]
           for (const [view, marks] of marked) {
             const { row, name } = rowOf(view, marks)

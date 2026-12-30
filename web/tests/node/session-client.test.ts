@@ -76,27 +76,24 @@ describe('SessionClient', () => {
     expect(c.awaitingRun).toBe(true)
   })
 
-  it('posts asmLoad unconditionally and gates ensureLeg/dropLeg/llvmIr on a live generation', () => {
+  it('posts asmLoad unconditionally and gates ensureLeg/dropLeg on a live generation', () => {
     const { port, sent } = fakePort()
     const c = new SessionClient(port, () => {}, noRepaint)
     const want: LegWant = { view: 'asm', flags: '--cranelift-opt speed --target arm64' }
     c.asmLoad('arm64')
     c.ensureLeg(want, 1)
     c.dropLeg('rxm:7ff')
-    c.llvmIr('rxm:7ff', '-O2')
     expect(sent).toEqual([{ kind: 'asm-load', target: 'arm64' }])
 
     const gen = c.supersede()
     c.ensureLeg(want, 2)
     c.ensureLeg({ view: 'rxm', flags: '-O2' })
     c.dropLeg('rxm:7ff')
-    c.llvmIr('rxm:7ff', '-O2')
     expect(sent).toStrictEqual([
       { kind: 'asm-load', target: 'arm64' },
       { kind: 'ensure-leg', gen, want, epoch: 2 },
       { kind: 'ensure-leg', gen, want: { view: 'rxm', flags: '-O2' } },
       { kind: 'drop-leg', gen, key: 'rxm:7ff' },
-      { kind: 'llvm', gen, key: 'rxm:7ff', flags: '-O2' },
     ])
   })
 

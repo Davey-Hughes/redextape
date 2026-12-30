@@ -10,16 +10,20 @@ mod common;
 
 use std::collections::HashMap;
 
-use common::{TIGHT, corpus, corpus_program, inst_at, module_of, program_of, stepper};
-use redextape_core::tm::{Caps, DEFAULT_CAPS, Instr, Program, Reg};
-use redextape_core::trace::WordTag;
-use redextape_core::viewmodel::{RxmBox, RxmCell, RxmWord};
-use redextape_llvm::{
-    LlvmEnd, LlvmSetup, LlvmState, LlvmTemp, LlvmWindow, Stepper, llvm_listing, llvm_program, temporaries_room,
+use common::{
+    TIGHT, corpus, corpus_program, inst_at, module_of, program_of, signed_faults, signed_programs, stepper,
+    unsigned_programs,
 };
+use redextape_core::core::BinOp;
+use redextape_core::tm::{Caps, DEFAULT_CAPS, Instr, Program, Reg};
+use redextape_core::trace::{RxmCursor, RxmStatus, WordTag};
+use redextape_core::viewmodel::{RxmBox, RxmCell, RxmWord};
+use redextape_llvm::{LlvmEnd, LlvmSetup, LlvmState, LlvmTemp, LlvmWindow, Stepper, llvm_program, temporaries_room};
 use redextape_native::{LlBlockKind, LlInst, LlModule, LlOperand, LlPart, RtFn};
 
 const WINDOW: LlvmWindow = LlvmWindow { slots: 64, frames: 8, cells: 16, boxes: 16, result: 64 };
+// Holds every slot, cell and box of each program `reads_as_rxm` steps, which it asserts.
+const WHOLE: LlvmWindow = LlvmWindow { slots: 64, frames: 8, cells: 4096, boxes: 4096, result: 64 };
 // Cuts the corpus's runs reach, so that cutting is tested.
 const NARROW: LlvmWindow = LlvmWindow { slots: 2, frames: 2, cells: 1, boxes: 0, result: 0 };
 
@@ -45,6 +49,7 @@ fn name_of(module: &LlModule, at: u32, operand: LlOperand) -> String {
         LlOperand::Value(id) => format!("%{}", function_at(module, at).body.values[id as usize]),
         LlOperand::Param(n) => format!("%{n}"),
         LlOperand::Const(n) => n.to_string(),
+        LlOperand::Int(v) => v.to_string(),
     }
 }
 
@@ -317,8 +322,228 @@ fn bits_and_pairs_read_as_llvm_writes_them() {
         }
         end = stepper.status().cloned();
     });
-    assert_eq!(pair.unwrap().word, "{ 9223372036854775808, true }");
+    assert_eq!(pair, Some(RxmWord { word: "{ -9223372036854775808, true }".to_string(), tag: WordTag::Value }));
     assert_eq!(end, Some(LlvmEnd::Fault { pc: Some(2), why: "integer overflow".to_string() }));
+}
+
+/// What each signed instruction sets reads signed, a pair's word included, and an unsigned pair past `i64::MAX`
+/// does not.
+#[test]
+fn signed_arithmetic_reads_signed() {
+    let (l0, l1) = (Reg::Loc(0), Reg::Loc(1));
+    let int = |x, y| [Instr::LiInt(l0, x), Instr::LiInt(l1, y)];
+    let cases = [
+        (BinOp::IAdd, int(-5, 2), vec![("%addo", "{ -3, false }"), ("%res", "-3")], WordTag::Signed),
+        (BinOp::ISub, int(4, 7), vec![("%subo", "{ -3, false }"), ("%res", "-3")], WordTag::Signed),
+        (BinOp::IMul, int(3, -1), vec![("%mulo", "{ -3, false }"), ("%res", "-3")], WordTag::Signed),
+        (BinOp::IDiv, int(-6, 2), vec![("%div", "-3")], WordTag::Signed),
+        (BinOp::IMod, int(-7, 4), vec![("%rem", "-3")], WordTag::Signed),
+        (
+            BinOp::Mul,
+            [Instr::Li(l0, 1 << 63), Instr::Li(l1, 1)],
+            vec![("%mulo", "{ 9223372036854775808, false }"), ("%prod", "9223372036854775808")],
+            WordTag::Value,
+        ),
+    ];
+    for (op, [x, y], want, tag) in cases {
+        let code = vec![x, y, Instr::Bin(op, Reg::Rr, l0, l1), Instr::Halt];
+        let mut set = Vec::new();
+        each_step(&Program { code, labels: vec![] }, DEFAULT_CAPS, |_, state, _| {
+            let Some(wrote) = state.wrote.as_deref().filter(|wrote| want.iter().any(|(name, _)| name == wrote)) else {
+                return;
+            };
+            set.push((wrote.to_string(), word_of(state, wrote).unwrap()));
+        });
+        let want: Vec<(String, RxmWord)> = want
+            .into_iter()
+            .map(|(name, word)| {
+                let tag = if word.starts_with('{') { WordTag::Value } else { tag };
+                (name.to_string(), RxmWord { word: word.to_string(), tag })
+            })
+            .collect();
+        assert_eq!(set, want, "{op:?}");
+    }
+}
+
+/// Steps `prog` beside the rxm cursor: at the start of each rxm instruction, every slot written, every cell and
+/// every box reads as the cursor's does, but for a frame's arguments once a call has returned to it: the cursor has
+/// one argument bank, which the callee may have written over, and compiled code one per frame. Its count of the
+/// words read that are past `i64::MAX`, signed then unsigned.
+fn reads_as_rxm(name: &str, prog: &Program) -> [usize; 2] {
+    let module = module_of(prog);
+    // Two kinds of instruction leave a tag unlike the cursor's. `nil` is written as the number 0, and a conversion sets
+    // no word of its own, so its word keeps the tag it had, under which it reads the same.
+    let converts = prog.code.iter().any(|instr| matches!(instr, Instr::NatToInt(..) | Instr::IntToNat(..)));
+    let may_differ = |got: WordTag, word: u64, tag: WordTag| match (got, tag) {
+        (WordTag::Value, WordTag::List) => word == 0,
+        (WordTag::Value, WordTag::Signed) | (WordTag::Signed, WordTag::Value) => {
+            converts && word <= i64::MAX.cast_unsigned()
+        }
+        _ => false,
+    };
+    let register = |words: &[u64], tags: &[WordTag], n: usize| {
+        (words.get(n).copied().unwrap_or(0), tags.get(n).copied().unwrap_or_default())
+    };
+    let mut cursor = RxmCursor::new(prog, DEFAULT_CAPS);
+    // For each frame, main's first, whether a call has returned to it.
+    let mut returned_to: Vec<bool> = Vec::new();
+    let mut large = [0, 0];
+    let mut read = |got: &RxmWord, word: u64, tag: WordTag, what: String| {
+        let tag_read = if may_differ(got.tag, word, tag) { got.tag } else { tag };
+        assert_eq!(got, &RxmWord::of(word, tag_read), "{what}");
+        if word > i64::MAX.cast_unsigned() {
+            large[usize::from(tag != WordTag::Signed)] += 1;
+        }
+    };
+    each_step(prog, DEFAULT_CAPS, |_, state, stepper| {
+        let blocks = &function_at(&module, state.at).body.blocks;
+        let starts = |block: &redextape_native::LlBlock| {
+            block.kind == LlBlockKind::Body && block.first_line + 1 == state.at as usize
+        };
+        if !blocks.iter().any(starts) {
+            return;
+        }
+        let state = stepper.state(WHOLE);
+        let at = format!("{name} pc {} step {}", cursor.pc(), state.step);
+        assert_eq!(state.pc.map(|pc| pc as usize), Some(cursor.pc()), "{at}");
+        assert_eq!(state.depth, cursor.stack().len() + 1, "{at}");
+        if state.depth < returned_to.len() {
+            returned_to.truncate(state.depth);
+            returned_to[state.depth - 1] = true;
+        }
+        returned_to.resize(state.depth, false);
+        let shown = (state.slots.len(), state.cells.len(), state.boxes.len());
+        let all = (state.slots_len, state.heap_len, state.box_len);
+        assert_eq!(shown, all, "{at}: precondition: the window holds every slot, cell and box");
+        for slot in &state.slots {
+            let (word, tag) = if slot.name == "%rr" {
+                (cursor.rr(), cursor.rr_tag())
+            } else if let Some(n) = slot.name.strip_prefix("%a") {
+                if returned_to[state.depth - 1] {
+                    continue;
+                }
+                register(cursor.args(), cursor.arg_tags(), n.parse().unwrap())
+            } else {
+                let n = slot.name.strip_prefix("%r").unwrap().parse().unwrap();
+                let written = cursor.written().get(n).copied().unwrap_or(false);
+                assert_eq!(slot.written, written, "{at}: {}", slot.name);
+                register(cursor.locals(), cursor.local_tags(), n)
+            };
+            // A callee's unwritten slot holds the setup's zero, and the cursor's register its caller's word.
+            if slot.written {
+                read(slot.word.as_ref().unwrap(), word, tag, format!("{at}: {}", slot.name));
+            }
+        }
+        assert_eq!((state.heap_len, state.box_len), (cursor.heap().len(), cursor.boxes().len()), "{at}");
+        for RxmCell { cell, head, tail } in &state.cells {
+            let (words, tags) = (cursor.heap()[cell - 1], cursor.heap_tags()[cell - 1]);
+            read(head, words.0, tags.0, format!("{at}: cell {cell}'s head"));
+            read(tail, words.1, tags.1, format!("{at}: cell {cell}'s tail"));
+        }
+        for RxmBox { handle, content } in &state.boxes {
+            let (word, tag) = (cursor.boxes()[handle - 1], cursor.box_tags()[handle - 1]);
+            read(content, word, tag, format!("{at}: box {handle}"));
+        }
+        cursor.next();
+    });
+    assert_eq!(cursor.status(), Some(&RxmStatus::Halted), "{name}: both ran every rxm instruction");
+    large
+}
+
+#[test]
+fn every_slot_reads_as_its_rxm_register() {
+    let mut large = [0, 0];
+    let mut add = |[signed, unsigned]: [usize; 2]| large = [large[0] + signed, large[1] + unsigned];
+    for (name, prog) in signed_programs().into_iter().chain(unsigned_programs()) {
+        add(reads_as_rxm(&name, &prog));
+    }
+    assert!(large.iter().all(|&n| n > 0), "words past i64::MAX read signed and unsigned: {large:?}");
+    let mut signed = Vec::new();
+    for (key, prog) in examples() {
+        if reads_as_rxm(&key, &prog)[0] > 0 {
+            signed.push(key);
+        }
+    }
+    assert_eq!(signed, ["example-signed"], "the examples that hold a negative number");
+}
+
+/// A conversion refuses a word its new type cannot hold, and at the trap the word still reads as its old type wrote
+/// it: under the other tag its digits would differ.
+#[test]
+fn a_refused_conversion_leaves_its_word_as_it_read() {
+    let cases = [
+        ("n2i-overflow", RxmWord { word: "9223372036854775808".into(), tag: WordTag::Value }),
+        ("i2n-negative", RxmWord { word: "-1".into(), tag: WordTag::Signed }),
+    ];
+    for (name, want) in cases {
+        let (_, pc, prog) = signed_faults().into_iter().find(|(key, ..)| key == name).unwrap();
+        let module = module_of(&prog);
+        let mut traps = 0;
+        each_step(&prog, DEFAULT_CAPS, |_, state, _| {
+            if !matches!(inst_at(&module, state.at), LlInst::CallRt { f: RtFn::Trap, .. }) {
+                return;
+            }
+            assert_eq!(state.pc, Some(pc), "{name}");
+            for word in ["%r0", "%r0.v"] {
+                assert_eq!(word_of(state, word).as_ref(), Some(&want), "{name}: {word}");
+            }
+            traps += 1;
+        });
+        assert_eq!(traps, 1, "{name}: the run stands at its trap once");
+    }
+}
+
+/// A word reads as the instruction that made it wrote it wherever it goes: into a callee and back, into a list and a
+/// box and out of each.
+#[test]
+fn a_word_keeps_its_sign_through_a_call_a_list_and_a_box() {
+    let (a0, rr, r) = (Reg::Arg(0), Reg::Rr, Reg::Loc);
+    let cases = [
+        (Instr::LiInt(a0, -3), RxmWord { word: "-3".into(), tag: WordTag::Signed }, "18446744073709551613"),
+        (Instr::Li(a0, u64::MAX), RxmWord { word: "18446744073709551615".into(), tag: WordTag::Value }, "-1"),
+    ];
+    for (make, want, misread) in cases {
+        let code = vec![
+            Instr::Jmp("main".into()),
+            Instr::Mov(rr, a0),
+            Instr::Ret,
+            make,
+            Instr::Call("f".into()),
+            Instr::Nil(r(0)),
+            Instr::Cons(r(1), rr, r(0)),
+            Instr::Head(r(2), r(1)),
+            Instr::Box(r(3), r(2)),
+            Instr::BoxGet(r(4), r(3)),
+            Instr::Nil(r(5)),
+            Instr::Box(r(6), r(5)),
+            Instr::BoxSet(r(6), r(4)),
+            Instr::BoxGet(rr, r(6)),
+            Instr::Halt,
+        ];
+        let prog = Program { code, labels: vec![("f".into(), 1), ("main".into(), 3)] };
+        let mut temps = std::collections::BTreeSet::new();
+        let mut last = None;
+        each_step(&prog, DEFAULT_CAPS, |_, state, _| {
+            let slots = state.slots.iter().filter_map(|slot| slot.word.as_ref());
+            let temporaries = state.temps.iter().map(|temp| &temp.word);
+            let heads = state.cells.iter().map(|cell| &cell.head);
+            let contents = state.boxes.iter().map(|b| &b.content);
+            for word in slots.chain(temporaries).chain(heads).chain(contents) {
+                assert_ne!(word.word, misread, "step {}", state.step);
+            }
+            temps.extend(state.temps.iter().filter(|temp| temp.word == want).map(|temp| temp.name.clone()));
+            last = Some(state.clone());
+        });
+        for name in ["%1", "%call", "%head", "%boxget"] {
+            assert!(temps.contains(name), "{want:?}: {name} is not among {temps:?}");
+        }
+        let state = last.unwrap();
+        for slot in ["%a0", "%r2", "%r4", "%rr"] {
+            assert_eq!(word_of(&state, slot).as_ref(), Some(&want), "{slot}");
+        }
+        assert_eq!(state.cells.iter().map(|cell| &cell.head).collect::<Vec<_>>(), [&want]);
+        assert_eq!(state.boxes.iter().map(|b| &b.content).collect::<Vec<_>>(), [&want, &want]);
+    }
 }
 
 /// At a `Ran` end `returned` names the temporary main's `ret` reads, which `temps` holds with the run's result, and
@@ -520,7 +745,6 @@ fn setups_are_the_prologue_blocks() {
     for (key, prog) in corpus() {
         let module = module_of(&prog);
         let program = llvm_program(&module);
-        assert_eq!(program.listing, llvm_listing(&prog).unwrap(), "{key}");
         assert_eq!(program.setups.len(), program.listing.functions.len(), "{key}");
         for (setup, function) in program.setups.iter().zip(&module.functions) {
             let LlvmSetup { first, last } = *setup;

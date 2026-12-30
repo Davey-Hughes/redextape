@@ -2,16 +2,17 @@ import { computeAccessibleDescription } from 'dom-accessibility-api'
 import { describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { LlvmPane } from '../../src/llvm-pane'
-import { LLVM_COPY, type LlvmShown } from '../../src/llvm-view'
+import { LLVM_COPY } from '../../src/llvm-view'
 import type { PaneEvents } from '../../src/pane-chrome'
-import type { LlvmLine, LlvmListing } from '../../src/types'
-import { frameOf } from '../node/rxm-fixtures'
-import { controlState, inertEvents, scrollHeldAt, until } from './harness'
+import type { LlvmCompiled } from '../../src/protocol'
+import type { LlvmLine, LlvmListing, LlvmState } from '../../src/types'
+import type { LlvmDisplay } from '../../src/workspace'
+import { LLVM_PROGRAM, llvmFrame } from '../node/llvm-frames'
+import { controlState, inertEvents, menuOf, moreOf, pick, scrollHeldAt, until } from './harness'
 
 /**
- * The llvm view on its own (LLVM IR view design §4, *The listing* and *Following the run*), built as
- * `rxm-pane.test.ts` builds an rxm view: a host sized by hand, the pane's events stubbed, a module written here and
- * frames written by hand in `RxmState`'s shape.
+ * The llvm view on its own, built as `rxm-pane.test.ts` builds an rxm view: a host sized by hand, the pane's events
+ * stubbed, a module written here and frames written by hand in `LlvmState`'s shape.
  */
 
 const CONTROLS = controlState(true, 'step 3 of 55')
@@ -52,16 +53,31 @@ const MODULE: LlvmListing = {
   ],
 }
 
-/** A view in a host 400 pixels tall, attached to the page, shown `answer`: `MODULE` unless a case says otherwise. */
-function mount(on: PaneEvents = inertEvents(), answer: LlvmShown = { ir: MODULE }) {
+const COMPILED: LlvmCompiled = {
+  program: { ...LLVM_PROGRAM, listing: MODULE, setups: [{ first: 2, last: 3 }] },
+}
+
+/** The module's line that starts `text`. */
+const lineAt = (text: string): number => MODULE.lines.findIndex((l) => l.text.startsWith(text))
+/** The frame at which the line that starts `text` is about to run. */
+const about = (text: string, step = 1): LlvmState => {
+  const at = lineAt(text)
+  return llvmFrame({ step, at, next: at, pc: MODULE.lines[at]?.pc ?? null })
+}
+
+/**
+ * A view in a host 400 pixels tall, attached to the page, shown `program`: `MODULE` unless a case says otherwise, and
+ * as `display` stored it.
+ */
+function mount(on: PaneEvents = inertEvents(), program: LlvmCompiled | null = COMPILED, display?: LlvmDisplay) {
   const host = document.createElement('section')
   host.className = 'pane'
   host.dataset.kind = 'llvm'
   host.style.height = '400px'
   host.style.width = '800px'
   document.body.append(host)
-  const pane = new LlvmPane(host, on)
-  pane.setAnswer(answer)
+  const pane = new LlvmPane(host, on, {}, {}, display)
+  pane.setProgram(program)
   return { host, pane }
 }
 
@@ -79,7 +95,7 @@ const rowStarting = (host: HTMLElement, text: string) =>
  */
 async function scrollToLine(host: HTMLElement, text: string, above = 100): Promise<void> {
   const height = (rows(host)[0] as HTMLElement).getBoundingClientRect().height
-  const top = Math.max(0, height * MODULE.lines.findIndex((l) => l.text.startsWith(text)) - above)
+  const top = Math.max(0, height * lineAt(text) - above)
   await until(
     () => scrollHeldAt(listing(host), top) && rowStarting(host, text) !== undefined,
     `the listing to draw the line that starts ${text}`,
@@ -164,70 +180,63 @@ describe('the llvm listing', () => {
     expect(getComputedStyle(target).fontWeight).toBe('600')
   })
 
-  it('gives a block’s label the class its marks are drawn on, without its colon, and no other line one', async () => {
+  it('names a block’s row by its label without its colon, and an instruction’s by its opcode only while it is next', async () => {
     const { host, pane } = mount()
     const named = (text: string) =>
       [...(rowStarting(host, text) as HTMLElement).querySelectorAll('.row-name')].map((n) => n.textContent)
     expect(named('define i64')).toEqual([])
-    pane.render(frameOf({ step: 1, pc: 0, next: 1 }), CONTROLS)
+    pane.render(about('  br i1 %trip'), CONTROLS)
     expect(named('i1:')).toEqual(['i1'])
-    expect(named('  br i1 %trip')).toEqual([])
+    expect(named('  br i1 %trip')).toEqual(['br'])
+    expect(named('  store i64 3, ptr %r1'), 'an instruction not about to run').toEqual([])
+    pane.render(about('  store i64 3, ptr %r1', 2), CONTROLS)
+    expect(named('  br i1 %trip'), 'once the run moves off it').toEqual([])
     await scrollToLine(host, 'cont:')
     expect(named('cont:')).toEqual(['cont'])
   })
 
-  it('marks every row of the pc about to run, its cont rows too, and reads runs next on its i<pc> row alone', async () => {
+  it('marks the one line about to run, fills its opcode and keeps it in view', () => {
     const { host, pane } = mount()
-    pane.render(frameOf({ step: 1, pc: 0, next: 1 }), CONTROLS)
-    const head = rowStarting(host, 'i1:') as HTMLElement
-    expect(head.classList.contains('is-next')).toBe(true)
-    expect(head.getAttribute('aria-current')).toBe('step')
-    expect(getComputedStyle(cellOf(head), '::before').content).toBe('"runs next"')
-    expect(host.querySelectorAll('.clif-row.is-next')).toHaveLength(1)
-    expect(head.classList.contains('is-current')).toBe(true)
-    expect(inView(host, head), 'the i<pc> block in view').toBe(true)
-    expect(inView(host, rowStarting(host, '  br i1 %trip')), 'the whole i<pc> block in view').toBe(true)
-    expect(rowStarting(host, 'cont:'), 'precondition: the cont block out of view').toBeUndefined()
-    await scrollToLine(host, 'cont:')
-    pane.render(frameOf({ step: 1, pc: 0, next: 1 }), CONTROLS)
-    const cont = rowStarting(host, 'cont:') as HTMLElement
-    expect(cont.classList.contains('is-current'), 'the cont row marked current').toBe(true)
-    expect(cont.classList.contains('is-next'), 'the cont row reads nothing next').toBe(false)
+    expect(rowStarting(host, '  br i1 %trip'), 'precondition: the line out of view').toBeUndefined()
+    pane.render(about('  br i1 %trip'), CONTROLS)
+    const row = rowStarting(host, '  br i1 %trip') as HTMLElement
+    expect([...host.querySelectorAll('.clif-row.is-next')]).toEqual([row])
+    expect([...host.querySelectorAll('.clif-row[aria-current]')]).toEqual([row])
+    expect(row.getAttribute('aria-current')).toBe('step')
+    expect(getComputedStyle(cellOf(row), '::before').content).toBe('"runs next"')
+    const plain = getComputedStyle(rowStarting(host, 'i1:') as HTMLElement).backgroundColor
+    expect(getComputedStyle(row).backgroundColor, 'tinted').not.toBe(plain)
+    const opcode = row.querySelector('.row-name') as HTMLElement
+    expect(getComputedStyle(opcode).backgroundColor, 'the opcode filled').not.toBe('rgba(0, 0, 0, 0)')
+    expect(inView(host, row)).toBe(true)
   })
 
-  it('keeps the i<pc> block in view, not the span to its cont block', () => {
+  it('once the run has ended marks nothing and keeps the line it stopped on in view', () => {
     const { host, pane } = mount()
-    pane.render(frameOf({ step: 0, pc: 0, next: 0 }), CONTROLS)
-    pane.render(frameOf({ step: 1, pc: 0, next: 1 }), CONTROLS)
-    expect(inView(host, rowStarting(host, 'i1:')), 'the block’s head in view').toBe(true)
-    expect(rowStarting(host, 'i3:'), 'the end of the listing not drawn').toBeUndefined()
-  })
-
-  it('once the run has ended marks nothing and keeps the block it stopped on in view', () => {
-    const { host, pane } = mount()
-    pane.render(frameOf({ step: 0, pc: 0, next: 0 }), CONTROLS)
-    expect(inView(host, rowStarting(host, 'i3:')), 'precondition: the halt out of view at step 0').toBe(false)
-    pane.render(frameOf({ step: 9, pc: 3, next: null }), CONTROLS)
-    expect(inView(host, rowStarting(host, 'i3:')), 'the halt in view at the end').toBe(true)
+    pane.render(about('i0:', 0), CONTROLS)
+    expect(inView(host, rowStarting(host, '  ret i64 1')), 'precondition: the halt out of view at step 0').toBe(false)
+    pane.render({ ...about('  ret i64 1', 9), next: null }, CONTROLS)
+    expect(inView(host, rowStarting(host, '  ret i64 1')), 'the halt in view at the end').toBe(true)
     expect(host.querySelector('.clif-row.is-next')).toBeNull()
-    expect(host.querySelector('.clif-row.is-current')).toBeNull()
     expect(host.querySelector('.clif-row[aria-current]')).toBeNull()
     expect(host.querySelector('.clif-cell[data-marks]')).toBeNull()
   })
 
-  it('takes a new module’s rows at the frame it last drew, and says nothing over them', () => {
+  it('marks a new module’s rows at the first frame after it, and says nothing over them', () => {
     const { host, pane } = mount()
-    pane.render(frameOf({ step: 1, pc: 0, next: 1 }), CONTROLS)
-    pane.setAnswer(null)
+    pane.render(about('i1:'), CONTROLS)
+    pane.setProgram(null)
     expect(rows(host)).toEqual([])
-    pane.setAnswer({ ir: MODULE })
+    pane.setProgram(COMPILED)
+    expect(host.querySelector('.clif-row.is-next'), 'the old run’s line is not the new module’s').toBeNull()
+    pane.render(about('i1:'), CONTROLS)
     expect(rowStarting(host, 'i1:')?.classList.contains('is-next')).toBe(true)
     expect(host.querySelector('p.clif-notice')).toBeNull()
   })
 
   it('stops following on a press of its follow toggle or a scroll away, follows again on a second press, and has nothing to follow with no module', async () => {
     const { host, pane } = mount()
-    pane.render(frameOf({ step: 1, pc: 0, next: 1 }), CONTROLS)
+    pane.render(about('i1:'), CONTROLS)
     const toggle = host.querySelector<HTMLButtonElement>(
       '.panel[data-panel="listing"] .table-reattach',
     ) as HTMLButtonElement
@@ -238,18 +247,127 @@ describe('the llvm listing', () => {
     expect(toggle.title).toBe('follow current instruction')
     await userEvent.click(toggle)
     expect(toggle.getAttribute('aria-pressed'), 'unfollowed by a press').toBe('false')
-    pane.render(frameOf({ step: 2, pc: 1, next: 3 }), CONTROLS)
+    pane.render(about('i3:', 2), CONTROLS)
     expect(rowStarting(host, 'i3:'), 'held: the step does not scroll to i3').toBeUndefined()
     await userEvent.click(toggle)
     expect(toggle.getAttribute('aria-pressed'), 'followed again').toBe('true')
     await until(() => inView(host, rowStarting(host, 'i3:')), 'i3 in view once followed again')
     listing(host).scrollTop = 0
     await until(() => toggle.getAttribute('aria-pressed') === 'false', 'a scroll away to stop following')
-    pane.render(frameOf({ step: 3, pc: 3, next: 3 }), CONTROLS)
+    pane.render(about('i3:', 3), CONTROLS)
     expect(rowStarting(host, 'i3:'), 'held after a scroll away').toBeUndefined()
-    pane.setAnswer(null)
+    pane.setProgram(null)
     expect(toggle.disabled, 'no module: nothing to follow').toBe(true)
     expect(toggle.title).toBe('nothing to follow')
+  })
+})
+
+/**
+ * A function whose setup is taller than the listing's box, stepped as one step or an instruction at a time: the view's
+ * own setting, *step through setup* in its `⋯`.
+ */
+describe('the llvm view’s setup', () => {
+  const SLOTS = Array.from({ length: 30 }, (_, i) => `%r${i}`)
+  const lines = [
+    line('define i64 @"$main"(ptr %0) {'),
+    line('prologue:'),
+    ...SLOTS.flatMap((r) => [line(`  ${r} = alloca i64, align 8`), line(`  store i64 0, ptr ${r}, align 8`)]),
+    line('  br label %i0'),
+    line(''),
+    line('i0:                                               ; preds = %prologue', 0),
+    ...body(0, 40),
+    line('}'),
+  ]
+  const at = (text: string) => lines.findIndex((l) => l.text.startsWith(text))
+  const setup = { first: at('prologue:'), last: at('  br label %i0') }
+  const program: LlvmCompiled = {
+    program: {
+      listing: { functions: [{ name: '"$main"', label: '$main', first_line: 0 }], lines },
+      setups: [setup],
+      temps_room: 0,
+    },
+  }
+  /** The frame `steps` instructions into the setup. */
+  const into = (steps: number, over: Partial<LlvmState> = {}): LlvmState => {
+    const next = setup.first + 1 + steps
+    return llvmFrame({ step: steps, at: next, next, pc: null, in_setup: steps > 0, ...over })
+  }
+  const text = (r: HTMLElement) => cellOf(r).textContent ?? ''
+  const groundOf = (r: HTMLElement) => getComputedStyle(r).backgroundColor
+  /** Whether each row drawn is a line of the setup, and its ground. */
+  const grounds = (host: HTMLElement) =>
+    rows(host).map((r) => {
+      const n = Number(r.getAttribute('aria-rowindex')) - 1
+      return { inside: setup.first <= n && n <= setup.last, ground: groundOf(r) }
+    })
+  const next = (host: HTMLElement) => [...host.querySelectorAll<HTMLElement>('.clif-row.is-next')]
+
+  it.each([
+    ['at its first instruction', 0],
+    ['inside it, where a link or another view put the run', 45],
+  ])('taken as one step is marked whole %s, its label the row that runs next', (_, steps) => {
+    const { host, pane } = mount(inertEvents(), program)
+    pane.render(into(steps), CONTROLS)
+    expect(next(host).map(text)).toEqual(['prologue:'])
+    const [label] = next(host) as [HTMLElement]
+    expect([...host.querySelectorAll('.clif-row[aria-current]')]).toEqual([label])
+    expect(label.getAttribute('aria-current')).toBe('step')
+    expect(getComputedStyle(cellOf(label), '::before').content).toBe('"runs next"')
+    const name = label.querySelector('.row-name') as HTMLElement
+    expect(name.textContent).toBe('prologue')
+    expect(getComputedStyle(name).backgroundColor, 'the name filled').not.toBe('rgba(0, 0, 0, 0)')
+    const drawn = grounds(host)
+    expect(drawn.filter((r) => r.inside).length, 'precondition: many of its lines drawn').toBeGreaterThan(5)
+    expect(drawn.filter((r) => !r.inside).length, 'precondition: and one that is not').toBeGreaterThan(0)
+    for (const { inside, ground } of drawn) expect(ground === groundOf(label), `tinted, in it: ${inside}`).toBe(inside)
+    const marked = rows(host).filter((r) => r !== label && r.querySelector('.row-name') !== null)
+    expect(marked.map(text), 'no opcode marked').toEqual([])
+    expect(inView(host, label), 'its start in view').toBe(true)
+  })
+
+  it('taken an instruction at a time marks the one line, inside it too', () => {
+    const { host, pane } = mount(inertEvents(), program, { stepSetup: true })
+    for (const [steps, line, opcode] of [
+      [0, '  %r0 = alloca i64, align 8', 'alloca'],
+      [45, '  store i64 0, ptr %r22, align 8', 'store'],
+    ] as const) {
+      pane.render(into(steps), CONTROLS)
+      expect(next(host).map(text)).toEqual([line])
+      const [row] = next(host) as [HTMLElement]
+      expect(row.querySelector('.row-name')?.textContent).toBe(opcode)
+      expect(rows(host).filter((r) => groundOf(r) === groundOf(row))).toEqual([row])
+      expect(inView(host, row)).toBe(true)
+    }
+  })
+
+  it('marks one line once the run is past it, and nothing at a run that ends in it', () => {
+    const { host, pane } = mount(inertEvents(), program)
+    const line = at('  store i64 3, ptr %r0,')
+    pane.render(llvmFrame({ step: 65, at: line, next: line }), CONTROLS)
+    expect(next(host).map(text)).toEqual(['  store i64 3, ptr %r0, align 8'])
+    const [row] = next(host) as [HTMLElement]
+    expect(rows(host).filter((r) => groundOf(r) === groundOf(row))).toEqual([row])
+    pane.render(into(45, { next: null }), CONTROLS)
+    expect(next(host)).toEqual([])
+    expect(new Set(rows(host).map(groundOf)).size, 'no row tinted').toBe(1)
+    expect(inView(host, rowStarting(host, '  store i64 0, ptr %r22,'))).toBe(true)
+  })
+
+  it('is taken as one step until its menu item is checked, which marks the frame shown anew and is reported', async () => {
+    const llvmDisplay = vi.fn()
+    const { host, pane } = mount(inertEvents({ llvmDisplay }), program)
+    pane.render(into(45), CONTROLS)
+    const item = () => menuOf(moreOf(host)).querySelector('button.llvm-step-setup') as HTMLElement
+    expect(item().querySelector('.view-menu-label')?.textContent).toBe('step through setup')
+    expect(item().getAttribute('aria-checked')).toBe('false')
+    expect(next(host).map(text)).toEqual(['prologue:'])
+    await pick(host, 'llvm-step-setup')
+    expect(item().getAttribute('aria-checked')).toBe('true')
+    expect(llvmDisplay.mock.calls).toEqual([[{ stepSetup: true }]])
+    expect(next(host).map(text)).toEqual(['  store i64 0, ptr %r22, align 8'])
+    await userEvent.click(item())
+    expect(llvmDisplay).toHaveBeenLastCalledWith({ stepSetup: false })
+    expect(next(host).map(text)).toEqual(['prologue:'])
   })
 })
 
@@ -276,37 +394,30 @@ describe('the llvm listing’s description', () => {
     }
   }
 
-  it('says that a step is one rxm instruction, not one line, as the listing toggle’s description and tooltip', () => {
+  it('says that a step is one instruction, as the listing toggle’s description and tooltip', () => {
     const { host } = mount()
     const toggle = toggleOf(host)
     toggle.focus()
     expect(document.activeElement, 'precondition: the toggle takes the focus').toBe(toggle)
     expect(toggle.tabIndex, 'precondition: the toggle is on the Tab path').toBe(0)
     expect(said(host)).toBe(LLVM_COPY.steps)
-    expect(said(host)).toMatch(/one rxm instruction, not one line/)
-    expect(said(host), 'the filled label is the one about to run').toMatch(
-      /the instruction about to run has its label filled and its lines tinted/i,
-    )
     expect(toggle.title, 'read by the pointer too').toBe(LLVM_COPY.steps)
     const note = document.getElementById(toggle.getAttribute('aria-describedby') ?? '') as HTMLElement
     expect(note.hidden, 'not drawn, and so no stop in the Tab order').toBe(true)
     expect(note.querySelector('a, button, input, select, textarea, [tabindex]'), 'nothing in it to focus').toBeNull()
   })
 
-  it('says it with no module, a module, a refusal, a held module and the listing closed', async () => {
-    const { host, pane } = mount(inertEvents({ llvm: { load: () => 'loading', want: () => {}, retry: () => {} } }))
-    pane.render(frameOf({ step: 1, pc: 0, next: 1 }), CONTROLS)
+  it('says it with no module, a module, a refusal and the listing closed', async () => {
+    const { host, pane } = mount(inertEvents({ llvmLoad: { state: () => 'loading', retry: () => {} } }))
+    pane.render(about('i1:'), CONTROLS)
     expect(said(host), 'a module').toBe(LLVM_COPY.steps)
-    pane.setAnswer(null)
+    pane.setProgram(null)
     expect(host.querySelector('p.clif-notice')?.textContent, 'precondition: a notice instead of lines').toBe(
       LLVM_COPY.loading,
     )
     expect(said(host), 'no module').toBe(LLVM_COPY.steps)
-    pane.setAnswer({ declined: 'no reason' })
+    pane.setProgram({ error: 'no reason', trapped: null })
     expect(said(host), 'a refusal').toBe(LLVM_COPY.steps)
-    pane.setAnswer({ ir: MODULE })
-    pane.setAnswer({ held: MODULE })
-    expect(said(host), 'a held module').toBe(LLVM_COPY.steps)
     await userEvent.click(toggleOf(host))
     expect(toggleOf(host).getAttribute('aria-expanded'), 'precondition: closed').toBe('false')
     expect(said(host), 'the listing closed').toBe(LLVM_COPY.steps)
@@ -328,21 +439,21 @@ describe('the llvm listing’s description', () => {
 describe('the llvm listing’s links', () => {
   it('marks every row of a pinned pc, its cont rows too', async () => {
     const { host, pane } = mount()
-    pane.render(frameOf({ step: 1, pc: 0, next: 1 }), CONTROLS)
+    pane.render(about('i1:'), CONTROLS)
     pane.setLink([1], false)
     expect(rowStarting(host, 'i1:')?.classList.contains('is-linked')).toBe(true)
     expect(rowStarting(host, '  store i64 0, ptr %r1')?.classList.contains('is-linked')).toBe(true)
     expect(rowStarting(host, '  br i1 %trip')?.classList.contains('is-linked')).toBe(true)
     expect(rowStarting(host, 'i2:')?.classList.contains('is-linked'), 'another pc’s row').toBe(false)
     await scrollToLine(host, 'cont:')
-    pane.render(frameOf({ step: 1, pc: 0, next: 1 }), CONTROLS)
+    pane.render(about('i1:'), CONTROLS)
     expect(rowStarting(host, 'cont:')?.classList.contains('is-linked'), 'the cont row').toBe(true)
     expect(rowStarting(host, 'exit:')?.classList.contains('is-linked'), 'a row with no pc').toBe(false)
   })
 
   it('scrolls to a pin made elsewhere', () => {
     const { host, pane } = mount()
-    pane.render(frameOf({ step: 0, pc: 0, next: 0 }), CONTROLS)
+    pane.render(about('i0:', 0), CONTROLS)
     expect(rowStarting(host, 'i3:'), 'precondition: the halt not drawn').toBeUndefined()
     pane.setLink([3], true)
     expect(inView(host, rowStarting(host, 'i3:'))).toBe(true)
@@ -351,72 +462,61 @@ describe('the llvm listing’s links', () => {
   it('marks the running focus’s rows', () => {
     const { host, pane } = mount()
     pane.setFocus([0])
-    pane.render(frameOf({ step: 1, pc: 0, next: 1 }), CONTROLS)
+    pane.render(about('i1:'), CONTROLS)
     pane.setFocus([1])
-    pane.render(frameOf({ step: 1, pc: 0, next: 1 }), CONTROLS)
+    pane.render(about('i1:'), CONTROLS)
     expect(rowStarting(host, 'i1:')?.classList.contains('is-focus')).toBe(true)
-  })
-
-  it('keeps a pin made before its module and marks it once the module comes', () => {
-    const { host, pane } = mount()
-    pane.setAnswer(null)
-    pane.setLink([1], true)
-    pane.render(frameOf({ step: 1, pc: 0, next: 1 }), CONTROLS)
-    pane.setAnswer({ ir: MODULE })
-    expect(rowStarting(host, 'i1:')?.classList.contains('is-linked')).toBe(true)
   })
 
   it('drops a pin when its program goes, so the next module is not marked with it', () => {
     const { host, pane } = mount()
-    pane.render(frameOf({ step: 1, pc: 0, next: 1 }), CONTROLS)
+    pane.render(about('i1:'), CONTROLS)
     pane.setLink([1], false)
     expect(rowStarting(host, 'i1:')?.classList.contains('is-linked'), 'precondition: pinned').toBe(true)
-    pane.setAnswer(null)
-    pane.setAnswer({ ir: MODULE })
+    pane.setProgram(null)
+    pane.setProgram(COMPILED)
     expect(host.querySelector('.clif-row.is-linked')).toBeNull()
   })
 
   it('hands a pressed row’s pc to linkInstr, and null for a row with no pc', async () => {
     const linkInstr = vi.fn()
     const { host, pane } = mount(inertEvents({ linkInstr }))
-    pane.render(frameOf({ step: 1, pc: 0, next: 1 }), CONTROLS)
+    pane.render(about('i1:'), CONTROLS)
     await userEvent.click(rowStarting(host, 'i1:') as HTMLElement)
     expect(linkInstr).toHaveBeenLastCalledWith(1)
     await userEvent.click(rowStarting(host, '  br i1 %trip') as HTMLElement)
     expect(linkInstr).toHaveBeenLastCalledWith(1)
     await scrollToLine(host, 'prologue:')
-    pane.render(frameOf({ step: 1, pc: 0, next: 1 }), CONTROLS)
+    pane.render(about('i1:'), CONTROLS)
     await userEvent.click(rowStarting(host, 'prologue:') as HTMLElement)
     expect(linkInstr).toHaveBeenLastCalledWith(null)
     expect(linkInstr).toHaveBeenCalledTimes(3)
   })
 })
 
-/**
- * What the view says instead of its lines (LLVM IR view design §4, *With no rows*), with the store's answers stubbed:
- * each of `LLVM_COPY`'s words, and an answer already received said over the rxm leg's reason, which says nothing.
- */
+/** What the view says instead of its lines, with the package's load stubbed. */
 describe('the llvm notices', () => {
   const notice = (host: HTMLElement) => host.querySelector<HTMLElement>('p.clif-notice')
   const retry = (host: HTMLElement) => host.querySelector<HTMLButtonElement>('button.llvm-retry')
 
-  /** A view whose store's load is `load()`, the rxm leg's reason `reason()`, and its answer as `setAnswer` gives. */
+  /** A view with no module whose package's load is `load()` and the leg's reason `reason()`. */
   function stubbed(load: () => 'loading' | 'ready' | 'failed', reason: () => string = () => '') {
     const retried = vi.fn()
-    const on = inertEvents({ llvm: { load, want: () => {}, retry: retried }, legReason: reason })
-    const { host, pane } = mount(on)
-    pane.setAnswer(null)
-    return { host, pane, retried }
+    const on = inertEvents({ llvmLoad: { state: load, retry: retried }, legReason: reason })
+    return { ...mount(on, null), retried }
   }
 
-  it('says it loads, then that it writes', () => {
+  it('says it loads, then that it writes, until its module comes', () => {
     let load: 'loading' | 'ready' = 'loading'
     const { host, pane } = stubbed(() => load)
     expect(notice(host)?.textContent).toBe(LLVM_COPY.loading)
-    load = 'ready'
-    pane.render(frameOf({ step: 0, pc: 0, next: 0 }), CONTROLS)
-    expect(notice(host)?.textContent).toBe(LLVM_COPY.writing)
     expect(notice(host)?.getAttribute('role'), 'read out as it changes').toBe('status')
+    load = 'ready'
+    pane.render(null, CONTROLS)
+    expect(notice(host)?.textContent).toBe('Writing llvm…')
+    pane.setProgram(COMPILED)
+    expect(notice(host), 'a module says nothing').toBeNull()
+    expect(rows(host).length).toBeGreaterThan(0)
   })
 
   it('says a failed load with a Retry named for what it loads, which asks for the package again', async () => {
@@ -435,232 +535,24 @@ describe('the llvm notices', () => {
     const { host, pane } = stubbed(() => load)
     ;(retry(host) as HTMLButtonElement).focus()
     load = 'loading'
-    pane.render(frameOf({ step: 0, pc: 0, next: 0 }), CONTROLS)
+    pane.render(null, CONTROLS)
     expect(retry(host)).toBeNull()
     expect(document.activeElement).toBe(host.querySelector('.panel[data-panel="listing"] .panel-toggle'))
   })
 
-  it('says the writer’s refusal and a trap, each over the rxm leg’s reason', () => {
+  it('says the writer’s refusal, a trap as it writes and one as it runs, each over the leg’s reason', () => {
     const { host, pane } = stubbed(
       () => 'ready',
-      () => 'the rxm leg cannot run',
+      () => 'the leg cannot run',
     )
     expect(notice(host), 'the leg’s reason alone says nothing').toBeNull()
-    pane.setAnswer({ declined: 'call to undefined label `missing`' })
+    pane.setProgram({ error: 'call to undefined label `missing`', trapped: null })
     expect(notice(host)?.textContent).toBe(LLVM_COPY.declined('call to undefined label `missing`'))
-    pane.setAnswer({ trapped: 'RuntimeError: unreachable' })
-    expect(notice(host)?.textContent).toBe(LLVM_COPY.trapped)
-    pane.setAnswer({ ir: MODULE })
-    expect(notice(host), 'a module says nothing').toBeNull()
-    expect(rows(host).length).toBeGreaterThan(0)
-  })
-})
-
-/**
- * A module held across a recompile (LLVM IR view design §4, *Across a recompile*): its rows and its scroll stay, dimmed
- * and busy, with `Writing llvm…` in its header, until the new program's module comes. None of its rows is any
- * pc's, so the new program's run, a pin and the focus mark nothing on them, and a press on one clears the pin. `NEXT`
- * stands for the new program's module: a module of its own, with the same lines.
- */
-describe('the llvm listing across a recompile', () => {
-  const NEXT: LlvmListing = { ...MODULE }
-  const MARKS = [
-    '.clif-row.is-next',
-    '.clif-row.is-current',
-    '.clif-row[aria-current]',
-    '.clif-row.is-linked',
-    '.clif-row.is-focus',
-  ].join(', ')
-  const held = (host: HTMLElement) =>
-    listing(host).getAttribute('aria-busy') === 'true' && listing(host).dataset.held === 'true'
-  const opacity = (host: HTMLElement) =>
-    getComputedStyle(listing(host).querySelector('.clif-rows') as HTMLElement).opacity
-  const words = (host: HTMLElement) => host.querySelector<HTMLElement>('.llvm-held-note')
-
-  it('keeps a held module’s rows and scroll, dimmed and busy, marks none of them, and says its words in its header', () => {
-    const { host, pane } = mount(inertEvents({ llvm: { load: () => 'ready', want: () => {}, retry: () => {} } }))
-    pane.render(frameOf({ step: 3, pc: 2, next: 3 }), CONTROLS)
-    expect(inView(host, rowStarting(host, 'i3:')), 'precondition: following the halt').toBe(true)
-    expect(words(host), 'precondition: no words over a module not held').toBeNull()
-    const top = listing(host).scrollTop
-    const rowTop = rowStarting(host, 'i3:')?.getBoundingClientRect().top
-    pane.setAnswer({ held: MODULE })
-    expect(held(host)).toBe(true)
-    expect(opacity(host), 'dimmed').toBe('0.95')
-    expect(rowStarting(host, 'i3:')?.getBoundingClientRect().top, 'its rows where they were').toBe(rowTop)
-    expect(host.querySelector(MARKS)).toBeNull()
-    expect(host.querySelector('p.clif-notice'), 'no notice above its lines').toBeNull()
-    expect(words(host)?.textContent).toBe(LLVM_COPY.writing)
-    expect(words(host)?.getAttribute('aria-hidden'), 'not said again at every compile').toBe('true')
-    // THE NEW PROGRAM'S STEP 0, which the page seeds at the compile: its pc 0 is another module's.
-    pane.render(frameOf({ step: 0, pc: 0, next: 0 }), CONTROLS)
-    expect(listing(host).scrollTop, 'the scroll stays').toBe(top)
-    expect(host.querySelector(MARKS)).toBeNull()
-    pane.setAnswer({ ir: NEXT })
-    expect(held(host)).toBe(false)
-    expect(listing(host).hasAttribute('aria-busy')).toBe(false)
-    expect(opacity(host)).toBe('1')
-    expect(words(host), 'the words gone with the hold').toBeNull()
-    expect(inView(host, rowStarting(host, 'i0:')), 'the new module follows the run').toBe(true)
-    expect(rowStarting(host, 'i0:')?.classList.contains('is-next')).toBe(true)
-  })
-
-  it('says its words in the listing’s header before follow, over no row, and wraps that header at no width', () => {
-    const { host, pane } = mount()
-    pane.render(frameOf({ step: 0, pc: 0, next: 0 }), CONTROLS)
-    const box = listing(host)
-    const header = box.parentElement?.querySelector<HTMLElement>(':scope > .panel-header') as HTMLElement
-    const toggle = header.querySelector<HTMLElement>('.panel-toggle') as HTMLElement
-    const actions = header.querySelector<HTMLElement>('.panel-actions') as HTMLElement
-    expect(actions.querySelector('.follow-toggle'), 'precondition: follow in that header').not.toBeNull()
-    const at = () => ({ header: header.getBoundingClientRect().height, rows: box.getBoundingClientRect().top })
-    /** The room left on the header's line once a gap parts its toggle from its actions. */
-    const spare = () =>
-      actions.getBoundingClientRect().left -
-      toggle.getBoundingClientRect().right -
-      Number.parseFloat(getComputedStyle(header).columnGap)
-    const wide = at()
-    pane.setAnswer({ held: MODULE })
-    const note = words(host) as HTMLElement
-    expect(note.parentElement, 'in the listing’s header').toBe(header)
-    expect(note.nextElementSibling, 'just before follow').toBe(actions)
-    expect(note.getBoundingClientRect().bottom, 'over no row').toBeLessThanOrEqual(box.getBoundingClientRect().top)
-    expect(note.scrollWidth, 'said whole where the header has room').toBeLessThanOrEqual(note.clientWidth)
-    expect(at(), 'no row moves').toEqual(wide)
-    // ONE PIXEL TO SPARE on the header's line: no room for the words, nor for a gap before them.
-    pane.setAnswer({ ir: NEXT })
-    host.style.width = `${host.getBoundingClientRect().width - spare() + 1}px`
-    expect(spare(), 'precondition: a pixel to spare').toBeGreaterThan(0)
-    expect(spare(), 'precondition: a pixel to spare').toBeLessThan(2)
-    const narrow = at()
-    expect(narrow.header, 'precondition: the header still one line').toBe(wide.header)
-    pane.setAnswer({ held: MODULE })
-    expect(words(host)?.parentElement, 'precondition: held').toBe(header)
-    expect(at(), 'no row moves, as the header does not wrap').toEqual(narrow)
-    // ROOM FOR A FEW LETTERS: the words cut short, a gap clear of the panel's label.
-    host.style.width = `${host.getBoundingClientRect().width + 40}px`
-    expect(note.scrollWidth, 'precondition: cut short').toBeGreaterThan(note.clientWidth)
-    expect(note.title, 'read whole in its title').toBe(LLVM_COPY.writing)
-    const text = document.createRange()
-    text.selectNodeContents(note)
-    expect(
-      text.getBoundingClientRect().left - toggle.getBoundingClientRect().right,
-      'clear of the label',
-    ).toBeGreaterThanOrEqual(Number.parseFloat(getComputedStyle(header).columnGap) - 0.5)
-  })
-
-  it('drops the pin and the focus as its module is held, and marks those told in the hold on the new module alone', () => {
-    const { host, pane } = mount()
-    pane.setFocus([1])
-    pane.render(frameOf({ step: 1, pc: 0, next: 1 }), CONTROLS)
-    pane.setLink([1], false)
-    expect(rowStarting(host, 'i1:')?.classList.contains('is-linked'), 'precondition: pinned').toBe(true)
-    expect(rowStarting(host, 'i1:')?.classList.contains('is-focus'), 'precondition: the focus marked').toBe(true)
-    pane.setAnswer({ held: MODULE })
-    expect(held(host)).toBe(true)
-    expect(rowStarting(host, 'i1:'), 'precondition: the held rows drawn').toBeDefined()
-    expect(host.querySelector(MARKS), 'the pin and the focus named the old program’s pcs').toBeNull()
-    pane.setFocus([2])
-    pane.setLink([2], false)
-    pane.render(frameOf({ step: 2, pc: 1, next: 2 }), CONTROLS)
-    expect(rowStarting(host, 'i2:'), 'precondition: the rows those pcs name on the module drawn').toBeDefined()
-    expect(host.querySelector(MARKS), 'the new program’s pcs name none of the held rows').toBeNull()
-    pane.setAnswer({ ir: NEXT })
-    pane.render(frameOf({ step: 2, pc: 1, next: 2 }), CONTROLS)
-    expect(rowStarting(host, 'i2:')?.classList.contains('is-linked')).toBe(true)
-    expect(rowStarting(host, 'i2:')?.classList.contains('is-focus')).toBe(true)
-    const pinned = [...host.querySelectorAll<HTMLElement>('.clif-row.is-linked')].map(
-      (r) => cellOf(r).textContent ?? '',
-    )
-    expect(
-      pinned.every((t) => t.startsWith('i2:') || t.includes('%r2,')),
-      'pc 2’s rows alone',
-    ).toBe(true)
-  })
-
-  it('drops the pin as its module is held, so the new module is not marked with it', () => {
-    const { host, pane } = mount()
-    pane.render(frameOf({ step: 1, pc: 0, next: 1 }), CONTROLS)
-    pane.setLink([1], false)
-    expect(rowStarting(host, 'i1:')?.classList.contains('is-linked'), 'precondition: pinned').toBe(true)
-    pane.setAnswer({ held: MODULE })
-    pane.setAnswer({ ir: NEXT })
-    expect(rowStarting(host, 'i1:'), 'precondition: pc 1’s block drawn').toBeDefined()
-    expect(host.querySelector('.clif-row.is-linked')).toBeNull()
-  })
-
-  it('does not scroll a held module to a pin made while its view was off the page', () => {
-    // THE MECHANISM, on a view that holds nothing: a pin's scroll waits for the view to be drawn on the page.
-    const control = mount()
-    control.pane.render(frameOf({ step: 0, pc: 0, next: 0 }), CONTROLS)
-    control.host.remove()
-    control.pane.setLink([3], true)
-    document.body.append(control.host)
-    control.pane.render(frameOf({ step: 0, pc: 0, next: 0 }), CONTROLS)
-    expect(inView(control.host, rowStarting(control.host, 'i3:')), 'precondition: scrolled to the pin once shown').toBe(
-      true,
-    )
-    const { host, pane } = mount()
-    pane.render(frameOf({ step: 0, pc: 0, next: 0 }), CONTROLS)
-    host.remove()
-    pane.setLink([3], true)
-    pane.setAnswer({ held: MODULE })
-    document.body.append(host)
-    pane.render(frameOf({ step: 0, pc: 0, next: 0 }), CONTROLS)
-    expect(held(host)).toBe(true)
-    expect(rowStarting(host, 'i0:'), 'precondition: the held rows drawn').toBeDefined()
-    expect(rowStarting(host, 'i3:'), 'the old pin’s block not scrolled to').toBeUndefined()
-  })
-
-  it('stays where a pin scrolled it as its module is held, rather than following the old run back', () => {
-    const { host, pane } = mount()
-    pane.render(frameOf({ step: 0, pc: 0, next: 0 }), CONTROLS)
-    expect(rowStarting(host, 'i3:'), 'precondition: pc 3’s block off the page').toBeUndefined()
-    pane.setLink([3], true)
-    const top = listing(host).scrollTop
-    expect(inView(host, rowStarting(host, 'i3:')), 'precondition: scrolled to the pin').toBe(true)
-    // AN EDIT CLEARS THE PIN, NOT ITS SCROLL, which holds until the run moves.
-    pane.setLink([], false)
-    expect(listing(host).scrollTop, 'precondition: the scroll held').toBe(top)
-    pane.setAnswer({ held: MODULE })
-    expect(listing(host).scrollTop, 'not followed back to the old run’s block').toBe(top)
-    expect(inView(host, rowStarting(host, 'i3:'))).toBe(true)
-  })
-
-  it('clears the pin on a press of a held row, as on a row with no pc: a pc’s row pins nothing', async () => {
-    const linkInstr = vi.fn()
-    const { host, pane } = mount(inertEvents({ linkInstr }))
-    pane.render(frameOf({ step: 1, pc: 0, next: 1 }), CONTROLS)
-    pane.setAnswer({ held: MODULE })
-    await userEvent.click(rowStarting(host, 'i1:') as HTMLElement)
-    expect(linkInstr, 'pc 1 names another line of the new program').toHaveBeenLastCalledWith(null)
-    await userEvent.click(rowStarting(host, '  br i1 %trip') as HTMLElement)
-    expect(linkInstr).toHaveBeenLastCalledWith(null)
-    expect(linkInstr).toHaveBeenCalledTimes(2)
-    pane.setAnswer({ ir: NEXT })
-    await userEvent.click(rowStarting(host, 'i1:') as HTMLElement)
-    expect(linkInstr, 'precondition: the new module’s row pins its pc').toHaveBeenLastCalledWith(1)
-  })
-
-  it('lists a held module in a view built during the hold, dimmed and busy, and marks nothing on it', () => {
-    const { host, pane } = mount(inertEvents(), { held: MODULE })
-    pane.render(frameOf({ step: 0, pc: 0, next: 0 }), CONTROLS)
-    expect(held(host)).toBe(true)
-    expect(opacity(host)).toBe('0.95')
-    expect(words(host)?.textContent).toBe(LLVM_COPY.writing)
-    expect(inView(host, rowStarting(host, '; ModuleID')), 'its first line, unscrolled').toBe(true)
-    expect(rowStarting(host, 'i0:'), 'precondition: a row step 0 would mark on the module unheld').toBeDefined()
-    expect(host.querySelector(MARKS)).toBeNull()
-  })
-
-  it('lets a held module go for no module, as a program that does not compile leaves none', () => {
-    const { host, pane } = mount(inertEvents(), { held: MODULE })
-    pane.render(frameOf({ step: 0, pc: 0, next: 0 }), CONTROLS)
-    expect(rows(host).length, 'precondition: held rows drawn').toBeGreaterThan(0)
-    pane.setAnswer(null)
-    expect(rows(host)).toEqual([])
-    expect(listing(host).hasAttribute('aria-busy')).toBe(false)
-    expect(listing(host).dataset.held).toBeUndefined()
-    expect(words(host)).toBeNull()
+    pane.setProgram({ error: 'RuntimeError: unreachable', trapped: 'writing' })
+    expect(notice(host)?.textContent).toBe('llvm could not be written: the package stopped with an error.')
+    pane.setProgram(COMPILED)
+    pane.setProgram({ error: 'unreachable', trapped: 'running' })
+    expect(notice(host)?.textContent).toBe('The llvm run stopped: its package stopped with an error.')
+    expect(rows(host), 'rows of a run that is gone').toHaveLength(0)
   })
 })

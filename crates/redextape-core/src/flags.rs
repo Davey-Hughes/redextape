@@ -179,18 +179,19 @@ impl ViewFlags {
     #[must_use]
     pub fn leg_key(self, view: View) -> String {
         match view {
-            View::Rxm | View::Llvm => rxm_key(self.opt),
+            View::Rxm => rxm_key(self.opt),
             View::Tm => match self.encoding.unwrap_or(VIEW_ENCODING).encoding() {
                 Some(encoding) => tm_key(self.opt, encoding, self.field_width.unwrap_or(FieldWidth::Auto)),
                 None => symbolic_tm_key(self.opt, self.reg_tapes.unwrap_or_default()),
             },
             View::Clif => clif_key(self.opt, self.cranelift),
+            View::Llvm => llvm_key(self.opt),
             View::Asm => asm_key(self.opt, self.cranelift, self.target),
         }
     }
 }
 
-/// Canonical cache key for an rxm (or LLVM) lowering.
+/// Canonical cache key for an rxm lowering.
 #[must_use]
 pub fn rxm_key(opt: OptConfig) -> String {
     format!("rxm:{:x}", opt.bits())
@@ -219,6 +220,12 @@ pub fn symbolic_tm_key(opt: OptConfig, reg_tapes: RegTapes) -> String {
 #[must_use]
 pub fn clif_key(opt: OptConfig, cranelift: CraneliftOpt) -> String {
     format!("clif:{:x}:{}", opt.bits(), cranelift.name())
+}
+
+/// Canonical cache key for an LLVM IR lowering.
+#[must_use]
+pub fn llvm_key(opt: OptConfig) -> String {
+    format!("llvm:{:x}", opt.bits())
 }
 
 /// Canonical cache key for a native assembly lowering.
@@ -765,14 +772,15 @@ mod tests {
 
         let llvm_o2 = ok(View::Llvm, "-O2");
         let rxm_o2 = ok(View::Rxm, "-O2");
-        assert_eq!(llvm_o2.leg_key(View::Llvm), rxm_o2.leg_key(View::Rxm));
-        assert_eq!(llvm_o2.rxm_key(), rxm_o2.rxm_key());
-        assert_eq!(llvm_o2.leg_key(View::Llvm), llvm_o2.rxm_key());
+        assert_eq!(llvm_o2.leg_key(View::Llvm), llvm_key(rxm_o2.opt));
+        assert_eq!(llvm_o2.rxm_key(), rxm_o2.leg_key(View::Rxm));
         assert_ne!(rxm_o2.opt.bits(), OptConfig::default().bits());
         assert_eq!(rxm_key(rxm_o2.opt), format!("rxm:{:x}", rxm_o2.opt.bits()));
         assert_eq!(tm_key(OptConfig::default(), EncodingKind::Binary, FieldWidth::Pinned(8)), "tm:0:binary:8");
         assert_eq!(symbolic_tm_key(OptConfig::default(), RegTapes::Count(3)), "tm:0:symbolic:3");
         assert_eq!(clif_key(OptConfig::default(), CraneliftOpt::Speed), "clif:0:speed");
+        assert_eq!(llvm_key(OptConfig::default()), "llvm:0");
+        assert_eq!(llvm_key(llvm_o2.opt), format!("llvm:{:x}", llvm_o2.opt.bits()));
         assert_eq!(asm_key(OptConfig::default(), CraneliftOpt::None, Target::Arm64), "asm:0:none:arm64");
     }
 

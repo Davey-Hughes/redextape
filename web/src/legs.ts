@@ -1,4 +1,4 @@
-import type { EagerLeg, Leg } from './protocol'
+import type { EagerLeg, Leg, StepperLeg } from './protocol'
 
 /**
  * THE LEG VOCABULARY — each leg's name as a user reads it, the order the app lists legs in, a table with an
@@ -35,11 +35,12 @@ export const LEG_NAME: Readonly<Record<Leg, string>> = {
   tm: 'TM',
   clif: 'clif',
   asm: 'asm',
+  llvm: 'llvm',
 }
 
 /**
- * Every leg, in the order the app lists them — the kinds of view (`panes.ts`'s `VIEW_KINDS`) and the readout's
- * segments (`readout.ts`'s `programSegments`).
+ * Every leg, in the order the app lists them: the linked legs (`linked-legs.ts`) and the readout's segments
+ * (`readout.ts`'s `programSegments`). A view's menus are in `panes.ts`'s `MENU_ORDER`.
  *
  * **READ OFF `LEG_NAME`'s KEYS RATHER THAN WRITTEN OUT**, the idiom `editor-prefs.ts`'s `KEYMAP_MODES` already
  * takes. A written list only says that each entry is a leg — `['lambda'] satisfies readonly Leg[]` typechecks —
@@ -51,11 +52,17 @@ export const LEG_NAME: Readonly<Record<Leg, string>> = {
  */
 export const LEGS: readonly Leg[] = Object.keys(LEG_NAME) as Leg[]
 
+/** Each `StepperLeg`, as keys. **A `Record`**, so a leg added to that union is a type error here until it is listed. */
+const STEPPER_LEGS: Readonly<Record<StepperLeg, true>> = { clif: true, asm: true, llvm: true }
+
+/** Whether `leg` steps by a stepper of its own, built from a run's rxm program after its `result` (`StepperLeg`). */
+export const isStepperLeg = (leg: Leg): leg is StepperLeg => Object.hasOwn(STEPPER_LEGS, leg)
+
 /**
- * `LEGS` without CLIF and asm, in `LEGS`' order: the legs a compile records at once (`protocol.ts`'s `EagerLeg`).
- * **CLIF AND ASM ARE LAST IN `LEGS`**, so a walk over these is a walk over `LEGS` that stops before them.
+ * `LEGS` without the stepper legs, in `LEGS`' order: the legs a compile records at once (`protocol.ts`'s `EagerLeg`).
+ * **THE STEPPER LEGS ARE LAST IN `LEGS`**, so a walk over these is a walk over `LEGS` that stops before them.
  */
-export const EAGER_LEGS: readonly EagerLeg[] = LEGS.filter((leg): leg is EagerLeg => leg !== 'clif' && leg !== 'asm')
+export const EAGER_LEGS: readonly EagerLeg[] = LEGS.filter((leg): leg is EagerLeg => !isStepperLeg(leg))
 
 /**
  * A table with one entry per leg, each entry `value(leg)`.

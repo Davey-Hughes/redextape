@@ -1,7 +1,7 @@
 import { parseFlags } from '../../pkg/redextape_wasm.js'
 import { DEFAULT_ENCODING } from './examples'
 import { asmTargetOfKey, flagsLineForTm, type LegKey, SYMBOLIC, tmEncodingOfKey } from './flag-keys'
-import { VIEW_LEG, type ViewKind } from './panes'
+import type { ViewKind } from './panes'
 import type { StoredProgram } from './program-store'
 import type { LegWant, McTarget } from './protocol'
 
@@ -131,7 +131,7 @@ export type AcceptsLine = (kind: FlagKind, line: string) => boolean
 export const acceptsLine: AcceptsLine = (kind, line) => parseLine(kind, line).ok
 
 /** The leg a view of `kind` draws at `line`. */
-export const wantOf = (kind: FlagKind, line: string): LegWant => ({ view: VIEW_LEG[kind], flags: line })
+export const wantOf = (kind: FlagKind, line: string): LegWant => ({ view: kind, flags: line })
 
 /**
  * `line` with `family` set by `text`, a flag and its value: in place of the family's first flag, without its later

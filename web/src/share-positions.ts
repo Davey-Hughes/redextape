@@ -1,11 +1,11 @@
 import { LAMBDA_KEY, type LegKey, legOfKey, type NamedRun, runName } from './flag-keys'
 import { n } from './format'
-import { LEGS } from './legs'
+import { isStepperLeg, LEGS } from './legs'
 import type { LeafId } from './panes'
 import { DEFAULT_SETTINGS } from './program-store'
 import type { Leg, RecordEnd, RunReply } from './protocol'
 import { isLegHeld, type LegState } from './sessions'
-import type { OpenedLink, SharePayload } from './share-link'
+import { firstViewOf, type OpenedLink, type SharePayload } from './share-link'
 import { type FlagKind, lineFromSettings, type OldSettings } from './view-flags'
 import { ownOf, viewsOfLeg, type Workspace, withSettingsAsFlags } from './workspace'
 
@@ -32,14 +32,21 @@ type KeyOf = (kind: FlagKind, line: string) => LegKey
  * The runs the views of `ws` show, by leg: `first`, the one a link's `positions` has the step of, and each view's own.
  * **A LEG THAT NO VIEW SHOWS RUNS AT `settings`**, for the results line.
  */
-const linkRuns = (ws: Workspace, settings: OldSettings, keyOf: KeyOf) =>
+const linkRuns = (ws: Workspace, settings: OldSettings, keyOf: KeyOf, llvmOnRxm?: boolean) =>
   LEGS.map((leg) => {
     if (leg === 'lambda') return { leg, first: LAMBDA_KEY, views: [] }
     const views = viewsOfLeg(ws, leg).map(({ leaf, kind, line }) => ({ leaf, key: keyOf(kind, line) }))
-    return { leg, first: views[0]?.key ?? keyOf(leg, lineFromSettings(leg, settings)), views }
+    const line = firstViewOf(ws, leg, llvmOnRxm)?.line ?? lineFromSettings(leg, settings)
+    return { leg, first: keyOf(leg, line), views }
   })
 
-/** The steps a link to `ws` carries. `stepOf` says where a run stands, `undefined` for one with no step to give. */
+/**
+ * The steps a link to `ws` carries. `stepOf` says where a run stands, `undefined` for one with no step to give.
+ *
+ * **IT HAS AN LLVM STEP EXACTLY WHERE IT SHOWS AN LLVM VIEW**, 0 for a run with none to give, where it opens. A link
+ * with an llvm view and no llvm step is read as one from before llvm views had runs of their own (`OpenedLink`), and a
+ * page from then opens any link with an llvm step as its program alone.
+ */
 export function stepsByView(
   ws: Workspace,
   keyOf: KeyOf,
@@ -48,24 +55,33 @@ export function stepsByView(
   const positions: { [L in Leg]?: number } = {}
   const steps: [LeafId, number][] = []
   for (const { leg, first, views } of linkRuns(ws, DEFAULT_SETTINGS, keyOf)) {
-    const step = stepOf(first)
+    if (leg === 'llvm' && views.length === 0) continue
+    const unrun = leg === 'llvm' ? 0 : undefined
+    const step = stepOf(first) ?? unrun
     if (step !== undefined) positions[leg] = step
     for (const { leaf, key } of views) {
-      const own = key === first ? undefined : stepOf(key)
+      const own = key === first ? undefined : (stepOf(key) ?? unrun)
       if (own !== undefined) steps.push([leaf, own])
     }
   }
   return { positions, ...(steps.length === 0 ? {} : { steps: Object.fromEntries(steps) }) }
 }
 
-/** The steps `opened` has, by the runs they are steps of. */
+/**
+ * The steps `opened` has, by the runs they are steps of. **NONE OF AN LLVM RUN WHERE ITS LLVM VIEWS SHOWED RXM RUNS**
+ * (`OpenedLink`'s `llvmOnRxm`): they open at the start. Such a link's `rxm` position goes to the run it is a step of,
+ * at an llvm view's flags where that view came first, and an llvm view's own step to none: an rxm view on that run has
+ * the same one.
+ */
 export function stepsByRun(opened: Extract<OpenedLink, { kind: 'whole' }>, keyOf: KeyOf): Map<LegKey, number> {
   const steps = new Map<LegKey, number>()
   const give = (key: LegKey, step: number | undefined): void => {
     if (step !== undefined && !steps.has(key)) steps.set(key, step)
   }
-  const { steps: byView = {} } = opened
-  for (const { leg, first, views } of linkRuns(withSettingsAsFlags(opened.workspace, opened), opened, keyOf)) {
+  const { steps: byView = {}, llvmOnRxm } = opened
+  const ws = withSettingsAsFlags(opened.workspace, opened)
+  for (const { leg, first, views } of linkRuns(ws, opened, keyOf, llvmOnRxm)) {
+    if (llvmOnRxm && leg === 'llvm') continue
     give(first, opened.positions[leg])
     for (const { leaf, key } of views) give(key, ownOf(byView, leaf))
   }
@@ -106,8 +122,7 @@ const listed = (items: readonly string[]): string =>
   items.length < 2 ? (items[0] ?? '') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`
 
 /**
- * Of `shorts`, those of the runs `shown`, which the open's notice names. **AN LLVM VIEW SHOWS AN RXM RUN**, whose
- * frames it draws, so an rxm position cut short is said with only an llvm view open; a run no view shows is not, as
+ * Of `shorts`, those of the runs `shown`, which the open's notice names. One of a run no view shows is not said, as
  * nothing on the page reads it.
  */
 export const viewedShorts = (shorts: readonly Short[], shown: readonly LegKey[]): Short[] =>
@@ -160,8 +175,8 @@ export type PositionsDeps = {
   readonly draw: () => void
 }
 
-/** Whether `key`'s stepper is built only after the run's `result`, as a clif or an asm one is. */
-const isPostResult = (key: LegKey): boolean => ['clif', 'asm'].includes(legOfKey(key))
+/** Whether `key`'s stepper is built only after the run's `result`. */
+const isPostResult = (key: LegKey): boolean => isStepperLeg(legOfKey(key))
 
 export class LinkPositions {
   readonly #deps: PositionsDeps
@@ -306,10 +321,11 @@ export class LinkPositions {
         break
       }
       case 'clif-listing':
-      case 'asm-listing': {
+      case 'asm-listing':
+      case 'llvm-listing': {
         // **A LEG TOLD THAT IT HAS NO STEPPER HAS NOTHING TO RUN TO ITS POSITION**, so the position goes with no
         // notice, as a declined leg's does: the leg's view says why. Of the leg's epoch only, as `replies.ts` takes it.
-        const stepper = reply.kind === 'clif-listing' ? reply.listing !== null : reply.executable
+        const stepper = reply.kind === 'asm-listing' ? reply.executable : reply.error === null
         const state = this.#leg(reply.key)
         if (!stepper && reply.epoch === state?.epoch) delete state.pending
         break
@@ -352,7 +368,7 @@ export class LinkPositions {
   }
 
   /**
-   * Run the first leg in the order of `#keys` still short of its position, a clif or an asm one once it can run
+   * Run the first leg in the order of `#keys` still short of its position, a stepper leg's once it can run
    * (`onReply`). **NOT BEFORE THE RUN'S FIRST `result`**, which ends the other legs' first fills (`onReply`). **AND ONE
    * AT A TIME: NONE WHILE ANY LEG OF THE SESSION RUNS**, by `LegState.running`, the page's own flag, so that two runs
    * do not interleave, and a leg a gesture or ↺ took from its run, which posts no `done`, does not hold up the rest.

@@ -1905,6 +1905,8 @@ export const legView = (over: Partial<LegView> = {}): LegView => ({
   running: false,
   total: null,
   totalCapped: false,
+  // As for a view whose step buttons rest on every frame.
+  hasNext: (over.head ?? 0) < (over.length ?? 1) - 1,
   ...over,
 })
 
@@ -1938,7 +1940,8 @@ export const resultsIdle = () => results().dataset.state === 'idle'
 
 /**
  * Put `src` in the editor and wait for its compile to finish recording. It waits on `#results`'s state alone, not on
- * `idle`, which also asks for text in it.
+ * `idle`, which also asks for text in it. **A CLIF, LLVM OR ASM RUN COMES AFTER THAT**, and its view shows the last
+ * program's until it does: a case that reads one waits for that view's step line as well.
  */
 export async function compile(view: EditorView, src: string): Promise<void> {
   view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: src } })

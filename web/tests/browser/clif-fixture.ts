@@ -4,8 +4,6 @@ import type { ClifHandle } from '../../src/clif-loader'
 import { defaultAsmKey, defaultClifKey, type LegKey, legOfKey } from '../../src/flag-keys'
 import type { LanguageId } from '../../src/lsp-protocol'
 import {
-  ASM_ABSENT,
-  CLIF_ABSENT,
   type FramesReply,
   type LegWant,
   type Listing,
@@ -13,6 +11,7 @@ import {
   type RunReply,
   type RunRequest,
   type RxmLeg,
+  STEPPER_ABSENT,
 } from '../../src/protocol'
 import CAPPED_WORKER from './capped-session-worker.ts?worker&url'
 import { chargedOf, fillEndIn, host } from './harness'
@@ -333,7 +332,7 @@ export const repliesOf = <K extends RunReply['kind']>(
 /** The first part `legs`, a `result`'s, has for a run of `kind`, or the absent one: which run it is is not asked. */
 export function partOf(legs: ResultLegs, kind: 'clif' | 'asm'): RxmLeg {
   const key = Object.keys(legs).find((k) => legOfKey(k) === kind)
-  return key === undefined ? { clif: CLIF_ABSENT, asm: ASM_ABSENT }[kind] : (legs[key] as RxmLeg)
+  return key === undefined ? { clif: STEPPER_ABSENT, asm: STEPPER_ABSENT }[kind] : (legs[key] as RxmLeg)
 }
 
 /**

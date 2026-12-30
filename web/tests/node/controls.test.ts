@@ -202,6 +202,23 @@ describe('controlState', () => {
   })
 
   /**
+   * **WITH NO STOP AHEAD, THE FRAMES RECORDED AHEAD ARE NONE TO GO TO**: `▶` waits, `⏭` and `continue` say what they
+   * say at the newest frame, though the head is not on it.
+   */
+  it('is at the frontier where the frames ahead of the head are no stops', () => {
+    const inside = { length: 5, head: 2, currentStep: 2, newestStep: 4, hasNext: false }
+    const read = (over: Parameters<typeof view>[0]) => {
+      const c = controlState(view({ ...inside, ...over }))
+      return [c.canForward, c.canToNewest, c.waiting, c.continueLabel, c.stepText]
+    }
+    expect(read({})).toEqual([true, true, true, null, 'step 2 …'])
+    expect(read({ stepOwed: true }), 'the step owed').toEqual([false, true, true, null, 'step 2 …'])
+    expect(read({ done: 'capped' })).toEqual([true, false, false, 'continue', 'step 2 — stopped at the step cap'])
+    expect(read({ awaitingRun: true })).toEqual([false, false, false, null, 'step 2 — recompiling'])
+    expect(read({ hasNext: true }), 'a stop ahead').toEqual([true, true, false, null, 'step 2'])
+  })
+
+  /**
    * A view that must not reflow as steps come in sizes its line by this (spec §11 call 23): the longest count, and the
    * words of a stop at the cap or a waiting head's ` …`, whatever the head is on. The oldest kept step's words are not
    * in it, on that step either.

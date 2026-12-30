@@ -52,8 +52,11 @@ export type Playable = {
 }
 
 export type Player = {
-  /** Start `leg` playing, or stop it if it is playing — the play button's one gesture. */
-  toggle(leg: Playable): void
+  /**
+   * Start `leg` playing, or stop it if it is playing — the play button's one gesture. A play started takes `step` as one
+   * step of it, which says whether it moved: over a setup, for a view that goes over setups.
+   */
+  toggle(leg: Playable, step?: () => boolean): void
 }
 
 /**
@@ -69,7 +72,7 @@ export function createPlayer(deps: {
   frame?: (cb: (now: number) => void) => void
 }): Player {
   const frame = deps.frame ?? ((cb: (now: number) => void) => void requestAnimationFrame(cb))
-  const carries = new Map<Playable, number>()
+  const plays = new Map<Playable, { carry: number; readonly step: () => boolean }>()
   let last: number | null = null
   let scheduled = false
 
@@ -84,44 +87,44 @@ export function createPlayer(deps: {
     const elapsed = last === null ? 0 : now - last
     last = now
     let changed = false
-    for (const [leg, carry] of carries) {
+    for (const [leg, play] of plays) {
       if (!leg.playing) {
-        carries.delete(leg)
+        plays.delete(leg)
         continue
       }
       if (leg.hist.length === 0) continue
-      const { steps, carry: rest } = advance(carry, deps.speed(), elapsed)
-      carries.set(leg, rest)
+      const { steps, carry } = advance(play.carry, deps.speed(), elapsed)
+      play.carry = carry
       for (let i = 0; i < steps; i++) {
-        if (leg.hist.forward()) {
+        if (play.step()) {
           changed = true
           continue
         }
         // HELD WITH ITS CARRY DROPPED, so that it steps on at its own speed from the frame that comes.
         if (leg.done === null || (leg.done === 'capped' && leg.shown)) {
-          carries.set(leg, 0)
+          play.carry = 0
           break
         }
         leg.playing = false
-        carries.delete(leg)
+        plays.delete(leg)
         changed = true
         break
       }
     }
     if (changed) deps.draw()
-    if (carries.size > 0) schedule()
+    if (plays.size > 0) schedule()
     else last = null
   }
 
   return {
-    toggle(leg: Playable): void {
+    toggle(leg: Playable, step: () => boolean = () => leg.hist.forward()): void {
       if (leg.playing) {
         leg.playing = false
-        carries.delete(leg)
+        plays.delete(leg)
         return
       }
       leg.playing = true
-      carries.set(leg, 0)
+      plays.set(leg, { carry: 0, step })
       schedule()
     },
   }

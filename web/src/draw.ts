@@ -9,7 +9,7 @@ import type { LambdaLinkState } from './link-status'
 import type { LinkWiring } from './link-wiring'
 import { isLinkedLeg, LINKED, type LinkedLeg, perLinkedLeg } from './linked-legs'
 import type { PaneHost } from './pane-host'
-import { type LeafId, type LegOf, onPage, type PaneCollection, type PaneEntry } from './panes'
+import { type LeafId, onPage, type PaneCollection, type PaneEntry } from './panes'
 import type { LegFrame } from './protocol'
 import { type Lines, type ProgramResult, programRows, programSegments, type ResultEntry } from './readout'
 import type { UnseenViews } from './replies'
@@ -188,8 +188,6 @@ export function createDraw(deps: {
       // ONE LOCAL FOR THE ONE CAST THIS WHOLE PANE NEEDS, WHICH `LINKED`'s `pane` HOLDS — `p.pane` IS `PaneView<T>`,
       // the narrow type `PaneSlot.render` requires (see that type's own doc), which does not carry the view classes'
       // own methods; `null` on a leg no link reaches keeps every read below honest about which leg it is on.
-      //
-      // **BY THE VIEW'S KIND, NOT ITS SLOT'S LEG**: an `llvm` view binds the rxm leg, and its entry is its own.
       const kind = p.kind
       const linked = isLinkedLeg(kind) ? kind : null
       const machine = linked === null ? null : LINKED[linked].pane(p)
@@ -213,7 +211,7 @@ export function createDraw(deps: {
         machine.setFocus(link === null ? [] : LINKED[linked].rows(link, null, targetKey))
         // THE RESULT MARK, BEFORE `render` FOR `setFocus`'s REASON, asked again at every draw so that a result landing
         // after the frames, or a step back, moves it. With it the run's bit order, read straight from the slot's key.
-        const ended = endedAt(linked, leg.hist.current as LegFrame[LegOf<LinkedLeg>] | undefined)
+        const ended = endedAt(linked, leg.hist.current as LegFrame[LinkedLeg] | undefined)
         machine.setResult(resultMarked(program(), p.slot.key, leg, ended), tmEncodingOfKey(p.slot.key) === BINARY)
       }
       p.slot.render(session, p.pane, leg)
@@ -283,8 +281,8 @@ export function createDraw(deps: {
       const rxmKey = entry !== undefined ? entry.slot.rxmKey : leg === 'tm' ? null : statusRxmKey
       const slotKey = entry !== undefined ? entry.slot.key : leg === 'tm' ? statusTmKey : statusRxmKey
       // NOTHING IS KNOWN OF A RUN THAT HAS NOT ANSWERED, and the line is not to say then that the construct emits
-      // nothing. **ASKED OF THE INDEX, NOT OF THE RUN'S LEG**: a clif or an asm view brings what its rxm run owns, and
-      // the page may hold no leg for that run. A run refused has answered, and owns nothing.
+      // nothing. **ASKED OF THE INDEX, NOT OF THE RUN'S LEG**: a clif, asm or llvm view brings what its rxm run owns,
+      // and the page may hold no leg for that run. A run refused has answered, and owns nothing.
       if (!linkWiring.index.knows(rxmKey ?? slotKey)) return true
       const legLink =
         (rxmKey !== null && rxmKey === statusRxmKey) || (leg === 'tm' && slotKey === statusTmKey)
@@ -374,7 +372,6 @@ export function createDraw(deps: {
 
     // THE HEADS, ONCE EVERY VIEW IS DRAWN (hidden-recording spec §5.7). `shown` is written first, for every leg, from
     // the views on the page, so the heads the reporter reads at its frame say which legs are seen.
-    // **BY THE LEG A VIEW BINDS**, so an llvm view counts as showing rxm, whose frames it draws.
     const live = session.legs
     const seen = new Set(
       panes
@@ -391,6 +388,6 @@ export function createDraw(deps: {
 type Running = { readonly focus: Focus | null; readonly link: Link | null; readonly key: LegKey | null }
 
 /** Whether the frame a view of `kind` shows proves its run's end, by `RUN_ENDED`; false with no frame. */
-function endedAt<K extends LinkedLeg>(kind: K, frame: LegFrame[LegOf<K>] | undefined): boolean {
+function endedAt<K extends LinkedLeg>(kind: K, frame: LegFrame[K] | undefined): boolean {
   return frame !== undefined && RUN_ENDED[kind](frame)
 }

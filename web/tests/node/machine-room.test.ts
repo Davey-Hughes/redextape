@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
+  groupsRoom,
   type HeapLine,
   lineRoom,
   lineText,
@@ -14,8 +15,9 @@ import {
 
 /**
  * THE ROOM THE MACHINE PANELS KEEP (the squeezed values design): the values grid's tracks as wide as the widest row the
- * run has needed, and each heap line as tall as its longest text, each only growing until the view forgets it at a new
- * program or listing. `tests/browser/machine-room.test.ts` holds what the page draws from them.
+ * run has needed, or as the least of a view's rooms that holds it, and each heap line as tall as its longest text, each
+ * only growing until the view forgets it at a new program or listing. `tests/browser/machine-room.test.ts` holds what
+ * the page draws from them.
  */
 
 /** A row of the values panel: rxm's register `name` reading `text`, or clif's with `regs` after it. */
@@ -69,6 +71,40 @@ describe("the values grid's room", () => {
 
   it('is 0 before any row', () => {
     expect(valuesRoom().take(view())).toBe(0)
+  })
+})
+
+describe("two groups' room", () => {
+  /** A values panel whose first group is `top`, over `rows`. */
+  const groups = (top: ValueRow[], ...rows: ValueRow[]): ValuesView => ({
+    ...view(...rows),
+    top: { label: 'temporaries', rows: top, lines: 6 },
+  })
+  const ROOMS = [8, 12, 20]
+
+  it('is the first from the start, and the next only for a row that needs it, in either group', () => {
+    expect(groupsRoom(ROOMS).take(view()), 'with no row').toBe(8)
+    // A NAME, THE GAP AND THE WORD, 8 in all.
+    expect(groupsRoom(ROOMS).take(groups([row('%cmp', 'nil')], row('%r10', '-12')))).toBe(8)
+    expect(groupsRoom(ROOMS).take(groups([], row('%r10', '1234'))), 'for a slot').toBe(12)
+    expect(groupsRoom(ROOMS).take(groups([row('%cmp', 'true')])), 'for a temporary').toBe(12)
+    expect(groupsRoom(ROOMS).take(groups([], row('%r10', '1234', { unwritten: true }))), 'no room for a mark').toBe(12)
+  })
+
+  it('stays as wide when the rows narrow again, until it forgets', () => {
+    const room = groupsRoom(ROOMS)
+    expect(room.take(groups([row('%cmp', 'true')]))).toBe(12)
+    expect(room.take(groups([], row('%r1', '0')))).toBe(12)
+    room.forget()
+    expect(room.take(groups([], row('%r1', '0')))).toBe(8)
+  })
+
+  it('leaves out a row that takes a line of its own', () => {
+    expect(groupsRoom(ROOMS).take(groups([row('%addo', '{ 120, false }', { wide: true })], row('%r1', '0')))).toBe(8)
+  })
+
+  it('is the longest row’s own where that is past the last', () => {
+    expect(groupsRoom(ROOMS).take(groups([], row('%r1', '1'.repeat(20))))).toBe(24)
   })
 })
 
@@ -133,10 +169,27 @@ describe("the stylesheet's values row, frame and heap line", () => {
     expect(rule('.rxm-register-list'), 'the track').toMatch(/var\(--values-room, 0ch\) \+ 0\.5rem/)
   })
 
-  it("keeps a clif frame's pc as wide as the listing's widest, with none of the frame's indent", () => {
-    expect(rule('.clif-pane .rxm-ret'), 'a box of its own').toContain('display: inline-block;')
-    expect(rule('.clif-pane .rxm-ret'), 'the room').toContain('min-width: var(--ret-room, 0);')
-    expect(rule('.clif-pane .rxm-ret'), 'no indent').toContain('text-indent: 0;')
+  it("adds a grouped row's padding to the room, and keeps the mark, which the room does not count, inside it", () => {
+    expect(rule('.value-groups'), 'the track').toContain(
+      'var(--values-room, 0ch) + var(--value-gutter) + 0.25rem + 1px',
+    )
+    expect(rule('.value-groups .rxm-register'), "the row's padding").toContain(
+      'padding-inline: var(--value-gutter) 0.25rem;',
+    )
+    const ch = (from: string, name: string): number => Number(new RegExp(`${name}: ([\\d.]+)ch;`).exec(rule(from))?.[1])
+    expect(ch('.value-mark', 'width'), "the mark's width").toBeLessThanOrEqual(ch('.value-groups', '--value-gutter'))
+    expect(rule('.value-groups .rxm-register dt'), 'no width kept for names alone').toContain('min-width: 0;')
+  })
+
+  it("keeps a clif, asm or llvm frame's pc as wide as the listing's widest, with none of the frame's indent", () => {
+    const ret = rule('.clif-pane .rxm-ret,\n.asm-pane .rxm-ret,\n.llvm-pane .rxm-ret')
+    expect(ret, 'a box of its own').toContain('display: inline-block;')
+    expect(ret, 'the room').toContain('min-width: var(--ret-room, 0);')
+    expect(ret, 'no indent').toContain('text-indent: 0;')
+  })
+
+  it("makes the values' first group as many lines tall as it is told, whatever it has", () => {
+    expect(rule('.value-lines')).toContain('min-height: calc(var(--value-lines, 0) * 1lh);')
   })
 
   it("lays a heap line's room out hidden in the cell of its text", () => {

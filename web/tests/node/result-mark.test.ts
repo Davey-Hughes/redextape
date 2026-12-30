@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { type AsmState, DEFAULT_ASM_CONFIG } from '../../src/asm-view'
 import { DEFAULT_RXM_KEY, defaultAsmKey, defaultClifKey, defaultTmKey, LAMBDA_KEY } from '../../src/flag-keys'
-import { ASM_ABSENT, CLIF_ABSENT, type LambdaTreeWire, type RecordEnd } from '../../src/protocol'
+import { type LambdaTreeWire, type RecordEnd, STEPPER_ABSENT } from '../../src/protocol'
 import type { ProgramResult } from '../../src/readout'
 import { lambdaEnded, type MarkedLeg, RUN_ENDED, resultMarked } from '../../src/result-mark'
 import type { Decoded, TmState } from '../../src/types'
 import { FACT_95 } from './clif-frames'
+import { llvmFrame } from './llvm-frames'
 import { frameOf, rxmSnapshot } from './rxm-fixtures'
 
 const TM_KEY = defaultTmKey('unary', null)
@@ -28,8 +29,8 @@ const resultOf = (value: Decoded | null, gen = GEN): ProgramResult => ({
     [LAMBDA_KEY]: null,
     [DEFAULT_RXM_KEY]: { ...rxmSnapshot('Ended'), value },
     [TM_KEY]: null,
-    [CLIF_KEY]: CLIF_ABSENT,
-    [ASM_KEY]: ASM_ABSENT,
+    [CLIF_KEY]: STEPPER_ABSENT,
+    [ASM_KEY]: STEPPER_ABSENT,
   } as never,
   curried: false,
   rxmCompiled: {},
@@ -127,8 +128,8 @@ describe('the result mark', () => {
           status: { available: true, reason: '', width: 4, run: 'Ended', total_steps: 299 },
           value: { Fault: { message: 'a number the machine stores outgrew the 4-cell tape field' } },
         },
-        [CLIF_KEY]: CLIF_ABSENT,
-        [ASM_KEY]: ASM_ABSENT,
+        [CLIF_KEY]: STEPPER_ABSENT,
+        [ASM_KEY]: STEPPER_ABSENT,
       } as never,
       curried: false,
       rxmCompiled: {},
@@ -166,8 +167,9 @@ describe('the result mark', () => {
   it("reads the run's end off the frame", () => {
     expect(RUN_ENDED.rxm(frameOf({ next: null }))).toBe(true)
     expect(RUN_ENDED.rxm(frameOf({ next: 3 }))).toBe(false)
-    expect(RUN_ENDED.llvm(frameOf({ next: null })), 'the llvm view, by its rxm frame').toBe(true)
-    expect(RUN_ENDED.llvm(frameOf({ next: 3 }))).toBe(false)
+    expect(RUN_ENDED.llvm(llvmFrame({ next: null, returned: '%t0' }))).toBe(true)
+    expect(RUN_ENDED.llvm(llvmFrame({ next: null })), 'an llvm fault or trap').toBe(false)
+    expect(RUN_ENDED.llvm(llvmFrame({ returned: '%t0' })), 'an llvm frame with a line to run').toBe(false)
     expect(RUN_ENDED.tm(tm(null))).toBe(true)
     expect(RUN_ENDED.tm(tm(0))).toBe(false)
     expect(RUN_ENDED.clif({ ...FACT_95, next: null, returned: 8 })).toBe(true)

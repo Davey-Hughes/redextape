@@ -137,13 +137,13 @@ describe('linkStatus', () => {
     ).toBe('')
   })
 
-  // ONE CLAUSE FOR THE ONE RXM RUN THE RXM AND LLVM VIEWS BOTH DRAW: rxm's clause is said while either focus is on
-  // the pin, once, and the llvm view says none of its own.
-  it("says rxm's clause for the llvm view's focus, once with rxm's", () => {
+  it("says where the llvm run is by its own clause, after rxm's", () => {
     const here = { emits: true, here: true }
     const base = { tm: true, instrs: true, lambda: 'shown', focus: false } as const
-    expect(linkStatus(pinned({ ...base, rxmFocus: false, llvm: here }))).toBe('the rxm run is here right now')
-    expect(linkStatus(pinned({ ...base, rxmFocus: true, llvm: here }))).toBe('the rxm run is here right now')
+    expect(linkStatus(pinned({ ...base, rxmFocus: false, llvm: here }))).toBe('the llvm run is here right now')
+    expect(linkStatus(pinned({ ...base, rxmFocus: true, llvm: here }))).toBe(
+      'the rxm run is here right now · the llvm run is here right now',
+    )
     expect(linkStatus(pinned({ ...base, rxmFocus: false }))).toBe('')
   })
 

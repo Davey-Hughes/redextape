@@ -2,9 +2,10 @@ import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 import { LAMBDA_KEY, type LegKey, legOfKey } from '../../src/flag-keys'
 import { History } from '../../src/history'
 import type { LayoutNode } from '../../src/layout'
-import { DEFAULT_SETTINGS } from '../../src/program-store'
+import { DEFAULT_SETTINGS, SETTINGS_IN_FLAGS } from '../../src/program-store'
 import type { RecordEnd, RunReply } from '../../src/protocol'
 import { defaultLegKey, type LegState, rewindLeg } from '../../src/sessions'
+import { decodeLink, encodeLink } from '../../src/share-link'
 import {
   LinkPositions,
   shortNotice as noticeOf,
@@ -14,7 +15,9 @@ import {
   stepsByView,
   viewedShorts,
 } from '../../src/share-positions'
-import { defaultWorkspace, type Workspace } from '../../src/workspace'
+import { defaultWorkspace, linkedWorkspace, serializeWorkspace, type Workspace } from '../../src/workspace'
+import { linkBeforeFlags } from '../link-before-flags'
+import { type LinkBeforeLlvmRun, linkBeforeLlvmRun } from '../links-before-llvm-run'
 
 /**
  * A link's positions against the replies a session worker sends (Plan 7 part 6a spec §5.4, hidden-recording spec
@@ -32,11 +35,12 @@ const RXM = defaultLegKey('rxm')
 const TM = defaultLegKey('tm')
 const CLIF = defaultLegKey('clif')
 const ASM = defaultLegKey('asm')
+const LLVM = defaultLegKey('llvm')
 /** A second run of three kinds. */
 const RXM_2 = 'rxm:7ff'
 const TM_2 = 'tm:0:unary:auto'
 const CLIF_2 = 'clif:0:speed'
-const KEYS = [LAMBDA_KEY, RXM, RXM_2, TM, TM_2, CLIF, CLIF_2, ASM]
+const KEYS = [LAMBDA_KEY, RXM, RXM_2, TM, TM_2, CLIF, CLIF_2, ASM, LLVM]
 
 /** The page's legs, one for each of `KEYS`, and the runs no view is to show. */
 let legs: Map<LegKey, LegState<number>>
@@ -373,19 +377,22 @@ describe('LinkPositions', () => {
   })
 
   /**
-   * **THE CLIF STEPPER IS BUILT AFTER THE RUN'S `result`**, and the frames in the leg's ring are what say it exists:
+   * **A CLIF OR LLVM STEPPER IS BUILT AFTER THE RUN'S `result`**, and the frames in the leg's ring are what say it exists:
    * the run's `result` comes with the ring empty, and the leg's frames alone run nothing before a `result` follows.
    */
-  it('runs a CLIF position on the first result once the stepper exists', () => {
-    positions.hold(GEN, at({ [CLIF]: 7 }))
+  it.each([
+    ['CLIF', CLIF],
+    ['llvm', LLVM],
+  ])('runs a %s position on the first result once the stepper exists', (_, key) => {
+    positions.hold(GEN, at({ [key]: 7 }))
     positions.onReply(compiled())
     record(LAMBDA_KEY, 0, 4, null)
     result()
-    expect(run, "at the run's result, the CLIF ring empty").not.toHaveBeenCalled()
-    record(CLIF, 0, 4, null)
-    expect(run, "on the CLIF frames, before the CLIF pass's result").not.toHaveBeenCalled()
+    expect(run, "at the run's result, the leg's ring empty").not.toHaveBeenCalled()
+    record(key, 0, 4, null)
+    expect(run, "on the leg's frames, before its pass's result").not.toHaveBeenCalled()
     result()
-    expect(run.mock.calls).toEqual([[CLIF, 7]])
+    expect(run.mock.calls).toEqual([[key, 7]])
   })
 
   /**
@@ -399,10 +406,17 @@ describe('LinkPositions', () => {
     result()
     expect(run.mock.calls, 'while the ring is empty').toEqual([[CLIF, 1000]])
     leg(CLIF).epoch += 1
-    leg(CLIF).clifHold = { rewinding: false }
-    positions.onReply({ kind: 'clif-listing', gen: GEN } as unknown as RunReply)
+    leg(CLIF).hold = { rewinding: false }
+    positions.onReply({
+      kind: 'clif-listing',
+      key: CLIF,
+      gen: GEN,
+      epoch: leg(CLIF).epoch,
+      listing: { functions: [], rows: [] },
+      error: null,
+    } as unknown as RunReply)
     expect(run.mock.calls, 'while held').toEqual([[CLIF, 1000]])
-    delete leg(CLIF).clifHold
+    delete leg(CLIF).hold
     record(CLIF, 0, 4, null)
     expect(run.mock.calls, "before the new stepper's result").toEqual([[CLIF, 1000]])
     result()
@@ -413,7 +427,7 @@ describe('LinkPositions', () => {
   })
 
   /**
-   * **A HELD CLIF RING KEEPS THE FRAMES IT HAD** under the epoch of the recording it waits for (`ClifHold`), so a
+   * **A HELD CLIF RING KEEPS THE FRAMES IT HAD** under the epoch of the recording it waits for (`LegHold`), so a
    * `result` during the hold says nothing of a stepper for that epoch: the leg runs at a `result` after the new frames.
    * **THIS PINS `LinkPositions`' CLIF EPOCH CHECK ALONE**, the epoch a `result` marks only while the ring has frames and
    * the leg is not held.
@@ -423,11 +437,11 @@ describe('LinkPositions', () => {
     leg(CLIF).running = false
     leg(CLIF).hist.follow(false)
     leg(CLIF).epoch += 1
-    leg(CLIF).clifHold = { rewinding: false }
+    leg(CLIF).hold = { rewinding: false }
     result()
     expect(run.mock.calls, 'while held').toEqual([[CLIF, 1000]])
     // AS `replies.ts`'S `takeHeld` TAKES THE HOLD'S FIRST FRAMES.
-    delete leg(CLIF).clifHold
+    delete leg(CLIF).hold
     leg(CLIF).hist.clear()
     record(CLIF, 0, 4, null)
     expect(run.mock.calls, "before the new stepper's result").toEqual([[CLIF, 1000]])
@@ -469,6 +483,7 @@ describe('LinkPositions', () => {
   it.each([
     [CLIF, CLIF_2, 'clif-listing'],
     [ASM, 'asm:0:speed:x86-64', 'asm-listing'],
+    [LLVM, 'llvm:7ff', 'llvm-listing'],
   ])('hears only of its own run, not of another the page holds: %s', (key, other, kind) => {
     positions.hold(GEN, at({ [key]: 1000 }))
     positions.onReply(compiled([key]))
@@ -689,28 +704,53 @@ describe('the runs a link has steps of', () => {
     tree: { kind: 'split', dir: 'row', sizes: children.map(() => 1 / children.length), children },
     flags,
   })
-  /** Two rxm views and an llvm view, the last two on one run, and no TM view. */
+  /** Two rxm views at different flags and an llvm view, which has a run of its own, and no TM view. */
   const VIEWS = showing([leaf('rxm-0', 'rxm'), leaf('llvm-0', 'llvm'), leaf('rxm-1', 'rxm')], {
     'rxm-0': { kind: 'rxm', line: '-O2' },
     'llvm-0': { kind: 'llvm', line: '-O1' },
     'rxm-1': { kind: 'rxm', line: '-O1' },
   })
-  const keyOf: Parameters<typeof stepsByView>[1] = (kind, line) => `${kind === 'llvm' ? 'rxm' : kind}:${line}`
+  const keyOf: Parameters<typeof stepsByView>[1] = (kind, line) => `${kind}:${line}`
   const opened = (workspace: Workspace, more: object) =>
     ({ kind: 'whole', ...DEFAULT_SETTINGS, workspace, ...more }) as unknown as Parameters<typeof stepsByRun>[0]
   const DEFAULT_TM = 'tm:--encoding symbolic'
-  const STANDING = at({ lambda: 7, 'rxm:-O2': 4, 'rxm:-O1': 9, [DEFAULT_TM]: 2 })
+  const STANDING = at({ lambda: 7, 'rxm:-O2': 4, 'rxm:-O1': 9, [DEFAULT_TM]: 2, 'llvm:-O1': 11 })
 
   it('are the first of each leg’s by leg, and the others’ by view', () => {
     const made = stepsByView(VIEWS, keyOf, (key) => STANDING.get(key))
-    expect(made).toEqual({ positions: { lambda: 7, rxm: 4, tm: 2 }, steps: { 'llvm-0': 9, 'rxm-1': 9 } })
+    expect(made).toEqual({ positions: { lambda: 7, rxm: 4, tm: 2, llvm: 11 }, steps: { 'rxm-1': 9 } })
     expect([...stepsByRun(opened(VIEWS, made), keyOf)], 'in LEGS’ order').toEqual([...STANDING])
   })
 
   it('have no steps by view where each leg has one run, nor any for a run that stands nowhere', () => {
     const one = showing([leaf('rxm-0', 'rxm'), leaf('rxm-1', 'rxm')], {})
     expect(stepsByView(one, keyOf, (key) => (key === 'rxm:' ? 3 : undefined))).toEqual({ positions: { rxm: 3 } })
-    expect(stepsByView(VIEWS, keyOf, () => undefined)).toEqual({ positions: {} })
+    expect(stepsByView(showing([leaf('rxm-0', 'rxm')], {}), keyOf, () => undefined)).toEqual({ positions: {} })
+  })
+
+  /** Without one, a link's llvm view is one from before its run had a step (`share-link.ts`'s `llvmOnRxm`). */
+  it('have one for each llvm run shown, 0 where it has no step yet', () => {
+    expect(stepsByView(VIEWS, keyOf, () => undefined)).toEqual({ positions: { llvm: 0 } })
+    const two = showing([leaf('llvm-0', 'llvm'), leaf('llvm-1', 'llvm'), leaf('llvm-2', 'llvm')], {
+      'llvm-1': { kind: 'llvm', line: '-O1' },
+    })
+    expect(stepsByView(two, keyOf, () => undefined)).toEqual({ positions: { llvm: 0 }, steps: { 'llvm-1': 0 } })
+    expect(stepsByView(two, keyOf, (key) => (key === 'llvm:-O1' ? 8 : undefined))).toEqual({
+      positions: { llvm: 0 },
+      steps: { 'llvm-1': 8 },
+    })
+  })
+
+  /** A page from before llvm views had runs of their own knows no llvm step, and opens a link with one as a program. */
+  it('have none for an llvm run that no view in the link shows, as where its last view is hidden', () => {
+    const shown = showing([leaf('rxm-0', 'rxm'), leaf('llvm-0', 'llvm')], {})
+    const hidden = linkedWorkspace({ ...shown, tree: leaf('rxm-0', 'rxm'), arrangements: { llvm: shown.tree } })
+    const standing = at({ 'rxm:': 3, 'clif:': 5, 'llvm:': 7, 'asm:': 6 })
+    const stepOf = (key: LegKey) => standing.get(key)
+    expect(stepsByView(hidden, keyOf, stepOf), 'a clif or asm run’s stays').toEqual({
+      positions: { rxm: 3, clif: 5, asm: 6 },
+    })
+    expect(stepsByView(shown, keyOf, stepOf).positions, 'and it has one while shown').toHaveProperty('llvm', 7)
   })
 
   /** An arm64 listing has no step, and the view beside it is to open where it stands. */
@@ -744,6 +784,64 @@ describe('the runs a link has steps of', () => {
     )
   })
 
+  /** The steps `fragment` has, on a page that takes every line but `refused` of a kind. */
+  const stepsOf = async (fragment: string, refused?: string) => {
+    const read = await decodeLink(fragment, ['binary'], [], (kind, line) => `${kind}:${line}` !== refused)
+    if (read.kind !== 'whole') throw new Error(`the link opened as ${read.kind}`)
+    return stepsByRun(read, keyOf)
+  }
+
+  /** In each such link the rxm run stands at 30 at `-O0` and at 20 at `-O2`. */
+  it.each<[LinkBeforeLlvmRun, Record<LegKey, number>]>([
+    ['llvm at -O2', { 'rxm:-O2': 20 }],
+    ['llvm at -O2, rxm', { 'rxm:-O2': 20, 'rxm:': 30 }],
+    ['rxm, llvm at -O2', { 'rxm:': 30 }],
+    ['llvm at -O2, rxm, rxm at -O2', { 'rxm:-O2': 20, 'rxm:': 30 }],
+  ])('are the rxm runs’ alone in a link whose llvm view showed one: %s', async (views, rxm) => {
+    const more = { lambda: 5, 'tm:--encoding symbolic': 9 }
+    expect(await stepsOf(await linkBeforeLlvmRun(views))).toEqual(at({ ...more, ...rxm }))
+  })
+
+  /** Its views have no lines, so each is at the link's settings, and `rxm` has the one rxm run's step. */
+  it('are the rxm run’s alone in a link from before views had flags, with an llvm view before the rxm one', async () => {
+    const fragment = await linkBeforeFlags({
+      program: '1',
+      language: 'redextape',
+      encoding: 'binary',
+      workspace: serializeWorkspace(showing([leaf('llvm-0', 'llvm'), leaf('rxm-0', 'rxm')], null)),
+      positions: { rxm: 30 },
+    })
+    expect(await decodeLink(fragment, ['binary'], [], () => true)).toHaveProperty('llvmOnRxm', true)
+    expect(await stepsOf(fragment)).toEqual(at({ 'rxm:': 30 }))
+  })
+
+  it('leave out, in such a link, that of a run whose line this build refuses, and no other', async () => {
+    const link = await linkBeforeLlvmRun('llvm at -O2, rxm, rxm at -O2')
+    const rest = { lambda: 5, 'tm:--encoding symbolic': 9 }
+    expect(await stepsOf(link, 'llvm:-O2')).toEqual(at({ ...rest, 'rxm:': 30 }))
+    expect(await stepsOf(link, 'rxm:-O2')).toEqual(at({ ...rest, 'rxm:-O2': 20, 'rxm:': 30 }))
+  })
+
+  it('are the llvm runs’ own in a link made now, one shared before they have a step too', async () => {
+    const views = showing([leaf('llvm-0', 'llvm'), leaf('rxm-0', 'rxm'), leaf('llvm-1', 'llvm')], {
+      'llvm-0': { kind: 'llvm', line: '-O2' },
+    })
+    const made = (steps: Record<LegKey, number>) =>
+      encodeLink({
+        ...SETTINGS_IN_FLAGS,
+        program: '1',
+        language: 'redextape',
+        workspace: serializeWorkspace(views),
+        ...stepsByView(views, keyOf, (key) => at(steps).get(key)),
+      })
+    const all = { 'rxm:': 30, 'llvm:-O2': 7, 'llvm:': 8 }
+    expect(await stepsOf(await made(all))).toEqual(at(all))
+    expect(await stepsOf(await made({ 'rxm:': 30 }))).toEqual(at({ 'rxm:': 30, 'llvm:-O2': 0, 'llvm:': 0 }))
+    expect(await stepsOf(await made(all), 'llvm:-O2'), 'the first one’s line refused').toEqual(
+      at({ 'rxm:': 30, 'llvm:': 8 }),
+    )
+  })
+
   it('are those of its settings in a link from before views had flags, with a view of the leg or none', () => {
     const more = { encoding: 'unary', positions: { rxm: 3, tm: 5 } }
     const steps = at({ 'rxm:': 3, 'tm:--encoding unary': 5 })
@@ -752,18 +850,15 @@ describe('the runs a link has steps of', () => {
   })
 })
 
-/**
- * **WHICH LEGS STOPPED SHORT THE NOTICE NAMES**: those whose run a view on the page shows, an llvm view showing an rxm
- * run, so a link whose rxm position is cut short says so with only an llvm view open, and any other is left out.
- */
+/** **WHICH LEGS STOPPED SHORT THE NOTICE NAMES**: those whose run a view on the page shows, and no other. */
 describe('viewedShorts', () => {
   const rxm: Short = { key: RXM, wanted: 500, shown: 84, why: 'ended' }
   const tm: Short = { key: TM, wanted: 9000, shown: 2870, why: 'ended' }
 
-  it('names each run a view shows, once for an rxm and an llvm view, and leaves out one no view shows', () => {
+  it('names each run a view shows, once for two views of it, and leaves out one no view shows', () => {
     expect(viewedShorts([rxm, tm], [RXM])).toEqual([rxm])
     expect(viewedShorts([rxm, tm], [RXM, TM])).toEqual([rxm, tm])
-    expect(viewedShorts([rxm, tm], [CLIF, RXM_2])).toEqual([])
+    expect(viewedShorts([rxm, tm], [CLIF, LLVM, RXM_2])).toEqual([])
     expect(viewedShorts([rxm], [RXM, RXM])).toEqual([rxm])
   })
 })

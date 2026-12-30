@@ -197,6 +197,7 @@ export class LambdaPane {
             this.#unlaid = null
             this.#redraw()
           },
+          apart: true,
         },
         reset: () => {
           this.#folds.reset()

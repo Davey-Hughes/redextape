@@ -7,22 +7,44 @@
 import type { McExecutable } from '../bindings/McExecutable'
 import type { NativeRuntimeLike } from './asm-exec'
 import type { Listing } from './protocol'
-import type { ClifListing, ClifState, ClifStatus, ClifWindow, Decoded, LlvmListing, McListing } from './types'
+import type {
+  ClifListing,
+  ClifState,
+  ClifStatus,
+  ClifWindow,
+  Decoded,
+  LlvmProgram,
+  LlvmState,
+  LlvmStatus,
+  LlvmWindow,
+  McListing,
+} from './types'
+
+/** The calls every stepper of a wasm package answers alike. */
+export type StepperHandle = {
+  step(): boolean
+  value(): Decoded
+  rewind(): void
+  raiseCap(extra: number): void
+  free(): void
+}
 
 /**
  * The wasm-bindgen `ClifSession`, described structurally for the reason the worker's `Session` is: `pkg-clif`'s
  * generated declarations type every method's return as `any`. **NO `findEnd`**: the worker reports a run's end when
  * its recording reaches it, and never runs ahead to find one.
  */
-export type ClifHandle = {
+export type ClifHandle = StepperHandle & {
   listing(): ClifListing
   status(): ClifStatus
-  step(): boolean
   state(w: ClifWindow): ClifState
-  value(): Decoded
-  rewind(): void
-  raiseCap(extra: number): void
-  free(): void
+}
+
+/** The wasm-bindgen `LlvmSession`, as `ClifHandle` describes `ClifSession`, its `findEnd` left out for that reason. */
+export type LlvmHandle = StepperHandle & {
+  program(): LlvmProgram
+  status(): LlvmStatus
+  state(w: LlvmWindow): LlvmState
 }
 
 /** What the worker uses of `pkg-clif` once its `init` has run. */
@@ -39,8 +61,8 @@ export type McX86Module = McModule & {
   readonly machineCodeExecutable: (input: unknown, listing: Listing) => McExecutable
   readonly NativeRuntime: new (input: unknown, safeDepth: number) => NativeRuntimeLike
 }
-/** What the worker uses of `pkg-llvm` once its `init` has run: `llvmIr`, which throws as `machineCode` does. */
-export type LlvmModule = { readonly llvmIr: (input: unknown) => LlvmListing }
+/** What the worker uses of `pkg-llvm` once its `init` has run: `LlvmSession`, built as `machineCode` is called. */
+export type LlvmModule = { readonly LlvmSession: new (input: unknown) => LlvmHandle }
 
 /**
  * One load at a time, kept once it succeeds; a failure is forgotten, so the next call loads again.

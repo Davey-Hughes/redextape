@@ -17,6 +17,8 @@ pub enum LlOperand {
     /// A word parameter by its number in the text, `%1` up.
     Param(u32),
     Const(u64),
+    /// An `Int` literal. It prints as `Const` prints its bits, which cannot say that the word is signed.
+    Int(i64),
 }
 
 /// An `icmp` predicate.
@@ -238,6 +240,7 @@ impl LlInst {
             LlOperand::Param(n) => format!("%{n}"),
             // LLVM prints an integer constant signed.
             LlOperand::Const(n) => n.cast_signed().to_string(),
+            LlOperand::Int(v) => v.to_string(),
         };
         let args = |words: &[LlOperand]| {
             let words = words.iter().map(|&operand| format!("i64 {}", word(operand)));

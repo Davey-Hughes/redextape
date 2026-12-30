@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_ASM_CONFIG } from '../../src/asm-view'
 import { DEFAULT_RXM_KEY, defaultAsmKey, defaultClifKey, defaultTmKey, LAMBDA_KEY } from '../../src/flag-keys'
-import { ASM_ABSENT, CLIF_ABSENT } from '../../src/protocol'
+import { STEPPER_ABSENT } from '../../src/protocol'
 import {
   type ProgramResult,
   programRows,
@@ -40,8 +40,8 @@ const result = (gen = GEN) =>
       [LAMBDA_KEY]: LAMBDA,
       [DEFAULT_RXM_KEY]: RXM,
       [TM_KEY]: TM,
-      [CLIF_KEY]: CLIF_ABSENT,
-      [ASM_KEY]: ASM_ABSENT,
+      [CLIF_KEY]: STEPPER_ABSENT,
+      [ASM_KEY]: STEPPER_ABSENT,
     },
   }) as never
 /** An entry for each run `r` names, in its order, as the page's views of one run of each kind give them. */
@@ -68,7 +68,7 @@ describe('programSegments', () => {
   })
 
   /**
-   * **CLIF HAS A SEGMENT ONLY WHILE ITS LEG HAS ROWS**: none while no stepper is built (`PLAIN`, beside `CLIF_ABSENT`),
+   * **CLIF HAS A SEGMENT ONLY WHILE ITS LEG HAS ROWS**: none while no stepper is built (`PLAIN`, beside `STEPPER_ABSENT`),
    * and the rxm leg's words under CLIF's name once one runs.
    */
   it('gives the CLIF and asm legs a segment only while each has rows, in the rxm leg’s words', () => {
@@ -89,8 +89,8 @@ describe('programSegments', () => {
         [LAMBDA_KEY]: LAMBDA,
         [DEFAULT_RXM_KEY]: RXM,
         [TM_KEY]: declined,
-        [CLIF_KEY]: CLIF_ABSENT,
-        [ASM_KEY]: ASM_ABSENT,
+        [CLIF_KEY]: STEPPER_ABSENT,
+        [ASM_KEY]: STEPPER_ABSENT,
       },
     } as never
     expect(segmentsOf(r)[2]).toBe('TM declined — no TM for this program')
@@ -160,7 +160,7 @@ describe('the runs of one kind', () => {
       { key: CLIF_KEY, flags: '' },
       { key: 'clif:7ff:speed', flags: '-O2' },
     ]
-    const uncounted = { [CLIF_KEY]: counted(RXM, 185, '15'), 'clif:7ff:speed': CLIF_ABSENT }
+    const uncounted = { [CLIF_KEY]: counted(RXM, 185, '15'), 'clif:7ff:speed': STEPPER_ABSENT }
     expect(strip(uncounted, clif), 'the other not counted yet').toEqual(['clif 15 · 185 instructions'])
   })
 
@@ -212,7 +212,7 @@ describe('withKeptParts', () => {
   const stored = (legs: object, gen = GEN, rxmCompiled: Stored['rxmCompiled'] = {}): Stored =>
     ({ kind: 'result', gen, legs, curried: false, rxmCompiled }) as never
   const LAST = stored({ [CLIF_KEY]: counted(185) })
-  const UNCOUNTED = stored({ [NEXT_KEY]: CLIF_ABSENT })
+  const UNCOUNTED = stored({ [NEXT_KEY]: STEPPER_ABSENT })
   /** A results line that has the entries of `keys` a result counts. */
   const showing =
     (...keys: string[]): ViewLegs['entries'] =>
@@ -221,7 +221,7 @@ describe('withKeptParts', () => {
 
   it('is the next result, with the part of each run that keeps its entry and that it does not count', () => {
     expect(withKeptParts(LAST, UNCOUNTED, showing(CLIF_KEY)).legs).toEqual({
-      [NEXT_KEY]: CLIF_ABSENT,
+      [NEXT_KEY]: STEPPER_ABSENT,
       [CLIF_KEY]: counted(185),
     })
     const tm = { ...TM, value: 'Unfinished' }
@@ -235,13 +235,13 @@ describe('withKeptParts', () => {
   it('has its own part of a run it counts, and none of a run with no entry', () => {
     const next = stored({ [CLIF_KEY]: counted(127) })
     expect(withKeptParts(LAST, next, showing(CLIF_KEY)).legs).toEqual({ [CLIF_KEY]: counted(127) })
-    expect(withKeptParts(LAST, UNCOUNTED, showing()).legs).toEqual({ [NEXT_KEY]: CLIF_ABSENT })
+    expect(withKeptParts(LAST, UNCOUNTED, showing()).legs).toEqual({ [NEXT_KEY]: STEPPER_ABSENT })
   })
 
   it('takes nothing of another program, nor where there was none', () => {
     const all = showing(CLIF_KEY)
     for (const last of [stored(LAST.legs, GEN - 1), null, { kind: 'error', error: new Error('thrown') } as const])
-      expect(withKeptParts(last, UNCOUNTED, all).legs).toEqual({ [NEXT_KEY]: CLIF_ABSENT })
+      expect(withKeptParts(last, UNCOUNTED, all).legs).toEqual({ [NEXT_KEY]: STEPPER_ABSENT })
   })
 
   /** Read without where its compile stopped, a run at a cap would say that it goes on. */
@@ -312,7 +312,7 @@ describe('the hint on a curried TM stopped at a cap', () => {
         [DEFAULT_RXM_KEY]: RXM,
         [TM_KEY]: CAPPED_TM,
         [CLIF_KEY]: RXM,
-        [ASM_KEY]: ASM_ABSENT,
+        [ASM_KEY]: STEPPER_ABSENT,
         ...legs,
       },
       curried: flag,
@@ -399,8 +399,8 @@ describe('programRows', () => {
         [LAMBDA_KEY]: deep,
         [DEFAULT_RXM_KEY]: RXM,
         [TM_KEY]: TM,
-        [CLIF_KEY]: CLIF_ABSENT,
-        [ASM_KEY]: ASM_ABSENT,
+        [CLIF_KEY]: STEPPER_ABSENT,
+        [ASM_KEY]: STEPPER_ABSENT,
       },
     } as never)
     const nf = rows.find((r) => r.label.includes('normal form') || r.label.includes('term so far'))

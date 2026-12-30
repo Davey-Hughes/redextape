@@ -15,7 +15,7 @@ import type {
   RunReply,
   RunRequest,
 } from '../../src/protocol'
-import { CLIF_ABSENT } from '../../src/protocol'
+import { STEPPER_ABSENT } from '../../src/protocol'
 import { lineFromSettings } from '../../src/view-flags'
 
 const partOf = <K extends Leg>(legs: ResultLegs | undefined, leg: K): LegResult[K] | undefined => {
@@ -27,6 +27,7 @@ const partOf = <K extends Leg>(legs: ResultLegs | undefined, leg: K): LegResult[
 import { THROWN, throwing } from './clif-fixture'
 import { chargedOf, cuedWorker, fillEndIn, paceRuns } from './harness'
 import type { Cues } from './heard-drops-session-worker'
+import { REFUSAL, stub, TRAP } from './llvm-fixture'
 
 /**
  * The session worker's CLIF pass (CLIF view design §6, *Loading* and *Recording while shown*), heard from a real
@@ -620,6 +621,26 @@ describe('a CLIF stepper that throws', () => {
   // A CASE THAT FAILS BEFORE ITS WORKER LOADS LEAVES ITS STUB, which would answer the next load, another file's too.
   afterEach(() => commands.stubRequest(MATCH, null))
 
+  it.each([
+    ['a refusal as its sentence', JSON.stringify(REFUSAL), REFUSAL],
+    ['a trap as the error it raised', TRAP, 'RuntimeError: unreachable'],
+  ])(
+    'says %s when it throws as it is built',
+    async (_, thrown, said) => {
+      await commands.stubRequest(MATCH, stub(thrown, 'ClifSession'))
+      const s = listen()
+      try {
+        s.worker.postMessage(compile(FACT, 'as-built'))
+        await s.wait('the CLIF pass to say why', (rs) => refusals(rs).length > 0)
+        await s.flush()
+        expect(refusals(s.replies)).toEqual([{ ...threw(0), error: said, rxmOwner: expect.any(Int32Array) }])
+      } finally {
+        s.worker.terminate()
+      }
+    },
+    CASE_MS,
+  )
+
   it(
     'says why when its listing throws',
     async () => {
@@ -663,7 +684,7 @@ describe('a CLIF stepper that throws', () => {
           expect(s.replies.indexOf(results[1] as RunReply)).toBeGreaterThan(
             s.replies.indexOf(refusals(s.replies)[0] as RunReply),
           )
-          expect(results[1]?.legs).toEqual({ ...results[0]?.legs, [CLIF_BUILT]: CLIF_ABSENT })
+          expect(results[1]?.legs).toEqual({ ...results[0]?.legs, [CLIF_BUILT]: STEPPER_ABSENT })
         } finally {
           s.worker.terminate()
         }
@@ -778,7 +799,7 @@ describe('a CLIF stepper that throws', () => {
         expect(chunks.length).toBeGreaterThan(0)
         expect(chunks.every((c) => c.done === null)).toBe(true)
         expect(after[refused + 1]?.kind).toBe('result')
-        expect(partOf(ofKind(after.slice(refused), 'result')[0]?.legs, 'clif')).toEqual(CLIF_ABSENT)
+        expect(partOf(ofKind(after.slice(refused), 'result')[0]?.legs, 'clif')).toEqual(STEPPER_ABSENT)
       } finally {
         s.worker.terminate()
       }

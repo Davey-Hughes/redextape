@@ -45,7 +45,7 @@ Sixteen crates under `crates/`.
 | `redextape-wire` | the statuses and values the WASM modules answer with, and the TypeScript generated from them |
 | `redextape-clif` | the clif view's stepper, over Cranelift's interpreter |
 | `redextape-mc` | a program's machine code as rows, for x86-64 and arm64 |
-| `redextape-llvm` | writes a program's LLVM IR as lines and steps it, without LLVM |
+| `redextape-llvm` | the llvm view's listing and stepper: a program's LLVM IR as lines, run one instruction at a time without LLVM |
 
 The other five are the `#[wasm_bindgen]` surfaces the site loads, each built into a package of its own
 so the page downloads only what a view needs:
@@ -304,13 +304,14 @@ view's flags line means when it names no encoding.
 | TM | a unary, binary or symbolic machine: its tapes, its rules and a state diagram | one move |
 | rxm | the register machine's listing | one instruction |
 | clif | Cranelift IR, as built or optimized | one instruction, in Cranelift's interpreter |
-| llvm | the module the LLVM backend builds, before any pass | follows the rxm run at the same flags |
+| llvm | the module the LLVM backend builds, before any pass | one instruction, in redextape's own stepper; a function's setup is one step unless the view steps through it |
 | asm | machine code for x86-64 or arm64 | x86-64 one instruction, in Blink; arm64 is a listing only |
 
 Each TM, rxm, clif, llvm and asm view has a flags line of its own. The box in the view's header
 (`flags-box.ts`) and the settings in its `⋯` menu (`flags-menu.ts`) both write that line, through
 `applyLine` in `main.ts`. The lines are the workspace's (`Workspace.flags`), by view, so they are stored
-with the layout. A share link carries those of the views on screen, for the kinds they are now.
+with the layout. A share link carries those of the views on screen, for the kinds they are now, and the
+step of each run they show.
 `view-flags.ts` asks `parse_line` in `flags.rs`, by `parseFlags`, what a line means. It adds two rules:
 it refuses a line past the parser's length before it reaches wasm, and it refuses `live-frames` outside
 the TM view, where that pass has next to nothing to change. A view with no line stored for it is at
@@ -321,13 +322,12 @@ its run, with its step and its play. `view-legs.ts` asks for the runs the views 
 its new run is ready, and drops a run that nothing wants or shows. A change of one view's line starts
 no compile: the worker is asked for that view's run alone. The page wants an rxm and a TM run even with no
 such view on screen (`pageRun` in `main.ts`): that of the first view in `viewsOfLeg`, which has the views on
-screen first and then those hidden last, or the default's where there is none. An llvm view counts as one of
-the rxm run there.
+screen first and then those hidden last, or the default's where there is none.
 
 Each run is recorded into a history with a byte budget, which drops its oldest steps as the run goes
 on. The runs, λ's among them, share five whole histories: up to five runs have a whole one each, and
-more than five have an even share, set as each is asked for. A run that reaches its step cap stops,
-and `[continue]` raises the cap and records on.
+more than five, as when every kind of view is open, have an even share, set as each is asked for. A run
+that reaches its step cap stops, and `[continue]` raises the cap and records on.
 
 The clif, llvm and asm packages are fetched only when their view is to be shown. The x86-64 stepper
 also loads ISC Blink, built for WASM and committed under `web/vendor/blink/`.

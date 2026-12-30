@@ -25,7 +25,7 @@ import {
   region,
   until,
 } from './harness'
-import { expectRows, loadViews, maximise, mount as mountView, VIEWS } from './machine-views'
+import { expectRows, loadViews, MACHINE_VIEWS, maximise, mount as mountView, VIEWS } from './machine-views'
 
 /**
  * THE BOUNDARIES BETWEEN A VIEW'S REGIONS, AND THE HEADER THAT IS A HANDLE FOR ONE — the view layouts spec §11.2,
@@ -927,7 +927,7 @@ describe('a panel’s header, as the handle for the boundary above it', () => {
  * G1): at 900px tall a floor of five rows would hold the first panel and the call stack both on it, and the boundary
  * still. In narrow each keeps two.
  */
-describe.each(VIEWS)('in a short narrow $kind view, the call stack’s header', (view) => {
+describe.each(MACHINE_VIEWS)('in a short narrow $kind view, the call stack’s header', (view) => {
   it('drags the boundary above it down to two rows of the call stack and up to two of the first panel', async () => {
     const { host, draw } = mountView(view, view.medium - 40, { height: 900 })
     draw({ depth: 12, cells: 1, boxes: 0, rows: { stack: 12, values: 64 } })
@@ -936,8 +936,8 @@ describe.each(VIEWS)('in a short narrow $kind view, the call stack’s header', 
     expect(header(host, 'stack').dataset.resizes, 'precondition: the call stack’s header is a handle').toBe('true')
     const all = () => ({ ...heights(host), stack: height(host, 'stack') })
     for (const [dy, floor, grows] of [
-      [80, 'stack', 'machine'],
-      [-160, view.values, 'stack'],
+      [120, 'stack', 'machine'],
+      [-240, view.values, 'stack'],
     ] as const) {
       const before = all()
       await drag(host, header(host, 'stack'), dy)
@@ -950,7 +950,7 @@ describe.each(VIEWS)('in a short narrow $kind view, the call stack’s header', 
   })
 })
 
-describe.each(VIEWS)('in a $kind view, the heap’s title', (view) => {
+describe.each(MACHINE_VIEWS)('in a $kind view, the heap’s title', (view) => {
   it('drags the boundary above the heap, and leaves it open', async () => {
     const { host, sizes } = mountView(view, view.medium + 40)
     const t = panelToggle(host, 'heap')
@@ -967,7 +967,7 @@ describe.each(VIEWS)('in a $kind view, the heap’s title', (view) => {
  * IN NARROW THE CALL STACK'S TITLE IS A HANDLE FOR THE BOUNDARY BETWEEN THE FIRST PANEL AND THE CALL STACK, a part of
  * the row's share, so its commit stores the row's share and the call stack's part of it, as a drag of its header does.
  */
-describe.each(VIEWS)('in a narrow $kind view, the call stack’s title', (view) => {
+describe.each(MACHINE_VIEWS)('in a narrow $kind view, the call stack’s title', (view) => {
   it('drags the boundary between the first panel and the call stack, stores the pair, and leaves it open', async () => {
     // A WINDOW THAT HOLDS THE WHOLE VIEW: the driver presses only where the window shows.
     await page.viewport(1280, 1700)

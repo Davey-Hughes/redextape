@@ -55,15 +55,7 @@ import { curryingChoice, programReplacement, readingOf, readingSetBy, readingSlo
 import { KEYMAP_LABEL, KEYMAP_MODES, parseKeymapMode, readFormatOnBlur, writeFormatOnBlur } from './editor-prefs'
 import { editorTab } from './editor-tab'
 import { DEFAULT_ENCODING, EXAMPLE_GROUPS, type Example, FIRST_LOAD, pickedProgram } from './examples'
-import {
-  asmTargetOfKey,
-  DEFAULT_RXM_KEY,
-  LAMBDA_KEY,
-  type LegKey,
-  legOfKey,
-  type NamedRun,
-  tmEncodingOfKey,
-} from './flag-keys'
+import { asmTargetOfKey, LAMBDA_KEY, type LegKey, legOfKey, type NamedRun, tmEncodingOfKey } from './flag-keys'
 import { focusHolder, handOff } from './focus-handoff'
 import { createHeadReporter, headsOf } from './head-report'
 import { declineMark, focusMark, linkMark, retexted } from './highlight'
@@ -80,9 +72,9 @@ import {
   MAX_TREE_LEAVES,
   SOURCE_LEAF,
 } from './layout'
+import { LEG_NAME } from './legs'
 import { wireLinkClear } from './link-clear'
 import { createLinkWiring, LINK_KEY, type LinkWiring } from './link-wiring'
-import { LlvmIr } from './llvm-ir'
 import { LspClient } from './lsp-client'
 import { lspHover } from './lsp-hover'
 import { navKeymap } from './lsp-nav'
@@ -105,7 +97,7 @@ import type { AsmLoadState, PaneChoice } from './pane-chrome'
 import { type AddRefused, createPaneHost, type LayoutEvent } from './pane-host'
 import { createPanel } from './panel'
 import { PanelStack, type Shares } from './panel-stack'
-import { type LeafId, PaneCollection, type PaneEntry, type PaneKind, VIEW_NAME, type ViewKind } from './panes'
+import { type LeafId, PaneCollection, type PaneEntry, type PaneKind, type ViewKind } from './panes'
 import {
   DEFAULT_SETTINGS,
   forgetCopies,
@@ -843,6 +835,7 @@ async function main(): Promise<EditorView> {
     tmDisplay: restored.tmDisplay,
     clifDisplay: restored.clifDisplay,
     asmDisplay: restored.asmDisplay,
+    llvmDisplay: restored.llvmDisplay,
     flags: restored.flags,
     arrangements: restored.arrangements,
   }
@@ -900,74 +893,47 @@ async function main(): Promise<EditorView> {
    * not, since a leg records only for a view the page holds.
    */
   const arrangedViews = (): PaneEntry<ViewKind>[] => panes.all().filter((p) => arranged(p.id))
-  /** Where the `pkg-clif` load stands, which a CLIF view says while it has no listing. */
-  let clifLoadState: ClifLoad = 'idle'
   /** Per-target package load state (`x86-64` includes Blink; `arm64` never loads Blink). */
   const asmLoadState: Record<McTarget, AsmLoadState> = {
     'x86-64': { state: 'idle', error: null },
     arm64: { state: 'idle', error: null },
   }
-  const askedLlvmKeys = new Set<LegKey>()
-  const cachedLlvmKeys = new Set<LegKey>()
-  const dropUnusedLlvm = (): void => {
-    const arrangedKeys = new Set<LegKey>()
-    const allPaneKeys = new Set<LegKey>()
-    for (const p of panes.of('llvm')) {
-      const key = p.slot.rxmKey ?? DEFAULT_RXM_KEY
-      allPaneKeys.add(key)
-      if (arranged(p.id)) arrangedKeys.add(key)
-    }
-    // A view that waits to go to another run has asked for its IR already.
-    for (const { kind, key } of viewWants()) {
-      if (kind !== 'llvm') continue
-      allPaneKeys.add(key)
-      arrangedKeys.add(key)
-    }
-    for (const key of [...askedLlvmKeys]) {
-      if (arrangedKeys.has(key)) continue
-      askedLlvmKeys.delete(key)
-      if (session.client.awaitingRun) continue
-      session.client.dropLeg(`llvm:${key}`)
-      llvmIr.unask(key)
-    }
-    for (const key of [...cachedLlvmKeys]) {
-      if (allPaneKeys.has(key)) continue
-      cachedLlvmKeys.delete(key)
-      // Keep cached IR while a pane is only parked (`allPaneKeys`) so unparking across a recompile still holds it.
-      llvmIr.drop(key)
-    }
-  }
   /**
-   * The program's LLVM IR modules, one per rxm key an llvm view shows: asked of the program's worker.
-   * **THUNKS OVER `session`**, which is declared below and read only once a view draws or a toggle shows intent.
-   */
-  const llvmIr = new LlvmIr({
-    gen: () => session.client.gen,
-    load: () => session.client.llvmLoad(),
-    ask: (rxmKey, flags) => {
-      askedLlvmKeys.add(rxmKey)
-      cachedLlvmKeys.add(rxmKey)
-      session.client.llvmIr(rxmKey, flags)
-    },
-  })
-  /**
-   * **THE ONE PLACE THE PAGE SAYS `loading` ITSELF**, and it asks the worker for the load as it does, which the worker
-   * always answers with a `clif-load`; the worker says when any other load starts. Only from `idle` or `failed`, since
-   * a load asked for or in needs no other.
+   * One package's load: where it stands, which a view of its leg says while it has no listing, what the worker says of
+   * it, Retry's ask, and the ask of a page that only means to show such a view.
+   *
+   * **`ask` IS THE ONE PLACE THE PAGE SAYS `loading` ITSELF**, and it asks the worker for the load as it does, which the
+   * worker always answers with a `clif-load` or an `llvm-load`; the worker says when any other load starts. Only from
+   * `idle` or `failed`, since a load asked for or in needs no other.
    *
    * **FROM `failed` IT ASKS WHAT RETRY ASKS TOO**: the pass that failed built no stepper, and a load alone builds none,
-   * so a CLIF view shown would say it loads after the load was in, with no Retry left to ask for its listing. **THE
-   * LOAD IS POSTED FIRST**, so the request's own load shares it or follows it, and the last `clif-load` heard is the
-   * request's: a load that answered `ready` after the request's had failed would leave the view on loading as well.
+   * so a view shown would say it loads after the load was in, with no Retry left to ask for its listing. **THE LOAD IS
+   * POSTED FIRST**, so the request's own load shares it or follows it, and the last answer heard is the request's: a
+   * load that answered `ready` after the request's had failed would leave the view on loading as well.
    */
-  const askClifLoad = (): void => {
-    if (clifLoadState !== 'idle' && clifLoadState !== 'failed') return
-    const failed = clifLoadState === 'failed'
-    clifLoadState = 'loading'
-    session.client.clifLoad()
-    if (failed) viewLegs.retry('clif')
-    draw()
+  const packageLoad = (of: 'clif' | 'llvm', post: () => void) => {
+    let state: ClifLoad = 'idle'
+    return {
+      state: () => state,
+      loaded: (next: ClifLoad): void => {
+        state = next
+      },
+      retry: (): void => {
+        viewLegs.retry(of)
+        draw()
+      },
+      ask: (): void => {
+        if (state !== 'idle' && state !== 'failed') return
+        const failed = state === 'failed'
+        state = 'loading'
+        post()
+        if (failed) viewLegs.retry(of)
+        draw()
+      },
+    }
   }
+  const clifLoad = packageLoad('clif', () => session.client.clifLoad())
+  const llvmLoad = packageLoad('llvm', () => session.client.llvmLoad())
 
   /** Preload `target`'s asm package (never loads Blink when `target === 'arm64'`), or retry after a failed load. */
   const askAsmLoad = (target: McTarget): void => {
@@ -1125,15 +1091,8 @@ async function main(): Promise<EditorView> {
             apply: (line) => applyLine(leaf, kind, line),
           }
         : undefined,
-    clifLoad: {
-      state: () => clifLoadState,
-      retry: () => {
-        viewLegs.retry('clif')
-        draw()
-      },
-    },
-    llvm: llvmIr,
-    flagsOf: (key) => viewLegs.flagsOf(key),
+    clifLoad,
+    llvmLoad,
     leaving: (slot) => viewLegs.nextOf(slot) !== slot.key,
     pressed: (slot) => viewLegs.pressed(slot),
     asmIntent: (target) => askAsmLoad(target),
@@ -1157,14 +1116,12 @@ async function main(): Promise<EditorView> {
     session,
     wants: viewWants,
     shown: arrangedViews,
-    llvm: llvmIr,
     links: () => linkWiring.index,
     linkSteps: () => positions,
     play: transport.toggle,
     heads: headsNow,
     moved: (views) => {
       for (const { pane } of views) unseen.add(pane)
-      dropUnusedLlvm()
       draw()
     },
   })
@@ -1216,7 +1173,7 @@ async function main(): Promise<EditorView> {
    * switch and a move; the source view's own close, below, reports through this too.
    */
   const layoutChanged = (e: LayoutEvent): void => {
-    const say = (c: PaneChoice): string => (c.kind === 'source' ? 'source' : VIEW_NAME[c.kind])
+    const say = (c: PaneChoice): string => (c.kind === 'source' ? 'source' : LEG_NAME[c.kind])
     if (e.kind === 'added') notices.notify(`view added — ${say(e.shows)}`)
     else if (e.kind === 'closed') notices.notify(`view closed — ${say(e.showed)}`)
     else if (e.kind === 'moved') notices.notify(`view moved ${e.direction} — ${viewTitle(e.leaf)}`)
@@ -1541,15 +1498,15 @@ async function main(): Promise<EditorView> {
     applied: () => {
       viewsToggles.sync(combinationOf(tree), viewsOfKind)
       // A view back from another arrangement can be on a run dropped since: it starts where one built now would. A CLIF
-      // view keeps the rows it has until a listing comes, and any other is seeded anew.
+      // or llvm view keeps the rows it has until a listing comes, and any other is seeded anew.
       for (const { id, kind, slot, pane } of arrangedViews()) {
         if (!isBlank(session, slot.key)) continue
         slot.setKey(keyFor(id, kind))
-        if (slot.leg !== 'clif' || !isBlank(session, slot.key)) unseen.add(pane)
+        const waits = (kind === 'clif' || kind === 'llvm') && isBlank(session, slot.key)
+        if (!waits) unseen.add(pane)
       }
       // **THE LEGS FOLLOW THE TREE**, so views shown or hidden by any route are heard here.
       viewLegs.reconcile()
-      dropUnusedLlvm()
     },
     // NO EDITOR FORMATS AT THE BLUR THIS REBUILD SENDS IT (`focusKept`'s doc).
     rebuilding: (rebuild) => {
@@ -1590,7 +1547,6 @@ async function main(): Promise<EditorView> {
     // THE SESSION QUESTIONS `pane-host.ts` ASKS, ANSWERED HERE BECAUSE THIS FILE IS WHERE THE SESSION IS.
     programOf: <K extends keyof LegProgram>(key: LegKey) => session.programOf<K>(key),
     keyFor,
-    llvmAnswerOf: (rxmKey: LegKey) => llvmIr.shown(rxmKey),
   })
 
   // `sourceHost`'s own doc above has the argument for why this file builds that host rather than leaving
@@ -1781,19 +1737,13 @@ async function main(): Promise<EditorView> {
   // nothing else does until a CLIF view is shown; a toggle drawn under a pointer that has not moved is no intent. Only
   // from `idle` or `failed`, since a load asked for or in needs no other. `viewToggles` has thrown already where the
   // page has no CLIF toggle.
-  watchIntent(viewsShown.querySelector('button.view-toggle[data-shows="clif"]') as HTMLElement, askClifLoad)
+  watchIntent(viewsShown.querySelector('button.view-toggle[data-shows="clif"]') as HTMLElement, clifLoad.ask)
   // THE TARGETS ARE READ AT THE INTENT, so that a page whose asm views are on `arm64` never preloads Blink.
   watchIntent(viewsShown.querySelector('button.view-toggle[data-shows="asm"]') as HTMLElement, () => {
     for (const target of asmTargetsToShow()) askAsmLoad(target)
   })
-  // **`pkg-llvm` THE SAME WAY**, into the program's worker, which an llvm view the toggle adds shows. From `failed`
-  // too, as Retry asks, since a view shown after a failed load would say it failed with the load under way.
-  watchIntent(viewsShown.querySelector('button.view-toggle[data-shows="llvm"]') as HTMLElement, () => {
-    const was = llvmIr.load()
-    if (was === 'failed') llvmIr.retry()
-    else llvmIr.intent()
-    if (llvmIr.load() !== was) draw()
-  })
+  // **`pkg-llvm` THE SAME WAY.**
+  watchIntent(viewsShown.querySelector('button.view-toggle[data-shows="llvm"]') as HTMLElement, llvmLoad.ask)
   // **IN A WINDOW 40rem WIDE OR NARROWER THE TOGGLES ARE FIRST IN THE WORKSPACE MENU**, by `app-header.ts`'s
   // `NARROW_WINDOW` (`style.css` has what they would cost the header there). Moved, not hidden, so that a pointer on a
   // phone keeps them, and the same buttons, so that a press, the pressed state and the CLIF intent listener go too.
@@ -1879,7 +1829,7 @@ async function main(): Promise<EditorView> {
     const entry = panes.get(id)
     // THE SOURCE VIEW HAS NO PANE ENTRY (spec §7): its title is `source`, always. The language its header adds is the
     // program's, and no part of the view's name.
-    return entry === undefined ? 'source' : VIEW_NAME[entry.kind]
+    return entry === undefined ? 'source' : LEG_NAME[entry.kind]
   }
 
   /**
@@ -2195,19 +2145,19 @@ async function main(): Promise<EditorView> {
    *
    * **A POSITION IS TAKEN ONLY WHILE THE PROGRAM SESSION IS NOT AWAITING A RUN** (`SessionClient.awaitingRun`).
    * Positions describe the frames on screen, and while the editor's text is compiling those are the last program's, so
-   * a link made then carries none.
+   * a link made then carries none, but for the 0 of an llvm view (`stepsByView`).
    *
    * **BUT A LEG STILL GOING TO ITS LINK'S STEP PASSES THAT STEP ON** — spec §5.1's note of 2026-10-01: in place of the
-   * step it shows, whether or not it has frames yet, and while the link's own compile runs, so a link shared while it
-   * is being reached is passed on unchanged. Only for the compile the session's generation names now: an edit claims
-   * the next generation at once, and a step pending then is the earlier program's (`LinkPositions.pendingFor`).
+   * step it shows, if any, and while the link's own compile runs, so a link shared on the way is passed on unchanged,
+   * but for an llvm run no view in the link shows (`stepsByView`). Only for the compile the session's generation names
+   * now: an edit claims the next, and a step pending then is the earlier program's (`LinkPositions.pendingFor`).
    */
   const sharePayload = (): SharePayload => {
     const { client } = session
     const pending = positions.pendingFor(client.gen)
     const standing = (key: LegKey): number | undefined => {
       const state = session.legs.get(key)
-      // A held ring's frames (`ClifHold` / `AsmHold`) are the last program's.
+      // A held ring's frames (`LegHold`) are the last program's.
       if (client.awaitingRun || state === undefined || state.hist.length === 0 || isLegHeld(state)) return undefined
       // ONLY ONCE A VIEW THAT IS TO SHOW THE RUN DOES: until then each shows a step of another, and this one is at step
       // 0.
@@ -2488,18 +2438,14 @@ async function main(): Promise<EditorView> {
     },
     program: () => program,
     entries: (has) => viewLegs.entries(has),
-    clif: {
-      loaded: (state) => {
-        clifLoadState = state
-      },
-    },
+    clif: clifLoad,
     asm: {
       loaded: (target, state, error) => {
         asmLoadState[target] = { state, error }
       },
       wanted: () => new Set(viewWants().flatMap(({ kind, key }) => (kind === 'asm' ? [key] : []))),
     },
-    llvm: llvmIr,
+    llvm: llvmLoad,
     heads,
   })
 

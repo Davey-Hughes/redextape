@@ -378,6 +378,7 @@ describe('AsmPane listing, panels, linking, and marks', () => {
     const regRows = [...host.querySelectorAll<HTMLElement>('.rxm-registers .rxm-register')]
     expect(regRows).toHaveLength(17)
     expect(regRows.map((r) => r.querySelector('dt')?.textContent)).toEqual([...REG_NAMES])
+    expect(host.querySelector('.value-groups, .value-group-label'), 'one group, with no name over it').toBeNull()
     expect(
       regRows.filter((r) => r.classList.contains('is-changed')).map((r) => r.querySelector('dt')?.textContent),
     ).toEqual(['rax'])
@@ -452,6 +453,32 @@ describe('AsmPane listing, panels, linking, and marks', () => {
       controlState(true, 'step 0', false, false, false, true),
     )
     expect(host.querySelector('.asm-row.is-next')?.getAttribute('aria-rowindex')).toBe(String(firstRow + 1))
+  })
+})
+
+describe('AsmPane layout', () => {
+  // ITS OWN CASE, since the cases over `MACHINE_VIEWS` leave this view out: `mountMachineLayout` picks each view's
+  // columns and share by its kind.
+  it('switches arrangement where two and three machine-word columns fit, and gives its row half the listing’s height', async () => {
+    const { host, pane } = mount({ width: 600 })
+    pane.render(sampleState(), CONTROLS)
+    const machine = host.querySelector('.rxm-machine') as HTMLElement
+    for (const [w, want] of [
+      [479, 'narrow'],
+      [480, 'medium'],
+      [723, 'medium'],
+      [724, 'wide'],
+    ] as const) {
+      host.style.width = `${w}px`
+      await frames()
+      expect(machine.dataset.arrangement, `at ${w} px`).toBe(want)
+    }
+    // TALL ENOUGH THAT EVERY REGION IS OVER ITS FLOOR, so each is drawn at its share.
+    host.style.height = '1600px'
+    await frames()
+    const listing = listingPanel(host).getBoundingClientRect().height
+    expect(listing, 'precondition: the listing drawn').toBeGreaterThan(0)
+    expect(machine.getBoundingClientRect().height / listing).toBeCloseTo(0.5, 2)
   })
 })
 

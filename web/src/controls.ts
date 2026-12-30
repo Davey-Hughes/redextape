@@ -7,6 +7,11 @@ export type LegView = {
   reason: string
   head: number
   length: number
+  /**
+   * Whether a frame that this view's step buttons rest on is recorded past the head (`History.hasNext`). **WITH NONE
+   * THE HEAD IS AT ITS FRONTIER, ON THE NEWEST FRAME OR NOT**: `▶` steps over the frames there are.
+   */
+  hasNext: boolean
   oldestStep: number
   currentStep: number
   newestStep: number
@@ -28,15 +33,15 @@ export type LegView = {
    * recording from step 0, which `rewinding` and the step line say, rather than not run.
    */
   rewinding: boolean
-  /** Whether `▶` pressed at the frontier owes the leg a step the next frame pays — `History.stepOwed`. */
+  /** Whether `▶` pressed at the frontier owes the leg a step the next stop pays — `History.stepOwed`. */
   stepOwed: boolean
   /** Whether `⏭`'s run goes on, or waits to start for this view — `LegState.running` or `toEndAhead`. */
   running: boolean
   /**
    * The run's length as compile found it (`LegState.total`), or `null`; for a run compile's cap stopped, the step it
-   * stopped at. TM and rxm have one, since compile runs their machines to an end or a cap. λ and clif have none:
-   * compile builds the λ cursor without running it, and builds no clif cursor at all, the clif stepper being built after
-   * its reply.
+   * stopped at. TM and rxm have one, since compile runs their machines to an end or a cap. The others have none:
+   * compile builds the λ cursor without running it, and no clif, asm or llvm stepper at all, each being built after its
+   * reply.
    */
   total: number | null
   /** Whether compile's run stopped at a cap at `total`, which a raised cap carries past (`LegState.totalCapped`). */
@@ -47,15 +52,15 @@ export type ControlState = {
   canBack: boolean
   canForward: boolean
   /**
-   * Whether `⏭` has something to do: a newer kept step to go to, its run to stop, or a run to start on a recording that
+   * Whether `⏭` has something to do: a newer kept stop to go to, its run to stop, or a run to start on a recording that
    * has not ended (hidden-recording spec §4.1), which the worker cannot take while a compile is awaited.
    */
   canToNewest: boolean
   canPlay: boolean
   canRestart: boolean
   /**
-   * Whether the head is on the newest kept frame of a run still recording, so that a next step is to come: a `▶` off
-   * under the focus waits for it rather than handing the focus on (`step-controls.ts`).
+   * Whether the head is at the frontier (`LegView.hasNext`) of a run still recording, so that a next step is to come: a
+   * `▶` off under the focus waits for it rather than handing the focus on (`step-controls.ts`).
    */
   waiting: boolean
   /**
@@ -140,19 +145,9 @@ function doneText(done: RecordEnd): string {
  * available — `depth-refused` in particular is a case where continuing provably cannot help, and a
  * second copy of that list is how one of the two ends up offering it anyway.
  *
- * `awaitingRun` IS A PARAMETER HERE RATHER THAN A CHECK INSIDE `controlState`, AND NOT BECAUSE
- * `transport.ts`'S CALL WOULD OTHERWISE MISBEHAVE — it could not. That caller is the frontier `▶`
- * click handler, which cannot reach this gate's `awaitingRun` half: `stepControls` renders the
- * forward button off whenever `canForward` is false (`disabled`, or `aria-disabled` with its press
- * dropped), and while `awaitingRun` holds `canForward` reduces to `head < length - 1`, exactly where
- * `hist.forward()` succeeds and short-circuits before this gate is consulted. The repaint that sets
- * the flag is synchronous, so no click lands in between.
- *
- * IT IS A PARAMETER ANYWAY, BECAUSE THIS FUNCTION IS THE ONE PLACE AVAILABILITY IS DECIDED: one gate
- * rather than two. What makes `transport.ts`'s copy unreachable is a rendering decision in
- * `step-controls.ts` — a module this one does not own and does not get to depend on. A narrower rule
- * here would be a second opinion about the same question, held correct only by a distant file's
- * current choice.
+ * `awaitingRun` IS A PARAMETER HERE RATHER THAN A CHECK INSIDE `controlState`, BECAUSE `transport.ts`
+ * ASKS WHILE A RUN IS AWAITED TOO. Its `▶` cannot, being off at the frontier then. `⏸` can: it stays
+ * on, and pressed inside a setup that its view goes over, it goes on as `▶` does.
  */
 export function canRecordFurther(done: RecordEnd | null, awaitingRun: boolean): boolean {
   return !awaitingRun && done === 'capped'
@@ -199,14 +194,14 @@ export function controlState(v: LegView): ControlState {
   // that provably cannot work. No button, rather than a disabled-looking one. `canRecordFurther` is
   // the actual gate. **ONLY WHERE THE HEAD MEETS THE STOP** (hidden-recording spec §11 call 12): the lookahead reaches
   // it first, and a button shown then would say that steps the user has not reached are recorded.
-  const atNewest = v.length > 0 && v.head === v.length - 1
-  const continueLabel = canRecordFurther(v.done, v.awaitingRun) && atNewest ? 'continue' : null
+  const atFrontier = v.length > 0 && !v.hasNext
+  const continueLabel = canRecordFurther(v.done, v.awaitingRun) && atFrontier ? 'continue' : null
 
-  const waiting = atNewest && v.done === null && !v.awaitingRun
+  const waiting = atFrontier && v.done === null && !v.awaitingRun
   const running = v.running && !v.awaitingRun
   const recompiling = (v.length > 0 || v.rewinding) && v.awaitingRun
-  // A CAP IS NOT AN END: the run goes on past it, so the line keeps compile's length for TM and rxm, and none for λ and
-  // clif, until the recording ends and its newest step is the run's length.
+  // A CAP IS NOT AN END: the run goes on past it, so the line keeps compile's length for TM and rxm, and none for the
+  // others, until the recording ends and its newest step is the run's length.
   const ended = v.done !== null && v.done !== 'capped'
   const of = ended ? ` of ${n(v.newestStep)}` : v.total === null ? '' : ` of ${n(v.total)}${v.totalCapped ? '+' : ''}`
   // THE READOUT SAYS WHAT THE USER DID; THE FIELD NAMES WHAT IS TRUE OF THE SESSION. They are the
@@ -224,8 +219,8 @@ export function controlState(v: LegView): ControlState {
   const dropped = v.evicted ? ' — earlier steps dropped' : ''
   const tail =
     everywhere ||
-    (atNewest && v.done !== null ? doneText(v.done) : '') ||
-    (atNewest && v.done === null && started ? ' …' : '') ||
+    (atFrontier && v.done !== null ? doneText(v.done) : '') ||
+    (atFrontier && v.done === null && started ? ' …' : '') ||
     (v.head === 0 ? dropped : '')
   const none = v.length === 0 && !v.rewinding
   const longest = n(Math.max(v.newestStep, v.total ?? 0))
@@ -239,8 +234,8 @@ export function controlState(v: LegView): ControlState {
     // `extend` request `[continue]` sends, or, on a run still recording, into a step owed. Gating this on recorded
     // frames alone would leave those branches unreachable: the button would be disabled at exactly the moment it had
     // something to do. **ONCE IT OWES THE STEP IT IS OFF**, and waits for it.
-    canForward: v.head < v.length - 1 || canRecordFurther(v.done, v.awaitingRun) || (waiting && !v.stepOwed),
-    canToNewest: v.head < v.length - 1 || running || (v.length > 0 && v.done === null && !v.awaitingRun),
+    canForward: v.hasNext || canRecordFurther(v.done, v.awaitingRun) || (waiting && !v.stepOwed),
+    canToNewest: v.hasNext || running || (v.length > 0 && v.done === null && !v.awaitingRun),
     canPlay: v.length > 1,
     canRestart: v.length > 0,
     waiting,

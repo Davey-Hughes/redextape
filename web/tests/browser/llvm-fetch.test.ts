@@ -2,9 +2,9 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { commands, userEvent } from 'vitest/browser'
 import { INTENT_MS } from '../../src/clif-intent'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
-import { hearSessionWorkers, requestsOf, sleep } from './clif-fixture'
+import { hearSessionWorkers, sleep } from './clif-fixture'
 import { host, mountAt, pageCentreOf, resetToFirstLoad, stateIdle, toggle, until } from './harness'
-import { LLVM_MATCH, llvmRequests } from './llvm-fixture'
+import { LLVM_MATCH, llvmRequests, llvmSaid } from './llvm-fixture'
 
 /**
  * **NOTHING OF `pkg-llvm` IS FETCHED WITHOUT INTENT** (LLVM IR view design §1, its anti-goals), heard as
@@ -24,14 +24,12 @@ beforeAll(async () => {
 
 afterAll(() => ear.restore())
 
-const asked = (): unknown[] => [...requestsOf(ear.heard, 'llvm-load'), ...requestsOf(ear.heard, 'llvm')]
-
 describe('the llvm package', () => {
   it('fetches nothing for the default workspace', async () => {
     await resetToFirstLoad()
     await until(stateIdle, 'the first compile')
     await sleep(1000)
-    expect(asked(), 'no llvm request posted').toEqual([])
+    expect(llvmSaid(ear.heard), 'nothing asked for, and nothing said of it').toEqual([])
     expect(await llvmRequests()).toEqual([])
   })
 
@@ -67,7 +65,7 @@ describe('the llvm package', () => {
     await userEvent.click(rxm().querySelector('.controls button[aria-label="one step forward"]') as HTMLElement)
     await userEvent.click(rxm().querySelector('.rxm-row:has(.rxm-pc)') as HTMLElement)
     await sleep(1000)
-    expect(asked(), 'no llvm request posted').toEqual([])
+    expect(llvmSaid(ear.heard), 'nothing asked for, and nothing said of it').toEqual([])
     expect(await llvmRequests()).toEqual([])
   })
 })

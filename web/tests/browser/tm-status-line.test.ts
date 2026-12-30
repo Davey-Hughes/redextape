@@ -391,7 +391,7 @@ describe('the TM view’s status line at each head of a run that dropped steps',
     await page.viewport(1280, 800)
     const fixture = mountTmFixture(MACHINE, ['0', '1', '2', '3', '4'], { width: 375, height: 400 })
     host = fixture.host
-    const ring = legView({ evicted: true, length: 100, oldestStep: 1_000, newestStep: 1_099, total: 1_099 })
+    const ring = { evicted: true, length: 100, oldestStep: 1_000, newestStep: 1_099, total: 1_099 }
     render = (head, done) =>
       fixture.pane.render(
         {
@@ -404,7 +404,7 @@ describe('the TM view’s status line at each head of a run that dropped steps',
           rule: 0,
           result: null,
         },
-        legControls({ ...ring, done, head, currentStep: 1_000 + head }),
+        legControls(legView({ ...ring, done, head, currentStep: 1_000 + head })),
       )
   })
 
@@ -556,7 +556,7 @@ describe('the TM view’s status line as the state and the step change', () => {
     await page.viewport(1280, 800)
     const fixture = mountTmFixture(MACHINE, ['0', '1', '2', '3', '4'], { width: 900, height: 400 })
     host = fixture.host
-    const ring = legView({ evicted: true, length: 100, oldestStep: 1_000, newestStep: 1_099, total: 5_000_000 })
+    const ring = { evicted: true, length: 100, oldestStep: 1_000, newestStep: 1_099, total: 5_000_000 }
     render = (state, head) =>
       fixture.pane.render(
         {
@@ -569,7 +569,7 @@ describe('the TM view’s status line as the state and the step change', () => {
           rule: state === 0 ? 0 : null,
           result: null,
         },
-        legControls({ ...ring, head, currentStep: 1_000 + head }),
+        legControls(legView({ ...ring, head, currentStep: 1_000 + head })),
       )
   })
 
@@ -620,7 +620,7 @@ describe('the TM view’s step count beside a state', () => {
     await page.viewport(1280, 800)
     const fixture = mountTmFixture(MACHINE, ['0', '1', '2', '3', '4'], { width: 900, height: 400 })
     host = fixture.host
-    const ring = legView({ length: 2_000, newestStep: 1_999, total: 1_999 })
+    const ring = { length: 2_000, newestStep: 1_999, total: 1_999 }
     render = (head) =>
       fixture.pane.render(
         {
@@ -633,7 +633,7 @@ describe('the TM view’s step count beside a state', () => {
           rule: 0,
           result: null,
         },
-        legControls({ ...ring, head, currentStep: head }),
+        legControls(legView({ ...ring, head, currentStep: head })),
       )
   })
 

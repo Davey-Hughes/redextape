@@ -4,17 +4,16 @@ import { type LegKey, rxmKeyOf } from './flag-keys'
 import type { Clicked, Link, LinkIndex, Pin } from './link'
 import type { LinkWiring } from './link-wiring'
 import type { LlvmPane } from './llvm-pane'
-import type { LegOf, PaneEntry, ViewKind } from './panes'
+import type { PaneEntry, ViewKind } from './panes'
 import type { Leg, LegFrame } from './protocol'
 import type { RxmPane } from './rxm-pane'
 import type { TmPane } from './tm-pane'
 
 /**
  * A kind of view a link reaches through its rows. **λ IS NOT ONE**: a `Link` has no λ column, because the λ view finds
- * a construct's nodes in the tree it draws, at whatever step is on screen. **`llvm` IS ONE THOUGH IT IS NO LEG**: its
- * rows name rxm pcs as the clif view's do, and its view binds the rxm leg.
+ * a construct's nodes in the tree it draws, at whatever step is on screen.
  */
-export type LinkedLeg = Exclude<Leg, 'lambda'> | 'llvm'
+export type LinkedLeg = Exclude<Leg, 'lambda'>
 
 /** What a link asks of a linked leg's view. `LINKED` returns each view class as this, so `tsc` checks the class. */
 export type LinkedPane = {
@@ -23,7 +22,7 @@ export type LinkedPane = {
   /**
    * Whether the frame the next `render` draws is the run's result, which the view marks: `result-mark.ts`'s decision,
    * made by `draw.ts` before that `render`. `littleEndian` says the run's fields read least significant digit first
-   * (`result-mark.ts`'s `BINARY`), which the TM view says beside its mark; the rxm and clif views take `on` alone.
+   * (`result-mark.ts`'s `BINARY`), which the TM view says beside its mark; the rxm, clif and llvm views take `on` alone.
    */
   setResult(on: boolean, littleEndian: boolean): void
 }
@@ -32,8 +31,8 @@ export type LinkedPane = {
  * Each linked leg's part in a link: its rows of the `Link`, its view, what a click on one of its rows does, the
  * construct its running frame belongs to, and its words on the status line. `rows` is given the pin too, `null` for a
  * running focus, which has none. `click.event` names the `PaneEvents` member its view calls with a row; `link` is that
- * row's gesture, a row that names no instruction being `null`. `emits` names what a construct can emit none of, and
- * `here` says the leg's running focus is on the pinned construct; `null` for a leg each never names.
+ * row's gesture, a row that names no instruction being `null`. `emits` names what a construct can emit none of,
+ * `null` for a leg that is never named so, and `here` says the leg's running focus is on the pinned construct.
  *
  * **THE ENTRIES' ORDER IS THE STATUS LINE'S CLAUSE ORDER** (`link-status.ts`'s `linkStatus`), so swapping two changes
  * what a user reads.
@@ -57,9 +56,9 @@ export const LINKED: {
       link(w: LinkWiring, row: number | null, clicked: Clicked): void
     }
     /** The construct the leg's running frame belongs to, `null` for a frame no construct owns. */
-    focusNode(frame: LegFrame[LegOf<K>], index: LinkIndex, slotKey: LegKey): number | null
+    focusNode(frame: LegFrame[K], index: LinkIndex, slotKey: LegKey): number | null
     emits: string | null
-    here: string | null
+    here: string
   }
 } = {
   rxm: {
@@ -154,15 +153,10 @@ export const LINKED: {
       event: 'linkInstr',
       link: (w, pc, clicked) => w.linkInstr(pc, 'llvm', clicked),
     },
-    /** The rxm leg's, whose frames the view draws. */
-    focusNode: (f) => f.source_node,
+    focusNode: instrFocusNode,
     /** NEVER NAMED: a construct has llvm lines exactly when it has rxm instructions, which rxm's clause says. */
     emits: null,
-    /**
-     * **RXM'S CLAUSE SPEAKS FOR THIS VIEW**: the view draws the rxm run, so its running focus is rxm's, and a clause of
-     * its own would say rxm's again; `link-status.ts` says rxm's while either focus is on the pin.
-     */
-    here: null,
+    here: 'the llvm run is here right now',
   },
 }
 
@@ -174,7 +168,7 @@ export function perLinkedLeg<T>(value: (leg: LinkedLeg) => T): Record<LinkedLeg,
   return Object.fromEntries(LINKED_LEGS.map((leg) => [leg, value(leg)])) as Record<LinkedLeg, T>
 }
 
-/** Whether a view of `kind` is one a link reaches through its rows. **ASKED OF THE KIND**, not of the leg it binds. */
+/** Whether a view of `kind` is one a link reaches through its rows. */
 export function isLinkedLeg(kind: ViewKind): kind is LinkedLeg {
   return kind in LINKED
 }

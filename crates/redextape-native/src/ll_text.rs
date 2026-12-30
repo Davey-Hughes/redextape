@@ -426,6 +426,10 @@ impl LowerSink for FnWriter<'_> {
         Ok(LlOperand::Const(n))
     }
 
+    fn int_constant(&mut self, v: i64) -> Result<LlOperand, LowerError> {
+        Ok(LlOperand::Int(v))
+    }
+
     fn bin(&mut self, op: BinOp, x: LlOperand, y: LlOperand) -> Result<LlOperand, LowerError> {
         Ok(match op {
             BinOp::Add => LlOperand::Value(self.call_intrinsic("sadd", Intrinsic::UaddSat, x, y)),
@@ -917,7 +921,7 @@ mod tests {
                 .iter()
                 .filter_map(|&operand| match operand {
                     LlOperand::Value(value) => Some(value),
-                    LlOperand::Param(_) | LlOperand::Const(_) => None,
+                    LlOperand::Param(_) | LlOperand::Const(_) | LlOperand::Int(_) => None,
                 })
                 .collect::<Vec<_>>()
         };

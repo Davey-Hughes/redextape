@@ -6,7 +6,7 @@ import { ASM_COPY } from '../../src/asm-view'
 import { INTENT_MS } from '../../src/clif-intent'
 import { DEBOUNCE_MS } from '../../src/compile'
 import { defaultAsmKey, type LegKey } from '../../src/flag-keys'
-import { ASM_ABSENT, type Listing, type McTarget, type RunReply } from '../../src/protocol'
+import { type Listing, type McTarget, type RunReply, STEPPER_ABSENT } from '../../src/protocol'
 import { decodeLink } from '../../src/share-link'
 import { acceptsLine } from '../../src/view-flags'
 import { kindLine } from '../../src/workspace'
@@ -107,7 +107,7 @@ const syntaxChoice = (syntax: 'att' | 'intel') =>
 async function anotherLegsResult(on: Listing | null): Promise<void> {
   const last = repliesOf(ear.heard, 'result').findLast(counted)
   if (last === undefined) throw new Error('precondition: no result counted an asm run')
-  const part = (of: Listing) => (of === on ? partOf(last.legs, 'asm') : ASM_ABSENT)
+  const part = (of: Listing) => (of === on ? partOf(last.legs, 'asm') : STEPPER_ABSENT)
   ear.inject({ ...last, legs: { ...last.legs, [AS_BUILT]: part('as-built'), [OPTIMIZED]: part('optimized') } })
   await frames()
 }
@@ -827,7 +827,7 @@ describe('the asm view’s target and listing', () => {
   )
 
   /**
-   * **THE PAGE WANTS FIVE RUNS AT MOST, SO EACH KEEPS A WHOLE HISTORY**, and a request says nothing of one: a run
+   * **THE VIEWS HERE WANT FIVE RUNS, SO EACH KEEPS A WHOLE HISTORY**, and a request says nothing of one: a run
    * chosen takes the place of the one its view is to leave, though an edit has both recorded.
    */
   it(

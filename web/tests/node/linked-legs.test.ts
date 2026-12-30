@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { AsmState } from '../../src/asm-view'
 import { DEFAULT_RXM_KEY, defaultTmKey } from '../../src/flag-keys'
+import { LEGS } from '../../src/legs'
 import type { Link, LinkIndex, Pin } from '../../src/link'
 import type { LinkWiring } from '../../src/link-wiring'
 import { isLinkedLeg, LINKED, LINKED_LEGS, perLinkedLeg } from '../../src/linked-legs'
-import { VIEW_KINDS } from '../../src/panes'
-import type { ClifState, RxmState, TmState } from '../../src/types'
+import type { ClifState, LlvmState, RxmState, TmState } from '../../src/types'
 
 const TM_KEY = defaultTmKey('unary', null)
 
@@ -15,7 +15,7 @@ describe('the linked legs', () => {
   })
 
   it('answers for each kind as the list does', () => {
-    expect(VIEW_KINDS.filter(isLinkedLeg)).toEqual(LINKED_LEGS)
+    expect(LEGS.filter(isLinkedLeg)).toEqual(LINKED_LEGS)
   })
 
   it('perLinkedLeg gives each linked kind its own entry, and λ none', () => {
@@ -100,14 +100,13 @@ describe('the construct a running frame belongs to', () => {
     nodeForInstr: (rxmKey: string, pc: number) => (rxmKey === 'rxm:0' && pc === 13 ? 7 : null),
   } as unknown as LinkIndex
 
-  it('is the rxm and TM frames’ own source node, and for the llvm view the rxm frame’s', () => {
+  it('is the rxm and TM frames’ own source node', () => {
     expect(LINKED.rxm.focusNode({ source_node: 5 } as RxmState, index, 'rxm:0')).toBe(5)
-    expect(LINKED.llvm.focusNode({ source_node: 5 } as RxmState, index, 'rxm:0')).toBe(5)
     expect(LINKED.tm.focusNode({ source_node: 6 } as TmState, index, TM_KEY)).toBe(6)
     expect(LINKED.tm.focusNode({ source_node: null } as TmState, index, TM_KEY)).toBeNull()
   })
 
-  it('is the owner of the rxm instruction a CLIF or asm frame was lowered from, and none for a frame lowered from none', () => {
+  it('is the owner of the rxm instruction a CLIF, asm or llvm frame was lowered from, and none for a frame lowered from none', () => {
     expect(LINKED.clif.focusNode({ pc: 13 } as ClifState, index, 'clif:0:none')).toBe(7)
     expect(LINKED.clif.focusNode({ pc: 13 } as ClifState, index, 'clif:1f:speed')).toBeNull()
     expect(LINKED.clif.focusNode({ pc: 4 } as ClifState, index, 'clif:0:none')).toBeNull()
@@ -116,6 +115,10 @@ describe('the construct a running frame belongs to', () => {
     expect(LINKED.asm.focusNode({ pc: 13 } as AsmState, index, 'asm:1f:speed:arm64')).toBeNull()
     expect(LINKED.asm.focusNode({ pc: 4 } as AsmState, index, 'asm:0:none:x86-64')).toBeNull()
     expect(LINKED.asm.focusNode({ pc: null } as AsmState, index, 'asm:0:none:x86-64')).toBeNull()
+    expect(LINKED.llvm.focusNode({ pc: 13 } as LlvmState, index, 'llvm:0')).toBe(7)
+    expect(LINKED.llvm.focusNode({ pc: 13 } as LlvmState, index, 'llvm:1f')).toBeNull()
+    expect(LINKED.llvm.focusNode({ pc: 4 } as LlvmState, index, 'llvm:0')).toBeNull()
+    expect(LINKED.llvm.focusNode({ pc: null } as LlvmState, index, 'llvm:0')).toBeNull()
   })
 })
 
@@ -129,8 +132,8 @@ describe('the llvm view’s part in a link', () => {
     expect(calls).toEqual([[4, 'llvm', clicked]])
   })
 
-  it('says no clause of its own: rxm’s speaks for it, and its lines are rxm’s instructions', () => {
-    expect(LINKED.llvm.here).toBeNull()
+  it('says where its own run is, and never that a construct emits none: its lines are rxm’s instructions', () => {
+    expect(LINKED.llvm.here).toBe('the llvm run is here right now')
     expect(LINKED.llvm.emits).toBeNull()
   })
 })

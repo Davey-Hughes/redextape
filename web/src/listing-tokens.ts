@@ -13,7 +13,7 @@ export function tokenClass(kind: Exclude<ListingTokenKind, 'plain'>): string {
 
 /**
  * The name of a row a run can be at, in the one element every view's marks are drawn on (`style.css`'s `.row-name`):
- * `pc9`, or a state's. An llvm block's label is a token of its line, so `llvm-pane.ts` gives that token the class.
+ * `pc9`, or a state's. An llvm row's name is a token of its line, so `llvm-pane.ts` gives that token the class.
  *
  * **`null` FOR `''`**, an instruction that belongs to no pc or a line below its state's first: an empty `.row-name`
  * would draw a sliver of ground, and take the forced-colours outline off its row. `append(null)` writes "null", so a

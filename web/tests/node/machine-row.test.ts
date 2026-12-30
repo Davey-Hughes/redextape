@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { arrangementFor } from '../../src/machine-row'
+import { arrangementFor, WORD_COLUMNS } from '../../src/machine-row'
 
 /**
  * The least widths of the values, call stack and heap the machine panels row design §5.1 gives each view, CLIF's values
  * as the squeezed values design widens them, in px under a 16px root, and the gap between two columns the after-the-try
- * design's G2 gives: CLIF is wide from 724px and medium from 480px, rxm from 880px and 584px.
+ * design's G2 gives: CLIF, llvm and asm are wide from 724px and medium from 480px, rxm from 880px and 584px.
  */
-const CLIF = [236, 236, 236] as const
+const [values, stack, heap] = WORD_COLUMNS
+const CLIF = [16 * values, 16 * stack, 16 * heap] as const
 const RXM = [288, 288, 288] as const
 const GAP = 8
 

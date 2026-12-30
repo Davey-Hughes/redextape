@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { History } from '../../src/history'
 import { advance, createPlayer, MAX_FRAME_MS, type Playable } from '../../src/player'
 import type { RecordEnd } from '../../src/protocol'
 import { SPEEDS } from '../../src/workspace'
@@ -201,6 +202,26 @@ describe('createPlayer', () => {
     l.frames = 5
     c.run(200)
     expect({ taken: l.taken, playing: l.playing, draws }).toEqual({ taken: 1, playing: true, draws: 1 })
+  })
+
+  /** The setup is steps 2 to 4 of the ring, and the play is given what one step of it is. */
+  it('steps by what the press gave it, a setup being one step, and holds at one half recorded', () => {
+    const c = clock()
+    const p = createPlayer({ speed: () => 10, draw: () => undefined, frame: c.frame })
+    const hist = new History<number>(1_000)
+    for (const step of [0, 1, 2, 3]) hist.push(step, 1)
+    const l = { playing: false, done: null, shown: true, hist }
+    p.toggle(l, () => hist.forward((step) => step < 2 || step > 4))
+    const steps: number[] = []
+    const next = (t: number): void => {
+      c.run(t)
+      steps.push(hist.currentStep)
+    }
+    for (const t of [0, 100, 200, 300]) next(t)
+    expect({ steps, playing: l.playing }).toEqual({ steps: [0, 1, 1, 1], playing: true })
+    for (const step of [4, 5, 6]) hist.push(step, 1)
+    for (const t of [400, 500, 600]) next(t)
+    expect(steps.slice(4)).toEqual([5, 6, 6])
   })
 
   /**

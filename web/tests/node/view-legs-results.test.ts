@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { LegKey } from '../../src/flag-keys'
+import { isStepperLeg } from '../../src/legs'
 import type { ResultEntry } from '../../src/readout'
 import { SETTLE_MS } from '../../src/view-legs'
 import {
@@ -8,6 +9,8 @@ import {
   CLIF_2,
   CLIF_SPEED,
   fakeTimers,
+  LLVM,
+  LLVM_2,
   lineOf,
   type Page,
   page,
@@ -64,6 +67,22 @@ describe('the results line over a switch', () => {
     p.listing(CLIF_SPEED, 'the stepper threw')
     p.result({ [CLIF_SPEED]: null })
     expect(p.entries()).toEqual([])
+  })
+
+  /** Its llvm run counted, then a switch to one whose stepper throws: nothing would count that one. */
+  it('has no entry for an llvm run on screen that cannot be stepped', () => {
+    const p = page([['a', 'llvm', LLVM]])
+    p.run()
+    p.result({ [LLVM]: 211 })
+    expect(
+      p.line().map((entry) => entry.key),
+      'precondition',
+    ).toEqual([LLVM])
+    p.choose('a', LLVM_2)
+    p.settle(LLVM_2)
+    p.listing(LLVM_2, 'the stepper threw')
+    p.result({ [LLVM_2]: null })
+    expect(p.line()).toEqual([])
   })
 
   it('takes nothing from the program before', () => {
@@ -263,14 +282,22 @@ describe('the results line over a switch', () => {
   })
 
   it('has the entries of its own two wants only where no view wants a run of that kind', () => {
-    const p = page([['a', 'llvm', RXM_2]], [RXM, TM_UNARY])
+    const p = page(
+      [
+        ['a', 'rxm', RXM_2],
+        ['b', 'llvm', LLVM],
+      ],
+      [RXM, TM_UNARY],
+    )
     p.run()
-    p.result({ [RXM]: 84, [RXM_2]: 57, [TM_UNARY]: 2870 })
+    p.result({ [RXM]: 84, [RXM_2]: 57, [TM_UNARY]: 2870, [LLVM]: 211 })
+    expect(p.line().map((entry) => entry.key)).toEqual([RXM_2, TM_UNARY, LLVM])
+    p.close('a')
     expect(
       p.line().map((entry) => entry.key),
-      'an llvm view is one of an rxm run',
-    ).toEqual([RXM_2, TM_UNARY])
-    p.close('a')
+      'an llvm view is none of an rxm run',
+    ).toEqual([RXM, TM_UNARY, LLVM])
+    p.close('b')
     expect(p.line().map((entry) => entry.key)).toEqual([RXM, TM_UNARY])
   })
 
@@ -316,7 +343,7 @@ describe('the results line over a switch', () => {
   })
 
   it('keeps every entry till the result where a view changes its kind while a compile is awaited', () => {
-    const KEY = { rxm: RXM, llvm: RXM, tm: TM_UNARY, clif: CLIF, asm: X86 } as const
+    const KEY = { rxm: RXM, llvm: LLVM, tm: TM_UNARY, clif: CLIF, asm: X86 } as const
     const KINDS = Object.keys(KEY) as (keyof typeof KEY)[]
     const wrong = KINDS.flatMap((from) => KINDS.map((to) => [from, to] as const)).filter(([from, to]) => {
       const p = page([['a', from, KEY[from]]], [RXM, TM_UNARY])
@@ -333,14 +360,14 @@ describe('the results line over a switch', () => {
       for (const key of new Set([RXM, TM_UNARY, KEY[to]])) p.whole(key)
       seen.push(p.entries())
       p.result({ [RXM]: 84, [TM_UNARY]: 2870, [KEY[to]]: 57 })
-      expect(p.entries(), `the new results, ${from} to ${to}`).toHaveLength(to === 'clif' || to === 'asm' ? 3 : 2)
+      expect(p.entries(), `the new results, ${from} to ${to}`).toHaveLength(isStepperLeg(to) ? 3 : 2)
       return seen.some((entries) => JSON.stringify(entries) !== JSON.stringify(before))
     })
     expect(wrong).toEqual([])
   })
 
   describe('through any three kinds of one view while a compile is awaited', () => {
-    const KEY = { rxm: RXM, llvm: RXM_2, tm: TM_UNARY, clif: CLIF, asm: X86 } as const
+    const KEY = { rxm: RXM, llvm: LLVM, tm: TM_UNARY, clif: CLIF, asm: X86 } as const
     const KINDS = Object.keys(KEY) as (keyof typeof KEY)[]
     /** The ways one view beside a clif one can go where `check` does not hold after a change of kind. */
     const wrong = (check: (p: ReturnType<typeof page>, first: readonly ResultEntry[], counted: LegKey[]) => boolean) =>

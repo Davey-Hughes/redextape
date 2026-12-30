@@ -2,15 +2,14 @@ import type { EditorView } from '@codemirror/view'
 import type { AsmPane } from './asm-pane'
 import type { AsmCompiled } from './asm-view'
 import type { ClifPane } from './clif-pane'
-import { asmTargetOfKey, DEFAULT_RXM_KEY, type LegKey, legOfKey, rxmKeyOf } from './flag-keys'
+import { asmTargetOfKey, type LegKey, legOfKey, rxmKeyOf } from './flag-keys'
 import { type HeadOf, headsOf } from './head-report'
 import { setDecline, setLink } from './highlight'
 import type { LambdaTrees } from './lambda-trees'
-import { unhandled } from './legs'
+import { isStepperLeg, unhandled } from './legs'
 import { LinkIndex } from './link'
 import type { LinkWiring } from './link-wiring'
 import type { LlvmPane } from './llvm-pane'
-import type { LlvmShown } from './llvm-view'
 import type { PaneCollection } from './panes'
 import type {
   ClifCompiled,
@@ -20,33 +19,44 @@ import type {
   LegFrame,
   LegProgram,
   LegResult,
+  LlvmCompiled,
   McTarget,
   RecordEnd,
   RunReply,
+  StepperLeg,
 } from './protocol'
 import { asmListingOnly, LEG_FRAME_BYTES } from './protocol'
 import { type ProgramResult, withKeptParts } from './readout'
 import { withoutPart } from './results'
 import type { RxmPane } from './rxm-pane'
 import { seedRxm } from './rxm-seed'
-import { clearLegHold, emptyRing, isLegHeld, type LegState, type PaneView, resetLegs, type Session } from './sessions'
+import {
+  clearLegHold,
+  emptyRing,
+  isLegHeld,
+  type LegAvailability,
+  type LegState,
+  type PaneView,
+  resetLegs,
+  type Session,
+} from './sessions'
 import type { TmPane } from './tm-pane'
 import { seedTm } from './tm-seed'
 import type { ViewLegs } from './view-legs'
 
 /**
  * Views `draw()` seeds from the session, and removes, when it next draws them on the page: those a compile reached
- * while they were off the page, which `storeAndSetProgram` and, for every TM view, `setLegPrograms` add, every CLIF
- * view when a CLIF listing lands, and every view on a run when its `leg-ready` does. Over every program leg's views, so
- * a view is put in without a cast and seeded because it is in the set, whatever its leg.
+ * while they were off the page, which `storeAndSetProgram` and, for every TM view, `setLegPrograms` add, every view of
+ * a stepper leg when its listing lands, and every view on a run when its `leg-ready` does. Over every program leg's
+ * views, so a view is put in without a cast and seeded because it is in the set, whatever its leg.
  */
 export type UnseenViews = WeakSet<PaneView<LegFrame[keyof LegProgram]>>
 
 /**
  * What a leg's newest frame gives way to when its recording ends at a full stack, heap or frames cap: the newest with
- * nothing next. **THE CAP REFUSED THE INSTRUCTION AT THE FRAME'S `pc` (rxm), `at` (clif) OR `followRow` (asm) AND
- * COUNTED NO STEP**, so the newest frame still names it as about to run, and no step will run it. Every other field is
- * the last step's own, an rxm `wrote` among them. **HERE, NOT IN THE CURSOR**: core's `RxmState::next` names the
+ * nothing next. **THE CAP REFUSED THE INSTRUCTION AT THE FRAME'S `pc` (rxm), `at` (clif, llvm) OR `followRow` (asm)
+ * AND COUNTED NO STEP**, so the newest frame still names it as about to run, and no step will run it. Every other field
+ * is the last step's own, an rxm `wrote` among them. **HERE, NOT IN THE CURSOR**: core's `RxmState::next` names the
  * refused instruction on purpose, as where the run stands, an asm leg posts no frame after the refusal, and here the
  * coverage gate sees it, which it cannot in the worker. A step cap keeps its `next`, since a continue runs that
  * instruction. So every listing marks what runs next from its frame's `next` alone, whatever its controls show.
@@ -55,6 +65,7 @@ const AT_A_FULL_CAP: { readonly [K in Leg]?: (newest: LegFrame[K]) => LegFrame[K
   rxm: (newest) => ({ ...newest, next: null }),
   clif: (newest) => ({ ...newest, next: null }),
   asm: (newest) => ({ ...newest, next: null }),
+  llvm: (newest) => ({ ...newest, next: null }),
 }
 
 /** `AT_A_FULL_CAP`'s frame for `leg`'s `newest` when `done` is a full cap's end, else `undefined`. */
@@ -133,17 +144,8 @@ export function createReplies(deps: {
     loaded(target: McTarget, state: ClifLoad, error: string | null): void
     wanted?: () => ReadonlySet<LegKey>
   }
-  /**
-   * The program's LLVM IR (`llvm-ir.ts`'s `LlvmIr`): each `compiled`'s generation and whether its rxm leg can run, or 0
-   * for a program that no longer compiles, where the worker's `pkg-llvm` load stands, and each `llvm` answer, which the
-   * llvm views of its own run are told, or the module they hold until one comes. Optional, for `clif`'s reason.
-   */
-  llvm?: {
-    compiled(gen: number, rxmRuns: ReadonlyMap<LegKey, boolean>): void
-    loaded(state: 'loading' | 'ready' | 'failed'): void
-    answered(reply: Extract<RunReply, { kind: 'llvm' }>): void
-    shown(rxmKey: LegKey): LlvmShown
-  }
+  /** Takes where the `pkg-llvm` load stands from each `llvm-load`. Optional, for `clif`'s reason. */
+  llvm?: { loaded(state: 'loading' | 'ready' | 'failed'): void }
   /**
    * The program's head reporter's `now` (`head-report.ts`), which a chunk calls when it moves the oldest step a leg
    * keeps or belongs to a run: the worker forgets the λ checkpoints below that step and paces a run to the head, and a
@@ -173,22 +175,6 @@ export function createReplies(deps: {
   } = deps
 
   /**
-   * Tell every llvm view on the page, or `key`'s alone, what the store now shows for its slot's `rxmKey`, or nothing;
-   * one off the page goes in `unseen`, and `draw()`'s seed tells it, as `storeAndSetProgram` leaves a view off the
-   * page. **A MODULE IS TOLD TO ITS OWN RUN'S VIEWS ALONE**: told again that it has none, a view drops its pin.
-   */
-  const tellLlvm = (key?: LegKey): void => {
-    if (llvm === undefined) return
-    for (const p of panes.of('llvm')) {
-      const rxmKey = p.slot.rxmKey ?? DEFAULT_RXM_KEY
-      if (key !== undefined && rxmKey !== key) continue
-      const answer = llvm.shown(rxmKey)
-      if (p.host.isConnected) (p.pane as LlvmPane).setAnswer(answer)
-      else unseen.add(p.pane)
-    }
-  }
-
-  /**
    * Store `compiled` under `key` and hand `tell` every `leg` view on the page binding `key`; one off it goes in
    * `unseen` instead, and `draw()` seeds it from the session when it is shown. **THE STORE AND THE FAN-OUT ARE ONE
    * CALL** because `draw()` seeds a view shown later from the session, so a program stored apart from the fan-out could
@@ -212,15 +198,13 @@ export function createReplies(deps: {
         unseen.add(p.pane)
         continue
       }
-      // A VIEW OF A LEG'S OWN KIND, WHOSE FRAMES ARE THAT LEG'S: `of` finds views by kind, and `LegOf` of a leg
-      // is the leg, which `tsc` cannot follow through a generic `K`.
-      tell(p.pane as PaneView<LegFrame[K]>)
+      tell(p.pane)
     }
   }
 
   /**
    * What a view on the page hears when a compile gives or clears the program: `seedTm` and `seedRxm` tell
-   * the machine views, and a CLIF view takes its listing.
+   * the machine views, and a stepper leg's view takes its listing.
    */
   const TELL: {
     readonly [K in keyof LegProgram]: (compiled: LegProgram[K] | null) => (pane: PaneView<LegFrame[K]>) => void
@@ -230,6 +214,7 @@ export function createReplies(deps: {
     // `null` FROM A COMPILE, WHICH CARRIES NO CLIF: a `clif-listing` leaves its views to `draw()`'s seed.
     clif: (compiled) => (pane) => (pane as ClifPane).setProgram(compiled),
     asm: (compiled) => (pane) => (pane as AsmPane).setProgram(compiled),
+    llvm: (compiled) => (pane) => (pane as LlvmPane).setProgram(compiled),
   }
 
   /** Store the `key` program and tell its views on the page, as `TELL` says: a compile's, or `null`. */
@@ -344,27 +329,27 @@ export function createReplies(deps: {
     else flushDraw()
   }
 
-  /**
-   * `compiled` as the CLIF program under `key`, which sets the leg's status, as `compiled` sets every leg's: a run that
-   * carried no listing left the leg unavailable, which would hold every step control of a view shown since off, and a
-   * program with no CLIF gives the leg its reason. **EVERY CLIF VIEW IS LEFT TO `draw()`'S SEED, NOT TOLD HERE**: a
-   * listing lands without a compile, so a pin can stand when it does, and the seed gives the pin back after the view's
-   * render, as for a view shown after compiles it missed. Told here, the view's `setProgram` would drop the pin's marks
-   * with nothing to restore them.
-   */
-  const showClif = (key: LegKey, compiled: ClifCompiled): void => {
-    session.leg<'clif'>(key).status =
-      'listing' in compiled ? { available: true, reason: '' } : { available: false, reason: compiled.error }
-    storeAndSetProgram('clif', key, compiled, (pane) => unseen.add(pane))
-  }
-
-  /** `showClif` for the asm program, whose views are left to the seed for the same reason. */
-  const showAsm = (key: LegKey, compiled: AsmCompiled): void => {
-    session.leg<'asm'>(key).status =
+  /** What a stepper leg's program says of the leg: that it steps, or why it does not. */
+  const STEPPER_STATUS: { readonly [K in StepperLeg]: (compiled: LegProgram[K]) => LegAvailability } = {
+    clif: (compiled) => ({ available: !('error' in compiled), reason: 'error' in compiled ? compiled.error : '' }),
+    asm: (compiled) =>
       compiled.kind === 'listing'
         ? { available: compiled.executable, reason: '' }
-        : { available: false, reason: compiled.error }
-    storeAndSetProgram('asm', key, compiled, (pane) => unseen.add(pane))
+        : { available: false, reason: compiled.error },
+    llvm: (compiled) => ({ available: !('error' in compiled), reason: 'error' in compiled ? compiled.error : '' }),
+  }
+
+  /**
+   * `compiled` as stepper leg `leg`'s program under `key`, which sets the leg's status, as `compiled` sets every leg's:
+   * a run that carried no listing left the leg unavailable, which would hold every step control of a view shown since
+   * off, and a program with none gives the leg its reason. **EVERY VIEW OF THE LEG IS LEFT TO `draw()`'S SEED, NOT TOLD
+   * HERE**: a listing lands without a compile, so a pin can stand when it does, and the seed gives the pin back after
+   * the view's render, as for a view shown after compiles it missed. Told here, the view's `setProgram` would drop the
+   * pin's marks with nothing to restore them.
+   */
+  const showStepper = <K extends StepperLeg>(leg: K, key: LegKey, compiled: LegProgram[K]): void => {
+    session.leg(key).status = STEPPER_STATUS[leg](compiled)
+    storeAndSetProgram(leg, key, compiled, (pane) => unseen.add(pane))
   }
 
   const dropHeld = (leg: LegState<unknown>): void => {
@@ -375,11 +360,11 @@ export function createReplies(deps: {
   }
 
   /**
-   * End `⏭`'s run, the ring's following and `⏵` on a leg whose stepper is gone: the CLIF stepper threw or could not be
-   * built, the asm one threw or its listing cannot run, or the machine code package failed to load. **ALL THREE AT
-   * ONCE, IN THE REPLY THAT SAYS SO**, since no `done` follows it. A leg left running would hold up a link's next
-   * position. A leg left playing would keep the player waking on every frame and report a playing head to the worker,
-   * and a listing chosen next would play with no press, since play goes with the view (`view-legs.ts`).
+   * End `⏭`'s run, the ring's following and `⏵` on a leg whose stepper is gone: the CLIF or llvm stepper threw or
+   * could not be built, the asm one threw or its listing cannot run, or the machine code package failed to load. **ALL
+   * THREE AT ONCE, IN THE REPLY THAT SAYS SO**, since no `done` follows it. A leg left running would hold up a link's
+   * next position. A leg left playing would keep the player waking on every frame and report a playing head to the
+   * worker, and a listing chosen next would play with no press, since play goes with the view (`view-legs.ts`).
    */
   const stepperDropped = (leg: LegState<unknown>): void => {
     leg.running = false
@@ -393,36 +378,54 @@ export function createReplies(deps: {
     if (r !== null) setProgram(withoutPart(r, key))
   }
 
-  const popHeld = <C>(
-    key: LegKey,
-    gen: number,
-    epoch: number,
-    hold: { landing?: { readonly gen: number; readonly epoch: number; readonly compiled: C } } | undefined,
-    clear: () => void,
-    show: (key: LegKey, compiled: C) => void,
-  ): boolean => {
-    const landing = hold?.landing
-    if (landing === undefined || landing.gen !== gen || landing.epoch !== epoch) return false
+  /** The first chunk of `epoch` on a held leg: show what landed for it, and say whether anything had. */
+  const takeHeld = (kind: Leg, key: LegKey, gen: number, epoch: number): boolean => {
     const leg = session.leg(key)
+    const landing = leg.hold?.landing
+    if (!isStepperLeg(kind) || landing === undefined || landing.gen !== gen || landing.epoch !== epoch) return false
     if (leg.gen !== gen) leg.playing = false
     emptyRing(leg)
     leg.done = null
-    clear()
-    show(key, landing.compiled)
+    clearLegHold(leg)
+    showStepper(kind, key, landing.compiled)
     return true
   }
 
-  /** The first chunk of `epoch` on the held CLIF or asm leg: show what landed for it. */
-  const takeHeld = (legKind: Leg, key: LegKey, gen: number, epoch: number): boolean => {
-    if (legKind === 'clif') {
-      const leg = session.leg<'clif'>(key)
-      return popHeld(key, gen, epoch, leg.clifHold, () => delete leg.clifHold, showClif)
+  /**
+   * `compiled` as what `reply` says of its leg `kind`, `steps` saying whether the leg has a stepper.
+   *
+   * **A LISTING FOR A HELD RING WAITS FOR ITS FIRST FRAMES** (`LegHold.landing`), and the ring keeps the frames of the
+   * listing it replaces on the page until they come. One with no stepper has no frames to wait for, and empties the
+   * ring.
+   *
+   * **A LEG TOLD WHY IT HAS NO LISTING HAS NO STEPPER**, and a stepper dropped for what it threw as a `[continue]` or a
+   * rewind began is followed by no `result` to say so: the readout would keep its rows beside the view's reason.
+   */
+  const landListing = <K extends StepperLeg>(
+    kind: K,
+    reply: Extract<RunReply, { kind: 'clif-listing' | 'asm-listing' | 'llvm-listing' }>,
+    compiled: LegProgram[K],
+    steps: boolean,
+  ): void => {
+    const { key, gen, epoch, rxmOwner } = reply
+    if (!session.legs.has(key)) return
+    const leg = session.leg(key)
+    // IT ANSWERS A REQUEST A NEWER ONE REPLACED, and the page emptied the leg, or held it, for the newer one as it
+    // posted it.
+    if (epoch !== leg.epoch) return
+    const rxmKey = rxmKeyOf(key)
+    if (rxmOwner !== undefined && rxmKey !== null) linkWiring.index?.setRxmOwner(rxmKey, rxmOwner)
+    if (steps && leg.hold !== undefined) {
+      leg.hold.landing = { gen, epoch, compiled }
+      return
     }
-    if (legKind === 'asm') {
-      const leg = session.leg<'asm'>(key)
-      return popHeld(key, gen, epoch, leg.asmHold, () => delete leg.asmHold, showAsm)
+    if (leg.hold !== undefined || (kind === 'asm' && !steps)) dropHeld(leg)
+    showStepper(kind, key, compiled)
+    if (!steps) {
+      stepperDropped(leg)
+      dropPart(key)
     }
-    return false
+    draw()
   }
 
   /** `leg`'s step-0 frame from a build or `leg-ready` reply into its ring, sized as `pushFrames` sizes a chunk's. */
@@ -458,8 +461,6 @@ export function createReplies(deps: {
         // NOTHING TO SHOW, AND THE SESSION IS LEFT HOLDING NOTHING EITHER — one call, so a view shown
         // later, which `draw()` seeds from the session, reads what the views on the page were just told.
         setLegPrograms(null)
-        llvm?.compiled(0, new Map())
-        tellLlvm()
         linkWiring.setIndex(null)
         view().dispatch({ effects: [setDecline.of(null), setLink.of(null)] })
         // `draw()` calls `drawLink()` itself, after its render loop and before its readout pass.
@@ -467,8 +468,10 @@ export function createReplies(deps: {
         return
       case 'compiled': {
         const hold = recompileHoldLegs(session, reply.statuses, asm?.wanted?.().size !== 0)
-        resetLegs(legs, new Map(Object.entries(reply.statuses)), '', hold)
-        // TM AND RXM ALONE: compile runs their machines, and the reset left λ's and clif's `null`.
+        // THOSE ON SCREEN: a view another arrangement keeps has no say in where the head of one on screen rests.
+        const slots = panes.all().flatMap((p) => (p.host.isConnected ? [p.slot] : []))
+        resetLegs(legs, new Map(Object.entries(reply.statuses)), '', hold, slots)
+        // TM AND RXM ALONE: compile runs their machines, and the reset left λ's and the stepper legs' `null`.
         for (const [key, l] of legs) {
           const kind = legOfKey(key)
           const status = reply.statuses[key]
@@ -485,21 +488,6 @@ export function createReplies(deps: {
         if (reply.lambdaTree !== null) trees.seed(reply.gen, reply.lambdaTree)
         // THE ONE REPLY THAT CARRIES EVERY MACHINE, RETAINED AS IT IS FANNED OUT.
         setLegPrograms(reply, hold)
-        // THE OLD PROGRAM'S MODULE IS HELD, UNMARKED, if the new program's rxm leg can run, for whose module it waits.
-        const rxmRuns = new Map<LegKey, boolean>()
-        for (const [key, status] of Object.entries(reply.statuses)) {
-          if (legOfKey(key) === 'rxm') rxmRuns.set(key, status.available)
-        }
-        // Standalone llvm panes have no entry in `reply.statuses`; hold them until `answerLlvm` replies.
-        for (const p of panes.of('llvm')) {
-          const rxmKey = p.slot.rxmKey ?? DEFAULT_RXM_KEY
-          if (!rxmRuns.has(rxmKey)) rxmRuns.set(rxmKey, true)
-        }
-        for (const key of legs.keys()) {
-          if (legOfKey(key) === 'rxm' && !rxmRuns.has(key)) rxmRuns.set(key, false)
-        }
-        llvm?.compiled(reply.gen, rxmRuns)
-        tellLlvm()
         linkWiring.setIndex(reply.linkIndex === null ? null : new LinkIndex(reply.linkIndex))
         // `setLink.of(null)` HERE TOO, NOT ONLY `setDecline`. `linkMark` clears its own decoration when
         // the text is edited, which covers the ordinary typing path — but a program put in over the same text at other
@@ -523,10 +511,8 @@ export function createReplies(deps: {
         leg.total = reply.status.total_steps
         leg.totalCapped = reply.capped
         if (reply.first !== null) seedFirst(reply.key, reply.first, reply.gen)
-        // LEFT TO `draw()`'S SEED, for `showClif`'s reason: a view put back can be on the run before it answers. An
-        // llvm view, whose rows are its rxm run's, had none to mark for a pin until this owner column.
+        // LEFT TO `draw()`'S SEED, for `showStepper`'s reason: a view put back can be on the run before it answers.
         storeAndSetProgram(reply.leg, reply.key, reply.program, (pane) => unseen.add(pane))
-        for (const p of panes.of('llvm')) if (p.slot.rxmKey === reply.key) unseen.add(p.pane)
         if (reply.leg === 'rxm') linkWiring.index?.setRxmOwner(reply.key, reply.owner)
         else linkWiring.index?.setTmOwner(reply.key, reply.owner)
         draw()
@@ -540,10 +526,9 @@ export function createReplies(deps: {
         const parts: Record<LegKey, LegResult[Leg]> = {}
         for (const [key, part] of Object.entries(reply.legs)) {
           if (!legs.has(key)) continue
-          const kind = legOfKey(key)
           // **NO LISTING, NO STEPPER THE PAGE KNOWS OF**: the view closed after the worker posted this part, whose rows
           // would then stand until a later `result`, which need not come.
-          if ((kind === 'clif' || kind === 'asm') && session.programOf(key) === null) continue
+          if (isStepperLeg(legOfKey(key)) && session.programOf(key) === null) continue
           parts[key] = part
         }
         const rxmCompiled: Record<LegKey, number | null> = {}
@@ -569,8 +554,6 @@ export function createReplies(deps: {
         resetLegs(legs, new Map(), 'not compiled')
         // NOTHING TO SHOW AND NOTHING RETAINED, same as the `no-session` arm above.
         setLegPrograms(null)
-        llvm?.compiled(0, new Map())
-        tellLlvm()
         linkWiring.setIndex(null)
         view().dispatch({ effects: [setDecline.of(null), setLink.of(null)] })
         setProgram({ kind: 'error', error: new Error(reply.message) })
@@ -585,43 +568,17 @@ export function createReplies(deps: {
         llvm?.loaded(reply.state)
         draw()
         return
-      // ANOTHER GENERATION'S NEVER GETS HERE (`SessionClient` drops it), so an answer is the program's as it now stands.
-      case 'llvm':
-        if (!legs.has(reply.key)) return
-        if (reply.rxmOwner !== undefined) linkWiring.index?.setRxmOwner(reply.key, reply.rxmOwner)
-        llvm?.answered(reply)
-        tellLlvm(reply.key)
-        draw()
-        return
-      // ANOTHER GENERATION'S NEVER GETS HERE (`SessionClient` drops it). ONE OF ANOTHER EPOCH IS DROPPED: it answers a
-      // request a newer one replaced, and the page emptied the leg, or held it, for the newer one as it posted it.
+      // ANOTHER GENERATION'S LISTING NEVER GETS HERE (`SessionClient` drops it).
       case 'clif-listing': {
-        if (!legs.has(reply.key)) return
-        const leg = session.leg<'clif'>(reply.key)
-        if (reply.epoch !== leg.epoch) return
-        if (reply.rxmOwner !== undefined) {
-          const rxmKey = rxmKeyOf(reply.key)
-          if (rxmKey !== null) linkWiring.index?.setRxmOwner(rxmKey, reply.rxmOwner)
-        }
         const compiled: ClifCompiled =
           reply.listing === null ? { error: reply.error } : { listing: reply.listing, level: reply.level }
-        // **A LISTING FOR A HELD RING WAITS FOR ITS FIRST FRAMES** (`ClifHold.landing`), and the ring keeps the frames
-        // of the listing it replaces on the page until they come. A reason has no frames to wait for, and empties the
-        // ring.
-        if (reply.listing !== null && leg.clifHold !== undefined) {
-          leg.clifHold.landing = { gen: reply.gen, epoch: reply.epoch, compiled }
-          return
-        }
-        if (leg.clifHold !== undefined) dropHeld(leg)
-        showClif(reply.key, compiled)
-        // **A LEG TOLD WHY IT HAS NO LISTING HAS NO STEPPER**, and a stepper dropped for what it threw as a
-        // `[continue]` or a rewind began is followed by no `result` to say so: the readout would keep its rows beside
-        // the view's reason.
-        if (reply.listing === null) {
-          stepperDropped(leg)
-          dropPart(reply.key)
-        }
-        draw()
+        landListing('clif', reply, compiled, reply.listing !== null)
+        return
+      }
+      case 'llvm-listing': {
+        const compiled: LlvmCompiled =
+          reply.program === null ? { error: reply.error, trapped: reply.trapped } : { program: reply.program }
+        landListing('llvm', reply, compiled, reply.program !== null)
         return
       }
       case 'asm-load': {
@@ -633,7 +590,7 @@ export function createReplies(deps: {
             if (asmTargetOfKey(key) !== reply.target || (wanted.size > 0 && !wanted.has(key))) continue
             const leg = session.leg<'asm'>(key)
             // So that the Retry notice replaces what the target's views show, and the readout drops its rows.
-            if (leg.asmHold !== undefined || session.programOf<'asm'>(key) !== null) {
+            if (leg.hold !== undefined || session.programOf<'asm'>(key) !== null) {
               dropHeld(leg)
               stepperDropped(leg)
               if (leg.status.available) leg.status = { available: false, reason: '' }
@@ -647,28 +604,11 @@ export function createReplies(deps: {
         return
       }
       case 'asm-listing': {
-        if (!legs.has(reply.key)) return
-        const leg = session.leg<'asm'>(reply.key)
-        if (reply.epoch !== leg.epoch) return
-        if (reply.rxmOwner !== undefined) {
-          const rxmKey = rxmKeyOf(reply.key)
-          if (rxmKey !== null) linkWiring.index?.setRxmOwner(rxmKey, reply.rxmOwner)
-        }
         const compiled: AsmCompiled =
           reply.listing === null
             ? { kind: 'error', error: reply.error, config: reply.config }
             : { kind: 'listing', listing: reply.listing, config: reply.config, executable: reply.executable }
-        if (reply.executable && leg.asmHold !== undefined) {
-          leg.asmHold.landing = { gen: reply.gen, epoch: reply.epoch, compiled }
-          return
-        }
-        if (leg.asmHold !== undefined || !reply.executable) dropHeld(leg)
-        showAsm(reply.key, compiled)
-        if (!reply.executable) {
-          stepperDropped(leg)
-          dropPart(reply.key)
-        }
-        draw()
+        landListing('asm', reply, compiled, reply.executable)
         return
       }
       default:
@@ -679,7 +619,7 @@ export function createReplies(deps: {
 }
 
 /**
- * The CLIF and asm legs that keep what they show across the recompile `statuses` came with: those with frames of a run
+ * The stepper legs that keep what they show across the recompile `statuses` came with: those with frames of a run
  * the new program has too, and an arm64 listing, which has none, while an asm view is there to show it. **EACH BY ITS
  * OWN STATUS**: `compiled` has one for the rxm key behind a leg only where an rxm view wants the same flags.
  */
@@ -693,9 +633,9 @@ function recompileHoldLegs(
     const kind = legOfKey(key)
     const status = statuses[key]
     if (status === undefined) continue
-    if (kind === 'clif') {
-      const program = session.programOf<'clif'>(key)
-      if (status.available && program !== null && 'listing' in program && leg.hist.length > 0) hold.add(key)
+    if (kind === 'clif' || kind === 'llvm') {
+      const program = session.programOf<typeof kind>(key)
+      if (status.available && program !== null && !('error' in program) && leg.hist.length > 0) hold.add(key)
     }
     if (kind === 'asm') {
       const program = session.programOf<'asm'>(key)

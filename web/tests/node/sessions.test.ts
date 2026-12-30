@@ -2,7 +2,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AsmState } from '../../src/asm-view'
 import { DEFAULT_ASM_CONFIG } from '../../src/asm-view'
 import type { ControlState } from '../../src/controls'
-import { DEFAULT_RXM_KEY, defaultAsmKey, defaultClifKey, defaultTmKey, LAMBDA_KEY } from '../../src/flag-keys'
+import {
+  DEFAULT_LLVM_KEY,
+  DEFAULT_RXM_KEY,
+  defaultAsmKey,
+  defaultClifKey,
+  defaultTmKey,
+  LAMBDA_KEY,
+} from '../../src/flag-keys'
 import { LEGS } from '../../src/legs'
 import type { Clicked } from '../../src/link'
 import type { LinkWiring } from '../../src/link-wiring'
@@ -21,10 +28,11 @@ import {
   startRun,
 } from '../../src/sessions'
 import { createTransport } from '../../src/transport'
-import type { ClifState, LambdaState, RxmState, TmState } from '../../src/types'
+import type { ClifState, LambdaState, LlvmState, RxmState, TmState } from '../../src/types'
 import { FACT_95 } from './clif-frames'
 import { clock } from './frame-clock'
 import { legState } from './leg-fixture'
+import { llvmFrame } from './llvm-frames'
 import { frameOf } from './rxm-fixtures'
 import { fakeClient, fakePort, lambdaFrame, noRepaint, noSessionReply, paint } from './session-fixtures'
 import { tmFrame } from './tm-machines'
@@ -92,7 +100,7 @@ describe('PaneSlot', () => {
   it('renders a λ slot and a TM slot of the session into two panes at the same time', () => {
     const s = session({ lambda: ['(λx. x) 1'], tm: [3] })
     const lambda = new PaneSlot('lambda')
-    const tm = new PaneSlot('tm', 'tm', TM_KEY)
+    const tm = new PaneSlot('tm', TM_KEY)
     const paneL = recorder<LambdaState>()
     const paneT = recorder<TmState>()
 
@@ -103,28 +111,25 @@ describe('PaneSlot', () => {
     expect(paneT.frames.at(-1)).toEqual(tmFrame(3, 0, '_'))
   })
 
-  /** **ONE LEG, TWO KINDS.** An llvm view draws the rxm leg, so its slot resolves that leg and keeps its own kind. */
-  it('resolves the rxm leg for an llvm slot and keeps the llvm kind', () => {
+  it('resolves a leg of its own for an llvm slot, over the rxm run it is built from', () => {
     const s = session({ rxm: [4] })
-    const llvm = new PaneSlot('rxm', 'llvm')
-    expect([llvm.leg, llvm.kind]).toEqual(['rxm', 'llvm'])
-    expect(llvm.resolve(s)).toBe(s.leg(DEFAULT_RXM_KEY))
+    const llvm = new PaneSlot('llvm')
+    expect([llvm.key, llvm.rxmKey]).toEqual([DEFAULT_LLVM_KEY, DEFAULT_RXM_KEY])
+    expect(llvm.resolve(s)).toBe(s.leg(DEFAULT_LLVM_KEY))
+    expect(llvm.resolve(s)).not.toBe(s.leg(DEFAULT_RXM_KEY))
   })
 
   it('pane_slots_share_a_leg_for_equal_keys_and_separate_for_distinct_keys', () => {
     const s = session()
-    const rxmA = new PaneSlot('rxm', 'rxm', 'rxm:0')
-    const rxmB = new PaneSlot('rxm', 'rxm', 'rxm:0')
-    const rxmOpt = new PaneSlot('rxm', 'rxm', 'rxm:1f')
-    const llvmOpt = new PaneSlot('rxm', 'llvm', 'rxm:1f')
+    const rxmA = new PaneSlot('rxm', 'rxm:0')
+    const rxmB = new PaneSlot('rxm', 'rxm:0')
+    const rxmOpt = new PaneSlot('rxm', 'rxm:1f')
 
     expect(rxmA.key).toBe('rxm:0')
     expect(rxmA.rxmKey).toBe('rxm:0')
     expect(rxmA.resolve(s)).toBe(rxmB.resolve(s))
     expect(rxmOpt.resolve(s)).not.toBe(rxmA.resolve(s))
-    expect(llvmOpt.resolve(s)).toBe(rxmOpt.resolve(s))
-    expect(llvmOpt.key).toBe('rxm:1f')
-    expect(llvmOpt.rxmKey).toBe('rxm:1f')
+    expect(rxmOpt.rxmKey).toBe('rxm:1f')
   })
 
   // `controlState`'s output is the slot's job (so this test and the app share one implementation), so
@@ -132,7 +137,7 @@ describe('PaneSlot', () => {
   it('drives the control strip from the leg it resolved, not from a shared head', () => {
     const s = session({ lambda: ['a', 'b', 'c'], tm: [0] })
     const lambda = new PaneSlot('lambda')
-    const tm = new PaneSlot('tm', 'tm', TM_KEY)
+    const tm = new PaneSlot('tm', TM_KEY)
     const paneL = recorder<LambdaState>()
     const paneT = recorder<TmState>()
 
@@ -206,7 +211,7 @@ describe('resetLegs', () => {
     clif.epoch = 2
     clif.total = 40
     clif.totalCapped = true
-    clif.clifHold = { rewinding: true }
+    clif.hold = { rewinding: true }
 
     const asm = legState<never>(false, 1_000_000)
     asm.done = null
@@ -231,11 +236,56 @@ describe('resetLegs', () => {
     expect(clif.pressedAhead.size).toBe(0)
     expect(clif.total).toBeNull()
     expect(clif.totalCapped).toBe(false)
-    expect(clif.clifHold).toEqual({ rewinding: false })
+    expect(clif.hold).toEqual({ rewinding: false })
 
     expect(asm.status).toEqual({ available: false, reason: '' })
     expect(asm.epoch).toBe(0)
-    expect(asm.asmHold).toEqual({ rewinding: false })
+    expect(asm.hold).toEqual({ rewinding: false })
+  })
+
+  /**
+   * The view's own stops are what it goes back by, here every frame but those of steps 3 to 6, and a view of another
+   * run, whose stops are others, has no say.
+   */
+  it.each([
+    [
+      'a run to the end followed',
+      (leg: LegState<LlvmState>) => {
+        leg.running = true
+      },
+    ],
+    [
+      '▶ waited for',
+      (leg: LegState<LlvmState>) => {
+        leg.hist.awaitStep(({ step }) => step < 3 || step > 6)
+      },
+    ],
+  ])('takes the head of a held llvm leg back to its last stop, where %s the next', (_, waits) => {
+    const leg = legState<LlvmState>(true, 1_000_000)
+    for (let step = 0; step <= 5; step += 1) leg.hist.push(llvmFrame({ step }), 1)
+    leg.hist.seek(5)
+    const slot = new PaneSlot('llvm')
+    slot.setStops(({ step }) => step < 3 || step > 6)
+    const elsewhere = new PaneSlot('llvm', 'llvm:1f')
+    elsewhere.setStops(({ step }) => step === 0)
+    const { legs } = session({}, { legs: { [DEFAULT_LLVM_KEY]: leg } })
+    waits(leg)
+
+    resetLegs(legs, new Map(), '', new Set([DEFAULT_LLVM_KEY]), [elsewhere, slot] as never)
+    expect(leg.hold, 'precondition: held').toEqual({ rewinding: false })
+    expect([leg.hist.currentStep, leg.hist.length, leg.hist.stepOwed]).toEqual([2, 6, false])
+  })
+
+  it('leaves the head of a held leg that rests inside a setup where it is', () => {
+    const leg = legState<LlvmState>(true, 1_000_000)
+    for (let step = 0; step <= 5; step += 1) leg.hist.push(llvmFrame({ step }), 1)
+    leg.hist.seek(4)
+    const slot = new PaneSlot('llvm')
+    slot.setStops(({ step }) => step < 3)
+    resetLegs(session({}, { legs: { [DEFAULT_LLVM_KEY]: leg } }).legs, new Map(), '', new Set([DEFAULT_LLVM_KEY]), [
+      slot,
+    ] as never)
+    expect(leg.hist.currentStep).toBe(4)
   })
 })
 
@@ -305,7 +355,7 @@ describe('▶, ⏭, ⏵, ◀ and ↺ on a leg', () => {
     const gen = client.supersede()
     port.deliver({ kind: 'frames', key: 'tm:0:unary:auto', leg: 'tm', gen, epoch: 0, frames: [], done: null })
     tm.gen = gen
-    const slot = new PaneSlot('tm', 'tm', TM_KEY)
+    const slot = new PaneSlot('tm', TM_KEY)
     const on = stepTransport(session({}, { client, legs: { [TM_KEY]: tm } })).events(slot, 'a')
     const chunk = (): void => {
       for (let i = 0; i < 256; i += 1) tm.hist.push(tmFrame(0, i, '_'), 1)
@@ -396,7 +446,7 @@ describe('▶, ⏭, ⏵, ◀ and ↺ on a leg', () => {
   describe('⏭ on a view that waits to leave its run', () => {
     const waiting = (done: RecordEnd | null) => {
       const { port, client, tm, state } = setup(done)
-      const slot = new PaneSlot('tm', 'tm', TM_KEY)
+      const slot = new PaneSlot('tm', TM_KEY)
       let leaving = true
       const on = stepTransport(session({}, { client, legs: { [TM_KEY]: tm } }), () => leaving).events(slot, 'a')
       const stay = (): void => {
@@ -503,6 +553,278 @@ describe('▶, ⏭, ⏵, ◀ and ↺ on a leg', () => {
 })
 
 /**
+ * **TWO VIEWS OF ONE RUN, EACH WITH ITS OWN STOPS**: steps 3 to 6 are a setup, `all`'s view stops on every frame and
+ * `over`'s on none inside it. A press moves the run by the setting of the view it was pressed in.
+ */
+describe('views of one run that stop on different frames', () => {
+  const setup = (recorded: number, done: RecordEnd | null = null) => {
+    const frames = clock()
+    vi.stubGlobal('requestAnimationFrame', frames.frame)
+    const port = fakePort()
+    const client = new SessionClient(port, () => undefined, noRepaint)
+    const rxm = legState<RxmState>(true, 1_000_000)
+    const record = (from: number, to: number): void => {
+      for (let step = from; step <= to; step += 1) rxm.hist.push(frameOf({ step }), 1)
+    }
+    record(0, recorded)
+    rxm.done = done
+    const gen = client.supersede()
+    port.deliver({ kind: 'frames', key: DEFAULT_RXM_KEY, leg: 'rxm', gen, epoch: 0, frames: [], done: null })
+    rxm.gen = gen
+    const transport = stepTransport(session({}, { client, legs: { [DEFAULT_RXM_KEY]: rxm } }))
+    const view = (stops?: (frame: RxmState) => boolean) => {
+      const slot = new PaneSlot('rxm')
+      if (stops !== undefined) slot.setStops(stops)
+      return { slot, on: transport.events(slot, 'a'), state: () => legControlState(client, rxm, slot) }
+    }
+    const isStop = ({ step }: RxmState): boolean => step < 3 || step > 6
+    let now = 0
+    /** An eighth of a second, one step at `stepTransport`'s speed, in two frames, a longer one being cut short. */
+    const tick = (): void => {
+      if (now === 0) frames.run(now)
+      for (let i = 0; i < 2; i += 1) {
+        now += 62.5
+        frames.run(now)
+      }
+    }
+    return { port, rxm, record, isStop, all: view(), over: view(isStop), tick, step: () => rxm.hist.currentStep }
+  }
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('▶ and ◀ move by the setting of the view pressed', () => {
+    const { rxm, all, over, step } = setup(9)
+    rxm.hist.seek(2)
+    over.on.forward()
+    expect(step()).toBe(7)
+    over.on.back()
+    expect(step()).toBe(2)
+    all.on.forward()
+    expect(step()).toBe(3)
+    over.on.forward()
+    expect(step(), 'from inside, the setup’s end').toBe(7)
+    all.on.back()
+    expect(step()).toBe(6)
+    over.on.back()
+    expect(step(), 'from inside, its start').toBe(2)
+  })
+
+  it('▶ at a setup half recorded waits in the view that goes over it, and steps in the other', () => {
+    const { rxm, record, all, over, step } = setup(4)
+    rxm.hist.seek(2)
+    expect([over.state().waiting, all.state().waiting]).toEqual([true, false])
+    over.on.forward()
+    expect([step(), over.state().canForward, over.state().waiting, all.state().canForward]).toEqual([
+      2,
+      false,
+      true,
+      true,
+    ])
+    record(5, 8)
+    expect(step()).toBe(7)
+  })
+
+  it('▶ at a cap inside a setup asks for more and owes the step', () => {
+    const { port, rxm, record, over, step } = setup(4, 'capped')
+    rxm.hist.seek(2)
+    expect(over.state().continueLabel).toBe('continue')
+    over.on.forward()
+    expect(port.sent.map(({ kind }) => kind)).toEqual(['extend'])
+    record(5, 8)
+    expect(step()).toBe(7)
+  })
+
+  it('⏭ stopped inside a setup goes on to its end once that is recorded', () => {
+    const { rxm, record, over, step } = setup(0)
+    over.on.toNewest()
+    record(1, 4)
+    expect(step(), 'precondition: inside').toBe(4)
+    over.on.toNewest()
+    expect([rxm.running, step(), over.state().canForward]).toEqual([false, 4, false])
+    record(5, 9)
+    expect(step()).toBe(7)
+  })
+
+  it.each([
+    ['⏭', 1],
+    ['⏭, stopped again', 2],
+  ] as const)('⏵ and ⏸ after %s inside a setup go on to its end once that is recorded', (_, presses) => {
+    const { rxm, record, over, step } = setup(0)
+    over.on.toNewest()
+    record(1, 4)
+    if (presses === 2) over.on.toNewest()
+    over.on.play()
+    over.on.play()
+    expect([rxm.running, rxm.playing, step()], 'precondition: inside, at rest').toEqual([false, false, 4])
+    record(5, 9)
+    expect(step()).toBe(7)
+  })
+
+  it('⏭ stopped stays where it is on a stop, and in a view where every frame is one', () => {
+    for (const [last, which] of [
+      [2, 'over'],
+      [4, 'all'],
+    ] as const) {
+      const views = setup(0)
+      const { on } = views[which]
+      on.toNewest()
+      views.record(1, last)
+      on.toNewest()
+      views.record(last + 1, 9)
+      expect(views.step()).toBe(last)
+    }
+  })
+
+  it('⏭ on a run stopped at a cap inside a setup goes to the last stop before it', () => {
+    const { over, all, step } = setup(5, 'capped')
+    over.on.toNewest()
+    expect([step(), over.state().canToNewest, over.state().continueLabel]).toEqual([2, false, 'continue'])
+    all.on.toNewest()
+    expect(step()).toBe(5)
+    over.on.toNewest()
+    expect(step(), 'and never back').toBe(5)
+  })
+
+  it('⏵ steps by the setting of the view that started it, and by a changed one at once', () => {
+    const { rxm, isStop, all, over, tick, step } = setup(20)
+    rxm.hist.seek(2)
+    over.on.play()
+    expect(rxm.playedBy).toBe(over.slot)
+    tick()
+    expect(step()).toBe(7)
+    rxm.hist.seek(2)
+    all.slot.setStops(isStop)
+    over.slot.setStops(() => true)
+    tick()
+    expect(step()).toBe(3)
+  })
+
+  /**
+   * **⏸ LEAVES NO VIEW INSIDE A SETUP IT GOES OVER**, where a play comes to be by a setting changed under it or by a view
+   * of the other setting.
+   */
+  describe.each([
+    ['in a view whose setting changed as its play was inside', 'changed'],
+    ['in a view that goes over setups, of a play the other started', 'other'],
+  ] as const)('⏸ %s', (_, way) => {
+    const inside = (recorded: number, done: RecordEnd | null = null) => {
+      const views = setup(recorded, done)
+      const { rxm, over, all, isStop, tick, step } = views
+      rxm.hist.seek(2)
+      if (way === 'changed') over.slot.setStops(() => true)
+      const { on } = way === 'changed' ? over : all
+      on.play()
+      tick()
+      over.slot.setStops(isStop)
+      expect([step(), rxm.playing], 'precondition: playing, inside').toEqual([3, true])
+      over.on.play()
+      return views
+    }
+
+    it('goes on to the setup’s end, where that is recorded', () => {
+      const { port, rxm, step } = inside(9)
+      expect([rxm.playing, step(), rxm.hist.stepOwed]).toEqual([false, 7, false])
+      expect(
+        port.sent.map(({ kind }) => kind),
+        'and asks for nothing',
+      ).toEqual([])
+    })
+
+    it('owes the step to its end, where that is still to be recorded', () => {
+      const { port, rxm, record, step } = inside(4)
+      expect([rxm.playing, step(), rxm.hist.stepOwed]).toEqual([false, 3, true])
+      expect(port.sent.map(({ kind }) => kind)).toEqual([])
+      record(5, 9)
+      expect(step()).toBe(7)
+    })
+
+    it('asks for the rest and owes the step, at a cap inside the setup', () => {
+      const { port, rxm, record, step } = inside(4, 'capped')
+      expect([rxm.playing, step(), port.sent.map(({ kind }) => kind)]).toEqual([false, 3, ['extend']])
+      record(5, 9)
+      expect(step()).toBe(7)
+    })
+  })
+
+  it('⏵ and ⏸ on a place inside a setup, as a link leaves the run, go on to its end', () => {
+    const { rxm, over, step } = setup(9)
+    rxm.hist.seek(4)
+    over.on.play()
+    expect(step(), 'precondition: no step taken yet').toBe(4)
+    over.on.play()
+    expect([rxm.playing, step()]).toEqual([false, 7])
+  })
+
+  it('⏵ inside a setup half recorded owes the step to its end as it starts, which a recompile goes by', () => {
+    const { rxm, record, over, step } = setup(4)
+    rxm.hist.seek(4)
+    over.on.play()
+    expect([rxm.playing, step(), rxm.hist.stepOwed]).toEqual([true, 4, true])
+    record(5, 9)
+    expect(step()).toBe(7)
+  })
+
+  it('⏸ stays where it is in a view where every frame is a stop, and on a stop, at a cap too', () => {
+    for (const [which, from, done] of [
+      ['all', 3, null],
+      ['all', 4, 'capped'],
+      ['over', 2, null],
+      ['over', 2, 'capped'],
+    ] as const) {
+      const { port, rxm, record, step, ...views } = setup(4, done)
+      rxm.hist.seek(from)
+      views[which].on.play()
+      views[which].on.play()
+      expect([rxm.playing, step(), rxm.hist.stepOwed], `${which}, ${done}`).toEqual([false, from, false])
+      expect(port.sent.map(({ kind }) => kind)).toEqual([])
+      record(5, 9)
+      expect(step()).toBe(from)
+    }
+  })
+
+  it.each([
+    ['off', 7],
+    ['on', 4],
+  ] as const)('a setting turned %s during ⏭ is the one its stop goes by', (to, rest) => {
+    const { record, over, isStop, step } = setup(0)
+    const every = () => true
+    over.slot.setStops(to === 'off' ? every : isStop)
+    over.on.toNewest()
+    record(1, 4)
+    over.slot.setStops(to === 'off' ? isStop : every)
+    over.on.toNewest()
+    record(5, 9)
+    expect(step()).toBe(rest)
+  })
+
+  it.each([
+    ['off', 4, 7],
+    // THE FIRST FRAME PAST THE HEAD, one instruction on, though it was recorded before the setting changed.
+    ['on', 2, 3],
+  ] as const)('a setting turned %s while ▶ is owed a step is the one the step goes by', (to, from, rest) => {
+    const { rxm, record, over, isStop, step } = setup(4)
+    const every = () => true
+    over.slot.setStops(to === 'off' ? every : isStop)
+    rxm.hist.seek(from)
+    over.on.forward()
+    expect([step(), rxm.hist.stepOwed], 'precondition: owed').toEqual([from, true])
+    over.slot.setStops(to === 'off' ? isStop : every)
+    record(5, 9)
+    expect(step()).toBe(rest)
+  })
+
+  it('⏵ pressed to stop a play leaves it that of the view that started it', () => {
+    const { rxm, all, over } = setup(9)
+    // By identity: `toEqual` takes two slots on one key for the same.
+    const state = () => [rxm.playing, rxm.playedBy === over.slot, rxm.playedBy === all.slot]
+    over.on.play()
+    all.on.play()
+    expect(state()).toEqual([false, true, false])
+    all.on.play()
+    expect(state()).toEqual([true, false, true])
+  })
+})
+
+/**
  * **A HELD CLIF RING IS POSTED NOTHING** (hidden-recording spec §6): `⏭` pressed on it goes to its newest step, and `▶`
  * there, where `done` is `null`, owes the step and waits.
  */
@@ -515,7 +837,7 @@ describe('⏭ and ▶ on a held CLIF leg', () => {
     port.deliver({ kind: 'frames', key: 'clif:0:none', leg: 'clif', gen, epoch: 0, frames: [], done: null })
     clif.gen = gen
     for (let i = 0; i < 3; i += 1) clif.hist.push(FACT_95, 1)
-    clif.clifHold = { rewinding: false }
+    clif.hold = { rewinding: false }
     const slot = new PaneSlot('clif')
     const on = stepTransport(session({}, { client, legs: { [CLIF_KEY]: clif } })).events(slot, 'a')
     const state = () => legControlState(client, clif, slot)
@@ -610,7 +932,7 @@ describe('startRun', () => {
 
   it('posts nothing on a held CLIF ring', () => {
     const { client, clif, runs, reports, report } = setup()
-    clif.clifHold = { rewinding: false }
+    clif.hold = { rewinding: false }
     expect(startRun(clif, 'clif', client, 7, report)).toBe(false)
     expect({ runs: runs(), running: clif.running, reports }).toEqual({ runs: [], running: false, reports: [] })
   })
@@ -733,9 +1055,9 @@ describe('rewindLeg', () => {
 
     const clif = legState<ClifState>(true, 1_000_000)
     clif.hist.push(FACT_95, 1)
-    clif.clifHold = { rewinding: false }
+    clif.hold = { rewinding: false }
     rewindLeg(clif)
-    expect(clif.clifHold).toBeUndefined()
+    expect(clif.hold).toBeUndefined()
   })
 
   /**
@@ -816,7 +1138,7 @@ describe('↺ on a leg', () => {
     if (branch === 'awaiting') client.supersede()
     if (branch === 'unparsed') port.deliver(noSessionReply(client.supersede()))
     const transport = stepTransport(session({}, { client, legs: { [TM_KEY]: tm } }), () => leaving)
-    return { port, client, tm, restart: transport.events(new PaneSlot('tm', 'tm', TM_KEY), 'a').restart }
+    return { port, client, tm, restart: transport.events(new PaneSlot('tm', TM_KEY), 'a').restart }
   }
 
   it('rewinds the leg when step 0 was dropped and its frames are the generation the worker holds', () => {
@@ -915,8 +1237,7 @@ describe('linkedRowClick during a hold', () => {
 
       const events = transport.events(new PaneSlot(legKey), 'a')
       const holdLeg = () => {
-        if (legKey === 'clif') leg.clifHold = { rewinding: false }
-        else leg.asmHold = { rewinding: false }
+        leg.hold = { rewinding: false }
       }
 
       // Unheld pane calls linkWiring.linkInstr.
@@ -949,8 +1270,7 @@ describe('linkedRowClick during a hold', () => {
       ])
 
       // Once hold clears and leg advances to client.gen, clicks work again.
-      delete leg.clifHold
-      delete leg.asmHold
+      delete leg.hold
       leg.gen = gen2
       events.linkInstr?.(6)
       expect(linkInstrCalls).toEqual([

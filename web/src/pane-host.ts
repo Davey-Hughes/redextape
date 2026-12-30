@@ -1,7 +1,7 @@
 import { EditorView } from '@codemirror/view'
 import { AsmPane } from './asm-pane'
 import { ClifPane } from './clif-pane'
-import { DEFAULT_RXM_KEY, type LegKey } from './flag-keys'
+import type { LegKey } from './flag-keys'
 import { keepFocusOn } from './focus-handoff'
 import { LambdaPane } from './lambda-pane'
 import {
@@ -26,18 +26,16 @@ import {
 } from './layout'
 import { DIVIDER_PX, renderLayout, renderStage, syncSizes } from './layout-view'
 import { LlvmPane } from './llvm-pane'
-import type { LlvmShown } from './llvm-view'
+import { llvmStops } from './llvm-view'
 import type { PaneChoice, PaneEvents } from './pane-chrome'
 import type { Shares } from './panel-stack'
 import {
   LEG_PANELS,
   type LeafId,
-  type LegOf,
   type PaneCollection,
   type PaneEntry,
   type PaneKind,
   storedPanels,
-  VIEW_LEG,
   type ViewKind,
 } from './panes'
 import type { Leg, LegFrame, LegProgram } from './protocol'
@@ -55,6 +53,7 @@ import {
   type LambdaDisplay,
   LEG_DISPLAY,
   type LegDisplay,
+  type LlvmDisplay,
   type TmDisplay,
 } from './workspace'
 
@@ -266,12 +265,6 @@ export function createPaneHost(deps: {
   programOf<K extends keyof LegProgram>(key: LegKey): LegProgram[K] | null
   /** The run that `leaf`'s view of `kind`, built now, starts on. */
   keyFor?: (leaf: LeafId, kind: ViewKind) => LegKey
-  /**
-   * The program's LLVM IR module for `rxmKey`, or why it has none, or the module held across a recompile, or `null`
-   * for none of them: what an llvm view built or shown here is seeded with, for `programOf`'s reason, and a question of
-   * its own for the same one.
-   */
-  llvmAnswerOf(rxmKey: LegKey): LlvmShown
 }): PaneHost {
   const {
     root,
@@ -302,7 +295,6 @@ export function createPaneHost(deps: {
     draw,
     programOf,
     keyFor,
-    llvmAnswerOf,
   } = deps
 
   /**
@@ -314,14 +306,14 @@ export function createPaneHost(deps: {
    * second is what needs the `null`s: without them, a view shown after a compile that gave its leg nothing would keep
    * the listing it showed.
    */
-  const SEED: { readonly [K in ViewKind]: (pane: LegPane[K], slot: PaneSlot<LegOf<K>>) => void } = {
+  const SEED: { readonly [K in ViewKind]: (pane: LegPane[K], slot: PaneSlot<K>) => void } = {
     lambda: () => {},
     rxm: (pane, slot) => seedRxm(pane, programOf<'rxm'>(slot.key)),
     tm: (pane, slot) => seedTm(pane, programOf<'tm'>(slot.key)),
-    // THE CLIF THE SESSION KEPT, `null` until its listing or its reason came: the view says it is loading until then.
+    // WHAT THE SESSION KEPT, `null` until a listing or a reason came: a stepper leg's view says it loads until then.
     clif: (pane, slot) => pane.setProgram(programOf<'clif'>(slot.key)),
     asm: (pane, slot) => pane.setProgram(programOf<'asm'>(slot.key)),
-    llvm: (pane, slot) => pane.setAnswer(llvmAnswerOf(slot.rxmKey ?? DEFAULT_RXM_KEY)),
+    llvm: (pane, slot) => pane.setProgram(programOf<'llvm'>(slot.key)),
   }
 
   /**
@@ -331,14 +323,16 @@ export function createPaneHost(deps: {
    * every caller passes one from `panes`.
    */
   const seedPane = (entry: PaneEntry<ViewKind>): void => seedLeg(entry.kind, entry.pane, entry.slot)
-  const seedLeg = <K extends ViewKind>(kind: K, pane: PaneView<LegFrame[LegOf<K>]>, slot: PaneSlot<LegOf<K>>): void =>
+  const seedLeg = <K extends ViewKind>(kind: K, pane: PaneView<LegFrame[K]>, slot: PaneSlot<K>): void =>
     SEED[kind](pane as unknown as LegPane[K], slot)
 
   /**
-   * What builds a view of each leg from its host, its events and its leaf. **A MAPPED TYPE, SO A NEW LEG WITH NO VIEW
-   * IS A TYPE ERROR HERE.** A view's stored panels are read by the names in `LEG_PANELS`.
+   * What builds a view of each leg from its host, its events, its leaf and its slot. **A MAPPED TYPE, SO A NEW LEG WITH
+   * NO VIEW IS A TYPE ERROR HERE.** A view's stored panels are read by the names in `LEG_PANELS`.
    */
-  const PANE_BUILD: { readonly [K in ViewKind]: (host: HTMLElement, on: PaneEvents, leaf: LeafId) => LegPane[K] } = {
+  const PANE_BUILD: {
+    readonly [K in ViewKind]: (host: HTMLElement, on: PaneEvents, leaf: LeafId, slot: PaneSlot<K>) => LegPane[K]
+  } = {
     lambda: (host, on, leaf) =>
       // ITS DISPLAY IS READ BACK LIKE A TM VIEW'S PANELS BELOW — stored per leaf, defaulted when absent.
       new LambdaPane(host, on, {
@@ -381,12 +375,26 @@ export function createPaneHost(deps: {
         panelSizesOf(leaf) ?? {},
         displayOf('asm', leaf) ?? LEG_DISPLAY.asm.fallback,
       ),
-    llvm: (host, on, leaf) =>
-      new LlvmPane(
+    llvm: (host, on, leaf, slot) => {
+      const display = displayOf('llvm', leaf) ?? LEG_DISPLAY.llvm.fallback
+      // THE ONE SETTING THAT SAYS WHERE A VIEW'S STEP BUTTONS REST, so the slot has it as the view does, from the build
+      // and from each change. HERE AND NOT WITH `paneEvents`' OTHERS, where the slot's kind is not known to be llvm's.
+      slot.setStops(llvmStops(display))
+      const llvmDisplay = (d: LlvmDisplay): void => {
+        setLegDisplay('llvm', leaf, d)
+        slot.setStops(llvmStops(d))
+        persist()
+        // THE STEP BUTTONS GO BY IT TOO: a step can be one that is recorded with it on, and still to come with it off.
+        draw()
+      }
+      return new LlvmPane(
         host,
-        on,
+        { ...on, llvmDisplay },
         storedPanels(LEG_PANELS.llvm, (name) => panelOpen(leaf, name)),
-      ),
+        panelSizesOf(leaf) ?? {},
+        display,
+      )
+    },
   }
 
   /**
@@ -398,10 +406,8 @@ export function createPaneHost(deps: {
    * `tsc` cannot follow through a generic `K`. The `satisfies` before it checks every other field of the entry.
    */
   const buildPane = <K extends ViewKind>(kind: K, leaf: LeafId, host: HTMLElement): void => {
-    // **ON THE KIND'S LEG**: an `llvm` view's slot binds the rxm leg, and keeps its own kind.
-    const leg = VIEW_LEG[kind]
-    const slot = new PaneSlot(leg, kind, keyFor?.(leaf, kind))
-    const pane = PANE_BUILD[kind](host, paneEvents(leaf, slot), leaf)
+    const slot = new PaneSlot(kind, keyFor?.(leaf, kind))
+    const pane = PANE_BUILD[kind](host, paneEvents(leaf, slot), leaf, slot)
     // **A NEW TM PANE IS SEEDED FROM THE SESSION, BECAUSE THE REPLY THAT WOULD HAVE TOLD IT HAS
     // ALREADY BEEN AND GONE.** Unseeded, a pane created after the last `compiled` reply would
     // render no tapes, no status line and no δ-rows until something recompiled — the whole machine
@@ -618,7 +624,7 @@ export function createPaneHost(deps: {
       } else {
         created = nextLeafId()
         setTree(splitLeaf(getTree(), id, dir, created, choice.kind))
-        if (choice.kind === slot.kind) copyLine(id, created, choice.kind)
+        if (choice.kind === slot.leg) copyLine(id, created, choice.kind)
       }
       applyLayout()
       focusPane(created)
@@ -667,7 +673,7 @@ export function createPaneHost(deps: {
       // for every view's pane class is the title-selector itself (first in the view's header, ahead of
       // every other button), so focus lands back on the control the pick was made with.
       pick: (kind: ViewKind) => {
-        if (kind === slot.kind) return
+        if (kind === slot.leg) return
         setTree(setLeafKind(getTree(), id, kind))
         applyLayout()
         focusPane(id)
@@ -678,7 +684,7 @@ export function createPaneHost(deps: {
       splitColumn: (choice: PaneChoice) => split('column', choice),
       close: () => {
         const neighbour = neighbourOf(getTree(), id)
-        const showed: PaneChoice = { kind: slot.kind }
+        const showed: PaneChoice = { kind: slot.leg }
         setTree(closeLeaf(getTree(), id))
         focusView(neighbour)
         layoutChanged({ kind: 'closed', leaf: id, showed })

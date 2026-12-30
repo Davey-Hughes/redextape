@@ -1,43 +1,32 @@
-import type { EditorView } from '@codemirror/view'
 import { afterAll, beforeAll, expect, it } from 'vitest'
-import { page, userEvent } from 'vitest/browser'
-import { n } from '../../src/format'
-import { PROGRAM_STORAGE_KEY } from '../../src/program-store'
-import { programBeforeFlags } from '../program-before-flags'
-import { STEP_CAP as CAP, capStopLine, EXAMPLE } from './capped-steps'
+import { userEvent } from 'vitest/browser'
+import { EXAMPLE } from './capped-steps'
 import { capSessionWorkers, hearSessionWorkers } from './clif-fixture'
-import { host, mounted, SHELL, stateIdle, stepOfLine, stepTextOf, until } from './harness'
+import { compile, host, mountAt, mounted, stepOfLine, stepTextOf, until } from './harness'
 import { SOURCE_AND_LLVM, storeWorkspace } from './llvm-fixture'
 
 /**
- * **AN LLVM VIEW COUNTS AS SHOWING THE RXM LEG** (LLVM IR view design §6, *Shown*): with only an llvm view of the
- * session open, ⏵ at the rxm cap stop plays past the cap, on the capped worker, as `step-cap.test.ts`'s ⏵ does with
- * the TM view.
+ * **AN LLVM VIEW COUNTS AS SHOWING ITS RUN**: with only an llvm view of the session open, `⏵` at the run's step cap
+ * plays past it, on the capped worker, as `step-cap.test.ts`'s does with the TM view. The cap counts the loop's turns,
+ * as the clif run's does, so the step it stops at is far past the cap's own number.
  */
 
 const LLVM = 'llvm-0'
-const play = () => host(LLVM)?.querySelector('.controls button.play') as HTMLButtonElement
-const toEnd = () => host(LLVM)?.querySelector('.controls button.to-newest') as HTMLButtonElement
-const speed = () => host(LLVM)?.querySelector('.controls select.speed') as HTMLSelectElement
+const control = <E extends HTMLElement>(selector: string): E =>
+  host(LLVM)?.querySelector<E>(`.controls ${selector}`) as E
+/** The step line at the step cap, the step it stopped at caught. */
+const AT_CAP = /^step ([\d,]+) — stopped at the step cap$/
 
-let view: EditorView
 let capped: ReturnType<typeof capSessionWorkers>
 let hearing: ReturnType<typeof hearSessionWorkers>
 
 beforeAll(async () => {
   storeWorkspace(SOURCE_AND_LLVM)
-  // `setup.ts` STORES ITS PROGRAM UNDER UNARY, AND EXAMPLE'S RUNS GO PAST THE CAP UNDER BINARY. With no TM view on the
-  // page there is no `⋯` menu to choose the encoding in, so the program is stored under binary.
-  localStorage.setItem(PROGRAM_STORAGE_KEY, programBeforeFlags({ text: 'let x = 40; x + 2', encoding: 'binary' }))
   capped = capSessionWorkers()
   hearing = hearSessionWorkers()
-  await page.viewport(1280, 896)
-  document.body.innerHTML = SHELL
-  view = await (await import('../../src/main')).ready
-  await until(stateIdle, 'the stored program’s run under binary')
-  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: EXAMPLE } })
-  await until(() => !stateIdle(), 'the compile to start')
-  await until(stateIdle, 'the compile to finish')
+  await mountAt(1280, 896)
+  await compile(await (await import('../../src/main')).ready, EXAMPLE)
+  await until(() => stepTextOf(LLVM) === 'step 0', 'the first frames of a run whose end is past the cap')
 }, 60_000)
 
 afterAll(() => {
@@ -45,13 +34,14 @@ afterAll(() => {
   capped.restore()
 })
 
-it('⏵ plays past the rxm cap with only an llvm view of the session open', async () => {
-  expect(mounted(), 'precondition: no rxm view, an llvm view').toEqual(['source', LLVM])
-  await userEvent.click(toEnd())
-  await until(() => stepTextOf(LLVM) === capStopLine(CAP), 'the llvm view at the rxm cap stop')
-  await userEvent.selectOptions(speed(), '5000')
-  await userEvent.click(play())
-  await until(() => stepOfLine(stepTextOf(LLVM)) > CAP, 'the llvm view to play past the cap')
-  expect(stepTextOf(LLVM), 'the line past the cap').toMatch(new RegExp(`^step [\\d,]+ of ${n(CAP)}\\+`))
-  await userEvent.click(play())
-})
+it('⏵ plays past the step cap with only an llvm view of the session open', async () => {
+  expect(mounted(), 'precondition: no view but the source and an llvm view').toEqual(['source', LLVM])
+  await userEvent.click(control('button.to-newest'))
+  await until(() => AT_CAP.test(stepTextOf(LLVM)), 'the llvm view at the step cap')
+  const cap = AT_CAP.exec(stepTextOf(LLVM))?.[1] ?? ''
+  await userEvent.selectOptions(control<HTMLSelectElement>('select.speed'), '5000')
+  await userEvent.click(control('button.play'))
+  await until(() => stepOfLine(stepTextOf(LLVM)) > stepOfLine(`step ${cap}`), 'the llvm view to play past the cap')
+  expect(stepTextOf(LLVM), 'the line past the cap').toMatch(/^step [\d,]+$/)
+  await userEvent.click(control('button.play'))
+}, 60_000)

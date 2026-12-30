@@ -1161,7 +1161,6 @@ dependencies = [
  "redextape-test-support",
  "redextape-wire",
  "serde",
- "serde_json",
  "ts-rs",
 ]
 
@@ -1172,7 +1171,6 @@ dependencies = [
  "console_error_panic_hook",
  "redextape-llvm",
  "redextape-wire",
- "serde",
  "serde-wasm-bindgen",
  "wasm-bindgen",
 ]

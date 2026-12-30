@@ -39,7 +39,6 @@ const TITLED: Record<string, string> = {
   '.local-node': "the node's, `state-diagram.ts`",
   '.machine-panel .panel-note': "the count's, `machine-panels.ts`",
   '.controls .step': "the step readout's, `step-controls.ts`",
-  '.llvm-held-note': "the held llvm listing's words, `llvm-pane.ts`",
   '.reg > .cell': "the register cell's, `regs-row.ts`",
   '.flags-box input': 'cut by design: with the focus in it, the caret scrolls to the rest of the line',
 }

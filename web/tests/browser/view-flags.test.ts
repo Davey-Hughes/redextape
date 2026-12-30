@@ -55,44 +55,56 @@ const CALL = FIRST_LOAD.text.lastIndexOf('(5)')
 const stepOf = (leaf: string) => stepOfLine(stepTextOf(leaf))
 /** The length of the run `leaf`'s view shows, as its step line has it. */
 const lengthOf = (leaf: string) => / of (\d+)$/.exec(stepTextOf(leaf))?.[1]
+/** The worker's answer to `runs` runs asked for, kept by `ear`: an llvm run's is its listing. */
 const answered = (ear: ReturnType<typeof hearMount>, runs = 1) =>
-  until(() => ear.kept().filter((r) => r.kind === 'leg-ready').length === runs, 'the worker to answer')
+  until(
+    () => ear.kept().filter((r) => r.kind === 'leg-ready' || r.kind === 'llvm-listing').length === runs,
+    'the worker to answer',
+  )
 
 beforeEach(async () => {
   await page.viewport(1600, 1200)
 })
 
-describe('two views put back while the second one’s run is unanswered', () => {
+describe('two views put back while a run of theirs is unanswered', () => {
+  /**
+   * **THE PAGE KEEPS AN RXM AND A TM RUN OF ITS OWN**, the first view's, so one run is asked for; it keeps no llvm run,
+   * so two are. An llvm view brings back the module it listed, whose rows a link marks with no run.
+   */
   it.each([
-    ['rxm', 'rxm-0', '-O2', fourViews()],
-    ['tm', 'tm-0', '--encoding binary', fourViews()],
-    ['llvm', 'llvm-0', '-O2', sourceBeside('llvm-0', 'llvm')],
-  ] as const)('both mark a pinned construct’s rows of %s once it answers', async (kind, first, line, tree) => {
-    const ear = hearMount()
-    const view = await open(
-      { 'pane-7': [kind, line] },
-      { tree: splitLeaf(tree, first, 'row', 'pane-7', kind), focused: first },
-    )
-    const marked = () => [first, 'pane-7'].map((leaf) => paneByLeaf(leaf).querySelector('.is-linked') !== null)
-    linkAt(view, CALL)
-    await until(() => marked().every(Boolean), 'precondition: the rows in both')
-    await pressToggle(kind)
-    await until(() => !mounted().includes('pane-7'), 'the two hidden')
-    ear.hold()
-    try {
+    ['rxm', 'rxm-0', '-O2', fourViews(), 1, [true, false]],
+    ['tm', 'tm-0', '--encoding binary', fourViews(), 1, [true, false]],
+    ['llvm', 'llvm-0', '-O2', sourceBeside('llvm-0', 'llvm'), 2, [true, true]],
+  ] as const)(
+    'both mark a pinned construct’s rows of %s once it answers',
+    async (kind, first, line, tree, runs, held) => {
+      const ear = hearMount()
+      const view = await open(
+        { 'pane-7': [kind, line] },
+        { tree: splitLeaf(tree, first, 'row', 'pane-7', kind), focused: first },
+      )
+      const marked = () => [first, 'pane-7'].map((leaf) => paneByLeaf(leaf).querySelector('.is-linked') !== null)
+      // A RUN'S FIRST FRAME SCROLLS ITS LISTING TO WHERE IT IS, off the rows of a link made before it came: before the
+      // case has seen them in both views, or after, as it hides the views, which then come back scrolled there.
+      await until(() => steps(first, 'pane-7').every((s) => s.startsWith('step 0 of ')), 'precondition: both runs')
+      linkAt(view, CALL)
+      await until(() => marked().every(Boolean), 'precondition: the rows in both')
       await pressToggle(kind)
-      await until(() => mounted().includes('pane-7'), 'the two back')
-      await until(() => ear.kept().some((r) => r.kind === 'leg-ready'), 'the worker to answer the second’s run')
-      await frames()
-      expect(marked(), 'precondition: the second has no run to mark').toEqual([true, false])
-    } finally {
-      await ear.release()
-    }
-    await until(() => stepTextOf('pane-7').startsWith('step 0 of '), 'the second view’s run')
-    await frames()
-    await until(() => marked()[1] === true, 'the rows in the second view')
-    expect(marked()).toEqual([true, true])
-  })
+      await until(() => !mounted().includes('pane-7'), 'the two hidden')
+      ear.hold()
+      try {
+        await pressToggle(kind)
+        await until(() => mounted().includes('pane-7'), 'the two back')
+        await answered(ear, runs)
+        await frames()
+        expect(marked(), 'the rows marked while the worker’s answer is held').toEqual(held)
+      } finally {
+        await ear.release()
+      }
+      await until(() => steps(first, 'pane-7').every((s) => s.startsWith('step 0 of ')), 'both views’ runs')
+      await until(() => marked().every(Boolean), 'the rows in both')
+    },
+  )
 })
 
 describe('a view that shows one run while it waits for another', () => {

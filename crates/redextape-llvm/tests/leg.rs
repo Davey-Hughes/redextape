@@ -8,7 +8,7 @@
 #[allow(dead_code)]
 mod common;
 
-use common::{TIGHT, corpus, program_of, run_to_end, source};
+use common::{TIGHT, corpus, module_of, program_of, run_to_end, source};
 use redextape_clif::{ClifInput, ClifLeg};
 use redextape_core::language::Language;
 use redextape_core::parser::parse;
@@ -16,7 +16,7 @@ use redextape_core::tm::{Caps, DEFAULT_CAPS, Instr, Program};
 use redextape_core::trace::RxmCap;
 use redextape_core::ty::Ty;
 use redextape_core::typeck::result_type;
-use redextape_llvm::{LlvmLeg, LlvmRunInput, LlvmStatus, LlvmWindow, decline_reason, llvm_listing};
+use redextape_llvm::{LlvmLeg, LlvmRunInput, LlvmStatus, LlvmWindow, decline_reason, llvm_program};
 use redextape_native::Listing;
 use redextape_wire::{Decoded, RunStatus};
 
@@ -175,7 +175,7 @@ fn a_program_the_writer_refuses_builds_no_leg() {
 fn the_program_is_the_listing_with_a_setup_for_each_function() {
     let leg = leg(FACT, Ty::Nat, DEFAULT_CAPS);
     let program = leg.program();
-    assert_eq!(program.listing, llvm_listing(&program_of(FACT, FACT)).unwrap());
+    assert_eq!(*program, llvm_program(&module_of(&program_of(FACT, FACT))));
     let labels: Vec<&str> = program.listing.functions.iter().map(|function| function.label.as_str()).collect();
     assert_eq!((labels, program.setups.len()), (vec!["$main", "fact.0"], 2));
 }

@@ -208,15 +208,6 @@ export class SessionClient {
     this.#port.postMessage({ kind: 'llvm-load', gen: this.#gen })
   }
 
-  /**
-   * Ask for the live generation's LLVM IR module for `key` / `flags`, answered by an `llvm` of this generation.
-   * Not a supersede, for `rewind`'s reason, and never before the first build.
-   */
-  llvmIr(key: LegKey, flags: string): void {
-    if (this.#gen === 0) return
-    this.#port.postMessage({ kind: 'llvm', gen: this.#gen, key, flags })
-  }
-
   /** This client's generation — the one a `lambda-tree` request must carry to be answered. */
   get gen(): number {
     return this.#gen

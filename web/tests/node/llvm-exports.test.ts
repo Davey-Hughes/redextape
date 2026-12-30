@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { compile, initSync as initPkg, type Session } from '../../../pkg/redextape_wasm.js'
-import { initSync as initLlvm, LlvmSession, llvmIr } from '../../../pkg-llvm/redextape_llvm_wasm.js'
+import { initSync as initLlvm, LlvmSession } from '../../../pkg-llvm/redextape_llvm_wasm.js'
 import type { LlvmProgram } from '../../bindings/LlvmProgram'
 import type { LlvmState } from '../../bindings/LlvmState'
 import type { LlvmWindow } from '../../bindings/LlvmWindow'
@@ -12,8 +12,8 @@ import type { LlvmWindow } from '../../bindings/LlvmWindow'
  * `clif-exports.test.ts` gives of `pkg-clif/`: the llvm stepper calls the runtime from Rust too, so the runtime's
  * `link-names` feature must stay off in this build. `redextape-llvm` and `redextape-native`, its two paths to the
  * runtime, each turn it off. The run is held here as `clif-package.test.ts` holds the clif one: the Rust tests build a
- * leg from a `Program` in memory, and `llvm-package.test.ts` reads only the program out of `clifInput()`. Only here
- * are the type, caps and language read out of it too, and `LlvmSession`'s methods called by their exported names.
+ * leg from a `Program` in memory, and `llvm-package.test.ts` reads only the module back. Only here do the type, caps
+ * and language of a `clifInput()` decide a run, and are the stepping methods called by their exported names.
  */
 
 const ROOT = new URL('../../../', import.meta.url)
@@ -80,10 +80,8 @@ describe('an LLVM session built from clifInput()', () => {
     expect(llvm.value()).toEqual({ Value: { text: '24' } })
   })
 
-  it("hands out llvmIr's listing with each function's setup", () => {
-    const input = compiled(FACT).clifInput()
-    const program = new LlvmSession(input).program() as LlvmProgram
-    expect(program.listing).toEqual(llvmIr(input))
+  it("hands out each function's setup and the room its temporaries need", () => {
+    const program = new LlvmSession(compiled(FACT).clifInput()).program() as LlvmProgram
     expect(program.setups.map(({ first }) => program.listing.lines[first]?.text)).toEqual(['prologue:', 'prologue:'])
     expect(program.temps_room).toBeGreaterThan(0)
   })

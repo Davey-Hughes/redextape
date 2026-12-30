@@ -4,7 +4,7 @@ import { type GridOptions, type GridRows, VirtualGrid } from './virtual-grid'
 
 /**
  * A `VirtualGrid` as a panel's body, with the permanent `follow` toggle in the panel's header: the TM view's
- * rule table and the rxm, clif, and asm views' listings.
+ * rule table and the rxm, clif, llvm and asm views' listings.
  *
  * **`idPrefix` IS THE CALLER'S**, minted per view class: `aria-activedescendant` names a cell by that id, across the
  * whole page, so no two grids on a page may share a prefix.

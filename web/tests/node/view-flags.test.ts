@@ -3,7 +3,8 @@ import { fileURLToPath } from 'node:url'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { compileCore, encodings, initSync, parseFlags, type Session } from '../../../pkg/redextape_wasm.js'
 import { DEFAULT_ENCODING, EXAMPLE_GROUPS } from '../../src/examples'
-import { VIEW_KINDS } from '../../src/panes'
+import { legOfKey, rxmKeyOf } from '../../src/flag-keys'
+import { LEGS } from '../../src/legs'
 import type { RxmProgram } from '../../src/types'
 import {
   acceptsLine,
@@ -73,7 +74,7 @@ function refused(kind: FlagKind, line: string): string {
 
 describe('the kinds of view with flags', () => {
   it('are all but λ', () => {
-    expect(VIEW_KINDS.filter(isFlagKind).sort()).toEqual([...KINDS].sort())
+    expect(LEGS.filter(isFlagKind).sort()).toEqual([...KINDS].sort())
     for (const other of ['lambda', 'source', 'toString', '']) expect(isFlagKind(other), other).toBe(false)
   })
 
@@ -82,9 +83,13 @@ describe('the kinds of view with flags', () => {
     for (const kind of KINDS) expect(taken(kind, DEFAULT_LINE[kind]).key, kind).toBe(taken(kind, '').key)
   })
 
-  it('each want the leg they draw, an llvm view an rxm one', () => {
-    for (const kind of KINDS)
-      expect(wantOf(kind, '-O2'), kind).toEqual({ view: kind === 'llvm' ? 'rxm' : kind, flags: '-O2' })
+  it('each want their own leg, whose key its leg and rxm run are read off', () => {
+    for (const kind of KINDS) {
+      expect(wantOf(kind, '-O2'), kind).toEqual({ view: kind, flags: '-O2' })
+      const { key, rxm_key } = taken(kind, '-O2')
+      expect(legOfKey(key), key).toBe(kind)
+      if (kind !== 'tm') expect(rxmKeyOf(key), key).toBe(rxm_key)
+    }
   })
 })
 

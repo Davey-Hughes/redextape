@@ -26,8 +26,9 @@ pub struct LlvmWindow {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct LlvmTemp {
     pub name: String,
-    /// A bit reads `true` or `false` and an overflow intrinsic's pair `{ 120, false }`, as LLVM writes them
-    /// but for a word past `i64::MAX`, which LLVM writes signed and this unsigned, each tagged `Value`.
+    /// A bit reads `true` or `false` and an overflow intrinsic's pair `{ -3, false }`, as LLVM writes them
+    /// but for a `Nat` past `i64::MAX`, which LLVM writes signed and this unsigned. A bit and a pair are tagged
+    /// `Value`.
     pub word: RxmWord,
 }
 
@@ -204,13 +205,12 @@ fn temporaries(standing: &Standing<'_>, in_prologue: bool) -> Vec<(String, Held)
     set.map(|temporary| (standing.name(temporary.value), temporary.held)).collect()
 }
 
-/// `held` as a view writes it: a word as `RxmWord::of` does, and a bit or a pair as LLVM does but for the pair's
-/// word, unsigned as every word here is.
+/// `held` as a view writes it: a word, a pair's included, as `RxmWord::of` does, and the rest as LLVM does.
 fn word(held: Held) -> RxmWord {
     let plain = |word: String| RxmWord { word, tag: WordTag::Value };
     match held {
         Held::Word(word, tag) => RxmWord::of(word, tag),
         Held::Bit(bit) => plain(bit.to_string()),
-        Held::Pair(word, flag) => plain(format!("{{ {word}, {flag} }}")),
+        Held::Pair(word, tag, flag) => plain(format!("{{ {}, {flag} }}", RxmWord::of(word, tag).word)),
     }
 }

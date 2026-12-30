@@ -7,20 +7,12 @@ mod leg;
 mod state;
 mod stepper;
 
-use redextape_core::tm::{LowerError, Program};
-use redextape_native::{LlModule, llvm_text};
+use redextape_native::LlModule;
 
 pub use leg::{LlvmLeg, LlvmRunInput, LlvmStatus};
 pub use redextape_native::decline_reason;
 pub use state::{LlvmProgram, LlvmSetup, LlvmSlot, LlvmState, LlvmTemp, LlvmWindow, llvm_program};
 pub use stepper::{FRAME_BYTES_PER_VALUE, LlvmEnd, Stepper, temporaries_room};
-
-/// What a listing is built from: the `clifInput()` value the clif package takes, of which only the
-/// program is read, so its type, caps and language cross and are ignored.
-#[derive(Clone, Debug, serde::Deserialize)]
-pub struct LlvmInput {
-    pub program: Program,
-}
 
 /// One line of the module's text.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -54,14 +46,7 @@ pub struct LlvmListing {
     pub lines: Vec<LlvmLine>,
 }
 
-/// `prog`'s LLVM IR as the LLVM backend builds it, before any pass, as lines.
-///
-/// # Errors
-/// `llvm_text`'s: whatever the LLVM backend refuses.
-pub fn llvm_listing(prog: &Program) -> Result<LlvmListing, LowerError> {
-    Ok(listing(&llvm_text(prog)?))
-}
-
+/// `module`'s lines and functions as a view lists them.
 fn listing(module: &LlModule) -> LlvmListing {
     let functions = module.functions.iter().map(|function| LlvmFunction {
         name: function.name.clone(),

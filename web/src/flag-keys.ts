@@ -1,28 +1,32 @@
 import type { AsmConfig } from './asm-view'
-import { LEG_NAME } from './legs'
+import { LEG_NAME, LEGS } from './legs'
 import type { Leg, Listing, McTarget } from './protocol'
 
 /**
  * Canonical cache key identifying one lowered program or view leg, matching `redextape-core`'s `flags.rs`
- * (`rxm_key`, `tm_key`, `clif_key`, `asm_key`) plus `'lambda'`.
+ * (`rxm_key`, `tm_key`, `clif_key`, `llvm_key`, `asm_key`) plus `'lambda'`.
  */
 export type LegKey = string
 
 export const LAMBDA_KEY: LegKey = 'lambda'
 export const DEFAULT_RXM_KEY: LegKey = 'rxm:0'
+/** The llvm leg's key at `-O0`: its flags set nothing else. */
+export const DEFAULT_LLVM_KEY: LegKey = 'llvm:0'
 
 /** The `Leg` named by a canonical `LegKey`. Throws for any string that does not start with a known leg prefix. */
 export function legOfKey(key: LegKey): Leg {
   if (key === LAMBDA_KEY) return 'lambda'
   const sep = key.indexOf(':')
   const head = sep < 0 ? '' : key.slice(0, sep)
-  if (head === 'rxm' || head === 'tm' || head === 'clif' || head === 'asm') return head
+  // λ's key is its name alone, so `lambda:0` is no key.
+  const leg = LEGS.find((l) => l !== 'lambda' && l === head)
+  if (leg !== undefined) return leg
   throw new Error(`unknown leg key: ${key}`)
 }
 
 /**
- * The backing `rxm:<optHex>` key for an `rxm`, `clif`, or `asm` leg key, or `null` for `lambda`, `tm`, or malformed
- * strings. `llvm` views bind the `rxm` leg directly, so their slot key is already `rxm:<optHex>`.
+ * The backing `rxm:<optHex>` key for an `rxm`, `clif`, `llvm` or `asm` leg key, or `null` for `lambda`, `tm`, or malformed
+ * strings.
  */
 export function rxmKeyOf(key: LegKey): LegKey | null {
   const parts = key.split(':')
@@ -30,6 +34,8 @@ export function rxmKeyOf(key: LegKey): LegKey | null {
   switch (parts[0]) {
     case 'rxm':
       return parts.length === 2 ? key : null
+    case 'llvm':
+      return parts.length === 2 ? `rxm:${parts[1]}` : null
     case 'clif':
       return parts.length === 3 ? `rxm:${parts[1]}` : null
     case 'asm':

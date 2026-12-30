@@ -6,13 +6,13 @@ import {
   type Counts,
   header,
   loadViews,
+  MACHINE_VIEWS,
+  type MachineView,
   maximise,
   mount,
   note,
   resize,
   title,
-  VIEWS,
-  type View,
   whole,
 } from './machine-views'
 
@@ -40,7 +40,7 @@ const buttons = (host: HTMLElement, name: string) => [
   ...header(host, name).querySelectorAll<HTMLElement>('.panel-actions button'),
 ]
 
-describe.each(VIEWS)('the $kind view', (view) => {
+describe.each(MACHINE_VIEWS)('the $kind view', (view) => {
   const names = [view.values, 'stack', 'heap']
 
   it('gives each count its whole text as its tooltip, cut short or not', async () => {
@@ -195,17 +195,17 @@ describe.each(VIEWS)('the $kind view', (view) => {
 })
 
 /**
- * The counts each view's headers hold whole where the design says (§5.1): a CLIF view's at its two thresholds and in
- * the 634 px a 1280 px window gives a view beside the source, where it is medium (the squeezed values design), and an
+ * The counts each view's headers hold whole where the design says (§5.1): a CLIF or llvm view's at its two thresholds and
+ * in the 634 px a 1280 px window gives a view beside the source, where it is medium (the squeezed values design), and an
  * rxm view's largest at its thresholds. Each case's `arrangement` is the one the view is in at its `width`.
  */
 type Whole = Counts & { readonly width: number; readonly arrangement: string }
 
-/** The width from which a view of `kind` is drawn `arrangement`: `VIEWS`', so the cases follow a moved threshold. */
-const from = (kind: View['kind'], arrangement: 'wide' | 'medium'): number =>
-  VIEWS.find((v) => v.kind === kind)?.[arrangement] ?? Number.NaN
+/** The width from which a view of `kind` is drawn `arrangement`: its own, so the cases follow a moved threshold. */
+const from = (kind: MachineView['kind'], arrangement: 'wide' | 'medium'): number =>
+  MACHINE_VIEWS.find((v) => v.kind === kind)?.[arrangement] ?? Number.NaN
 
-const WHOLE: Record<View['kind'], readonly Whole[]> = {
+const WHOLE: Record<MachineView['kind'], readonly Whole[]> = {
   rxm: [
     { width: from('rxm', 'wide'), arrangement: 'wide', depth: 123456, cells: 123456, boxes: 1234 },
     { width: from('rxm', 'medium'), arrangement: 'medium', depth: 123456, cells: 123456, boxes: 1234 },
@@ -215,9 +215,14 @@ const WHOLE: Record<View['kind'], readonly Whole[]> = {
     { width: 634, arrangement: 'medium', depth: 1234, cells: 57, boxes: 2 },
     { width: from('clif', 'medium'), arrangement: 'medium', depth: 2, cells: 57, boxes: 2 },
   ],
+  llvm: [
+    { width: from('llvm', 'wide'), arrangement: 'wide', depth: 2, cells: 57, boxes: 2 },
+    { width: 634, arrangement: 'medium', depth: 1234, cells: 57, boxes: 2 },
+    { width: from('llvm', 'medium'), arrangement: 'medium', depth: 2, cells: 57, boxes: 2 },
+  ],
 }
 
-describe.each(VIEWS)('the $kind view at its thresholds', (view) => {
+describe.each(MACHINE_VIEWS)('the $kind view at its thresholds', (view) => {
   it.each(WHOLE[view.kind])('holds each count whole in its header $width px wide', async (c) => {
     inInstrument()
     const { host, draw } = mount(view, c.width)

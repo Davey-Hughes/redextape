@@ -13,16 +13,16 @@ import {
   expectRows,
   header,
   loadViews,
+  MACHINE_VIEWS,
   maximise,
   mount,
   resize,
   row,
   underBoundaries,
-  VIEWS,
 } from './machine-views'
 
 /**
- * `machine-row.ts`, on elements built by hand and on an rxm view and a CLIF view in hosts sized by hand.
+ * `machine-row.ts`, on elements built by hand and on an rxm, a CLIF and an llvm view in hosts sized by hand.
  *
  * `moveInto`, THE MOVE A MACHINE VIEW MAKES OF ITS CALL STACK AND HEAP (the machine panels row design §6.6): a button
  * inside what moves keeps the focus where the browser moves an element in place, where it has no such move, and where
@@ -123,9 +123,9 @@ describe('moveInto', () => {
  * Each view's wide threshold under a 20 px root, in px: its three least widths and two gaps, in rem, by 20, up to the
  * next whole pixel.
  */
-const WIDE_AT_20 = { rxm: 1100, clif: 905 } as const
+const WIDE_AT_20 = { rxm: 1100, clif: 905, llvm: 905 } as const
 
-describe.each(VIEWS)('the $kind view', (view) => {
+describe.each(MACHINE_VIEWS)('the $kind view', (view) => {
   const widths = { narrow: view.medium - 40, medium: Math.round((view.medium + view.wide) / 2), wide: view.wide + 40 }
   const names = [view.values, 'stack', 'heap']
   /** The panels whose headers are handles for the boundary above them now. */
@@ -174,7 +174,7 @@ describe.each(VIEWS)('the $kind view', (view) => {
         expect(boundaryKeys(host)).toEqual(['listing|machine', 'machine|heap'])
         expect(hidden(), "the call stack's and the heap's regions").toEqual([true, false])
         expect(height('machine') / height('listing'), 'precondition: in medium the row is its share').toBeCloseTo(
-          0.5,
+          view.row / 2,
           2,
         )
         continue
@@ -184,7 +184,7 @@ describe.each(VIEWS)('the $kind view', (view) => {
       expect(
         (height('machine') + height('stack')) / height('listing'),
         "precondition: in narrow the values' and the call stack's regions are the row's share",
-      ).toBeCloseTo(0.5, 2)
+      ).toBeCloseTo(view.row / 2, 2)
     }
     // WHAT IS HIDDEN STAYS HIDDEN (§6.9), asked of each region while it holds its open panel, where a `display` rule
     // matches it.
@@ -694,7 +694,7 @@ describe.each(VIEWS)('the $kind view', (view) => {
     await frame()
     const stored = sizes.mock.calls.at(-1)?.[0] as Shares
     expect(Object.keys(stored).sort()).toEqual(['machine', 'stack'])
-    expect(stored.machine, 'the row keeps its share').toBeCloseTo(1, 2)
+    expect(stored.machine, 'the row keeps its share').toBeCloseTo(view.row, 2)
     expect(stored.stack, "the call stack's part").toBeGreaterThan(0)
     expect(stored.stack, "the call stack's part").toBeLessThan(0.5)
     expect(stored.stack, 'the part drawn').toBeCloseTo(split(), 2)
@@ -780,12 +780,12 @@ describe.each(VIEWS)('the $kind view', (view) => {
       header(host, 'stack').getBoundingClientRect().height,
       1,
     )
-    expect(h('machine') / h('listing'), 'the values the row').toBeCloseTo(0.5, 2)
+    expect(h('machine') / h('listing'), 'the values the row').toBeCloseTo(view.row / 2, 2)
     await userEvent.click(panelToggle(host, 'stack'))
     await userEvent.click(panelToggle(host, view.values))
     await frame()
     expect(boundaryKeys(host), 'the values closed').toEqual(['listing|stack', 'stack|heap'])
-    expect(h('stack') / h('listing'), 'the call stack the row').toBeCloseTo(0.5, 2)
+    expect(h('stack') / h('listing'), 'the call stack the row').toBeCloseTo(view.row / 2, 2)
   })
 
   it("hands a focused boundary above the call stack that a switch takes away to the call stack's toggle", async () => {

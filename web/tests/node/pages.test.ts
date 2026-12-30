@@ -221,7 +221,7 @@ describe('the help page', () => {
         .some((at, i, all) => i > 0 && at < (all[i - 1] ?? -1)),
     )
     expect(outOfOrder).toEqual([])
-    expect(lists).toHaveLength(12)
+    expect(lists).toHaveLength(14)
   })
 
   /** **THE VIEWS ARE DESCRIBED IN THE HEADER'S ORDER**, llvm's description before asm's, as their toggles stand. */

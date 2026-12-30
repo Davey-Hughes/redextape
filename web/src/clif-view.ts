@@ -2,7 +2,7 @@ import { n } from './format'
 import type { Labels } from './label-rows'
 import type { ListingToken, ListingTokenKind } from './listing-tokens'
 import type { HeapView, StackView, ValuesView } from './machine-panels'
-import type { ClifCompiled, ClifLoad } from './protocol'
+import { packageCopy } from './package-notice'
 import { frames, heapView, resultFirst, wordText } from './rxm-view'
 import type { ClifAt, ClifListing, ClifRow, ClifRowKind, ClifState } from './types'
 import type { ClifDisplay } from './workspace'
@@ -69,12 +69,13 @@ export function pcColumn(pc: number | null): string {
 }
 
 /**
- * The columns `l`'s widest pc label takes, `0` where no row has one: the room the call stack keeps for a frame's pc
- * (`clif-pane.ts`'s `--ret-room`), and the compact layout's gutter where it is wider than `PC_COLUMNS`.
+ * The columns the widest pc label of a listing's `rows` takes, `0` where no row has one: the room the call stack of a
+ * clif or llvm view keeps for a frame's pc (`--ret-room`), and the compact layout's gutter where it is wider than
+ * `PC_COLUMNS`.
  */
-export function widestPc(l: ClifListing): number {
+export function widestPc(rows: readonly { readonly pc: number | null }[]): number {
   let widest = 0
-  for (const r of l.rows) widest = Math.max(widest, pcColumn(r.pc).length)
+  for (const r of rows) widest = Math.max(widest, pcColumn(r.pc).length)
   return widest
 }
 
@@ -127,7 +128,7 @@ export type ClifLayout = ClifDisplay['layout']
  */
 export function clifLeads(l: ClifListing, layout: ClifLayout): number[] {
   if (layout === 'exact') return l.rows.map((r) => (hasPcColumn(r) ? Math.max(0, r.indent - pcWidth(r)) : r.indent))
-  const gutter = Math.max(PC_COLUMNS, widestPc(l)) + 1
+  const gutter = Math.max(PC_COLUMNS, widestPc(l.rows)) + 1
   const left = new Array<number>(l.rows.length).fill(0)
   for (const [k, f] of l.functions.entries()) {
     const end = l.functions[k + 1]?.first_row ?? l.rows.length
@@ -281,33 +282,4 @@ export function clifHeap(s: ClifState, result: boolean): HeapView {
 }
 
 /** The CLIF view's own copy: what its listing area says while it has no listing. */
-export const CLIF_COPY = {
-  loading: 'Loading clif…',
-  failed: 'clif could not be loaded.',
-  retry: 'Retry',
-  /**
-   * The Retry's name and tooltip. **NAMED FOR WHAT IT LOADS**, so a reader's list of buttons tells it from another
-   * view's Retry on the page; **STARTING WITH THE WORD IT SHOWS**, so a spoken "click Retry" still finds it.
-   */
-  retryName: 'Retry loading clif',
-  declined: (why: string): string => `No clif for this program: ${why}`,
-} as const
-
-export type ClifNotice =
-  | { readonly kind: 'loading' }
-  | { readonly kind: 'failed' }
-  | { readonly kind: 'declined'; readonly text: string }
-
-/**
- * What the listing area says instead of the listing, or `null` when it shows the listing.
- *
- * **THE PROGRAM'S ANSWER COMES FIRST**: a listing or a reason already received is what the view shows, so the load's
- * state speaks only while the view has neither. **NOR WHILE THE LEG CANNOT RUN**: `reason`, the leg's, is `''` while
- * nothing stops it, and otherwise says why no listing is coming, as the view's step bar does, every view's way.
- */
-export function clifNotice(load: ClifLoad, program: ClifCompiled | null, reason: string): ClifNotice | null {
-  if (program !== null && 'listing' in program) return null
-  if (program !== null) return { kind: 'declined', text: program.error }
-  if (reason !== '') return null
-  return load === 'failed' ? { kind: 'failed' } : { kind: 'loading' }
-}
+export const CLIF_COPY = packageCopy('clif')

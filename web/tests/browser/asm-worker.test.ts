@@ -4,12 +4,12 @@ import type { AsmConfig } from '../../src/asm-view'
 import { defaultAsmKey, legOfKey } from '../../src/flag-keys'
 import { DEFAULT_SETTINGS } from '../../src/program-store'
 import {
-  ASM_ABSENT,
   type Leg,
   type LegResult,
   type ResultLegs,
   type RunReply,
   type RunRequest,
+  STEPPER_ABSENT,
 } from '../../src/protocol'
 import { lineFromSettings } from '../../src/view-flags'
 
@@ -177,7 +177,7 @@ describe('session-worker asm recording and Blink loading', () => {
   )
 
   it(
-    'switches from x86-64 to arm64, clearing asm result to ASM_ABSENT with no frames or worker-error',
+    'switches from x86-64 to arm64, clearing asm result to STEPPER_ABSENT with no frames or worker-error',
     async () => {
       const s = listenAsmWorker()
       try {
@@ -200,7 +200,7 @@ describe('session-worker asm recording and Blink loading', () => {
         expect(listing?.listing?.target).toBe('arm64')
         expect(listing?.listing?.rows.length ?? 0).toBeGreaterThan(0)
         expect(asmChunks(after, 1)).toEqual([])
-        expect(partOf(ofKind(after, 'result').at(-1)?.legs, 'asm')).toEqual(ASM_ABSENT)
+        expect(partOf(ofKind(after, 'result').at(-1)?.legs, 'asm')).toEqual(STEPPER_ABSENT)
         expect(ofKind(s.replies, 'worker-error')).toEqual([])
       } finally {
         s.worker.terminate()
@@ -261,7 +261,7 @@ describe('session-worker asm recording and Blink loading', () => {
         s.worker.postMessage({ kind: 'asm-load', target: 'arm64' } satisfies RunRequest)
         await s.wait('an answer after it', (rs) => ofKind(rs.slice(listed), 'asm-load').length > 0)
         expect(asmFillEnd(s.replies, 1), 'precondition: the second run was cut off mid-fill').toBe(-1)
-        expect(ofKind(s.replies.slice(mark), 'result').map((r) => partOf(r.legs, 'asm'))).toEqual([ASM_ABSENT])
+        expect(ofKind(s.replies.slice(mark), 'result').map((r) => partOf(r.legs, 'asm'))).toEqual([STEPPER_ABSENT])
       } finally {
         s.worker.terminate()
       }
@@ -428,7 +428,7 @@ describe('session-worker asm recording and Blink loading', () => {
   )
 
   it(
-    'surfaces frame.error while keeping legs.asm as ASM_ABSENT on emulator stop error (Review Focus #4)',
+    'surfaces frame.error while keeping legs.asm as STEPPER_ABSENT on emulator stop error (Review Focus #4)',
     async () => {
       const stub = `
 const real = await import(new URL('?real', import.meta.url).href)
@@ -456,7 +456,7 @@ export class NativeRuntime extends real.NativeRuntime {
         const lastFrame = frames.at(-1)
         expect(lastFrame?.next).toBeNull()
         expect(lastFrame?.error?.message).toContain('synthetic guest trap')
-        expect(partOf(ofKind(s.replies, 'result').at(-1)?.legs, 'asm')).toEqual(ASM_ABSENT)
+        expect(partOf(ofKind(s.replies, 'result').at(-1)?.legs, 'asm')).toEqual(STEPPER_ABSENT)
         expect(ofKind(s.replies, 'worker-error')).toEqual([])
       } finally {
         s.worker.terminate()
@@ -494,7 +494,7 @@ export class NativeRuntime extends real.NativeRuntime {
   )
 
   it(
-    'isolates a stepper throw mid-recording via asmThrew without emitting worker-error',
+    'isolates a stepper throw mid-recording via stepperThrew without emitting worker-error',
     async () => {
       const stub = `
 const real = await import(new URL('?real', import.meta.url).href)
@@ -513,7 +513,7 @@ export class NativeRuntime extends real.NativeRuntime {
       const s = listenAsmWorker()
       try {
         s.worker.postMessage(compileReq(SUM_TO, X86_BUILT))
-        await s.wait('asm-listing error from asmThrew', (rs) =>
+        await s.wait('asm-listing error from stepperThrew', (rs) =>
           rs.some((r) => r.kind === 'asm-listing' && r.error !== null),
         )
         await s.flush()
@@ -529,7 +529,7 @@ export class NativeRuntime extends real.NativeRuntime {
         expect(listings.at(-1)?.error).toContain('synthetic heapWindow failure')
         expect(ofKind(s.replies, 'worker-error')).toEqual([])
 
-        // Stepper was dropped by asmThrew; rewind finds nothing to step.
+        // Stepper was dropped by stepperThrew; rewind finds nothing to step.
         const beforeRewind = s.replies.length
         s.worker.postMessage({ kind: 'rewind', gen: 1, key: X86_BUILT_KEY, epoch: 1 } satisfies RunRequest)
         await s.flush()

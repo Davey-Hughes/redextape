@@ -47,6 +47,8 @@ type Cursor = {
    * cursor's frame says from then on that nothing runs next, and the leg reads that frame at its end (`endFrame`).
    */
   readonly faults: boolean
+  /** The steps its frames are inside a setup at, both included, or `null` for a leg whose kind has no setups. */
+  readonly setup: readonly [from: number, to: number] | null
   /** Set by the step that fails at the run's end, as a cursor's status is. */
   over: boolean
 }
@@ -62,6 +64,7 @@ const cursor = (length: number, over: Partial<Cursor> = {}): Cursor => ({
   size: FRAME,
   budget: HISTORY_BYTES,
   faults: false,
+  setup: null,
   over: false,
   ...over,
 })
@@ -127,6 +130,7 @@ function harness(cursors: Partial<Record<LegKey, Cursor>>, order?: readonly LegK
   const legOf = <K extends Leg>(key: LegKey): RecordLeg<K, Cursor> => {
     const leg = legOfKey(key) as K
     const c = cursors[key] ?? cursor(0)
+    const { setup } = c
     return {
       key,
       leg,
@@ -155,6 +159,14 @@ function harness(cursors: Partial<Record<LegKey, Cursor>>, order?: readonly LegK
       ...(c.faults
         ? { endFrame: (x: Cursor) => ({ step: x.at, next: x.over ? null : x.at }) as unknown as LegFrame[K] }
         : {}),
+      ...(setup === null
+        ? {}
+        : {
+            inside: (frame: LegFrame[K]) => {
+              const { step } = frame as { step: number }
+              return step >= setup[0] && step <= setup[1]
+            },
+          }),
       ...(leg === 'lambda'
         ? { forget: (_: Cursor, step: number) => forgets.push({ step, posted: posts.length }) }
         : {}),
@@ -613,6 +625,56 @@ describe('Streams, follow', () => {
     h.head(TM, WINDOW - 1, { playing: true }, 1)
     await h.drain()
     expect(h.steps(TM, 1).at(-1)).toBe(WINDOW - 1 + HIGH)
+  })
+})
+
+/**
+ * **THE ENGINE PAUSES ON NO FRAME INSIDE A SETUP** (`RecordLeg.inside`). A head on the setup's first instruction waits
+ * for its end, which a leg paused before it would never record, since only a head that moves lets it go on.
+ */
+describe('Streams, a setup larger than the high mark', () => {
+  const FROM = WINDOW + 10
+  const END = FROM + 3 * HIGH
+  const setup = [FROM, END - 1] as const
+
+  it('is recorded to its end for a head that waits at its start, and no further', async () => {
+    const h = await filled({ [TM]: cursor(100 * WINDOW, { setup }) })
+    h.head(TM, WINDOW - 1)
+    await h.drain()
+    expect(h.steps(TM).at(-1), 'its end').toBe(END)
+    expect(h.steps(TM)).toEqual(range(1, END))
+    expect(h.posts.filter((p) => p.frames.length === 0)).toEqual([])
+  })
+
+  it('is recorded to its end for a head that plays, and for a run', async () => {
+    for (const over of [{ playing: true }, null]) {
+      const h = await filled({ [TM]: cursor(100 * WINDOW, { setup }) })
+      h.head(TM, WINDOW - 1, over ?? {})
+      if (over === null) h.streams.run(GEN, TM, 0, null)
+      await h.drain()
+      expect(h.steps(TM).at(-1)).toBe(END)
+    }
+  })
+
+  it('is recorded to its end after a first fill that closed inside it, with no head heard of', async () => {
+    const h = await filled({ [TM]: cursor(100 * WINDOW, { setup: [10, 2 * WINDOW] }) })
+    expect(h.streams.filling()[TM]).toBe(false)
+    expect(h.results).toEqual([GEN])
+    expect(h.steps(TM)).toEqual(range(1, 2 * WINDOW + 1))
+  })
+
+  it('that ends the run, or meets the cap, stops there', async () => {
+    const ended = await filled({ [TM]: cursor(END - 5, { setup }) })
+    ended.head(TM, WINDOW - 1)
+    await ended.drain()
+    expect([ended.steps(TM).at(-1), ended.dones(TM).at(-1)]).toEqual([END - 5, 'ended'])
+    const capped = await filled({ [TM]: cursor(100 * WINDOW, { setup, cap: END - 5 }) })
+    capped.head(TM, WINDOW - 1)
+    await capped.drain()
+    expect([capped.steps(TM).at(-1), capped.dones(TM).at(-1)]).toEqual([END - 5, 'capped'])
+    capped.streams.continue(GEN, TM, 0)
+    await capped.drain()
+    expect(capped.steps(TM).at(-1), 'and goes on to its end once raised').toBe(END)
   })
 })
 
@@ -1256,7 +1318,7 @@ describe('Streams, keyed multi-leg', () => {
   })
 
   it('drop_with_failed_does_not_call_result', async () => {
-    // Single-key `fresh` fill (the `clifThrew` / `asmThrew` path inside `postResult`).
+    // Single-key `fresh` fill (the `stepperThrew` path inside `postResult`).
     const h1 = await filled({ [CLIF]: cursor(10 * WINDOW) })
     const fresh = h1.streams.fresh(GEN, h1.legOf(CLIF), 0)
     h1.streams.drop(CLIF, { failed: true })

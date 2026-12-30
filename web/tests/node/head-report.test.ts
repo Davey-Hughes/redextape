@@ -116,7 +116,7 @@ describe('createHeadReporter', () => {
   })
 
   /**
-   * A HELD LEG HAS A HEAD UNDER THE EPOCH OF A RECORDING THAT HAS NOT COME (`ClifHold`), so it is at a state no post
+   * A HELD LEG HAS A HEAD UNDER THE EPOCH OF A RECORDING THAT HAS NOT COME (`LegHold`), so it is at a state no post
    * has said; once the hold ends that state is a change from the last post, which the frame after it posts.
    */
   it('a held leg posts none, and posts on its first frame after the hold', () => {

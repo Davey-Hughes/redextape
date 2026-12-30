@@ -1,8 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_ASM_CONFIG } from '../../src/asm-view'
-import { DEFAULT_RXM_KEY, defaultAsmKey, defaultClifKey, defaultTmKey, LAMBDA_KEY, legOfKey } from '../../src/flag-keys'
+import {
+  DEFAULT_LLVM_KEY,
+  DEFAULT_RXM_KEY,
+  defaultAsmKey,
+  defaultClifKey,
+  defaultTmKey,
+  LAMBDA_KEY,
+  legOfKey,
+} from '../../src/flag-keys'
 import { LEG_NAME } from '../../src/legs'
-import { ASM_ABSENT, CLIF_ABSENT, type LambdaLeg, type ResultLegs, type RxmLeg, type TmLeg } from '../../src/protocol'
+import { type LambdaLeg, type ResultLegs, type RxmLeg, STEPPER_ABSENT, type TmLeg } from '../../src/protocol'
 import type { ProgramResult } from '../../src/readout'
 import { isCounted, legRows, noSessionRows, partOf, type Row, withoutPart } from '../../src/results'
 import type { Diagnostic } from '../../src/types'
@@ -12,7 +20,13 @@ import { lambdaFrame } from './session-fixtures'
 const TM_KEY = defaultTmKey('unary', null)
 const CLIF_KEY = defaultClifKey('as-built')
 const ASM_KEY = defaultAsmKey(DEFAULT_ASM_CONFIG)
-const makeLegs = (l: LambdaLeg, r: RxmLeg, t: TmLeg, c: RxmLeg = CLIF_ABSENT, a: RxmLeg = ASM_ABSENT): ResultLegs => ({
+const makeLegs = (
+  l: LambdaLeg,
+  r: RxmLeg,
+  t: TmLeg,
+  c: RxmLeg = STEPPER_ABSENT,
+  a: RxmLeg = STEPPER_ABSENT,
+): ResultLegs => ({
   [LAMBDA_KEY]: l,
   [DEFAULT_RXM_KEY]: r,
   [TM_KEY]: t,
@@ -303,12 +317,9 @@ describe('resultRows — the rxm leg', () => {
   })
 })
 
-describe.each([
-  ['clif', CLIF_KEY, CLIF_ABSENT],
-  ['asm', ASM_KEY, ASM_ABSENT],
-])('the rows of a run with a stepper: %s', (_, key, absent) => {
+describe.each([CLIF_KEY, ASM_KEY, DEFAULT_LLVM_KEY])('the rows of a run with a stepper: %s', (key) => {
   it('are none while it has no stepper, not even a declined one', () => {
-    expect(legRows({ [key]: absent }, key)).toEqual([])
+    expect(legRows({ [key]: STEPPER_ABSENT }, key)).toEqual([])
   })
 
   it('are those the rxm leg would give', () => {
@@ -367,11 +378,13 @@ describe('a run’s part of a stored result', () => {
     expect(partOf({ kind: 'no-session', diagnostics: [] }, CLIF_KEY)).toBeUndefined()
   })
 
-  it('counts a clif or asm run once it is available, and an rxm or TM run that was declined too', () => {
+  it('counts a run with a stepper once it is available, and an rxm or TM run that was declined too', () => {
     expect([LAMBDA_KEY, DEFAULT_RXM_KEY, TM_KEY, CLIF_KEY].every((key) => isCounted(r, key))).toBe(true)
     expect(isCounted(r, ASM_KEY), 'absent').toBe(false)
+    expect(isCounted(stored({ [DEFAULT_LLVM_KEY]: STEPPER_ABSENT }), DEFAULT_LLVM_KEY), 'an absent llvm').toBe(false)
+    expect(isCounted(stored({ [DEFAULT_LLVM_KEY]: clif }), DEFAULT_LLVM_KEY)).toBe(true)
     expect(isCounted(r, CLIF_OPT), 'not named').toBe(false)
-    const declined: RxmLeg = { ...CLIF_ABSENT, status: { ...CLIF_ABSENT.status, reason: 'too many registers' } }
+    const declined: RxmLeg = { ...STEPPER_ABSENT, status: { ...STEPPER_ABSENT.status, reason: 'too many registers' } }
     expect(isCounted(stored({ [DEFAULT_RXM_KEY]: declined }), DEFAULT_RXM_KEY)).toBe(true)
   })
 

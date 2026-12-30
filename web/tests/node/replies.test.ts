@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { type AsmCompiled, type AsmConfig, type AsmState, DEFAULT_ASM_CONFIG } from '../../src/asm-view'
 import { createDraw } from '../../src/draw'
 import {
+  DEFAULT_LLVM_KEY,
   DEFAULT_RXM_KEY,
   defaultAsmKey,
   defaultClifKey,
@@ -16,19 +17,17 @@ import { LambdaTrees } from '../../src/lambda-trees'
 import { LEGS } from '../../src/legs'
 import { LinkIndex } from '../../src/link'
 import type { LinkWiring } from '../../src/link-wiring'
-import { LlvmIr } from '../../src/llvm-ir'
-import type { LlvmShown } from '../../src/llvm-view'
 import { PaneCollection } from '../../src/panes'
 import { createPlayer } from '../../src/player'
-import type { ClifCompiled, FramesReply, Leg, RecordEnd, RunReply } from '../../src/protocol'
+import type { ClifCompiled, FramesReply, Leg, LlvmCompiled, RecordEnd, RunReply } from '../../src/protocol'
 import {
-  ASM_ABSENT,
   asmCompileStatus,
-  CLIF_ABSENT,
   clifCompileStatus,
   clifFrameBytes,
   lambdaFrameBytes,
+  llvmCompileStatus,
   rxmFrameBytes,
+  STEPPER_ABSENT,
   tmFrameBytes,
 } from '../../src/protocol'
 import { type ProgramResult, programRows } from '../../src/readout'
@@ -52,7 +51,8 @@ import type {
   ClifListing,
   ClifState,
   LambdaState,
-  LlvmListing,
+  LlvmProgram,
+  LlvmState,
   RxmProgram,
   RxmState,
   RxmStatus,
@@ -62,6 +62,7 @@ import type {
 import { FACT_95 } from './clif-frames'
 import { clock } from './frame-clock'
 import { legState } from './leg-fixture'
+import { LLVM_PROGRAM, llvmFrame } from './llvm-frames'
 import { FACT3, frameOf } from './rxm-fixtures'
 import { fakeClient, fakePort, lambdaFrame, noRepaint } from './session-fixtures'
 import { ONE_RULE_PROGRAM, tmFrame } from './tm-machines'
@@ -321,7 +322,7 @@ describe('a session retains its last compiled machine', () => {
  * result it stored: a stepper that throws is dropped with no `result` after it to say so.
  */
 describe('a `clif-listing` reply with no listing', () => {
-  /** The reply `session-worker.ts`'s `clifThrew` posts for a stepper that threw, at the leg's epoch. */
+  /** The reply `session-worker.ts`'s `stepperThrew` posts for a stepper that threw, at the leg's epoch. */
   const THREW: RunReply = {
     kind: 'clif-listing',
     key: CLIF_KEY,
@@ -444,7 +445,7 @@ describe('a `clif-listing` reply with no listing', () => {
 })
 
 /**
- * **A CLIF LEG HELD ACROSS AN EDIT CHANGES IN ONE DRAW** (`ClifHold`): the last program's ring, end and listing stay as
+ * **A CLIF LEG HELD ACROSS AN EDIT CHANGES IN ONE DRAW** (`LegHold`): the last program's ring, end and listing stay as
  * they are until the new program's first chunk, which comes with the listing that came for it. The leg holds two frames
  * of `fact.rxt`'s step 95, so a ring emptied for the new chunk's one frame is told from one it was pushed onto.
  */
@@ -501,7 +502,7 @@ describe('a CLIF leg held across an edit', () => {
     replies.onReply(chunk(clif.epoch))
     expect(shown(entry), "the new program's listing, with its chunk").toBe(NEW)
     expect(clif.hist.length, "the chunk's frame alone").toBe(1)
-    expect(clif.clifHold).toBeUndefined()
+    expect(clif.hold).toBeUndefined()
     expect(drawn).toBe(1)
   })
 
@@ -522,7 +523,7 @@ describe('a CLIF leg held across an edit', () => {
       done: 'ended',
     })
     expect(clif.hist.current).toBe(end)
-    expect(clif.clifHold).toBeUndefined()
+    expect(clif.hold).toBeUndefined()
   })
 
   it('drops a first chunk no listing came for, and stays held', () => {
@@ -534,14 +535,14 @@ describe('a CLIF leg held across an edit', () => {
     expect(shown(entry), "the last program's listing").toBe(LAST)
     expect(clif.hist.length, 'its frames, none pushed').toBe(2)
     expect(clif.done).toBe('ended')
-    expect(clif.clifHold, 'still held').toBeDefined()
+    expect(clif.hold, 'still held').toBeDefined()
   })
 
   it('a reason in place of the listing ends the hold and empties the ring', () => {
     const { entry, clif } = held()
     const { replies } = driver(entry)
     replies.onReply({ kind: 'clif-listing', key: CLIF_KEY, gen: 2, epoch: clif.epoch, listing: null, error: 'threw' })
-    expect({ hold: clif.clifHold, length: clif.hist.length, done: clif.done }).toEqual({
+    expect({ hold: clif.hold, length: clif.hist.length, done: clif.done }).toEqual({
       hold: undefined,
       length: 0,
       done: null,
@@ -553,13 +554,13 @@ describe('a CLIF leg held across an edit', () => {
       const { entry, clif } = held()
       const { replies } = driver(entry)
       replies.onReply(listing(clif.epoch))
-      expect(clif.clifHold?.landing?.compiled, `precondition: the listing is kept on the leg (${end})`).toEqual({
+      expect(clif.hold?.landing?.compiled, `precondition: the listing is kept on the leg (${end})`).toEqual({
         listing: NEW,
         level: 'as-built',
       })
       if (end === 'compiled') replies.onReply(compiled(null, []))
       else rewindLeg(clif)
-      expect(clif.clifHold, end).toBeUndefined()
+      expect(clif.hold, end).toBeUndefined()
     }
   })
 
@@ -571,7 +572,7 @@ describe('a CLIF leg held across an edit', () => {
       const clif = legState<ClifState>(true, 1_000_000)
       clif.gen = 2
       clif.epoch = 1
-      clif.clifHold = { rewinding: true }
+      clif.hold = { rewinding: true }
       entry.legs.set(CLIF_KEY, clif)
       return { entry, clif }
     }
@@ -582,14 +583,14 @@ describe('a CLIF leg held across an edit', () => {
       clif.playing = true
       replies.onReply(listing(clif.epoch))
       replies.onReply(chunk(clif.epoch))
-      expect({ hold: clif.clifHold, playing: clif.playing }).toEqual({ hold: undefined, playing: true })
+      expect({ hold: clif.hold, playing: clif.playing }).toEqual({ hold: undefined, playing: true })
     })
 
     it('a reason in place of the listing ends the hold, with no frames to wait for', () => {
       const { entry, clif } = askedAgain()
       const { replies } = driver(entry)
       replies.onReply({ kind: 'clif-listing', key: CLIF_KEY, gen: 2, epoch: clif.epoch, listing: null, error: 'threw' })
-      expect(clif.clifHold).toBeUndefined()
+      expect(clif.hold).toBeUndefined()
     })
   })
 })
@@ -661,8 +662,8 @@ describe("a `result` reply's rxm steps row", () => {
       [LAMBDA_KEY]: { status: { ...declined, node: null }, state: null, value: null, declinedSpan: null },
       [DEFAULT_RXM_KEY]: { status, value: 'Unfinished' },
       [TM_KEY]: { status: { ...declined, width: null, total_steps: null }, value: null },
-      [CLIF_KEY]: CLIF_ABSENT,
-      [ASM_KEY]: ASM_ABSENT,
+      [CLIF_KEY]: STEPPER_ABSENT,
+      [ASM_KEY]: STEPPER_ABSENT,
     }
     replies.onReply({ kind: 'result', gen: 1, legs } as never)
     const entries = [{ key: DEFAULT_RXM_KEY, flags: '' }]
@@ -1034,6 +1035,27 @@ describe('a chunk that ends a leg at a full cap', () => {
     },
   )
 
+  /**
+   * The view's stops here are a run's end alone, as while it goes over a setup, and the head waits on the frame before
+   * the newest for the one that the end puts in its place.
+   */
+  it.each([
+    ['rxm', 'a full cap', 'stack-full', {}],
+    ['clif', 'an end frame', 'ended', { endFrame: { ...FACT_95, next: null } }],
+  ] as const)('%s: %s pays a step owed that the frames before it did not', (leg, _, done, end) => {
+    const entry = freshSession()
+    const { replies } = driver(entry)
+    const { hist } = ringOf(entry, leg)
+    const at = () => ({ head: hist.head, owed: hist.stepOwed })
+    replies.onReply(reply(leg, LAST[leg].slice(0, 1), null))
+    hist.awaitStep((frame) => frame.next === null)
+    replies.onReply(reply(leg, LAST[leg].slice(1), null))
+    expect(at(), 'precondition: still owed').toEqual({ head: 0, owed: true })
+    replies.onReply({ ...reply(leg, [], done), ...end } as RunReply)
+    expect(at()).toEqual({ head: 1, owed: false })
+    expect(hist.current?.next).toBeNull()
+  })
+
   it.each((['rxm', 'clif', 'asm'] as const).map((leg) => [leg, 'capped'] as const))(
     '%s, %s: the newest frame keeps its next',
     (leg, done) => {
@@ -1242,6 +1264,7 @@ describe('the `compiled` arm sets `total` and `totalCapped`', () => {
       tm: { total: 5_000_000, totalCapped: true },
       clif: { total: null, totalCapped: false },
       asm: { total: null, totalCapped: false },
+      llvm: { total: null, totalCapped: false },
     })
   })
 })
@@ -1342,7 +1365,7 @@ describe('asm replies and hold wiring', () => {
     const staleProgram = { kind: 'listing', listing: SAMPLE_MC, config: X86_CFG, executable: true } as const
     entry.legs.set(ASM_KEY, asm)
     entry.programs.set(ASM_KEY, staleProgram)
-    asm.asmHold = { rewinding: false }
+    asm.hold = { rewinding: false }
     const part = { status: 'asm readout' } as never
     const paneCalls: unknown[][] = []
     const panes = new PaneCollection()
@@ -1373,21 +1396,21 @@ describe('asm replies and hold wiring', () => {
 
     // Failure for another hovered target leaves active x86-64 hold, listing, and readout intact.
     replies.onReply({ kind: 'asm-load', target: 'arm64', state: 'failed', error: 'no arm64' })
-    expect(asm.asmHold).toBeDefined()
+    expect(asm.hold).toBeDefined()
     expect(asm.hist.length).toBe(1)
     expect(entry.programOf<'asm'>(ASM_KEY)).toEqual(staleProgram)
     expect(asmPartOf(page)).toBe(part)
     expect(paneCalls).toEqual([])
 
     replies.onReply({ kind: 'asm-load', target: 'x86-64', state: 'failed', error: 'offline' })
-    expect(asm.asmHold).toBeUndefined()
+    expect(asm.hold).toBeUndefined()
     expect(asm.hist.length).toBe(0)
     expect(asm.status).toEqual({ available: false, reason: '' })
     expect(entry.programOf<'asm'>(ASM_KEY)).toBeNull()
     expect(asmPartOf(page)).toBeUndefined()
     expect(paneCalls).toEqual([['program', null]])
 
-    // Also clears stale programs.asm and open panes when no asmHold was active.
+    // Also clears stale programs.asm and open panes when no hold was active.
     entry.programs.set(ASM_KEY, staleProgram)
     paneCalls.length = 0
     replies.onReply({ kind: 'asm-load', target: 'x86-64', state: 'failed', error: 'retry failed' })
@@ -1412,7 +1435,7 @@ describe('asm replies and hold wiring', () => {
 
   it("stops the asm leg's play when its stepper throws", () => {
     const { asm, replies } = playingAsm()
-    // `session-worker.ts`'s `asmThrew`.
+    // `session-worker.ts`'s `stepperThrew`.
     replies.onReply({
       kind: 'asm-listing',
       key: ASM_KEY,
@@ -1530,7 +1553,7 @@ describe('recompile hold for clif and asm', () => {
     expect(clif.running).toBe(false)
     expect(clif.pressedAhead.size).toBe(0)
     expect(clif.gen).toBe(1)
-    expect(clif.clifHold).toEqual({ rewinding: false })
+    expect(clif.hold).toEqual({ rewinding: false })
     expect(drawn()).toBe(1)
 
     // New-generation result while held must not leak previous generation's clif part.
@@ -1541,8 +1564,8 @@ describe('recompile hold for clif and asm', () => {
         [LAMBDA_KEY]: 'λ',
         [DEFAULT_RXM_KEY]: 'rxm',
         [TM_KEY]: 'tm',
-        [CLIF_KEY]: CLIF_ABSENT,
-        [ASM_KEY]: ASM_ABSENT,
+        [CLIF_KEY]: STEPPER_ABSENT,
+        [ASM_KEY]: STEPPER_ABSENT,
       },
     } as never)
     expect(isCounted(stored[0] ?? null, CLIF_KEY)).toBe(false)
@@ -1557,7 +1580,7 @@ describe('recompile hold for clif and asm', () => {
       error: null,
     })
     expect(entry.programOf<'clif'>(CLIF_KEY)).toEqual({ listing: OLD_CLIF, level: 'as-built' })
-    expect(clif.clifHold?.landing).toEqual({
+    expect(clif.hold?.landing).toEqual({
       gen: 2,
       epoch: 0,
       compiled: { listing: NEW_CLIF, level: 'as-built' },
@@ -1575,7 +1598,7 @@ describe('recompile hold for clif and asm', () => {
       frames: [replacement],
       done: null,
     })
-    expect(clif.clifHold).toBeUndefined()
+    expect(clif.hold).toBeUndefined()
     expect(clif.playing).toBe(false)
     expect(clif.gen).toBe(2)
     expect(clif.hist.length).toBe(1)
@@ -1635,7 +1658,7 @@ describe('recompile hold for clif and asm', () => {
     expect(asm.hist.length).toBe(2)
     expect(asm.epoch).toBe(0)
     expect(asm.gen).toBe(1)
-    expect(asm.asmHold).toEqual({ rewinding: false })
+    expect(asm.hold).toEqual({ rewinding: false })
     expect(drawn()).toBe(1)
 
     replies.onReply({
@@ -1648,7 +1671,7 @@ describe('recompile hold for clif and asm', () => {
       executable: true,
       error: null,
     })
-    expect(asm.asmHold?.landing).toEqual({
+    expect(asm.hold?.landing).toEqual({
       gen: 2,
       epoch: 0,
       compiled: { kind: 'listing', listing: NEW_MC, config: X86_CFG, executable: true },
@@ -1665,7 +1688,7 @@ describe('recompile hold for clif and asm', () => {
       frames: [nextFrame as never],
       done: null,
     })
-    expect(asm.asmHold).toBeUndefined()
+    expect(asm.hold).toBeUndefined()
     expect(asm.gen).toBe(2)
     expect(asm.hist.length).toBe(1)
     expect(asm.hist.current).toEqual(nextFrame)
@@ -1716,7 +1739,7 @@ describe('recompile hold for clif and asm', () => {
       },
     })
 
-    expect({ hold: asm.asmHold, length: asm.hist.length, done: asm.done }).toEqual({
+    expect({ hold: asm.hold, length: asm.hist.length, done: asm.done }).toEqual({
       hold: { rewinding: false },
       length: 2,
       done: 'stack-full',
@@ -1734,7 +1757,7 @@ describe('recompile hold for clif and asm', () => {
       executable: true,
       error: null,
     })
-    expect(asm.asmHold?.landing).toEqual({
+    expect(asm.hold?.landing).toEqual({
       gen: 2,
       epoch: 0,
       compiled: { kind: 'listing', listing: NEW_MC, config: X86_CFG, executable: true },
@@ -1784,7 +1807,7 @@ describe('recompile hold for clif and asm', () => {
     })
     expect(paneCalls).toEqual([])
     expect(asm.epoch).toBe(0)
-    expect(asm.asmHold).toEqual({ rewinding: false })
+    expect(asm.hold).toEqual({ rewinding: false })
     expect(drawn()).toBe(1)
 
     replies.onReply({
@@ -1798,7 +1821,7 @@ describe('recompile hold for clif and asm', () => {
       error: null,
     })
 
-    expect(asm.asmHold).toBeUndefined()
+    expect(asm.hold).toBeUndefined()
     expect(entry.programOf<'asm'>(ASM_KEY)).toEqual({
       kind: 'listing',
       listing: NEW_ARM64,
@@ -1821,7 +1844,7 @@ describe('recompile hold for clif and asm', () => {
       },
     })
     expect(entry.programOf<'asm'>(ASM_KEY)).toBeNull()
-    expect(asm.asmHold).toBeUndefined()
+    expect(asm.hold).toBeUndefined()
     expect(paneCalls).toEqual([null])
   })
 
@@ -1858,7 +1881,7 @@ describe('recompile hold for clif and asm', () => {
     })
 
     expect(entry.programOf<'asm'>(ASM_KEY)).toBeNull()
-    expect(asm.asmHold).toBeUndefined()
+    expect(asm.hold).toBeUndefined()
     expect(paneCalls).toEqual([null])
   })
 
@@ -1912,7 +1935,7 @@ describe('recompile hold for clif and asm', () => {
     panes.add({
       id: 'tm-0',
       kind: 'tm',
-      slot: new PaneSlot('tm', 'tm', left),
+      slot: new PaneSlot('tm', left),
       host: { isConnected: true } as unknown as HTMLElement,
       pane,
     })
@@ -1971,8 +1994,8 @@ describe('recompile hold for clif and asm', () => {
       expect(entry.programOf<'asm'>(ASM_KEY)).toBeNull()
       expect(clif.hist.length).toBe(0)
       expect(asm.hist.length).toBe(0)
-      expect(clif.clifHold).toBeUndefined()
-      expect(asm.asmHold).toBeUndefined()
+      expect(clif.hold).toBeUndefined()
+      expect(asm.hold).toBeUndefined()
       expect(clifCalls).toEqual([null])
       expect(asmCalls).toEqual([null])
     }
@@ -1997,7 +2020,7 @@ describe('recompile hold for clif and asm', () => {
       })
       replies.onReply(compiled(null, []))
       expect(entry.programOf<'asm'>(ASM_KEY)).toBeNull()
-      expect(asm.asmHold).toBeUndefined()
+      expect(asm.hold).toBeUndefined()
       expect(asmCalls).toEqual([null])
     }
 
@@ -2018,16 +2041,16 @@ describe('recompile hold for clif and asm', () => {
           [ASM_KEY]: { available: true, reason: '', run: null, cap: null, total_steps: null },
         },
       })
-      expect(clif.clifHold).toBeDefined()
-      expect(asm.asmHold).toBeDefined()
+      expect(clif.hold).toBeDefined()
+      expect(asm.hold).toBeDefined()
 
       replies.onReply(errReply)
       expect(entry.programOf<'clif'>(CLIF_KEY)).toBeNull()
       expect(entry.programOf<'asm'>(ASM_KEY)).toBeNull()
       expect(clif.hist.length).toBe(0)
       expect(asm.hist.length).toBe(0)
-      expect(clif.clifHold).toBeUndefined()
-      expect(asm.asmHold).toBeUndefined()
+      expect(clif.hold).toBeUndefined()
+      expect(asm.hold).toBeUndefined()
       expect(clifCalls).toEqual([null])
       expect(asmCalls).toEqual([null])
     }
@@ -2224,7 +2247,7 @@ describe('recompile hold for clif and asm', () => {
     port.deliver({ ...compiled(null, []), gen: gen1 })
     clif.gen = gen1
     clif.hist.push({ ...FACT_95, pc: 0 }, clifFrameBytes(FACT_95))
-    clif.clifHold = { rewinding: false }
+    clif.hold = { rewinding: false }
     entry.programs.set(CLIF_KEY, { listing: OLD_CLIF, level: 'as-built' })
 
     const gen2 = client.supersede()
@@ -2286,7 +2309,7 @@ describe('recompile hold for clif and asm', () => {
 
     // Once the replacement frames land (hold cleared, leg.gen === client.gen), focus resolves against the new
     // LinkIndex.
-    delete clif.clifHold
+    delete clif.hold
     clif.gen = gen2
     draw()
     expect(focusCalls).toEqual([[], [0]])
@@ -2310,7 +2333,7 @@ describe('the running focus of two views of one kind under different keys', () =
       panes.add({
         id: v.id,
         kind: 'clif',
-        slot: new PaneSlot('clif', 'clif', v.key),
+        slot: new PaneSlot('clif', v.key),
         host: { isConnected: true } as unknown as HTMLElement,
         pane: {
           render: () => {},
@@ -2368,13 +2391,28 @@ describe('the running focus of two views of one kind under different keys', () =
 })
 
 /** With no view of an rxm or TM run on the page, the link line answers for the runs the results line has of its own. */
-it('the link line reads a construct in the results line’s own runs where no view shows one', () => {
+it.each([
+  ['the results line’s own runs where no view shows one', false],
+  ['the rxm run an llvm view is built from, where that is the page’s only view of one', true],
+])('the link line reads a construct in %s', (_, shown) => {
   const [rxm, tm] = ['rxm:1f', 'tm:1f:binary:8']
   const links: unknown[] = []
+  const session = freshSession()
+  const panes = new PaneCollection()
+  if (shown) {
+    session.legs.set('llvm:1f', legState<LlvmState>(true, 1_000_000))
+    panes.add({
+      id: 'llvm-0',
+      kind: 'llvm',
+      slot: new PaneSlot('llvm', 'llvm:1f'),
+      host: { isConnected: true } as unknown as HTMLElement,
+      pane: { render() {}, setLayoutControls() {}, setStepsShown() {}, setFocus() {}, setResult() {} } as never,
+    })
+  }
   const draw = createDraw({
     view: () => ({ dispatch: () => {}, state: EditorState.create() }) as unknown as EditorView,
-    session: freshSession(),
-    panes: new PaneCollection(),
+    session,
+    panes,
     links: {
       index: indexOfNode99({ [tm]: Int32Array.of(-1, 99) }, { [rxm]: Int32Array.of(99, -1, 99) }),
       linkable: true,
@@ -2390,7 +2428,7 @@ it('the link line reads a construct in the results line’s own runs where no vi
     readout: { show: () => {} },
     program: () => null,
     entries: () => [],
-    resultsKey: (leg) => (leg === 'rxm' ? rxm : tm),
+    resultsKey: (leg) => (leg === 'tm' ? tm : shown ? DEFAULT_RXM_KEY : rxm),
     stepsInView: () => true,
     stage: () => false,
     stepBar: { update: () => {} },
@@ -2400,137 +2438,138 @@ it('the link line reads a construct in the results line’s own runs where no vi
   expect(links).toEqual([expect.objectContaining({ instrs: [0, 2], states: [1] })])
 })
 
-/**
- * **WHAT A RECOMPILE DOES TO THE SESSION'S LLVM MODULE** (LLVM IR view design §4, *Across a recompile*): through the
- * arms that call the page's real `LlvmIr`, and what they tell an llvm view on the page. The store's own cases are
- * `llvm-ir.test.ts`'s; these hold the arms to passing it the rxm leg's availability, which `compiled` alone carries.
- */
-describe('an llvm module across a recompile', () => {
-  const MODULE: LlvmListing = { functions: [], lines: [{ text: 'define i64 @main() {', pc: null }] }
+/** The run and module of an llvm view on the page, across a recompile and what follows it. */
+describe('an llvm leg across a recompile', () => {
+  const OLD: LlvmCompiled = { program: LLVM_PROGRAM }
+  const NEW: LlvmProgram = { ...LLVM_PROGRAM, temps_room: 3 }
 
-  /** The session with generation 1's module answered, an llvm view of it on the page, and the arms over both. */
-  function moduleShown() {
+  /** Generation 1's run of nine steps, standing at step 5, its module on the page in one view. */
+  function shown() {
     const entry = freshSession()
-    const ir = new LlvmIr({ gen: () => 1, load: () => {}, ask: () => {} })
-    ir.compiled(1, new Map([[DEFAULT_RXM_KEY, true]]))
-    ir.answered({ kind: 'llvm', key: DEFAULT_RXM_KEY, gen: 1, ir: MODULE, error: null, trapped: false })
-    const told: LlvmShown[] = []
+    const llvm = legState<LlvmState>(true, 1_000_000)
+    llvm.gen = 1
+    llvm.done = 'ended'
+    for (let step = 0; step <= 8; step += 1) llvm.hist.push(llvmFrame({ step }), 1)
+    llvm.hist.seek(5)
+    entry.legs.set(DEFAULT_LLVM_KEY, llvm)
+    entry.programs.set(DEFAULT_LLVM_KEY, OLD)
+    const told: unknown[] = []
+    const slot = new PaneSlot('llvm')
     const panes = new PaneCollection()
+    const pane = { setProgram: (p: unknown) => told.push(p) } as never
+    const unseen: UnseenViews = new WeakSet()
     panes.add({
       id: 'llvm-0',
       kind: 'llvm',
-      slot: new PaneSlot('rxm', 'llvm'),
+      slot,
       host: { isConnected: true } as unknown as HTMLElement,
-      pane: { setAnswer: (a: LlvmShown) => told.push(a) } as never,
+      pane,
     })
-    const { replies } = driver(entry, {
-      panes,
-      llvm: ir,
-      results: { results: { dataset: {} } as HTMLElement, setProgram: () => {} },
-    })
-    return { ir, told, replies }
+    const page = driver(entry, { panes, unseen, results: { results: noResults(), setProgram: () => {} } })
+    return { entry, llvm, told, slot, panes, seeds: () => unseen.has(pane), ...page }
   }
 
-  /** Generation 2's `compiled`, its rxm leg able to run or not. */
-  const recompiled = (rxmRuns: boolean): RunReply => {
+  /** Generation 2's `compiled`, its llvm leg able to run or not. */
+  const recompiled = (runs: boolean): RunReply => {
     const base = compiled(null, [])
-    return {
-      ...base,
-      gen: 2,
-      statuses: {
-        ...base.statuses,
-        [DEFAULT_RXM_KEY]: rxmRuns
-          ? { available: true, reason: '', run: 'Running', cap: null, total_steps: 10 }
-          : (base.statuses[DEFAULT_RXM_KEY] ?? {
-              available: false,
-              reason: 'no rxm leg',
-              run: null,
-              cap: null,
-              total_steps: null,
-            }),
-      },
-    }
+    const status = runs ? { ...NO_RXM, available: true, reason: '' } : NO_RXM
+    return { ...base, gen: 2, statuses: { ...base.statuses, [DEFAULT_LLVM_KEY]: llvmCompileStatus(status) } }
   }
-
-  it('holds the module, and tells the view so, at a `compiled` whose rxm leg can run', () => {
-    const { ir, told, replies } = moduleShown()
-    replies.onReply(recompiled(true))
-    expect(ir.shown(DEFAULT_RXM_KEY)).toEqual({ held: MODULE })
-    expect(told).toEqual([{ held: MODULE }])
+  const listing: RunReply = {
+    kind: 'llvm-listing',
+    key: DEFAULT_LLVM_KEY,
+    gen: 2,
+    epoch: 0,
+    program: NEW,
+    error: null,
+  }
+  const chunk = (steps: number[], done: RecordEnd | null = null): RunReply => ({
+    kind: 'frames',
+    key: DEFAULT_LLVM_KEY,
+    leg: 'llvm',
+    gen: 2,
+    epoch: 0,
+    frames: steps.map((step) => llvmFrame({ step, pc: 7 })),
+    done,
   })
 
-  it('drops the module at a `compiled` whose rxm leg cannot run, a `no-session` and a `worker-error`', () => {
+  it('keeps its old module and marks until the first new frames, then changes both at once', () => {
+    const { entry, llvm, seeds, replies } = shown()
+    replies.onReply(recompiled(true))
+    expect(entry.programOf(DEFAULT_LLVM_KEY)).toBe(OLD)
+    expect([llvm.hist.length, llvm.hist.currentStep]).toEqual([9, 5])
+    replies.onReply(listing)
+    expect(entry.programOf(DEFAULT_LLVM_KEY), 'the new listing waits for its frames').toBe(OLD)
+    expect([llvm.hist.length, llvm.hist.currentStep]).toEqual([9, 5])
+    expect(seeds()).toBe(false)
+
+    replies.onReply(chunk([0, 1]))
+    expect(entry.programOf(DEFAULT_LLVM_KEY)).toEqual({ program: NEW })
+    expect([llvm.hist.length, llvm.hist.current?.pc, llvm.hold]).toEqual([2, 7, undefined])
+    expect(seeds(), 'the next draw gives the view the new module').toBe(true)
+  })
+
+  it('empties at a `compiled` whose leg cannot run, a `no-session` and a `worker-error`', () => {
     for (const reply of [
       recompiled(false),
       { kind: 'no-session', gen: 2, diagnostics: [] } as RunReply,
       { kind: 'worker-error', gen: 2, message: 'boom' } as RunReply,
     ]) {
-      const { ir, told, replies } = moduleShown()
+      const { entry, llvm, told, replies } = shown()
       replies.onReply(reply)
-      expect(ir.shown(DEFAULT_RXM_KEY), reply.kind).toBeNull()
+      expect([entry.programOf(DEFAULT_LLVM_KEY), llvm.hist.length], reply.kind).toEqual([null, 0])
       expect(told, reply.kind).toEqual([null])
     }
   })
 
-  /** Told that it has none, a view would drop the pin it is to mark the rows of its own module for. */
-  it('tells a module to the views on its run alone', () => {
-    const o1Key = 'rxm:3f'
-    const entry = freshSession()
-    entry.ensureLeg(o1Key)
-    const ir = new LlvmIr({ gen: () => 1, load: () => {}, ask: () => {} })
-    ir.compiled(1, new Map([DEFAULT_RXM_KEY, o1Key].map((key) => [key, true])))
-    const told: [LegKey, LlvmShown][] = []
-    const panes = new PaneCollection()
-    for (const key of [DEFAULT_RXM_KEY, o1Key])
-      panes.add({
-        id: `llvm-${key}`,
-        kind: 'llvm',
-        slot: new PaneSlot('rxm', 'llvm', key),
-        host: { isConnected: true } as unknown as HTMLElement,
-        pane: { setAnswer: (a: LlvmShown) => told.push([key, a]) } as never,
-      })
-    const { replies } = driver(entry, { panes, llvm: ir })
-    replies.onReply({ kind: 'llvm', key: o1Key, gen: 1, ir: MODULE, error: null, trapped: false })
-    expect(told).toEqual([[o1Key, { ir: MODULE }]])
+  /** A view closed as the worker posted its part: a stored part would stand with nothing to step it. */
+  it('stores no part of a result for a leg whose module the page does not have', () => {
+    const { entry, replies, program } = shown()
+    const result: RunReply = { kind: 'result', gen: 1, legs: { [DEFAULT_LLVM_KEY]: 'llvm' }, curried: false } as never
+    replies.onReply(result)
+    expect(program(), 'precondition').toMatchObject({ legs: { [DEFAULT_LLVM_KEY]: 'llvm' } })
+    entry.programs.delete(DEFAULT_LLVM_KEY)
+    replies.onReply(result)
+    expect(program()).toMatchObject({
+      kind: 'result',
+      legs: expect.not.objectContaining({ [DEFAULT_LLVM_KEY]: 'llvm' }),
+    })
   })
 
-  it('holds a standalone llvm pane key absent from reply.statuses across recompile, even if legs has that rxm key', () => {
-    const o1Key = 'rxm:3f'
-    const entry = freshSession()
-    entry.ensureLeg(o1Key)
-    const ir = new LlvmIr({ gen: () => 1, load: () => {}, ask: () => {} })
-    ir.compiled(1, new Map([[o1Key, true]]))
-    ir.answered({ kind: 'llvm', key: o1Key, gen: 1, ir: MODULE, error: null, trapped: false })
-    const told: LlvmShown[] = []
-    const panes = new PaneCollection()
-    panes.add({
-      id: 'llvm-o1',
-      kind: 'llvm',
-      slot: new PaneSlot('rxm', 'llvm', o1Key),
-      host: { isConnected: true } as unknown as HTMLElement,
-      pane: { setAnswer: (a: LlvmShown) => told.push(a) } as never,
-    })
-    const { replies } = driver(entry, {
-      panes,
-      llvm: ir,
-      results: { results: { dataset: {} } as HTMLElement, setProgram: () => {} },
-    })
+  /**
+   * The stops of the view that shows the run are what the head goes back by (`resetLegs`), and not those of a view of it
+   * in another arrangement, which the page does not show.
+   */
+  it('takes a head that ⏭ left between two stops back to the last one of the view on screen', () => {
+    const { llvm, slot, panes, replies } = shown()
+    slot.setStops(({ step }) => step < 3 || step > 6)
+    const parked = new PaneSlot('llvm')
+    parked.setStops(({ step }) => step < 1 || step > 6)
+    const host = { isConnected: false } as unknown as HTMLElement
+    panes.add({ id: 'pane-7', kind: 'llvm', slot: parked, host, pane: { setProgram: () => {} } as never })
+    llvm.running = true
+    replies.onReply(recompiled(true))
+    expect([llvm.hist.length, llvm.hist.currentStep]).toEqual([9, 2])
+  })
 
-    const base = compiled(null, [])
-    replies.onReply({ ...base, gen: 2 })
-    expect(ir.shown(o1Key)).toEqual({ held: MODULE })
-    expect(told).toEqual([{ held: MODULE }])
-
+  it('says why in place of the module once its stepper has thrown, and leaves the results line', () => {
+    const { entry, llvm, seeds, replies, program } = shown()
+    replies.onReply({ kind: 'result', gen: 1, legs: { [DEFAULT_LLVM_KEY]: 'llvm' }, curried: false } as never)
+    expect(program(), 'precondition').toMatchObject({ kind: 'result', legs: { [DEFAULT_LLVM_KEY]: 'llvm' } })
     replies.onReply({
-      ...base,
-      gen: 3,
-      statuses: {
-        ...base.statuses,
-        [o1Key]: { available: false, reason: 'declined', run: null, cap: null, total_steps: null },
-      },
+      kind: 'llvm-listing',
+      key: DEFAULT_LLVM_KEY,
+      gen: 1,
+      epoch: 0,
+      program: null,
+      error: 'the stepper threw',
+      trapped: 'running',
     })
-    expect(ir.shown(o1Key)).toBeNull()
-    expect(told).toEqual([{ held: MODULE }, null])
+    expect(entry.programOf(DEFAULT_LLVM_KEY)).toEqual({ error: 'the stepper threw', trapped: 'running' })
+    expect(seeds()).toBe(true)
+    expect([llvm.playing, llvm.running]).toEqual([false, false])
+    const stored = program()
+    expect(stored?.kind === 'result' && DEFAULT_LLVM_KEY in stored.legs).toBe(false)
   })
 })
 
@@ -2565,6 +2604,29 @@ describe("a reply's leg, found by its exact key", () => {
     fault: null,
     error: null,
   }
+  /** Of each stepper: a view's run and the one it goes to, what its listing reply says, and a frame its run ends on. */
+  const STEPPERS = {
+    clif: {
+      keys: [CLIF_KEY, CLIF_OPT_KEY],
+      listing: { kind: 'clif-listing', listing: { functions: [], rows: [] }, level: 'optimized' },
+      frame: FACT_95,
+    },
+    asm: {
+      keys: [ASM_KEY, X86_OPT_KEY],
+      listing: {
+        kind: 'asm-listing',
+        listing: SAMPLE_MC,
+        config: { emitter: 'clif', target: 'x86-64', listing: 'optimized' },
+        executable: true,
+      },
+      frame: SAMPLE_ASM_FRAME,
+    },
+    llvm: {
+      keys: [DEFAULT_LLVM_KEY, 'llvm:7ff'],
+      listing: { kind: 'llvm-listing', program: LLVM_PROGRAM },
+      frame: llvmFrame({ next: null, returned: '%t0' }),
+    },
+  } as const
 
   const rxmStatus = (total: number): RxmStatus => ({
     available: true,
@@ -2628,28 +2690,25 @@ describe("a reply's leg, found by its exact key", () => {
     expect(drawn()).toBe(0)
   })
 
-  it('an llvm answer for a dropped rxm leg writes no owner column and is not stored', () => {
+  it('an llvm listing for a leg the page dropped writes no owner column and is not stored', () => {
     const entry = freshSession()
     const index = indexOfNode99({}, {})
-    const ir = new LlvmIr({ gen: () => 1, load: () => {}, ask: () => {} })
-    ir.compiled(1, new Map([[O2_RXM, true]]))
-    const { replies, drawn } = driver(entry, { index, llvm: ir })
-
+    const { replies, drawn } = driver(entry, { index })
     replies.onReply({
-      kind: 'llvm',
-      key: O2_RXM,
+      kind: 'llvm-listing',
+      key: 'llvm:7ff',
       gen: 1,
-      ir: { functions: [], lines: [] },
+      epoch: 0,
+      program: LLVM_PROGRAM,
       error: null,
-      trapped: false,
       rxmOwner: Int32Array.of(99),
     })
     expect({
-      held: entry.legs.has(O2_RXM),
+      held: entry.legs.has('llvm:7ff'),
       owned: index.instrsFor(O2_RXM, 99),
-      answer: ir.shown(O2_RXM),
+      listing: entry.programs.has('llvm:7ff'),
       drawn: drawn(),
-    }).toEqual({ held: false, owned: [], answer: null, drawn: 0 })
+    }).toEqual({ held: false, owned: [], listing: false, drawn: 0 })
   })
 
   it('compiled fills two rxm legs and two TM legs under their own keys', () => {
@@ -2737,7 +2796,7 @@ describe("a reply's leg, found by its exact key", () => {
       panes.add({
         id: key,
         kind: 'asm',
-        slot: new PaneSlot('asm', 'asm', key),
+        slot: new PaneSlot('asm', key),
         host: { isConnected: true } as unknown as HTMLElement,
         pane: { setProgram: () => told.push(`${key} program`) } as never,
       })
@@ -2805,8 +2864,10 @@ describe("a reply's leg, found by its exact key", () => {
     ['clif', true],
     ['asm', false],
     ['asm', true],
+    ['llvm', false],
+    ['llvm', true],
   ] as const)('a %s listing and its frames under another key leave the leg as it is, held: %s', (kind, isHeld) => {
-    const [key, other] = kind === 'clif' ? [CLIF_KEY, CLIF_OPT_KEY] : [ASM_KEY, X86_OPT_KEY]
+    const [key, other] = STEPPERS[kind].keys
     const entry = freshSession()
     const leg = entry.leg<'clif'>(key)
     leg.gen = 1
@@ -2814,10 +2875,9 @@ describe("a reply's leg, found by its exact key", () => {
     leg.hist.push(FACT_95, 1)
     const program: ClifCompiled = { listing: { functions: [], rows: [] }, level: 'as-built' }
     entry.programs.set(key, program)
-    if (isHeld && kind === 'clif') leg.clifHold = { rewinding: false }
-    if (isHeld && kind === 'asm') leg.asmHold = { rewinding: false }
-    const hold = { ...(leg.clifHold ?? leg.asmHold) }
-    const slot = new PaneSlot(kind, kind, key)
+    if (isHeld) leg.hold = { rewinding: false }
+    const hold = { ...leg.hold }
+    const slot = new PaneSlot(kind, key)
     const panes = new PaneCollection()
     panes.add({
       id: `${kind}-0`,
@@ -2828,31 +2888,20 @@ describe("a reply's leg, found by its exact key", () => {
     } as never)
     const { replies, drawn } = driver(entry, { panes })
 
-    const common = { gen: 1, epoch: leg.epoch, key: other, error: null }
-    replies.onReply(
-      kind === 'clif'
-        ? { ...common, kind: 'clif-listing', listing: { functions: [], rows: [] }, level: 'optimized' }
-        : {
-            ...common,
-            kind: 'asm-listing',
-            listing: SAMPLE_MC,
-            config: { emitter: 'clif', target: 'x86-64', listing: 'optimized' },
-            executable: true,
-          },
-    )
+    replies.onReply({ ...STEPPERS[kind].listing, gen: 1, epoch: leg.epoch, key: other, error: null } as RunReply)
     replies.onReply({
       kind: 'frames',
       key: other,
       leg: kind,
       gen: 1,
       epoch: leg.epoch,
-      frames: [kind === 'clif' ? FACT_95 : SAMPLE_ASM_FRAME],
+      frames: [STEPPERS[kind].frame],
       done: 'ended',
     } as RunReply)
 
     expect(entry.legs.get(key)).toBe(leg)
     expect({ length: leg.hist.length, done: leg.done }).toEqual({ length: 2, done: null })
-    expect({ ...(leg.clifHold ?? leg.asmHold) }).toEqual(hold)
+    expect({ ...leg.hold }).toEqual(hold)
     expect(entry.programs.get(key)).toBe(program)
     expect(slot.key).toBe(key)
     expect([entry.legs.has(other), entry.programs.has(other)]).toEqual([false, false])
@@ -2860,15 +2909,15 @@ describe("a reply's leg, found by its exact key", () => {
   })
 
   /** The value is the run's own, though the listing before it, which the stored result counts, ended with the same. */
-  it.each(['clif', 'asm'] as const)(
+  it.each(['clif', 'asm', 'llvm'] as const)(
     'marks the result at the end of a %s listing chosen once a `result` counts its run',
     (kind) => {
-      const [from, to] = kind === 'clif' ? [CLIF_KEY, CLIF_OPT_KEY] : [ASM_KEY, X86_OPT_KEY]
+      const [from, to] = STEPPERS[kind].keys
       const entry = freshSession()
       // The page holds a leg under the chosen listing's key from when it asks for it, so the replies find it there.
       const leg = entry.leg<'clif'>(to)
       leg.gen = 1
-      if (kind === 'clif') leg.clifHold = { rewinding: false }
+      if (kind !== 'asm') leg.hold = { rewinding: false }
       const part = { value: { Value: { text: '42' } } } as never
       const counting = (...keys: string[]): ProgramResult => ({
         kind: 'result',
@@ -2877,7 +2926,7 @@ describe("a reply's leg, found by its exact key", () => {
         curried: false,
         rxmCompiled: {},
       })
-      const slot = new PaneSlot(kind, kind, to)
+      const slot = new PaneSlot(kind, to)
       const panes = new PaneCollection()
       panes.add({
         id: `${kind}-0`,
@@ -2888,25 +2937,14 @@ describe("a reply's leg, found by its exact key", () => {
       } as never)
       const { replies } = driver(entry, { panes })
 
-      const common = { gen: 1, epoch: leg.epoch, key: to, error: null }
-      replies.onReply(
-        kind === 'clif'
-          ? { ...common, kind: 'clif-listing', listing: { functions: [], rows: [] }, level: 'optimized' }
-          : {
-              ...common,
-              kind: 'asm-listing',
-              listing: SAMPLE_MC,
-              config: { emitter: 'clif', target: 'x86-64', listing: 'optimized' },
-              executable: true,
-            },
-      )
+      replies.onReply({ ...STEPPERS[kind].listing, gen: 1, epoch: leg.epoch, key: to, error: null } as RunReply)
       replies.onReply({
         kind: 'frames',
         key: to,
         leg: kind,
         gen: 1,
         epoch: leg.epoch,
-        frames: [kind === 'clif' ? FACT_95 : SAMPLE_ASM_FRAME],
+        frames: [STEPPERS[kind].frame],
         done: 'ended',
       } as RunReply)
       expect(leg.hist.length, 'precondition: the frame of the listing chosen').toBe(1)
@@ -2927,7 +2965,7 @@ describe("a reply's leg, found by its exact key", () => {
     entry.programs.set(DEFAULT_RXM_KEY, defaultProg)
     entry.programs.set(o1Key, o1Prog)
 
-    const rxmSlot = new PaneSlot('rxm', 'rxm', DEFAULT_RXM_KEY)
+    const rxmSlot = new PaneSlot('rxm', DEFAULT_RXM_KEY)
     const panes = new PaneCollection()
     panes.add({
       id: 'rxm-0',
@@ -3049,19 +3087,18 @@ describe('a `leg-ready` reply', () => {
 
   /** The seed gives a pin back once it has told a view its program, which drops the pin's rows. */
   it.each([
-    ['rxm', 'rxm', READY.rxm],
-    ['tm', 'tm', READY.tm],
-    ['llvm', 'rxm', READY.rxm],
+    ['rxm', READY.rxm],
+    ['tm', READY.tm],
   ] as const)(
     'leaves an %s view on the run to the seed of the draw after it, and one on another run alone',
-    (kind, leg, reply) => {
+    (kind, reply) => {
       const entry = freshSession()
       entry.ensureLeg(reply.key)
       const panes = new PaneCollection()
       const unseen: UnseenViews = new WeakSet()
-      const views = [reply.key, leg === 'rxm' ? DEFAULT_RXM_KEY : TM_KEY].map((key, i) => {
+      const views = [reply.key, keyOf(kind)].map((key, i) => {
         const pane = { setProgram: () => {} } as never
-        const slot = new PaneSlot(leg as 'rxm', kind as 'rxm', key)
+        const slot = new PaneSlot(kind as 'rxm', key)
         panes.add({ id: `pane-${i}`, kind: kind as 'rxm', slot, host: { isConnected: true } as HTMLElement, pane })
         return pane
       })
@@ -3112,7 +3149,17 @@ describe('the rxm owner column a listing brings', () => {
   const rxmOwner = Int32Array.of(-1, 99)
 
   it.each<RunReply>([
-    { kind: 'llvm', key: 'rxm:1f', gen: 1, ir: { functions: [], lines: [] }, error: null, trapped: false, rxmOwner },
+    { kind: 'llvm-listing', key: 'llvm:1f', gen: 1, epoch: 0, program: LLVM_PROGRAM, error: null, rxmOwner },
+    {
+      kind: 'llvm-listing',
+      key: 'llvm:1f',
+      gen: 1,
+      epoch: 0,
+      program: null,
+      error: 'refused',
+      trapped: null,
+      rxmOwner,
+    },
     {
       kind: 'clif-listing',
       key: 'clif:1f:none',

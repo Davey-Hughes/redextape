@@ -27,6 +27,11 @@ export async function linkBeforeFlags(link: LinkBeforeFlags): Promise<string> {
     ...(typeof width === 'number' ? { width } : {}),
     ...rest,
   })
+  return linkOfJson(json)
+}
+
+/** A link whose payload is `json`, as every page has deflated and written one. */
+export async function linkOfJson(json: string): Promise<string> {
   const deflated = new Blob([json]).stream().pipeThrough(new CompressionStream('deflate-raw'))
   const bytes = new Uint8Array(await new Response(deflated).arrayBuffer())
   const binary = Array.from(bytes, (byte) => String.fromCharCode(byte)).join('')

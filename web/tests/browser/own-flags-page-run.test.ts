@@ -24,10 +24,10 @@ import {
   flagsInput,
   forward,
   type Lines,
+  LLVM_O0,
   linkMade,
   NO_RXM,
   NO_TM,
-  O0,
   ONE_TM,
   OPTIMIZED,
   open,
@@ -66,8 +66,8 @@ describe('the page’s own run of a kind', () => {
     expect(tmSegments()).toEqual([expect.stringMatching(UNARY_RUN)])
   })
 
-  /** Neither the line nor what the page asks for has the hidden view's. */
-  it('is that of an llvm view on screen, and not of the rxm view hidden', async () => {
+  /** An llvm view's flags are its own run's: it lowers a program for itself, and shows no rxm run. */
+  it('is that of the rxm view hidden, and not of an llvm view on screen', async () => {
     const from = ear.heard.length
     await open(
       { 'rxm-0': ['rxm', '-O2'] },
@@ -77,10 +77,11 @@ describe('the page’s own run of a kind', () => {
         arrangements: { 'source+rxm': sourceBeside('rxm-0', 'rxm') },
       },
     )
-    await until(() => stepTextOf('llvm-0') === O0, 'the llvm view’s run')
-    expect(rxmSegments()).toEqual([expect.stringMatching(/ 15 · 84 /)])
+    await until(() => stepTextOf('llvm-0') === LLVM_O0, 'the llvm view’s run, at the default')
+    expect(rxmSegments()).toEqual([expect.stringMatching(/ 15 · 57 /)])
     const asked = requestsOf(ear.heard.slice(from), 'compile').flatMap(({ legs }) => legs)
-    expect(new Set(asked.flatMap((want) => (want.view === 'rxm' ? [want.flags] : [])))).toEqual(new Set(['']))
+    const flagsOf = (view: 'rxm' | 'llvm') => asked.flatMap((want) => (want.view === view ? [want.flags] : []))
+    expect([new Set(flagsOf('rxm')), new Set(flagsOf('llvm'))]).toEqual([new Set(['-O2']), new Set([''])])
   })
 
   /** A reader gets the default's run, whose result may be another. */

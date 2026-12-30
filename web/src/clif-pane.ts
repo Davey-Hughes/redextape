@@ -1,11 +1,9 @@
 import {
   CLIF_COPY,
   type ClifLayout,
-  type ClifNotice,
   type ClifRows,
   clifHeap,
   clifLeads,
-  clifNotice,
   clifRows,
   clifStack,
   clifTokens,
@@ -26,6 +24,7 @@ import {
   WORD_ROOM,
 } from './machine-panels'
 import { MachineViewChrome } from './machine-view-chrome'
+import { NoticeLine, packageNotice } from './package-notice'
 import type { PaneEvents } from './pane-chrome'
 import type { Shares } from './panel-stack'
 import type { ClifCompiled } from './protocol'
@@ -72,14 +71,8 @@ export class ClifPane extends MachineViewChrome implements PaneView<ClifState> {
   #values: MachinePanel<ValuesView>
   #stack: MachinePanel<StackView>
   #heap: RoomPanel<HeapView>
-  /**
-   * What the listing says instead of the listing: on the page while `clifNotice` gives one, and a `status` region, so
-   * a change of what it says is read out. **ONE ELEMENT, FILLED AGAIN ONLY WHEN THE WORDS CHANGE** (`#said`), since
-   * every frame draws it and a region filled again says itself again.
-   */
-  #notice: HTMLElement
-  /** What `#notice` says, or `null` while it is off the page. */
-  #said: string | null = null
+  /** What the listing says instead of the listing. */
+  #notice: NoticeLine
 
   /**
    * `panels`, `sizes` and `display` are the view's stored panel state, shares and display settings, read once here; a
@@ -95,13 +88,11 @@ export class ClifPane extends MachineViewChrome implements PaneView<ClifState> {
     super('clif', on)
     this.#on = on
     this.#layout = display.layout
-    this.#notice = document.createElement('p')
-    this.#notice.className = 'clif-notice'
-    this.#notice.setAttribute('role', 'status')
     // IN THE VIEW'S `⋯` MENU, AS A λ VIEW'S *EXPAND ALL* IS: how this view shows the listing, not what it shows.
     this.menu.addCheck('clif-compact', 'compact', {
       on: () => this.#layout === 'compact',
       set: (on) => this.#setLayout(on ? 'compact' : 'exact'),
+      apart: true,
     })
 
     // A ROW WITH A SRCLOC LINKS THE RXM INSTRUCTION IT WAS LOWERED FROM (CLIF view design §4, *Links*); one with none
@@ -119,6 +110,8 @@ export class ClifPane extends MachineViewChrome implements PaneView<ClifState> {
       activate: (ordinal) => on.linkInstr?.(this.#instRow(ordinal)?.pc ?? null),
       onToggle: (open) => on.panel?.('listing', open),
     })
+    this.#notice = new NoticeLine(this.#listing.panel, CLIF_COPY, 'clif-retry', () => on.clifLoad?.retry())
+
     // A 20-DIGIT WORD'S ROOM FROM THE FIRST STEP (the squeezed values design), not the room the run's widest value has
     // needed: most clif runs reach one, and the grid would change its tracks at that step.
     this.#values = valuesPanel(
@@ -128,7 +121,7 @@ export class ClifPane extends MachineViewChrome implements PaneView<ClifState> {
         open: panels.values ?? true,
         onToggle: (open) => on.panel?.('values', open),
       },
-      WORD_ROOM,
+      { fixed: WORD_ROOM },
     )
 
     const { stack, heap } = this.mountMachineLayout(
@@ -166,7 +159,7 @@ export class ClifPane extends MachineViewChrome implements PaneView<ClifState> {
     // move the stack's lines at a step that neither calls nor returns.
     this.#stack.panel.body.style.setProperty(
       '--ret-room',
-      `${this.#shown === null ? 0 : widestPc(this.#shown.listing)}ch`,
+      `${this.#shown === null ? 0 : widestPc(this.#shown.listing.rows)}ch`,
     )
     this.#heap.forget()
     this.#frame = null
@@ -210,7 +203,9 @@ export class ClifPane extends MachineViewChrome implements PaneView<ClifState> {
   }
 
   #draw(): void {
-    this.#drawNotice()
+    this.#notice.draw(
+      packageNotice(CLIF_COPY, this.#on.clifLoad?.state() ?? 'idle', this.#program, this.#on.legReason?.() ?? ''),
+    )
     const frame = this.#frame
     const shown = this.#shown
     const ordinal = (at: ClifAt | null) => (at === null || shown === null ? null : shown.rows.ordinalOf(at))
@@ -223,24 +218,6 @@ export class ClifPane extends MachineViewChrome implements PaneView<ClifState> {
     this.#values.show(frame === null ? null : clifValues(frame, this.#result))
     this.#stack.show(frame === null || shown === null ? null : clifStack(frame, shown.listing))
     this.#heap.show(frame === null ? null : clifHeap(frame, this.#result))
-  }
-
-  /**
-   * Put `clifNotice`'s words at the top of the listing's body, or take them away. **A RETRY WITH THE FOCUS HANDS IT TO
-   * THE LISTING'S TOGGLE** when removed, so clearing a notice never leaves focus nowhere.
-   */
-  #drawNotice(): void {
-    const notice = clifNotice(this.#on.clifLoad?.state() ?? 'idle', this.#program, this.#on.legReason?.() ?? '')
-    const said = notice === null ? null : noticeKey(notice)
-    if (said === this.#said) return
-    this.#said = said
-    const focused = this.#notice.contains(document.activeElement)
-    if (notice === null) this.#notice.remove()
-    else {
-      this.#notice.replaceChildren(...noticeContent(notice, () => this.#on.clifLoad?.retry()))
-      if (!this.#notice.isConnected) this.#listing.panel.body.prepend(this.#notice)
-    }
-    if (focused && !this.#notice.contains(document.activeElement)) this.#listing.panel.toggle.focus()
   }
 
   /** The Inst row of the listing's instruction `ordinal`. */
@@ -296,30 +273,4 @@ function clifLine(text: string, kind: ClifRowKind): HTMLElement {
   span.className = 'clif-line'
   appendTokens(span, clifTokens(text, kind))
   return span
-}
-
-/** What tells one notice's words from another's. */
-function noticeKey(n: ClifNotice): string {
-  return n.kind === 'declined' ? `declined ${n.text}` : n.kind
-}
-
-/** A notice's words, and after a failure's, the Retry that asks for the load again. */
-function noticeContent(n: ClifNotice, retry: () => void): (string | HTMLElement)[] {
-  switch (n.kind) {
-    case 'loading':
-      return [CLIF_COPY.loading]
-    case 'declined':
-      return [CLIF_COPY.declined(n.text)]
-    case 'failed': {
-      const button = document.createElement('button')
-      button.type = 'button'
-      button.className = 'clif-retry'
-      button.textContent = CLIF_COPY.retry
-      // THE NAME IS ALSO THE TOOLTIP, so hovering shows what a screen reader says; it starts with the button's text.
-      button.setAttribute('aria-label', CLIF_COPY.retryName)
-      button.title = CLIF_COPY.retryName
-      button.addEventListener('click', retry)
-      return [CLIF_COPY.failed, ' ', button]
-    }
-  }
 }

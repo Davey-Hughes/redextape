@@ -41,17 +41,21 @@ describe('flag-keys', () => {
     expect(legOfKey('clif:1f:speed')).toBe('clif')
     expect(legOfKey('asm:0:none:x86-64')).toBe('asm')
     expect(legOfKey('asm:1f:speed:arm64')).toBe('asm')
+    expect(legOfKey('llvm:0')).toBe('llvm')
     expect(() => legOfKey('bogus:0')).toThrow(/unknown leg key/)
     expect(() => legOfKey('rxm')).toThrow(/unknown leg key/)
   })
 
-  it('derives the backing rxm key only for rxm, clif, and asm keys', () => {
+  it('derives the backing rxm key only for rxm, clif, asm and llvm keys', () => {
     expect(rxmKeyOf('rxm:0')).toBe('rxm:0')
     expect(rxmKeyOf('rxm:1f')).toBe('rxm:1f')
     expect(rxmKeyOf('clif:0:none')).toBe('rxm:0')
     expect(rxmKeyOf('clif:1f:speed')).toBe('rxm:1f')
     expect(rxmKeyOf('asm:0:none:x86-64')).toBe('rxm:0')
     expect(rxmKeyOf('asm:a:speed:arm64')).toBe('rxm:a')
+    expect(rxmKeyOf('llvm:1f')).toBe('rxm:1f')
+    expect(rxmKeyOf('llvm:')).toBeNull()
+    expect(rxmKeyOf('llvm:0:none')).toBeNull()
     expect(rxmKeyOf('lambda')).toBeNull()
     expect(rxmKeyOf('tm:0:unary:auto')).toBeNull()
     expect(rxmKeyOf('tm:1f:binary:8')).toBeNull()

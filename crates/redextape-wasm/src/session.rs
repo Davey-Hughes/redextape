@@ -4647,7 +4647,7 @@ mod tests {
         assert_eq!(clif.cranelift, "none");
 
         let llvm = check_ok("llvm", "-O2");
-        assert_eq!((llvm.key.as_str(), llvm.rxm_key.as_str()), (rxm_o2.as_str(), rxm_o2.as_str()));
+        assert_eq!((llvm.key.as_str(), llvm.rxm_key.as_str()), (format!("llvm:{o2_bits:x}").as_str(), rxm_o2.as_str()));
 
         let asm = check_ok("asm", "-O2 --target arm64");
         assert_eq!(asm.key, format!("asm:{o2_bits:x}:{}:{}", CraneliftOpt::Speed.name(), Target::Arm64.name()));

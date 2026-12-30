@@ -8,14 +8,14 @@
 #[allow(dead_code)]
 mod common;
 
-use common::{built, corpus};
-use redextape_llvm::{LlvmInput, llvm_listing};
+use common::{built, corpus, module_of};
+use redextape_llvm::llvm_program;
 use redextape_native::analysis::partition;
 
 #[test]
 fn every_listing_is_its_snapshots_built_module() {
     for (key, prog) in corpus() {
-        let listing = llvm_listing(&prog).unwrap();
+        let listing = llvm_program(&module_of(&prog)).listing;
         let text: String = listing.lines.iter().map(|line| format!("{}\n", line.text)).collect();
         assert_eq!(text, built(&key), "{key}");
     }
@@ -24,7 +24,7 @@ fn every_listing_is_its_snapshots_built_module() {
 #[test]
 fn each_function_starts_at_its_define_and_marks_only_its_own_pcs() {
     for (key, prog) in corpus() {
-        let listing = llvm_listing(&prog).unwrap();
+        let listing = llvm_program(&module_of(&prog)).listing;
         let subs = partition(&prog).unwrap();
         assert_eq!(listing.functions.len(), subs.len(), "{key}");
         let mut marked = 0;
@@ -46,13 +46,4 @@ fn each_function_starts_at_its_define_and_marks_only_its_own_pcs() {
         }
         assert!(marked > 0, "{key}: no line carries a pc");
     }
-}
-
-/// The package takes the `clifInput()` value, of which it reads the program alone.
-#[test]
-fn an_input_is_read_for_its_program_alone() {
-    let (_, prog) = corpus().into_iter().next().unwrap();
-    let json = serde_json::json!({ "program": prog, "ty": "unary", "caps": null });
-    let input: LlvmInput = serde_json::from_value(json).unwrap();
-    assert_eq!(input.program, prog);
 }
