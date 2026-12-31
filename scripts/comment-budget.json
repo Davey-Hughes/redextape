@@ -12,7 +12,7 @@
   "crates/redextape-mc-wasm": 0.2754,
   "crates/redextape-native": 0.1947,
   "crates/redextape-native-rt": 0.3023,
-  "crates/redextape-test-support": 0.2982,
+  "crates/redextape-test-support": 0.1929,
   "crates/redextape-wasm": 0.2781,
   "crates/redextape-wire": 0.6604,
   "web/src": 0.3478,

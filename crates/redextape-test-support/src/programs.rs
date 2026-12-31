@@ -1589,21 +1589,13 @@ impl<'a> Gen<'a> {
             let counter = g.counter();
             let turns = g.below(3);
             let carried = if g.one_in(3) { g.statement_of(Statement::LetMut, depth) } else { String::new() };
-            let looped = |g: &mut Self| {
-                g.looped(Loop::Value(ty.clone()), |g| {
-                    // The test comes first, so a `continue` below it cannot skip it for ever.
-                    let value = g.without_exits(|g| g.expr(ty, depth));
-                    let more = if turns > 0 && g.one_in(2) { g.body(depth) } else { String::new() };
-                    format!("if {counter} > {turns} {{ break {value}; }} {more}")
-                })
-            };
-            let typed = matches!(ty, Ty::Tuple(..) | Ty::Pt);
-            let body = if typed { g.stated(looped) } else { looped(g) };
-            let turning = format!("loop {{ {counter} += 1; {body}}}");
-            // The checker does not learn a loop's type from a `break` in code nothing reaches, such as an arm after a
-            // `_`, and refuses a `.1` or a field of it there.
-            let turning = if typed { format!("let t: {ty} = {turning}; t") } else { turning };
-            format!("let mut {counter}: Nat = 0; {carried}{turning}")
+            let body = g.looped(Loop::Value(ty.clone()), |g| {
+                // The test comes first, so a `continue` below it cannot skip it for ever.
+                let value = g.without_exits(|g| g.expr(ty, depth));
+                let more = if turns > 0 && g.one_in(2) { g.body(depth) } else { String::new() };
+                format!("if {counter} > {turns} {{ break {value}; }} {more}")
+            });
+            format!("let mut {counter}: Nat = 0; {carried}loop {{ {counter} += 1; {body}}}")
         });
         format!("({{ {text} }})")
     }

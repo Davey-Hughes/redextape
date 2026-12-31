@@ -160,6 +160,58 @@ fn every_break_value_of_a_loop_has_one_type() {
     );
 }
 
+/// A `loop` in code nothing reaches takes its type from its `break`s, as one that runs does: in an arm, after a
+/// `return`, and where such code cuts the whole `loop` off again.
+#[test]
+fn a_loop_in_dead_code_has_the_type_its_break_gives() {
+    for (src, want) in [
+        ("match 1 { _ => 3, _ => (loop { break (true, 1); }).1 }", "3"),
+        ("struct P { x: Int } match 1 { _ => 3, _ => (loop { break P { x: 1 }; }).x }", "3"),
+        ("fn f() -> Nat { return 1; (loop { break (true, 1); }).1 } f()", "1"),
+        ("match 1 { _ => 3, _ => ({ let mut n = 0; loop { n += 1; if n > 1 { break (true, 1); } } }).1 }", "3"),
+        ("match 1 { _ => 3, _ => ('a: loop { loop { break 'a (true, 1); } }).1 }", "3"),
+        ("fn f() -> Nat { return 1; return 2; (loop { break (true, 1); }).1 } f()", "1"),
+        ("fn f() -> Nat { return 1; match 1 { _ => 3, _ => (loop { break (true, 1); }).1 } } f()", "1"),
+    ] {
+        assert_eq!(said(src, Severity::Error), [], "{src}");
+        assert_eq!(shown(src), want, "{src}");
+    }
+}
+
+/// So the `break`s of one there must agree, with each other and with the code around the `loop`.
+#[test]
+fn a_loop_in_dead_code_is_held_to_the_type_of_its_breaks() {
+    refused(
+        "let c = true; match 1 { _ => 3, _ => { loop { if c { break 1; } break true; }; 4 } }",
+        "type mismatch: expected `{integer}`, found `Bool`",
+        "true",
+    );
+    refused(
+        "match 1 { _ => 3, _ => { let x: Bool = loop { break 1; }; 4 } }",
+        "type mismatch: expected `Bool`, found `{integer}`",
+        "loop { break 1; }",
+    );
+    refused(
+        "match 1 { _ => 3, _ => { let x = loop { break; }; 4 } }",
+        "expected a value, found a statement (`Unit`)",
+        "loop { break; }",
+    );
+}
+
+/// A `break` in dead code whose `loop` is outside it gives that `loop` no type, since it never runs. rustc has it give
+/// one, and refuses these.
+#[test]
+fn a_dead_break_gives_no_type_to_a_live_loop() {
+    for (src, want) in [
+        ("loop { break 1; break true; }", "1"),
+        ("'a: loop { break 1; loop { break 'a true; } }", "1"),
+        ("loop { match 1 { _ => break 1, _ => break true } }", "1"),
+    ] {
+        assert_eq!(said(src, Severity::Error), [], "{src}");
+        assert_eq!(shown(src), want, "{src}");
+    }
+}
+
 /// A `loop` with no `break` never finishes, so it takes any type and what follows it is dead.
 #[test]
 fn a_loop_without_a_break_diverges() {

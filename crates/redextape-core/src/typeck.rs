@@ -3966,7 +3966,8 @@ impl<'a> Infer<'a> {
             // A `break` gives its value, or `Unit` for a bare one, to the `loop` it leaves, which its label may
             // name; `exits::check` has reported one with a value that would leave a `while` or `for`, and a
             // label that names no loop, which gives its value to none. Like every exit, it
-            // produces no value where it stands, so it fits any context.
+            // produces no value where it stands, so it fits any context. Dead code is checked with no loop
+            // around it, so a `break` there finds the `loop` it leaves only when that is dead too.
             Expr::Break { label, value, span } => {
                 let (vt, at) = match value {
                     Some(v) => {
@@ -3976,8 +3977,7 @@ impl<'a> Infer<'a> {
                     }
                     None => (Ty::Unit, *span),
                 };
-                if !self.dead
-                    && let Some(crossed) = crossed(label.as_ref())
+                if let Some(crossed) = crossed(label.as_ref())
                     && let Some(LoopTarget::Value(result)) = self.loops.iter().rev().nth(crossed as usize)
                 {
                     let result = result.clone();

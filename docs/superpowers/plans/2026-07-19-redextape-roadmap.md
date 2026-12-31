@@ -63780,3 +63780,25 @@ What #386 left: beside an rxm and an llvm view showing `-3`, the clif view showe
 - **A `fn`, a field and a variant can still be named `_`,** which Rust refuses.
 - **An rxC variable can be declared again in its block,** and a parameter by a local, which C refuses.
   `docs/language.md` gives the first as a difference from C.
+
+#### A `break` IN DEAD CODE TYPES ITS `loop` (2026-12-31 UTC, branch `type-dead-loop-breaks`, branched from `main` at `3f0e78de` (#392), rebased onto `9c429207` (#393))
+
+What #368's program generator found: `match 1 { _ => 3, _ => (loop { break (true, 1); }).1 }` was refused with "this
+value's type is not known yet here", though the same `loop` in an arm that runs is accepted.
+
+- **A `loop` in code nothing reaches takes its type from its `break`s,** as one that runs does. The checker looks at each
+  piece of dead code on its own, with no loop around it, so a dead `break` that leaves a `loop` outside its piece finds
+  none and still says nothing of that `loop`'s type.
+- **So such a `loop` is now held to that type,** by its other `break`s and by the code around it, as one that runs is.
+  `match 1 { _ => 3, _ => loop { if c { break 1; } break true; } }` was accepted and is a type mismatch, as in rustc.
+  `let x = loop { break; };` in a dead arm was accepted too, as rustc accepts it, and is refused for having no value, as it
+  is in code that runs.
+- **The generator no longer writes the type** of a `loop` that gives a tuple or a struct. It seldom writes the case: the
+  old checker fails at one of the seeds 6000 to 6300. The tests in `loop_value_exits.rs` are what hold the fix.
+
+##### WHAT IS LEFT
+
+- **A `loop` whose every `break` is cut off inside its own body has no type,** so `(loop { return 2; break (true, 1); }).1`
+  is refused. rustc accepts it. The code around the cut is checked first, and would need the type from what is cut off.
+- **A `break` or `return` cut off from its `loop` or function may disagree with the rest,** as in
+  `loop { break 1; break true; }`, in live code or dead. rustc refuses it.
