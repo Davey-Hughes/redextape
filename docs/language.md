@@ -94,7 +94,7 @@ total([(1, 2), (3, 4)])
   an `enum` can mention itself through one: `type Kids = List<Tree>;`.
 - An alias takes no type parameters, its type is written out in full with no `_`, and it can't stand
   for itself, as in `type A = List<A>;`. An alias whose written-out type is too large is refused, and so
-  is one with a built-in type's name or a name the program declares twice.
+  is one named `_`, one with a built-in type's name, and one whose name the program declares twice.
 - An alias can't build or match a value: after `type P = Point;`, write `Point { x: 1 }`, not
   `P { x: 1 }`, and after `type O = Option<Int>;`, write `Option::None`.
 - `type` is still an ordinary name anywhere else: `let type = 1;` works.
@@ -486,7 +486,7 @@ same patterns but has to match every value of its type, so `let Option::Some(x) 
 ### Enums
 
 An enum's variants can hold values. Enums can take type parameters and refer to themselves. They're
-declared at the top level of a program.
+declared at the top level of a program, as structs are, and neither can be named `_`.
 
 ```rust
 enum Tree<T> { Leaf, Node(Tree<T>, T, Tree<T>) }
@@ -702,7 +702,7 @@ Where it differs from C:
 - A variable needs a value when it's declared, also each one in `int a = 1, b = 2;`, and a struct
   initializer names every member: `{.x = 1, .y = 2}`.
 - A variable can be declared again in the same block or declaration, which C refuses, and the later one
-  wins: after `int a = 1, a = 2;`, `a` is `2`.
+  wins: after `int a = 1, a = 2;`, `a` is `2`. A function's parameters need different names, as in C.
 - A `typedef` is declared at the top level and names one type, which can't be a pointer, an array or
   a function type. A function can use one declared below it. Its name can't be used again for a
   variable, function or enumerator, or be the tag of another `struct` or `enum`.

@@ -494,6 +494,40 @@ fn a_local_wins_over_the_library_s_function() {
     assert_eq!(nat("nat main() { nat sum = 0; for (nat i = 0; i < 4; i++) sum += i; return sum; }"), 6);
 }
 
+/// Each parameter after the first of its name is refused, at the name. `_` is a name like any other in C.
+#[test]
+fn a_repeated_parameter_name_is_refused() {
+    let twice =
+        |name: &str| (format!("the name `{name}` is bound more than once in this parameter list"), name.to_string());
+    for (params, repeated) in [
+        ("nat a, nat a", &["a"][..]),
+        ("nat a, int b, list<nat> a, nat a", &["a", "a"]),
+        ("nat a, nat b, nat b, nat a", &["b", "a"]),
+        ("nat _, nat _", &["_"]),
+    ] {
+        let src = format!("nat f({params}) {{ return 1; }} nat main() {{ return 2; }}");
+        assert_eq!(errors(&src), repeated.iter().map(|name| twice(name)).collect::<Vec<_>>(), "{src}");
+    }
+    let src = "nat f(nat a, nat a) { return a; } nat main() { return f(1, 2); }";
+    assert_eq!(errors(src), [twice("a")]);
+    assert_eq!(analyze_in(Language::C, src).diagnostics[0].span.start, src.find("a) {").unwrap());
+}
+
+/// Two functions may each have a parameter of one name, and a local still hides a parameter.
+#[test]
+fn a_parameter_name_may_stand_again_outside_its_list() {
+    assert_eq!(nat("nat f(nat a) { return a; } nat g(nat a) { return f(a + 1); } nat main() { return g(1); }"), 2);
+    assert_eq!(nat("nat f(nat a) { nat a = 5; return a; } nat main() { return f(1); }"), 5);
+}
+
+/// Unlike redextape, which refuses `_` as a type's name.
+#[test]
+fn a_type_may_be_named_with_an_underscore() {
+    assert_eq!(int("struct _ { int x; }; int main() { struct _ s = {.x = 3}; return s.x; }"), 3);
+    assert_eq!(int("enum _ { A, B }; int main() { enum _ e = B; return e; }"), 1);
+    assert_eq!(int("typedef struct { int x; } _; int main() { _ s = {.x = 3}; return s.x; }"), 3);
+}
+
 #[test]
 fn an_unknown_name_keeps_its_message() {
     assert_eq!(

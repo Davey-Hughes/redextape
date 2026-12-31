@@ -1418,7 +1418,7 @@ g(E::L(P { x, y })) * 10 + g(E::R(P { x, y }))
         );
     }
 
-    /// Names only an error tells apart: a pair in one parameter list, which redextape alone refuses, and a label
+    /// Names only an error tells apart: a pair in one parameter list, which redextape and rxC refuse, and a label
     /// Rust keeps for itself.
     #[test]
     fn a_repeated_parameter_and_a_reserved_label_are_refused() {
@@ -1428,7 +1428,11 @@ g(E::L(P { x, y })) * 10 + g(E::R(P { x, y }))
             assert_eq!(renamed(RXT, src, at(src, "b", 0), "a"), pair, "{src}");
         }
         let c = "int f(int a, int b) { return 1; }\nint main() { return f(1, 2); }";
-        assert_eq!(renamed(RXC, c, at(c, "b", 0), "a"), Ok(c.replace("b", "a")));
+        assert_eq!(renamed(RXC, c, at(c, "b", 0), "a"), pair);
+        // Read all at once, for a list that holds both.
+        let ml = "let f a b = 1\nlet main = f 1 2";
+        let form = Form::Source(Language::Ml, Options { currying: Currying::AllAtOnce });
+        assert_eq!(renamed(form, ml, at(ml, "b", 0), "a"), Ok(ml.replace("b", "a")));
         let src = "'a: loop { break 'a; }\n1";
         for label in ["'static", "'_", "'loop", "'type"] {
             let no = Err(format!("this would add an error: `{label}` cannot be a label: use another name"));

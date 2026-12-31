@@ -372,11 +372,6 @@ const UNREAD_LOOPS: &[(Language, &str, &str)] = &[
         "let mut x: Nat = 0; 'a: while true { for i in 0..3 { if x > 1 { continue 'a; } x = i; } } 0 * x",
     ),
     (Language::Redextape, "3", "let mut x: Nat = 0; while true { let 1..=9 = x else { x = 1; continue; }; x = 2; } 3"),
-    (
-        Language::C,
-        "3",
-        "nat f(nat a, nat a) { return a; } nat main() { nat s = 0; while (true) { s = 1; } return f(s, 3); }",
-    ),
     (Language::Redextape, "3", "fn f(_: Nat, _: Nat) -> Nat { _ } let mut s: Nat = 0; while true { s = 1; } f(s, 3)"),
     (Language::Redextape, "4", "let mut x: Nat = 0; while true { x = 1; } for i in 0..3 { x = i; } x + x"),
     (

@@ -35,7 +35,7 @@ use crate::ast::{
 };
 use crate::language::{Language, ParseFor};
 use crate::nav::{DefKind, NameIndex};
-use crate::prelude::BUILTIN_TYPES;
+use crate::prelude::{BUILTIN_TYPES, is_blank_type_name};
 use crate::ty::{HEADER_TYPE_NAMES, Ty};
 use crate::typeck::{NodeTypes, TypedSite};
 use std::collections::{HashMap, HashSet};
@@ -400,15 +400,13 @@ impl<'a> Binder<'a> {
                     (name, name_span, span, DefKind::SumType)
                 }
                 Stmt::RecordType { name, name_span, span, .. } => (name, name_span, span, DefKind::RecordType),
-                // redextape's `type _` is refused, and has not taken the name.
-                Stmt::TypeAlias { name, name_span, span, .. }
-                    if program.language != Language::Redextape || name != "_" =>
-                {
-                    (name, name_span, span, DefKind::TypeAlias)
-                }
+                Stmt::TypeAlias { name, name_span, span, .. } => (name, name_span, span, DefKind::TypeAlias),
                 _ => continue,
             };
-            if HEADER_TYPE_NAMES.contains(&name.as_str()) || self.declared.contains_key(name.as_str()) {
+            if is_blank_type_name(program.language, name)
+                || HEADER_TYPE_NAMES.contains(&name.as_str())
+                || self.declared.contains_key(name.as_str())
+            {
                 continue;
             }
             cur = self.bind(cur, name.as_str(), *name_span, kind, Some(*span));
@@ -1439,17 +1437,16 @@ mod tests {
         assert_eq!(resolves_to(&n, src.rfind('Z').unwrap()), Some(Span::new(variant, variant + 1)));
     }
 
-    /// redextape's `type _` is refused and has not taken the name, so what comes after it does. `_` is a name
+    /// redextape refuses `_` as the name of any type, so nothing written after one leads to it. `_` is a name
     /// like any other to an rxC `typedef`.
     #[test]
-    fn a_refused_blank_alias_leaves_its_name_to_a_later_type() {
-        let src = "type _ = Int; enum _ { A(Int) } _::A(1)";
-        let n = nav_rxt(src).expect("within the token cap");
-        assert_eq!(resolves(&n, src.rfind('_').unwrap()), Some((Some(DefKind::SumType), src.find("_ {").unwrap())));
-        assert_eq!(resolves(&n, src.rfind('A').unwrap()), Some((Some(DefKind::Variant), src.find("A(").unwrap())));
-        let src = "type _ = Int; struct _ { x: Int } _ { x: 1 }";
-        let n = nav_rxt(src).expect("within the token cap");
-        assert_eq!(resolves(&n, src.rfind('_').unwrap()), Some((Some(DefKind::RecordType), src.find("_ {").unwrap())));
+    fn a_refused_blank_type_declares_nothing() {
+        for src in ["type _ = Int; let x: _ = 1; x", "enum _ { A(Int) } _::A(1)", "struct _ { x: Int } _ { x: 1 }"] {
+            let n = nav_rxt(src).expect("within the token cap");
+            for (at, _) in src.match_indices('_') {
+                assert_eq!(resolves(&n, at), None, "{src}");
+            }
+        }
         let src = "typedef int _; int main() { _ x = 1; return x; }";
         let n = nav(Language::C, src).expect("within the token cap");
         assert_eq!(resolves(&n, src.rfind('_').unwrap()), Some((Some(DefKind::TypeAlias), src.find("_;").unwrap())));

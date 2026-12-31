@@ -63763,3 +63763,20 @@ What #386 left: beside an rxm and an llvm view showing `-3`, the clif view showe
   oddly: `(5 - a) == (3 - b)` shows an offset of `-2` and a sum that wraps, and a sum with a quotient in it can read
   negative past 9223372036854775807.
 - **The asm view's heap shows the unsigned number,** and its registers hex.
+
+#### A REPEATED PARAMETER IN rxC AND A TYPE NAMED `_` ARE REFUSED (2026-12-31 UTC, branch `refuse-repeated-names`, branched from `main` at `3f0e78de` (#392))
+
+- **rxC refuses `nat f(nat a, nat a)`,** as C does, at each parameter after the first of its name and with redextape's
+  message. The program compiled before, and the last parameter won. `_` is a name in rxC, so two of them are refused too;
+  redextape still takes `|_, _|`. rxML's `let f a a` keeps its meaning, a function that returns one.
+- **redextape refuses `_` as the name of an `enum` or a `struct`,** as it already did for a `type`. A written type reads
+  `_` as one to infer, so no annotation could name such a type.
+- **`prelude::is_blank_type_name` is the one place that says so.** The checker, the binder, the table of variants and
+  fields (`pattern::Sums`) and completion each ask it, so none of them knows a type named `_`.
+- **Renaming an rxC parameter to a name beside it in its list is refused,** as it was in redextape.
+
+##### WHAT IS LEFT
+
+- **A `fn`, a field and a variant can still be named `_`,** which Rust refuses.
+- **An rxC variable can be declared again in its block,** and a parameter by a local, which C refuses.
+  `docs/language.md` gives the first as a difference from C.

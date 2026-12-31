@@ -356,6 +356,15 @@ fn a_refused_alias_is_one_error() {
     }
 }
 
+/// Each declaration of `_` is refused as what it is: one that was refused has not taken the name.
+#[test]
+fn every_declaration_of_a_type_named_with_an_underscore_is_refused() {
+    let src = "type _ = Int; enum _ { A } struct _ { x: Int } type _ = Nat; 1";
+    let (alias, an_enum, a_struct) =
+        ("`_` cannot name a type alias", "`_` cannot name an enum", "`_` cannot name a struct");
+    assert_eq!(messages(src), [alias, an_enum, a_struct, alias]);
+}
+
 /// Each refused program with its one error and the text the error is at.
 const REFUSED: &[(&str, &str, &str)] = &[
     ("type Pair<T> = (T, T); 1", "a type alias takes no type parameters", "<T> "),
@@ -367,9 +376,6 @@ const REFUSED: &[(&str, &str, &str)] = &[
     ("type Int = Nat; 1", "`Int` is a built-in type and cannot be declared", "Int ="),
     ("type Unit = Nat; 1", "`Unit` is reserved by compiled headers", "Unit ="),
     ("type _ = Int; 1", "`_` cannot name a type alias", "_ ="),
-    // A `_` that was refused has not taken the name.
-    ("type _ = Int; enum _ { A } 1", "`_` cannot name a type alias", "_ ="),
-    ("type _ = Int; struct _ { x: Int } 1", "`_` cannot name a type alias", "_ ="),
     ("type U = (); 1", "`()` is not a type: a tuple type needs two or more parts", "()"),
     ("type L = List<_>; 1", "a type alias must be written out in full: `_` is not allowed here", "_>"),
     ("type L = _; 1", "a type alias must be written out in full: `_` is not allowed here", "_;"),
@@ -437,8 +443,8 @@ fn an_alias_takes_its_name_from_a_later_declaration() {
     assert!(refused.get("A").is_none() && refused.record("B").is_none());
     let kept = sums("enum A { V } type A = Int; struct B { x: Int } type B = Int;");
     assert!(kept.get("A").is_some() && kept.record("B").is_some());
-    let blank = sums("type _ = Int; enum _ { A }");
-    assert!(blank.get("_").is_some(), "a refused `_` takes no name");
+    let blank = sums("enum _ { A } struct _ { x: Int } type _ = Int;");
+    assert!(blank.get("_").is_none() && blank.record("_").is_none(), "`_` is refused as a type's name");
 }
 
 /// Aliases are read after the ones they name, and their errors still come in the order they are written.

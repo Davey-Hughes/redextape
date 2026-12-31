@@ -12,7 +12,7 @@ use crate::library::{self, OPTION};
 use crate::never::{self, Fault};
 use crate::parser::MAX_PARSE_DEPTH;
 use crate::pattern;
-use crate::prelude::{BUILTIN_TYPES, builtin_type, type_env};
+use crate::prelude::{BUILTIN_TYPES, builtin_type, is_blank_type_name, type_env};
 use crate::span::Span;
 use crate::ty::{
     HEADER_TYPE_NAMES, MAX_INSTANTIATION_WORK, MAX_TY_DEPTH, Scheme, Ty, TyDef, TyDefKind, TyDefs, TypeVars,
@@ -351,8 +351,7 @@ fn declare_stmts<'s>(
             if own {
                 decls.top.insert(*span);
             }
-            // A written type reads `_` as a type to infer, so an alias of that name could never be used.
-            let refusal = if language == Language::Redextape && name == "_" {
+            let refusal = if is_blank_type_name(language, name) {
                 Some("`_` cannot name a type alias".to_string())
             } else {
                 taken_type_name(language, &decls, name)
@@ -392,7 +391,13 @@ fn declare_stmts<'s>(
         if own {
             decls.top.insert(*span);
         }
-        let refusal = taken_type_name(language, &decls, name).or_else(|| {
+        let refusal = if is_blank_type_name(language, name) {
+            let what = if matches!(stmt, Stmt::SumType { .. }) { "an enum" } else { "a struct" };
+            Some(format!("`_` cannot name {what}"))
+        } else {
+            taken_type_name(language, &decls, name)
+        };
+        let refusal = refusal.or_else(|| {
             matches!(stmt, Stmt::SumType { variants, .. } if variants.is_empty())
                 .then(|| format!("`{name}` declares no variants"))
         });
@@ -4948,21 +4953,23 @@ impl<'a> Infer<'a> {
         names
     }
 
-    /// Refuse, in redextape alone, each name that a parameter binds after an earlier parameter of its list did.
+    /// Refuse, in redextape and rxC, each name that a parameter binds after an earlier parameter of its list did.
     /// One a single pattern binds twice is `bind_pattern_name`'s to refuse. rxML's `fun a a` is a function that
-    /// returns one, where the inner name hides the outer.
+    /// returns one, where the inner name hides the outer. redextape takes `_` any number of times; in rxC it is a
+    /// name like any other.
     #[inline(never)]
     fn refuse_repeated_parameters(&mut self, params: &[Param]) {
-        if self.language != Language::Redextape {
+        if self.language == Language::Ml {
             return;
         }
+        let blank = (self.language == Language::Redextape).then_some("_");
         let mut earlier: HashSet<&str> = HashSet::new();
         for p in params {
             let names =
                 p.pattern.as_ref().map_or_else(|| vec![(p.name.as_str(), p.span)], |pattern| pattern.bindings());
             let mut own = HashSet::new();
             for (name, span) in names {
-                if own.insert(name) && name != "_" && earlier.contains(name) {
+                if own.insert(name) && blank != Some(name) && earlier.contains(name) {
                     self.error(span, format!("the name `{name}` is bound more than once in this parameter list"));
                 }
             }
@@ -6619,6 +6626,9 @@ mod enum_tests {
         assert_eq!(only("enum Tree { Leaf } enum Tree { Node } 0"), pair("the type `Tree` is declared twice", "Tree"));
         assert_eq!(only("enum List { Nil } 0"), pair("`List` is a built-in type and cannot be declared", "List"));
         assert_eq!(only("enum Void {} 0"), pair("`Void` declares no variants", "Void"));
+        assert_eq!(only("enum _ { A } 0"), pair("`_` cannot name an enum", "_"));
+        assert_eq!(only("enum _ {} 0"), pair("`_` cannot name an enum", "_"));
+        assert_eq!(only("struct _ { x: Int } 0"), pair("`_` cannot name a struct", "_"));
         assert_eq!(only("enum Tree { Leaf, Leaf } 0"), pair("`Leaf` is declared twice in `Tree`", "Leaf"));
         assert_eq!(
             only("fn f() { enum E { A } 0 } f()"),

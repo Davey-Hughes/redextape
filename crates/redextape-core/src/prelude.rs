@@ -2,6 +2,7 @@
 //! so `map`/`fold` can be written in the language itself. (`nil`/`cons`/`head`/`tail`/`is_empty`
 //! are first-class values, not keywords.)
 
+use crate::language::Language;
 use crate::ty::{Scheme, Ty};
 use crate::value::{Builtin, Value};
 
@@ -91,6 +92,12 @@ pub fn runtime_env() -> Vec<(String, Value)> {
 /// is not one: it stays internal, typing statements, and no annotation can name it.
 pub const BUILTIN_TYPES: [(&str, usize); 6] =
     [("Nat", 0), ("Int", 0), ("Bool", 0), ("Char", 0), ("String", 0), ("List", 1)];
+
+/// Whether `name` is the `_` that redextape refuses as the name of a declared type: a written type reads it as one to
+/// infer. Such a declaration declares nothing. rxC takes `_` as a name.
+pub(crate) fn is_blank_type_name(language: Language, name: &str) -> bool {
+    language == Language::Redextape && name == "_"
+}
 
 /// The type a name in `BUILTIN_TYPES` stands for, given its arguments, or `None` for a name not in the
 /// table or a count of arguments it does not take. `typeck::resolve_type` reports those two cases.

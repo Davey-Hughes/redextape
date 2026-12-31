@@ -20,6 +20,7 @@ use crate::hover::{self, Walked};
 use crate::language::{Language, ParseFor};
 use crate::library::{self, Function, Kind, Library};
 use crate::nav::DefKind;
+use crate::prelude::is_blank_type_name;
 use crate::span::Span;
 use crate::ty::Ty;
 use crate::typeck::{self, NodeTypes, TypedSite};
@@ -229,6 +230,8 @@ impl<'a> Items<'a> {
         let own = program.block.stmts.iter().filter(|s| declared_by(program.language, s, at));
         for stmt in own {
             match stmt {
+                Stmt::SumType { name, .. } | Stmt::RecordType { name, .. }
+                    if is_blank_type_name(self.language, name) => {}
                 Stmt::SumType { variants, .. } if self.language == Language::Ml => self.push_variants(variants),
                 Stmt::SumType { name, name_span, .. } => self.push_declared(name, ItemKind::Enum, *name_span),
                 Stmt::RecordType { name, name_span, .. } if self.is_written_alone(stmt) => {
@@ -267,7 +270,9 @@ impl<'a> Items<'a> {
     /// What a path starts with, the type before its `::`: an `enum`, whatever else has its name.
     fn paths(&mut self) {
         for stmt in &self.program.block.stmts {
-            if let Stmt::SumType { name, name_span, .. } = stmt {
+            if let Stmt::SumType { name, name_span, .. } = stmt
+                && !is_blank_type_name(self.language, name)
+            {
                 self.push_declared(name, ItemKind::Enum, *name_span);
             }
         }
@@ -309,7 +314,9 @@ impl<'a> Items<'a> {
     /// The variants of the `enum` named `ty`: the file's own before the library's, which it replaces.
     fn variants(&mut self, ty: &str) {
         let own = self.program.block.stmts.iter().find_map(|stmt| match stmt {
-            Stmt::SumType { name, variants, .. } if name == ty => Some(variants),
+            Stmt::SumType { name, variants, .. } if name == ty && !is_blank_type_name(self.language, ty) => {
+                Some(variants)
+            }
             _ => None,
         });
         if let Some(variants) = own {
@@ -559,6 +566,17 @@ mod tests {
     /// A half-written program, a cursor in it as a line and a character from 0, the labels that must be offered
     /// there, or `None` where nothing may be, and labels that must not.
     type Demo = (&'static str, &'static str, (usize, usize), Option<&'static [&'static str]>, &'static [&'static str]);
+
+    /// redextape refuses a type named `_`, so neither it nor its variants are offered. rxC takes the name.
+    #[test]
+    fn a_type_named_with_an_underscore_is_offered_in_rxc_alone() {
+        let own = "enum _ { Al(Int) } struct _ { x: Int } type _ = Int; enum E { Be } ";
+        offers(Language::Redextape, &format!("{own}let q = ‸;"), &["E"], &["_"]);
+        offers(Language::Redextape, &format!("{own}let q = ‸::Be;"), &["E"], &["_"]);
+        offers(Language::Redextape, &format!("{own}let q = E::‸;"), &["Be"], &[]);
+        assert_eq!(labels(Language::Redextape, &format!("{own}let q = _::‸;")), [""; 0]);
+        offers(Language::C, "typedef struct { int x; } _; int main() { ‸ }", &["_"], &[]);
+    }
 
     /// Most of them are half-written, as a program is where completion is asked for.
     const DEMOS: &[Demo] = &[

@@ -34,7 +34,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::ast::{MatchArm, Pattern, PatternKind, Program, RangeEnd, RangeValue, Stmt};
-use crate::language::Language;
 
 /// The most checker nodes one arm may lower to. Each literal, range, binding, `_`, tuple, list item, list
 /// end, variant, struct and alternative group is a node; a list item and a variant's or struct's field are
@@ -112,10 +111,9 @@ pub struct Sums {
 
 impl Sums {
     /// The program's top-level `enum`s and `struct`s, as `typeck::declare` accepts them: not a built-in
-    /// or header type's name, not a name declared before, an `enum` with at least one variant, and each
-    /// variant or field at its first declaration. A refused declaration declares nothing here either, and a
-    /// type alias takes its name from a later one though it declares neither, unless it is redextape's `_`,
-    /// which is refused.
+    /// or header type's name, not redextape's `_`, not a name declared before, an `enum` with at least one
+    /// variant, and each variant or field at its first declaration. A refused declaration declares nothing
+    /// here either, and a type alias takes its name from a later one though it declares neither.
     /// The library's types the program does not declare at its top level come first, as in `declare`.
     #[must_use]
     pub fn of(program: &Program) -> Sums {
@@ -127,12 +125,11 @@ impl Sums {
             let (name, variants, fields) = match stmt {
                 Stmt::SumType { name, variants, .. } => (name, Some(variants), None),
                 Stmt::RecordType { name, fields, .. } => (name, None, Some(fields)),
-                Stmt::TypeAlias { name, .. } if program.language != Language::Redextape || name != "_" => {
-                    (name, None, None)
-                }
+                Stmt::TypeAlias { name, .. } => (name, None, None),
                 _ => continue,
             };
-            let refused = crate::prelude::BUILTIN_TYPES.iter().any(|(b, _)| b == name)
+            let refused = crate::prelude::is_blank_type_name(program.language, name)
+                || crate::prelude::BUILTIN_TYPES.iter().any(|(b, _)| b == name)
                 || crate::ty::HEADER_TYPE_NAMES.contains(&name.as_str())
                 || declared.contains(name.as_str())
                 || variants.is_some_and(Vec::is_empty);
